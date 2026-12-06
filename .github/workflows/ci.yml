@@ -49,3 +49,23 @@ jobs:
 
       - name: Test
         run: dotnet test biorand-re0.slnx --configuration Release --no-build --verbosity normal
+
+  loader:
+    name: Loader (Win32)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Configure
+        run: cmake -S src/loader -B build/loader -A Win32
+
+      - name: Build
+        run: cmake --build build/loader --config Release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dinput8
+          path: build/loader/Release/dinput8.dll
+          if-no-files-found: error

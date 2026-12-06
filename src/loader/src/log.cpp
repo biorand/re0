@@ -1,0 +1,72 @@
+#include "log.h"
+
+#include <cstdarg>
+#include <cstdio>
+
+namespace biorand
+{
+    static HANDLE s_file = INVALID_HANDLE_VALUE;
+    static CRITICAL_SECTION s_lock;
+    static ULONGLONG s_start;
+
+    void LogOpen(const wchar_t* dir)
+    {
+        InitializeCriticalSection(&s_lock);
+        s_start = GetTickCount64();
+        wchar_t path[MAX_PATH * 2];
+        swprintf_s(path, L"%s\\biorand.log", dir);
+        // Called before any file hooks are installed, so this is the real CreateFileW.
+        s_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+
+    void LogClose()
+    {
+        if (s_file != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(s_file);
+            s_file = INVALID_HANDLE_VALUE;
+        }
+    }
+
+    static void WriteLine(const char* text)
+    {
+        if (s_file == INVALID_HANDLE_VALUE)
+            return;
+        char line[2048];
+        auto elapsed = GetTickCount64() - s_start;
+        int n = snprintf(line, sizeof(line), "[%6llu.%03llu %5lu] %s\r\n", elapsed / 1000, elapsed % 1000,
+                         GetCurrentThreadId(), text);
+        if (n < 0)
+            return;
+        if (n >= static_cast<int>(sizeof(line)))
+            n = sizeof(line) - 1;
+        EnterCriticalSection(&s_lock);
+        DWORD written;
+        WriteFile(s_file, line, static_cast<DWORD>(n), &written, nullptr);
+        LeaveCriticalSection(&s_lock);
+    }
+
+    void Log(const char* fmt, ...)
+    {
+        char buf[1900];
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, args);
+        va_end(args);
+        WriteLine(buf);
+    }
+
+    void LogW(const wchar_t* fmt, ...)
+    {
+        wchar_t wbuf[1900];
+        va_list args;
+        va_start(args, fmt);
+        _vsnwprintf_s(wbuf, _TRUNCATE, fmt, args);
+        va_end(args);
+        char buf[1900 * 3];
+        if (WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, sizeof(buf), nullptr, nullptr) == 0)
+            buf[0] = '\0';
+        WriteLine(buf);
+    }
+}
