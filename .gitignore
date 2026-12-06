@@ -4,6 +4,7 @@
 [Dd]ebug/
 [Rr]elease/
 artifacts/
+/build/
 TestResults/
 *.binlog
 
@@ -28,3 +29,6 @@ biorand-re0-*.zip
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Loader DLL, built by src/loader/build.ps1 or CI
+src/BioRand.RE0/data/dinput8.dll

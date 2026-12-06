@@ -1,0 +1,198 @@
+// BioRand loader for Resident Evil 0 HD (re0hd.exe, MasterRelease Jan 28 2025).
+//
+// The game imports dinput8.dll, so Windows loads this proxy before the game starts.
+// re0hd.exe is wrapped in SteamStub: its .text section is encrypted until the stub
+// has run. Import table hooks are safe to install from DllMain because the import
+// table is not encrypted. Anything that reads or patches game code waits for the
+// game's first call to GetSystemTimeAsFileTime, which the CRT makes right at the
+// original entry point (__security_init_cookie), after .text has been decrypted.
+
+#include "hook.h"
+#include "loader.h"
+#include "log.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <string>
+#include <vector>
+
+namespace
+{
+    constexpr char kExpectedBuild[] = "MasterRelease Jan 28 2025";
+
+    wchar_t s_gameDir[MAX_PATH];
+    HMODULE s_exe;
+    bool s_enabled;
+    char s_build[64] = "unknown";
+    volatile LONG s_deferredDone;
+
+    using GetSystemTimeAsFileTimeFn = void(WINAPI*)(LPFILETIME);
+    GetSystemTimeAsFileTimeFn s_realGetSystemTimeAsFileTime;
+
+    const BYTE* FindBytes(const BYTE* begin, const BYTE* end, const char* needle, size_t len)
+    {
+        for (auto p = begin; p + len <= end; p++)
+            if (*p == static_cast<BYTE>(needle[0]) && std::memcmp(p, needle, len) == 0)
+                return p;
+        return nullptr;
+    }
+
+    // Looks for the build string ("MasterRelease <date> <time>") in the exe's
+    // non-executable sections (.text may still be encrypted) and checks the date.
+    bool CheckBuild(HMODULE exe)
+    {
+        auto base = reinterpret_cast<const BYTE*>(exe);
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+        auto section = IMAGE_FIRST_SECTION(nt);
+        for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++, section++)
+        {
+            if (section->Characteristics & IMAGE_SCN_MEM_EXECUTE)
+                continue;
+            auto begin = base + section->VirtualAddress;
+            auto end = begin + section->Misc.VirtualSize;
+            constexpr char prefix[] = "MasterRelease ";
+            for (auto p = begin; (p = FindBytes(p, end, prefix, sizeof(prefix) - 1)) != nullptr; p++)
+            {
+                size_t n = 0;
+                while (n < sizeof(s_build) - 1 && p + n < end && p[n] >= 0x20 && p[n] < 0x7F)
+                    n++;
+                if (n < sizeof(prefix) + 10)
+                    continue;
+                std::memcpy(s_build, p, n);
+                s_build[n] = '\0';
+                return std::strncmp(s_build, kExpectedBuild, sizeof(kExpectedBuild) - 1) == 0;
+            }
+        }
+        return false;
+    }
+
+    void LogBytes(const char* what, uintptr_t address, size_t count)
+    {
+        char hex[3 * 16 + 1] = {};
+        auto p = reinterpret_cast<const BYTE*>(address);
+        for (size_t i = 0; i < count && i < 16; i++)
+            sprintf_s(hex + i * 3, 4, "%02X ", p[i]);
+        biorand::Log("%s at 0x%08X: %s", what, static_cast<unsigned>(address), hex);
+    }
+
+    bool HasAsiExtension(const wchar_t* name)
+    {
+        size_t len = std::wcslen(name);
+        return len > 4 && _wcsicmp(name + len - 4, L".asi") == 0;
+    }
+
+    // Loads <game>\*.asi in name order (FindFirstFile's order depends on the file system).
+    void LoadAsiFiles()
+    {
+        wchar_t pattern[MAX_PATH * 2];
+        if (!biorand::FormatPath(pattern, L"%s\\*.asi", s_gameDir))
+            return;
+        std::vector<std::wstring> names;
+        WIN32_FIND_DATAW fd;
+        HANDLE find = FindFirstFileW(pattern, &fd);
+        if (find == INVALID_HANDLE_VALUE)
+            return;
+        do
+        {
+            // *.asi also matches through 8.3 short names (e.g. x.asix), so check the long name.
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && HasAsiExtension(fd.cFileName))
+                names.emplace_back(fd.cFileName);
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+
+        std::sort(names.begin(), names.end(),
+                  [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+        for (const auto& name : names)
+        {
+            wchar_t path[MAX_PATH * 2];
+            if (!biorand::FormatPath(path, L"%s\\%s", s_gameDir, name.c_str()))
+            {
+                biorand::LogW(L"error: plugin path too long: %s", name.c_str());
+                continue;
+            }
+            HMODULE mod = LoadLibraryW(path);
+            if (mod != nullptr)
+                biorand::LogW(L"loaded plugin %s", name.c_str());
+            else
+                biorand::LogW(L"error: could not load plugin %s (%lu)", name.c_str(), GetLastError());
+        }
+    }
+
+    void WINAPI Hook_GetSystemTimeAsFileTime(LPFILETIME ft)
+    {
+        biorand::RunDeferredInit();
+        s_realGetSystemTimeAsFileTime(ft);
+    }
+}
+
+namespace biorand
+{
+    const wchar_t* GameDir()
+    {
+        return s_gameDir;
+    }
+
+    void RunDeferredInit()
+    {
+        if (InterlockedExchange(&s_deferredDone, 1) != 0)
+            return;
+
+        if (!s_enabled)
+        {
+            wchar_t msg[256];
+            swprintf_s(msg,
+                       L"This version of Resident Evil 0 is not supported by BioRand.\n\n"
+                       L"Expected: %hs\nFound: %hs\n\nThe randomizer is disabled.",
+                       kExpectedBuild, s_build);
+            MessageBoxW(nullptr, msg, L"BioRand", MB_OK | MB_ICONWARNING);
+            return;
+        }
+
+        Log("deferred init (game code running)");
+        // Sanity check that .text is decrypted: the original entry point and changeRoom.
+        LogBytes("entry point", 0xC48248, 8);
+        LogBytes("changeRoom", 0x610C60, 8);
+        LoadAsiFiles();
+    }
+}
+
+static void Init(HMODULE self)
+{
+    s_exe = GetModuleHandleW(nullptr);
+    GetModuleFileNameW(nullptr, s_gameDir, MAX_PATH);
+    if (auto slash = wcsrchr(s_gameDir, L'\\'))
+        *slash = L'\0';
+
+    biorand::LogOpen(s_gameDir);
+    biorand::Log("BioRand loader (built " __DATE__ " " __TIME__ ")");
+    wchar_t selfPath[MAX_PATH];
+    GetModuleFileNameW(self, selfPath, MAX_PATH);
+    biorand::LogW(L"loader: %s", selfPath);
+    biorand::LogW(L"game folder: %s", s_gameDir);
+
+    s_enabled = CheckBuild(s_exe);
+    biorand::Log("exe build: %s (%s)", s_build, s_enabled ? "supported" : "NOT SUPPORTED, loader disabled");
+
+    s_realGetSystemTimeAsFileTime = reinterpret_cast<GetSystemTimeAsFileTimeFn>(
+        biorand::HookImport(s_exe, "kernel32.dll", "GetSystemTimeAsFileTime",
+                            reinterpret_cast<void*>(&Hook_GetSystemTimeAsFileTime)));
+    if (s_realGetSystemTimeAsFileTime == nullptr)
+        biorand::Log("warning: could not hook GetSystemTimeAsFileTime; deferred init runs at DirectInput8Create");
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        DisableThreadLibraryCalls(inst);
+        Init(inst);
+    }
+    else if (reason == DLL_PROCESS_DETACH)
+    {
+        biorand::Log("unloading");
+        biorand::LogClose();
+    }
+    return TRUE;
+}
