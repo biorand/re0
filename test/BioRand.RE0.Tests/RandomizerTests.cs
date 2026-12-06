@@ -15,10 +15,11 @@ public class RandomizerTests
         Assert.Equal("biorand-re0-35825.zip", asset.FileName);
 
         using var archive = new ZipArchive(new MemoryStream(asset.Data), ZipArchiveMode.Read);
-        var entry = Assert.Single(archive.Entries);
-        Assert.Equal("biorand/biorand-re0.json", entry.FullName);
-        using var json = JsonDocument.Parse(entry.Open());
+        Assert.Equal(["biorand/biorand-re0.json", Re0Randomizer.LogFileName], archive.Entries.Select(x => x.FullName).Order());
+        using var json = JsonDocument.Parse(archive.GetEntry("biorand/biorand-re0.json")!.Open());
         Assert.Equal(35825, json.RootElement.GetProperty("seed").GetInt32());
+        using var log = new StreamReader(archive.GetEntry(Re0Randomizer.LogFileName)!.Open());
+        Assert.Contains("seed 35825", log.ReadToEnd());
     }
 
     [Fact]
@@ -42,6 +43,13 @@ public class RandomizerTests
         var randomizer = new Re0Randomizer();
         Assert.NotNull(randomizer.ConfigurationDefinition);
         Assert.NotNull(randomizer.DefaultConfiguration);
+    }
+
+    [Fact]
+    public void EmbeddedMap_IsValid()
+    {
+        var map = new Re0Randomizer().Map;
+        Assert.Empty(Mapping.MapValidator.GetErrors(map));
     }
 
     [Fact]

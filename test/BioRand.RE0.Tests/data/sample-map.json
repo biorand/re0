@@ -1,0 +1,199 @@
+{
+  // An invented map for testing the randomizer before the real map data exists.
+  // A station: Rebecca starts alone, Billy joins in the waiting room. A cave-in
+  // in the control room splits them: Rebecca goes through the lab, Billy through
+  // the sewer, and they meet again in the reunion hall.
+  "items": {
+    "1": { "name": "Combat Knife", "kind": "weapon/knife", "max": 1 },
+    "2": { "name": "Handgun", "kind": "weapon/handgun", "max": 15, "ammo": [11] },
+    "3": { "name": "Shotgun", "kind": "weapon/shotgun", "max": 7, "ammo": [12] },
+    "4": { "name": "Magnum", "kind": "weapon/magnum", "max": 6, "ammo": [13] },
+    "5": { "name": "Hunting Rifle", "kind": "weapon/rifle", "max": 2, "ammo": [14] },
+    "11": { "name": "Handgun Bullets", "kind": "ammo/handgun", "max": 60 },
+    "12": { "name": "Shotgun Shells", "kind": "ammo/shotgun", "max": 30 },
+    "13": { "name": "Magnum Rounds", "kind": "ammo/magnum", "max": 18 },
+    "14": { "name": "Rifle Cartridges", "kind": "ammo/rifle", "max": 20 },
+    "21": { "name": "Green Herb", "kind": "health/green" },
+    "22": { "name": "Red Herb", "kind": "health/red" },
+    "23": { "name": "First Aid Spray", "kind": "health/firstaid" },
+    "30": { "name": "Ink Ribbon", "kind": "ink", "max": 5 },
+    "40": { "name": "Brass Key", "kind": "key/reusable" },
+    "41": { "name": "Silver Key", "kind": "key/reusable" },
+    "42": { "name": "Fuse", "kind": "key/consumable" },
+    "43": { "name": "Valve Handle", "kind": "key/reusable" },
+    "44": { "name": "Crank Handle", "kind": "key/reusable" },
+    "45": { "name": "Lab Keycard", "kind": "key/reusable" },
+    "46": { "name": "Gold Emblem", "kind": "key/reusable" }
+  },
+  "characters": {
+    "rebecca": {
+      "join": "platform",
+      "inventory": [{ "item": 1 }, { "item": 2, "count": 15 }]
+    },
+    "billy": {
+      "join": "waiting-room",
+      "inventory": [{ "item": 2, "count": 15 }]
+    }
+  },
+  "splits": {
+    "cave-in": {
+      "from": "control-room",
+      "requires": ["flag(power)"],
+      "sides": {
+        "rebecca": { "begin": "lower-lab", "end": "lab-lift" },
+        "billy": { "begin": "sewer", "end": "sewer-exit" }
+      }
+    }
+  },
+  "rooms": {
+    "platform": {
+      "name": "Platform",
+      "tags": ["begin", "safe"],
+      "doors": [{ "target": "concourse" }],
+      "items": [{ "id": 0, "item": 21 }]
+    },
+    "concourse": {
+      "name": "Concourse",
+      "doors": [
+        { "target": "platform" },
+        { "target": "waiting-room" },
+        { "target": "ticket-office", "requires": ["item(40)"] },
+        { "target": "maintenance", "requires": ["item(41)"] }
+      ],
+      "items": [{ "id": 0, "item": 11, "count": 15 }, { "id": 1, "item": 21 }]
+    },
+    "waiting-room": {
+      "name": "Waiting Room",
+      "tags": ["save", "safe"],
+      "doors": [{ "target": "concourse" }],
+      "items": [{ "id": 0, "item": 30, "count": 2 }, { "id": 1, "item": 40 }]
+    },
+    "ticket-office": {
+      "name": "Ticket Office",
+      "doors": [
+        { "target": "concourse", "requires": ["item(40)"] },
+        { "target": "storage" }
+      ],
+      "items": [{ "id": 0, "item": 41 }, { "id": 1, "item": 22 }]
+    },
+    "storage": {
+      "name": "Storage",
+      "doors": [
+        { "target": "ticket-office" },
+        { "target": "control-room", "requires": ["item(43)"] }
+      ],
+      "items": [
+        { "id": 0, "name": "under a heavy crate", "item": 43, "requires": ["character(billy)"] },
+        { "id": 1, "item": 12, "count": 7 }
+      ]
+    },
+    "maintenance": {
+      "name": "Maintenance",
+      "doors": [
+        { "target": "concourse", "requires": ["item(41)"] },
+        { "target": "balcony" },
+        { "target": "vent-shaft", "requires": ["character(rebecca)"] }
+      ],
+      "items": [{ "id": 0, "item": 3 }],
+      "flags": [{ "name": "power", "requires": ["item(42)"] }]
+    },
+    "vent-shaft": {
+      "name": "Vent Shaft",
+      "character": "rebecca",
+      "doors": [{ "target": "maintenance", "requires": ["character(rebecca)"] }],
+      "items": [{ "id": 0, "item": 42 }]
+    },
+    "balcony": {
+      "name": "Balcony",
+      "doors": [
+        { "target": "maintenance" },
+        { "target": "concourse", "kind": "oneway", "name": "drop down" }
+      ],
+      "items": [{ "id": 0, "item": 23 }]
+    },
+    "control-room": {
+      "name": "Control Room",
+      "tags": ["save", "segment-end"],
+      "doors": [{ "target": "storage", "requires": ["item(43)"] }],
+      "items": [{ "id": 0, "item": 11, "count": 15 }, { "id": 1, "item": 30, "count": 1, "optional": true }]
+    },
+    "lower-lab": {
+      "name": "Lower Lab",
+      "character": "rebecca",
+      "split": "cave-in",
+      "doors": [{ "target": "lab-office", "requires": ["item(45)"] }],
+      "items": [{ "id": 0, "item": 45 }, { "id": 1, "item": 21 }]
+    },
+    "lab-office": {
+      "name": "Lab Office",
+      "character": "rebecca",
+      "split": "cave-in",
+      "doors": [
+        { "target": "lower-lab", "requires": ["item(45)"] },
+        { "target": "lab-lift", "requires": ["flag(water-drained)"] }
+      ],
+      "items": [{ "id": 0, "name": "chemical shelf", "item": 4, "requires": ["character(rebecca)"] }]
+    },
+    "lab-lift": {
+      "name": "Lab Lift",
+      "character": "rebecca",
+      "split": "cave-in",
+      "doors": [
+        { "target": "lab-office", "requires": ["flag(water-drained)"] },
+        { "target": "reunion-hall", "requires": ["together(cave-in)"] }
+      ],
+      "items": [{ "id": 0, "item": 13, "count": 6 }]
+    },
+    "sewer": {
+      "name": "Sewer",
+      "character": "billy",
+      "split": "cave-in",
+      "doors": [{ "target": "pump-room", "requires": ["item(44)"] }],
+      "items": [{ "id": 0, "item": 44 }, { "id": 1, "item": 22 }]
+    },
+    "pump-room": {
+      "name": "Pump Room",
+      "character": "billy",
+      "split": "cave-in",
+      "doors": [
+        { "target": "sewer", "requires": ["item(44)"] },
+        { "target": "sewer-exit" }
+      ],
+      "items": [{ "id": 0, "item": 14, "count": 5 }],
+      "flags": [{ "name": "water-drained" }]
+    },
+    "sewer-exit": {
+      "name": "Sewer Exit",
+      "character": "billy",
+      "split": "cave-in",
+      "doors": [
+        { "target": "pump-room" },
+        { "target": "reunion-hall", "requires": ["together(cave-in)"] }
+      ],
+      "items": [{ "id": 0, "item": 5 }]
+    },
+    "reunion-hall": {
+      "name": "Reunion Hall",
+      "tags": ["save"],
+      "doors": [
+        { "target": "lab-lift", "requires": ["together(cave-in)"] },
+        { "target": "sewer-exit", "requires": ["together(cave-in)"] },
+        { "target": "courtyard" }
+      ],
+      "items": [{ "id": 0, "item": 46 }, { "id": 1, "item": 23 }]
+    },
+    "courtyard": {
+      "name": "Courtyard",
+      "doors": [
+        { "target": "reunion-hall" },
+        { "target": "final-gate", "requires": ["item(46)"] }
+      ],
+      "items": [{ "id": 0, "item": 12, "count": 7 }, { "id": 1, "item": 21 }]
+    },
+    "final-gate": {
+      "name": "Final Gate",
+      "tags": ["end"],
+      "doors": [{ "target": "courtyard", "requires": ["item(46)"] }]
+    }
+  }
+}

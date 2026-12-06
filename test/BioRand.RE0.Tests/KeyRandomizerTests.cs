@@ -1,0 +1,195 @@
+using System.Text.Json.Nodes;
+using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.BioRand.RE0.Randomization;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
+
+public class KeyRandomizerTests
+{
+    private static readonly int[] SampleKeys = [40, 41, 42, 43, 44, 45, 46];
+
+    [Fact]
+    public void SampleMap_IsValid()
+    {
+        Assert.Empty(MapValidator.GetErrors(TestMaps.Sample));
+    }
+
+    [Fact]
+    public void SampleMap_VanillaIsCompletable()
+    {
+        var map = TestMaps.Sample;
+        var vanilla = map.AllItemLocations
+            .Where(x => x.Location.Item is int id && map.GetItem(id)!.IsKey)
+            .Select(x => new ItemPlacement(x.Location.GetLocationId(x.Room), x.Room.Key, x.Location.Id, x.Location.Item!.Value, 1, true));
+        var (completed, log) = PlaythroughChecker.Run(map, vanilla);
+        Assert.True(completed, string.Join("\n", log));
+    }
+
+    [Fact]
+    public void SampleMap_1000Seeds_AllCompletable()
+    {
+        var map = TestMaps.Sample;
+        var randomizer = new KeyRandomizer();
+        for (var seed = 0; seed < 1000; seed++)
+        {
+            var result = randomizer.Randomize(map, new Rng(seed));
+
+            // Every key is placed (the fuse is used once)
+            Assert.Equal(SampleKeys, result.Placements.Select(x => x.ItemId).Order());
+            Assert.Equal(result.Placements.Length, result.Placements.Select(x => x.Location).Distinct().Count());
+            Assert.Equal(result.Placements.Length, result.RouteOrder.Length);
+
+            AssertNoKeyCrossesSplit(map, result.Placements);
+
+            var (completed, log) = PlaythroughChecker.Run(map, result.Placements);
+            Assert.True(completed, $"Seed {seed} can not be completed:\n{string.Join("\n", log)}");
+        }
+    }
+
+    [Fact]
+    public void SameSeed_SamePlacements()
+    {
+        var map = TestMaps.Sample;
+        var a = new KeyRandomizer().Randomize(map, new Rng(1234));
+        var b = new KeyRandomizer().Randomize(map, new Rng(1234));
+        Assert.Equal(a.Placements.ToArray(), b.Placements.ToArray());
+    }
+
+    [Fact]
+    public void Seeds_ProduceDifferentPlacements()
+    {
+        var map = TestMaps.Sample;
+        var distinct = Enumerable.Range(0, 50)
+            .Select(seed => string.Join(",", new KeyRandomizer().Randomize(map, new Rng(seed)).Placements.Select(x => $"{x.Location}={x.ItemId}")))
+            .Distinct()
+            .Count();
+        Assert.True(distinct > 10, $"Only {distinct} distinct key layouts in 50 seeds");
+    }
+
+    [Fact]
+    public void SplitKeys_StayOnTheirSide()
+    {
+        var map = TestMaps.Sample;
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.Equal("sewer", result.Placements.Single(x => x.ItemId == 44).Room);
+            Assert.Equal("lower-lab", result.Placements.Single(x => x.ItemId == 45).Room);
+        }
+    }
+
+    [Fact]
+    public void Checker_RejectsKeyOnWrongSide()
+    {
+        // Billy's crank handle in Rebecca's half of the split
+        var map = TestMaps.Sample;
+        var keys = new KeyRandomizer().Randomize(map, new Rng(1)).Placements
+            .Where(x => x.ItemId is not (44 or 45))
+            .Append(new ItemPlacement("lower-lab/0", "lower-lab", 0, 44, 1, true))
+            .Append(new ItemPlacement("lower-lab/1", "lower-lab", 1, 45, 1, true))
+            .ToArray();
+        var (completed, _) = PlaythroughChecker.Run(map, keys);
+        Assert.False(completed);
+    }
+
+    [Fact]
+    public void Unsatisfiable_NoLocationOnBillysSide()
+    {
+        // Without item locations in the sewer, the crank handle can only be placed where
+        // Billy can not get it during the split.
+        var map = TestMaps.ModifySample(root => root["rooms"]!["sewer"]!["items"] = new JsonArray());
+        Assert.Empty(MapValidator.GetErrors(map));
+        var ex = Assert.Throws<RandomizerUserException>(() => new KeyRandomizer().Randomize(map, new Rng(1)));
+        Assert.StartsWith("Failed to find a route", ex.Message);
+    }
+
+    [Fact]
+    public void Unsatisfiable_SameKeyOnBothSides()
+    {
+        // One reusable key needed by both characters while they are apart.
+        var map = TestMaps.ModifySample(root =>
+        {
+            var doors = root["rooms"]!["sewer"]!["doors"]!.AsArray();
+            doors[0]!["requires"] = new JsonArray("item(45)");
+            doors = root["rooms"]!["pump-room"]!["doors"]!.AsArray();
+            doors[0]!["requires"] = new JsonArray("item(45)");
+        });
+        Assert.Contains(MapValidator.GetErrors(map), x => x.Contains("needed by both characters"));
+        Assert.Throws<MapException>(() => new KeyRandomizer().Randomize(map, new Rng(1)));
+    }
+
+    [Fact]
+    public void Unsatisfiable_MissingCharacter()
+    {
+        // Billy never joins, so the heavy crate can never be moved.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["characters"]!["billy"]!["join"] = "final-gate";
+        });
+        Assert.Throws<RandomizerUserException>(() => new KeyRandomizer().Randomize(map, new Rng(1)));
+    }
+
+    [Fact]
+    public void CharacterRequirement_AfterNoReturnSplit_IsSatisfied()
+    {
+        // The route finder forgets visited nodes after a no-return edge; character(billy)
+        // after the split must still be satisfiable.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["courtyard"]!["items"]!.AsArray()[1]!["requires"] = new JsonArray("character(billy)");
+            root["rooms"]!["reunion-hall"]!["items"]!.AsArray()[1]!["requires"] = new JsonArray("character(rebecca)");
+        });
+        for (var seed = 0; seed < 100; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.True(PlaythroughChecker.Run(map, result.Placements).Completed);
+        }
+    }
+
+    [Fact]
+    public void Validator_RejectsDoorLeavingSplitWithoutRejoin()
+    {
+        var map = TestMaps.ModifySample(root =>
+        {
+            var doors = root["rooms"]!["sewer-exit"]!["doors"]!.AsArray();
+            doors.Add(new JsonObject { ["target"] = "courtyard" });
+        });
+        var errors = MapValidator.GetErrors(map);
+        Assert.Contains(errors, x => x.Contains("together(cave-in)"));
+        Assert.Throws<MapException>(() => new KeyRandomizer().Randomize(map, new Rng(1)));
+    }
+
+    [Fact]
+    public void Validator_RejectsCharacterRequirementForAbsentCharacter()
+    {
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["sewer"]!["items"]!.AsArray()[1]!["requires"] = new JsonArray("character(rebecca)");
+        });
+        Assert.Contains(MapValidator.GetErrors(map), x => x.Contains("character(rebecca)"));
+    }
+
+    [Fact]
+    public void EmptyMap_PlacesNothing()
+    {
+        var result = new KeyRandomizer().Randomize(Map.FromJson("""{ "rooms": {} }"""), new Rng(1));
+        Assert.Empty(result.Placements);
+    }
+
+    private static void AssertNoKeyCrossesSplit(Map map, IEnumerable<ItemPlacement> placements)
+    {
+        foreach (var placement in placements)
+        {
+            var side = map.GetSplitSide(map.GetRoom(placement.Room)!);
+            if (side is not SplitSide s)
+                continue;
+
+            var requirement = $"item({placement.ItemId})";
+            var usedByPartner = map.Rooms.Values
+                .Where(r => map.GetSplitSide(r) is SplitSide o && o.Split == s.Split && o.Character != s.Character)
+                .SelectMany(r => r.AllEdges)
+                .Any(e => e.Requires.Contains(requirement));
+            Assert.False(usedByPartner, $"{placement.ItemId} at {placement.Location} is needed by the partner during the split");
+        }
+    }
+}
