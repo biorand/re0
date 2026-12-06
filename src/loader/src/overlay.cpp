@@ -13,9 +13,9 @@
 
 namespace
 {
-    wchar_t s_nativeDir[MAX_PATH]; // <game>\nativePC\ (with trailing backslash)
+    wchar_t s_nativeDir[MAX_PATH * 2]; // <game>\nativePC\ (with trailing backslash)
     size_t s_nativeDirLen;
-    wchar_t s_overlayDir[MAX_PATH]; // <game>\biorand\ (with trailing backslash)
+    wchar_t s_overlayDir[MAX_PATH * 2]; // <game>\biorand\ (with trailing backslash)
     bool s_overlayPresent;
 
     decltype(&CreateFileA) s_realCreateFileA;
@@ -53,19 +53,29 @@ namespace
         auto rel = RelativeToNative(path, full);
         if (rel == nullptr)
             return false;
-        if (swprintf_s(overlay, L"%s%s", s_overlayDir, rel) < 0)
+        if (!biorand::FormatPath(overlay, L"%s%s", s_overlayDir, rel))
             return false;
         return IsFile(overlay);
     }
 
-    bool ToWide(const char* s, wchar_t (&out)[MAX_PATH * 2])
+    // The code page the *A file APIs use (SetFileApisToOEM switches it).
+    UINT FileApiCodePage()
     {
-        return s != nullptr && MultiByteToWideChar(CP_ACP, 0, s, -1, out, MAX_PATH * 2) != 0;
+        return AreFileApisANSI() ? CP_ACP : CP_OEMCP;
     }
 
-    bool IsWrite(DWORD access, DWORD disposition)
+    bool ToWide(const char* s, wchar_t (&out)[MAX_PATH * 2])
     {
-        return (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0 ||
+        return s != nullptr && MultiByteToWideChar(FileApiCodePage(), 0, s, -1, out, MAX_PATH * 2) != 0;
+    }
+
+    // Anything that could modify or delete the file is never redirected.
+    bool IsWrite(DWORD access, DWORD disposition, DWORD flags)
+    {
+        constexpr DWORD kWriteAccess = GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED | FILE_WRITE_DATA |
+                                       FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | DELETE |
+                                       WRITE_DAC | WRITE_OWNER;
+        return (access & kWriteAccess) != 0 || (flags & FILE_FLAG_DELETE_ON_CLOSE) != 0 ||
                disposition == CREATE_ALWAYS || disposition == CREATE_NEW || disposition == TRUNCATE_EXISTING;
     }
 
@@ -87,7 +97,7 @@ namespace
     {
         *redirected = false;
         wchar_t overlay[MAX_PATH * 2];
-        if (!IsWrite(access, disposition) && FindOverlay(wpath, overlay))
+        if (!IsWrite(access, disposition, flags) && FindOverlay(wpath, overlay))
         {
             *redirected = true;
             HANDLE h = CreateFileW(overlay, access, share, sa, disposition, flags, templ);
@@ -161,8 +171,15 @@ namespace
         // Only exact names (no wildcards) are redirected.
         if (haveWide && wcspbrk(wpattern, L"*?") == nullptr && FindOverlay(wpattern, overlay))
         {
+            // A lossy conversion could turn a character into '?', a wildcard; only use an exact one.
             char overlayA[MAX_PATH * 2];
-            if (WideCharToMultiByte(CP_ACP, 0, overlay, -1, overlayA, sizeof(overlayA), nullptr, nullptr) != 0)
+            // (UTF-8 is lossless, and rejects these flags.)
+            BOOL lossy = FALSE;
+            UINT cp = FileApiCodePage();
+            bool utf8 = cp == CP_UTF8 || (cp == CP_ACP && GetACP() == CP_UTF8);
+            if (WideCharToMultiByte(cp, utf8 ? 0 : WC_NO_BEST_FIT_CHARS, overlay, -1, overlayA, sizeof(overlayA),
+                                    nullptr, utf8 ? nullptr : &lossy) != 0 &&
+                !lossy)
             {
                 biorand::LogW(L"FindFirstFileA %s -> overlay %s", wpattern, overlay);
                 return s_realFindFirstFileA(overlayA, data);
@@ -186,7 +203,8 @@ namespace
     void LogOverlayFiles(const wchar_t* dir, const wchar_t* rel, int& count)
     {
         wchar_t pattern[MAX_PATH * 2];
-        swprintf_s(pattern, L"%s%s*", dir, rel);
+        if (!biorand::FormatPath(pattern, L"%s%s*", dir, rel))
+            return;
         WIN32_FIND_DATAW fd;
         HANDLE find = FindFirstFileW(pattern, &fd);
         if (find == INVALID_HANDLE_VALUE)
@@ -196,11 +214,16 @@ namespace
             if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
                 continue;
             wchar_t child[MAX_PATH * 2];
-            swprintf_s(child, L"%s%s", rel, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             {
-                wcscat_s(child, L"\\");
-                LogOverlayFiles(dir, child, count);
+                // Don't follow junctions or symlinks: a link loop would recurse until the stack overflows.
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                    biorand::FormatPath(child, L"%s%s\\", rel, fd.cFileName))
+                    LogOverlayFiles(dir, child, count);
+            }
+            else if (!biorand::FormatPath(child, L"%s%s", rel, fd.cFileName))
+            {
+                continue;
             }
             else if (count++ < 200)
             {
@@ -215,11 +238,11 @@ namespace biorand
 {
     void InstallFileHooks(HMODULE exe)
     {
-        swprintf_s(s_nativeDir, L"%s\\nativePC\\", GameDir());
+        bool pathsOk = FormatPath(s_nativeDir, L"%s\\nativePC\\", GameDir()) &&
+                       FormatPath(s_overlayDir, L"%s\\biorand\\", GameDir());
         s_nativeDirLen = wcslen(s_nativeDir);
-        swprintf_s(s_overlayDir, L"%s\\biorand\\", GameDir());
         DWORD attr = GetFileAttributesW(s_overlayDir);
-        s_overlayPresent = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+        s_overlayPresent = pathsOk && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
         LogW(L"overlay folder: %s (%s)", s_overlayDir, s_overlayPresent ? L"present" : L"absent");
         if (s_overlayPresent)
         {
