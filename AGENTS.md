@@ -1,0 +1,1 @@
+Record findings (formats, IDs, Jan 28 2025 build addresses) on the wiki (https://github.com/biorand/re0.wiki.git), work only on issues assigned to you, and close each with a comment linking the wiki page you updated.
