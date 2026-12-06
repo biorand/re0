@@ -1,0 +1,5668 @@
+{
+  "beginEndRooms": [
+    {
+      "start": "tr07",
+      "end": "pl18"
+    }
+  ],
+  "items": {
+    "65": {
+      "name": "Train Key",
+      "kind": "key/removable",
+      "aliasOf": 107
+    },
+    "66": {
+      "name": "Breeding Rm. Key",
+      "kind": "key/removable"
+    },
+    "67": {
+      "name": "Elevator Key",
+      "kind": "key/consumable"
+    },
+    "68": {
+      "name": "Facility Key",
+      "kind": "key/removable",
+      "aliasOf": 108
+    },
+    "70": {
+      "name": "Facility Key",
+      "kind": "key/removable",
+      "aliasOf": 110
+    },
+    "71": {
+      "name": "Bl. Leech Charm",
+      "kind": "key/consumable"
+    },
+    "72": {
+      "name": "Gr. Leech Charm",
+      "kind": "key/consumable"
+    },
+    "73": {
+      "name": "Factory Key",
+      "kind": "key/consumable",
+      "aliasOf": 111
+    },
+    "75": {
+      "name": "Blue Keycard",
+      "kind": "key/removable"
+    },
+    "76": {
+      "name": "Keycard",
+      "kind": "key/consumable"
+    },
+    "77": {
+      "name": "Magnetic Card",
+      "kind": "key/consumable"
+    },
+    "79": {
+      "name": "Unity Tablet",
+      "kind": "key/consumable"
+    },
+    "80": {
+      "name": "Obedience Tablet",
+      "kind": "key/consumable"
+    },
+    "81": {
+      "name": "Discipline Tablet",
+      "kind": "key/consumable"
+    },
+    "82": {
+      "name": "Panel Opener",
+      "kind": "key/consumable"
+    },
+    "87": {
+      "name": "Handle",
+      "kind": "key/consumable"
+    },
+    "92": {
+      "name": "Input Reg. Coil",
+      "kind": "key/consumable"
+    },
+    "93": {
+      "name": "Output Reg. Coil",
+      "kind": "key/consumable"
+    },
+    "96": {
+      "name": "Sterilizing Agent",
+      "kind": "key/consumable"
+    },
+    "97": {
+      "name": "Motherboard",
+      "kind": "key/consumable"
+    },
+    "102": {
+      "name": "Shaft Key",
+      "kind": "key/consumable"
+    },
+    "103": {
+      "name": "Train Key",
+      "kind": "key/removable",
+      "aliasOf": 113
+    },
+    "104": {
+      "name": "Hookshot",
+      "kind": "key/reusuable"
+    },
+    "106": {
+      "name": "Lighter",
+      "kind": "key/reusuable"
+    },
+    "107": {
+      "name": "Conductor's Key",
+      "kind": "key/removable"
+    },
+    "108": {
+      "name": "Fire Key",
+      "kind": "key/removable"
+    },
+    "110": {
+      "name": "Water Key",
+      "kind": "key/removable"
+    },
+    "111": {
+      "name": "Up Key",
+      "kind": "key/consumable"
+    },
+    "113": {
+      "name": "Dining Car Key",
+      "kind": "key/removable"
+    },
+    "118": {
+      "name": "Dial",
+      "kind": "key/consumable"
+    },
+    "120": {
+      "name": "Statue of Evil",
+      "kind": "key/consumable"
+    },
+    "121": {
+      "name": "Statue of Good",
+      "kind": "key/consumable"
+    },
+    "124": {
+      "name": "MO Disk",
+      "kind": "key/consumable"
+    },
+    "125": {
+      "name": "Ice Pick",
+      "kind": "key/reusuable"
+    },
+    "126": {
+      "name": "Iron Needle",
+      "kind": "key/consumable"
+    },
+    "127": {
+      "name": "Shaft Key",
+      "kind": "key/consumable"
+    }
+  },
+  "rooms": {
+    "tr00": {
+      "id": 0,
+      "stage": "tr",
+      "name": "Train 1F Driver's Compartment",
+      "floors": [
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr01:0",
+          "targetRoomId": 1,
+          "targetEntry": 0,
+          "offsets": [
+            "0x8c"
+          ],
+          "opcode": "door",
+          "doorModel": 1,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh1e:0",
+          "targetRoomId": 66,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1f2"
+          ],
+          "opcode": "door",
+          "doorModel": 0,
+          "doorDir": 0,
+          "triggerType": 2,
+          "triggerZone": 1,
+          "kind": "noreturn",
+          "noReturn": true,
+          "lockFlag": "0x71",
+          "lockKey": 77,
+          "requires2": [
+            "item(77)"
+          ],
+          "notes": "Train brake sequence; Magnetic Card (77) in tr0a sets flag 0x71; point of no return into Training Facility sewer"
+        }
+      ]
+    },
+    "tr01": {
+      "id": 1,
+      "stage": "tr",
+      "name": "Train 1F Engine Chamber",
+      "floors": [
+        9
+      ],
+      "entryCount": 2,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr00:0",
+          "targetRoomId": 0,
+          "targetEntry": 0,
+          "offsets": [
+            "0xd0"
+          ],
+          "opcode": "door",
+          "doorModel": 1,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr02:0",
+          "targetRoomId": 2,
+          "targetEntry": 0,
+          "offsets": [
+            "0x10e"
+          ],
+          "opcode": "door",
+          "doorModel": 7,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "tr02": {
+      "id": 2,
+      "stage": "tr",
+      "name": "Train 1F Car 2 Corridor",
+      "variants": [
+        "tr10",
+        "tr1b"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 6,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr01:1",
+          "targetRoomId": 1,
+          "targetEntry": 1,
+          "offsets": [
+            "0x1cf"
+          ],
+          "opcode": "door",
+          "doorModel": 7,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x00",
+          "lockKey": 75,
+          "requires2": [
+            "item(75)"
+          ],
+          "notes": "Card reader unlocked with Blue Keycard (75); also requires partner present (SubAreaCheck)"
+        },
+        {
+          "id": 1,
+          "target": "tr03:0",
+          "targetRoomId": 3,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2a7"
+          ],
+          "opcode": "door",
+          "doorModel": 2,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x01",
+          "lockKey": 107,
+          "lockKeyAlt": 65,
+          "requires2": [
+            "item(107)"
+          ],
+          "notes": "Conductor's Office; unlocked with Conductor's Key (107) or unexamined Train Key (65)"
+        },
+        {
+          "id": 2,
+          "target": "tr06:0",
+          "targetRoomId": 6,
+          "targetEntry": 0,
+          "offsets": [
+            "0x39b"
+          ],
+          "opcode": "door",
+          "doorModel": 13,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 3,
+          "target": "tr04:0",
+          "targetRoomId": 4,
+          "targetEntry": 0,
+          "offsets": [
+            "0x3b5"
+          ],
+          "opcode": "door",
+          "doorModel": 3,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        },
+        {
+          "id": 4,
+          "target": "tr05:0",
+          "targetRoomId": 5,
+          "targetEntry": 0,
+          "offsets": [
+            "0x3cf"
+          ],
+          "opcode": "door",
+          "doorModel": 12,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 4
+        }
+      ]
+    },
+    "tr03": {
+      "id": 3,
+      "stage": "tr",
+      "name": "Train 1F Conductor's Office",
+      "variants": [
+        "tr14"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 2,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr02:1",
+          "targetRoomId": 2,
+          "targetEntry": 1,
+          "offsets": [
+            "0xd3"
+          ],
+          "opcode": "door",
+          "doorModel": 2,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr0b:0",
+          "targetRoomId": 11,
+          "targetEntry": 0,
+          "offsets": [
+            "0xf3"
+          ],
+          "opcode": "door",
+          "doorModel": 87,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x07",
+          "requires2": [
+            "flag(TR03_LADDER)"
+          ],
+          "notes": "Ladder lowered via wall switch in tr03 (T3 sets flag 0x07)"
+        }
+      ]
+    },
+    "tr04": {
+      "id": 4,
+      "stage": "tr",
+      "name": "Train 1F Cabin 101 (Save)",
+      "variants": [
+        "tr1c"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "train",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr02:3",
+          "targetRoomId": 2,
+          "targetEntry": 3,
+          "offsets": [
+            "0x84"
+          ],
+          "opcode": "door",
+          "doorModel": 3,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "tr05": {
+      "id": 5,
+      "stage": "tr",
+      "name": "Train 1F Cabin 102",
+      "variants": [
+        "tr1d"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr02:4",
+          "targetRoomId": 2,
+          "targetEntry": 4,
+          "offsets": [
+            "0x94"
+          ],
+          "opcode": "door",
+          "doorModel": 12,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "tr06": {
+      "id": 6,
+      "stage": "tr",
+      "name": "Train 1F Car 3 Passenger Car",
+      "variants": [
+        "tr1e"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 4,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr02:2",
+          "targetRoomId": 2,
+          "targetEntry": 2,
+          "offsets": [
+            "0x11e"
+          ],
+          "opcode": "door",
+          "doorModel": 13,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr07:0",
+          "targetRoomId": 7,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1d8"
+          ],
+          "opcode": "door",
+          "doorModel": 117,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "tr0c:1",
+          "targetRoomId": 12,
+          "targetEntry": 1,
+          "offsets": [
+            "0x200"
+          ],
+          "opcode": "door",
+          "doorModel": 93,
+          "doorDir": 0,
+          "triggerType": 4,
+          "triggerZone": 2
+        },
+        {
+          "id": 3,
+          "target": "tr0e:1",
+          "targetRoomId": 14,
+          "targetEntry": 1,
+          "offsets": [
+            "0x22f"
+          ],
+          "opcode": "door_no_fade_out",
+          "doorModel": 111,
+          "doorDir": 0,
+          "triggerType": 8,
+          "triggerZone": 3,
+          "kind": "oneway",
+          "lockKey": 104,
+          "requires2": [
+            "item(104)"
+          ],
+          "notes": "Hookshot (104) through window to train roof (door_no_fade_out, TraceOff leaves partner behind)"
+        }
+      ]
+    },
+    "tr07": {
+      "id": 7,
+      "stage": "tr",
+      "name": "Train 1F Car 4 Rear Passenger Car",
+      "variants": [
+        "tr1f"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "train",
+        "begin"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr06:1",
+          "targetRoomId": 6,
+          "targetEntry": 1,
+          "offsets": [
+            "0x120"
+          ],
+          "opcode": "door",
+          "doorModel": 117,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr08:0",
+          "targetRoomId": 8,
+          "targetEntry": 0,
+          "offsets": [
+            "0x17c"
+          ],
+          "opcode": "door",
+          "doorModel": 8,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x02",
+          "lockKey": 113,
+          "lockKeyAlt": 103,
+          "requires2": [
+            "item(113)"
+          ],
+          "notes": "Dining Car; unlocked with Dining Car Key (113) or unexamined Train Key (103)"
+        }
+      ]
+    },
+    "tr08": {
+      "id": 8,
+      "stage": "tr",
+      "name": "Train 1F Dining Car",
+      "variants": [
+        "tr15",
+        "tr22"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 6,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr07:1",
+          "targetRoomId": 7,
+          "targetEntry": 1,
+          "offsets": [
+            "0x1cb"
+          ],
+          "opcode": "door",
+          "doorModel": 8,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr09:0",
+          "targetRoomId": 9,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1e8"
+          ],
+          "opcode": "door",
+          "doorModel": 11,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "blocked",
+          "lockFlag": "0x03",
+          "notes": "Locked from the other side (unlocked from tr09 -> tr08)"
+        },
+        {
+          "id": 2,
+          "target": "tr09:2",
+          "targetRoomId": 9,
+          "targetEntry": 2,
+          "offsets": [
+            "0x247"
+          ],
+          "opcode": "door",
+          "doorModel": 108,
+          "doorDir": 0,
+          "triggerType": 2,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x08",
+          "lockKey": 82,
+          "requires2": [
+            "item(82)"
+          ],
+          "notes": "Crawl space access panel opened with Panel Opener (82) in tr08"
+        },
+        {
+          "id": 3,
+          "target": "tr0f:0",
+          "targetRoomId": 15,
+          "targetEntry": 0,
+          "offsets": [
+            "0x28b"
+          ],
+          "opcode": "door",
+          "doorModel": 94,
+          "doorDir": 0,
+          "triggerType": 4,
+          "triggerZone": 3
+        }
+      ]
+    },
+    "tr09": {
+      "id": 9,
+      "stage": "tr",
+      "name": "Train 1F Kitchen / Pantry",
+      "floors": [
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr08:1",
+          "targetRoomId": 8,
+          "targetEntry": 1,
+          "offsets": [
+            "0x111"
+          ],
+          "opcode": "door",
+          "doorModel": 11,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "unlock",
+          "lockFlag": "0x03",
+          "notes": "Unlocks tr08 <-> tr09 door (sets flag 0x03)"
+        },
+        {
+          "id": 1,
+          "target": "tr0a:0",
+          "targetRoomId": 10,
+          "targetEntry": 0,
+          "offsets": [
+            "0x148"
+          ],
+          "opcode": "door",
+          "doorModel": 10,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "tr08:2",
+          "targetRoomId": 8,
+          "targetEntry": 2,
+          "offsets": [
+            "0x15b"
+          ],
+          "opcode": "door",
+          "doorModel": 108,
+          "doorDir": 1,
+          "triggerType": 2,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "tr0a": {
+      "id": 10,
+      "stage": "tr",
+      "name": "Train 1F Rear Deck",
+      "variants": [
+        "tr1a"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 2,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr09:1",
+          "targetRoomId": 9,
+          "targetEntry": 1,
+          "offsets": [
+            "0xd4"
+          ],
+          "opcode": "door",
+          "doorModel": 10,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "tr0b": {
+      "id": 11,
+      "stage": "tr",
+      "name": "Train 2F Bar Lounge",
+      "variants": [
+        "tr16"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 4,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr03:1",
+          "targetRoomId": 3,
+          "targetEntry": 1,
+          "offsets": [
+            "0x10c"
+          ],
+          "opcode": "door",
+          "doorModel": 87,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr0c:0",
+          "targetRoomId": 12,
+          "targetEntry": 0,
+          "offsets": [
+            "0x149"
+          ],
+          "opcode": "door",
+          "doorModel": 13,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "tr0c": {
+      "id": 12,
+      "stage": "tr",
+      "name": "Train 2F Car 3 Corridor",
+      "variants": [
+        "tr18",
+        "tr20"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 4,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr0b:1",
+          "targetRoomId": 11,
+          "targetEntry": 1,
+          "offsets": [
+            "0x119"
+          ],
+          "opcode": "door",
+          "doorModel": 13,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr06:2",
+          "targetRoomId": 6,
+          "targetEntry": 2,
+          "offsets": [
+            "0x129"
+          ],
+          "opcode": "door",
+          "doorModel": 93,
+          "doorDir": 1,
+          "triggerType": 4,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "tr0d:0",
+          "targetRoomId": 13,
+          "targetEntry": 0,
+          "offsets": [
+            "0x139"
+          ],
+          "opcode": "door",
+          "doorModel": 4,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 3,
+          "target": "tr0e:0",
+          "targetRoomId": 14,
+          "targetEntry": 0,
+          "offsets": [
+            "0x185"
+          ],
+          "opcode": "door",
+          "doorModel": 6,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        }
+      ]
+    },
+    "tr0d": {
+      "id": 13,
+      "stage": "tr",
+      "name": "Train 2F First-Class Cabin (Cabin 201)",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr0c:2",
+          "targetRoomId": 12,
+          "targetEntry": 2,
+          "offsets": [
+            "0x64"
+          ],
+          "opcode": "door",
+          "doorModel": 4,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "tr0e": {
+      "id": 14,
+      "stage": "tr",
+      "name": "Train 2F Cabin 202 & Roof",
+      "floors": [
+        10,
+        11
+      ],
+      "entryCount": 3,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr0c:3",
+          "targetRoomId": 12,
+          "targetEntry": 3,
+          "offsets": [
+            "0x157"
+          ],
+          "opcode": "door",
+          "doorModel": 6,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x57",
+          "notes": "Blocked until roof cable event in tr0e clears flag 0x57 (plays obstacle-clear movie flag 0x5e on first open)"
+        }
+      ]
+    },
+    "tr0f": {
+      "id": 15,
+      "stage": "tr",
+      "name": "Train 2F Dining Car Upper",
+      "variants": [
+        "tr21"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 5,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr08:3",
+          "targetRoomId": 8,
+          "targetEntry": 3,
+          "offsets": [
+            "0x109"
+          ],
+          "opcode": "door",
+          "doorModel": 94,
+          "doorDir": 1,
+          "triggerType": 4,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr11:1",
+          "targetRoomId": 17,
+          "targetEntry": 1,
+          "offsets": [
+            "0x11c"
+          ],
+          "opcode": "door_camera",
+          "doorModel": 5,
+          "doorDir": 0,
+          "camera": 4,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "blocked",
+          "lockFlag": "0x06",
+          "requires2": [
+            "item(125)"
+          ],
+          "notes": "Locked from other side; unlocked from tr11 using Ice Pick (125) (flag 0x06)"
+        },
+        {
+          "id": 2,
+          "target": "tr11:0",
+          "targetRoomId": 17,
+          "targetEntry": 0,
+          "offsets": [
+            "0x193",
+            "0x1ff"
+          ],
+          "opcode": "door_camera",
+          "doorModel": 88,
+          "doorDir": 0,
+          "camera": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "tr11": {
+      "id": 17,
+      "stage": "tr",
+      "name": "Train 2F Rear Cabin & Roof",
+      "floors": [
+        10,
+        11
+      ],
+      "entryCount": 2,
+      "tags": [
+        "train"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "tr0f:2",
+          "targetRoomId": 15,
+          "targetEntry": 2,
+          "offsets": [
+            "0xf1"
+          ],
+          "opcode": "door",
+          "doorModel": 88,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "tr0f:1",
+          "targetRoomId": 15,
+          "targetEntry": 1,
+          "offsets": [
+            "0x11b"
+          ],
+          "opcode": "door",
+          "doorModel": 5,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x06",
+          "lockKey": 125,
+          "requires2": [
+            "item(125)"
+          ],
+          "notes": "Keyhole jammed; cleared with Ice Pick (125) in tr11 (sets flag 0x06)"
+        }
+      ]
+    },
+    "sh00": {
+      "id": 36,
+      "stage": "sh",
+      "name": "Training Facility 1F/2F Main Hall",
+      "variants": [
+        "sh0a",
+        "sh29"
+      ],
+      "floors": [
+        9,
+        10
+      ],
+      "entryCount": 10,
+      "tags": [
+        "facility",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh01:0",
+          "targetRoomId": 37,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2a6"
+          ],
+          "opcode": "door",
+          "doorModel": 77,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh04:0",
+          "targetRoomId": 40,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2b6"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh09:0",
+          "targetRoomId": 45,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2ce"
+          ],
+          "opcode": "door",
+          "doorModel": 81,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x1a",
+          "lockKey": 124,
+          "requires2": [
+            "item(124)",
+            "flag(SH_SWORDS_UNLOCKED)"
+          ],
+          "notes": "Knights' swords barrier; unlocked by sh0b Conference Room clock/MO Disk (124) puzzle (flag 0x1a)"
+        },
+        {
+          "id": 3,
+          "target": "sh1f:0",
+          "targetRoomId": 67,
+          "targetEntry": 0,
+          "offsets": [
+            "0x30d"
+          ],
+          "opcode": "door",
+          "doorModel": 89,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 3
+        },
+        {
+          "id": 4,
+          "target": "dm00:0",
+          "targetRoomId": 86,
+          "targetEntry": 0,
+          "offsets": [
+            "0x337"
+          ],
+          "opcode": "door",
+          "doorModel": 114,
+          "doorDir": 1,
+          "triggerType": 4,
+          "triggerZone": 4,
+          "kind": "locked",
+          "lockFlag": "0x90",
+          "requires2": [
+            "item(120)",
+            "item(121)"
+          ],
+          "notes": "Statue scale secret stairs; requires Statue of Evil (120) and Statue of Good (121) in sh00 (flag 0x90)"
+        },
+        {
+          "id": 5,
+          "target": "sh0b:0",
+          "targetRoomId": 47,
+          "targetEntry": 0,
+          "offsets": [
+            "0x359"
+          ],
+          "opcode": "door",
+          "doorModel": 77,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 5
+        },
+        {
+          "id": 6,
+          "target": "sh13:0",
+          "targetRoomId": 55,
+          "targetEntry": 0,
+          "offsets": [
+            "0x369"
+          ],
+          "opcode": "door",
+          "doorModel": 118,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 6
+        },
+        {
+          "id": 7,
+          "target": "sh14:0",
+          "targetRoomId": 56,
+          "targetEntry": 0,
+          "offsets": [
+            "0x381"
+          ],
+          "opcode": "door",
+          "doorModel": 15,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 7,
+          "kind": "locked",
+          "lockFlag": "0x24",
+          "lockKey": 126,
+          "requires2": [
+            "item(126)"
+          ],
+          "notes": "Electronic lock; unlocked via sh0e clock puzzle using Iron Needle (126) (flag 0x24)"
+        },
+        {
+          "id": 8,
+          "target": "sh1d:0",
+          "targetRoomId": 65,
+          "targetEntry": 0,
+          "offsets": [
+            "0x3c0"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 8,
+          "kind": "blocked",
+          "lockFlag": "0x20",
+          "notes": "Locked from the other side (unlocked from sh1d -> sh00)"
+        }
+      ]
+    },
+    "sh01": {
+      "id": 37,
+      "stage": "sh",
+      "name": "Training Facility 1F Dining Room",
+      "floors": [
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:0",
+          "targetRoomId": 36,
+          "targetEntry": 0,
+          "offsets": [
+            "0x181"
+          ],
+          "opcode": "door",
+          "doorModel": 77,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh02:0",
+          "targetRoomId": 38,
+          "targetEntry": 0,
+          "offsets": [
+            "0x194"
+          ],
+          "opcode": "door",
+          "doorModel": 21,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x1b",
+          "lockKey": 108,
+          "lockKeyAlt": 68,
+          "requires2": [
+            "item(108)"
+          ],
+          "notes": "Fire motif door; unlocked with Fire Key (108) or unexamined Facility Key (68)"
+        },
+        {
+          "id": 2,
+          "target": "sh06:1",
+          "targetRoomId": 42,
+          "targetEntry": 1,
+          "offsets": [
+            "0x2ca"
+          ],
+          "opcode": "door",
+          "doorModel": 105,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "sh02": {
+      "id": 38,
+      "stage": "sh",
+      "name": "Training Facility 1F Kitchen",
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh01:1",
+          "targetRoomId": 37,
+          "targetEntry": 1,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 21,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh03": {
+      "id": 39,
+      "stage": "sh",
+      "name": "Training Facility 1F Projector Room",
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh04:2",
+          "targetRoomId": 40,
+          "targetEntry": 2,
+          "offsets": [
+            "0x181"
+          ],
+          "opcode": "door",
+          "doorModel": 15,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh04": {
+      "id": 40,
+      "stage": "sh",
+      "name": "Training Facility 1F East Corridor",
+      "floors": [
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:1",
+          "targetRoomId": 36,
+          "targetEntry": 1,
+          "offsets": [
+            "0x191"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh05:0",
+          "targetRoomId": 41,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1d6"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 2,
+          "target": "sh03:0",
+          "targetRoomId": 39,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1a4"
+          ],
+          "opcode": "door",
+          "doorModel": 15,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x1d",
+          "lockKey": 126,
+          "requires2": [
+            "item(126)"
+          ],
+          "notes": "Electronic lock; unlocked via sh0e clock puzzle using Iron Needle (126) (flag 0x1d)"
+        }
+      ]
+    },
+    "sh05": {
+      "id": 41,
+      "stage": "sh",
+      "name": "Training Facility 1F Restroom",
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh04:1",
+          "targetRoomId": 40,
+          "targetEntry": 1,
+          "offsets": [
+            "0x181"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh06": {
+      "id": 42,
+      "stage": "sh",
+      "name": "Training Facility 1F Boiler Room",
+      "floors": [
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm04:0",
+          "targetRoomId": 90,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1a1"
+          ],
+          "opcode": "door",
+          "doorModel": 27,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh01:2",
+          "targetRoomId": 37,
+          "targetEntry": 2,
+          "offsets": [
+            "0x1ac"
+          ],
+          "opcode": "door",
+          "doorModel": 105,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh08:0",
+          "targetRoomId": 44,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1b7"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "sh07": {
+      "id": 43,
+      "stage": "sh",
+      "name": "Training Facility 3F Observatory",
+      "variants": [
+        "sh20"
+      ],
+      "floors": [
+        11
+      ],
+      "entryCount": 4,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh1d:2",
+          "targetRoomId": 65,
+          "targetEntry": 2,
+          "offsets": [
+            "0x1b9"
+          ],
+          "opcode": "door",
+          "doorModel": 81,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0x81",
+          "notes": "Observatory exit when raised (before 3 tablets, flag 0x81 == 0)"
+        },
+        {
+          "id": 1,
+          "target": "ch00:0",
+          "targetRoomId": 99,
+          "targetEntry": 0,
+          "offsets": [
+            "0x200"
+          ],
+          "opcode": "door",
+          "doorModel": 104,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x81",
+          "requires2": [
+            "item(79)",
+            "item(80)",
+            "item(81)"
+          ],
+          "notes": "Passage to Church; unlocked after placing Unity (79), Obedience (80), Discipline (81) Tablets in sh07 (flag 0x81)"
+        },
+        {
+          "id": 2,
+          "target": "sh1c:2",
+          "targetRoomId": 64,
+          "targetEntry": 2,
+          "offsets": [
+            "0x1c6"
+          ],
+          "opcode": "door",
+          "doorModel": 104,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x81",
+          "requires2": [
+            "item(79)",
+            "item(80)",
+            "item(81)"
+          ],
+          "notes": "Observatory exit when lowered after placing Unity (79), Obedience (80), Discipline (81) Tablets (flag 0x81 == 1)"
+        }
+      ]
+    },
+    "sh08": {
+      "id": 44,
+      "stage": "sh",
+      "name": "Training Facility 1F Storage Room",
+      "floors": [
+        9
+      ],
+      "entryCount": 2,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh06:2",
+          "targetRoomId": 42,
+          "targetEntry": 2,
+          "offsets": [
+            "0x181"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh1c:0",
+          "targetRoomId": 64,
+          "targetEntry": 0,
+          "offsets": [
+            "0x194"
+          ],
+          "opcode": "door",
+          "doorModel": 88,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "sh09": {
+      "id": 45,
+      "stage": "sh",
+      "name": "Training Facility 1F/3F Courtyard Lift",
+      "floors": [
+        9,
+        11
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:2",
+          "targetRoomId": 36,
+          "targetEntry": 2,
+          "offsets": [
+            "0x236"
+          ],
+          "opcode": "door",
+          "doorModel": 81,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh1d:3",
+          "targetRoomId": 65,
+          "targetEntry": 3,
+          "offsets": [
+            "0x256"
+          ],
+          "opcode": "door",
+          "doorModel": 27,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 2,
+          "target": "sh0e:2",
+          "targetRoomId": 50,
+          "targetEntry": 2,
+          "offsets": [
+            "0x246"
+          ],
+          "opcode": "door",
+          "doorModel": 22,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "sh0b": {
+      "id": 47,
+      "stage": "sh",
+      "name": "Training Facility 2F Conference Room",
+      "variants": [
+        "sh22",
+        "sh23",
+        "sh24"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 4,
+      "tags": [
+        "facility",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:5",
+          "targetRoomId": 36,
+          "targetEntry": 5,
+          "offsets": [
+            "0x291"
+          ],
+          "opcode": "door",
+          "doorModel": 77,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh0c:0",
+          "targetRoomId": 48,
+          "targetEntry": 0,
+          "offsets": [
+            "0x29c"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh11:0",
+          "targetRoomId": 53,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2af"
+          ],
+          "opcode": "door",
+          "doorModel": 81,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x1a",
+          "lockKey": 124,
+          "requires2": [
+            "item(124)",
+            "flag(SH_SWORDS_UNLOCKED)"
+          ],
+          "notes": "Knights' swords barrier; unlocked by sh0b clock/MO Disk (124) puzzle (flag 0x1a)"
+        },
+        {
+          "id": 3,
+          "target": "sh1c:1",
+          "targetRoomId": 64,
+          "targetEntry": 1,
+          "offsets": [
+            "0x2e9"
+          ],
+          "opcode": "door",
+          "doorModel": 22,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 3,
+          "kind": "blocked",
+          "lockFlag": "0x22",
+          "notes": "Locked from the other side (unlocked from sh1c -> sh0b)"
+        }
+      ]
+    },
+    "sh0c": {
+      "id": 48,
+      "stage": "sh",
+      "name": "Training Facility 2F West Corridor",
+      "floors": [
+        10
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh0b:1",
+          "targetRoomId": 47,
+          "targetEntry": 1,
+          "offsets": [
+            "0x171"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh0e:0",
+          "targetRoomId": 50,
+          "targetEntry": 0,
+          "offsets": [
+            "0x17c"
+          ],
+          "opcode": "door",
+          "doorModel": 79,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh0f:0",
+          "targetRoomId": 51,
+          "targetEntry": 0,
+          "offsets": [
+            "0x18f"
+          ],
+          "opcode": "door",
+          "doorModel": 21,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x25",
+          "lockKey": 108,
+          "lockKeyAlt": 68,
+          "requires2": [
+            "item(108)"
+          ],
+          "notes": "Fire motif door; unlocked with Fire Key (108) or unexamined Facility Key (68)"
+        }
+      ]
+    },
+    "sh0d": {
+      "id": 49,
+      "stage": "sh",
+      "name": "Training Facility 2F Infirmary",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh11:1",
+          "targetRoomId": 53,
+          "targetEntry": 1,
+          "offsets": [
+            "0x191"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh0e": {
+      "id": 50,
+      "stage": "sh",
+      "name": "Training Facility 2F/3F Library & Lift Control",
+      "variants": [
+        "sh2e",
+        "sh30",
+        "sh31"
+      ],
+      "floors": [
+        10,
+        11
+      ],
+      "entryCount": 4,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh0c:1",
+          "targetRoomId": 48,
+          "targetEntry": 1,
+          "offsets": [
+            "0x2a8"
+          ],
+          "opcode": "door",
+          "doorModel": 79,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh10:0",
+          "targetRoomId": 52,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2c2"
+          ],
+          "opcode": "door",
+          "doorModel": 29,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x21",
+          "lockKey": 106,
+          "requires2": [
+            "item(106)"
+          ],
+          "notes": "Unlocked by lighting candle with Lighter (106) in sh0e (flag 0x21)"
+        },
+        {
+          "id": 2,
+          "target": "sh09:2",
+          "targetRoomId": 45,
+          "targetEntry": 2,
+          "offsets": [
+            "0x305"
+          ],
+          "opcode": "door",
+          "doorModel": 22,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "sh0f": {
+      "id": 51,
+      "stage": "sh",
+      "name": "Training Facility 2F Dark Study",
+      "variants": [
+        "sh25"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh0c:2",
+          "targetRoomId": 48,
+          "targetEntry": 2,
+          "offsets": [
+            "0x191"
+          ],
+          "opcode": "door",
+          "doorModel": 21,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh10": {
+      "id": 52,
+      "stage": "sh",
+      "name": "Training Facility 2F Archive Room",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh0e:1",
+          "targetRoomId": 50,
+          "targetEntry": 1,
+          "offsets": [
+            "0x191"
+          ],
+          "opcode": "door",
+          "doorModel": 29,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh11": {
+      "id": 53,
+      "stage": "sh",
+      "name": "Training Facility 2F East Corridor",
+      "floors": [
+        10
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh0b:2",
+          "targetRoomId": 47,
+          "targetEntry": 2,
+          "offsets": [
+            "0x151"
+          ],
+          "opcode": "door",
+          "doorModel": 81,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh0d:0",
+          "targetRoomId": 49,
+          "targetEntry": 0,
+          "offsets": [
+            "0x15c"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh12:0",
+          "targetRoomId": 54,
+          "targetEntry": 0,
+          "offsets": [
+            "0x189"
+          ],
+          "opcode": "door",
+          "doorModel": 80,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "sh12": {
+      "id": 54,
+      "stage": "sh",
+      "name": "Training Facility 2F Chess Room",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh11:2",
+          "targetRoomId": 53,
+          "targetEntry": 2,
+          "offsets": [
+            "0x271"
+          ],
+          "opcode": "door",
+          "doorModel": 80,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh13": {
+      "id": 55,
+      "stage": "sh",
+      "name": "Training Facility 2F Front Balcony",
+      "variants": [
+        "sh26"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:6",
+          "targetRoomId": 36,
+          "targetEntry": 6,
+          "offsets": [
+            "0x191"
+          ],
+          "opcode": "door",
+          "doorModel": 118,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh14": {
+      "id": 56,
+      "stage": "sh",
+      "name": "Training Facility 2F Director's Office",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:7",
+          "targetRoomId": 36,
+          "targetEntry": 7,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 15,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh15": {
+      "id": 57,
+      "stage": "sh",
+      "name": "Training Facility 2F East Wing Hallway",
+      "floors": [
+        10
+      ],
+      "entryCount": 2,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh16:0",
+          "targetRoomId": 58,
+          "targetEntry": 0,
+          "offsets": [
+            "0x189"
+          ],
+          "opcode": "door",
+          "doorModel": 25,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x23",
+          "lockKey": 110,
+          "lockKeyAlt": 70,
+          "requires2": [
+            "item(110)"
+          ],
+          "notes": "Water motif door; unlocked with Water Key (110) or unexamined Facility Key (70)"
+        },
+        {
+          "id": 1,
+          "target": "sh1d:1",
+          "targetRoomId": 65,
+          "targetEntry": 1,
+          "offsets": [
+            "0x26a"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "sh16": {
+      "id": 58,
+      "stage": "sh",
+      "name": "Training Facility 2F East Wing Hub",
+      "floors": [
+        10
+      ],
+      "entryCount": 4,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh15:0",
+          "targetRoomId": 57,
+          "targetEntry": 0,
+          "offsets": [
+            "0x181"
+          ],
+          "opcode": "door",
+          "doorModel": 25,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh17:0",
+          "targetRoomId": 59,
+          "targetEntry": 0,
+          "offsets": [
+            "0x18c"
+          ],
+          "opcode": "door",
+          "doorModel": 18,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh1a:0",
+          "targetRoomId": 62,
+          "targetEntry": 0,
+          "offsets": [
+            "0x197"
+          ],
+          "opcode": "door",
+          "doorModel": 26,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 3,
+          "target": "sh1b:0",
+          "targetRoomId": 63,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1a2"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 3
+        }
+      ]
+    },
+    "sh17": {
+      "id": 59,
+      "stage": "sh",
+      "name": "Training Facility 2F Workshop Corridor",
+      "floors": [
+        10
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh16:1",
+          "targetRoomId": 58,
+          "targetEntry": 1,
+          "offsets": [
+            "0x171"
+          ],
+          "opcode": "door",
+          "doorModel": 18,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh18:0",
+          "targetRoomId": 60,
+          "targetEntry": 0,
+          "offsets": [
+            "0x17c"
+          ],
+          "opcode": "door",
+          "doorModel": 19,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh19:0",
+          "targetRoomId": 61,
+          "targetEntry": 0,
+          "offsets": [
+            "0x187"
+          ],
+          "opcode": "door",
+          "doorModel": 27,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "sh18": {
+      "id": 60,
+      "stage": "sh",
+      "name": "Training Facility 2F Animal Lab",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh17:1",
+          "targetRoomId": 59,
+          "targetEntry": 1,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 19,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh19": {
+      "id": 61,
+      "stage": "sh",
+      "name": "Training Facility 2F Workshop (Vise Room)",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh17:2",
+          "targetRoomId": 59,
+          "targetEntry": 2,
+          "offsets": [
+            "0x1a1"
+          ],
+          "opcode": "door",
+          "doorModel": 27,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh1a": {
+      "id": 62,
+      "stage": "sh",
+      "name": "Training Facility 2F Bar / Piano Room",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh16:2",
+          "targetRoomId": 58,
+          "targetEntry": 2,
+          "offsets": [
+            "0x1b6"
+          ],
+          "opcode": "door",
+          "doorModel": 26,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh1b": {
+      "id": 63,
+      "stage": "sh",
+      "name": "Training Facility 2F Broadcasting Room",
+      "floors": [
+        10
+      ],
+      "entryCount": 1,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh16:3",
+          "targetRoomId": 58,
+          "targetEntry": 3,
+          "offsets": [
+            "0x191"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "sh1c": {
+      "id": 64,
+      "stage": "sh",
+      "name": "Training Facility 2F West Terrace",
+      "variants": [
+        "sh27"
+      ],
+      "floors": [
+        10
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh08:1",
+          "targetRoomId": 44,
+          "targetEntry": 1,
+          "offsets": [
+            "0x179"
+          ],
+          "opcode": "door",
+          "doorModel": 88,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh0b:3",
+          "targetRoomId": 47,
+          "targetEntry": 3,
+          "offsets": [
+            "0x19e"
+          ],
+          "opcode": "door",
+          "doorModel": 22,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "unlock",
+          "lockFlag": "0x22",
+          "notes": "Unlocks sh0b <-> sh1c door (sets flag 0x22)"
+        },
+        {
+          "id": 2,
+          "target": "sh07:0",
+          "targetRoomId": 43,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1dd"
+          ],
+          "opcode": "door",
+          "doorModel": 104,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x81",
+          "requires2": [
+            "item(79)",
+            "item(80)",
+            "item(81)"
+          ],
+          "notes": "Connects to Observatory only after lowering with the 3 tablets (flag 0x81 == 1)"
+        }
+      ]
+    },
+    "sh1d": {
+      "id": 65,
+      "stage": "sh",
+      "name": "Training Facility 2F/3F Chain Winch Balcony",
+      "variants": [
+        "sh2a",
+        "sh2f"
+      ],
+      "floors": [
+        10,
+        11
+      ],
+      "entryCount": 6,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:8",
+          "targetRoomId": 36,
+          "targetEntry": 8,
+          "offsets": [
+            "0x259"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "unlock",
+          "lockFlag": "0x20",
+          "notes": "Unlocks sh00 <-> sh1d door (sets flag 0x20)"
+        },
+        {
+          "id": 1,
+          "target": "sh15:1",
+          "targetRoomId": 57,
+          "targetEntry": 1,
+          "offsets": [
+            "0x290"
+          ],
+          "opcode": "door",
+          "doorModel": 24,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "sh07:0",
+          "targetRoomId": 43,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2ab"
+          ],
+          "opcode": "door",
+          "doorModel": 81,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x1a",
+          "lockKey": 124,
+          "requires2": [
+            "item(124)",
+            "flag(SH_SWORDS_UNLOCKED)"
+          ],
+          "notes": "Knights' swords barrier (flag 0x1a); sealed once Observatory lowers (flag 0x81 == 1)"
+        },
+        {
+          "id": 3,
+          "target": "sh09:1",
+          "targetRoomId": 45,
+          "targetEntry": 1,
+          "offsets": [
+            "0x302"
+          ],
+          "opcode": "door",
+          "doorModel": 27,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        }
+      ]
+    },
+    "sh1e": {
+      "id": 66,
+      "stage": "sh",
+      "name": "Training Facility B1 Underground Tunnel",
+      "variants": [
+        "sh28"
+      ],
+      "floors": [
+        8
+      ],
+      "entryCount": 3,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh1f:1",
+          "targetRoomId": 67,
+          "targetEntry": 1,
+          "offsets": [
+            "0x141"
+          ],
+          "opcode": "door",
+          "doorModel": 30,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl19:0",
+          "targetRoomId": 166,
+          "targetEntry": 0,
+          "offsets": [
+            "0x154"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x109",
+          "notes": "4-floor Factory/Plant elevator (Level 1); requires elevator called to Lv1 (flag 0x109)"
+        }
+      ]
+    },
+    "sh1f": {
+      "id": 67,
+      "stage": "sh",
+      "name": "Training Facility B1 Sewer Drain Room",
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "facility"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:3",
+          "targetRoomId": 36,
+          "targetEntry": 3,
+          "offsets": [
+            "0x1f7"
+          ],
+          "opcode": "door",
+          "doorModel": 89,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "sh1e:0",
+          "targetRoomId": 66,
+          "targetEntry": 0,
+          "offsets": [
+            "0x214"
+          ],
+          "opcode": "door",
+          "doorModel": 30,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "dm00": {
+      "id": 86,
+      "stage": "dm",
+      "name": "Basement B1 Torture Corridor",
+      "floors": [
+        8
+      ],
+      "entryCount": 3,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh00:4",
+          "targetRoomId": 36,
+          "targetEntry": 4,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 114,
+          "doorDir": 0,
+          "triggerType": 4,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "dm01:0",
+          "targetRoomId": 87,
+          "targetEntry": 0,
+          "offsets": [
+            "0x174"
+          ],
+          "opcode": "door",
+          "doorModel": 34,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x0a",
+          "requires2": [
+            "flag(DM_POWER_RESTORED)"
+          ],
+          "notes": "Electronic doors unlocked by restoring backup power in dm02 (flag 0x0a)"
+        },
+        {
+          "id": 2,
+          "target": "dm03:0",
+          "targetRoomId": 89,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1a6"
+          ],
+          "opcode": "door",
+          "doorModel": 32,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "dm01": {
+      "id": 87,
+      "stage": "dm",
+      "name": "Basement B1 Cell Hallway",
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm00:1",
+          "targetRoomId": 86,
+          "targetEntry": 1,
+          "offsets": [
+            "0x179"
+          ],
+          "opcode": "door",
+          "doorModel": 34,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x0a",
+          "requires2": [
+            "flag(DM_POWER_RESTORED)"
+          ],
+          "notes": "Electronic doors unlocked by restoring backup power in dm02 (flag 0x0a)"
+        },
+        {
+          "id": 1,
+          "target": "dm02:0",
+          "targetRoomId": 88,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1b3"
+          ],
+          "opcode": "door",
+          "doorModel": 119,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x0a",
+          "requires2": [
+            "flag(DM_POWER_RESTORED)"
+          ],
+          "notes": "Electronic doors unlocked by restoring backup power in dm02 (flag 0x0a)"
+        }
+      ]
+    },
+    "dm02": {
+      "id": 88,
+      "stage": "dm",
+      "name": "Basement B1 Power Supply Room",
+      "variants": [
+        "dm0c"
+      ],
+      "floors": [
+        8
+      ],
+      "entryCount": 3,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm01:1",
+          "targetRoomId": 87,
+          "targetEntry": 1,
+          "offsets": [
+            "0x199"
+          ],
+          "opcode": "door",
+          "doorModel": 119,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x0a",
+          "requires2": [
+            "flag(DM_POWER_RESTORED)"
+          ],
+          "notes": "Electronic doors unlocked by restoring backup power in dm02 (flag 0x0a)"
+        }
+      ]
+    },
+    "dm03": {
+      "id": 89,
+      "stage": "dm",
+      "name": "Basement B1 Observation Room",
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "basement",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm00:2",
+          "targetRoomId": 86,
+          "targetEntry": 2,
+          "offsets": [
+            "0x151"
+          ],
+          "opcode": "door",
+          "doorModel": 32,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "dm0b:0",
+          "targetRoomId": 97,
+          "targetEntry": 0,
+          "offsets": [
+            "0x15c"
+          ],
+          "opcode": "door",
+          "doorModel": 33,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "dm04": {
+      "id": 90,
+      "stage": "dm",
+      "name": "Basement B2 Six-Animal Statue Hall",
+      "floors": [
+        7
+      ],
+      "entryCount": 5,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh06:0",
+          "targetRoomId": 42,
+          "targetEntry": 0,
+          "offsets": [
+            "0x241"
+          ],
+          "opcode": "door",
+          "doorModel": 27,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "dm06:0",
+          "targetRoomId": 92,
+          "targetEntry": 0,
+          "offsets": [
+            "0x24c"
+          ],
+          "opcode": "door",
+          "doorModel": 35,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "dm07:0",
+          "targetRoomId": 93,
+          "targetEntry": 0,
+          "offsets": [
+            "0x257"
+          ],
+          "opcode": "door",
+          "doorModel": 37,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 3,
+          "target": "dm09:0",
+          "targetRoomId": 95,
+          "targetEntry": 0,
+          "offsets": [
+            "0x262"
+          ],
+          "opcode": "door",
+          "doorModel": 120,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        },
+        {
+          "id": 4,
+          "target": "dm05:0",
+          "targetRoomId": 91,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2a3"
+          ],
+          "opcode": "door",
+          "doorModel": 37,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 4
+        }
+      ]
+    },
+    "dm05": {
+      "id": 91,
+      "stage": "dm",
+      "name": "Basement B2 Centurion Pit Save Room",
+      "floors": [
+        7
+      ],
+      "entryCount": 2,
+      "tags": [
+        "basement",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm04:4",
+          "targetRoomId": 90,
+          "targetEntry": 4,
+          "offsets": [
+            "0x181"
+          ],
+          "opcode": "door",
+          "doorModel": 37,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "dm06": {
+      "id": 92,
+      "stage": "dm",
+      "name": "Basement B2 Guard Quarters",
+      "floors": [
+        7
+      ],
+      "entryCount": 1,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm04:1",
+          "targetRoomId": 90,
+          "targetEntry": 1,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 35,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "dm07": {
+      "id": 93,
+      "stage": "dm",
+      "name": "Basement B2 Dormitory",
+      "floors": [
+        7
+      ],
+      "entryCount": 1,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm04:2",
+          "targetRoomId": 90,
+          "targetEntry": 2,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 37,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "dm08": {
+      "id": 94,
+      "stage": "dm",
+      "name": "Basement B3 Drainage Passage",
+      "floors": [
+        6
+      ],
+      "entryCount": 1,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm09:2",
+          "targetRoomId": 95,
+          "targetEntry": 2,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 36,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "dm09": {
+      "id": 95,
+      "stage": "dm",
+      "name": "Basement B3 Main Corridor",
+      "floors": [
+        6
+      ],
+      "entryCount": 3,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm04:3",
+          "targetRoomId": 90,
+          "targetEntry": 3,
+          "offsets": [
+            "0x141"
+          ],
+          "opcode": "door",
+          "doorModel": 120,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "dm0a:0",
+          "targetRoomId": 96,
+          "targetEntry": 0,
+          "offsets": [
+            "0x177"
+          ],
+          "opcode": "door",
+          "doorModel": 82,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "dm08:0",
+          "targetRoomId": 94,
+          "targetEntry": 0,
+          "offsets": [
+            "0x182"
+          ],
+          "opcode": "door",
+          "doorModel": 36,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "dm0a": {
+      "id": 96,
+      "stage": "dm",
+      "name": "Basement B3 Control / Locker Room",
+      "floors": [
+        6
+      ],
+      "entryCount": 3,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm09:1",
+          "targetRoomId": 95,
+          "targetEntry": 1,
+          "offsets": [
+            "0x23f"
+          ],
+          "opcode": "door",
+          "doorModel": 82,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "dm0b": {
+      "id": 97,
+      "stage": "dm",
+      "name": "Basement B1 Air Vent Room",
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "basement"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "dm03:1",
+          "targetRoomId": 89,
+          "targetEntry": 1,
+          "offsets": [
+            "0x161"
+          ],
+          "opcode": "door",
+          "doorModel": 33,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "dm02:1",
+          "targetRoomId": 88,
+          "targetEntry": 1,
+          "offsets": [
+            "0x23b"
+          ],
+          "opcode": "door",
+          "doorModel": 0,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "oneway",
+          "requires2": [
+            "character(rebecca)",
+            "character(billy)"
+          ],
+          "notes": "High air vent; Billy boosts Rebecca into dm02 (TraceOff, Rebecca-only solo drop into power room)"
+        }
+      ]
+    },
+    "ch00": {
+      "id": 99,
+      "stage": "ch",
+      "name": "Church 1F Courtyard & Elevator Gate",
+      "variants": [
+        "ch10"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 5,
+      "tags": [
+        "church"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh07:1",
+          "targetRoomId": 43,
+          "targetEntry": 1,
+          "offsets": [
+            "0x12d"
+          ],
+          "opcode": "door",
+          "doorModel": 104,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch01:0",
+          "targetRoomId": 100,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1cc"
+          ],
+          "opcode": "door",
+          "doorModel": 83,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x15",
+          "requires2": [
+            "character(rebecca)",
+            "character(billy)"
+          ],
+          "notes": "Church door requires one character holding floor pressure switch in ch00 (flag 0x15, TraceOff)"
+        },
+        {
+          "id": 2,
+          "target": "ch20:0",
+          "targetRoomId": 131,
+          "targetEntry": 0,
+          "offsets": [
+            "0x224",
+            "0x253"
+          ],
+          "opcode": "door",
+          "doorModel": 115,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0xd4",
+          "requires2": [
+            "flag(CH_ELEVATOR_POWER)"
+          ],
+          "notes": "Laboratory elevator; requires flipping circuit breaker in ch00 (flag 0xd4)"
+        },
+        {
+          "id": 3,
+          "target": "ch02:0",
+          "targetRoomId": 101,
+          "targetEntry": 0,
+          "offsets": [
+            "0x28e"
+          ],
+          "opcode": "door",
+          "doorModel": 90,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        },
+        {
+          "id": 6,
+          "target": "ch00:4",
+          "targetRoomId": 99,
+          "targetEntry": 4,
+          "offsets": [
+            "0x413"
+          ],
+          "opcode": "door",
+          "doorModel": 38,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 6,
+          "kind": "unlock",
+          "lockFlag": "0xd3",
+          "ignoreInGraph": true,
+          "notes": "Interior side gate inside ch00; locked from front side, unlocked from ladder/courtyard side (flag 0xd3)"
+        }
+      ]
+    },
+    "ch01": {
+      "id": 100,
+      "stage": "ch",
+      "name": "Church 1F Main Hall",
+      "variants": [
+        "ch11",
+        "ch1f"
+      ],
+      "floors": [
+        9
+      ],
+      "entryCount": 4,
+      "tags": [
+        "church"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch00:1",
+          "targetRoomId": 99,
+          "targetEntry": 1,
+          "offsets": [
+            "0xbc"
+          ],
+          "opcode": "door",
+          "doorModel": 83,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch0f:0",
+          "targetRoomId": 114,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1f8"
+          ],
+          "opcode": "door",
+          "doorModel": 49,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 2,
+          "target": "ch02:1",
+          "targetRoomId": 101,
+          "targetEntry": 1,
+          "offsets": [
+            "0x11f"
+          ],
+          "opcode": "door",
+          "doorModel": 111,
+          "doorDir": 0,
+          "triggerType": 30,
+          "triggerZone": 0,
+          "kind": "oneway",
+          "lockKey": 104,
+          "requires2": [
+            "item(104)"
+          ],
+          "notes": "Hookshot (104) up through ceiling hole to Church roof (condType 30, TraceOff)"
+        }
+      ]
+    },
+    "ch02": {
+      "id": 101,
+      "stage": "ch",
+      "name": "Church 2F Roof Balcony",
+      "floors": [
+        10
+      ],
+      "entryCount": 2,
+      "tags": [
+        "church"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch00:3",
+          "targetRoomId": 99,
+          "targetEntry": 3,
+          "offsets": [
+            "0x70"
+          ],
+          "opcode": "door",
+          "doorModel": 90,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "ch03": {
+      "id": 102,
+      "stage": "ch",
+      "name": "Laboratory B2 Cable Car Platform",
+      "variants": [
+        "ch13",
+        "ch14",
+        "ch15"
+      ],
+      "floors": [
+        7
+      ],
+      "entryCount": 6,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:3",
+          "targetRoomId": 103,
+          "targetEntry": 3,
+          "offsets": [
+            "0xa8"
+          ],
+          "opcode": "door",
+          "doorModel": 85,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch0c:0",
+          "targetRoomId": 111,
+          "targetEntry": 0,
+          "offsets": [
+            "0x141"
+          ],
+          "opcode": "door",
+          "doorModel": 112,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x17",
+          "requires2": [
+            "item(92)",
+            "item(93)"
+          ],
+          "notes": "Cable Car boarding; requires Input Reg. Coil (92) and Output Reg. Coil (93) placed in ch05 (flags 0x17/0xd8) and partner present"
+        },
+        {
+          "id": 2,
+          "target": "ch05:1",
+          "targetRoomId": 104,
+          "targetEntry": 1,
+          "offsets": [
+            "0x30e"
+          ],
+          "opcode": "door",
+          "doorModel": 110,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        },
+        {
+          "id": 3,
+          "target": "ch05:2",
+          "targetRoomId": 104,
+          "targetEntry": 2,
+          "offsets": [
+            "0x2f5"
+          ],
+          "opcode": "door",
+          "doorModel": 111,
+          "doorDir": 0,
+          "triggerType": 30,
+          "triggerZone": 2,
+          "kind": "oneway",
+          "lockKey": 104,
+          "requires2": [
+            "item(104)"
+          ],
+          "notes": "Hookshot (104) up through ceiling hole to Machine Room (condType 30, TraceOff)"
+        }
+      ]
+    },
+    "ch04": {
+      "id": 103,
+      "stage": "ch",
+      "name": "Laboratory B1/B2 Central Hall",
+      "floors": [
+        7,
+        8
+      ],
+      "entryCount": 8,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch20:0",
+          "targetRoomId": 131,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1c2",
+            "0x1df"
+          ],
+          "opcode": "door",
+          "doorModel": 115,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch0d:0",
+          "targetRoomId": 112,
+          "targetEntry": 0,
+          "offsets": [
+            "0x20c"
+          ],
+          "opcode": "door",
+          "doorModel": 42,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "ch0e:0",
+          "targetRoomId": 113,
+          "targetEntry": 0,
+          "offsets": [
+            "0x224"
+          ],
+          "opcode": "door",
+          "doorModel": 45,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x11",
+          "lockKey": 71,
+          "requires2": [
+            "item(71)"
+          ],
+          "notes": "Marcus bust door; unlocked with Bl. Leech Charm (71) (flag 0x11)"
+        },
+        {
+          "id": 3,
+          "target": "ch03:0",
+          "targetRoomId": 102,
+          "targetEntry": 0,
+          "offsets": [
+            "0x26e"
+          ],
+          "opcode": "door",
+          "doorModel": 85,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3,
+          "kind": "locked",
+          "lockFlag": "0x12",
+          "lockKey": 118,
+          "requires2": [
+            "item(118)"
+          ],
+          "notes": "Combination lock; requires Dial (118) placed in ch04 + passcode (flags 0xdc/0x12)"
+        },
+        {
+          "id": 4,
+          "target": "ch0b:0",
+          "targetRoomId": 110,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2a3"
+          ],
+          "opcode": "door",
+          "doorModel": 48,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 4
+        },
+        {
+          "id": 5,
+          "target": "ch06:0",
+          "targetRoomId": 105,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2b3"
+          ],
+          "opcode": "door",
+          "doorModel": 48,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 5
+        },
+        {
+          "id": 6,
+          "target": "ch05:0",
+          "targetRoomId": 104,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2c3"
+          ],
+          "opcode": "door",
+          "doorModel": 43,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 6
+        },
+        {
+          "id": 7,
+          "target": "ch0a:0",
+          "targetRoomId": 109,
+          "targetEntry": 0,
+          "offsets": [
+            "0x2db"
+          ],
+          "opcode": "door",
+          "doorModel": 44,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 7,
+          "kind": "locked",
+          "lockFlag": "0x13",
+          "lockKey": 66,
+          "requires2": [
+            "item(66)"
+          ],
+          "notes": "Breeding Room; unlocked with Breeding Rm. Key (66) (flag 0x13)"
+        }
+      ]
+    },
+    "ch05": {
+      "id": 104,
+      "stage": "ch",
+      "name": "Laboratory B1 Machine Room",
+      "variants": [
+        "ch17",
+        "ch18",
+        "ch19"
+      ],
+      "floors": [
+        8
+      ],
+      "entryCount": 4,
+      "tags": [
+        "lab",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:6",
+          "targetRoomId": 103,
+          "targetEntry": 6,
+          "offsets": [
+            "0x16d"
+          ],
+          "opcode": "door",
+          "doorModel": 43,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch03:2",
+          "targetRoomId": 102,
+          "targetEntry": 2,
+          "offsets": [
+            "0x185"
+          ],
+          "opcode": "door",
+          "doorModel": 110,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "ch05:3",
+          "targetRoomId": 104,
+          "targetEntry": 3,
+          "offsets": [
+            "0x28a"
+          ],
+          "opcode": "door",
+          "doorModel": 39,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "unlock",
+          "lockFlag": "0xde",
+          "ignoreInGraph": true,
+          "notes": "Interior gate inside ch05 Machine Room; unlocked from upper side (flag 0xde)"
+        }
+      ]
+    },
+    "ch06": {
+      "id": 105,
+      "stage": "ch",
+      "name": "Laboratory B1 Gas Chamber Lab",
+      "floors": [
+        8
+      ],
+      "entryCount": 3,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:5",
+          "targetRoomId": 103,
+          "targetEntry": 5,
+          "offsets": [
+            "0x11d"
+          ],
+          "opcode": "door",
+          "doorModel": 48,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch08:0",
+          "targetRoomId": 107,
+          "targetEntry": 0,
+          "offsets": [
+            "0x12d"
+          ],
+          "opcode": "door",
+          "doorModel": 84,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 5,
+          "target": "ch06:2",
+          "targetRoomId": 105,
+          "targetEntry": 2,
+          "offsets": [
+            "0x5fd"
+          ],
+          "opcode": "door",
+          "doorModel": 40,
+          "doorDir": 0,
+          "triggerType": 2,
+          "triggerZone": 5,
+          "kind": "locked",
+          "lockFlag": "0xdd",
+          "lockKey": 96,
+          "requires2": [
+            "item(96)"
+          ],
+          "ignoreInGraph": true,
+          "notes": "Interior gas-chamber door inside ch06; unlocked with Sterilizing Agent (96) (flag 0xdd)"
+        }
+      ]
+    },
+    "ch07": {
+      "id": 106,
+      "stage": "ch",
+      "name": "Laboratory B2 Office",
+      "floors": [
+        7
+      ],
+      "entryCount": 1,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch0e:1",
+          "targetRoomId": 113,
+          "targetEntry": 1,
+          "offsets": [
+            "0xa8"
+          ],
+          "opcode": "door",
+          "doorModel": 46,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "ch08": {
+      "id": 107,
+      "stage": "ch",
+      "name": "Laboratory B1 Operating Room",
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch06:1",
+          "targetRoomId": 105,
+          "targetEntry": 1,
+          "offsets": [
+            "0xe8"
+          ],
+          "opcode": "door",
+          "doorModel": 84,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch09:0",
+          "targetRoomId": 108,
+          "targetEntry": 0,
+          "offsets": [
+            "0xfb"
+          ],
+          "opcode": "door",
+          "doorModel": 47,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x14",
+          "lockKey": 72,
+          "requires2": [
+            "item(72)"
+          ],
+          "notes": "Marcus bust door; unlocked with Gr. Leech Charm (72) (flag 0x14)"
+        }
+      ]
+    },
+    "ch09": {
+      "id": 108,
+      "stage": "ch",
+      "name": "Laboratory B1 Morgue / Gas Generator",
+      "floors": [
+        8
+      ],
+      "entryCount": 1,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch08:1",
+          "targetRoomId": 107,
+          "targetEntry": 1,
+          "offsets": [
+            "0x78"
+          ],
+          "opcode": "door",
+          "doorModel": 47,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "ch0a": {
+      "id": 109,
+      "stage": "ch",
+      "name": "Laboratory B1 Breeding Room",
+      "floors": [
+        8
+      ],
+      "entryCount": 1,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:7",
+          "targetRoomId": 103,
+          "targetEntry": 7,
+          "offsets": [
+            "0xcd"
+          ],
+          "opcode": "door",
+          "doorModel": 44,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "ch0b": {
+      "id": 110,
+      "stage": "ch",
+      "name": "Laboratory B1 Leech Capsule Room",
+      "variants": [
+        "ch1b"
+      ],
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:4",
+          "targetRoomId": 103,
+          "targetEntry": 4,
+          "offsets": [
+            "0xf8"
+          ],
+          "opcode": "door",
+          "doorModel": 48,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "ch0c": {
+      "id": 111,
+      "stage": "ch",
+      "name": "Cable Car Interior",
+      "variants": [
+        "ch1c",
+        "ch1d"
+      ],
+      "floors": [
+        7
+      ],
+      "entryCount": 1,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch03:1",
+          "targetRoomId": 102,
+          "targetEntry": 1,
+          "offsets": [
+            "0x60"
+          ],
+          "opcode": "door",
+          "doorModel": 112,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0xea",
+          "notes": "Cable Car exit switches from ch03 (flag 0xea == 0) to bt00 (flag 0xea == 1) after riding cable car"
+        },
+        {
+          "id": 1,
+          "target": "bt00:0",
+          "targetRoomId": 132,
+          "targetEntry": 0,
+          "offsets": [
+            "0x6d"
+          ],
+          "opcode": "door",
+          "doorModel": 112,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0xea",
+          "notes": "Cable Car exit switches from ch03 (flag 0xea == 0) to bt00 (flag 0xea == 1) after riding cable car"
+        }
+      ]
+    },
+    "ch0d": {
+      "id": 112,
+      "stage": "ch",
+      "name": "Laboratory B2 Library",
+      "floors": [
+        7
+      ],
+      "entryCount": 2,
+      "tags": [
+        "lab",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:1",
+          "targetRoomId": 103,
+          "targetEntry": 1,
+          "offsets": [
+            "0xd8"
+          ],
+          "opcode": "door",
+          "doorModel": 42,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 5,
+          "target": "ch0b:1",
+          "targetRoomId": 110,
+          "targetEntry": 1,
+          "offsets": [
+            "0xe9"
+          ],
+          "opcode": "door",
+          "doorModel": 111,
+          "doorDir": 0,
+          "triggerType": 30,
+          "triggerZone": 5,
+          "kind": "oneway",
+          "lockKey": 104,
+          "requires2": [
+            "item(104)"
+          ],
+          "notes": "Hookshot (104) up through Library ceiling hole to Leech Capsule Room (condType 30, TraceOff)"
+        }
+      ]
+    },
+    "ch0e": {
+      "id": 113,
+      "stage": "ch",
+      "name": "Laboratory B2 Fireplace Study",
+      "floors": [
+        7
+      ],
+      "entryCount": 4,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:2",
+          "targetRoomId": 103,
+          "targetEntry": 2,
+          "offsets": [
+            "0xa8"
+          ],
+          "opcode": "door",
+          "doorModel": 45,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "ch07:0",
+          "targetRoomId": 106,
+          "targetEntry": 0,
+          "offsets": [
+            "0xb3"
+          ],
+          "opcode": "door",
+          "doorModel": 46,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "ch0f": {
+      "id": 114,
+      "stage": "ch",
+      "name": "Church 1F Save Room",
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "church",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch01:1",
+          "targetRoomId": 100,
+          "targetEntry": 1,
+          "offsets": [
+            "0x97"
+          ],
+          "opcode": "door",
+          "doorModel": 49,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "ch20": {
+      "id": 131,
+      "stage": "ch",
+      "name": "Laboratory Elevator",
+      "floors": [
+        9
+      ],
+      "entryCount": 1,
+      "tags": [
+        "lab"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch04:0",
+          "targetRoomId": 103,
+          "targetEntry": 0,
+          "offsets": [
+            "0xa8"
+          ],
+          "opcode": "door",
+          "doorModel": 115,
+          "doorDir": 1,
+          "triggerType": 6,
+          "triggerZone": 0,
+          "lockFlag": "0xed",
+          "notes": "Laboratory Elevator auto-exits to ch04 (flag 0xed == 0) or ch00 (flag 0xed == 1)"
+        },
+        {
+          "id": 1,
+          "target": "ch00:2",
+          "targetRoomId": 99,
+          "targetEntry": 2,
+          "offsets": [
+            "0xf8"
+          ],
+          "opcode": "door",
+          "doorModel": 115,
+          "doorDir": 0,
+          "triggerType": 6,
+          "triggerZone": 0,
+          "lockFlag": "0xed",
+          "notes": "Laboratory Elevator auto-exits to ch04 (flag 0xed == 0) or ch00 (flag 0xed == 1)"
+        }
+      ]
+    },
+    "bt00": {
+      "id": 132,
+      "stage": "bt",
+      "name": "Factory B1 Cable Car Platform",
+      "variants": [
+        "bt05"
+      ],
+      "floors": [
+        8,
+        9
+      ],
+      "entryCount": 3,
+      "tags": [
+        "factory"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "ch0c:0",
+          "targetRoomId": 111,
+          "targetEntry": 0,
+          "offsets": [
+            "0x80"
+          ],
+          "opcode": "door",
+          "doorModel": 112,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "bt01:0",
+          "targetRoomId": 133,
+          "targetEntry": 0,
+          "offsets": [
+            "0xa5"
+          ],
+          "opcode": "door",
+          "doorModel": 53,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "blocked",
+          "lockFlag": "0x27",
+          "notes": "Locked from the other side (unlocked from bt01 -> bt00)"
+        },
+        {
+          "id": 2,
+          "target": "bt02:0",
+          "targetRoomId": 134,
+          "targetEntry": 0,
+          "offsets": [
+            "0xd7"
+          ],
+          "opcode": "door",
+          "doorModel": 50,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "bt01": {
+      "id": 133,
+      "stage": "bt",
+      "name": "Factory B1 Storage Corridor",
+      "floors": [
+        8
+      ],
+      "entryCount": 2,
+      "tags": [
+        "factory"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "bt00:1",
+          "targetRoomId": 132,
+          "targetEntry": 1,
+          "offsets": [
+            "0x70"
+          ],
+          "opcode": "door",
+          "doorModel": 53,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "unlock",
+          "lockFlag": "0x27",
+          "notes": "Unlocks bt00 <-> bt01 door (sets flag 0x27)"
+        },
+        {
+          "id": 1,
+          "target": "pl19:0",
+          "targetRoomId": 166,
+          "targetEntry": 0,
+          "offsets": [
+            "0xaf"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "locked",
+          "lockFlag": "0x10a",
+          "notes": "4-floor Factory/Plant elevator (Level 2); requires elevator at Lv2 (flag 0x10a)"
+        }
+      ]
+    },
+    "bt02": {
+      "id": 134,
+      "stage": "bt",
+      "name": "Factory B1/B4 Turntable Arena",
+      "variants": [
+        "bt06",
+        "bt07",
+        "bt08"
+      ],
+      "floors": [
+        5,
+        8,
+        9
+      ],
+      "entryCount": 7,
+      "tags": [
+        "factory"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "bt00:2",
+          "targetRoomId": 132,
+          "targetEntry": 2,
+          "offsets": [
+            "0x1cd"
+          ],
+          "opcode": "door",
+          "doorModel": 50,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "bt04:0",
+          "targetRoomId": 136,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1dd"
+          ],
+          "opcode": "door",
+          "doorModel": 52,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "bt03:0",
+          "targetRoomId": 135,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1ed"
+          ],
+          "opcode": "door",
+          "doorModel": 50,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        },
+        {
+          "id": 3,
+          "target": "pl19:0",
+          "targetRoomId": 166,
+          "targetEntry": 0,
+          "offsets": [
+            "0x21a"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3,
+          "kind": "locked",
+          "lockFlag": "0x19c",
+          "lockKey": 67,
+          "requires2": [
+            "item(67)",
+            "item(111)"
+          ],
+          "notes": "4-floor elevator (Level 3); requires Up Key (111 / unexamined 73) in bt04 (flag 0xf2) to raise turntable + Elevator Key (67) in bt02 (flag 0x19c)"
+        }
+      ]
+    },
+    "bt03": {
+      "id": 135,
+      "stage": "bt",
+      "name": "Factory B1 Bio-Organic Capsule Lab",
+      "floors": [
+        8
+      ],
+      "entryCount": 1,
+      "tags": [
+        "factory"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "bt02:2",
+          "targetRoomId": 134,
+          "targetEntry": 2,
+          "offsets": [
+            "0x78"
+          ],
+          "opcode": "door",
+          "doorModel": 50,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "bt04": {
+      "id": 136,
+      "stage": "bt",
+      "name": "Factory 1F Panel / Control Room",
+      "floors": [
+        9,
+        255
+      ],
+      "entryCount": 1,
+      "tags": [
+        "factory",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "bt02:1",
+          "targetRoomId": 134,
+          "targetEntry": 1,
+          "offsets": [
+            "0xf8"
+          ],
+          "opcode": "door",
+          "doorModel": 52,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "pl00": {
+      "id": 141,
+      "stage": "pl",
+      "name": "Treatment Plant B5 Elevator Landing",
+      "floors": [
+        4
+      ],
+      "entryCount": 3,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl19:0",
+          "targetRoomId": 166,
+          "targetEntry": 0,
+          "offsets": [
+            "0xb1"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "locked",
+          "lockFlag": "0x10c",
+          "notes": "4-floor Factory/Plant elevator (Level 4); requires elevator at Lv4 (flag 0x10c)"
+        },
+        {
+          "id": 1,
+          "target": "pl01:0",
+          "targetRoomId": 142,
+          "targetEntry": 0,
+          "offsets": [
+            "0xe1"
+          ],
+          "opcode": "door",
+          "doorModel": 86,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl01": {
+      "id": 142,
+      "stage": "pl",
+      "name": "Treatment Plant B5/B6 Control Room",
+      "variants": [
+        "pl1a"
+      ],
+      "floors": [
+        3,
+        4
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl00:1",
+          "targetRoomId": 141,
+          "targetEntry": 1,
+          "offsets": [
+            "0x17e"
+          ],
+          "opcode": "door",
+          "doorModel": 86,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl04:0",
+          "targetRoomId": 145,
+          "targetEntry": 0,
+          "offsets": [
+            "0x18e"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl02": {
+      "id": 143,
+      "stage": "pl",
+      "name": "Treatment Plant B5 Upper Valve Walkway",
+      "floors": [
+        4
+      ],
+      "entryCount": 1,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl03:0",
+          "targetRoomId": 144,
+          "targetEntry": 0,
+          "offsets": [
+            "0xb1"
+          ],
+          "opcode": "door",
+          "doorModel": 91,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "pl03": {
+      "id": 144,
+      "stage": "pl",
+      "name": "Treatment Plant B6 Lower Valve Room",
+      "floors": [
+        3
+      ],
+      "entryCount": 3,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl02:0",
+          "targetRoomId": 143,
+          "targetEntry": 0,
+          "offsets": [
+            "0xe1"
+          ],
+          "opcode": "door",
+          "doorModel": 91,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl04:2",
+          "targetRoomId": 145,
+          "targetEntry": 2,
+          "offsets": [
+            "0x106"
+          ],
+          "opcode": "door",
+          "doorModel": 113,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "blocked",
+          "lockFlag": "0x28",
+          "requires2": [
+            "item(87)"
+          ],
+          "notes": "Sealed from pl04 side; unlocked by using Handle (87) on pl04 -> pl03 (flag 0x28)"
+        },
+        {
+          "id": 2,
+          "target": "pl06:0",
+          "targetRoomId": 147,
+          "targetEntry": 0,
+          "offsets": [
+            "0x136"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "pl04": {
+      "id": 145,
+      "stage": "pl",
+      "name": "Treatment Plant B6 Central Corridor",
+      "floors": [
+        3
+      ],
+      "entryCount": 3,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl01:1",
+          "targetRoomId": 142,
+          "targetEntry": 1,
+          "offsets": [
+            "0xe9"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl05:0",
+          "targetRoomId": 146,
+          "targetEntry": 0,
+          "offsets": [
+            "0xf4"
+          ],
+          "opcode": "door",
+          "doorModel": 57,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "pl03:1",
+          "targetRoomId": 144,
+          "targetEntry": 1,
+          "offsets": [
+            "0x114"
+          ],
+          "opcode": "door",
+          "doorModel": 113,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x28",
+          "lockKey": 87,
+          "requires2": [
+            "item(87)"
+          ],
+          "notes": "Missing door handle; unlocked with Handle (87) in pl04 (flag 0x28)"
+        }
+      ]
+    },
+    "pl05": {
+      "id": 146,
+      "stage": "pl",
+      "name": "Treatment Plant B6 Recreation / Pinball Room",
+      "floors": [
+        3
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl04:1",
+          "targetRoomId": 145,
+          "targetEntry": 1,
+          "offsets": [
+            "0xc9"
+          ],
+          "opcode": "door",
+          "doorModel": 57,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl0c:0",
+          "targetRoomId": 153,
+          "targetEntry": 0,
+          "offsets": [
+            "0xd4"
+          ],
+          "opcode": "door",
+          "doorModel": 97,
+          "doorDir": 1,
+          "triggerType": 4,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl06": {
+      "id": 147,
+      "stage": "pl",
+      "name": "Treatment Plant B6 Auto-Lock Passage",
+      "floors": [
+        3
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl03:2",
+          "targetRoomId": 144,
+          "targetEntry": 2,
+          "offsets": [
+            "0xa9"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl07:1",
+          "targetRoomId": 148,
+          "targetEntry": 1,
+          "offsets": [
+            "0xb4"
+          ],
+          "opcode": "door",
+          "doorModel": 57,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl07": {
+      "id": 148,
+      "stage": "pl",
+      "name": "Treatment Plant B6 Lodgings",
+      "floors": [
+        3
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl09:0",
+          "targetRoomId": 150,
+          "targetEntry": 0,
+          "offsets": [
+            "0x114"
+          ],
+          "opcode": "door",
+          "doorModel": 64,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 1,
+          "target": "pl06:1",
+          "targetRoomId": 147,
+          "targetEntry": 1,
+          "offsets": [
+            "0x109"
+          ],
+          "opcode": "door",
+          "doorModel": 57,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "pl09": {
+      "id": 150,
+      "stage": "pl",
+      "name": "Treatment Plant B6 Sewage Corridor",
+      "floors": [
+        3
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl07:0",
+          "targetRoomId": 148,
+          "targetEntry": 0,
+          "offsets": [
+            "0xb9"
+          ],
+          "opcode": "door",
+          "doorModel": 64,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl0a:0",
+          "targetRoomId": 151,
+          "targetEntry": 0,
+          "offsets": [
+            "0xc4"
+          ],
+          "opcode": "door",
+          "doorModel": 59,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl0a": {
+      "id": 151,
+      "stage": "pl",
+      "name": "Treatment Plant B7 Stairwell",
+      "floors": [
+        2
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl09:1",
+          "targetRoomId": 150,
+          "targetEntry": 1,
+          "offsets": [
+            "0x99"
+          ],
+          "opcode": "door",
+          "doorModel": 59,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl0b:0",
+          "targetRoomId": 152,
+          "targetEntry": 0,
+          "offsets": [
+            "0xa4"
+          ],
+          "opcode": "door",
+          "doorModel": 63,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl0b": {
+      "id": 152,
+      "stage": "pl",
+      "name": "Treatment Plant B7 Upper Gondola Terminal",
+      "floors": [
+        2
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl0a:1",
+          "targetRoomId": 151,
+          "targetEntry": 1,
+          "offsets": [
+            "0x129"
+          ],
+          "opcode": "door",
+          "doorModel": 63,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl13:2",
+          "targetRoomId": 160,
+          "targetEntry": 2,
+          "offsets": [
+            "0x19e"
+          ],
+          "opcode": "door",
+          "doorModel": 106,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "pl11:0",
+          "targetRoomId": 158,
+          "targetEntry": 0,
+          "offsets": [
+            "0x575",
+            "0x5df"
+          ],
+          "opcode": "door",
+          "doorModel": 0,
+          "doorDir": 0,
+          "triggerType": 2,
+          "triggerZone": 2,
+          "kind": "oneway",
+          "lockFlag": "0xfd",
+          "lockKey": 97,
+          "requires2": [
+            "item(97)",
+            "character(rebecca)"
+          ],
+          "notes": "Small gondola; requires Motherboard (97) in pl0b (flags 0xfc/0xfd); Rebecca-only ride (PlayerCheck, TraceOff)"
+        }
+      ]
+    },
+    "pl0c": {
+      "id": 153,
+      "stage": "pl",
+      "name": "Treatment Plant B7 Forklift Room",
+      "floors": [
+        2
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl05:1",
+          "targetRoomId": 146,
+          "targetEntry": 1,
+          "offsets": [
+            "0x109"
+          ],
+          "opcode": "door",
+          "doorModel": 97,
+          "doorDir": 0,
+          "triggerType": 4,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl0d:0",
+          "targetRoomId": 154,
+          "targetEntry": 0,
+          "offsets": [
+            "0x114"
+          ],
+          "opcode": "door",
+          "doorModel": 52,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl0d": {
+      "id": 154,
+      "stage": "pl",
+      "name": "Treatment Plant B7 Water Tank Control",
+      "variants": [
+        "pl1b"
+      ],
+      "floors": [
+        2
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl0c:1",
+          "targetRoomId": 153,
+          "targetEntry": 1,
+          "offsets": [
+            "0x186"
+          ],
+          "opcode": "door",
+          "doorModel": 52,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl0e:0",
+          "targetRoomId": 155,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1d8"
+          ],
+          "opcode": "door",
+          "doorModel": 59,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl0e": {
+      "id": 155,
+      "stage": "pl",
+      "name": "Treatment Plant B7 Connecting Corridor",
+      "floors": [
+        2
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl0d:1",
+          "targetRoomId": 154,
+          "targetEntry": 1,
+          "offsets": [
+            "0xa9"
+          ],
+          "opcode": "door",
+          "doorModel": 59,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl0f:0",
+          "targetRoomId": 156,
+          "targetEntry": 0,
+          "offsets": [
+            "0xb4"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    },
+    "pl0f": {
+      "id": 156,
+      "stage": "pl",
+      "name": "Treatment Plant B8 Bone Pile Hall",
+      "floors": [
+        1
+      ],
+      "entryCount": 4,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl0e:1",
+          "targetRoomId": 155,
+          "targetEntry": 1,
+          "offsets": [
+            "0xbe"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl10:0",
+          "targetRoomId": 157,
+          "targetEntry": 0,
+          "offsets": [
+            "0xe0"
+          ],
+          "opcode": "door",
+          "doorModel": 58,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "blocked",
+          "lockFlag": "0x197",
+          "notes": "Locked from the other side (unlocked from pl10 -> pl0f)"
+        }
+      ]
+    },
+    "pl10": {
+      "id": 157,
+      "stage": "pl",
+      "name": "Treatment Plant B8 Larva Specimen Lab",
+      "floors": [
+        1
+      ],
+      "entryCount": 3,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl0f:1",
+          "targetRoomId": 156,
+          "targetEntry": 1,
+          "offsets": [
+            "0x105"
+          ],
+          "opcode": "door",
+          "doorModel": 58,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "unlock",
+          "lockFlag": "0x197",
+          "notes": "Unlocks pl0f <-> pl10 door (sets flag 0x197)"
+        },
+        {
+          "id": 1,
+          "target": "pl14:0",
+          "targetRoomId": 161,
+          "targetEntry": 0,
+          "offsets": [
+            "0x12d"
+          ],
+          "opcode": "door",
+          "doorModel": 98,
+          "doorDir": 1,
+          "triggerType": 4,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "pl11:0",
+          "targetRoomId": 158,
+          "targetEntry": 0,
+          "offsets": [
+            "0x138"
+          ],
+          "opcode": "door",
+          "doorModel": 107,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "pl11": {
+      "id": 158,
+      "stage": "pl",
+      "name": "Treatment Plant B8 Lower Gondola Terminal",
+      "variants": [
+        "pl1d"
+      ],
+      "floors": [
+        1
+      ],
+      "entryCount": 1,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl10:2",
+          "targetRoomId": 157,
+          "targetEntry": 2,
+          "offsets": [
+            "0x139"
+          ],
+          "opcode": "door",
+          "doorModel": 107,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "pl12": {
+      "id": 159,
+      "stage": "pl",
+      "name": "Treatment Plant B8 Circuit Breaker Room",
+      "floors": [
+        1
+      ],
+      "entryCount": 1,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl13:1",
+          "targetRoomId": 160,
+          "targetEntry": 1,
+          "offsets": [
+            "0xb1"
+          ],
+          "opcode": "door",
+          "doorModel": 92,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        }
+      ]
+    },
+    "pl13": {
+      "id": 160,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Water Treatment Arena",
+      "floors": [
+        0
+      ],
+      "entryCount": 6,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl16:0",
+          "targetRoomId": 163,
+          "targetEntry": 0,
+          "offsets": [
+            "0x159"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl12:0",
+          "targetRoomId": 159,
+          "targetEntry": 0,
+          "offsets": [
+            "0x174"
+          ],
+          "opcode": "door",
+          "doorModel": 92,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x29",
+          "requires2": [
+            "flag(PL13_LADDER)"
+          ],
+          "notes": "Ladder lowered by button in pl13 after Proto Tyrant 2 / power event (flag 0x29)"
+        },
+        {
+          "id": 2,
+          "target": "pl0b:1",
+          "targetRoomId": 152,
+          "targetEntry": 1,
+          "offsets": [
+            "0x211"
+          ],
+          "opcode": "door",
+          "doorModel": 106,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3
+        }
+      ]
+    },
+    "pl14": {
+      "id": 161,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Chemical Shelf Room",
+      "variants": [
+        "pl1e"
+      ],
+      "floors": [
+        0
+      ],
+      "entryCount": 3,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl10:1",
+          "targetRoomId": 157,
+          "targetEntry": 1,
+          "offsets": [
+            "0xd9"
+          ],
+          "opcode": "door",
+          "doorModel": 98,
+          "doorDir": 0,
+          "triggerType": 4,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl15:0",
+          "targetRoomId": 162,
+          "targetEntry": 0,
+          "offsets": [
+            "0xec"
+          ],
+          "opcode": "door",
+          "doorModel": 62,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1,
+          "kind": "blocked",
+          "lockFlag": "0x2a",
+          "notes": "Locked from the other side (unlocked from pl15 -> pl14)"
+        }
+      ]
+    },
+    "pl15": {
+      "id": 162,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Card Reader Corridor",
+      "floors": [
+        0
+      ],
+      "entryCount": 3,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl14:1",
+          "targetRoomId": 161,
+          "targetEntry": 1,
+          "offsets": [
+            "0x130"
+          ],
+          "opcode": "door",
+          "doorModel": 62,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "kind": "unlock",
+          "lockFlag": "0x2a",
+          "notes": "Unlocks pl14 <-> pl15 door (sets flag 0x2a)"
+        },
+        {
+          "id": 1,
+          "target": "pl16:1",
+          "targetRoomId": 163,
+          "targetEntry": 1,
+          "offsets": [
+            "0x158"
+          ],
+          "opcode": "door",
+          "doorModel": 60,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 1
+        },
+        {
+          "id": 2,
+          "target": "pl21:1",
+          "targetRoomId": 174,
+          "targetEntry": 1,
+          "offsets": [
+            "0x16b"
+          ],
+          "opcode": "door",
+          "doorModel": 61,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 2,
+          "kind": "locked",
+          "lockFlag": "0x11f",
+          "lockKey": 76,
+          "requires2": [
+            "item(76)"
+          ],
+          "notes": "Card reader door; unlocked with Keycard (76) in pl15 (flag 0x11f)"
+        }
+      ]
+    },
+    "pl16": {
+      "id": 163,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Final Treatment Entrance",
+      "variants": [
+        "pl1f"
+      ],
+      "floors": [
+        0
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl13:0",
+          "targetRoomId": 160,
+          "targetEntry": 0,
+          "offsets": [
+            "0xd9"
+          ],
+          "opcode": "door",
+          "doorModel": 56,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl15:1",
+          "targetRoomId": 162,
+          "targetEntry": 1,
+          "offsets": [
+            "0xe4"
+          ],
+          "opcode": "door",
+          "doorModel": 60,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 2
+        }
+      ]
+    },
+    "pl17": {
+      "id": 164,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Queen Leech Chamber",
+      "floors": [
+        0
+      ],
+      "entryCount": 4,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl21:0",
+          "targetRoomId": 174,
+          "targetEntry": 0,
+          "offsets": [
+            "0x1c1"
+          ],
+          "opcode": "door",
+          "doorModel": 121,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl20:0",
+          "targetRoomId": 173,
+          "targetEntry": 0,
+          "offsets": [
+            "0x21e"
+          ],
+          "opcode": "door",
+          "doorModel": 54,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 3,
+          "kind": "locked",
+          "lockFlag": "0x2c",
+          "lockKey": 127,
+          "lockKeyAlt": 102,
+          "requires2": [
+            "item(102)",
+            "item(127)",
+            "character(rebecca)",
+            "character(billy)"
+          ],
+          "notes": "Dual Shaft Key panels in pl17 (zones 1 & 2, flags 0x11d/0x11e -> 0x2c) accepting Shaft Keys (102, 127)"
+        }
+      ]
+    },
+    "pl18": {
+      "id": 165,
+      "stage": "pl",
+      "name": "Treatment Plant 1F Helipad (Rooftop)",
+      "floors": [
+        9
+      ],
+      "entryCount": 5,
+      "tags": [
+        "plant",
+        "end"
+      ],
+      "doors": []
+    },
+    "pl19": {
+      "id": 166,
+      "stage": "pl",
+      "name": "Factory / Treatment Plant Main Elevator",
+      "floors": [
+        4
+      ],
+      "entryCount": 1,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "sh1e:1",
+          "targetRoomId": 66,
+          "targetEntry": 1,
+          "offsets": [
+            "0xb2"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0x109",
+          "notes": "4-floor elevator exit selected via ResFlagMB [0x109, 4] (Lv1=sh1e, Lv2=bt01, Lv3=bt02, Lv4=pl00)"
+        },
+        {
+          "id": 1,
+          "target": "bt01:1",
+          "targetRoomId": 133,
+          "targetEntry": 1,
+          "offsets": [
+            "0xbf"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0x10a",
+          "notes": "4-floor elevator exit selected via ResFlagMB [0x109, 4] (Lv1=sh1e, Lv2=bt01, Lv3=bt02, Lv4=pl00)"
+        },
+        {
+          "id": 2,
+          "target": "bt02:3",
+          "targetRoomId": 134,
+          "targetEntry": 3,
+          "offsets": [
+            "0xcc"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0x10b",
+          "notes": "4-floor elevator exit selected via ResFlagMB [0x109, 4] (Lv1=sh1e, Lv2=bt01, Lv3=bt02, Lv4=pl00)"
+        },
+        {
+          "id": 3,
+          "target": "pl00:0",
+          "targetRoomId": 141,
+          "targetEntry": 0,
+          "offsets": [
+            "0xd9"
+          ],
+          "opcode": "door",
+          "doorModel": 116,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0,
+          "lockFlag": "0x10c",
+          "notes": "4-floor elevator exit selected via ResFlagMB [0x109, 4] (Lv1=sh1e, Lv2=bt01, Lv3=bt02, Lv4=pl00)"
+        }
+      ]
+    },
+    "pl20": {
+      "id": 173,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Storage & Escape Lift",
+      "floors": [
+        0
+      ],
+      "entryCount": 1,
+      "tags": [
+        "plant",
+        "save"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl17:1",
+          "targetRoomId": 164,
+          "targetEntry": 1,
+          "offsets": [
+            "0xb3"
+          ],
+          "opcode": "door",
+          "doorModel": 54,
+          "doorDir": 1,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 2,
+          "target": "pl18:0",
+          "targetRoomId": 165,
+          "targetEntry": 0,
+          "offsets": [
+            "0x114"
+          ],
+          "opcode": "door",
+          "doorModel": 0,
+          "doorDir": 0,
+          "triggerType": 2,
+          "triggerZone": 2,
+          "kind": "noreturn",
+          "noReturn": true,
+          "requires2": [
+            "character(rebecca)",
+            "character(billy)"
+          ],
+          "notes": "Final escape lift to Helipad (pl18); requires both Rebecca and Billy present (SubAreaCheck)"
+        }
+      ]
+    },
+    "pl21": {
+      "id": 174,
+      "stage": "pl",
+      "name": "Treatment Plant B9 Pre-Boss Corridor",
+      "floors": [
+        0
+      ],
+      "entryCount": 2,
+      "tags": [
+        "plant"
+      ],
+      "doors": [
+        {
+          "id": 0,
+          "target": "pl17:0",
+          "targetRoomId": 164,
+          "targetEntry": 0,
+          "offsets": [
+            "0x11b"
+          ],
+          "opcode": "door",
+          "doorModel": 121,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 0
+        },
+        {
+          "id": 1,
+          "target": "pl15:2",
+          "targetRoomId": 162,
+          "targetEntry": 2,
+          "offsets": [
+            "0x126"
+          ],
+          "opcode": "door",
+          "doorModel": 61,
+          "doorDir": 0,
+          "triggerType": 31,
+          "triggerZone": 1
+        }
+      ]
+    }
+  }
+}
