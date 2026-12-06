@@ -276,9 +276,10 @@ function Send-Re0Key {
             if ($ext) { $sc = $script:ExtendedScanCodes[$k] }
             elseif ($script:ScanCodes.ContainsKey($k)) { $sc = $script:ScanCodes[$k] }
             else { throw "Unknown key '$k'." }
+            # Always release the key, even if the script is interrupted while holding it.
             [Re0Harness.Native]::KeyDown([uint16]$sc, $ext)
-            Start-Sleep -Milliseconds $HoldMs
-            [Re0Harness.Native]::KeyUp([uint16]$sc, $ext)
+            try { Start-Sleep -Milliseconds $HoldMs }
+            finally { [Re0Harness.Native]::KeyUp([uint16]$sc, $ext) }
             Start-Sleep -Milliseconds $DelayMs
         }
     }
@@ -416,6 +417,7 @@ function Wait-Re0Brightness {
     [CmdletBinding()]
     param([double]$Threshold = 10, [switch]$Dark, [int]$TimeoutSec = 60)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $b = $null
     while ((Get-Date) -lt $deadline) {
         $b = Get-Re0Brightness
         if ($Dark) { if ($b -lt $Threshold) { return $b } }

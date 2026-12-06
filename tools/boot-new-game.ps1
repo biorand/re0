@@ -42,6 +42,9 @@ function Step($name) {
     Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $name -> $p"
 }
 
+# With -Close, also close the game when a step fails, so the next run can start it again.
+trap { if ($Close) { Stop-Re0 } break }
+
 $started = $false
 if (-not (Get-Re0Process)) {
     Start-Re0 | Out-Null
