@@ -180,6 +180,9 @@ static void Init(HMODULE self)
                             reinterpret_cast<void*>(&Hook_GetSystemTimeAsFileTime)));
     if (s_realGetSystemTimeAsFileTime == nullptr)
         biorand::Log("warning: could not hook GetSystemTimeAsFileTime; deferred init runs at DirectInput8Create");
+
+    if (s_enabled)
+        biorand::InstallFileHooks(s_exe);
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)

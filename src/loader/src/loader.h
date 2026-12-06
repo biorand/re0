@@ -25,4 +25,7 @@ namespace biorand
         va_end(args);
         return n >= 0;
     }
+
+    // Overlay redirection of nativePC files to biorand\ and file-open logging (overlay.cpp).
+    void InstallFileHooks(HMODULE exe);
 }
