@@ -51,4 +51,10 @@ public class RandomizerTests
         using var json = JsonDocument.Parse(EmbeddedData.GetText("map.json"));
         Assert.Equal(JsonValueKind.Object, json.RootElement.ValueKind);
     }
+
+    [Fact]
+    public void EmbeddedData_UsesForwardSlashes()
+    {
+        Assert.All(EmbeddedData.GetPaths(), path => Assert.DoesNotContain('\\', path));
+    }
 }

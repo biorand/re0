@@ -12,7 +12,8 @@
     <ProjectReference Include="..\..\lib\biohazard-utils\src\IntelOrca.Biohazard\IntelOrca.Biohazard.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="data\**\*" LogicalName="data/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- Normalise separators so nested files are data/a/b.json on Windows too, not data/a\b.json. -->
+    <EmbeddedResource Include="data\**\*" LogicalName="data/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="BioRand.RE0.Tests" />
