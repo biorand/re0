@@ -3,6 +3,8 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0;
 
@@ -14,13 +16,20 @@ public sealed class Re0Randomizer
 {
     public const string GameMoniker = "re0";
     public const string TesterTag = "re0:tester";
+    public const string LogFileName = "biorand/log.txt";
 
     private RandomizerConfigurationDefinition? _configurationDefinition;
+    private Map? _map;
 
     public string BuildVersion { get; } = GetBuildVersion();
 
+    /// <summary>
+    /// The game map from <c>data/map.json</c>.
+    /// </summary>
+    public Map Map => _map ??= Map.LoadEmbedded();
+
     public RandomizerConfigurationDefinition ConfigurationDefinition =>
-        _configurationDefinition ??= CreateConfigurationDefinition();
+        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map);
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
@@ -29,9 +38,12 @@ public sealed class Re0Randomizer
         options ??= new Re0RandomizerOptions();
         var configuration = DefaultConfiguration + (input.Configuration ?? new RandomizerConfiguration());
 
-        // Nothing is randomized yet; the mod only carries metadata about the seed.
+        // Placements are not written to game files yet; the mod carries the seed
+        // metadata and the spoiler log.
+        var generation = Re0Generator.Generate(Map, configuration, input.Seed);
         var modZip = new ZipFileBuilder()
             .AddEntry("biorand/biorand-re0.json", CreateMetadata(input, configuration, options))
+            .AddEntry(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog))
             .Build();
 
         var assets = ImmutableArray.Create(
@@ -60,14 +72,6 @@ public sealed class Re0Randomizer
             ["config"] = JsonNode.Parse(configuration.ToJson(false)),
         };
         return Encoding.UTF8.GetBytes(json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-    }
-
-    private static RandomizerConfigurationDefinition CreateConfigurationDefinition()
-    {
-        // Options are added as each randomizer stage is implemented.
-        var definition = new RandomizerConfigurationDefinition();
-        definition.CreatePage("General");
-        return definition;
     }
 
     private static string GetBuildVersion()
