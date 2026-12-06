@@ -148,7 +148,9 @@ internal sealed class PlaythroughChecker
             {
                 if (split.Sides.Values.All(x => _everReached.Contains(x.End)) && _flags.Add($"together({name})"))
                     changed = true;
-                if (_reached.Contains(split.From) && IsSatisfied(split.Requires.Select(MapRequirement.Parse).ToArray(), null))
+                // The split event needs both characters.
+                var bothJoined = _map.Characters.Keys.All(x => _flags.Contains($"character({x})"));
+                if (bothJoined && _reached.Contains(split.From) && IsSatisfied(split.Requires.Select(MapRequirement.Parse).ToArray(), null))
                     exits.Add(($"split({name})", split.Sides.Values.Select(x => x.Begin).ToArray()));
             }
         } while (changed);

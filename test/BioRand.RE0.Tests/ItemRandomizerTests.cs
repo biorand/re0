@@ -87,6 +87,23 @@ public class ItemRandomizerTests
     }
 
     [Fact]
+    public void Stacks_MinAboveMax_DoesNotThrow()
+    {
+        var map = TestMaps.Sample;
+        var config = TestMaps.DefaultConfig(map);
+        config["items/stack/min/ammo/handgun"] = 100;
+        config["items/stack/max/ammo/handgun"] = 5;
+        config["items/weapon/initial/min/weapon/shotgun"] = 6;
+        config["items/weapon/initial/max/weapon/shotgun"] = 2;
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var generation = Re0Generator.Generate(map, config, seed);
+            Assert.All(generation.Items.Where(x => x.ItemId == 11), x => Assert.InRange(x.Count, 1, 60));
+            Assert.All(generation.Items.Where(x => x.ItemId == 3), x => Assert.Equal(6, x.Count));
+        }
+    }
+
+    [Fact]
     public void Generation_IsDeterministic()
     {
         var map = TestMaps.Sample;

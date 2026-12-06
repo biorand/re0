@@ -55,6 +55,8 @@ public static class MapValidator
             {
                 if (!locationIds.Add(item.Id))
                     errors.Add($"{room.Key}: duplicate item location id {item.Id}.");
+                if ((item.Group & ~0xFF) != 0)
+                    errors.Add($"{room.Key}/{item.Id}: group bits above bit 7 are reserved.");
                 if (item.Item is int vanilla && map.GetItem(vanilla) == null)
                     errors.Add($"{room.Key}/{item.Id}: unknown vanilla item {vanilla}.");
             }
@@ -77,7 +79,8 @@ public static class MapValidator
 
     /// <summary>
     /// A key needed on one side of a split must be found on that side (see the key group
-    /// bits in KeyGraph), so the same key item can not be needed on both sides.
+    /// bits in KeyGraph). No location is on two sides, so the same key item can not be
+    /// needed on two sides, of the same split or of different splits.
     /// </summary>
     private static void ValidateSplitKeys(Map map, List<string> errors)
     {
@@ -88,14 +91,20 @@ public static class MapValidator
             .Where(x => MapRequirement.TryParse(x.Requirement, out var r) && r.Kind == MapRequirementKind.Item)
             .Select(x => (x.Value, ItemId: MapRequirement.Parse(x.Requirement).ItemId))
             .Distinct()
-            .GroupBy(x => (x.Value.Split, x.ItemId));
+            .GroupBy(x => x.ItemId);
         foreach (var g in usage)
         {
-            if (g.Count() < 2)
+            var sides = g.Select(x => x.Value).ToArray();
+            if (sides.Length < 2)
                 continue;
-            var item = map.GetItem(g.Key.ItemId);
-            if (item != null)
-                errors.Add($"Split '{g.Key.Split}': {item.Name} ({g.Key.ItemId}) is needed by both characters while they are apart.");
+            var item = map.GetItem(g.Key);
+            if (item == null)
+                continue;
+            var sameSplit = sides.GroupBy(x => x.Split).FirstOrDefault(x => x.Count() > 1);
+            if (sameSplit != null)
+                errors.Add($"Split '{sameSplit.Key}': {item.Name} ({g.Key}) is needed by both characters while they are apart.");
+            else
+                errors.Add($"{item.Name} ({g.Key}) is needed on more than one split side ({string.Join(", ", sides)}); use a separate key item for each.");
         }
     }
 

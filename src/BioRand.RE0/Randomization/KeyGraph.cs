@@ -104,8 +104,11 @@ internal sealed class KeyGraph
             roomNodes[room.Key] = builder.Room(room.Label);
         builder.Door(startNode, roomNodes[beginRoom.Key]);
 
+        // Flag-like nodes (characters, together, map flags) are reached with BlockedDoor so
+        // they can not be walked back out of. A two-way edge would connect every room that
+        // sets the same flag, letting the route finder skip the doors between them.
         foreach (var (name, character) in map.Characters)
-            builder.Door(roomNodes[character.Join!], GetOrCreateFlag(CharacterFlag(name)));
+            builder.BlockedDoor(roomNodes[character.Join!], GetOrCreateFlag(CharacterFlag(name)));
 
         foreach (var (name, split) in map.Splits)
         {
@@ -120,7 +123,7 @@ internal sealed class KeyGraph
                 builder.Door(hub, roomNodes[side.Begin]);
 
             var ends = split.Sides.Values.Select(x => roomNodes[x.End]).ToArray();
-            builder.Door(ends[0], GetOrCreateFlag(TogetherFlag(name)), new Requirement(ends[1]));
+            builder.BlockedDoor(ends[0], GetOrCreateFlag(TogetherFlag(name)), new Requirement(ends[1]));
         }
 
         foreach (var room in map.Rooms.Values)
@@ -161,7 +164,7 @@ internal sealed class KeyGraph
             }
 
             foreach (var flag in room.Flags)
-                builder.Door(source, GetOrCreateFlag(flag.Name!), GetRequirements(flag.Requirements, room.Key));
+                builder.BlockedDoor(source, GetOrCreateFlag(flag.Name!), GetRequirements(flag.Requirements, room.Key));
         }
 
         return new KeyGraph(map, builder.ToGraph(), itemNodes, keyToItemId);

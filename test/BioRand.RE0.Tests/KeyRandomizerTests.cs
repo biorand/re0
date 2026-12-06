@@ -147,6 +147,26 @@ public class KeyRandomizerTests
     }
 
     [Fact]
+    public void FlagSetInTwoRooms_IsNotAShortcut()
+    {
+        // Rebecca can also drain the water from the lab office. The flag must not
+        // connect the lab office to the pump room, or the crank handle could be
+        // placed behind the door it opens.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["lab-office"]!["flags"] = new JsonArray(new JsonObject { ["name"] = "water-drained" });
+        });
+        Assert.Empty(MapValidator.GetErrors(map));
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.Equal("sewer", result.Placements.Single(x => x.ItemId == 44).Room);
+            var (completed, log) = PlaythroughChecker.Run(map, result.Placements);
+            Assert.True(completed, $"Seed {seed} can not be completed:\n{string.Join("\n", log)}");
+        }
+    }
+
+    [Fact]
     public void Validator_RejectsDoorLeavingSplitWithoutRejoin()
     {
         var map = TestMaps.ModifySample(root =>

@@ -50,7 +50,7 @@ public sealed class ItemRandomizer
             if (slots.DequeueNormalFirst() is not (MapRoom room, MapItemLocation location))
                 break;
 
-            var amount = rng.Next(weapon.MinInitial, weapon.MaxInitial + 1);
+            var amount = rng.Next(weapon.MinInitial, Math.Max(weapon.MinInitial, weapon.MaxInitial) + 1);
             result.Add(Create(room, location, weapon.Type, amount));
             weaponsPlaced.Add(weapon);
         }
@@ -77,7 +77,7 @@ public sealed class ItemRandomizer
 
             foreach (var (type, definition, count) in itemCounts)
             {
-                var minStack = Math.Max(1, config.GetValueOrDefault($"items/stack/min/{definition.Kind}", 1));
+                var minStack = Math.Clamp(config.GetValueOrDefault($"items/stack/min/{definition.Kind}", 1), 1, Math.Max(1, definition.Max));
                 var maxStack = Math.Min(definition.Max, config.GetValueOrDefault($"items/stack/max/{definition.Kind}", definition.Max));
                 for (var i = 0; i < count; i++)
                 {
@@ -152,7 +152,7 @@ public sealed class ItemRandomizer
         public MapItemDefinition Definition => definition;
         public string Group { get; } = definition.Kind.Split('/').ElementAtOrDefault(1) ?? definition.Kind;
         public bool Enabled { get; } = config.GetValueOrDefault($"items/weapon/enabled/{definition.Kind}", false);
-        public int MinInitial { get; } = config.GetValueOrDefault($"items/weapon/initial/min/{definition.Kind}", 0);
+        public int MinInitial { get; } = Math.Clamp(config.GetValueOrDefault($"items/weapon/initial/min/{definition.Kind}", 0), 0, Math.Max(0, definition.Max));
         public int MaxInitial { get; } = config.GetValueOrDefault($"items/weapon/initial/max/{definition.Kind}", 0);
     }
 }
