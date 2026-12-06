@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>IntelOrca.Biohazard.BioRand.RE0</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="IntelOrca.Biohazard.BioRand.Common" Version="1.6.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\lib\biohazard-utils\src\IntelOrca.Biohazard\IntelOrca.Biohazard.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Normalise separators so nested files are data/a/b.json on Windows too, not data/a\b.json. -->
+    <EmbeddedResource Include="data\**\*" LogicalName="data/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BioRand.RE0.Tests" />
+  </ItemGroup>
+</Project>

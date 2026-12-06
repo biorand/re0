@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/lib/">
+    <Project Path="lib/biohazard-utils/src/IntelOrca.Biohazard/IntelOrca.Biohazard.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/BioRand.RE0/BioRand.RE0.csproj" />
+    <Project Path="src/biorand-re0/biorand-re0.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/BioRand.RE0.Tests/BioRand.RE0.Tests.csproj" />
+  </Folder>
+</Solution>
