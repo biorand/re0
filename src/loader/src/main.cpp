@@ -11,8 +11,12 @@
 #include "loader.h"
 #include "log.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -73,27 +77,47 @@ namespace
         biorand::Log("%s at 0x%08X: %s", what, static_cast<unsigned>(address), hex);
     }
 
+    bool HasAsiExtension(const wchar_t* name)
+    {
+        size_t len = std::wcslen(name);
+        return len > 4 && _wcsicmp(name + len - 4, L".asi") == 0;
+    }
+
+    // Loads <game>\*.asi in name order (FindFirstFile's order depends on the file system).
     void LoadAsiFiles()
     {
-        wchar_t pattern[MAX_PATH];
-        swprintf_s(pattern, L"%s\\*.asi", s_gameDir);
+        wchar_t pattern[MAX_PATH * 2];
+        if (!biorand::FormatPath(pattern, L"%s\\*.asi", s_gameDir))
+            return;
+        std::vector<std::wstring> names;
         WIN32_FIND_DATAW fd;
         HANDLE find = FindFirstFileW(pattern, &fd);
         if (find == INVALID_HANDLE_VALUE)
             return;
         do
         {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                continue;
-            wchar_t path[MAX_PATH];
-            swprintf_s(path, L"%s\\%s", s_gameDir, fd.cFileName);
-            HMODULE mod = LoadLibraryW(path);
-            if (mod != nullptr)
-                biorand::LogW(L"loaded plugin %s", fd.cFileName);
-            else
-                biorand::LogW(L"error: could not load plugin %s (%lu)", fd.cFileName, GetLastError());
+            // *.asi also matches through 8.3 short names (e.g. x.asix), so check the long name.
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && HasAsiExtension(fd.cFileName))
+                names.emplace_back(fd.cFileName);
         } while (FindNextFileW(find, &fd));
         FindClose(find);
+
+        std::sort(names.begin(), names.end(),
+                  [](const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+        for (const auto& name : names)
+        {
+            wchar_t path[MAX_PATH * 2];
+            if (!biorand::FormatPath(path, L"%s\\%s", s_gameDir, name.c_str()))
+            {
+                biorand::LogW(L"error: plugin path too long: %s", name.c_str());
+                continue;
+            }
+            HMODULE mod = LoadLibraryW(path);
+            if (mod != nullptr)
+                biorand::LogW(L"loaded plugin %s", name.c_str());
+            else
+                biorand::LogW(L"error: could not load plugin %s (%lu)", name.c_str(), GetLastError());
+        }
     }
 
     void WINAPI Hook_GetSystemTimeAsFileTime(LPFILETIME ft)

@@ -1,4 +1,5 @@
 #include "log.h"
+#include "loader.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -14,7 +15,8 @@ namespace biorand
         InitializeCriticalSection(&s_lock);
         s_start = GetTickCount64();
         wchar_t path[MAX_PATH * 2];
-        swprintf_s(path, L"%s\\biorand.log", dir);
+        if (!FormatPath(path, L"%s\\biorand.log", dir))
+            return;
         // Called before any file hooks are installed, so this is the real CreateFileW.
         s_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
