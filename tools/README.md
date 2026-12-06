@@ -1,0 +1,20 @@
+# tools
+
+In-game test harness for agents (Windows, PowerShell 7). See the wiki page
+[Workflow](https://github.com/biorand/re0/wiki/Workflow#in-game-test-harness) for details.
+
+```powershell
+$env:RE0_GAME_DIR = '<Resident Evil 0 install folder>'
+$env:RE0_SHOT_DIR = '<where screenshots go>'
+
+# Boot to a new game on Normal and capture the first room, then close the game.
+./tools/boot-new-game.ps1 -Walk -Close
+
+# Or drive the game step by step.
+Import-Module ./tools/Re0Harness.psm1
+Start-Re0
+Send-Re0Key Esc
+Save-Re0Screenshot title
+Get-Re0Log -Tail 20
+Stop-Re0
+```
