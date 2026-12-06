@@ -1,3 +1,4 @@
 [submodule "lib/biohazard-utils"]
 	path = lib/biohazard-utils
 	url = https://github.com/biorand/biohazard-utils
+	branch = re0
