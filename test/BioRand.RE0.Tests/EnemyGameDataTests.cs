@@ -24,8 +24,6 @@ public sealed class Re0FactAttribute : FactAttribute
 
 public class EnemyGameDataTests
 {
-    private static readonly string[] CampaignTables = [LocTbl.Easy, LocTbl.Normal, LocTbl.Hard];
-
     private static ArcFile ReadLocTblArc()
     {
         var path = Path.Combine(Re0FactAttribute.GameDirectory!, "nativePC", LocTbl.ArcPath.Replace('\\', Path.DirectorySeparatorChar));
@@ -44,7 +42,7 @@ public class EnemyGameDataTests
     {
         var arc = ReadLocTblArc();
         var embedded = EnemyTable.LoadEmbedded().Records;
-        foreach (var path in CampaignTables)
+        foreach (var path in LocTbl.Campaign)
         {
             var game = EnemyTable.FromArrangeFile(ReadTable(arc, path)).Records;
             Assert.Equal(embedded.Length, game.Length);
@@ -71,7 +69,7 @@ public class EnemyGameDataTests
         config[EnemyRandomizerOptions.DifficultyKey] = nameof(EnemyDifficulty.Medium);
 
         // A rebuild without edits is byte identical.
-        foreach (var path in CampaignTables)
+        foreach (var path in LocTbl.Campaign)
         {
             var table = ReadTable(arc, path);
             Assert.Equal(table.Data.ToArray(), table.ToBuilder().ToArrangeFile().Data.ToArray());
@@ -83,7 +81,7 @@ public class EnemyGameDataTests
             Assert.NotEmpty(edits);
 
             var arcBuilder = arc.ToBuilder();
-            foreach (var path in CampaignTables)
+            foreach (var path in LocTbl.Campaign)
             {
                 var builder = ReadTable(arc, path).ToBuilder();
                 builder.Apply(edits);
@@ -92,7 +90,7 @@ public class EnemyGameDataTests
 
             var rebuilt = new ArcFile(arcBuilder.ToArcFile().Data.ToArray());
             Assert.Equal(arc.Entries.Select(x => x.Path), rebuilt.Entries.Select(x => x.Path));
-            foreach (var path in CampaignTables)
+            foreach (var path in LocTbl.Campaign)
             {
                 var before = ReadTable(arc, path);
                 var after = ReadTable(rebuilt, path);

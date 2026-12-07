@@ -1,5 +1,5 @@
-using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Numerics;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arrange;
@@ -40,7 +40,7 @@ public class EnemyRandomizerTests
         Assert.Equal(345, Vanilla.Records.Length);
         Assert.Equal(76, Vanilla.Rooms.Count());
         Assert.Equal(32, Vanilla.Records.Select(x => x.Type).Distinct().Count());
-        Assert.All(Vanilla.Records, x => Assert.NotNull(EnemyTypes.GetFamily(x.Type)));
+        Assert.All(Vanilla.Records, x => Assert.NotNull(ArrangeEnemyInfo.Find(x.Type)));
     }
 
     [Fact]
@@ -304,6 +304,116 @@ public class EnemyRandomizerTests
         Assert.NotEmpty(generation.Enemies);
     }
 
+    [Fact]
+    public void PlaceableFamilies_MatchArrangeEnemyInfo()
+    {
+        foreach (var family in EnemyTypes.PlaceableFamilies)
+        {
+            Assert.NotEmpty(family.Types);
+            var infos = family.Types.Select(ArrangeEnemyInfo.Get).ToArray();
+            Assert.All(infos, x =>
+            {
+                Assert.True(x.IsRandomizable);
+                Assert.Equal(family.SeFamily, x.SeFamily);
+                Assert.Equal(0, (int)(x.Traits & ArrangeEnemyTraits.ScriptedInVanillaRoom));
+            });
+            Assert.Equal(infos.Any(x => (x.Traits & ArrangeEnemyTraits.WideFootprint) != 0), family.Wide);
+            Assert.Equal(infos.Any(x => (x.Traits & ArrangeEnemyTraits.WaterBound) != 0), family.WaterOnly);
+            Assert.Equal(infos[0].Pool, family.Pool);
+            Assert.Equal(infos[0].PoolCapacity, family.PoolCapacity);
+        }
+
+        var zombieTierCount = ArrangeEnemyInfo.Get(ArrangeEntityType.ZombieConductor).HpTierCount;
+        Assert.Equal(zombieTierCount, EnemyTypes.ZombieHpTiers.Length);
+        Assert.All(EnemyTypes.ZombieHpTiers, tier => Assert.InRange(tier, 0, zombieTierCount - 1));
+
+        foreach (var info in ArrangeEnemyInfo.Placeable)
+            Assert.Equal(info.Name, EnemyTypes.GetName(info.EntityType));
+    }
+
+    [Fact]
+    public void ApplyTo_PreservesStateForSameFamily_ResetsAndClampsCrossFamily()
+    {
+        var zombieEntry = ArrangeBuilderEntry.CreateEnemy(
+            ArrangeEntityType.ZombieConductor,
+            new Vector3(100, 0, 200),
+            Vector3.Zero,
+            enemyFlag: 3,
+            actFlag: 7,
+            displayFlag: 0,
+            enemyState: 0x86,
+            enemyParam: 3);
+
+        var sameFamilyEdit = new EnemyEdit("tr06", 0, ArrangeEntityType.ZombieConductor, ArrangeEntityType.ZombieVestOneStrap, 0x86, 0x86, 3, 3);
+        sameFamilyEdit.ApplyTo(zombieEntry);
+        Assert.Equal(ArrangeEntityType.ZombieVestOneStrap, zombieEntry.EntityType);
+        Assert.Equal(0x86, zombieEntry.EnemyState);
+        Assert.Equal(3, zombieEntry.EnemyParam);
+        Assert.Equal(3, zombieEntry.EnemyFlag);
+        Assert.Equal(7, zombieEntry.ActFlag);
+        Assert.Equal(new Vector3(100, 0, 200), zombieEntry.Position);
+
+        var crossFamilyEdit = new EnemyEdit("tr06", 0, ArrangeEntityType.ZombieVestOneStrap, ArrangeEntityType.Cerberus, 0x86, 0x00, 3, 0);
+        crossFamilyEdit.ApplyTo(zombieEntry);
+        Assert.Equal(ArrangeEntityType.Cerberus, zombieEntry.EntityType);
+        Assert.Equal(0x00, zombieEntry.EnemyState);
+        Assert.Equal(0, zombieEntry.EnemyParam);
+        Assert.Equal(3, zombieEntry.EnemyFlag);
+        Assert.Equal(7, zombieEntry.ActFlag);
+        Assert.Equal(new Vector3(100, 0, 200), zombieEntry.Position);
+
+        // Double application still throws.
+        Assert.Throws<InvalidOperationException>(() => crossFamilyEdit.ApplyTo(zombieEntry));
+
+        // Eliminator has 4 tiers in ArrangeEnemyInfo, but campaign edits clamp/write tier 0.
+        var zombieToEliminator = ArrangeBuilderEntry.CreateEnemy(
+            ArrangeEntityType.ZombiePassengerSuit,
+            Vector3.Zero,
+            Vector3.Zero,
+            enemyState: 0x81,
+            enemyParam: 2);
+        new EnemyEdit("tr06", 1, ArrangeEntityType.ZombiePassengerSuit, ArrangeEntityType.Eliminator, 0x81, 0x00, 2, 0)
+            .ApplyTo(zombieToEliminator);
+        Assert.Equal(ArrangeEntityType.Eliminator, zombieToEliminator.EntityType);
+        Assert.Equal(0x00, zombieToEliminator.EnemyState);
+        Assert.Equal(0, zombieToEliminator.EnemyParam);
+    }
+
+    [Fact]
+    public void ApplyTo_RejectsNonPlaceableEnemyType()
+    {
+        var entry = ArrangeBuilderEntry.CreateEnemy(ArrangeEntityType.ZombieConductor, Vector3.Zero, Vector3.Zero);
+        var invalidEdit = new EnemyEdit("tr06", 0, ArrangeEntityType.ZombieConductor, ArrangeEntityType.CenturionHelper, 0, 0, 0, 0);
+        Assert.Throws<ArgumentException>(() => invalidEdit.ApplyTo(entry));
+    }
+
+    [Fact]
+    public void CanHost_EnforcesPoolCapacity()
+    {
+        Assert.True(EnemyTypes.CanHost("sh01", EnemyTypes.Cerberus, ArrangeEnemyInfo.EnemyPoolCapacity));
+        Assert.False(EnemyTypes.CanHost("sh01", EnemyTypes.Cerberus, ArrangeEnemyInfo.EnemyPoolCapacity + 1));
+        Assert.True(EnemyTypes.CanHost("sh01", EnemyTypes.Hunter, ArrangeEnemyInfo.EnemyPoolCapacity + 1));
+        Assert.True(EnemyTypes.CanHost("sh01", EnemyTypes.Eliminator, ArrangeEnemyInfo.EnemyPoolCapacity + 1));
+
+        var overflowTable = new EnemyTable(Enumerable.Range(0, ArrangeEnemyInfo.EnemyPoolCapacity + 1)
+            .Select(i => new EnemyRecord("sh01", i, ArrangeEntityType.ZombieConductor, 0, 0, 0, 0, 0, Vector3.Zero)));
+        var cerberusOnly = new EnemyRandomizerOptions
+        {
+            CrossFamily = true,
+            Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Cerberus ? 1.0 : 0.0),
+        };
+        var cerberusEdits = new EnemyRandomizer().Randomize(overflowTable, RealMap, cerberusOnly, new Rng(1));
+        Assert.DoesNotContain(cerberusEdits, x => x.NewType == ArrangeEntityType.Cerberus);
+
+        var hunterOnly = new EnemyRandomizerOptions
+        {
+            CrossFamily = true,
+            Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Hunter ? 1.0 : 0.0),
+        };
+        var hunterEdits = new EnemyRandomizer().Randomize(overflowTable, RealMap, hunterOnly, new Rng(1));
+        Assert.Equal(ArrangeEnemyInfo.EnemyPoolCapacity + 1, hunterEdits.Count(x => x.NewType == ArrangeEntityType.Hunter));
+    }
+
     internal static void AssertOnlyEditedBytesChanged(ArrangeFile before, ArrangeFile after, IEnumerable<EnemyEdit> edits)
     {
         var byRecord = edits.ToDictionary(x => (x.RoomId, x.EntryIndex));
@@ -313,20 +423,24 @@ public class EnemyRandomizerTests
             var roomAfter = after.Rooms[r];
             for (var i = 0; i < roomBefore.Entries.Count; i++)
             {
-                var a = roomBefore.Entries[i].Data.ToArray();
-                var b = roomAfter.Entries[i].Data.ToArray();
+                var entryBefore = roomBefore.Entries[i];
+                var entryAfter = roomAfter.Entries[i];
+                var a = entryBefore.Data.ToArray();
+                var b = entryAfter.Data.ToArray();
                 if (byRecord.TryGetValue((roomBefore.RoomId, i), out var edit))
                 {
-                    Assert.Equal(edit.OldType, a[EnemyOffsets.Type]);
-                    Assert.Equal(edit.NewType, b[EnemyOffsets.Type]);
-                    Assert.Equal(edit.NewState, b[EnemyOffsets.State]);
-                    Assert.Equal(edit.NewParam, BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(EnemyOffsets.Param)));
-                    a[EnemyOffsets.Type] = b[EnemyOffsets.Type];
-                    a[EnemyOffsets.State] = b[EnemyOffsets.State];
-                    a[EnemyOffsets.Param] = b[EnemyOffsets.Param];
-                    a[EnemyOffsets.Param + 1] = b[EnemyOffsets.Param + 1];
+                    Assert.Equal(edit.OldType, entryBefore.EntityType);
+                    Assert.Equal(edit.NewType, entryAfter.EntityType);
+                    Assert.Equal(edit.NewState, entryAfter.EnemyState);
+                    Assert.Equal(edit.NewParam, entryAfter.EnemyParam);
+
+                    var expected = new ArrangeBuilderEntry(entryBefore);
+                    expected.SetEnemyType(edit.NewType, preserveState: ArrangeEnemyInfo.SharesSeFamily(edit.OldType, edit.NewType));
+                    expected.EnemyState = edit.NewState;
+                    expected.EnemyParam = edit.NewParam;
+                    a = expected.Data.ToArray();
                 }
-                Assert.Equal(a.ToArray(), b.ToArray());
+                Assert.Equal(a, b);
             }
         }
     }
@@ -344,14 +458,15 @@ public class EnemyRandomizerTests
             {
                 while (block.Entries.Count <= record.EntryIndex)
                     block.Entries.Add(new ArrangeBuilderEntry());
-                var data = block.Entries[record.EntryIndex].Data;
-                data[EnemyOffsets.Type] = record.Type;
-                data[EnemyOffsets.EnemyFlag] = record.EnemyFlag;
-                data[EnemyOffsets.ActFlag] = record.ActFlag;
-                data[EnemyOffsets.DisplayFlag] = record.DisplayFlag;
-                data[EnemyOffsets.State] = record.State;
-                BinaryPrimitives.WriteUInt16LittleEndian(data[EnemyOffsets.Param..], record.Param);
-                block.Entries[record.EntryIndex].Position = record.Position;
+                block.Entries[record.EntryIndex] = ArrangeBuilderEntry.CreateEnemy(
+                    record.Type,
+                    record.Position,
+                    default,
+                    record.EnemyFlag,
+                    record.ActFlag,
+                    record.DisplayFlag,
+                    record.State,
+                    record.Param);
             }
         }
         return builder;
