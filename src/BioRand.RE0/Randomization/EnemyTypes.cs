@@ -103,6 +103,14 @@ public static class EnemyTypes
     /// </summary>
     public const float RaisedHeight = 50;
 
+    /// <summary>
+    /// Minimum horizontal containing-disk clearance (cm, measured from <c>&lt;room&gt;a.sbc</c>) for a
+    /// spawn point to host wide families (Hunters, Plague Crawlers). Excludes tight spots like the
+    /// <c>pl05</c> billiard-table pinch (<c>40 cm</c>, #82) while keeping all vanilla Hunters
+    /// (<c>&gt;= 52.5 cm</c>) and Plague Crawlers (<c>&gt;= 104 cm</c>).
+    /// </summary>
+    public const float WideClearance = 50;
+
     private static readonly ImmutableDictionary<ArrangeEnemySeFamily, EnemyFamily> PlaceableBySeFamily =
         PlaceableFamilies.ToImmutableDictionary(x => x.SeFamily);
 
@@ -122,6 +130,13 @@ public static class EnemyTypes
     public static bool IsWater(string room) => WaterRooms.Contains(room);
 
     public static bool IsRaised(EnemyRecord record) => Math.Abs(record.Position.Y) > RaisedHeight;
+
+    /// <summary>
+    /// Whether a record has enough horizontal clearance in <c>&lt;room&gt;a.sbc</c> for wide enemies
+    /// (Hunters, Plague Crawlers). Records without measured clearance are allowed.
+    /// </summary>
+    public static bool HasWideClearance(EnemyRecord record) =>
+        record.Clearance is not float clearance || clearance >= WideClearance;
 
     /// <summary>
     /// The record must keep its type: bosses, Edward, special/non-standard creatures, and types

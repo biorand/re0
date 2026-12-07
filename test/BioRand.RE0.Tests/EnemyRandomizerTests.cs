@@ -20,6 +20,7 @@ public class EnemyRandomizerTests
     private static readonly byte[] PlacedTypes = [.. Zombies, 0x2A, 0x2C, 0x2F, 0x39];
     private static readonly byte[] WideTypes = [0x2C, 0x2F];
     private static readonly string[] NarrowRooms = ["sh0c", "sh16", "sh17", "dm03", "dm0b", "ch0c", "pl0e"];
+    private static readonly string[] TightClearanceRooms = ["ch09", "dm01", "pl02", "pl03", "pl05", "sh05"];
     private static readonly Dictionary<string, byte[]> ScriptTypes = new()
     {
         ["tr07"] = [0x14],
@@ -47,6 +48,7 @@ public class EnemyRandomizerTests
         Assert.Equal(76, Vanilla.Rooms.Count());
         Assert.Equal(32, Vanilla.Records.Select(x => x.Type).Distinct().Count());
         Assert.All(Vanilla.Records, x => Assert.NotNull(ArrangeEnemyInfo.Find(x.Type)));
+        Assert.All(Vanilla.Records, x => Assert.NotNull(x.Clearance));
     }
 
     [Fact]
@@ -175,6 +177,8 @@ public class EnemyRandomizerTests
                 {
                     Assert.False(edit.Room.StartsWith("tr", StringComparison.Ordinal), $"{edit}: wide enemy in a train car");
                     Assert.DoesNotContain(edit.Room, NarrowRooms);
+                    Assert.True(EnemyTypes.HasWideClearance(record), $"{edit}: wide enemy on tight spot ({record.Clearance} cm)");
+                    Assert.DoesNotContain(edit.Room, TightClearanceRooms);
                 }
                 // tr07: Edward (zombie) spawns with entry 3, so the room stays zombie (one enemy sound bank).
                 if (edit.Room == "tr07")
@@ -446,6 +450,82 @@ public class EnemyRandomizerTests
     }
 
     [Fact]
+    public void CrossFamily_TightClearanceSpots_ExcludeWideAllowNarrow()
+    {
+        // Wide families stay out of tight furniture/wall spots like pl05/0 and pl05/1 (#82),
+        // while narrow families still swap them and open state-0x80 spots like ch00 stay wide-eligible.
+        foreach (var wideFamily in new[] { EnemyTypes.Hunter, EnemyTypes.PlagueCrawler })
+        {
+            var wideOnly = SingleFamily(wideFamily);
+            var sawCh00Wide = false;
+            for (var seed = 0; seed < 50; seed++)
+            {
+                var edits = Randomize(wideOnly, seed);
+                Assert.DoesNotContain(edits, e => TightClearanceRooms.Contains(e.Room) && WideTypes.Contains(e.NewType));
+                if (edits.Any(e => e.Room == "ch00" && WideTypes.Contains(e.NewType)))
+                    sawCh00Wide = true;
+            }
+            Assert.True(sawCh00Wide, $"Expected {wideFamily.Key} to remain eligible for ch00 (state 0x81, open courtyard).");
+        }
+
+        foreach (var narrowFamily in new[] { EnemyTypes.Cerberus, EnemyTypes.Eliminator })
+        {
+            var narrowOnly = SingleFamily(narrowFamily);
+            var edits = Randomize(narrowOnly, 0);
+            Assert.Contains(edits, e => e.Room == "pl05" && e.EntryIndex == 0 && narrowFamily.Types.Contains(e.NewType));
+            Assert.Contains(edits, e => e.Room == "pl05" && e.EntryIndex == 1 && narrowFamily.Types.Contains(e.NewType));
+            foreach (var room in TightClearanceRooms)
+                Assert.Contains(edits, e => e.Room == room && narrowFamily.Types.Contains(e.NewType));
+        }
+
+        // Regression check for the exact #82 reproduction seeds (71001 and 71003).
+        var defaultCrossFamily = TestMaps.DefaultConfig(RealMap);
+        defaultCrossFamily[EnemyRandomizerOptions.CrossFamilyKey] = true;
+        var noZombieCrossFamily = new EnemyRandomizerOptions
+        {
+            CrossFamily = true,
+            Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Zombie ? 0.0 : 1.0),
+        };
+        foreach (var seed in new[] { 71001, 71003 })
+        {
+            var defaultEdits = new EnemyRandomizer().Randomize(Vanilla, RealMap, defaultCrossFamily, new Rng(seed));
+            Assert.DoesNotContain(defaultEdits, e => e.Room == "pl05" && WideTypes.Contains(e.NewType));
+
+            var noZombieEdits = Randomize(noZombieCrossFamily, seed);
+            Assert.DoesNotContain(noZombieEdits, e => e.Room == "pl05" && WideTypes.Contains(e.NewType));
+        }
+    }
+
+    [Fact]
+    public void CanHostRoom_EnforcesPerRecordWideClearance()
+    {
+        var tightAndOpen = new EnemyTable([
+            new EnemyRecord("sh01", 0, ArrangeEntityType.ZombieConductor, 0, 0, 0, 0, 0, Vector3.Zero, 40f),
+            new EnemyRecord("sh01", 1, ArrangeEntityType.ZombieConductor, 0, 0, 0, 0, 0, Vector3.Zero, 90f),
+        ]);
+        foreach (var wideFamily in new[] { EnemyTypes.Hunter, EnemyTypes.PlagueCrawler })
+        {
+            var edits = new EnemyRandomizer().Randomize(tightAndOpen, RealMap, SingleFamily(wideFamily), new Rng(1));
+            Assert.DoesNotContain(edits, e => WideTypes.Contains(e.NewType));
+        }
+        foreach (var narrowFamily in new[] { EnemyTypes.Cerberus, EnemyTypes.Eliminator })
+        {
+            var edits = new EnemyRandomizer().Randomize(tightAndOpen, RealMap, SingleFamily(narrowFamily), new Rng(1));
+            Assert.Equal(2, edits.Count(e => narrowFamily.Types.Contains(e.NewType)));
+        }
+
+        var boundaryAndUnmeasured = new EnemyTable([
+            new EnemyRecord("sh01", 0, ArrangeEntityType.ZombieConductor, 0, 0, 0, 0, 0, Vector3.Zero, EnemyTypes.WideClearance),
+            new EnemyRecord("sh01", 1, ArrangeEntityType.ZombieConductor, 0, 0, 0, 0, 0, Vector3.Zero, null),
+        ]);
+        foreach (var wideFamily in new[] { EnemyTypes.Hunter, EnemyTypes.PlagueCrawler })
+        {
+            var edits = new EnemyRandomizer().Randomize(boundaryAndUnmeasured, RealMap, SingleFamily(wideFamily), new Rng(1));
+            Assert.Equal(2, edits.Count(e => wideFamily.Types.Contains(e.NewType)));
+        }
+    }
+
+    [Fact]
     public void ScriptCoupledRooms_Dm0aAndPl14StayFixed_Tr07StillHostsZombies()
     {
         // tr07 has cond=25 on 0x14 (Edward), which must not forbid EnemyTypes.Zombie (which excludes 0x14).
@@ -571,6 +651,12 @@ public class EnemyRandomizerTests
     {
         CrossFamily = crossFamily,
         Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, _ => 1.0),
+    };
+
+    private static EnemyRandomizerOptions SingleFamily(EnemyFamily family) => new()
+    {
+        CrossFamily = true,
+        Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == family ? 1.0 : 0.0),
     };
 
     private static ImmutableArray<EnemyEdit> Randomize(EnemyRandomizerOptions options, int seed, double? roomFraction = null)

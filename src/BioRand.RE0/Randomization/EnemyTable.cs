@@ -22,7 +22,8 @@ public sealed record EnemyRecord(
     byte DisplayFlag,
     byte State,
     ushort Param,
-    Vector3 Position)
+    Vector3 Position,
+    float? Clearance = null)
 {
     public int RoomId => RoomIds.GetIndex(Room);
 
@@ -49,20 +50,30 @@ public sealed class EnemyTable
 
     public static EnemyTable LoadEmbedded() => _embedded ??= FromJson(EmbeddedData.GetText("enemies.json"));
 
-    public static EnemyTable FromArrangeFile(ArrangeFile file)
+    public static EnemyTable FromArrangeFile(
+        ArrangeFile file,
+        Func<string, RoomCollision?>? getRoomCollision = null)
     {
         var records = new List<EnemyRecord>();
         foreach (var room in file.Rooms)
         {
             if (room.RoomId >= RoomIds.GameplayRoomCount)
                 continue;
+            var roomCode = RoomIds.GetCode(room.RoomId);
+            RoomCollision? collision = null;
+            var collisionLoaded = false;
             for (var i = 0; i < room.Entries.Count; i++)
             {
                 var entry = room.Entries[i];
                 if (!entry.IsEnemy)
                     continue;
+                if (!collisionLoaded && getRoomCollision != null)
+                {
+                    collision = getRoomCollision(roomCode);
+                    collisionLoaded = true;
+                }
                 records.Add(new EnemyRecord(
-                    RoomIds.GetCode(room.RoomId),
+                    roomCode,
                     i,
                     entry.EntityType,
                     entry.EnemyFlag,
@@ -70,7 +81,8 @@ public sealed class EnemyTable
                     entry.DisplayFlag,
                     entry.EnemyState,
                     entry.EnemyParam,
-                    entry.Position));
+                    entry.Position,
+                    collision?.MeasureClearance(entry.Position)));
             }
         }
         return new EnemyTable(records);
@@ -85,6 +97,9 @@ public sealed class EnemyTable
             foreach (var r in room.Value.EnumerateArray())
             {
                 var pos = r.GetProperty("pos");
+                float? clearance = r.TryGetProperty("clearance", out var c) && c.ValueKind == JsonValueKind.Number
+                    ? c.GetSingle()
+                    : null;
                 records.Add(new EnemyRecord(
                     room.Name,
                     r.GetProperty("entry").GetInt32(),
@@ -94,7 +109,8 @@ public sealed class EnemyTable
                     r.GetProperty("displayFlag").GetByte(),
                     ParseByte(r.GetProperty("state")),
                     r.GetProperty("param").GetUInt16(),
-                    new Vector3(pos[0].GetSingle(), pos[1].GetSingle(), pos[2].GetSingle())));
+                    new Vector3(pos[0].GetSingle(), pos[1].GetSingle(), pos[2].GetSingle()),
+                    clearance));
             }
         }
         return new EnemyTable(records);
@@ -121,8 +137,11 @@ public sealed class EnemyTable
             for (var j = 0; j < records.Length; j++)
             {
                 var r = records[j];
+                var clearanceJson = r.Clearance is float clearance
+                    ? $", \"clearance\": {Format(clearance)}"
+                    : "";
                 sb.Append(CultureInfo.InvariantCulture,
-                    $"      {{\"entry\": {r.EntryIndex}, \"type\": \"0x{r.Type:x2}\", \"enemyFlag\": {r.EnemyFlag}, \"actFlag\": {r.ActFlag}, \"displayFlag\": {r.DisplayFlag}, \"state\": \"0x{r.State:x2}\", \"param\": {r.Param}, \"pos\": [{Format(r.Position.X)}, {Format(r.Position.Y)}, {Format(r.Position.Z)}]}}");
+                    $"      {{\"entry\": {r.EntryIndex}, \"type\": \"0x{r.Type:x2}\", \"enemyFlag\": {r.EnemyFlag}, \"actFlag\": {r.ActFlag}, \"displayFlag\": {r.DisplayFlag}, \"state\": \"0x{r.State:x2}\", \"param\": {r.Param}, \"pos\": [{Format(r.Position.X)}, {Format(r.Position.Y)}, {Format(r.Position.Z)}]{clearanceJson}}}");
                 sb.Append(j == records.Length - 1 ? "\n" : ",\n");
             }
             sb.Append(i == rooms.Length - 1 ? "    ]\n" : "    ],\n");

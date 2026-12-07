@@ -84,10 +84,11 @@ public sealed class EnemyRandomizerOptions
 /// <item>Zombies swap between zombie models, keeping <c>state</c> (shared AI and motions).</item>
 /// <item>Cross-family swaps (<c>enemies/cross-family</c>) only touch floor records of zombies, Cerberus,
 /// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to the target default and keep
-/// <c>param</c> within the campaign tiers the new family uses. Wide families stay out of narrow rooms,
-/// Lurkers out of dry ones, and pooled families stay within their 20-slot pool cap. A room that keeps
-/// a Lurker gets no second one, and a room whose kept records spawn together with replaceable records
-/// of their sound family keeps that family (one enemy sound bank at a time; in practice <c>tr07</c>).</item>
+/// <c>param</c> within the campaign tiers the new family uses. Wide families stay out of narrow rooms
+/// and rooms where any replaceable record lacks <see cref="EnemyTypes.WideClearance"/> in
+/// <c>&lt;room&gt;a.sbc</c>, Lurkers out of dry ones, and pooled families stay within their 20-slot pool cap.
+/// A room that keeps a Lurker gets no second one, and a room whose kept records spawn together with
+/// replaceable records of their sound family keeps that family (one enemy sound bank at a time; in practice <c>tr07</c>).</item>
 /// <item>The flags (spawn, AI activation, display) and the position never change, so room scripts
 /// still trigger the same records.</item>
 /// </list>
@@ -247,6 +248,12 @@ public sealed class EnemyRandomizer
             if (records.Any(r => EnemyTypes.CanReplace(r) && r.EnemyFlag == k.EnemyFlag && EnemyTypes.GetPlaceableFamily(r.Type) == keptFamily))
                 return false;
         }
+
+        // Wide families (Hunter, Plague Crawler) get trapped in tight furniture gaps or behind
+        // wall edges where zombies fit (seen in game on pl05/0 in the billiard table, #82).
+        // Checking every replaceable record at the room level keeps each room on one SE bank (#81).
+        if (family.Wide && records.Any(r => EnemyTypes.CanReplace(r) && !EnemyTypes.HasWideClearance(r)))
+            return false;
 
         var keptInPool = family.Pool == ArrangeEnemyPool.None
             ? 0
