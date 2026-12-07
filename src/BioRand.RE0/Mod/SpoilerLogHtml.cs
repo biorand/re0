@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using IntelOrca.Biohazard.BioRand.RE0.Doors;
@@ -138,8 +139,37 @@ public static class SpoilerLogHtml
             }
             sb.AppendLine("</tbody></table>");
         }
+        // Health (only when custom enemy or boss HP is on)
+        if (generation.Health is { IsEmpty: false } health)
+        {
+            sb.AppendLine("<h2>Health</h2>");
+            sb.AppendLine("<p class=\"meta\">Normal difficulty baseline (scaled 0.4x Easy, 1.2x Hard in game).</p>");
+            sb.AppendLine("<table><thead><tr><th>Target</th><th class=\"n\">HP</th><th class=\"n\">Configured range</th></tr></thead><tbody>");
+            AppendHealthRows(sb, "Enemies", health.Entries.Where(x => !x.IsBoss));
+            AppendHealthRows(sb, "Bosses", health.Entries.Where(x => x.IsBoss));
+            sb.AppendLine("</tbody></table>");
+        }
         sb.AppendLine("</body></html>");
         return sb.ToString();
+    }
+
+    private static void AppendHealthRows(StringBuilder sb, string heading, IEnumerable<EnemyHealthEntry> entries)
+    {
+        var list = entries.ToArray();
+        if (list.Length == 0)
+            return;
+
+        sb.AppendLine($"<tr class=\"room\"><th colspan=\"3\">{E(heading)}</th></tr>");
+        foreach (var entry in list)
+        {
+            var hpText = entry.IsBoss
+                ? entry.SingleRolled.ToString(CultureInfo.InvariantCulture)
+                : entry.MinRolled == entry.MaxRolled
+                    ? entry.MinRolled.ToString(CultureInfo.InvariantCulture)
+                    : string.Create(CultureInfo.InvariantCulture, $"{entry.MinRolled}–{entry.MaxRolled} (avg {entry.MeanRolled:0.0})");
+            var rangeText = $"{entry.ConfiguredMin}–{entry.ConfiguredMax}";
+            sb.AppendLine($"<tr><td>{E(entry.Target.Name)}</td><td class=\"n\">{E(hpText)}</td><td class=\"n\">{E(rangeText)}</td></tr>");
+        }
     }
 
     private static string E(string s) => WebUtility.HtmlEncode(s);

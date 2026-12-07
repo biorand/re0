@@ -21,6 +21,7 @@ public static class Re0ConfigurationDefinition
         result.CreatePage("General");
         AddItemOptions(result, map);
         AddEnemyOptions(result);
+        AddHealthOptions(result);
         AddDoorOptions(result);
         return result;
     }
@@ -201,6 +202,77 @@ public static class Re0ConfigurationDefinition
                 Max = 1,
                 Step = 0.01,
                 Default = family.DefaultWeight
+            });
+        }
+    }
+
+    private static void AddHealthOptions(RandomizerConfigurationDefinition result)
+    {
+        var page = result.CreatePage("Health");
+
+        var general = page.CreateGroup("General");
+        general.Warning = "HP values use Normal difficulty as the baseline (the game scales them by 0.4x on Easy and 1.2x on Hard). Leaving both off keeps the vanilla HP tables and preserves the Zombie HP tier setting on the Enemies page.";
+        general.Items.Add(new GroupItem()
+        {
+            Id = EnemyHealthOptions.RandomizeEnemiesKey,
+            Label = "Random Enemy Health",
+            Description = "Patch standard enemy HP ranges from the Enemies group below. When off, vanilla enemy HP tables and Zombie HP tiers are used.",
+            Type = "switch",
+            Default = false
+        });
+        general.Items.Add(new GroupItem()
+        {
+            Id = EnemyHealthOptions.RandomizeBossesKey,
+            Label = "Random Boss Health",
+            Description = "Patch boss HP ranges from the Bosses group below. When off, vanilla boss HP tables are used.",
+            Type = "switch",
+            Default = false
+        });
+
+        var enemies = page.CreateGroup("Enemies");
+        enemies.Warning = "Requires Random Enemy Health. Defaults match vanilla Normal HP; each seed rolls 16 HP slots per enemy in its Min-Max range.";
+        AddHealthRangeControls(enemies, EnemyHealthTargets.Enemies, EnemyHealthOptions.EnemySliderMax, isBoss: false);
+
+        var bosses = page.CreateGroup("Bosses");
+        bosses.Warning = "Requires Random Boss Health. Defaults match vanilla Normal HP; each seed rolls one HP value per boss in its Min-Max range.";
+        AddHealthRangeControls(bosses, EnemyHealthTargets.Bosses, EnemyHealthOptions.BossSliderMax, isBoss: true);
+    }
+
+    private static void AddHealthRangeControls(
+        RandomizerConfigurationDefinition.Group group,
+        System.Collections.Immutable.ImmutableArray<EnemyHealthTarget> targets,
+        int sliderMax,
+        bool isBoss)
+    {
+        foreach (var target in targets)
+        {
+            var vanilla = target.DefaultMinHp == target.DefaultMaxHp
+                ? $"{target.DefaultMinHp}"
+                : $"{target.DefaultMinHp}-{target.DefaultMaxHp}";
+            var note = target.DescriptionNote is string extra ? $" ({extra})" : "";
+            var kind = isBoss ? "boss" : "enemy";
+
+            group.Items.Add(new GroupItem()
+            {
+                Id = target.MinConfigKey,
+                Label = $"{target.Name} - Min",
+                Description = $"Minimum Normal-difficulty HP for {target.Name}{note}. Vanilla: {vanilla}. Swapped automatically if above Max; requires Random {(isBoss ? "Boss" : "Enemy")} Health.",
+                Type = "range",
+                Min = EnemyHealthOptions.MinHp,
+                Max = sliderMax,
+                Step = 1,
+                Default = target.DefaultMinHp
+            });
+            group.Items.Add(new GroupItem()
+            {
+                Id = target.MaxConfigKey,
+                Label = $"{target.Name} - Max",
+                Description = $"Maximum Normal-difficulty HP for {target.Name}{note}. Vanilla: {vanilla}. Affects {kind} HP rolls when Random {(isBoss ? "Boss" : "Enemy")} Health is on.",
+                Type = "range",
+                Min = EnemyHealthOptions.MinHp,
+                Max = sliderMax,
+                Step = 1,
+                Default = target.DefaultMaxHp
             });
         }
     }

@@ -108,6 +108,38 @@ public static class SpoilerJson
             json["start"] = new JsonObject { ["room"] = doorResult.Start.Room, ["entry"] = doorResult.Start.Entry };
             json["rooms"] = new JsonArray([.. doorResult.Rooms.Select(x => JsonValue.Create(x))]);
         }
+        // Only with custom enemy or boss HP on, so the file is unchanged otherwise.
+        if (generation.Health is { IsEmpty: false } health)
+        {
+            var healthEntries = new JsonArray();
+            foreach (var entry in health.Entries)
+            {
+                var item = new JsonObject
+                {
+                    ["key"] = entry.Target.Key,
+                    ["name"] = entry.Target.Name,
+                    ["boss"] = entry.IsBoss,
+                    ["emTblNo"] = entry.Target.EmTblNo,
+                    ["address"] = $"0x{entry.Target.TableAddress:X8}",
+                    ["tiers"] = entry.Target.TierCount,
+                    ["configuredMin"] = entry.ConfiguredMin,
+                    ["configuredMax"] = entry.ConfiguredMax,
+                    ["min"] = entry.MinRolled,
+                    ["max"] = entry.MaxRolled,
+                };
+                if (entry.IsBoss)
+                    item["hp"] = entry.SingleRolled;
+                else
+                    item["slots"] = new JsonArray([.. entry.RolledSlots.Select(x => JsonValue.Create((int)x))]);
+                healthEntries.Add(item);
+            }
+            json["health"] = new JsonObject
+            {
+                ["enemies"] = health.RandomizeEnemies,
+                ["bosses"] = health.RandomizeBosses,
+                ["entries"] = healthEntries,
+            };
+        }
         return json.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
