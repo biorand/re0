@@ -46,6 +46,9 @@ The tests in `test/BioRand.RE0.Tests/RealMapTests.cs` check the output:
 * 1000 seeds are completable with the independent playthrough checker.
 * `generate` logs every location.
 
+`RealMapAuditTests.cs` has a regression test for each map softlock found by auditing the map against the game
+data (issues #52 to #56).
+
 ## Conventions
 
 * Script pickups (items given by a room script rather than `loctbl`) use location id `100 + trigger index` and are
@@ -55,3 +58,8 @@ The tests in `test/BioRand.RE0.Tests/RealMapTests.cs` check the output:
 * The map is conservative. An extra requirement only makes the route finder place keys later, but a missing
   requirement could make a seed unbeatable. So uncertain key sources stay fixed, and locations in areas whose
   routing isn't confirmed are `optional`, which means they never hold keys.
+* `fixed` and `optional` together keep the vanilla item but leave the location out of the route, for a pickup that
+  only appears after the route needs it (the second Output Reg. Coil, `ch05/15`).
+* `allowedKeys` limits the keys that can be placed at a location, for example to the train service lift's allowlist
+  in the `tr11` pantry. Other items are not affected.
+* `itemDefaults` takes `requires`, `optional`, `node` and `allowedKeys` for every pickup in the room.

@@ -90,13 +90,15 @@ internal sealed class KeyGraph
         var keySideBits = GetKeySideBits(map);
         var fixedBits = GetFixedKeyBits(map);
         var notFixedBit = fixedBits.Count == 0 ? 0 : 1 << MapValidator.GetFixedKeyBitBase(map);
+        var allowedKeyBits = GetAllowedKeyBits(map);
         var mayBeAbsent = map.Characters.Keys.ToDictionary(x => x, x => GetRoomsReachableWithout(map, x));
         foreach (var (itemId, definition) in map.Items.OrderBy(x => x.Key))
         {
             if (!definition.IsKey)
                 continue;
 
-            var group = definition.Group | keySideBits.GetValueOrDefault(itemId) | fixedBits.GetValueOrDefault(itemId, notFixedBit);
+            var group = definition.Group | keySideBits.GetValueOrDefault(itemId) | fixedBits.GetValueOrDefault(itemId, notFixedBit)
+                | allowedKeyBits.GetKeyBits(itemId);
             var key = builder.Key(definition.Name, group, GetKeyKind(definition.Kind));
             itemIdToKey[itemId] = key;
             keyToItemId[key] = itemId;
@@ -172,6 +174,7 @@ internal sealed class KeyGraph
                 {
                     locationBits = location.Group | notFixedBit;
                 }
+                locationBits |= allowedKeyBits.GetLocationBits(location);
 
                 var label = $"{location.GetLocationId(room)}{(location.Name != null ? $" ({location.Name})" : "")}";
                 var node = builder.Item(label, locationBits | sideBits, source, GetRequirements(location.Requirements, room.Key));
@@ -274,6 +277,30 @@ internal sealed class KeyGraph
         foreach (var (itemId, bitPair) in fixedKeys.Zip(pairs))
             result[itemId] = bitPair;
         return result;
+    }
+
+    /// <summary>
+    /// Gets one group bit for each allowed key list. Every key that is not in a list has that
+    /// list's bit, and every location except the ones with that list has it too. So a location
+    /// with a list only takes the keys in it, and other locations are not affected.
+    /// </summary>
+    internal static AllowedKeyBits GetAllowedKeyBits(Map map)
+    {
+        var lists = MapValidator.GetAllowedKeyLists(map);
+        var first = MapValidator.GetAllowedKeyBitBase(map);
+        return new AllowedKeyBits(lists.Select((x, i) => (Keys: x.ToHashSet(), Bit: 1 << (first + i))).ToArray());
+    }
+
+    internal sealed class AllowedKeyBits((HashSet<int> Keys, int Bit)[] lists)
+    {
+        public int GetKeyBits(int itemId) =>
+            lists.Where(x => !x.Keys.Contains(itemId)).Aggregate(0, (bits, x) => bits | x.Bit);
+
+        public int GetLocationBits(MapItemLocation location)
+        {
+            var own = location.AllowedKeys?.ToHashSet();
+            return lists.Where(x => own == null || !x.Keys.SetEquals(own)).Aggregate(0, (bits, x) => bits | x.Bit);
+        }
     }
 
     private static string CharacterFlag(string name) => $"character({name})";

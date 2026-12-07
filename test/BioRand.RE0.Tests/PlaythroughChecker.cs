@@ -15,6 +15,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// that split (worst case: anything found earlier may be held by the partner).</item>
 /// <item>Keys found on a split side can be used together once the partners rejoin.</item>
 /// <item>A no-return door or split leaves every room behind.</item>
+/// <item>A key at a location with <see cref="MapItemLocation.AllowedKeys"/> that are not
+/// met (e.g. it does not fit the dumbwaiter) can not be taken out of the room.</item>
 /// </list>
 /// </remarks>
 internal sealed class PlaythroughChecker
@@ -102,7 +104,12 @@ internal sealed class PlaythroughChecker
                         continue;
                     Consume(location.Requirements);
                     _collected.Add(id);
-                    if (_placements.TryGetValue(id, out var placement) && placement.IsKey)
+                    if (_placements.TryGetValue(id, out var placement) && placement.IsKey
+                        && location.AllowedKeys is int[] allowed && !allowed.Contains(placement.ItemId))
+                    {
+                        Log.Add($"{_map.GetItem(placement.ItemId)!.Name} at {id} can not leave the room");
+                    }
+                    else if (placement != null && placement.IsKey)
                     {
                         _keys.Add((placement.ItemId, placement.Count, side));
                         Log.Add($"Pick up {_map.GetItem(placement.ItemId)!.Name} at {id}{(side is SplitSide s ? $" as {s.Character}" : "")}");

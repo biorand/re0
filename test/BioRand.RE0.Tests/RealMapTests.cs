@@ -34,8 +34,9 @@ public sealed class RealMapTests
     [Fact]
     public void VanillaIsCompletable()
     {
+        // Optional locations are not routed (ch05/15 only spawns after the cable car split).
         var vanilla = RealMap.AllItemLocations
-            .Where(x => x.Location.Item is int id && RealMap.GetItem(id)!.IsKey)
+            .Where(x => !x.Location.Optional && x.Location.Item is int id && RealMap.GetItem(id)!.IsKey)
             .Select(x => new ItemPlacement(x.Location.GetLocationId(x.Room), x.Room.Key, x.Location.Id, x.Location.Item!.Value, 1, true));
         var (completed, log) = PlaythroughChecker.Run(RealMap, vanilla);
         Assert.True(completed, string.Join("\n", log));
@@ -45,7 +46,7 @@ public sealed class RealMapTests
     public void Seeds1000_AllCompletable()
     {
         var fixedLocations = RealMap.AllItemLocations
-            .Where(x => x.Location.Fixed && RealMap.GetItem(x.Location.Item!.Value)!.IsKey)
+            .Where(x => x.Location.Fixed && !x.Location.Optional && RealMap.GetItem(x.Location.Item!.Value)!.IsKey)
             .ToDictionary(x => x.Location.GetLocationId(x.Room), x => x.Location.Item!.Value);
 
         Parallel.For(0, 1000, seed =>
@@ -55,8 +56,12 @@ public sealed class RealMapTests
             Assert.Equal(result.Placements.Length, result.Placements.Select(x => x.ItemId).Distinct().Count());
 
             // Fixed keys stay where they are, and no other key is put at a fixed location.
+            // A location with allowed keys only gets one of them.
             foreach (var placement in result.Placements)
             {
+                var location = RealMap.GetRoom(placement.Room)!.Items.Single(x => x.Id == placement.LocationId);
+                if (location.AllowedKeys is int[] allowed)
+                    Assert.Contains(placement.ItemId, allowed);
                 if (fixedLocations.TryGetValue(placement.Location, out var vanilla))
                     Assert.Equal(vanilla, placement.ItemId);
                 else

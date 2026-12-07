@@ -34,7 +34,7 @@
     "tr0d": "First-Class Cabin",
     "tr0e": "Damaged 2F Cabin",
     "tr0f": "Dining Car 2F",
-    "tr11": "Train Roof & 2F Service Lift Room",
+    "tr11": "Train Roof (Rear Car)",
     "sh00": "Main Hall",
     "sh01": "Dining Room",
     "sh02": "Kitchen / Pantry",
@@ -211,7 +211,7 @@
     "81": { "name": "Discipline Tablet", "kind": "key/consumable" },
     "82": { "name": "Panel Opener", "kind": "key/consumable" },
     "83": { "name": "Vise Handle", "kind": "key/consumable" },
-    "86": { "name": "Crank Handle", "kind": "key/reusable" },
+    "86": { "name": "Crank Handle", "kind": "key/consumable" },
     "87": { "name": "Handle", "kind": "key/consumable" },
     "88": { "name": "Book of Good", "kind": "key/consumable" },
     "89": { "name": "Book of Evil", "kind": "key/consumable" },
@@ -339,7 +339,10 @@
       "script": [{ "id": 102, "item": 104, "name": "Hookshot", "comment": "T2 Sub_ReadyGet 104" }]
     },
     "tr0b": {
-      "doors": { "tr03:1": { "kind": "locked" } },
+      "doors": {
+        "tr03:1": { "kind": "locked" },
+        "tr0c:0": { "target": "tr0c-west" }
+      },
       "items": {
         // Spawns (enemy flag 97) when the Stinger appears: tr0b T6 needs flag 120, which tr0c T7
         // sets when the Ice Pick is picked up there. The Ice Pick stays fixed in tr0c.
@@ -347,16 +350,35 @@
       }
     },
     "tr0c": {
-      // T4 has no lock, but T5/T6 show a blocked message until flag 94, which tr0e T1 sets
-      // when you leave tr0e through this door.
-      "doors": { "tr0e:0": { "kind": "locked" } },
+      // Two leech-egg walls (tr0ca.sbc, X = 750 and 960) split the corridor until tr0e T1 sets
+      // flag 94 (bgchange tr0c > tr18). Until then T12/T13 keep the partners apart (flag 55)
+      // between cameras 0-1 and 2-3, and T5 (zone 4, X = 575-770) and T6 (zone 5, X = 912-1500)
+      // show the blocked message. tr0cb.evc2: the doors to tr0b (zone 0, X = -30..20) and tr0d
+      // (zone 2, X = 385..485) are west of the walls, the tr06 stairs (zone 1, X = 1389..1500)
+      // are east, and the tr0e door (zone 3, X = 854..954) is between them. So the west half
+      // (and tr0b, tr0d) is only reached by the tr03 ladder until tr0e has been cleared.
+      "doors": {
+        "tr0b:1": { "from": "tr0c-west" },
+        "tr0d:0": { "from": "tr0c-west" },
+        // T4 has no lock, but the door is between the walls. tr0e T1 sets flag 94 when you
+        // leave tr0e through it.
+        "tr0e:0": { "kind": "locked" }
+      },
+      "extraDoors": [{ "target": "tr0c-west", "requires": ["flag(tr0c-walls)"], "name": "leech-egg walls" }],
       "items": {
-        "15": { "fixed": true, "name": "Ice Pick", "comment": "Picking it up here (T7, flag 120) triggers the Stinger." }
+        // Ice Pick (111, 53, 256) is west of the walls; Green Herb 16 (1363, 48, 179) is east.
+        "15": { "node": "tr0c-west", "fixed": true, "name": "Ice Pick", "comment": "Picking it up here (T7, flag 120) triggers the Stinger." }
       }
+    },
+    "tr0d": {
+      "doors": { "tr0c:2": { "target": "tr0c-west" } }
     },
     "tr0e": {
       // Only reachable over the roof with the Hookshot.
       "doors": { "tr0c:3": { "kind": "unlock" } },
+      // T1 (once the room is cleared, flag 87) sets flag 94 when you leave through the door,
+      // which clears the leech-egg walls in tr0c.
+      "flags": [{ "name": "tr0c-walls" }],
       "items": {
         "1": {
           "fixed": true,
@@ -369,14 +391,33 @@
       "doors": {
         // T3 needs the partner flags 99/100.
         "tr11:0": { "requires": ["character(billy)"] },
-        // T2: opened from tr11 with the Ice Pick (flag 6). Not needed, tr11:0 is the way in.
-        "tr11:1": { "kind": "blocked" }
+        // T2: opened from the tr11 pantry with the Ice Pick (flag 6).
+        "tr11:1": { "target": "tr11-pantry", "kind": "locked" }
       }
     },
     "tr11": {
+      // Two levels (tr11b.evc2): the roof (zone 0, the ladder to tr0f at Y = 354..374; zones 2
+      // and 3 at Y = 300..320) and the 2F pantry (Y = 0: zone 1, the door to tr0f; zone 4, the
+      // service lift). T3 (zone 2) reconnects the cable (flag 92), then TraceOff and ChPosSet
+      // drop the player into the pantry at (290, 0, -240), once. T4 (the roof hole) only shows
+      // messages. The pantry door T2 opens once the Ice Pick is used on it (T6, flag 6).
       "doors": {
         "tr0f:2": { "requires": ["character(billy)"] },
-        "tr0f:1": { "kind": "blocked" }
+        "tr0f:1": { "from": "tr11-pantry", "kind": "unlock", "requires": ["item(125)"] }
+      },
+      // The drop is one way in the game, but it is written as a plain door: the partner can
+      // always bring the Ice Pick (allowed in the service lift) to open the pantry door, and
+      // the route finder's oneway edges need a way back it can see.
+      "extraDoors": [{ "target": "tr11-pantry", "name": "cable drop" }],
+      // Until the Ice Pick is brought in, keys only leave the pantry by the service lift (T5)
+      // to the partner in tr08. Its allowlist (re0hd.exe 0x00CC6F20, one u32 per item id) is 1
+      // for ids 3, 4, 31-38, 40, 42-51, 53, 55, 57, 58, 64, 65, 75, 77, 103, 107, 113, 114, 122,
+      // 125, 141, 144-146, 152, 156, 159, 161, 164, 168 and 173-179. Of the map's keys that is
+      // the list below: no Briefcase, Lighter Fluid, Panel Opener, Hookshot or later key.
+      "itemDefaults": {
+        "node": "tr11-pantry",
+        "requires": ["room(tr08)"],
+        "allowedKeys": [57, 65, 77, 103, 122, 125]
       }
     },
 
@@ -427,14 +468,27 @@
       ]
     },
     "sh09": {
-      // Two levels joined by the cargo lift, which needs the Battery (T7, flag 140).
+      // Two levels joined by the cargo lift (sh09b.evc2, cameras T19 0x20FF / T20 0x1F00). 3F
+      // (Y = 700): the doors to sh0e (zone 1) and sh1d (zone 2), the crate and sh09/6, sh09/7.
+      // 1F (Y = 0): the knight door to sh00 (zone 0) and zone 4 with the Battery slot (T7,
+      // flag 140) and the lift switch (T8). T8 is only worked from 1F and carries the partner
+      // (PlayerAddChild) and the crate (ObjectAddChild), so the lift needs both characters.
       "doors": {
         "sh00:2": { "from": "sh09-1f", "requires": ["flag(knight-doors)"] }
       },
-      "extraDoors": [{ "target": "sh09-1f", "requires": ["flag(cargo-lift)"], "name": "cargo lift" }],
-      "flags": [{ "name": "cargo-lift", "requires": ["item(94)"] }],
-      "itemDefaults": { "requires": ["flag(cargo-lift)"] },
-      "items": { "5": { "name": "on the lift" } }
+      "extraDoors": [
+        { "target": "sh09-1f", "requires": ["flag(cargo-lift)", "character(rebecca)", "character(billy)"], "name": "cargo lift" }
+      ],
+      "flags": [{ "node": "sh09-1f", "name": "cargo-lift", "requires": ["item(94)"] }],
+      "items": {
+        // Discipline Tablet (823, 308, 1184), picked up from zone 8 (Y = 90..110) above 1F
+        // (T14 Sub_ReadyGet 81): the crate has to be brought down from 3F on the lift.
+        "5": {
+          "node": "sh09-1f",
+          "requires": ["flag(cargo-lift)", "room(sh09)", "character(rebecca)", "character(billy)"],
+          "name": "crate from 3F"
+        }
+      }
     },
     "sh0b": {
       "doors": {
@@ -452,12 +506,16 @@
         "sh10:0": { "requires": ["item(63)", "character(billy)"] }
       },
       "flags": [
-        // T14/T16: Iron Needle in the clock sets flags 29 and 36. The clock may be on the upper
-        // floor, which needs the lift (T11 Crank Handle, T10 Billy at the winch).
-        { "name": "clock", "requires": ["item(126)", "item(86)", "character(billy)"] }
+        // T11: the Crank Handle goes into the winch (item_sub 86, flag 145). T10 then needs Billy
+        // at the winch and the partner on the platform (flag 147, zone 6) and moves the lift
+        // (flag 146).
+        { "name": "sh0e-lift", "requires": ["item(86)", "character(rebecca)", "character(billy)"] },
+        // T14/T16: Iron Needle in the clock (3F, zone 7) sets flags 29 and 36.
+        { "name": "clock", "requires": ["item(126)", "flag(sh0e-lift)"] }
       ],
-      // Not known which floor each pickup is on.
-      "itemDefaults": { "requires": ["item(86)", "character(billy)"] }
+      // sh0e/3 is on 3F (Y = 394) and the others on 2F, but how the lift connects the floors
+      // after T10 is not confirmed, so every pickup still waits for the lift.
+      "itemDefaults": { "requires": ["flag(sh0e-lift)"] }
     },
     "sh0f": {
       "doors": { "sh0c:2": { "requires": ["item(68)"] } },
@@ -534,7 +592,8 @@
     "dm04": {
       "doors": {
         "sh06:0": { "requires": ["flag(basement-power)"] },
-        // T16-T21: lighting the braziers with the Lighter (flag 11). Not known which way it opens.
+        // T16-T21: lighting the braziers with the Lighter (flag 11) lowers the bars in front of
+        // this door (T9 shows the bars until then; the door trigger T6 has no lock).
         "dm07:0": { "requires": ["item(63)", "character(billy)"] }
       }
     },
@@ -556,10 +615,14 @@
     // ---------------------------------------------------------------- Church and Laboratory
     "ch00": {
       // The courtyard has an inner part behind a gate (T6/T9, flag 211) with the ladder from the
-      // roof (ch02), the breaker (T7, flag 212) and the elevator (T3).
+      // roof (ch02) and the breaker (T7, flag 212). The breaker powers the elevator (T3).
       "doors": {
         "sh07:1": { "requires": ["flag(tablets)"] },
-        "ch20:0": { "from": "ch00-inner", "requires": ["flag(lab-power)"] },
+        // ch00b.evc2: the elevator door (zone 2, Z = 697..802) is outside the gate (Z = 410).
+        "ch20:0": { "requires": ["flag(lab-power)"] },
+        // T2: before the bat fight (flag 213) the door needs someone on the pressure plate
+        // (T5, zone 5, flag 21), so both partners.
+        "ch01:0": { "requires": ["character(rebecca)", "character(billy)"] },
         "ch02:0": { "from": "ch00-inner" },
         "ch00:4": { "target": "ch00-inner", "kind": "locked" }
       },
@@ -567,8 +630,10 @@
     },
     "ch01": {
       "doors": {
-        // T3 checks flags 213/214, set by the Hookshot climb (T2) and the bat fight.
-        "ch0f:0": { "requires": ["item(104)"] },
+        // T1 and T3 (subroutine 0x00C7) only block the doors for the moment between the bat's
+        // death and the cutscene (flag 214 set, flag 213 not set, EnemyDeathTypeAll 60). The
+        // T1 check is the same for ch00.
+        "ch00:1": { "requires": ["character(rebecca)", "character(billy)"] },
         "ch02:1": { "kind": "oneway", "requires": ["item(104)"] }
       }
     },
@@ -581,13 +646,17 @@
         "ch04:3": { "requires": ["item(118)"] },
         // The cable car is the split.
         "ch0c:0": { "kind": "blocked" },
-        "ch05:1": { "target": "ch05-b" },
-        // T3: Hookshot up into ch05; the same part of ch05 is reached by the ch05:1 door.
-        "ch05:2": { "kind": "blocked" }
+        // T4: the ladder up to ch05 entry 1, a bay (camera 7, ch05 T14) that is cut off from
+        // the machine room until the lever lowers the bridge (ch05 T6, zone 4, flag 22).
+        "ch05:1": { "requires": ["flag(ch05-bridge)"] },
+        // T3: Hookshot (condition 30, item 104) up into the control cage (ch05 entry 2).
+        "ch05:2": { "target": "ch05-b", "kind": "oneway", "requires": ["item(104)"] }
       },
+      // T5 (zone 4): the lever lowers the bridge in ch05 (flag 22) and spawns ch03/1 (enemy
+      // flag 198). No item or partner check.
+      "flags": [{ "name": "ch05-bridge" }],
       "items": {
-        // Appears after examining zone 4 (T5, flag 22, enemy flag 198).
-        "1": { "name": "examine" }
+        "1": { "name": "lever" }
       }
     },
     "ch04": {
@@ -601,28 +670,45 @@
       }
     },
     "ch05": {
-      // Not known how the parts of the machine room connect. The door to ch03 and the gate
-      // (T3/T4, flag 222) are treated as one part that can only be opened from inside.
+      // Three parts, each with its own cameras (T12 0x07, T13 0x78, T14 0x80; ch05b.evc2):
+      // * the control cage (ch05-b): entry 2 from the ch03 Hookshot, the coil panel (zone 6)
+      //   and the gate (zones 2/3, Z = 540..595). T3/T4 only open the gate (flag 222) from the
+      //   cage cameras; from outside they show the locked message.
+      // * the machine room (ch05): the door to ch04 (zone 0) and the typewriter (zone 5).
+      // * the ladder bay (camera 7): the door to ch03 (zone 1, X = 20..135), cut off from the
+      //   machine room until the bridge is lowered (T6, zone 4, flag 22). It has no pickups,
+      //   so its door is written as a machine room door that needs the bridge.
       "doors": {
-        "ch03:2": { "from": "ch05-b" },
+        "ch03:2": { "requires": ["flag(ch05-bridge)"] },
         "ch05:3": { "from": "ch05-b", "target": "ch05", "kind": "unlock", "name": "gate" }
       },
       "extraDoors": [{ "target": "ch05-b", "kind": "locked", "name": "gate" }],
       "items": {
-        // Spawns (enemy flag 157) only when the cable car leaves (ch03 T2).
-        "15": { "optional": true, "comment": "Only appears after the cable car split." },
-        "16": { "node": "ch05-b" },
-        "17": { "node": "ch05-b" },
-        "18": { "node": "ch05-b" },
-        "19": { "node": "ch05-b" },
-        "20": { "node": "ch05-b" }
+        // ch03 T2 spawns this second Output Reg. Coil (enemy flag 157) when the cable car leaves
+        // and clears the power flags 224, 216 and 23, so Rebecca has to put it in again (T10)
+        // before the car runs. It is never there before the split, so it is not routed, but it
+        // must keep the coil.
+        "15": {
+          "node": "ch05-b",
+          "fixed": true,
+          "optional": true,
+          "name": "after the cable car leaves",
+          "comment": "(943, 0, 303), inside the cage."
+        },
+        // Shotgun Ammo (1024, 0, 20) is in the cage. 16, 18, 19 and 20 (X < 915 or Z > 565) are
+        // in the machine room.
+        "17": { "node": "ch05-b" }
       }
     },
     "ch06": {
-      // T4: Sterilizing Agent clears the chamber (flag 221). Pickups may be inside it.
+      // T4: Sterilizing Agent clears the chamber (flag 221), then T7 (zone 5) opens its door.
       "doors": { "ch06:2": { "kind": "blocked" } },
       "flags": [{ "name": "chamber-sterilized", "requires": ["item(96)"] }],
-      "itemDefaults": { "requires": ["flag(chamber-sterilized)"] }
+      "items": {
+        // Only the Breeding Rm. Key (125, 100, 1007) is in the chamber (ch06b.evc2 zones 8/9,
+        // Z = 964..1066). ch06/4 and ch06/5 (X = 502..510, Z = 304..649) are in the outer room.
+        "3": { "requires": ["flag(chamber-sterilized)"] }
+      }
     },
     "ch08": {
       "doors": {
@@ -651,13 +737,10 @@
       "doors": { "ch04:2": { "requires": ["item(117)", "flag(stripping-agent)"] } },
       "script": [{ "id": 104, "item": 92, "name": "Input Reg. Coil", "comment": "T4 Sub_ReadyGet 92" }]
     },
-    "ch0f": {
-      "doors": { "ch01:1": { "requires": ["item(104)"] } }
-    },
     "ch20": {
       "doors": {
         "ch04:0": { "requires": ["flag(lab-power)"] },
-        "ch00:2": { "target": "ch00-inner", "requires": ["flag(lab-power)"] }
+        "ch00:2": { "requires": ["flag(lab-power)"] }
       }
     },
 
@@ -702,12 +785,10 @@
       }
     },
     "pl00": {
-      // T2 needs flag 268, which is only set late (pl21 T2).
+      // T2 needs the elevator parked at Lv4 (flag 268). pl19 updates the level flags 265-268
+      // when it arrives and pl21 T2 parks it at Lv4. The way back up is never needed, so it
+      // stays blocked (conservative for the cable car split).
       "doors": { "pl19:0": { "kind": "blocked" } }
-    },
-    "pl01": {
-      // T6 powers the platform lifts (flag 250).
-      "flags": [{ "name": "plant-power" }]
     },
     "pl03": {
       "doors": { "pl04:2": { "kind": "locked" } }
@@ -717,8 +798,9 @@
       "doors": { "pl03:1": { "kind": "unlock", "requires": ["item(87)"] } }
     },
     "pl0b": {
+      // The lift to pl13 (T3, pl13 T4) only checks where the car is (flag 240). The power flag
+      // 250 (pl01 T6) is only read in pl01 (its T7 lift), so it is not modelled.
       "doors": {
-        "pl13:2": { "requires": ["flag(plant-power)"] },
         // T6: Motherboard (flags 252/253); T4: Rebecca rides the gondola alone.
         "pl11:0": { "kind": "oneway", "requires": ["item(97)", "character(rebecca)"] }
       }
@@ -755,8 +837,7 @@
         // reached by the gondola (Motherboard). Not known how far into pl16 you can go, so
         // both of its doors need the floodgate.
         "pl16:0": { "requires": ["flag(floodgate)"] },
-        "pl12:0": { "requires": ["flag(pl13-ladder)"] },
-        "pl0b:1": { "requires": ["flag(plant-power)"] }
+        "pl12:0": { "requires": ["flag(pl13-ladder)"] }
       },
       // T6/T7: after the fight, the button lowers the ladder (flag 41).
       "flags": [{ "name": "pl13-ladder" }]
@@ -809,7 +890,19 @@
     "sh09-1f": {
       "id": "sh09",
       "name": "Courtyard & Exterior Cargo Lift (1F)",
-      "doors": [{ "target": "sh09", "requires": ["flag(cargo-lift)"], "name": "cargo lift" }]
+      "doors": [
+        { "target": "sh09", "requires": ["flag(cargo-lift)", "character(rebecca)", "character(billy)"], "name": "cargo lift" }
+      ]
+    },
+    "tr0c-west": {
+      "id": "tr0c",
+      "name": "Ecliptic Salon / 2F Cabin Corridor (west of the leech-egg walls)",
+      "doors": [{ "target": "tr0c", "requires": ["flag(tr0c-walls)"], "name": "leech-egg walls" }]
+    },
+    "tr11-pantry": {
+      "id": "tr11",
+      "name": "2F Pantry & Service Lift",
+      "doors": [{ "target": "tr11", "name": "cable drop" }]
     },
     "ch00-inner": {
       "id": "ch00",
@@ -820,8 +913,8 @@
     },
     "ch05-b": {
       "id": "ch05",
-      "name": "Machine Room (cable car controls)",
-      // The door to ch03 and the gate are the draft's ch05 doors, moved here.
+      "name": "Machine Room (control cage)",
+      // The gate is the draft's ch05:3 door, moved here. The Hookshot from ch03 is the way in.
       // T9/T10: both coils (flags 223/224 > 216, 23).
       "flags": [{ "name": "cable-car-power", "requires": ["item(92)", "item(93)"] }]
     },

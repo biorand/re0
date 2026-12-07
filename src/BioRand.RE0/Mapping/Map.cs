@@ -294,7 +294,9 @@ public sealed class MapItemLocation : MapEdge
     public int Group { get; set; }
 
     /// <summary>
-    /// Excluded from key placement and filled last by the item randomizer.
+    /// Excluded from key placement and filled last by the item randomizer. Together with
+    /// <see cref="Fixed"/>, the vanilla item stays but the location is not routed (e.g. a
+    /// second copy of a key that only spawns after the route needs it).
     /// </summary>
     public bool Optional { get; set; }
 
@@ -305,6 +307,12 @@ public sealed class MapItemLocation : MapEdge
     /// vanilla item.
     /// </summary>
     public bool Fixed { get; set; }
+
+    /// <summary>
+    /// If set, only these key items can be placed here (e.g. a dumbwaiter allowlist: the only
+    /// way a key found here leaves the room). Other items are not affected.
+    /// </summary>
+    public int[]? AllowedKeys { get; set; }
 
     public string GetLocationId(MapRoom room) => $"{room.Key}/{Id}";
 }

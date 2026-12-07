@@ -61,8 +61,16 @@ public static class MapValidator
                     errors.Add($"{room.Key}/{item.Id}: unknown vanilla item {vanilla}.");
                 if (item.Fixed && item.Item == null)
                     errors.Add($"{room.Key}/{item.Id}: a fixed location needs a vanilla item.");
-                if (item.Fixed && item.Optional)
-                    errors.Add($"{room.Key}/{item.Id}: a location can not be both fixed and optional.");
+                if (item.AllowedKeys != null)
+                {
+                    if (item.Fixed || item.Optional)
+                        errors.Add($"{room.Key}/{item.Id}: allowed keys on a fixed or optional location have no effect.");
+                    foreach (var key in item.AllowedKeys)
+                    {
+                        if (map.GetItem(key) is not { IsKey: true })
+                            errors.Add($"{room.Key}/{item.Id}: allowed key {key} is not a key item.");
+                    }
+                }
             }
             foreach (var flag in room.Flags)
             {
@@ -89,16 +97,44 @@ public static class MapValidator
     {
         var count = GetFixedKeys(map).Count;
         if (count != 0 && GetFixedKeyBitCount(count) > 32 - GetFixedKeyBitBase(map))
+        {
             errors.Add($"Too many fixed keys ({count}) for {map.Splits.Count} splits.");
+            return;
+        }
+        var lists = GetAllowedKeyLists(map).Count;
+        if (lists > 32 - GetAllowedKeyBitBase(map))
+            errors.Add($"Too many different allowed key lists ({lists}) for the group bits left.");
     }
 
     /// <summary>
-    /// Gets the key items that are fixed at their vanilla location.
+    /// Gets the key items that are fixed at their vanilla location. Fixed locations that are also
+    /// optional are not routed, so their items do not count.
     /// </summary>
     public static SortedSet<int> GetFixedKeys(Map map) =>
         [.. map.AllItemLocations
-            .Where(x => x.Location.Fixed && x.Location.Item is int id && map.GetItem(id) is { IsKey: true })
+            .Where(x => x.Location.Fixed && !x.Location.Optional && x.Location.Item is int id && map.GetItem(id) is { IsKey: true })
             .Select(x => x.Location.Item!.Value)];
+
+    /// <summary>
+    /// Gets the distinct <see cref="MapItemLocation.AllowedKeys"/> lists of routed locations,
+    /// sorted, in a stable order. Each list gets one group bit after the fixed key bits.
+    /// </summary>
+    public static List<int[]> GetAllowedKeyLists(Map map) =>
+        [.. map.AllItemLocations
+            .Select(x => x.Location)
+            .Where(x => x.AllowedKeys != null && !x.Fixed && !x.Optional)
+            .Select(x => x.AllowedKeys!.Distinct().Order().ToArray())
+            .DistinctBy(x => string.Join(",", x))
+            .OrderBy(x => string.Join(",", x), StringComparer.Ordinal)];
+
+    /// <summary>
+    /// First group bit after the fixed key bits, used for allowed key lists.
+    /// </summary>
+    internal static int GetAllowedKeyBitBase(Map map)
+    {
+        var fixedKeys = GetFixedKeys(map).Count;
+        return GetFixedKeyBitBase(map) + (fixedKeys == 0 ? 0 : GetFixedKeyBitCount(fixedKeys));
+    }
 
     /// <summary>
     /// First group bit after the split side bits. It marks keys and locations that are not fixed.
