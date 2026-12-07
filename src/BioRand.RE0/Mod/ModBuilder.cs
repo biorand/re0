@@ -52,6 +52,11 @@ public sealed class ModBuilder
     public List<DoorChange> DoorChanges { get; } = [];
 
     /// <summary>
+    /// Static memory patches to write to <c>biorand/patches.dat</c> for the loader to apply.
+    /// </summary>
+    public List<MemoryPatch> MemoryPatches { get; } = [];
+
+    /// <summary>
     /// Adds a file to the zip. <paramref name="path"/> uses forward slashes, e.g. <c>biorand/log.txt</c>.
     /// </summary>
     public ModBuilder AddFile(string path, byte[] data)
@@ -135,6 +140,8 @@ public sealed class ModBuilder
             foreach (var (name, data) in DoorScriptPatcher.BuildSceneArcs(_gamePath, DoorChanges, DoorTable.LoadEmbedded()))
                 files[GetOverlayPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
         }
+        if (MemoryPatches.Count != 0)
+            files[MemoryPatchFile.ModPath] = MemoryPatchFile.Write(MemoryPatches);
         files[LoaderFileName] = LoaderDll.GetBytes();
         if (files.Keys.FirstOrDefault(IsDebugIni) is { } debugIni)
             throw new InvalidOperationException($"{debugIni} turns on the loader's test options and must never be in a mod.");
