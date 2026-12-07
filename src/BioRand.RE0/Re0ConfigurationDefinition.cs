@@ -203,6 +203,9 @@ public static class Re0ConfigurationDefinition
         group.Warning = "Relative number of rooms given each enemy when mixing families is on. Rooms only get enemies that fit them.";
         foreach (var family in EnemyTypes.PlaceableFamilies)
         {
+            // No Lurker slider: every water room keeps its vanilla Lurker, so the randomizer never places one (#80).
+            if (family == EnemyTypes.Lurker)
+                continue;
             group.Items.Add(new GroupItem()
             {
                 Id = EnemyRandomizerOptions.DistributionKeyPrefix + family.Key,

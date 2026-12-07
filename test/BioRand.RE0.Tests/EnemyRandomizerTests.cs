@@ -300,8 +300,11 @@ public class EnemyRandomizerTests
         var config = TestMaps.DefaultConfig(RealMap);
         Assert.Equal(1.0, config.GetValueOrDefault(EnemyRandomizerOptions.RoomsKey, 0.0));
         Assert.Equal("Vanilla", config.GetValueOrDefault(EnemyRandomizerOptions.DifficultyKey, ""));
-        foreach (var family in EnemyTypes.PlaceableFamilies)
+        foreach (var family in EnemyTypes.PlaceableFamilies.Where(x => x != EnemyTypes.Lurker))
             Assert.Equal(family.DefaultWeight, config.GetValueOrDefault(EnemyRandomizerOptions.DistributionKeyPrefix + family.Key, -1.0));
+
+        // The Lurker family is never placed (#80), so it has no slider.
+        Assert.False(config.TryGetValue(EnemyRandomizerOptions.DistributionKeyPrefix + EnemyTypes.Lurker.Key, out _));
     }
 
     [Fact]
