@@ -226,6 +226,12 @@ public static class EnemyTypes
     /// Rooms whose script checks enemy deaths by type (<c>EnemyDeathTypeAll(type, 0)</c>), to stop
     /// combat BGM or open the way on. Records of these types stay, and no record becomes one.
     /// </summary>
+    /// <remarks>
+    /// Checked against every <c>.bes2</c> in <c>nativePC/event</c> and <c>nativePC/arc/scene/*.arc</c>.
+    /// The <c>bgchange.bct2</c> variants <c>ch11</c>/<c>ch1f</c> (ch01), <c>ch1b</c> (ch0b) and <c>sh26</c>
+    /// (sh13) run the canonical room's script and have no <c>.loc2</c> records of their own, so they are
+    /// covered by the canonical entries.
+    /// </remarks>
     public static readonly ImmutableDictionary<string, ImmutableArray<byte>> ScriptTypeChecks =
         new Dictionary<string, ImmutableArray<byte>>
         {

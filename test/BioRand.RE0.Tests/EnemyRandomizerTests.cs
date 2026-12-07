@@ -77,6 +77,40 @@ public class EnemyRandomizerTests
     }
 
     [Fact]
+    public void EnemyOptions_DoNotChangeKeysOrItems()
+    {
+        var config = TestMaps.DefaultConfig(RealMap);
+        var other = TestMaps.DefaultConfig(RealMap);
+        other[EnemyRandomizerOptions.CrossFamilyKey] = true;
+        other[EnemyRandomizerOptions.DifficultyKey] = nameof(EnemyDifficulty.Hard);
+        other[EnemyRandomizerOptions.RoomsKey] = 0.5;
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var a = Re0Generator.Generate(RealMap, config, seed);
+            var b = Re0Generator.Generate(RealMap, other, seed);
+            Assert.NotEqual(a.Enemies.ToArray(), b.Enemies.ToArray());
+            Assert.Equal(a.Keys.Placements.ToArray(), b.Keys.Placements.ToArray());
+            Assert.Equal(a.Placements.ToArray(), b.Placements.ToArray());
+        }
+    }
+
+    [Fact]
+    public void Apply_WrongVanillaStateOrParam_Throws()
+    {
+        var record = Vanilla.Records.First(x => x.Type == 0x10);
+        var builder = CreateSyntheticTable();
+        var wrongState = new EnemyEdit(record.Room, record.EntryIndex, record.Type, 0x11, (byte)(record.State ^ 1), record.State, record.Param, record.Param);
+        Assert.Throws<InvalidOperationException>(() => builder.Apply([wrongState]));
+        var wrongParam = new EnemyEdit(record.Room, record.EntryIndex, record.Type, 0x11, record.State, record.State, (ushort)(record.Param + 1), record.Param);
+        Assert.Throws<InvalidOperationException>(() => builder.Apply([wrongParam]));
+
+        // Applying the same edit twice fails too.
+        var edit = new EnemyEdit(record.Room, record.EntryIndex, record.Type, 0x11, record.State, record.State, record.Param, record.Param);
+        builder.Apply([edit]);
+        Assert.Throws<InvalidOperationException>(() => builder.Apply([edit]));
+    }
+
+    [Fact]
     public void BossesAndScriptedEnemies_Untouched()
     {
         var bossRooms = Vanilla.Records.Where(x => Bosses.Contains(x.Type)).Select(x => x.Room).ToHashSet();

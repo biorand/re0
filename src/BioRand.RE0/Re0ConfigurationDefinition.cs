@@ -157,7 +157,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = EnemyRandomizerOptions.CrossFamilyKey,
             Label = "Mix enemy families (experimental)",
-            Description = "Let a room's enemies become another kind of enemy (e.g. zombies to Hunters). Off: zombies only change between zombie models, which is tested in game.",
+            Description = "Let a room's enemies become another kind of enemy (e.g. zombies to Hunters). Off: zombies only change between zombie models, which share AI and animations (tested in game).",
             Type = "switch",
             Default = false
         });

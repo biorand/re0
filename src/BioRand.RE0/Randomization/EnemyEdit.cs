@@ -27,16 +27,21 @@ public sealed record EnemyEdit(
     public int RoomId => RoomIds.GetIndex(Room);
 
     /// <summary>
-    /// Writes the edit into a 32-byte record. Throws if the record does not hold the expected vanilla type.
+    /// Writes the edit into a 32-byte record. Throws if the record does not hold the expected vanilla
+    /// type, state and param, so an edit is never applied to the wrong table or applied twice.
     /// </summary>
     public void ApplyTo(Span<byte> record)
     {
         if (record.Length != ArrangeEntry.Size)
             throw new ArgumentException($"An arrange entry is {ArrangeEntry.Size} bytes.", nameof(record));
-        if (record[EnemyOffsets.Type] != OldType)
+        var type = record[EnemyOffsets.Type];
+        var state = record[EnemyOffsets.State];
+        var param = BinaryPrimitives.ReadUInt16LittleEndian(record[EnemyOffsets.Param..]);
+        if (type != OldType || state != OldState || param != OldParam)
         {
             throw new InvalidOperationException(
-                $"{Room}/{EntryIndex}: expected type 0x{OldType:X2}, found 0x{record[EnemyOffsets.Type]:X2}.");
+                $"{Room}/{EntryIndex}: expected type 0x{OldType:X2}, state 0x{OldState:X2}, param {OldParam}; " +
+                $"found type 0x{type:X2}, state 0x{state:X2}, param {param}.");
         }
         record[EnemyOffsets.Type] = NewType;
         record[EnemyOffsets.State] = NewState;
