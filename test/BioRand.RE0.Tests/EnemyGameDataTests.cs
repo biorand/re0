@@ -102,4 +102,73 @@ public class EnemyGameDataTests
             }
         }
     }
+
+    /// <summary>
+    /// Verifies across seeds 0..19 with cross-family enabled that script-coupled enemy records in
+    /// loctbl0100 (including dm0a Hunters 0x2F and pl14 Plague Crawlers 0x2C) stay byte-identical.
+    /// </summary>
+    [Re0Fact]
+    public void ScriptCoupledRecords_UnchangedInGameLocTbl()
+    {
+        var arc = ReadLocTblArc();
+        var map = Map.LoadEmbedded();
+        var config = Re0ConfigurationDefinition.Create(map).GetDefault();
+        config[EnemyRandomizerOptions.CrossFamilyKey] = true;
+
+        var vanillaFile = ReadTable(arc, LocTbl.Normal);
+        var vanillaTable = EnemyTable.FromArrangeFile(vanillaFile);
+        var dm0aRoomId = (ushort)RoomIds.GetIndex("dm0a");
+        var pl14RoomId = (ushort)RoomIds.GetIndex("pl14");
+
+        var vanillaDm0a = vanillaFile.GetEntries(dm0aRoomId);
+        var vanillaPl14 = vanillaFile.GetEntries(pl14RoomId);
+        Assert.Equal(ArrangeEntityType.Hunter, vanillaDm0a[0].EntityType);
+        Assert.Equal(ArrangeEntityType.Hunter, vanillaDm0a[1].EntityType);
+        Assert.Equal(ArrangeEntityType.PlagueCrawler, vanillaPl14[0].EntityType);
+        Assert.Equal(ArrangeEntityType.PlagueCrawler, vanillaPl14[1].EntityType);
+
+        var randomizer = new EnemyRandomizer();
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var edits = randomizer.Randomize(vanillaTable, map, config, new Rng(seed));
+            Assert.NotEmpty(edits);
+
+            var builder = vanillaFile.ToBuilder();
+            builder.Apply(edits);
+            var afterFile = builder.ToArrangeFile();
+
+            var afterDm0a = afterFile.GetEntries(dm0aRoomId);
+            Assert.Equal(ArrangeEntityType.Hunter, afterDm0a[0].EntityType);
+            Assert.Equal(ArrangeEntityType.Hunter, afterDm0a[1].EntityType);
+            Assert.True(vanillaDm0a[0].Data.Span.SequenceEqual(afterDm0a[0].Data.Span));
+            Assert.True(vanillaDm0a[1].Data.Span.SequenceEqual(afterDm0a[1].Data.Span));
+
+            var afterPl14 = afterFile.GetEntries(pl14RoomId);
+            Assert.Equal(ArrangeEntityType.PlagueCrawler, afterPl14[0].EntityType);
+            Assert.Equal(ArrangeEntityType.PlagueCrawler, afterPl14[1].EntityType);
+            Assert.True(vanillaPl14[0].Data.Span.SequenceEqual(afterPl14[0].Data.Span));
+            Assert.True(vanillaPl14[1].Data.Span.SequenceEqual(afterPl14[1].Data.Span));
+
+            foreach (var check in ArrangeEnemyInfo.ScriptChecks)
+            {
+                var beforeEntries = vanillaFile.GetEntries(check.CanonicalRoomId);
+                var afterEntries = afterFile.GetEntries(check.CanonicalRoomId);
+                Assert.Equal(beforeEntries.Count, afterEntries.Count);
+
+                var matched = false;
+                for (var i = 0; i < beforeEntries.Count; i++)
+                {
+                    var beforeEntry = beforeEntries[i];
+                    if (beforeEntry.IsEnemy && check.Matches(beforeEntry.EntityType, beforeEntry.EnemySubId))
+                    {
+                        matched = true;
+                        Assert.True(
+                            beforeEntry.Data.Span.SequenceEqual(afterEntries[i].Data.Span),
+                            $"seed {seed}: {check.RoomCode} entry[{i}] (0x{beforeEntry.EntityType:X2}) changed.");
+                    }
+                }
+                Assert.True(matched, $"Expected matching enemy in canonical room {check.CanonicalRoomId} ({check.RoomCode}).");
+            }
+        }
+    }
 }

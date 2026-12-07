@@ -80,7 +80,7 @@ public sealed class EnemyRandomizerOptions
 /// <list type="bullet">
 /// <item>Boss rooms stay vanilla. Bosses, Edward, Mimicry Marcus, Leeches, Crows, Giant Spiders,
 /// Small Bats and Lurkers keep their type.</item>
-/// <item>Types a room script checks with <c>EnemyDeathTypeAll</c> stay, and no record becomes one.</item>
+/// <item>Types coupled to a room script (<c>EnemyDeathTypeAll</c> opcode/trigger or <c>ObjPosSetOff</c>) stay, and no record becomes one.</item>
 /// <item>Zombies swap between zombie models, keeping <c>state</c> (shared AI and motions).</item>
 /// <item>Cross-family swaps (<c>enemies/cross-family</c>) only touch floor records of zombies, Cerberus,
 /// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to the target default and keep
@@ -181,7 +181,7 @@ public sealed class EnemyRandomizer
         var target = room.Family is EnemyFamily f && EnemyTypes.CanReplace(record) ? f : source;
 
         var roomId = (ushort)record.RoomId;
-        var types = target.Types.Where(x => !ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(roomId, x)).ToArray();
+        var types = target.Types.Where(x => !ArrangeEnemyInfo.HasScriptCheck(roomId, x)).ToArray();
         var newType = types.Length == 1 ? types[0] : rng.NextOf(types);
 
         var targetInfo = ArrangeEnemyInfo.Get(newType);

@@ -22,15 +22,21 @@ public class EnemyRandomizerTests
     private static readonly string[] WaterRooms = ["pl0a", "pl0c", "pl0f", "pl16"];
     private static readonly Dictionary<string, byte[]> ScriptTypes = new()
     {
+        ["tr07"] = [0x14],
         ["tr09"] = [0x2A],
+        ["sh04"] = [0x43],
         ["sh05"] = [0x43],
         ["sh13"] = [0x2B],
         ["sh16"] = [0x43],
         ["sh17"] = [0x43],
         ["sh1b"] = [0x43],
         ["dm08"] = [0x2C, 0x2D, 0x2E],
+        ["dm0a"] = [0x2F],
         ["ch01"] = [0x3C],
         ["ch0b"] = [0x43],
+        ["pl04"] = [0x43],
+        ["pl13"] = [0x38],
+        ["pl14"] = [0x2C],
         ["pl17"] = [0x46],
     };
 
@@ -412,6 +418,70 @@ public class EnemyRandomizerTests
         };
         var hunterEdits = new EnemyRandomizer().Randomize(overflowTable, RealMap, hunterOnly, new Rng(1));
         Assert.Equal(ArrangeEnemyInfo.EnemyPoolCapacity + 1, hunterEdits.Count(x => x.NewType == ArrangeEntityType.Hunter));
+    }
+
+    [Fact]
+    public void ScriptCoupledRooms_Dm0aAndPl14StayFixed_Tr07StillHostsZombies()
+    {
+        // tr07 has cond=25 on 0x14 (Edward), which must not forbid EnemyTypes.Zombie (which excludes 0x14).
+        Assert.True(EnemyTypes.CanHost("tr07", EnemyTypes.Zombie));
+        Assert.False(EnemyTypes.CanHost("dm0a", EnemyTypes.Hunter));
+        Assert.False(EnemyTypes.CanHost("pl14", EnemyTypes.PlagueCrawler));
+        Assert.False(EnemyTypes.CanHost("tr09", EnemyTypes.Cerberus));
+        Assert.False(EnemyTypes.CanHost("dm08", EnemyTypes.PlagueCrawler));
+
+        var dm0aRecords = Vanilla.Records.Where(r => r.Room == "dm0a").ToArray();
+        Assert.Equal(2, dm0aRecords.Length);
+        Assert.All(dm0aRecords, r =>
+        {
+            Assert.Equal(ArrangeEntityType.Hunter, r.Type);
+            Assert.True(EnemyTypes.IsFixed(r));
+            Assert.False(EnemyTypes.CanReplace(r));
+        });
+
+        var pl14Records = Vanilla.Records.Where(r => r.Room == "pl14").ToArray();
+        Assert.Equal(2, pl14Records.Length);
+        Assert.All(pl14Records, r =>
+        {
+            Assert.Equal(ArrangeEntityType.PlagueCrawler, r.Type);
+            Assert.True(EnemyTypes.IsFixed(r));
+            Assert.False(EnemyTypes.CanReplace(r));
+        });
+
+        var tr07Records = Vanilla.Records.Where(r => r.Room == "tr07").ToArray();
+        var tr07Edward = tr07Records.Where(r => r.Type == ArrangeEntityType.ZombieEdward).ToArray();
+        var tr07OtherZombies = tr07Records.Where(r => r.Type != ArrangeEntityType.ZombieEdward).ToArray();
+        Assert.Single(tr07Edward);
+        Assert.NotEmpty(tr07OtherZombies);
+        Assert.True(EnemyTypes.IsFixed(tr07Edward[0]));
+        Assert.All(tr07OtherZombies, r => Assert.False(EnemyTypes.IsFixed(r)));
+
+        var defaultCrossFamily = TestMaps.DefaultConfig(RealMap);
+        defaultCrossFamily[EnemyRandomizerOptions.CrossFamilyKey] = true;
+        var allOnCrossFamily = AllOn(true);
+
+        for (var seed = 0; seed < 200; seed++)
+        {
+            foreach (var edits in new[]
+            {
+                new EnemyRandomizer().Randomize(Vanilla, RealMap, defaultCrossFamily, new Rng(seed)),
+                Randomize(allOnCrossFamily, seed),
+            })
+            {
+                Assert.DoesNotContain(edits, e => e.Room == "dm0a" && (e.OldType == ArrangeEntityType.Hunter || e.NewType == ArrangeEntityType.Hunter));
+                Assert.DoesNotContain(edits, e => e.Room == "pl14" && (e.OldType == ArrangeEntityType.PlagueCrawler || e.NewType == ArrangeEntityType.PlagueCrawler));
+            }
+        }
+
+        // tr07 non-Edward zombies remain swappable even when cross-family is enabled with Zombie sole weight.
+        var zombieOnly = new EnemyRandomizerOptions
+        {
+            CrossFamily = true,
+            Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Zombie ? 1.0 : 0.0),
+        };
+        var tr07ZombieEdits = Randomize(zombieOnly, 0);
+        Assert.Contains(tr07ZombieEdits, e => e.Room == "tr07" && e.OldType != ArrangeEntityType.ZombieEdward && Zombies.Contains(e.NewType));
+        Assert.DoesNotContain(tr07ZombieEdits, e => e.Room == "tr07" && e.OldType == ArrangeEntityType.ZombieEdward);
     }
 
     internal static void AssertOnlyEditedBytesChanged(ArrangeFile before, ArrangeFile after, IEnumerable<EnemyEdit> edits)
