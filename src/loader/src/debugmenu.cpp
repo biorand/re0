@@ -140,6 +140,7 @@ namespace
     // Shared with DebugMenuOnPlayable (game thread too; locked for safety).
     CRITICAL_SECTION s_lock;
     bool s_lockInitialized;
+    std::vector<Pending> s_pending;
     bool s_invincible;
     bool s_clearInvincible;
     bool s_inputHooksEnabled;
