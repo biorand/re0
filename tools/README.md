@@ -124,6 +124,30 @@ The Docker image runs the same script before `dotnet publish -p:RequireLoader=tr
 Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
 CI builds the loader first and passes `-p:RequireLoader=true`, so a CI build without it fails.
 
+## re0-wine.sh (Linux)
+
+Runs the game on Linux under plain Wine, without the Steam client, with the loader installed. It never writes to
+the game folder: the game runs from `<work>/game` (copies of `re0hd.exe` and `steam_api.dll`, `nativePC`
+symlinked), in its own Wine prefix. Steam is replaced by the [gbe_fork](https://github.com/Detanup01/gbe_fork)
+emulator, which the script downloads (pinned release, checked against a sha256). See
+[Linux and Wine](https://github.com/biorand/re0/wiki/Linux-and-Wine) for how it works and what was tested.
+
+```sh
+export RE0_GAME_DIR=<Resident Evil 0 install folder>
+tools/re0-wine.sh                 # on your desktop, in a 1280x720 Wine virtual desktop
+tools/re0-wine.sh --headless      # on a private Xvfb display; prints DISPLAY=:N
+import -display :N -window root shot.png    # screenshot (ImageMagick)
+tools/re0-wine.sh --kill          # stop the game
+tools/re0-wine.sh --headless --seed out/biorand-re0-27003.zip   # install a seed (and its loader), then start
+```
+
+Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (fetched with `fetch-loader.sh` if missing).
+An installed seed stays in `<work>/game/biorand` until the next `--seed` or `--no-seed`. The loader log is
+`<work>/game/biorand.log`. `<work>` is `~/.local/share/biorand-re0-wine` unless `RE0_WINE_DIR` is set.
+`tools/re0-wine.sh --help` lists the options. The WMV movies need the GStreamer elements from gst-plugins-good,
+gst-plugins-ugly and gst-libav: without them the game hangs on its first logo movie. On Arch the script unpacks
+just those plugins into `<work>` when they are not installed.
+
 ## Generating a seed for in-game tests
 
 ```sh
