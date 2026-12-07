@@ -1,15 +1,34 @@
 using System.Collections.Immutable;
 using System.Text;
+using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 public sealed class Re0Generation(
+    Map map,
     KeyRandomizerResult keys,
     ImmutableArray<ItemPlacement> items,
     ImmutableArray<EnemyEdit> enemies,
-    string spoilerLog)
+    string spoilerLog,
+    DoorRandomizerResult? doors = null)
 {
+    /// <summary>
+    /// The map the keys were placed on: the input map, or a copy with the new door targets when
+    /// doors are randomized.
+    /// </summary>
+    public Map Map => map;
+
+    /// <summary>
+    /// The door randomizer's result, or null when doors are not randomized.
+    /// </summary>
+    public DoorRandomizerResult? DoorResult => doors;
+
+    /// <summary>
+    /// Doors whose target changed (empty when doors are not randomized).
+    /// </summary>
+    public ImmutableArray<DoorChange> Doors => doors?.Changes ?? [];
+
     public KeyRandomizerResult Keys => keys;
 
     /// <summary>
@@ -33,18 +52,59 @@ public sealed class Re0Generation(
 }
 
 /// <summary>
-/// The randomizer pipeline: keys, then items, then enemies. Writing placements and
-/// enemy edits into game files is a later stage.
+/// The randomizer pipeline: doors (when enabled), then keys, then items, then enemies. Writing
+/// placements and enemy edits into game files is a later stage.
 /// </summary>
 public static class Re0Generator
 {
+    /// <summary>
+    /// Door layouts tried before giving up, when the key randomizer can not route one.
+    /// </summary>
+    public const int MaxDoorLayouts = 20;
+
     public static Re0Generation Generate(Map map, RandomizerConfiguration config, int seed, EnemyTable? enemyTable = null)
     {
-        var keys = new KeyRandomizer().Randomize(map, CreateRng(seed, "key"));
+        DoorRandomizerResult? doors = null;
+        KeyRandomizerResult keys;
+        var doorOptions = DoorRandomizerOptions.FromConfiguration(config);
+        if (doorOptions.Enabled)
+        {
+            (doors, keys) = RandomizeDoorsAndKeys(map, doorOptions, seed);
+            map = doors.Map;
+        }
+        else
+        {
+            keys = new KeyRandomizer().Randomize(map, CreateRng(seed, "key"));
+        }
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
         var enemies = new EnemyRandomizer().Randomize(enemyTable ?? EnemyTable.LoadEmbedded(), map, config, CreateRng(seed, "enemy"));
-        var log = CreateSpoilerLog(map, seed, keys, items, enemies);
-        return new Re0Generation(keys, items, enemies, log);
+        var log = CreateSpoilerLog(map, seed, keys, items, enemies, doors);
+        return new Re0Generation(map, keys, items, enemies, log, doors);
+    }
+
+    /// <summary>
+    /// Shuffles the doors, then places the keys on the new graph. A layout the route finder can not
+    /// solve is replaced by the next one.
+    /// </summary>
+    internal static (DoorRandomizerResult Doors, KeyRandomizerResult Keys) RandomizeDoorsAndKeys(Map map, DoorRandomizerOptions options, int seed)
+    {
+        var doorRng = CreateRng(seed, "door");
+        var randomizer = new DoorRandomizer();
+        RandomizerUserException? lastError = null;
+        for (var i = 0; i < MaxDoorLayouts; i++)
+        {
+            var doors = randomizer.Randomize(map, options, doorRng);
+            try
+            {
+                var keys = new KeyRandomizer().Randomize(doors.Map, CreateRng(seed, "key"));
+                return (doors, keys);
+            }
+            catch (RandomizerUserException ex)
+            {
+                lastError = ex;
+            }
+        }
+        throw new RandomizerUserException($"Door randomizer: no door layout could be routed. {lastError?.Message}");
     }
 
     /// <summary>
@@ -63,10 +123,25 @@ public static class Re0Generator
         return new Rng(seed ^ (int)hash);
     }
 
-    private static string CreateSpoilerLog(Map map, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items, ImmutableArray<EnemyEdit> enemies)
+    private static string CreateSpoilerLog(Map map, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items, ImmutableArray<EnemyEdit> enemies, DoorRandomizerResult? doors)
     {
         var logger = new RandomizerLogger();
         logger.LogLine($"BioRand RE0, seed {seed}");
+
+        // Only with door randomization on, so the log is unchanged otherwise.
+        if (doors != null)
+        {
+            logger.LogHeader("Doors");
+            if (doors.Changes.IsEmpty)
+                logger.LogLine("(none)");
+            foreach (var room in doors.Changes.GroupBy(x => x.Room))
+            {
+                logger.Push(GetRoomLabel(map, room.Key));
+                foreach (var change in room)
+                    logger.LogLine(DescribeDoor(map, change));
+                logger.Pop();
+            }
+        }
 
         logger.LogHeader("Key Items (route order)");
         if (keys.RouteOrder.IsEmpty)
@@ -109,6 +184,12 @@ public static class Re0Generator
         var room = map.GetRoom(gameId) ?? map.Rooms.Values.FirstOrDefault(x => x.GameId == gameId);
         return room?.Name is string name ? $"{gameId} ({name})" : gameId;
     }
+
+    /// <summary>
+    /// E.g. "door 2 (was sh04 (1F East Corridor)) -> sh13 (2F Trophy Room), entry 0".
+    /// </summary>
+    internal static string DescribeDoor(Map map, DoorChange change) =>
+        $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> {GetRoomLabel(map, change.NewTarget)}, entry {change.NewTargetEntry}";
 
     private static string DescribeEnemy(EnemyEdit edit)
     {
