@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json.Nodes;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
@@ -323,5 +324,45 @@ public class ModBuilderTests
             Assert.Equal(edit.NewState, (int)node["newState"]!);
             Assert.Equal(edit.NewParam, (int)node["newParam"]!);
         }
+
+        Assert.Empty(json["doors"]!.AsArray());
+    }
+
+    [Theory]
+    [InlineData(35825, "coop")]
+    [InlineData(7, "solo")]
+    public void SpoilerJson_DoorsMatchDoorChanges(int seed, string mode)
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/mode": "{{mode}}"}""");
+        var generation = Re0Generator.Generate(map, config, seed);
+        Assert.NotEmpty(generation.Doors);
+
+        var json = JsonNode.Parse(SpoilerJson.Create(map, seed, generation, "test"))!;
+        var doors = json["doors"]!.AsArray();
+        var expected = generation.Doors.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId).ToArray();
+        Assert.Equal(expected.Length, doors.Count);
+        foreach (var (node, change) in doors.Zip(expected))
+        {
+            Assert.Equal(map.GetRoom(change.Room)?.GameId ?? change.Room, (string)node!["room"]!);
+            Assert.Equal(change.DoorId, (int)node["door"]!);
+            Assert.Equal(RoomIds.GetCode(change.OldTargetRoomId), (string)node["oldTarget"]!);
+            Assert.Equal(change.OldTargetEntry, (int)node["oldTargetEntry"]!);
+            Assert.Equal(RoomIds.GetCode(change.NewTargetRoomId), (string)node["newTarget"]!);
+            Assert.Equal(change.NewTargetEntry, (int)node["newTargetEntry"]!);
+            Assert.Equal(change.Offsets.ToArray(), node["offsets"]!.AsArray().Select(x => (int)x!).ToArray());
+        }
+    }
+
+    [Fact]
+    public void SpoilerJson_DoorsEnabledWithZeroRooms_EmptyDoorsArray()
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson("""{"doors/randomize": true, "doors/rooms": 0}""");
+        var generation = Re0Generator.Generate(map, config, Seed);
+        Assert.Empty(generation.Doors);
+
+        var json = JsonNode.Parse(SpoilerJson.Create(map, Seed, generation, "test"))!;
+        Assert.Empty(json["doors"]!.AsArray());
     }
 }

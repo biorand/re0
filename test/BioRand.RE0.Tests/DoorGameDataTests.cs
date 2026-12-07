@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text.Json.Nodes;
 using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Mod;
@@ -172,6 +174,73 @@ public sealed class DoorGameDataTests
         // Without door randomization no scene archive is written.
         var off = new ModBuilder(GameData.RequiredDirectory);
         Assert.DoesNotContain(off.BuildFiles().Keys, x => x.Contains("/scene/", StringComparison.Ordinal));
+    }
+
+    [GameDataFact]
+    public void SpoilerJson_DoorsMatchPatchedSceneArcs()
+    {
+        foreach (var (seed, mode) in new[] { (35825, "coop"), (7, "solo") })
+        {
+            var randomizer = new Re0Randomizer();
+            var input = new RandomizerInput
+            {
+                Seed = seed,
+                Configuration = RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/mode": "{{mode}}"}"""),
+            };
+            var output = randomizer.Randomize(input, new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
+            var generation = randomizer.Generate(input);
+            var json = JsonNode.Parse(SpoilerJson.Create(RealMap, seed, generation, "test"))!;
+            var doors = json["doors"]!.AsArray();
+            Assert.NotEmpty(doors);
+
+            var zipBytes = output.Assets.Single(x => x.FileName.EndsWith(".zip")).Data;
+            using var archive = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
+            var sceneEntries = archive.Entries
+                .Where(x => x.FullName.StartsWith("biorand/arc/scene/", StringComparison.Ordinal))
+                .ToDictionary(x => Path.GetFileNameWithoutExtension(x.FullName), x =>
+                {
+                    using var stream = x.Open();
+                    using var ms = new MemoryStream();
+                    stream.CopyTo(ms);
+                    return new ArcFile(ms.ToArray());
+                }, StringComparer.Ordinal);
+
+            var expectedArcs = doors
+                .Select(x => (string)x!["room"]!)
+                .Distinct(StringComparer.Ordinal)
+                .SelectMany(r => Table.GetRoom(r)!.SceneArcs)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            Assert.Equal(expectedArcs, sceneEntries.Keys.Order(StringComparer.Ordinal));
+
+            foreach (var entry in doors)
+            {
+                var room = (string)entry!["room"]!;
+                var oldTarget = (string)entry["oldTarget"]!;
+                var oldTargetEntry = (int)entry["oldTargetEntry"]!;
+                var newTarget = (string)entry["newTarget"]!;
+                var newTargetEntry = (int)entry["newTargetEntry"]!;
+                var offsets = entry["offsets"]!.AsArray().Select(x => (int)x!).ToArray();
+                Assert.NotEmpty(offsets);
+
+                var expectedOld = new EventScriptDoorTarget((ushort)RoomIds.GetIndex(oldTarget), (byte)oldTargetEntry);
+                var expectedNew = new EventScriptDoorTarget((ushort)RoomIds.GetIndex(newTarget), (byte)newTargetEntry);
+
+                foreach (var arcName in Table.GetRoom(room)!.SceneArcs)
+                {
+                    var vanillaScript = EventScriptSceneArc.ReadScript(ReadArc(arcName), room);
+                    var patchedScript = EventScriptSceneArc.ReadScript(sceneEntries[arcName], room);
+                    foreach (var offset in offsets)
+                    {
+                        Assert.True(vanillaScript.TryGetInstructionAtOffset(offset, out var vanillaInstruction));
+                        Assert.Equal(expectedOld, vanillaInstruction.DoorTarget);
+                        Assert.True(patchedScript.TryGetInstructionAtOffset(offset, out var patchedInstruction));
+                        Assert.Equal(EventScriptOpcode.door, patchedInstruction.Opcode);
+                        Assert.Equal(expectedNew, patchedInstruction.DoorTarget);
+                    }
+                }
+            }
+        }
     }
 
     private static HashSet<EventScriptOpcode> GetReachableOpcodes(EventScriptFile.Builder builder, EventScriptBuilderInstruction start)
