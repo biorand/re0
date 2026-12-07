@@ -103,6 +103,9 @@ optional manual annotations from `data/rooms/overrides.json`. See [rooms/README.
 
 ```sh
 dotnet run --project tools/rooms -- --game <Resident Evil 0 install folder>
+
+# Render offline top-down SVGs + index.html gallery to out/room-viewer/ (no game folder needed)
+dotnet run --project tools/rooms -- render
 ```
 
 ## fetch-loader.sh

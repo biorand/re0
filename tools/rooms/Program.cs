@@ -17,6 +17,9 @@ internal static class Program
 
     private static int Run(string[] args)
     {
+        if (args.Length > 0 && string.Equals(args[0], "render", StringComparison.OrdinalIgnoreCase))
+            return RunRender(args[1..]);
+
         string? gamePath = null;
         string? outputDir = null;
         string? overridesPath = null;
@@ -115,6 +118,72 @@ internal static class Program
         return 0;
     }
 
+    private static int RunRender(string[] args)
+    {
+        string? inputDir = null;
+        string? outputDir = null;
+        HashSet<string>? roomFilter = null;
+        var checkOnly = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            switch (arg)
+            {
+                case "--help" or "-h":
+                    PrintRenderUsage();
+                    return 0;
+                case "--check":
+                    checkOnly = true;
+                    break;
+                case "--in":
+                    inputDir = RequireValue(args, ref i, arg);
+                    break;
+                case "--out":
+                    outputDir = RequireValue(args, ref i, arg);
+                    break;
+                case "--rooms":
+                {
+                    var raw = RequireValue(args, ref i, arg);
+                    roomFilter ??= new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var item in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        roomFilter.Add(item.ToLowerInvariant());
+                    break;
+                }
+                default:
+                    throw new ArgumentException($"Unknown argument: {arg}");
+            }
+        }
+
+        var repoRoot = FindRepositoryRoot();
+        inputDir ??= repoRoot != null
+            ? Path.Combine(repoRoot, "data", "rooms")
+            : throw new ArgumentException("--in is required when run outside the repository.");
+        outputDir ??= repoRoot != null
+            ? Path.Combine(repoRoot, "out", "room-viewer")
+            : throw new ArgumentException("--out is required when run outside the repository.");
+
+        var generator = new RoomViewerGenerator();
+        var bundle = generator.Generate(inputDir, roomFilter);
+
+        if (checkOnly)
+        {
+            var mismatches = RoomViewerGenerator.CheckOutput(bundle, outputDir);
+            if (mismatches.Count > 0)
+            {
+                foreach (var m in mismatches)
+                    Console.Error.WriteLine(m);
+                return 1;
+            }
+            Console.WriteLine($"Verified {bundle.RoomCount} room SVGs and index.html in {outputDir} (byte-identical).");
+            return 0;
+        }
+
+        RoomViewerGenerator.WriteOutput(bundle, outputDir);
+        Console.WriteLine($"Wrote {bundle.RoomCount} room SVGs and index.html to {outputDir}.");
+        return 0;
+    }
+
     private static string RequireValue(string[] args, ref int index, string flag)
     {
         if (index + 1 >= args.Length)
@@ -133,6 +202,14 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.Error.WriteLine(
-            "Usage: dotnet run --project tools/rooms -- --game <RE0 install folder> [--out <dir>] [--overrides <file>] [--rooms tr05,sh0e] [--check]");
+            "Usage:\n" +
+            "  dotnet run --project tools/rooms -- --game <RE0 install folder> [--out <dir>] [--overrides <file>] [--rooms tr05,sh0e] [--check]\n" +
+            "  dotnet run --project tools/rooms -- render [--in <rooms dir>] [--out <viewer dir>] [--rooms tr05,sh00] [--check]");
+    }
+
+    private static void PrintRenderUsage()
+    {
+        Console.Error.WriteLine(
+            "Usage: dotnet run --project tools/rooms -- render [--in <rooms dir>] [--out <viewer dir>] [--rooms tr05,sh00] [--check]");
     }
 }
