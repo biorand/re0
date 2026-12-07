@@ -62,10 +62,7 @@ public sealed class EnemyHealthGameDataTests
         var options = new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory };
 
         var defaultOut = randomizer.Randomize(new RandomizerInput { Seed = 35825 }, options);
-        using (var defaultZip = new ZipArchive(new MemoryStream(defaultOut.Assets[0].Data), ZipArchiveMode.Read))
-        {
-            Assert.Null(defaultZip.GetEntry(MemoryPatchFile.ModPath));
-        }
+        Assert.Null(SeedZip.ReadModFile(defaultOut.Assets[0].Data, MemoryPatchFile.FileName));
         Assert.DoesNotContain("<h2>Health</h2>", Encoding.UTF8.GetString(defaultOut.Assets[1].Data));
 
         var customConfig = RandomizerConfiguration.FromJson("""
@@ -81,12 +78,9 @@ public sealed class EnemyHealthGameDataTests
         }
         """);
         var customOut = randomizer.Randomize(new RandomizerInput { Seed = 35825, Configuration = customConfig }, options);
-        using var customZip = new ZipArchive(new MemoryStream(customOut.Assets[0].Data), ZipArchiveMode.Read);
-        var patchEntry = customZip.GetEntry(MemoryPatchFile.ModPath);
-        Assert.NotNull(patchEntry);
-
-        using var patchStream = patchEntry.Open();
-        var patches = MemoryPatchFile.Read(patchStream);
+        var customMod = SeedZip.ReadMod(customOut.Assets[0].Data);
+        Assert.True(customMod.TryGetValue(MemoryPatchFile.FileName, out var patchData));
+        var patches = MemoryPatchFile.Read(patchData);
         Assert.Equal(19, patches.Length);
 
         var pe = PeImage.Parse(File.ReadAllBytes(Path.Combine(GameData.RequiredDirectory, "re0hd.exe")));
@@ -100,8 +94,7 @@ public sealed class EnemyHealthGameDataTests
         }
 
         Assert.Contains("<h2>Health</h2>", Encoding.UTF8.GetString(customOut.Assets[1].Data));
-        using var logReader = new StreamReader(customZip.GetEntry(Re0Randomizer.LogFileName)!.Open());
-        Assert.Contains("Health", logReader.ReadToEnd());
+        Assert.Contains("Health", Encoding.UTF8.GetString(customMod[Re0Randomizer.LogFileName]));
     }
 
     private static byte[] DecryptSteamStub31Text(PeImage pe)
