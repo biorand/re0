@@ -228,12 +228,93 @@ public class KeyRandomizerTests
         var map = TestMaps.ModifySample(root =>
         {
             var items = root["rooms"]!["control-room"]!["items"]!.AsArray();
+            // Fixed and optional together is allowed: the vanilla item stays, the location is not routed.
             items[1]!["fixed"] = true;
             items.Add(new JsonObject { ["id"] = 2, ["fixed"] = true });
         });
         var errors = MapValidator.GetErrors(map);
-        Assert.Contains(errors, x => x.Contains("control-room/1") && x.Contains("both fixed and optional"));
+        Assert.DoesNotContain(errors, x => x.Contains("control-room/1"));
         Assert.Contains(errors, x => x.Contains("control-room/2") && x.Contains("needs a vanilla item"));
+    }
+
+    [Fact]
+    public void FixedOptionalKey_KeepsVanillaItemButIsNotRouted()
+    {
+        // A second Gold Emblem that is only there after the route needs it (like the RE0 Output
+        // Reg. Coil that ch03 T2 spawns in ch05 when the cable car leaves).
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["courtyard"]!["items"]!.AsArray()
+                .Add(new JsonObject { ["id"] = 2, ["item"] = 46, ["fixed"] = true, ["optional"] = true });
+        });
+        Assert.Empty(MapValidator.GetErrors(map));
+        Assert.DoesNotContain(46, MapValidator.GetFixedKeys(map));
+
+        for (var seed = 0; seed < 100; seed++)
+        {
+            var keys = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.DoesNotContain(keys.Placements, x => x.Location == "courtyard/2");
+            Assert.Contains(keys.Placements, x => x.ItemId == 46);
+
+            var generation = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), seed);
+            var placement = generation.Placements.Single(x => x.Location == "courtyard/2");
+            Assert.Equal(46, placement.ItemId);
+        }
+    }
+
+    [Fact]
+    public void AllowedKeys_OnlyThoseKeysArePlaced()
+    {
+        var map = TestMaps.ModifySample(root =>
+        {
+            var items = root["rooms"]!["concourse"]!["items"]!.AsArray();
+            items[0]!["allowedKeys"] = new JsonArray(40);
+            items[1]!["allowedKeys"] = new JsonArray();
+        });
+        Assert.Empty(MapValidator.GetErrors(map));
+
+        var brassKeyThere = false;
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.All(result.Placements.Where(x => x.Location == "concourse/0"), x => Assert.Equal(40, x.ItemId));
+            Assert.DoesNotContain(result.Placements, x => x.Location == "concourse/1");
+            brassKeyThere |= result.Placements.Any(x => x.Location == "concourse/0");
+            var (completed, log) = PlaythroughChecker.Run(map, result.Placements);
+            Assert.True(completed, $"Seed {seed} can not be completed:\n{string.Join("\n", log)}");
+        }
+        Assert.True(brassKeyThere, "The allowed key was never placed at its location.");
+    }
+
+    [Fact]
+    public void AllowedKeys_CheckerRejectsOtherKeys()
+    {
+        // The playthrough checker treats a key that is not allowed as stuck where it was found.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["ticket-office"]!["items"]!.AsArray()[0]!["allowedKeys"] = new JsonArray(40);
+        });
+        var vanilla = map.AllItemLocations
+            .Where(x => x.Location.Item is int id && map.GetItem(id)!.IsKey)
+            .Select(x => new ItemPlacement(x.Location.GetLocationId(x.Room), x.Room.Key, x.Location.Id, x.Location.Item!.Value, 1, true));
+        var (completed, log) = PlaythroughChecker.Run(map, vanilla);
+        Assert.False(completed);
+        Assert.Contains(log, x => x.Contains("ticket-office/0") && x.Contains("can not leave"));
+    }
+
+    [Fact]
+    public void Validator_RejectsInvalidAllowedKeys()
+    {
+        var map = TestMaps.ModifySample(root =>
+        {
+            var items = root["rooms"]!["concourse"]!["items"]!.AsArray();
+            items[0]!["allowedKeys"] = new JsonArray(11);
+            items[1]!["allowedKeys"] = new JsonArray(40);
+            items[1]!["fixed"] = true;
+        });
+        var errors = MapValidator.GetErrors(map);
+        Assert.Contains(errors, x => x.Contains("concourse/0") && x.Contains("allowed key 11 is not a key item"));
+        Assert.Contains(errors, x => x.Contains("concourse/1") && x.Contains("no effect"));
     }
 
     [Theory]

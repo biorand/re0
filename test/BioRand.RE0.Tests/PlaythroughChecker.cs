@@ -15,33 +15,73 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// that split (worst case: anything found earlier may be held by the partner).</item>
 /// <item>Keys found on a split side can be used together once the partners rejoin.</item>
 /// <item>A no-return door or split leaves every room behind.</item>
+/// <item>A key at a location with <see cref="MapItemLocation.AllowedKeys"/> that are not
+/// met (e.g. it does not fit the dumbwaiter) can not be taken out of the room.</item>
+/// <item>A <see cref="Drop"/> is one way and happens once. If the room it leads to can not be left
+/// straight away, the character who dropped is trapped there: requirements on that character
+/// fail and no-return exits are not taken until a way out opens. Keys found outside only reach
+/// them if the room's <see cref="MapItemLocation.AllowedKeys"/> list (the service lift) has them.
+/// Every character is tried as the one who drops.</item>
 /// </list>
 /// </remarks>
 internal sealed class PlaythroughChecker
 {
+    /// <summary>
+    /// A one-way, one-time drop from one room into another, written as a plain door in the map
+    /// because the route finder needs a way back it can see.
+    /// </summary>
+    public sealed record Drop(string From, string To);
+
+    /// <summary>
+    /// Drops in the real map: tr11 T3 (flag 92) drops whoever reconnects the cable from the train
+    /// roof into the pantry, which only opens from inside with the Ice Pick (T6, flag 6).
+    /// </summary>
+    public static readonly Drop[] KnownDrops = [new("tr11", "tr11-pantry")];
+
     private readonly Map _map;
     private readonly Dictionary<string, ItemPlacement> _placements;
+    private readonly Drop[] _drops;
+    private readonly string _dropper;
+    private readonly HashSet<Drop> _dropsTaken = [];
+    private Drop? _trappedIn;
     private readonly HashSet<string> _reached = [];
     private readonly HashSet<string> _everReached = [];
     private readonly HashSet<string> _flags = [];
     private readonly HashSet<string> _collected = [];
     private readonly HashSet<string> _exitsTaken = [];
-    private readonly List<(int ItemId, int Count, SplitSide? Side)> _keys = [];
+    private readonly List<(int ItemId, int Count, SplitSide? Side, string Room)> _keys = [];
     private readonly Dictionary<int, int> _consumed = [];
 
     public List<string> Log { get; } = [];
 
-    private PlaythroughChecker(Map map, IEnumerable<ItemPlacement> placements)
+    private PlaythroughChecker(Map map, IEnumerable<ItemPlacement> placements, Drop[] drops, string dropper)
     {
         _map = map;
         _placements = placements.ToDictionary(x => x.Location);
+        _drops = drops;
+        _dropper = dropper;
     }
 
-    public static (bool Completed, List<string> Log) Run(Map map, IEnumerable<ItemPlacement> placements)
+    /// <summary>
+    /// Plays through the map. <paramref name="drops"/> defaults to the <see cref="KnownDrops"/>
+    /// whose rooms are in the map. With drops, the run is repeated with each character as the
+    /// one who drops, and it only completes if every run does.
+    /// </summary>
+    public static (bool Completed, List<string> Log) Run(Map map, IEnumerable<ItemPlacement> placements, IEnumerable<Drop>? drops = null)
     {
-        var checker = new PlaythroughChecker(map, placements);
-        var completed = checker.Run();
-        return (completed, checker.Log);
+        var list = placements.ToList();
+        var dropList = (drops ?? KnownDrops.Where(x => map.GetRoom(x.From) != null && map.GetRoom(x.To) != null)).ToArray();
+        string[] droppers = dropList.Length == 0 ? [""] : [.. map.Characters.Keys];
+        List<string> log = [];
+        foreach (var dropper in droppers)
+        {
+            var checker = new PlaythroughChecker(map, list, dropList, dropper);
+            var completed = checker.Run();
+            log = checker.Log;
+            if (!completed)
+                return (false, log);
+        }
+        return (true, log);
     }
 
     private bool Run()
@@ -55,9 +95,9 @@ internal sealed class PlaythroughChecker
                 return true;
 
             var exit = exits.FirstOrDefault(x => !_exitsTaken.Contains(x.Name));
-            if (exit.Name == null)
+            if (exit.Name == null || _trappedIn != null)
             {
-                Log.Add("Stuck.");
+                Log.Add(_trappedIn is Drop trap ? $"Stuck: {_dropper} is trapped in {trap.To}." : "Stuck.");
                 return false;
             }
 
@@ -82,7 +122,9 @@ internal sealed class PlaythroughChecker
                 var side = _map.GetSplitSide(room);
                 foreach (var door in room.Doors)
                 {
-                    if (door.Kind is DoorKinds.Blocked or DoorKinds.Locked)
+                    if (door.Kind is DoorKinds.Blocked or DoorKinds.Locked || IsDropEdge(room.Key, door.Target))
+                        continue;
+                    if (_trappedIn?.To == room.Key)
                         continue;
                     if (_reached.Contains(door.Target) || !IsSatisfied(door.Requirements, side))
                         continue;
@@ -102,9 +144,14 @@ internal sealed class PlaythroughChecker
                         continue;
                     Consume(location.Requirements);
                     _collected.Add(id);
-                    if (_placements.TryGetValue(id, out var placement) && placement.IsKey)
+                    if (_placements.TryGetValue(id, out var placement) && placement.IsKey
+                        && location.AllowedKeys is int[] allowed && !allowed.Contains(placement.ItemId))
                     {
-                        _keys.Add((placement.ItemId, placement.Count, side));
+                        Log.Add($"{_map.GetItem(placement.ItemId)!.Name} at {id} can not leave the room");
+                    }
+                    else if (placement != null && placement.IsKey)
+                    {
+                        _keys.Add((placement.ItemId, placement.Count, side, room.Key));
                         Log.Add($"Pick up {_map.GetItem(placement.ItemId)!.Name} at {id}{(side is SplitSide s ? $" as {s.Character}" : "")}");
                     }
                     changed = true;
@@ -126,7 +173,7 @@ internal sealed class PlaythroughChecker
                     continue;
                 foreach (var door in room.Doors)
                 {
-                    if (door.Kind != null || !_reached.Contains(door.Target))
+                    if (door.Kind != null || !_reached.Contains(door.Target) || IsDropEdge(room.Key, door.Target))
                         continue;
                     var side = _map.GetSplitSide(_map.GetRoom(door.Target)!);
                     if (!IsSatisfied(door.Requirements, side))
@@ -138,8 +185,42 @@ internal sealed class PlaythroughChecker
                 }
             }
 
+            foreach (var drop in _drops)
+            {
+                if (_dropsTaken.Contains(drop) || !_reached.Contains(drop.From))
+                    continue;
+                var door = _map.GetRoom(drop.From)!.Doors.First(x => x.Target == drop.To);
+                var side = _map.GetSplitSide(_map.GetRoom(drop.From)!);
+                if (!IsSatisfied(door.Requirements, side))
+                    continue;
+                var dropper = _flags.Contains($"character({_dropper})")
+                    ? _dropper
+                    : _map.Characters.Keys.FirstOrDefault(x => _flags.Contains($"character({x})"));
+                if (dropper == null)
+                    continue;
+                Consume(door.Requirements);
+                _dropsTaken.Add(drop);
+                Reach(drop.To);
+                Log.Add($"{dropper} drops into {drop.To}");
+                if (!CanLeave(drop))
+                {
+                    _trappedIn = drop;
+                    _flags.Remove($"character({dropper})");
+                    Log.Add($"{dropper} is trapped in {drop.To}");
+                }
+                changed = true;
+            }
+            if (_trappedIn is Drop trapped && CanLeave(trapped))
+            {
+                Log.Add($"{_dropper} gets out of {trapped.To}");
+                _trappedIn = null;
+                changed = true;
+            }
+
             foreach (var (name, character) in _map.Characters)
             {
+                if (_trappedIn != null && name == _dropper)
+                    continue;
                 if (_everReached.Contains(character.Join!) && _flags.Add($"character({name})"))
                     changed = true;
             }
@@ -155,6 +236,33 @@ internal sealed class PlaythroughChecker
             }
         } while (changed);
         return exits;
+    }
+
+    private bool IsDropEdge(string from, string to) =>
+        _drops.Any(x => (x.From == from && x.To == to) || (x.From == to && x.To == from));
+
+    /// <summary>
+    /// Whether a character who dropped can leave the room through one of its other doors, with
+    /// the keys found in the room and the keys the room's service lift lets in.
+    /// </summary>
+    private bool CanLeave(Drop drop)
+    {
+        var room = _map.GetRoom(drop.To)!;
+        var side = _map.GetSplitSide(room);
+        var lift = room.Items.SelectMany(x => x.AllowedKeys ?? []).ToHashSet();
+        foreach (var door in room.Doors)
+        {
+            if (door.Kind is DoorKinds.Blocked or DoorKinds.Locked || IsDropEdge(room.Key, door.Target))
+                continue;
+            if (!IsSatisfied(door.Requirements, side))
+                continue;
+            var itemsReachRoom = door.Requirements
+                .Where(x => x.Kind == MapRequirementKind.Item)
+                .All(x => lift.Contains(x.ItemId) || _keys.Any(k => k.ItemId == x.ItemId && k.Room == room.Key));
+            if (itemsReachRoom)
+                return true;
+        }
+        return false;
     }
 
     private void Reach(string room)

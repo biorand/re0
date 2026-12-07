@@ -284,14 +284,18 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile lo
             if (requires.Count != 0)
                 location["requires"] = requires;
 
+            // Fixed and optional together: the vanilla item stays, but the location is not routed.
             var optional = itemOverride["optional"]?.GetValue<bool>() ?? defaults["optional"]?.GetValue<bool>() ?? false;
             var isFixed = itemOverride["fixed"]?.GetValue<bool>() ?? IsAutoFixed(entry);
-            if (optional && !isFixed)
+            if (optional)
                 location["optional"] = true;
             if (isFixed)
                 location["fixed"] = true;
+            if ((itemOverride["allowedKeys"] ?? defaults["allowedKeys"]) is JsonArray allowedKeys && !isFixed && !optional)
+                location["allowedKeys"] = allowedKeys.DeepClone();
 
-            AddTo(roomNodes, itemOverride["node"]?.GetValue<string>() ?? code, "items", location, $"{code}/{i}");
+            var node = itemOverride["node"]?.GetValue<string>() ?? defaults["node"]?.GetValue<string>() ?? code;
+            AddTo(roomNodes, node, "items", location, $"{code}/{i}");
         }
         foreach (var (key, _) in itemOverrides)
         {

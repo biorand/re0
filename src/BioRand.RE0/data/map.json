@@ -41,7 +41,7 @@
     "81": {"name": "Discipline Tablet", "kind": "key/consumable"},
     "82": {"name": "Panel Opener", "kind": "key/consumable"},
     "83": {"name": "Vise Handle", "kind": "key/consumable"},
-    "86": {"name": "Crank Handle", "kind": "key/reusable"},
+    "86": {"name": "Crank Handle", "kind": "key/consumable"},
     "87": {"name": "Handle", "kind": "key/consumable"},
     "88": {"name": "Book of Good", "kind": "key/consumable"},
     "89": {"name": "Book of Evil", "kind": "key/consumable"},
@@ -231,25 +231,31 @@
     },
     "tr0b": {
       "name": "Bar / Car 201",
-      "doors": [{"target": "tr03", "id": 0, "kind": "locked"}, {"target": "tr0c", "id": 1}],
+      "doors": [{"target": "tr03", "id": 0, "kind": "locked"}, {"target": "tr0c-west", "id": 1}],
       "items": [{"id": 1, "item": 82, "count": 1, "name": "after the Stinger", "requires": ["item(125)"]}]
     },
     "tr0c": {
       "name": "Ecliptic Salon / 2F Cabin Corridor",
       "doors": [
-        {"target": "tr0b", "id": 0},
         {"target": "tr06", "id": 1},
-        {"target": "tr0d", "id": 2},
-        {"target": "tr0e", "id": 3, "kind": "locked"}
+        {"target": "tr0e", "id": 3, "kind": "locked"},
+        {"target": "tr0c-west", "name": "leech-egg walls", "requires": ["flag(tr0c-walls)"]}
       ],
-      "items": [
-        {"id": 15, "item": 125, "count": 1, "name": "Ice Pick", "fixed": true},
-        {"id": 16, "item": 43, "count": 1}
-      ]
+      "items": [{"id": 16, "item": 43, "count": 1}]
+    },
+    "tr0c-west": {
+      "id": "tr0c",
+      "name": "Ecliptic Salon / 2F Cabin Corridor (west of the leech-egg walls)",
+      "doors": [
+        {"target": "tr0c", "requires": ["flag(tr0c-walls)"], "name": "leech-egg walls"},
+        {"target": "tr0b", "id": 0},
+        {"target": "tr0d", "id": 2}
+      ],
+      "items": [{"id": 15, "item": 125, "count": 1, "name": "Ice Pick", "fixed": true}]
     },
     "tr0d": {
       "name": "First-Class Cabin",
-      "doors": [{"target": "tr0c", "id": 0}],
+      "doors": [{"target": "tr0c-west", "id": 0}],
       "items": [
         {"id": 0, "item": 5, "count": 2},
         {"id": 1, "item": 55, "count": 3},
@@ -264,26 +270,53 @@
       "items": [
         {"id": 1, "item": 122, "count": 1, "name": "Jewelry Box", "fixed": true},
         {"id": 2, "item": 2, "count": 1}
-      ]
+      ],
+      "flags": [{"name": "tr0c-walls"}]
     },
     "tr0f": {
       "name": "Dining Car 2F",
       "doors": [
         {"target": "tr08", "id": 0},
-        {"target": "tr11", "id": 1, "kind": "blocked"},
+        {"target": "tr11-pantry", "id": 1, "kind": "locked"},
         {"target": "tr11", "id": 2, "requires": ["character(billy)"]}
       ]
     },
     "tr11": {
-      "name": "Train Roof & 2F Service Lift Room",
+      "name": "Train Roof (Rear Car)",
       "doors": [
         {"target": "tr0f", "id": 0, "requires": ["character(billy)"]},
-        {"target": "tr0f", "id": 1, "kind": "blocked"}
+        {"target": "tr11-pantry", "name": "cable drop"}
+      ]
+    },
+    "tr11-pantry": {
+      "id": "tr11",
+      "name": "2F Pantry & Service Lift",
+      "doors": [
+        {"target": "tr11", "name": "cable drop"},
+        {"target": "tr0f", "id": 1, "kind": "unlock", "requires": ["item(125)"]}
       ],
       "items": [
-        {"id": 0, "item": 65, "count": 1},
-        {"id": 1, "item": 32, "count": 15},
-        {"id": 2, "item": 43, "count": 1}
+        {
+          "id": 0,
+          "item": 65,
+          "count": 1,
+          "requires": ["room(tr08)"],
+          "allowedKeys": [57, 65, 77, 103, 122, 125]
+        },
+        {
+          "id": 1,
+          "item": 32,
+          "count": 15,
+          "requires": ["room(tr08)"],
+          "allowedKeys": [57, 65, 77, 103, 122, 125]
+        },
+        {
+          "id": 2,
+          "item": 43,
+          "count": 1,
+          "requires": ["room(tr08)"],
+          "allowedKeys": [57, 65, 77, 103, 122, 125]
+        }
       ]
     },
     "sh00": {
@@ -398,29 +431,36 @@
       "doors": [
         {"target": "sh1d", "id": 1},
         {"target": "sh0e", "id": 2},
-        {"target": "sh09-1f", "name": "cargo lift", "requires": ["flag(cargo-lift)"]}
+        {
+          "target": "sh09-1f",
+          "name": "cargo lift",
+          "requires": ["flag(cargo-lift)", "character(rebecca)", "character(billy)"]
+        }
+      ],
+      "items": [{"id": 6, "item": 43, "count": 1}, {"id": 7, "item": 45, "count": 1}]
+    },
+    "sh09-1f": {
+      "id": "sh09",
+      "name": "Courtyard & Exterior Cargo Lift (1F)",
+      "doors": [
+        {
+          "target": "sh09",
+          "requires": ["flag(cargo-lift)", "character(rebecca)", "character(billy)"],
+          "name": "cargo lift"
+        },
+        {"target": "sh00", "id": 0, "requires": ["flag(knight-doors)"]}
       ],
       "items": [
         {
           "id": 5,
           "item": 81,
           "count": 1,
-          "name": "on the lift",
-          "requires": ["flag(cargo-lift)"],
+          "name": "crate from 3F",
+          "requires": ["flag(cargo-lift)", "room(sh09)", "character(rebecca)", "character(billy)"],
           "fixed": true
-        },
-        {"id": 6, "item": 43, "count": 1, "requires": ["flag(cargo-lift)"]},
-        {"id": 7, "item": 45, "count": 1, "requires": ["flag(cargo-lift)"]}
+        }
       ],
       "flags": [{"name": "cargo-lift", "requires": ["item(94)"]}]
-    },
-    "sh09-1f": {
-      "id": "sh09",
-      "name": "Courtyard & Exterior Cargo Lift (1F)",
-      "doors": [
-        {"target": "sh09", "requires": ["flag(cargo-lift)"], "name": "cargo lift"},
-        {"target": "sh00", "id": 0, "requires": ["flag(knight-doors)"]}
-      ]
     },
     "sh0b": {
       "name": "Conference Room (Save Room)",
@@ -464,12 +504,15 @@
         {"target": "sh09", "id": 2}
       ],
       "items": [
-        {"id": 2, "item": 99, "count": 1, "requires": ["item(86)", "character(billy)"]},
-        {"id": 3, "item": 32, "count": 15, "requires": ["item(86)", "character(billy)"]},
-        {"id": 4, "item": 55, "count": 3, "requires": ["item(86)", "character(billy)"]},
-        {"id": 5, "item": 144, "count": 1, "requires": ["item(86)", "character(billy)"], "fixed": true}
+        {"id": 2, "item": 99, "count": 1, "requires": ["flag(sh0e-lift)"]},
+        {"id": 3, "item": 32, "count": 15, "requires": ["flag(sh0e-lift)"]},
+        {"id": 4, "item": 55, "count": 3, "requires": ["flag(sh0e-lift)"]},
+        {"id": 5, "item": 144, "count": 1, "requires": ["flag(sh0e-lift)"], "fixed": true}
       ],
-      "flags": [{"name": "clock", "requires": ["item(126)", "item(86)", "character(billy)"]}]
+      "flags": [
+        {"name": "sh0e-lift", "requires": ["item(86)", "character(rebecca)", "character(billy)"]},
+        {"name": "clock", "requires": ["item(126)", "flag(sh0e-lift)"]}
+      ]
     },
     "sh0f": {
       "name": "Director's Study (Dark Room)",
@@ -711,26 +754,23 @@
       "name": "Church Courtyard / Exterior",
       "doors": [
         {"target": "sh07", "id": 0, "requires": ["flag(tablets)"]},
-        {"target": "ch01", "id": 1},
+        {"target": "ch01", "id": 1, "requires": ["character(rebecca)", "character(billy)"]},
+        {"target": "ch20", "id": 2, "requires": ["flag(lab-power)"]},
         {"target": "ch00-inner", "id": 6, "kind": "locked"}
       ]
     },
     "ch00-inner": {
       "id": "ch00",
       "name": "Church Courtyard (inner, gate and elevator)",
-      "doors": [
-        {"target": "ch00", "kind": "unlock", "name": "gate"},
-        {"target": "ch20", "id": 2, "requires": ["flag(lab-power)"]},
-        {"target": "ch02", "id": 3}
-      ],
+      "doors": [{"target": "ch00", "kind": "unlock", "name": "gate"}, {"target": "ch02", "id": 3}],
       "items": [{"id": 8, "item": 45, "count": 1}],
       "flags": [{"name": "lab-power"}]
     },
     "ch01": {
       "name": "Church Interior (Infected Bat Boss)",
       "doors": [
-        {"target": "ch00", "id": 0},
-        {"target": "ch0f", "id": 1, "requires": ["item(104)"]},
+        {"target": "ch00", "id": 0, "requires": ["character(rebecca)", "character(billy)"]},
+        {"target": "ch0f", "id": 1},
         {"target": "ch02", "id": 2, "kind": "oneway", "requires": ["item(104)"]}
       ]
     },
@@ -740,10 +780,11 @@
       "doors": [
         {"target": "ch04", "id": 0, "requires": ["item(118)"]},
         {"target": "ch0c", "id": 1, "kind": "blocked"},
-        {"target": "ch05-b", "id": 2},
-        {"target": "ch05", "id": 3, "kind": "blocked"}
+        {"target": "ch05", "id": 2, "requires": ["flag(ch05-bridge)"]},
+        {"target": "ch05-b", "id": 3, "kind": "oneway", "requires": ["item(104)"]}
       ],
-      "items": [{"id": 1, "item": 93, "count": 1, "name": "examine"}]
+      "items": [{"id": 1, "item": 93, "count": 1, "name": "lever"}],
+      "flags": [{"name": "ch05-bridge"}]
     },
     "cable-car-billy": {"id": "ch03", "name": "Billy (removed from the party)", "character": "billy", "split": "cable-car"},
     "ch04": {
@@ -763,19 +804,32 @@
     "ch05": {
       "name": "Machine Room (Cable Car Control / Save Room)",
       "tags": ["save"],
-      "doors": [{"target": "ch04", "id": 0}, {"target": "ch05-b", "name": "gate", "kind": "locked"}],
-      "items": [{"id": 15, "item": 93, "count": 1, "optional": true}]
-    },
-    "ch05-b": {
-      "id": "ch05",
-      "name": "Machine Room (cable car controls)",
-      "doors": [{"target": "ch03", "id": 1}, {"target": "ch05", "id": 2, "name": "gate", "kind": "unlock"}],
+      "doors": [
+        {"target": "ch04", "id": 0},
+        {"target": "ch03", "id": 1, "requires": ["flag(ch05-bridge)"]},
+        {"target": "ch05-b", "name": "gate", "kind": "locked"}
+      ],
       "items": [
         {"id": 16, "item": 55, "count": 3},
-        {"id": 17, "item": 33, "count": 7},
         {"id": 18, "item": 38, "count": 3},
         {"id": 19, "item": 43, "count": 1},
         {"id": 20, "item": 39, "count": 3}
+      ]
+    },
+    "ch05-b": {
+      "id": "ch05",
+      "name": "Machine Room (control cage)",
+      "doors": [{"target": "ch05", "id": 2, "name": "gate", "kind": "unlock"}],
+      "items": [
+        {
+          "id": 15,
+          "item": 93,
+          "count": 1,
+          "name": "after the cable car leaves",
+          "optional": true,
+          "fixed": true
+        },
+        {"id": 17, "item": 33, "count": 7}
       ],
       "flags": [{"name": "cable-car-power", "requires": ["item(92)", "item(93)"]}]
     },
@@ -788,8 +842,8 @@
       ],
       "items": [
         {"id": 3, "item": 66, "count": 1, "requires": ["flag(chamber-sterilized)"]},
-        {"id": 4, "item": 171, "count": 1, "requires": ["flag(chamber-sterilized)"], "fixed": true},
-        {"id": 5, "item": 33, "count": 7, "requires": ["flag(chamber-sterilized)"]}
+        {"id": 4, "item": 171, "count": 1, "fixed": true},
+        {"id": 5, "item": 33, "count": 7}
       ],
       "flags": [{"name": "chamber-sterilized", "requires": ["item(96)"]}]
     },
@@ -856,7 +910,7 @@
     "ch0f": {
       "name": "Church Save Room",
       "tags": ["save"],
-      "doors": [{"target": "ch01", "id": 0, "requires": ["item(104)"]}],
+      "doors": [{"target": "ch01", "id": 0}],
       "items": [
         {"id": 0, "item": 55, "count": 3},
         {"id": 1, "item": 33, "count": 7},
@@ -867,7 +921,7 @@
       "name": "Church–Laboratory Elevator",
       "doors": [
         {"target": "ch04", "id": 0, "requires": ["flag(lab-power)"]},
-        {"target": "ch00-inner", "id": 1, "requires": ["flag(lab-power)"]}
+        {"target": "ch00", "id": 1, "requires": ["flag(lab-power)"]}
       ]
     },
     "bt00": {
@@ -952,8 +1006,7 @@
         {"id": 6, "item": 32, "count": 30},
         {"id": 7, "item": 39, "count": 6},
         {"id": 8, "item": 38, "count": 3}
-      ],
-      "flags": [{"name": "plant-power"}]
+      ]
     },
     "pl01-solo": {
       "id": "pl01",
@@ -1031,7 +1084,7 @@
       "name": "B7F Upper Gondola Terminal",
       "doors": [
         {"target": "pl0a", "id": 0},
-        {"target": "pl13", "id": 1, "requires": ["flag(plant-power)"]},
+        {"target": "pl13", "id": 1},
         {"target": "pl11", "id": 2, "kind": "oneway", "requires": ["item(97)", "character(rebecca)"]}
       ],
       "items": [{"id": 3, "item": 176, "count": 1, "fixed": true}, {"id": 4, "item": 33, "count": 7}]
@@ -1111,7 +1164,7 @@
       "doors": [
         {"target": "pl16", "id": 0, "requires": ["flag(floodgate)"]},
         {"target": "pl12", "id": 1, "requires": ["flag(pl13-ladder)"]},
-        {"target": "pl0b", "id": 2, "requires": ["flag(plant-power)"]}
+        {"target": "pl0b", "id": 2}
       ],
       "flags": [{"name": "pl13-ladder"}]
     },
