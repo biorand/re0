@@ -46,10 +46,10 @@ namespace biorand::scene
             }
 
             // Name of a property, compared without copying. Names are NUL-terminated.
-            bool NameIs(size_t at, const char* name) const
+            bool NameIs(size_t at, size_t limit, const char* name) const
             {
                 size_t n = std::strlen(name);
-                if (at > size || size - at < n + 1)
+                if (limit > size || at > limit || limit - at < n + 1)
                     return false;
                 return std::memcmp(data + at, name, n) == 0 && data[at + n] == 0;
             }
@@ -59,9 +59,11 @@ namespace biorand::scene
         constexpr int kMaxDepth = 4;
 
         // Header of the object at pos. Returns false if malformed or null.
-        inline bool ObjectHeader(const Reader& r, size_t pos, uint32_t classCount, uint32_t& cls, size_t& body,
-                                 size_t& end)
+        inline bool ObjectHeader(const Reader& r, size_t pos, size_t limit, uint32_t classCount, uint32_t& cls,
+                                 size_t& body, size_t& end)
         {
+            if (limit > r.size || pos > limit || limit - pos < 8)
+                return false;
             uint16_t word;
             uint32_t objSize;
             if (!r.U16(pos, word) || !r.U32(pos + 4, objSize))
@@ -69,7 +71,7 @@ namespace biorand::scene
             if ((word & 1) == 0)
                 return false;
             cls = word >> 1;
-            if (cls >= classCount || objSize < 4 || objSize > r.size - (pos + 4))
+            if (cls >= classCount || objSize < 4 || objSize > limit - (pos + 4))
                 return false;
             body = pos + 8;
             end = pos + 4 + objSize;
@@ -78,40 +80,50 @@ namespace biorand::scene
 
         // Walks the object at pos to the property path[0]; returns that property's element count
         // (last path element) or descends into its single nested object.
-        inline int64_t Find(const Reader& r, size_t schema, uint32_t classCount, size_t pos, const char* const* path,
-                            int depth)
+        inline int64_t Find(const Reader& r, size_t schema, size_t schemaSize, uint32_t classCount, size_t pos,
+                            size_t limit, const char* const* path, int depth)
         {
             if (depth >= kMaxDepth)
                 return -1;
             uint32_t cls;
             size_t p, end;
-            if (!ObjectHeader(r, pos, classCount, cls, p, end))
+            if (!ObjectHeader(r, pos, limit, classCount, cls, p, end))
                 return -1;
             uint32_t classOffset, propCount;
-            if (!r.U32(schema + 4 * cls, classOffset) || !r.U32(schema + classOffset + 4, propCount))
+            if (!r.U32(schema + static_cast<size_t>(cls) * 4, classOffset))
+                return -1;
+            if (classOffset > schemaSize || schemaSize - classOffset < 8)
+                return -1;
+            if (!r.U32(schema + classOffset + 4, propCount))
                 return -1;
             propCount &= 0x7FFF;
+            size_t propsBytes = static_cast<size_t>(propCount) * 0x18;
+            if (propsBytes > schemaSize - classOffset - 8)
+                return -1;
             size_t props = schema + classOffset + 8;
+            size_t schemaEnd = schema + schemaSize;
             for (uint32_t i = 0; i < propCount; i++)
             {
-                size_t def = props + i * 0x18;
+                size_t def = props + static_cast<size_t>(i) * 0x18;
                 uint32_t nameOffset;
                 uint16_t elementSize;
                 if (!r.U32(def, nameOffset) || !r.U16(def + 6, elementSize))
                     return -1;
+                if (nameOffset >= schemaSize)
+                    return -1;
                 uint8_t type = r.data[def + 4];
                 uint32_t count;
-                if (p + 4 > end || !r.U32(p, count))
+                if (end - p < 4 || !r.U32(p, count))
                     return -1;
                 p += 4;
                 bool isObject = type == 1 || type == 2;
-                if (r.NameIs(schema + nameOffset, path[0]))
+                if (r.NameIs(schema + nameOffset, schemaEnd, path[0]))
                 {
                     if (path[1] == nullptr)
                         return count;
                     if (!isObject || count != 1)
                         return -1;
-                    return Find(r, schema, classCount, p, path + 1, depth + 1);
+                    return Find(r, schema, schemaSize, classCount, p, end, path + 1, depth + 1);
                 }
                 if (isObject)
                 {
@@ -119,7 +131,7 @@ namespace biorand::scene
                     {
                         uint32_t c;
                         size_t b, e;
-                        if (!ObjectHeader(r, p, classCount, c, b, e))
+                        if (!ObjectHeader(r, p, end, classCount, c, b, e))
                             return -1;
                         p = e;
                     }
@@ -141,16 +153,19 @@ namespace biorand::scene
     // Number of mEntry records in a .bscn file, or -1 if the file can't be read.
     inline int EntryCount(const uint8_t* data, size_t size)
     {
+        if (data == nullptr)
+            return -1;
         detail::Reader r{data, size};
         uint16_t version;
         uint32_t classCount, schemaSize;
         if (size < 0x18 || std::memcmp(data, "XFS\0", 4) != 0 || !r.U16(4, version) || version != 15 ||
             !r.U32(0x10, classCount) || !r.U32(0x14, schemaSize))
             return -1;
-        if (classCount == 0 || classCount > detail::kMaxClasses || schemaSize > size - 0x18)
+        if (classCount == 0 || classCount > detail::kMaxClasses || schemaSize > size - 0x18 ||
+            schemaSize < static_cast<size_t>(classCount) * 4)
             return -1;
         static const char* const path[] = {"mEntry", "mpArray", nullptr};
-        int64_t n = detail::Find(r, 0x18, classCount, 0x18 + schemaSize, path, 0);
+        int64_t n = detail::Find(r, 0x18, schemaSize, classCount, 0x18 + schemaSize, size, path, 0);
         return n >= 0 && n <= 0xFFFF ? static_cast<int>(n) : -1;
     }
 }

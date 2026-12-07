@@ -129,6 +129,7 @@ namespace
     std::vector<int> s_stageRooms[16];
     bool s_stageRoomsBuilt[16];
     std::vector<int> s_entryCounts; // per room; -2 = not read yet
+    std::vector<int8_t> s_roomAvailable; // per room; -1 = not checked yet
 
     // Inventory.
     int s_character;
@@ -265,13 +266,24 @@ namespace
 
     int EntryCount(int room)
     {
-        if (room < 0)
+        if (room < 0 || room >= 0xAF)
             return -1;
         if (s_entryCounts.size() <= static_cast<size_t>(room))
-            s_entryCounts.resize(room + 1, -2);
+            s_entryCounts.resize(static_cast<size_t>(room) + 1, -2);
         if (s_entryCounts[room] == -2)
             s_entryCounts[room] = biorand::SceneEntryCount(room);
         return s_entryCounts[room];
+    }
+
+    bool RoomAvailable(int room)
+    {
+        if (room < 0 || room >= 0xAF)
+            return false;
+        if (s_roomAvailable.size() <= static_cast<size_t>(room))
+            s_roomAvailable.resize(static_cast<size_t>(room) + 1, -1);
+        if (s_roomAvailable[room] < 0)
+            s_roomAvailable[room] = biorand::WarpRoomProblem(room) == nullptr ? 1 : 0;
+        return s_roomAvailable[room] != 0;
     }
 
     // Typewriter save point id for the save screen: the room's own, else one in the same stage.
@@ -805,19 +817,34 @@ namespace
         {
             b.Add(Style::Title, "Room jump");
             int room = SelectedRoom();
-            int entries = EntryCount(room);
+            int resolved = room >= 0 ? biorand::ResolveRoomVariant(room) : -1;
+            bool hasVariant = resolved >= 0 && resolved != room;
+            char resolvedCode[16] = "";
+            if (hasVariant)
+                biorand::FormatRoomCode(resolved, resolvedCode);
             biorand::FormatRoomCode(room, code);
             b.Row(0, "Stage  < %s >", biorand::StageCode(s_stage));
-            if (room >= 0)
+            if (room >= 0 && hasVariant)
+                b.Row(1, "Room   < %s -> %s >  %.28s", code, resolvedCode, RoomName(room));
+            else if (room >= 0)
                 b.Row(1, "Room   < %s >  %.36s", code, RoomName(room));
             else
                 b.Row(1, "Room   < none >");
-            if (entries < 0)
-                b.Row(2, "Entry  < %d >  (entry count unknown)", s_entry);
-            else if (s_entry < entries)
-                b.Row(2, "Entry  < %d >  (room has %d)", s_entry, entries);
+            if (room >= 0 && !RoomAvailable(resolved))
+            {
+                b.Row(2, "Entry  < %d >  UNAVAILABLE (%s has no scene)", s_entry, hasVariant ? resolvedCode : code);
+            }
             else
-                b.Row(2, "Entry  < %d >  NOT IN ROOM (has %d): uses 0", s_entry, entries);
+            {
+                int entries = EntryCount(resolved);
+                if (entries < 0)
+                    b.Row(2, "Entry  < %d >  (entry count unknown)", s_entry);
+                else if (s_entry < entries)
+                    b.Row(2, "Entry  < %d >  (%s has %d)", s_entry, hasVariant ? resolvedCode : "room", entries);
+                else
+                    b.Row(2, "Entry  < %d >  NOT IN %s (has %d): uses 0", s_entry, hasVariant ? resolvedCode : "ROOM",
+                          entries);
+            }
             b.Row(3, "Jump");
             break;
         }
@@ -1070,17 +1097,37 @@ namespace biorand
             {
             case Action::Warp:
             {
-                char code[16];
+                int resolved = ResolveRoomVariant(p.room);
+                bool hasVariant = resolved != p.room;
+                char code[16], resolvedCode[16];
                 FormatRoomCode(p.room, code);
-                int count = SceneEntryCount(p.room);
+                FormatRoomCode(resolved, resolvedCode);
+                if (!RequestRoomWarp(p.room, p.entry))
+                {
+                    if (hasVariant)
+                        SetStatus("Jump to %s:%d (%s) not possible (see biorand.log)", code, p.entry, resolvedCode);
+                    else
+                        SetStatus("Jump to %s:%d not possible (see biorand.log)", code, p.entry);
+                    break;
+                }
+                int count = SceneEntryCount(resolved);
                 if (count >= 0 && (p.entry < 0 || p.entry >= count))
-                    SetStatus("Jump to %s:%d: the room has %d entries; using entry 0", code, p.entry, count);
+                {
+                    if (hasVariant)
+                        SetStatus("Jump to %s:%d (%s has %d entries); using entry 0", code, p.entry, resolvedCode,
+                                  count);
+                    else
+                        SetStatus("Jump to %s:%d: the room has %d entries; using entry 0", code, p.entry, count);
+                }
+                else if (hasVariant)
+                {
+                    SetStatus("Jump to %s:%d (variant %s)", code, p.entry, resolvedCode);
+                }
                 else
+                {
                     SetStatus("Jump to %s:%d", code, p.entry);
-                if (RequestRoomWarp(p.room, p.entry))
-                    return true;
-                SetStatus("Jump to %s:%d not possible (see biorand.log)", code, p.entry);
-                break;
+                }
+                return true;
             }
             case Action::Save:
                 if (RunSave())
