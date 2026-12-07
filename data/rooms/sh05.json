@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Restroom",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [900, 300, 3900],
   "bounds": {
     "min": [-55, -5, -70],

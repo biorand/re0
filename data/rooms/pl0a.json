@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B7F Ladder Passage",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3050, 600, 3300],
   "bounds": {
     "min": [-1085, -720, -1435],

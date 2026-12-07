@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Observation Room (Save Room)",
-  "tags": ["save"],
+  "tags": ["save", "door-start"],
   "translation": [0, 600, 2560],
   "bounds": {
     "min": [-100, 0, -130],

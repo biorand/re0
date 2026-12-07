@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Kitchen / Pantry",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3775, 300, 2900],
   "bounds": {
     "min": [-45, 0, -40],

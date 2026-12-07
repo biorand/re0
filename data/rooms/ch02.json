@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Church Roof / Bell Tower",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [750, -300, -400],
   "bounds": {
     "min": [-140, 0, -75],

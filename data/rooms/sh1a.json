@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Bar / Piano Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [4600, 600, 2200],
   "bounds": {
     "min": [-185, 0, -105],

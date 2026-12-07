@@ -8,7 +8,7 @@
     {"scene": "sh25", "flag": 149, "hasSceneArc": true, "self": false}
   ],
   "name": "Director's Study (Dark Room)",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [50, 600, 2150],
   "bounds": {
     "min": [-140, 0, -105],

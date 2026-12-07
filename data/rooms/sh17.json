@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F Lab Antechamber",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [4050, 300, 2750],
   "bounds": {
     "min": [-25, 0, -30],

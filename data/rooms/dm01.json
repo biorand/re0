@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B1F Guard / Locker Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1000, 600, 2550],
   "bounds": {
     "min": [-90, 0, -30],

@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "1F Storage Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3450, 300, 2000],
   "bounds": {
     "min": [-90, 0, -120],

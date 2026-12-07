@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B3F Drainage Tunnel",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1200, 0, 1610],
   "bounds": {
     "min": [-25, 0, -50],

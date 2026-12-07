@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Lodgings (Save Room)",
-  "tags": ["save"],
+  "tags": ["save", "door-start"],
   "translation": [3000, 900, 1700],
   "bounds": {
     "min": [-120, 0, -125],

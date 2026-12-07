@@ -6,7 +6,7 @@
   "variantFlag": 149,
   "variants": [],
   "name": "Director's Study (Dark Room) (variant sh25)",
-  "tags": ["variant"],
+  "tags": ["door-start", "variant"],
   "translation": [50, 600, 2150],
   "bounds": {
     "min": [-140, 0, -105],

@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B2F Prison Cell / Quarters",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1300, 300, 3750],
   "bounds": {
     "min": [-110, 0, -105],

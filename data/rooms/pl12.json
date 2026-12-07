@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B8F Broken Pipe / Motherboard Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [5300, 300, 4450],
   "bounds": {
     "min": [-40, 0, -35],

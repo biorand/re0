@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F Dissection / Specimen Lab",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3450, 300, 2200],
   "bounds": {
     "min": [-20, 0, 5],

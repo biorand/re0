@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Art Storage Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3450, 600, 2900],
   "bounds": {
     "min": [75, 0, -65],

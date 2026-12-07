@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B3F Spider Corridor",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [870, 0, 1040],
   "bounds": {
     "min": [-205, 0, -185],

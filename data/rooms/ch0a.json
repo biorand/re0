@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Breeding Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1900, 300, 250],
   "bounds": {
     "min": [-35, 0, -60],

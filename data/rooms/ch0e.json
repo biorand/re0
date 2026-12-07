@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Marcus' Study / Record Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [900, 0, 850],
   "bounds": {
     "min": [-70, 0, -85],

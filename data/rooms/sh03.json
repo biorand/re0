@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Projector Room / Auditorium",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1200, 300, 3050],
   "bounds": {
     "min": [-70, 0, -45],

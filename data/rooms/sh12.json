@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Chess Study",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [830, 600, 1330],
   "bounds": {
     "min": [-15, 0, -35],

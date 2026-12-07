@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Dining Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3300, 300, 2900],
   "bounds": {
     "min": [-165, 0, -90],

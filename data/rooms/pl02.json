@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B5F Pipe / Valve Walkway",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1300, 1200, 1650],
   "bounds": {
     "min": [-70, 0, -75],

@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F East Wing Corridor",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [4250, 600, 2900],
   "bounds": {
     "min": [-60, 0, -95],

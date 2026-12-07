@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Infirmary / Medical Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [850, 600, 2300],
   "bounds": {
     "min": [-155, 0, -125],

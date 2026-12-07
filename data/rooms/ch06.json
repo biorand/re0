@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Lab Gas / Sterilization Chamber",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [900, 300, 850],
   "bounds": {
     "min": [-25, 0, -95],

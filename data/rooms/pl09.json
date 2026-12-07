@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B6F Sewage Overflow Corridor",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3100, 900, 2450],
   "bounds": {
     "min": [-30, -350, -65],

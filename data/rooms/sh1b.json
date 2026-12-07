@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Broadcast / Surveillance Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [4250, 300, 3450],
   "bounds": {
     "min": [-50, 0, -40],

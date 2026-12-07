@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F Archive / Study (Book of Good)",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [50, 600, 2800],
   "bounds": {
     "min": [-100, 0, -140],

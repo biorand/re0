@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F West Portrait Corridor",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [700, 600, 2610],
   "bounds": {
     "min": [-60, 0, -130],

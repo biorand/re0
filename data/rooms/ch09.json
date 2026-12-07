@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Morgue / Body Storage",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [200, 300, 1450],
   "bounds": {
     "min": [75, 0, -45],

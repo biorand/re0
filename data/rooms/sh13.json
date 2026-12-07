@@ -8,7 +8,7 @@
     {"scene": "sh26", "flag": 152, "hasSceneArc": true, "self": false}
   ],
   "name": "2F Trophy / Fireplace Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1050, 300, 3700],
   "bounds": {
     "min": [-60, -10, -70],

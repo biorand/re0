@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Church Save Room",
-  "tags": ["save"],
+  "tags": ["save", "door-start"],
   "translation": [1450, 0, 600],
   "bounds": {
     "min": [-70, 0, -15],

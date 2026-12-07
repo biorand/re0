@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F North-West Corridor (Wind Door)",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [850, 600, 1690],
   "bounds": {
     "min": [-10, 0, -130],

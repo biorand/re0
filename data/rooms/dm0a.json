@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "B3F B.O.W. Combat Arena / Armory",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1300, 0, 0],
   "bounds": {
     "min": [-205, 0, -160],

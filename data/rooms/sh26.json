@@ -6,7 +6,7 @@
   "variantFlag": 152,
   "variants": [],
   "name": "2F Trophy / Fireplace Room (variant sh26)",
-  "tags": ["variant"],
+  "tags": ["door-start", "variant"],
   "translation": [1050, 300, 3700],
   "bounds": {
     "min": [-60, -5, -70],

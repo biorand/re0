@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "1F East Corridor (Clock Door)",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [1000, 300, 3350],
   "bounds": {
     "min": [-140, 0, -125],

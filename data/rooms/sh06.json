@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "Boiler Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [2950, 300, 1240],
   "bounds": {
     "min": [-160, -765, -175],

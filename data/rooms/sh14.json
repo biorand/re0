@@ -6,7 +6,7 @@
   "variantFlag": null,
   "variants": [],
   "name": "2F East Study / Reading Room",
-  "tags": [],
+  "tags": ["door-start"],
   "translation": [3450, 300, 3700],
   "bounds": {
     "min": [-45, 0, -5],
