@@ -223,14 +223,14 @@ function Start-Re0 {
     Launches the game through Steam and waits for its window. Refuses to start a second instance.
 
     .PARAMETER Warp
-    <room>:<entry> (e.g. tr05:0). Writes <game>\biorand\debug.ini first, so the loader warps there
-    once a new game reaches its first room. Other options already in debug.ini are kept. See Set-Re0Debug.
+    <room>:<entry> (e.g. tr05:0). Writes <game>\biorand-debug.ini first, so the loader warps there
+    once a new game reaches its first room. Other options already in the file are kept. See Set-Re0Debug.
     #>
     [CmdletBinding()]
     param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp)
     if (Get-Re0Process) { throw 'The game is already running. Stop-Re0 first.' }
     if ($Warp) {
-        # Keep any other options already in debug.ini (Set-Re0Debug), replace only the warp line.
+        # Keep any other options already in biorand-debug.ini (Set-Re0Debug), replace only the warp line.
         $ini = Get-Re0DebugIniPath
         if (Test-Path -LiteralPath $ini) {
             $lines = @(Get-Content -LiteralPath $ini | Where-Object { $_ -notmatch '^\s*warp\s*=' }) + "warp=$Warp"
@@ -257,13 +257,13 @@ function Start-Re0 {
 
 function Get-Re0DebugIniPath {
     param([string]$GameDir)
-    Join-Path (Get-Re0GameDir $GameDir) 'biorand\debug.ini'
+    Join-Path (Get-Re0GameDir $GameDir) 'biorand-debug.ini'
 }
 
 function Set-Re0Debug {
     <#
     .SYNOPSIS
-    Writes the loader's debug options to <game>\biorand\debug.ini (read when the game starts).
+    Writes the loader's debug options to <game>\biorand-debug.ini (read when the game starts).
 
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
@@ -289,7 +289,6 @@ function Set-Re0Debug {
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
     $path = Get-Re0DebugIniPath $GameDir
-    [void](New-Item -ItemType Directory -Force -Path (Split-Path $path))
     Set-Content -LiteralPath $path -Value $lines -Encoding ascii
     Write-Verbose "wrote $path"
     $path
@@ -298,14 +297,12 @@ function Set-Re0Debug {
 function Clear-Re0Debug {
     <#
     .SYNOPSIS
-    Deletes <game>\biorand\debug.ini, and the biorand folder if that leaves it empty.
+    Deletes <game>\biorand-debug.ini.
     #>
     [CmdletBinding()]
     param([string]$GameDir)
     $path = Get-Re0DebugIniPath $GameDir
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
-    $dir = Split-Path $path
-    if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir }
 }
 
 function Set-Re0Focus {
@@ -575,7 +572,7 @@ function Stop-Re0 {
     }
 }
 
-# --- Loader bot named-pipe client (requires debug.ini bot=1) ------------------------------------
+# --- Loader bot named-pipe client (requires biorand-debug.ini bot=1) ------------------------------------
 
 if (-not ('Re0Harness.BotPipe' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -1039,7 +1036,7 @@ function Send-Re0Input {
 function Send-Re0DebugAction {
     <#
     .SYNOPSIS
-    Queues a test-setup debug action on \\.\pipe\biorand-re0-bot (requires debug.ini bot=1).
+    Queues a test-setup debug action on \\.\pipe\biorand-re0-bot (requires biorand-debug.ini bot=1).
     .DESCRIPTION
     Note: Teleport writes raw world coordinates (F0=X, F1=Y, F2=Z) with no floor/collision snapping;
     callers must supply a valid walkable floor position so the unit does not fall below room geometry.

@@ -18,6 +18,7 @@ add_library(dinput8 SHARED
     src/log.cpp
     src/hook.cpp
     src/overlay.cpp
+    src/mods.cpp
     src/room.cpp
     src/patches.cpp
     src/debugmenu.cpp
@@ -49,3 +50,10 @@ add_executable(bot_format_test
 )
 target_include_directories(bot_format_test PRIVATE src)
 target_compile_options(bot_format_test PRIVATE /W4 /permissive- /utf-8)
+
+add_executable(mod_format_test
+    test/mod_format_test.cpp
+)
+target_include_directories(mod_format_test PRIVATE src)
+target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+target_compile_options(mod_format_test PRIVATE /W4 /permissive- /utf-8)

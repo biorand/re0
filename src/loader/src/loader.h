@@ -11,7 +11,7 @@ namespace biorand
     const wchar_t* GameDir();
 
     // Runs the one-time initialisation that must wait until the game's code is decrypted
-    // (applying biorand\patches.dat, loading *.asi files, the build mismatch message).
+    // (applying patches.dat from the mods, loading *.asi files, the build mismatch message).
     // Calls made while .text is still encrypted return without latching so a post-unpack
     // hook can run initialisation later. Thread-safe.
     void RunDeferredInit();
@@ -23,7 +23,7 @@ namespace biorand
     // are still encrypted (as opposed to permanent image-base or PE layout mismatches).
     bool IsExeTextEncrypted(HMODULE exe);
 
-    // Reads <game>\biorand\patches.dat and applies validated memory patches to the exe.
+    // Reads patches.dat (the last mod that has one) and applies validated memory patches to the exe.
     void ApplyMemoryPatches(HMODULE exe);
 
     // printf into a fixed buffer. Returns false if the result does not fit. Unlike swprintf_s,
@@ -38,13 +38,26 @@ namespace biorand
         return n >= 0;
     }
 
-    // Overlay redirection of nativePC files to biorand\ and file-open logging (overlay.cpp).
+    // Redirection of nativePC files to the mods and file-open logging (overlay.cpp). Loads the
+    // mods first (InitMods).
     void InstallFileHooks(HMODULE exe);
 
-    // Room logging and the debug.ini options (room.cpp). Needs decrypted game code.
+    // The mods\ folder (mods.cpp). InitMods scans <game>\mods\, extracts zips to mods\.cache\ and
+    // builds the file index; it runs once, before the file hooks are installed. Paths given to the
+    // lookups are relative to a mod's root, e.g. L"patches.dat" or L"nativePC\\arc\\x.arc".
+    void InitMods();
+    // True if any mod has a file.
+    bool HaveModFiles();
+    // Full path of rel in the last mod (in load order) that has it. modName (optional) receives
+    // the mod's file or folder name.
+    bool FindModFile(const wchar_t* rel, wchar_t (&out)[MAX_PATH * 2], const wchar_t** modName = nullptr);
+    // Full path of a game file (relative to nativePC\): from a mod if one has it, else <game>\nativePC\.
+    bool ResolveGameFile(const wchar_t* nativeRel, wchar_t (&out)[MAX_PATH * 2]);
+
+    // Room logging and the biorand-debug.ini options (room.cpp). Needs decrypted game code.
     void InstallRoomHooks();
 
-    // True when debug.ini was found (room.cpp).
+    // True when biorand-debug.ini was found (room.cpp).
     bool DebugEnabled();
     // Room code ("tr05") for a room index; "#<index>" if out of range.
     void FormatRoomCode(int room, char (&out)[16]);
@@ -58,10 +71,10 @@ namespace biorand
     int ResolveRoomVariant(int room);
     // Base room of a bgchange.bct2 variant (0x61FF70), or room itself if it is none/unavailable. Game thread only.
     int BaseRoom(int room);
-    // Number of entry points in a room's .bscn (biorand\ overlay first, then nativePC\), or -1.
+    // Number of entry points in a room's .bscn (from the mods first, then nativePC\), or -1.
     int SceneEntryCount(int room);
     // Why a room can't be warped to (a cutscene slot, id >= 175, or no arc\scene\<room>.arc in the
-    // biorand\ overlay or nativePC\), or nullptr if it can.
+    // mods or nativePC\), or nullptr if it can.
     const char* WarpRoomProblem(int room);
     // A room is loaded and no phase change is pending.
     bool CanRequestWarp();
@@ -88,7 +101,7 @@ namespace biorand
     void TickInvincibility();
     int SavePointForRoom(int room);
 
-    // Loader bot channel (bot.cpp), strictly gated behind debug.ini bot=1.
+    // Loader bot channel (bot.cpp), strictly gated behind biorand-debug.ini bot=1.
     bool BotEnabled();
     bool BotSpeedEnabled();
     float BotInitialSpeed();

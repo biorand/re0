@@ -4,8 +4,8 @@
 // logged once the room is playable, so the harness can wait for it.
 //
 // The F5 debug menu is always on (debugmenu.cpp). The automated-test options (warp, give, spawn
-// log) are off unless <game>\biorand\debug.ini exists, or the
-// BIORAND_DEBUG_INI environment variable names an ini file. Seed zips never contain it.
+// log) are off unless <game>\biorand-debug.ini exists, or the BIORAND_DEBUG_INI environment
+// variable names an ini file. It is never read from a mod, and seed zips never contain it.
 //
 // Game hooks (Jan 28 2025 build, see the Loader and Executable wiki pages):
 //  * cRoomPhaseMain::update, vtable slot at .rdata 0xCE6BAC (0x608AD0). Runs on the game thread
@@ -313,13 +313,16 @@ namespace
         }
     }
 
-    // <game>\biorand\start.ini: "start=<room>:<entry>" ('#' starts a comment). Part of a seed, not a
-    // debug option, so it is read whether or not debug.ini exists.
+    // start.ini at the root of a mod (the last mod that has one): "start=<room>:<entry>" ('#' starts
+    // a comment). Part of a seed, not a debug option, so it is read whether or not
+    // biorand-debug.ini exists.
     void LoadStartConfig()
     {
         wchar_t path[MAX_PATH * 2];
-        if (!biorand::FormatPath(path, L"%s\\biorand\\start.ini", biorand::GameDir()))
+        const wchar_t* modName = nullptr;
+        if (!biorand::FindModFile(L"start.ini", path, &modName))
             return;
+        biorand::LogW(L"start: start.ini from %s", modName);
         HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return;
@@ -402,7 +405,7 @@ namespace
         DWORD n = GetEnvironmentVariableW(L"BIORAND_DEBUG_INI", path, MAX_PATH * 2);
         if (n == 0 || n >= MAX_PATH * 2)
         {
-            if (!biorand::FormatPath(path, L"%s\\biorand\\debug.ini", biorand::GameDir()))
+            if (!biorand::FormatPath(path, L"%s\\biorand-debug.ini", biorand::GameDir()))
                 return;
         }
         HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -530,7 +533,7 @@ namespace
         }
 
         // The F5 debug menu is always installed; its queued actions run here whether or not
-        // debug.ini exists.
+        // biorand-debug.ini exists.
         if (s_debug.menu && biorand::DebugMenuOnPlayable())
         {
             if (biorand::BotEnabled())
@@ -776,29 +779,24 @@ namespace biorand
         RoomCode(room, code);
         if (code[0] == '#')
             return -1;
-        // The overlay folder first, as the game's own file lookup does.
-        const wchar_t* dirs[] = {L"biorand", L"nativePC"};
-        for (const wchar_t* dir : dirs)
+        // The mods first, as the game's own (redirected) file lookup does.
+        wchar_t rel[MAX_PATH * 2], path[MAX_PATH * 2];
+        if (!FormatPath(rel, L"scene\\%hs.bscn", code) || !ResolveGameFile(rel, path))
+            return -1;
+        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE)
+            return -1;
+        LARGE_INTEGER size{};
+        std::vector<uint8_t> data;
+        if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024)
         {
-            wchar_t path[MAX_PATH * 2];
-            if (!FormatPath(path, L"%s\\%s\\scene\\%hs.bscn", GameDir(), dir, code))
-                return -1;
-            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-            if (f == INVALID_HANDLE_VALUE)
-                continue;
-            LARGE_INTEGER size{};
-            std::vector<uint8_t> data;
-            if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024)
-            {
-                data.resize(static_cast<size_t>(size.QuadPart));
-                DWORD read = 0;
-                if (!ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size())
-                    data.clear();
-            }
-            CloseHandle(f);
-            return scene::EntryCount(data.data(), data.size());
+            data.resize(static_cast<size_t>(size.QuadPart));
+            DWORD read = 0;
+            if (!ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size())
+                data.clear();
         }
-        return -1;
+        CloseHandle(f);
+        return scene::EntryCount(data.data(), data.size());
     }
 
     const char* WarpRoomProblem(int room)
@@ -807,13 +805,10 @@ namespace biorand
             return "not a gameplay room: only room ids below 175 can be loaded";
         char code[16];
         RoomCode(room, code);
-        // The overlay folder first, as the game's own file lookup does.
-        const wchar_t* dirs[] = {L"biorand", L"nativePC"};
-        for (const wchar_t* dir : dirs)
+        // The mods first, as the game's own (redirected) file lookup does.
+        wchar_t rel[MAX_PATH * 2], path[MAX_PATH * 2];
+        if (FormatPath(rel, L"arc\\scene\\%hs.arc", code) && ResolveGameFile(rel, path))
         {
-            wchar_t path[MAX_PATH * 2];
-            if (!FormatPath(path, L"%s\\%s\\arc\\scene\\%hs.arc", GameDir(), dir, code))
-                break;
             DWORD attr = GetFileAttributesW(path);
             if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
                 return nullptr;
@@ -942,7 +937,7 @@ namespace biorand
         Log("hook cRoomPhaseMain::update: %s", ok ? "ok" : "failed");
 
         // The F5 debug menu and the entry check its room jump relies on are always installed.
-        // debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
+        // biorand-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
         if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
             Log("debug: entry check in the room transition: ok");
         if (s_debug.menu)

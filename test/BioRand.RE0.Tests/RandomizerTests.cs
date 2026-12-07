@@ -16,11 +16,10 @@ public class RandomizerTests
         var asset = output.Assets[0];
         Assert.Equal("biorand-re0-35825.zip", asset.FileName);
 
-        using var archive = new ZipArchive(new MemoryStream(asset.Data), ZipArchiveMode.Read);
-        using var json = JsonDocument.Parse(archive.GetEntry("biorand/biorand-re0.json")!.Open());
+        var mod = SeedZip.ReadMod(asset.Data);
+        using var json = JsonDocument.Parse(mod[Re0Randomizer.MetadataFileName]);
         Assert.Equal(35825, json.RootElement.GetProperty("seed").GetInt32());
-        using var log = new StreamReader(archive.GetEntry(Re0Randomizer.LogFileName)!.Open());
-        Assert.Contains("seed 35825", log.ReadToEnd());
+        Assert.Contains("seed 35825", System.Text.Encoding.UTF8.GetString(mod[Re0Randomizer.LogFileName]));
     }
 
     [GameDataFact]
@@ -33,8 +32,7 @@ public class RandomizerTests
             Configuration = RandomizerConfiguration.FromJson("""{ "test/value": 7 }""")
         }, GameOptions);
 
-        using var archive = new ZipArchive(new MemoryStream(output.Assets[0].Data), ZipArchiveMode.Read);
-        using var json = JsonDocument.Parse(archive.GetEntry("biorand/biorand-re0.json")!.Open());
+        using var json = JsonDocument.Parse(SeedZip.ReadModFile(output.Assets[0].Data, Re0Randomizer.MetadataFileName)!);
         Assert.Equal(7, json.RootElement.GetProperty("config").GetProperty("test/value").GetInt32());
     }
 

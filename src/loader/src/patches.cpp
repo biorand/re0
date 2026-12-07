@@ -1,4 +1,5 @@
-// Applies static memory patches from <game>\biorand\patches.dat once SteamStub has
+// Applies static memory patches from patches.dat (at the root of a mod; the last mod in load
+// order that has one wins, see mods.cpp) once SteamStub has
 // finished decrypting .text. Validates image base, decrypted OEP bytes, allowed PE
 // sections (.text, .rdata, .data excluding IAT), non-overlap, and mandatory expected
 // bytes across all entries before writing any patch (all-or-none).
@@ -191,21 +192,21 @@ namespace
         {
             const DWORD err = GetLastError();
             if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
-                biorand::Log("patches: no biorand\\patches.dat found");
+                biorand::Log("patches: no patches.dat found");
             else
-                biorand::Log("patches: could not open biorand\\patches.dat (error %lu); skipping", err);
+                biorand::Log("patches: could not open patches.dat (error %lu); skipping", err);
             return false;
         }
 
         LARGE_INTEGER fileSize{};
         if (!GetFileSizeEx(file.handle, &fileSize))
         {
-            biorand::Log("patches: GetFileSizeEx failed for biorand\\patches.dat (error %lu); skipping", GetLastError());
+            biorand::Log("patches: GetFileSizeEx failed for patches.dat (error %lu); skipping", GetLastError());
             return false;
         }
         if (fileSize.QuadPart < 0 || static_cast<uint64_t>(fileSize.QuadPart) > biorand::kMaxPatchFileSize)
         {
-            biorand::Log("patches: biorand\\patches.dat exceeds max size (%zu bytes); skipping", biorand::kMaxPatchFileSize);
+            biorand::Log("patches: patches.dat exceeds max size (%zu bytes); skipping", biorand::kMaxPatchFileSize);
             return false;
         }
 
@@ -219,13 +220,13 @@ namespace
             DWORD bytesRead = 0;
             if (!ReadFile(file.handle, outBytes.data() + totalRead, chunk, &bytesRead, nullptr))
             {
-                biorand::Log("patches: ReadFile failed for biorand\\patches.dat (error %lu); skipping", GetLastError());
+                biorand::Log("patches: ReadFile failed for patches.dat (error %lu); skipping", GetLastError());
                 outBytes.clear();
                 return false;
             }
             if (bytesRead == 0)
             {
-                biorand::Log("patches: unexpected EOF reading biorand\\patches.dat; skipping");
+                biorand::Log("patches: unexpected EOF reading patches.dat; skipping");
                 outBytes.clear();
                 return false;
             }
@@ -255,11 +256,13 @@ namespace biorand
     void ApplyMemoryPatches(HMODULE exe)
     {
         wchar_t path[MAX_PATH * 2];
-        if (!FormatPath(path, L"%s\\biorand\\patches.dat", GameDir()))
+        const wchar_t* modName = nullptr;
+        if (!FindModFile(L"patches.dat", path, &modName))
         {
-            Log("patches: path too long; skipping");
+            Log("patches: no mod has a patches.dat");
             return;
         }
+        LogW(L"patches: patches.dat from %s", modName);
 
         std::vector<uint8_t> raw;
         if (!ReadPatchFileBytes(path, raw))
@@ -269,14 +272,14 @@ namespace biorand
         const PatchParseError parseErr = ParsePatchFile(raw.data(), raw.size(), entries);
         if (parseErr != PatchParseError::Ok)
         {
-            Log("patches: invalid biorand\\patches.dat (%s, %zu bytes); skipping all patches",
+            Log("patches: invalid patches.dat (%s, %zu bytes); skipping all patches",
                 PatchParseErrorString(parseErr), raw.size());
             return;
         }
 
         if (entries.empty())
         {
-            Log("patches: biorand\\patches.dat has 0 patches");
+            Log("patches: patches.dat has 0 patches");
             return;
         }
 

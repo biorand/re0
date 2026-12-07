@@ -1,9 +1,10 @@
-// Overlay redirection: when the game opens <game>\nativePC\<path> for reading and
-// <game>\biorand\<path> exists, the overlay file is opened instead. Every file open is
-// logged so we can see what the engine loads and when.
+// Mod redirection: when the game opens <game>\nativePC\<path> for reading and a mod has
+// nativePC\<path> (mods.cpp; the last mod in load order wins), the mod's file is opened instead:
+// the file in a folder mod, or the extracted copy of a zip mod in mods\.cache\. Every file open
+// is logged so we can see what the engine loads and when.
 //
 // Hooks the exe's imports of CreateFileA/W, GetFileAttributesA and FindFirstFileA.
-// Our own calls (log, overlay checks) use kernel32 directly and are not hooked.
+// Our own calls (log, mod lookups) use kernel32 directly and are not hooked.
 
 #include "hook.h"
 #include "loader.h"
@@ -15,8 +16,7 @@ namespace
 {
     wchar_t s_nativeDir[MAX_PATH * 2]; // <game>\nativePC\ (with trailing backslash)
     size_t s_nativeDirLen;
-    wchar_t s_overlayDir[MAX_PATH * 2]; // <game>\biorand\ (with trailing backslash)
-    bool s_overlayPresent;
+    bool s_nativeDirOk;
 
     decltype(&CreateFileA) s_realCreateFileA;
     decltype(&CreateFileW) s_realCreateFileW;
@@ -44,16 +44,17 @@ namespace
         return full + s_nativeDirLen;
     }
 
-    // Fills overlay with the biorand\ path for a nativePC path if that file exists.
+    // Fills overlay with a mod's copy of a nativePC path if a mod has that file.
     bool FindOverlay(const wchar_t* path, wchar_t (&overlay)[MAX_PATH * 2])
     {
-        if (!s_overlayPresent || path == nullptr)
+        if (!s_nativeDirOk || path == nullptr || !biorand::HaveModFiles())
             return false;
         wchar_t full[MAX_PATH * 2];
         auto rel = RelativeToNative(path, full);
         if (rel == nullptr)
             return false;
-        if (!biorand::FormatPath(overlay, L"%s%s", s_overlayDir, rel))
+        wchar_t modRel[MAX_PATH * 2];
+        if (!biorand::FormatPath(modRel, L"nativePC\\%s", rel) || !biorand::FindModFile(modRel, overlay))
             return false;
         return IsFile(overlay);
     }
@@ -202,57 +203,15 @@ namespace
         real = reinterpret_cast<T>(biorand::HookImport(exe, "kernel32.dll", name, reinterpret_cast<void*>(hook)));
         biorand::Log("hook %s: %s", name, real != nullptr ? "ok" : "not imported");
     }
-
-    void LogOverlayFiles(const wchar_t* dir, const wchar_t* rel, int& count)
-    {
-        wchar_t pattern[MAX_PATH * 2];
-        if (!biorand::FormatPath(pattern, L"%s%s*", dir, rel))
-            return;
-        WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW(pattern, &fd);
-        if (find == INVALID_HANDLE_VALUE)
-            return;
-        do
-        {
-            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
-                continue;
-            wchar_t child[MAX_PATH * 2];
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            {
-                // Don't follow junctions or symlinks: a link loop would recurse until the stack overflows.
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-                    biorand::FormatPath(child, L"%s%s\\", rel, fd.cFileName))
-                    LogOverlayFiles(dir, child, count);
-            }
-            else if (!biorand::FormatPath(child, L"%s%s", rel, fd.cFileName))
-            {
-                continue;
-            }
-            else if (count++ < 200)
-            {
-                biorand::LogW(L"overlay file: %s (%lu bytes)", child, fd.nFileSizeLow);
-            }
-        } while (FindNextFileW(find, &fd));
-        FindClose(find);
-    }
 }
 
 namespace biorand
 {
     void InstallFileHooks(HMODULE exe)
     {
-        bool pathsOk = FormatPath(s_nativeDir, L"%s\\nativePC\\", GameDir()) &&
-                       FormatPath(s_overlayDir, L"%s\\biorand\\", GameDir());
+        s_nativeDirOk = FormatPath(s_nativeDir, L"%s\\nativePC\\", GameDir());
         s_nativeDirLen = wcslen(s_nativeDir);
-        DWORD attr = GetFileAttributesW(s_overlayDir);
-        s_overlayPresent = pathsOk && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
-        LogW(L"overlay folder: %s (%s)", s_overlayDir, s_overlayPresent ? L"present" : L"absent");
-        if (s_overlayPresent)
-        {
-            int count = 0;
-            LogOverlayFiles(s_overlayDir, L"", count);
-            Log("overlay files: %d", count);
-        }
+        InitMods();
 
         Hook(exe, "CreateFileW", &Hook_CreateFileW, s_realCreateFileW);
         Hook(exe, "CreateFileA", &Hook_CreateFileA, s_realCreateFileA);

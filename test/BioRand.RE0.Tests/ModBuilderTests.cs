@@ -15,31 +15,23 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 public class ModBuilderTests
 {
     private const int Seed = 35825;
-    private static readonly string LocTblZipPath = ModBuilder.GetOverlayPath(LocTbl.ArcPath);
+    private static readonly string LocTblZipPath = ModBuilder.GetModPath(LocTbl.ArcPath);
 
     private static RandomizerOutput Randomize(int seed = Seed, string config = "{}") =>
         new Re0Randomizer().Randomize(
             new RandomizerInput { Seed = seed, Configuration = RandomizerConfiguration.FromJson(config) },
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
 
-    private static Dictionary<string, byte[]> ReadZip(byte[] zip)
-    {
-        using var archive = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
-        return archive.Entries.ToDictionary(x => x.FullName, x =>
-        {
-            using var stream = x.Open();
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            return ms.ToArray();
-        });
-    }
+    private static Dictionary<string, byte[]> ReadZip(byte[] zip) => SeedZip.ReadZip(zip);
+
+    private static Dictionary<string, byte[]> ReadMod(byte[] seedZip) => SeedZip.ReadMod(seedZip);
 
     private static ArcFile ReadVanillaArc() => new(File.ReadAllBytes(ModBuilder.GetNativePath(GameData.RequiredDirectory, LocTbl.ArcPath)));
 
     private static (ArcFile Vanilla, ArcFile Patched, Re0Generation Generation) Generate(int seed = Seed)
     {
         var output = Randomize(seed);
-        var files = ReadZip(output.Assets.Single(x => x.FileName.EndsWith(".zip")).Data);
+        var files = ReadMod(output.Assets.Single(x => x.FileName.EndsWith(".zip")).Data);
         var randomizer = new Re0Randomizer();
         var generation = Re0Generator.Generate(randomizer.Map, randomizer.DefaultConfiguration, seed);
         return (ReadVanillaArc(), new ArcFile(files[LocTblZipPath]), generation);
@@ -48,21 +40,24 @@ public class ModBuilderTests
     private static ArrangeFile GetTable(ArcFile arc, string table) => new(arc.GetFileData(LocTbl.WithExtension(table)));
 
     [Theory]
-    [InlineData("biorand/debug.ini")]
-    [InlineData("biorand\\DEBUG.INI")]
-    [InlineData("/biorand/debug.ini")]
-    [InlineData("./biorand//debug.ini")]
-    [InlineData("biorand/debug.ini.")]
-    [InlineData("biorand./debug.ini ")]
+    [InlineData("biorand-debug.ini")]
+    [InlineData("BIORAND-DEBUG.INI")]
+    [InlineData("/biorand-debug.ini")]
+    [InlineData("./biorand-debug.ini")]
+    [InlineData("biorand-debug.ini.")]
+    [InlineData("biorand-debug.ini ")]
+    [InlineData("nativePC\\biorand-debug.ini")]
+    [InlineData("mods/biorand-debug.ini/")]
     public void AddFile_RejectsDebugIni(string path)
     {
         Assert.Throws<ArgumentException>(() => new ModBuilder("unused").AddFile(path, []));
     }
 
     [Theory]
-    [InlineData("biorand/debug.ini.txt")]
-    [InlineData("biorand/arc/debug.ini")]
+    [InlineData("biorand-debug.ini.txt")]
+    [InlineData("biorand-debug.ini/readme.txt")]
     [InlineData("debug.ini")]
+    [InlineData("biorand/debug.ini")]
     public void AddFile_AllowsOtherPaths(string path)
     {
         Assert.False(ModBuilder.IsDebugIni(path));
@@ -70,27 +65,55 @@ public class ModBuilderTests
     }
 
     [LoaderFact]
-    public void Zip_NeverContainsDebugIni()
+    public void Zip_HasOnlyLoaderAndMod()
     {
-        var builder = new ModBuilder("unused").AddFile("biorand/log.txt", [1]);
-        var files = ReadZip(builder.BuildZip());
-        Assert.Contains(ModBuilder.LoaderFileName, files.Keys);
-        Assert.DoesNotContain(files.Keys, ModBuilder.IsDebugIni);
+        var builder = new ModBuilder("unused").AddFile(Re0Randomizer.LogFileName, [1]);
+        var zip = builder.BuildZip();
+        var files = ReadZip(zip);
+        Assert.Equal([ModBuilder.LoaderFileName, ModBuilder.ModZipPath], files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(LoaderDll.GetBytes(), files[ModBuilder.LoaderFileName]);
+        var mod = ReadZip(files[ModBuilder.ModZipPath]);
+        Assert.Equal([Re0Randomizer.LogFileName], mod.Keys);
+        Assert.DoesNotContain(mod.Keys, ModBuilder.IsDebugIni);
+
+        // The mod is stored as is in the seed zip.
+        using var archive = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
+        var modEntry = archive.GetEntry(ModBuilder.ModZipPath)!;
+        Assert.Equal(modEntry.Length, modEntry.CompressedLength);
     }
 
     [GameDataFact]
-    public void Zip_HasLoaderOverlayAndLogs()
+    public void Zip_HasLoaderAndModWithGameFilesAndLogs()
     {
         var output = Randomize();
         Assert.Equal(["biorand-re0-35825.zip", "biorand-re0-35825-log.html"], output.Assets.Select(x => x.FileName));
-        var files = ReadZip(output.Assets[0].Data);
+
+        // The seed zip: only the loader and the mod.
+        var seed = ReadZip(output.Assets[0].Data);
+        Assert.Equal([ModBuilder.LoaderFileName, ModBuilder.ModZipPath], seed.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(LoaderDll.GetBytes(), seed[ModBuilder.LoaderFileName]);
+
+        // The mod: game files under nativePC/, the seed's files at its root.
+        var files = ReadZip(seed[ModBuilder.ModZipPath]);
         Assert.Equal(
-            new[] { ModBuilder.LoaderFileName, LocTblZipPath, "biorand/biorand-re0.json", Re0Randomizer.LogFileName }.Order(StringComparer.Ordinal),
+            new[] { "nativePC/arc/arrange/loctbl.arc", "biorand-re0.json", "log.txt" }.Order(StringComparer.Ordinal),
             files.Keys.Order(StringComparer.Ordinal));
-        Assert.Equal(LoaderDll.GetBytes(), files[ModBuilder.LoaderFileName]);
-        Assert.DoesNotContain(files.Keys, ModBuilder.IsDebugIni);
+        Assert.Equal("nativePC/arc/arrange/loctbl.arc", LocTblZipPath);
         Assert.Contains("seed 35825", Encoding.UTF8.GetString(files[Re0Randomizer.LogFileName]));
         Assert.StartsWith("<!DOCTYPE html>", Encoding.UTF8.GetString(output.Assets[1].Data));
+    }
+
+    [GameDataFact]
+    public void Zip_DoorRandomizer_HasStartIniAndSceneArcsInMod()
+    {
+        var output = Randomize(Seed, "{\"doors/randomize\": true}");
+        var seed = ReadZip(output.Assets[0].Data);
+        Assert.Equal([ModBuilder.LoaderFileName, ModBuilder.ModZipPath], seed.Keys.Order(StringComparer.Ordinal));
+        var files = ReadZip(seed[ModBuilder.ModZipPath]);
+        Assert.Contains("start.ini", files.Keys);
+        Assert.Contains(files.Keys, x => x.StartsWith("nativePC/arc/scene/", StringComparison.Ordinal) && x.EndsWith(".arc", StringComparison.Ordinal));
+        Assert.All(files.Keys, x => Assert.True(
+            x.StartsWith("nativePC/", StringComparison.Ordinal) || x is "start.ini" or "patches.dat" or "biorand-re0.json" or "log.txt", x));
     }
 
     [GameDataFact]
@@ -216,8 +239,8 @@ public class ModBuilderTests
         Assert.Equal(ReadZip(a).OrderBy(x => x.Key).Select(x => (x.Key, Convert.ToHexString(x.Value))), ReadZip(b).OrderBy(x => x.Key).Select(x => (x.Key, Convert.ToHexString(x.Value))));
         Assert.Equal(a, b);
 
-        var other = ReadZip(Randomize(Seed + 1, config).Assets[0].Data);
-        Assert.NotEqual(ReadZip(a)[LocTblZipPath], other[LocTblZipPath]);
+        var other = ReadMod(Randomize(Seed + 1, config).Assets[0].Data);
+        Assert.NotEqual(ReadMod(a)[LocTblZipPath], other[LocTblZipPath]);
     }
 
     [GameDataFact]
@@ -227,7 +250,7 @@ public class ModBuilderTests
             new RandomizerInput { Seed = Seed },
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, TestOnlyRemoveEnemiesInRooms = ["tr06"] });
         var vanillaTable = GetTable(ReadVanillaArc(), LocTbl.Normal);
-        var table = GetTable(new ArcFile(ReadZip(output.Assets[0].Data)[LocTblZipPath]), LocTbl.Normal);
+        var table = GetTable(new ArcFile(ReadMod(output.Assets[0].Data)[LocTblZipPath]), LocTbl.Normal);
         var before = vanillaTable.GetEntries(RoomIds.GetIndex("tr06"));
         var after = table.GetEntries(RoomIds.GetIndex("tr06"));
         Assert.Equal(before.Count, after.Count);

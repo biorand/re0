@@ -4,12 +4,11 @@ using System.Collections.Immutable;
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
-/// Binary reader and writer for <c>biorand/patches.dat</c>.
+/// Binary reader and writer for <c>patches.dat</c>, at the root of the mod (<c>mods/biorand.zip</c>).
 /// </summary>
 public static class MemoryPatchFile
 {
     public const string FileName = "patches.dat";
-    public const string ModPath = $"{ModBuilder.OverlayDirectory}/{FileName}";
 
     public static ReadOnlySpan<byte> Magic => "BRPT"u8;
     public const uint FormatVersion = 1;
