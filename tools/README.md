@@ -33,3 +33,14 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
 game's Normal item table and hand-curated overrides. See [map/README.md](map/README.md).
+
+## enemies
+
+`tools/enemies/generate-enemies.cs` writes the vanilla enemy records of the Normal table (`arrange\loctbl0100`) to
+`src/BioRand.RE0/data/enemies.json`, which the enemy randomizer reads. The game folder is only read.
+
+```sh
+dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install folder>
+```
+
+`EnemyGameDataTests` checks the file against the game when `RE0_GAME_DIR` is set.

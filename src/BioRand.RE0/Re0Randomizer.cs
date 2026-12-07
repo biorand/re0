@@ -33,14 +33,27 @@ public sealed class Re0Randomizer
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
+    /// <summary>
+    /// Runs the randomizer pipeline without building the mod: key and item placements, and the
+    /// enemy record edits (<see cref="Re0Generation.Enemies"/>) for the mod builder to apply to
+    /// <c>loctbl.arc</c>.
+    /// </summary>
+    public Re0Generation Generate(RandomizerInput input) => Generate(input, GetConfiguration(input));
+
+    private Re0Generation Generate(RandomizerInput input, RandomizerConfiguration configuration) =>
+        Re0Generator.Generate(Map, configuration, input.Seed);
+
+    private RandomizerConfiguration GetConfiguration(RandomizerInput input) =>
+        DefaultConfiguration + (input.Configuration ?? new RandomizerConfiguration());
+
     public RandomizerOutput Randomize(RandomizerInput input, Re0RandomizerOptions? options = null)
     {
         options ??= new Re0RandomizerOptions();
-        var configuration = DefaultConfiguration + (input.Configuration ?? new RandomizerConfiguration());
+        var configuration = GetConfiguration(input);
 
-        // Placements are not written to game files yet; the mod carries the seed
-        // metadata and the spoiler log.
-        var generation = Re0Generator.Generate(Map, configuration, input.Seed);
+        // Placements and enemy edits are not written to game files yet; the mod carries
+        // the seed metadata and the spoiler log.
+        var generation = Generate(input, configuration);
         var modZip = new ZipFileBuilder()
             .AddEntry("biorand/biorand-re0.json", CreateMetadata(input, configuration, options))
             .AddEntry(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog))

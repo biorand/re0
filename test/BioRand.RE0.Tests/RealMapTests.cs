@@ -109,7 +109,8 @@ public sealed class RealMapTests : IDisposable
         Assert.Equal(all, generation.Placements.Select(x => x.Location).Order());
         Assert.Equal(NormalPickupCount, generation.Placements.Count(x => x.LocationId < 100));
 
-        var itemSection = log[log.IndexOf("Items", log.IndexOf("Key Items", StringComparison.Ordinal) + 9, StringComparison.Ordinal)..];
+        var itemStart = log.IndexOf("Items", log.IndexOf("Key Items", StringComparison.Ordinal) + 9, StringComparison.Ordinal);
+        var itemSection = log[itemStart..log.IndexOf("Enemies", itemStart, StringComparison.Ordinal)];
         foreach (var room in RealMap.Rooms.Values.Where(x => x.Items.Length != 0))
         {
             var start = itemSection.IndexOf(room.Label, StringComparison.Ordinal);
