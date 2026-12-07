@@ -20,15 +20,24 @@ add_library(dinput8 SHARED
     src/overlay.cpp
     src/room.cpp
     src/patches.cpp
+    src/debugmenu.cpp
+    src/debugdraw.cpp
+    src/debugnames.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE /W4 /permissive- /utf-8)
-target_link_libraries(dinput8 PRIVATE user32 shlwapi)
+target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi)
 
 add_executable(patch_format_test
     test/patch_format_test.cpp
 )
 target_include_directories(patch_format_test PRIVATE src)
 target_compile_options(patch_format_test PRIVATE /W4 /permissive- /utf-8)
+
+add_executable(scene_format_test
+    test/scene_format_test.cpp
+)
+target_include_directories(scene_format_test PRIVATE src)
+target_compile_options(scene_format_test PRIVATE /W4 /permissive- /utf-8)

@@ -51,6 +51,8 @@ extern "C"
             return E_FAIL;
         HRESULT hr = fn(inst, version, riid, out, outer);
         biorand::Log("DirectInput8Create(version 0x%lX) = 0x%08lX", version, static_cast<unsigned long>(hr));
+        if (SUCCEEDED(hr) && out != nullptr && *out != nullptr)
+            biorand::OnDirectInputCreated(*out);
         return hr;
     }
 

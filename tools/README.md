@@ -36,6 +36,21 @@ Clear-Re0Debug
 `debug.ini` is for tests only: the mod builder refuses to put it in a seed zip. See
 [Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-debugini).
 
+## Debug menu
+
+Whenever `debug.ini` exists at launch, F5 opens the loader's debug menu over the game: room jump, save anywhere,
+invincibility and an inventory editor. Arrow keys and Enter navigate, Esc goes back. Each action is logged with a
+`debug menu:` line. See [Debug Menu](https://github.com/biorand/re0/wiki/Debug-Menu).
+
+```powershell
+Send-Re0Key F5                          # open
+Send-Re0Key Down -Count 2; Send-Re0Key Enter   # Invincible: ON
+Send-Re0Key F5                          # close
+Wait-Re0Log 'debug menu: Invincibility on'
+```
+
+The cursor position on each page is kept while the game runs, so drive it from a known state (a fresh launch).
+
 ## run-beta-agent.ps1
 
 Runs the `biorand-re0 agent` generator against the BioRand beta server. The URL and API key are read from

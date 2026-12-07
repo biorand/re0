@@ -22,7 +22,7 @@ namespace biorand
         return true;
     }
 
-    void* HookImport(HMODULE module, const char* dll, const char* function, void* hook)
+    void* HookImport(HMODULE module, const char* dll, const char* function, void* hook, WORD ordinal)
     {
         auto base = reinterpret_cast<BYTE*>(module);
         auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
@@ -58,9 +58,14 @@ namespace biorand
                 if (names != nullptr)
                 {
                     if (IMAGE_SNAP_BY_ORDINAL(names[i].u1.Ordinal))
-                        continue;
-                    auto byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names[i].u1.AddressOfData);
-                    match = std::strcmp(reinterpret_cast<const char*>(byName->Name), function) == 0;
+                    {
+                        match = ordinal != 0 && IMAGE_ORDINAL(names[i].u1.Ordinal) == ordinal;
+                    }
+                    else
+                    {
+                        auto byName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names[i].u1.AddressOfData);
+                        match = std::strcmp(reinterpret_cast<const char*>(byName->Name), function) == 0;
+                    }
                 }
                 else
                 {
