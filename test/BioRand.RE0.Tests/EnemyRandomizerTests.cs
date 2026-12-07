@@ -60,12 +60,10 @@ public class EnemyRandomizerTests
         Assert.Equal("pl21", RoomIds.GetCode(174));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SameSeed_SameEdits(bool crossFamily)
+    [Fact]
+    public void SameSeed_SameEdits()
     {
-        var options = AllOn(crossFamily);
+        var options = AllOn();
         var a = Randomize(options, 1234);
         var b = Randomize(options, 1234);
         Assert.NotEmpty(a);
@@ -77,7 +75,6 @@ public class EnemyRandomizerTests
     public void ThroughGenerator_IsDeterministic()
     {
         var config = TestMaps.DefaultConfig(RealMap);
-        config[EnemyRandomizerOptions.CrossFamilyKey] = true;
         var a = Re0Generator.Generate(RealMap, config, 77);
         var b = Re0Generator.Generate(RealMap, config, 77);
         Assert.Equal(a.Enemies.ToArray(), b.Enemies.ToArray());
@@ -89,7 +86,6 @@ public class EnemyRandomizerTests
     {
         var config = TestMaps.DefaultConfig(RealMap);
         var other = TestMaps.DefaultConfig(RealMap);
-        other[EnemyRandomizerOptions.CrossFamilyKey] = true;
         other[EnemyRandomizerOptions.DifficultyKey] = nameof(EnemyDifficulty.Hard);
         other[EnemyRandomizerOptions.RoomsKey] = 0.5;
         for (var seed = 0; seed < 20; seed++)
@@ -125,7 +121,7 @@ public class EnemyRandomizerTests
         var saveRooms = RealMap.Rooms.Values.Where(x => x.HasTag(MapTags.Save)).Select(x => x.GameId).ToHashSet();
         Assert.Equal(["bt02", "ch01", "pl13", "pl17", "pl18", "sh1d", "tr0b"], bossRooms.Order());
 
-        foreach (var options in new[] { AllOn(false), AllOn(true) })
+        foreach (var options in new[] { AllOn(), DefaultOptions(), NoWeights() })
         {
             for (var seed = 0; seed < 200; seed++)
             {
@@ -151,52 +147,9 @@ public class EnemyRandomizerTests
         var seenTypes = new HashSet<byte>();
         for (var seed = 0; seed < 300; seed++)
         {
-            var edits = Randomize(AllOn(true), seed);
-            foreach (var edit in edits)
-            {
-                var record = GetRecord(edit);
-                Assert.Equal(record.Type, edit.OldType);
-                Assert.Equal(record.State, edit.OldState);
-                Assert.Equal(record.Param, edit.OldParam);
-                Assert.Contains(edit.NewType, PlacedTypes);
-                seenTypes.Add(edit.NewType);
-
-                var sameFamily = Zombies.Contains(record.Type) && Zombies.Contains(edit.NewType) || record.Type == edit.NewType;
-                if (!sameFamily)
-                {
-                    Assert.Contains(record.Type, CrossFamilySources);
-                    Assert.True(Math.Abs(record.Position.Y) <= 50, $"{edit}: raised record changed family");
-                    Assert.Equal(0, edit.NewState);
-                }
-                else
-                {
-                    Assert.Equal(record.State, edit.NewState);
-                }
-
-                if (WideTypes.Contains(edit.NewType) && !sameFamily)
-                {
-                    Assert.False(edit.Room.StartsWith("tr", StringComparison.Ordinal), $"{edit}: wide enemy in a train car");
-                    Assert.DoesNotContain(edit.Room, NarrowRooms);
-                    Assert.True(EnemyTypes.HasWideClearance(record), $"{edit}: wide enemy on tight spot ({record.Clearance} cm)");
-                    Assert.DoesNotContain(edit.Room, TightClearanceRooms);
-                }
-                // tr07: Edward (zombie) spawns with entry 3, so the room stays zombie (one enemy sound bank).
-                if (edit.Room == "tr07")
-                    Assert.Contains(edit.NewType, Zombies);
-
-                // HP tier must be one the new family uses (no reads past Enemy_Life_tbl rows).
-                if (Zombies.Contains(edit.NewType))
-                    Assert.InRange(edit.NewParam, 0, 3);
-                else
-                    Assert.Equal(0, edit.NewParam);
-            }
-
-            // One family per room (plus records that can not change family).
-            foreach (var room in edits.GroupBy(x => x.Room))
-            {
-                var changed = room.Where(x => !IsSameFamily(x.OldType, x.NewType)).Select(x => Family(x.NewType)).Distinct();
-                Assert.True(changed.Count() <= 1, $"{room.Key}: more than one new family");
-            }
+            var edits = Randomize(AllOn(), seed);
+            AssertSafeEdits(edits);
+            seenTypes.UnionWith(edits.Select(x => x.NewType));
         }
         // Every placeable family turns up somewhere.
         Assert.Contains(seenTypes, x => x == 0x2A);
@@ -206,14 +159,51 @@ public class EnemyRandomizerTests
         Assert.DoesNotContain(seenTypes, x => x == 0x30);
     }
 
+    /// <summary>
+    /// Families always mix (#100): the default config swaps families in every seed, and the safety
+    /// rules (#70 script-coupled enemies, #84 Lurkers and tr07, #88 tight clearance) hold over 1000 seeds.
+    /// </summary>
     [Fact]
-    public void SameFamilyOnly_ByDefault()
+    public void Default_SwapsAcrossFamilies_1000Seeds_Safe()
     {
         var config = TestMaps.DefaultConfig(RealMap);
-        Assert.False(config.GetValueOrDefault(EnemyRandomizerOptions.CrossFamilyKey, true));
-        for (var seed = 0; seed < 100; seed++)
+        var newFamilies = new HashSet<string>();
+        for (var seed = 0; seed < 1000; seed++)
         {
             var edits = new EnemyRandomizer().Randomize(Vanilla, RealMap, config, new Rng(seed));
+            Assert.Contains(edits, x => !IsSameFamily(x.OldType, x.NewType));
+            AssertSafeEdits(edits);
+            newFamilies.UnionWith(edits.Select(x => Family(x.NewType)));
+        }
+        Assert.Equal(["0x2A", "0x2C", "0x2F", "0x39", "zombie"], newFamilies.Order());
+    }
+
+    [Fact]
+    public void Default_KeepsZombieVariantSwaps()
+    {
+        // Zombie is one of the families, so zombie rooms still swap between zombie models and keep state.
+        var config = TestMaps.DefaultConfig(RealMap);
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var edits = new EnemyRandomizer().Randomize(Vanilla, RealMap, config, new Rng(seed));
+            var zombieSwaps = edits.Where(x => Zombies.Contains(x.OldType) && Zombies.Contains(x.NewType)).ToArray();
+            Assert.NotEmpty(zombieSwaps);
+            Assert.All(zombieSwaps, x =>
+            {
+                Assert.Equal(x.OldState, x.NewState);
+                Assert.Equal(x.OldParam, x.NewParam);
+            });
+        }
+    }
+
+    [Fact]
+    public void NoWeights_OnlyVariantSwaps()
+    {
+        // With every distribution slider at 0 no family is assigned, and records only change model
+        // within their own family.
+        for (var seed = 0; seed < 100; seed++)
+        {
+            var edits = Randomize(NoWeights(), seed);
             Assert.NotEmpty(edits);
             Assert.All(edits, x =>
             {
@@ -225,18 +215,36 @@ public class EnemyRandomizerTests
         }
     }
 
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void LegacyCrossFamilyKey_Ignored(string value)
+    {
+        // Profiles saved before #100 may still set enemies/cross-family; the key is gone and ignored.
+        Assert.False(TestMaps.DefaultConfig(RealMap).TryGetValue("enemies/cross-family", out _));
+        var randomizer = new Re0Randomizer();
+        var expected = randomizer.Generate(new RandomizerInput { Seed = 14137 });
+        var legacy = randomizer.Generate(new RandomizerInput
+        {
+            Seed = 14137,
+            Configuration = RandomizerConfiguration.FromJson($$"""{"enemies/cross-family": {{value}}}"""),
+        });
+        Assert.Equal(expected.Enemies.ToArray(), legacy.Enemies.ToArray());
+        Assert.Contains(legacy.Enemies, x => !IsSameFamily(x.OldType, x.NewType));
+    }
+
     [Fact]
     public void RoomFraction_Zero_NoEdits()
     {
-        var options = new EnemyRandomizerOptions { RoomFraction = 0, CrossFamily = true, Difficulty = EnemyDifficulty.Hard };
+        var options = new EnemyRandomizerOptions { RoomFraction = 0, Difficulty = EnemyDifficulty.Hard };
         Assert.Empty(Randomize(options, 5));
     }
 
     [Fact]
     public void RoomFraction_Half_RandomizesFewerRooms()
     {
-        var all = Randomize(AllOn(true), 5).Select(x => x.Room).Distinct().Count();
-        var half = Randomize(AllOn(true), 5, roomFraction: 0.5).Select(x => x.Room).Distinct().Count();
+        var all = Randomize(AllOn(), 5).Select(x => x.Room).Distinct().Count();
+        var half = Randomize(AllOn(), 5, roomFraction: 0.5).Select(x => x.Room).Distinct().Count();
         Assert.InRange(half, 1, all - 1);
     }
 
@@ -244,7 +252,7 @@ public class EnemyRandomizerTests
     public void Distribution_OnlyWeightedFamilies()
     {
         var weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Eliminator ? 1.0 : 0.0);
-        var options = new EnemyRandomizerOptions { CrossFamily = true, Weights = weights };
+        var options = new EnemyRandomizerOptions { Weights = weights };
         var edits = Randomize(options, 9);
         Assert.Contains(edits, x => x.NewType == 0x39);
         Assert.All(edits.Where(x => !IsSameFamily(x.OldType, x.NewType)), x => Assert.Equal(0x39, x.NewType));
@@ -257,8 +265,10 @@ public class EnemyRandomizerTests
     {
         var options = new EnemyRandomizerOptions { Difficulty = difficulty };
         var edits = Randomize(options, 3);
-        Assert.NotEmpty(edits);
-        Assert.All(edits, x => Assert.Contains(x.NewParam, tiers.Select(t => (ushort)t)));
+        var zombies = edits.Where(x => Zombies.Contains(x.NewType)).ToArray();
+        Assert.NotEmpty(zombies);
+        Assert.All(zombies, x => Assert.Contains(x.NewParam, tiers.Select(t => (ushort)t)));
+        Assert.All(edits.Where(x => !Zombies.Contains(x.NewType)), x => Assert.Equal(0, x.NewParam));
     }
 
     [Fact]
@@ -266,7 +276,7 @@ public class EnemyRandomizerTests
     {
         var builder = CreateSyntheticTable();
         var before = builder.ToArrangeFile();
-        var edits = Randomize(AllOn(true), 42);
+        var edits = Randomize(AllOn(), 42);
         builder.Apply(edits);
         var after = new ArrangeFile(builder.ToArrangeFile().Data.ToArray());
 
@@ -413,7 +423,6 @@ public class EnemyRandomizerTests
             .Select(i => new EnemyRecord("sh01", i, ArrangeEntityType.ZombieConductor, 0, 0, 0, 0, 0, Vector3.Zero)));
         var cerberusOnly = new EnemyRandomizerOptions
         {
-            CrossFamily = true,
             Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Cerberus ? 1.0 : 0.0),
         };
         var cerberusEdits = new EnemyRandomizer().Randomize(overflowTable, RealMap, cerberusOnly, new Rng(1));
@@ -421,7 +430,6 @@ public class EnemyRandomizerTests
 
         var hunterOnly = new EnemyRandomizerOptions
         {
-            CrossFamily = true,
             Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Hunter ? 1.0 : 0.0),
         };
         var hunterEdits = new EnemyRandomizer().Randomize(overflowTable, RealMap, hunterOnly, new Rng(1));
@@ -438,7 +446,6 @@ public class EnemyRandomizerTests
         // are pushed out of the water; Eliminators in tr07 next to Edward left the zombie sound bank unloaded.
         var options = new EnemyRandomizerOptions
         {
-            CrossFamily = true,
             Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x.Key == only ? 1.0 : 0.0),
         };
         for (var seed = 0; seed < 50; seed++)
@@ -479,16 +486,14 @@ public class EnemyRandomizerTests
         }
 
         // Regression check for the exact #82 reproduction seeds (71001 and 71003).
-        var defaultCrossFamily = TestMaps.DefaultConfig(RealMap);
-        defaultCrossFamily[EnemyRandomizerOptions.CrossFamilyKey] = true;
+        var defaultConfig = TestMaps.DefaultConfig(RealMap);
         var noZombieCrossFamily = new EnemyRandomizerOptions
         {
-            CrossFamily = true,
             Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Zombie ? 0.0 : 1.0),
         };
         foreach (var seed in new[] { 71001, 71003 })
         {
-            var defaultEdits = new EnemyRandomizer().Randomize(Vanilla, RealMap, defaultCrossFamily, new Rng(seed));
+            var defaultEdits = new EnemyRandomizer().Randomize(Vanilla, RealMap, defaultConfig, new Rng(seed));
             Assert.DoesNotContain(defaultEdits, e => e.Room == "pl05" && WideTypes.Contains(e.NewType));
 
             var noZombieEdits = Randomize(noZombieCrossFamily, seed);
@@ -561,16 +566,15 @@ public class EnemyRandomizerTests
         Assert.True(EnemyTypes.IsFixed(tr07Edward[0]));
         Assert.All(tr07OtherZombies, r => Assert.False(EnemyTypes.IsFixed(r)));
 
-        var defaultCrossFamily = TestMaps.DefaultConfig(RealMap);
-        defaultCrossFamily[EnemyRandomizerOptions.CrossFamilyKey] = true;
-        var allOnCrossFamily = AllOn(true);
+        var defaultConfig = TestMaps.DefaultConfig(RealMap);
+        var allOn = AllOn();
 
         for (var seed = 0; seed < 200; seed++)
         {
             foreach (var edits in new[]
             {
-                new EnemyRandomizer().Randomize(Vanilla, RealMap, defaultCrossFamily, new Rng(seed)),
-                Randomize(allOnCrossFamily, seed),
+                new EnemyRandomizer().Randomize(Vanilla, RealMap, defaultConfig, new Rng(seed)),
+                Randomize(allOn, seed),
             })
             {
                 Assert.DoesNotContain(edits, e => e.Room == "dm0a" && (e.OldType == ArrangeEntityType.Hunter || e.NewType == ArrangeEntityType.Hunter));
@@ -578,10 +582,9 @@ public class EnemyRandomizerTests
             }
         }
 
-        // tr07 non-Edward zombies remain swappable even when cross-family is enabled with Zombie sole weight.
+        // tr07 non-Edward zombies remain swappable with Zombie as the sole weighted family.
         var zombieOnly = new EnemyRandomizerOptions
         {
-            CrossFamily = true,
             Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == EnemyTypes.Zombie ? 1.0 : 0.0),
         };
         var tr07ZombieEdits = Randomize(zombieOnly, 0);
@@ -647,17 +650,85 @@ public class EnemyRandomizerTests
         return builder;
     }
 
-    private static EnemyRandomizerOptions AllOn(bool crossFamily) => new()
+    private static EnemyRandomizerOptions AllOn() => new()
     {
-        CrossFamily = crossFamily,
         Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, _ => 1.0),
     };
 
     private static EnemyRandomizerOptions SingleFamily(EnemyFamily family) => new()
     {
-        CrossFamily = true,
         Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x == family ? 1.0 : 0.0),
     };
+
+    private static EnemyRandomizerOptions NoWeights() => new()
+    {
+        Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, _ => 0.0),
+    };
+
+    private static EnemyRandomizerOptions DefaultOptions() =>
+        EnemyRandomizerOptions.FromConfiguration(TestMaps.DefaultConfig(RealMap));
+
+    /// <summary>
+    /// The per-edit and per-room safety rules every randomized table must satisfy.
+    /// </summary>
+    private static void AssertSafeEdits(ImmutableArray<EnemyEdit> edits)
+    {
+        foreach (var edit in edits)
+        {
+            var record = GetRecord(edit);
+            Assert.Equal(record.Type, edit.OldType);
+            Assert.Equal(record.State, edit.OldState);
+            Assert.Equal(record.Param, edit.OldParam);
+            Assert.Contains(edit.NewType, PlacedTypes);
+            Assert.DoesNotContain(record.Type, NeverChanged);
+
+            // #70: types coupled to a room script stay, and no record becomes one.
+            if (ScriptTypes.TryGetValue(edit.Room, out var scriptTypes))
+            {
+                Assert.DoesNotContain(record.Type, scriptTypes);
+                Assert.DoesNotContain(edit.NewType, scriptTypes);
+            }
+
+            var sameFamily = IsSameFamily(record.Type, edit.NewType);
+            if (!sameFamily)
+            {
+                Assert.Contains(record.Type, CrossFamilySources);
+                Assert.True(Math.Abs(record.Position.Y) <= 50, $"{edit}: raised record changed family");
+                Assert.Equal(0, edit.NewState);
+            }
+            else
+            {
+                Assert.Equal(record.State, edit.NewState);
+            }
+
+            // #88: wide families stay out of narrow rooms and tight-clearance rooms.
+            if (WideTypes.Contains(edit.NewType) && !sameFamily)
+            {
+                Assert.False(edit.Room.StartsWith("tr", StringComparison.Ordinal), $"{edit}: wide enemy in a train car");
+                Assert.DoesNotContain(edit.Room, NarrowRooms);
+                Assert.True(EnemyTypes.HasWideClearance(record), $"{edit}: wide enemy on tight spot ({record.Clearance} cm)");
+                Assert.DoesNotContain(edit.Room, TightClearanceRooms);
+            }
+
+            // #84: no Lurker is placed, and tr07 stays zombie (Edward spawns with entry 3; one enemy sound bank).
+            Assert.NotEqual(ArrangeEntityType.Lurker, edit.NewType);
+            if (edit.Room == "tr07")
+                Assert.Contains(edit.NewType, Zombies);
+
+            // HP tier must be one the new family uses (no reads past Enemy_Life_tbl rows).
+            if (Zombies.Contains(edit.NewType))
+                Assert.InRange(edit.NewParam, 0, 3);
+            else
+                Assert.Equal(0, edit.NewParam);
+        }
+
+        // One family per room (plus records that can not change family).
+        foreach (var room in edits.GroupBy(x => x.Room))
+        {
+            var changed = room.Where(x => !IsSameFamily(x.OldType, x.NewType)).Select(x => Family(x.NewType)).Distinct();
+            Assert.True(changed.Count() <= 1, $"{room.Key}: more than one new family");
+        }
+    }
 
     private static ImmutableArray<EnemyEdit> Randomize(EnemyRandomizerOptions options, int seed, double? roomFraction = null)
     {
@@ -666,7 +737,6 @@ public class EnemyRandomizerTests
             options = new EnemyRandomizerOptions
             {
                 RoomFraction = fraction,
-                CrossFamily = options.CrossFamily,
                 Difficulty = options.Difficulty,
                 Weights = options.Weights,
             };

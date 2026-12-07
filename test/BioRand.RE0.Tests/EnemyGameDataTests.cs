@@ -121,7 +121,6 @@ public class EnemyGameDataTests
         var arc = ReadLocTblArc();
         var map = Map.LoadEmbedded();
         var config = Re0ConfigurationDefinition.Create(map).GetDefault();
-        config[EnemyRandomizerOptions.CrossFamilyKey] = true;
         config[EnemyRandomizerOptions.DifficultyKey] = nameof(EnemyDifficulty.Medium);
 
         // A rebuild without edits is byte identical.
@@ -160,8 +159,9 @@ public class EnemyGameDataTests
     }
 
     /// <summary>
-    /// Verifies across seeds 0..19 with cross-family enabled that script-coupled enemy records in
-    /// loctbl0100 (including dm0a Hunters 0x2F and pl14 Plague Crawlers 0x2C) stay byte-identical.
+    /// Verifies across seeds 0..19 with the default config (families always mix) that script-coupled
+    /// enemy records in loctbl0100 (including dm0a Hunters 0x2F and pl14 Plague Crawlers 0x2C) stay
+    /// byte-identical.
     /// </summary>
     [Re0Fact]
     public void ScriptCoupledRecords_UnchangedInGameLocTbl()
@@ -169,7 +169,6 @@ public class EnemyGameDataTests
         var arc = ReadLocTblArc();
         var map = Map.LoadEmbedded();
         var config = Re0ConfigurationDefinition.Create(map).GetDefault();
-        config[EnemyRandomizerOptions.CrossFamilyKey] = true;
 
         var vanillaFile = ReadTable(arc, LocTbl.Normal);
         var vanillaTable = EnemyTable.FromArrangeFile(vanillaFile);

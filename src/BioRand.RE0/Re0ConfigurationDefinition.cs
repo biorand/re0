@@ -190,17 +190,9 @@ public static class Re0ConfigurationDefinition
             Options = EnemyRandomizerOptions.DifficultyOptions,
             Default = nameof(EnemyDifficulty.Vanilla)
         });
-        group.Items.Add(new GroupItem()
-        {
-            Id = EnemyRandomizerOptions.CrossFamilyKey,
-            Label = "Mix enemy families (experimental)",
-            Description = "Let a room's enemies become another kind of enemy (e.g. zombies to Hunters). Off: zombies only change between zombie models, which share AI and animations (tested in game).",
-            Type = "switch",
-            Default = false
-        });
 
         group = page.CreateGroup("Enemy Distribution");
-        group.Warning = "Relative number of rooms given each enemy when mixing families is on. Rooms only get enemies that fit them.";
+        group.Warning = "Relative number of randomized rooms given each kind of enemy. A room given zombies swaps between zombie models. Rooms only get enemies that fit them.";
         foreach (var family in EnemyTypes.PlaceableFamilies)
         {
             // No Lurker slider: every water room keeps its vanilla Lurker, so the randomizer never places one (#80).
@@ -210,6 +202,9 @@ public static class Re0ConfigurationDefinition
             {
                 Id = EnemyRandomizerOptions.DistributionKeyPrefix + family.Key,
                 Label = family.Name,
+                Description = family == EnemyTypes.Zombie
+                    ? "Relative number of randomized rooms given zombies. Zombies swap between zombie models."
+                    : $"Relative number of randomized rooms given {family.Name} enemies.",
                 Type = "range",
                 Min = 0,
                 Max = 1,
