@@ -15,6 +15,12 @@
 // * When unsure we are conservative: an extra requirement only makes the route finder place
 //   keys later, a missing one can make a seed unbeatable. Uncertain key sources stay fixed.
 //
+// * Door randomizer data (classic-style tags, see "doorRando" at the end): a door override with
+//   "randomize": false keeps the door's vanilla target, with the reason. The generator copies the
+//   "doorRando" section onto the rooms of map.json: a "door-start" tag on the rooms a seed may start
+//   in, and "doorRandoDisabled" (the reason) on the rooms left out. The room tagged "end" ends the
+//   door randomizer's segment.
+//
 // Flag and trigger numbers below refer to the Jan 28 2025 build's .bes2 scripts.
 {
   "names": {
@@ -531,6 +537,7 @@
       "doors": { "sh0b:2": { "requires": ["flag(knight-doors)"] } }
     },
     "sh12": {
+      "doors": { "sh11:2": { "randomize": false, "reason": "InRoomCheck (partner) before the door." } },
       "script": [{ "id": 105, "item": 89, "name": "chess puzzle", "comment": "T5 Sub_ReadyGet 89" }]
     },
     "sh14": {
@@ -570,6 +577,9 @@
       // T5 needs elevator flag 265; the elevator is not modelled from here.
       "doors": { "pl19:0": { "kind": "blocked" } }
     },
+    "sh1f": {
+      "doors": { "sh00:3": { "randomize": false, "reason": "First-visit cutscene (pause, partner move) before the door." } }
+    },
 
     // ---------------------------------------------------------------- Training Facility Basement
     "dm00": {
@@ -593,6 +603,7 @@
     "dm04": {
       "doors": {
         "sh06:0": { "requires": ["flag(basement-power)"] },
+        "dm05:0": { "randomize": false, "reason": "Display off before the door." },
         // T16-T21: lighting the braziers with the Lighter (flag 11) lowers the bars in front of
         // this door (T9 shows the bars until then; the door trigger T6 has no lock).
         "dm07:0": { "requires": ["item(63)", "character(billy)"] }
@@ -601,7 +612,11 @@
     "dm07": {
       "doors": { "dm04:2": { "requires": ["item(63)", "character(billy)"] } }
     },
+    "dm09": {
+      "doors": { "dm0a:0": { "randomize": false, "reason": "InRoomCheck (partner) before the door." } }
+    },
     "dm0a": {
+      "doors": { "dm09:1": { "randomize": false, "reason": "SubAreaCheck (partner) before the door." } },
       // T6/T8/T15/T16 separate the partners across the room (TraceOff).
       "itemDefaults": { "requires": ["character(billy)"] },
       "script": [
@@ -883,8 +898,14 @@
       }
     },
     "pl17": {
-      // T4-T7: both Shaft Keys, one partner at each keyhole (flag 44).
-      "doors": { "pl20:0": { "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"] } },
+      "doors": {
+        // T4-T7: both Shaft Keys, one partner at each keyhole (flag 44).
+        "pl20:0": {
+          "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"],
+          "randomize": false,
+          "reason": "The Queen Leech leaves the two Shaft Keys that open this door: pl17, pl20 and pl18 stay together as the end."
+        }
+      },
       "items": {
         // Spawn (enemy flag 159) after the Queen Leech fight (T10).
         "1": { "name": "after the Queen Leech" },
@@ -902,7 +923,10 @@
       }
     },
     "pl21": {
-      "doors": { "pl15:2": { "requires": ["item(76)"] } }
+      "doors": {
+        "pl15:2": { "requires": ["item(76)"] },
+        "pl17:0": { "randomize": false, "reason": "The door runs the party-gathering prelude before the Queen Leech: pl21 stays with the end." }
+      }
     }
   },
 
@@ -999,5 +1023,49 @@
       "ch0c", "bt00", "bt01", "bt02", "bt02-b4f", "bt03", "bt04", "pl19",
       "pl00-solo", "pl01-solo", "pl04-solo", "pl05-solo", "pl0c-solo", "pl0d-solo", "pl0e-solo"
     ]
+  },
+
+  // Door randomizer (see the Graph Design wiki page, Door randomization). Being conservative: a
+  // room or door that needs special handling is left out with a short reason rather than modelled.
+  // A room joined to a disabled room by a door that is not randomized is left out too (the door
+  // randomizer works that out from the map).
+  "doorRando": {
+    // Rooms a seed may start in. Each one was checked in game after the loader's start warp.
+    "startRooms": [
+      "ch02", "ch06", "ch07", "ch08", "ch09", "ch0a", "ch0e", "ch0f", "dm01", "dm03", "dm06", "dm07",
+      "dm08", "dm09", "dm0a", "pl02", "pl06", "pl07", "pl09", "pl0a", "pl12", "sh01", "sh02", "sh03",
+      "sh04", "sh05", "sh06", "sh08", "sh0c", "sh0d", "sh0f", "sh10", "sh11", "sh12", "sh13", "sh14",
+      "sh15", "sh16", "sh17", "sh18", "sh19", "sh1a", "sh1b"
+    ],
+    // Every room (node) of these stages is left out.
+    "disabledStages": {
+      "tr": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
+      "bt": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms."
+    },
+    // Game rooms left out, with every node of the room.
+    "disabledRooms": {
+      "sh07": "Observatory: one door trigger leads to sh1d or sh1c depending on a story flag.",
+      "sh09": "Courtyard: two floors joined by the cargo lift (two map rooms).",
+      "sh0e": "Library: two floors joined only by Billy's lift.",
+      "sh1d": "Centurion boss and the cage split.",
+      "sh1e": "Train crash arrival and the factory elevator.",
+      "dm02": "Basement split: Rebecca restores the power here.",
+      "dm05": "Basement split: Billy's timed rescue ends here.",
+      "dm0b": "Basement split: the vent Rebecca is boosted into.",
+      "ch00": "Church courtyard: the gate splits it in two (two map rooms), and the elevator.",
+      "ch01": "Infected bat boss and the Hookshot climb.",
+      "ch03": "Cable car platform: the cable car split starts here.",
+      "ch04": "Lab central hall: its three floors are not connected inside the room.",
+      "ch05": "Machine room: the cage and the ladder bay are separate parts (two map rooms).",
+      "ch0b": "Capsule lab: only one door, and the one-way drop from ch0d lands here, so it could become a trap (ch0d goes with it).",
+      "ch0c": "Cable car.",
+      "ch20": "Church to lab elevator.",
+      "pl0b": "Gondola and platform lift.",
+      "pl0f": "Plant rejoin: the loader's start warp uses its entry event to bring Billy into the party.",
+      "pl11": "Gondola terminal and floodgate.",
+      "pl13": "Proto Tyrant boss and platform lift.",
+      "pl16": "Floodway: its scene changes with the floodgate.",
+      "pl19": "Four-level elevator shaft."
+    }
   }
 }

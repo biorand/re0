@@ -231,6 +231,12 @@ public sealed class MapRoom
     /// </summary>
     public string? Split { get; set; }
 
+    /// <summary>
+    /// Why the door randomizer leaves this room out, or null if it may use the room. A room left
+    /// out keeps its vanilla doors and is not part of a door randomized seed.
+    /// </summary>
+    public string? DoorRandoDisabled { get; set; }
+
     public MapDoor[] Doors { get; set; } = [];
     public MapItemLocation[] Items { get; set; } = [];
     public MapFlag[] Flags { get; set; } = [];
@@ -277,6 +283,18 @@ public sealed class MapDoor : MapEdge
     /// See <see cref="DoorKinds"/>. Null is a normal two-way door.
     /// </summary>
     public string? Kind { get; set; }
+
+    /// <summary>
+    /// False: the door randomizer keeps the door's vanilla target (classic's <c>randomize</c> door
+    /// flag), which joins its two rooms into one piece. Null is the default: the door may be
+    /// randomized if both of its sides are plain doors.
+    /// </summary>
+    public bool? Randomize { get; set; }
+
+    /// <summary>
+    /// Why <see cref="Randomize"/> is false.
+    /// </summary>
+    public string? Reason { get; set; }
 }
 
 public sealed class MapItemLocation : MapEdge

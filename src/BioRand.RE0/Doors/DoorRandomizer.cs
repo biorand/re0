@@ -4,24 +4,34 @@ using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 namespace IntelOrca.Biohazard.BioRand.RE0.Doors;
 
 /// <summary>
-/// A door whose target changed: the script door in <see cref="Room"/> now leads to
-/// <see cref="NewTargetRoomId"/>:<see cref="NewTargetEntry"/>.
+/// A door whose script changes: the script door in <see cref="Room"/> now leads to
+/// <see cref="NewTargetRoomId"/>:<see cref="NewTargetEntry"/>, or is sealed (<see cref="NewTarget"/>
+/// is null): examining it only says that it is locked.
 /// </summary>
-/// <param name="Room">Map room (and game room) of the door.</param>
+/// <param name="Room">Map room of the door.</param>
 /// <param name="DoorId">Door index (<see cref="MapDoor.Id"/>).</param>
 /// <param name="OldTarget">Vanilla target map room.</param>
-/// <param name="NewTarget">New target map room.</param>
+/// <param name="NewTarget">New target map room, or null when the door is sealed.</param>
+/// <param name="Offsets">File offsets of the door's opcodes in the vanilla script.</param>
 public sealed record DoorChange(
     string Room,
     int DoorId,
     string OldTarget,
-    string NewTarget,
+    string? NewTarget,
     int OldTargetRoomId,
     int OldTargetEntry,
     int NewTargetRoomId,
     int NewTargetEntry,
     ImmutableArray<int> Offsets)
 {
+    public bool IsSealed => NewTarget == null;
+
+    /// <summary>
+    /// The game room whose script holds the door. Door randomization only uses rooms that are one
+    /// map room, so this is <see cref="Room"/>.
+    /// </summary>
+    public string ScriptRoom => Room;
+
     public bool Equals(DoorChange? other) =>
         other is not null &&
         Room == other.Room &&
@@ -36,71 +46,88 @@ public sealed record DoorChange(
 
     public override int GetHashCode() => HashCode.Combine(Room, DoorId, NewTargetRoomId, NewTargetEntry);
 
-    public override string ToString() =>
-        $"{Room} door {DoorId}: {RoomIds.GetCode(OldTargetRoomId)}:{OldTargetEntry} -> {RoomIds.GetCode(NewTargetRoomId)}:{NewTargetEntry}";
+    public override string ToString() => IsSealed
+        ? $"{Room} door {DoorId}: {RoomIds.GetCode(OldTargetRoomId)}:{OldTargetEntry} -> sealed"
+        : $"{Room} door {DoorId}: {RoomIds.GetCode(OldTargetRoomId)}:{OldTargetEntry} -> {RoomIds.GetCode(NewTargetRoomId)}:{NewTargetEntry}";
 }
 
 /// <summary>
-/// Part of the game between two no-return points (the train, the facility up to the cable car,
-/// Rebecca's side of the cable car split, the treatment plant, ...). Doors are only reconnected
-/// within a segment, so every no-return edge stays where it is. RE0's segments are fixed by the
-/// story (classic's <c>doors/segments</c> picks segment ends, which RE0 can not move).
+/// Where a seed starts: the loader warps a new game to this room and entry.
 /// </summary>
-/// <param name="Start">First room of the segment (begin room, target of a no-return door or a split side).</param>
-public sealed record DoorSegment(int Number, string? Start, ImmutableArray<string> Rooms);
+public sealed record DoorStart(string Room, int Entry)
+{
+    public override string ToString() => $"{Room}:{Entry}";
+}
 
-public sealed class DoorRandomizerResult(Map map, ImmutableArray<DoorChange> changes, ImmutableArray<DoorSegment> segments)
+public sealed class DoorRandomizerResult(
+    Map map,
+    DoorStart start,
+    ImmutableArray<DoorChange> changes,
+    ImmutableArray<string> rooms,
+    ImmutableArray<(string A, string B)> connections)
 {
     /// <summary>
-    /// The map with the new door targets.
+    /// The map of the seed: only the rooms in the seed, with the new door targets and without the
+    /// sealed doors. Keys, items and enemies are placed on this map.
     /// </summary>
     public Map Map => map;
 
+    public DoorStart Start => start;
+
     /// <summary>
-    /// Doors whose target changed, by room and door id.
+    /// Doors whose script changes (new target or sealed), by room and door id.
     /// </summary>
     public ImmutableArray<DoorChange> Changes => changes;
 
-    public ImmutableArray<DoorSegment> Segments => segments;
+    /// <summary>
+    /// Map rooms in the seed, sorted.
+    /// </summary>
+    public ImmutableArray<string> Rooms => rooms;
+
+    /// <summary>
+    /// The connected door pairs, as door keys (<c>room#id</c>), in the order they were made.
+    /// </summary>
+    public ImmutableArray<(string A, string B)> Connections => connections;
 }
 
 /// <summary>
-/// Reconnects doors between rooms, adapted from BioRand classic's <c>DoorRandomizer</c>.
+/// Builds a new room graph from pieces, as classic BioRand's RE1 door randomizer does, with one
+/// segment from a start room to the final arena.
 /// </summary>
 /// <remarks>
 /// <para>
-/// RE0 doors can only be retargeted (their <c>.bes2</c> operands), not locked, sealed or given new
-/// locks, so unlike classic every room stays in the game and every shuffled door is connected to
-/// another shuffled door. Locks stay on their vanilla doors and the key randomizer is run again on
-/// the new graph.
+/// A piece (classic's room node) is a group of rooms joined by doors that are not randomized
+/// (<see cref="DoorRules"/>); its doors are the randomizable doors of its rooms. The seed is one
+/// segment, from a start piece (a room tagged <c>door-start</c>) to the end piece (the room tagged
+/// <c>end</c>, the final arena). The pieces in the seed are the start, the end, <see cref="HubCount"/>
+/// hubs (the pieces with the most free doors) and more pieces until <c>doors/rooms</c> of the pool's
+/// rooms are in, each with the pieces it depends on (a <c>room(...)</c> requirement or a flag set in
+/// another piece).
 /// </para>
 /// <para>
-/// Doors are only reconnected within a <see cref="DoorSegment"/>. In a segment, rooms joined by
-/// plain doors that stay form pieces, and pieces joined by the shuffled doors in vanilla form
-/// clusters: inside a cluster every room is reached from every other without a key, and clusters
-/// are joined only by doors that stay (locks, flags, one-way doors). In vanilla each cluster is a
-/// tree of pieces. Each cluster is rebuilt as a new random tree: from a root piece, a random open
-/// door of the pieces placed so far is connected to a door of a new piece, until every piece is
-/// placed. While only one open door is left, only pieces with several doors (hubs) are taken, so the
-/// tree never closes early (classic's "ensure free door"). A door is never connected to a door of its
-/// own room or of a room it already leads to.
-/// </para>
-/// <para>
-/// So every lock, flag and one-way door still guards the same rooms, and the game needs the same keys
-/// in the same order, just through different doors. The only exception is filler: dead ends and
-/// corridors with nothing but shuffled doors (no typewriter, fixed key or <c>room(...)</c>
-/// requirement). Fillers with the same number of doors trade clusters, which moves their items
-/// earlier or later; the key randomizer is run on the new graph and a layout it can not route is
-/// replaced.
-/// </para>
-/// <para>
-/// A layout is kept only if a typewriter (<see cref="MapTags.Save"/>) can be reached from each
-/// segment start through doors without requirements, when vanilla allows it.
+/// From the start piece, a free door of the graph so far is connected to a free door of a piece
+/// not used yet, as long as a free door is left open (<c>ConnectAnotherDoor</c>). Then a door farthest
+/// from the start is connected to the end piece (<c>PickUnconnectedDoorForSegmentEnd</c>), and the
+/// pieces left over are connected to any open door. Doors still open are connected to each other
+/// (<c>ConnectBackDoors</c>), and the rest are sealed ("It is locked."). Every connection is a
+/// two-way plain door, so the checks are local: a free door is left to go on from, rooms are not
+/// connected twice, and a door that is not free (a lock or a requirement on its side) is never
+/// connected. Classic also adds locks to some of the back doors; RE0 can not add a lock to a door,
+/// so it does not. Pieces not used are left out of the seed.
 /// </para>
 /// </remarks>
 public sealed class DoorRandomizer
 {
-    public const int MaxAttempts = 500;
+    /// <summary>
+    /// Layouts tried before giving up. A layout only fails when a piece runs out of doors, which
+    /// is rare.
+    /// </summary>
+    public const int MaxAttempts = 100;
+
+    /// <summary>
+    /// Pieces with the most free doors that every seed includes (classic: four per segment).
+    /// </summary>
+    public const int HubCount = 4;
 
     private static readonly Lazy<DoorTable> s_embeddedTable = new(DoorTable.LoadEmbedded);
 
@@ -111,370 +138,510 @@ public sealed class DoorRandomizer
         _table = table ?? s_embeddedTable.Value;
     }
 
+    public DoorPool GetPool(Map map) => DoorRules.GetPool(map, _table);
+
     public DoorRandomizerResult Randomize(Map map, DoorRandomizerOptions options, Rng rng)
     {
-        var segments = GetSegments(map);
-        var saveSegments = segments.Where(x => x.Start != null && HasAccessibleSave(map, x.Start)).ToArray();
-        var pairs = PickPairs(map, options, rng);
-        var segmentOf = segments.SelectMany(s => s.Rooms.Select(r => (r, s.Number))).ToDictionary(x => x.r, x => x.Number);
-
+        var pool = GetPool(map);
+        string? lastError = null;
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            var connections = new List<(DoorSlot, DoorSlot)>();
-            var ok = true;
-            foreach (var segment in segments)
+            try
             {
-                var segmentPairs = pairs.Where(x => segmentOf[x.A.Room.Key] == segment.Number).ToArray();
-                if (segmentPairs.Length == 0)
-                    continue;
-                if (!TryShuffleSegment(map, segment, segmentPairs, rng, connections))
-                {
-                    ok = false;
+                return new Builder(map, pool, options, rng).Build();
+            }
+            catch (DoorLayoutException ex)
+            {
+                lastError = ex.Message;
+            }
+        }
+        throw new RandomizerUserException($"Door randomizer: no layout found. {lastError}");
+    }
+
+    private sealed class DoorLayoutException(string message) : Exception(message);
+
+    /// <summary>
+    /// One layout attempt.
+    /// </summary>
+    private sealed class Builder(Map map, DoorPool pool, DoorRandomizerOptions options, Rng rng)
+    {
+        private readonly List<RoomPiece> _allRooms = [];
+        private readonly GroupDictionary<RoomPiece> _roomDependencies = new();
+        private readonly List<(RoomPieceDoor, RoomPieceDoor)> _connections = [];
+        private int _includedRoomCount;
+
+        public DoorRandomizerResult Build()
+        {
+            _allRooms.AddRange(GetPieces());
+            var numRooms = (int)Math.Round(pool.Rooms.Length * options.RoomFraction);
+
+            // Pieces that depend on each other are always taken together.
+            foreach (var room in _allRooms)
+                _roomDependencies.Add([.. _allRooms.Where(x => room.IsCoupled(x))]);
+
+            var segment = CreateSegment();
+
+            // Need some hub rooms.
+            Distribute(segment, Shuffle(_allRooms)
+                .OrderByDescending(x => x.FreeDoorCount)
+                .Take(HubCount)
+                .ToArray());
+
+            // Add the rest of the rooms.
+            foreach (var room in Shuffle(_allRooms))
+            {
+                if (_includedRoomCount >= numRooms)
                     break;
-                }
-            }
-            if (!ok)
-                continue;
-
-            var result = Apply(map, connections, segments);
-            if (saveSegments.All(x => HasAccessibleSave(result.Map, x.Start!)))
-                return result;
-        }
-        throw new RandomizerUserException("Door randomizer: no layout found that connects every room.");
-    }
-
-    /// <summary>
-    /// Gets the door pairs to shuffle: those allowed by <see cref="DoorRules"/> whose two rooms are
-    /// both picked by <see cref="DoorRandomizerOptions.RoomFraction"/>.
-    /// </summary>
-    private ImmutableArray<DoorPair> PickPairs(Map map, DoorRandomizerOptions options, Rng rng)
-    {
-        var pairs = DoorRules.GetPairs(map, _table, options.Mode);
-        if (options.RoomFraction >= 1)
-            return pairs;
-
-        var rooms = pairs.SelectMany(x => new[] { x.A.Room.Key, x.B.Room.Key }).Distinct().Order(StringComparer.Ordinal).ToList();
-        Shuffle(rooms, rng);
-        var picked = rooms.Take((int)Math.Round(rooms.Count * options.RoomFraction)).ToHashSet();
-        return [.. pairs.Where(x => picked.Contains(x.A.Room.Key) && picked.Contains(x.B.Room.Key))];
-    }
-
-    private static bool TryShuffleSegment(Map map, DoorSegment segment, DoorPair[] pairs, Rng rng, List<(DoorSlot, DoorSlot)> connections)
-    {
-        var shuffled = pairs.SelectMany(x => new[] { x.A, x.B }).ToArray();
-        var shuffledDoors = shuffled.Select(x => x.Door).ToHashSet();
-
-        // Pieces: rooms of the segment joined by doors that stay and can be walked through both
-        // ways without any requirement. Locked, one-way and flag doors do not join pieces: a piece
-        // attached behind one could cut the rest of the segment off behind a lock.
-        var pieceOf = new Dictionary<string, string>();
-        string Find(string x)
-        {
-            while (pieceOf[x] != x)
-                x = pieceOf[x] = pieceOf[pieceOf[x]];
-            return x;
-        }
-        foreach (var room in segment.Rooms)
-            pieceOf[room] = room;
-
-        // Rooms already directly connected (by doors that stay), so no second door is added between them.
-        var linked = new HashSet<(string, string)>();
-        foreach (var key in segment.Rooms)
-        {
-            var room = map.GetRoom(key)!;
-            foreach (var door in room.Doors)
-            {
-                if (shuffledDoors.Contains(door) || !pieceOf.ContainsKey(door.Target))
-                    continue;
-                linked.Add((key, door.Target));
-                linked.Add((door.Target, key));
-                if (door.Kind == null && door.Requires.Length == 0)
-                    pieceOf[Find(key)] = Find(door.Target);
-            }
-        }
-
-        var pieces = shuffled
-            .GroupBy(x => Find(x.Room.Key))
-            .ToDictionary(x => x.Key, x => x.OrderBy(s => s.Room.Key, StringComparer.Ordinal).ThenBy(s => s.DoorId).ToList());
-
-        // Clusters: pieces joined by the shuffled doors in vanilla. Inside a cluster every room can be
-        // reached from every other one without a key. Clusters are joined to each other only by
-        // doors that stay (locks, flags, one-way doors).
-        var clusterOf = pieces.Keys.ToDictionary(x => x, x => x);
-        string FindCluster(string x)
-        {
-            while (clusterOf[x] != x)
-                x = clusterOf[x] = clusterOf[clusterOf[x]];
-            return x;
-        }
-        foreach (var pair in pairs)
-            clusterOf[FindCluster(Find(pair.A.Room.Key))] = FindCluster(Find(pair.B.Room.Key));
-        var assignment = pieces.Keys.ToDictionary(x => x, FindCluster);
-
-        // Filler: pieces with nothing but shuffled doors (dead ends and corridors). Fillers with the
-        // same number of doors trade clusters, so each cluster keeps as many doors as it needs to
-        // stay connected. Everything else is an anchor and stays in its cluster.
-        var anchors = GetAnchors(map, segment, pieceOf.Keys, Find, shuffledDoors);
-        foreach (var group in pieces.Keys.Where(x => !anchors.Contains(x)).Order(StringComparer.Ordinal).GroupBy(x => pieces[x].Count))
-        {
-            var fillers = group.ToList();
-            var clusters = fillers.Select(x => assignment[x]).ToList();
-            Shuffle(clusters, rng);
-            for (var i = 0; i < fillers.Count; i++)
-                assignment[fillers[i]] = clusters[i];
-        }
-
-        var result = new List<(DoorSlot, DoorSlot)>();
-        foreach (var cluster in assignment.GroupBy(x => x.Value).OrderBy(x => x.Key, StringComparer.Ordinal))
-        {
-            var members = cluster.Select(x => x.Key).Order(StringComparer.Ordinal).ToList();
-            var root = members.FirstOrDefault(anchors.Contains) ?? members[0];
-            if (!TryConnectCluster(pieces, members, root, linked, rng, result))
-                return false;
-        }
-
-        connections.AddRange(result);
-        return true;
-    }
-
-    /// <summary>
-    /// Gets the pieces that must stay in their vanilla cluster: those with a door that stays (lock,
-    /// flag, one-way door, door from another segment), the segment start, typewriters, fixed keys
-    /// (which the key randomizer can not move later in the route) and rooms named by a
-    /// <c>room(...)</c> requirement.
-    /// </summary>
-    private static HashSet<string> GetAnchors(Map map, DoorSegment segment, IEnumerable<string> segmentRooms, Func<string, string> find, HashSet<MapDoor> shuffledDoors)
-    {
-        var rooms = segmentRooms.ToHashSet();
-        var anchors = new HashSet<string>();
-        void Add(string room)
-        {
-            if (rooms.Contains(room))
-                anchors.Add(find(room));
-        }
-
-        if (segment.Start != null)
-            Add(segment.Start);
-        foreach (var room in map.Rooms.Values)
-        {
-            foreach (var door in room.Doors)
-            {
-                if (shuffledDoors.Contains(door))
-                    continue;
-                var inside = rooms.Contains(room.Key) && rooms.Contains(door.Target) && find(room.Key) == find(door.Target);
-                if (inside && door.Kind == null && door.Requires.Length == 0)
-                    continue;
-                Add(room.Key);
-                Add(door.Target);
+                Distribute(segment, [room]);
             }
 
-            if (room.HasTag(MapTags.Save))
-                Add(room.Key);
-            if (room.Items.Any(x => x.Fixed && x.Item is int item && map.GetItem(item) is { IsKey: true }))
-                Add(room.Key);
-            foreach (var requirement in room.AllEdges.SelectMany(x => x.Requirements))
-            {
-                if (requirement.Kind == MapRequirementKind.Room)
-                    Add(requirement.Value);
-            }
+            RandomizeSegment(segment);
+            return CreateResult(segment);
         }
-        return anchors;
-    }
 
-    /// <summary>
-    /// Connects the pieces of a cluster into a random tree, from <paramref name="root"/>. Doors left
-    /// over (only when the cluster has more doors than a tree needs) are paired with each other.
-    /// </summary>
-    private static bool TryConnectCluster(
-        Dictionary<string, List<DoorSlot>> pieces,
-        List<string> members,
-        string root,
-        HashSet<(string, string)> linked,
-        Rng rng,
-        List<(DoorSlot, DoorSlot)> result)
-    {
-        var frontier = new List<DoorSlot>(pieces[root]);
-        var remaining = members.Where(x => x != root).ToList();
-        while (remaining.Count != 0)
+        private List<RoomPiece> GetPieces()
         {
-            var options = new List<(DoorSlot From, DoorSlot To, string Piece)>();
-            foreach (var piece in remaining)
+            var result = new List<RoomPiece>();
+            var rooms = pool.Rooms.ToDictionary(x => x.Key, x => x);
+            var visited = new HashSet<string>();
+            foreach (var room in pool.Rooms)
             {
-                var slots = pieces[piece];
-                // Keep a free door open while pieces are left to place.
-                if (remaining.Count > 1 && frontier.Count - 1 + slots.Count - 1 <= 0)
+                if (visited.Contains(room.Key))
                     continue;
-                foreach (var from in frontier)
+
+                // Rooms connected by doors that are not randomized, both ways.
+                var group = new List<MapRoom>();
+                var queue = new Queue<MapRoom>([room]);
+                while (queue.TryDequeue(out var current))
                 {
-                    foreach (var to in slots)
+                    if (!visited.Add(current.Key))
+                        continue;
+                    group.Add(current);
+                    foreach (var other in GetJoinedRooms(current))
                     {
-                        if (CanConnect(from, to, linked))
-                            options.Add((from, to, piece));
+                        if (rooms.TryGetValue(other, out var next))
+                            queue.Enqueue(next);
+                    }
+                }
+
+                // A piece with no free door can not be connected (unless it is the end).
+                var piece = new RoomPiece(group, pool);
+                if (piece.FreeDoorCount != 0)
+                    result.Add(piece);
+            }
+            return result;
+
+            IEnumerable<string> GetJoinedRooms(MapRoom current)
+            {
+                foreach (var door in current.Doors)
+                {
+                    if (door.Kind != DoorKinds.Blocked && !IsSlot(current, door))
+                        yield return door.Target;
+                }
+                foreach (var other in pool.Rooms)
+                {
+                    foreach (var door in other.Doors)
+                    {
+                        if (door.Target == current.Key && door.Kind != DoorKinds.Blocked && !IsSlot(other, door))
+                            yield return other.Key;
                     }
                 }
             }
-            if (options.Count == 0)
-                return false;
-
-            var (a, b, placed) = options[rng.Next(0, options.Count)];
-            Connect(a, b, linked, result);
-            frontier.Remove(a);
-            frontier.AddRange(pieces[placed].Where(x => x != b));
-            remaining.Remove(placed);
         }
 
-        // Filler: pair the doors that are left.
-        Shuffle(frontier, rng);
-        while (frontier.Count != 0)
+        private bool IsSlot(MapRoom room, MapDoor door) =>
+            door.Id is int id && pool.Slots.ContainsKey(DoorRules.GetDoorKey(room.Key, id));
+
+        private Segment CreateSegment()
         {
-            var a = frontier[0];
-            var index = frontier.FindIndex(1, x => CanConnect(a, x, linked));
-            if (index == -1)
-                return false;
-            var b = frontier[index];
-            Connect(a, b, linked, result);
-            frontier.RemoveAt(index);
-            frontier.RemoveAt(0);
-        }
-        return true;
-    }
+            var end = _allRooms.FirstOrDefault(x => x.Rooms.Any(r => r.Key == pool.EndRoom))
+                ?? throw new DoorLayoutException($"The end room {pool.EndRoom} is not in the pool or has no free door.");
+            var starts = _allRooms
+                .Where(x => x != end && !_roomDependencies[x].Contains(end) && x.Rooms.Any(r => pool.StartRooms.Contains(r.Key)))
+                .ToArray();
+            if (starts.Length == 0)
+                throw new DoorLayoutException("No start room is in the pool.");
+            var start = starts[rng.Next(0, starts.Length)];
+            var startRooms = start.Rooms.Where(r => pool.StartRooms.Contains(r.Key)).ToArray();
 
-    private static bool CanConnect(DoorSlot a, DoorSlot b, HashSet<(string, string)> linked) =>
-        a.Room.Key != b.Room.Key && !linked.Contains((a.Room.Key, b.Room.Key));
-
-    private static void Connect(DoorSlot a, DoorSlot b, HashSet<(string, string)> linked, List<(DoorSlot, DoorSlot)> result)
-    {
-        linked.Add((a.Room.Key, b.Room.Key));
-        linked.Add((b.Room.Key, a.Room.Key));
-        result.Add((a, b));
-    }
-
-    private static DoorRandomizerResult Apply(Map map, List<(DoorSlot, DoorSlot)> connections, ImmutableArray<DoorSegment> segments)
-    {
-        var result = map.Clone();
-        var changes = ImmutableArray.CreateBuilder<DoorChange>();
-        foreach (var (a, b) in connections)
-        {
-            SetTarget(a, b);
-            SetTarget(b, a);
-        }
-        return new DoorRandomizerResult(
-            result,
-            [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
-            segments);
-
-        void SetTarget(DoorSlot from, DoorSlot to)
-        {
-            var door = result.GetRoom(from.Room.Key)!.Doors.Single(x => x.Id == from.DoorId && x.Target == from.Door.Target);
-            door.Target = to.Room.Key;
-            var newRoomId = RoomIds.GetIndex(to.Room.GameId);
-            if (newRoomId == from.Script.TargetRoomId && to.Entry == from.Script.TargetEntry)
-                return;
-            changes.Add(new DoorChange(
-                from.Room.Key,
-                from.DoorId,
-                from.Door.Target,
-                to.Room.Key,
-                from.Script.TargetRoomId,
-                from.Script.TargetEntry,
-                newRoomId,
-                to.Entry,
-                from.Script.Offsets));
-        }
-    }
-
-    /// <summary>
-    /// Doors that join rooms within a segment: everything except no-return and blocked doors.
-    /// </summary>
-    private static bool IsSegmentEdge(MapDoor door) => door.Kind is not (DoorKinds.NoReturn or DoorKinds.Blocked);
-
-    /// <summary>
-    /// Splits the map into segments: rooms joined by doors other than no-return and blocked doors.
-    /// A segment's start is the begin room, the target of a no-return door or the first room of a
-    /// split side.
-    /// </summary>
-    public static ImmutableArray<DoorSegment> GetSegments(Map map)
-    {
-        var adjacent = map.Rooms.Keys.ToDictionary(x => x, _ => new List<string>());
-        foreach (var room in map.Rooms.Values)
-        {
-            foreach (var door in room.Doors)
+            var segment = new Segment
             {
-                if (!IsSegmentEdge(door) || !adjacent.ContainsKey(door.Target))
-                    continue;
-                adjacent[room.Key].Add(door.Target);
-                adjacent[door.Target].Add(room.Key);
+                Start = start,
+                StartRoom = startRooms[rng.Next(0, startRooms.Length)].Key,
+                End = end,
+            };
+            segment.Unused.AddRange(TakeRoom(start).Except([start]));
+            segment.Unused.AddRange(TakeRoom(end).Except([end]));
+            return segment;
+        }
+
+        private void Distribute(Segment segment, IEnumerable<RoomPiece> rooms)
+        {
+            foreach (var room in rooms)
+            {
+                var group = TakeRoom(room);
+                segment.Unused.AddRange(group);
             }
         }
 
-        var starts = new List<string>();
-        if (map.BeginRoom is MapRoom begin)
-            starts.Add(begin.Key);
-        foreach (var room in map.Rooms.Values)
+        /// <summary>
+        /// Takes a piece and the pieces it depends on out of the pool, if they are all still in it.
+        /// </summary>
+        private ImmutableArray<RoomPiece> TakeRoom(RoomPiece room)
         {
-            foreach (var door in room.Doors.Where(x => x.Kind == DoorKinds.NoReturn))
-                starts.Add(door.Target);
-        }
-        foreach (var split in map.Splits.Values)
-            starts.AddRange(split.Sides.Values.Select(x => x.Begin));
-
-        var visited = new HashSet<string>();
-        var result = ImmutableArray.CreateBuilder<DoorSegment>();
-        foreach (var first in starts.Concat(map.Rooms.Keys))
-        {
-            if (visited.Contains(first))
-                continue;
-            var rooms = new List<string>();
-            var queue = new Queue<string>([first]);
-            while (queue.TryDequeue(out var key))
+            var group = _roomDependencies[room];
+            if (group.Any(x => !_allRooms.Contains(x)))
+                return [];
+            foreach (var r in group)
             {
-                if (!visited.Add(key))
-                    continue;
-                rooms.Add(key);
-                foreach (var next in adjacent[key])
-                    queue.Enqueue(next);
+                _allRooms.Remove(r);
+                _includedRoomCount += r.Rooms.Length;
             }
-            var start = starts.Contains(first) ? first : null;
-            result.Add(new DoorSegment(result.Count + 1, start, [.. rooms.Order(StringComparer.Ordinal)]));
+            return group;
         }
-        return result.ToImmutable();
-    }
 
-    /// <summary>
-    /// Whether a typewriter can be reached from <paramref name="start"/> through doors without any
-    /// requirement (no key, flag or partner), without crossing a no-return door.
-    /// </summary>
-    public static bool HasAccessibleSave(Map map, string start)
-    {
-        var visited = new HashSet<string>();
-        var queue = new Queue<string>([start]);
-        while (queue.TryDequeue(out var key))
+        private void RandomizeSegment(Segment segment)
         {
-            if (!visited.Add(key) || map.GetRoom(key) is not MapRoom room)
-                continue;
-            if (room.HasTag(MapTags.Save))
+            segment.UseRoom(segment.Start!);
+            while (ConnectAnotherDoor(segment, true))
+            {
+            }
+
+            var doorToEnd = PickUnconnectedDoorForSegmentEnd(segment)
+                ?? throw new DoorLayoutException("The segment could not be connected to the end room.");
+            var target = Shuffle(segment.End!.Doors.Where(x => x.IsOpen)).FirstOrDefault()
+                ?? throw new DoorLayoutException("The end piece has no free door.");
+            Connect(doorToEnd, target);
+            segment.UseRoom(segment.End);
+
+            // So that any doors on the end piece can also be connected up.
+            while (ConnectAnotherDoor(segment, false))
+            {
+            }
+
+            ConnectBackDoors(segment);
+
+            // Seal all remaining doors.
+            foreach (var door in segment.Doors)
+            {
+                if (!door.IsSealed)
+                    door.Seal();
+            }
+        }
+
+        private bool ConnectAnotherDoor(Segment segment, bool ensureFreeDoor)
+        {
+            var unconnected = Shuffle(segment.OpenDoors);
+            var availableDoors = Shuffle(segment.AvailableDoors);
+            if (!ensureFreeDoor)
+                availableDoors = [.. availableDoors.OrderByDescending(x => x.Owner.OpenDoorCount)];
+
+            foreach (var sourceDoor in unconnected)
+            {
+                foreach (var targetDoor in availableDoors)
+                {
+                    // Rooms already connected: a second door between them is not made.
+                    if (IsConnected(sourceDoor.Room, targetDoor.Room))
+                        continue;
+
+                    if (ensureFreeDoor)
+                    {
+                        // Simplifies things if we don't consider complex pieces.
+                        if (targetDoor.Owner.Rooms.Length != 1)
+                            continue;
+
+                        // A free door must be left to go on from.
+                        var remainingDoorsAfterConnection =
+                            unconnected.Length - 1 + targetDoor.Owner.OpenDoorCount - 1;
+                        if (remainingDoorsAfterConnection <= 0)
+                            continue;
+                    }
+
+                    Connect(sourceDoor, targetDoor);
+                    segment.UseRoom(targetDoor.Owner);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Connects doors left open to each other. Both sides are already reachable, so no lock is
+        /// needed (classic adds one to some of them, which RE0 can not do).
+        /// </summary>
+        private void ConnectBackDoors(Segment segment)
+        {
+            var doors = Shuffle(segment.OpenDoors).ToList();
+            while (doors.Count != 0)
+            {
+                var a = doors[0];
+                doors.RemoveAt(0);
+                var b = doors.FirstOrDefault(x => x.Room != a.Room && !IsConnected(a.Room, x.Room));
+                if (b == null)
+                    continue;
+                doors.Remove(b);
+                Connect(a, b);
+            }
+        }
+
+        private bool IsConnected(MapRoom a, MapRoom b)
+        {
+            if (a == b)
                 return true;
-            foreach (var door in room.Doors)
-            {
-                if (door.Requires.Length == 0 && door.Kind is null or DoorKinds.OneWay or DoorKinds.Unblock or DoorKinds.Unlock)
-                    queue.Enqueue(door.Target);
-            }
-            // Plain doors listed only on the other side.
-            foreach (var other in map.Rooms.Values)
-            {
-                if (other.Doors.Any(x => x.Target == key && x.Kind == null && x.Requires.Length == 0))
-                    queue.Enqueue(other.Key);
-            }
+            if (a.Doors.Any(x => x.Target == b.Key && !IsSlot(a, x)) || b.Doors.Any(x => x.Target == a.Key && !IsSlot(b, x)))
+                return true;
+            return _connections.Any(x =>
+                (x.Item1.Room == a && x.Item2.Room == b) ||
+                (x.Item1.Room == b && x.Item2.Room == a));
         }
-        return false;
+
+        private RoomPieceDoor? PickUnconnectedDoorForSegmentEnd(Segment segment)
+        {
+            var unconnectedDoors = segment.OpenDoors.ToArray();
+            if (unconnectedDoors.Length == 0)
+                return null;
+
+            // The open doors farthest from the start (by connections).
+            var depths = new int[unconnectedDoors.Length];
+            var visited = new HashSet<RoomPiece>();
+            var queue = new Queue<(RoomPiece, int)>([(segment.Start!, 0)]);
+            while (queue.TryDequeue(out var item))
+            {
+                var (room, depth) = item;
+                if (!visited.Add(room))
+                    continue;
+                foreach (var door in room.Doors)
+                {
+                    if (door.Target == null)
+                    {
+                        var index = Array.IndexOf(unconnectedDoors, door);
+                        if (index != -1)
+                            depths[index] = depth;
+                    }
+                    else
+                    {
+                        queue.Enqueue((door.Target.Owner, depth + 1));
+                    }
+                }
+            }
+
+            var bestDepth = depths.Max();
+            var potential = unconnectedDoors.Where((_, i) => depths[i] == bestDepth).ToArray();
+            return potential[rng.Next(0, potential.Length)];
+        }
+
+        private void Connect(RoomPieceDoor a, RoomPieceDoor b)
+        {
+            a.Connect(b);
+            _connections.Add((a, b));
+        }
+
+        private DoorRandomizerResult CreateResult(Segment segment)
+        {
+            var usedRooms = segment.Used.SelectMany(x => x.Rooms).Select(x => x.Key).ToHashSet();
+            var result = map.Clone();
+            foreach (var key in result.Rooms.Keys.Where(x => !usedRooms.Contains(x)).ToArray())
+                result.Rooms.Remove(key);
+
+            var changes = ImmutableArray.CreateBuilder<DoorChange>();
+            foreach (var door in segment.Doors)
+            {
+                var room = result.GetRoom(door.Room.Key)!;
+                var mapDoor = room.Doors.Single(x => x.Id == door.Slot.DoorId && x.Target == door.Slot.Door.Target);
+                var script = door.Slot.Script;
+                if (door.Target is RoomPieceDoor target)
+                {
+                    // A connected door is free: a requirement it had was the lock of its vanilla
+                    // other side (see DoorSlot.IsFree), which it no longer leads to.
+                    mapDoor.Target = target.Room.Key;
+                    mapDoor.Requires = [];
+                    var newRoomId = RoomIds.GetIndex(target.Room.GameId);
+                    if (newRoomId == script.TargetRoomId && target.Slot.Entry == script.TargetEntry)
+                        continue;
+                    changes.Add(new DoorChange(door.Room.Key, door.Slot.DoorId, door.Slot.Door.Target, target.Room.Key,
+                        script.TargetRoomId, script.TargetEntry, newRoomId, target.Slot.Entry, script.Offsets));
+                }
+                else
+                {
+                    room.Doors = [.. room.Doors.Where(x => x != mapDoor)];
+                    changes.Add(new DoorChange(door.Room.Key, door.Slot.DoorId, door.Slot.Door.Target, null,
+                        script.TargetRoomId, script.TargetEntry, -1, -1, script.Offsets));
+                }
+            }
+
+            // Walls into rooms that are not in the seed go too.
+            foreach (var room in result.Rooms.Values)
+                room.Doors = [.. room.Doors.Where(x => result.Rooms.ContainsKey(x.Target))];
+
+            // The seed starts in the start room with both characters (the loader's start warp
+            // brings Billy into the party), and there are no story splits.
+            foreach (var room in result.Rooms.Values)
+            {
+                room.Tags = room.Tags.Remove(MapTags.Begin);
+                foreach (var edge in room.AllEdges)
+                    edge.Requires = [.. edge.Requires.Where(x => !x.StartsWith("together(", StringComparison.Ordinal))];
+            }
+            result.GetRoom(segment.StartRoom!)!.Tags = result.GetRoom(segment.StartRoom!)!.Tags.Add(MapTags.Begin);
+            foreach (var character in result.Characters.Values)
+                character.Join = segment.StartRoom;
+            result.Splits.Clear();
+
+            return new DoorRandomizerResult(
+                result,
+                new DoorStart(segment.StartRoom!, 0),
+                [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
+                [.. usedRooms.Order(StringComparer.Ordinal)],
+                [.. _connections.Select(x => (x.Item1.Slot.Key, x.Item2.Slot.Key))]);
+        }
+
+        private T[] Shuffle<T>(IEnumerable<T> items)
+        {
+            var list = items.ToArray();
+            for (var i = list.Length - 1; i > 0; i--)
+            {
+                var j = rng.Next(0, i + 1);
+                (list[i], list[j]) = (list[j], list[i]);
+            }
+            return list;
+        }
     }
 
-    private static void Shuffle<T>(List<T> list, Rng rng)
+    private sealed class Segment
     {
-        for (var i = list.Count - 1; i > 0; i--)
+        public RoomPiece? Start { get; init; }
+        public string? StartRoom { get; init; }
+        public RoomPiece? End { get; init; }
+        public List<RoomPiece> Used { get; } = [];
+        public List<RoomPiece> Unused { get; } = [];
+
+        public void UseRoom(RoomPiece room)
         {
-            var j = rng.Next(0, i + 1);
-            (list[i], list[j]) = (list[j], list[i]);
+            Unused.Remove(room);
+            if (!Used.Contains(room))
+                Used.Add(room);
         }
+
+        public IEnumerable<RoomPieceDoor> Doors => Used.SelectMany(x => x.Doors);
+
+        /// <summary>
+        /// Free doors of the graph so far that are not connected yet.
+        /// </summary>
+        public IEnumerable<RoomPieceDoor> OpenDoors => Doors.Where(x => x.IsOpen);
+
+        /// <summary>
+        /// Free doors of the pieces not used yet: a new piece is entered through one of these.
+        /// </summary>
+        public IEnumerable<RoomPieceDoor> AvailableDoors => Unused.SelectMany(x => x.Doors).Where(x => x.IsOpen);
+
+        public override string ToString() => $"{Start} -> {End}";
+    }
+
+    /// <summary>
+    /// Usually one room, but sometimes rooms that are always joined together.
+    /// </summary>
+    private sealed class RoomPiece
+    {
+        public ImmutableArray<MapRoom> Rooms { get; }
+        public ImmutableArray<RoomPieceDoor> Doors { get; }
+
+        public RoomPiece(IEnumerable<MapRoom> rooms, DoorPool pool)
+        {
+            Rooms = [.. rooms.OrderBy(x => x.Key, StringComparer.Ordinal)];
+            Doors = [.. Rooms.SelectMany(r => r.Doors
+                .Where(d => d.Id is int id && pool.Slots.ContainsKey(DoorRules.GetDoorKey(r.Key, id)))
+                .Select(d => new RoomPieceDoor(this, pool.Slots[DoorRules.GetDoorKey(r.Key, d.Id!.Value)])))];
+        }
+
+        public int FreeDoorCount => Doors.Count(x => x.IsFree);
+
+        public int OpenDoorCount => Doors.Count(x => x.IsOpen);
+
+        /// <summary>
+        /// This piece needs <paramref name="other"/>: a <c>room(...)</c> requirement on one of its
+        /// rooms, or a flag that a room of <paramref name="other"/> sets.
+        /// </summary>
+        public bool IsCoupled(RoomPiece other)
+        {
+            if (this == other)
+                return true;
+            var requirements = Rooms.SelectMany(x => x.AllEdges).SelectMany(x => x.Requirements).Distinct();
+            foreach (var r in requirements)
+            {
+                if (r.Kind == MapRequirementKind.Room && other.Rooms.Any(x => x.Key == r.Value))
+                    return true;
+                if (r.Kind == MapRequirementKind.Flag && other.Rooms.SelectMany(x => x.Flags).Any(x => x.Name == r.Value))
+                    return true;
+            }
+            return false;
+        }
+
+        public override string ToString() => string.Join("+", Rooms.Select(x => x.Key));
+    }
+
+    private sealed class RoomPieceDoor(RoomPiece owner, DoorSlot slot)
+    {
+        public RoomPiece Owner => owner;
+        public DoorSlot Slot => slot;
+        public MapRoom Room => slot.Room;
+
+        public RoomPieceDoor? Target { get; private set; }
+        public bool IsSealed { get; private set; }
+
+        /// <summary>
+        /// No lock or requirement on this side (<see cref="DoorSlot.IsFree"/>). Only free doors
+        /// are connected.
+        /// </summary>
+        public bool IsFree => slot.IsFree;
+
+        /// <summary>
+        /// A free door that is not connected or sealed yet.
+        /// </summary>
+        public bool IsOpen => IsFree && !IsSealed;
+
+        public void Connect(RoomPieceDoor target)
+        {
+            if (!IsOpen || !target.IsOpen)
+                throw new InvalidOperationException("Door or target door already connected.");
+            Target = target;
+            target.Target = this;
+            Seal();
+            target.Seal();
+        }
+
+        public void Seal()
+        {
+            if (IsSealed)
+                throw new InvalidOperationException("Door is already sealed.");
+            IsSealed = true;
+        }
+
+        public override string ToString() => $"{slot.Key} -> {Target?.Slot.Key ?? "(none)"}";
+    }
+
+    /// <summary>
+    /// Groups of items that always go together, merged when two groups share an item.
+    /// </summary>
+    private sealed class GroupDictionary<T> where T : notnull
+    {
+        private readonly Dictionary<T, ImmutableArray<T>> _map = [];
+
+        public void Add(IReadOnlyList<T> items)
+        {
+            for (var i = 1; i < items.Count; i++)
+                Add(items[0], items[i]);
+        }
+
+        private void Add(T a, T b)
+        {
+            var groupA = _map.TryGetValue(a, out var ga) ? ga : [a];
+            var groupB = _map.TryGetValue(b, out var gb) ? gb : [b];
+            if (groupA.Contains(b))
+                return;
+            var merged = groupA.Concat(groupB).Distinct().ToImmutableArray();
+            foreach (var item in merged)
+                _map[item] = merged;
+        }
+
+        public ImmutableArray<T> this[T item] => _map.TryGetValue(item, out var group) ? group : [item];
     }
 }

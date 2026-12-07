@@ -6,27 +6,22 @@ using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
-/// Door randomizer tests on the real map. The checks here are written independently of the
-/// randomizer: layouts are checked against the vanilla map plus the door changes.
+/// Door randomizer tests on the real map. Layouts are checked against the vanilla map plus the
+/// door changes, and played through with the independent playthrough checker.
 /// </summary>
 [Collection(SeedTestCollection.Name)]
 public sealed class DoorRandomizerTests
 {
-    private const int SeedCount = 1000;
+    private const int SeedCount = 300;
 
     private static readonly Map RealMap = Map.LoadEmbedded();
     private static readonly DoorTable Table = DoorTable.LoadEmbedded();
-
-    /// <summary>
-    /// Segment starts with a typewriter reachable without requirements in vanilla: the train, the
-    /// facility (after the crash), Rebecca's side of the cable car split and the treatment plant.
-    /// </summary>
-    private static readonly string[] SaveSegmentStarts = ["tr07", "sh1e", "ch0c", "pl0f"];
+    private static readonly DoorPool Pool = new DoorRandomizer().GetPool(RealMap);
 
     private static RandomizerConfiguration Config(string json) =>
         TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson(json);
 
-    private static DoorRandomizerOptions Options(DoorMode mode) => new() { Enabled = true, Mode = mode };
+    private static DoorRandomizerOptions Options(double fraction) => new() { Enabled = true, RoomFraction = fraction };
 
     [Fact]
     public void Off_ByDefault()
@@ -46,7 +41,7 @@ public sealed class DoorRandomizerTests
         var items = new ItemRandomizer().Randomize(RealMap, config, Re0Generator.CreateRng(seed, "item"), keys.Placements);
         var enemies = new EnemyRandomizer().Randomize(EnemyTable.LoadEmbedded(), RealMap, config, Re0Generator.CreateRng(seed, "enemy"));
 
-        foreach (var generation in new[] { Re0Generator.Generate(RealMap, config, seed), Re0Generator.Generate(RealMap, Config("""{"doors/mode": "solo"}"""), seed) })
+        foreach (var generation in new[] { Re0Generator.Generate(RealMap, config, seed), Re0Generator.Generate(RealMap, Config("""{"doors/randomize": false, "doors/rooms": 1}"""), seed) })
         {
             Assert.Null(generation.DoorResult);
             Assert.Empty(generation.Doors);
@@ -58,189 +53,183 @@ public sealed class DoorRandomizerTests
         }
     }
 
+    /// <summary>
+    /// The door randomizer's data comes from the map's tags: the end room, the start rooms, the
+    /// rooms left out and the doors that are not randomized.
+    /// </summary>
     [Fact]
-    public void Pairs_AreSafe()
+    public void Pool_FollowsTheMapTags()
     {
-        var pairs = DoorRules.GetPairs(RealMap, Table, DoorMode.Coop);
-        Assert.NotEmpty(pairs);
-        foreach (var pair in pairs)
+        Assert.Equal("pl18", Pool.EndRoom);
+        Assert.Contains(Pool.Rooms, x => x.Key == "pl18");
+        Assert.NotEmpty(Pool.StartRooms);
+        var poolRooms = Pool.Rooms.Select(x => x.Key).ToHashSet();
+        foreach (var start in Pool.StartRooms)
         {
-            foreach (var (slot, other) in new[] { (pair.A, pair.B), (pair.B, pair.A) })
+            Assert.Contains(start, poolRooms);
+            Assert.True(RealMap.GetRoom(start)!.HasTag(MapTags.DoorStart));
+        }
+        foreach (var room in RealMap.Rooms.Values)
+        {
+            if (room.DoorRandoDisabled != null)
             {
-                var room = slot.Room;
-                Assert.Null(DoorRules.GetRoomExclusion(RealMap, room, DoorMode.Coop));
-                Assert.False(room.GameId.StartsWith("tr", StringComparison.Ordinal), $"{pair}: train door");
-                Assert.Equal(room.Key, room.GameId);
-                Assert.Single(RealMap.Rooms.Values, x => x.GameId == room.GameId);
-                Assert.Null(room.Character);
-                Assert.Null(room.Split);
+                Assert.DoesNotContain(room.Key, poolRooms);
+                Assert.Equal(room.DoorRandoDisabled, Pool.DisabledRooms[room.Key]);
+                Assert.False(room.HasTag(MapTags.DoorStart), $"{room.Key} is a start room but left out.");
+            }
 
-                // Both sides are plain doors between the two rooms.
-                Assert.Null(slot.Door.Kind);
-                Assert.Empty(slot.Door.Requires);
-                Assert.Equal(other.Room.Key, slot.Door.Target);
-
-                // The script door is a plain door opcode, examined by the player, to the other room.
-                Assert.Equal("door", slot.Script.Opcode);
-                Assert.Equal(DoorTableDoor.ExamineTrigger, slot.Script.TriggerType);
-                Assert.NotEqual(0, slot.Script.DoorModel);
-                Assert.Equal(other.Room.GameId, slot.Script.TargetRoom);
-                Assert.False(DoorRules.ExcludedDoors.ContainsKey((room.GameId, $"{slot.Script.TargetRoom}:{slot.Script.TargetEntry}")));
-
-                // A slot's entry is where the other side's door arrives, and is a real entry of the room.
-                Assert.Equal(other.Script.TargetEntry, slot.Entry);
-                Assert.InRange(slot.Entry, 0, Table.GetRoom(room.GameId)!.EntryCount - 1);
+            // Every room is either in the pool or left out with a reason.
+            Assert.True(poolRooms.Contains(room.Key) ^ Pool.DisabledRooms.ContainsKey(room.Key), room.Key);
+            foreach (var door in room.Doors.Where(x => x.Randomize == false))
+            {
+                Assert.False(string.IsNullOrWhiteSpace(door.Reason), $"{room.Key} door {door.Id}: no reason");
+                Assert.DoesNotContain(DoorRules.GetDoorKey(room.Key, door.Id!.Value), Pool.Slots.Keys);
             }
         }
 
-        // No two pairs share a door.
-        var slots = pairs.SelectMany(x => new[] { x.A, x.B }).Select(x => (x.Room.Key, x.DoorId)).ToArray();
-        Assert.Equal(slots.Length, slots.Distinct().Count());
+        // The train and the factory are left out, and so is the train's start.
+        Assert.All(RealMap.Rooms.Values.Where(x => x.GameId.StartsWith("tr", StringComparison.Ordinal) || x.GameId.StartsWith("bt", StringComparison.Ordinal)),
+            x => Assert.DoesNotContain(x.Key, poolRooms));
     }
 
     [Fact]
-    public void Pairs_SkipTimedRuns()
+    public void Slots_ArePlainTwoWayDoors()
     {
-        var pairs = DoorRules.GetPairs(RealMap, Table, DoorMode.Coop);
-        foreach (var (_, rooms) in DoorRules.ProtectedRoutes)
+        Assert.NotEmpty(Pool.Slots);
+        foreach (var slot in Pool.Slots.Values)
         {
-            for (var i = 0; i + 1 < rooms.Length; i++)
+            var room = slot.Room;
+            var other = RealMap.GetRoom(slot.Door.Target)!;
+            var back = other.Doors.Single(x => x.Target == room.Key);
+            Assert.Equal(room.Key, room.GameId);
+            Assert.Single(RealMap.Rooms.Values, x => x.GameId == room.GameId);
+            Assert.Null(room.Character);
+            Assert.Null(room.Split);
+            Assert.Null(room.DoorRandoDisabled);
+
+            // Both sides are plain doors between the two rooms.
+            Assert.Null(slot.Door.Kind);
+            Assert.Null(back.Kind);
+            Assert.NotEqual(false, slot.Door.Randomize);
+            Assert.NotEqual(false, back.Randomize);
+
+            // The script door is a plain door opcode, examined by the player, to the other room.
+            Assert.Equal("door", slot.Script.Opcode);
+            Assert.Equal(DoorTableDoor.ExamineTrigger, slot.Script.TriggerType);
+            Assert.NotEqual(0, slot.Script.DoorModel);
+            Assert.Equal(other.GameId, slot.Script.TargetRoom);
+
+            // A slot's entry is where the other side's door arrives, and is a real entry of the room.
+            var backScript = Table.GetDoor(other.GameId, back.Id)!;
+            Assert.Equal(backScript.TargetEntry, slot.Entry);
+            Assert.InRange(slot.Entry, 0, Table.GetRoom(room.GameId)!.EntryCount - 1);
+
+            // A side is free only without a lock of its own, and a requirement it has is the
+            // other side's lock.
+            if (slot.IsFree)
             {
-                // The route is a path of doors in vanilla, and none of them is shuffled.
-                Assert.Contains(RealMap.GetRoom(rooms[i])!.Doors, x => x.Target == rooms[i + 1]);
-                Assert.DoesNotContain(pairs, x => (x.A.Room.Key, x.B.Room.Key) == (rooms[i], rooms[i + 1]) || (x.A.Room.Key, x.B.Room.Key) == (rooms[i + 1], rooms[i]));
+                Assert.False(slot.Script.IsLocked, slot.ToString());
+                Assert.True(slot.Door.Requires.Length == 0 || backScript.IsLocked, slot.ToString());
             }
         }
     }
 
-    [Fact]
-    public void Pairs_SoloIsSubsetWithoutBillyOrCoopRooms()
-    {
-        var coop = DoorRules.GetPairs(RealMap, Table, DoorMode.Coop).Select(x => x.ToString()).ToHashSet();
-        var solo = DoorRules.GetPairs(RealMap, Table, DoorMode.Solo);
-        Assert.NotEmpty(solo);
-        Assert.True(solo.Length < coop.Count);
-        var coopRooms = GetCoopRooms();
-        foreach (var pair in solo)
-        {
-            Assert.Contains(pair.ToString(), coop);
-            Assert.DoesNotContain(pair.A.Room.Key, coopRooms);
-            Assert.DoesNotContain(pair.B.Room.Key, coopRooms);
-        }
-    }
-
-    [Fact]
-    public void Segments_MatchTheStory()
-    {
-        var segments = DoorRandomizer.GetSegments(RealMap);
-        Assert.Equal(RealMap.Rooms.Count, segments.Sum(x => x.Rooms.Length));
-        var withSave = segments.Where(x => x.Start != null && DoorRandomizer.HasAccessibleSave(RealMap, x.Start)).Select(x => x.Start).Order().ToArray();
-        Assert.Equal(SaveSegmentStarts.Order(), withSave);
-        foreach (var start in SaveSegmentStarts)
-            Assert.True(HasAccessibleSave(RealMap, start, null), start);
-    }
-
+    /// <summary>
+    /// Every layout is complete as it is built: the key randomizer routes the first layout of
+    /// every seed (no layout is generated and thrown away), and the playthrough checker completes it.
+    /// </summary>
     [Theory]
-    [InlineData(DoorMode.Coop)]
-    [InlineData(DoorMode.Solo)]
-    public void Seeds1000_AllCompletable(DoorMode mode)
+    [InlineData(0.0)]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    public void Seeds_AllCompletable(double fraction)
     {
-        var slots = GetSlotEntries(mode);
-        var changed = 0;
         SeedParallel.For(SeedCount, seed =>
         {
-            var (doors, keys) = Re0Generator.RandomizeDoorsAndKeys(RealMap, Options(mode), seed);
-            if (!doors.Changes.IsEmpty)
-                Interlocked.Increment(ref changed);
-            var targets = CheckChanges(doors.Changes, slots, seed);
-
-            var (completed, log) = PlaythroughChecker.Run(RealMap, keys.Placements, doorTargets: targets);
-            Assert.True(completed, $"Seed {seed} ({mode}) can not be completed:\n{string.Join("\n", doors.Changes)}\n{string.Join("\n", log)}");
-        });
-        Assert.True(changed > SeedCount * 9 / 10, $"Only {changed} of {SeedCount} seeds changed any door.");
-    }
-
-    [Theory]
-    [InlineData(DoorMode.Coop)]
-    [InlineData(DoorMode.Solo)]
-    public void Seeds_TypewriterReachableFromEachSegmentStart(DoorMode mode)
-    {
-        SeedParallel.For(300, seed =>
-        {
-            var doors = new DoorRandomizer().Randomize(RealMap, Options(mode), new Rng(seed));
-            var targets = ToTargets(doors.Changes);
-            foreach (var start in SaveSegmentStarts)
-                Assert.True(HasAccessibleSave(RealMap, start, targets), $"Seed {seed} ({mode}): no typewriter reachable from {start} without keys.");
+            var doors = new DoorRandomizer().Randomize(RealMap, Options(fraction), Re0Generator.CreateRng(seed, "door"));
+            var keys = new KeyRandomizer().Randomize(doors.Map, Re0Generator.CreateRng(seed, "key"));
+            CheckLayout(doors, seed);
+            var (completed, log) = PlaythroughChecker.Run(doors.Map, keys.Placements);
+            Assert.True(completed, $"Seed {seed} ({fraction}) can not be completed:\n{string.Join("\n", doors.Changes)}\n{string.Join("\n", log)}");
         });
     }
 
     [Fact]
-    public void Solo_NeverUsesBillyOrCoopRooms()
+    public void Randomize_IsDeterministic()
     {
-        var coopRooms = GetCoopRooms();
-        SeedParallel.For(300, seed =>
+        for (var seed = 0; seed < 20; seed++)
         {
-            var doors = new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Solo), new Rng(seed));
-            foreach (var change in doors.Changes)
-            {
-                Assert.DoesNotContain(change.Room, coopRooms);
-                Assert.DoesNotContain(change.NewTarget, coopRooms);
-                Assert.DoesNotContain(change.OldTarget, coopRooms);
-            }
-        });
-    }
-
-    [Fact]
-    public void Coop_UsesMoreRoomsThanSolo()
-    {
-        var coopRooms = GetCoopRooms();
-        var used = Enumerable.Range(0, 50)
-            .SelectMany(seed => new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Coop), new Rng(seed)).Changes)
-            .Select(x => x.Room)
-            .ToHashSet();
-        Assert.Contains(used, coopRooms.Contains);
+            var a = new DoorRandomizer().Randomize(RealMap, Options(0.5), new Rng(seed));
+            var b = new DoorRandomizer().Randomize(RealMap, Options(0.5), new Rng(seed));
+            Assert.Equal(a.Start, b.Start);
+            Assert.Equal(a.Rooms.ToArray(), b.Rooms.ToArray());
+            Assert.Equal(a.Changes.ToArray(), b.Changes.ToArray());
+            Assert.Equal(a.Connections.ToArray(), b.Connections.ToArray());
+            Assert.Equal(a.Map.ToJson(), b.Map.ToJson());
+        }
     }
 
     [Fact]
     public void Layouts_Vary()
     {
-        var layouts = Enumerable.Range(0, 20)
-            .Select(seed => string.Join(",", new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Coop), new Rng(seed)).Changes))
-            .Distinct()
-            .Count();
-        Assert.True(layouts > 15, $"Only {layouts} distinct layouts in 20 seeds");
+        var results = Enumerable.Range(0, 20).Select(seed => new DoorRandomizer().Randomize(RealMap, Options(0.5), new Rng(seed))).ToArray();
+        Assert.True(results.Select(x => string.Join(",", x.Changes)).Distinct().Count() == 20, "Two seeds have the same layout.");
+        Assert.True(results.Select(x => x.Start.Room).Distinct().Count() > 5, "The start room hardly varies.");
+        Assert.All(results, x => Assert.NotEmpty(x.Changes.Where(c => !c.IsSealed)));
     }
 
     [Fact]
-    public void RoomFraction_Zero_ChangesNothing()
+    public void RoomFraction_ScalesTheRoomCount()
     {
-        var doors = new DoorRandomizer().Randomize(RealMap, new DoorRandomizerOptions { Enabled = true, RoomFraction = 0 }, new Rng(1));
-        Assert.Empty(doors.Changes);
+        double Average(double fraction) => Enumerable.Range(0, 50)
+            .Average(seed => new DoorRandomizer().Randomize(RealMap, Options(fraction), new Rng(seed)).Rooms.Length);
+        var small = Average(0);
+        var medium = Average(0.5);
+        var large = Average(1);
+        Assert.True(small < medium && medium < large, $"{small} {medium} {large}");
+
+        // Even the smallest seed has a start, hubs and the end.
+        Assert.All(Enumerable.Range(0, 50), seed =>
+            Assert.True(new DoorRandomizer().Randomize(RealMap, Options(0), new Rng(seed)).Rooms.Length >= DoorRandomizer.HubCount + 2));
     }
 
     [Fact]
     public void Generate_Enabled_IsDeterministicAndLogged()
     {
-        var config = Config("""{"doors/randomize": true}""");
+        var config = Config("""{"doors/randomize": true, "doors/rooms": 0.5}""");
         var a = Re0Generator.Generate(RealMap, config, 99);
         var b = Re0Generator.Generate(RealMap, config, 99);
         Assert.NotEmpty(a.Doors);
         Assert.Equal(a.Doors.ToArray(), b.Doors.ToArray());
         Assert.Equal(a.Placements.ToArray(), b.Placements.ToArray());
+        Assert.Equal(a.Enemies.ToArray(), b.Enemies.ToArray());
+        Assert.Equal(a.SpoilerLog, b.SpoilerLog);
         Assert.NotSame(RealMap, a.Map);
 
         // The vanilla map is not changed.
         Assert.Equal(Map.LoadEmbedded().ToJson(), RealMap.ToJson());
 
+        // Keys and items are only placed in rooms of the seed.
+        Assert.All(a.Placements, x => Assert.Contains(x.Location.Split('/')[0], a.DoorResult!.Rooms));
+
         var log = a.SpoilerLog;
         var doorSection = log[log.IndexOf("Doors", StringComparison.Ordinal)..log.IndexOf("Key Items", StringComparison.Ordinal)];
+        Assert.Contains($"Start: {a.DoorResult!.Start.Room}", doorSection);
         foreach (var change in a.Doors)
             Assert.Contains($"door {change.DoorId} (was ", doorSection);
         Assert.Equal(a.Doors.Length, doorSection.Split('\n').Count(x => x.TrimStart().StartsWith("door ", StringComparison.Ordinal)));
 
         var html = SpoilerLogHtml.Create(RealMap, 99, a, "test");
         Assert.Contains("<h2>Doors</h2>", html);
+        Assert.Contains("sealed", html);
         Assert.DoesNotContain("<h2>Doors</h2>", SpoilerLogHtml.Create(RealMap, 99, Re0Generator.Generate(RealMap, TestMaps.DefaultConfig(RealMap), 99), "test"));
+    }
+
+    [Fact]
+    public void StartFile_NamesTheStartRoom()
+    {
+        var text = System.Text.Encoding.ASCII.GetString(Re0Randomizer.CreateStartFile(new DoorStart("sh16", 0)));
+        Assert.Contains("start=sh16:0\n", text);
     }
 
     [Fact]
@@ -266,107 +255,114 @@ public sealed class DoorRandomizerTests
     {
         var config = TestMaps.DefaultConfig(RealMap);
         Assert.False(config.GetValueOrDefault(DoorRandomizerOptions.RandomizeKey, true));
-        Assert.Equal("coop", config.GetValueOrDefault(DoorRandomizerOptions.ModeKey, ""));
-        Assert.Equal(DoorMode.Solo, DoorRandomizerOptions.FromConfiguration(Config("""{"doors/randomize": true, "doors/mode": "solo"}""")).Mode);
+        Assert.Equal(1.0, config.GetValueOrDefault(DoorRandomizerOptions.RoomsKey, -1.0));
+        var options = DoorRandomizerOptions.FromConfiguration(Config("""{"doors/randomize": true, "doors/rooms": 0.25}"""));
+        Assert.True(options.Enabled);
+        Assert.Equal(0.25, options.RoomFraction);
     }
 
     /// <summary>
-    /// Rooms that solo mode must leave alone: rooms with an action for Billy or for both characters,
-    /// split rooms, single-character rooms and the rooms where a character joins.
+    /// Checks a layout against the vanilla map: the seed's map is the vanilla map of the seed's
+    /// rooms with the changed doors retargeted or removed (sealed), every connection is two-way, every
+    /// randomizable door of the seed is connected or sealed, and the end can be reached from the
+    /// start through the doors (without requirements: the playthrough checker does the keys).
     /// </summary>
-    private static HashSet<string> GetCoopRooms()
+    private static void CheckLayout(DoorRandomizerResult doors, int seed)
     {
-        var result = new HashSet<string>();
-        foreach (var room in RealMap.Rooms.Values)
+        var map = doors.Map;
+        var rooms = doors.Rooms.ToHashSet();
+        Assert.Equal(rooms.Order(StringComparer.Ordinal), map.Rooms.Keys.Order(StringComparer.Ordinal));
+        Assert.Contains(Pool.EndRoom, rooms);
+        Assert.Contains(doors.Start.Room, Pool.StartRooms);
+        Assert.Equal(doors.Start.Room, map.BeginRoom!.Key);
+        Assert.Equal(Pool.EndRoom, map.EndRoom!.Key);
+        Assert.All(rooms, x => Assert.Contains(Pool.Rooms, r => r.Key == x));
+
+        var changes = doors.Changes.ToDictionary(x => (x.Room, x.DoorId));
+        foreach (var room in map.Rooms.Values)
         {
-            var requirements = room.AllEdges.SelectMany(x => x.Requires).ToArray();
-            if (room.Character != null || room.Split != null ||
-                requirements.Contains("character(billy)") ||
-                requirements.Any(x => x.StartsWith("together(", StringComparison.Ordinal)) ||
-                RealMap.Characters.Values.Any(x => x.Join == room.Key) ||
-                RealMap.Splits.Values.Any(x => x.From == room.Key))
+            var vanilla = RealMap.GetRoom(room.Key)!;
+            foreach (var vanillaDoor in vanilla.Doors)
             {
-                result.Add(room.Key);
+                var door = room.Doors.SingleOrDefault(x => x.Id == vanillaDoor.Id && x.Id != null)
+                    ?? room.Doors.SingleOrDefault(x => x.Id == null && x.Target == vanillaDoor.Target);
+                var isSlot = vanillaDoor.Id is int id && Pool.Slots.ContainsKey(DoorRules.GetDoorKey(room.Key, id));
+                if (vanillaDoor.Id is int doorId && changes.TryGetValue((room.Key, doorId), out var change))
+                {
+                    Assert.True(isSlot, $"Seed {seed}: {change} is not a randomizable door.");
+                    var script = Table.GetDoor(room.GameId, doorId)!;
+                    Assert.Equal(script.TargetRoomId, change.OldTargetRoomId);
+                    Assert.Equal(script.TargetEntry, change.OldTargetEntry);
+                    Assert.Equal(script.Offsets.ToArray(), change.Offsets.ToArray());
+                    if (change.IsSealed)
+                    {
+                        Assert.Null(door);
+                        continue;
+                    }
+                    Assert.True(Pool.Slots[DoorRules.GetDoorKey(room.Key, doorId)].IsFree, $"Seed {seed}: {change} is not free.");
+                    Assert.Equal(change.NewTarget, door!.Target);
+                    Assert.Equal(RoomIds.GetIndex(map.GetRoom(change.NewTarget!)!.GameId), change.NewTargetRoomId);
+                    Assert.Empty(door.Requires);
+                }
+                else if (isSlot && rooms.Contains(vanillaDoor.Target))
+                {
+                    // A randomizable door that is not in the changes was connected to its vanilla
+                    // other side.
+                    Assert.True(Pool.Slots[DoorRules.GetDoorKey(room.Key, vanillaDoor.Id!.Value)].IsFree, $"Seed {seed}: {room.Key} door {vanillaDoor.Id} kept a locked vanilla door.");
+                    Assert.Equal(vanillaDoor.Target, door!.Target);
+                }
+                else if (!isSlot && rooms.Contains(vanillaDoor.Target))
+                {
+                    // Doors that are not randomized stay as they are.
+                    Assert.NotNull(door);
+                    Assert.Equal(vanillaDoor.Target, door.Target);
+                    Assert.Equal(vanillaDoor.Kind, door.Kind);
+                }
+                else
+                {
+                    // A door to a room that is not in the seed is gone.
+                    Assert.True(door == null || rooms.Contains(door.Target), $"Seed {seed}: {room.Key} door {vanillaDoor.Id} leads out of the seed.");
+                }
+            }
+
+            // Every door leads to a room of the seed.
+            Assert.All(room.Doors, x => Assert.Contains(x.Target, rooms));
+        }
+
+        // Every randomizable door of the seed is connected (two-way) or sealed.
+        var connected = new Dictionary<string, string>();
+        foreach (var (a, b) in doors.Connections)
+        {
+            connected.Add(a, b);
+            connected.Add(b, a);
+        }
+        foreach (var slot in Pool.Slots.Values.Where(x => rooms.Contains(x.Room.Key)))
+        {
+            var isSealed = changes.TryGetValue((slot.Room.Key, slot.DoorId), out var change) && change.IsSealed;
+            Assert.True(connected.ContainsKey(slot.Key) ^ isSealed, $"Seed {seed}: {slot} is neither connected nor sealed.");
+            if (!isSealed)
+            {
+                // The door on the other side leads back, and each side arrives next to the other.
+                var other = Pool.Slots[connected[slot.Key]];
+                Assert.Equal(slot.Key, connected[other.Key]);
+                var door = map.GetRoom(slot.Room.Key)!.Doors.Single(x => x.Id == slot.DoorId);
+                Assert.Equal(other.Room.Key, door.Target);
+                var newEntry = change?.NewTargetEntry ?? slot.Script.TargetEntry;
+                Assert.Equal(other.Entry, newEntry);
             }
         }
-        return result;
-    }
 
-    /// <summary>
-    /// Gets the entry next to each shuffled door, from the vanilla door table: the entry the door on
-    /// the other side of the vanilla pair leads to.
-    /// </summary>
-    private static Dictionary<(string Room, int DoorId), int> GetSlotEntries(DoorMode mode)
-    {
-        var result = new Dictionary<(string, int), int>();
-        foreach (var pair in DoorRules.GetPairs(RealMap, Table, mode))
-        {
-            var a = Table.GetDoor(pair.A.Room.GameId, pair.A.Door.Id)!;
-            var b = Table.GetDoor(pair.B.Room.GameId, pair.B.Door.Id)!;
-            result[(pair.A.Room.Key, a.Id)] = b.TargetEntry;
-            result[(pair.B.Room.Key, b.Id)] = a.TargetEntry;
-        }
-        return result;
-    }
-
-    /// <summary>
-    /// Checks that changes only touch shuffled doors, stay consistent with the script operands and
-    /// are two-way (the door on the other side leads back to the door's own entry).
-    /// </summary>
-    private static Dictionary<(string Room, int DoorId), string> CheckChanges(IEnumerable<DoorChange> changes, Dictionary<(string Room, int DoorId), int> slots, int seed)
-    {
-        var targets = ToTargets(changes);
-        var byDoor = changes.ToDictionary(x => (x.Room, x.DoorId));
-        foreach (var change in changes)
-        {
-            Assert.True(slots.ContainsKey((change.Room, change.DoorId)), $"Seed {seed}: {change} is not a shuffled door.");
-            var vanilla = Table.GetDoor(change.Room, change.DoorId)!;
-            Assert.Equal(vanilla.TargetRoomId, change.OldTargetRoomId);
-            Assert.Equal(vanilla.TargetEntry, change.OldTargetEntry);
-            Assert.Equal(vanilla.Offsets.ToArray(), change.Offsets.ToArray());
-            Assert.Equal(RoomIds.GetIndex(RealMap.GetRoom(change.NewTarget)!.GameId), change.NewTargetRoomId);
-            Assert.NotEqual(change.Room, change.NewTarget);
-
-            // The door in the new room that arrives at this change's entry leads back here.
-            var back = slots.Where(x => x.Key.Room == change.NewTarget && x.Value == change.NewTargetEntry).Select(x => x.Key).ToArray();
-            Assert.True(back.Length == 1, $"Seed {seed}: {change} arrives at an entry that is not next to a shuffled door.");
-            var backTarget = byDoor.TryGetValue(back[0], out var backChange) ? backChange.NewTarget : RealMap.GetRoom(back[0].Room)!.Doors.Single(x => x.Id == back[0].DoorId).Target;
-            var backEntry = backChange?.NewTargetEntry ?? Table.GetDoor(back[0].Room, back[0].DoorId)!.TargetEntry;
-            Assert.Equal(change.Room, backTarget);
-            Assert.Equal(slots[(change.Room, change.DoorId)], backEntry);
-        }
-        return targets;
-    }
-
-    private static Dictionary<(string Room, int DoorId), string> ToTargets(IEnumerable<DoorChange> changes) =>
-        changes.ToDictionary(x => (x.Room, x.DoorId), x => x.NewTarget);
-
-    /// <summary>
-    /// Whether a room tagged <c>save</c> can be reached from <paramref name="start"/> through doors with
-    /// no requirement, using the given door targets.
-    /// </summary>
-    private static bool HasAccessibleSave(Map map, string start, IReadOnlyDictionary<(string Room, int DoorId), string>? targets)
-    {
-        string Target(MapRoom room, MapDoor door) =>
-            door.Id is int id && targets != null && targets.TryGetValue((room.Key, id), out var t) ? t : door.Target;
-
-        var visited = new HashSet<string>();
-        var queue = new Queue<string>([start]);
+        // The end can be reached from the start through the doors.
+        var reached = new HashSet<string>();
+        var queue = new Queue<string>([doors.Start.Room]);
         while (queue.TryDequeue(out var key))
         {
-            if (!visited.Add(key))
+            if (!reached.Add(key))
                 continue;
-            var room = map.GetRoom(key)!;
-            if (room.Tags.Contains("save"))
-                return true;
-            foreach (var door in room.Doors.Where(x => x.Requires.Length == 0 && x.Kind is null or "oneway" or "unlock" or "unblock"))
-                queue.Enqueue(Target(room, door));
-            foreach (var other in map.Rooms.Values)
-            {
-                if (other.Doors.Any(x => x.Kind == null && x.Requires.Length == 0 && Target(other, x) == key))
-                    queue.Enqueue(other.Key);
-            }
+            foreach (var door in map.GetRoom(key)!.Doors.Where(x => x.Kind is not (DoorKinds.Blocked or DoorKinds.Locked)))
+                queue.Enqueue(door.Target);
         }
-        return false;
+        Assert.True(reached.Contains(Pool.EndRoom), $"Seed {seed}: the end can not be reached from {doors.Start.Room}.");
+        Assert.True(reached.SetEquals(rooms), $"Seed {seed}: rooms not reachable: {string.Join(", ", rooms.Except(reached))}");
     }
 }

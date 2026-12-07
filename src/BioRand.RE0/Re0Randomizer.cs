@@ -20,6 +20,11 @@ public sealed class Re0Randomizer
     public const string TesterTag = "re0:tester";
     public const string LogFileName = "biorand/log.txt";
 
+    /// <summary>
+    /// Where a new game starts (door randomizer only). The loader reads it; see the Loader wiki page.
+    /// </summary>
+    public const string StartFileName = "biorand/start.ini";
+
     private RandomizerConfigurationDefinition? _configurationDefinition;
     private Map? _map;
 
@@ -65,6 +70,8 @@ public sealed class Re0Randomizer
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
         mod.DoorChanges.AddRange(generation.Doors);
+        if (generation.DoorResult is { } doors)
+            mod.AddFile(StartFileName, CreateStartFile(doors.Start));
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -107,6 +114,13 @@ public sealed class Re0Randomizer
                 "which are missing from the game directory. Turn off door randomization or add them.");
         }
     }
+
+    /// <summary>
+    /// <c>start=&lt;room&gt;:&lt;entry&gt;</c>: on a new game the loader brings Billy into the party and
+    /// warps to this room.
+    /// </summary>
+    internal static byte[] CreateStartFile(DoorStart start) =>
+        Encoding.ASCII.GetBytes($"# BioRand: where a new game starts (door randomizer)\nstart={start.Room}:{start.Entry}\n");
 
     public static string GetModFileName(int seed) => $"biorand-re0-{seed}.zip";
 

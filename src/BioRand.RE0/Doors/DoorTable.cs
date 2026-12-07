@@ -42,7 +42,9 @@ public sealed class DoorTable
                     d["doorModel"]!.GetValue<int>(),
                     d["doorDir"]!.GetValue<int>(),
                     d["triggerType"]?.GetValue<int>(),
-                    d["camera"]?.GetValue<int>()))
+                    d["camera"]?.GetValue<int>(),
+                    d["triggerZone"]?.GetValue<int>(),
+                    d["kind"]?.GetValue<string>() == "locked" || d["lockFlag"] != null))
                 .ToImmutableArray();
             rooms[code] = new DoorTableRoom(
                 code,
@@ -100,6 +102,12 @@ public sealed record DoorTableRoom(string Code, int Index, ImmutableArray<string
 /// <param name="Opcode"><c>door</c>, <c>door_camera</c> or <c>door_no_fade_out</c>.</param>
 /// <param name="TriggerType">Condition type of the trigger that runs the door (31 is a door the player examines).</param>
 /// <param name="Camera">Camera cut of a <c>door_camera</c>.</param>
+/// <param name="TriggerZone">Zone (trigger <c>param1</c>) of the trigger that runs the door.</param>
+/// <param name="IsLocked">
+/// The door's own trigger checks a story flag or a key before the door (the draft's <c>locked</c>
+/// kind or <c>lockFlag</c>, extracted from the scripts), so the lock stays with this side of the
+/// door when it is retargeted. The door randomizer seals such a door rather than connect it.
+/// </param>
 public sealed record DoorTableDoor(
     string Room,
     int Id,
@@ -110,7 +118,9 @@ public sealed record DoorTableDoor(
     int DoorModel,
     int DoorDirection,
     int? TriggerType,
-    int? Camera)
+    int? Camera,
+    int? TriggerZone = null,
+    bool IsLocked = false)
 {
     public const int ExamineTrigger = 31;
 

@@ -43,8 +43,11 @@ public static class SpoilerLogHtml
         // Doors (only with door randomization on)
         if (generation.DoorResult is DoorRandomizerResult doors)
         {
+            sb.AppendLine("<h2>Rooms</h2>");
+            sb.AppendLine($"<p>Start: {E(GetRoomLabel(map, doors.Start.Room))}, entry {doors.Start.Entry}. {doors.Rooms.Length} rooms: {E(string.Join(", ", doors.Rooms))}.</p>");
+
             sb.AppendLine("<h2>Doors</h2>");
-            sb.AppendLine("<p class=\"meta\">Doors that lead somewhere new. Every other door is vanilla.</p>");
+            sb.AppendLine("<p class=\"meta\">Doors that lead somewhere new, and sealed doors (\"It is locked.\"). Every other door is vanilla.</p>");
             if (doors.Changes.IsEmpty)
             {
                 sb.AppendLine("<p class=\"empty\">No door changes.</p>");
@@ -54,7 +57,7 @@ public static class SpoilerLogHtml
                 sb.AppendLine("<table><thead><tr><th>Room</th><th class=\"n\">Door</th><th>Vanilla target</th><th>Now leads to</th></tr></thead><tbody>");
                 foreach (var change in doors.Changes)
                 {
-                    sb.AppendLine($"<tr><td>{E(GetRoomLabel(map, change.Room))}</td><td class=\"n\">{change.DoorId}</td><td>{E(GetRoomLabel(map, change.OldTarget))}</td><td>{E(GetRoomLabel(map, change.NewTarget))}, entry {change.NewTargetEntry}</td></tr>");
+                    sb.AppendLine($"<tr><td>{E(GetRoomLabel(map, change.Room))}</td><td class=\"n\">{change.DoorId}</td><td>{E(GetRoomLabel(map, change.OldTarget))}</td><td>{(change.NewTarget is string target ? $"{E(GetRoomLabel(map, target))}, entry {change.NewTargetEntry}" : "<span class=\"empty\">sealed</span>")}</td></tr>");
                 }
                 sb.AppendLine("</tbody></table>");
             }
@@ -91,7 +94,8 @@ public static class SpoilerLogHtml
         var byLocation = generation.Placements.ToDictionary(x => x.Location, StringComparer.Ordinal);
         foreach (var room in map.Rooms.Values)
         {
-            if (room.Items.Length == 0)
+            // Rooms left out of the seed by the door randomizer keep their vanilla items.
+            if (room.Items.Length == 0 || generation.Map.GetRoom(room.Key) == null)
                 continue;
             sb.AppendLine($"<tr class=\"room\"><th colspan=\"5\">{E(room.Label + GetSideSuffix(map, room))}</th></tr>");
             foreach (var location in room.Items.OrderBy(x => x.Id))

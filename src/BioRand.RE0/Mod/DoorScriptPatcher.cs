@@ -20,13 +20,24 @@ public static class DoorScriptPatcher
     public static string GetSceneArcPath(string name) => $"{SceneArcDirectory}/{name}.arc";
 
     /// <summary>
-    /// Changes the target room and entry of every opcode of the given doors. The opcodes are found by
-    /// their offsets in the vanilla script, all before anything is patched (converting a
-    /// <c>door_camera</c> to a <c>door</c> moves every later instruction), and each must still lead
-    /// to the door's vanilla target. Only the target operands change, except that a
-    /// <c>door_camera</c> becomes a plain <c>door</c>: its camera cut belongs to its vanilla target
-    /// room, which the new room may not have.
+    /// Common message (<c>message_commonmsg</c>) "It is locked.", shown by a sealed door.
     /// </summary>
+    public const byte LockedMessage = 14;
+
+    /// <summary>
+    /// Changes the target room and entry of every opcode of the given doors, and seals the sealed
+    /// ones. The opcodes are found by their offsets in the vanilla script, all before anything is
+    /// patched (converting a <c>door_camera</c> to a <c>door</c> moves every later instruction), and
+    /// each must still lead to the door's vanilla target. Only the target operands change, except
+    /// that a <c>door_camera</c> becomes a plain <c>door</c>: its camera cut belongs to its vanilla
+    /// target room, which the new room may not have.
+    /// </summary>
+    /// <remarks>
+    /// A sealed door keeps its opcode, but the trigger that runs it (the door the player examines) is
+    /// pointed at a block added at the end of the script, <c>mes_common 14, 0; exit</c>: the common
+    /// "It is locked." message. Nothing else in the trigger runs (key checks, flags). Instructions
+    /// are only added at the end, so every other offset stays the same.
+    /// </remarks>
     public static EventScriptFile Patch(EventScriptFile script, IEnumerable<DoorChange> changes)
     {
         var builder = script.ToBuilder();
@@ -45,10 +56,42 @@ public static class DoorScriptPatcher
             }
         }
 
+        // The triggers of sealed doors, before any trigger or door is changed.
+        var sealedTriggers = new List<EventScriptBuilderTrigger>();
+        foreach (var group in resolved.Where(x => x.Change.IsSealed).GroupBy(x => x.Change))
+        {
+            var doors = group.Select(x => x.Instruction).ToHashSet();
+            var triggers = Enumerable.Range(0, builder.Triggers.Count)
+                .Where(t => builder.FindDoorsReachableFromTrigger(t).Any(doors.Contains))
+                .ToArray();
+            if (triggers.Length == 0)
+                throw new InvalidOperationException($"{group.Key.Room}: no trigger runs door {group.Key.DoorId}.");
+            foreach (var t in triggers)
+            {
+                var trigger = builder.Triggers[t];
+                if (trigger.ConditionType != DoorTableDoor.ExamineTrigger)
+                    throw new InvalidOperationException($"{group.Key.Room}: door {group.Key.DoorId} is run by trigger {t}, which is not a door the player examines.");
+                if (!builder.FindDoorsReachableFromTrigger(t).All(doors.Contains))
+                    throw new InvalidOperationException($"{group.Key.Room}: trigger {t} of door {group.Key.DoorId} also runs another door.");
+                sealedTriggers.Add(trigger);
+            }
+        }
+
         foreach (var (instruction, change) in resolved)
         {
+            if (change.IsSealed)
+                continue;
             var newTarget = new EventScriptDoorTarget((ushort)change.NewTargetRoomId, (byte)change.NewTargetEntry);
             builder.PatchDoor(instruction, newTarget, clearCameraCut: instruction.Opcode == EventScriptOpcode.door_camera);
+        }
+
+        if (sealedTriggers.Count != 0)
+        {
+            var message = EventScriptBuilderInstruction.Create(EventScriptOpcode.mes_common, LockedMessage, (byte)0);
+            builder.Instructions.Add(message);
+            builder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.exit));
+            foreach (var trigger in sealedTriggers)
+                trigger.Target = message;
         }
         return builder.ToEventScriptFile();
     }
@@ -58,7 +101,7 @@ public static class DoorScriptPatcher
     /// </summary>
     public static IReadOnlyList<string> GetSceneArcs(IEnumerable<DoorChange> changes, DoorTable table) =>
         [.. changes
-            .Select(x => x.Room)
+            .Select(x => x.ScriptRoom)
             .Distinct()
             .SelectMany(x => (table.GetRoom(x) ?? throw new InvalidOperationException($"Unknown room {x}.")).SceneArcs)
             .Order(StringComparer.Ordinal)];
@@ -82,7 +125,7 @@ public static class DoorScriptPatcher
         }
 
         var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var room in changeList.GroupBy(x => x.Room).OrderBy(x => x.Key, StringComparer.Ordinal))
+        foreach (var room in changeList.GroupBy(x => x.ScriptRoom).OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             var tableRoom = table.GetRoom(room.Key)!;
             var baseArc = ReadSceneArc(gamePath, tableRoom.Code);

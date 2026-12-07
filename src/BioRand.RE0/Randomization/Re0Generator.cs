@@ -66,6 +66,7 @@ public static class Re0Generator
     {
         DoorRandomizerResult? doors = null;
         KeyRandomizerResult keys;
+        var vanillaMap = map;
         var doorOptions = DoorRandomizerOptions.FromConfiguration(config);
         if (doorOptions.Enabled)
         {
@@ -78,19 +79,19 @@ public static class Re0Generator
         }
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
         var enemies = new EnemyRandomizer().Randomize(enemyTable ?? EnemyTable.LoadEmbedded(), map, config, CreateRng(seed, "enemy"));
-        var log = CreateSpoilerLog(map, seed, keys, items, enemies, doors);
+        var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, doors);
         return new Re0Generation(map, keys, items, enemies, log, doors);
     }
 
     /// <summary>
-    /// Shuffles the doors, then places the keys on the new graph. A layout the route finder can not
-    /// solve is replaced by the next one.
+    /// Builds a door layout, then places the keys on its map. A layout the key randomizer can not
+    /// route is replaced by the next one.
     /// </summary>
     internal static (DoorRandomizerResult Doors, KeyRandomizerResult Keys) RandomizeDoorsAndKeys(Map map, DoorRandomizerOptions options, int seed)
     {
         var doorRng = CreateRng(seed, "door");
         var randomizer = new DoorRandomizer();
-        RandomizerUserException? lastError = null;
+        Exception? lastError = null;
         for (var i = 0; i < MaxDoorLayouts; i++)
         {
             var doors = randomizer.Randomize(map, options, doorRng);
@@ -99,7 +100,7 @@ public static class Re0Generator
                 var keys = new KeyRandomizer().Randomize(doors.Map, CreateRng(seed, "key"));
                 return (doors, keys);
             }
-            catch (RandomizerUserException ex)
+            catch (Exception ex) when (ex is RandomizerUserException or MapException)
             {
                 lastError = ex;
             }
@@ -123,7 +124,7 @@ public static class Re0Generator
         return new Rng(seed ^ (int)hash);
     }
 
-    private static string CreateSpoilerLog(Map map, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items, ImmutableArray<EnemyEdit> enemies, DoorRandomizerResult? doors)
+    private static string CreateSpoilerLog(Map map, Map vanillaMap, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items, ImmutableArray<EnemyEdit> enemies, DoorRandomizerResult? doors)
     {
         var logger = new RandomizerLogger();
         logger.LogLine($"BioRand RE0, seed {seed}");
@@ -132,13 +133,13 @@ public static class Re0Generator
         if (doors != null)
         {
             logger.LogHeader("Doors");
-            if (doors.Changes.IsEmpty)
-                logger.LogLine("(none)");
+            logger.LogLine($"Start: {GetRoomLabel(vanillaMap, doors.Start.Room)}, entry {doors.Start.Entry}");
+            logger.LogLine($"Rooms: {string.Join(", ", doors.Rooms)}");
             foreach (var room in doors.Changes.GroupBy(x => x.Room))
             {
-                logger.Push(GetRoomLabel(map, room.Key));
+                logger.Push(GetRoomLabel(vanillaMap, room.Key));
                 foreach (var change in room)
-                    logger.LogLine(DescribeDoor(map, change));
+                    logger.LogLine(DescribeDoor(vanillaMap, change));
                 logger.Pop();
             }
         }
@@ -188,8 +189,9 @@ public static class Re0Generator
     /// <summary>
     /// E.g. "door 2 (was sh04 (1F East Corridor)) -> sh13 (2F Trophy Room), entry 0".
     /// </summary>
-    internal static string DescribeDoor(Map map, DoorChange change) =>
-        $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> {GetRoomLabel(map, change.NewTarget)}, entry {change.NewTargetEntry}";
+    internal static string DescribeDoor(Map map, DoorChange change) => change.NewTarget is string target
+        ? $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> {GetRoomLabel(map, target)}, entry {change.NewTargetEntry}"
+        : $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> sealed";
 
     private static string DescribeEnemy(EnemyEdit edit)
     {

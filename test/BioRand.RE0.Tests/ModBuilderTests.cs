@@ -329,12 +329,12 @@ public class ModBuilderTests
     }
 
     [Theory]
-    [InlineData(35825, "coop")]
-    [InlineData(7, "solo")]
-    public void SpoilerJson_DoorsMatchDoorChanges(int seed, string mode)
+    [InlineData(35825, 0.0)]
+    [InlineData(7, 1.0)]
+    public void SpoilerJson_DoorsMatchDoorChanges(int seed, double rooms)
     {
         var map = Mapping.Map.LoadEmbedded();
-        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/mode": "{{mode}}"}""");
+        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}""");
         var generation = Re0Generator.Generate(map, config, seed);
         Assert.NotEmpty(generation.Doors);
 
@@ -348,21 +348,34 @@ public class ModBuilderTests
             Assert.Equal(change.DoorId, (int)node["door"]!);
             Assert.Equal(RoomIds.GetCode(change.OldTargetRoomId), (string)node["oldTarget"]!);
             Assert.Equal(change.OldTargetEntry, (int)node["oldTargetEntry"]!);
-            Assert.Equal(RoomIds.GetCode(change.NewTargetRoomId), (string)node["newTarget"]!);
-            Assert.Equal(change.NewTargetEntry, (int)node["newTargetEntry"]!);
+            Assert.Equal(change.IsSealed, (bool)node["sealed"]!);
+            if (change.IsSealed)
+            {
+                Assert.Null(node["newTarget"]);
+                Assert.Null(node["newTargetEntry"]);
+            }
+            else
+            {
+                Assert.Equal(RoomIds.GetCode(change.NewTargetRoomId), (string)node["newTarget"]!);
+                Assert.Equal(change.NewTargetEntry, (int)node["newTargetEntry"]!);
+            }
             Assert.Equal(change.Offsets.ToArray(), node["offsets"]!.AsArray().Select(x => (int)x!).ToArray());
         }
+
+        // The start and the rooms of the seed are listed, and only their item locations.
+        Assert.Equal(generation.DoorResult!.Start.Room, (string)json["start"]!["room"]!);
+        Assert.Equal(generation.DoorResult.Rooms.ToArray(), json["rooms"]!.AsArray().Select(x => (string)x!).ToArray());
+        Assert.All(json["items"]!.AsArray(), x => Assert.Contains(generation.Map.Rooms.Values, r => r.GameId == (string)x!["room"]!));
     }
 
     [Fact]
-    public void SpoilerJson_DoorsEnabledWithZeroRooms_EmptyDoorsArray()
+    public void SpoilerJson_DoorsOff_HasNoStartOrRooms()
     {
         var map = Mapping.Map.LoadEmbedded();
-        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson("""{"doors/randomize": true, "doors/rooms": 0}""");
-        var generation = Re0Generator.Generate(map, config, Seed);
-        Assert.Empty(generation.Doors);
-
+        var generation = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), Seed);
         var json = JsonNode.Parse(SpoilerJson.Create(map, Seed, generation, "test"))!;
         Assert.Empty(json["doors"]!.AsArray());
+        Assert.Null(json["start"]);
+        Assert.Null(json["rooms"]);
     }
 }
