@@ -6,7 +6,7 @@
 #
 # GAME_DIR (or RE0_GAME_DIR) is the Steam install folder (re0hd.exe, steam_api.dll, nativePC/). It is
 # only read. The game runs from <work>/game, which holds copies of the files in GAME_DIR and symlinks
-# to its folders, so a seed goes in <work>/game/biorand and the loader log is <work>/game/biorand.log.
+# to its folders. Seeds are installed there (--seed) and the loader log is <work>/game/biorand.log.
 #
 # Steam is replaced by the gbe_fork emulator in steamclient mode: its ColdClientLoader starts the
 # unmodified re0hd.exe and its SteamStub patch DLL lets the DRM stub decrypt the game without Steam.
@@ -21,9 +21,9 @@
 #   --loader FILE   Loader to install (default: src/BioRand.RE0/data/dinput8.dll, downloaded with
 #                   tools/fetch-loader.sh if it is missing).
 #   --no-loader     Run the game without the loader.
-#   --seed ZIP      Install a seed zip (its dinput8.dll and biorand/ folder) and use its loader. The
-#                   biorand/ folder stays installed until the next --seed or --no-seed.
-#   --no-seed       Remove an installed seed (the biorand/ folder) before starting.
+#   --seed ZIP      Install a seed zip (its dinput8.dll and its mods/ or biorand/ folder) and use its
+#                   loader. The seed stays installed until the next --seed or --no-seed.
+#   --no-seed       Remove an installed seed (the mods/ and biorand/ folders) before starting.
 #   --setup         Set everything up, but do not start the game.
 #   --kill          Stop a running game (wineserver -k on the prefix) and exit.
 #
@@ -147,13 +147,13 @@ cp -f "$src/extra_dlls/steamclient_extra_x86.dll" "$steam/extra_dlls/"
 [ -f "$steam/steam_settings/configs.main.ini" ] ||
     printf '[main::connectivity]\ndisable_networking=1\n' > "$steam/steam_settings/configs.main.ini"
 
-# 3. Game folder: copies of the files, symlinks to the folders (nativePC is only read; seeds go in
-#    biorand/, which the loader overlays on nativePC). A loader or log in GAME_DIR is left out.
+# 3. Game folder: copies of the files, symlinks to the folders (nativePC is only read). The loader, a
+#    seed (mods/, or biorand/ before #109), the log and debug options in GAME_DIR are left out.
 game="$work/game"
 mkdir -p "$game"
 for p in "$game_dir"/*; do
     name="$(basename "$p")"
-    case "${name,,}" in dinput8.dll | biorand | biorand.log) continue ;; esac
+    case "${name,,}" in dinput8.dll | mods | biorand | biorand.log | biorand-debug.ini) continue ;; esac
     if [ -d "$p" ]; then
         ln -sfn "$p" "$game/$name"
     elif ! cmp -s "$p" "$game/$name"; then
@@ -184,7 +184,7 @@ EOF
 
 # 4. Seed and loader. A seed zip holds the loader it was made for, so that one is used.
 if [ -n "$seed" ] || [ "$no_seed" = 1 ]; then
-    rm -rf "$game/biorand"
+    rm -rf "$game/mods" "$game/biorand"
 fi
 if [ -n "$seed" ]; then
     if command -v bsdtar >/dev/null; then

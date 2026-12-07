@@ -142,8 +142,9 @@ tools/re0-wine.sh --headless --seed out/biorand-re0-27003.zip   # install a seed
 ```
 
 Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (fetched with `fetch-loader.sh` if missing).
-An installed seed stays in `<work>/game/biorand` until the next `--seed` or `--no-seed`. The loader log is
-`<work>/game/biorand.log`. `<work>` is `~/.local/share/biorand-re0-wine` unless `RE0_WINE_DIR` is set.
+An installed seed (`<work>/game/mods`, or `<work>/game/biorand` for seeds made before #109) stays until the next
+`--seed` or `--no-seed`. The loader log is `<work>/game/biorand.log`, and debug options go in
+`<work>/game/biorand-debug.ini`. `<work>` is `~/.local/share/biorand-re0-wine` unless `RE0_WINE_DIR` is set.
 `tools/re0-wine.sh --help` lists the options. The WMV movies need the GStreamer elements from gst-plugins-good,
 gst-plugins-ugly and gst-libav: without them the game hangs on its first logo movie. On Arch the script unpacks
 just those plugins into `<work>` when they are not installed.
