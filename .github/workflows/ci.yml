@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, staging]
+    branches: [staging]
   pull_request:
 
 permissions:
@@ -79,3 +79,40 @@ jobs:
         env:
           RE0_REQUIRE_LOADER: 'true'
 
+  loader-release:
+    name: Loader release
+    # Publishes the loader built from staging as the rolling `loader` release, which the Dockerfile and
+    # tools/fetch-loader.sh download without GitHub auth (workflow artifacts need a signed-in user).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    needs: loader
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: loader-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: dinput8
+          path: release
+
+      - name: Checksum
+        working-directory: release
+        run: |
+          test "$(head -c 2 dinput8.dll)" = MZ
+          sha256sum dinput8.dll > dinput8.dll.sha256
+          cat dinput8.dll.sha256
+
+      - name: Publish
+        working-directory: release
+        run: |
+          notes="Rolling build of the dinput8.dll loader (src/loader), from staging ${GITHUB_SHA::7}. Replaced on every push to staging."
+          if ! gh release view loader >/dev/null 2>&1; then
+            gh release create loader --prerelease --title "Loader (rolling)" --target "$GITHUB_SHA" --notes "$notes"
+          fi
+          gh release upload loader dinput8.dll dinput8.dll.sha256 --clobber
+          gh release edit loader --notes "$notes"
