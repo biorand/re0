@@ -109,6 +109,12 @@ public class ModBuilderTests
         var table = GetTable(patched, LocTbl.Normal);
         var anyEmpty = generation.Placements.Any(x => x.IsEmpty);
         var enemyEdits = generation.Enemies.ToDictionary(x => (x.RoomId, x.EntryIndex));
+        var map = new Re0Randomizer().Map;
+        var fixedRecords = map.AllItemLocations
+            .Where(x => x.Location.Fixed && x.Location.Id < 100)
+            .Select(x => (RoomIds.GetIndex(x.Room.GameId), x.Location.Id))
+            .ToHashSet();
+        Assert.NotEmpty(fixedRecords);
 
         // Same layout: the record count and every record's position in the file are unchanged.
         Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
@@ -134,8 +140,9 @@ public class ModBuilderTests
                     }
                     continue;
                 }
-                if (before[0] != ArrangeEntityType.Item)
+                if (before[0] != ArrangeEntityType.Item || fixedRecords.Contains((vanillaTable[r].RoomId, i)))
                 {
+                    // Non-item records and fixed locations (e.g. script-linked pickups) are untouched.
                     Assert.Equal(before, after);
                     continue;
                 }
