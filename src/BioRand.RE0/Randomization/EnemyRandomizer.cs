@@ -1,0 +1,241 @@
+using System.Collections.Immutable;
+using IntelOrca.Biohazard.BioRand.Extensions;
+using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
+
+/// <summary>
+/// How much HP the randomized zombies get (<c>param</c>, the HP tier).
+/// </summary>
+public enum EnemyDifficulty
+{
+    /// <summary>Keep each record's tier.</summary>
+    Vanilla,
+
+    /// <summary>The two weaker tiers.</summary>
+    Easy,
+
+    /// <summary>Any tier.</summary>
+    Medium,
+
+    /// <summary>The two stronger tiers.</summary>
+    Hard,
+}
+
+public sealed class EnemyRandomizerOptions
+{
+    public const string RoomsKey = "enemies/rooms";
+    public const string CrossFamilyKey = "enemies/cross-family";
+    public const string DifficultyKey = "enemies/difficulty";
+    public const string DistributionKeyPrefix = "enemies/distribution/";
+
+    public static readonly string[] DifficultyOptions = [.. Enum.GetNames<EnemyDifficulty>()];
+
+    /// <summary>
+    /// Fraction of the rooms with enemies that are randomized.
+    /// </summary>
+    public double RoomFraction { get; init; } = 1;
+
+    /// <summary>
+    /// Allow a room's enemies to become another family. Only zombie to zombie swaps are proven in game.
+    /// </summary>
+    public bool CrossFamily { get; init; }
+
+    public EnemyDifficulty Difficulty { get; init; }
+
+    /// <summary>
+    /// Relative number of rooms given each family (cross-family swaps only).
+    /// </summary>
+    public ImmutableDictionary<string, double> Weights { get; init; } =
+        EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x.DefaultWeight);
+
+    public double GetWeight(EnemyFamily family) => Weights.TryGetValue(family.Key, out var w) ? Math.Max(0, w) : 0;
+
+    public static EnemyRandomizerOptions FromConfiguration(RandomizerConfiguration config)
+    {
+        var difficultyName = config.GetValueOrDefault(DifficultyKey, nameof(EnemyDifficulty.Vanilla));
+        return new EnemyRandomizerOptions
+        {
+            RoomFraction = Math.Clamp(config.GetValueOrDefault(RoomsKey, 1.0), 0, 1),
+            CrossFamily = config.GetValueOrDefault(CrossFamilyKey, false),
+            Difficulty = Enum.TryParse<EnemyDifficulty>(difficultyName, ignoreCase: true, out var d) ? d : EnemyDifficulty.Vanilla,
+            Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(
+                x => x.Key,
+                x => config.GetValueOrDefault(DistributionKeyPrefix + x.Key, x.DefaultWeight)),
+        };
+    }
+}
+
+/// <summary>
+/// Changes the types of the vanilla enemy records in place, room by room. Based on BioRand classic's
+/// <c>EnemyRandomizer</c>: a share of the rooms (<c>enemies/rooms</c>) is randomized, save and safe
+/// rooms are left alone, and with cross-family swaps on each room gets one family, chosen by
+/// <c>enemies/distribution/{family}</c> from the families that fit the room.
+/// </summary>
+/// <remarks>
+/// Unlike classic, records can not be added or removed (that would shift save slots), so the number
+/// of enemies per room stays vanilla. Rules, from the Enemy IDs and Enemy Spawn Format wiki pages:
+/// <list type="bullet">
+/// <item>Boss rooms stay vanilla. Bosses, Edward, Mimicry Marcus, Leeches, Crows, Giant Spiders,
+/// Small Bats and Lurkers keep their type.</item>
+/// <item>Types a room script checks with <c>EnemyDeathTypeAll</c> stay, and no record becomes one.</item>
+/// <item>Zombies swap between zombie models, keeping <c>state</c> (shared AI and motions).</item>
+/// <item>Cross-family swaps (<c>enemies/cross-family</c>) only touch floor records of zombies, Cerberus,
+/// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to 0 and keep <c>param</c> within the
+/// tiers the new family uses. Wide families stay out of narrow rooms, and Lurkers out of dry ones.</item>
+/// <item>The flags (spawn, AI activation, display) and the position never change, so room scripts
+/// still trigger the same records.</item>
+/// </list>
+/// </remarks>
+public sealed class EnemyRandomizer
+{
+    public ImmutableArray<EnemyEdit> Randomize(EnemyTable table, Map map, RandomizerConfiguration config, Rng rng) =>
+        Randomize(table, map, EnemyRandomizerOptions.FromConfiguration(config), rng);
+
+    public ImmutableArray<EnemyEdit> Randomize(EnemyTable table, Map map, EnemyRandomizerOptions options, Rng rng)
+    {
+        var excludedRooms = map.Rooms.Values
+            .Where(x => x.HasTag(MapTags.Save) || x.HasTag(MapTags.Safe))
+            .Select(x => x.GameId)
+            .ToHashSet();
+
+        var rooms = table.Rooms
+            .Where(x => !excludedRooms.Contains(x.Key))
+            .Where(x => !x.Any(r => EnemyTypes.Boss.AllTypes.Contains(r.Type)))
+            .Select(x => new RoomState(x.Key, [.. x], options))
+            .Where(x => x.CanChange)
+            .ToList();
+
+        var count = (int)Math.Round(options.RoomFraction * rooms.Count);
+        var selected = rooms
+            .Shuffle(rng)
+            .Take(count)
+            .OrderBy(x => RoomIds.GetIndex(x.Room))
+            .ToList();
+
+        if (options.CrossFamily)
+            AssignFamilies(selected, options, rng);
+
+        var edits = new List<EnemyEdit>();
+        foreach (var room in selected)
+        {
+            foreach (var record in room.Records)
+            {
+                if (EnemyTypes.IsFixed(record))
+                    continue;
+
+                var edit = RandomizeRecord(room, record, options, rng);
+                if (edit.NewType != edit.OldType || edit.NewState != edit.OldState || edit.NewParam != edit.OldParam)
+                    edits.Add(edit);
+            }
+        }
+        return [.. edits];
+    }
+
+    /// <summary>
+    /// Gives each room one family, in the proportions of the distribution weights (as in classic),
+    /// handling the rooms with the fewest choices first.
+    /// </summary>
+    private static void AssignFamilies(List<RoomState> rooms, EnemyRandomizerOptions options, Rng rng)
+    {
+        var candidates = rooms.Where(x => x.Supported.Length != 0).ToList();
+        var totalWeight = EnemyTypes.PlaceableFamilies.Sum(options.GetWeight);
+        if (candidates.Count == 0 || totalWeight <= 0)
+            return;
+
+        var quota = EnemyTypes.PlaceableFamilies.ToDictionary(
+            x => x,
+            x => (int)Math.Ceiling(candidates.Count * options.GetWeight(x) / totalWeight));
+
+        foreach (var room in candidates.OrderBy(x => x.Supported.Length).ThenBy(x => RoomIds.GetIndex(x.Room)))
+        {
+            var family = room.Supported
+                .Where(x => quota[x] > 0)
+                .Shuffle(rng)
+                .FirstOrDefault()
+                ?? NextWeighted(room.Supported, options, rng);
+            quota[family]--;
+            room.Family = family;
+        }
+    }
+
+    private static EnemyFamily NextWeighted(ImmutableArray<EnemyFamily> families, EnemyRandomizerOptions options, Rng rng)
+    {
+        var total = families.Sum(options.GetWeight);
+        var n = rng.NextDouble(0, total);
+        foreach (var family in families)
+        {
+            n -= options.GetWeight(family);
+            if (n <= 0)
+                return family;
+        }
+        return families[^1];
+    }
+
+    private static EnemyEdit RandomizeRecord(RoomState room, EnemyRecord record, EnemyRandomizerOptions options, Rng rng)
+    {
+        var source = EnemyTypes.GetFamily(record.Type)!;
+        var target = room.Family is EnemyFamily f && CanReplace(record, source) ? f : source;
+
+        var scriptTypes = EnemyTypes.GetScriptTypes(record.Room);
+        var types = target.Types.Where(x => !scriptTypes.Contains(x)).ToArray();
+        var newType = types.Length == 1 ? types[0] : rng.NextOf(types);
+
+        // state selects a family-specific pose or AI state; 0 is the neutral floor spawn.
+        var newState = target == source ? record.State : (byte)0;
+
+        var newParam = record.Param;
+        if (options.Difficulty != EnemyDifficulty.Vanilla && target.HpTiers.Length > 1)
+            newParam = NextTier(target.HpTiers, options.Difficulty, rng);
+        else if (!target.HpTiers.Contains(newParam))
+            newParam = target.HpTiers.Contains((ushort)0) ? (ushort)0 : target.HpTiers[0];
+
+        return new EnemyEdit(record.Room, record.EntryIndex, record.Type, newType, record.State, newState, record.Param, newParam);
+    }
+
+    private static ushort NextTier(ImmutableArray<ushort> tiers, EnemyDifficulty difficulty, Rng rng)
+    {
+        var half = tiers.Length / 2;
+        var (start, end) = difficulty switch
+        {
+            EnemyDifficulty.Easy => (0, half),
+            EnemyDifficulty.Hard => (half, tiers.Length),
+            _ => (0, tiers.Length),
+        };
+        return tiers[rng.Next(start, end)];
+    }
+
+    /// <summary>
+    /// Whether a record may become another family: a floor record of a family that can be replaced.
+    /// </summary>
+    internal static bool CanReplace(EnemyRecord record, EnemyFamily source) =>
+        source.Replaceable && !EnemyTypes.IsRaised(record);
+
+    private sealed class RoomState
+    {
+        public string Room { get; }
+        public ImmutableArray<EnemyRecord> Records { get; }
+
+        /// <summary>
+        /// Families this room can be given (cross-family swaps only).
+        /// </summary>
+        public ImmutableArray<EnemyFamily> Supported { get; }
+
+        public EnemyFamily? Family { get; set; }
+
+        public bool CanChange { get; }
+
+        public RoomState(string room, ImmutableArray<EnemyRecord> records, EnemyRandomizerOptions options)
+        {
+            Room = room;
+            Records = records;
+
+            var swappable = records.Where(x => !EnemyTypes.IsFixed(x)).ToArray();
+            var replaceable = swappable.Any(x => CanReplace(x, EnemyTypes.GetFamily(x.Type)!));
+            Supported = options.CrossFamily && replaceable
+                ? [.. EnemyTypes.PlaceableFamilies.Where(x => options.GetWeight(x) > 0 && EnemyTypes.CanHost(room, x))]
+                : [];
+            CanChange = Supported.Length != 0 || swappable.Any(x => EnemyTypes.GetFamily(x.Type)!.Types.Length > 1);
+        }
+    }
+}

@@ -1,4 +1,5 @@
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using GroupItem = IntelOrca.Biohazard.BioRand.RandomizerConfigurationDefinition.GroupItem;
 using GroupItemCategory = IntelOrca.Biohazard.BioRand.RandomizerConfigurationDefinition.GroupItemCategory;
 
@@ -6,7 +7,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0;
 
 /// <summary>
 /// Builds the user-facing configuration options. Item options are generated from
-/// the item definitions in the map, as in BioRand classic.
+/// the item definitions in the map, as in BioRand classic. Enemy options come from
+/// <see cref="EnemyTypes"/>.
 /// </summary>
 public static class Re0ConfigurationDefinition
 {
@@ -16,7 +18,13 @@ public static class Re0ConfigurationDefinition
     {
         var result = new RandomizerConfigurationDefinition();
         result.CreatePage("General");
+        AddItemOptions(result, map);
+        AddEnemyOptions(result);
+        return result;
+    }
 
+    private static void AddItemOptions(RandomizerConfigurationDefinition result, Map map)
+    {
         var items = map.Items
             .OrderBy(x => x.Key)
             .Select(x => x.Value)
@@ -26,7 +34,7 @@ public static class Re0ConfigurationDefinition
         var stackable = items.Where(x => x.IsAmmo || x.IsInk).ToArray();
         var distributed = items.Where(x => x.IsAmmo || x.IsHealth || x.IsInk).ToArray();
         if (weapons.Length == 0 && distributed.Length == 0)
-            return result;
+            return;
 
         var page = result.CreatePage("Items");
         if (weapons.Length != 0)
@@ -118,7 +126,57 @@ public static class Re0ConfigurationDefinition
                 });
             }
         }
-        return result;
+    }
+
+    private static void AddEnemyOptions(RandomizerConfigurationDefinition result)
+    {
+        var page = result.CreatePage("Enemies");
+        var group = page.CreateGroup("General");
+        group.Warning = "Enemies keep their vanilla positions and numbers. Bosses and scripted enemies are never changed.";
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyRandomizerOptions.RoomsKey,
+            Label = "Rooms",
+            Description = "Fraction of the rooms with enemies whose enemies are randomized. Save rooms are left alone.",
+            Type = "range",
+            Min = 0,
+            Max = 1,
+            Step = 0.01,
+            Default = 1.0
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyRandomizerOptions.DifficultyKey,
+            Label = "Zombie HP",
+            Description = "Vanilla keeps each zombie's HP tier. Easy, Medium and Hard pick weaker, any or stronger tiers for randomized zombies.",
+            Type = "dropdown",
+            Options = EnemyRandomizerOptions.DifficultyOptions,
+            Default = nameof(EnemyDifficulty.Vanilla)
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyRandomizerOptions.CrossFamilyKey,
+            Label = "Mix enemy families (experimental)",
+            Description = "Let a room's enemies become another kind of enemy (e.g. zombies to Hunters). Off: zombies only change between zombie models, which share AI and animations (tested in game).",
+            Type = "switch",
+            Default = false
+        });
+
+        group = page.CreateGroup("Enemy Distribution");
+        group.Warning = "Relative number of rooms given each enemy when mixing families is on. Rooms only get enemies that fit them.";
+        foreach (var family in EnemyTypes.PlaceableFamilies)
+        {
+            group.Items.Add(new GroupItem()
+            {
+                Id = EnemyRandomizerOptions.DistributionKeyPrefix + family.Key,
+                Label = family.Name,
+                Type = "range",
+                Min = 0,
+                Max = 1,
+                Step = 0.01,
+                Default = family.DefaultWeight
+            });
+        }
     }
 
     private static GroupItemCategory GetCategory(string kind)

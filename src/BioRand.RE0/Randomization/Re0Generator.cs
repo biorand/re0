@@ -7,9 +7,16 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 public sealed class Re0Generation(
     KeyRandomizerResult keys,
     ImmutableArray<ItemPlacement> items,
+    ImmutableArray<EnemyEdit> enemies,
     string spoilerLog)
 {
     public KeyRandomizerResult Keys => keys;
+
+    /// <summary>
+    /// In-place changes to the enemy records of <c>arrange\loctbl0100</c> (Normal; Easy and Hard
+    /// have the same records at the same indices).
+    /// </summary>
+    public ImmutableArray<EnemyEdit> Enemies => enemies;
 
     /// <summary>
     /// Non-key placements.
@@ -26,17 +33,18 @@ public sealed class Re0Generation(
 }
 
 /// <summary>
-/// The randomizer pipeline: keys, then items. Writing placements into game
-/// files is a later stage.
+/// The randomizer pipeline: keys, then items, then enemies. Writing placements and
+/// enemy edits into game files is a later stage.
 /// </summary>
 public static class Re0Generator
 {
-    public static Re0Generation Generate(Map map, RandomizerConfiguration config, int seed)
+    public static Re0Generation Generate(Map map, RandomizerConfiguration config, int seed, EnemyTable? enemyTable = null)
     {
         var keys = new KeyRandomizer().Randomize(map, CreateRng(seed, "key"));
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
-        var log = CreateSpoilerLog(map, seed, keys, items);
-        return new Re0Generation(keys, items, log);
+        var enemies = new EnemyRandomizer().Randomize(enemyTable ?? EnemyTable.LoadEmbedded(), map, config, CreateRng(seed, "enemy"));
+        var log = CreateSpoilerLog(map, seed, keys, items, enemies);
+        return new Re0Generation(keys, items, enemies, log);
     }
 
     /// <summary>
@@ -55,7 +63,7 @@ public static class Re0Generator
         return new Rng(seed ^ (int)hash);
     }
 
-    private static string CreateSpoilerLog(Map map, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items)
+    private static string CreateSpoilerLog(Map map, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items, ImmutableArray<EnemyEdit> enemies)
     {
         var logger = new RandomizerLogger();
         logger.LogLine($"BioRand RE0, seed {seed}");
@@ -82,7 +90,32 @@ public static class Re0Generator
                 logger.LogLine($"{placement.LocationId}: {GetItemName(map, placement)}");
             logger.Pop();
         }
+
+        logger.LogHeader("Enemies");
+        if (enemies.IsEmpty)
+            logger.LogLine("(none)");
+        foreach (var room in enemies.GroupBy(x => x.Room))
+        {
+            logger.Push(GetRoomLabel(map, room.Key));
+            foreach (var edit in room)
+                logger.LogLine(DescribeEnemy(edit));
+            logger.Pop();
+        }
         return logger.Output;
+    }
+
+    private static string GetRoomLabel(Map map, string gameId)
+    {
+        var room = map.GetRoom(gameId) ?? map.Rooms.Values.FirstOrDefault(x => x.GameId == gameId);
+        return room?.Name is string name ? $"{gameId} ({name})" : gameId;
+    }
+
+    private static string DescribeEnemy(EnemyEdit edit)
+    {
+        var result = $"{edit.EntryIndex}: {EnemyTypes.GetName(edit.OldType)} -> {EnemyTypes.GetName(edit.NewType)}";
+        if (edit.NewParam != edit.OldParam)
+            result += $" (HP tier {edit.OldParam} -> {edit.NewParam})";
+        return result;
     }
 
     private static string Describe(Map map, ItemPlacement placement)
