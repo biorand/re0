@@ -20,6 +20,11 @@ public sealed class ModBuilder
     public const string LoaderFileName = "dinput8.dll";
 
     /// <summary>
+    /// The loader's debug options (warp, give) for automated tests. Never part of a mod.
+    /// </summary>
+    public const string DebugIniPath = $"{OverlayDirectory}/debug.ini";
+
+    /// <summary>
     /// Timestamp of every zip entry, so the same input gives the same zip.
     /// </summary>
     private static readonly DateTimeOffset EntryTime = new(2025, 1, 28, 0, 0, 0, TimeSpan.Zero);
@@ -43,8 +48,22 @@ public sealed class ModBuilder
     /// </summary>
     public ModBuilder AddFile(string path, byte[] data)
     {
+        if (IsDebugIni(path))
+            throw new ArgumentException($"{DebugIniPath} turns on the loader's test options and must never be in a mod.", nameof(path));
         _files[path] = data;
         return this;
+    }
+
+    /// <summary>
+    /// True if <paramref name="path"/> would extract to <see cref="DebugIniPath"/> on Windows: either slash,
+    /// any case, empty or <c>.</c> segments, and trailing dots or spaces (which Windows drops from names).
+    /// </summary>
+    public static bool IsDebugIni(string path)
+    {
+        var segments = path.Split('/', '\\')
+            .Select(x => x.TrimEnd('.', ' '))
+            .Where(x => x.Length != 0);
+        return string.Equals(string.Join('/', segments), DebugIniPath, StringComparison.OrdinalIgnoreCase);
     }
 
     public static string GetNativePath(string gamePath, string path) =>
@@ -104,6 +123,8 @@ public sealed class ModBuilder
         if (ArrangeEdits.Count != 0)
             files[GetOverlayPath(LocTbl.ArcPath)] = BuildLocTbl();
         files[LoaderFileName] = LoaderDll.GetBytes();
+        if (files.Keys.FirstOrDefault(IsDebugIni) is { } debugIni)
+            throw new InvalidOperationException($"{debugIni} turns on the loader's test options and must never be in a mod.");
         return files;
     }
 

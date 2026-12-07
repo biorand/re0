@@ -5,7 +5,8 @@ Boots Resident Evil 0 to a new game on Normal and captures the first playable ro
 .DESCRIPTION
 Launches the game through Steam, skips the intro, picks Start Game -> New Game -> Normal, accepts the
 Game Setup defaults, skips the opening cutscene and saves a screenshot of the first room
-(<ShotDir>/first-room.png). Each menu step is checked by finding the highlighted row on screen,
+(<ShotDir>/first-room.png). With -Warp, the loader then warps to that room and the script waits for it
+(<ShotDir>/warp-<room>.png). Each menu step is checked by finding the highlighted row on screen,
 and a screenshot of every step is saved for debugging.
 
 Assumes the default keyboard bindings, an English UI and a Steam profile that already has save data
@@ -14,6 +15,9 @@ Assumes the default keyboard bindings, an English UI and a Steam profile that al
 .EXAMPLE
 $env:RE0_GAME_DIR = '<game folder>'
 ./tools/boot-new-game.ps1 -ShotDir <dir> -Close
+
+.EXAMPLE
+./tools/boot-new-game.ps1 -Warp tr05:0 -Close   # needs the loader (dinput8.dll) in the game folder
 #>
 [CmdletBinding()]
 param(
@@ -22,7 +26,10 @@ param(
     # Close the game when done.
     [switch]$Close,
     # Walk forward briefly at the end to prove the room is playable.
-    [switch]$Walk
+    [switch]$Walk,
+    # <room>:<entry>, e.g. tr05:0. Writes biorand\debug.ini so the loader warps there from the first
+    # room, waits for the room, and deletes debug.ini again.
+    [string]$Warp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,11 +50,12 @@ function Step($name) {
 }
 
 # With -Close, also close the game when a step fails, so the next run can start it again.
-trap { if ($Close) { Stop-Re0 } break }
+trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 
+if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (debug.ini is read at launch). Stop-Re0 first.' }
 $started = $false
 if (-not (Get-Re0Process)) {
-    Start-Re0 | Out-Null
+    Start-Re0 -Warp $Warp | Out-Null
     $started = $true
 }
 Step 'launched'
@@ -118,6 +126,18 @@ Start-Sleep -Seconds 12
 [void](Wait-Re0Brightness -Threshold 15 -TimeoutSec 30)
 $shot = Save-Re0Screenshot 'first-room' -Scale 0.5
 Write-Host "First room: $shot"
+
+if ($Warp) {
+    $line = Wait-Re0Log 'debug: warp to \w+:\d+' -TimeoutSec 30
+    $target = ([regex]::Match($line, 'warp to (\w+):')).Groups[1].Value
+    # Only a room=<target> line after the warp counts.
+    $skip = [array]::IndexOf(@(Get-Re0Log), $line)
+    $room = Wait-Re0Room $target -Skip $skip -TimeoutSec 60
+    Clear-Re0Debug
+    Start-Sleep -Seconds 2
+    [void](Wait-Re0Brightness -Threshold 15 -TimeoutSec 30)
+    Write-Host "Warped to $room`: $(Save-Re0Screenshot "warp-$room" -Scale 0.5)"
+}
 
 if ($Walk) {
     Send-Re0Key W -HoldMs 1500

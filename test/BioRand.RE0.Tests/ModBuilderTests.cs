@@ -46,6 +46,37 @@ public class ModBuilderTests
 
     private static ArrangeFile GetTable(ArcFile arc, string table) => new(arc.GetFileData(LocTbl.WithExtension(table)));
 
+    [Theory]
+    [InlineData("biorand/debug.ini")]
+    [InlineData("biorand\\DEBUG.INI")]
+    [InlineData("/biorand/debug.ini")]
+    [InlineData("./biorand//debug.ini")]
+    [InlineData("biorand/debug.ini.")]
+    [InlineData("biorand./debug.ini ")]
+    public void AddFile_RejectsDebugIni(string path)
+    {
+        Assert.Throws<ArgumentException>(() => new ModBuilder("unused").AddFile(path, []));
+    }
+
+    [Theory]
+    [InlineData("biorand/debug.ini.txt")]
+    [InlineData("biorand/arc/debug.ini")]
+    [InlineData("debug.ini")]
+    public void AddFile_AllowsOtherPaths(string path)
+    {
+        Assert.False(ModBuilder.IsDebugIni(path));
+        new ModBuilder("unused").AddFile(path, []);
+    }
+
+    [LoaderFact]
+    public void Zip_NeverContainsDebugIni()
+    {
+        var builder = new ModBuilder("unused").AddFile("biorand/log.txt", [1]);
+        var files = ReadZip(builder.BuildZip());
+        Assert.Contains(ModBuilder.LoaderFileName, files.Keys);
+        Assert.DoesNotContain(files.Keys, ModBuilder.IsDebugIni);
+    }
+
     [GameDataFact]
     public void Zip_HasLoaderOverlayAndLogs()
     {
@@ -56,6 +87,7 @@ public class ModBuilderTests
             new[] { ModBuilder.LoaderFileName, LocTblZipPath, "biorand/biorand-re0.json", Re0Randomizer.LogFileName }.Order(StringComparer.Ordinal),
             files.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(LoaderDll.GetBytes(), files[ModBuilder.LoaderFileName]);
+        Assert.DoesNotContain(files.Keys, ModBuilder.IsDebugIni);
         Assert.Contains("seed 35825", Encoding.UTF8.GetString(files[Re0Randomizer.LogFileName]));
         Assert.StartsWith("<!DOCTYPE html>", Encoding.UTF8.GetString(output.Assets[1].Data));
     }

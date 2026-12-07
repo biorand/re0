@@ -154,6 +154,7 @@ namespace biorand
         // Sanity check that .text is decrypted: the original entry point and changeRoom.
         LogBytes("entry point", 0xC48248, 8);
         LogBytes("changeRoom", 0x610C60, 8);
+        InstallRoomHooks();
         LoadAsiFiles();
     }
 }

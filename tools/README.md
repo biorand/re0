@@ -19,6 +19,23 @@ Get-Re0Log -Tail 20
 Stop-Re0
 ```
 
+## Warping to a room
+
+With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
+that room the way a door does, so a test can start anywhere. It writes `<game>\biorand\debug.ini`, waits for the
+loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `debug.ini` again.
+
+```powershell
+./tools/boot-new-game.ps1 -Warp tr05:0 -Close
+
+# More options: F9 cycles through -WarpList, -Give puts one-slot items in Rebecca's bag.
+Set-Re0Debug -WarpList 'tr02:0', 'tr05:0' -Give '43:1'   # then Start-Re0 / boot-new-game.ps1 -Warp ...
+Clear-Re0Debug
+```
+
+`debug.ini` is for tests only: the mod builder refuses to put it in a seed zip. See
+[Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-debugini).
+
 ## run-beta-agent.ps1
 
 Runs the `biorand-re0 agent` generator against the BioRand beta server. The URL and API key are read from
