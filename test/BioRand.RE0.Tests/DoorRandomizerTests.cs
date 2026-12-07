@@ -9,6 +9,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// Door randomizer tests on the real map. The checks here are written independently of the
 /// randomizer: layouts are checked against the vanilla map plus the door changes.
 /// </summary>
+[Collection(SeedTestCollection.Name)]
 public sealed class DoorRandomizerTests
 {
     private const int SeedCount = 1000;
@@ -146,7 +147,7 @@ public sealed class DoorRandomizerTests
     {
         var slots = GetSlotEntries(mode);
         var changed = 0;
-        Parallel.For(0, SeedCount, seed =>
+        SeedParallel.For(SeedCount, seed =>
         {
             var (doors, keys) = Re0Generator.RandomizeDoorsAndKeys(RealMap, Options(mode), seed);
             if (!doors.Changes.IsEmpty)
@@ -164,7 +165,7 @@ public sealed class DoorRandomizerTests
     [InlineData(DoorMode.Solo)]
     public void Seeds_TypewriterReachableFromEachSegmentStart(DoorMode mode)
     {
-        Parallel.For(0, 300, seed =>
+        SeedParallel.For(300, seed =>
         {
             var doors = new DoorRandomizer().Randomize(RealMap, Options(mode), new Rng(seed));
             var targets = ToTargets(doors.Changes);
@@ -177,7 +178,7 @@ public sealed class DoorRandomizerTests
     public void Solo_NeverUsesBillyOrCoopRooms()
     {
         var coopRooms = GetCoopRooms();
-        Parallel.For(0, 300, seed =>
+        SeedParallel.For(300, seed =>
         {
             var doors = new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Solo), new Rng(seed));
             foreach (var change in doors.Changes)

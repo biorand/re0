@@ -102,13 +102,13 @@ public sealed class DoorRandomizer
 {
     public const int MaxAttempts = 500;
 
-    private static DoorTable? s_embeddedTable;
+    private static readonly Lazy<DoorTable> s_embeddedTable = new(DoorTable.LoadEmbedded);
 
     private readonly DoorTable _table;
 
     public DoorRandomizer(DoorTable? table = null)
     {
-        _table = table ?? (s_embeddedTable ??= DoorTable.LoadEmbedded());
+        _table = table ?? s_embeddedTable.Value;
     }
 
     public DoorRandomizerResult Randomize(Map map, DoorRandomizerOptions options, Rng rng)

@@ -7,6 +7,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// Regression tests for the softlocks found by auditing the real map against the game data
 /// (biorand/re0 issues 52-56). Each one fails on the map as it was before the fix.
 /// </summary>
+[Collection(SeedTestCollection.Name)]
 public sealed class RealMapAuditTests
 {
     private static readonly Map RealMap = Map.LoadEmbedded();
@@ -114,12 +115,12 @@ public sealed class RealMapAuditTests
     [Fact]
     public void Tr11_PantryKeysFitTheServiceLift()
     {
-        for (var seed = 0; seed < 1000; seed++)
+        SeedParallel.For(1000, seed =>
         {
             var result = new KeyRandomizer().Randomize(RealMap, new Rng(seed));
             foreach (var placement in result.Placements.Where(x => RealMap.GetRoom(x.Room)!.GameId == "tr11"))
                 Assert.Contains(placement.ItemId, ServiceLiftKeys);
-        }
+        });
     }
 
     [Fact]
