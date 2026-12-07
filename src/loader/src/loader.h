@@ -72,7 +72,7 @@ namespace biorand
     // have is replaced with entry 0. All are logged. Game thread only.
     bool RequestRoomWarp(int room, int entry);
 
-    // Debug menu (debugmenu.cpp), only with debug.ini.
+    // Debug menu (debugmenu.cpp), always installed (F5).
     void InstallDebugMenu(int menuKey);
     // Runs on the game thread each frame while a room is playable. Returns true if it asked for a
     // phase change (warp, save).

@@ -38,7 +38,7 @@ Clear-Re0Debug
 
 ## Debug menu
 
-Whenever `debug.ini` exists at launch, F5 opens the loader's debug menu over the game: room jump, save anywhere,
+F5 always opens the loader's debug menu over the game, with or without `debug.ini`: room jump, save anywhere,
 invincibility and an inventory editor. Arrow keys and Enter navigate, Esc goes back. Each action is logged with a
 `debug menu:` line. See [Debug Menu](https://github.com/biorand/re0/wiki/Debug-Menu).
 

@@ -3,7 +3,8 @@
 // Always on: every room the game loads is logged ("room load: tr05 (5)"), and "room=tr05" is
 // logged once the room is playable, so the harness can wait for it.
 //
-// Debug options (warp, give, spawn log) are off unless <game>\biorand\debug.ini exists, or the
+// The F5 debug menu is always on (debugmenu.cpp). The automated-test options (warp, give, spawn
+// log) are off unless <game>\biorand\debug.ini exists, or the
 // BIORAND_DEBUG_INI environment variable names an ini file. Seed zips never contain it.
 //
 // Game hooks (Jan 28 2025 build, see the Loader and Executable wiki pages):
@@ -11,7 +12,7 @@
 //    every frame while a room is being played; sub-state +0x08 == 2 is normal play. Debug actions
 //    run here, after the original update, the same way a room script's door opcode would.
 //  * sRoomControl::loadRoom (0x611480), called from 0x60F7EE and 0x610047. Loads a room's arcs.
-//  * Debug only: the scene lookup in the room transition (call at 0x61E576), to check the entry
+//  * The scene lookup in the room transition (call at 0x61E576), to check the entry
 //    against the loaded room's entry count before the player is placed.
 
 #include "hook.h"
@@ -408,6 +409,11 @@ namespace
             biorand::Log("room=%s", code);
         }
 
+        // The F5 debug menu is always installed; its queued actions run here whether or not
+        // debug.ini exists.
+        if (s_debug.menu && biorand::DebugMenuOnPlayable())
+            return;
+
         if (!s_debug.enabled)
             return;
         ULONGLONG now = GetTickCount64();
@@ -425,9 +431,6 @@ namespace
             s_spawnLoggedLoad = load;
             biorand::LogRoomSpawns(room);
         }
-
-        if (s_debug.menu && biorand::DebugMenuOnPlayable())
-            return;
 
         if (!s_firstRoomDone && now - s_playingSince >= static_cast<ULONGLONG>(s_debug.warpDelayMs))
         {
@@ -787,14 +790,13 @@ namespace biorand
         bool ok = WriteMemory(slot, &hook, sizeof(hook));
         Log("hook cRoomPhaseMain::update: %s", ok ? "ok" : "failed");
 
-        if (s_debug.enabled)
-        {
-            if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
-                Log("debug: entry check in the room transition: ok");
-            if (s_debug.menu)
-                InstallDebugMenu(s_debug.menuKey);
-            else
-                Log("debug: menu off (menu=0)");
-        }
+        // The F5 debug menu and the entry check its room jump relies on are always installed.
+        // debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
+        if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
+            Log("debug: entry check in the room transition: ok");
+        if (s_debug.menu)
+            InstallDebugMenu(s_debug.menuKey);
+        else
+            Log("debug: menu off (menu=0)");
     }
 }

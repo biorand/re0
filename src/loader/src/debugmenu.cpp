@@ -1,5 +1,5 @@
-// In-game debug menu (F5), only with <game>\biorand\debug.ini: room jump, save anywhere,
-// invincibility and an inventory editor. Without debug.ini none of this is installed.
+// In-game debug menu (F5), always installed: room jump, save anywhere, invincibility and an
+// inventory editor. Nothing in the game changes until the menu is opened and used.
 //
 // Game hooks and functions (Jan 28 2025 build, see the Debug Menu and Loader wiki pages):
 //  * sGameTool (vtable 0xCB4CB4) is created by sGameMain and called every frame, but all its
