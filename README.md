@@ -1,12 +1,9 @@
-<p align="center">
-  <img src="https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/339340/library_hero.jpg" alt="Resident Evil 0" width="760">
-</p>
-
 <h1 align="center">BioRand 0</h1>
 <p align="center">A randomizer for Resident Evil 0 HD Remaster.</p>
 
 <p align="center">
-  <a href="#prerequisites"><b>Prerequisites</b></a> ·
+  <a href="#prerequisites">Prerequisites</a> ·
+  <a href="#install"><b>Install</b></a> ·
   <a href="https://biorand.net">BioRand</a> ·
   <a href="https://github.com/biorand/re0/wiki">Wiki</a> ·
   <a href="https://github.com/biorand/re0/issues">Issues</a> ·
@@ -19,7 +16,7 @@
   <a href="https://discord.gg/8WAr38Svxd"><img src="https://img.shields.io/badge/Discord-BioRand-5865F2?logo=discord&logoColor=white" alt="BioRand Discord"></a>
 </p>
 
-Randomizes key items, pickups, and enemies in the Normal campaign of Resident Evil 0. Key placement checks Billy and Rebecca's split points so seeds stay beatable. It runs as a drop-in mod and does not modify your game files.
+Randomizes key items, pickups, and enemies in Resident Evil 0 (Normal difficulty only). Key placement checks Billy and Rebecca's split points so seeds stay beatable. Installing a seed adds `dinput8.dll` and a `biorand` folder to your game folder without modifying your original game files.
 
 Part of [BioRand](https://biorand.net).
 
@@ -29,11 +26,18 @@ Part of [BioRand](https://biorand.net).
 | --- | --- |
 | **Game** | [Resident Evil 0](https://store.steampowered.com/app/339340/Resident_Evil_0/) on Steam (Jan 28, 2025 PC build) |
 | **Windows** | Windows 10 or 11 |
-| **Linux / Steam Deck** | Steam Proton or Wine (`WINEDLLOVERRIDES="dinput8=n,b" %command%`) |
+| **Linux / Steam Deck** | Untested (Wine / Proton likely needs `WINEDLLOVERRIDES="dinput8=n,b" %command%`) |
 | **Building from source** | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (optional) |
+
+## Install
+
+1. Extract the seed zip into your Resident Evil 0 folder, next to `re0hd.exe`.
+2. Start the game on Normal difficulty.
+
+To uninstall, delete `dinput8.dll` and the `biorand` folder.
 
 ## License
 
-MIT License.
+[MIT License](LICENSE).
 
 <sub>Resident Evil 0 is a trademark of Capcom Co., Ltd. This is a fan project and is not affiliated with Capcom.</sub>
