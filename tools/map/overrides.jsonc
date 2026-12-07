@@ -747,25 +747,44 @@
 
     // ---------------------------------------------------------------- Factory (Rebecca alone)
     "bt00": {
-      "doors": { "bt01:0": { "kind": "blocked" } }
+      // T2: the door to bt01 opens once bt01 T1 has unlocked it from inside (flag 39).
+      "doors": { "bt01:0": { "kind": "locked" } }
     },
     "bt01": {
-      // Elevator hall; opened from inside (flag 39) and served by the elevator (flag 266).
-      // Not known when it is reachable, so its pickups never hold keys.
+      // Elevator hall (B1F), only entered from the elevator at Lv2 at first. Verified in game:
+      // pl19 T3 at Lv2 sets flag 266 (265, 267, 268 clear) and T2 then opens bt01:1; bt01 T1
+      // sets flag 39 on the first use (no item) and leads to bt00:1 after that. T2 back into
+      // the elevator needs flag 266, i.e. the car parked at Lv2, which it is whenever Rebecca
+      // is here (she only gets here by the car, and the car only moves with her in it).
       "doors": {
-        "bt00:1": { "kind": "blocked" },
-        "pl19:0": { "kind": "blocked" }
-      },
-      "itemDefaults": { "optional": true }
+        "bt00:1": { "kind": "unlock" },
+        "pl19:0": { "requires": ["flag(factory-elevator)"] }
+      }
     },
     "bt02": {
-      "doors": { "pl19:0": { "requires": ["flag(factory-elevator)"] } },
-      // T12: Elevator Key (flag 412), once the turntable is in place.
-      "flags": [{ "name": "factory-elevator", "requires": ["item(67)", "flag(turntable)"] }],
-      // Not known which pickups need the turntable.
-      "itemDefaults": { "requires": ["flag(turntable)"] },
+      // Three floors (bt02b.evc2, world Z = zone Z + about 1450):
+      // * 1F (Y = 4300): the doors to bt00 (zone 0) and bt04 (zone 1), and the turntable control
+      //   (zone 4, T5) on the turntable once the Up Key in bt04 has raised it (flag 242, variant
+      //   bt06). Before that the turntable is down and zone 4 is over the open shaft.
+      // * B1F (Y = 4000): the door to bt03 (zone 2), reached by the one-person lift (zones 5/6,
+      //   T6, Y = 3865..4310). T6 only runs with flag 282, which is set at a new game and again
+      //   by T5, and cleared by the Up Key (bt04 T4). B1F is open at the start and again after
+      //   the drop, so it stays on the 1F node.
+      // * B4F (Y = 0): the elevator door (zone 3, T4), the Elevator Key slot (zone 11, T12),
+      //   bt02/4 and the control below the turntable (zone 7, T7). See bt02-b4f.
+      // T5 lowers the turntable with Rebecca on it (Demo_Start 179, flags 242 = 0 and 282 = 1,
+      // ChPosSet to B4F). Verified in game: T7 below says "It refuses to move any further." and
+      // nothing on B4F goes up, and the elevator door says "It's not working right now." until
+      // the Elevator Key (flag 412) and the Proto-Tyrant (T14, flags 247 and 267) are done. So
+      // the drop is one way; the way back is the elevator to bt01 (Lv2) and bt00.
+      "doors": { "pl19:0": { "from": "bt02-b4f", "requires": ["flag(factory-elevator)"] } },
+      "extraDoors": [{ "target": "bt02-b4f", "kind": "oneway", "requires": ["flag(turntable)"], "name": "turntable" }],
+      // T12: Elevator Key (flag 412), then T14 after the Proto-Tyrant (flag 267, Lv3).
+      "flags": [{ "node": "bt02-b4f", "name": "factory-elevator", "requires": ["item(67)"] }],
       "items": {
+        "4": { "node": "bt02-b4f" },
         "5": {
+          "node": "bt02-b4f",
           "optional": true,
           "comment": "Placeholder Dial at y = -50000 that T5 deletes (ObjDeleteType 113 118). It can never be picked up."
         }
@@ -780,8 +799,9 @@
     "pl19": {
       "doors": {
         "sh1e:1": { "kind": "blocked" },
-        "bt01:1": { "kind": "blocked" },
-        "bt02:3": { "requires": ["flag(factory-elevator)"] },
+        // T2 goes to the level picked on the T3 panel (Lv1-Lv4, flags 265-268).
+        "bt01:1": { "requires": ["flag(factory-elevator)"] },
+        "bt02:3": { "target": "bt02-b4f", "requires": ["flag(factory-elevator)"] },
         "pl00:0": { "target": "pl00-solo" }
       }
     },
@@ -919,6 +939,12 @@
       // T9/T10: both coils (flags 223/224 > 216, 23).
       "flags": [{ "name": "cable-car-power", "requires": ["item(92)", "item(93)"] }]
     },
+    "bt02-b4f": {
+      "id": "bt02",
+      "name": "Factory Turntable (B4F, below the turntable)",
+      // The elevator door is the draft's bt02 door, moved here. The turntable doesn't go back up.
+      "doors": [{ "target": "bt02", "kind": "blocked", "name": "turntable" }]
+    },
     "cable-car-billy": {
       "id": "ch03",
       "name": "Billy (removed from the party)",
@@ -970,7 +996,7 @@
   // Rooms on Rebecca's side of the cable car split.
   "sides": {
     "cable-car/rebecca": [
-      "ch0c", "bt00", "bt02", "bt03", "bt04", "pl19",
+      "ch0c", "bt00", "bt01", "bt02", "bt02-b4f", "bt03", "bt04", "pl19",
       "pl00-solo", "pl01-solo", "pl04-solo", "pl05-solo", "pl0c-solo", "pl0d-solo", "pl0e-solo"
     ]
   }
