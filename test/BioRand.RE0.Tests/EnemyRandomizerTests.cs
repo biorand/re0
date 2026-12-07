@@ -16,10 +16,10 @@ public class EnemyRandomizerTests
     private static readonly byte[] Bosses = [0x31, 0x37, 0x38, 0x3A, 0x3C, 0x46, 0x47];
     private static readonly byte[] NeverChanged = [.. Bosses, 0x14, 0x2B, 0x30, 0x34, 0x35, 0x40, 0x43];
     private static readonly byte[] CrossFamilySources = [.. Zombies, 0x2A, 0x2C, 0x2F, 0x39];
-    private static readonly byte[] PlacedTypes = [.. Zombies, 0x2A, 0x2C, 0x2F, 0x30, 0x39];
-    private static readonly byte[] WideTypes = [0x2C, 0x2F, 0x30];
+    // No Lurker (0x30): every water room keeps a vanilla Lurker, and a second one ends up on top of it.
+    private static readonly byte[] PlacedTypes = [.. Zombies, 0x2A, 0x2C, 0x2F, 0x39];
+    private static readonly byte[] WideTypes = [0x2C, 0x2F];
     private static readonly string[] NarrowRooms = ["sh0c", "sh16", "sh17", "dm03", "dm0b", "ch0c", "pl0e"];
-    private static readonly string[] WaterRooms = ["pl0a", "pl0c", "pl0f", "pl16"];
     private static readonly Dictionary<string, byte[]> ScriptTypes = new()
     {
         ["tr07"] = [0x14],
@@ -176,8 +176,9 @@ public class EnemyRandomizerTests
                     Assert.False(edit.Room.StartsWith("tr", StringComparison.Ordinal), $"{edit}: wide enemy in a train car");
                     Assert.DoesNotContain(edit.Room, NarrowRooms);
                 }
-                if (edit.NewType == 0x30)
-                    Assert.Contains(edit.Room, WaterRooms);
+                // tr07: Edward (zombie) spawns with entry 3, so the room stays zombie (one enemy sound bank).
+                if (edit.Room == "tr07")
+                    Assert.Contains(edit.NewType, Zombies);
 
                 // HP tier must be one the new family uses (no reads past Enemy_Life_tbl rows).
                 if (Zombies.Contains(edit.NewType))
@@ -197,8 +198,8 @@ public class EnemyRandomizerTests
         Assert.Contains(seenTypes, x => x == 0x2A);
         Assert.Contains(seenTypes, x => x == 0x2C);
         Assert.Contains(seenTypes, x => x == 0x2F);
-        Assert.Contains(seenTypes, x => x == 0x30);
         Assert.Contains(seenTypes, x => x == 0x39);
+        Assert.DoesNotContain(seenTypes, x => x == 0x30);
     }
 
     [Fact]
@@ -418,6 +419,27 @@ public class EnemyRandomizerTests
         };
         var hunterEdits = new EnemyRandomizer().Randomize(overflowTable, RealMap, hunterOnly, new Rng(1));
         Assert.Equal(ArrangeEnemyInfo.EnemyPoolCapacity + 1, hunterEdits.Count(x => x.NewType == ArrangeEntityType.Hunter));
+    }
+
+    [Theory]
+    [InlineData("lurker")]
+    [InlineData("eliminator")]
+    [InlineData("cerberus")]
+    public void CrossFamily_NoSecondLurker_Tr07StaysZombie(string only)
+    {
+        // Found in game (#60): a Lurker swapped into pl0a/pl0f lands on the room's kept Lurker and both
+        // are pushed out of the water; Eliminators in tr07 next to Edward left the zombie sound bank unloaded.
+        var options = new EnemyRandomizerOptions
+        {
+            CrossFamily = true,
+            Weights = EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x.Key == only ? 1.0 : 0.0),
+        };
+        for (var seed = 0; seed < 50; seed++)
+        {
+            var edits = Randomize(options, seed);
+            Assert.DoesNotContain(edits, x => x.NewType == ArrangeEntityType.Lurker);
+            Assert.All(edits.Where(x => x.Room == "tr07"), x => Assert.Contains(x.NewType, Zombies));
+        }
     }
 
     [Fact]
