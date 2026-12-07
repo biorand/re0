@@ -14,7 +14,10 @@ public sealed class DoorSoundnessTests
 
     private static readonly Map RealMap = Map.LoadEmbedded();
 
-    private static DoorRandomizerOptions Options(DoorMode mode) => new() { Enabled = true, Mode = mode };
+    private static DoorRandomizerOptions Options(DoorMode mode, int seed) => new() { Enabled = true, Mode = mode, RoomFraction = seed % 4 / 3.0 };
+
+    private static string[] GetSegmentStarts(DoorMode mode) =>
+        [.. DoorNodes.Create(RealMap, DoorTable.LoadEmbedded(), mode).Segments.Select(x => x.StartRoom)];
 
     /// <summary>
     /// With every key, a room that can be reached from a segment start can still get back to that
@@ -26,11 +29,11 @@ public sealed class DoorSoundnessTests
     [InlineData(DoorMode.Solo)]
     public void Seeds_NoNewOneWayTraps(DoorMode mode)
     {
-        var starts = DoorRandomizer.GetSegments(RealMap).Where(x => x.Start != null).Select(x => x.Start!).ToArray();
+        var starts = GetSegmentStarts(mode);
         var vanilla = starts.ToDictionary(x => x, x => GetTraps(RealMap, x, null));
         SeedParallel.For(SeedCount, seed =>
         {
-            var doors = new DoorRandomizer().Randomize(RealMap, Options(mode), new Rng(seed));
+            var doors = new DoorRandomizer().Randomize(RealMap, Options(mode, seed), new Rng(seed));
             var targets = doors.Changes.ToDictionary(x => (x.Room, x.DoorId), x => x.NewTarget);
             foreach (var start in starts)
             {
@@ -50,13 +53,15 @@ public sealed class DoorSoundnessTests
     {
         SeedParallel.For(SeedCount, seed =>
         {
-            var doors = new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Solo), new Rng(seed));
+            var doors = new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Solo, seed), new Rng(seed));
             var targets = doors.Changes.ToDictionary(x => (x.Room, x.DoorId), x => x.NewTarget);
             var vanilla = GetRebeccaRooms(RealMap, null);
             var randomized = GetRebeccaRooms(RealMap, targets);
-            foreach (var change in doors.Changes)
+            foreach (var change in doors.Changes.Where(x => !x.IsSealed))
             {
-                foreach (var room in new[] { change.Room, change.OldTarget, change.NewTarget })
+                // The old target may be left out of the seed; it was Rebecca's in vanilla.
+                Assert.True(vanilla.Contains(change.OldTarget), $"Seed {seed}: {change} uses {change.OldTarget}, which Rebecca can not reach alone in vanilla.");
+                foreach (var room in new[] { change.Room, change.NewTarget! })
                 {
                     Assert.True(vanilla.Contains(room), $"Seed {seed}: {change} uses {room}, which Rebecca can not reach alone in vanilla.");
                     Assert.True(randomized.Contains(room), $"Seed {seed}: {change} uses {room}, which Rebecca can not reach alone in this layout.");
@@ -65,14 +70,15 @@ public sealed class DoorSoundnessTests
         });
     }
 
-    private static string Target(MapRoom room, MapDoor door, IReadOnlyDictionary<(string, int), string>? targets) =>
+    private static string? Target(MapRoom room, MapDoor door, IReadOnlyDictionary<(string, int), string?>? targets) =>
         door.Id is int id && targets != null && targets.TryGetValue((room.Key, id), out var t) ? t : door.Target;
 
     /// <summary>
     /// Walkable edges with every key: everything except blocked, locked (from this side) and
-    /// no-return doors. Plain doors also lead back from their target.
+    /// no-return doors. Plain doors also lead back from their target, and so do doors unlocked or
+    /// unblocked from this side once they are open.
     /// </summary>
-    private static Dictionary<string, HashSet<string>> GetEdges(Map map, IReadOnlyDictionary<(string, int), string>? targets)
+    private static Dictionary<string, HashSet<string>> GetEdges(Map map, IReadOnlyDictionary<(string, int), string?>? targets)
     {
         var edges = map.Rooms.Keys.ToDictionary(x => x, _ => new HashSet<string>());
         foreach (var room in map.Rooms.Values)
@@ -81,15 +87,24 @@ public sealed class DoorSoundnessTests
             {
                 if (door.Kind is DoorKinds.Blocked or DoorKinds.Locked or DoorKinds.NoReturn)
                     continue;
-                var target = Target(room, door, targets);
-                if (!edges.ContainsKey(target))
+                if (Target(room, door, targets) is not string target || !edges.ContainsKey(target))
                     continue;
                 edges[room.Key].Add(target);
-                if (door.Kind == null)
+                if ((door.Kind is null or DoorKinds.Unlock or DoorKinds.Unblock) && !HasPlainDoorBack(map, target, room.Key, targets))
                     edges[target].Add(room.Key);
             }
         }
         return edges;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="room"/> has its own plain door to <paramref name="target"/>, in vanilla
+    /// or now. A plain door listed on one side only can also be walked from its target.
+    /// </summary>
+    private static bool HasPlainDoorBack(Map map, string room, string target, IReadOnlyDictionary<(string, int), string?>? targets)
+    {
+        var r = map.GetRoom(room)!;
+        return r.Doors.Any(x => x.Kind == null && (x.Target == target || Target(r, x, targets) == target));
     }
 
     private static HashSet<string> Reach(Dictionary<string, HashSet<string>> edges, string start)
@@ -110,7 +125,7 @@ public sealed class DoorSoundnessTests
     /// <summary>
     /// Rooms reachable from <paramref name="start"/> (without no-return doors) that can not get back to it.
     /// </summary>
-    private static HashSet<string> GetTraps(Map map, string start, IReadOnlyDictionary<(string, int), string>? targets)
+    private static HashSet<string> GetTraps(Map map, string start, IReadOnlyDictionary<(string, int), string?>? targets)
     {
         var edges = GetEdges(map, targets);
         var reverse = edges.Keys.ToDictionary(x => x, _ => new HashSet<string>());
@@ -131,7 +146,7 @@ public sealed class DoorSoundnessTests
     /// rather than the begin room because the story itself needs Billy at fixed points (e.g. leaving
     /// the train), which door randomization does not change.
     /// </summary>
-    private static HashSet<string> GetRebeccaRooms(Map map, IReadOnlyDictionary<(string, int), string>? targets)
+    private static HashSet<string> GetRebeccaRooms(Map map, IReadOnlyDictionary<(string, int), string?>? targets)
     {
         bool IsBillyRoom(MapRoom room) =>
             room.Character == Characters.Billy || (map.GetSplitSide(room) is SplitSide side && side.Character == Characters.Billy);
@@ -145,11 +160,10 @@ public sealed class DoorSoundnessTests
                     continue;
                 if (door.Requirements.Any(r => r.Kind == MapRequirementKind.Character && r.Value != Characters.Rebecca))
                     continue;
-                var target = Target(room, door, targets);
-                if (!edges.ContainsKey(target))
+                if (Target(room, door, targets) is not string target || !edges.ContainsKey(target))
                     continue;
                 edges[room.Key].Add(target);
-                if (door.Kind == null)
+                if (door.Kind == null && !HasPlainDoorBack(map, target, room.Key, targets))
                     edges[target].Add(room.Key);
             }
         }
@@ -160,7 +174,7 @@ public sealed class DoorSoundnessTests
         }
 
         var visited = new HashSet<string>();
-        var queue = new Queue<string>(DoorRandomizer.GetSegments(map).Select(x => x.Start).OfType<string>());
+        var queue = new Queue<string>(GetSegmentStarts(DoorMode.Coop));
         while (queue.TryDequeue(out var key))
         {
             if (IsBillyRoom(map.GetRoom(key)!) || !visited.Add(key))

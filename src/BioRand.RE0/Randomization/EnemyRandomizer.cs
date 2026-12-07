@@ -102,7 +102,10 @@ public sealed class EnemyRandomizer
             .Select(x => x.GameId)
             .ToHashSet();
 
+        // Only rooms in the map: with door randomization the seed's map leaves some rooms out.
+        var mapRooms = map.Rooms.Values.Select(x => x.GameId).ToHashSet();
         var rooms = table.Rooms
+            .Where(x => mapRooms.Contains(x.Key))
             .Where(x => !excludedRooms.Contains(x.Key))
             .Where(x => !x.Any(r => EnemyTypes.IsBoss(r.Type)))
             .Select(x => new RoomState(x.Key, [.. x], options))

@@ -104,10 +104,19 @@ public sealed class GenerateCommandTests : IDisposable
                     scripts[room] = script = EventScriptSceneArc.ReadScript(new ArcFile(ms.ToArray()), room);
                 }
 
-                var newTarget = (string)entry["newTarget"]!;
-                var newTargetEntry = (int)entry["newTargetEntry"]!;
                 var offsets = entry["offsets"]!.AsArray().Select(x => (int)x!).ToArray();
                 Assert.NotEmpty(offsets);
+                if ((bool)entry["sealed"]!)
+                {
+                    // A sealed door keeps its opcode; its trigger shows "It is locked." instead.
+                    var oldTarget = new EventScriptDoorTarget((ushort)RoomIds.GetIndex((string)entry["oldTarget"]!), (byte)(int)entry["oldTargetEntry"]!);
+                    Assert.True(script.TryGetInstructionAtOffset(offsets.Single(), out var door));
+                    Assert.Equal(oldTarget, door.DoorTarget);
+                    continue;
+                }
+
+                var newTarget = (string)entry["newTarget"]!;
+                var newTargetEntry = (int)entry["newTargetEntry"]!;
 
                 var expectedTarget = new EventScriptDoorTarget((ushort)RoomIds.GetIndex(newTarget), (byte)newTargetEntry);
                 foreach (var offset in offsets)

@@ -27,7 +27,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// down.</item>
 /// </list>
 /// Door targets can be given separately from the map (door randomizer), so a randomized layout is
-/// checked against the vanilla map plus the door changes, not against the randomizer's own copy.
+/// checked against the vanilla map plus the door changes, not against the randomizer's own copy. A
+/// null target is a sealed door, which can not be used. A door whose target changed can be given its
+/// own requirements (its script's lock), which replace the map's.
 /// </remarks>
 internal sealed class PlaythroughChecker
 {
@@ -59,13 +61,21 @@ internal sealed class PlaythroughChecker
     private readonly HashSet<string> _exitsTaken = [];
     private readonly List<(int ItemId, int Count, SplitSide? Side, string Room)> _keys = [];
     private readonly Dictionary<int, int> _consumed = [];
-    private readonly IReadOnlyDictionary<(string Room, int DoorId), string> _doorTargets;
+    private readonly IReadOnlyDictionary<(string Room, int DoorId), string?> _doorTargets;
+    private readonly IReadOnlyDictionary<(string Room, int DoorId), MapRequirement[]> _doorRequirements;
 
     public List<string> Log { get; } = [];
 
-    private PlaythroughChecker(Map map, IEnumerable<ItemPlacement> placements, Drop[] drops, string dropper, IReadOnlyDictionary<(string Room, int DoorId), string>? doorTargets)
+    private PlaythroughChecker(
+        Map map,
+        IEnumerable<ItemPlacement> placements,
+        Drop[] drops,
+        string dropper,
+        IReadOnlyDictionary<(string Room, int DoorId), string?>? doorTargets,
+        IReadOnlyDictionary<(string Room, int DoorId), MapRequirement[]>? doorRequirements)
     {
-        _doorTargets = doorTargets ?? new Dictionary<(string, int), string>();
+        _doorTargets = doorTargets ?? new Dictionary<(string, int), string?>();
+        _doorRequirements = doorRequirements ?? new Dictionary<(string, int), MapRequirement[]>();
         _map = map;
         _placements = placements.ToDictionary(x => x.Location);
         _drops = drops;
@@ -76,13 +86,17 @@ internal sealed class PlaythroughChecker
     /// Plays through the map. <paramref name="drops"/> defaults to the <see cref="KnownDrops"/>
     /// whose rooms are in the map. With drops, the run is repeated with each character as the
     /// one who drops, and it only completes if every run does. <paramref name="doorTargets"/> gives
-    /// the new target room of doors, by room and door id; other doors keep the map's target.
+    /// the new target room of doors (null when sealed), by room and door id; other doors keep the
+    /// map's target. <paramref name="doorRequirements"/> replaces the requirements of doors.
+    /// <paramref name="reached"/>, when given, gets every room any run reached.
     /// </summary>
     public static (bool Completed, List<string> Log) Run(
         Map map,
         IEnumerable<ItemPlacement> placements,
         IEnumerable<Drop>? drops = null,
-        IReadOnlyDictionary<(string Room, int DoorId), string>? doorTargets = null)
+        IReadOnlyDictionary<(string Room, int DoorId), string?>? doorTargets = null,
+        IReadOnlyDictionary<(string Room, int DoorId), MapRequirement[]>? doorRequirements = null,
+        HashSet<string>? reached = null)
     {
         var list = placements.ToList();
         var dropList = (drops ?? KnownDrops.Where(x => map.GetRoom(x.From) != null && map.GetRoom(x.To) != null)).ToArray();
@@ -90,9 +104,10 @@ internal sealed class PlaythroughChecker
         List<string> log = [];
         foreach (var dropper in droppers)
         {
-            var checker = new PlaythroughChecker(map, list, dropList, dropper, doorTargets);
+            var checker = new PlaythroughChecker(map, list, dropList, dropper, doorTargets, doorRequirements);
             var completed = checker.Run();
             log = checker.Log;
+            reached?.UnionWith(checker._everReached);
             if (!completed)
                 return (false, log);
         }
@@ -137,19 +152,21 @@ internal sealed class PlaythroughChecker
                 var side = _map.GetSplitSide(room);
                 foreach (var door in room.Doors)
                 {
-                    var target = GetTarget(room, door);
+                    if (GetTarget(room, door) is not string target)
+                        continue;
                     if (door.Kind is DoorKinds.Blocked or DoorKinds.Locked || IsDropEdge(room.Key, target))
                         continue;
                     if (_trappedIn?.To == room.Key)
                         continue;
-                    if (_reached.Contains(target) || !IsSatisfied(door.Requirements, side))
+                    var requirements = GetRequirements(room, door);
+                    if (_reached.Contains(target) || !IsSatisfied(requirements, side))
                         continue;
                     if (door.Kind == DoorKinds.NoReturn)
                     {
                         exits.Add(($"{room.Key}->{target}", [target]));
                         continue;
                     }
-                    Consume(door.Requirements);
+                    Consume(requirements);
                     Reach(target);
                     changed = true;
                 }
@@ -182,20 +199,26 @@ internal sealed class PlaythroughChecker
                 }
             }
 
-            // Plain two-way doors listed only on the other side
+            // Plain two-way doors listed only on the other side. When the target room has its own
+            // plain door back (in vanilla or now), that door (and its lock) is the way back.
             foreach (var room in _map.Rooms.Values)
             {
                 if (_reached.Contains(room.Key))
                     continue;
                 foreach (var door in room.Doors)
                 {
-                    var target = GetTarget(room, door);
+                    if (GetTarget(room, door) is not string target)
+                        continue;
                     if (door.Kind != null || !_reached.Contains(target) || IsDropEdge(room.Key, target) || _trappedIn?.To == target)
                         continue;
-                    var side = _map.GetSplitSide(_map.GetRoom(target)!);
-                    if (!IsSatisfied(door.Requirements, side))
+                    var targetRoom = _map.GetRoom(target)!;
+                    if (targetRoom.Doors.Any(x => x.Kind == null && (x.Target == room.Key || GetTarget(targetRoom, x) == room.Key)))
                         continue;
-                    Consume(door.Requirements);
+                    var side = _map.GetSplitSide(targetRoom);
+                    var requirements = GetRequirements(room, door);
+                    if (!IsSatisfied(requirements, side))
+                        continue;
+                    Consume(requirements);
                     Reach(room.Key);
                     changed = true;
                     break;
@@ -262,8 +285,11 @@ internal sealed class PlaythroughChecker
         return exits;
     }
 
-    private string GetTarget(MapRoom room, MapDoor door) =>
+    private string? GetTarget(MapRoom room, MapDoor door) =>
         door.Id is int id && _doorTargets.TryGetValue((room.Key, id), out var target) ? target : door.Target;
+
+    private MapRequirement[] GetRequirements(MapRoom room, MapDoor door) =>
+        door.Id is int id && _doorRequirements.TryGetValue((room.Key, id), out var requirements) ? requirements : door.Requirements;
 
     private bool IsDropEdge(string from, string to) =>
         _drops.Any(x => (x.From == from && x.To == to) || (x.From == to && x.To == from));
@@ -281,11 +307,11 @@ internal sealed class PlaythroughChecker
         var roomFlags = room.Flags.ToDictionary(x => x.Name!, x => x.Requirements);
         foreach (var door in room.Doors)
         {
-            if (door.Kind is DoorKinds.Blocked or DoorKinds.Locked || IsDropEdge(room.Key, GetTarget(room, door)))
+            if (GetTarget(room, door) is not string target || door.Kind is DoorKinds.Blocked or DoorKinds.Locked || IsDropEdge(room.Key, target))
                 continue;
-            if (!IsSatisfied(door.Requirements, side))
+            if (!IsSatisfied(GetRequirements(room, door), side))
                 continue;
-            var itemsReachRoom = door.Requirements
+            var itemsReachRoom = GetRequirements(room, door)
                 .SelectMany(x => x.Kind == MapRequirementKind.Flag && roomFlags.TryGetValue(x.Value, out var flagRequires) ? [x, .. flagRequires] : new[] { x })
                 .Where(x => x.Kind == MapRequirementKind.Item)
                 .All(x => lift.Contains(x.ItemId) || _keys.Any(k => k.ItemId == x.ItemId && k.Room == room.Key));

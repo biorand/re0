@@ -26,7 +26,13 @@ public sealed class KeyRandomizer
 {
     public const int DeadEndLimit = 1000;
 
-    public KeyRandomizerResult Randomize(Map map, Rng rng)
+    public KeyRandomizerResult Randomize(Map map, Rng rng) => Randomize(map, rng, strict: false);
+
+    /// <summary>
+    /// With <paramref name="strict"/>, the route is also played through by <see cref="RouteCheck"/>,
+    /// which the door randomizer's graphs need. Without it, the result is as it always was.
+    /// </summary>
+    internal KeyRandomizerResult Randomize(Map map, Rng rng, bool strict)
     {
         if (map.Rooms.Count == 0)
             return KeyRandomizerResult.Empty;
@@ -54,7 +60,7 @@ public sealed class KeyRandomizer
 
         if (!route.AllNodesVisited)
             throw new RandomizerUserException("Failed to find a route: some rooms or items can not be reached.");
-        if (route.Solve() != RouteSolverResult.Ok)
+        if (route.Solve() != RouteSolverResult.Ok || (strict && !RouteCheck.CanComplete(route)))
             throw new RandomizerUserException("Failed to find a route: the route may soft lock.");
 
         var placements = new List<(ItemPlacement Placement, int Order)>();

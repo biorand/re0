@@ -29,12 +29,12 @@ public static class Re0ConfigurationDefinition
     {
         var page = result.CreatePage("Doors");
         var group = page.CreateGroup("General");
-        group.Warning = "Experimental, not yet tested in game. Only plain doors between ordinary rooms are shuffled: locked doors, story, boss, lift and elevator rooms, and the train keep their vanilla doors.";
+        group.Warning = "Experimental, not yet tested in game. The facility and the treatment plant are rebuilt from groups of rooms: the train, the cable car split, story, boss, lift and elevator rooms keep their own doors. Doors that lead nowhere in a seed are sealed (\"It is locked.\").";
         group.Items.Add(new GroupItem()
         {
             Id = DoorRandomizerOptions.RandomizeKey,
             Label = "Randomize doors (experimental)",
-            Description = "Reconnect doors between rooms. Keys are placed for the new layout, and a typewriter can always be reached from the start of each part of the game.",
+            Description = "Build a new map from groups of rooms: each part of the story starts and ends where it does in the game, and the rooms in between are joined in a new order. Keys are placed for the new map, and a typewriter can always be reached from the start of each part.",
             Type = "switch",
             Default = false
         });
@@ -42,7 +42,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = DoorRandomizerOptions.ModeKey,
             Label = "Mode",
-            Description = "Coop uses all rooms. Solo only uses rooms where Rebecca alone is needed: rooms with Billy-only or two-character actions, and split rooms, keep their vanilla doors.",
+            Description = "Coop uses all rooms. Solo only reconnects rooms where Rebecca alone is needed: rooms with Billy-only or two-character actions, and split rooms, keep their vanilla doors.",
             Type = "dropdown",
             Options = DoorRandomizerOptions.ModeOptions,
             Default = "coop"
@@ -51,7 +51,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = DoorRandomizerOptions.RoomsKey,
             Label = "Rooms",
-            Description = "Fraction of the eligible rooms whose doors are shuffled.",
+            Description = "How many of the rooms that can be left out are in the map: 0 only uses the rooms each part of the story needs, 1 uses as many rooms as fit. Rooms left out can not be reached and hold nothing that is needed.",
             Type = "range",
             Min = 0,
             Max = 1,

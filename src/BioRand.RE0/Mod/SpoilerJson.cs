@@ -11,8 +11,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// A machine-readable spoiler log for automated checks: every item location, every enemy edit
 /// (addressed the way the game addresses them: room code and record index in that room's block of
 /// <c>arrange\loctbl0100</c>; the loader's debug spawn log uses the same addresses), and every
-/// door change (room code, door index, vanilla and new target room and entry, and vanilla
-/// <c>.bes2</c> opcode offsets).
+/// door change (room code, door index, vanilla and new target room and entry or sealed, and vanilla
+/// <c>.bes2</c> opcode offsets). With door randomization, rooms left out of the seed are not listed.
 /// </summary>
 public static class SpoilerJson
 {
@@ -28,6 +28,9 @@ public static class SpoilerJson
         var items = new JsonArray();
         foreach (var room in map.Rooms.Values)
         {
+            // Rooms left out of the seed by the door randomizer keep their vanilla items.
+            if (generation.Map.GetRoom(room.Key) == null)
+                continue;
             foreach (var location in room.Items.OrderBy(x => x.Id))
             {
                 var locationId = location.GetLocationId(room);
@@ -76,12 +79,13 @@ public static class SpoilerJson
         {
             doors.Add(new JsonObject
             {
-                ["room"] = map.GetRoom(change.Room)?.GameId ?? change.Room,
+                ["room"] = change.ScriptRoom,
                 ["door"] = change.DoorId,
                 ["oldTarget"] = RoomIds.GetCode(change.OldTargetRoomId),
                 ["oldTargetEntry"] = change.OldTargetEntry,
-                ["newTarget"] = RoomIds.GetCode(change.NewTargetRoomId),
-                ["newTargetEntry"] = change.NewTargetEntry,
+                ["newTarget"] = change.IsSealed ? null : RoomIds.GetCode(change.NewTargetRoomId),
+                ["newTargetEntry"] = change.IsSealed ? null : change.NewTargetEntry,
+                ["sealed"] = change.IsSealed,
                 ["offsets"] = new JsonArray([.. change.Offsets.Select(x => JsonValue.Create(x))]),
             });
         }

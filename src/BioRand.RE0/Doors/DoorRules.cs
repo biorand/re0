@@ -4,30 +4,50 @@ using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 namespace IntelOrca.Biohazard.BioRand.RE0.Doors;
 
 /// <summary>
-/// A plain two-way door between two rooms, as both of its sides: <see cref="A"/> in one room and
-/// <see cref="B"/> in the other.
+/// One side of a randomizable door: the door in <see cref="Room"/> and the entry point
+/// (<c>mEntry</c>) of that room next to it, which is where you arrive when you come through the
+/// door from the other side.
 /// </summary>
-public sealed record DoorPair(DoorSlot A, DoorSlot B)
-{
-    public override string ToString() => $"{A.Room.Key}#{A.Door.Id} <-> {B.Room.Key}#{B.Door.Id}";
-}
-
-/// <summary>
-/// One side of a door: the door in <see cref="Room"/> and the entry point (<c>mEntry</c>) of that room
-/// next to it, which is where you arrive when you come through the door from the other side.
-/// </summary>
-public sealed record DoorSlot(MapRoom Room, MapDoor Door, DoorTableDoor Script, int Entry)
+/// <param name="Requires">
+/// What this side of the door needs, whatever it is connected to. Only a door whose own script
+/// checks a key or a story flag (<see cref="DoorTableDoor.IsLocked"/>) keeps the map's
+/// requirements. The map lists a lock on both sides of a door, but the other side's script opens
+/// it freely.
+/// </param>
+public sealed record DoorSlot(MapRoom Room, MapDoor Door, DoorTableDoor Script, int Entry, ImmutableArray<string> Requires)
 {
     public int DoorId => Door.Id!.Value;
+
+    /// <summary>
+    /// Vanilla target room (map key).
+    /// </summary>
+    public string VanillaTarget => Door.Target;
+
+    /// <summary>
+    /// The door opens without a key or flag from this side.
+    /// </summary>
+    public bool IsFree => Requires.IsEmpty;
+
+    public ImmutableArray<MapRequirement> Requirements => [.. Requires.Select(MapRequirement.Parse)];
 
     public override string ToString() => $"{Room.Key}#{DoorId}@{Entry}";
 }
 
 /// <summary>
-/// Which doors the door randomizer may reconnect. It is conservative: a door is only shuffled when
-/// both of its sides are plain doors (no lock, no requirement, no one-way) between two rooms that
-/// are not excluded, and its script is a plain <c>door</c> opcode run by examining the door.
-/// Everything else keeps its vanilla target. See the Graph Design wiki page.
+/// Which doors the door randomizer may reconnect (slots). A door that is not a slot keeps its vanilla
+/// target and joins its two rooms into one node (see <see cref="DoorNodes"/>). A door is a slot only
+/// when, on both sides:
+/// <list type="bullet">
+/// <item>it is a door of the map (<c>kind</c> none) with a door id, between two rooms that are not
+/// excluded, and each room has exactly one door to the other;</item>
+/// <item>its script is one plain <c>door</c> opcode with a door model, run by its own trigger that
+/// the player examines (condition 31), which runs no other door and no cutscene, pause or partner
+/// opcode first;</item>
+/// <item>any map requirement is explained by a lock in one side's own script (the side that keeps
+/// it); a requirement that no script checks is a room's geometry (water, a fence, a bridge), and a
+/// lock that both sides check is one lock, so both stay with the vanilla door.</item>
+/// </list>
+/// See the Graph Design wiki page.
 /// </summary>
 public static class DoorRules
 {
@@ -42,14 +62,12 @@ public static class DoorRules
 
     /// <summary>
     /// Rooms that keep their vanilla doors: story events, bosses, lifts and elevators, and rooms
-    /// whose parts are not connected inside the room.
+    /// whose parts are not connected inside the room but are one map node. Their doors are inside
+    /// nodes, so their neighbours stay attached to them.
     /// </summary>
     public static readonly ImmutableDictionary<string, string> ExcludedRooms = new Dictionary<string, string>
     {
-        ["sh07"] = "Observatory: one door trigger leads to sh1d or sh1c depending on a story flag.",
-        ["sh09"] = "Courtyard: two floors joined by the cargo lift.",
-        ["sh0e"] = "Library: two floors joined only by Billy's lift.",
-        ["sh1d"] = "Centurion boss and the cage split.",
+        ["sh0e"] = "Library: two floors joined only by Billy's lift, one map node.",
         ["sh1e"] = "Train crash arrival and the factory elevator.",
         ["dm02"] = "Basement split: Rebecca restores the power here.",
         ["dm05"] = "Basement split: Billy's timed rescue ends here.",
@@ -57,8 +75,8 @@ public static class DoorRules
         ["ch00"] = "Church courtyard: the gate splits it in two, and the elevator.",
         ["ch01"] = "Infected bat boss and the Hookshot climb.",
         ["ch03"] = "Cable car platform: the cable car split starts here.",
-        ["ch04"] = "Lab central hall: its three floors are not connected inside the room.",
-        ["ch05"] = "Machine room: the cage and the ladder bay are separate parts.",
+        ["ch04"] = "Lab central hall: its three floors are not connected inside the room, one map node.",
+        ["ch05"] = "Machine room: the cage, the save room and the ladder bay (behind the bridge) are separate parts.",
         ["ch0c"] = "Cable car.",
         ["ch20"] = "Church to lab elevator.",
         ["pl0b"] = "Gondola and platform lift.",
@@ -96,26 +114,24 @@ public static class DoorRules
     ];
 
     /// <summary>
-    /// Gets why a room keeps its vanilla doors, or null if its doors may be shuffled.
+    /// Gets why a room keeps its vanilla doors, or null if its doors may be reconnected.
     /// </summary>
     public static string? GetRoomExclusion(Map map, MapRoom room, DoorMode mode)
     {
         var code = room.GameId;
         if (ExcludedStages.TryGetValue(code[..2], out var reason) || ExcludedRooms.TryGetValue(code, out reason))
             return reason;
-        if (room.Key != code || map.Rooms.Values.Count(x => x.GameId == code) != 1)
-            return "The room is split into several map nodes.";
+        if (map.Rooms.Values.Any(x => x.GameId == code && (x.Character != null || x.Split != null)))
+            return "One script serves this room on a character's own side of a split and together.";
         if (room.HasTag(MapTags.Begin) || room.HasTag(MapTags.End) || room.HasTag(MapTags.SegmentEnd))
             return "Begin, end or segment end room.";
-        if (room.Character != null || room.Split != null)
-            return "Only one character can be in this room.";
         if (mode == DoorMode.Solo && GetSoloExclusion(map, room) is string solo)
             return solo;
         return null;
     }
 
     /// <summary>
-    /// Solo mode only uses rooms where Rebecca alone is enough.
+    /// Solo mode only reconnects rooms where Rebecca alone is enough.
     /// </summary>
     private static string? GetSoloExclusion(Map map, MapRoom room)
     {
@@ -135,12 +151,13 @@ public static class DoorRules
     }
 
     /// <summary>
-    /// Gets every door pair whose two sides may be reconnected to other doors.
+    /// Gets every slot (door side) that may be reconnected, both sides of each vanilla door. A slot's
+    /// vanilla partner is the slot in <see cref="DoorSlot.VanillaTarget"/> that leads back to it.
     /// </summary>
-    public static ImmutableArray<DoorPair> GetPairs(Map map, DoorTable table, DoorMode mode)
+    public static ImmutableArray<DoorSlot> GetSlots(Map map, DoorTable table, DoorMode mode)
     {
         var protectedDoors = GetProtectedRoomPairs();
-        var result = ImmutableArray.CreateBuilder<DoorPair>();
+        var result = new List<DoorSlot>();
         foreach (var room in map.Rooms.Values.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             if (GetRoomExclusion(map, room, mode) != null)
@@ -157,32 +174,59 @@ public static class DoorRules
                 var back = target.Doors.Where(x => x.Target == room.Key).ToArray();
                 if (back.Length != 1 || room.Doors.Count(x => x.Target == target.Key) != 1)
                     continue;
-                if (!IsPlain(door) || !IsPlain(back[0]))
+                if (!IsMapDoor(door) || !IsMapDoor(back[0]))
                     continue;
 
                 var script = table.GetDoor(room.GameId, door.Id);
                 var backScript = table.GetDoor(target.GameId, back[0].Id);
-                if (script == null || backScript == null || !IsPlain(script) || !IsPlain(backScript))
+                if (script == null || backScript == null || !IsPlain(table, script) || !IsPlain(table, backScript))
                     continue;
                 if (script.TargetRoom != target.GameId || backScript.TargetRoom != room.GameId)
                     continue;
 
-                result.Add(new DoorPair(
-                    new DoorSlot(room, door, script, backScript.TargetEntry),
-                    new DoorSlot(target, back[0], backScript, script.TargetEntry)));
+                // A requirement that no script checks is the room's geometry, which stays with the door.
+                if (!IsExplained(door, script, back[0], backScript))
+                    continue;
+
+                result.Add(new DoorSlot(room, door, script, backScript.TargetEntry, GetRequires(door, script)));
+                result.Add(new DoorSlot(target, back[0], backScript, script.TargetEntry, GetRequires(back[0], backScript)));
             }
         }
-        return result.ToImmutable();
+        return [.. result.OrderBy(x => x.Room.Key, StringComparer.Ordinal).ThenBy(x => x.DoorId)];
     }
 
-    private static bool IsPlain(MapDoor door) => door.Id != null && door.Kind == null && door.Requires.Length == 0;
+    /// <summary>
+    /// Whether the map requirements of a door are one side's lock: a side whose script checks
+    /// something needs map requirements, and a door with requirements needs a script that checks
+    /// them on exactly one side. When both sides check (dm00 and dm01, the basement power), they
+    /// check one lock, which a slot can not take to two other doors.
+    /// </summary>
+    private static bool IsExplained(MapDoor a, DoorTableDoor aScript, MapDoor b, DoorTableDoor bScript)
+    {
+        if (aScript.IsLocked && bScript.IsLocked)
+            return false;
+        if (aScript.IsLocked && a.Requires.Length == 0)
+            return false;
+        if (bScript.IsLocked && b.Requires.Length == 0)
+            return false;
+        if ((a.Requires.Length != 0 || b.Requires.Length != 0) && !aScript.IsLocked && !bScript.IsLocked)
+            return false;
+        return true;
+    }
 
-    private static bool IsPlain(DoorTableDoor door) =>
+    private static ImmutableArray<string> GetRequires(MapDoor door, DoorTableDoor script) =>
+        script.IsLocked ? [.. door.Requires] : [];
+
+    private static bool IsMapDoor(MapDoor door) => door.Id != null && door.Kind == null;
+
+    private static bool IsPlain(DoorTable table, DoorTableDoor door) =>
         door.Opcode == "door" &&
         door.DoorModel != 0 &&
         door.TriggerType == DoorTableDoor.ExamineTrigger &&
         door.TargetRoom != door.Room &&
-        !ExcludedDoors.ContainsKey((door.Room, $"{door.TargetRoom}:{door.TargetEntry}"));
+        !ExcludedDoors.ContainsKey((door.Room, $"{door.TargetRoom}:{door.TargetEntry}")) &&
+        // One trigger, one door: a trigger that picks between doors by story flag (sh07) stays.
+        table.GetRoom(door.Room)!.Doors.Count(x => x.TriggerType == door.TriggerType && x.TriggerZone == door.TriggerZone) == 1;
 
     private static HashSet<(string, string)> GetProtectedRoomPairs()
     {

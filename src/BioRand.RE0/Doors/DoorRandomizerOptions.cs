@@ -25,8 +25,9 @@ public sealed class DoorRandomizerOptions
     public DoorMode Mode { get; init; } = DoorMode.Coop;
 
     /// <summary>
-    /// Fraction of the eligible rooms whose doors are shuffled. A door is shuffled when both of its
-    /// rooms are picked.
+    /// Fraction of the room nodes that can be left out of a seed (the nodes that are not the start or
+    /// end of a story segment) that the seed includes. The start and end nodes, and the nodes they
+    /// need, are always included.
     /// </summary>
     public double RoomFraction { get; init; } = 1;
 

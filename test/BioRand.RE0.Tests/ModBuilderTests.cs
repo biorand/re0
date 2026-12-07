@@ -344,25 +344,37 @@ public class ModBuilderTests
         Assert.Equal(expected.Length, doors.Count);
         foreach (var (node, change) in doors.Zip(expected))
         {
-            Assert.Equal(map.GetRoom(change.Room)?.GameId ?? change.Room, (string)node!["room"]!);
+            Assert.Equal(map.GetRoom(change.Room)!.GameId, (string)node!["room"]!);
             Assert.Equal(change.DoorId, (int)node["door"]!);
             Assert.Equal(RoomIds.GetCode(change.OldTargetRoomId), (string)node["oldTarget"]!);
             Assert.Equal(change.OldTargetEntry, (int)node["oldTargetEntry"]!);
-            Assert.Equal(RoomIds.GetCode(change.NewTargetRoomId), (string)node["newTarget"]!);
-            Assert.Equal(change.NewTargetEntry, (int)node["newTargetEntry"]!);
+            Assert.Equal(change.IsSealed, (bool)node["sealed"]!);
+            if (change.IsSealed)
+            {
+                Assert.Null(node["newTarget"]);
+                Assert.Null(node["newTargetEntry"]);
+            }
+            else
+            {
+                Assert.Equal(RoomIds.GetCode(change.NewTargetRoomId), (string)node["newTarget"]!);
+                Assert.Equal(change.NewTargetEntry, (int)node["newTargetEntry"]!);
+            }
             Assert.Equal(change.Offsets.ToArray(), node["offsets"]!.AsArray().Select(x => (int)x!).ToArray());
         }
     }
 
     [Fact]
-    public void SpoilerJson_DoorsEnabledWithZeroRooms_EmptyDoorsArray()
+    public void SpoilerJson_DoorsEnabledWithZeroRooms_ListsTheSmallestLayout()
     {
+        // No room beyond the ones the story needs, but their doors are still reconnected.
         var map = Mapping.Map.LoadEmbedded();
         var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson("""{"doors/randomize": true, "doors/rooms": 0}""");
         var generation = Re0Generator.Generate(map, config, Seed);
-        Assert.Empty(generation.Doors);
+        var full = Re0Generator.Generate(map, TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson("""{"doors/randomize": true}"""), Seed);
+        Assert.NotEmpty(generation.Doors);
+        Assert.True(generation.Map.Rooms.Count < full.Map.Rooms.Count);
 
         var json = JsonNode.Parse(SpoilerJson.Create(map, Seed, generation, "test"))!;
-        Assert.Empty(json["doors"]!.AsArray());
+        Assert.Equal(generation.Doors.Length, json["doors"]!.AsArray().Count);
     }
 }
