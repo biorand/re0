@@ -124,15 +124,15 @@ public static class EnemyTypes
     public static bool IsRaised(EnemyRecord record) => Math.Abs(record.Position.Y) > RaisedHeight;
 
     /// <summary>
-    /// The record must keep its type: bosses, Edward, special/non-standard creatures, and types a
-    /// room script checks with <c>EnemyDeathTypeAll</c>.
+    /// The record must keep its type: bosses, Edward, special/non-standard creatures, and types
+    /// coupled to a room script (<c>EnemyDeathTypeAll</c> opcode/trigger or <c>ObjPosSetOff</c>).
     /// </summary>
     public static bool IsFixed(EnemyRecord record)
     {
         var info = ArrangeEnemyInfo.Find(record.Type);
         if (info == null || !info.IsStandardRandomizable || (info.Traits & ArrangeEnemyTraits.ScriptedInVanillaRoom) != 0)
             return true;
-        return ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck((ushort)record.RoomId, record.Type);
+        return ArrangeEnemyInfo.HasScriptCheck((ushort)record.RoomId, record.Type);
     }
 
     /// <summary>
@@ -142,7 +142,7 @@ public static class EnemyTypes
 
     /// <summary>
     /// Whether <paramref name="family"/> fits <paramref name="room"/>: size, water, pool capacity, and
-    /// <c>EnemyDeathTypeAll</c> script checks.
+    /// room script checks (<c>EnemyDeathTypeAll</c> opcode/trigger and <c>ObjPosSetOff</c>).
     /// </summary>
     public static bool CanHost(string room, EnemyFamily family, int poolCount = 0)
     {
@@ -154,7 +154,6 @@ public static class EnemyTypes
             return false;
 
         var roomId = (ushort)RoomIds.GetIndex(room);
-        return !ArrangeEnemyInfo.GetSameSeFamily(family.Types[0])
-            .Any(x => ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(roomId, x.EntityType));
+        return !family.Types.Any(t => ArrangeEnemyInfo.HasScriptCheck(roomId, t));
     }
 }
