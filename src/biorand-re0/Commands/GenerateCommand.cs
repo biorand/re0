@@ -24,6 +24,10 @@ internal sealed class GenerateCommand : AsyncCommand<GenerateCommand.Settings>
         [CommandOption("-o|--output")]
         public string? OutputPath { get; init; }
 
+        [Description("Also write a machine-readable spoiler log next to the zip as <name>-spoiler.json")]
+        [CommandOption("--spoiler-json")]
+        public bool SpoilerJson { get; init; }
+
         /// <summary>
         /// Test only: rooms (e.g. tr06) whose enemies are removed, for automated in-game tests.
         /// </summary>
@@ -78,8 +82,24 @@ internal sealed class GenerateCommand : AsyncCommand<GenerateCommand.Settings>
             await File.WriteAllBytesAsync(logPath, log.Data, cancellationToken);
             AnsiConsole.MarkupLine("Spoiler log: {0}", Markup.Escape(logPath));
         }
+
+        if (settings.SpoilerJson)
+        {
+            var json = Mod.SpoilerJson.CreateBytes(
+                randomizer.Map,
+                settings.Seed,
+                randomizer.Generate(input),
+                randomizer.BuildVersion,
+                settings.TestOnlyRemoveEnemies);
+            var jsonPath = GetSpoilerJsonPath(outputPath);
+            await File.WriteAllBytesAsync(jsonPath, json, cancellationToken);
+            AnsiConsole.MarkupLine("Spoiler JSON: {0}", Markup.Escape(jsonPath));
+        }
         return 0;
     }
+
+    public static string GetSpoilerJsonPath(string zipPath) =>
+        Path.Combine(Path.GetDirectoryName(zipPath) ?? "", Path.GetFileNameWithoutExtension(zipPath) + "-spoiler.json");
 
     public static string GetSpoilerLogPath(string zipPath) =>
         Path.Combine(Path.GetDirectoryName(zipPath) ?? "", Path.GetFileNameWithoutExtension(zipPath) + "-log.html");

@@ -69,4 +69,8 @@ namespace biorand
     bool DebugMenuOnPlayable();
     // Called by the DirectInput8Create proxy with the new IDirectInput8 object.
     void OnDirectInputCreated(void* directInput);
+
+    // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
+    // Game thread only.
+    void LogRoomSpawns(int room);
 }

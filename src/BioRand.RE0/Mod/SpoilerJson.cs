@@ -1,0 +1,87 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.BioRand.RE0.Randomization;
+using IntelOrca.Biohazard.Mt.Arrange;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+
+/// <summary>
+/// A machine-readable spoiler log for automated checks: every item location and every enemy edit,
+/// addressed the way the game addresses them (room code and record index in that room's block of
+/// <c>arrange\loctbl0100</c>). The loader's debug spawn log uses the same addresses.
+/// </summary>
+public static class SpoilerJson
+{
+    public const int FormatVersion = 1;
+
+    /// <param name="removedEnemyRooms">
+    /// Rooms whose enemies the test-only option took out; their enemy edits are not in the mod.
+    /// </param>
+    public static string Create(Map map, int seed, Re0Generation generation, string version, IReadOnlyCollection<string>? removedEnemyRooms = null)
+    {
+        removedEnemyRooms ??= [];
+        var byLocation = generation.Placements.ToDictionary(x => x.Location, StringComparer.Ordinal);
+        var items = new JsonArray();
+        foreach (var room in map.Rooms.Values)
+        {
+            foreach (var location in room.Items.OrderBy(x => x.Id))
+            {
+                var locationId = location.GetLocationId(room);
+                byLocation.TryGetValue(locationId, out var placement);
+                var empty = placement is null || placement.IsEmpty;
+                items.Add(new JsonObject
+                {
+                    ["location"] = locationId,
+                    ["room"] = room.GameId,
+                    ["index"] = location.Id,
+                    // Script pickups (id >= 100) are not records in the table.
+                    ["script"] = location.Id >= 100,
+                    ["fixed"] = location.Fixed,
+                    ["key"] = placement?.IsKey ?? false,
+                    ["empty"] = empty,
+                    ["item"] = empty ? 0 : placement!.ItemId,
+                    ["count"] = empty ? 0 : placement!.Count,
+                    ["name"] = empty ? null : map.GetItem(placement!.ItemId)?.Name,
+                    ["vanillaItem"] = location.Item,
+                    ["vanillaCount"] = location.Count,
+                });
+            }
+        }
+
+        var enemies = new JsonArray();
+        foreach (var edit in generation.Enemies.OrderBy(x => x.RoomId).ThenBy(x => x.EntryIndex))
+        {
+            if (removedEnemyRooms.Contains(edit.Room, StringComparer.OrdinalIgnoreCase))
+                continue;
+            enemies.Add(new JsonObject
+            {
+                ["room"] = edit.Room,
+                ["index"] = edit.EntryIndex,
+                ["oldType"] = edit.OldType,
+                ["newType"] = edit.NewType,
+                ["oldState"] = edit.OldState,
+                ["newState"] = edit.NewState,
+                ["oldParam"] = edit.OldParam,
+                ["newParam"] = edit.NewParam,
+                ["name"] = EnemyTypes.GetName(edit.NewType),
+            });
+        }
+
+        var json = new JsonObject
+        {
+            ["format"] = FormatVersion,
+            ["seed"] = seed,
+            ["version"] = version,
+            ["table"] = LocTbl.Normal,
+            ["items"] = items,
+            ["enemies"] = enemies,
+            ["removedEnemyRooms"] = new JsonArray([.. removedEnemyRooms.Select(x => JsonValue.Create(x))]),
+        };
+        return json.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    public static byte[] CreateBytes(Map map, int seed, Re0Generation generation, string version, IReadOnlyCollection<string>? removedEnemyRooms = null) =>
+        Encoding.UTF8.GetBytes(Create(map, seed, generation, version, removedEnemyRooms));
+}

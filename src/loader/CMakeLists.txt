@@ -23,6 +23,7 @@ add_library(dinput8 SHARED
     src/debugmenu.cpp
     src/debugdraw.cpp
     src/debugnames.cpp
+    src/spawn.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

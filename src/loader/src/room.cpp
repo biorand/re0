@@ -3,7 +3,7 @@
 // Always on: every room the game loads is logged ("room load: tr05 (5)"), and "room=tr05" is
 // logged once the room is playable, so the harness can wait for it.
 //
-// Debug options (warp, give) are off unless <game>\biorand\debug.ini exists, or the
+// Debug options (warp, give, spawn log) are off unless <game>\biorand\debug.ini exists, or the
 // BIORAND_DEBUG_INI environment variable names an ini file. Seed zips never contain it.
 //
 // Game hooks (Jan 28 2025 build, see the Loader and Executable wiki pages):
@@ -92,6 +92,8 @@ namespace
         std::vector<std::pair<int, int>> give; // item id, count
         bool menu = true;
         int menuKey = VK_F5;
+        bool spawnLog = true;
+        int spawnLogDelayMs = 1000;
     } s_debug;
 
     // Incremented by every loadRoom; the playable-room line is logged once per load.
@@ -99,6 +101,10 @@ namespace
     LONG s_loggedLoad = -1;
     bool s_firstRoomDone;
     ULONGLONG s_playingSince;
+    // Playable time in the current room, for the spawn log (paused during events).
+    ULONGLONG s_roomPlayMs;
+    ULONGLONG s_lastPlayTick;
+    LONG s_spawnLoggedLoad = -1;
     size_t s_warpListNext;
     bool s_keyWasDown;
 
@@ -233,6 +239,14 @@ namespace
             // Virtual-key code, e.g. 0x74 (F5).
             s_debug.menuKey = static_cast<int>(std::strtol(value, nullptr, 0));
         }
+        else if (_stricmp(key, "spawn_log") == 0)
+        {
+            s_debug.spawnLog = std::atoi(value) != 0;
+        }
+        else if (_stricmp(key, "spawn_log_delay_ms") == 0)
+        {
+            s_debug.spawnLogDelayMs = std::atoi(value);
+        }
         else if (_stricmp(key, "give") == 0)
         {
             // <item id>[:<count>], repeatable.
@@ -310,6 +324,8 @@ namespace
         }
         for (const auto& g : s_debug.give)
             biorand::Log("debug: give item %d x%d", g.first, g.second);
+        if (s_debug.spawnLog)
+            biorand::Log("debug: spawn log %d ms after each room is playable", s_debug.spawnLogDelayMs);
     }
 
     bool RequestWarp(const Warp& warp)
@@ -361,25 +377,41 @@ namespace
         if (state != kRoomPhaseMainPlaying || pending)
         {
             s_playingSince = 0;
+            s_lastPlayTick = 0;
             return;
         }
 
+        int room = *reinterpret_cast<int*>(roomControl + kRoomControlRoom);
         LONG load = s_loadCount;
         if (load != s_loggedLoad)
         {
             s_loggedLoad = load;
+            s_roomPlayMs = 0;
             char code[16];
-            RoomCode(*reinterpret_cast<int*>(roomControl + kRoomControlRoom), code);
+            RoomCode(room, code);
             biorand::Log("room=%s", code);
         }
 
         if (!s_debug.enabled)
             return;
-        if (s_debug.menu && biorand::DebugMenuOnPlayable())
-            return;
         ULONGLONG now = GetTickCount64();
         if (s_playingSince == 0)
             s_playingSince = now;
+
+        // Spawn log: once per room load, after the room has been playable for a while, so that
+        // enemies a room script turns on at entry are there too.
+        if (s_lastPlayTick != 0)
+            s_roomPlayMs += now - s_lastPlayTick;
+        s_lastPlayTick = now;
+        if (s_debug.spawnLog && s_spawnLoggedLoad != load &&
+            s_roomPlayMs >= static_cast<ULONGLONG>(s_debug.spawnLogDelayMs))
+        {
+            s_spawnLoggedLoad = load;
+            biorand::LogRoomSpawns(room);
+        }
+
+        if (s_debug.menu && biorand::DebugMenuOnPlayable())
+            return;
 
         if (!s_firstRoomDone && now - s_playingSince >= static_cast<ULONGLONG>(s_debug.warpDelayMs))
         {
