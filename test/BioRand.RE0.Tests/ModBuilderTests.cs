@@ -279,4 +279,49 @@ public class ModBuilderTests
         foreach (var key in generation.Keys.RouteOrder)
             Assert.Contains(System.Net.WebUtility.HtmlEncode(map.GetItem(key.ItemId)!.Name), html);
     }
+    [Fact]
+    public void SpoilerJson_MatchesTheEdits()
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var generation = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), Seed);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(SpoilerJson.Create(map, Seed, generation, "test"))!;
+        Assert.Equal(Seed, (int)json["seed"]!);
+        Assert.Equal(LocTbl.Normal, (string)json["table"]!);
+
+        // Every location, addressed by game room and record index, as the item edits address it.
+        var items = json["items"]!.AsArray();
+        Assert.Equal(map.AllItemLocations.Count(), items.Count);
+        var edits = ItemArrangeEdits.Create(map, generation.Placements)
+            .ToDictionary(x => $"{RoomIds.GetCode(x.RoomId)}/{x.Index}");
+        foreach (var item in items)
+        {
+            var key = $"{(string)item!["room"]!}/{(int)item["index"]!}";
+            if ((bool)item["fixed"]! || (bool)item["script"]!)
+            {
+                Assert.False(edits.ContainsKey(key), key);
+                continue;
+            }
+            var edit = edits[key];
+            if ((bool)item["empty"]!)
+            {
+                Assert.Equal((byte)0, edit.EntityType);
+            }
+            else
+            {
+                Assert.Equal((byte)(int)item["item"]!, edit.SubType);
+                Assert.Equal((ushort)(int)item["count"]!, edit.Amount);
+            }
+        }
+
+        var enemies = json["enemies"]!.AsArray();
+        Assert.Equal(generation.Enemies.Length, enemies.Count);
+        foreach (var (node, edit) in enemies.Zip(generation.Enemies.OrderBy(x => x.RoomId).ThenBy(x => x.EntryIndex)))
+        {
+            Assert.Equal(edit.Room, (string)node!["room"]!);
+            Assert.Equal(edit.EntryIndex, (int)node["index"]!);
+            Assert.Equal(edit.NewType, (int)node["newType"]!);
+            Assert.Equal(edit.NewState, (int)node["newState"]!);
+            Assert.Equal(edit.NewParam, (int)node["newParam"]!);
+        }
+    }
 }

@@ -36,6 +36,24 @@ Clear-Re0Debug
 `debug.ini` is for tests only: the mod builder refuses to put it in a seed zip. See
 [Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-debugini).
 
+## verify-seed.ps1
+
+Checks a seed in game, room by room: it installs the zip, warps through every room with randomized pickups or
+enemy edits (F9 and `warp_list`), and compares the loader's `spawn:` log with the spoiler data. Crashes and rooms
+that never become playable are reported with a screenshot, and the game is restarted for the remaining rooms.
+Afterwards the seed is uninstalled again. See
+[Workflow](https://github.com/biorand/re0/wiki/Workflow#verifying-a-seed-in-game-toolsverify-seedps1).
+
+```powershell
+dotnet run --project src/biorand-re0 -- generate --seed 1234 -i $env:RE0_GAME_DIR -o out/biorand-re0-1234.zip --spoiler-json
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip            # report in out/verify-biorand-re0-1234/
+
+# A seed from beta has no spoiler JSON: the script regenerates it from the zip's seed and config and checks
+# that the regenerated loctbl.arc is identical. Its loader may predate the spawn log, so pass a local build.
+./src/loader/build.ps1
+./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
+```
+
 ## run-beta-agent.ps1
 
 Runs the `biorand-re0 agent` generator against the BioRand beta server. The URL and API key are read from

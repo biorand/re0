@@ -43,4 +43,11 @@ namespace biorand
 
     // Room logging and the debug.ini options (room.cpp). Needs decrypted game code.
     void InstallRoomHooks();
+
+    // "tr05" for room index 5, "#<index>" if out of range (room.cpp).
+    void FormatRoomCode(int index, char (&out)[16]);
+
+    // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
+    // Game thread only.
+    void LogRoomSpawns(int room);
 }
