@@ -190,6 +190,72 @@ public class KeyRandomizerTests
     }
 
     [Fact]
+    public void FixedKey_StaysAtVanillaLocation()
+    {
+        // The Silver Key always stays in the ticket office, and no other key is put there.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["ticket-office"]!["items"]!.AsArray()[0]!["fixed"] = true;
+        });
+        Assert.Empty(MapValidator.GetErrors(map));
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.Equal(SampleKeys, result.Placements.Select(x => x.ItemId).Order());
+            Assert.Equal("ticket-office/0", result.Placements.Single(x => x.ItemId == 41).Location);
+            var (completed, log) = PlaythroughChecker.Run(map, result.Placements);
+            Assert.True(completed, $"Seed {seed} can not be completed:\n{string.Join("\n", log)}");
+        }
+    }
+
+    [Fact]
+    public void FixedNonKey_IsNotUsedForKeys()
+    {
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["concourse"]!["items"]!.AsArray()[0]!["fixed"] = true;
+        });
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(map, new Rng(seed));
+            Assert.DoesNotContain(result.Placements, x => x.Location == "concourse/0");
+        }
+    }
+
+    [Fact]
+    public void Validator_RejectsInvalidFixedLocations()
+    {
+        var map = TestMaps.ModifySample(root =>
+        {
+            var items = root["rooms"]!["control-room"]!["items"]!.AsArray();
+            items[1]!["fixed"] = true;
+            items.Add(new JsonObject { ["id"] = 2, ["fixed"] = true });
+        });
+        var errors = MapValidator.GetErrors(map);
+        Assert.Contains(errors, x => x.Contains("control-room/1") && x.Contains("both fixed and optional"));
+        Assert.Contains(errors, x => x.Contains("control-room/2") && x.Contains("needs a vanilla item"));
+    }
+
+    [Theory]
+    [InlineData(10, false)]
+    [InlineData(11, true)]
+    public void Validator_RejectsFixedKeyBitExhaustion(int splits, bool exhausted)
+    {
+        // Each split takes two side bits from bit 8. One fixed key then needs three more bits
+        // (the "not fixed" bit and its own pair), which fit after 10 splits but not after 11.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["ticket-office"]!["items"]!.AsArray()[0]!["fixed"] = true;
+            var all = root["splits"]!.AsObject();
+            for (var i = 1; i < splits; i++)
+                all[$"extra-{i}"] = all["cave-in"]!.DeepClone();
+        });
+        Assert.Equal(splits, map.Splits.Count);
+        var errors = MapValidator.GetErrors(map);
+        Assert.Equal(exhausted, errors.Any(x => x.StartsWith("Too many fixed keys", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public void EmptyMap_PlacesNothing()
     {
         var result = new KeyRandomizer().Randomize(Map.FromJson("""{ "rooms": {} }"""), new Rng(1));

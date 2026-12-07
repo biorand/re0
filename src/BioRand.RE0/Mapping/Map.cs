@@ -298,6 +298,14 @@ public sealed class MapItemLocation : MapEdge
     /// </summary>
     public bool Optional { get; set; }
 
+    /// <summary>
+    /// The vanilla item always stays here. A vanilla key at a fixed location is still routed,
+    /// but the route finder can only place it here, and no other key can be placed here.
+    /// Other fixed locations are left out of the key graph. The item randomizer keeps the
+    /// vanilla item.
+    /// </summary>
+    public bool Fixed { get; set; }
+
     public string GetLocationId(MapRoom room) => $"{room.Key}/{Id}";
 }
 

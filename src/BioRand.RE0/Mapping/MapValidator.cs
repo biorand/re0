@@ -59,6 +59,10 @@ public static class MapValidator
                     errors.Add($"{room.Key}/{item.Id}: group bits above bit 7 are reserved.");
                 if (item.Item is int vanilla && map.GetItem(vanilla) == null)
                     errors.Add($"{room.Key}/{item.Id}: unknown vanilla item {vanilla}.");
+                if (item.Fixed && item.Item == null)
+                    errors.Add($"{room.Key}/{item.Id}: a fixed location needs a vanilla item.");
+                if (item.Fixed && item.Optional)
+                    errors.Add($"{room.Key}/{item.Id}: a location can not be both fixed and optional.");
             }
             foreach (var flag in room.Flags)
             {
@@ -74,7 +78,42 @@ public static class MapValidator
         }
 
         ValidateSplitKeys(map, errors);
+        ValidateFixedKeys(map, errors);
         return errors;
+    }
+
+    /// <summary>
+    /// Fixed keys use group bits above the split side bits, two bits per key.
+    /// </summary>
+    private static void ValidateFixedKeys(Map map, List<string> errors)
+    {
+        var count = GetFixedKeys(map).Count;
+        if (count != 0 && GetFixedKeyBitCount(count) > 32 - GetFixedKeyBitBase(map))
+            errors.Add($"Too many fixed keys ({count}) for {map.Splits.Count} splits.");
+    }
+
+    /// <summary>
+    /// Gets the key items that are fixed at their vanilla location.
+    /// </summary>
+    public static SortedSet<int> GetFixedKeys(Map map) =>
+        [.. map.AllItemLocations
+            .Where(x => x.Location.Fixed && x.Location.Item is int id && map.GetItem(id) is { IsKey: true })
+            .Select(x => x.Location.Item!.Value)];
+
+    /// <summary>
+    /// First group bit after the split side bits. It marks keys and locations that are not fixed.
+    /// </summary>
+    internal static int GetFixedKeyBitBase(Map map) => 8 + (2 * map.Splits.Count);
+
+    /// <summary>
+    /// Number of bits (after the "not fixed" bit) needed to give each fixed key its own pair of bits.
+    /// </summary>
+    internal static int GetFixedKeyBitCount(int fixedKeys)
+    {
+        var bits = 2;
+        while (bits * (bits - 1) / 2 < fixedKeys)
+            bits++;
+        return bits + 1;
     }
 
     /// <summary>

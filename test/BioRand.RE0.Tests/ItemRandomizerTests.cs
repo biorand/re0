@@ -20,6 +20,23 @@ public class ItemRandomizerTests
     }
 
     [Fact]
+    public void FixedLocations_KeepVanillaItems()
+    {
+        // A fixed non-key keeps its vanilla item and count; a fixed key is placed by the key randomizer.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["concourse"]!["items"]!.AsArray()[0]!["fixed"] = true;
+            root["rooms"]!["ticket-office"]!["items"]!.AsArray()[0]!["fixed"] = true;
+        });
+        for (var seed = 0; seed < 50; seed++)
+        {
+            var placements = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), seed).Placements.ToDictionary(x => x.Location);
+            Assert.Equal((11, 15, false), (placements["concourse/0"].ItemId, placements["concourse/0"].Count, placements["concourse/0"].IsKey));
+            Assert.Equal((41, true), (placements["ticket-office/0"].ItemId, placements["ticket-office/0"].IsKey));
+        }
+    }
+
+    [Fact]
     public void PlacesOneOfEachEnabledWeapon()
     {
         var map = TestMaps.Sample;

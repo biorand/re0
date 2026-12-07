@@ -88,13 +88,15 @@ internal sealed class KeyGraph
         var itemNodes = new Dictionary<Node, (MapRoom, MapItemLocation)>();
 
         var keySideBits = GetKeySideBits(map);
+        var fixedBits = GetFixedKeyBits(map);
+        var notFixedBit = fixedBits.Count == 0 ? 0 : 1 << MapValidator.GetFixedKeyBitBase(map);
         var mayBeAbsent = map.Characters.Keys.ToDictionary(x => x, x => GetRoomsReachableWithout(map, x));
         foreach (var (itemId, definition) in map.Items.OrderBy(x => x.Key))
         {
             if (!definition.IsKey)
                 continue;
 
-            var group = definition.Group | keySideBits.GetValueOrDefault(itemId);
+            var group = definition.Group | keySideBits.GetValueOrDefault(itemId) | fixedBits.GetValueOrDefault(itemId, notFixedBit);
             var key = builder.Key(definition.Name, group, GetKeyKind(definition.Kind));
             itemIdToKey[itemId] = key;
             keyToItemId[key] = itemId;
@@ -158,8 +160,21 @@ internal sealed class KeyGraph
                 if (location.Optional)
                     continue;
 
+                // A fixed location only takes its own vanilla key; other fixed locations are not routed.
+                int locationBits;
+                if (location.Fixed)
+                {
+                    if (location.Item is not int vanilla || !fixedBits.TryGetValue(vanilla, out locationBits))
+                        continue;
+                    locationBits |= location.Group;
+                }
+                else
+                {
+                    locationBits = location.Group | notFixedBit;
+                }
+
                 var label = $"{location.GetLocationId(room)}{(location.Name != null ? $" ({location.Name})" : "")}";
-                var node = builder.Item(label, location.Group | sideBits, source, GetRequirements(location.Requirements, room.Key));
+                var node = builder.Item(label, locationBits | sideBits, source, GetRequirements(location.Requirements, room.Key));
                 itemNodes[node] = (room, location);
             }
 
@@ -233,6 +248,31 @@ internal sealed class KeyGraph
             foreach (var next in adjacent[key])
                 queue.Enqueue(next);
         }
+        return result;
+    }
+
+    /// <summary>
+    /// Gets a unique pair of group bits for each fixed key. A fixed key only fits a location with
+    /// both of its bits, and only its own fixed locations have them. Every other key and location
+    /// has the "not fixed" bit, which fixed locations lack, so no other key is placed there.
+    /// </summary>
+    internal static Dictionary<int, int> GetFixedKeyBits(Map map)
+    {
+        var fixedKeys = MapValidator.GetFixedKeys(map);
+        var result = new Dictionary<int, int>();
+        if (fixedKeys.Count == 0)
+            return result;
+
+        var first = MapValidator.GetFixedKeyBitBase(map) + 1;
+        var bits = MapValidator.GetFixedKeyBitCount(fixedKeys.Count) - 1;
+        var pairs = new List<int>();
+        for (var a = 0; a < bits && pairs.Count < fixedKeys.Count; a++)
+        {
+            for (var b = a + 1; b < bits && pairs.Count < fixedKeys.Count; b++)
+                pairs.Add((1 << (first + a)) | (1 << (first + b)));
+        }
+        foreach (var (itemId, bitPair) in fixedKeys.Zip(pairs))
+            result[itemId] = bitPair;
         return result;
     }
 

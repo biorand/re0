@@ -18,3 +18,8 @@ Save-Re0Screenshot title
 Get-Re0Log -Tail 20
 Stop-Re0
 ```
+
+## map
+
+`tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
+game's Normal item table and hand-curated overrides. See [map/README.md](map/README.md).

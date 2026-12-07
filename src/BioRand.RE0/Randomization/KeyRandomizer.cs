@@ -64,7 +64,9 @@ public sealed class KeyRandomizer
                 continue;
 
             var itemId = keyGraph.KeyToItemId[key];
-            var count = map.GetItem(itemId)?.Amount ?? 1;
+            var count = location.Fixed && location.Item == itemId
+                ? location.Count ?? 1
+                : map.GetItem(itemId)?.Amount ?? 1;
             var placement = new ItemPlacement(location.GetLocationId(room), room.Key, location.Id, itemId, count, IsKey: true);
             var order = route.Log.IndexOf($"Place {key} at {node}", StringComparison.Ordinal);
             placements.Add((placement, order == -1 ? int.MaxValue : order));

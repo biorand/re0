@@ -1,0 +1,883 @@
+// Hand-curated input for tools/map/generate-map.cs. Together with data/map.draft.json
+// (rooms and door targets extracted from the room scripts) and arrange\loctbl0100 (Normal
+// pickups) it produces src/BioRand.RE0/data/map.json. Edit this file, not map.json.
+//
+// Conventions (see the Graph Design wiki page for the schema):
+// * Door overrides are keyed by the draft door target "room:entry". Locks from the draft are
+//   ignored; every lock is stated here. A plain keyed door lists the same "requires" on both
+//   sides. A lock that can only be opened from one side is "unlock" there and "locked" on the
+//   other side. "blocked" doors are kept in the map but ignored by the route finder.
+// * Item overrides are keyed by the entry index within the room's loctbl0100 record, which is
+//   also the location id. Script pickups (not in loctbl) use id 100 + the .bes2 trigger index
+//   and are always fixed.
+// * The generator fixes these locations automatically: maps and files, bonus unlockables
+//   (spawn flags 160-162) and script-linked pickups (param3 = 1, the script also grants the item).
+// * When unsure we are conservative: an extra requirement only makes the route finder place
+//   keys later, a missing one can make a seed unbeatable. Uncertain key sources stay fixed.
+//
+// Flag and trigger numbers below refer to the Jan 28 2025 build's .bes2 scripts.
+{
+  "names": {
+    "tr00": "Front Car / Driver's Compartment",
+    "tr01": "Engine Corridor",
+    "tr02": "Car 101–102 Passenger Corridor",
+    "tr03": "Conductor's Office",
+    "tr04": "Cabin (Save Room)",
+    "tr05": "Passenger Cabin 102",
+    "tr06": "Car 103 Passenger Corridor",
+    "tr07": "Dining Car 1F",
+    "tr08": "Kitchen",
+    "tr09": "Cargo / Storage Car",
+    "tr0a": "Rear Deck",
+    "tr0b": "Bar / Car 201",
+    "tr0c": "Ecliptic Salon / 2F Cabin Corridor",
+    "tr0d": "First-Class Cabin",
+    "tr0e": "Damaged 2F Cabin",
+    "tr0f": "Dining Car 2F",
+    "tr11": "Train Roof & 2F Service Lift Room",
+    "sh00": "Main Hall",
+    "sh01": "Dining Room",
+    "sh02": "Kitchen / Pantry",
+    "sh03": "Projector Room / Auditorium",
+    "sh04": "1F East Corridor (Clock Door)",
+    "sh05": "Restroom",
+    "sh06": "Boiler Room",
+    "sh07": "Observatory",
+    "sh08": "1F Storage Room",
+    "sh09": "Courtyard & Exterior Cargo Lift",
+    "sh0b": "Conference Room (Save Room)",
+    "sh0c": "2F West Portrait Corridor",
+    "sh0d": "Infirmary / Medical Room",
+    "sh0e": "Library & 3F Clock Tower",
+    "sh0f": "Director's Study (Dark Room)",
+    "sh10": "2F Archive / Study (Book of Good)",
+    "sh11": "2F North-West Corridor (Wind Door)",
+    "sh12": "Chess Study",
+    "sh13": "2F Trophy / Fireplace Room",
+    "sh14": "2F East Study / Reading Room",
+    "sh15": "Art Storage Room",
+    "sh16": "2F East Wing Corridor",
+    "sh17": "2F Lab Antechamber",
+    "sh18": "2F Dissection / Specimen Lab",
+    "sh19": "2F Workshop (Vise Room)",
+    "sh1a": "Bar / Piano Room",
+    "sh1b": "Broadcast / Surveillance Room",
+    "sh1c": "2F West Balcony / Walkway",
+    "sh1d": "Animal Culture Hall (Centurion Boss)",
+    "sh1e": "Train Wreckage / Underground Elevator Lobby",
+    "sh1f": "Underground Sewer",
+    "dm00": "B1F Basement Corridor",
+    "dm01": "B1F Guard / Locker Room",
+    "dm02": "B1F Torture Room / Power Control",
+    "dm03": "Observation Room (Save Room)",
+    "dm04": "B2F Animal Statue Hall",
+    "dm05": "Basement 2F (Save Room / Pit Room)",
+    "dm06": "B2F Prison Cell / Quarters",
+    "dm07": "B2F Unity Tablet Room",
+    "dm08": "B3F Drainage Tunnel",
+    "dm09": "B3F Spider Corridor",
+    "dm0a": "B3F B.O.W. Combat Arena / Armory",
+    "dm0b": "B1F Air Vent Room",
+    "ch00": "Church Courtyard / Exterior",
+    "ch01": "Church Interior (Infected Bat Boss)",
+    "ch02": "Church Roof / Bell Tower",
+    "ch03": "Lab Cable Car Platform",
+    "ch04": "Lab Central Hall / Stairwell",
+    "ch05": "Machine Room (Cable Car Control / Save Room)",
+    "ch06": "Lab Gas / Sterilization Chamber",
+    "ch07": "Lab Study / Antiques Room",
+    "ch08": "Operating Room",
+    "ch09": "Morgue / Body Storage",
+    "ch0a": "Breeding Room",
+    "ch0b": "Leech Specimen / Capsule Lab",
+    "ch0c": "Cable Car Interior",
+    "ch0d": "Library / Reference Room (Save Room)",
+    "ch0e": "Marcus' Study / Record Room",
+    "ch0f": "Church Save Room",
+    "ch20": "Church–Laboratory Elevator",
+    "bt00": "Factory Cable Car Station",
+    "bt01": "Factory B1F Elevator Hall",
+    "bt02": "Factory Turntable / Marshaling Yard",
+    "bt03": "Factory B.O.W. Capsule Room",
+    "bt04": "Panel Room (Turntable Control / Save Room)",
+    "pl00": "Treatment Plant B5F Elevator Entrance",
+    "pl01": "Control Room (Dam Area Power Supply / Save Room)",
+    "pl02": "B5F Pipe / Valve Walkway",
+    "pl03": "B6F Pipe & Generator Room",
+    "pl04": "B6F Main Corridor (Handle Door)",
+    "pl05": "B6F Recreation / Lounge Room",
+    "pl06": "B6F Auto-Lock Corridor",
+    "pl07": "Lodgings (Save Room)",
+    "pl09": "B6F Sewage Overflow Corridor",
+    "pl0a": "B7F Ladder Passage",
+    "pl0b": "B7F Upper Gondola Terminal",
+    "pl0c": "B7F Forklift / Cargo Bay",
+    "pl0d": "B7F Water Tank / Bridge Puzzle Room",
+    "pl0e": "B7F Leech Corridor",
+    "pl0f": "B8F Bone Disposal Corridor",
+    "pl10": "B8F Larva / Chemical Lab",
+    "pl11": "B8F Lower Gondola Terminal & Floodgate Control",
+    "pl12": "B8F Broken Pipe / Motherboard Room",
+    "pl13": "B9F Treatment Vat (Proto Tyrant 2 Boss)",
+    "pl14": "B9F Insect / Battery Capsule Lab",
+    "pl15": "B9F Generator / Card-Reader Room",
+    "pl16": "B9F Dam Floodway",
+    "pl17": "Final Treatment Chamber (Queen Leech Form 1)",
+    "pl18": "Surface Helipad / Final Arena (Queen Leech Form 2)",
+    "pl19": "Main Elevator (4-Level Shaft)",
+    "pl20": "Storage / Escape Lift Room (Final Save Room)",
+    "pl21": "B9F Approach to Final Treatment Chamber",
+  },
+
+  "characters": {
+    // tr07 T7 (entry 1) sets the new-game flags. Billy becomes the partner in tr0f (T4-T6, flag 48).
+    "rebecca": { "join": "tr07", "inventory": [{ "item": 4, "count": 15 }] },
+    "billy": { "join": "tr0f", "inventory": [{ "item": 3, "count": 15 }] }
+  },
+
+  // Forced splits (see the Billy and Rebecca Splits wiki page). Order decides the key group bits.
+  //
+  // A split is a no-return edge, and the route finder only takes one once everything before it
+  // is solved, so a split has to end a segment. The other forced splits rejoin into rooms that
+  // were already open and neither side needs a key, so they are written as requirements:
+  // * Train brake (tr00 T3): the player chooses who runs, and the runner only retraces explored
+  //   rooms to tr0a with the Magnetic Card, which stays fixed in tr00. The crash door requires it.
+  // * Centurion (sh1d T8/T15/T9): Billy at the winch, Rebecca takes the Fire Key from the cage,
+  //   Billy fights alone. The Fire Key stays fixed and needs both characters.
+  // * Basement (dm0b T5 > dm02 T5 > dm05 T5): Rebecca goes through the vent (one way, both
+  //   characters), restores power in dm02 (flags 10 and 135), and Billy runs to dm05 on a 5:00
+  //   timer through doors that are already open. The power opens dm00-dm02 and sh06 > dm04.
+  // * Queen Leech form 2 (pl18 T2) happens in the end room.
+  "splits": {
+    // ch03 T2 (both coils in, partner present): SubDelete removes Billy and his inventory.
+    // Rebecca rides to the factory, takes the elevator to the plant and meets Billy in pl0f (T4).
+    "cable-car": {
+      "from": "ch03",
+      "requires": ["flag(cable-car-power)"],
+      "sides": {
+        "rebecca": { "begin": "ch0c", "end": "pl0e-solo" },
+        "billy": { "begin": "cable-car-billy", "end": "cable-car-billy" }
+      }
+    }
+  },
+
+  "items": {
+    "2": { "name": "Knife", "kind": "weapon/knife", "max": 1 },
+    "3": { "name": "Handgun", "kind": "weapon/handgun", "max": 15, "ammo": [32] },
+    "4": { "name": "Handgun", "kind": "weapon/handgun", "max": 15, "ammo": [32] },
+    "5": { "name": "Hunting Gun", "kind": "weapon/hunting-gun", "max": 2, "ammo": [33] },
+    "6": { "name": "Shotgun", "kind": "weapon/shotgun", "max": 7, "ammo": [33] },
+    "7": { "name": "Grenade Launcher", "kind": "weapon/grenade-launcher", "max": 6, "ammo": [35, 36, 37] },
+    "10": { "name": "Magnum", "kind": "weapon/magnum", "max": 8, "ammo": [34] },
+    "14": { "name": "Molotov Cocktail", "kind": "weapon/molotov", "max": 3, "ammo": [38, 39] },
+    "22": { "name": "Magnum Revolver", "kind": "weapon/magnum/revolver", "max": 5, "ammo": [34] },
+
+    "32": { "name": "Handgun Ammo", "kind": "ammo/handgun", "max": 60 },
+    "33": { "name": "Shotgun Ammo", "kind": "ammo/shotgun", "max": 21 },
+    "34": { "name": "Magnum Ammo", "kind": "ammo/magnum", "max": 16 },
+    "35": { "name": "Grenades", "kind": "ammo/grenade", "max": 12 },
+    "36": { "name": "Acid Grenades", "kind": "ammo/grenade-acid", "max": 12 },
+    "37": { "name": "Napalm Grenades", "kind": "ammo/grenade-napalm", "max": 12 },
+    "38": { "name": "Empty Bottle", "kind": "ammo/bottle", "max": 6 },
+    "39": { "name": "Gas Tank", "kind": "ammo/gas-tank", "max": 6 },
+    // Only for the Sub-Machinegun, which is not placed, so only found at the bonus locations.
+    "40": { "name": "Machinegun Ammo", "kind": "ammo/machinegun", "max": 300 },
+
+    "43": { "name": "Green Herb", "kind": "health/green" },
+    "44": { "name": "Blue Herb", "kind": "health/blue" },
+    "45": { "name": "Red Herb", "kind": "health/red" },
+    "53": { "name": "First-Aid Spray", "kind": "health/spray" },
+    "55": { "name": "Ink Ribbon", "kind": "ink", "max": 6 },
+
+    // Keys. Combined keys are written as their parts: Blue Keycard 75 = 59 + 57 + 122 (Silver
+    // Ring), Statues 120/121 = 89/88 (Wings) + 133/132, Bl. Leech Charm 71 = 117 + Stripping Agent,
+    // Hi-Power Battery 95 = 129 + 128 + Sulfuric Acid. Examined forms (107, 108, 110, 111, 113)
+    // are accepted by the same scripts as the pickups.
+    "57": { "name": "Gold Ring", "kind": "key/consumable" },
+    "59": { "name": "Briefcase", "kind": "key/consumable" },
+    "63": { "name": "Lighter Fluid", "kind": "key/reusable" },
+    "65": { "name": "Train Key (Conductor's Key)", "kind": "key/consumable" },
+    "66": { "name": "Breeding Rm. Key", "kind": "key/consumable" },
+    "67": { "name": "Elevator Key", "kind": "key/consumable" },
+    "68": { "name": "Facility Key (Fire Key)", "kind": "key/reusable" },
+    "70": { "name": "Facility Key (Water Key)", "kind": "key/consumable" },
+    "72": { "name": "Gr. Leech Charm", "kind": "key/consumable" },
+    "73": { "name": "Factory Key (Up Key)", "kind": "key/consumable" },
+    "76": { "name": "Keycard", "kind": "key/reusable" },
+    "77": { "name": "Magnetic Card", "kind": "key/consumable" },
+    "78": { "name": "Locker Key", "kind": "key/consumable" },
+    "79": { "name": "Unity Tablet", "kind": "key/consumable" },
+    "80": { "name": "Obedience Tablet", "kind": "key/consumable" },
+    "81": { "name": "Discipline Tablet", "kind": "key/consumable" },
+    "82": { "name": "Panel Opener", "kind": "key/consumable" },
+    "83": { "name": "Vise Handle", "kind": "key/consumable" },
+    "86": { "name": "Crank Handle", "kind": "key/reusable" },
+    "87": { "name": "Handle", "kind": "key/consumable" },
+    "88": { "name": "Book of Good", "kind": "key/consumable" },
+    "89": { "name": "Book of Evil", "kind": "key/consumable" },
+    "92": { "name": "Input Reg. Coil", "kind": "key/consumable" },
+    "93": { "name": "Output Reg. Coil", "kind": "key/consumable" },
+    "94": { "name": "Battery", "kind": "key/consumable" },
+    "96": { "name": "Sterilizing Agent", "kind": "key/consumable" },
+    "97": { "name": "Motherboard", "kind": "key/consumable" },
+    "99": { "name": "Microfilm A", "kind": "key/consumable" },
+    "100": { "name": "Microfilm B", "kind": "key/consumable" },
+    "102": { "name": "Shaft Key", "kind": "key/consumable" },
+    "103": { "name": "Train Key (Dining Car Key)", "kind": "key/consumable" },
+    "104": { "name": "Hookshot", "kind": "key/reusable" },
+    "117": { "name": "Leech Capsule", "kind": "key/consumable" },
+    "118": { "name": "Dial", "kind": "key/consumable" },
+    "119": { "name": "Duralumin Case", "kind": "key/consumable" },
+    "122": { "name": "Jewelry Box", "kind": "key/consumable" },
+    "124": { "name": "MO Disk", "kind": "key/consumable" },
+    "125": { "name": "Ice Pick", "kind": "key/reusable" },
+    "126": { "name": "Iron Needle", "kind": "key/consumable" },
+    "127": { "name": "Shaft Key", "kind": "key/consumable" },
+    "128": { "name": "Industrial Water", "kind": "key/consumable" },
+    "129": { "name": "Empty Battery", "kind": "key/consumable" },
+    "132": { "name": "White Statue", "kind": "key/consumable" },
+    "133": { "name": "Black Statue", "kind": "key/consumable" },
+
+    "143": { "name": "Train Map", "kind": "map" },
+    "144": { "name": "Training Facility Map", "kind": "map" },
+    "145": { "name": "Training Facility Basement Map", "kind": "map" },
+    "146": { "name": "Lab Map", "kind": "map" },
+    "147": { "name": "Treatment Plant Map", "kind": "map" },
+    "148": { "name": "Factory Map", "kind": "map" },
+    "150": { "name": "Player's Manual 1", "kind": "document" },
+    "151": { "name": "Player's Manual 2", "kind": "document" },
+    "152": { "name": "Court Order for Transportation", "kind": "document" },
+    "153": { "name": "Investigation Orders", "kind": "document" },
+    "154": { "name": "Notice to Supervisors", "kind": "document" },
+    "155": { "name": "Passenger's Diary", "kind": "document" },
+    "156": { "name": "Brake Operation Manual", "kind": "document" },
+    "157": { "name": "Note from Conductor", "kind": "document" },
+    "158": { "name": "Regulations for Trainees", "kind": "document" },
+    "159": { "name": "Notice to All Staff", "kind": "document" },
+    "160": { "name": "Marcus' Diary 1", "kind": "document" },
+    "161": { "name": "Assistant Director's Diary", "kind": "document" },
+    "162": { "name": "About the Power Regulator", "kind": "document" },
+    "163": { "name": "A Verse of Poetry", "kind": "document" },
+    "164": { "name": "Management Trainee's Diary", "kind": "document" },
+    "166": { "name": "Correctional Institute Inmates List", "kind": "document" },
+    "167": { "name": "First Investigation Unit Notes", "kind": "document" },
+    "168": { "name": "Marcus' Diary 2", "kind": "document" },
+    "169": { "name": "Old Photograph", "kind": "document" },
+    "170": { "name": "Investigator's Report", "kind": "document" },
+    "171": { "name": "Leech Growth Records", "kind": "document" },
+    "172": { "name": "Laboratory Manager's Diary", "kind": "document" },
+    "173": { "name": "B.O.W. Report", "kind": "document" },
+    "174": { "name": "Microfilm Image", "kind": "document" },
+    "175": { "name": "Investigator's Report 2", "kind": "document" },
+    "176": { "name": "Treatment Plant Manager's Diary", "kind": "document" },
+    "177": { "name": "Gate Operation Manual", "kind": "document" },
+    "178": { "name": "About Battery Fluid", "kind": "document" },
+    "179": { "name": "Hookshot Operator's Manual", "kind": "document" }
+  },
+
+  "rooms": {
+    // ---------------------------------------------------------------- Train
+    "tr00": {
+      "doors": {
+        // T3 starts the brake split on entry; tr0a T5 uses the card; T2 crashes into sh1e.
+        "sh1e:0": { "kind": "noreturn", "requires": ["item(77)", "character(billy)"] }
+      },
+      "items": {
+        "0": { "fixed": true, "name": "Magnetic Card", "comment": "The brake runner has 3:30 to reach tr0a with it." }
+      }
+    },
+    "tr01": {
+      "doors": { "tr02:0": { "requires": ["item(59)", "item(57)", "item(122)"] } }
+    },
+    "tr02": {
+      "doors": {
+        // T8: Blue Keycard (from the Briefcase with both rings) in the card reader sets flag 0.
+        "tr01:1": { "requires": ["item(59)", "item(57)", "item(122)"] },
+        // T2: Train Key 65 or Conductor's Key 107.
+        "tr03:0": { "requires": ["item(65)"] }
+      },
+      "script": [
+        { "id": 106, "item": 103, "name": "conductor's body", "comment": "T6 Sub_ReadyGet 103" }
+      ]
+    },
+    "tr03": {
+      "doors": {
+        "tr02:1": { "requires": ["item(65)"] },
+        // T3 lowers the ladder (flag 7); T2 checks it.
+        "tr0b:0": { "kind": "unlock", "requires": ["flag(tr03-ladder)"] }
+      },
+      "flags": [{ "name": "tr03-ladder" }],
+      "script": [{ "id": 105, "item": 59, "name": "Briefcase", "comment": "T5 Sub_ReadyGet 59" }]
+    },
+    "tr06": {
+      "doors": {
+        // T4: Hookshot (condition 8, item 104) through the window to the roof of tr0e.
+        "tr0e:1": { "kind": "oneway", "requires": ["item(104)"] }
+      }
+    },
+    "tr07": {
+      "tags": ["begin"],
+      "doors": { "tr08:0": { "requires": ["item(103)"] } }
+    },
+    "tr08": {
+      "doors": {
+        "tr07:1": { "requires": ["item(103)"] },
+        // Powered auto door, opened from tr09 (flag 3) once the roof cable is down (flag 92).
+        // Not needed: the crawl space is the way in and out of tr09.
+        "tr09:0": { "kind": "blocked" },
+        // T5: Panel Opener opens the crawl space (flag 8).
+        "tr09:2": { "requires": ["item(82)"] }
+      }
+    },
+    "tr09": {
+      "doors": {
+        "tr08:1": { "kind": "blocked" },
+        "tr08:2": { "requires": ["item(82)"] }
+      }
+    },
+    "tr0a": {
+      "script": [{ "id": 102, "item": 104, "name": "Hookshot", "comment": "T2 Sub_ReadyGet 104" }]
+    },
+    "tr0b": {
+      "doors": { "tr03:1": { "kind": "locked" } },
+      "items": {
+        // Spawns (enemy flag 97) when the Stinger appears: tr0b T6 needs flag 120, which tr0c T7
+        // sets when the Ice Pick is picked up there. The Ice Pick stays fixed in tr0c.
+        "1": { "requires": ["item(125)"], "name": "after the Stinger" }
+      }
+    },
+    "tr0c": {
+      // T4 has no lock, but T5/T6 show a blocked message until flag 94, which tr0e T1 sets
+      // when you leave tr0e through this door.
+      "doors": { "tr0e:0": { "kind": "locked" } },
+      "items": {
+        "15": { "fixed": true, "name": "Ice Pick", "comment": "Picking it up here (T7, flag 120) triggers the Stinger." }
+      }
+    },
+    "tr0e": {
+      // Only reachable over the roof with the Hookshot.
+      "doors": { "tr0c:3": { "kind": "unlock" } },
+      "items": {
+        "1": {
+          "fixed": true,
+          "name": "Jewelry Box",
+          "comment": "Keeps the Hookshot required before the crash; it is needed again in the lab and can not be fetched after."
+        }
+      }
+    },
+    "tr0f": {
+      "doors": {
+        // T3 needs the partner flags 99/100.
+        "tr11:0": { "requires": ["character(billy)"] },
+        // T2: opened from tr11 with the Ice Pick (flag 6). Not needed, tr11:0 is the way in.
+        "tr11:1": { "kind": "blocked" }
+      }
+    },
+    "tr11": {
+      "doors": {
+        "tr0f:2": { "requires": ["character(billy)"] },
+        "tr0f:1": { "kind": "blocked" }
+      }
+    },
+
+    // ---------------------------------------------------------------- Training Facility
+    "sh00": {
+      "doors": {
+        // T6: flag 26 (the MO Disk in sh0b unlocks the knight doors).
+        "sh09:0": { "target": "sh09-1f", "requires": ["flag(knight-doors)"] },
+        // T8: flag 144 (both statues on the scale).
+        "dm00:0": { "requires": ["flag(statues)"] },
+        // T11: flag 36 (sh0e clock).
+        "sh14:0": { "requires": ["flag(clock)"] },
+        // T12: flag 32 is set from the sh1d side.
+        "sh1d:0": { "kind": "locked" }
+      },
+      "flags": [
+        { "name": "statues", "requires": ["item(88)", "item(89)", "item(132)", "item(133)"] }
+      ]
+    },
+    "sh01": {
+      "doors": { "sh02:0": { "requires": ["item(68)"] } }
+    },
+    "sh02": {
+      "doors": { "sh01:1": { "requires": ["item(68)"] } }
+    },
+    "sh03": {
+      "doors": { "sh04:2": { "requires": ["flag(clock)"] } },
+      "script": [
+        { "id": 105, "item": 124, "name": "projector", "requires": ["item(99)", "item(100)"], "comment": "T5-T7 Sub_ReadyGet 124" }
+      ]
+    },
+    "sh04": {
+      "doors": { "sh03:0": { "requires": ["flag(clock)"] } }
+    },
+    "sh06": {
+      // Steam blocks the way to the stairs until dm02 restores power (flag 135).
+      "doors": { "dm04:0": { "requires": ["flag(basement-power)"] } }
+    },
+    "sh07": {
+      "doors": {
+        // T4 leaves to sh1d while the observatory is raised (flag 129 = 0), to sh1c once lowered.
+        "sh1d:2": { "requires": ["flag(knight-doors)"] },
+        "ch00:0": { "requires": ["flag(tablets)"] },
+        "sh1c:2": { "requires": ["flag(tablets)"] }
+      },
+      "flags": [
+        { "name": "tablets", "requires": ["item(79)", "item(80)", "item(81)", "character(rebecca)", "character(billy)"] }
+      ]
+    },
+    "sh09": {
+      // Two levels joined by the cargo lift, which needs the Battery (T7, flag 140).
+      "doors": {
+        "sh00:2": { "from": "sh09-1f", "requires": ["flag(knight-doors)"] }
+      },
+      "extraDoors": [{ "target": "sh09-1f", "requires": ["flag(cargo-lift)"], "name": "cargo lift" }],
+      "flags": [{ "name": "cargo-lift", "requires": ["item(94)"] }],
+      "itemDefaults": { "requires": ["flag(cargo-lift)"] },
+      "items": { "5": { "name": "on the lift" } }
+    },
+    "sh0b": {
+      "doors": {
+        "sh11:0": { "requires": ["flag(knight-doors)"] },
+        "sh1c:1": { "kind": "locked" }
+      },
+      "flags": [{ "name": "knight-doors", "requires": ["item(124)"] }]
+    },
+    "sh0c": {
+      "doors": { "sh0f:0": { "requires": ["item(68)"] } }
+    },
+    "sh0e": {
+      "doors": {
+        // T8: lit Lighter (Billy's Lighter + Lighter Fluid) on the candle sets flag 33.
+        "sh10:0": { "requires": ["item(63)", "character(billy)"] }
+      },
+      "flags": [
+        // T14/T16: Iron Needle in the clock sets flags 29 and 36. The clock may be on the upper
+        // floor, which needs the lift (T11 Crank Handle, T10 Billy at the winch).
+        { "name": "clock", "requires": ["item(126)", "item(86)", "character(billy)"] }
+      ],
+      // Not known which floor each pickup is on.
+      "itemDefaults": { "requires": ["item(86)", "character(billy)"] }
+    },
+    "sh0f": {
+      "doors": { "sh0c:2": { "requires": ["item(68)"] } },
+      "script": [{ "id": 106, "item": 126, "name": "Iron Needle", "comment": "T6 Sub_ReadyGet 126" }]
+    },
+    "sh10": {
+      "doors": { "sh0e:1": { "requires": ["item(63)", "character(billy)"] } },
+      // locfix00: the bookshelf (na04) can only be pushed by Billy.
+      "itemDefaults": { "requires": ["character(billy)"] }
+    },
+    "sh11": {
+      "doors": { "sh0b:2": { "requires": ["flag(knight-doors)"] } }
+    },
+    "sh12": {
+      "script": [{ "id": 105, "item": 89, "name": "chess puzzle", "comment": "T5 Sub_ReadyGet 89" }]
+    },
+    "sh14": {
+      "doors": { "sh00:7": { "requires": ["flag(clock)"] } }
+    },
+    "sh15": {
+      "doors": { "sh16:0": { "requires": ["item(70)"] } }
+    },
+    "sh16": {
+      "doors": { "sh15:0": { "requires": ["item(70)"] } }
+    },
+    "sh19": {
+      // T6: the Vise Handle opens the vise (enemy flag 57 spawns the tablet).
+      "items": { "2": { "requires": ["item(83)"], "name": "vise" } }
+    },
+    "sh1a": {
+      // T5: Billy plays the piano to open the alcove; Rebecca takes the Battery (T6).
+      "itemDefaults": { "requires": ["character(billy)"] }
+    },
+    "sh1c": {
+      "doors": {
+        "sh0b:3": { "kind": "unlock" },
+        "sh07:0": { "requires": ["flag(tablets)"] }
+      }
+    },
+    "sh1d": {
+      "doors": {
+        "sh00:8": { "kind": "unlock" },
+        "sh07:0": { "requires": ["flag(knight-doors)"] }
+      },
+      "items": {
+        // T8: Billy lowers the cage with the winch; T15: taking the key starts the Centurion fight.
+        "5": { "fixed": true, "name": "cage", "requires": ["character(rebecca)", "character(billy)"] }
+      }
+    },
+    "sh1e": {
+      // T5 needs elevator flag 265; the elevator is not modelled from here.
+      "doors": { "pl19:0": { "kind": "blocked" } }
+    },
+
+    // ---------------------------------------------------------------- Training Facility Basement
+    "dm00": {
+      "doors": {
+        "sh00:4": { "requires": ["flag(statues)"] },
+        // dm00 T5, dm01 T4/T5, dm02 T4: flag 10 (power restored in dm02).
+        "dm01:0": { "requires": ["flag(basement-power)"] }
+      }
+    },
+    "dm01": {
+      "doors": {
+        "dm00:1": { "requires": ["flag(basement-power)"] },
+        "dm02:0": { "requires": ["flag(basement-power)"] }
+      }
+    },
+    "dm02": {
+      "doors": { "dm01:1": { "requires": ["flag(basement-power)"] } },
+      // T5: Rebecca's 70V panel.
+      "flags": [{ "name": "basement-power", "requires": ["character(rebecca)"] }]
+    },
+    "dm04": {
+      "doors": {
+        "sh06:0": { "requires": ["flag(basement-power)"] },
+        // T16-T21: lighting the braziers with the Lighter (flag 11). Not known which way it opens.
+        "dm07:0": { "requires": ["item(63)", "character(billy)"] }
+      }
+    },
+    "dm07": {
+      "doors": { "dm04:2": { "requires": ["item(63)", "character(billy)"] } }
+    },
+    "dm0a": {
+      // T6/T8/T15/T16 separate the partners across the room (TraceOff).
+      "itemDefaults": { "requires": ["character(billy)"] },
+      "script": [
+        { "id": 105, "item": 119, "name": "locker", "requires": ["item(78)"], "comment": "T5/T7 Sub_ReadyGet 119" }
+      ]
+    },
+    "dm0b": {
+      // T5: Billy boosts Rebecca into the vent (both present). Rebecca later falls into dm05.
+      "doors": { "dm02:1": { "kind": "oneway", "requires": ["character(rebecca)", "character(billy)"] } }
+    },
+
+    // ---------------------------------------------------------------- Church and Laboratory
+    "ch00": {
+      // The courtyard has an inner part behind a gate (T6/T9, flag 211) with the ladder from the
+      // roof (ch02), the breaker (T7, flag 212) and the elevator (T3).
+      "doors": {
+        "sh07:1": { "requires": ["flag(tablets)"] },
+        "ch20:0": { "from": "ch00-inner", "requires": ["flag(lab-power)"] },
+        "ch02:0": { "from": "ch00-inner" },
+        "ch00:4": { "target": "ch00-inner", "kind": "locked" }
+      },
+      "items": { "8": { "node": "ch00-inner" } }
+    },
+    "ch01": {
+      "doors": {
+        // T3 checks flags 213/214, set by the Hookshot climb (T2) and the bat fight.
+        "ch0f:0": { "requires": ["item(104)"] },
+        "ch02:1": { "kind": "oneway", "requires": ["item(104)"] }
+      }
+    },
+    "ch02": {
+      "doors": { "ch00:3": { "target": "ch00-inner" } }
+    },
+    "ch03": {
+      "doors": {
+        // ch04 T10: Dial on the lock (flag 220), then the code (T4, flag 18).
+        "ch04:3": { "requires": ["item(118)"] },
+        // The cable car is the split.
+        "ch0c:0": { "kind": "blocked" },
+        "ch05:1": { "target": "ch05-b" },
+        // T3: Hookshot up into ch05; the same part of ch05 is reached by the ch05:1 door.
+        "ch05:2": { "kind": "blocked" }
+      },
+      "items": {
+        // Appears after examining zone 4 (T5, flag 22, enemy flag 198).
+        "1": { "name": "examine" }
+      }
+    },
+    "ch04": {
+      "doors": {
+        "ch20:0": { "requires": ["flag(lab-power)"] },
+        // T12: Bl. Leech Charm (Leech Capsule + Stripping Agent) on the bust (flag 17).
+        "ch0e:0": { "requires": ["item(117)", "flag(stripping-agent)"] },
+        "ch03:0": { "requires": ["item(118)"] },
+        // T8: Breeding Rm. Key (flag 19).
+        "ch0a:0": { "requires": ["item(66)"] }
+      }
+    },
+    "ch05": {
+      // Not known how the parts of the machine room connect. The door to ch03 and the gate
+      // (T3/T4, flag 222) are treated as one part that can only be opened from inside.
+      "doors": {
+        "ch03:2": { "from": "ch05-b" },
+        "ch05:3": { "from": "ch05-b", "target": "ch05", "kind": "unlock", "name": "gate" }
+      },
+      "extraDoors": [{ "target": "ch05-b", "kind": "locked", "name": "gate" }],
+      "items": {
+        // Spawns (enemy flag 157) only when the cable car leaves (ch03 T2).
+        "15": { "optional": true, "comment": "Only appears after the cable car split." },
+        "16": { "node": "ch05-b" },
+        "17": { "node": "ch05-b" },
+        "18": { "node": "ch05-b" },
+        "19": { "node": "ch05-b" },
+        "20": { "node": "ch05-b" }
+      }
+    },
+    "ch06": {
+      // T4: Sterilizing Agent clears the chamber (flag 221). Pickups may be inside it.
+      "doors": { "ch06:2": { "kind": "blocked" } },
+      "flags": [{ "name": "chamber-sterilized", "requires": ["item(96)"] }],
+      "itemDefaults": { "requires": ["flag(chamber-sterilized)"] }
+    },
+    "ch08": {
+      "doors": {
+        // T4: Gr. Leech Charm on the bust (flag 20).
+        "ch09:0": { "requires": ["item(72)"] }
+      },
+      // T6 green chemical tank; the red tank in ch04 (T11) is on the way here.
+      "flags": [{ "name": "stripping-agent", "requires": ["character(rebecca)"] }]
+    },
+    "ch09": {
+      "doors": { "ch08:1": { "requires": ["item(72)"] } }
+    },
+    "ch0a": {
+      "doors": { "ch04:7": { "requires": ["item(66)"] } }
+    },
+    "ch0b": {
+      "script": [{ "id": 102, "item": 117, "name": "Leech Capsule", "comment": "T2 Sub_ReadyGet 117" }]
+    },
+    "ch0c": {
+      "doors": { "ch03:1": { "kind": "blocked" } }
+    },
+    "ch0d": {
+      "doors": { "ch0b:1": { "kind": "oneway", "requires": ["item(104)"] } }
+    },
+    "ch0e": {
+      "doors": { "ch04:2": { "requires": ["item(117)", "flag(stripping-agent)"] } },
+      "script": [{ "id": 104, "item": 92, "name": "Input Reg. Coil", "comment": "T4 Sub_ReadyGet 92" }]
+    },
+    "ch0f": {
+      "doors": { "ch01:1": { "requires": ["item(104)"] } }
+    },
+    "ch20": {
+      "doors": {
+        "ch04:0": { "requires": ["flag(lab-power)"] },
+        "ch00:2": { "target": "ch00-inner", "requires": ["flag(lab-power)"] }
+      }
+    },
+
+    // ---------------------------------------------------------------- Factory (Rebecca alone)
+    "bt00": {
+      "doors": { "bt01:0": { "kind": "blocked" } }
+    },
+    "bt01": {
+      // Elevator hall; opened from inside (flag 39) and served by the elevator (flag 266).
+      // Not known when it is reachable, so its pickups never hold keys.
+      "doors": {
+        "bt00:1": { "kind": "blocked" },
+        "pl19:0": { "kind": "blocked" }
+      },
+      "itemDefaults": { "optional": true }
+    },
+    "bt02": {
+      "doors": { "pl19:0": { "requires": ["flag(factory-elevator)"] } },
+      // T12: Elevator Key (flag 412), once the turntable is in place.
+      "flags": [{ "name": "factory-elevator", "requires": ["item(67)", "flag(turntable)"] }],
+      // Not known which pickups need the turntable.
+      "itemDefaults": { "requires": ["flag(turntable)"] },
+      "items": {
+        "5": {
+          "optional": true,
+          "comment": "Placeholder Dial at y = -50000 that T5 deletes (ObjDeleteType 113 118). It can never be picked up."
+        }
+      }
+    },
+    "bt04": {
+      // T4: Factory Key (Up Key) moves the turntable (flag 242).
+      "flags": [{ "name": "turntable", "requires": ["item(73)"] }]
+    },
+
+    // ---------------------------------------------------------------- Treatment Plant
+    "pl19": {
+      "doors": {
+        "sh1e:1": { "kind": "blocked" },
+        "bt01:1": { "kind": "blocked" },
+        "bt02:3": { "requires": ["flag(factory-elevator)"] },
+        "pl00:0": { "target": "pl00-solo" }
+      }
+    },
+    "pl00": {
+      // T2 needs flag 268, which is only set late (pl21 T2).
+      "doors": { "pl19:0": { "kind": "blocked" } }
+    },
+    "pl01": {
+      // T6 powers the platform lifts (flag 250).
+      "flags": [{ "name": "plant-power" }]
+    },
+    "pl03": {
+      "doors": { "pl04:2": { "kind": "locked" } }
+    },
+    "pl04": {
+      // T5: Handle on the door (flag 40).
+      "doors": { "pl03:1": { "kind": "unlock", "requires": ["item(87)"] } }
+    },
+    "pl0b": {
+      "doors": {
+        "pl13:2": { "requires": ["flag(plant-power)"] },
+        // T6: Motherboard (flags 252/253); T4: Rebecca rides the gondola alone.
+        "pl11:0": { "kind": "oneway", "requires": ["item(97)", "character(rebecca)"] }
+      }
+    },
+    "pl0c": {
+      "items": {
+        // T5: Hi-Power Battery (Empty Battery + Battery Fluid = Industrial Water + Sulfuric Acid)
+        // in the forklift; one partner drives, the other rides up.
+        "1": { "requires": ["item(129)", "item(128)", "flag(sulfuric-acid)", "character(rebecca)", "character(billy)"] }
+      }
+    },
+    "pl0d": {
+      // locfix00: one crate (na0a) can only be pushed by Billy.
+      "itemDefaults": { "requires": ["character(billy)"] }
+    },
+    "pl0f": {
+      "doors": { "pl10:0": { "kind": "locked" } }
+    },
+    "pl10": {
+      "doors": { "pl0f:1": { "kind": "unlock" } },
+      // T5 blue chemical tank; red tank in pl02 (T4).
+      "flags": [{ "name": "sulfuric-acid", "requires": ["character(rebecca)", "room(pl02)"] }]
+    },
+    "pl11": {
+      // T5: the Floodgate Lever (flag 241, no item) drains the floodway pl16 (bgchange pl16 > pl1f).
+      "flags": [{ "name": "floodgate" }]
+    },
+    "pl12": {
+      "doors": { "pl13:1": { "requires": ["flag(pl13-ladder)"] } }
+    },
+    "pl13": {
+      "doors": {
+        // Rushing water fills pl16 until the floodgate is opened from pl11, which is only
+        // reached by the gondola (Motherboard). Not known how far into pl16 you can go, so
+        // both of its doors need the floodgate.
+        "pl16:0": { "requires": ["flag(floodgate)"] },
+        "pl12:0": { "requires": ["flag(pl13-ladder)"] },
+        "pl0b:1": { "requires": ["flag(plant-power)"] }
+      },
+      // T6/T7: after the fight, the button lowers the ladder (flag 41).
+      "flags": [{ "name": "pl13-ladder" }]
+    },
+    "pl14": {
+      "doors": { "pl15:0": { "kind": "locked" } },
+      // T4: Rebecca is boosted up to the shelf.
+      "itemDefaults": { "requires": ["character(rebecca)", "character(billy)"] }
+    },
+    "pl15": {
+      "doors": {
+        "pl14:1": { "kind": "unlock" },
+        "pl16:1": { "requires": ["flag(floodgate)"] },
+        // T7: Keycard in the reader (flag 287).
+        "pl21:1": { "requires": ["item(76)"] }
+      }
+    },
+    "pl16": {
+      "doors": {
+        "pl13:0": { "requires": ["flag(floodgate)"] },
+        "pl15:1": { "requires": ["flag(floodgate)"] }
+      }
+    },
+    "pl17": {
+      // T4-T7: both Shaft Keys, one partner at each keyhole (flag 44).
+      "doors": { "pl20:0": { "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"] } },
+      "items": {
+        // Spawn (enemy flag 159) after the Queen Leech fight (T10).
+        "1": { "name": "after the Queen Leech" },
+        "2": { "name": "after the Queen Leech" }
+      }
+    },
+    "pl18": {
+      "tags": ["end"]
+    },
+    "pl20": {
+      "doors": {
+        "pl17:1": { "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"] },
+        // T4: both partners board the lift.
+        "pl18:0": { "kind": "noreturn", "requires": ["character(rebecca)", "character(billy)"] }
+      }
+    },
+    "pl21": {
+      "doors": { "pl15:2": { "requires": ["item(76)"] } }
+    }
+  },
+
+  // Rooms in split sides, and parts of rooms, as extra graph nodes.
+  "nodes": {
+    "sh09-1f": {
+      "id": "sh09",
+      "name": "Courtyard & Exterior Cargo Lift (1F)",
+      "doors": [{ "target": "sh09", "requires": ["flag(cargo-lift)"], "name": "cargo lift" }]
+    },
+    "ch00-inner": {
+      "id": "ch00",
+      "name": "Church Courtyard (inner, gate and elevator)",
+      // The doors to ch02 and ch20 are the draft's ch00 doors, moved here.
+      "doors": [{ "target": "ch00", "kind": "unlock", "name": "gate" }],
+      "flags": [{ "name": "lab-power", "comment": "T7 breaker (flag 212)" }]
+    },
+    "ch05-b": {
+      "id": "ch05",
+      "name": "Machine Room (cable car controls)",
+      // The door to ch03 and the gate are the draft's ch05 doors, moved here.
+      // T9/T10: both coils (flags 223/224 > 216, 23).
+      "flags": [{ "name": "cable-car-power", "requires": ["item(92)", "item(93)"] }]
+    },
+    "cable-car-billy": {
+      "id": "ch03",
+      "name": "Billy (removed from the party)",
+      "character": "billy",
+      "split": "cable-car"
+    },
+    // Rebecca's way through the plant before she meets Billy in pl0f. The rooms are visited
+    // again together afterwards; their pickups are on the together nodes.
+    "pl00-solo": {
+      "id": "pl00",
+      "name": "Treatment Plant B5F Elevator Entrance (alone)",
+      "doors": [{ "target": "pl19" }, { "target": "pl01-solo" }]
+    },
+    "pl01-solo": {
+      "id": "pl01",
+      "name": "Control Room (alone)",
+      "doors": [{ "target": "pl00-solo" }, { "target": "pl04-solo" }]
+    },
+    "pl04-solo": {
+      "id": "pl04",
+      "name": "B6F Main Corridor (alone)",
+      "doors": [{ "target": "pl01-solo" }, { "target": "pl05-solo" }]
+    },
+    "pl05-solo": {
+      "id": "pl05",
+      "name": "B6F Recreation / Lounge Room (alone)",
+      "doors": [{ "target": "pl04-solo" }, { "target": "pl0c-solo" }]
+    },
+    "pl0c-solo": {
+      "id": "pl0c",
+      "name": "B7F Forklift / Cargo Bay (alone)",
+      "doors": [{ "target": "pl05-solo" }, { "target": "pl0d-solo" }]
+    },
+    "pl0d-solo": {
+      "id": "pl0d",
+      "name": "B7F Water Tank / Bridge Puzzle Room (alone)",
+      "doors": [{ "target": "pl0c-solo" }, { "target": "pl0e-solo" }]
+    },
+    "pl0e-solo": {
+      "id": "pl0e",
+      "name": "B7F Leech Corridor (alone)",
+      "doors": [
+        { "target": "pl0d-solo" },
+        { "target": "pl0f", "kind": "noreturn", "requires": ["together(cable-car)"] }
+      ]
+    }
+  },
+
+  // Rooms on Rebecca's side of the cable car split.
+  "sides": {
+    "cable-car/rebecca": [
+      "ch0c", "bt00", "bt02", "bt03", "bt04", "pl19",
+      "pl00-solo", "pl01-solo", "pl04-solo", "pl05-solo", "pl0c-solo", "pl0d-solo", "pl0e-solo"
+    ]
+  }
+}

@@ -1,3 +1,1210 @@
 {
-  "rooms": {}
+  "items": {
+    "2": {"name": "Knife", "kind": "weapon/knife", "max": 1},
+    "3": {"name": "Handgun", "kind": "weapon/handgun", "max": 15, "ammo": [32]},
+    "4": {"name": "Handgun", "kind": "weapon/handgun", "max": 15, "ammo": [32]},
+    "5": {"name": "Hunting Gun", "kind": "weapon/hunting-gun", "max": 2, "ammo": [33]},
+    "6": {"name": "Shotgun", "kind": "weapon/shotgun", "max": 7, "ammo": [33]},
+    "7": {"name": "Grenade Launcher", "kind": "weapon/grenade-launcher", "max": 6, "ammo": [35, 36, 37]},
+    "10": {"name": "Magnum", "kind": "weapon/magnum", "max": 8, "ammo": [34]},
+    "14": {"name": "Molotov Cocktail", "kind": "weapon/molotov", "max": 3, "ammo": [38, 39]},
+    "22": {"name": "Magnum Revolver", "kind": "weapon/magnum/revolver", "max": 5, "ammo": [34]},
+    "32": {"name": "Handgun Ammo", "kind": "ammo/handgun", "max": 60},
+    "33": {"name": "Shotgun Ammo", "kind": "ammo/shotgun", "max": 21},
+    "34": {"name": "Magnum Ammo", "kind": "ammo/magnum", "max": 16},
+    "35": {"name": "Grenades", "kind": "ammo/grenade", "max": 12},
+    "36": {"name": "Acid Grenades", "kind": "ammo/grenade-acid", "max": 12},
+    "37": {"name": "Napalm Grenades", "kind": "ammo/grenade-napalm", "max": 12},
+    "38": {"name": "Empty Bottle", "kind": "ammo/bottle", "max": 6},
+    "39": {"name": "Gas Tank", "kind": "ammo/gas-tank", "max": 6},
+    "40": {"name": "Machinegun Ammo", "kind": "ammo/machinegun", "max": 300},
+    "43": {"name": "Green Herb", "kind": "health/green"},
+    "44": {"name": "Blue Herb", "kind": "health/blue"},
+    "45": {"name": "Red Herb", "kind": "health/red"},
+    "53": {"name": "First-Aid Spray", "kind": "health/spray"},
+    "55": {"name": "Ink Ribbon", "kind": "ink", "max": 6},
+    "57": {"name": "Gold Ring", "kind": "key/consumable"},
+    "59": {"name": "Briefcase", "kind": "key/consumable"},
+    "63": {"name": "Lighter Fluid", "kind": "key/reusable"},
+    "65": {"name": "Train Key (Conductor's Key)", "kind": "key/consumable"},
+    "66": {"name": "Breeding Rm. Key", "kind": "key/consumable"},
+    "67": {"name": "Elevator Key", "kind": "key/consumable"},
+    "68": {"name": "Facility Key (Fire Key)", "kind": "key/reusable"},
+    "70": {"name": "Facility Key (Water Key)", "kind": "key/consumable"},
+    "72": {"name": "Gr. Leech Charm", "kind": "key/consumable"},
+    "73": {"name": "Factory Key (Up Key)", "kind": "key/consumable"},
+    "76": {"name": "Keycard", "kind": "key/reusable"},
+    "77": {"name": "Magnetic Card", "kind": "key/consumable"},
+    "78": {"name": "Locker Key", "kind": "key/consumable"},
+    "79": {"name": "Unity Tablet", "kind": "key/consumable"},
+    "80": {"name": "Obedience Tablet", "kind": "key/consumable"},
+    "81": {"name": "Discipline Tablet", "kind": "key/consumable"},
+    "82": {"name": "Panel Opener", "kind": "key/consumable"},
+    "83": {"name": "Vise Handle", "kind": "key/consumable"},
+    "86": {"name": "Crank Handle", "kind": "key/reusable"},
+    "87": {"name": "Handle", "kind": "key/consumable"},
+    "88": {"name": "Book of Good", "kind": "key/consumable"},
+    "89": {"name": "Book of Evil", "kind": "key/consumable"},
+    "92": {"name": "Input Reg. Coil", "kind": "key/consumable"},
+    "93": {"name": "Output Reg. Coil", "kind": "key/consumable"},
+    "94": {"name": "Battery", "kind": "key/consumable"},
+    "96": {"name": "Sterilizing Agent", "kind": "key/consumable"},
+    "97": {"name": "Motherboard", "kind": "key/consumable"},
+    "99": {"name": "Microfilm A", "kind": "key/consumable"},
+    "100": {"name": "Microfilm B", "kind": "key/consumable"},
+    "102": {"name": "Shaft Key", "kind": "key/consumable"},
+    "103": {"name": "Train Key (Dining Car Key)", "kind": "key/consumable"},
+    "104": {"name": "Hookshot", "kind": "key/reusable"},
+    "117": {"name": "Leech Capsule", "kind": "key/consumable"},
+    "118": {"name": "Dial", "kind": "key/consumable"},
+    "119": {"name": "Duralumin Case", "kind": "key/consumable"},
+    "122": {"name": "Jewelry Box", "kind": "key/consumable"},
+    "124": {"name": "MO Disk", "kind": "key/consumable"},
+    "125": {"name": "Ice Pick", "kind": "key/reusable"},
+    "126": {"name": "Iron Needle", "kind": "key/consumable"},
+    "127": {"name": "Shaft Key", "kind": "key/consumable"},
+    "128": {"name": "Industrial Water", "kind": "key/consumable"},
+    "129": {"name": "Empty Battery", "kind": "key/consumable"},
+    "132": {"name": "White Statue", "kind": "key/consumable"},
+    "133": {"name": "Black Statue", "kind": "key/consumable"},
+    "143": {"name": "Train Map", "kind": "map"},
+    "144": {"name": "Training Facility Map", "kind": "map"},
+    "145": {"name": "Training Facility Basement Map", "kind": "map"},
+    "146": {"name": "Lab Map", "kind": "map"},
+    "147": {"name": "Treatment Plant Map", "kind": "map"},
+    "148": {"name": "Factory Map", "kind": "map"},
+    "150": {"name": "Player's Manual 1", "kind": "document"},
+    "151": {"name": "Player's Manual 2", "kind": "document"},
+    "152": {"name": "Court Order for Transportation", "kind": "document"},
+    "153": {"name": "Investigation Orders", "kind": "document"},
+    "154": {"name": "Notice to Supervisors", "kind": "document"},
+    "155": {"name": "Passenger's Diary", "kind": "document"},
+    "156": {"name": "Brake Operation Manual", "kind": "document"},
+    "157": {"name": "Note from Conductor", "kind": "document"},
+    "158": {"name": "Regulations for Trainees", "kind": "document"},
+    "159": {"name": "Notice to All Staff", "kind": "document"},
+    "160": {"name": "Marcus' Diary 1", "kind": "document"},
+    "161": {"name": "Assistant Director's Diary", "kind": "document"},
+    "162": {"name": "About the Power Regulator", "kind": "document"},
+    "163": {"name": "A Verse of Poetry", "kind": "document"},
+    "164": {"name": "Management Trainee's Diary", "kind": "document"},
+    "166": {"name": "Correctional Institute Inmates List", "kind": "document"},
+    "167": {"name": "First Investigation Unit Notes", "kind": "document"},
+    "168": {"name": "Marcus' Diary 2", "kind": "document"},
+    "169": {"name": "Old Photograph", "kind": "document"},
+    "170": {"name": "Investigator's Report", "kind": "document"},
+    "171": {"name": "Leech Growth Records", "kind": "document"},
+    "172": {"name": "Laboratory Manager's Diary", "kind": "document"},
+    "173": {"name": "B.O.W. Report", "kind": "document"},
+    "174": {"name": "Microfilm Image", "kind": "document"},
+    "175": {"name": "Investigator's Report 2", "kind": "document"},
+    "176": {"name": "Treatment Plant Manager's Diary", "kind": "document"},
+    "177": {"name": "Gate Operation Manual", "kind": "document"},
+    "178": {"name": "About Battery Fluid", "kind": "document"},
+    "179": {"name": "Hookshot Operator's Manual", "kind": "document"}
+  },
+  "characters": {
+    "rebecca": {"join": "tr07", "inventory": [{"item": 4, "count": 15}]},
+    "billy": {"join": "tr0f", "inventory": [{"item": 3, "count": 15}]}
+  },
+  "splits": {
+    "cable-car": {
+      "from": "ch03",
+      "requires": ["flag(cable-car-power)"],
+      "sides": {
+        "rebecca": {"begin": "ch0c", "end": "pl0e-solo"},
+        "billy": {"begin": "cable-car-billy", "end": "cable-car-billy"}
+      }
+    }
+  },
+  "rooms": {
+    "tr00": {
+      "name": "Front Car / Driver's Compartment",
+      "doors": [
+        {"target": "tr01", "id": 0},
+        {"target": "sh1e", "id": 1, "kind": "noreturn", "requires": ["item(77)", "character(billy)"]}
+      ],
+      "items": [
+        {"id": 0, "item": 77, "count": 1, "name": "Magnetic Card", "fixed": true},
+        {"id": 1, "item": 32, "count": 15},
+        {"id": 2, "item": 32, "count": 15}
+      ]
+    },
+    "tr01": {
+      "name": "Engine Corridor",
+      "doors": [
+        {"target": "tr00", "id": 0},
+        {"target": "tr02", "id": 1, "requires": ["item(59)", "item(57)", "item(122)"]}
+      ],
+      "items": [{"id": 2, "item": 40, "count": 60, "fixed": true}]
+    },
+    "tr02": {
+      "name": "Car 101–102 Passenger Corridor",
+      "doors": [
+        {"target": "tr01", "id": 0, "requires": ["item(59)", "item(57)", "item(122)"]},
+        {"target": "tr03", "id": 1, "requires": ["item(65)"]},
+        {"target": "tr06", "id": 2},
+        {"target": "tr04", "id": 3},
+        {"target": "tr05", "id": 4}
+      ],
+      "items": [{"id": 106, "item": 103, "count": 1, "name": "conductor's body", "fixed": true}]
+    },
+    "tr03": {
+      "name": "Conductor's Office",
+      "doors": [
+        {"target": "tr02", "id": 0, "requires": ["item(65)"]},
+        {"target": "tr0b", "id": 1, "kind": "unlock", "requires": ["flag(tr03-ladder)"]}
+      ],
+      "items": [
+        {"id": 0, "item": 43, "count": 1},
+        {"id": 1, "item": 45, "count": 1},
+        {"id": 2, "item": 157, "count": 1, "fixed": true},
+        {"id": 3, "item": 143, "count": 1, "fixed": true},
+        {"id": 105, "item": 59, "count": 1, "name": "Briefcase", "fixed": true}
+      ],
+      "flags": [{"name": "tr03-ladder"}]
+    },
+    "tr04": {
+      "name": "Cabin (Save Room)",
+      "tags": ["save"],
+      "doors": [{"target": "tr02", "id": 0}],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 43, "count": 1},
+        {"id": 2, "item": 153, "count": 1, "fixed": true}
+      ]
+    },
+    "tr05": {
+      "name": "Passenger Cabin 102",
+      "doors": [{"target": "tr02", "id": 0}],
+      "items": [
+        {"id": 0, "item": 22, "count": 5, "fixed": true},
+        {"id": 1, "item": 40, "count": 300, "fixed": true},
+        {"id": 2, "item": 14, "count": 65535, "fixed": true},
+        {"id": 3, "item": 155, "count": 1, "fixed": true},
+        {"id": 4, "item": 32, "count": 15},
+        {"id": 5, "item": 55, "count": 1}
+      ]
+    },
+    "tr06": {
+      "name": "Car 103 Passenger Corridor",
+      "doors": [
+        {"target": "tr02", "id": 0},
+        {"target": "tr07", "id": 1},
+        {"target": "tr0c", "id": 2},
+        {"target": "tr0e", "id": 3, "kind": "oneway", "requires": ["item(104)"]}
+      ]
+    },
+    "tr07": {
+      "name": "Dining Car 1F",
+      "tags": ["begin"],
+      "doors": [{"target": "tr06", "id": 0}, {"target": "tr08", "id": 1, "requires": ["item(103)"]}]
+    },
+    "tr08": {
+      "name": "Kitchen",
+      "doors": [
+        {"target": "tr07", "id": 0, "requires": ["item(103)"]},
+        {"target": "tr09", "id": 1, "kind": "blocked"},
+        {"target": "tr09", "id": 2, "requires": ["item(82)"]},
+        {"target": "tr0f", "id": 3}
+      ],
+      "items": [{"id": 2, "item": 38, "count": 3, "fixed": true}, {"id": 3, "item": 154, "count": 1, "fixed": true}]
+    },
+    "tr09": {
+      "name": "Cargo / Storage Car",
+      "doors": [
+        {"target": "tr08", "id": 0, "kind": "blocked"},
+        {"target": "tr0a", "id": 1},
+        {"target": "tr08", "id": 2, "requires": ["item(82)"]}
+      ],
+      "items": [
+        {"id": 2, "item": 57, "count": 1},
+        {"id": 3, "item": 39, "count": 3},
+        {"id": 4, "item": 53, "count": 1},
+        {"id": 5, "item": 33, "count": 7}
+      ]
+    },
+    "tr0a": {
+      "name": "Rear Deck",
+      "doors": [{"target": "tr09", "id": 0}],
+      "items": [{"id": 102, "item": 104, "count": 1, "name": "Hookshot", "fixed": true}]
+    },
+    "tr0b": {
+      "name": "Bar / Car 201",
+      "doors": [{"target": "tr03", "id": 0, "kind": "locked"}, {"target": "tr0c", "id": 1}],
+      "items": [{"id": 1, "item": 82, "count": 1, "name": "after the Stinger", "requires": ["item(125)"]}]
+    },
+    "tr0c": {
+      "name": "Ecliptic Salon / 2F Cabin Corridor",
+      "doors": [
+        {"target": "tr0b", "id": 0},
+        {"target": "tr06", "id": 1},
+        {"target": "tr0d", "id": 2},
+        {"target": "tr0e", "id": 3, "kind": "locked"}
+      ],
+      "items": [
+        {"id": 15, "item": 125, "count": 1, "name": "Ice Pick", "fixed": true},
+        {"id": 16, "item": 43, "count": 1}
+      ]
+    },
+    "tr0d": {
+      "name": "First-Class Cabin",
+      "doors": [{"target": "tr0c", "id": 0}],
+      "items": [
+        {"id": 0, "item": 5, "count": 2},
+        {"id": 1, "item": 55, "count": 3},
+        {"id": 2, "item": 32, "count": 30},
+        {"id": 3, "item": 33, "count": 7},
+        {"id": 4, "item": 53, "count": 1}
+      ]
+    },
+    "tr0e": {
+      "name": "Damaged 2F Cabin",
+      "doors": [{"target": "tr0c", "id": 0, "kind": "unlock"}],
+      "items": [
+        {"id": 1, "item": 122, "count": 1, "name": "Jewelry Box", "fixed": true},
+        {"id": 2, "item": 2, "count": 1}
+      ]
+    },
+    "tr0f": {
+      "name": "Dining Car 2F",
+      "doors": [
+        {"target": "tr08", "id": 0},
+        {"target": "tr11", "id": 1, "kind": "blocked"},
+        {"target": "tr11", "id": 2, "requires": ["character(billy)"]}
+      ]
+    },
+    "tr11": {
+      "name": "Train Roof & 2F Service Lift Room",
+      "doors": [
+        {"target": "tr0f", "id": 0, "requires": ["character(billy)"]},
+        {"target": "tr0f", "id": 1, "kind": "blocked"}
+      ],
+      "items": [
+        {"id": 0, "item": 65, "count": 1},
+        {"id": 1, "item": 32, "count": 15},
+        {"id": 2, "item": 43, "count": 1}
+      ]
+    },
+    "sh00": {
+      "name": "Main Hall",
+      "tags": ["save"],
+      "doors": [
+        {"target": "sh01", "id": 0},
+        {"target": "sh04", "id": 1},
+        {"target": "sh09-1f", "id": 2, "requires": ["flag(knight-doors)"]},
+        {"target": "sh1f", "id": 3},
+        {"target": "dm00", "id": 4, "requires": ["flag(statues)"]},
+        {"target": "sh0b", "id": 5},
+        {"target": "sh13", "id": 6},
+        {"target": "sh14", "id": 7, "requires": ["flag(clock)"]},
+        {"target": "sh1d", "id": 8, "kind": "locked"}
+      ],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 43, "count": 1},
+        {"id": 2, "item": 45, "count": 1},
+        {"id": 3, "item": 32, "count": 15},
+        {"id": 4, "item": 40, "count": 100, "fixed": true}
+      ],
+      "flags": [{"name": "statues", "requires": ["item(88)", "item(89)", "item(132)", "item(133)"]}]
+    },
+    "sh01": {
+      "name": "Dining Room",
+      "doors": [
+        {"target": "sh00", "id": 0},
+        {"target": "sh02", "id": 1, "requires": ["item(68)"]},
+        {"target": "sh06", "id": 2}
+      ],
+      "items": [{"id": 5, "item": 32, "count": 15}]
+    },
+    "sh02": {
+      "name": "Kitchen / Pantry",
+      "doors": [{"target": "sh01", "id": 0, "requires": ["item(68)"]}],
+      "items": [{"id": 0, "item": 63, "count": 1}, {"id": 1, "item": 38, "count": 3}]
+    },
+    "sh03": {
+      "name": "Projector Room / Auditorium",
+      "doors": [{"target": "sh04", "id": 0, "requires": ["flag(clock)"]}],
+      "items": [
+        {"id": 2, "item": 32, "count": 30},
+        {
+          "id": 105,
+          "item": 124,
+          "count": 1,
+          "name": "projector",
+          "requires": ["item(99)", "item(100)"],
+          "fixed": true
+        }
+      ]
+    },
+    "sh04": {
+      "name": "1F East Corridor (Clock Door)",
+      "doors": [
+        {"target": "sh00", "id": 0},
+        {"target": "sh05", "id": 1},
+        {"target": "sh03", "id": 2, "requires": ["flag(clock)"]}
+      ]
+    },
+    "sh05": {
+      "name": "Restroom",
+      "doors": [{"target": "sh04", "id": 0}],
+      "items": [
+        {"id": 3, "item": 43, "count": 1},
+        {"id": 4, "item": 39, "count": 6},
+        {"id": 5, "item": 38, "count": 3}
+      ]
+    },
+    "sh06": {
+      "name": "Boiler Room",
+      "doors": [
+        {"target": "dm04", "id": 0, "requires": ["flag(basement-power)"]},
+        {"target": "sh01", "id": 1},
+        {"target": "sh08", "id": 2}
+      ],
+      "items": [
+        {"id": 0, "item": 43, "count": 1},
+        {"id": 1, "item": 43, "count": 1},
+        {"id": 2, "item": 44, "count": 1},
+        {"id": 3, "item": 45, "count": 1}
+      ]
+    },
+    "sh07": {
+      "name": "Observatory",
+      "doors": [
+        {"target": "sh1d", "id": 0, "requires": ["flag(knight-doors)"]},
+        {"target": "ch00", "id": 1, "requires": ["flag(tablets)"]},
+        {"target": "sh1c", "id": 2, "requires": ["flag(tablets)"]}
+      ],
+      "items": [{"id": 0, "item": 32, "count": 30}],
+      "flags": [
+        {
+          "name": "tablets",
+          "requires": ["item(79)", "item(80)", "item(81)", "character(rebecca)", "character(billy)"]
+        }
+      ]
+    },
+    "sh08": {
+      "name": "1F Storage Room",
+      "doors": [{"target": "sh06", "id": 0}, {"target": "sh1c", "id": 1}],
+      "items": [
+        {"id": 6, "item": 6, "count": 7},
+        {"id": 7, "item": 133, "count": 1},
+        {"id": 8, "item": 39, "count": 6}
+      ]
+    },
+    "sh09": {
+      "name": "Courtyard & Exterior Cargo Lift",
+      "doors": [
+        {"target": "sh1d", "id": 1},
+        {"target": "sh0e", "id": 2},
+        {"target": "sh09-1f", "name": "cargo lift", "requires": ["flag(cargo-lift)"]}
+      ],
+      "items": [
+        {
+          "id": 5,
+          "item": 81,
+          "count": 1,
+          "name": "on the lift",
+          "requires": ["flag(cargo-lift)"],
+          "fixed": true
+        },
+        {"id": 6, "item": 43, "count": 1, "requires": ["flag(cargo-lift)"]},
+        {"id": 7, "item": 45, "count": 1, "requires": ["flag(cargo-lift)"]}
+      ],
+      "flags": [{"name": "cargo-lift", "requires": ["item(94)"]}]
+    },
+    "sh09-1f": {
+      "id": "sh09",
+      "name": "Courtyard & Exterior Cargo Lift (1F)",
+      "doors": [
+        {"target": "sh09", "requires": ["flag(cargo-lift)"], "name": "cargo lift"},
+        {"target": "sh00", "id": 0, "requires": ["flag(knight-doors)"]}
+      ]
+    },
+    "sh0b": {
+      "name": "Conference Room (Save Room)",
+      "tags": ["save"],
+      "doors": [
+        {"target": "sh00", "id": 0},
+        {"target": "sh0c", "id": 1},
+        {"target": "sh11", "id": 2, "requires": ["flag(knight-doors)"]},
+        {"target": "sh1c", "id": 3, "kind": "locked"}
+      ],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 33, "count": 7},
+        {"id": 2, "item": 158, "count": 1, "fixed": true}
+      ],
+      "flags": [{"name": "knight-doors", "requires": ["item(124)"]}]
+    },
+    "sh0c": {
+      "name": "2F West Portrait Corridor",
+      "doors": [
+        {"target": "sh0b", "id": 0},
+        {"target": "sh0e", "id": 1},
+        {"target": "sh0f", "id": 2, "requires": ["item(68)"]}
+      ]
+    },
+    "sh0d": {
+      "name": "Infirmary / Medical Room",
+      "doors": [{"target": "sh11", "id": 0}],
+      "items": [
+        {"id": 2, "item": 53, "count": 1},
+        {"id": 3, "item": 44, "count": 1},
+        {"id": 4, "item": 44, "count": 1},
+        {"id": 5, "item": 167, "count": 1, "fixed": true}
+      ]
+    },
+    "sh0e": {
+      "name": "Library & 3F Clock Tower",
+      "doors": [
+        {"target": "sh0c", "id": 0},
+        {"target": "sh10", "id": 1, "requires": ["item(63)", "character(billy)"]},
+        {"target": "sh09", "id": 2}
+      ],
+      "items": [
+        {"id": 2, "item": 99, "count": 1, "requires": ["item(86)", "character(billy)"]},
+        {"id": 3, "item": 32, "count": 15, "requires": ["item(86)", "character(billy)"]},
+        {"id": 4, "item": 55, "count": 3, "requires": ["item(86)", "character(billy)"]},
+        {"id": 5, "item": 144, "count": 1, "requires": ["item(86)", "character(billy)"], "fixed": true}
+      ],
+      "flags": [{"name": "clock", "requires": ["item(126)", "item(86)", "character(billy)"]}]
+    },
+    "sh0f": {
+      "name": "Director's Study (Dark Room)",
+      "doors": [{"target": "sh0c", "id": 0, "requires": ["item(68)"]}],
+      "items": [
+        {"id": 0, "item": 32, "count": 15},
+        {"id": 1, "item": 161, "count": 1, "fixed": true},
+        {"id": 2, "item": 33, "count": 7},
+        {"id": 106, "item": 126, "count": 1, "name": "Iron Needle", "fixed": true}
+      ]
+    },
+    "sh10": {
+      "name": "2F Archive / Study (Book of Good)",
+      "doors": [{"target": "sh0e", "id": 0, "requires": ["item(63)", "character(billy)"]}],
+      "items": [
+        {"id": 3, "item": 35, "count": 6, "requires": ["character(billy)"]},
+        {"id": 4, "item": 88, "count": 1, "requires": ["character(billy)"], "fixed": true}
+      ]
+    },
+    "sh11": {
+      "name": "2F North-West Corridor (Wind Door)",
+      "doors": [
+        {"target": "sh0b", "id": 0, "requires": ["flag(knight-doors)"]},
+        {"target": "sh0d", "id": 1},
+        {"target": "sh12", "id": 2}
+      ]
+    },
+    "sh12": {
+      "name": "Chess Study",
+      "doors": [{"target": "sh11", "id": 0}],
+      "items": [
+        {"id": 0, "item": 32, "count": 15},
+        {"id": 1, "item": 55, "count": 3},
+        {"id": 2, "item": 37, "count": 6},
+        {"id": 105, "item": 89, "count": 1, "name": "chess puzzle", "fixed": true}
+      ]
+    },
+    "sh13": {
+      "name": "2F Trophy / Fireplace Room",
+      "doors": [{"target": "sh00", "id": 0}],
+      "items": [{"id": 4, "item": 86, "count": 1, "fixed": true}, {"id": 5, "item": 159, "count": 1, "fixed": true}]
+    },
+    "sh14": {
+      "name": "2F East Study / Reading Room",
+      "doors": [{"target": "sh00", "id": 0, "requires": ["flag(clock)"]}],
+      "items": [
+        {"id": 4, "item": 100, "count": 1},
+        {"id": 5, "item": 163, "count": 1, "fixed": true},
+        {"id": 6, "item": 33, "count": 7}
+      ]
+    },
+    "sh15": {
+      "name": "Art Storage Room",
+      "doors": [{"target": "sh16", "id": 0, "requires": ["item(70)"]}, {"target": "sh1d", "id": 1}],
+      "items": [
+        {"id": 2, "item": 7, "count": 6},
+        {"id": 3, "item": 132, "count": 1},
+        {"id": 4, "item": 33, "count": 7}
+      ]
+    },
+    "sh16": {
+      "name": "2F East Wing Corridor",
+      "doors": [
+        {"target": "sh15", "id": 0, "requires": ["item(70)"]},
+        {"target": "sh17", "id": 1},
+        {"target": "sh1a", "id": 2},
+        {"target": "sh1b", "id": 3}
+      ]
+    },
+    "sh17": {
+      "name": "2F Lab Antechamber",
+      "doors": [{"target": "sh16", "id": 0}, {"target": "sh18", "id": 1}, {"target": "sh19", "id": 2}]
+    },
+    "sh18": {
+      "name": "2F Dissection / Specimen Lab",
+      "doors": [{"target": "sh17", "id": 0}],
+      "items": [
+        {"id": 0, "item": 53, "count": 1},
+        {"id": 1, "item": 38, "count": 3},
+        {"id": 2, "item": 43, "count": 1},
+        {"id": 3, "item": 45, "count": 1},
+        {"id": 4, "item": 32, "count": 15}
+      ]
+    },
+    "sh19": {
+      "name": "2F Workshop (Vise Room)",
+      "doors": [{"target": "sh17", "id": 0}],
+      "items": [
+        {"id": 2, "item": 80, "count": 1, "name": "vise", "requires": ["item(83)"]},
+        {"id": 3, "item": 33, "count": 7}
+      ]
+    },
+    "sh1a": {
+      "name": "Bar / Piano Room",
+      "doors": [{"target": "sh16", "id": 0}],
+      "items": [
+        {"id": 0, "item": 94, "count": 1, "requires": ["character(billy)"], "fixed": true},
+        {"id": 1, "item": 34, "count": 8, "requires": ["character(billy)"]},
+        {"id": 2, "item": 38, "count": 3, "requires": ["character(billy)"]}
+      ]
+    },
+    "sh1b": {
+      "name": "Broadcast / Surveillance Room",
+      "doors": [{"target": "sh16", "id": 0}],
+      "items": [{"id": 4, "item": 83, "count": 1}]
+    },
+    "sh1c": {
+      "name": "2F West Balcony / Walkway",
+      "doors": [
+        {"target": "sh08", "id": 0},
+        {"target": "sh0b", "id": 1, "kind": "unlock"},
+        {"target": "sh07", "id": 2, "requires": ["flag(tablets)"]}
+      ],
+      "items": [{"id": 8, "item": 43, "count": 1}, {"id": 9, "item": 43, "count": 1}]
+    },
+    "sh1d": {
+      "name": "Animal Culture Hall (Centurion Boss)",
+      "doors": [
+        {"target": "sh00", "id": 0, "kind": "unlock"},
+        {"target": "sh15", "id": 1},
+        {"target": "sh07", "id": 2, "requires": ["flag(knight-doors)"]},
+        {"target": "sh09", "id": 3}
+      ],
+      "items": [
+        {
+          "id": 5,
+          "item": 68,
+          "count": 1,
+          "name": "cage",
+          "requires": ["character(rebecca)", "character(billy)"],
+          "fixed": true
+        }
+      ]
+    },
+    "sh1e": {
+      "name": "Train Wreckage / Underground Elevator Lobby",
+      "doors": [{"target": "sh1f", "id": 0}, {"target": "pl19", "id": 1, "kind": "blocked"}]
+    },
+    "sh1f": {"name": "Underground Sewer", "doors": [{"target": "sh00", "id": 0}, {"target": "sh1e", "id": 1}]},
+    "dm00": {
+      "name": "B1F Basement Corridor",
+      "doors": [
+        {"target": "sh00", "id": 0, "requires": ["flag(statues)"]},
+        {"target": "dm01", "id": 1, "requires": ["flag(basement-power)"]},
+        {"target": "dm03", "id": 2}
+      ]
+    },
+    "dm01": {
+      "name": "B1F Guard / Locker Room",
+      "doors": [
+        {"target": "dm00", "id": 0, "requires": ["flag(basement-power)"]},
+        {"target": "dm02", "id": 1, "requires": ["flag(basement-power)"]}
+      ],
+      "items": [
+        {"id": 2, "item": 32, "count": 15},
+        {"id": 3, "item": 32, "count": 15},
+        {"id": 4, "item": 32, "count": 15},
+        {"id": 5, "item": 39, "count": 6},
+        {"id": 6, "item": 33, "count": 7},
+        {"id": 7, "item": 40, "count": 50, "fixed": true}
+      ]
+    },
+    "dm02": {
+      "name": "B1F Torture Room / Power Control",
+      "doors": [{"target": "dm01", "id": 0, "requires": ["flag(basement-power)"]}],
+      "items": [{"id": 5, "item": 162, "count": 1, "fixed": true}],
+      "flags": [{"name": "basement-power", "requires": ["character(rebecca)"]}]
+    },
+    "dm03": {
+      "name": "Observation Room (Save Room)",
+      "tags": ["save"],
+      "doors": [{"target": "dm00", "id": 0}, {"target": "dm0b", "id": 1}],
+      "items": [
+        {"id": 1, "item": 55, "count": 3},
+        {"id": 2, "item": 43, "count": 1},
+        {"id": 3, "item": 44, "count": 1},
+        {"id": 4, "item": 145, "count": 1, "fixed": true},
+        {"id": 5, "item": 166, "count": 1, "fixed": true}
+      ]
+    },
+    "dm04": {
+      "name": "B2F Animal Statue Hall",
+      "doors": [
+        {"target": "sh06", "id": 0, "requires": ["flag(basement-power)"]},
+        {"target": "dm06", "id": 1},
+        {"target": "dm07", "id": 2, "requires": ["item(63)", "character(billy)"]},
+        {"target": "dm09", "id": 3},
+        {"target": "dm05", "id": 4}
+      ],
+      "items": [{"id": 5, "item": 32, "count": 5}]
+    },
+    "dm05": {
+      "name": "Basement 2F (Save Room / Pit Room)",
+      "tags": ["save"],
+      "doors": [{"target": "dm04", "id": 0}],
+      "items": [{"id": 1, "item": 55, "count": 3}]
+    },
+    "dm06": {
+      "name": "B2F Prison Cell / Quarters",
+      "doors": [{"target": "dm04", "id": 0}],
+      "items": [{"id": 2, "item": 164, "count": 1, "fixed": true}]
+    },
+    "dm07": {
+      "name": "B2F Unity Tablet Room",
+      "doors": [{"target": "dm04", "id": 0, "requires": ["item(63)", "character(billy)"]}],
+      "items": [{"id": 0, "item": 79, "count": 1}, {"id": 1, "item": 38, "count": 3}]
+    },
+    "dm08": {
+      "name": "B3F Drainage Tunnel",
+      "doors": [{"target": "dm09", "id": 0}],
+      "items": [{"id": 3, "item": 78, "count": 1}]
+    },
+    "dm09": {
+      "name": "B3F Spider Corridor",
+      "doors": [{"target": "dm04", "id": 0}, {"target": "dm0a", "id": 1}, {"target": "dm08", "id": 2}]
+    },
+    "dm0a": {
+      "name": "B3F B.O.W. Combat Arena / Armory",
+      "doors": [{"target": "dm09", "id": 0}],
+      "items": [
+        {"id": 2, "item": 70, "count": 1, "requires": ["character(billy)"], "fixed": true},
+        {"id": 3, "item": 36, "count": 6, "requires": ["character(billy)"]},
+        {"id": 4, "item": 32, "count": 15, "requires": ["character(billy)"]},
+        {"id": 5, "item": 32, "count": 15, "requires": ["character(billy)"]},
+        {"id": 6, "item": 33, "count": 7, "requires": ["character(billy)"]},
+        {"id": 7, "item": 34, "count": 1, "requires": ["character(billy)"]},
+        {"id": 10, "item": 40, "count": 50, "requires": ["character(billy)"], "fixed": true},
+        {"id": 105, "item": 119, "count": 1, "name": "locker", "requires": ["item(78)"], "fixed": true}
+      ]
+    },
+    "dm0b": {
+      "name": "B1F Air Vent Room",
+      "doors": [
+        {"target": "dm03", "id": 0},
+        {"target": "dm02", "id": 1, "kind": "oneway", "requires": ["character(rebecca)", "character(billy)"]}
+      ]
+    },
+    "ch00": {
+      "name": "Church Courtyard / Exterior",
+      "doors": [
+        {"target": "sh07", "id": 0, "requires": ["flag(tablets)"]},
+        {"target": "ch01", "id": 1},
+        {"target": "ch00-inner", "id": 6, "kind": "locked"}
+      ]
+    },
+    "ch00-inner": {
+      "id": "ch00",
+      "name": "Church Courtyard (inner, gate and elevator)",
+      "doors": [
+        {"target": "ch00", "kind": "unlock", "name": "gate"},
+        {"target": "ch20", "id": 2, "requires": ["flag(lab-power)"]},
+        {"target": "ch02", "id": 3}
+      ],
+      "items": [{"id": 8, "item": 45, "count": 1}],
+      "flags": [{"name": "lab-power"}]
+    },
+    "ch01": {
+      "name": "Church Interior (Infected Bat Boss)",
+      "doors": [
+        {"target": "ch00", "id": 0},
+        {"target": "ch0f", "id": 1, "requires": ["item(104)"]},
+        {"target": "ch02", "id": 2, "kind": "oneway", "requires": ["item(104)"]}
+      ]
+    },
+    "ch02": {"name": "Church Roof / Bell Tower", "doors": [{"target": "ch00-inner", "id": 0}]},
+    "ch03": {
+      "name": "Lab Cable Car Platform",
+      "doors": [
+        {"target": "ch04", "id": 0, "requires": ["item(118)"]},
+        {"target": "ch0c", "id": 1, "kind": "blocked"},
+        {"target": "ch05-b", "id": 2},
+        {"target": "ch05", "id": 3, "kind": "blocked"}
+      ],
+      "items": [{"id": 1, "item": 93, "count": 1, "name": "examine"}]
+    },
+    "cable-car-billy": {"id": "ch03", "name": "Billy (removed from the party)", "character": "billy", "split": "cable-car"},
+    "ch04": {
+      "name": "Lab Central Hall / Stairwell",
+      "doors": [
+        {"target": "ch20", "id": 0, "requires": ["flag(lab-power)"]},
+        {"target": "ch0d", "id": 1},
+        {"target": "ch0e", "id": 2, "requires": ["item(117)", "flag(stripping-agent)"]},
+        {"target": "ch03", "id": 3, "requires": ["item(118)"]},
+        {"target": "ch0b", "id": 4},
+        {"target": "ch06", "id": 5},
+        {"target": "ch05", "id": 6},
+        {"target": "ch0a", "id": 7, "requires": ["item(66)"]}
+      ],
+      "items": [{"id": 1, "item": 43, "count": 1}, {"id": 2, "item": 45, "count": 1}]
+    },
+    "ch05": {
+      "name": "Machine Room (Cable Car Control / Save Room)",
+      "tags": ["save"],
+      "doors": [{"target": "ch04", "id": 0}, {"target": "ch05-b", "name": "gate", "kind": "locked"}],
+      "items": [{"id": 15, "item": 93, "count": 1, "optional": true}]
+    },
+    "ch05-b": {
+      "id": "ch05",
+      "name": "Machine Room (cable car controls)",
+      "doors": [{"target": "ch03", "id": 1}, {"target": "ch05", "id": 2, "name": "gate", "kind": "unlock"}],
+      "items": [
+        {"id": 16, "item": 55, "count": 3},
+        {"id": 17, "item": 33, "count": 7},
+        {"id": 18, "item": 38, "count": 3},
+        {"id": 19, "item": 43, "count": 1},
+        {"id": 20, "item": 39, "count": 3}
+      ],
+      "flags": [{"name": "cable-car-power", "requires": ["item(92)", "item(93)"]}]
+    },
+    "ch06": {
+      "name": "Lab Gas / Sterilization Chamber",
+      "doors": [
+        {"target": "ch04", "id": 0},
+        {"target": "ch08", "id": 1},
+        {"target": "ch06", "id": 5, "kind": "blocked"}
+      ],
+      "items": [
+        {"id": 3, "item": 66, "count": 1, "requires": ["flag(chamber-sterilized)"]},
+        {"id": 4, "item": 171, "count": 1, "requires": ["flag(chamber-sterilized)"], "fixed": true},
+        {"id": 5, "item": 33, "count": 7, "requires": ["flag(chamber-sterilized)"]}
+      ],
+      "flags": [{"name": "chamber-sterilized", "requires": ["item(96)"]}]
+    },
+    "ch07": {
+      "name": "Lab Study / Antiques Room",
+      "doors": [{"target": "ch0e", "id": 0}],
+      "items": [{"id": 2, "item": 72, "count": 1, "fixed": true}]
+    },
+    "ch08": {
+      "name": "Operating Room",
+      "doors": [{"target": "ch06", "id": 0}, {"target": "ch09", "id": 1, "requires": ["item(72)"]}],
+      "items": [{"id": 3, "item": 53, "count": 1}, {"id": 4, "item": 170, "count": 1, "fixed": true}],
+      "flags": [{"name": "stripping-agent", "requires": ["character(rebecca)"]}]
+    },
+    "ch09": {
+      "name": "Morgue / Body Storage",
+      "doors": [{"target": "ch08", "id": 0, "requires": ["item(72)"]}],
+      "items": [
+        {"id": 2, "item": 96, "count": 1},
+        {"id": 3, "item": 32, "count": 15},
+        {"id": 4, "item": 32, "count": 15}
+      ]
+    },
+    "ch0a": {
+      "name": "Breeding Room",
+      "doors": [{"target": "ch04", "id": 0, "requires": ["item(66)"]}],
+      "items": [{"id": 2, "item": 118, "count": 1}, {"id": 3, "item": 173, "count": 1, "fixed": true}]
+    },
+    "ch0b": {
+      "name": "Leech Specimen / Capsule Lab",
+      "doors": [{"target": "ch04", "id": 0}],
+      "items": [
+        {"id": 1, "item": 39, "count": 6},
+        {"id": 2, "item": 38, "count": 3},
+        {"id": 3, "item": 172, "count": 1, "fixed": true},
+        {"id": 4, "item": 146, "count": 1, "fixed": true},
+        {"id": 102, "item": 117, "count": 1, "name": "Leech Capsule", "fixed": true}
+      ]
+    },
+    "ch0c": {
+      "name": "Cable Car Interior",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "ch03", "id": 0, "kind": "blocked"}, {"target": "bt00", "id": 1}],
+      "items": [{"id": 1, "item": 10, "count": 8}]
+    },
+    "ch0d": {
+      "name": "Library / Reference Room (Save Room)",
+      "tags": ["save"],
+      "doors": [{"target": "ch04", "id": 0}, {"target": "ch0b", "id": 5, "kind": "oneway", "requires": ["item(104)"]}],
+      "items": [{"id": 1, "item": 55, "count": 3}, {"id": 2, "item": 168, "count": 1, "fixed": true}]
+    },
+    "ch0e": {
+      "name": "Marcus' Study / Record Room",
+      "doors": [
+        {"target": "ch04", "id": 0, "requires": ["item(117)", "flag(stripping-agent)"]},
+        {"target": "ch07", "id": 1}
+      ],
+      "items": [
+        {"id": 0, "item": 32, "count": 15},
+        {"id": 104, "item": 92, "count": 1, "name": "Input Reg. Coil", "fixed": true}
+      ]
+    },
+    "ch0f": {
+      "name": "Church Save Room",
+      "tags": ["save"],
+      "doors": [{"target": "ch01", "id": 0, "requires": ["item(104)"]}],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 33, "count": 7},
+        {"id": 2, "item": 37, "count": 6}
+      ]
+    },
+    "ch20": {
+      "name": "Church–Laboratory Elevator",
+      "doors": [
+        {"target": "ch04", "id": 0, "requires": ["flag(lab-power)"]},
+        {"target": "ch00-inner", "id": 1, "requires": ["flag(lab-power)"]}
+      ]
+    },
+    "bt00": {
+      "name": "Factory Cable Car Station",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [
+        {"target": "ch0c", "id": 0},
+        {"target": "bt01", "id": 1, "kind": "blocked"},
+        {"target": "bt02", "id": 2}
+      ],
+      "items": [{"id": 0, "item": 43, "count": 1}, {"id": 1, "item": 43, "count": 1}]
+    },
+    "bt01": {
+      "name": "Factory B1F Elevator Hall",
+      "doors": [{"target": "bt00", "id": 0, "kind": "blocked"}, {"target": "pl19", "id": 1, "kind": "blocked"}],
+      "items": [
+        {"id": 3, "item": 34, "count": 8, "optional": true},
+        {"id": 4, "item": 32, "count": 15, "optional": true},
+        {"id": 5, "item": 43, "count": 1, "optional": true},
+        {"id": 6, "item": 45, "count": 1, "optional": true}
+      ]
+    },
+    "bt02": {
+      "name": "Factory Turntable / Marshaling Yard",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [
+        {"target": "bt00", "id": 0},
+        {"target": "bt04", "id": 1},
+        {"target": "bt03", "id": 2},
+        {"target": "pl19", "id": 3, "requires": ["flag(factory-elevator)"]}
+      ],
+      "items": [
+        {"id": 4, "item": 67, "count": 1, "requires": ["flag(turntable)"]},
+        {"id": 5, "item": 118, "count": 1, "requires": ["flag(turntable)"], "optional": true}
+      ],
+      "flags": [{"name": "factory-elevator", "requires": ["item(67)", "flag(turntable)"]}]
+    },
+    "bt03": {
+      "name": "Factory B.O.W. Capsule Room",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "bt02", "id": 0}],
+      "items": [{"id": 2, "item": 73, "count": 1}]
+    },
+    "bt04": {
+      "name": "Panel Room (Turntable Control / Save Room)",
+      "tags": ["save"],
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "bt02", "id": 0}],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 35, "count": 6},
+        {"id": 2, "item": 53, "count": 1},
+        {"id": 3, "item": 148, "count": 1, "fixed": true},
+        {"id": 4, "item": 32, "count": 30},
+        {"id": 5, "item": 40, "count": 100, "fixed": true}
+      ],
+      "flags": [{"name": "turntable", "requires": ["item(73)"]}]
+    },
+    "pl00": {
+      "name": "Treatment Plant B5F Elevator Entrance",
+      "doors": [{"target": "pl19", "id": 0, "kind": "blocked"}, {"target": "pl01", "id": 1}]
+    },
+    "pl00-solo": {
+      "id": "pl00",
+      "name": "Treatment Plant B5F Elevator Entrance (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl19"}, {"target": "pl01-solo"}]
+    },
+    "pl01": {
+      "name": "Control Room (Dam Area Power Supply / Save Room)",
+      "tags": ["save"],
+      "doors": [{"target": "pl00", "id": 0}, {"target": "pl04", "id": 1}],
+      "items": [
+        {"id": 3, "item": 55, "count": 3},
+        {"id": 4, "item": 43, "count": 1},
+        {"id": 5, "item": 45, "count": 1},
+        {"id": 6, "item": 32, "count": 30},
+        {"id": 7, "item": 39, "count": 6},
+        {"id": 8, "item": 38, "count": 3}
+      ],
+      "flags": [{"name": "plant-power"}]
+    },
+    "pl01-solo": {
+      "id": "pl01",
+      "name": "Control Room (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl00-solo"}, {"target": "pl04-solo"}]
+    },
+    "pl02": {
+      "name": "B5F Pipe / Valve Walkway",
+      "doors": [{"target": "pl03", "id": 0}],
+      "items": [
+        {"id": 2, "item": 43, "count": 1},
+        {"id": 3, "item": 43, "count": 1},
+        {"id": 4, "item": 175, "count": 1, "fixed": true}
+      ]
+    },
+    "pl03": {
+      "name": "B6F Pipe & Generator Room",
+      "doors": [
+        {"target": "pl02", "id": 0},
+        {"target": "pl04", "id": 1, "kind": "locked"},
+        {"target": "pl06", "id": 2}
+      ],
+      "items": [{"id": 6, "item": 32, "count": 30}]
+    },
+    "pl04": {
+      "name": "B6F Main Corridor (Handle Door)",
+      "doors": [
+        {"target": "pl01", "id": 0},
+        {"target": "pl05", "id": 1},
+        {"target": "pl03", "id": 2, "kind": "unlock", "requires": ["item(87)"]}
+      ]
+    },
+    "pl04-solo": {
+      "id": "pl04",
+      "name": "B6F Main Corridor (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl01-solo"}, {"target": "pl05-solo"}]
+    },
+    "pl05": {
+      "name": "B6F Recreation / Lounge Room",
+      "doors": [{"target": "pl04", "id": 0}, {"target": "pl0c", "id": 1}],
+      "items": [{"id": 3, "item": 38, "count": 3}, {"id": 4, "item": 147, "count": 1, "fixed": true}]
+    },
+    "pl05-solo": {
+      "id": "pl05",
+      "name": "B6F Recreation / Lounge Room (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl04-solo"}, {"target": "pl0c-solo"}]
+    },
+    "pl06": {"name": "B6F Auto-Lock Corridor", "doors": [{"target": "pl03", "id": 0}, {"target": "pl07", "id": 1}]},
+    "pl07": {
+      "name": "Lodgings (Save Room)",
+      "tags": ["save"],
+      "doors": [{"target": "pl09", "id": 0}, {"target": "pl06", "id": 1}],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 53, "count": 1},
+        {"id": 2, "item": 32, "count": 30},
+        {"id": 3, "item": 37, "count": 6},
+        {"id": 4, "item": 178, "count": 1, "fixed": true},
+        {"id": 5, "item": 43, "count": 1},
+        {"id": 6, "item": 45, "count": 1}
+      ]
+    },
+    "pl09": {
+      "name": "B6F Sewage Overflow Corridor",
+      "doors": [{"target": "pl07", "id": 0}, {"target": "pl0a", "id": 1}]
+    },
+    "pl0a": {"name": "B7F Ladder Passage", "doors": [{"target": "pl09", "id": 0}, {"target": "pl0b", "id": 1}]},
+    "pl0b": {
+      "name": "B7F Upper Gondola Terminal",
+      "doors": [
+        {"target": "pl0a", "id": 0},
+        {"target": "pl13", "id": 1, "requires": ["flag(plant-power)"]},
+        {"target": "pl11", "id": 2, "kind": "oneway", "requires": ["item(97)", "character(rebecca)"]}
+      ],
+      "items": [{"id": 3, "item": 176, "count": 1, "fixed": true}, {"id": 4, "item": 33, "count": 7}]
+    },
+    "pl0c": {
+      "name": "B7F Forklift / Cargo Bay",
+      "doors": [{"target": "pl05", "id": 0}, {"target": "pl0d", "id": 1}],
+      "items": [
+        {
+          "id": 1,
+          "item": 76,
+          "count": 1,
+          "requires": ["item(129)", "item(128)", "flag(sulfuric-acid)", "character(rebecca)", "character(billy)"],
+          "fixed": true
+        },
+        {"id": 2, "item": 43, "count": 1},
+        {"id": 3, "item": 45, "count": 1}
+      ]
+    },
+    "pl0c-solo": {
+      "id": "pl0c",
+      "name": "B7F Forklift / Cargo Bay (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl05-solo"}, {"target": "pl0d-solo"}]
+    },
+    "pl0d": {
+      "name": "B7F Water Tank / Bridge Puzzle Room",
+      "doors": [{"target": "pl0c", "id": 0}, {"target": "pl0e", "id": 1}],
+      "items": [
+        {"id": 0, "item": 87, "count": 1, "requires": ["character(billy)"]},
+        {"id": 1, "item": 33, "count": 7, "requires": ["character(billy)"]}
+      ]
+    },
+    "pl0d-solo": {
+      "id": "pl0d",
+      "name": "B7F Water Tank / Bridge Puzzle Room (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl0c-solo"}, {"target": "pl0e-solo"}]
+    },
+    "pl0e": {"name": "B7F Leech Corridor", "doors": [{"target": "pl0d", "id": 0}, {"target": "pl0f", "id": 1}]},
+    "pl0e-solo": {
+      "id": "pl0e",
+      "name": "B7F Leech Corridor (alone)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [{"target": "pl0d-solo"}, {"target": "pl0f", "kind": "noreturn", "requires": ["together(cable-car)"]}]
+    },
+    "pl0f": {
+      "name": "B8F Bone Disposal Corridor",
+      "doors": [{"target": "pl0e", "id": 0}, {"target": "pl10", "id": 1, "kind": "locked"}]
+    },
+    "pl10": {
+      "name": "B8F Larva / Chemical Lab",
+      "doors": [
+        {"target": "pl0f", "id": 0, "kind": "unlock"},
+        {"target": "pl14", "id": 1},
+        {"target": "pl11", "id": 2}
+      ],
+      "items": [{"id": 4, "item": 128, "count": 1}, {"id": 5, "item": 36, "count": 6}],
+      "flags": [{"name": "sulfuric-acid", "requires": ["character(rebecca)", "room(pl02)"]}]
+    },
+    "pl11": {
+      "name": "B8F Lower Gondola Terminal & Floodgate Control",
+      "doors": [{"target": "pl10", "id": 0}],
+      "items": [{"id": 0, "item": 36, "count": 6}],
+      "flags": [{"name": "floodgate"}]
+    },
+    "pl12": {
+      "name": "B8F Broken Pipe / Motherboard Room",
+      "doors": [{"target": "pl13", "id": 0, "requires": ["flag(pl13-ladder)"]}],
+      "items": [{"id": 0, "item": 97, "count": 1}]
+    },
+    "pl13": {
+      "name": "B9F Treatment Vat (Proto Tyrant 2 Boss)",
+      "doors": [
+        {"target": "pl16", "id": 0, "requires": ["flag(floodgate)"]},
+        {"target": "pl12", "id": 1, "requires": ["flag(pl13-ladder)"]},
+        {"target": "pl0b", "id": 2, "requires": ["flag(plant-power)"]}
+      ],
+      "flags": [{"name": "pl13-ladder"}]
+    },
+    "pl14": {
+      "name": "B9F Insect / Battery Capsule Lab",
+      "doors": [{"target": "pl10", "id": 0}, {"target": "pl15", "id": 1, "kind": "locked"}],
+      "items": [
+        {
+          "id": 2,
+          "item": 129,
+          "count": 1,
+          "requires": ["character(rebecca)", "character(billy)"],
+          "fixed": true
+        }
+      ]
+    },
+    "pl15": {
+      "name": "B9F Generator / Card-Reader Room",
+      "doors": [
+        {"target": "pl14", "id": 0, "kind": "unlock"},
+        {"target": "pl16", "id": 1, "requires": ["flag(floodgate)"]},
+        {"target": "pl21", "id": 2, "requires": ["item(76)"]}
+      ],
+      "items": [{"id": 2, "item": 33, "count": 7}, {"id": 3, "item": 32, "count": 15}]
+    },
+    "pl16": {
+      "name": "B9F Dam Floodway",
+      "doors": [
+        {"target": "pl13", "id": 0, "requires": ["flag(floodgate)"]},
+        {"target": "pl15", "id": 1, "requires": ["flag(floodgate)"]}
+      ],
+      "items": [{"id": 1, "item": 43, "count": 1}, {"id": 2, "item": 43, "count": 1}]
+    },
+    "pl17": {
+      "name": "Final Treatment Chamber (Queen Leech Form 1)",
+      "doors": [
+        {"target": "pl21", "id": 0},
+        {
+          "target": "pl20",
+          "id": 1,
+          "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"]
+        }
+      ],
+      "items": [
+        {"id": 1, "item": 102, "count": 1, "name": "after the Queen Leech"},
+        {"id": 2, "item": 127, "count": 1, "name": "after the Queen Leech"},
+        {"id": 3, "item": 34, "count": 8}
+      ]
+    },
+    "pl18": {"name": "Surface Helipad / Final Arena (Queen Leech Form 2)", "tags": ["end"]},
+    "pl19": {
+      "name": "Main Elevator (4-Level Shaft)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [
+        {"target": "sh1e", "id": 0, "kind": "blocked"},
+        {"target": "bt01", "id": 1, "kind": "blocked"},
+        {"target": "bt02", "id": 2, "requires": ["flag(factory-elevator)"]},
+        {"target": "pl00-solo", "id": 3}
+      ]
+    },
+    "pl20": {
+      "name": "Storage / Escape Lift Room (Final Save Room)",
+      "tags": ["save"],
+      "doors": [
+        {
+          "target": "pl17",
+          "id": 0,
+          "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"]
+        },
+        {
+          "target": "pl18",
+          "id": 2,
+          "kind": "noreturn",
+          "requires": ["character(rebecca)", "character(billy)"]
+        }
+      ],
+      "items": [
+        {"id": 0, "item": 55, "count": 3},
+        {"id": 1, "item": 43, "count": 1},
+        {"id": 2, "item": 45, "count": 1},
+        {"id": 3, "item": 32, "count": 30},
+        {"id": 4, "item": 33, "count": 7},
+        {"id": 5, "item": 35, "count": 6},
+        {"id": 6, "item": 53, "count": 1},
+        {"id": 7, "item": 53, "count": 1},
+        {"id": 8, "item": 40, "count": 100, "fixed": true}
+      ]
+    },
+    "pl21": {
+      "name": "B9F Approach to Final Treatment Chamber",
+      "doors": [{"target": "pl17", "id": 0}, {"target": "pl15", "id": 1, "requires": ["item(76)"]}],
+      "items": [{"id": 0, "item": 34, "count": 8}]
+    }
+  }
 }

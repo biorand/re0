@@ -5,7 +5,8 @@ using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 /// <summary>
-/// Fills every location that has no key item: first one of each enabled weapon group,
+/// Fills every location that has no key item: fixed locations keep their vanilla item,
+/// then one of each enabled weapon group,
 /// then ammo, health and ink ribbons by the configured distribution. Ported from
 /// BioRand classic.
 /// </summary>
@@ -23,7 +24,19 @@ public sealed class ItemRandomizer
         IEnumerable<ItemPlacement> assigned)
     {
         var result = new List<ItemPlacement>();
-        var slots = new ItemSlotCollection(map, assigned.Select(x => x.Location).ToHashSet(), rng);
+        var assignedLocations = assigned.Select(x => x.Location).ToHashSet();
+
+        // Fixed locations keep their vanilla item
+        foreach (var (room, location) in map.AllItemLocations)
+        {
+            if (!location.Fixed || assignedLocations.Contains(location.GetLocationId(room)))
+                continue;
+            var itemId = location.Item ?? 0;
+            result.Add(Create(room, location, itemId, location.Count ?? 1, map.GetItem(itemId)?.IsKey == true));
+            assignedLocations.Add(location.GetLocationId(room));
+        }
+
+        var slots = new ItemSlotCollection(map, assignedLocations, rng);
 
         // Weapons the characters join with
         var inventoryWeapons = map.Characters.Values
@@ -97,8 +110,8 @@ public sealed class ItemRandomizer
         return [.. result.OrderBy(x => x.Location, StringComparer.Ordinal)];
     }
 
-    private static ItemPlacement Create(MapRoom room, MapItemLocation location, int itemId, int count) =>
-        new(location.GetLocationId(room), room.Key, location.Id, itemId, count, IsKey: false);
+    private static ItemPlacement Create(MapRoom room, MapItemLocation location, int itemId, int count, bool isKey = false) =>
+        new(location.GetLocationId(room), room.Key, location.Id, itemId, count, isKey);
 
     private sealed class ItemSlotCollection
     {
