@@ -6,6 +6,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// <summary>
 /// Tests on the real map, src/BioRand.RE0/data/map.json.
 /// </summary>
+[Collection(SeedTestCollection.Name)]
 public sealed class RealMapTests
 {
     /// <summary>
@@ -49,7 +50,7 @@ public sealed class RealMapTests
             .Where(x => x.Location.Fixed && !x.Location.Optional && RealMap.GetItem(x.Location.Item!.Value)!.IsKey)
             .ToDictionary(x => x.Location.GetLocationId(x.Room), x => x.Location.Item!.Value);
 
-        Parallel.For(0, 1000, seed =>
+        SeedParallel.For(1000, seed =>
         {
             var result = new KeyRandomizer().Randomize(RealMap, new Rng(seed));
             Assert.Equal(result.Placements.Length, result.Placements.Select(x => x.Location).Distinct().Count());

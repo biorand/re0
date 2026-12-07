@@ -7,6 +7,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// Graph checks for door randomizer layouts that do not depend on key placement, written
 /// independently of the randomizer: each layout is the vanilla map plus the door changes.
 /// </summary>
+[Collection(SeedTestCollection.Name)]
 public sealed class DoorSoundnessTests
 {
     private const int SeedCount = 500;
@@ -27,7 +28,7 @@ public sealed class DoorSoundnessTests
     {
         var starts = DoorRandomizer.GetSegments(RealMap).Where(x => x.Start != null).Select(x => x.Start!).ToArray();
         var vanilla = starts.ToDictionary(x => x, x => GetTraps(RealMap, x, null));
-        Parallel.For(0, SeedCount, seed =>
+        SeedParallel.For(SeedCount, seed =>
         {
             var doors = new DoorRandomizer().Randomize(RealMap, Options(mode), new Rng(seed));
             var targets = doors.Changes.ToDictionary(x => (x.Room, x.DoorId), x => x.NewTarget);
@@ -47,7 +48,7 @@ public sealed class DoorSoundnessTests
     [Fact]
     public void Solo_ChangedRoomsReachableAsRebecca()
     {
-        Parallel.For(0, SeedCount, seed =>
+        SeedParallel.For(SeedCount, seed =>
         {
             var doors = new DoorRandomizer().Randomize(RealMap, Options(DoorMode.Solo), new Rng(seed));
             var targets = doors.Changes.ToDictionary(x => (x.Room, x.DoorId), x => x.NewTarget);

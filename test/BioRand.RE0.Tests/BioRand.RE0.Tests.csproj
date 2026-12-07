@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <!-- Multi-seed RouteFinder tests allocate heavily across parallel workers; Server GC (with .NET 10 DATAS) avoids single-heap Workstation GC stop-the-world pauses while keeping RSS bounded. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
