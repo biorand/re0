@@ -286,6 +286,38 @@ namespace
         return s_roomAvailable[room] != 0;
     }
 
+    // Where a jump to room goes: RequestRoomWarp replaces a bgchange variant id with its base room,
+    // and the game then loads that room's active variant.
+    struct JumpTarget
+    {
+        int base;
+        int resolved;
+    };
+
+    JumpTarget ResolveJump(int room)
+    {
+        if (room < 0)
+            return {-1, -1};
+        int base = biorand::BaseRoom(room);
+        return {base, biorand::ResolveRoomVariant(base)};
+    }
+
+    // " (as tr07, variant tr1f)", " (as tr07)", " (variant tr1f)" or "" for the status line.
+    void DescribeJump(int room, const JumpTarget& t, char (&out)[48])
+    {
+        char base[16], resolved[16];
+        biorand::FormatRoomCode(t.base, base);
+        biorand::FormatRoomCode(t.resolved, resolved);
+        if (t.base != room && t.resolved != t.base)
+            sprintf_s(out, " (as %s, variant %s)", base, resolved);
+        else if (t.base != room)
+            sprintf_s(out, " (as %s)", base);
+        else if (t.resolved != room)
+            sprintf_s(out, " (variant %s)", resolved);
+        else
+            out[0] = '\0';
+    }
+
     // Typewriter save point id for the save screen: the room's own, else one in the same stage.
     int SavePointFor(int room)
     {
@@ -817,14 +849,19 @@ namespace
         {
             b.Add(Style::Title, "Room jump");
             int room = SelectedRoom();
-            int resolved = room >= 0 ? biorand::ResolveRoomVariant(room) : -1;
+            JumpTarget target = ResolveJump(room);
+            int resolved = target.resolved;
             bool hasVariant = resolved >= 0 && resolved != room;
-            char resolvedCode[16] = "";
-            if (hasVariant)
-                biorand::FormatRoomCode(resolved, resolvedCode);
+            char resolvedCode[16], baseCode[16];
+            biorand::FormatRoomCode(resolved, resolvedCode);
+            biorand::FormatRoomCode(target.base, baseCode);
             biorand::FormatRoomCode(room, code);
             b.Row(0, "Stage  < %s >", biorand::StageCode(s_stage));
-            if (room >= 0 && hasVariant)
+            if (room >= 0 && target.base != room && target.resolved != target.base)
+                b.Row(1, "Room   < %s (base %s -> %s) >  %.20s", code, baseCode, resolvedCode, RoomName(room));
+            else if (room >= 0 && target.base != room)
+                b.Row(1, "Room   < %s (base %s) >  %.24s", code, baseCode, RoomName(room));
+            else if (room >= 0 && hasVariant)
                 b.Row(1, "Room   < %s -> %s >  %.28s", code, resolvedCode, RoomName(room));
             else if (room >= 0)
                 b.Row(1, "Room   < %s >  %.36s", code, RoomName(room));
@@ -1097,36 +1134,22 @@ namespace biorand
             {
             case Action::Warp:
             {
-                int resolved = ResolveRoomVariant(p.room);
-                bool hasVariant = resolved != p.room;
-                char code[16], resolvedCode[16];
+                JumpTarget target = ResolveJump(p.room);
+                char code[16], resolvedCode[16], how[48];
                 FormatRoomCode(p.room, code);
-                FormatRoomCode(resolved, resolvedCode);
+                FormatRoomCode(target.resolved, resolvedCode);
+                DescribeJump(p.room, target, how);
                 if (!RequestRoomWarp(p.room, p.entry))
                 {
-                    if (hasVariant)
-                        SetStatus("Jump to %s:%d (%s) not possible (see biorand.log)", code, p.entry, resolvedCode);
-                    else
-                        SetStatus("Jump to %s:%d not possible (see biorand.log)", code, p.entry);
+                    SetStatus("Jump to %s:%d%s not possible (see biorand.log)", code, p.entry, how);
                     break;
                 }
-                int count = SceneEntryCount(resolved);
+                int count = SceneEntryCount(target.resolved);
                 if (count >= 0 && (p.entry < 0 || p.entry >= count))
-                {
-                    if (hasVariant)
-                        SetStatus("Jump to %s:%d (%s has %d entries); using entry 0", code, p.entry, resolvedCode,
-                                  count);
-                    else
-                        SetStatus("Jump to %s:%d: the room has %d entries; using entry 0", code, p.entry, count);
-                }
-                else if (hasVariant)
-                {
-                    SetStatus("Jump to %s:%d (variant %s)", code, p.entry, resolvedCode);
-                }
+                    SetStatus("Jump to %s:%d%s: %s has %d entries; using entry 0", code, p.entry, how, resolvedCode,
+                              count);
                 else
-                {
-                    SetStatus("Jump to %s:%d", code, p.entry);
-                }
+                    SetStatus("Jump to %s:%d%s", code, p.entry, how);
                 return true;
             }
             case Action::Save:
