@@ -134,6 +134,37 @@ public sealed class RealMapAuditTests
         Assert.Contains(log, x => x.StartsWith($"Panel Opener at {pantry} can not leave", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Tr11_DropTrapsTheCharacterUntilTheIcePickArrives()
+    {
+        // The drop from the roof is one way (tr11 T3, flag 92). Whoever drops waits in the pantry
+        // while the partner fetches the Ice Pick (tr03 with the Conductor's Key sent down the
+        // service lift) and sends it up.
+        var (completed, log) = PlaythroughChecker.Run(RealMap, Vanilla());
+        Assert.True(completed, string.Join("\n", log));
+        Assert.Contains(log, x => x.EndsWith(" is trapped in tr11-pantry", StringComparison.Ordinal));
+        Assert.Contains(log, x => x.EndsWith(" gets out of tr11-pantry", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Tr11_DropNeedsTheIcePickRouteWithoutTheTrappedCharacter()
+    {
+        // If the way to the Ice Pick needed both characters, the map's plain edge would hide the
+        // softlock. The checker's drop model must catch it.
+        var map = Map.LoadEmbedded();
+        foreach (var (from, to) in new[] { ("tr02", "tr03"), ("tr03", "tr02"), ("tr06", "tr0e") })
+        {
+            var door = map.GetRoom(from)!.Doors.Single(x => x.Target == to);
+            door.Requires = [.. door.Requires, "character(rebecca)", "character(billy)"];
+        }
+        var vanilla = Vanilla().ToArray();
+        Assert.True(PlaythroughChecker.Run(map, vanilla, drops: []).Completed);
+
+        var (completed, log) = PlaythroughChecker.Run(map, vanilla);
+        Assert.False(completed);
+        Assert.Contains(log, x => x.StartsWith("Stuck: ", StringComparison.Ordinal) && x.EndsWith(" is trapped in tr11-pantry.", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// Vanilla key placements of every routed location.
     /// </summary>

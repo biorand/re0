@@ -66,6 +66,11 @@ public sealed class RealMapTests
                     Assert.Equal(vanilla, placement.ItemId);
                 else
                     Assert.DoesNotContain(placement.ItemId, fixedLocations.Values);
+
+                // bt02 T5 deletes every Dial pickup in the room (ObjDeleteType 113, 118). That is
+                // safe only because the Dial is needed at ch03, before the split that leads there.
+                if (placement.ItemId == 118)
+                    Assert.NotEqual("bt02", RealMap.GetRoom(placement.Room)!.GameId);
             }
 
             var (completed, log) = PlaythroughChecker.Run(RealMap, result.Placements);

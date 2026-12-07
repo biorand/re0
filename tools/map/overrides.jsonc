@@ -352,8 +352,9 @@
     "tr0c": {
       // Two leech-egg walls (tr0ca.sbc, X = 750 and 960) split the corridor until tr0e T1 sets
       // flag 94 (bgchange tr0c > tr18). Until then T12/T13 keep the partners apart (flag 55)
-      // between cameras 0-1 and 2-3, and T5 (zone 4, X = 575-770) and T6 (zone 5, X = 912-1500)
-      // show the blocked message. tr0cb.evc2: the doors to tr0b (zone 0, X = -30..20) and tr0d
+      // between cameras 0-1 and 2-3. T5 (zone 4, X = 575-770) shows the blocked message until
+      // flag 87 (tr0e cleared) and T6 (zone 5, X = 912-1500) until flag 94; tr0e can only be left
+      // once both are set. tr0cb.evc2: the doors to tr0b (zone 0, X = -30..20) and tr0d
       // (zone 2, X = 385..485) are west of the walls, the tr06 stairs (zone 1, X = 1389..1500)
       // are east, and the tr0e door (zone 3, X = 854..954) is between them. So the west half
       // (and tr0b, tr0d) is only reached by the tr03 ladder until tr0e has been cleared.
