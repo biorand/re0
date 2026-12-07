@@ -471,25 +471,43 @@ namespace biorand::mods
         constexpr size_t kLocalSize = 30;
     }
 
+    namespace detail
+    {
+        // Offset of the end of central directory record, or SIZE_MAX. It is the last 22 bytes plus
+        // a comment of up to 65535 bytes.
+        inline size_t FindEndRecord(const uint8_t* data, size_t size)
+        {
+            if (data == nullptr || size < kEndSize)
+                return SIZE_MAX;
+            size_t lowest = size - kEndSize > 0xFFFF ? size - kEndSize - 0xFFFF : 0;
+            for (size_t pos = size - kEndSize + 1; pos-- > lowest;)
+                if (Read32(data + pos) == kEndSignature && pos + kEndSize + Read16(data + pos + 20) <= size)
+                    return pos;
+            return SIZE_MAX;
+        }
+    }
+
+    // CRC-32 of the central directory and end record. It covers every entry's name, sizes and CRC,
+    // so it changes whenever the contents do; the mod cache keys on it as well as on the zip's
+    // size and time (seed zips all carry the same entry times).
+    inline bool ZipFingerprint(const uint8_t* data, size_t size, uint32_t& fingerprint)
+    {
+        using namespace detail;
+        size_t endPos = FindEndRecord(data, size);
+        if (endPos == SIZE_MAX)
+            return false;
+        uint32_t cdOffset = Read32(data + endPos + 16);
+        size_t start = cdOffset <= endPos ? cdOffset : endPos;
+        fingerprint = Crc32(data + start, endPos + kEndSize - start);
+        return true;
+    }
+
     // Reads the central directory of the zip in data[0, size).
     inline ZipError ReadZipDirectory(const uint8_t* data, size_t size, std::vector<ZipEntry>& entries)
     {
         using namespace detail;
         entries.clear();
-        if (data == nullptr || size < kEndSize)
-            return ZipError::NoEndRecord;
-
-        // The end record is the last 22 bytes plus a comment of up to 65535 bytes.
-        size_t endPos = SIZE_MAX;
-        size_t lowest = size - kEndSize > 0xFFFF ? size - kEndSize - 0xFFFF : 0;
-        for (size_t pos = size - kEndSize + 1; pos-- > lowest;)
-        {
-            if (Read32(data + pos) == kEndSignature && pos + kEndSize + Read16(data + pos + 20) <= size)
-            {
-                endPos = pos;
-                break;
-            }
-        }
+        size_t endPos = FindEndRecord(data, size);
         if (endPos == SIZE_MAX)
             return ZipError::NoEndRecord;
 

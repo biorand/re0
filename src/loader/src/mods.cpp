@@ -4,9 +4,9 @@
 // file; every such conflict is logged.
 //
 // Zip mods are extracted to <game>\mods\.cache\<name>\ and used from there. The cache keeps a
-// stamp with the zip's size and modified time and is rebuilt when either changes, so installing a
-// new seed (which replaces mods\biorand.zip) never leaves files of an old seed behind. Cache
-// folders of zips that are gone are deleted.
+// stamp with the zip's size, modified time and a CRC of its central directory, and is rebuilt when
+// any of them changes, so installing a new seed (which replaces mods\biorand.zip) never leaves
+// files of an old seed behind. Cache folders of zips that are gone are deleted.
 //
 // The file list is taken once, at startup: overlay.cpp asks FindModFile for every nativePC file
 // the game opens.
@@ -25,7 +25,7 @@ namespace
     using biorand::mods::ModFiles;
 
     constexpr wchar_t kStampName[] = L".biorand-cache";
-    constexpr char kStampVersion[] = "biorand mod cache 1";
+    constexpr char kStampVersion[] = "biorand mod cache 2";
     constexpr size_t kMaxModFiles = 100000;
     constexpr uint64_t kMaxZipSize = 1024ull * 1024 * 1024;
     constexpr uint64_t kMaxExtractTotal = 4ull * 1024 * 1024 * 1024;
@@ -123,11 +123,14 @@ namespace
         return std::string(text, read);
     }
 
-    std::string StampText(const WIN32_FILE_ATTRIBUTE_DATA& zip)
+    // The zip's size and modified time, plus a CRC of its central directory: extracting a seed zip
+    // gives every mods\biorand.zip the same time, so two seeds of the same size would otherwise match.
+    std::string StampText(const WIN32_FILE_ATTRIBUTE_DATA& zip, uint32_t fingerprint)
     {
-        char text[128];
-        std::snprintf(text, sizeof(text), "%s\nsize=%lu:%lu\nmtime=%lu:%lu\n", kStampVersion, zip.nFileSizeHigh,
-                      zip.nFileSizeLow, zip.ftLastWriteTime.dwHighDateTime, zip.ftLastWriteTime.dwLowDateTime);
+        char text[160];
+        std::snprintf(text, sizeof(text), "%s\nsize=%lu:%lu\nmtime=%lu:%lu\ndirectory=%08X\n", kStampVersion,
+                      zip.nFileSizeHigh, zip.nFileSizeLow, zip.ftLastWriteTime.dwHighDateTime,
+                      zip.ftLastWriteTime.dwLowDateTime, static_cast<unsigned>(fingerprint));
         return text;
     }
 
@@ -184,15 +187,9 @@ namespace
         }
     };
 
-    // Extracts zipPath into cacheDir (which must not exist). Logs and returns false on any error.
-    bool ExtractZip(const std::wstring& name, const std::wstring& zipPath, const std::wstring& cacheDir)
+    // Extracts the zip into cacheDir (which must not exist). Logs and returns false on any error.
+    bool ExtractZip(const std::wstring& name, const MappedFile& zip, const std::wstring& cacheDir)
     {
-        MappedFile zip;
-        if (const char* error = zip.Open(zipPath))
-        {
-            biorand::LogW(L"mods: error: %s: %hs", name.c_str(), error);
-            return false;
-        }
         std::vector<biorand::mods::ZipEntry> entries;
         auto err = biorand::mods::ReadZipDirectory(zip.data, zip.size, entries);
         if (err != biorand::mods::ZipError::Ok)
@@ -267,7 +264,19 @@ namespace
             biorand::LogW(L"mods: error: %s: could not read its size and time (error %lu)", name.c_str(), GetLastError());
             return false;
         }
-        std::string stamp = StampText(info);
+        MappedFile zip;
+        if (const char* error = zip.Open(zipPath))
+        {
+            biorand::LogW(L"mods: error: %s: %hs", name.c_str(), error);
+            return false;
+        }
+        uint32_t fingerprint = 0;
+        if (!biorand::mods::ZipFingerprint(zip.data, zip.size, fingerprint))
+        {
+            biorand::LogW(L"mods: error: %s: %hs", name.c_str(), biorand::mods::ZipErrorString(biorand::mods::ZipError::NoEndRecord));
+            return false;
+        }
+        std::string stamp = StampText(info, fingerprint);
         std::wstring stampPath = root + kStampName;
         if (IsDirectory(cacheDir) && ReadSmallFile(stampPath) == stamp)
         {
@@ -286,7 +295,7 @@ namespace
         if (GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
             DeleteTree(cacheDir);
         // The stamp is written last: an extraction cut short is redone on the next start.
-        if (!ExtractZip(name, zipPath, cacheDir) || !WriteWholeFile(stampPath, stamp.data(), stamp.size()))
+        if (!ExtractZip(name, zip, cacheDir) || !WriteWholeFile(stampPath, stamp.data(), stamp.size()))
         {
             biorand::LogW(L"mods: error: %s is not loaded", name.c_str());
             DeleteTree(cacheDir);

@@ -442,6 +442,35 @@ void TestBuiltZip()
     CHECK(entries.empty());
 }
 
+void TestFingerprint()
+{
+    auto make = [](const char* content) {
+        ZipWriter w;
+        w.Add("nativePC/arc/a.arc", Bytes(content), 8);
+        w.Add("log.txt", Bytes("same"));
+        return w.Finish();
+    };
+    // Same size and names, different contents (as two seeds can be): different fingerprints.
+    std::vector<uint8_t> a = make("seed one"), b = make("seed two"), a2 = make("seed one");
+    CHECK(a.size() == b.size());
+    uint32_t fa = 0, fb = 0, fa2 = 0;
+    CHECK(ZipFingerprint(a.data(), a.size(), fa));
+    CHECK(ZipFingerprint(b.data(), b.size(), fb));
+    CHECK(ZipFingerprint(a2.data(), a2.size(), fa2));
+    CHECK(fa != fb);
+    CHECK(fa == fa2);
+
+    std::vector<uint8_t> text = Bytes("not a zip");
+    uint32_t f = 0;
+    CHECK(!ZipFingerprint(text.data(), text.size(), f));
+    CHECK(!ZipFingerprint(nullptr, 0, f));
+    // A bad directory offset is clamped, not read out of bounds.
+    std::vector<uint8_t> bad = a;
+    bad[bad.size() - 22 + 16] = 0xFF;
+    bad[bad.size() - 22 + 19] = 0x7F;
+    CHECK(ZipFingerprint(bad.data(), bad.size(), f));
+}
+
 void TestEntryPaths()
 {
     std::string out;
@@ -571,6 +600,7 @@ int main()
     TestDotNetZip();
     TestBadZips();
     TestBuiltZip();
+    TestFingerprint();
     TestEntryPaths();
     TestModNames();
     TestModIndex();
