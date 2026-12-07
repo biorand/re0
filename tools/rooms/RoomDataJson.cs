@@ -48,9 +48,6 @@ public static class RoomDataJson
     public static float[] ToAngleArray(Vector3 v) =>
         [RoundAngle(v.X), RoundAngle(v.Y), RoundAngle(v.Z)];
 
-    public static float[][] ToTriangleArray(Vector3 a, Vector3 b, Vector3 c) =>
-        [ToCoordArray(a), ToCoordArray(b), ToCoordArray(c)];
-
     public static string SerializeIndex(RoomDataIndex index) =>
         Format(SerializeNode(index)) + "\n";
 
@@ -145,7 +142,7 @@ public static class RoomDataJson
         if (indent >= 2 || IsCompactPrimitiveArray(node))
         {
             var compact = ToCompact(node);
-            if (indent * 2 + compact.Length <= LineWidth && !ContainsLargeNestedStructure(node))
+            if (indent * 2 + compact.Length <= LineWidth)
             {
                 sb.Append(compact);
                 return;
@@ -203,13 +200,6 @@ public static class RoomDataJson
                 return false;
         }
         return true;
-    }
-
-    private static bool ContainsLargeNestedStructure(JsonNode node)
-    {
-        if (node is JsonArray arr && arr.Count > 0 && arr[0] is JsonArray inner && inner.Count > 0 && inner[0] is JsonArray)
-            return true;
-        return false;
     }
 
     private static string ToCompact(JsonNode? node)

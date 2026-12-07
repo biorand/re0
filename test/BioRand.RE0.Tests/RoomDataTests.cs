@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
+using System.Text.Json;
 using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Rooms;
@@ -251,7 +252,11 @@ public sealed class RoomDataTests
             var filePath = Path.Combine(roomsDir, entry.File);
             Assert.True(File.Exists(filePath), $"Missing room file: {filePath}");
 
-            var doc = RoomDataJson.DeserializeRoom(File.ReadAllText(filePath));
+            var json = File.ReadAllText(filePath);
+            using (var rawDoc = JsonDocument.Parse(json))
+                AssertNoRawMeshProperties(rawDoc.RootElement, entry.Id);
+
+            var doc = RoomDataJson.DeserializeRoom(json);
             Assert.Equal(RoomDataGenerator.FormatVersion, doc.Format);
             Assert.Equal(entry.Id, doc.Id);
             Assert.Equal(entry.RoomId, doc.RoomId);
@@ -292,6 +297,18 @@ public sealed class RoomDataTests
             }
             Assert.True(totalWalkable > 0, $"{doc.Id}: expected walkable floor cells");
             Assert.Equal(entry.WalkableCells, totalWalkable);
+
+            foreach (var wall in doc.Walls)
+            {
+                Assert.True(wall.FaceCount > 0, $"{doc.Id}: wall group {wall.Mask} has non-positive faceCount");
+                Assert.False(string.IsNullOrEmpty(wall.Name), $"{doc.Id}: wall group {wall.Mask} missing name");
+                AssertOrderedBounds(wall.Bounds, $"{doc.Id} wall {wall.Name}");
+            }
+
+            AssertZonesValid(doc.Zones.Select(z => (z.Index, z.Empty, z.Center, z.Bounds)), $"{doc.Id} zones");
+            AssertZonesValid(doc.CameraZones.Select(z => (z.Index, z.Empty, z.Center, z.Bounds)), $"{doc.Id} cameraZones");
+            AssertZonesValid(doc.FootstepZones.Select(z => (z.Index, z.Empty, z.Center, z.Bounds)), $"{doc.Id} footstepZones");
+            AssertZonesValid(doc.NoDropZones.Select(z => (z.Index, z.Empty, z.Center, z.Bounds)), $"{doc.Id} noDropZones");
 
             loadedRooms[doc.Id] = doc;
         }
@@ -368,6 +385,62 @@ public sealed class RoomDataTests
             .OrderBy(x => x)
             .ToArray();
         Assert.Equal(expectedMapScriptItems, scriptPickupsInMap.OrderBy(x => x).ToArray());
+    }
+
+    private static void AssertNoRawMeshProperties(JsonElement element, string roomId)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var prop in element.EnumerateObject())
+                {
+                    Assert.False(
+                        string.Equals(prop.Name, "triangles", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(prop.Name, "stairTriangles", StringComparison.OrdinalIgnoreCase),
+                        $"{roomId}: raw mesh property '{prop.Name}' must not appear in room JSON.");
+                    AssertNoRawMeshProperties(prop.Value, roomId);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                    AssertNoRawMeshProperties(item, roomId);
+                break;
+        }
+    }
+
+    private static void AssertZonesValid(
+        IEnumerable<(int Index, bool Empty, float[]? Center, RoomBoundsDto? Bounds)> zones,
+        string context)
+    {
+        foreach (var (index, empty, center, bounds) in zones)
+        {
+            var zoneContext = $"{context}[{index}]";
+            if (empty)
+            {
+                Assert.Null(center);
+                Assert.Null(bounds);
+            }
+            else
+            {
+                Assert.NotNull(center);
+                Assert.Equal(3, center.Length);
+                Assert.All(center, v => Assert.True(float.IsFinite(v), $"{zoneContext}: non-finite center"));
+                Assert.NotNull(bounds);
+                AssertOrderedBounds(bounds, zoneContext);
+            }
+        }
+    }
+
+    private static void AssertOrderedBounds(RoomBoundsDto bounds, string context)
+    {
+        Assert.Equal(3, bounds.Min.Length);
+        Assert.Equal(3, bounds.Max.Length);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(float.IsFinite(bounds.Min[i]), $"{context}: non-finite bounds.Min[{i}]");
+            Assert.True(float.IsFinite(bounds.Max[i]), $"{context}: non-finite bounds.Max[{i}]");
+            Assert.True(bounds.Min[i] <= bounds.Max[i], $"{context}: bounds.Min[{i}] ({bounds.Min[i]}) > Max[{i}] ({bounds.Max[i]})");
+        }
     }
 
     private static WalkGridLevel CreateGridLevel(int level, float y, int width, int depth, (int X, int Z, float Y)[] cells)

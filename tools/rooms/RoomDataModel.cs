@@ -99,15 +99,14 @@ public sealed class RoomFloorLevel
     public int WalkableCount { get; set; }
     public string Walkable { get; set; } = "";
     public List<float[]> WallSegments { get; set; } = [];
-    public List<float[][]> Triangles { get; set; } = [];
-    public List<float[][]> StairTriangles { get; set; } = [];
 }
 
 public sealed class RoomWallGroup
 {
     public uint Mask { get; set; }
     public string Name { get; set; } = "";
-    public List<float[][]> Triangles { get; set; } = [];
+    public int FaceCount { get; set; }
+    public RoomBoundsDto Bounds { get; set; } = new();
 }
 
 public sealed class RoomEntryData
@@ -156,7 +155,6 @@ public sealed class RoomZoneData
     public bool Empty { get; set; }
     public float[]? Center { get; set; }
     public RoomBoundsDto? Bounds { get; set; }
-    public List<float[][]> Triangles { get; set; } = [];
     public List<RoomTriggerData> Triggers { get; set; } = [];
     public string? Label { get; set; }
     public string? Note { get; set; }
@@ -169,7 +167,6 @@ public sealed class RoomSimpleZoneData
     public bool Empty { get; set; }
     public float[]? Center { get; set; }
     public RoomBoundsDto? Bounds { get; set; }
-    public List<float[][]> Triangles { get; set; } = [];
 }
 
 public sealed class RoomTriggerData

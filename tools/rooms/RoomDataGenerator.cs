@@ -345,14 +345,6 @@ public sealed class RoomDataGenerator
         {
             var gridLevel = walkGrid.Levels[i];
             var meta = exportedLevels[i];
-            var flatTris = meta.Triangles
-                .Where(t => t.SurfaceKind != CollisionSurfaceKind.Stairs)
-                .Select(t => RoomDataJson.ToTriangleArray(t.V0, t.V1, t.V2))
-                .ToList();
-            var stairTris = meta.Triangles
-                .Where(t => t.SurfaceKind == CollisionSurfaceKind.Stairs)
-                .Select(t => RoomDataJson.ToTriangleArray(t.V0, t.V1, t.V2))
-                .ToList();
             var wallSegments = collision.GetWallSegments(gridLevel.Y, MtRoomCollision.PrimaryWallMask)
                 .Select(s => new[]
                 {
@@ -373,8 +365,6 @@ public sealed class RoomDataGenerator
                 WalkableCount = gridLevel.WalkableCellCount,
                 Walkable = gridLevel.WalkableBase64,
                 WallSegments = wallSegments,
-                Triangles = flatTris,
-                StairTriangles = stairTris,
             });
         }
 
@@ -396,11 +386,30 @@ public sealed class RoomDataGenerator
             {
                 Mask = g.Mask,
                 Name = GetWallMaskName(g.Mask),
-                Triangles = g.Triangles
-                    .Select(t => RoomDataJson.ToTriangleArray(t.V0, t.V1, t.V2))
-                    .ToList(),
+                FaceCount = g.Triangles.Count,
+                Bounds = ComputeBounds(g.Triangles),
             })
             .ToList();
+
+    private static RoomBoundsDto ComputeBounds(IReadOnlyList<CollisionTriangle> triangles)
+    {
+        if (triangles.Count == 0)
+            return new RoomBoundsDto();
+
+        var min = triangles[0].V0;
+        var max = triangles[0].V0;
+        foreach (var t in triangles)
+        {
+            min = Vector3.Min(min, Vector3.Min(t.V0, Vector3.Min(t.V1, t.V2)));
+            max = Vector3.Max(max, Vector3.Max(t.V0, Vector3.Max(t.V1, t.V2)));
+        }
+
+        return new RoomBoundsDto
+        {
+            Min = RoomDataJson.ToCoordArray(min),
+            Max = RoomDataJson.ToCoordArray(max),
+        };
+    }
 
     private static List<RoomEntryData> BuildEntries(SceneFile scene, WalkGrid walkGrid)
     {
@@ -497,9 +506,6 @@ public sealed class RoomDataGenerator
                     Min = RoomDataJson.ToCoordArray(zone.Bounds.Min),
                     Max = RoomDataJson.ToCoordArray(zone.Bounds.Max),
                 },
-                Triangles = zone.Triangles
-                    .Select(t => RoomDataJson.ToTriangleArray(t.A, t.B, t.C))
-                    .ToList(),
                 Triggers = jz.Triggers.Select(ConvertTrigger).ToList(),
             });
         }
@@ -530,9 +536,6 @@ public sealed class RoomDataGenerator
                     Min = RoomDataJson.ToCoordArray(zone.Bounds.Min),
                     Max = RoomDataJson.ToCoordArray(zone.Bounds.Max),
                 },
-                Triangles = zone.Triangles
-                    .Select(t => RoomDataJson.ToTriangleArray(t.A, t.B, t.C))
-                    .ToList(),
             });
         }
         return result;

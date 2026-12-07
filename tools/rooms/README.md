@@ -3,7 +3,9 @@
 Generates deterministic per-room JSON (`data/rooms/<scene>.json`) and `data/rooms/index.json`
 from a Resident Evil 0 HD installation and the randomizer's embedded map and door metadata.
 
-The game folder is only read and is never modified. See the wiki page
+The game folder is only read and is never modified. Generated files store derived navigation,
+bounds, and trigger facts (no raw `.sbc`/`.evc2` mesh triangles; tools needing exact geometry
+read `RE0_GAME_DIR` directly via `biohazard-utils`). See the wiki page
 [Room Data Format](https://github.com/biorand/re0/wiki/Room-Data-Format) for the full schema.
 
 ```sh
