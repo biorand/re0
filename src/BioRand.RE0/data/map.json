@@ -930,19 +930,24 @@
       "split": "cable-car",
       "doors": [
         {"target": "ch0c", "id": 0},
-        {"target": "bt01", "id": 1, "kind": "blocked"},
+        {"target": "bt01", "id": 1, "kind": "locked"},
         {"target": "bt02", "id": 2}
       ],
       "items": [{"id": 0, "item": 43, "count": 1}, {"id": 1, "item": 43, "count": 1}]
     },
     "bt01": {
       "name": "Factory B1F Elevator Hall",
-      "doors": [{"target": "bt00", "id": 0, "kind": "blocked"}, {"target": "pl19", "id": 1, "kind": "blocked"}],
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [
+        {"target": "bt00", "id": 0, "kind": "unlock"},
+        {"target": "pl19", "id": 1, "requires": ["flag(factory-elevator)"]}
+      ],
       "items": [
-        {"id": 3, "item": 34, "count": 8, "optional": true},
-        {"id": 4, "item": 32, "count": 15, "optional": true},
-        {"id": 5, "item": 43, "count": 1, "optional": true},
-        {"id": 6, "item": 45, "count": 1, "optional": true}
+        {"id": 3, "item": 34, "count": 8},
+        {"id": 4, "item": 32, "count": 15},
+        {"id": 5, "item": 43, "count": 1},
+        {"id": 6, "item": 45, "count": 1}
       ]
     },
     "bt02": {
@@ -953,13 +958,20 @@
         {"target": "bt00", "id": 0},
         {"target": "bt04", "id": 1},
         {"target": "bt03", "id": 2},
+        {"target": "bt02-b4f", "name": "turntable", "kind": "oneway", "requires": ["flag(turntable)"]}
+      ]
+    },
+    "bt02-b4f": {
+      "id": "bt02",
+      "name": "Factory Turntable (B4F, below the turntable)",
+      "character": "rebecca",
+      "split": "cable-car",
+      "doors": [
+        {"target": "bt02", "kind": "blocked", "name": "turntable"},
         {"target": "pl19", "id": 3, "requires": ["flag(factory-elevator)"]}
       ],
-      "items": [
-        {"id": 4, "item": 67, "count": 1, "requires": ["flag(turntable)"]},
-        {"id": 5, "item": 118, "count": 1, "requires": ["flag(turntable)"], "optional": true}
-      ],
-      "flags": [{"name": "factory-elevator", "requires": ["item(67)", "flag(turntable)"]}]
+      "items": [{"id": 4, "item": 67, "count": 1}, {"id": 5, "item": 118, "count": 1, "optional": true}],
+      "flags": [{"name": "factory-elevator", "requires": ["item(67)"]}]
     },
     "bt03": {
       "name": "Factory B.O.W. Capsule Room",
@@ -1221,8 +1233,8 @@
       "split": "cable-car",
       "doors": [
         {"target": "sh1e", "id": 0, "kind": "blocked"},
-        {"target": "bt01", "id": 1, "kind": "blocked"},
-        {"target": "bt02", "id": 2, "requires": ["flag(factory-elevator)"]},
+        {"target": "bt01", "id": 1, "requires": ["flag(factory-elevator)"]},
+        {"target": "bt02-b4f", "id": 2, "requires": ["flag(factory-elevator)"]},
         {"target": "pl00-solo", "id": 3}
       ]
     },

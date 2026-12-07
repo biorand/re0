@@ -166,6 +166,55 @@ public sealed class RealMapAuditTests
         Assert.Contains(log, x => x.StartsWith("Stuck: ", StringComparison.Ordinal) && x.EndsWith(" is trapped in tr11-pantry.", StringComparison.Ordinal));
     }
 
+    // ---------------------------------------------------------------- #57 bt02 turntable, bt01
+
+    [Fact]
+    public void Bt02_TurntableDropTrapsRebeccaUntilTheElevatorKey()
+    {
+        // bt02 T5 lowers the turntable with Rebecca on it to B4F, and it doesn't go back up (T7).
+        // B4F is left by the elevator once the Elevator Key is used there (T12). In vanilla the
+        // key is on B4F (bt02/4).
+        var (completed, log) = PlaythroughChecker.Run(RealMap, Vanilla());
+        Assert.True(completed, string.Join("\n", log));
+        Assert.Contains("rebecca is trapped in bt02-b4f", log);
+        Assert.Contains("rebecca gets out of bt02-b4f", log);
+        Assert.Contains("Enter bt01", log);
+    }
+
+    [Theory]
+    [InlineData("bt00/0")]
+    [InlineData("bt04/1")]
+    public void Bt02_ElevatorKeyAboveTheTurntableIsNotCompletable(string location)
+    {
+        // Rebecca can lower the turntable without the Elevator Key, and then can not get back up.
+        var (completed, log) = PlaythroughChecker.Run(RealMap, Move(Vanilla(), 67, location));
+        Assert.False(completed);
+        Assert.Contains("Stuck: rebecca is trapped in bt02-b4f.", log);
+    }
+
+    [Fact]
+    public void Bt02_ElevatorKeyIsAlwaysBelowTheTurntable()
+    {
+        // The oneway edge makes the route finder fork at B4F with only the keys every way there
+        // needs, so the Elevator Key has to be found on B4F.
+        for (var seed = 0; seed < 1000; seed++)
+        {
+            var result = new KeyRandomizer().Randomize(RealMap, new Rng(seed));
+            Assert.Equal("bt02-b4f", result.Placements.Single(x => x.ItemId == 67).Room);
+        }
+    }
+
+    [Fact]
+    public void Bt01_PickupsAreRouted()
+    {
+        // pl19 T3 at Lv2 (flag 266) opens bt01:1, and bt01 T1 unlocks the door to bt00 (flag 39).
+        var bt01 = RealMap.GetRoom("bt01")!;
+        Assert.Equal(4, bt01.Items.Count());
+        Assert.All(bt01.Items, x => Assert.False(x.Optional));
+        Assert.Equal(DoorKinds.Unlock, bt01.Doors.Single(x => x.Target == "bt00").Kind);
+        Assert.Equal(DoorKinds.Locked, RealMap.GetRoom("bt00")!.Doors.Single(x => x.Target == "bt01").Kind);
+    }
+
     /// <summary>
     /// Vanilla key placements of every routed location.
     /// </summary>
