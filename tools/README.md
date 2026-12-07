@@ -19,6 +19,16 @@ Get-Re0Log -Tail 20
 Stop-Re0
 ```
 
+## run-beta-agent.ps1
+
+Runs the `biorand-re0 agent` generator against the BioRand beta server. The URL and API key are read from
+`~/.biorand/re0-beta.json` (`{ "apiUrl": "https://beta-api.biorand.net", "apiKey": "<key>" }`), so the key never goes on
+the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#beta-generator-agent).
+
+```powershell
+./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
+```
+
 ## map
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
