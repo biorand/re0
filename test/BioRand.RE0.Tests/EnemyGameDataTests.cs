@@ -33,26 +33,82 @@ public class EnemyGameDataTests
     private static ArrangeFile ReadTable(ArcFile arc, string path) =>
         new(arc.GetFileData(LocTbl.WithExtension(path)).ToArray());
 
+    private static RoomCollision ReadRoomCollision(string room)
+    {
+        var path = Path.Combine(Re0FactAttribute.GameDirectory!, "nativePC", RoomCollision.GetSceneArcRelativePath(room));
+        return RoomCollision.FromSceneArc(new ArcFile(File.ReadAllBytes(path)), room);
+    }
+
     /// <summary>
-    /// data/enemies.json is up to date with loctbl0100, and Easy and Hard have the same enemy records
-    /// at the same entry indices (so the Normal edits apply to them too).
+    /// data/enemies.json is up to date with loctbl0100 and scene collision clearance, and Easy and Hard
+    /// have the same enemy records at the same entry indices (so the Normal edits apply to them too).
     /// </summary>
     [Re0Fact]
     public void EmbeddedTable_MatchesGame()
     {
         var arc = ReadLocTblArc();
+        var collisions = new Dictionary<string, RoomCollision>(StringComparer.OrdinalIgnoreCase);
+        RoomCollision GetCollision(string room) =>
+            collisions.TryGetValue(room, out var cached) ? cached : collisions[room] = ReadRoomCollision(room);
+
         var embedded = EnemyTable.LoadEmbedded().Records;
         foreach (var path in LocTbl.Campaign)
         {
-            var game = EnemyTable.FromArrangeFile(ReadTable(arc, path)).Records;
+            var game = EnemyTable.FromArrangeFile(ReadTable(arc, path), GetCollision).Records;
             Assert.Equal(embedded.Length, game.Length);
             for (var i = 0; i < game.Length; i++)
             {
                 var (a, b) = (embedded[i], game[i]);
-                Assert.Equal(a with { Position = default }, b with { Position = default });
+                Assert.Equal(a with { Position = default, Clearance = default }, b with { Position = default, Clearance = default });
                 Assert.True((a.Position - b.Position).Length() < 0.1f, $"{path} {b}: position differs");
+                Assert.True(a.Clearance.HasValue && b.Clearance.HasValue, $"{path} {b}: missing clearance");
+                Assert.True(MathF.Abs(a.Clearance.Value - b.Clearance.Value) < 0.1f, $"{path} {b}: clearance differs ({a.Clearance} vs {b.Clearance})");
             }
         }
+    }
+
+    /// <summary>
+    /// Checks <c>&lt;room&gt;a.sbc</c> wide-enemy clearances against #82 tight spots, #60 in-game open rooms,
+    /// and all vanilla Hunter / Plague Crawler spawns.
+    /// </summary>
+    [Re0Fact]
+    public void WideClearance_MatchesGameCollision()
+    {
+        var arc = ReadLocTblArc();
+        var collisions = new Dictionary<string, RoomCollision>(StringComparer.OrdinalIgnoreCase);
+        var table = EnemyTable.FromArrangeFile(
+            ReadTable(arc, LocTbl.Normal),
+            room => collisions.TryGetValue(room, out var cached) ? cached : collisions[room] = ReadRoomCollision(room));
+
+        float Clearance(string room, int entry) =>
+            table.Records.Single(x => x.Room == room && x.EntryIndex == entry).Clearance!.Value;
+
+        Assert.Equal(40f, Clearance("pl05", 0));
+        Assert.Equal(40f, Clearance("pl05", 1));
+        Assert.True(Clearance("pl05", 2) >= 85f);
+
+        Assert.Equal(0f, Clearance("ch09", 1));
+        Assert.Equal(0f, Clearance("dm01", 1));
+        Assert.Equal(0f, Clearance("pl02", 1));
+        Assert.Equal(0f, Clearance("pl03", 5));
+        Assert.True(Clearance("pl02", 0) < EnemyTypes.WideClearance);
+        Assert.True(Clearance("sh05", 2) < EnemyTypes.WideClearance);
+
+        foreach (var (room, entry) in new[]
+        {
+            ("sh14", 0), ("sh14", 1), ("sh14", 2), ("sh14", 3),
+            ("sh19", 0), ("sh19", 1),
+            ("dm06", 0), ("dm06", 1),
+            ("ch07", 0), ("ch07", 1),
+            ("ch08", 0), ("ch08", 1), ("ch08", 2),
+            ("ch00", 5), ("ch00", 6), ("ch00", 7),
+        })
+        {
+            Assert.True(Clearance(room, entry) >= EnemyTypes.WideClearance, $"{room}/{entry} should have wide clearance");
+        }
+
+        var vanillaWide = table.Records.Where(r => r.Type is ArrangeEntityType.Hunter or ArrangeEntityType.PlagueCrawler);
+        Assert.All(vanillaWide, r => Assert.True(EnemyTypes.HasWideClearance(r), $"{r}: vanilla wide clearance {r.Clearance} < {EnemyTypes.WideClearance}"));
     }
 
     /// <summary>

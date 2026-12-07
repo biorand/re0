@@ -39,10 +39,21 @@ if (!File.Exists(arcPath))
 }
 
 var arc = new ArcFile(File.ReadAllBytes(arcPath));
-var table = EnemyTable.FromArrangeFile(new ArrangeFile(arc.GetFileData(LocTbl.WithExtension(LocTbl.Normal))));
+var table = EnemyTable.FromArrangeFile(
+    new ArrangeFile(arc.GetFileData(LocTbl.WithExtension(LocTbl.Normal))),
+    room => LoadRoomCollision(gamePath, room));
 File.WriteAllText(outputPath, table.ToJson(LocTbl.Normal));
 Console.WriteLine($"Wrote {table.Records.Length} enemy records in {table.Rooms.Count()} rooms to {outputPath}");
 return 0;
+
+static RoomCollision LoadRoomCollision(string gamePath, string room)
+{
+    var sceneArcPath = Path.Combine(gamePath, "nativePC", RoomCollision.GetSceneArcRelativePath(room));
+    if (!File.Exists(sceneArcPath))
+        throw new FileNotFoundException($"Missing scene archive for room {room}.", sceneArcPath);
+
+    return RoomCollision.FromSceneArc(new ArcFile(File.ReadAllBytes(sceneArcPath)), room);
+}
 
 static string FindRepositoryRoot()
 {

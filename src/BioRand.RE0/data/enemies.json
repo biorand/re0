@@ -2,501 +2,501 @@
   "source": "arrange\\loctbl0100",
   "rooms": {
     "tr01": [
-      {"entry": 0, "type": "0x12", "enemyFlag": 22, "actFlag": 22, "displayFlag": 0, "state": "0x84", "param": 0, "pos": [956, 0, 288]},
-      {"entry": 1, "type": "0x16", "enemyFlag": 22, "actFlag": 22, "displayFlag": 0, "state": "0x85", "param": 1, "pos": [1358, 0, 337]}
+      {"entry": 0, "type": "0x12", "enemyFlag": 22, "actFlag": 22, "displayFlag": 0, "state": "0x84", "param": 0, "pos": [956, 0, 288], "clearance": 55},
+      {"entry": 1, "type": "0x16", "enemyFlag": 22, "actFlag": 22, "displayFlag": 0, "state": "0x85", "param": 1, "pos": [1358, 0, 337], "clearance": 58.1}
     ],
     "tr02": [
-      {"entry": 0, "type": "0x11", "enemyFlag": 24, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [1158, 0, 296]},
-      {"entry": 1, "type": "0x2a", "enemyFlag": 10, "actFlag": 9, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [792, 0, 317]},
-      {"entry": 2, "type": "0x2a", "enemyFlag": 11, "actFlag": 10, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [1021, 0, 310]}
+      {"entry": 0, "type": "0x11", "enemyFlag": 24, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [1158, 0, 296], "clearance": 57.5},
+      {"entry": 1, "type": "0x2a", "enemyFlag": 10, "actFlag": 9, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [792, 0, 317], "clearance": 65},
+      {"entry": 2, "type": "0x2a", "enemyFlag": 11, "actFlag": 10, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [1021, 0, 310], "clearance": 57.5}
     ],
     "tr06": [
-      {"entry": 0, "type": "0x10", "enemyFlag": 3, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 1, "pos": [1162, 0, 218]},
-      {"entry": 1, "type": "0x50", "enemyFlag": 4, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 3, "pos": [279, 0, 189]},
-      {"entry": 2, "type": "0x51", "enemyFlag": 5, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 1, "pos": [1281, 0, 202]},
-      {"entry": 3, "type": "0x50", "enemyFlag": 145, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 1, "pos": [327, 0, 60]},
-      {"entry": 4, "type": "0x51", "enemyFlag": 145, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 1, "pos": [814, 0, 315]},
-      {"entry": 5, "type": "0x50", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x84", "param": 0, "pos": [1129, 0, 323]},
-      {"entry": 6, "type": "0x51", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x8f", "param": 0, "pos": [974, 0, 87]},
-      {"entry": 7, "type": "0x51", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x8f", "param": 0, "pos": [1116, 0, 211]},
-      {"entry": 8, "type": "0x50", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [681, 0, 64]},
-      {"entry": 9, "type": "0x51", "enemyFlag": 120, "actFlag": 120, "displayFlag": 0, "state": "0x86", "param": 1, "pos": [333, 0, 341]},
-      {"entry": 10, "type": "0x50", "enemyFlag": 120, "actFlag": 8, "displayFlag": 0, "state": "0x87", "param": 0, "pos": [494, 0, 35]},
-      {"entry": 11, "type": "0x51", "enemyFlag": 120, "actFlag": 8, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [976, 0, 326]}
+      {"entry": 0, "type": "0x10", "enemyFlag": 3, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 1, "pos": [1162, 0, 218], "clearance": 57.5},
+      {"entry": 1, "type": "0x50", "enemyFlag": 4, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 3, "pos": [279, 0, 189], "clearance": 57.5},
+      {"entry": 2, "type": "0x51", "enemyFlag": 5, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 1, "pos": [1281, 0, 202], "clearance": 98.2},
+      {"entry": 3, "type": "0x50", "enemyFlag": 145, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 1, "pos": [327, 0, 60], "clearance": 27.5},
+      {"entry": 4, "type": "0x51", "enemyFlag": 145, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 1, "pos": [814, 0, 315], "clearance": 125.3},
+      {"entry": 5, "type": "0x50", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x84", "param": 0, "pos": [1129, 0, 323], "clearance": 32.5},
+      {"entry": 6, "type": "0x51", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x8f", "param": 0, "pos": [974, 0, 87], "clearance": 30},
+      {"entry": 7, "type": "0x51", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x8f", "param": 0, "pos": [1116, 0, 211], "clearance": 57.5},
+      {"entry": 8, "type": "0x50", "enemyFlag": 63, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [681, 0, 64], "clearance": 126.5},
+      {"entry": 9, "type": "0x51", "enemyFlag": 120, "actFlag": 120, "displayFlag": 0, "state": "0x86", "param": 1, "pos": [333, 0, 341], "clearance": 27.5},
+      {"entry": 10, "type": "0x50", "enemyFlag": 120, "actFlag": 8, "displayFlag": 0, "state": "0x87", "param": 0, "pos": [494, 0, 35], "clearance": 35},
+      {"entry": 11, "type": "0x51", "enemyFlag": 120, "actFlag": 8, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [976, 0, 326], "clearance": 30}
     ],
     "tr07": [
-      {"entry": 0, "type": "0x10", "enemyFlag": 2, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 1, "pos": [252, 0, 188]},
-      {"entry": 1, "type": "0x51", "enemyFlag": 1, "actFlag": 0, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [950, 0, 46]},
-      {"entry": 2, "type": "0x14", "enemyFlag": 31, "actFlag": 0, "displayFlag": 0, "state": "0x8f", "param": 2, "pos": [687, 0, 224]},
-      {"entry": 3, "type": "0x50", "enemyFlag": 31, "actFlag": 31, "displayFlag": 0, "state": "0x85", "param": 1, "pos": [658, 0, 226]},
-      {"entry": 4, "type": "0x51", "enemyFlag": 35, "actFlag": 120, "displayFlag": 0, "state": "0x86", "param": 1, "pos": [343, 0, 61]},
-      {"entry": 5, "type": "0x50", "enemyFlag": 35, "actFlag": 7, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [490, 0, 341]},
-      {"entry": 6, "type": "0x50", "enemyFlag": 35, "actFlag": 7, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [1135, 0, 27]}
+      {"entry": 0, "type": "0x10", "enemyFlag": 2, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 1, "pos": [252, 0, 188], "clearance": 55},
+      {"entry": 1, "type": "0x51", "enemyFlag": 1, "actFlag": 0, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [950, 0, 46], "clearance": 35},
+      {"entry": 2, "type": "0x14", "enemyFlag": 31, "actFlag": 0, "displayFlag": 0, "state": "0x8f", "param": 2, "pos": [687, 0, 224], "clearance": 111.9},
+      {"entry": 3, "type": "0x50", "enemyFlag": 31, "actFlag": 31, "displayFlag": 0, "state": "0x85", "param": 1, "pos": [658, 0, 226], "clearance": 111.9},
+      {"entry": 4, "type": "0x51", "enemyFlag": 35, "actFlag": 120, "displayFlag": 0, "state": "0x86", "param": 1, "pos": [343, 0, 61], "clearance": 32.5},
+      {"entry": 5, "type": "0x50", "enemyFlag": 35, "actFlag": 7, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [490, 0, 341], "clearance": 37.5},
+      {"entry": 6, "type": "0x50", "enemyFlag": 35, "actFlag": 7, "displayFlag": 0, "state": "0x86", "param": 0, "pos": [1135, 0, 27], "clearance": 32.5}
     ],
     "tr08": [
-      {"entry": 0, "type": "0x11", "enemyFlag": 0, "actFlag": 106, "displayFlag": 0, "state": "0x90", "param": 2, "pos": [611, 0, 241]}
+      {"entry": 0, "type": "0x11", "enemyFlag": 0, "actFlag": 106, "displayFlag": 0, "state": "0x90", "param": 2, "pos": [611, 0, 241], "clearance": 110}
     ],
     "tr09": [
-      {"entry": 0, "type": "0x2a", "enemyFlag": 0, "actFlag": 12, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [275, 0, 181]},
-      {"entry": 1, "type": "0x2a", "enemyFlag": 0, "actFlag": 13, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [447, 0, 147]}
+      {"entry": 0, "type": "0x2a", "enemyFlag": 0, "actFlag": 12, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [275, 0, 181], "clearance": 101.5},
+      {"entry": 1, "type": "0x2a", "enemyFlag": 0, "actFlag": 13, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [447, 0, 147], "clearance": 84}
     ],
     "tr0b": [
-      {"entry": 0, "type": "0x31", "enemyFlag": 0, "actFlag": 14, "displayFlag": 14, "state": "0x00", "param": 0, "pos": [643, 0, 185]}
+      {"entry": 0, "type": "0x31", "enemyFlag": 0, "actFlag": 14, "displayFlag": 14, "state": "0x00", "param": 0, "pos": [643, 0, 185], "clearance": 116.9}
     ],
     "tr0c": [
-      {"entry": 0, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [70, 0, 203]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [91, 0, 93]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [133, 0, 62]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [378, 0, 67]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [489, 0, 85]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [605, 0, 56]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [652, 0, 318]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [692, 0, 203]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [700, 0, 124]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [805, 0, 317]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [937, 0, 322]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1021, 0, 320]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1140, 0, 312]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1268, 0, 307]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1334, 0, 217]}
+      {"entry": 0, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [70, 0, 203], "clearance": 79.7},
+      {"entry": 1, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [91, 0, 93], "clearance": 79.7},
+      {"entry": 2, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [133, 0, 62], "clearance": 65},
+      {"entry": 3, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [378, 0, 67], "clearance": 60},
+      {"entry": 4, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [489, 0, 85], "clearance": 60},
+      {"entry": 5, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [605, 0, 56], "clearance": 60},
+      {"entry": 6, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [652, 0, 318], "clearance": 0},
+      {"entry": 7, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [692, 0, 203], "clearance": 0},
+      {"entry": 8, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [700, 0, 124], "clearance": 17},
+      {"entry": 9, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [805, 0, 317], "clearance": 0},
+      {"entry": 10, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [937, 0, 322], "clearance": 0},
+      {"entry": 11, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1021, 0, 320], "clearance": 57.5},
+      {"entry": 12, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1140, 0, 312], "clearance": 57.5},
+      {"entry": 13, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1268, 0, 307], "clearance": 84.5},
+      {"entry": 14, "type": "0x40", "enemyFlag": 15, "actFlag": 15, "displayFlag": 15, "state": "0x00", "param": 0, "pos": [1334, 0, 217], "clearance": 84.5}
     ],
     "tr0e": [
-      {"entry": 0, "type": "0x51", "enemyFlag": 0, "actFlag": 82, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [889, 0, 68]}
+      {"entry": 0, "type": "0x51", "enemyFlag": 0, "actFlag": 82, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [889, 0, 68], "clearance": 65.1}
     ],
     "tr0f": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 27, "actFlag": 27, "displayFlag": 27, "state": "0x01", "param": 1, "pos": [1325, 0, 200]},
-      {"entry": 2, "type": "0x50", "enemyFlag": 97, "actFlag": 0, "displayFlag": 0, "state": "0xc1", "param": 1, "pos": [944, 0, 187]},
-      {"entry": 3, "type": "0x11", "enemyFlag": 97, "actFlag": 0, "displayFlag": 0, "state": "0xe1", "param": 0, "pos": [1231, 0, 182]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 27, "actFlag": 27, "displayFlag": 27, "state": "0x01", "param": 1, "pos": [1325, 0, 200], "clearance": 70.5},
+      {"entry": 2, "type": "0x50", "enemyFlag": 97, "actFlag": 0, "displayFlag": 0, "state": "0xc1", "param": 1, "pos": [944, 0, 187], "clearance": 63.8},
+      {"entry": 3, "type": "0x11", "enemyFlag": 97, "actFlag": 0, "displayFlag": 0, "state": "0xe1", "param": 0, "pos": [1231, 0, 182], "clearance": 58}
     ],
     "sh01": [
-      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [413, 0, 514]},
-      {"entry": 1, "type": "0x11", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [578, 0, 805]},
-      {"entry": 2, "type": "0x12", "enemyFlag": 0, "actFlag": 91, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [117, 0, 237]},
-      {"entry": 3, "type": "0x16", "enemyFlag": 147, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [647, 0, 1397]},
-      {"entry": 4, "type": "0x12", "enemyFlag": 147, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [305, 0, 500]}
+      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [413, 0, 514], "clearance": 134.6},
+      {"entry": 1, "type": "0x11", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [578, 0, 805], "clearance": 67.5},
+      {"entry": 2, "type": "0x12", "enemyFlag": 0, "actFlag": 91, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [117, 0, 237], "clearance": 128.1},
+      {"entry": 3, "type": "0x16", "enemyFlag": 147, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [647, 0, 1397], "clearance": 55},
+      {"entry": 4, "type": "0x12", "enemyFlag": 147, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [305, 0, 500], "clearance": 135}
     ],
     "sh03": [
-      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [585, 0, 188]},
-      {"entry": 1, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [302, 0, 142]}
+      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [585, 0, 188], "clearance": 80.6},
+      {"entry": 1, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [302, 0, 142], "clearance": 70.9}
     ],
     "sh04": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 122, "actFlag": 122, "displayFlag": 122, "state": "0x00", "param": 0, "pos": [742, 0, 661]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [710, 0, 554]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [795, 0, 557]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [782, 0, 507]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [776, 0, 430]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [639, 0, 401]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [279, 0, 492]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [285, 0, 426]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [228, 0, 455]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [702, 0, 446]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [523, 0, 390]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [417, 0, 402]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [63, 0, 495]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [86, 0, 387]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [58, 0, 267]},
-      {"entry": 15, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [71, 0, 50]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 122, "actFlag": 122, "displayFlag": 122, "state": "0x00", "param": 0, "pos": [742, 0, 661], "clearance": 82.5},
+      {"entry": 1, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [710, 0, 554], "clearance": 94.5},
+      {"entry": 2, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [795, 0, 557], "clearance": 85.5},
+      {"entry": 3, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [782, 0, 507], "clearance": 96.5},
+      {"entry": 4, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [776, 0, 430], "clearance": 96.5},
+      {"entry": 5, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [639, 0, 401], "clearance": 91.5},
+      {"entry": 6, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [279, 0, 492], "clearance": 82.5},
+      {"entry": 7, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [285, 0, 426], "clearance": 82.5},
+      {"entry": 8, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [228, 0, 455], "clearance": 86.5},
+      {"entry": 9, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [702, 0, 446], "clearance": 96.5},
+      {"entry": 10, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [523, 0, 390], "clearance": 82.5},
+      {"entry": 11, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [417, 0, 402], "clearance": 82.5},
+      {"entry": 12, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [63, 0, 495], "clearance": 96.5},
+      {"entry": 13, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [86, 0, 387], "clearance": 96.5},
+      {"entry": 14, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [58, 0, 267], "clearance": 82.5},
+      {"entry": 15, "type": "0x40", "enemyFlag": 148, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [71, 0, 50], "clearance": 82.5}
     ],
     "sh05": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 121, "actFlag": 121, "displayFlag": 121, "state": "0x00", "param": 0, "pos": [630, 0, 209]},
-      {"entry": 1, "type": "0x6b", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [406, 0, 421]},
-      {"entry": 2, "type": "0x6a", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x0b", "param": 0, "pos": [200, 0, 80]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 121, "actFlag": 121, "displayFlag": 121, "state": "0x00", "param": 0, "pos": [630, 0, 209], "clearance": 80},
+      {"entry": 1, "type": "0x6b", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [406, 0, 421], "clearance": 105},
+      {"entry": 2, "type": "0x6a", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x0b", "param": 0, "pos": [200, 0, 80], "clearance": 37.5}
     ],
     "sh08": [
-      {"entry": 0, "type": "0x16", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [400, 0, 212]},
-      {"entry": 1, "type": "0x16", "enemyFlag": 146, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [179, 0, 175]},
-      {"entry": 2, "type": "0x17", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [147, 0, 583]},
-      {"entry": 3, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [501, 0, 408]},
-      {"entry": 4, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [135, 0, 191]},
-      {"entry": 5, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [314, 0, 116]}
+      {"entry": 0, "type": "0x16", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [400, 0, 212], "clearance": 105.4},
+      {"entry": 1, "type": "0x16", "enemyFlag": 146, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [179, 0, 175], "clearance": 95},
+      {"entry": 2, "type": "0x17", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [147, 0, 583], "clearance": 80.5},
+      {"entry": 3, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [501, 0, 408], "clearance": 68},
+      {"entry": 4, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [135, 0, 191], "clearance": 95},
+      {"entry": 5, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [314, 0, 116], "clearance": 102.3}
     ],
     "sh09": [
-      {"entry": 0, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [758, 191, 1161]},
-      {"entry": 1, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [712, 785, 575]},
-      {"entry": 2, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [899, 755, 390]},
-      {"entry": 3, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [1009, 135, 1827]},
-      {"entry": 4, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [1196, 135, 1142]}
+      {"entry": 0, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [758, 191, 1161], "clearance": 150},
+      {"entry": 1, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [712, 785, 575], "clearance": 150},
+      {"entry": 2, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [899, 755, 390], "clearance": 136},
+      {"entry": 3, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [1009, 135, 1827], "clearance": 150},
+      {"entry": 4, "type": "0x2b", "enemyFlag": 102, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [1196, 135, 1142], "clearance": 0}
     ],
     "sh0c": [
-      {"entry": 0, "type": "0x16", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [282, 0, 345]},
-      {"entry": 1, "type": "0x17", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [226, 0, 297]},
-      {"entry": 2, "type": "0x17", "enemyFlag": 146, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [837, 0, 355]},
-      {"entry": 3, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [249, 0, 302]},
-      {"entry": 4, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [317, 0, 344]}
+      {"entry": 0, "type": "0x16", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [282, 0, 345], "clearance": 52.5},
+      {"entry": 1, "type": "0x17", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [226, 0, 297], "clearance": 52.5},
+      {"entry": 2, "type": "0x17", "enemyFlag": 146, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [837, 0, 355], "clearance": 52.5},
+      {"entry": 3, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [249, 0, 302], "clearance": 52.5},
+      {"entry": 4, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [317, 0, 344], "clearance": 52.5}
     ],
     "sh0d": [
-      {"entry": 0, "type": "0x6b", "enemyFlag": 0, "actFlag": 93, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [475, 0, 440]},
-      {"entry": 1, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [775, 0, 183]}
+      {"entry": 0, "type": "0x6b", "enemyFlag": 0, "actFlag": 93, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [475, 0, 440], "clearance": 75},
+      {"entry": 1, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [775, 0, 183], "clearance": 91}
     ],
     "sh0e": [
-      {"entry": 0, "type": "0x2c", "enemyFlag": 92, "actFlag": 0, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [820, 300, 809]},
-      {"entry": 1, "type": "0x2c", "enemyFlag": 92, "actFlag": 92, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [1249, 300, 759]}
+      {"entry": 0, "type": "0x2c", "enemyFlag": 92, "actFlag": 0, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [820, 300, 809], "clearance": 120.5},
+      {"entry": 1, "type": "0x2c", "enemyFlag": 92, "actFlag": 92, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [1249, 300, 759], "clearance": 132}
     ],
     "sh10": [
-      {"entry": 0, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [320, 0, 260]},
-      {"entry": 1, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [288, 0, 376]},
-      {"entry": 2, "type": "0x17", "enemyFlag": 0, "actFlag": 192, "displayFlag": 0, "state": "0x0c", "param": 0, "pos": [242, 0, 350]}
+      {"entry": 0, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [320, 0, 260], "clearance": 85},
+      {"entry": 1, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [288, 0, 376], "clearance": 85},
+      {"entry": 2, "type": "0x17", "enemyFlag": 0, "actFlag": 192, "displayFlag": 0, "state": "0x0c", "param": 0, "pos": [242, 0, 350], "clearance": 85}
     ],
     "sh11": [
-      {"entry": 0, "type": "0x6a", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [345, 0, 539]},
-      {"entry": 1, "type": "0x6b", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [937, 0, 574]},
-      {"entry": 2, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [504, 0, 559]},
-      {"entry": 3, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [720, 0, 567]},
-      {"entry": 4, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [299, 0, 573]}
+      {"entry": 0, "type": "0x6a", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [345, 0, 539], "clearance": 67.5},
+      {"entry": 1, "type": "0x6b", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [937, 0, 574], "clearance": 65.9},
+      {"entry": 2, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [504, 0, 559], "clearance": 67.5},
+      {"entry": 3, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [720, 0, 567], "clearance": 59.5},
+      {"entry": 4, "type": "0x39", "enemyFlag": 138, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [299, 0, 573], "clearance": 65.8}
     ],
     "sh13": [
-      {"entry": 0, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [625, 180, 617]},
-      {"entry": 1, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [423, 180, 617]},
-      {"entry": 2, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [329, 180, 617]},
-      {"entry": 3, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [196, 180, 617]}
+      {"entry": 0, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [625, 180, 617], "clearance": 150},
+      {"entry": 1, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [423, 180, 617], "clearance": 150},
+      {"entry": 2, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [329, 180, 617], "clearance": 150},
+      {"entry": 3, "type": "0x2b", "enemyFlag": 71, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [196, 180, 617], "clearance": 150}
     ],
     "sh14": [
-      {"entry": 0, "type": "0x12", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [707, 0, 423]},
-      {"entry": 1, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [564, 0, 105]},
-      {"entry": 2, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 1, "pos": [466, 0, 650]},
-      {"entry": 3, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x05", "param": 1, "pos": [638, 0, 265]}
+      {"entry": 0, "type": "0x12", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [707, 0, 423], "clearance": 66.5},
+      {"entry": 1, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [564, 0, 105], "clearance": 83.1},
+      {"entry": 2, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 1, "pos": [466, 0, 650], "clearance": 83.3},
+      {"entry": 3, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x05", "param": 1, "pos": [638, 0, 265], "clearance": 95.4}
     ],
     "sh15": [
-      {"entry": 0, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [609, 0, 207]},
-      {"entry": 1, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [489, 0, 300]}
+      {"entry": 0, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [609, 0, 207], "clearance": 150},
+      {"entry": 1, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [489, 0, 300], "clearance": 150}
     ],
     "sh16": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 123, "actFlag": 123, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [270, 0, 374]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [218, 0, 605]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [246, 0, 654]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [301, 0, 631]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [268, 0, 585]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [250, 0, 484]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [297, 0, 453]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [258, 0, 364]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [261, 0, 148]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [277, 0, 89]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [254, 0, 330]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [285, 0, 431]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [256, 0, 266]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [250, 0, 163]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [145, 0, 595]},
-      {"entry": 15, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [206, 0, 621]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 123, "actFlag": 123, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [270, 0, 374], "clearance": 55},
+      {"entry": 1, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [218, 0, 605], "clearance": 69},
+      {"entry": 2, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [246, 0, 654], "clearance": 69},
+      {"entry": 3, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [301, 0, 631], "clearance": 69},
+      {"entry": 4, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [268, 0, 585], "clearance": 69},
+      {"entry": 5, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [250, 0, 484], "clearance": 55},
+      {"entry": 6, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [297, 0, 453], "clearance": 55},
+      {"entry": 7, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [258, 0, 364], "clearance": 55},
+      {"entry": 8, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [261, 0, 148], "clearance": 55},
+      {"entry": 9, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [277, 0, 89], "clearance": 55},
+      {"entry": 10, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [254, 0, 330], "clearance": 55},
+      {"entry": 11, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [285, 0, 431], "clearance": 55},
+      {"entry": 12, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [256, 0, 266], "clearance": 55},
+      {"entry": 13, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [250, 0, 163], "clearance": 55},
+      {"entry": 14, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [145, 0, 595], "clearance": 62.5},
+      {"entry": 15, "type": "0x40", "enemyFlag": 149, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [206, 0, 621], "clearance": 69}
     ],
     "sh17": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 125, "actFlag": 125, "displayFlag": 125, "state": "0x02", "param": 0, "pos": [356, 0, 64]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [750, 0, 104]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [704, 0, 50]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [679, 0, 67]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [330, 0, 105]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [576, 0, 81]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [508, 0, 50]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [354, 0, 55]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [338, 0, 93]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [274, 0, 105]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [253, 0, 85]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [208, 0, 84]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [160, 0, 50]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [136, 0, 74]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [114, 0, 96]},
-      {"entry": 15, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [321, 0, 65]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 125, "actFlag": 125, "displayFlag": 125, "state": "0x02", "param": 0, "pos": [356, 0, 64], "clearance": 62.5},
+      {"entry": 1, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [750, 0, 104], "clearance": 62.5},
+      {"entry": 2, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [704, 0, 50], "clearance": 62.5},
+      {"entry": 3, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [679, 0, 67], "clearance": 62.5},
+      {"entry": 4, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [330, 0, 105], "clearance": 62.5},
+      {"entry": 5, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [576, 0, 81], "clearance": 62.5},
+      {"entry": 6, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [508, 0, 50], "clearance": 62.5},
+      {"entry": 7, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [354, 0, 55], "clearance": 62.5},
+      {"entry": 8, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [338, 0, 93], "clearance": 62.5},
+      {"entry": 9, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [274, 0, 105], "clearance": 62.5},
+      {"entry": 10, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [253, 0, 85], "clearance": 62.5},
+      {"entry": 11, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [208, 0, 84], "clearance": 62.5},
+      {"entry": 12, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [160, 0, 50], "clearance": 62.5},
+      {"entry": 13, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [136, 0, 74], "clearance": 62.5},
+      {"entry": 14, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [114, 0, 96], "clearance": 62.5},
+      {"entry": 15, "type": "0x40", "enemyFlag": 150, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [321, 0, 65], "clearance": 62.5}
     ],
     "sh19": [
-      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [413, 0, 75]},
-      {"entry": 1, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [747, 0, 197]}
+      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [413, 0, 75], "clearance": 87},
+      {"entry": 1, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [747, 0, 197], "clearance": 68.5}
     ],
     "sh1b": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 124, "actFlag": 124, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [679, 0, 247]},
-      {"entry": 1, "type": "0x12", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [690, 0, 516]},
-      {"entry": 2, "type": "0x16", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [685, 0, 285]},
-      {"entry": 3, "type": "0x17", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [746, 0, 290]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 124, "actFlag": 124, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [679, 0, 247], "clearance": 124.5},
+      {"entry": 1, "type": "0x12", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [690, 0, 516], "clearance": 82.5},
+      {"entry": 2, "type": "0x16", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [685, 0, 285], "clearance": 124.5},
+      {"entry": 3, "type": "0x17", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [746, 0, 290], "clearance": 124.5}
     ],
     "sh1c": [
-      {"entry": 0, "type": "0x12", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [1143, 0, 112]},
-      {"entry": 1, "type": "0x16", "enemyFlag": 104, "actFlag": 72, "displayFlag": 0, "state": "0x06", "param": 1, "pos": [1675, 0, 929]},
-      {"entry": 2, "type": "0x19", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1206, 0, 285]},
-      {"entry": 3, "type": "0x19", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [1352, 0, 316]},
-      {"entry": 4, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [707, 0, 315]},
-      {"entry": 5, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1687, 0, 634]},
-      {"entry": 6, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [771, 0, 320]},
-      {"entry": 7, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [916, 0, 276]}
+      {"entry": 0, "type": "0x12", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [1143, 0, 112], "clearance": 105},
+      {"entry": 1, "type": "0x16", "enemyFlag": 104, "actFlag": 72, "displayFlag": 0, "state": "0x06", "param": 1, "pos": [1675, 0, 929], "clearance": 73.2},
+      {"entry": 2, "type": "0x19", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1206, 0, 285], "clearance": 105.4},
+      {"entry": 3, "type": "0x19", "enemyFlag": 104, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [1352, 0, 316], "clearance": 57.6},
+      {"entry": 4, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [707, 0, 315], "clearance": 57.5},
+      {"entry": 5, "type": "0x2f", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1687, 0, 634], "clearance": 60},
+      {"entry": 6, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [771, 0, 320], "clearance": 57.5},
+      {"entry": 7, "type": "0x39", "enemyFlag": 134, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [916, 0, 276], "clearance": 57.5}
     ],
     "sh1d": [
-      {"entry": 0, "type": "0x3a", "enemyFlag": 111, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1043, 600, 1495]},
-      {"entry": 1, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [1342, 600, 1250]},
-      {"entry": 2, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [453, 600, 705]},
-      {"entry": 3, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [571, 600, 743]},
-      {"entry": 4, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1114, 600, 2272]}
+      {"entry": 0, "type": "0x3a", "enemyFlag": 111, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1043, 600, 1495], "clearance": 150},
+      {"entry": 1, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [1342, 600, 1250], "clearance": 150},
+      {"entry": 2, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [453, 600, 705], "clearance": 150},
+      {"entry": 3, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [571, 600, 743], "clearance": 150},
+      {"entry": 4, "type": "0x2c", "enemyFlag": 94, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1114, 600, 2272], "clearance": 150}
     ],
     "sh1e": [
-      {"entry": 0, "type": "0x50", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x64", "param": 0, "pos": [1506, 0, 1111]},
-      {"entry": 1, "type": "0x51", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x04", "param": 1, "pos": [1627, 0, 654]},
-      {"entry": 2, "type": "0x50", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x45", "param": 0, "pos": [1539, 0, 865]},
-      {"entry": 3, "type": "0x51", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x05", "param": 1, "pos": [1533, 0, 1026]}
+      {"entry": 0, "type": "0x50", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x64", "param": 0, "pos": [1506, 0, 1111], "clearance": 150},
+      {"entry": 1, "type": "0x51", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x04", "param": 1, "pos": [1627, 0, 654], "clearance": 150},
+      {"entry": 2, "type": "0x50", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x45", "param": 0, "pos": [1539, 0, 865], "clearance": 150},
+      {"entry": 3, "type": "0x51", "enemyFlag": 0, "actFlag": 102, "displayFlag": 0, "state": "0x05", "param": 1, "pos": [1533, 0, 1026], "clearance": 150}
     ],
     "dm00": [
-      {"entry": 0, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x10", "param": 0, "pos": [927, 295, 1145]},
-      {"entry": 1, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x10", "param": 0, "pos": [565, 295, 529]},
-      {"entry": 2, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x20", "param": 0, "pos": [438, 149, 10]}
+      {"entry": 0, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x10", "param": 0, "pos": [927, 295, 1145], "clearance": 0},
+      {"entry": 1, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x10", "param": 0, "pos": [565, 295, 529], "clearance": 150},
+      {"entry": 2, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x20", "param": 0, "pos": [438, 149, 10], "clearance": 150}
     ],
     "dm01": [
-      {"entry": 0, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [522, 0, 410]},
-      {"entry": 1, "type": "0x6b", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [358, -6, 123]}
+      {"entry": 0, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x04", "param": 0, "pos": [522, 0, 410], "clearance": 91},
+      {"entry": 1, "type": "0x6b", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [358, -6, 123], "clearance": 0}
     ],
     "dm02": [
-      {"entry": 0, "type": "0x2c", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [531, 0, 438]},
-      {"entry": 1, "type": "0x2c", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [309, 0, 503]},
-      {"entry": 2, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [574, 0, 492]},
-      {"entry": 3, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x05", "param": 0, "pos": [223, 0, 458]},
-      {"entry": 4, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [394, 0, 722]}
+      {"entry": 0, "type": "0x2c", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [531, 0, 438], "clearance": 150},
+      {"entry": 1, "type": "0x2c", "enemyFlag": 98, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [309, 0, 503], "clearance": 150},
+      {"entry": 2, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 0, "pos": [574, 0, 492], "clearance": 150},
+      {"entry": 3, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x05", "param": 0, "pos": [223, 0, 458], "clearance": 150},
+      {"entry": 4, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [394, 0, 722], "clearance": 150}
     ],
     "dm03": [
-      {"entry": 0, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [325, 0, 124]}
+      {"entry": 0, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [325, 0, 124], "clearance": 92.5}
     ],
     "dm04": [
-      {"entry": 0, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [89, 0, 542]},
-      {"entry": 1, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [682, 0, 845]},
-      {"entry": 2, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [1233, 0, 751]},
-      {"entry": 3, "type": "0x6a", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [89, 0, 542]},
-      {"entry": 4, "type": "0x6b", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [682, 0, 845]}
+      {"entry": 0, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [89, 0, 542], "clearance": 105},
+      {"entry": 1, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [682, 0, 845], "clearance": 102.5},
+      {"entry": 2, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [1233, 0, 751], "clearance": 72.5},
+      {"entry": 3, "type": "0x6a", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [89, 0, 542], "clearance": 105},
+      {"entry": 4, "type": "0x6b", "enemyFlag": 103, "actFlag": 0, "displayFlag": 0, "state": "0x0f", "param": 0, "pos": [682, 0, 845], "clearance": 102.5}
     ],
     "dm06": [
-      {"entry": 0, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [396, 0, 353]},
-      {"entry": 1, "type": "0x6b", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [255, 0, 373]}
+      {"entry": 0, "type": "0x6a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [396, 0, 353], "clearance": 99.5},
+      {"entry": 1, "type": "0x6b", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [255, 0, 373], "clearance": 56.7}
     ],
     "dm08": [
-      {"entry": 0, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [289, 0, 140]},
-      {"entry": 1, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [274, 0, 213]},
-      {"entry": 2, "type": "0x2c", "enemyFlag": 0, "actFlag": 192, "displayFlag": 0, "state": "0x05", "param": 0, "pos": [266, 0, 130]}
+      {"entry": 0, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [289, 0, 140], "clearance": 130},
+      {"entry": 1, "type": "0x2c", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [274, 0, 213], "clearance": 130},
+      {"entry": 2, "type": "0x2c", "enemyFlag": 0, "actFlag": 192, "displayFlag": 0, "state": "0x05", "param": 0, "pos": [266, 0, 130], "clearance": 130}
     ],
     "dm09": [
-      {"entry": 0, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x20", "param": 0, "pos": [503, 180, 339]},
-      {"entry": 1, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x10", "param": 0, "pos": [851, 300, 446]}
+      {"entry": 0, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x20", "param": 0, "pos": [503, 180, 339], "clearance": 104},
+      {"entry": 1, "type": "0x34", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x10", "param": 0, "pos": [851, 300, 446], "clearance": 114}
     ],
     "dm0a": [
-      {"entry": 0, "type": "0x2f", "enemyFlag": 100, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [50, 0, 259]},
-      {"entry": 1, "type": "0x2f", "enemyFlag": 101, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [92, 0, 716]}
+      {"entry": 0, "type": "0x2f", "enemyFlag": 100, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [50, 0, 259], "clearance": 88},
+      {"entry": 1, "type": "0x2f", "enemyFlag": 101, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [92, 0, 716], "clearance": 68.7}
     ],
     "dm0b": [
-      {"entry": 0, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [275, 0, 214]},
-      {"entry": 1, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [106, 0, 103]}
+      {"entry": 0, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [275, 0, 214], "clearance": 137.5},
+      {"entry": 1, "type": "0x39", "enemyFlag": 128, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [106, 0, 103], "clearance": 137.5}
     ],
     "ch00": [
-      {"entry": 0, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1035, 432, 2261]},
-      {"entry": 1, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [839, 532, 2517]},
-      {"entry": 2, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1190, 319, 2523]},
-      {"entry": 3, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [865, 228, 1990]},
-      {"entry": 4, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [609, 527, 2363]},
-      {"entry": 5, "type": "0x19", "enemyFlag": 163, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [179, 0, 120]},
-      {"entry": 6, "type": "0x1a", "enemyFlag": 163, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [280, 0, 1613]},
-      {"entry": 7, "type": "0x19", "enemyFlag": 163, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [835, 0, 2517]}
+      {"entry": 0, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1035, 432, 2261], "clearance": 0},
+      {"entry": 1, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [839, 532, 2517], "clearance": 150},
+      {"entry": 2, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1190, 319, 2523], "clearance": 150},
+      {"entry": 3, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [865, 228, 1990], "clearance": 150},
+      {"entry": 4, "type": "0x35", "enemyFlag": 153, "actFlag": 238, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [609, 527, 2363], "clearance": 0},
+      {"entry": 5, "type": "0x19", "enemyFlag": 163, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [179, 0, 120], "clearance": 150},
+      {"entry": 6, "type": "0x1a", "enemyFlag": 163, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [280, 0, 1613], "clearance": 65},
+      {"entry": 7, "type": "0x19", "enemyFlag": 163, "actFlag": 0, "displayFlag": 0, "state": "0x81", "param": 0, "pos": [835, 0, 2517], "clearance": 105}
     ],
     "ch01": [
-      {"entry": 0, "type": "0x3c", "enemyFlag": 83, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [537, 239, 832]}
+      {"entry": 0, "type": "0x3c", "enemyFlag": 83, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [537, 239, 832], "clearance": 150}
     ],
     "ch03": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 113, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 1, "pos": [341, 0, 560]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 113, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 1, "pos": [341, 0, 560], "clearance": 117.5}
     ],
     "ch04": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 84, "actFlag": 84, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [472, 0, 217]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 84, "actFlag": 84, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [472, 0, 217], "clearance": 93}
     ],
     "ch05": [
-      {"entry": 0, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [949, 0, 227]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [948, 0, 203]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [1009, 0, 294]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [925, 0, 298]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [957, 0, 274]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [955, 0, 308]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [960, 0, 290]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [925, 0, 271]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [991, 0, 220]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [960, 0, 290]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [999, 0, 197]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [1045, 0, 161]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [1048, 0, 119]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [1140, 0, 260]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [967, 0, 181]}
+      {"entry": 0, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [949, 0, 227], "clearance": 127.5},
+      {"entry": 1, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [948, 0, 203], "clearance": 106.5},
+      {"entry": 2, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [1009, 0, 294], "clearance": 127.5},
+      {"entry": 3, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [925, 0, 298], "clearance": 127.5},
+      {"entry": 4, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [957, 0, 274], "clearance": 127.5},
+      {"entry": 5, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [955, 0, 308], "clearance": 127.5},
+      {"entry": 6, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [960, 0, 290], "clearance": 127.5},
+      {"entry": 7, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [925, 0, 271], "clearance": 127.5},
+      {"entry": 8, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [991, 0, 220], "clearance": 127.5},
+      {"entry": 9, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [960, 0, 290], "clearance": 127.5},
+      {"entry": 10, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [999, 0, 197], "clearance": 127.5},
+      {"entry": 11, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [1045, 0, 161], "clearance": 89.8},
+      {"entry": 12, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [1048, 0, 119], "clearance": 37.5},
+      {"entry": 13, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [1140, 0, 260], "clearance": 127.5},
+      {"entry": 14, "type": "0x40", "enemyFlag": 151, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [967, 0, 181], "clearance": 101.5}
     ],
     "ch06": [
-      {"entry": 0, "type": "0x1a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 1, "pos": [470, 0, 471]},
-      {"entry": 1, "type": "0x19", "enemyFlag": 0, "actFlag": 166, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [247, 0, 579]},
-      {"entry": 2, "type": "0x19", "enemyFlag": 0, "actFlag": 166, "displayFlag": 0, "state": "0x05", "param": 1, "pos": [132, 0, 925]}
+      {"entry": 0, "type": "0x1a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 1, "pos": [470, 0, 471], "clearance": 114.7},
+      {"entry": 1, "type": "0x19", "enemyFlag": 0, "actFlag": 166, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [247, 0, 579], "clearance": 123.9},
+      {"entry": 2, "type": "0x19", "enemyFlag": 0, "actFlag": 166, "displayFlag": 0, "state": "0x05", "param": 1, "pos": [132, 0, 925], "clearance": 94.1}
     ],
     "ch07": [
-      {"entry": 0, "type": "0x1a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [298, 0, 324]},
-      {"entry": 1, "type": "0x19", "enemyFlag": 0, "actFlag": 164, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [594, 0, 182]}
+      {"entry": 0, "type": "0x1a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 1, "pos": [298, 0, 324], "clearance": 150},
+      {"entry": 1, "type": "0x19", "enemyFlag": 0, "actFlag": 164, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [594, 0, 182], "clearance": 150}
     ],
     "ch08": [
-      {"entry": 0, "type": "0x19", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [128, 0, 401]},
-      {"entry": 1, "type": "0x19", "enemyFlag": 0, "actFlag": 165, "displayFlag": 0, "state": "0x06", "param": 1, "pos": [829, 0, 467]},
-      {"entry": 2, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [524, 0, 315]}
+      {"entry": 0, "type": "0x19", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [128, 0, 401], "clearance": 140.5},
+      {"entry": 1, "type": "0x19", "enemyFlag": 0, "actFlag": 165, "displayFlag": 0, "state": "0x06", "param": 1, "pos": [829, 0, 467], "clearance": 92},
+      {"entry": 2, "type": "0x16", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [524, 0, 315], "clearance": 129}
     ],
     "ch09": [
-      {"entry": 0, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 1, "pos": [217, 0, 836]},
-      {"entry": 1, "type": "0x1a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 1, "pos": [294, 0, 518]}
+      {"entry": 0, "type": "0x17", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x02", "param": 1, "pos": [217, 0, 836], "clearance": 91.7},
+      {"entry": 1, "type": "0x1a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 1, "pos": [294, 0, 518], "clearance": 0}
     ],
     "ch0a": [
-      {"entry": 0, "type": "0x2f", "enemyFlag": 0, "actFlag": 85, "displayFlag": 85, "state": "0x03", "param": 0, "pos": [616, 10, 526]},
-      {"entry": 1, "type": "0x2f", "enemyFlag": 0, "actFlag": 85, "displayFlag": 85, "state": "0x06", "param": 0, "pos": [480, 10, 495]}
+      {"entry": 0, "type": "0x2f", "enemyFlag": 0, "actFlag": 85, "displayFlag": 85, "state": "0x03", "param": 0, "pos": [616, 10, 526], "clearance": 125},
+      {"entry": 1, "type": "0x2f", "enemyFlag": 0, "actFlag": 85, "displayFlag": 85, "state": "0x06", "param": 0, "pos": [480, 10, 495], "clearance": 125}
     ],
     "ch0b": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 126, "actFlag": 126, "displayFlag": 0, "state": "0x00", "param": 1, "pos": [512, 0, 392]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 126, "actFlag": 126, "displayFlag": 0, "state": "0x00", "param": 1, "pos": [512, 0, 392], "clearance": 52.5}
     ],
     "ch0c": [
-      {"entry": 0, "type": "0x17", "enemyFlag": 0, "actFlag": 255, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [219, 0, 277]}
+      {"entry": 0, "type": "0x17", "enemyFlag": 0, "actFlag": 255, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [219, 0, 277], "clearance": 0}
     ],
     "ch0d": [
-      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 165, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [215, 0, 888]}
+      {"entry": 0, "type": "0x16", "enemyFlag": 0, "actFlag": 165, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [215, 0, 888], "clearance": 126.3}
     ],
     "bt01": [
-      {"entry": 0, "type": "0x2f", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [571, 0, 73]},
-      {"entry": 1, "type": "0x5b", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [486, 0, 83]},
-      {"entry": 2, "type": "0x5a", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [947, 0, 55]}
+      {"entry": 0, "type": "0x2f", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [571, 0, 73], "clearance": 52.5},
+      {"entry": 1, "type": "0x5b", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [486, 0, 83], "clearance": 52.5},
+      {"entry": 2, "type": "0x5a", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [947, 0, 55], "clearance": 52.5}
     ],
     "bt02": [
-      {"entry": 0, "type": "0x37", "enemyFlag": 114, "actFlag": 114, "displayFlag": 114, "state": "0x00", "param": 0, "pos": [2671, 0, 635]},
-      {"entry": 1, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [1570, 0, 498]},
-      {"entry": 2, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [2076, 0, 116]},
-      {"entry": 3, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [700, 0, 595]}
+      {"entry": 0, "type": "0x37", "enemyFlag": 114, "actFlag": 114, "displayFlag": 114, "state": "0x00", "param": 0, "pos": [2671, 0, 635], "clearance": 150},
+      {"entry": 1, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [1570, 0, 498], "clearance": 127.5},
+      {"entry": 2, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [2076, 0, 116], "clearance": 150},
+      {"entry": 3, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [700, 0, 595], "clearance": 115}
     ],
     "bt03": [
-      {"entry": 0, "type": "0x2f", "enemyFlag": 0, "actFlag": 167, "displayFlag": 167, "state": "0x07", "param": 0, "pos": [336, 0, 578]},
-      {"entry": 1, "type": "0x2f", "enemyFlag": 0, "actFlag": 167, "displayFlag": 167, "state": "0x01", "param": 0, "pos": [487, 0, 357]}
+      {"entry": 0, "type": "0x2f", "enemyFlag": 0, "actFlag": 167, "displayFlag": 167, "state": "0x07", "param": 0, "pos": [336, 0, 578], "clearance": 67.5},
+      {"entry": 1, "type": "0x2f", "enemyFlag": 0, "actFlag": 167, "displayFlag": 167, "state": "0x01", "param": 0, "pos": [487, 0, 357], "clearance": 70}
     ],
     "pl01": [
-      {"entry": 0, "type": "0x5b", "enemyFlag": 0, "actFlag": 172, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [320, 0, 823]},
-      {"entry": 1, "type": "0x5a", "enemyFlag": 0, "actFlag": 172, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [135, 0, 336]},
-      {"entry": 2, "type": "0x5b", "enemyFlag": 0, "actFlag": 172, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [644, 0, 157]}
+      {"entry": 0, "type": "0x5b", "enemyFlag": 0, "actFlag": 172, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [320, 0, 823], "clearance": 150},
+      {"entry": 1, "type": "0x5a", "enemyFlag": 0, "actFlag": 172, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [135, 0, 336], "clearance": 150},
+      {"entry": 2, "type": "0x5b", "enemyFlag": 0, "actFlag": 172, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [644, 0, 157], "clearance": 130}
     ],
     "pl02": [
-      {"entry": 0, "type": "0x5a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [775, 0, 343]},
-      {"entry": 1, "type": "0x5a", "enemyFlag": 0, "actFlag": 255, "displayFlag": 0, "state": "0x06", "param": 2, "pos": [87, 0, 725]}
+      {"entry": 0, "type": "0x5a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [775, 0, 343], "clearance": 47.5},
+      {"entry": 1, "type": "0x5a", "enemyFlag": 0, "actFlag": 255, "displayFlag": 0, "state": "0x06", "param": 2, "pos": [87, 0, 725], "clearance": 0}
     ],
     "pl03": [
-      {"entry": 0, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [735, 0, 66]},
-      {"entry": 1, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [761, 0, 213]},
-      {"entry": 2, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [429, 0, 110]},
-      {"entry": 3, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [639, 0, 610]},
-      {"entry": 4, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 2, "pos": [541, 0, 687]},
-      {"entry": 5, "type": "0x5a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 1, "pos": [624, 0, 678]}
+      {"entry": 0, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [735, 0, 66], "clearance": 67.8},
+      {"entry": 1, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [761, 0, 213], "clearance": 70},
+      {"entry": 2, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [429, 0, 110], "clearance": 55},
+      {"entry": 3, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [639, 0, 610], "clearance": 61.4},
+      {"entry": 4, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 2, "pos": [541, 0, 687], "clearance": 72.5},
+      {"entry": 5, "type": "0x5a", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x03", "param": 1, "pos": [624, 0, 678], "clearance": 0}
     ],
     "pl04": [
-      {"entry": 0, "type": "0x43", "enemyFlag": 0, "actFlag": 168, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [107, 0, 239]},
-      {"entry": 1, "type": "0x5b", "enemyFlag": 169, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [55, 0, 69]},
-      {"entry": 2, "type": "0x5a", "enemyFlag": 169, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [149, 0, 704]},
-      {"entry": 3, "type": "0x5b", "enemyFlag": 169, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [577, 0, 149]}
+      {"entry": 0, "type": "0x43", "enemyFlag": 0, "actFlag": 168, "displayFlag": 0, "state": "0x02", "param": 0, "pos": [107, 0, 239], "clearance": 72.5},
+      {"entry": 1, "type": "0x5b", "enemyFlag": 169, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [55, 0, 69], "clearance": 88},
+      {"entry": 2, "type": "0x5a", "enemyFlag": 169, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [149, 0, 704], "clearance": 72.5},
+      {"entry": 3, "type": "0x5b", "enemyFlag": 169, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [577, 0, 149], "clearance": 77.5}
     ],
     "pl05": [
-      {"entry": 0, "type": "0x5b", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 0, "pos": [573, 0, 425]},
-      {"entry": 1, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 2, "pos": [573, 0, 425]},
-      {"entry": 2, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 2, "pos": [481, 0, 146]}
+      {"entry": 0, "type": "0x5b", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 0, "pos": [573, 0, 425], "clearance": 40},
+      {"entry": 1, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 2, "pos": [573, 0, 425], "clearance": 40},
+      {"entry": 2, "type": "0x15", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x80", "param": 2, "pos": [481, 0, 146], "clearance": 90}
     ],
     "pl06": [
-      {"entry": 0, "type": "0x2f", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [493, 5, 141]},
-      {"entry": 1, "type": "0x2f", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [397, 5, 60]},
-      {"entry": 2, "type": "0x5b", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [335, 0, 62]},
-      {"entry": 3, "type": "0x5a", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [519, 0, 155]}
+      {"entry": 0, "type": "0x2f", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [493, 5, 141], "clearance": 82.5},
+      {"entry": 1, "type": "0x2f", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [397, 5, 60], "clearance": 82.5},
+      {"entry": 2, "type": "0x5b", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [335, 0, 62], "clearance": 82.5},
+      {"entry": 3, "type": "0x5a", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [519, 0, 155], "clearance": 82.5}
     ],
     "pl09": [
-      {"entry": 0, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [347, 0, 93]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [380, 0, 123]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [345, 0, 130]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [395, -300, 492]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [330, -199, 333]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [375, -220, 354]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [352, -271, 405]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [365, -300, 500]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [335, -300, 613]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [339, -300, 654]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [342, -300, 710]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [351, -300, 815]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [296, -300, 837]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [220, -300, 843]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [364, -300, 845]},
-      {"entry": 15, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [369, -300, 476]},
-      {"entry": 16, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [315, -300, 492]},
-      {"entry": 17, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [377, -300, 525]},
-      {"entry": 18, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [343, -300, 507]},
-      {"entry": 19, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [339, -300, 482]},
-      {"entry": 20, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [377, -300, 456]},
-      {"entry": 21, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [205, -300, 865]},
-      {"entry": 22, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [333, -300, 861]},
-      {"entry": 23, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [267, -300, 875]},
-      {"entry": 24, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [333, -300, 803]},
-      {"entry": 25, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [302, -300, 811]},
-      {"entry": 26, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [305, -300, 785]},
-      {"entry": 27, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [296, -300, 837]},
-      {"entry": 28, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [220, -300, 843]},
-      {"entry": 29, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [306, -300, 865]}
+      {"entry": 0, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [347, 0, 93], "clearance": 59},
+      {"entry": 1, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [380, 0, 123], "clearance": 59},
+      {"entry": 2, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [345, 0, 130], "clearance": 59},
+      {"entry": 3, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [395, -300, 492], "clearance": 55},
+      {"entry": 4, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [330, -199, 333], "clearance": 55},
+      {"entry": 5, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [375, -220, 354], "clearance": 55},
+      {"entry": 6, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [352, -271, 405], "clearance": 55},
+      {"entry": 7, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [365, -300, 500], "clearance": 55},
+      {"entry": 8, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [335, -300, 613], "clearance": 55},
+      {"entry": 9, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [339, -300, 654], "clearance": 55},
+      {"entry": 10, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [342, -300, 710], "clearance": 55},
+      {"entry": 11, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [351, -300, 815], "clearance": 59},
+      {"entry": 12, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [296, -300, 837], "clearance": 59},
+      {"entry": 13, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [220, -300, 843], "clearance": 45},
+      {"entry": 14, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [364, -300, 845], "clearance": 59},
+      {"entry": 15, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [369, -300, 476], "clearance": 55},
+      {"entry": 16, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [315, -300, 492], "clearance": 55},
+      {"entry": 17, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [377, -300, 525], "clearance": 55},
+      {"entry": 18, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [343, -300, 507], "clearance": 55},
+      {"entry": 19, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [339, -300, 482], "clearance": 55},
+      {"entry": 20, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [377, -300, 456], "clearance": 55},
+      {"entry": 21, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [205, -300, 865], "clearance": 45},
+      {"entry": 22, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [333, -300, 861], "clearance": 59},
+      {"entry": 23, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [267, -300, 875], "clearance": 150},
+      {"entry": 24, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [333, -300, 803], "clearance": 59},
+      {"entry": 25, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [302, -300, 811], "clearance": 59},
+      {"entry": 26, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [305, -300, 785], "clearance": 59},
+      {"entry": 27, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [296, -300, 837], "clearance": 59},
+      {"entry": 28, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [220, -300, 843], "clearance": 45},
+      {"entry": 29, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [306, -300, 865], "clearance": 57.5}
     ],
     "pl0a": [
-      {"entry": 0, "type": "0x30", "enemyFlag": 170, "actFlag": 193, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [455, 0, 490]},
-      {"entry": 1, "type": "0x15", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [534, 0, 534]}
+      {"entry": 0, "type": "0x30", "enemyFlag": 170, "actFlag": 193, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [455, 0, 490], "clearance": 70},
+      {"entry": 1, "type": "0x15", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [534, 0, 534], "clearance": 70}
     ],
     "pl0b": [
-      {"entry": 0, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [417, 0, 541]},
-      {"entry": 1, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [105, 0, 517]},
-      {"entry": 2, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [436, 0, 549]}
+      {"entry": 0, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [417, 0, 541], "clearance": 55},
+      {"entry": 1, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 2, "pos": [105, 0, 517], "clearance": 100},
+      {"entry": 2, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [436, 0, 549], "clearance": 55}
     ],
     "pl0c": [
-      {"entry": 0, "type": "0x30", "enemyFlag": 170, "actFlag": 194, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [637, 0, 722]}
+      {"entry": 0, "type": "0x30", "enemyFlag": 170, "actFlag": 194, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [637, 0, 722], "clearance": 150}
     ],
     "pl0e": [
-      {"entry": 0, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [384, -125, 38]},
-      {"entry": 1, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [343, -125, 66]},
-      {"entry": 2, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [388, -125, 87]},
-      {"entry": 3, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [335, -125, 112]},
-      {"entry": 4, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [378, -125, 107]},
-      {"entry": 5, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [375, -125, 62]},
-      {"entry": 6, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [377, -146, 150]},
-      {"entry": 7, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [325, -145, 148]},
-      {"entry": 8, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [55, 0, 49]},
-      {"entry": 9, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [89, 0, 101]},
-      {"entry": 10, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [117, 0, 127]},
-      {"entry": 11, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [145, 0, 130]},
-      {"entry": 12, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [137, 0, 61]},
-      {"entry": 13, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [55, 0, 98]},
-      {"entry": 14, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [150, 0, 96]},
-      {"entry": 15, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [384, -125, 40]},
-      {"entry": 16, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [322, -125, 56]},
-      {"entry": 17, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [361, -125, 89]},
-      {"entry": 18, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [333, -125, 99]},
-      {"entry": 19, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [378, -125, 107]},
-      {"entry": 20, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [375, -125, 62]},
-      {"entry": 21, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [374, -152, 161]},
-      {"entry": 22, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [325, -135, 148]},
-      {"entry": 23, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [384, -300, 329]},
-      {"entry": 24, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [342, -300, 362]},
-      {"entry": 25, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [354, -300, 338]},
-      {"entry": 26, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [399, -254, 258]},
-      {"entry": 27, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [358, -252, 256]},
-      {"entry": 28, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [346, -279, 283]},
-      {"entry": 29, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [348, -229, 233]}
+      {"entry": 0, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [384, -125, 38], "clearance": 66},
+      {"entry": 1, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [343, -125, 66], "clearance": 66},
+      {"entry": 2, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [388, -125, 87], "clearance": 66},
+      {"entry": 3, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [335, -125, 112], "clearance": 66},
+      {"entry": 4, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [378, -125, 107], "clearance": 66},
+      {"entry": 5, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [375, -125, 62], "clearance": 66},
+      {"entry": 6, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [377, -146, 150], "clearance": 61.7},
+      {"entry": 7, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [325, -145, 148], "clearance": 62},
+      {"entry": 8, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [55, 0, 49], "clearance": 58.5},
+      {"entry": 9, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [89, 0, 101], "clearance": 58.5},
+      {"entry": 10, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [117, 0, 127], "clearance": 0},
+      {"entry": 11, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [145, 0, 130], "clearance": 0},
+      {"entry": 12, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [137, 0, 61], "clearance": 58.5},
+      {"entry": 13, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [55, 0, 98], "clearance": 45},
+      {"entry": 14, "type": "0x40", "enemyFlag": 173, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [150, 0, 96], "clearance": 57.5},
+      {"entry": 15, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [384, -125, 40], "clearance": 66},
+      {"entry": 16, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [322, -125, 56], "clearance": 66},
+      {"entry": 17, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [361, -125, 89], "clearance": 66},
+      {"entry": 18, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [333, -125, 99], "clearance": 66},
+      {"entry": 19, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [378, -125, 107], "clearance": 66},
+      {"entry": 20, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [375, -125, 62], "clearance": 66},
+      {"entry": 21, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [374, -152, 161], "clearance": 60.5},
+      {"entry": 22, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [325, -135, 148], "clearance": 62},
+      {"entry": 23, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [384, -300, 329], "clearance": 60},
+      {"entry": 24, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [342, -300, 362], "clearance": 60},
+      {"entry": 25, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [354, -300, 338], "clearance": 60},
+      {"entry": 26, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x06", "param": 0, "pos": [399, -254, 258], "clearance": 60},
+      {"entry": 27, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [358, -252, 256], "clearance": 60},
+      {"entry": 28, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x07", "param": 0, "pos": [346, -279, 283], "clearance": 60},
+      {"entry": 29, "type": "0x40", "enemyFlag": 174, "actFlag": 0, "displayFlag": 0, "state": "0x08", "param": 0, "pos": [348, -229, 233], "clearance": 60}
     ],
     "pl0f": [
-      {"entry": 1, "type": "0x30", "enemyFlag": 170, "actFlag": 195, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1094, 0, 492]},
-      {"entry": 2, "type": "0x2f", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [678, 0, 368]}
+      {"entry": 1, "type": "0x30", "enemyFlag": 170, "actFlag": 195, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1094, 0, 492], "clearance": 89.5},
+      {"entry": 2, "type": "0x2f", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [678, 0, 368], "clearance": 108.3}
     ],
     "pl10": [
-      {"entry": 0, "type": "0x2c", "enemyFlag": 170, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [411, 0, 260]},
-      {"entry": 1, "type": "0x5a", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [270, 0, 534]},
-      {"entry": 2, "type": "0x5a", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [341, 0, 724]},
-      {"entry": 3, "type": "0x5b", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [437, 0, 557]}
+      {"entry": 0, "type": "0x2c", "enemyFlag": 170, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [411, 0, 260], "clearance": 150},
+      {"entry": 1, "type": "0x5a", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [270, 0, 534], "clearance": 150},
+      {"entry": 2, "type": "0x5a", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [341, 0, 724], "clearance": 150},
+      {"entry": 3, "type": "0x5b", "enemyFlag": 171, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [437, 0, 557], "clearance": 150}
     ],
     "pl13": [
-      {"entry": 0, "type": "0x38", "enemyFlag": 116, "actFlag": 116, "displayFlag": 116, "state": "0x00", "param": 0, "pos": [101, 0, 398]}
+      {"entry": 0, "type": "0x38", "enemyFlag": 116, "actFlag": 116, "displayFlag": 116, "state": "0x00", "param": 0, "pos": [101, 0, 398], "clearance": 102.5}
     ],
     "pl14": [
-      {"entry": 0, "type": "0x2c", "enemyFlag": 91, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [272, 0, 239]},
-      {"entry": 1, "type": "0x2c", "enemyFlag": 91, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [275, 0, 753]}
+      {"entry": 0, "type": "0x2c", "enemyFlag": 91, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [272, 0, 239], "clearance": 127.5},
+      {"entry": 1, "type": "0x2c", "enemyFlag": 91, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [275, 0, 753], "clearance": 140}
     ],
     "pl15": [
-      {"entry": 0, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [557, 0, 688]},
-      {"entry": 1, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [356, 0, 656]}
+      {"entry": 0, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [557, 0, 688], "clearance": 86.8},
+      {"entry": 1, "type": "0x15", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 2, "pos": [356, 0, 656], "clearance": 82.5}
     ],
     "pl16": [
-      {"entry": 0, "type": "0x30", "enemyFlag": 0, "actFlag": 196, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1123, 0, 960]}
+      {"entry": 0, "type": "0x30", "enemyFlag": 0, "actFlag": 196, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1123, 0, 960], "clearance": 57.5}
     ],
     "pl17": [
-      {"entry": 0, "type": "0x46", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [443, 0, 428]}
+      {"entry": 0, "type": "0x46", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x01", "param": 0, "pos": [443, 0, 428], "clearance": 140.5}
     ],
     "pl18": [
-      {"entry": 0, "type": "0x47", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1706, 0, 1281]}
+      {"entry": 0, "type": "0x47", "enemyFlag": 0, "actFlag": 0, "displayFlag": 0, "state": "0x00", "param": 0, "pos": [1706, 0, 1281], "clearance": 150}
     ]
   }
 }
