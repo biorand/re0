@@ -11,8 +11,20 @@ namespace biorand
     const wchar_t* GameDir();
 
     // Runs the one-time initialisation that must wait until the game's code is decrypted
-    // (loading *.asi files, the build mismatch message). Safe to call more than once.
-    void RunDeferredInit();
+    // (applying biorand\patches.dat, loading *.asi files, the build mismatch message).
+    // When deferIfEncrypted is true, a call made before .text is decrypted returns without
+    // latching so a post-unpack hook can run initialisation later. Thread-safe.
+    void RunDeferredInit(bool deferIfEncrypted = false);
+
+    // Returns true if exe is loaded at 0x00400000 with decrypted OEP bytes at 0x00C48248.
+    bool IsExeTextDecrypted(HMODULE exe);
+
+    // Returns true if exe is loaded at 0x00400000 with valid PE/OEP layout whose OEP bytes
+    // are still encrypted (as opposed to permanent image-base or PE layout mismatches).
+    bool IsExeTextEncrypted(HMODULE exe);
+
+    // Reads <game>\biorand\patches.dat and applies validated memory patches to the exe.
+    void ApplyMemoryPatches(HMODULE exe);
 
     // printf into a fixed buffer. Returns false if the result does not fit. Unlike swprintf_s,
     // which ends the process on overflow, this truncates, so a long path can't crash the game.

@@ -128,6 +128,7 @@ namespace
     HANDLE WINAPI Hook_CreateFileA(LPCSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                    DWORD disposition, DWORD flags, HANDLE templ)
     {
+        biorand::RunDeferredInit(true);
         wchar_t wpath[MAX_PATH * 2];
         bool haveWide = ToWide(path, wpath);
         if (haveWide)

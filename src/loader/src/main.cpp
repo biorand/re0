@@ -12,6 +12,7 @@
 #include "log.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -26,6 +27,9 @@ namespace
     HMODULE s_exe;
     bool s_enabled;
     char s_build[64] = "unknown";
+    CRITICAL_SECTION s_deferredLock;
+    bool s_deferredStarted;
+    bool s_loggedWaitingForDecrypt;
     volatile LONG s_deferredDone;
 
     using GetSystemTimeAsFileTimeFn = void(WINAPI*)(LPFILETIME);
@@ -134,33 +138,67 @@ namespace biorand
         return s_gameDir;
     }
 
-    void RunDeferredInit()
+    void RunDeferredInit(bool deferIfEncrypted)
     {
-        if (InterlockedExchange(&s_deferredDone, 1) != 0)
+        if (InterlockedCompareExchange(&s_deferredDone, 0, 0) != 0)
             return;
+
+        EnterCriticalSection(&s_deferredLock);
+        if (s_deferredDone != 0 || s_deferredStarted)
+        {
+            LeaveCriticalSection(&s_deferredLock);
+            return;
+        }
 
         if (!s_enabled)
         {
+            s_deferredStarted = true;
             wchar_t msg[256];
             swprintf_s(msg,
                        L"This version of Resident Evil 0 is not supported by BioRand.\n\n"
                        L"Expected: %hs\nFound: %hs\n\nThe randomizer is disabled.",
                        kExpectedBuild, s_build);
             MessageBoxW(nullptr, msg, L"BioRand", MB_OK | MB_ICONWARNING);
+            InterlockedExchange(&s_deferredDone, 1);
+            LeaveCriticalSection(&s_deferredLock);
             return;
         }
 
+        if (deferIfEncrypted && IsExeTextEncrypted(s_exe))
+        {
+            if (!s_loggedWaitingForDecrypt)
+            {
+                s_loggedWaitingForDecrypt = true;
+                Log("deferred init: .text still encrypted; waiting for unpack");
+            }
+            LeaveCriticalSection(&s_deferredLock);
+            return;
+        }
+
+        s_deferredStarted = true;
         Log("deferred init (game code running)");
-        // Sanity check that .text is decrypted: the original entry point and changeRoom.
-        LogBytes("entry point", 0xC48248, 8);
-        LogBytes("changeRoom", 0x610C60, 8);
+        // Sanity check that .text is decrypted before reading fixed addresses (0x00C48248, 0x00610C60).
+        if (IsExeTextDecrypted(s_exe))
+        {
+            LogBytes("entry point", 0xC48248, 8);
+            LogBytes("changeRoom", 0x610C60, 8);
+        }
+        else
+        {
+            Log("warning: unexpected base (0x%08X) or encrypted/invalid OEP at 0x00C48248",
+                static_cast<unsigned>(reinterpret_cast<uintptr_t>(s_exe)));
+        }
+        ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
         LoadAsiFiles();
+        InterlockedExchange(&s_deferredDone, 1);
+        LeaveCriticalSection(&s_deferredLock);
     }
 }
 
 static void Init(HMODULE self)
 {
+    InitializeCriticalSection(&s_deferredLock);
     s_exe = GetModuleHandleW(nullptr);
     GetModuleFileNameW(nullptr, s_gameDir, MAX_PATH);
     if (auto slash = wcsrchr(s_gameDir, L'\\'))
@@ -180,7 +218,7 @@ static void Init(HMODULE self)
         biorand::HookImport(s_exe, "kernel32.dll", "GetSystemTimeAsFileTime",
                             reinterpret_cast<void*>(&Hook_GetSystemTimeAsFileTime)));
     if (s_realGetSystemTimeAsFileTime == nullptr)
-        biorand::Log("warning: could not hook GetSystemTimeAsFileTime; deferred init runs at DirectInput8Create");
+        biorand::Log("warning: could not hook GetSystemTimeAsFileTime; deferred init runs at CreateFileA / DirectInput8Create");
 
     if (s_enabled)
         biorand::InstallFileHooks(s_exe);
