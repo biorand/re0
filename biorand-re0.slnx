@@ -9,4 +9,7 @@
   <Folder Name="/test/">
     <Project Path="test/BioRand.RE0.Tests/BioRand.RE0.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/bot/Channel/BioRand.RE0.BotChannel.csproj" />
+  </Folder>
 </Solution>

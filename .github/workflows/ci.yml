@@ -38,6 +38,9 @@ jobs:
       - name: Test scene parser
         run: .\build\loader\Release\scene_format_test.exe
 
+      - name: Test bot protocol
+        run: .\build\loader\Release\bot_format_test.exe
+
       - uses: actions/upload-artifact@v7
         with:
           name: dinput8

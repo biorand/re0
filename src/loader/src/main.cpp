@@ -233,6 +233,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
     }
     else if (reason == DLL_PROCESS_DETACH)
     {
+        biorand::ShutdownBotChannel();
         biorand::Log("unloading");
         biorand::LogClose();
     }

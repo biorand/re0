@@ -24,6 +24,7 @@ add_library(dinput8 SHARED
     src/debugdraw.cpp
     src/debugnames.cpp
     src/spawn.cpp
+    src/bot.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
@@ -42,3 +43,9 @@ add_executable(scene_format_test
 )
 target_include_directories(scene_format_test PRIVATE src)
 target_compile_options(scene_format_test PRIVATE /W4 /permissive- /utf-8)
+
+add_executable(bot_format_test
+    test/bot_format_test.cpp
+)
+target_include_directories(bot_format_test PRIVATE src)
+target_compile_options(bot_format_test PRIVATE /W4 /permissive- /utf-8)

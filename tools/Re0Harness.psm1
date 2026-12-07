@@ -267,16 +267,27 @@ function Set-Re0Debug {
 
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
-    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room. Needs the loader
-    (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
+    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room. -Bot enables the
+    named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
+    Needs the loader (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
     #>
     [CmdletBinding()]
-    param([string]$Warp, [string[]]$WarpList, [string[]]$Give, [int]$WarpDelayMs = 0, [string]$GameDir)
+    param(
+        [string]$Warp,
+        [string[]]$WarpList,
+        [string[]]$Give,
+        [int]$WarpDelayMs = 0,
+        [switch]$Bot,
+        [string]$BotSpeed,
+        [string]$GameDir
+    )
     $lines = @('# BioRand loader debug options (for tests; delete this file to turn them off)')
     if ($Warp) { $lines += "warp=$Warp" }
     if ($WarpList) { $lines += "warp_list=$($WarpList -join ',')" }
     foreach ($g in $Give) { $lines += "give=$g" }
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
+    if ($Bot) { $lines += 'bot=1' }
+    if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
     $path = Get-Re0DebugIniPath $GameDir
     [void](New-Item -ItemType Directory -Force -Path (Split-Path $path))
     Set-Content -LiteralPath $path -Value $lines -Encoding ascii
@@ -563,7 +574,399 @@ function Stop-Re0 {
     }
 }
 
+# --- Loader bot named-pipe client (requires debug.ini bot=1) ------------------------------------
+
+if (-not ('Re0Harness.BotPipe' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+
+namespace Re0Harness
+{
+    public static class BotPipe
+    {
+        public const string PipeName = "biorand-re0-bot";
+        public const uint Magic = 0x544F4252u;
+        public const ushort Version = 1;
+        public const int SnapshotSize = 3564;
+        public const int AckSize = 80;
+
+        public static byte[] Request(ushort msgType, byte[] payload, int timeoutMs, out ushort replyType)
+        {
+            using (var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut))
+            {
+                pipe.Connect(timeoutMs);
+                uint payloadLen = payload == null ? 0u : (uint)payload.Length;
+                var hdr = new byte[16];
+                Buffer.BlockCopy(BitConverter.GetBytes(Magic), 0, hdr, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(Version), 0, hdr, 4, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes(msgType), 0, hdr, 6, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes((uint)1), 0, hdr, 8, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(payloadLen), 0, hdr, 12, 4);
+                pipe.Write(hdr, 0, hdr.Length);
+                if (payloadLen > 0)
+                    pipe.Write(payload, 0, payload.Length);
+                pipe.Flush();
+
+                var rh = ReadExact(pipe, 16);
+                uint rMagic = BitConverter.ToUInt32(rh, 0);
+                ushort rVer = BitConverter.ToUInt16(rh, 4);
+                replyType = BitConverter.ToUInt16(rh, 6);
+                uint rSize = BitConverter.ToUInt32(rh, 12);
+                if (rMagic != Magic || rVer != Version)
+                    throw new InvalidDataException("Invalid bot reply header.");
+                if (rSize > 1048576)
+                    throw new InvalidDataException("Bot reply payload too large.");
+                return rSize > 0 ? ReadExact(pipe, (int)rSize) : new byte[0];
+            }
+        }
+
+        private static byte[] ReadExact(Stream stream, int count)
+        {
+            var buf = new byte[count];
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = stream.Read(buf, offset, count - offset);
+                if (n <= 0)
+                    throw new EndOfStreamException("Bot pipe closed.");
+                offset += n;
+            }
+            return buf;
+        }
+    }
+}
+'@
+}
+
+$script:BotDikMap = @{
+    'Escape' = 0x01; 'Esc' = 0x01
+    '1' = 0x02; '2' = 0x03; '3' = 0x04; '4' = 0x05; '5' = 0x06
+    'Tab' = 0x0F
+    'Q' = 0x10; 'W' = 0x11; 'E' = 0x12; 'R' = 0x13; 'I' = 0x17
+    'Return' = 0x1C; 'Enter' = 0x1C
+    'Ctrl' = 0x1D; 'LControl' = 0x1D; 'Control' = 0x1D
+    'A' = 0x1E; 'S' = 0x1F; 'D' = 0x20; 'F' = 0x21
+    'Shift' = 0x2A; 'LShift' = 0x2A
+    'Z' = 0x2C; 'X' = 0x2D; 'C' = 0x2E; 'V' = 0x2F; 'M' = 0x32
+    'RShift' = 0x36; 'Space' = 0x39
+    'Up' = 0xC8; 'Left' = 0xCB; 'Right' = 0xCD; 'Down' = 0xD0
+}
+
+function ConvertFrom-Re0Ack {
+    param([ushort]$ReplyType, [byte[]]$Bytes)
+    if ($Bytes.Length -ne [Re0Harness.BotPipe]::AckSize) {
+        throw "Unexpected bot ack payload length: $($Bytes.Length)"
+    }
+    $status = [BitConverter]::ToInt32($Bytes, 0)
+    $frame = [BitConverter]::ToUInt32($Bytes, 4)
+    $actionId = [BitConverter]::ToUInt32($Bytes, 8)
+    $rawMsg = $Bytes[16..79]
+    $nul = [Array]::IndexOf($rawMsg, [byte]0)
+    $msgLen = if ($nul -lt 0) { 64 } else { $nul }
+    $msg = [System.Text.Encoding]::UTF8.GetString($rawMsg, 0, $msgLen)
+    if ($ReplyType -eq 0x80FF -or $status -lt 0) {
+        throw "Bot error (status=$status): $msg"
+    }
+    [pscustomobject]@{
+        Status = $status
+        FrameNumber = $frame
+        ActionId = $actionId
+        Message = $msg
+    }
+}
+
+function ConvertFrom-Re0Snapshot {
+    param([byte[]]$Bytes)
+    if ($Bytes.Length -ne [Re0Harness.BotPipe]::SnapshotSize) {
+        throw "Unexpected snapshot payload length: $($Bytes.Length)"
+    }
+    $readAscii = {
+        param([int]$off, [int]$cap)
+        $slice = $Bytes[$off..($off + $cap - 1)]
+        $nul = [Array]::IndexOf($slice, [byte]0)
+        $len = if ($nul -lt 0) { $cap } else { $nul }
+        [System.Text.Encoding]::UTF8.GetString($slice, 0, $len)
+    }
+    $readUnit = {
+        param([int]$off)
+        [pscustomobject]@{
+            Present = $Bytes[$off] -ne 0
+            Controlled = $Bytes[$off + 1] -ne 0
+            Poisoned = $Bytes[$off + 2] -ne 0
+            Dying = $Bytes[$off + 3] -ne 0
+            CharId = [BitConverter]::ToInt32($Bytes, $off + 4)
+            Hp = [BitConverter]::ToInt32($Bytes, $off + 8)
+            MaxHp = [BitConverter]::ToInt32($Bytes, $off + 12)
+            ArrangeSlot = [BitConverter]::ToInt32($Bytes, $off + 16)
+            UnitFlags = [BitConverter]::ToUInt32($Bytes, $off + 20)
+            PosX = [BitConverter]::ToSingle($Bytes, $off + 24)
+            PosY = [BitConverter]::ToSingle($Bytes, $off + 28)
+            PosZ = [BitConverter]::ToSingle($Bytes, $off + 32)
+            Yaw = [BitConverter]::ToSingle($Bytes, $off + 36)
+            RoomId = [BitConverter]::ToInt32($Bytes, $off + 40)
+            CameraCut = [BitConverter]::ToInt32($Bytes, $off + 44)
+            StatusMask = [BitConverter]::ToUInt32($Bytes, $off + 48)
+        }
+    }
+    $readBag = {
+        param([int]$off)
+        $slots = for ($i = 0; $i -lt 6; $i++) {
+            $so = $off + 4 + ($i * 8)
+            [pscustomobject]@{
+                ItemId = [BitConverter]::ToInt32($Bytes, $so)
+                Count = [BitConverter]::ToInt32($Bytes, $so + 4)
+            }
+        }
+        [pscustomobject]@{
+            OwnerCharId = [BitConverter]::ToInt32($Bytes, $off)
+            Slots = $slots
+            PersonalId = [BitConverter]::ToInt32($Bytes, $off + 52)
+            PersonalCount = [BitConverter]::ToInt32($Bytes, $off + 56)
+            EquippedSlot = [BitConverter]::ToInt32($Bytes, $off + 60)
+            Valid = ([BitConverter]::ToUInt32($Bytes, $off + 64)) -ne 0
+        }
+    }
+
+    $flagWords = [uint32[]]::new(71)
+    for ($i = 0; $i -lt 71; $i++) {
+        $flagWords[$i] = [BitConverter]::ToUInt32($Bytes, 400 + ($i * 4))
+    }
+    $charaCount = [Math]::Min([BitConverter]::ToUInt32($Bytes, 64), 48u)
+    $charas = for ($i = 0; $i -lt $charaCount; $i++) {
+        $co = 684 + ($i * 36)
+        [pscustomobject]@{
+            SlotIndex = [BitConverter]::ToInt16($Bytes, $co)
+            Valid = $Bytes[$co + 2] -ne 0
+            IsPlayer = $Bytes[$co + 3] -ne 0
+            CharId = [BitConverter]::ToInt32($Bytes, $co + 4)
+            State = [BitConverter]::ToInt32($Bytes, $co + 8)
+            Hp = [BitConverter]::ToInt32($Bytes, $co + 12)
+            PosX = [BitConverter]::ToSingle($Bytes, $co + 16)
+            PosY = [BitConverter]::ToSingle($Bytes, $co + 20)
+            PosZ = [BitConverter]::ToSingle($Bytes, $co + 24)
+            Yaw = [BitConverter]::ToSingle($Bytes, $co + 28)
+            Flags = [BitConverter]::ToUInt32($Bytes, $co + 32)
+        }
+    }
+    $pickupCount = [Math]::Min([BitConverter]::ToUInt32($Bytes, 68), 32u)
+    $pickups = for ($i = 0; $i -lt $pickupCount; $i++) {
+        $po = 2412 + ($i * 36)
+        [pscustomobject]@{
+            SlotIndex = [BitConverter]::ToInt16($Bytes, $po)
+            Valid = $Bytes[$po + 2] -ne 0
+            HasWorldPos = $Bytes[$po + 3] -ne 0
+            ItemId = [BitConverter]::ToInt32($Bytes, $po + 4)
+            Amount = [BitConverter]::ToInt32($Bytes, $po + 8)
+            RoomId = [BitConverter]::ToInt32($Bytes, $po + 12)
+            CameraCut = [BitConverter]::ToInt32($Bytes, $po + 16)
+            PutFlags = [BitConverter]::ToUInt32($Bytes, $po + 20)
+            PosX = [BitConverter]::ToSingle($Bytes, $po + 24)
+            PosY = [BitConverter]::ToSingle($Bytes, $po + 28)
+            PosZ = [BitConverter]::ToSingle($Bytes, $po + 32)
+        }
+    }
+
+    $uiOff = 336
+    $ui = [pscustomobject]@{
+        SubMenuMode = [BitConverter]::ToInt32($Bytes, $uiOff)
+        MessagePhase = [BitConverter]::ToInt32($Bytes, $uiOff + 4)
+        MessageGroup = [BitConverter]::ToInt32($Bytes, $uiOff + 8)
+        MessageId = [BitConverter]::ToInt32($Bytes, $uiOff + 12)
+        ChoiceType = [BitConverter]::ToInt32($Bytes, $uiOff + 16)
+        ChoiceCount = [BitConverter]::ToInt32($Bytes, $uiOff + 20)
+        ChoiceCursor = [BitConverter]::ToInt32($Bytes, $uiOff + 24)
+        InventoryCursor = [BitConverter]::ToInt32($Bytes, $uiOff + 28)
+        PartnerCursor = [BitConverter]::ToInt32($Bytes, $uiOff + 32)
+        SaveOp = [BitConverter]::ToInt32($Bytes, $uiOff + 36)
+        SaveSlot = [BitConverter]::ToInt32($Bytes, $uiOff + 40)
+        FadeColor = [BitConverter]::ToUInt32($Bytes, $uiOff + 44)
+        MessageVisible = $Bytes[$uiOff + 48] -ne 0
+        RequestChoice = $Bytes[$uiOff + 49] -ne 0
+        OnPersonal = $Bytes[$uiOff + 50] -ne 0
+        PartnerOnPersonal = $Bytes[$uiOff + 51] -ne 0
+        InventoryOpen = $Bytes[$uiOff + 52] -ne 0
+        MapOpen = $Bytes[$uiOff + 53] -ne 0
+        FileOpen = $Bytes[$uiOff + 54] -ne 0
+        PauseOpen = $Bytes[$uiOff + 55] -ne 0
+        SaveBusy = $Bytes[$uiOff + 56] -ne 0
+        DoorActive = $Bytes[$uiOff + 57] -ne 0
+        MovieActive = $Bytes[$uiOff + 58] -ne 0
+        EventActive = $Bytes[$uiOff + 59] -ne 0
+        EventSkippable = $Bytes[$uiOff + 60] -ne 0
+        DeadActive = $Bytes[$uiOff + 61] -ne 0
+        FadeDone = $Bytes[$uiOff + 62] -ne 0
+    }
+
+    [pscustomobject]@{
+        Version = [BitConverter]::ToUInt32($Bytes, 0)
+        FrameNumber = [BitConverter]::ToUInt32($Bytes, 4)
+        TickMs = [BitConverter]::ToUInt32($Bytes, 8)
+        SnapshotFlags = [BitConverter]::ToUInt32($Bytes, 12)
+        GameArea = [BitConverter]::ToInt32($Bytes, 16)
+        GamePhase = [BitConverter]::ToInt32($Bytes, 20)
+        RoomPhaseState = [BitConverter]::ToInt32($Bytes, 24)
+        PendingPhase = [BitConverter]::ToInt32($Bytes, 28)
+        StageIndex = [BitConverter]::ToInt32($Bytes, 32)
+        RoomId = [BitConverter]::ToInt32($Bytes, 36)
+        LoadedRoomId = [BitConverter]::ToInt32($Bytes, 40)
+        EntryIndex = [BitConverter]::ToInt32($Bytes, 44)
+        CameraCut = [BitConverter]::ToInt32($Bytes, 48)
+        ControlledChar = [BitConverter]::ToInt32($Bytes, 52)
+        TeamMode = [BitConverter]::ToInt32($Bytes, 56)
+        SpeedMultiplier = [BitConverter]::ToSingle($Bytes, 60)
+        CharaCount = [BitConverter]::ToUInt32($Bytes, 64)
+        PickupCount = [BitConverter]::ToUInt32($Bytes, 68)
+        InputTtlRemaining = [BitConverter]::ToUInt32($Bytes, 72)
+        BaseRoomId = [BitConverter]::ToInt32($Bytes, 76)
+        SceneCode = (& $readAscii 80 8)
+        Rebecca = (& $readUnit 88)
+        Billy = (& $readUnit 144)
+        RebeccaBag = (& $readBag 200)
+        BillyBag = (& $readBag 268)
+        Ui = $ui
+        FlagWords = $flagWords
+        Charas = @($charas)
+        Pickups = @($pickups)
+    }
+}
+
+function Get-Re0Snapshot {
+    <#
+    .SYNOPSIS
+    Reads the current frame snapshot from \\.\pipe\biorand-re0-bot, or waits for a newer frame.
+    #>
+    [CmdletBinding()]
+    param(
+        [uint32]$AfterFrame = 0,
+        [int]$TimeoutMs = 2000
+    )
+    [ushort]$rt = 0
+    if ($AfterFrame -gt 0) {
+        $req = [byte[]]::new(8)
+        [Buffer]::BlockCopy([BitConverter]::GetBytes($AfterFrame), 0, $req, 0, 4)
+        [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$TimeoutMs), 0, $req, 4, 4)
+        $bytes = [Re0Harness.BotPipe]::Request(3, $req, $TimeoutMs + 1000, [ref]$rt)
+        if ($rt -ne 0x8002) {
+            [void](ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes)
+            return $null
+        }
+        return ConvertFrom-Re0Snapshot -Bytes $bytes
+    }
+    $bytes = [Re0Harness.BotPipe]::Request(2, $null, $TimeoutMs, [ref]$rt)
+    ConvertFrom-Re0Snapshot -Bytes $bytes
+}
+
+function Send-Re0Input {
+    <#
+    .SYNOPSIS
+    Sends virtual DirectInput keyboard and/or XInput controller state to \\.\pipe\biorand-re0-bot.
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$Keys,
+        [uint16]$PadButtons = 0,
+        [byte]$LeftTrigger = 0,
+        [byte]$RightTrigger = 0,
+        [int16]$ThumbLX = 0,
+        [int16]$ThumbLY = 0,
+        [int16]$ThumbRX = 0,
+        [int16]$ThumbRY = 0,
+        [int]$TtlFrames = 4,
+        [switch]$UsePad,
+        [switch]$SuppressHuman,
+        [switch]$Clear,
+        [int]$TimeoutMs = 2000
+    )
+    [ushort]$rt = 0
+    if ($Clear) {
+        $bytes = [Re0Harness.BotPipe]::Request(5, $null, $TimeoutMs, [ref]$rt)
+        return ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
+    }
+    $cmd = [byte[]]::new(280)
+    [uint32]$flags = 0
+    if ($Keys -and $Keys.Count -gt 0) { $flags = $flags -bor 1 }
+    if ($UsePad -or $PadButtons -ne 0 -or $LeftTrigger -ne 0 -or $RightTrigger -ne 0 -or
+        $ThumbLX -ne 0 -or $ThumbLY -ne 0 -or $ThumbRX -ne 0 -or $ThumbRY -ne 0) {
+        $flags = $flags -bor 2
+    }
+    if ($SuppressHuman) { $flags = $flags -bor 4 }
+    if ($flags -eq 0) { $flags = 1 }
+
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($flags), 0, $cmd, 0, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$TtlFrames), 0, $cmd, 4, 4)
+    foreach ($k in $Keys) {
+        if ($script:BotDikMap.ContainsKey($k)) {
+            $cmd[8 + $script:BotDikMap[$k]] = 0x80
+        }
+        elseif ($k -match '^0x([0-9A-Fa-f]+)$' -or $k -match '^(\d+)$') {
+            $code = [Convert]::ToInt32($k, $(if ($k.StartsWith('0x', 'OrdinalIgnoreCase')) { 16 } else { 10 }))
+            if ($code -lt 0 -or $code -gt 255) { throw "Invalid DIK code: $k" }
+            $cmd[8 + $code] = 0x80
+        }
+        else {
+            throw "Unknown key name '$k' (use Up/Down/Left/Right/Return/Space/W/A/S/D/Shift/Ctrl/X/C or 0x..)."
+        }
+    }
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($PadButtons), 0, $cmd, 264, 2)
+    $cmd[266] = $LeftTrigger
+    $cmd[267] = $RightTrigger
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($ThumbLX), 0, $cmd, 268, 2)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($ThumbLY), 0, $cmd, 270, 2)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($ThumbRX), 0, $cmd, 272, 2)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($ThumbRY), 0, $cmd, 274, 2)
+
+    $bytes = [Re0Harness.BotPipe]::Request(4, $cmd, $TimeoutMs, [ref]$rt)
+    ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
+}
+
+function Send-Re0DebugAction {
+    <#
+    .SYNOPSIS
+    Queues a test-setup debug action on \\.\pipe\biorand-re0-bot (requires debug.ini bot=1).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet(
+            'WarpRoom', 'Teleport', 'GiveItem', 'SetBagSlot', 'EquipSlot', 'ClearBag',
+            'SetFlag', 'SaveSlot', 'LoadSlot', 'SwitchCharacter', 'SetHp', 'SetInvincible',
+            'SetTeamMode', 'SetSpeedMultiplier'
+        )][string]$Action,
+        [uint32]$Flags = 0,
+        [int]$I0 = 0,
+        [int]$I1 = 0,
+        [int]$I2 = 0,
+        [int]$I3 = 0,
+        [single]$F0 = 0,
+        [single]$F1 = 0,
+        [single]$F2 = 0,
+        [single]$F3 = 0,
+        [int]$TimeoutMs = 2000
+    )
+    $kinds = @{
+        'WarpRoom' = 1; 'Teleport' = 2; 'GiveItem' = 3; 'SetBagSlot' = 4; 'EquipSlot' = 5; 'ClearBag' = 6
+        'SetFlag' = 7; 'SaveSlot' = 8; 'LoadSlot' = 9; 'SwitchCharacter' = 10; 'SetHp' = 11
+        'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14
+    }
+    $act = [byte[]]::new(48)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$kinds[$Action]), 0, $act, 0, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($Flags), 0, $act, 4, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($I0), 0, $act, 8, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($I1), 0, $act, 12, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($I2), 0, $act, 16, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($I3), 0, $act, 20, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($F0), 0, $act, 24, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($F1), 0, $act, 28, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($F2), 0, $act, 32, 4)
+    [Buffer]::BlockCopy([BitConverter]::GetBytes($F3), 0, $act, 36, 4)
+    [ushort]$rt = 0
+    $bytes = [Re0Harness.BotPipe]::Request(6, $act, $TimeoutMs, [ref]$rt)
+    ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
+}
+
 Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
     Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
-    Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug
+    Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction
