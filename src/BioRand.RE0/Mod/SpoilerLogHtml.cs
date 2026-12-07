@@ -54,7 +54,7 @@ public static class SpoilerLogHtml
                 sb.AppendLine("<table><thead><tr><th>Room</th><th class=\"n\">Door</th><th>Vanilla target</th><th>Now leads to</th></tr></thead><tbody>");
                 foreach (var change in doors.Changes)
                 {
-                    sb.AppendLine($"<tr><td>{E(GetRoomLabel(map, change.Room))}</td><td class=\"n\">{change.DoorId}</td><td>{E(GetRoomLabel(map, change.OldTarget))}</td><td>{E(GetRoomLabel(map, change.NewTarget))}</td></tr>");
+                    sb.AppendLine($"<tr><td>{E(GetRoomLabel(map, change.Room))}</td><td class=\"n\">{change.DoorId}</td><td>{E(GetRoomLabel(map, change.OldTarget))}</td><td>{E(GetRoomLabel(map, change.NewTarget))}, entry {change.NewTargetEntry}</td></tr>");
                 }
                 sb.AppendLine("</tbody></table>");
             }
