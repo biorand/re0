@@ -22,8 +22,9 @@ TestResults/
 *.snupkg
 packages/
 
-# Generated randomizer output
+# Generated randomizer output (seeds, spoilers, verify-seed.ps1 reports and screenshots)
 biorand-re0-*.zip
+/out/
 
 # OS
 .DS_Store

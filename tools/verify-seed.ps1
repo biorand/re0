@@ -52,15 +52,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
-if ($GameDir) { $env:RE0_GAME_DIR = $GameDir }
-$GameDir = Get-Re0GameDir
+$GameDir = Get-Re0GameDir -GameDir $GameDir
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..')
 $Seed = (Resolve-Path -LiteralPath $Seed).Path
+if ($Loader) { $Loader = (Resolve-Path -LiteralPath $Loader).Path }
 $seedName = [IO.Path]::GetFileNameWithoutExtension($Seed)
 if (-not $OutDir) { $OutDir = Join-Path (Split-Path $Seed) "verify-$seedName" }
 [void](New-Item -ItemType Directory -Force -Path $OutDir)
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
-$env:RE0_SHOT_DIR = $OutDir
 
 function Write-Step($text) { Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $text" }
 function Get-Warp($room) { "${room}:$(if ($Entries.ContainsKey($room)) { $Entries[$room] } else { 0 })" }
@@ -129,21 +128,24 @@ Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')"
 
 # --- Install ---------------------------------------------------------------------------------------
 
+# Everything the seed puts in the game folder: the zip's top-level entries, and the loader's log.
+$zipTop = & {
+    $z = [IO.Compression.ZipFile]::OpenRead($Seed)
+    try { $z.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } } finally { $z.Dispose() }
+}
+$owned = @(@($zipTop) + 'dinput8.dll', 'biorand', 'biorand.log' | Where-Object { $_ } | Sort-Object -Unique)
+
 if (Get-Re0Process) { throw 'The game is running. Close it first.' }
-$installed = @('dinput8.dll', 'biorand', 'biorand.log') | Where-Object { Test-Path -LiteralPath (Join-Path $GameDir $_) }
+$installed = $owned | Where-Object { Test-Path -LiteralPath (Join-Path $GameDir $_) }
 if ($installed) { throw "The game folder already has $($installed -join ', '). Uninstall that first." }
 
 function Uninstall-Seed {
     if (Get-Re0Process) { Stop-Re0 }
-    foreach ($name in 'dinput8.dll', 'biorand', 'biorand.log') {
+    foreach ($name in $owned) {
         $p = Join-Path $GameDir $name
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
     }
 }
-
-Write-Step "Installing $Seed"
-[IO.Compression.ZipFile]::ExtractToDirectory($Seed, $GameDir)
-if ($Loader) { Copy-Item -LiteralPath $Loader -Destination (Join-Path $GameDir 'dinput8.dll') -Force }
 
 # --- Walk the rooms --------------------------------------------------------------------------------
 
@@ -186,7 +188,17 @@ function Request-Retry($room) {
     $script:pending = [Collections.Generic.Queue[string]]::new([string[]](@($room) + @($pending)))
     Write-Step "  retrying $room in a new launch"
 }
+# The harness functions and boot-new-game.ps1 read these; restored afterwards.
+$savedEnv = @{ RE0_GAME_DIR = $env:RE0_GAME_DIR; RE0_SHOT_DIR = $env:RE0_SHOT_DIR }
+$env:RE0_GAME_DIR = $GameDir
+$env:RE0_SHOT_DIR = $OutDir
+# Everything from the install on is inside try/finally, so the game folder is restored to vanilla
+# on errors and Ctrl-C too.
 try {
+    Write-Step "Installing $Seed"
+    [IO.Compression.ZipFile]::ExtractToDirectory($Seed, $GameDir)
+    if ($Loader) { Copy-Item -LiteralPath $Loader -Destination (Join-Path $GameDir 'dinput8.dll') -Force }
+
     while ($pending.Count -gt 0) {
         $session++
         $first = $pending.Peek()
@@ -254,8 +266,14 @@ try {
 }
 finally {
     if (Get-Re0Process) { Save-Log $session; Stop-Re0 }
-    if (-not $KeepInstalled) { Uninstall-Seed; Write-Step 'Uninstalled the seed' }
-    else { Clear-Re0Debug }
+    try {
+        if (-not $KeepInstalled) { Uninstall-Seed; Write-Step 'Uninstalled the seed' }
+        else { Clear-Re0Debug }
+    }
+    finally {
+        $env:RE0_GAME_DIR = $savedEnv.RE0_GAME_DIR
+        $env:RE0_SHOT_DIR = $savedEnv.RE0_SHOT_DIR
+    }
 }
 
 # A hang or crash is resolved when the room was logged on a retry.
