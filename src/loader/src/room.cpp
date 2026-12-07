@@ -11,16 +11,21 @@
 //    every frame while a room is being played; sub-state +0x08 == 2 is normal play. Debug actions
 //    run here, after the original update, the same way a room script's door opcode would.
 //  * sRoomControl::loadRoom (0x611480), called from 0x60F7EE and 0x610047. Loads a room's arcs.
+//  * Debug only: the scene lookup in the room transition (call at 0x61E576), to check the entry
+//    against the loaded room's entry count before the player is placed.
 
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
+#include "scene_format.h"
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <intrin.h>
 #include <vector>
 
 namespace
@@ -38,6 +43,24 @@ namespace
     constexpr uintptr_t kStageBaseRoomIndex = 0xDB0B70;  // u32 [11]
     constexpr int kStageCount = 11;
     constexpr int kRoomCount = 0x163;
+    // sRoomControl::changeRoom (0x610C60) asserts room <= 0xAE. The slots above it (the dt, ds, dd,
+    // dc and dp stages) are cutscene stages and can't be warped to.
+    constexpr int kWarpRoomCount = 0xAF;
+    // Room transition (sSceneInfo, 0x61E2C0): __thiscall(mgr, room, entry, flags). Its only caller is
+    // changeRoom (0x610C99). It gets the room's scene object with 0x61E0F0 (__thiscall(mgr, room,
+    // flags), ret 8), called at 0x61E576, and then places the players at scene entry `entry`
+    // (0x61ED50), which only checks entry < 16.
+    constexpr uintptr_t kSceneForRoom = 0x61E0F0;
+    constexpr uintptr_t kSceneForRoomCallSite = 0x61E576;
+    constexpr uintptr_t kSceneForRoomReturn = 0x61E57B;
+    // In the transition's frame at that call: the entry argument, relative to the stack pointer
+    // after the function's prologue (sub esp,0x14 and four pushes), is at +0x2C.
+    constexpr size_t kTransitionEntryArg = 0x2C;
+    // Scene object: resolved room (after bgchange) at +0x0C, entry count at +0x9F24 (entries of
+    // 0x48 bytes at +0x9AA4, at most 16), copied from rSceneInfo (+0xA0 count, +0xAC entries).
+    constexpr size_t kSceneRoom = 0x0C;
+    constexpr size_t kSceneEntryCount = 0x9F24;
+    constexpr int kMaxEntries = 16;
 
     // sRoomControl fields.
     constexpr size_t kRoomControlPendingPhase = 0xB8 + 0x18; // requested phase, -1 when none
@@ -71,6 +94,8 @@ namespace
         int warpDelayMs = 1500;
         int warpKey = VK_F9;
         std::vector<std::pair<int, int>> give; // item id, count
+        bool menu = true;
+        int menuKey = VK_F5;
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
     } s_debug;
@@ -123,13 +148,12 @@ namespace
             long v = std::strtol(s, &end, 0);
             return *end == '\0' && v >= 0 && v < kRoomCount ? static_cast<int>(v) : -1;
         }
-        if (std::strlen(s) != 4)
+        if (std::strlen(s) != 4 || !std::isxdigit(static_cast<unsigned char>(s[2])) ||
+            !std::isxdigit(static_cast<unsigned char>(s[3])))
             return -1;
         auto bases = reinterpret_cast<const uint32_t*>(kStageBaseRoomIndex);
         auto codes = reinterpret_cast<const char* const*>(kStageCodes);
         long hex = std::strtol(s + 2, &end, 16);
-        if (*end != '\0' || hex < 0)
-            return -1;
         for (int st = 0; st < kStageCount; st++)
         {
             if (_strnicmp(codes[st], s, 2) != 0)
@@ -156,8 +180,10 @@ namespace
         if (colon != nullptr)
         {
             char* end;
+            if (colon[1] < '0' || colon[1] > '9')
+                return false;
             long entry = std::strtol(colon + 1, &end, 0);
-            if (*end != '\0' || colon[1] == '\0' || entry < 0 || entry >= 16)
+            if (*end != '\0' || entry < 0 || entry >= 16)
                 return false;
             warp.entry = static_cast<int>(entry);
         }
@@ -178,14 +204,14 @@ namespace
         Warp warp;
         if (_stricmp(key, "warp") == 0)
         {
-            if (ParseWarp(value, warp))
+            if (!ParseWarp(value, warp))
+                biorand::Log("debug: bad warp '%s' (expected <room>:<entry>, e.g. tr05:0)", value);
+            else if (const char* problem = biorand::WarpRoomProblem(warp.room))
+                biorand::Log("debug: bad warp '%s' (%s)", value, problem);
+            else
             {
                 s_debug.warpSet = true;
                 s_debug.warp = warp;
-            }
-            else
-            {
-                biorand::Log("debug: bad warp '%s' (expected <room>:<entry>, e.g. tr05:0)", value);
             }
         }
         else if (_stricmp(key, "warp_list") == 0)
@@ -194,10 +220,13 @@ namespace
             for (char* tok = strtok_s(value, ",", &next); tok != nullptr; tok = strtok_s(nullptr, ",", &next))
             {
                 Trim(tok);
-                if (ParseWarp(tok, warp))
-                    s_debug.warpList.push_back(warp);
-                else
+                const char* problem = nullptr;
+                if (!ParseWarp(tok, warp))
                     biorand::Log("debug: bad warp_list entry '%s'", tok);
+                else if ((problem = biorand::WarpRoomProblem(warp.room)) != nullptr)
+                    biorand::Log("debug: bad warp_list entry '%s' (%s)", tok, problem);
+                else
+                    s_debug.warpList.push_back(warp);
             }
         }
         else if (_stricmp(key, "warp_delay_ms") == 0)
@@ -208,6 +237,15 @@ namespace
         {
             // Virtual-key code, e.g. 0x78 (F9).
             s_debug.warpKey = static_cast<int>(std::strtol(value, nullptr, 0));
+        }
+        else if (_stricmp(key, "menu") == 0)
+        {
+            s_debug.menu = std::atoi(value) != 0;
+        }
+        else if (_stricmp(key, "menu_key") == 0)
+        {
+            // Virtual-key code, e.g. 0x74 (F5).
+            s_debug.menuKey = static_cast<int>(std::strtol(value, nullptr, 0));
         }
         else if (_stricmp(key, "spawn_log") == 0)
         {
@@ -298,22 +336,9 @@ namespace
             biorand::Log("debug: spawn log %d ms after each room is playable", s_debug.spawnLogDelayMs);
     }
 
-    // Asks for a room change the way a room script's door opcode (0x579010) does.
     bool RequestWarp(const Warp& warp)
     {
-        void* roomControl = Read<void*>(kRoomControl);
-        void* doorLoad = Read<void*>(kDoorLoad);
-        char code[16];
-        RoomCode(warp.room, code);
-        if (roomControl == nullptr || doorLoad == nullptr)
-        {
-            biorand::Log("debug: warp to %s:%d skipped (no sRoomControl/sDoorLoad)", code, warp.entry);
-            return false;
-        }
-        biorand::Log("debug: warp to %s:%d", code, warp.entry);
-        // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
-        reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, warp.room, warp.entry, 0, 0);
-        return true;
+        return biorand::RequestRoomWarp(warp.room, warp.entry);
     }
 
     void GiveItems()
@@ -393,6 +418,9 @@ namespace
             biorand::LogRoomSpawns(room);
         }
 
+        if (s_debug.menu && biorand::DebugMenuOnPlayable())
+            return;
+
         if (!s_firstRoomDone && now - s_playingSince >= static_cast<ULONGLONG>(s_debug.warpDelayMs))
         {
             s_firstRoomDone = true;
@@ -422,6 +450,43 @@ namespace
         return result;
     }
 
+    using SceneForRoomFn = uintptr_t(__thiscall*)(void* self, int room, unsigned flags);
+
+    // Debug only. Runs inside the room transition right after the target scene is loaded, before
+    // the players are placed. An entry the scene doesn't have ends the game in a bounds check
+    // ("array index out of range"), so use entry 0 instead.
+    // No C++ objects here, so SEH can guard the raw reads: a bad read must not end the transition.
+    void CheckSceneEntry(uintptr_t scene, int* entry)
+    {
+        __try
+        {
+            int count = *reinterpret_cast<int*>(scene + kSceneEntryCount);
+            if (count > 0 && count <= kMaxEntries && (*entry < 0 || *entry >= count))
+            {
+                char code[16];
+                RoomCode(*reinterpret_cast<int*>(scene + kSceneRoom), code);
+                biorand::Log("debug: entry %d out of range for %s (%d entries in the loaded scene); using entry 0",
+                             *entry, code, count);
+                *entry = 0;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            biorand::Log("error: entry check in the room transition faulted; entry left as is");
+        }
+    }
+
+    uintptr_t __fastcall Hook_SceneForRoom(void* self, void* /*edx*/, int room, unsigned flags)
+    {
+        uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneForRoom)(self, room, flags);
+        auto ret = static_cast<uintptr_t*>(_AddressOfReturnAddress());
+        if (scene == 0 || *ret != kSceneForRoomReturn)
+            return scene;
+        // Our return address, then the two stack arguments; above them is the caller's frame.
+        CheckSceneEntry(scene, reinterpret_cast<int*>(reinterpret_cast<uint8_t*>(ret) + 4 + 8 + kTransitionEntryArg));
+        return scene;
+    }
+
     uintptr_t __fastcall Hook_LoadRoom(void* self, void* /*edx*/, int room)
     {
         uintptr_t result = reinterpret_cast<LoadRoomFn>(kLoadRoom)(self, room);
@@ -444,7 +509,7 @@ namespace
         std::memcpy(&rel, p + 1, sizeof(rel));
         if (p[0] != 0xE8 || site + 5 + rel != expected)
         {
-            biorand::Log("error: unexpected code at 0x%08X; room hook not installed", static_cast<unsigned>(site));
+            biorand::Log("error: unexpected code at 0x%08X; hook not installed", static_cast<unsigned>(site));
             return false;
         }
         uint8_t code[5] = {0xE8};
@@ -456,9 +521,131 @@ namespace
 
 namespace biorand
 {
-    void FormatRoomCode(int index, char (&out)[16])
+    bool DebugEnabled()
     {
-        RoomCode(index, out);
+        return s_debug.enabled;
+    }
+
+    void FormatRoomCode(int room, char (&out)[16])
+    {
+        RoomCode(room, out);
+    }
+
+    int StageCount()
+    {
+        return kStageCount;
+    }
+
+    const char* StageCode(int stage)
+    {
+        return stage >= 0 && stage < kStageCount ? reinterpret_cast<const char* const*>(kStageCodes)[stage] : "";
+    }
+
+    void StageRooms(int stage, int& first, int& end)
+    {
+        auto bases = reinterpret_cast<const uint32_t*>(kStageBaseRoomIndex);
+        first = static_cast<int>(bases[stage]);
+        end = stage + 1 < kStageCount ? static_cast<int>(bases[stage + 1]) : kRoomCount;
+    }
+
+    int CurrentRoom()
+    {
+        auto roomControl = Read<uint8_t*>(kRoomControl);
+        return roomControl != nullptr ? *reinterpret_cast<int*>(roomControl + kRoomControlRoom) : -1;
+    }
+
+    int SceneEntryCount(int room)
+    {
+        char code[16];
+        RoomCode(room, code);
+        if (code[0] == '#')
+            return -1;
+        // The overlay folder first, as the game's own file lookup does.
+        const wchar_t* dirs[] = {L"biorand", L"nativePC"};
+        for (const wchar_t* dir : dirs)
+        {
+            wchar_t path[MAX_PATH * 2];
+            if (!FormatPath(path, L"%s\\%s\\scene\\%hs.bscn", GameDir(), dir, code))
+                return -1;
+            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE)
+                continue;
+            LARGE_INTEGER size{};
+            std::vector<uint8_t> data;
+            if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024)
+            {
+                data.resize(static_cast<size_t>(size.QuadPart));
+                DWORD read = 0;
+                if (!ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size())
+                    data.clear();
+            }
+            CloseHandle(f);
+            return scene::EntryCount(data.data(), data.size());
+        }
+        return -1;
+    }
+
+    const char* WarpRoomProblem(int room)
+    {
+        if (room < 0 || room >= kWarpRoomCount)
+            return "not a gameplay room: only room ids below 175 can be loaded";
+        char code[16];
+        RoomCode(room, code);
+        // The overlay folder first, as the game's own file lookup does.
+        const wchar_t* dirs[] = {L"biorand", L"nativePC"};
+        for (const wchar_t* dir : dirs)
+        {
+            wchar_t path[MAX_PATH * 2];
+            if (!FormatPath(path, L"%s\\%s\\arc\\scene\\%hs.arc", GameDir(), dir, code))
+                break;
+            DWORD attr = GetFileAttributesW(path);
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+                return nullptr;
+        }
+        return "no scene archive (arc\\scene\\<room>.arc)";
+    }
+
+    bool CanRequestWarp()
+    {
+        auto roomControl = Read<uint8_t*>(kRoomControl);
+        return roomControl != nullptr && Read<void*>(kDoorLoad) != nullptr &&
+               *reinterpret_cast<int*>(roomControl + kRoomControlPendingPhase) == -1;
+    }
+
+    // Asks for a room change the way a room script's door opcode (0x579010) does. The entry is
+    // checked against the room's .bscn first: an entry the room doesn't have would end the game.
+    bool RequestRoomWarp(int room, int entry)
+    {
+        void* roomControl = Read<void*>(kRoomControl);
+        void* doorLoad = Read<void*>(kDoorLoad);
+        char code[16];
+        RoomCode(room, code);
+        if (roomControl == nullptr || doorLoad == nullptr)
+        {
+            Log("debug: warp to %s:%d skipped (no sRoomControl/sDoorLoad)", code, entry);
+            return false;
+        }
+        // The room change asserts on these, and loading a room without its scene archive fails.
+        if (const char* problem = WarpRoomProblem(room))
+        {
+            Log("debug: warp to %s:%d skipped (%s)", code, entry, problem);
+            return false;
+        }
+        int count = SceneEntryCount(room);
+        if (count < 0)
+        {
+            Log("debug: entry count of %s unknown (scene\\%s.bscn not readable)", code, code);
+        }
+        else if (entry < 0 || entry >= count)
+        {
+            Log("debug: entry %d out of range for %s (%d entries in scene\\%s.bscn); using entry 0", entry, code,
+                count, code);
+            entry = 0;
+        }
+        Log("debug: warp to %s:%d", code, entry);
+        // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
+        reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, room, entry, 0, 0);
+        return true;
     }
 
     void InstallRoomHooks()
@@ -477,5 +664,15 @@ namespace biorand
         void* hook = reinterpret_cast<void*>(&Hook_RoomPhaseMainUpdate);
         bool ok = WriteMemory(slot, &hook, sizeof(hook));
         Log("hook cRoomPhaseMain::update: %s", ok ? "ok" : "failed");
+
+        if (s_debug.enabled)
+        {
+            if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
+                Log("debug: entry check in the room transition: ok");
+            if (s_debug.menu)
+                InstallDebugMenu(s_debug.menuKey);
+            else
+                Log("debug: menu off (menu=0)");
+        }
     }
 }

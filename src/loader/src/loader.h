@@ -44,8 +44,34 @@ namespace biorand
     // Room logging and the debug.ini options (room.cpp). Needs decrypted game code.
     void InstallRoomHooks();
 
-    // "tr05" for room index 5, "#<index>" if out of range (room.cpp).
-    void FormatRoomCode(int index, char (&out)[16]);
+    // True when debug.ini was found (room.cpp).
+    bool DebugEnabled();
+    // Room code ("tr05") for a room index; "#<index>" if out of range.
+    void FormatRoomCode(int room, char (&out)[16]);
+    int StageCount();
+    const char* StageCode(int stage);
+    // Room indices [first, end) of a stage.
+    void StageRooms(int stage, int& first, int& end);
+    // Room being played (after bgchange), or -1.
+    int CurrentRoom();
+    // Number of entry points in a room's .bscn (biorand\ overlay first, then nativePC\), or -1.
+    int SceneEntryCount(int room);
+    // Why a room can't be warped to (a cutscene slot, id >= 175, or no arc\scene\<room>.arc in the
+    // biorand\ overlay or nativePC\), or nullptr if it can.
+    const char* WarpRoomProblem(int room);
+    // A room is loaded and no phase change is pending.
+    bool CanRequestWarp();
+    // Changes room like a door with no animation. A room WarpRoomProblem rejects is skipped (returns
+    // false); an entry the room doesn't have is replaced with entry 0. Both are logged. Game thread only.
+    bool RequestRoomWarp(int room, int entry);
+
+    // Debug menu (debugmenu.cpp), only with debug.ini.
+    void InstallDebugMenu(int menuKey);
+    // Runs on the game thread each frame while a room is playable. Returns true if it asked for a
+    // phase change (warp, save).
+    bool DebugMenuOnPlayable();
+    // Called by the DirectInput8Create proxy with the new IDirectInput8 object.
+    void OnDirectInputCreated(void* directInput);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.
