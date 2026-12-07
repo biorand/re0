@@ -42,6 +42,25 @@ public sealed class GenerateCommandTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_tempDirectory, "out", "biorand-re0-35825-log.html")));
     }
 
+    [GameDataFact]
+    public void Generate_SpoilerJson_IsWrittenOnlyWhenAsked()
+    {
+        var gameDirectory = GameData.RequiredDirectory;
+        var plain = Path.Combine(_tempDirectory, "plain", "biorand-re0-35825.zip");
+        var withJson = Path.Combine(_tempDirectory, "json", "biorand-re0-35825.zip");
+
+        Assert.Equal(0, CliProgram.CreateApp().Run(["generate", "--seed", "35825", "-i", gameDirectory, "-o", plain]));
+        Assert.Equal(0, CliProgram.CreateApp().Run(["generate", "--seed", "35825", "-i", gameDirectory, "-o", withJson, "--spoiler-json"]));
+
+        Assert.False(File.Exists(Path.Combine(_tempDirectory, "plain", "biorand-re0-35825-spoiler.json")));
+        var jsonPath = Path.Combine(_tempDirectory, "json", "biorand-re0-35825-spoiler.json");
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(jsonPath))!;
+        Assert.Equal(35825, (int)json["seed"]!);
+        Assert.NotEmpty(json["items"]!.AsArray());
+        // The option does not change the mod.
+        Assert.Equal(File.ReadAllBytes(plain), File.ReadAllBytes(withJson));
+    }
+
     [Fact]
     public void Generate_FailsWithoutGameFiles()
     {
