@@ -564,6 +564,7 @@ function Stop-Re0 {
     #>
     [CmdletBinding()]
     param([int]$TimeoutSec = 15)
+    Disconnect-Re0Bot
     $p = Get-Re0Process
     if (-not $p) { return }
     [void]$p.CloseMainWindow()
@@ -581,7 +582,7 @@ if (-not ('Re0Harness.BotPipe' -as [type])) {
 using System;
 using System.IO;
 using System.IO.Pipes;
-using System.Text;
+using System.Threading;
 
 namespace Re0Harness
 {
@@ -593,34 +594,113 @@ namespace Re0Harness
         public const int SnapshotSize = 3564;
         public const int AckSize = 80;
 
-        public static byte[] Request(ushort msgType, byte[] payload, int timeoutMs, out ushort replyType)
+        private static readonly object _sync = new object();
+        private static NamedPipeClientStream _session;
+        private static uint _seq = 1;
+
+        public static bool IsConnected
         {
+            get
+            {
+                lock (_sync)
+                    return _session != null && _session.IsConnected;
+            }
+        }
+
+        public static void Connect(int timeoutMs)
+        {
+            lock (_sync)
+            {
+                if (_session != null)
+                {
+                    if (_session.IsConnected)
+                        return;
+                    _session.Dispose();
+                    _session = null;
+                }
+                var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut);
+                try
+                {
+                    pipe.Connect(timeoutMs);
+                    _session = pipe;
+                }
+                catch
+                {
+                    pipe.Dispose();
+                    throw;
+                }
+            }
+        }
+
+        public static void Disconnect()
+        {
+            lock (_sync)
+            {
+                if (_session != null)
+                {
+                    _session.Dispose();
+                    _session = null;
+                }
+            }
+        }
+
+        public static byte[] Request(ushort msgType, byte[] payload, int timeoutMs, out ushort replyType, int holdMs)
+        {
+            lock (_sync)
+            {
+                if (_session != null && _session.IsConnected)
+                {
+                    try
+                    {
+                        byte[] reply = Exchange(_session, msgType, payload, out replyType);
+                        if (holdMs > 0)
+                            Thread.Sleep(holdMs);
+                        return reply;
+                    }
+                    catch
+                    {
+                        _session.Dispose();
+                        _session = null;
+                        throw;
+                    }
+                }
+            }
+
             using (var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut))
             {
                 pipe.Connect(timeoutMs);
-                uint payloadLen = payload == null ? 0u : (uint)payload.Length;
-                var hdr = new byte[16];
-                Buffer.BlockCopy(BitConverter.GetBytes(Magic), 0, hdr, 0, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(Version), 0, hdr, 4, 2);
-                Buffer.BlockCopy(BitConverter.GetBytes(msgType), 0, hdr, 6, 2);
-                Buffer.BlockCopy(BitConverter.GetBytes((uint)1), 0, hdr, 8, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(payloadLen), 0, hdr, 12, 4);
-                pipe.Write(hdr, 0, hdr.Length);
-                if (payloadLen > 0)
-                    pipe.Write(payload, 0, payload.Length);
-                pipe.Flush();
-
-                var rh = ReadExact(pipe, 16);
-                uint rMagic = BitConverter.ToUInt32(rh, 0);
-                ushort rVer = BitConverter.ToUInt16(rh, 4);
-                replyType = BitConverter.ToUInt16(rh, 6);
-                uint rSize = BitConverter.ToUInt32(rh, 12);
-                if (rMagic != Magic || rVer != Version)
-                    throw new InvalidDataException("Invalid bot reply header.");
-                if (rSize > 1048576)
-                    throw new InvalidDataException("Bot reply payload too large.");
-                return rSize > 0 ? ReadExact(pipe, (int)rSize) : new byte[0];
+                byte[] reply = Exchange(pipe, msgType, payload, out replyType);
+                if (holdMs > 0)
+                    Thread.Sleep(holdMs);
+                return reply;
             }
+        }
+
+        private static byte[] Exchange(NamedPipeClientStream pipe, ushort msgType, byte[] payload, out ushort replyType)
+        {
+            uint payloadLen = payload == null ? 0u : (uint)payload.Length;
+            uint seq = _seq++;
+            var hdr = new byte[16];
+            Buffer.BlockCopy(BitConverter.GetBytes(Magic), 0, hdr, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(Version), 0, hdr, 4, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(msgType), 0, hdr, 6, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(seq), 0, hdr, 8, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(payloadLen), 0, hdr, 12, 4);
+            pipe.Write(hdr, 0, hdr.Length);
+            if (payloadLen > 0)
+                pipe.Write(payload, 0, payload.Length);
+            pipe.Flush();
+
+            var rh = ReadExact(pipe, 16);
+            uint rMagic = BitConverter.ToUInt32(rh, 0);
+            ushort rVer = BitConverter.ToUInt16(rh, 4);
+            replyType = BitConverter.ToUInt16(rh, 6);
+            uint rSize = BitConverter.ToUInt32(rh, 12);
+            if (rMagic != Magic || rVer != Version)
+                throw new InvalidDataException("Invalid bot reply header.");
+            if (rSize > 1048576)
+                throw new InvalidDataException("Bot reply payload too large.");
+            return rSize > 0 ? ReadExact(pipe, (int)rSize) : new byte[0];
         }
 
         private static byte[] ReadExact(Stream stream, int count)
@@ -639,6 +719,29 @@ namespace Re0Harness
     }
 }
 '@
+}
+
+function Connect-Re0Bot {
+    <#
+    .SYNOPSIS
+    Opens a persistent session to \\.\pipe\biorand-re0-bot reused by Get-Re0Snapshot, Send-Re0Input, and Send-Re0DebugAction.
+    .DESCRIPTION
+    Because the loader clears injected bot input on pipe disconnect as an anti-stick safeguard,
+    keep a session open with Connect-Re0Bot (or pass Send-Re0Input -HoldMs) when holding inputs across frames.
+    #>
+    [CmdletBinding()]
+    param([int]$TimeoutMs = 5000)
+    [Re0Harness.BotPipe]::Connect($TimeoutMs)
+}
+
+function Disconnect-Re0Bot {
+    <#
+    .SYNOPSIS
+    Closes the persistent \\.\pipe\biorand-re0-bot session (which clears any active injected input on the server).
+    #>
+    [CmdletBinding()]
+    param()
+    [Re0Harness.BotPipe]::Disconnect()
 }
 
 $script:BotDikMap = @{
@@ -848,14 +951,14 @@ function Get-Re0Snapshot {
         $req = [byte[]]::new(8)
         [Buffer]::BlockCopy([BitConverter]::GetBytes($AfterFrame), 0, $req, 0, 4)
         [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$TimeoutMs), 0, $req, 4, 4)
-        $bytes = [Re0Harness.BotPipe]::Request(3, $req, $TimeoutMs + 1000, [ref]$rt)
+        $bytes = [Re0Harness.BotPipe]::Request(3, $req, $TimeoutMs + 1000, [ref]$rt, 0)
         if ($rt -ne 0x8002) {
             [void](ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes)
             return $null
         }
         return ConvertFrom-Re0Snapshot -Bytes $bytes
     }
-    $bytes = [Re0Harness.BotPipe]::Request(2, $null, $TimeoutMs, [ref]$rt)
+    $bytes = [Re0Harness.BotPipe]::Request(2, $null, $TimeoutMs, [ref]$rt, 0)
     ConvertFrom-Re0Snapshot -Bytes $bytes
 }
 
@@ -863,6 +966,10 @@ function Send-Re0Input {
     <#
     .SYNOPSIS
     Sends virtual DirectInput keyboard and/or XInput controller state to \\.\pipe\biorand-re0-bot.
+    .DESCRIPTION
+    Because the server clears injected inputs immediately on pipe disconnect as an anti-stick guarantee,
+    call Connect-Re0Bot first for a persistent session or pass -HoldMs to keep the pipe open for that duration.
+    Keyboard input (-Keys) is the primary recommended path; virtual XInput pad 0 also attaches when BotInput Pad flags are sent.
     #>
     [CmdletBinding()]
     param(
@@ -875,6 +982,7 @@ function Send-Re0Input {
         [int16]$ThumbRX = 0,
         [int16]$ThumbRY = 0,
         [int]$TtlFrames = 4,
+        [int]$HoldMs = 0,
         [switch]$UsePad,
         [switch]$SuppressHuman,
         [switch]$Clear,
@@ -882,8 +990,14 @@ function Send-Re0Input {
     )
     [ushort]$rt = 0
     if ($Clear) {
-        $bytes = [Re0Harness.BotPipe]::Request(5, $null, $TimeoutMs, [ref]$rt)
+        $bytes = [Re0Harness.BotPipe]::Request(5, $null, $TimeoutMs, [ref]$rt, 0)
         return ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
+    }
+    if ($HoldMs -le 0 -and -not [Re0Harness.BotPipe]::IsConnected) {
+        Write-Warning 'No persistent bot session is open (call Connect-Re0Bot first or pass -HoldMs): input will clear immediately when this transient pipe connection closes.'
+    }
+    if ($HoldMs -gt 0 -and -not $PSBoundParameters.ContainsKey('TtlFrames')) {
+        $TtlFrames = [Math]::Min(300, [Math]::Max(4, [int][Math]::Ceiling($HoldMs * 60.0 / 1000.0) + 4))
     }
     $cmd = [byte[]]::new(280)
     [uint32]$flags = 0
@@ -918,7 +1032,7 @@ function Send-Re0Input {
     [Buffer]::BlockCopy([BitConverter]::GetBytes($ThumbRX), 0, $cmd, 272, 2)
     [Buffer]::BlockCopy([BitConverter]::GetBytes($ThumbRY), 0, $cmd, 274, 2)
 
-    $bytes = [Re0Harness.BotPipe]::Request(4, $cmd, $TimeoutMs, [ref]$rt)
+    $bytes = [Re0Harness.BotPipe]::Request(4, $cmd, $TimeoutMs, [ref]$rt, $HoldMs)
     ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
 }
 
@@ -926,6 +1040,9 @@ function Send-Re0DebugAction {
     <#
     .SYNOPSIS
     Queues a test-setup debug action on \\.\pipe\biorand-re0-bot (requires debug.ini bot=1).
+    .DESCRIPTION
+    Note: Teleport writes raw world coordinates (F0=X, F1=Y, F2=Z) with no floor/collision snapping;
+    callers must supply a valid walkable floor position so the unit does not fall below room geometry.
     #>
     [CmdletBinding()]
     param(
@@ -962,11 +1079,12 @@ function Send-Re0DebugAction {
     [Buffer]::BlockCopy([BitConverter]::GetBytes($F2), 0, $act, 32, 4)
     [Buffer]::BlockCopy([BitConverter]::GetBytes($F3), 0, $act, 36, 4)
     [ushort]$rt = 0
-    $bytes = [Re0Harness.BotPipe]::Request(6, $act, $TimeoutMs, [ref]$rt)
+    $bytes = [Re0Harness.BotPipe]::Request(6, $act, $TimeoutMs, [ref]$rt, 0)
     ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
 }
 
 Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
     Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
-    Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction
+    Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Connect-Re0Bot, Disconnect-Re0Bot,
+    Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction

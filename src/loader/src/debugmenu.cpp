@@ -144,6 +144,7 @@ namespace
     bool s_invincible;
     bool s_clearInvincible;
     bool s_inputHooksEnabled;
+    bool s_botXInputHooksInstalled;
     bool s_invincibilityHooksInstalled;
     char s_status[96] = "";
 
@@ -967,6 +968,8 @@ namespace
     using GetDeviceDataFn = HRESULT(STDMETHODCALLTYPE*)(void* self, DWORD objectSize, void* data, DWORD* count,
                                                         DWORD flags);
     using XInputGetStateFn = DWORD(WINAPI*)(DWORD user, XINPUT_STATE* state);
+    using XInputSetStateFn = DWORD(WINAPI*)(DWORD user, XINPUT_VIBRATION* vibration);
+    using XInputGetCapabilitiesFn = DWORD(WINAPI*)(DWORD user, DWORD flags, XINPUT_CAPABILITIES* capabilities);
 
     // IDirectInput8 / IDirectInputDevice8 vtable indices.
     constexpr int kCreateDeviceIndex = 3;
@@ -974,8 +977,10 @@ namespace
     constexpr int kGetDeviceStateIndex = 9;
     constexpr int kGetDeviceDataIndex = 10;
     constexpr int kPollIndex = 25;
-    // The game imports xinput1_3.dll by ordinal; XInputGetState is ordinal 2.
+    // The game imports xinput1_3.dll by ordinal; GetState=2, SetState=3, GetCapabilities=4.
     constexpr WORD kXInputGetStateOrdinal = 2;
+    constexpr WORD kXInputSetStateOrdinal = 3;
+    constexpr WORD kXInputGetCapabilitiesOrdinal = 4;
 
     struct VtableHooks
     {
@@ -985,6 +990,8 @@ namespace
     VtableHooks s_vtables[8];
     int s_vtableCount;
     XInputGetStateFn s_realXInputGetState;
+    XInputSetStateFn s_realXInputSetState;
+    XInputGetCapabilitiesFn s_realXInputGetCapabilities;
 
     void* RealFor(void* self, int which)
     {
@@ -1116,6 +1123,25 @@ namespace
         }
         return result;
     }
+
+    DWORD WINAPI Hook_XInputSetState(DWORD user, XINPUT_VIBRATION* vibration)
+    {
+        DWORD result =
+            s_realXInputSetState != nullptr ? s_realXInputSetState(user, vibration) : ERROR_DEVICE_NOT_CONNECTED;
+        if (result != ERROR_SUCCESS && biorand::BotEnabled() && biorand::BotHasVirtualPad(user))
+            return ERROR_SUCCESS;
+        return result;
+    }
+
+    DWORD WINAPI Hook_XInputGetCapabilities(DWORD user, DWORD flags, XINPUT_CAPABILITIES* capabilities)
+    {
+        DWORD result = s_realXInputGetCapabilities != nullptr
+                           ? s_realXInputGetCapabilities(user, flags, capabilities)
+                           : ERROR_DEVICE_NOT_CONNECTED;
+        if (capabilities != nullptr && biorand::BotEnabled())
+            biorand::BotApplyXInputGetCapabilities(user, flags, capabilities, result);
+        return result;
+    }
 }
 
 namespace biorand
@@ -1130,6 +1156,23 @@ namespace biorand
             GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputGetState", reinterpret_cast<void*>(&Hook_XInputGetState),
             kXInputGetStateOrdinal));
         Log("input hooks: XInputGetState: %s", s_realXInputGetState != nullptr ? "ok" : "not imported");
+    }
+
+    void EnsureBotXInputHooksInstalled()
+    {
+        EnsureLock();
+        if (s_botXInputHooksInstalled || !BotEnabled())
+            return;
+        s_botXInputHooksInstalled = true;
+        s_realXInputGetCapabilities = reinterpret_cast<XInputGetCapabilitiesFn>(
+            HookImport(GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputGetCapabilities",
+                       reinterpret_cast<void*>(&Hook_XInputGetCapabilities), kXInputGetCapabilitiesOrdinal));
+        s_realXInputSetState = reinterpret_cast<XInputSetStateFn>(
+            HookImport(GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputSetState",
+                       reinterpret_cast<void*>(&Hook_XInputSetState), kXInputSetStateOrdinal));
+        Log("bot: hook XInputGetCapabilities: %s; XInputSetState: %s",
+            s_realXInputGetCapabilities != nullptr ? "ok" : "not imported",
+            s_realXInputSetState != nullptr ? "ok" : "not imported");
     }
 
     void EnsureInvincibilityHooksInstalled()

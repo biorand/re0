@@ -12,6 +12,7 @@
 #include "log.h"
 
 #include <windows.h>
+#include <sddl.h>
 #include <Xinput.h>
 
 #include <cmath>
@@ -38,9 +39,14 @@ namespace
     constexpr size_t kMainPaused = 0x64;         // u8
     constexpr size_t kMainGlobalSpeed = 0x74;    // f32 multiplied into mDeltaTime (0x75A1DB)
 
+    constexpr uintptr_t kPadManager = 0xE2D7C8;  // sPad*
+    constexpr size_t kPadSlot0DeviceType = 0x43; // u8: 0=none, 2=DI, 4=XInput
+    constexpr size_t kPadSlot0LastHotplugMs = 0xB8C; // i32 throttle timer in 0x753EF0
+
     constexpr uintptr_t kArea = 0xE2D8C0;        // sArea*
-    constexpr size_t kAreaCount = 0x3824;        // u32
-    constexpr size_t kAreaArray = 0x382C;        // void**
+    constexpr size_t kAreaCount = 0x3824;        // u32 active stack depth (0..8)
+    constexpr size_t kAreaArray = 0x382C;        // cArea* mAreas[8] inline pointers (not void**)
+    constexpr size_t kAreaMaxStack = 8;
     constexpr size_t kAreaChangeAreaSlot = 0x28 / sizeof(void*);
     constexpr uintptr_t kAreaGameStartDti = 0xDCBFE4; // aInGameStart DTI
 
@@ -235,6 +241,7 @@ namespace
     // Input injection state.
     InputCommand s_input;
     uint32_t s_inputTtlRemaining;
+    bool s_virtualPadActive;
     uint8_t s_prevKeys[256];
     DWORD s_diSequence = 1;
     XINPUT_GAMEPAD s_prevGamepad;
@@ -299,35 +306,41 @@ namespace
         if (sArea == nullptr)
             return GameArea::Unknown;
         uint32_t count = ReadField<uint32_t>(sArea, kAreaCount);
-        auto areas = ReadField<const void* const*>(sArea, kAreaArray);
-        if (count == 0 || areas == nullptr || areas[0] == nullptr)
+        if (count == 0 || count > kAreaMaxStack)
             return GameArea::Unknown;
-        uintptr_t vt = ReadField<uintptr_t>(areas[0], 0);
-        switch (vt)
+        for (int i = static_cast<int>(count) - 1; i >= 0; i--)
         {
-        case kAreaVtStartup:
-            return GameArea::Startup;
-        case kAreaVtLogo:
-            return GameArea::Logo;
-        case kAreaVtTitle:
-            return GameArea::Title;
-        case kAreaVtInGameStart:
-            return GameArea::InGameStart;
-        case kAreaVtGame:
-            return GameArea::Game;
-        case kAreaVtResult:
-            return GameArea::Result;
-        case kAreaVtCredit:
-            return GameArea::Credit;
-        case kAreaVtStaffRoll:
-            return GameArea::StaffRoll;
-        case kAreaVtLeechStartup:
-            return GameArea::LeechHunterStartup;
-        case kAreaVtLeechTitle:
-            return GameArea::LeechHunterTitle;
-        default:
-            return GameArea::Unknown;
+            const void* area = ReadField<const void*>(sArea, kAreaArray + static_cast<size_t>(i) * sizeof(void*));
+            if (area == nullptr)
+                continue;
+            uintptr_t vt = ReadField<uintptr_t>(area, 0);
+            switch (vt)
+            {
+            case kAreaVtStartup:
+                return GameArea::Startup;
+            case kAreaVtLogo:
+                return GameArea::Logo;
+            case kAreaVtTitle:
+                return GameArea::Title;
+            case kAreaVtInGameStart:
+                return GameArea::InGameStart;
+            case kAreaVtGame:
+                return GameArea::Game;
+            case kAreaVtResult:
+                return GameArea::Result;
+            case kAreaVtCredit:
+                return GameArea::Credit;
+            case kAreaVtStaffRoll:
+                return GameArea::StaffRoll;
+            case kAreaVtLeechStartup:
+                return GameArea::LeechHunterStartup;
+            case kAreaVtLeechTitle:
+                return GameArea::LeechHunterTitle;
+            default:
+                break;
+            }
         }
+        return GameArea::Unknown;
     }
 
     float QuatToYaw(const uint8_t* unit)
@@ -1007,6 +1020,26 @@ namespace
         }
     }
 
+    void NudgePadHotplugSeh()
+    {
+        __try
+        {
+            auto sPad = SafeReadPtr<uint8_t*>(kPadManager);
+            if (sPad != nullptr && ReadField<uint8_t>(sPad, kPadSlot0DeviceType) == 0)
+            {
+                // sPad::attachSlot (0x753EF0) throttles probes for 1000 ms using mTimer - lastHotplugMs.
+                // Match sPad::init (0x7500A5) with -1024 so the next poll probes virtual controller 0 at once.
+                WriteField<int32_t>(sPad, kPadSlot0LastHotplugMs, -1024);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+    }
+
+    // Intentionally callable off the game thread (on pipe client connect/disconnect) because the
+    // unfocused main loop (0x755D94) skips frames while sApp+0x20 == 0, preventing BotOnLateFrame
+    // from running until sApp+0x20 is set. Keep this the only off-thread write to game memory.
     void UpdateAppBackgroundKeepAlive(bool enable)
     {
         EnterCriticalSection(&s_lock);
@@ -1432,11 +1465,15 @@ namespace
 
             EnterCriticalSection(&s_lock);
             if ((cmd.flags & kInputClear) != 0)
+            {
                 ClearInputLocked();
+            }
             else
             {
                 s_input = cmd;
                 s_inputTtlRemaining = ttl;
+                if ((cmd.flags & kInputPad) != 0)
+                    s_virtualPadActive = true;
             }
             uint32_t frame = s_frameNumber;
             LeaveCriticalSection(&s_lock);
@@ -1482,26 +1519,95 @@ namespace
         }
     }
 
+    bool CreateCurrentUserSecurityDescriptor(PSECURITY_DESCRIPTOR* outSd)
+    {
+        *outSd = nullptr;
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        {
+            biorand::Log("bot: OpenProcessToken failed (%u)", static_cast<unsigned>(GetLastError()));
+            return false;
+        }
+
+        DWORD len = 0;
+        GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+        if (len == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        {
+            biorand::Log("bot: GetTokenInformation size failed (%u)", static_cast<unsigned>(GetLastError()));
+            CloseHandle(token);
+            return false;
+        }
+
+        std::vector<uint8_t> buf(len);
+        if (!GetTokenInformation(token, TokenUser, buf.data(), len, &len))
+        {
+            biorand::Log("bot: GetTokenInformation failed (%u)", static_cast<unsigned>(GetLastError()));
+            CloseHandle(token);
+            return false;
+        }
+        CloseHandle(token);
+
+        auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+        LPWSTR sidStr = nullptr;
+        if (!ConvertSidToStringSidW(user->User.Sid, &sidStr))
+        {
+            biorand::Log("bot: ConvertSidToStringSidW failed (%u)", static_cast<unsigned>(GetLastError()));
+            return false;
+        }
+
+        wchar_t sddl[256] = {};
+        bool formatted = biorand::FormatPath(sddl, L"D:P(A;;GA;;;%s)", sidStr);
+        LocalFree(sidStr);
+        if (!formatted)
+        {
+            biorand::Log("bot: SDDL string truncated");
+            return false;
+        }
+
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, outSd, nullptr))
+        {
+            biorand::Log("bot: ConvertStringSecurityDescriptorToSecurityDescriptorW failed (%u)",
+                         static_cast<unsigned>(GetLastError()));
+            *outSd = nullptr;
+            return false;
+        }
+        return true;
+    }
+
     DWORD WINAPI PipeServerMain(LPVOID)
     {
         wchar_t widePipe[64] = {};
         for (size_t i = 0; i < sizeof(kPipeName) && i < _countof(widePipe); i++)
             widePipe[i] = static_cast<wchar_t>(kPipeName[i]);
 
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (!CreateCurrentUserSecurityDescriptor(&sd))
+        {
+            biorand::Log("bot: failed to create current-user pipe security descriptor; pipe disabled");
+            return 0;
+        }
+
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = sd;
+        sa.bInheritHandle = FALSE;
+
+        // Claim the pipe name exclusively as the first instance and reject remote clients.
+        HANDLE pipe = CreateNamedPipeW(
+            widePipe,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1, 64 * 1024, 64 * 1024, 0, &sa);
+        if (pipe == INVALID_HANDLE_VALUE)
+        {
+            biorand::Log("bot: CreateNamedPipeW failed (%u); refusing to serve",
+                         static_cast<unsigned>(GetLastError()));
+            LocalFree(sd);
+            return 0;
+        }
+
         while (s_stopRequested == 0)
         {
-            HANDLE pipe = CreateNamedPipeW(
-                widePipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1,
-                64 * 1024, 64 * 1024, 0, nullptr);
-            if (pipe == INVALID_HANDLE_VALUE)
-            {
-                biorand::Log("bot: CreateNamedPipeW failed (%u)", static_cast<unsigned>(GetLastError()));
-                if (WaitForSingleObject(s_stopEvent, 500) != WAIT_TIMEOUT)
-                    break;
-                continue;
-            }
-
             if (ConnectClient(pipe))
             {
                 EnterCriticalSection(&s_lock);
@@ -1521,16 +1627,21 @@ namespace
 
                 EnterCriticalSection(&s_lock);
                 s_clientConnected = false;
+                s_virtualPadActive = false;
                 ClearInputLocked();
-                std::memset(s_prevKeys, 0, sizeof(s_prevKeys));
                 LeaveCriticalSection(&s_lock);
                 UpdateAppBackgroundKeepAlive(false);
                 FlushFileBuffers(pipe);
                 DisconnectNamedPipe(pipe);
                 biorand::Log("bot: client disconnected (input cleared)");
             }
-            CloseHandle(pipe);
+            else if (s_stopRequested == 0 && WaitForSingleObject(s_stopEvent, 50) != WAIT_TIMEOUT)
+            {
+                break;
+            }
         }
+        CloseHandle(pipe);
+        LocalFree(sd);
         return 0;
     }
 }
@@ -1554,6 +1665,7 @@ namespace biorand
         s_speedMultiplier = BotSpeedEnabled() ? BotInitialSpeed() : 1.0f;
 
         EnsureInputHooksInstalled();
+        EnsureBotXInputHooksInstalled();
         EnsureInvincibilityHooksInstalled();
 
         auto lateSlot = reinterpret_cast<void**>(kGameToolMoveSlot);
@@ -1588,6 +1700,8 @@ namespace biorand
         InterlockedExchange(&s_stopRequested, 1);
         EnterCriticalSection(&s_lock);
         ClearInputLocked();
+        s_virtualPadActive = false;
+        std::memset(s_prevKeys, 0, sizeof(s_prevKeys));
         s_clientConnected = false;
         WakeAllConditionVariable(&s_frameCv);
         LeaveCriticalSection(&s_lock);
@@ -1656,6 +1770,7 @@ namespace biorand
 
         EnterCriticalSection(&s_lock);
         bool keepBg = s_clientConnected || s_inputTtlRemaining > 0;
+        bool virtualPad = s_virtualPadActive;
         bool pendingLoad = s_pendingLoadTransition;
         ULONGLONG loadMs = s_loadRequestedMs;
         bool speedEnabled = BotSpeedEnabled();
@@ -1664,6 +1779,9 @@ namespace biorand
         LeaveCriticalSection(&s_lock);
 
         UpdateAppBackgroundKeepAlive(keepBg);
+
+        if (virtualPad)
+            NudgePadHotplugSeh();
 
         if (speedEnabled)
             ApplyGlobalSpeedSeh(speed);
@@ -1709,6 +1827,16 @@ namespace biorand
         EnterCriticalSection(&s_lock);
         bool active = s_inputTtlRemaining > 0 &&
                       (s_input.flags & (kInputKeyboard | kInputPad | kInputSuppressHuman)) != 0;
+        LeaveCriticalSection(&s_lock);
+        return active;
+    }
+
+    bool BotHasVirtualPad(DWORD user)
+    {
+        if (!s_installed || !BotEnabled() || user != 0)
+            return false;
+        EnterCriticalSection(&s_lock);
+        bool active = s_virtualPadActive;
         LeaveCriticalSection(&s_lock);
         return active;
     }
@@ -1767,6 +1895,21 @@ namespace biorand
         EnterCriticalSection(&s_lock);
         bool active = s_inputTtlRemaining > 0;
         uint32_t inFlags = s_input.flags;
+        bool hasPendingReleases = false;
+        for (uint8_t k : s_prevKeys)
+        {
+            if (k != 0)
+            {
+                hasPendingReleases = true;
+                break;
+            }
+        }
+        if (!active && !hasPendingReleases)
+        {
+            LeaveCriticalSection(&s_lock);
+            return false;
+        }
+
         bool hasKb = active && (inFlags & kInputKeyboard) != 0;
         bool suppress = active && (inFlags & kInputSuppressHuman) != 0;
         uint8_t keys[256];
@@ -1775,17 +1918,11 @@ namespace biorand
         else
             std::memset(keys, 0, sizeof(keys));
 
-        if (!active)
-        {
-            LeaveCriticalSection(&s_lock);
-            return false;
-        }
-
         DWORD cap = *count;
         if (suppress)
             *count = 0;
 
-        if (!hasKb || (objectSize != 16 && objectSize != 20))
+        if ((!hasKb && !hasPendingReleases) || (objectSize != 16 && objectSize != 20))
         {
             LeaveCriticalSection(&s_lock);
             if (suppress && FAILED(hr))
@@ -1848,51 +1985,78 @@ namespace biorand
 
         EnterCriticalSection(&s_lock);
         bool active = s_inputTtlRemaining > 0;
+        bool virtualPad = s_virtualPadActive;
         uint32_t flags = s_input.flags;
         InputCommand cmd = s_input;
-        DWORD packet = s_xinputPacket;
-        bool changed = false;
-        if (active && user == 0 && (flags & kInputPad) != 0)
+        bool injectPad = active && user == 0 && (flags & kInputPad) != 0;
+        bool keepVirtualNeutral = !injectPad && user == 0 && virtualPad && result != ERROR_SUCCESS;
+
+        XINPUT_GAMEPAD desired{};
+        if (injectPad)
         {
-            changed = s_prevGamepad.wButtons != cmd.padButtons ||
-                      s_prevGamepad.bLeftTrigger != cmd.leftTrigger ||
-                      s_prevGamepad.bRightTrigger != cmd.rightTrigger ||
-                      s_prevGamepad.sThumbLX != cmd.thumbLX || s_prevGamepad.sThumbLY != cmd.thumbLY ||
-                      s_prevGamepad.sThumbRX != cmd.thumbRX || s_prevGamepad.sThumbRY != cmd.thumbRY;
+            desired.wButtons = cmd.padButtons;
+            desired.bLeftTrigger = cmd.leftTrigger;
+            desired.bRightTrigger = cmd.rightTrigger;
+            desired.sThumbLX = cmd.thumbLX;
+            desired.sThumbLY = cmd.thumbLY;
+            desired.sThumbRX = cmd.thumbRX;
+            desired.sThumbRY = cmd.thumbRY;
+        }
+
+        DWORD packet = s_xinputPacket;
+        if (injectPad || keepVirtualNeutral)
+        {
+            bool changed = s_prevGamepad.wButtons != desired.wButtons ||
+                           s_prevGamepad.bLeftTrigger != desired.bLeftTrigger ||
+                           s_prevGamepad.bRightTrigger != desired.bRightTrigger ||
+                           s_prevGamepad.sThumbLX != desired.sThumbLX || s_prevGamepad.sThumbLY != desired.sThumbLY ||
+                           s_prevGamepad.sThumbRX != desired.sThumbRX || s_prevGamepad.sThumbRY != desired.sThumbRY;
             if (changed)
             {
-                s_prevGamepad.wButtons = cmd.padButtons;
-                s_prevGamepad.bLeftTrigger = cmd.leftTrigger;
-                s_prevGamepad.bRightTrigger = cmd.rightTrigger;
-                s_prevGamepad.sThumbLX = cmd.thumbLX;
-                s_prevGamepad.sThumbLY = cmd.thumbLY;
-                s_prevGamepad.sThumbRX = cmd.thumbRX;
-                s_prevGamepad.sThumbRY = cmd.thumbRY;
+                s_prevGamepad = desired;
                 packet = ++s_xinputPacket;
             }
         }
         LeaveCriticalSection(&s_lock);
 
-        if (!active)
-            return false;
-
         auto state = static_cast<XINPUT_STATE*>(xinputState);
-        if ((flags & kInputSuppressHuman) != 0 && result == ERROR_SUCCESS)
+        if (active && (flags & kInputSuppressHuman) != 0 && result == ERROR_SUCCESS)
             std::memset(&state->Gamepad, 0, sizeof(state->Gamepad));
 
-        if (user == 0 && (flags & kInputPad) != 0)
+        if (injectPad || keepVirtualNeutral)
         {
             result = ERROR_SUCCESS;
             state->dwPacketNumber = packet;
-            state->Gamepad.wButtons = cmd.padButtons;
-            state->Gamepad.bLeftTrigger = cmd.leftTrigger;
-            state->Gamepad.bRightTrigger = cmd.rightTrigger;
-            state->Gamepad.sThumbLX = cmd.thumbLX;
-            state->Gamepad.sThumbLY = cmd.thumbLY;
-            state->Gamepad.sThumbRX = cmd.thumbRX;
-            state->Gamepad.sThumbRY = cmd.thumbRY;
+            state->Gamepad = desired;
             return true;
         }
-        return (flags & kInputSuppressHuman) != 0;
+        return active && (flags & kInputSuppressHuman) != 0;
+    }
+
+    bool BotApplyXInputGetCapabilities(DWORD user, DWORD /*flags*/, void* xinputCaps, DWORD& result)
+    {
+        if (!s_installed || !BotEnabled() || xinputCaps == nullptr || user != 0 || result == ERROR_SUCCESS)
+            return false;
+
+        EnterCriticalSection(&s_lock);
+        bool virtualPad = s_virtualPadActive;
+        LeaveCriticalSection(&s_lock);
+        if (!virtualPad)
+            return false;
+
+        auto caps = static_cast<XINPUT_CAPABILITIES*>(xinputCaps);
+        std::memset(caps, 0, sizeof(*caps));
+        caps->Type = XINPUT_DEVTYPE_GAMEPAD;
+        caps->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+        caps->Flags = 0;
+        caps->Gamepad.wButtons = 0xFFFF;
+        caps->Gamepad.bLeftTrigger = 0xFF;
+        caps->Gamepad.bRightTrigger = 0xFF;
+        caps->Gamepad.sThumbLX = 0x7FFF;
+        caps->Gamepad.sThumbLY = 0x7FFF;
+        caps->Gamepad.sThumbRX = 0x7FFF;
+        caps->Gamepad.sThumbRY = 0x7FFF;
+        result = ERROR_SUCCESS;
+        return true;
     }
 }

@@ -81,6 +81,7 @@ namespace biorand
     void OnDirectInputCreated(void* directInput);
     // Shared debugmenu/bot helpers (debugmenu.cpp).
     void EnsureInputHooksInstalled();
+    void EnsureBotXInputHooksInstalled();
     void EnsureInvincibilityHooksInstalled();
     bool IsInvincible();
     void SetInvincible(bool enabled);
@@ -97,9 +98,11 @@ namespace biorand
     void BotOnLateFrame();
     void BotOnRoomTransition(int room, int entry);
     bool BotWantsInput();
+    bool BotHasVirtualPad(DWORD user);
     bool BotApplyGetDeviceState(DWORD size, void* data, HRESULT& hr);
     bool BotApplyGetDeviceData(DWORD objectSize, void* data, DWORD* count, DWORD flags, HRESULT& hr);
     bool BotApplyXInputGetState(DWORD user, void* xinputState, DWORD& result);
+    bool BotApplyXInputGetCapabilities(DWORD user, DWORD flags, void* xinputCaps, DWORD& result);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.

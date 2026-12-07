@@ -50,6 +50,11 @@ public sealed class BotDebugSetupClient : IDisposable, IAsyncDisposable
             I1 = entryIndex,
         }, cancellationToken);
 
+    /// <summary>
+    /// Writes raw world coordinates directly to the player unit (<c>cUnit + 0x40</c>) with no floor
+    /// height or collision snapping. Callers must supply a valid walkable floor position so the
+    /// character does not fall through room geometry.
+    /// </summary>
     public Task<BotAck> TeleportAsync(
         float x,
         float y,
