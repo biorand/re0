@@ -139,10 +139,23 @@ namespace
 
     // Shared with DebugMenuOnPlayable (game thread too; locked for safety).
     CRITICAL_SECTION s_lock;
+    bool s_lockInitialized;
     std::vector<Pending> s_pending;
     bool s_invincible;
     bool s_clearInvincible;
+    bool s_inputHooksEnabled;
+    bool s_botXInputHooksInstalled;
+    bool s_invincibilityHooksInstalled;
     char s_status[96] = "";
+
+    void EnsureLock()
+    {
+        if (!s_lockInitialized)
+        {
+            InitializeCriticalSection(&s_lock);
+            s_lockInitialized = true;
+        }
+    }
 
     Key s_keys[] = {
         {VK_F5, false}, {VK_UP, true},     {VK_DOWN, true},  {VK_LEFT, true},  {VK_RIGHT, true},
@@ -950,26 +963,35 @@ namespace
     // --- Input to the game ----------------------------------------------------------------------
 
     using CreateDeviceFn = HRESULT(STDMETHODCALLTYPE*)(void* self, REFGUID guid, void** device, IUnknown* outer);
+    using AcquirePollFn = HRESULT(STDMETHODCALLTYPE*)(void* self);
     using GetDeviceStateFn = HRESULT(STDMETHODCALLTYPE*)(void* self, DWORD size, void* data);
     using GetDeviceDataFn = HRESULT(STDMETHODCALLTYPE*)(void* self, DWORD objectSize, void* data, DWORD* count,
                                                         DWORD flags);
     using XInputGetStateFn = DWORD(WINAPI*)(DWORD user, XINPUT_STATE* state);
+    using XInputSetStateFn = DWORD(WINAPI*)(DWORD user, XINPUT_VIBRATION* vibration);
+    using XInputGetCapabilitiesFn = DWORD(WINAPI*)(DWORD user, DWORD flags, XINPUT_CAPABILITIES* capabilities);
 
     // IDirectInput8 / IDirectInputDevice8 vtable indices.
     constexpr int kCreateDeviceIndex = 3;
+    constexpr int kAcquireIndex = 7;
     constexpr int kGetDeviceStateIndex = 9;
     constexpr int kGetDeviceDataIndex = 10;
-    // The game imports xinput1_3.dll by ordinal; XInputGetState is ordinal 2.
+    constexpr int kPollIndex = 25;
+    // The game imports xinput1_3.dll by ordinal; GetState=2, SetState=3, GetCapabilities=4.
     constexpr WORD kXInputGetStateOrdinal = 2;
+    constexpr WORD kXInputSetStateOrdinal = 3;
+    constexpr WORD kXInputGetCapabilitiesOrdinal = 4;
 
     struct VtableHooks
     {
         void** vtable;
-        void* real[3];
+        void* real[5]; // 0=CreateDevice, 1=GetDeviceState, 2=GetDeviceData, 3=Acquire, 4=Poll
     };
     VtableHooks s_vtables[8];
     int s_vtableCount;
     XInputGetStateFn s_realXInputGetState;
+    XInputSetStateFn s_realXInputSetState;
+    XInputGetCapabilitiesFn s_realXInputGetCapabilities;
 
     void* RealFor(void* self, int which)
     {
@@ -980,25 +1002,50 @@ namespace
         return nullptr;
     }
 
+    HRESULT STDMETHODCALLTYPE Hook_Acquire(void* self)
+    {
+        auto real = reinterpret_cast<AcquirePollFn>(RealFor(self, 3));
+        HRESULT hr = real != nullptr ? real(self) : E_FAIL;
+        if (FAILED(hr) && biorand::BotEnabled() && biorand::BotWantsInput())
+            return S_OK;
+        return hr;
+    }
+
+    HRESULT STDMETHODCALLTYPE Hook_Poll(void* self)
+    {
+        auto real = reinterpret_cast<AcquirePollFn>(RealFor(self, 4));
+        HRESULT hr = real != nullptr ? real(self) : E_FAIL;
+        if (FAILED(hr) && biorand::BotEnabled() && biorand::BotWantsInput())
+            return S_OK;
+        return hr;
+    }
+
     HRESULT STDMETHODCALLTYPE Hook_GetDeviceState(void* self, DWORD size, void* data)
     {
         auto real = reinterpret_cast<GetDeviceStateFn>(RealFor(self, 1));
         HRESULT hr = real != nullptr ? real(self, size, data) : E_FAIL;
-        if (SUCCEEDED(hr) && data != nullptr && s_blockInput)
+        if (data != nullptr && s_blockInput)
         {
-            auto bytes = static_cast<uint8_t*>(data);
-            if (size == 256 || size == 16 || size == 20)
+            if (SUCCEEDED(hr))
             {
-                // Keyboard, DIMOUSESTATE, DIMOUSESTATE2.
-                std::memset(data, 0, size);
+                auto bytes = static_cast<uint8_t*>(data);
+                if (size == 256 || size == 16 || size == 20)
+                {
+                    // Keyboard, DIMOUSESTATE, DIMOUSESTATE2.
+                    std::memset(data, 0, size);
+                }
+                else if (size == 80 || size == 272)
+                {
+                    // DIJOYSTATE(2): POV hats centred, buttons up. Axes are left alone (their
+                    // range is set by the game).
+                    std::memset(bytes + 32, 0xFF, 16);
+                    std::memset(bytes + 48, 0, size == 80 ? 32 : 128);
+                }
             }
-            else if (size == 80 || size == 272)
-            {
-                // DIJOYSTATE(2): POV hats centred, buttons up. Axes are left alone (their
-                // range is set by the game).
-                std::memset(bytes + 32, 0xFF, 16);
-                std::memset(bytes + 48, 0, size == 80 ? 32 : 128);
-            }
+        }
+        else if (data != nullptr && biorand::BotEnabled())
+        {
+            biorand::BotApplyGetDeviceState(size, data, hr);
         }
         return hr;
     }
@@ -1007,8 +1054,15 @@ namespace
     {
         auto real = reinterpret_cast<GetDeviceDataFn>(RealFor(self, 2));
         HRESULT hr = real != nullptr ? real(self, objectSize, data, count, flags) : E_FAIL;
-        if (SUCCEEDED(hr) && count != nullptr && s_blockInput)
-            *count = 0;
+        if (s_blockInput)
+        {
+            if (SUCCEEDED(hr) && count != nullptr)
+                *count = 0;
+        }
+        else if (biorand::BotEnabled())
+        {
+            biorand::BotApplyGetDeviceData(objectSize, data, count, flags, hr);
+        }
         return hr;
     }
 
@@ -1035,11 +1089,20 @@ namespace
             {
                 h->real[1] = vtable[kGetDeviceStateIndex];
                 h->real[2] = vtable[kGetDeviceDataIndex];
+                h->real[3] = vtable[kAcquireIndex];
+                h->real[4] = vtable[kPollIndex];
                 s_vtableCount++;
                 void* state = reinterpret_cast<void*>(&Hook_GetDeviceState);
                 void* data = reinterpret_cast<void*>(&Hook_GetDeviceData);
                 bool ok = biorand::WriteMemory(&vtable[kGetDeviceStateIndex], &state, sizeof(state)) &&
                           biorand::WriteMemory(&vtable[kGetDeviceDataIndex], &data, sizeof(data));
+                if (biorand::BotEnabled())
+                {
+                    void* acquire = reinterpret_cast<void*>(&Hook_Acquire);
+                    void* poll = reinterpret_cast<void*>(&Hook_Poll);
+                    ok = ok && biorand::WriteMemory(&vtable[kAcquireIndex], &acquire, sizeof(acquire)) &&
+                         biorand::WriteMemory(&vtable[kPollIndex], &poll, sizeof(poll));
+                }
                 biorand::Log("debug menu: hook DirectInput device input: %s", ok ? "ok" : "failed");
             }
         }
@@ -1048,18 +1111,120 @@ namespace
 
     DWORD WINAPI Hook_XInputGetState(DWORD user, XINPUT_STATE* state)
     {
-        DWORD result = s_realXInputGetState(user, state);
-        if (result == ERROR_SUCCESS && state != nullptr && s_blockInput)
-            std::memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+        DWORD result = s_realXInputGetState != nullptr ? s_realXInputGetState(user, state) : ERROR_DEVICE_NOT_CONNECTED;
+        if (s_blockInput)
+        {
+            if (result == ERROR_SUCCESS && state != nullptr)
+                std::memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+        }
+        else if (state != nullptr && biorand::BotEnabled())
+        {
+            biorand::BotApplyXInputGetState(user, state, result);
+        }
+        return result;
+    }
+
+    DWORD WINAPI Hook_XInputSetState(DWORD user, XINPUT_VIBRATION* vibration)
+    {
+        DWORD result =
+            s_realXInputSetState != nullptr ? s_realXInputSetState(user, vibration) : ERROR_DEVICE_NOT_CONNECTED;
+        if (result != ERROR_SUCCESS && biorand::BotEnabled() && biorand::BotHasVirtualPad(user))
+            return ERROR_SUCCESS;
+        return result;
+    }
+
+    DWORD WINAPI Hook_XInputGetCapabilities(DWORD user, DWORD flags, XINPUT_CAPABILITIES* capabilities)
+    {
+        DWORD result = s_realXInputGetCapabilities != nullptr
+                           ? s_realXInputGetCapabilities(user, flags, capabilities)
+                           : ERROR_DEVICE_NOT_CONNECTED;
+        if (capabilities != nullptr && biorand::BotEnabled())
+            biorand::BotApplyXInputGetCapabilities(user, flags, capabilities, result);
         return result;
     }
 }
 
 namespace biorand
 {
+    void EnsureInputHooksInstalled()
+    {
+        EnsureLock();
+        if (s_inputHooksEnabled)
+            return;
+        s_inputHooksEnabled = true;
+        s_realXInputGetState = reinterpret_cast<XInputGetStateFn>(HookImport(
+            GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputGetState", reinterpret_cast<void*>(&Hook_XInputGetState),
+            kXInputGetStateOrdinal));
+        Log("input hooks: XInputGetState: %s", s_realXInputGetState != nullptr ? "ok" : "not imported");
+    }
+
+    void EnsureBotXInputHooksInstalled()
+    {
+        EnsureLock();
+        if (s_botXInputHooksInstalled || !BotEnabled())
+            return;
+        s_botXInputHooksInstalled = true;
+        s_realXInputGetCapabilities = reinterpret_cast<XInputGetCapabilitiesFn>(
+            HookImport(GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputGetCapabilities",
+                       reinterpret_cast<void*>(&Hook_XInputGetCapabilities), kXInputGetCapabilitiesOrdinal));
+        s_realXInputSetState = reinterpret_cast<XInputSetStateFn>(
+            HookImport(GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputSetState",
+                       reinterpret_cast<void*>(&Hook_XInputSetState), kXInputSetStateOrdinal));
+        Log("bot: hook XInputGetCapabilities: %s; XInputSetState: %s",
+            s_realXInputGetCapabilities != nullptr ? "ok" : "not imported",
+            s_realXInputSetState != nullptr ? "ok" : "not imported");
+    }
+
+    void EnsureInvincibilityHooksInstalled()
+    {
+        EnsureLock();
+        if (s_invincibilityHooksInstalled)
+            return;
+        s_invincibilityHooksInstalled = true;
+        ReplaceFunction(kUnitLoseHealth, kUnitLoseHealthCode, sizeof(kUnitLoseHealthCode),
+                        reinterpret_cast<void*>(&Hook_UnitLoseHealth), "unit HP loss");
+        ReplaceFunction(kUnitSetHealth, kUnitSetHealthCode, sizeof(kUnitSetHealthCode),
+                        reinterpret_cast<void*>(&Hook_UnitSetHealth), "unit HP set");
+    }
+
+    bool IsInvincible()
+    {
+        if (!s_lockInitialized)
+            return false;
+        EnterCriticalSection(&s_lock);
+        bool value = s_invincible;
+        LeaveCriticalSection(&s_lock);
+        return value;
+    }
+
+    void SetInvincible(bool enabled)
+    {
+        EnsureInvincibilityHooksInstalled();
+        EnterCriticalSection(&s_lock);
+        if (s_invincible && !enabled)
+            s_clearInvincible = true;
+        s_invincible = enabled;
+        ApplyInvincibility();
+        LeaveCriticalSection(&s_lock);
+    }
+
+    void TickInvincibility()
+    {
+        if (!s_lockInitialized || (!s_invincible && !s_clearInvincible))
+            return;
+        EnterCriticalSection(&s_lock);
+        ApplyInvincibility();
+        LeaveCriticalSection(&s_lock);
+    }
+
+    int SavePointForRoom(int room)
+    {
+        return SavePointFor(room);
+    }
+
     void InstallDebugMenu(int menuKey)
     {
-        InitializeCriticalSection(&s_lock);
+        EnsureLock();
         s_menuKey = menuKey > 0 && menuKey < 256 ? menuKey : VK_F5;
         s_keys[kKeyMenu].vk = s_menuKey;
 
@@ -1078,21 +1243,14 @@ namespace biorand
         }
         s_installed = true;
 
-        ReplaceFunction(kUnitLoseHealth, kUnitLoseHealthCode, sizeof(kUnitLoseHealthCode),
-                        reinterpret_cast<void*>(&Hook_UnitLoseHealth), "unit HP loss");
-        ReplaceFunction(kUnitSetHealth, kUnitSetHealthCode, sizeof(kUnitSetHealthCode),
-                        reinterpret_cast<void*>(&Hook_UnitSetHealth), "unit HP set");
-
-        s_realXInputGetState = reinterpret_cast<XInputGetStateFn>(HookImport(
-            GetModuleHandleW(nullptr), "xinput1_3.dll", "XInputGetState", reinterpret_cast<void*>(&Hook_XInputGetState),
-            kXInputGetStateOrdinal));
-        Log("debug menu: on (key 0x%02X); hook sGameTool::move: ok; XInputGetState: %s", s_menuKey,
-            s_realXInputGetState != nullptr ? "ok" : "not imported");
+        EnsureInvincibilityHooksInstalled();
+        EnsureInputHooksInstalled();
+        Log("debug menu: on (key 0x%02X); hook sGameTool::move: ok", s_menuKey);
     }
 
     void OnDirectInputCreated(void* directInput)
     {
-        if (!s_installed)
+        if (!s_installed && !s_inputHooksEnabled)
             return;
         void** vtable = *static_cast<void***>(directInput);
         if (VtableHooks* h = HookVtable(vtable))

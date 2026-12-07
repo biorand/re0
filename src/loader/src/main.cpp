@@ -224,7 +224,7 @@ static void Init(HMODULE self)
         biorand::InstallFileHooks(s_exe);
 }
 
-BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
@@ -233,6 +233,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
     }
     else if (reason == DLL_PROCESS_DETACH)
     {
+        // Only tear down the pipe worker thread when the DLL is explicitly unloaded; during
+        // process termination OS threads are already killed and Wait/EnterCriticalSection could deadlock.
+        if (reserved == nullptr)
+            biorand::ShutdownBotChannel();
         biorand::Log("unloading");
         biorand::LogClose();
     }

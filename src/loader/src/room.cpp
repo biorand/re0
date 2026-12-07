@@ -15,6 +15,7 @@
 //  * The scene lookup in the room transition (call at 0x61E576), to check the entry
 //    against the loaded room's entry count before the player is placed.
 
+#include "bot_format.h"
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
@@ -60,6 +61,8 @@ namespace
     constexpr uintptr_t kSceneForRoom = 0x61E0F0;
     constexpr uintptr_t kSceneForRoomCallSite = 0x61E576;
     constexpr uintptr_t kSceneForRoomReturn = 0x61E57B;
+    constexpr uintptr_t kRoomTransition = 0x61E2C0;          // __thiscall(sSceneInfo*, room, entry, flags), ret 0xC
+    constexpr uintptr_t kRoomTransitionCallSite = 0x610C99;  // only call inside sRoomControl::changeRoom (0x610C60)
     // In the transition's frame at that call: the entry argument, relative to the stack pointer
     // after the function's prologue (sub esp,0x14 and four pushes), is at +0x2C.
     constexpr size_t kTransitionEntryArg = 0x2C;
@@ -106,6 +109,7 @@ namespace
         int menuKey = VK_F5;
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
+        biorand::bot::BotIniConfig bot;
     } s_debug;
 
     // Incremented by every loadRoom; the playable-room line is logged once per load.
@@ -280,6 +284,13 @@ namespace
             else
                 biorand::Log("debug: bad give '%s' (expected <item id>[:<count>], one-slot items only)", value);
         }
+        else if (biorand::bot::ParseBotIniOption(key, value, s_debug.bot))
+        {
+            if (_stricmp(key, "bot") == 0)
+                biorand::Log("debug: bot=%s", s_debug.bot.botEnabled ? "1" : "0");
+            else if (_stricmp(key, "bot_speed") == 0 && s_debug.bot.speedEnabled)
+                biorand::Log("debug: bot_speed=%.2fx", s_debug.bot.initialSpeed);
+        }
         else
         {
             biorand::Log("debug: unknown option '%s'", key);
@@ -391,10 +402,13 @@ namespace
         int state = *reinterpret_cast<int*>(static_cast<uint8_t*>(phase) + kRoomPhaseMainState);
         // A phase change (door, event) was asked for during this update: leave it alone.
         bool pending = *reinterpret_cast<int*>(roomControl + kRoomControlPendingPhase) != -1;
-        if (state != kRoomPhaseMainPlaying || pending)
+        bool playable = state == kRoomPhaseMainPlaying && !pending;
+        if (!playable)
         {
             s_playingSince = 0;
             s_lastPlayTick = 0;
+            if (biorand::BotEnabled())
+                biorand::BotOnRoomPhaseMain(phase, false);
             return;
         }
 
@@ -412,7 +426,14 @@ namespace
         // The F5 debug menu is always installed; its queued actions run here whether or not
         // debug.ini exists.
         if (s_debug.menu && biorand::DebugMenuOnPlayable())
+        {
+            if (biorand::BotEnabled())
+                biorand::BotOnRoomPhaseMain(phase, false);
             return;
+        }
+
+        if (biorand::BotEnabled())
+            biorand::BotOnRoomPhaseMain(phase, true);
 
         if (!s_debug.enabled)
             return;
@@ -507,6 +528,14 @@ namespace
     }
 
     using SceneForRoomFn = uintptr_t(__thiscall*)(void* self, int room, unsigned flags);
+    using RoomTransitionFn = uintptr_t(__thiscall*)(void* self, int room, int entry, unsigned flags);
+
+    uintptr_t __fastcall Hook_RoomTransition(void* self, void* /*edx*/, int room, int entry, unsigned flags)
+    {
+        if (biorand::BotEnabled())
+            biorand::BotOnRoomTransition(room, entry);
+        return reinterpret_cast<RoomTransitionFn>(kRoomTransition)(self, room, entry, flags);
+    }
 
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
     // the players are placed. An entry the scene doesn't have ends the game in a bounds check
@@ -580,6 +609,21 @@ namespace biorand
     bool DebugEnabled()
     {
         return s_debug.enabled;
+    }
+
+    bool BotEnabled()
+    {
+        return s_debug.enabled && s_debug.bot.botEnabled;
+    }
+
+    bool BotSpeedEnabled()
+    {
+        return s_debug.enabled && s_debug.bot.botEnabled && s_debug.bot.speedEnabled;
+    }
+
+    float BotInitialSpeed()
+    {
+        return s_debug.bot.initialSpeed;
     }
 
     void FormatRoomCode(int room, char (&out)[16])
@@ -798,5 +842,13 @@ namespace biorand
             InstallDebugMenu(s_debug.menuKey);
         else
             Log("debug: menu off (menu=0)");
+
+        if (BotEnabled())
+        {
+            if (PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
+                Log("bot: hook room transition entry capture (0x%08X): ok",
+                    static_cast<unsigned>(kRoomTransitionCallSite));
+            InstallBotChannel();
+        }
     }
 }
