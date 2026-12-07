@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using IntelOrca.Biohazard.BioRand.Extensions;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
@@ -74,15 +75,17 @@ public sealed class EnemyRandomizerOptions
 /// </summary>
 /// <remarks>
 /// Unlike classic, records can not be added or removed (that would shift save slots), so the number
-/// of enemies per room stays vanilla. Rules, from the Enemy IDs and Enemy Spawn Format wiki pages:
+/// of enemies per room stays vanilla. Rules, from <see cref="ArrangeEnemyInfo"/> and the Enemy IDs
+/// and Enemy Spawn Format wiki pages:
 /// <list type="bullet">
 /// <item>Boss rooms stay vanilla. Bosses, Edward, Mimicry Marcus, Leeches, Crows, Giant Spiders,
 /// Small Bats and Lurkers keep their type.</item>
 /// <item>Types a room script checks with <c>EnemyDeathTypeAll</c> stay, and no record becomes one.</item>
 /// <item>Zombies swap between zombie models, keeping <c>state</c> (shared AI and motions).</item>
 /// <item>Cross-family swaps (<c>enemies/cross-family</c>) only touch floor records of zombies, Cerberus,
-/// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to 0 and keep <c>param</c> within the
-/// tiers the new family uses. Wide families stay out of narrow rooms, and Lurkers out of dry ones.</item>
+/// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to the target default and keep
+/// <c>param</c> within the campaign tiers the new family uses. Wide families stay out of narrow rooms,
+/// Lurkers out of dry ones, and pooled families stay within their 20-slot pool cap.</item>
 /// <item>The flags (spawn, AI activation, display) and the position never change, so room scripts
 /// still trigger the same records.</item>
 /// </list>
@@ -101,7 +104,7 @@ public sealed class EnemyRandomizer
 
         var rooms = table.Rooms
             .Where(x => !excludedRooms.Contains(x.Key))
-            .Where(x => !x.Any(r => EnemyTypes.Boss.AllTypes.Contains(r.Type)))
+            .Where(x => !x.Any(r => EnemyTypes.IsBoss(r.Type)))
             .Select(x => new RoomState(x.Key, [.. x], options))
             .Where(x => x.CanChange)
             .ToList();
@@ -174,23 +177,36 @@ public sealed class EnemyRandomizer
 
     private static EnemyEdit RandomizeRecord(RoomState room, EnemyRecord record, EnemyRandomizerOptions options, Rng rng)
     {
-        var source = EnemyTypes.GetFamily(record.Type)!;
-        var target = room.Family is EnemyFamily f && CanReplace(record, source) ? f : source;
+        var source = EnemyTypes.GetPlaceableFamily(record.Type)!;
+        var target = room.Family is EnemyFamily f && EnemyTypes.CanReplace(record) ? f : source;
 
-        var scriptTypes = EnemyTypes.GetScriptTypes(record.Room);
-        var types = target.Types.Where(x => !scriptTypes.Contains(x)).ToArray();
+        var roomId = (ushort)record.RoomId;
+        var types = target.Types.Where(x => !ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(roomId, x)).ToArray();
         var newType = types.Length == 1 ? types[0] : rng.NextOf(types);
 
-        // state selects a family-specific pose or AI state; 0 is the neutral floor spawn.
-        var newState = target == source ? record.State : (byte)0;
-
-        var newParam = record.Param;
-        if (options.Difficulty != EnemyDifficulty.Vanilla && target.HpTiers.Length > 1)
-            newParam = NextTier(target.HpTiers, options.Difficulty, rng);
-        else if (!target.HpTiers.Contains(newParam))
-            newParam = target.HpTiers.Contains((ushort)0) ? (ushort)0 : target.HpTiers[0];
+        var targetInfo = ArrangeEnemyInfo.Get(newType);
+        var sameFamily = ArrangeEnemyInfo.SharesSeFamily(record.Type, newType);
+        var newState = sameFamily ? record.State : targetInfo.DefaultState;
+        var newParam = GetNewParam(target, targetInfo, record.Param, options.Difficulty, rng);
 
         return new EnemyEdit(record.Room, record.EntryIndex, record.Type, newType, record.State, newState, record.Param, newParam);
+    }
+
+    private static ushort GetNewParam(
+        EnemyFamily target,
+        ArrangeEnemyInfo targetInfo,
+        ushort currentParam,
+        EnemyDifficulty difficulty,
+        Rng rng)
+    {
+        // Only zombies have campaign HP tiers; Eliminator tiers 1-3 are 300-480 HP Leech Hunter tiers.
+        if (target.SeFamily != ArrangeEnemySeFamily.Zombie)
+            return 0;
+
+        if (difficulty != EnemyDifficulty.Vanilla)
+            return NextTier(EnemyTypes.ZombieHpTiers, difficulty, rng);
+
+        return currentParam < targetInfo.HpTierCount ? currentParam : (ushort)0;
     }
 
     private static ushort NextTier(ImmutableArray<ushort> tiers, EnemyDifficulty difficulty, Rng rng)
@@ -205,11 +221,17 @@ public sealed class EnemyRandomizer
         return tiers[rng.Next(start, end)];
     }
 
-    /// <summary>
-    /// Whether a record may become another family: a floor record of a family that can be replaced.
-    /// </summary>
-    internal static bool CanReplace(EnemyRecord record, EnemyFamily source) =>
-        source.Replaceable && !EnemyTypes.IsRaised(record);
+    private static bool CanHostRoom(
+        string room,
+        ImmutableArray<EnemyRecord> records,
+        int replaceableCount,
+        EnemyFamily family)
+    {
+        var keptInPool = family.Pool == ArrangeEnemyPool.None
+            ? 0
+            : records.Count(r => !EnemyTypes.CanReplace(r) && ArrangeEnemyInfo.Find(r.Type)?.Pool == family.Pool);
+        return EnemyTypes.CanHost(room, family, replaceableCount + keptInPool);
+    }
 
     private sealed class RoomState
     {
@@ -231,11 +253,11 @@ public sealed class EnemyRandomizer
             Records = records;
 
             var swappable = records.Where(x => !EnemyTypes.IsFixed(x)).ToArray();
-            var replaceable = swappable.Any(x => CanReplace(x, EnemyTypes.GetFamily(x.Type)!));
-            Supported = options.CrossFamily && replaceable
-                ? [.. EnemyTypes.PlaceableFamilies.Where(x => options.GetWeight(x) > 0 && EnemyTypes.CanHost(room, x))]
+            var replaceableCount = swappable.Count(EnemyTypes.CanReplace);
+            Supported = options.CrossFamily && replaceableCount != 0
+                ? [.. EnemyTypes.PlaceableFamilies.Where(x => options.GetWeight(x) > 0 && CanHostRoom(room, records, replaceableCount, x))]
                 : [];
-            CanChange = Supported.Length != 0 || swappable.Any(x => EnemyTypes.GetFamily(x.Type)!.Types.Length > 1);
+            CanChange = Supported.Length != 0 || swappable.Any(x => EnemyTypes.GetPlaceableFamily(x.Type)!.Types.Length > 1);
         }
     }
 }

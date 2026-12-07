@@ -61,16 +61,15 @@ public sealed class EnemyTable
                 var entry = room.Entries[i];
                 if (!entry.IsEnemy)
                     continue;
-                var d = entry.Data.Span;
                 records.Add(new EnemyRecord(
                     RoomIds.GetCode(room.RoomId),
                     i,
-                    d[EnemyOffsets.Type],
-                    d[EnemyOffsets.EnemyFlag],
-                    d[EnemyOffsets.ActFlag],
-                    d[EnemyOffsets.DisplayFlag],
-                    d[EnemyOffsets.State],
-                    BitConverter.ToUInt16(d[EnemyOffsets.Param..]),
+                    entry.EntityType,
+                    entry.EnemyFlag,
+                    entry.ActFlag,
+                    entry.DisplayFlag,
+                    entry.EnemyState,
+                    entry.EnemyParam,
                     entry.Position));
             }
         }
@@ -138,18 +137,4 @@ public sealed class EnemyTable
             return (value == 0 ? 0 : value).ToString("0.#", CultureInfo.InvariantCulture);
         }
     }
-}
-
-/// <summary>
-/// Byte offsets of the enemy fields in a 32-byte <c>.loc2</c> record.
-/// </summary>
-public static class EnemyOffsets
-{
-    public const int Type = 0x00;
-    public const int SubId = 0x01;
-    public const int EnemyFlag = 0x02;
-    public const int ActFlag = 0x03;
-    public const int DisplayFlag = 0x04;
-    public const int State = 0x05;
-    public const int Param = 0x06;
 }
