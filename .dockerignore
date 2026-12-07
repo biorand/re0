@@ -1,0 +1,7 @@
+# Local build output; the image builds its own.
+**/bin/
+**/obj/
+/build/
+/artifacts/
+TestResults/
+biorand-re0-*.zip
