@@ -20,6 +20,8 @@ internal static class EmbeddedData
             .Order(StringComparer.Ordinal);
     }
 
+    public static bool Exists(string path) => Assembly.GetManifestResourceInfo($"data/{path}") != null;
+
     public static byte[] GetBytes(string path)
     {
         using var stream = Assembly.GetManifestResourceStream($"data/{path}")

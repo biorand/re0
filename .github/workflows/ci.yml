@@ -18,8 +18,30 @@ env:
   NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
 
 jobs:
+  loader:
+    name: Loader (Win32)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Configure
+        run: cmake -S src/loader -B build/loader -A Win32
+
+      - name: Build
+        run: cmake --build build/loader --config Release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dinput8
+          path: build/loader/Release/dinput8.dll
+          if-no-files-found: error
+
   dotnet:
     name: .NET (${{ matrix.os }})
+    # The generator embeds the loader DLL built above, see src/BioRand.RE0/BioRand.RE0.csproj.
+    needs: loader
     strategy:
       fail-fast: false
       matrix:
@@ -41,31 +63,19 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets') }}
           restore-keys: nuget-${{ runner.os }}-
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: dinput8
+          path: src/BioRand.RE0/data
+
       - name: Restore
         run: dotnet restore biorand-re0.slnx
 
       - name: Build
-        run: dotnet build biorand-re0.slnx --configuration Release --no-restore
+        run: dotnet build biorand-re0.slnx --configuration Release --no-restore -p:RequireLoader=true
 
       - name: Test
         run: dotnet test biorand-re0.slnx --configuration Release --no-build --verbosity normal
+        env:
+          RE0_REQUIRE_LOADER: 'true'
 
-  loader:
-    name: Loader (Win32)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Configure
-        run: cmake -S src/loader -B build/loader -A Win32
-
-      - name: Build
-        run: cmake --build build/loader --config Release
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dinput8
-          path: build/loader/Release/dinput8.dll
-          if-no-files-found: error

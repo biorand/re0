@@ -15,6 +15,16 @@
     <!-- Normalise separators so nested files are data/a/b.json on Windows too, not data/a\b.json. -->
     <EmbeddedResource Include="data\**\*" LogicalName="data/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
   </ItemGroup>
+  <!--
+    data/dinput8.dll is the loader from src/loader. It is not in git: CI builds it and embeds it,
+    src/loader/build.ps1 builds it on Windows and tools/fetch-loader.sh downloads the CI build.
+    Without it the randomizer still builds, but it fails when it makes a mod.
+    Pass -p:RequireLoader=true (as CI does) to fail the build instead.
+  -->
+  <Target Name="CheckLoaderDll" BeforeTargets="BeforeBuild" Condition="!Exists('$(MSBuildThisFileDirectory)data/dinput8.dll')">
+    <Error Condition="'$(RequireLoader)' == 'true'" Text="data/dinput8.dll (the loader) is missing. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh." />
+    <Warning Condition="'$(RequireLoader)' != 'true'" Text="data/dinput8.dll (the loader) is missing, so this build can not make mods. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh." />
+  </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="BioRand.RE0.Tests" />
   </ItemGroup>

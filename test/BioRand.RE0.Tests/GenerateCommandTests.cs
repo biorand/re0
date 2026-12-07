@@ -17,10 +17,10 @@ public sealed class GenerateCommandTests : IDisposable
         Directory.Delete(_tempDirectory, recursive: true);
     }
 
-    [Fact]
+    [GameDataFact]
     public void Generate_WritesValidZip()
     {
-        var gameDirectory = Directory.CreateDirectory(Path.Combine(_tempDirectory, "game")).FullName;
+        var gameDirectory = GameData.RequiredDirectory;
         var configPath = Path.Combine(_tempDirectory, "config.json");
         File.WriteAllText(configPath, "{}");
         var outputPath = Path.Combine(_tempDirectory, "out", "biorand-re0-35825.zip");
@@ -37,6 +37,19 @@ public sealed class GenerateCommandTests : IDisposable
         Assert.True(File.Exists(outputPath));
         using var archive = ZipFile.OpenRead(outputPath);
         Assert.NotNull(archive.GetEntry("biorand/biorand-re0.json"));
+        Assert.NotNull(archive.GetEntry("biorand/arc/arrange/loctbl.arc"));
+        Assert.NotNull(archive.GetEntry("dinput8.dll"));
+        Assert.True(File.Exists(Path.Combine(_tempDirectory, "out", "biorand-re0-35825-log.html")));
+    }
+
+    [Fact]
+    public void Generate_FailsWithoutGameFiles()
+    {
+        var gameDirectory = Directory.CreateDirectory(Path.Combine(_tempDirectory, "game")).FullName;
+        var outputPath = Path.Combine(_tempDirectory, "out", "biorand-re0-1.zip");
+        var exitCode = CliProgram.CreateApp().Run(["generate", "--seed", "1", "-i", gameDirectory, "-o", outputPath]);
+        Assert.NotEqual(0, exitCode);
+        Assert.False(File.Exists(outputPath));
     }
 
     [Fact]
