@@ -69,6 +69,7 @@ public sealed class Re0Randomizer
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
+        mod.MemoryPatches.AddRange(EnemyHealthPatches.Create(generation.Health));
         mod.DoorChanges.AddRange(generation.Doors);
         if (generation.DoorResult is { } doors)
             mod.AddFile(StartFileName, CreateStartFile(doors.Start));

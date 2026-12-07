@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text;
 using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
@@ -11,7 +12,8 @@ public sealed class Re0Generation(
     ImmutableArray<ItemPlacement> items,
     ImmutableArray<EnemyEdit> enemies,
     string spoilerLog,
-    DoorRandomizerResult? doors = null)
+    DoorRandomizerResult? doors = null,
+    EnemyHealthResult? health = null)
 {
     /// <summary>
     /// The map the keys were placed on: the input map, or a copy with the new door targets when
@@ -48,6 +50,11 @@ public sealed class Re0Generation(
     public ImmutableArray<ItemPlacement> Placements { get; } =
         [.. keys.Placements.Concat(items).OrderBy(x => x.Location, StringComparer.Ordinal)];
 
+    /// <summary>
+    /// Custom <c>Enemy_Life_tbl</c> HP rolls, or null when both custom health switches are off.
+    /// </summary>
+    public EnemyHealthResult? Health => health;
+
     public string SpoilerLog => spoilerLog;
 }
 
@@ -79,8 +86,9 @@ public static class Re0Generator
         }
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
         var enemies = new EnemyRandomizer().Randomize(enemyTable ?? EnemyTable.LoadEmbedded(), map, config, CreateRng(seed, "enemy"));
-        var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, doors);
-        return new Re0Generation(map, keys, items, enemies, log, doors);
+        var health = new EnemyHealthRandomizer().Randomize(config, CreateRng(seed, "health-enemy"), CreateRng(seed, "health-boss"));
+        var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, doors, health);
+        return new Re0Generation(map, keys, items, enemies, log, doors, health);
     }
 
     /// <summary>
@@ -124,7 +132,15 @@ public static class Re0Generator
         return new Rng(seed ^ (int)hash);
     }
 
-    private static string CreateSpoilerLog(Map map, Map vanillaMap, int seed, KeyRandomizerResult keys, ImmutableArray<ItemPlacement> items, ImmutableArray<EnemyEdit> enemies, DoorRandomizerResult? doors)
+    private static string CreateSpoilerLog(
+        Map map,
+        Map vanillaMap,
+        int seed,
+        KeyRandomizerResult keys,
+        ImmutableArray<ItemPlacement> items,
+        ImmutableArray<EnemyEdit> enemies,
+        DoorRandomizerResult? doors,
+        EnemyHealthResult? health)
     {
         var logger = new RandomizerLogger();
         logger.LogLine($"BioRand RE0, seed {seed}");
@@ -177,7 +193,39 @@ public static class Re0Generator
                 logger.LogLine(DescribeEnemy(edit));
             logger.Pop();
         }
+
+        // Only with custom enemy or boss HP on, so the log is unchanged otherwise.
+        if (health is { IsEmpty: false })
+        {
+            logger.LogHeader("Health");
+            LogHealthSection(logger, "Enemies", health.Entries.Where(x => !x.IsBoss));
+            LogHealthSection(logger, "Bosses", health.Entries.Where(x => x.IsBoss));
+        }
         return logger.Output;
+    }
+
+    private static void LogHealthSection(RandomizerLogger logger, string title, IEnumerable<EnemyHealthEntry> entries)
+    {
+        var list = entries.ToArray();
+        if (list.Length == 0)
+            return;
+
+        logger.Push(title);
+        foreach (var entry in list)
+            logger.LogLine(DescribeHealth(entry));
+        logger.Pop();
+    }
+
+    private static string DescribeHealth(EnemyHealthEntry entry)
+    {
+        var range = $"{entry.ConfiguredMin}-{entry.ConfiguredMax}";
+        if (entry.IsBoss)
+            return string.Create(CultureInfo.InvariantCulture, $"{entry.Target.Name}: {entry.SingleRolled} HP (range {range})");
+
+        var rolled = entry.MinRolled == entry.MaxRolled
+            ? $"{entry.MinRolled}"
+            : string.Create(CultureInfo.InvariantCulture, $"{entry.MinRolled}-{entry.MaxRolled} (avg {entry.MeanRolled:0.0})");
+        return $"{entry.Target.Name}: {rolled} HP (range {range})";
     }
 
     private static string GetRoomLabel(Map map, string gameId)
