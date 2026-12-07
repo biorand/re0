@@ -120,6 +120,7 @@
   "rooms": {
     "tr00": {
       "name": "Front Car / Driver's Compartment",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr01", "id": 0},
         {"target": "sh1e", "id": 1, "kind": "noreturn", "requires": ["item(77)", "character(billy)"]}
@@ -132,6 +133,7 @@
     },
     "tr01": {
       "name": "Engine Corridor",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr00", "id": 0},
         {"target": "tr02", "id": 1, "requires": ["item(59)", "item(57)", "item(122)"]}
@@ -140,6 +142,7 @@
     },
     "tr02": {
       "name": "Car 101–102 Passenger Corridor",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr01", "id": 0, "requires": ["item(59)", "item(57)", "item(122)"]},
         {"target": "tr03", "id": 1, "requires": ["item(65)"]},
@@ -151,6 +154,7 @@
     },
     "tr03": {
       "name": "Conductor's Office",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr02", "id": 0, "requires": ["item(65)"]},
         {"target": "tr0b", "id": 1, "kind": "unlock", "requires": ["flag(tr03-ladder)"]}
@@ -167,6 +171,7 @@
     "tr04": {
       "name": "Cabin (Save Room)",
       "tags": ["save"],
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr02", "id": 0}],
       "items": [
         {"id": 0, "item": 55, "count": 3},
@@ -176,6 +181,7 @@
     },
     "tr05": {
       "name": "Passenger Cabin 102",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr02", "id": 0}],
       "items": [
         {"id": 0, "item": 22, "count": 5, "fixed": true},
@@ -188,6 +194,7 @@
     },
     "tr06": {
       "name": "Car 103 Passenger Corridor",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr02", "id": 0},
         {"target": "tr07", "id": 1},
@@ -198,10 +205,12 @@
     "tr07": {
       "name": "Dining Car 1F",
       "tags": ["begin"],
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr06", "id": 0}, {"target": "tr08", "id": 1, "requires": ["item(103)"]}]
     },
     "tr08": {
       "name": "Kitchen",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr07", "id": 0, "requires": ["item(103)"]},
         {"target": "tr09", "id": 1, "kind": "blocked"},
@@ -212,6 +221,7 @@
     },
     "tr09": {
       "name": "Cargo / Storage Car",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr08", "id": 0, "kind": "blocked"},
         {"target": "tr0a", "id": 1},
@@ -226,16 +236,19 @@
     },
     "tr0a": {
       "name": "Rear Deck",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr09", "id": 0}],
       "items": [{"id": 102, "item": 104, "count": 1, "name": "Hookshot", "fixed": true}]
     },
     "tr0b": {
       "name": "Bar / Car 201",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr03", "id": 0, "kind": "locked"}, {"target": "tr0c-west", "id": 1}],
       "items": [{"id": 1, "item": 82, "count": 1, "name": "after the Stinger", "requires": ["item(125)"]}]
     },
     "tr0c": {
       "name": "Ecliptic Salon / 2F Cabin Corridor",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr06", "id": 1},
         {"target": "tr0e", "id": 3, "kind": "locked"},
@@ -246,6 +259,7 @@
     "tr0c-west": {
       "id": "tr0c",
       "name": "Ecliptic Salon / 2F Cabin Corridor (west of the leech-egg walls)",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr0c", "requires": ["flag(tr0c-walls)"], "name": "leech-egg walls"},
         {"target": "tr0b", "id": 0},
@@ -255,6 +269,7 @@
     },
     "tr0d": {
       "name": "First-Class Cabin",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr0c-west", "id": 0}],
       "items": [
         {"id": 0, "item": 5, "count": 2},
@@ -266,6 +281,7 @@
     },
     "tr0e": {
       "name": "Damaged 2F Cabin",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [{"target": "tr0c", "id": 0, "kind": "unlock"}],
       "items": [
         {"id": 1, "item": 122, "count": 1, "name": "Jewelry Box", "fixed": true},
@@ -275,6 +291,7 @@
     },
     "tr0f": {
       "name": "Dining Car 2F",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr08", "id": 0},
         {"target": "tr11-pantry", "id": 1, "kind": "locked"},
@@ -283,6 +300,7 @@
     },
     "tr11": {
       "name": "Train Roof (Rear Car)",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr0f", "id": 0, "requires": ["character(billy)"]},
         {"target": "tr11-pantry", "name": "cable drop"}
@@ -291,6 +309,7 @@
     "tr11-pantry": {
       "id": "tr11",
       "name": "2F Pantry & Service Lift",
+      "doorRandoDisabled": "Train: the New Game start and its cutscene doors, Billy joins in tr0f, and the timed brake run.",
       "doors": [
         {"target": "tr11", "name": "cable drop"},
         {"target": "tr0f", "id": 1, "kind": "unlock", "requires": ["item(125)"]}
@@ -344,6 +363,7 @@
     },
     "sh01": {
       "name": "Dining Room",
+      "tags": ["door-start"],
       "doors": [
         {"target": "sh00", "id": 0},
         {"target": "sh02", "id": 1, "requires": ["item(68)"]},
@@ -353,11 +373,13 @@
     },
     "sh02": {
       "name": "Kitchen / Pantry",
+      "tags": ["door-start"],
       "doors": [{"target": "sh01", "id": 0, "requires": ["item(68)"]}],
       "items": [{"id": 0, "item": 63, "count": 1}, {"id": 1, "item": 38, "count": 3}]
     },
     "sh03": {
       "name": "Projector Room / Auditorium",
+      "tags": ["door-start"],
       "doors": [{"target": "sh04", "id": 0, "requires": ["flag(clock)"]}],
       "items": [
         {"id": 2, "item": 32, "count": 30},
@@ -373,6 +395,7 @@
     },
     "sh04": {
       "name": "1F East Corridor (Clock Door)",
+      "tags": ["door-start"],
       "doors": [
         {"target": "sh00", "id": 0},
         {"target": "sh05", "id": 1},
@@ -381,6 +404,7 @@
     },
     "sh05": {
       "name": "Restroom",
+      "tags": ["door-start"],
       "doors": [{"target": "sh04", "id": 0}],
       "items": [
         {"id": 3, "item": 43, "count": 1},
@@ -390,6 +414,7 @@
     },
     "sh06": {
       "name": "Boiler Room",
+      "tags": ["door-start"],
       "doors": [
         {"target": "dm04", "id": 0, "requires": ["flag(basement-power)"]},
         {"target": "sh01", "id": 1},
@@ -404,6 +429,7 @@
     },
     "sh07": {
       "name": "Observatory",
+      "doorRandoDisabled": "Observatory: one door trigger leads to sh1d or sh1c depending on a story flag.",
       "doors": [
         {"target": "sh1d", "id": 0, "requires": ["flag(knight-doors)"]},
         {"target": "ch00", "id": 1, "requires": ["flag(tablets)"]},
@@ -419,6 +445,7 @@
     },
     "sh08": {
       "name": "1F Storage Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh06", "id": 0}, {"target": "sh1c", "id": 1}],
       "items": [
         {"id": 6, "item": 6, "count": 7},
@@ -428,6 +455,7 @@
     },
     "sh09": {
       "name": "Courtyard & Exterior Cargo Lift",
+      "doorRandoDisabled": "Courtyard: two floors joined by the cargo lift (two map rooms).",
       "doors": [
         {"target": "sh1d", "id": 1},
         {"target": "sh0e", "id": 2},
@@ -442,6 +470,7 @@
     "sh09-1f": {
       "id": "sh09",
       "name": "Courtyard & Exterior Cargo Lift (1F)",
+      "doorRandoDisabled": "Courtyard: two floors joined by the cargo lift (two map rooms).",
       "doors": [
         {
           "target": "sh09",
@@ -480,6 +509,7 @@
     },
     "sh0c": {
       "name": "2F West Portrait Corridor",
+      "tags": ["door-start"],
       "doors": [
         {"target": "sh0b", "id": 0},
         {"target": "sh0e", "id": 1},
@@ -488,6 +518,7 @@
     },
     "sh0d": {
       "name": "Infirmary / Medical Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh11", "id": 0}],
       "items": [
         {"id": 2, "item": 53, "count": 1},
@@ -498,6 +529,7 @@
     },
     "sh0e": {
       "name": "Library & 3F Clock Tower",
+      "doorRandoDisabled": "Library: two floors joined only by Billy's lift.",
       "doors": [
         {"target": "sh0c", "id": 0},
         {"target": "sh10", "id": 1, "requires": ["item(63)", "character(billy)"]},
@@ -516,6 +548,7 @@
     },
     "sh0f": {
       "name": "Director's Study (Dark Room)",
+      "tags": ["door-start"],
       "doors": [{"target": "sh0c", "id": 0, "requires": ["item(68)"]}],
       "items": [
         {"id": 0, "item": 32, "count": 15},
@@ -526,6 +559,7 @@
     },
     "sh10": {
       "name": "2F Archive / Study (Book of Good)",
+      "tags": ["door-start"],
       "doors": [{"target": "sh0e", "id": 0, "requires": ["item(63)", "character(billy)"]}],
       "items": [
         {"id": 3, "item": 35, "count": 6, "requires": ["character(billy)"]},
@@ -534,6 +568,7 @@
     },
     "sh11": {
       "name": "2F North-West Corridor (Wind Door)",
+      "tags": ["door-start"],
       "doors": [
         {"target": "sh0b", "id": 0, "requires": ["flag(knight-doors)"]},
         {"target": "sh0d", "id": 1},
@@ -542,7 +577,8 @@
     },
     "sh12": {
       "name": "Chess Study",
-      "doors": [{"target": "sh11", "id": 0}],
+      "tags": ["door-start"],
+      "doors": [{"target": "sh11", "id": 0, "randomize": false, "reason": "InRoomCheck (partner) before the door."}],
       "items": [
         {"id": 0, "item": 32, "count": 15},
         {"id": 1, "item": 55, "count": 3},
@@ -552,11 +588,13 @@
     },
     "sh13": {
       "name": "2F Trophy / Fireplace Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh00", "id": 0}],
       "items": [{"id": 4, "item": 86, "count": 1, "fixed": true}, {"id": 5, "item": 159, "count": 1, "fixed": true}]
     },
     "sh14": {
       "name": "2F East Study / Reading Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh00", "id": 0, "requires": ["flag(clock)"]}],
       "items": [
         {"id": 4, "item": 100, "count": 1},
@@ -566,6 +604,7 @@
     },
     "sh15": {
       "name": "Art Storage Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh16", "id": 0, "requires": ["item(70)"]}, {"target": "sh1d", "id": 1}],
       "items": [
         {"id": 2, "item": 7, "count": 6},
@@ -575,6 +614,7 @@
     },
     "sh16": {
       "name": "2F East Wing Corridor",
+      "tags": ["door-start"],
       "doors": [
         {"target": "sh15", "id": 0, "requires": ["item(70)"]},
         {"target": "sh17", "id": 1},
@@ -584,10 +624,12 @@
     },
     "sh17": {
       "name": "2F Lab Antechamber",
+      "tags": ["door-start"],
       "doors": [{"target": "sh16", "id": 0}, {"target": "sh18", "id": 1}, {"target": "sh19", "id": 2}]
     },
     "sh18": {
       "name": "2F Dissection / Specimen Lab",
+      "tags": ["door-start"],
       "doors": [{"target": "sh17", "id": 0}],
       "items": [
         {"id": 0, "item": 53, "count": 1},
@@ -599,6 +641,7 @@
     },
     "sh19": {
       "name": "2F Workshop (Vise Room)",
+      "tags": ["door-start"],
       "doors": [{"target": "sh17", "id": 0}],
       "items": [
         {"id": 2, "item": 80, "count": 1, "name": "vise", "requires": ["item(83)"]},
@@ -607,6 +650,7 @@
     },
     "sh1a": {
       "name": "Bar / Piano Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh16", "id": 0}],
       "items": [
         {"id": 0, "item": 94, "count": 1, "requires": ["character(billy)"], "fixed": true},
@@ -616,6 +660,7 @@
     },
     "sh1b": {
       "name": "Broadcast / Surveillance Room",
+      "tags": ["door-start"],
       "doors": [{"target": "sh16", "id": 0}],
       "items": [{"id": 4, "item": 83, "count": 1}]
     },
@@ -630,6 +675,7 @@
     },
     "sh1d": {
       "name": "Animal Culture Hall (Centurion Boss)",
+      "doorRandoDisabled": "Centurion boss and the cage split.",
       "doors": [
         {"target": "sh00", "id": 0, "kind": "unlock"},
         {"target": "sh15", "id": 1},
@@ -649,9 +695,21 @@
     },
     "sh1e": {
       "name": "Train Wreckage / Underground Elevator Lobby",
+      "doorRandoDisabled": "Train crash arrival and the factory elevator.",
       "doors": [{"target": "sh1f", "id": 0}, {"target": "pl19", "id": 1, "kind": "blocked"}]
     },
-    "sh1f": {"name": "Underground Sewer", "doors": [{"target": "sh00", "id": 0}, {"target": "sh1e", "id": 1}]},
+    "sh1f": {
+      "name": "Underground Sewer",
+      "doors": [
+        {
+          "target": "sh00",
+          "id": 0,
+          "randomize": false,
+          "reason": "First-visit cutscene (pause, partner move) before the door."
+        },
+        {"target": "sh1e", "id": 1}
+      ]
+    },
     "dm00": {
       "name": "B1F Basement Corridor",
       "doors": [
@@ -662,6 +720,7 @@
     },
     "dm01": {
       "name": "B1F Guard / Locker Room",
+      "tags": ["door-start"],
       "doors": [
         {"target": "dm00", "id": 0, "requires": ["flag(basement-power)"]},
         {"target": "dm02", "id": 1, "requires": ["flag(basement-power)"]}
@@ -677,13 +736,14 @@
     },
     "dm02": {
       "name": "B1F Torture Room / Power Control",
+      "doorRandoDisabled": "Basement split: Rebecca restores the power here.",
       "doors": [{"target": "dm01", "id": 0, "requires": ["flag(basement-power)"]}],
       "items": [{"id": 5, "item": 162, "count": 1, "fixed": true}],
       "flags": [{"name": "basement-power", "requires": ["character(rebecca)"]}]
     },
     "dm03": {
       "name": "Observation Room (Save Room)",
-      "tags": ["save"],
+      "tags": ["save", "door-start"],
       "doors": [{"target": "dm00", "id": 0}, {"target": "dm0b", "id": 1}],
       "items": [
         {"id": 1, "item": 55, "count": 3},
@@ -700,38 +760,48 @@
         {"target": "dm06", "id": 1},
         {"target": "dm07", "id": 2, "requires": ["item(63)", "character(billy)"]},
         {"target": "dm09", "id": 3},
-        {"target": "dm05", "id": 4}
+        {"target": "dm05", "id": 4, "randomize": false, "reason": "Display off before the door."}
       ],
       "items": [{"id": 5, "item": 32, "count": 5}]
     },
     "dm05": {
       "name": "Basement 2F (Save Room / Pit Room)",
       "tags": ["save"],
+      "doorRandoDisabled": "Basement split: Billy's timed rescue ends here.",
       "doors": [{"target": "dm04", "id": 0}],
       "items": [{"id": 1, "item": 55, "count": 3}]
     },
     "dm06": {
       "name": "B2F Prison Cell / Quarters",
+      "tags": ["door-start"],
       "doors": [{"target": "dm04", "id": 0}],
       "items": [{"id": 2, "item": 164, "count": 1, "fixed": true}]
     },
     "dm07": {
       "name": "B2F Unity Tablet Room",
+      "tags": ["door-start"],
       "doors": [{"target": "dm04", "id": 0, "requires": ["item(63)", "character(billy)"]}],
       "items": [{"id": 0, "item": 79, "count": 1}, {"id": 1, "item": 38, "count": 3}]
     },
     "dm08": {
       "name": "B3F Drainage Tunnel",
+      "tags": ["door-start"],
       "doors": [{"target": "dm09", "id": 0}],
       "items": [{"id": 3, "item": 78, "count": 1}]
     },
     "dm09": {
       "name": "B3F Spider Corridor",
-      "doors": [{"target": "dm04", "id": 0}, {"target": "dm0a", "id": 1}, {"target": "dm08", "id": 2}]
+      "tags": ["door-start"],
+      "doors": [
+        {"target": "dm04", "id": 0},
+        {"target": "dm0a", "id": 1, "randomize": false, "reason": "InRoomCheck (partner) before the door."},
+        {"target": "dm08", "id": 2}
+      ]
     },
     "dm0a": {
       "name": "B3F B.O.W. Combat Arena / Armory",
-      "doors": [{"target": "dm09", "id": 0}],
+      "tags": ["door-start"],
+      "doors": [{"target": "dm09", "id": 0, "randomize": false, "reason": "SubAreaCheck (partner) before the door."}],
       "items": [
         {"id": 2, "item": 70, "count": 1, "requires": ["character(billy)"], "fixed": true},
         {"id": 3, "item": 36, "count": 6, "requires": ["character(billy)"]},
@@ -745,6 +815,7 @@
     },
     "dm0b": {
       "name": "B1F Air Vent Room",
+      "doorRandoDisabled": "Basement split: the vent Rebecca is boosted into.",
       "doors": [
         {"target": "dm03", "id": 0},
         {"target": "dm02", "id": 1, "kind": "oneway", "requires": ["character(rebecca)", "character(billy)"]}
@@ -752,6 +823,7 @@
     },
     "ch00": {
       "name": "Church Courtyard / Exterior",
+      "doorRandoDisabled": "Church courtyard: the gate splits it in two (two map rooms), and the elevator.",
       "doors": [
         {"target": "sh07", "id": 0, "requires": ["flag(tablets)"]},
         {"target": "ch01", "id": 1, "requires": ["character(rebecca)", "character(billy)"]},
@@ -762,21 +834,24 @@
     "ch00-inner": {
       "id": "ch00",
       "name": "Church Courtyard (inner, gate and elevator)",
+      "doorRandoDisabled": "Church courtyard: the gate splits it in two (two map rooms), and the elevator.",
       "doors": [{"target": "ch00", "kind": "unlock", "name": "gate"}, {"target": "ch02", "id": 3}],
       "items": [{"id": 8, "item": 45, "count": 1}],
       "flags": [{"name": "lab-power"}]
     },
     "ch01": {
       "name": "Church Interior (Infected Bat Boss)",
+      "doorRandoDisabled": "Infected bat boss and the Hookshot climb.",
       "doors": [
         {"target": "ch00", "id": 0, "requires": ["character(rebecca)", "character(billy)"]},
         {"target": "ch0f", "id": 1},
         {"target": "ch02", "id": 2, "kind": "oneway", "requires": ["item(104)"]}
       ]
     },
-    "ch02": {"name": "Church Roof / Bell Tower", "doors": [{"target": "ch00-inner", "id": 0}]},
+    "ch02": {"name": "Church Roof / Bell Tower", "tags": ["door-start"], "doors": [{"target": "ch00-inner", "id": 0}]},
     "ch03": {
       "name": "Lab Cable Car Platform",
+      "doorRandoDisabled": "Cable car platform: the cable car split starts here.",
       "doors": [
         {"target": "ch04", "id": 0, "requires": ["item(118)"]},
         {"target": "ch0c", "id": 1, "kind": "blocked"},
@@ -786,9 +861,16 @@
       "items": [{"id": 1, "item": 93, "count": 1, "name": "lever"}],
       "flags": [{"name": "ch05-bridge"}]
     },
-    "cable-car-billy": {"id": "ch03", "name": "Billy (removed from the party)", "character": "billy", "split": "cable-car"},
+    "cable-car-billy": {
+      "id": "ch03",
+      "name": "Billy (removed from the party)",
+      "character": "billy",
+      "split": "cable-car",
+      "doorRandoDisabled": "Cable car platform: the cable car split starts here."
+    },
     "ch04": {
       "name": "Lab Central Hall / Stairwell",
+      "doorRandoDisabled": "Lab central hall: its three floors are not connected inside the room.",
       "doors": [
         {"target": "ch20", "id": 0, "requires": ["flag(lab-power)"]},
         {"target": "ch0d", "id": 1},
@@ -804,6 +886,7 @@
     "ch05": {
       "name": "Machine Room (Cable Car Control / Save Room)",
       "tags": ["save"],
+      "doorRandoDisabled": "Machine room: the cage and the ladder bay are separate parts (two map rooms).",
       "doors": [
         {"target": "ch04", "id": 0},
         {"target": "ch03", "id": 1, "requires": ["flag(ch05-bridge)"]},
@@ -819,6 +902,7 @@
     "ch05-b": {
       "id": "ch05",
       "name": "Machine Room (control cage)",
+      "doorRandoDisabled": "Machine room: the cage and the ladder bay are separate parts (two map rooms).",
       "doors": [{"target": "ch05", "id": 2, "name": "gate", "kind": "unlock"}],
       "items": [
         {
@@ -835,6 +919,7 @@
     },
     "ch06": {
       "name": "Lab Gas / Sterilization Chamber",
+      "tags": ["door-start"],
       "doors": [
         {"target": "ch04", "id": 0},
         {"target": "ch08", "id": 1},
@@ -849,17 +934,20 @@
     },
     "ch07": {
       "name": "Lab Study / Antiques Room",
+      "tags": ["door-start"],
       "doors": [{"target": "ch0e", "id": 0}],
       "items": [{"id": 2, "item": 72, "count": 1, "fixed": true}]
     },
     "ch08": {
       "name": "Operating Room",
+      "tags": ["door-start"],
       "doors": [{"target": "ch06", "id": 0}, {"target": "ch09", "id": 1, "requires": ["item(72)"]}],
       "items": [{"id": 3, "item": 53, "count": 1}, {"id": 4, "item": 170, "count": 1, "fixed": true}],
       "flags": [{"name": "stripping-agent", "requires": ["character(rebecca)"]}]
     },
     "ch09": {
       "name": "Morgue / Body Storage",
+      "tags": ["door-start"],
       "doors": [{"target": "ch08", "id": 0, "requires": ["item(72)"]}],
       "items": [
         {"id": 2, "item": 96, "count": 1},
@@ -869,11 +957,13 @@
     },
     "ch0a": {
       "name": "Breeding Room",
+      "tags": ["door-start"],
       "doors": [{"target": "ch04", "id": 0, "requires": ["item(66)"]}],
       "items": [{"id": 2, "item": 118, "count": 1}, {"id": 3, "item": 173, "count": 1, "fixed": true}]
     },
     "ch0b": {
       "name": "Leech Specimen / Capsule Lab",
+      "doorRandoDisabled": "Capsule lab: only one door, and the one-way drop from ch0d lands here, so it could become a trap (ch0d goes with it).",
       "doors": [{"target": "ch04", "id": 0}],
       "items": [
         {"id": 1, "item": 39, "count": 6},
@@ -887,6 +977,7 @@
       "name": "Cable Car Interior",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Cable car.",
       "doors": [{"target": "ch03", "id": 0, "kind": "blocked"}, {"target": "bt00", "id": 1}],
       "items": [{"id": 1, "item": 10, "count": 8}]
     },
@@ -898,6 +989,7 @@
     },
     "ch0e": {
       "name": "Marcus' Study / Record Room",
+      "tags": ["door-start"],
       "doors": [
         {"target": "ch04", "id": 0, "requires": ["item(117)", "flag(stripping-agent)"]},
         {"target": "ch07", "id": 1}
@@ -909,7 +1001,7 @@
     },
     "ch0f": {
       "name": "Church Save Room",
-      "tags": ["save"],
+      "tags": ["save", "door-start"],
       "doors": [{"target": "ch01", "id": 0}],
       "items": [
         {"id": 0, "item": 55, "count": 3},
@@ -919,6 +1011,7 @@
     },
     "ch20": {
       "name": "Church–Laboratory Elevator",
+      "doorRandoDisabled": "Church to lab elevator.",
       "doors": [
         {"target": "ch04", "id": 0, "requires": ["flag(lab-power)"]},
         {"target": "ch00", "id": 1, "requires": ["flag(lab-power)"]}
@@ -928,6 +1021,7 @@
       "name": "Factory Cable Car Station",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms.",
       "doors": [
         {"target": "ch0c", "id": 0},
         {"target": "bt01", "id": 1, "kind": "locked"},
@@ -939,6 +1033,7 @@
       "name": "Factory B1F Elevator Hall",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms.",
       "doors": [
         {"target": "bt00", "id": 0, "kind": "unlock"},
         {"target": "pl19", "id": 1, "requires": ["flag(factory-elevator)"]}
@@ -954,6 +1049,7 @@
       "name": "Factory Turntable / Marshaling Yard",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms.",
       "doors": [
         {"target": "bt00", "id": 0},
         {"target": "bt04", "id": 1},
@@ -966,6 +1062,7 @@
       "name": "Factory Turntable (B4F, below the turntable)",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms.",
       "doors": [
         {"target": "bt02", "kind": "blocked", "name": "turntable"},
         {"target": "pl19", "id": 3, "requires": ["flag(factory-elevator)"]}
@@ -977,6 +1074,7 @@
       "name": "Factory B.O.W. Capsule Room",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms.",
       "doors": [{"target": "bt02", "id": 0}],
       "items": [{"id": 2, "item": 73, "count": 1}]
     },
@@ -985,6 +1083,7 @@
       "tags": ["save"],
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Factory: Rebecca's solo side of the cable car split, with the elevator and turntable rooms.",
       "doors": [{"target": "bt02", "id": 0}],
       "items": [
         {"id": 0, "item": 55, "count": 3},
@@ -1029,6 +1128,7 @@
     },
     "pl02": {
       "name": "B5F Pipe / Valve Walkway",
+      "tags": ["door-start"],
       "doors": [{"target": "pl03", "id": 0}],
       "items": [
         {"id": 2, "item": 43, "count": 1},
@@ -1072,10 +1172,14 @@
       "split": "cable-car",
       "doors": [{"target": "pl04-solo"}, {"target": "pl0c-solo"}]
     },
-    "pl06": {"name": "B6F Auto-Lock Corridor", "doors": [{"target": "pl03", "id": 0}, {"target": "pl07", "id": 1}]},
+    "pl06": {
+      "name": "B6F Auto-Lock Corridor",
+      "tags": ["door-start"],
+      "doors": [{"target": "pl03", "id": 0}, {"target": "pl07", "id": 1}]
+    },
     "pl07": {
       "name": "Lodgings (Save Room)",
-      "tags": ["save"],
+      "tags": ["save", "door-start"],
       "doors": [{"target": "pl09", "id": 0}, {"target": "pl06", "id": 1}],
       "items": [
         {"id": 0, "item": 55, "count": 3},
@@ -1089,11 +1193,17 @@
     },
     "pl09": {
       "name": "B6F Sewage Overflow Corridor",
+      "tags": ["door-start"],
       "doors": [{"target": "pl07", "id": 0}, {"target": "pl0a", "id": 1}]
     },
-    "pl0a": {"name": "B7F Ladder Passage", "doors": [{"target": "pl09", "id": 0}, {"target": "pl0b", "id": 1}]},
+    "pl0a": {
+      "name": "B7F Ladder Passage",
+      "tags": ["door-start"],
+      "doors": [{"target": "pl09", "id": 0}, {"target": "pl0b", "id": 1}]
+    },
     "pl0b": {
       "name": "B7F Upper Gondola Terminal",
+      "doorRandoDisabled": "Gondola and platform lift.",
       "doors": [
         {"target": "pl0a", "id": 0},
         {"target": "pl13", "id": 1},
@@ -1148,6 +1258,7 @@
     },
     "pl0f": {
       "name": "B8F Bone Disposal Corridor",
+      "doorRandoDisabled": "Plant rejoin: the loader's start warp uses its entry event to bring Billy into the party.",
       "doors": [{"target": "pl0e", "id": 0}, {"target": "pl10", "id": 1, "kind": "locked"}]
     },
     "pl10": {
@@ -1162,17 +1273,20 @@
     },
     "pl11": {
       "name": "B8F Lower Gondola Terminal & Floodgate Control",
+      "doorRandoDisabled": "Gondola terminal and floodgate.",
       "doors": [{"target": "pl10", "id": 0}],
       "items": [{"id": 0, "item": 36, "count": 6}],
       "flags": [{"name": "floodgate"}]
     },
     "pl12": {
       "name": "B8F Broken Pipe / Motherboard Room",
+      "tags": ["door-start"],
       "doors": [{"target": "pl13", "id": 0, "requires": ["flag(pl13-ladder)"]}],
       "items": [{"id": 0, "item": 97, "count": 1}]
     },
     "pl13": {
       "name": "B9F Treatment Vat (Proto Tyrant 2 Boss)",
+      "doorRandoDisabled": "Proto Tyrant boss and platform lift.",
       "doors": [
         {"target": "pl16", "id": 0, "requires": ["flag(floodgate)"]},
         {"target": "pl12", "id": 1, "requires": ["flag(pl13-ladder)"]},
@@ -1204,6 +1318,7 @@
     },
     "pl16": {
       "name": "B9F Dam Floodway",
+      "doorRandoDisabled": "Floodway: its scene changes with the floodgate.",
       "doors": [
         {"target": "pl13", "id": 0, "requires": ["flag(floodgate)"]},
         {"target": "pl15", "id": 1, "requires": ["flag(floodgate)"]}
@@ -1217,7 +1332,9 @@
         {
           "target": "pl20",
           "id": 1,
-          "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"]
+          "requires": ["item(102)", "item(127)", "character(rebecca)", "character(billy)"],
+          "randomize": false,
+          "reason": "The Queen Leech leaves the two Shaft Keys that open this door: pl17, pl20 and pl18 stay together as the end."
         }
       ],
       "items": [
@@ -1231,6 +1348,7 @@
       "name": "Main Elevator (4-Level Shaft)",
       "character": "rebecca",
       "split": "cable-car",
+      "doorRandoDisabled": "Four-level elevator shaft.",
       "doors": [
         {"target": "sh1e", "id": 0, "kind": "blocked"},
         {"target": "bt01", "id": 1, "requires": ["flag(factory-elevator)"]},
@@ -1268,7 +1386,15 @@
     },
     "pl21": {
       "name": "B9F Approach to Final Treatment Chamber",
-      "doors": [{"target": "pl17", "id": 0}, {"target": "pl15", "id": 1, "requires": ["item(76)"]}],
+      "doors": [
+        {
+          "target": "pl17",
+          "id": 0,
+          "randomize": false,
+          "reason": "The door runs the party-gathering prelude before the Queen Leech: pl21 stays with the end."
+        },
+        {"target": "pl15", "id": 1, "requires": ["item(76)"]}
+      ],
       "items": [{"id": 0, "item": 34, "count": 8}]
     }
   }

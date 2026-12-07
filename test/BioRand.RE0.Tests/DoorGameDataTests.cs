@@ -37,8 +37,8 @@ public sealed class DoorGameDataTests
 
     private static ArcFile ReadArc(string name) => new(File.ReadAllBytes(Path.Combine(SceneDirectory, name + ".arc")));
 
-    private static RandomizerConfiguration DoorConfig(string mode = "coop") =>
-        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/mode": "{{mode}}"}""");
+    private static RandomizerConfiguration DoorConfig(double rooms) =>
+        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}""");
 
     [GameDataFact]
     public void DoorTable_MatchesScripts()
@@ -77,12 +77,30 @@ public sealed class DoorGameDataTests
         }
     }
 
+    /// <summary>
+    /// Every randomizable door can be retargeted and sealed on its own: one examine trigger runs it,
+    /// and no other door.
+    /// </summary>
+    [GameDataFact]
+    public void Slots_CanBeRetargetedAndSealed()
+    {
+        foreach (var slot in new DoorRandomizer().GetPool(RealMap).Slots.Values)
+        {
+            var script = EventScriptSceneArc.ReadScript(ReadArc(slot.Room.GameId), slot.Room.GameId);
+            var s = slot.Script;
+            var retarget = new DoorChange(slot.Room.Key, slot.DoorId, slot.Door.Target, "sh16", s.TargetRoomId, s.TargetEntry, RoomIds.GetIndex("sh16"), 0, s.Offsets);
+            var seal = new DoorChange(slot.Room.Key, slot.DoorId, slot.Door.Target, null, s.TargetRoomId, s.TargetEntry, -1, -1, s.Offsets);
+            DoorScriptPatcher.Patch(script, [retarget]);
+            var sealedScript = DoorScriptPatcher.Patch(script, [seal]);
+            Assert.Equal(sealedScript.Data.ToArray(), sealedScript.ToBuilder().ToEventScriptFile().Data.ToArray());
+        }
+    }
+
     [GameDataFact]
     public void ShuffledDoors_HaveNoCutsceneOrPartnerOpcodes()
     {
-        foreach (var pair in DoorRules.GetPairs(RealMap, Table, DoorMode.Coop))
+        foreach (var slot in new DoorRandomizer().GetPool(RealMap).Slots.Values)
         {
-            foreach (var slot in new[] { pair.A, pair.B })
             {
                 var builder = EventScriptSceneArc.ReadScript(ReadArc(slot.Room.GameId), slot.Room.GameId).ToBuilder();
                 var offsets = builder.ComputeInstructionOffsets();
@@ -105,22 +123,22 @@ public sealed class DoorGameDataTests
     [GameDataFact]
     public void PatchedSceneArcs_OnlyChangeDoorTargets()
     {
-        foreach (var (seed, mode) in new[] { (35825, "coop"), (7, "solo") })
+        foreach (var (seed, rooms) in new[] { (35825, 0.0), (7, 1.0) })
         {
-            var generation = Re0Generator.Generate(RealMap, DoorConfig(mode), seed);
+            var generation = Re0Generator.Generate(RealMap, DoorConfig(rooms), seed);
             Assert.NotEmpty(generation.Doors);
             var arcs = DoorScriptPatcher.BuildSceneArcs(GameData.RequiredDirectory, generation.Doors, Table);
 
             // Every archive holding a changed script is written, variants included.
-            var rooms = generation.Doors.Select(x => x.Room).Distinct().ToArray();
-            Assert.Equal(rooms.SelectMany(x => Table.GetRoom(x)!.SceneArcs).Order(StringComparer.Ordinal), arcs.Keys);
-            Assert.Contains(arcs.Keys, x => !rooms.Contains(x));
+            var changedRooms = generation.Doors.Select(x => x.Room).Distinct().ToArray();
+            Assert.Equal(changedRooms.SelectMany(x => Table.GetRoom(x)!.SceneArcs).Order(StringComparer.Ordinal), arcs.Keys);
+            Assert.Contains(generation.Doors, x => x.IsSealed);
 
             foreach (var (name, data) in arcs)
             {
                 var vanillaArc = ReadArc(name);
                 var patchedArc = new ArcFile(data);
-                var room = rooms.Single(x => Table.GetRoom(x)!.SceneArcs.Contains(name));
+                var room = changedRooms.Single(x => Table.GetRoom(x)!.SceneArcs.Contains(name));
                 var changes = generation.Doors.Where(x => x.Room == room).ToArray();
 
                 // Other entries are untouched.
@@ -133,19 +151,43 @@ public sealed class DoorGameDataTests
                         Assert.True(vanillaArc.GetFileData(i).Span.SequenceEqual(patchedArc.GetFileData(i).Span), $"{name}: {vanillaArc[i].Path} changed");
                 }
 
-                // The script round-trips, and only the target operands of the changed doors differ.
-                var vanilla = EventScriptSceneArc.ReadScript(vanillaArc, room).Data.ToArray();
+                // The script round-trips, and only the target operands of the retargeted doors and
+                // the code offsets of the sealed doors' triggers differ. Sealed doors add
+                // "mes_common; exit" at the end.
+                var vanillaScript = EventScriptSceneArc.ReadScript(vanillaArc, room);
+                var vanilla = vanillaScript.Data.ToArray();
                 var patched = EventScriptSceneArc.ReadScript(patchedArc, room);
                 Assert.Equal(patched.Data.ToArray(), patched.ToBuilder().ToEventScriptFile().Data.ToArray());
-                Assert.Equal(vanilla.Length, patched.Data.Length);
-                var allowed = changes.SelectMany(x => x.Offsets).SelectMany(o => new[] { o + 2, o + 3, o + 4 }).ToHashSet();
+                var hasSealed = changes.Any(x => x.IsSealed);
+                if (hasSealed)
+                {
+                    Assert.True(patched.Data.Length > vanilla.Length);
+                    Assert.Equal(EventScriptOpcode.mes_common, patched.Instructions[^2].Opcode);
+                    Assert.Equal(EventScriptOpcode.exit, patched.Instructions[^1].Opcode);
+                }
+                else
+                {
+                    Assert.Equal(vanilla.Length, patched.Data.Length);
+                }
+                var allowed = changes.Where(x => !x.IsSealed).SelectMany(x => x.Offsets).SelectMany(o => new[] { o + 2, o + 3, o + 4 }).ToHashSet();
+                var triggerOffsets = Enumerable.Range(0, patched.Triggers.Count)
+                    .Where(t => patched.Triggers[t].CodeOffset != vanillaScript.Triggers[t].CodeOffset)
+                    .ToArray();
+                foreach (var t in triggerOffsets)
+                {
+                    Assert.Equal((uint)patched.Instructions[^2].Offset, patched.Triggers[t].CodeOffset);
+                    Assert.Equal((uint)DoorTableDoor.ExamineTrigger, patched.Triggers[t].ConditionType);
+                }
+                Assert.Equal(hasSealed, triggerOffsets.Length != 0);
+                // A trigger's code offset is 4 bytes at offset 4 of the trigger.
+                var triggerBytes = triggerOffsets.SelectMany(t => Enumerable.Range(EventScriptFile.HeaderSize + t * EventScriptFile.TriggerSize + 4, 4)).ToHashSet();
                 var bytes = patched.Data.ToArray();
                 for (var i = 0; i < vanilla.Length; i++)
                 {
                     if (vanilla[i] != bytes[i])
-                        Assert.True(allowed.Contains(i), $"{name}: byte 0x{i:X} changed outside a door target");
+                        Assert.True(allowed.Contains(i) || triggerBytes.Contains(i), $"{name}: byte 0x{i:X} changed outside a door target or a sealed trigger");
                 }
-                foreach (var change in changes)
+                foreach (var change in changes.Where(x => !x.IsSealed))
                 {
                     foreach (var offset in change.Offsets)
                     {
@@ -179,13 +221,13 @@ public sealed class DoorGameDataTests
     [GameDataFact]
     public void SpoilerJson_DoorsMatchPatchedSceneArcs()
     {
-        foreach (var (seed, mode) in new[] { (35825, "coop"), (7, "solo") })
+        foreach (var (seed, rooms) in new[] { (35825, 0.0), (7, 1.0) })
         {
             var randomizer = new Re0Randomizer();
             var input = new RandomizerInput
             {
                 Seed = seed,
-                Configuration = RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/mode": "{{mode}}"}"""),
+                Configuration = RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}"""),
             };
             var output = randomizer.Randomize(input, new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
             var generation = randomizer.Generate(input);
@@ -213,11 +255,20 @@ public sealed class DoorGameDataTests
                 .ToArray();
             Assert.Equal(expectedArcs, sceneEntries.Keys.Order(StringComparer.Ordinal));
 
+            // The start file is in the mod.
+            Assert.NotNull(json["start"]);
+            Assert.NotNull(archive.GetEntry(Re0Randomizer.StartFileName));
+
             foreach (var entry in doors)
             {
                 var room = (string)entry!["room"]!;
                 var oldTarget = (string)entry["oldTarget"]!;
                 var oldTargetEntry = (int)entry["oldTargetEntry"]!;
+                if ((bool)entry["sealed"]!)
+                {
+                    Assert.Null(entry["newTarget"]);
+                    continue;
+                }
                 var newTarget = (string)entry["newTarget"]!;
                 var newTargetEntry = (int)entry["newTargetEntry"]!;
                 var offsets = entry["offsets"]!.AsArray().Select(x => (int)x!).ToArray();

@@ -17,6 +17,9 @@ public static class MapTags
     /// <summary>Final room. Exactly one.</summary>
     public const string End = "end";
 
+    /// <summary>A door randomized seed may start in this room (checked after the loader's start warp).</summary>
+    public const string DoorStart = "door-start";
+
     /// <summary>Last room of a segment (for door randomization).</summary>
     public const string SegmentEnd = "segment-end";
 }

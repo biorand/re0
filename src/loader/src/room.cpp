@@ -125,6 +125,22 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
+    // Seed start room (biorand\start.ini, written by the door randomizer). A new game starts on
+    // the train in tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin)
+    // brings Billy into the party, and from there to the start room.
+    constexpr int kNewGameRoom = 0x07;     // tr07
+    constexpr int kPartnerJoinRoom = 0x9C; // pl0f
+    constexpr ULONGLONG kStartDelayMs = 1000;
+    enum class StartStep
+    {
+        Idle,
+        Joining,
+    };
+    bool s_startSet;
+    Warp s_start;
+    StartStep s_startStep = StartStep::Idle;
+    ULONGLONG s_startPlayableSince;
+
     template <typename T>
     T Read(uintptr_t address)
     {
@@ -297,6 +313,88 @@ namespace
         }
     }
 
+    // <game>\biorand\start.ini: "start=<room>:<entry>" ('#' starts a comment). Part of a seed, not a
+    // debug option, so it is read whether or not debug.ini exists.
+    void LoadStartConfig()
+    {
+        wchar_t path[MAX_PATH * 2];
+        if (!biorand::FormatPath(path, L"%s\\biorand\\start.ini", biorand::GameDir()))
+            return;
+        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE)
+            return;
+        char text[1024];
+        DWORD read = 0;
+        ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
+        CloseHandle(f);
+        text[read] = '\0';
+
+        char* next = nullptr;
+        for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
+        {
+            Trim(line);
+            if (_strnicmp(line, "start=", 6) != 0)
+                continue;
+            Warp warp;
+            char code[16];
+            if (!ParseWarp(line + 6, warp))
+            {
+                biorand::Log("start: bad start '%s' (expected <room>:<entry>)", line + 6);
+            }
+            else if (const char* problem = biorand::WarpRoomProblem(warp.room))
+            {
+                biorand::Log("start: bad start '%s' (%s)", line + 6, problem);
+            }
+            else
+            {
+                s_startSet = true;
+                s_start = warp;
+                RoomCode(warp.room, code);
+                biorand::Log("start: a new game starts in %s:%d", code, warp.entry);
+            }
+        }
+    }
+
+    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room. Returns true if
+    // it asked for a warp.
+    bool OnStartRoom(int room)
+    {
+        if (!s_startSet)
+            return false;
+        bool newGame = room == kNewGameRoom;
+        bool joined = s_startStep == StartStep::Joining && room == kPartnerJoinRoom;
+        if (!newGame && !joined)
+        {
+            s_startPlayableSince = 0;
+            return false;
+        }
+        ULONGLONG now = GetTickCount64();
+        if (s_startPlayableSince == 0)
+            s_startPlayableSince = now;
+        if (now - s_startPlayableSince < kStartDelayMs)
+            return false;
+        s_startPlayableSince = 0;
+
+        char code[16];
+        if (newGame)
+        {
+            biorand::Log("start: new game, warping to pl0f:0 to bring Billy into the party");
+            if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
+            {
+                s_startStep = StartStep::Joining;
+                return true;
+            }
+            biorand::Log("start: warp to pl0f failed");
+            s_startSet = false;
+            return false;
+        }
+
+        RoomCode(s_start.room, code);
+        biorand::Log("start: warping to %s:%d", code, s_start.entry);
+        s_startStep = StartStep::Idle;
+        return biorand::RequestRoomWarp(s_start.room, s_start.entry);
+    }
+
     // key=value lines; '#' and ';' start comments; [sections] are ignored.
     void LoadDebugConfig()
     {
@@ -421,6 +519,14 @@ namespace
             char code[16];
             RoomCode(room, code);
             biorand::Log("room=%s", code);
+        }
+
+        // The seed's start room (door randomizer), on a new game.
+        if (OnStartRoom(room))
+        {
+            if (biorand::BotEnabled())
+                biorand::BotOnRoomPhaseMain(phase, false);
+            return;
         }
 
         // The F5 debug menu is always installed; its queued actions run here whether or not
@@ -820,6 +926,7 @@ namespace biorand
     void InstallRoomHooks()
     {
         LoadDebugConfig();
+        LoadStartConfig();
 
         auto slot = reinterpret_cast<void**>(kRoomPhaseMainUpdateSlot);
         if (reinterpret_cast<uintptr_t>(*slot) != kRoomPhaseMainUpdate)

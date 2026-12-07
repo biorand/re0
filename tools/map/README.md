@@ -24,8 +24,18 @@ dotnet run tools/map/generate-map.cs -- --game <Resident Evil 0 install folder>
   A location's `id` is the pickup's entry index in its room record. Each location gets the vanilla item and amount.
 * **`overrides.jsonc`**: everything that needs research or judgement. This covers locks and keys, one-way and
   no-return doors, character-only actions, puzzle and switch flags, splits, extra graph nodes for rooms that are
-  split internally, script pickups, and the item definitions. The comments in that file give the reason for
-  each entry.
+  split internally, script pickups, the item definitions, and the door randomizer's tags. The comments in that
+  file give the reason for each entry.
+
+## Door randomizer tags
+
+The door randomizer reads these from `map.json` (see the Graph Design wiki page, Door randomization):
+
+* A door with `"randomize": false` and a `"reason"` keeps its vanilla target. Set it on a door override.
+* `doorRando.startRooms` in `overrides.jsonc` becomes a `door-start` tag on each room a seed may start in.
+* `doorRando.disabledStages` and `doorRando.disabledRooms` become `"doorRandoDisabled": "<reason>"` on every
+  node of those rooms. A room left out keeps its vanilla doors and is never in a door randomized seed.
+* The room tagged `end` (`pl18`) ends the door randomizer's segment.
 
 ## Output
 

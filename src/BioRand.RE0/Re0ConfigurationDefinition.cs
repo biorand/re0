@@ -29,29 +29,20 @@ public static class Re0ConfigurationDefinition
     {
         var page = result.CreatePage("Doors");
         var group = page.CreateGroup("General");
-        group.Warning = "Experimental, not yet tested in game. Only plain doors between ordinary rooms are shuffled: locked doors, story, boss, lift and elevator rooms, and the train keep their vanilla doors.";
+        group.Warning = "Experimental. The seed starts in a random room with Rebecca and Billy together and ends in the final arena; only a few rooms are used so far.";
         group.Items.Add(new GroupItem()
         {
             Id = DoorRandomizerOptions.RandomizeKey,
             Label = "Randomize doors (experimental)",
-            Description = "Reconnect doors between rooms. Keys are placed for the new layout, and a typewriter can always be reached from the start of each part of the game.",
+            Description = "Build a new map from a start room to the final arena, connecting rooms through random doors. Doors that lead nowhere are locked. Keys are placed for the new map.",
             Type = "switch",
             Default = false
         });
         group.Items.Add(new GroupItem()
         {
-            Id = DoorRandomizerOptions.ModeKey,
-            Label = "Mode",
-            Description = "Coop uses all rooms. Solo only uses rooms where Rebecca alone is needed: rooms with Billy-only or two-character actions, and split rooms, keep their vanilla doors.",
-            Type = "dropdown",
-            Options = DoorRandomizerOptions.ModeOptions,
-            Default = "coop"
-        });
-        group.Items.Add(new GroupItem()
-        {
             Id = DoorRandomizerOptions.RoomsKey,
             Label = "Rooms",
-            Description = "Fraction of the eligible rooms whose doors are shuffled.",
+            Description = "How many rooms are in the map, as a fraction of the rooms available. 0 is the smallest map: the start, the end and four hub rooms. 1 uses as many rooms as the doors can connect.",
             Type = "range",
             Min = 0,
             Max = 1,

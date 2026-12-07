@@ -4,7 +4,8 @@
 
 // Generates src/BioRand.RE0/data/map.json from:
 //   data/map.draft.json         rooms, names and door targets extracted from the room scripts
-//   tools/map/overrides.jsonc   hand-curated locks, items, splits and character requirements
+//   tools/map/overrides.jsonc   hand-curated locks, items, splits, character requirements and
+//                               door randomizer tags
 //   arrange\loctbl0100          Normal pickups, read from the game's nativePC/arc/arrange/loctbl.arc
 //
 // Usage (from the repository root):
@@ -106,6 +107,7 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile lo
     private JsonObject Items => overrides["items"]!.AsObject();
     private JsonObject RoomOverrides => overrides["rooms"]?.AsObject() ?? [];
     private JsonObject NodeDefinitions => overrides["nodes"]?.AsObject() ?? [];
+    private JsonObject DoorRando => overrides["doorRando"]?.AsObject() ?? [];
 
     public JsonObject Generate()
     {
@@ -140,6 +142,7 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile lo
             if (!draftRooms.ContainsKey(code))
                 Errors.Add($"Override for unknown room {code}.");
         }
+        CheckDoorRando(draftRooms);
 
         var rooms = new JsonObject();
         foreach (var (key, node) in nodes)
@@ -193,10 +196,49 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile lo
             node["character"] = side.Character;
             node["split"] = side.Split;
         }
+        AddDoorRando(code, node);
         node["doors"] = new JsonArray();
         node["items"] = new JsonArray();
         node["flags"] = new JsonArray();
         return node;
+    }
+
+    /// <summary>
+    /// The <c>doorRando</c> section as tags on a room node: <c>door-start</c> on start rooms (the
+    /// room's own node only) and <c>doorRandoDisabled</c> with the reason on every node of a room
+    /// that is left out.
+    /// </summary>
+    private void AddDoorRando(string code, JsonObject node, bool isExtraNode = false)
+    {
+        var startRooms = DoorRando["startRooms"]?.AsArray().Select(x => x!.GetValue<string>()) ?? [];
+        if (!isExtraNode && startRooms.Contains(code))
+            node["tags"]!.AsArray().Add("door-start");
+        var reason = DoorRando["disabledRooms"]?[code]?.GetValue<string>()
+            ?? DoorRando["disabledStages"]?[code[..2]]?.GetValue<string>();
+        if (reason != null)
+            node["doorRandoDisabled"] = reason;
+    }
+
+    private void CheckDoorRando(JsonObject draftRooms)
+    {
+        var startRooms = DoorRando["startRooms"]?.AsArray().Select(x => x!.GetValue<string>()).ToArray() ?? [];
+        foreach (var code in startRooms)
+        {
+            if (!draftRooms.ContainsKey(code))
+                Errors.Add($"doorRando: unknown start room {code}.");
+            else if (DoorRando["disabledRooms"]?[code] != null || DoorRando["disabledStages"]?[code[..2]] != null)
+                Errors.Add($"doorRando: start room {code} is disabled.");
+        }
+        foreach (var (code, _) in DoorRando["disabledRooms"]?.AsObject() ?? [])
+        {
+            if (!draftRooms.ContainsKey(code))
+                Errors.Add($"doorRando: unknown disabled room {code}.");
+        }
+        foreach (var (stage, _) in DoorRando["disabledStages"]?.AsObject() ?? [])
+        {
+            if (!Stages.Any(x => x.Code == stage))
+                Errors.Add($"doorRando: unknown stage {stage}.");
+        }
     }
 
     private JsonObject CreateExtraNode(string key, JsonObject definition, Dictionary<string, (string Split, string Character)> sides)
@@ -212,6 +254,7 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile lo
             node["character"] = side.Character;
             node["split"] = side.Split;
         }
+        AddDoorRando(definition["id"]!.GetValue<string>(), node, isExtraNode: true);
         node["doors"] = new JsonArray([.. (definition["doors"]?.AsArray() ?? []).Select(x => CleanEdge(x!.AsObject()))]);
         node["items"] = new JsonArray();
         node["flags"] = new JsonArray([.. (definition["flags"]?.AsArray() ?? []).Select(x => CleanEdge(x!.AsObject()))]);
@@ -236,6 +279,14 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile lo
                 ["id"] = draftDoor["id"]!.GetValue<int>(),
             };
             CopyEdge(doorOverride, door);
+            if (doorOverride["randomize"] is JsonNode randomize)
+            {
+                door["randomize"] = randomize.DeepClone();
+                if (doorOverride["reason"] is not JsonNode reason)
+                    Errors.Add($"{code} door {target}: randomize needs a reason.");
+                else
+                    door["reason"] = reason.DeepClone();
+            }
             AddTo(roomNodes, from, "doors", door, $"{code} door {target}");
         }
         foreach (var (target, _) in doorOverrides)
