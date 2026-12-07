@@ -18,6 +18,7 @@ add_library(dinput8 SHARED
     src/log.cpp
     src/hook.cpp
     src/overlay.cpp
+    src/room.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

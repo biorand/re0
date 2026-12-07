@@ -28,4 +28,7 @@ namespace biorand
 
     // Overlay redirection of nativePC files to biorand\ and file-open logging (overlay.cpp).
     void InstallFileHooks(HMODULE exe);
+
+    // Room logging and the debug.ini options (room.cpp). Needs decrypted game code.
+    void InstallRoomHooks();
 }

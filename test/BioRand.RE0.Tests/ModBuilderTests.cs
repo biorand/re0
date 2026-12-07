@@ -46,6 +46,14 @@ public class ModBuilderTests
 
     private static ArrangeFile GetTable(ArcFile arc, string table) => new(arc.GetFileData(LocTbl.WithExtension(table)));
 
+    [Theory]
+    [InlineData("biorand/debug.ini")]
+    [InlineData("biorand\\DEBUG.INI")]
+    public void AddFile_RejectsDebugIni(string path)
+    {
+        Assert.Throws<ArgumentException>(() => new ModBuilder("unused").AddFile(path, []));
+    }
+
     [GameDataFact]
     public void Zip_HasLoaderOverlayAndLogs()
     {
@@ -56,6 +64,7 @@ public class ModBuilderTests
             new[] { ModBuilder.LoaderFileName, LocTblZipPath, "biorand/biorand-re0.json", Re0Randomizer.LogFileName }.Order(StringComparer.Ordinal),
             files.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(LoaderDll.GetBytes(), files[ModBuilder.LoaderFileName]);
+        Assert.DoesNotContain(ModBuilder.DebugIniPath, files.Keys);
         Assert.Contains("seed 35825", Encoding.UTF8.GetString(files[Re0Randomizer.LogFileName]));
         Assert.StartsWith("<!DOCTYPE html>", Encoding.UTF8.GetString(output.Assets[1].Data));
     }

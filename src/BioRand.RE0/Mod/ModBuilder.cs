@@ -20,6 +20,11 @@ public sealed class ModBuilder
     public const string LoaderFileName = "dinput8.dll";
 
     /// <summary>
+    /// The loader's debug options (warp, give) for automated tests. Never part of a mod.
+    /// </summary>
+    public const string DebugIniPath = $"{OverlayDirectory}/debug.ini";
+
+    /// <summary>
     /// Timestamp of every zip entry, so the same input gives the same zip.
     /// </summary>
     private static readonly DateTimeOffset EntryTime = new(2025, 1, 28, 0, 0, 0, TimeSpan.Zero);
@@ -43,6 +48,8 @@ public sealed class ModBuilder
     /// </summary>
     public ModBuilder AddFile(string path, byte[] data)
     {
+        if (string.Equals(path.Replace('\\', '/'), DebugIniPath, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"{DebugIniPath} turns on the loader's test options and must never be in a mod.", nameof(path));
         _files[path] = data;
         return this;
     }

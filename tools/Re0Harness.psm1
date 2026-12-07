@@ -221,10 +221,23 @@ function Start-Re0 {
     <#
     .SYNOPSIS
     Launches the game through Steam and waits for its window. Refuses to start a second instance.
+
+    .PARAMETER Warp
+    <room>:<entry> (e.g. tr05:0). Writes <game>\biorand\debug.ini first, so the loader warps there
+    once a new game reaches its first room. Other options already in debug.ini are kept. See Set-Re0Debug.
     #>
     [CmdletBinding()]
-    param([int]$TimeoutSec = 120, [int]$SettleSec = 5)
+    param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp)
     if (Get-Re0Process) { throw 'The game is already running. Stop-Re0 first.' }
+    if ($Warp) {
+        # Keep any other options already in debug.ini (Set-Re0Debug), replace only the warp line.
+        $ini = Get-Re0DebugIniPath
+        if (Test-Path -LiteralPath $ini) {
+            $lines = @(Get-Content -LiteralPath $ini | Where-Object { $_ -notmatch '^\s*warp\s*=' }) + "warp=$Warp"
+            Set-Content -LiteralPath $ini -Value $lines -Encoding ascii
+        }
+        else { [void](Set-Re0Debug -Warp $Warp) }
+    }
     Start-Process "steam://rungameid/$script:SteamAppId"
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
@@ -240,6 +253,48 @@ function Start-Re0 {
         }
     }
     throw "Game window did not appear within $TimeoutSec s."
+}
+
+function Get-Re0DebugIniPath {
+    param([string]$GameDir)
+    Join-Path (Get-Re0GameDir $GameDir) 'biorand\debug.ini'
+}
+
+function Set-Re0Debug {
+    <#
+    .SYNOPSIS
+    Writes the loader's debug options to <game>\biorand\debug.ini (read when the game starts).
+
+    .DESCRIPTION
+    -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
+    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room. Needs the loader
+    (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
+    #>
+    [CmdletBinding()]
+    param([string]$Warp, [string[]]$WarpList, [string[]]$Give, [int]$WarpDelayMs = 0, [string]$GameDir)
+    $lines = @('# BioRand loader debug options (for tests; delete this file to turn them off)')
+    if ($Warp) { $lines += "warp=$Warp" }
+    if ($WarpList) { $lines += "warp_list=$($WarpList -join ',')" }
+    foreach ($g in $Give) { $lines += "give=$g" }
+    if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
+    $path = Get-Re0DebugIniPath $GameDir
+    [void](New-Item -ItemType Directory -Force -Path (Split-Path $path))
+    Set-Content -LiteralPath $path -Value $lines -Encoding ascii
+    Write-Verbose "wrote $path"
+    $path
+}
+
+function Clear-Re0Debug {
+    <#
+    .SYNOPSIS
+    Deletes <game>\biorand\debug.ini, and the biorand folder if that leaves it empty.
+    #>
+    [CmdletBinding()]
+    param([string]$GameDir)
+    $path = Get-Re0DebugIniPath $GameDir
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    $dir = Split-Path $path
+    if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir }
 }
 
 function Set-Re0Focus {
@@ -467,6 +522,30 @@ function Wait-Re0Log {
     throw "No log line matched '$Pattern' within $TimeoutSec s."
 }
 
+function Wait-Re0Room {
+    <#
+    .SYNOPSIS
+    Waits until the loader logs that a room is playable ("room=<code>") and returns the room code.
+
+    .PARAMETER Room
+    Room code to wait for (e.g. tr05). Default: any room.
+
+    .PARAMETER Skip
+    Ignore the first N log lines (e.g. the count before an action), so an earlier visit does not match.
+    #>
+    [CmdletBinding()]
+    param([string]$Room, [int]$Skip = 0, [int]$TimeoutSec = 60, [string]$GameDir)
+    $pattern = if ($Room) { "\broom=$([regex]::Escape($Room))$" } else { '\broom=(\w+)$' }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $m = Get-Re0Log -GameDir $GameDir | Select-Object -Skip $Skip | Where-Object { $_ -match '\broom=(\w+)$' -and $_ -match $pattern } |
+            Select-Object -First 1
+        if ($m) { return ([regex]::Match($m, '\broom=(\w+)$')).Groups[1].Value }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "No room=$Room line within $TimeoutSec s."
+}
+
 function Stop-Re0 {
     <#
     .SYNOPSIS
@@ -486,4 +565,5 @@ function Stop-Re0 {
 
 Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
-    Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Stop-Re0
+    Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
+    Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug
