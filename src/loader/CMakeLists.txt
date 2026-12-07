@@ -33,3 +33,9 @@ add_executable(patch_format_test
 )
 target_include_directories(patch_format_test PRIVATE src)
 target_compile_options(patch_format_test PRIVATE /W4 /permissive- /utf-8)
+
+add_executable(warp_validation_test
+    test/warp_validation_test.cpp
+)
+target_include_directories(warp_validation_test PRIVATE src)
+target_compile_options(warp_validation_test PRIVATE /W4 /permissive- /utf-8)

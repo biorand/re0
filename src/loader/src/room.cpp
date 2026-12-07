@@ -15,6 +15,7 @@
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
+#include "warp_validation.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -34,10 +35,9 @@ namespace
     constexpr uintptr_t kDoorLoad = 0xDCBEB8;            // sDoorLoad*
     constexpr uintptr_t kDoorLoadRequest = 0x552AE0;     // __thiscall(sDoorLoad*, room, entry, doorModel, doorDir), ret 0x10
     constexpr uintptr_t kItemManager = 0xDCBF44;         // sItem*
-    constexpr uintptr_t kStageCodes = 0xDB1110;          // const char* [12]
-    constexpr uintptr_t kStageBaseRoomIndex = 0xDB0B70;  // u32 [11]
-    constexpr int kStageCount = 11;
-    constexpr int kRoomCount = 0x163;
+    constexpr uintptr_t kFlagManager = 0xDCC014;         // sFlag*
+    constexpr uintptr_t kBgChangeManager = 0xDCFFFC;     // bgchange.bct2 table manager (RB-tree head at +0x28)
+    constexpr uintptr_t kResolveBgChangeRoom = 0x61FE90; // int __cdecl(int room)
 
     // sRoomControl fields.
     constexpr size_t kRoomControlPendingPhase = 0xB8 + 0x18; // requested phase, -1 when none
@@ -53,21 +53,16 @@ namespace
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
     using DoorLoadRequestFn = void(__thiscall*)(void* self, int room, int entry, int doorModel, int doorDir);
+    using ResolveBgChangeRoomFn = int(__cdecl*)(int room);
 
     RoomPhaseUpdateFn s_realRoomPhaseMainUpdate;
-
-    struct Warp
-    {
-        int room;
-        int entry;
-    };
 
     struct DebugConfig
     {
         bool enabled;
         bool warpSet;
-        Warp warp;
-        std::vector<Warp> warpList;
+        biorand::WarpTarget warp;
+        std::vector<biorand::WarpTarget> warpList;
         int warpDelayMs = 1500;
         int warpKey = VK_F9;
         std::vector<std::pair<int, int>> give; // item id, count
@@ -93,75 +88,16 @@ namespace
         return *reinterpret_cast<const T*>(address);
     }
 
-    // "tr05" for room index 5. Out of range: "#<index>".
-    void RoomCode(int index, char (&out)[16])
+    int ResolveBgChange(int room)
     {
-        auto bases = reinterpret_cast<const uint32_t*>(kStageBaseRoomIndex);
-        auto codes = reinterpret_cast<const char* const*>(kStageCodes);
-        if (index >= 0 && index < kRoomCount)
-        {
-            for (int s = kStageCount - 1; s >= 0; s--)
-            {
-                if (static_cast<uint32_t>(index) >= bases[s])
-                {
-                    sprintf_s(out, "%.2s%02x", codes[s], index - static_cast<int>(bases[s]));
-                    return;
-                }
-            }
-        }
-        sprintf_s(out, "#%d", index);
-    }
-
-    // Parses a room code ("tr05", "sh1e") or a room index ("5", "0x24"). Returns -1 if invalid.
-    int ParseRoom(const char* s)
-    {
-        if (s[0] == '\0')
-            return -1;
-        char* end;
-        if (s[0] >= '0' && s[0] <= '9')
-        {
-            long v = std::strtol(s, &end, 0);
-            return *end == '\0' && v >= 0 && v < kRoomCount ? static_cast<int>(v) : -1;
-        }
-        if (std::strlen(s) != 4)
-            return -1;
-        auto bases = reinterpret_cast<const uint32_t*>(kStageBaseRoomIndex);
-        auto codes = reinterpret_cast<const char* const*>(kStageCodes);
-        long hex = std::strtol(s + 2, &end, 16);
-        if (*end != '\0' || hex < 0)
-            return -1;
-        for (int st = 0; st < kStageCount; st++)
-        {
-            if (_strnicmp(codes[st], s, 2) != 0)
-                continue;
-            int index = static_cast<int>(bases[st]) + static_cast<int>(hex);
-            int next = st + 1 < kStageCount ? static_cast<int>(bases[st + 1]) : kRoomCount;
-            return index < next ? index : -1;
-        }
-        return -1;
-    }
-
-    // "<room>[:<entry>]"
-    bool ParseWarp(const char* s, Warp& warp)
-    {
-        char room[32];
-        const char* colon = std::strchr(s, ':');
-        size_t len = colon != nullptr ? static_cast<size_t>(colon - s) : std::strlen(s);
-        if (len == 0 || len >= sizeof(room))
-            return false;
-        std::memcpy(room, s, len);
-        room[len] = '\0';
-        warp.room = ParseRoom(room);
-        warp.entry = 0;
-        if (colon != nullptr)
-        {
-            char* end;
-            long entry = std::strtol(colon + 1, &end, 0);
-            if (*end != '\0' || colon[1] == '\0' || entry < 0 || entry >= 16)
-                return false;
-            warp.entry = static_cast<int>(entry);
-        }
-        return warp.room >= 0;
+        const auto bgMgr = Read<const uint8_t*>(kBgChangeManager);
+        void* flagMgr = Read<void*>(kFlagManager);
+        if (bgMgr == nullptr || flagMgr == nullptr)
+            return room;
+        const auto head = *reinterpret_cast<const uint8_t* const*>(bgMgr + 0x28);
+        if (head == nullptr || *reinterpret_cast<const void* const*>(head + 4) == nullptr)
+            return room;
+        return reinterpret_cast<ResolveBgChangeRoomFn>(kResolveBgChangeRoom)(room);
     }
 
     void Trim(char*& s)
@@ -175,18 +111,24 @@ namespace
 
     void ApplyOption(char* key, char* value)
     {
-        Warp warp;
+        biorand::WarpTarget warp;
         if (_stricmp(key, "warp") == 0)
         {
-            if (ParseWarp(value, warp))
+            if (!biorand::ParseWarpSpec(value, warp))
             {
-                s_debug.warpSet = true;
-                s_debug.warp = warp;
+                biorand::Log("debug: error: bad warp '%s' (expected <room>[:<entry>], e.g. tr05:0)", value);
+                return;
             }
-            else
+            const auto check = biorand::ValidateWarpStatic(warp.room, warp.entry);
+            if (!check.Ok())
             {
-                biorand::Log("debug: bad warp '%s' (expected <room>:<entry>, e.g. tr05:0)", value);
+                char reason[160];
+                biorand::FormatWarpValidationError(check, reason);
+                biorand::Log("debug: error: bad warp '%s' (%s)", value, reason);
+                return;
             }
+            s_debug.warpSet = true;
+            s_debug.warp = warp;
         }
         else if (_stricmp(key, "warp_list") == 0)
         {
@@ -194,10 +136,20 @@ namespace
             for (char* tok = strtok_s(value, ",", &next); tok != nullptr; tok = strtok_s(nullptr, ",", &next))
             {
                 Trim(tok);
-                if (ParseWarp(tok, warp))
-                    s_debug.warpList.push_back(warp);
-                else
-                    biorand::Log("debug: bad warp_list entry '%s'", tok);
+                if (!biorand::ParseWarpSpec(tok, warp))
+                {
+                    biorand::Log("debug: error: bad warp_list entry '%s' (expected <room>[:<entry>])", tok);
+                    continue;
+                }
+                const auto check = biorand::ValidateWarpStatic(warp.room, warp.entry);
+                if (!check.Ok())
+                {
+                    char reason[160];
+                    biorand::FormatWarpValidationError(check, reason);
+                    biorand::Log("debug: error: bad warp_list entry '%s' (%s)", tok, reason);
+                    continue;
+                }
+                s_debug.warpList.push_back(warp);
             }
         }
         else if (_stricmp(key, "warp_delay_ms") == 0)
@@ -283,13 +235,13 @@ namespace
         char code[16];
         if (s_debug.warpSet)
         {
-            RoomCode(s_debug.warp.room, code);
+            biorand::FormatWarpRoomCode(s_debug.warp.room, code);
             biorand::Log("debug: warp=%s:%d (room %d) after %d ms in the first room", code, s_debug.warp.entry,
                          s_debug.warp.room, s_debug.warpDelayMs);
         }
         for (const auto& w : s_debug.warpList)
         {
-            RoomCode(w.room, code);
+            biorand::FormatWarpRoomCode(w.room, code);
             biorand::Log("debug: warp_list %s:%d (key 0x%02X)", code, w.entry, s_debug.warpKey);
         }
         for (const auto& g : s_debug.give)
@@ -299,18 +251,37 @@ namespace
     }
 
     // Asks for a room change the way a room script's door opcode (0x579010) does.
-    bool RequestWarp(const Warp& warp)
+    bool RequestWarp(const biorand::WarpTarget& warp)
     {
-        void* roomControl = Read<void*>(kRoomControl);
-        void* doorLoad = Read<void*>(kDoorLoad);
         char code[16];
-        RoomCode(warp.room, code);
-        if (roomControl == nullptr || doorLoad == nullptr)
+        biorand::FormatWarpRoomCode(warp.room, code);
+        const int resolvedRoom = ResolveBgChange(warp.room);
+        const auto check = biorand::ValidateWarpRuntime(warp.room, resolvedRoom, warp.entry);
+        if (!check.Ok())
         {
-            biorand::Log("debug: warp to %s:%d skipped (no sRoomControl/sDoorLoad)", code, warp.entry);
+            char reason[160];
+            biorand::FormatWarpValidationError(check, reason);
+            biorand::Log("debug: error: warp %s:%d skipped (%s)", code, warp.entry, reason);
             return false;
         }
-        biorand::Log("debug: warp to %s:%d", code, warp.entry);
+
+        void* roomControl = Read<void*>(kRoomControl);
+        void* doorLoad = Read<void*>(kDoorLoad);
+        if (roomControl == nullptr || doorLoad == nullptr)
+        {
+            biorand::Log("debug: error: warp %s:%d skipped (no sRoomControl/sDoorLoad)", code, warp.entry);
+            return false;
+        }
+        if (resolvedRoom != warp.room)
+        {
+            char variantCode[16];
+            biorand::FormatWarpRoomCode(resolvedRoom, variantCode);
+            biorand::Log("debug: warp to %s:%d (variant %s)", code, warp.entry, variantCode);
+        }
+        else
+        {
+            biorand::Log("debug: warp to %s:%d", code, warp.entry);
+        }
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
         reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, warp.room, warp.entry, 0, 0);
         return true;
@@ -371,7 +342,7 @@ namespace
             s_loggedLoad = load;
             s_roomPlayMs = 0;
             char code[16];
-            RoomCode(room, code);
+            biorand::FormatWarpRoomCode(room, code);
             biorand::Log("room=%s", code);
         }
 
@@ -404,12 +375,23 @@ namespace
 
         if (!s_debug.warpList.empty() && s_debug.warpKey > 0)
         {
-            bool down = (GetAsyncKeyState(s_debug.warpKey) & 0x8000) != 0 && GameHasFocus();
+            const bool down = (GetAsyncKeyState(s_debug.warpKey) & 0x8000) != 0 && GameHasFocus();
             if (down && !s_keyWasDown)
             {
-                const Warp& w = s_debug.warpList[s_warpListNext];
-                s_warpListNext = (s_warpListNext + 1) % s_debug.warpList.size();
-                RequestWarp(w);
+                if (Read<void*>(kDoorLoad) == nullptr)
+                {
+                    biorand::Log("debug: error: warp_list skipped (no sDoorLoad)");
+                }
+                else
+                {
+                    for (size_t attempts = 0; attempts < s_debug.warpList.size(); ++attempts)
+                    {
+                        const biorand::WarpTarget& w = s_debug.warpList[s_warpListNext];
+                        s_warpListNext = (s_warpListNext + 1) % s_debug.warpList.size();
+                        if (RequestWarp(w))
+                            break;
+                    }
+                }
             }
             s_keyWasDown = down;
         }
@@ -427,8 +409,8 @@ namespace
         uintptr_t result = reinterpret_cast<LoadRoomFn>(kLoadRoom)(self, room);
         InterlockedIncrement(&s_loadCount);
         char code[16], loaded[16];
-        RoomCode(room, code);
-        RoomCode(*reinterpret_cast<int*>(static_cast<uint8_t*>(self) + kRoomControlRoom), loaded);
+        biorand::FormatWarpRoomCode(room, code);
+        biorand::FormatWarpRoomCode(*reinterpret_cast<int*>(static_cast<uint8_t*>(self) + kRoomControlRoom), loaded);
         if (std::strcmp(code, loaded) == 0)
             biorand::Log("room load: %s", code);
         else
@@ -458,7 +440,7 @@ namespace biorand
 {
     void FormatRoomCode(int index, char (&out)[16])
     {
-        RoomCode(index, out);
+        FormatWarpRoomCode(index, out);
     }
 
     void InstallRoomHooks()
