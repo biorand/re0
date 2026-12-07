@@ -84,9 +84,9 @@ if (-not $Spoiler) {
     $candidate = Join-Path (Split-Path $Seed) "$seedName-spoiler.json"
     if (Test-Path -LiteralPath $candidate) { $Spoiler = $candidate }
 }
+$meta = [Text.Encoding]::UTF8.GetString((Read-ZipEntry $Seed 'biorand/biorand-re0.json')) | ConvertFrom-Json
 if (-not $Spoiler) {
     # Regenerate from the seed and config the zip was made with.
-    $meta = [Text.Encoding]::UTF8.GetString((Read-ZipEntry $Seed 'biorand/biorand-re0.json')) | ConvertFrom-Json
     $work = Join-Path $OutDir 'regenerated'
     [void](New-Item -ItemType Directory -Force -Path $work)
     $config = Join-Path $work 'config.json'
@@ -328,7 +328,7 @@ $results = foreach ($exp in $expected.Values) {
 
 $variants = foreach ($room in $visited.Keys) { if ($visited[$room] -ne $room) { "$room -> $($visited[$room])" } }
 $summary = [ordered]@{
-    seed = $spoilerData.seed; version = $spoilerData.version; rooms = $roomList.Count
+    seed = $spoilerData.seed; version = $meta.version; rooms = $roomList.Count
     roomsReached = $visited.Count; launches = $sessions.Count
     checked = @($results).Count
     ok = @($results | Where-Object Status -eq 'ok').Count
