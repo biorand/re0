@@ -679,7 +679,13 @@
       // T12: Elevator Key (flag 412), once the turntable is in place.
       "flags": [{ "name": "factory-elevator", "requires": ["item(67)", "flag(turntable)"] }],
       // Not known which pickups need the turntable.
-      "itemDefaults": { "requires": ["flag(turntable)"] }
+      "itemDefaults": { "requires": ["flag(turntable)"] },
+      "items": {
+        "5": {
+          "optional": true,
+          "comment": "Placeholder Dial at y = -50000 that T5 deletes (ObjDeleteType 113 118). It can never be picked up."
+        }
+      }
     },
     "bt04": {
       // T4: Factory Key (Up Key) moves the turntable (flag 242).
@@ -736,11 +742,19 @@
       // T5 blue chemical tank; red tank in pl02 (T4).
       "flags": [{ "name": "sulfuric-acid", "requires": ["character(rebecca)", "room(pl02)"] }]
     },
+    "pl11": {
+      // T5: the Floodgate Lever (flag 241, no item) drains the floodway pl16 (bgchange pl16 > pl1f).
+      "flags": [{ "name": "floodgate" }]
+    },
     "pl12": {
       "doors": { "pl13:1": { "requires": ["flag(pl13-ladder)"] } }
     },
     "pl13": {
       "doors": {
+        // Rushing water fills pl16 until the floodgate is opened from pl11, which is only
+        // reached by the gondola (Motherboard). Not known how far into pl16 you can go, so
+        // both of its doors need the floodgate.
+        "pl16:0": { "requires": ["flag(floodgate)"] },
         "pl12:0": { "requires": ["flag(pl13-ladder)"] },
         "pl0b:1": { "requires": ["flag(plant-power)"] }
       },
@@ -755,8 +769,15 @@
     "pl15": {
       "doors": {
         "pl14:1": { "kind": "unlock" },
+        "pl16:1": { "requires": ["flag(floodgate)"] },
         // T7: Keycard in the reader (flag 287).
         "pl21:1": { "requires": ["item(76)"] }
+      }
+    },
+    "pl16": {
+      "doors": {
+        "pl13:0": { "requires": ["flag(floodgate)"] },
+        "pl15:1": { "requires": ["flag(floodgate)"] }
       }
     },
     "pl17": {

@@ -12,12 +12,12 @@
 //
 // The game folder is only read. See tools/map/README.md.
 
-using System.Buffers.Binary;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using IntelOrca.Biohazard.Mt.Arc;
+using IntelOrca.Biohazard.Mt.Arrange;
 
 var options = ParseArgs(args);
 var root = FindRepositoryRoot();
@@ -29,7 +29,7 @@ var gamePath = options.GetValueOrDefault("game")
 
 var draft = ReadJson(draftPath);
 var overrides = ReadJson(overridesPath);
-var loctbl = Loc2.Read(ReadLoctbl(gamePath, @"arrange\loctbl0100"));
+var loctbl = new ArrangeFile(ReadLoctbl(gamePath, LocTbl.Normal));
 
 var generator = new MapGenerator(draft, overrides, loctbl);
 var map = generator.Generate();
@@ -87,10 +87,10 @@ static byte[] ReadLoctbl(string gamePath, string entryPath)
 /// <summary>
 /// Builds the map JSON. All checks report every problem at once instead of stopping at the first.
 /// </summary>
-sealed class MapGenerator(JsonObject draft, JsonObject overrides, Loc2 loctbl)
+sealed class MapGenerator(JsonObject draft, JsonObject overrides, ArrangeFile loctbl)
 {
-    private const int ItemEntityType = 0x71;
     private const int ScriptLocationBase = 100;
+    private const float PlaceholderHeight = 10000;
 
     // Spawn flags of the bonus unlockables (Magnum Revolver, Machinegun Ammo, infinite Molotov).
     private static readonly int[] BonusSpawnFlags = [160, 161, 162];
@@ -261,11 +261,11 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, Loc2 loctbl)
             Errors.Add($"{code}: draft id {roomIndex} does not match the room code.");
 
         var used = new HashSet<string>();
-        var entries = loctbl.Rooms.GetValueOrDefault(roomIndex) ?? [];
+        var entries = loctbl.GetEntries(roomIndex);
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (entry.Type != ItemEntityType)
+            if (!entry.IsItem)
                 continue;
 
             var key = i.ToString();
@@ -275,7 +275,7 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, Loc2 loctbl)
             var location = new JsonObject
             {
                 ["id"] = i,
-                ["item"] = (int)entry.SubType,
+                ["item"] = (int)entry.ItemId,
                 ["count"] = (int)entry.Amount,
             };
             if (itemOverride["name"] is JsonNode name)
@@ -332,29 +332,34 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, Loc2 loctbl)
         }
     }
 
-    private bool IsAutoFixed(Loc2Entry entry)
+    private bool IsAutoFixed(ArrangeEntry entry)
     {
-        if (entry.Param3 != 0 || BonusSpawnFlags.Contains(entry.SpawnFlag))
+        if (entry.Param3 != 0 || BonusSpawnFlags.Contains(entry.Flag))
             return true;
-        var kind = Items[entry.SubType.ToString()]?["kind"]?.GetValue<string>();
+        var kind = Items[entry.ItemId.ToString()]?["kind"]?.GetValue<string>();
         return kind != null && FixedKinds.Contains(kind);
     }
 
     /// <summary>
-    /// Every pickup that only spawns after an event must be looked at by hand.
+    /// Every pickup that only spawns after an event must be looked at by hand. Placeholder pickups
+    /// far outside the room (bt02/5 is at y = -50000) can never be picked up, so they must not hold keys.
     /// </summary>
     private void CheckSpawnFlags()
     {
-        foreach (var (roomIndex, entries) in loctbl.Rooms)
+        foreach (var room in loctbl.Rooms)
         {
-            var code = GetRoomCode(roomIndex);
+            var code = GetRoomCode(room.RoomId);
+            var entries = room.Entries;
             for (var i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
-                if (entry.Type != ItemEntityType || entry.SpawnFlag == 0 || IsAutoFixed(entry))
+                if (!entry.IsItem)
                     continue;
-                if (RoomOverrides[code]?["items"]?[i.ToString()] == null)
-                    Errors.Add($"{code}/{i}: item {entry.SubType} only spawns with enemy flag {entry.SpawnFlag}; add an item override.");
+                var itemOverride = RoomOverrides[code]?["items"]?[i.ToString()];
+                if (Math.Abs(entry.Position.Y) > PlaceholderHeight && itemOverride?["optional"]?.GetValue<bool>() != true)
+                    Errors.Add($"{code}/{i}: item {entry.ItemId} is a placeholder at y = {entry.Position.Y}; make it optional.");
+                if (entry.Flag != 0 && !IsAutoFixed(entry) && itemOverride == null)
+                    Errors.Add($"{code}/{i}: item {entry.ItemId} only spawns with enemy flag {entry.Flag}; add an item override.");
             }
         }
     }
@@ -482,41 +487,6 @@ sealed class MapGenerator(JsonObject draft, JsonObject overrides, Loc2 loctbl)
         return $"{stage.Code}{index - stage.Base:x2}";
     }
 }
-
-/// <summary>
-/// Minimal reader for rArrange (.loc2), see the Item Placement Format wiki page.
-/// </summary>
-sealed class Loc2
-{
-    public Dictionary<int, List<Loc2Entry>> Rooms { get; } = [];
-
-    public static Loc2 Read(ReadOnlySpan<byte> data)
-    {
-        if (data.Length < 12 || Encoding.ASCII.GetString(data[..4]) != "loc2" || BinaryPrimitives.ReadUInt32LittleEndian(data[4..]) != 1)
-            throw new ToolException("Not a loc2 v1 file.");
-
-        var result = new Loc2();
-        var roomCount = BinaryPrimitives.ReadInt32LittleEndian(data[8..]);
-        var offset = 12;
-        for (var r = 0; r < roomCount; r++)
-        {
-            var roomIndex = BinaryPrimitives.ReadUInt16LittleEndian(data[offset..]);
-            var entryCount = BinaryPrimitives.ReadUInt16LittleEndian(data[(offset + 2)..]);
-            offset += 4;
-            var entries = new List<Loc2Entry>();
-            for (var i = 0; i < entryCount; i++)
-            {
-                var e = data.Slice(offset, 32);
-                entries.Add(new Loc2Entry(e[0], e[1], e[2], e[3], BinaryPrimitives.ReadUInt16LittleEndian(e[6..])));
-                offset += 32;
-            }
-            result.Rooms[roomIndex] = entries;
-        }
-        return result;
-    }
-}
-
-readonly record struct Loc2Entry(byte Type, byte SubType, byte SpawnFlag, byte Param3, ushort Amount);
 
 /// <summary>
 /// Indented JSON that keeps short objects and arrays on one line.

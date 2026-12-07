@@ -903,7 +903,7 @@
       ],
       "items": [
         {"id": 4, "item": 67, "count": 1, "requires": ["flag(turntable)"]},
-        {"id": 5, "item": 118, "count": 1, "requires": ["flag(turntable)"]}
+        {"id": 5, "item": 118, "count": 1, "requires": ["flag(turntable)"], "optional": true}
       ],
       "flags": [{"name": "factory-elevator", "requires": ["item(67)", "flag(turntable)"]}]
     },
@@ -1098,7 +1098,8 @@
     "pl11": {
       "name": "B8F Lower Gondola Terminal & Floodgate Control",
       "doors": [{"target": "pl10", "id": 0}],
-      "items": [{"id": 0, "item": 36, "count": 6}]
+      "items": [{"id": 0, "item": 36, "count": 6}],
+      "flags": [{"name": "floodgate"}]
     },
     "pl12": {
       "name": "B8F Broken Pipe / Motherboard Room",
@@ -1108,7 +1109,7 @@
     "pl13": {
       "name": "B9F Treatment Vat (Proto Tyrant 2 Boss)",
       "doors": [
-        {"target": "pl16", "id": 0},
+        {"target": "pl16", "id": 0, "requires": ["flag(floodgate)"]},
         {"target": "pl12", "id": 1, "requires": ["flag(pl13-ladder)"]},
         {"target": "pl0b", "id": 2, "requires": ["flag(plant-power)"]}
       ],
@@ -1131,14 +1132,17 @@
       "name": "B9F Generator / Card-Reader Room",
       "doors": [
         {"target": "pl14", "id": 0, "kind": "unlock"},
-        {"target": "pl16", "id": 1},
+        {"target": "pl16", "id": 1, "requires": ["flag(floodgate)"]},
         {"target": "pl21", "id": 2, "requires": ["item(76)"]}
       ],
       "items": [{"id": 2, "item": 33, "count": 7}, {"id": 3, "item": 32, "count": 15}]
     },
     "pl16": {
       "name": "B9F Dam Floodway",
-      "doors": [{"target": "pl13", "id": 0}, {"target": "pl15", "id": 1}],
+      "doors": [
+        {"target": "pl13", "id": 0, "requires": ["flag(floodgate)"]},
+        {"target": "pl15", "id": 1, "requires": ["flag(floodgate)"]}
+      ],
       "items": [{"id": 1, "item": 43, "count": 1}, {"id": 2, "item": 43, "count": 1}]
     },
     "pl17": {

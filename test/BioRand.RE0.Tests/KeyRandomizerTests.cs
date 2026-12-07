@@ -236,6 +236,25 @@ public class KeyRandomizerTests
         Assert.Contains(errors, x => x.Contains("control-room/2") && x.Contains("needs a vanilla item"));
     }
 
+    [Theory]
+    [InlineData(10, false)]
+    [InlineData(11, true)]
+    public void Validator_RejectsFixedKeyBitExhaustion(int splits, bool exhausted)
+    {
+        // Each split takes two side bits from bit 8. One fixed key then needs three more bits
+        // (the "not fixed" bit and its own pair), which fit after 10 splits but not after 11.
+        var map = TestMaps.ModifySample(root =>
+        {
+            root["rooms"]!["ticket-office"]!["items"]!.AsArray()[0]!["fixed"] = true;
+            var all = root["splits"]!.AsObject();
+            for (var i = 1; i < splits; i++)
+                all[$"extra-{i}"] = all["cave-in"]!.DeepClone();
+        });
+        Assert.Equal(splits, map.Splits.Count);
+        var errors = MapValidator.GetErrors(map);
+        Assert.Equal(exhausted, errors.Any(x => x.StartsWith("Too many fixed keys", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void EmptyMap_PlacesNothing()
     {

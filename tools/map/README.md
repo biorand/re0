@@ -19,8 +19,8 @@ dotnet run tools/map/generate-map.cs -- --game <Resident Evil 0 install folder>
 
 * **`data/map.draft.json`**: rooms, room names and door targets, extracted from the rooms' `.bes2` scripts.
   The generator uses only the rooms and the door targets. It ignores the draft's lock annotations.
-* **`arrange\loctbl0100`** (Normal) in `loctbl.arc`: every item pickup (entity type `0x71`). The tool contains a
-  minimal `loc2` reader (see the wiki page [Item Placement Format](https://github.com/biorand/re0/wiki/Item-Placement-Format)).
+* **`arrange\loctbl0100`** (Normal) in `loctbl.arc`: every item pickup (entity type `0x71`). It is read with
+  `ArrangeFile` from `lib/biohazard-utils` (see the wiki page [Item Placement Format](https://github.com/biorand/re0/wiki/Item-Placement-Format)).
   A location's `id` is the pickup's entry index in its room record. Each location gets the vanilla item and amount.
 * **`overrides.jsonc`**: everything that needs research or judgement. This covers locks and keys, one-way and
   no-return doors, character-only actions, puzzle and switch flags, splits, extra graph nodes for rooms that are
@@ -35,6 +35,7 @@ The output passes `MapValidator`. The generator stops with an error in these cas
 * The two sides of a door disagree. Plain doors need the same `requires` on both sides, `unlock` pairs with
   `locked`, and `oneway`/`noreturn` doors need a blocked way back.
 * A conditional pickup has a spawn flag but no override.
+* A placeholder pickup (far above or below the room, like `bt02/5`) isn't optional.
 * A pickup's item isn't defined.
 
 The tests in `test/BioRand.RE0.Tests/RealMapTests.cs` check the output:
