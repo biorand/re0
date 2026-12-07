@@ -8,9 +8,11 @@ using IntelOrca.Biohazard.Mt.Arrange;
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
-/// A machine-readable spoiler log for automated checks: every item location and every enemy edit,
-/// addressed the way the game addresses them (room code and record index in that room's block of
-/// <c>arrange\loctbl0100</c>). The loader's debug spawn log uses the same addresses.
+/// A machine-readable spoiler log for automated checks: every item location, every enemy edit
+/// (addressed the way the game addresses them: room code and record index in that room's block of
+/// <c>arrange\loctbl0100</c>; the loader's debug spawn log uses the same addresses), and every
+/// door change (room code, door index, vanilla and new target room and entry, and vanilla
+/// <c>.bes2</c> opcode offsets).
 /// </summary>
 public static class SpoilerJson
 {
@@ -69,6 +71,21 @@ public static class SpoilerJson
             });
         }
 
+        var doors = new JsonArray();
+        foreach (var change in generation.Doors.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId))
+        {
+            doors.Add(new JsonObject
+            {
+                ["room"] = map.GetRoom(change.Room)?.GameId ?? change.Room,
+                ["door"] = change.DoorId,
+                ["oldTarget"] = RoomIds.GetCode(change.OldTargetRoomId),
+                ["oldTargetEntry"] = change.OldTargetEntry,
+                ["newTarget"] = RoomIds.GetCode(change.NewTargetRoomId),
+                ["newTargetEntry"] = change.NewTargetEntry,
+                ["offsets"] = new JsonArray([.. change.Offsets.Select(x => JsonValue.Create(x))]),
+            });
+        }
+
         var json = new JsonObject
         {
             ["format"] = FormatVersion,
@@ -77,6 +94,7 @@ public static class SpoilerJson
             ["table"] = LocTbl.Normal,
             ["items"] = items,
             ["enemies"] = enemies,
+            ["doors"] = doors,
             ["removedEnemyRooms"] = new JsonArray([.. removedEnemyRooms.Select(x => JsonValue.Create(x))]),
         };
         return json.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
