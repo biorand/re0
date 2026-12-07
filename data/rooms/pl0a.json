@@ -1,0 +1,548 @@
+{
+  "format": 1,
+  "id": "pl0a",
+  "roomId": 151,
+  "base": null,
+  "variantFlag": null,
+  "variants": [],
+  "name": "B7F Ladder Passage",
+  "tags": ["door-start"],
+  "translation": [3050, 600, 3300],
+  "bounds": {
+    "min": [-1085, -720, -1435],
+    "max": [1195, 995, 1120]
+  },
+  "floor": {
+    "cellSize": 25,
+    "playerRadius": 30,
+    "wallMask": 1,
+    "origin": [-1100, -1450],
+    "width": 92,
+    "depth": 103,
+    "levels": [
+      {
+        "level": 0,
+        "y": -685,
+        "minY": -685,
+        "maxY": -685,
+        "hasStairs": false,
+        "walkableCount": 2191,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPj//x8A+P9/AAAAgP///wGA//8HAAAA+P//HwD4/38AAACA////AYD//wcAAAD4////////fwAAAID/////////BwAAAPj///////9/AAAAgP////////8HAAAA+P///////38AAACA/////////wcAAAD4////////fwAAAID/////////BwAAAPj///////9/AAAAgP////////8HAAAA+P///////38AAACA/////////wcAAAD4////////fwAAAID///8BwP//BwAAAPj//x8A+P9/AAAAgP///wGA//8HAAAA+P//HwD4/38AAACA////AYD//wcAAAD4//8fAPj/fwAAAID///8BgP//BwAAAPj//x8A+P9/AAAAgP////////8HAAAA+P///////38AAACA/////////wcAAAD4////////fwAAAID/////////BwAAAPj///////9/AAAAgP////////8HAAAA+P///////38AAACA/////////wcAAAD4////////fwAAAID/////////BwAAAPj///////9/AAAAgP///wGA//8HAAAA+P//HwD4/38AAACA////AYD//wcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "wallSegments": [
+          [-345, 1045, 1195, 1045],
+          [-345, 0, 1195, 0],
+          [1195, 1045, 1195, 0],
+          [-345, 1045, -345, 0],
+          [345, 1120, 650, 1120],
+          [650, 1120, 650, 985],
+          [345, 985, 650, 985],
+          [345, 1120, 345, 985],
+          [345, 625, 650, 625],
+          [650, 625, 650, 490],
+          [345, 490, 650, 490],
+          [345, 625, 345, 490],
+          [345, 105, 650, 105],
+          [650, 105, 650, -30],
+          [345, -30, 650, -30],
+          [345, 105, 345, -30]
+        ]
+      },
+      {
+        "level": 1,
+        "y": -145,
+        "minY": -145,
+        "maxY": -145,
+        "hasStairs": false,
+        "walkableCount": 0,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "wallSegments": [
+          [-345, 1075, 1195, 1075],
+          [-345, 0, 1195, 0],
+          [1195, 1075, 1195, 0],
+          [1195, 0, 1195, 1045],
+          [-345, 1075, -345, 0],
+          [-345, 0, -345, 1045],
+          [345, 1120, 650, 1120],
+          [650, 1120, 650, 985],
+          [345, 985, 650, 985],
+          [345, 1120, 345, 985],
+          [345, 625, 650, 625],
+          [650, 625, 650, 490],
+          [345, 490, 650, 490],
+          [345, 625, 345, 490],
+          [345, 105, 650, 105],
+          [650, 105, 650, -30],
+          [345, -30, 650, -30],
+          [345, 105, 345, -30]
+        ]
+      },
+      {
+        "level": 2,
+        "y": 0,
+        "minY": -25,
+        "maxY": 0,
+        "hasStairs": false,
+        "walkableCount": 222,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/P8fAgAAAAAAAADA//8hAAAAAAAAAAD8/x8CAAAAAAAAAMD//wEAAAAAAAAAAPz/HwAAAAAAAAAAAADAAQAAAAAAAAAAAAAcAAAAAAAAAAAAAMABAAAAAAAAAAAAABwAAAAAAAAAAAAAwAEAAAAAAAAAAAAAHAAAAAAAAAAAAADAAQAAAAAAAAAAAAAcAAAAAAAAAAAAAMABAAAAAAAAAAAAABwAAAAAAAAAAAAAwAEAAAAAAAAAAAAAHAAAAAAAAAAAAADAAQAAAAAAAAAAAAAcAAAAAAAAAAAAAMQhAAAAAAAAAAAAQBwCAAAAAAAAAAAAxCEAAAAAAAAAAABAHAIAAAAAAAAAAADEIQAAAAAAAAAAAAAcAAAAAAAAAAAAAMABAAAAAAAAAAAAABwAAAAAAAAAAAAAwAEAAAAAAAAAAAAAHAAAAAAAAAAAAADAAQAAAAAAAAAAAAAcAAAAAAAAAAAAAMABAAAAAAAAAAAAABwAAAAAAAAAAAAAwAEAAAAAAAAAAAAAHAAAAAAAAAAAAADAAQAAAAAAAAAAAAAcAAAAAAAAAAAAAMABAAAAAAAAAAAAQBwCAAAAAAAAAAAAxCEAAAAAAAAAAABAHAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "wallSegments": [
+          [600, 1120, 600, -15],
+          [-345, 1075, 1195, 1075],
+          [-345, 0, 1195, 0],
+          [1195, 1075, 1195, 0],
+          [1195, 0, 1195, 1045],
+          [-345, 1075, -345, 0],
+          [-345, 0, -345, 1045],
+          [0, -15, 25, -15],
+          [25, 180, 25, -15],
+          [25, 180, 425, 180],
+          [425, 1120, 425, 180],
+          [395, 1120, 425, 1120],
+          [395, 1120, 395, 200],
+          [0, 200, 395, 200],
+          [0, 200, 0, -15],
+          [565, -15, 600, -15],
+          [565, 1120, 565, -15],
+          [565, 1120, 600, 1120]
+        ]
+      },
+      {
+        "level": 3,
+        "y": 95,
+        "minY": 95,
+        "maxY": 95,
+        "hasStairs": false,
+        "walkableCount": 98,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQCAAAAAAAAAAAAQAAAIAAAAAAAAAAABAIAAAAAAAAAAABAAAAgAAAAAAAAAAAEAgAAAAAAAAAAAEAAACAAAAAAAAAAA//+BAAAAAAAAAAAAABAIAAAAAAAAAAAAAIEAAAAAAAAAAAAAEAgAAAAAAAAAAAAAgQAAAAAAAAAAAAAQCAAAAAAAAAAAAACBAAAAAAAAAAAAABAIAAAAAAAAAAAAAIEAAAAAAAAAAAAAEAgAAAAAAAAAAAAAgQAAAAAAAAAAAAAQCAAAAAAAAAAAAACBAAAAAAAAAAAAABAIAAAAAAAAAAAAAIEAAAAAAAAAAAAAEAgAAAAAAAAAAAAAgQAAAAAAAAAAAAAQCAAAAAAAAAAAAACBAAAAAAAAAAAAABAIAAAAAAAAAAAAAIEAAAAAAAAAAAAAEAgAAAAAAAAAAAAAgQAAAAAAAAAAAAAQCAAAAAAAAAAAAACBAAAAAAAAAAAAABAIAAAAAAAAAAAAAIEAAAAAAAAAAAAAEAgAAAAAAAAAAAAAgQAAAAAAAAAAAAAQCAAAAAAAAAAAAACBAAAAAAAAAAAAABAIAAAAAAAAAAAAAIEAAAAAAAAAAAAAEAgAAAAAAAAAAAAAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "wallSegments": [
+          [-900, 900, -1080, 900],
+          [-900, 900, -900, 215],
+          [-1080, 900, -1080, 215],
+          [-345, 1075, 1195, 1075],
+          [-345, 0, 1195, 0],
+          [1195, 1075, 1195, 0],
+          [1195, 0, 1195, 1045],
+          [-345, 1075, -345, 0],
+          [-345, 0, -345, 1045]
+        ]
+      },
+      {
+        "level": 4,
+        "y": 495,
+        "minY": 285,
+        "maxY": 500,
+        "hasStairs": false,
+        "walkableCount": 408,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPj//////z8AAAAAgP///////wMAAAAA+P//////PwAAAACA////////AwAAAAD4//////8/AAAAAID///////8DAAAAAPj//////z8AAAAAgP///////wMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "wallSegments": [
+          [-345, 1075, 1195, 1075],
+          [-345, 0, 1195, 0],
+          [1195, 1075, 1195, 0],
+          [1195, 0, 1195, 1045],
+          [-345, 1075, -345, 0],
+          [-345, 0, -345, 1045]
+        ]
+      }
+    ]
+  },
+  "walls": [
+    {"mask": 1, "name": "primary", "faceCount": 94, "bounds": {"min": [-1085, -720, -1435], "max": [1195, 995, 1120]}}
+  ],
+  "entries": [
+    {
+      "index": 0,
+      "pos": [129, 0, 59],
+      "rot": [0, 0, 0],
+      "heading": 0,
+      "headingDeg": 0,
+      "altPos": [129, 0, 129],
+      "altRot": [0, 0, 0],
+      "partnerPos": [129, 0, 59],
+      "partnerRot": [0, 0, 0],
+      "hasPrimary": true,
+      "hasAlt": true,
+      "hasPartner": true,
+      "demoOnly": false,
+      "walkable": true,
+      "floorLevel": 2,
+      "snappedCell": [49, 60],
+      "snappedPos": [137.5, 0, 62.5],
+      "snapDistance": 0,
+      "label": null,
+      "character": null,
+      "note": null
+    },
+    {
+      "index": 1,
+      "pos": [500, 0, 1041],
+      "rot": [0, -3.1416, 0],
+      "heading": 3.1416,
+      "headingDeg": 180,
+      "altPos": [500, 0, 971],
+      "altRot": [0, -3.1416, 0],
+      "partnerPos": [500, 0, 1041],
+      "partnerRot": [0, -3.1416, 0],
+      "hasPrimary": true,
+      "hasAlt": true,
+      "hasPartner": true,
+      "demoOnly": false,
+      "walkable": true,
+      "floorLevel": 2,
+      "snappedCell": [64, 99],
+      "snappedPos": [512.5, 0, 1037.5],
+      "snapDistance": 0,
+      "label": null,
+      "character": null,
+      "note": null
+    }
+  ],
+  "cameras": [
+    {
+      "index": 0,
+      "floorId": 2,
+      "floorLabel": "B7",
+      "pos": [696.201, 210.054, 418.509],
+      "rot": [-0.7505, -0.2468, 0],
+      "target": null,
+      "fovFlag": false,
+      "dist": 2.161,
+      "near": 0.01,
+      "far": 4203.0151,
+      "scrolling": false
+    },
+    {
+      "index": 1,
+      "floorId": 2,
+      "floorLabel": "B7",
+      "pos": [873.526, 34.277, 851.187],
+      "rot": [-0.7924, -0.0582, 0],
+      "target": null,
+      "fovFlag": false,
+      "dist": 2.161,
+      "near": 0.01,
+      "far": 4203.0151,
+      "scrolling": false
+    },
+    {
+      "index": 2,
+      "floorId": 2,
+      "floorLabel": "B7",
+      "pos": [575.647, 51.184, 1181.5],
+      "rot": [-0.2967, 0.0988, 0],
+      "target": null,
+      "fovFlag": false,
+      "dist": 2.161,
+      "near": 0.01,
+      "far": 4203.0151,
+      "scrolling": false
+    },
+    {
+      "index": 3,
+      "floorId": 2,
+      "floorLabel": "B7",
+      "pos": [544.603, 408.44, 827.61],
+      "rot": [-2.8728, -0.9902, 0],
+      "target": null,
+      "fovFlag": false,
+      "dist": 2.161,
+      "near": 0.01,
+      "far": 500.02,
+      "scrolling": false
+    }
+  ],
+  "zones": [
+    {
+      "index": 0,
+      "empty": false,
+      "center": [125.852, -0.2, 0.495],
+      "bounds": {"min": [75.852, -10.2, -24.505], "max": [175.852, 9.8, 25.495]},
+      "triggers": [
+        {
+          "trigger": 2,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "disabled": false,
+          "zoneLayer": "b",
+          "zoneIndex": 0,
+          "wildcardZone": false,
+          "zoneOutOfRange": false,
+          "cameraMask": null,
+          "entryIndex": null,
+          "triggerItemId": null,
+          "doors": [
+            {
+              "target": "pl09",
+              "targetRoomId": 150,
+              "targetEntry": 1,
+              "opcode": "door",
+              "offset": "0x0099",
+              "model": 59,
+              "dir": 1,
+              "camera": null,
+              "targetEntryResolved": true,
+              "targetEntryDemoOnly": false,
+              "targetEntryOutOfRange": false
+            }
+          ],
+          "keys": [],
+          "itemsChecked": [],
+          "itemsGiven": [],
+          "itemsRemoved": [],
+          "flagsRead": [],
+          "flagsSet": [],
+          "character": "any",
+          "savePointId": null
+        }
+      ],
+      "label": null,
+      "note": null,
+      "approach": null
+    },
+    {
+      "index": 1,
+      "empty": false,
+      "center": [499.471, -0.2, 1100.292],
+      "bounds": {"min": [449.471, -10.2, 1075.292], "max": [549.471, 9.8, 1125.292]},
+      "triggers": [
+        {
+          "trigger": 3,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "disabled": false,
+          "zoneLayer": "b",
+          "zoneIndex": 1,
+          "wildcardZone": false,
+          "zoneOutOfRange": false,
+          "cameraMask": null,
+          "entryIndex": null,
+          "triggerItemId": null,
+          "doors": [
+            {
+              "target": "pl0b",
+              "targetRoomId": 152,
+              "targetEntry": 0,
+              "opcode": "door",
+              "offset": "0x00a4",
+              "model": 63,
+              "dir": 0,
+              "camera": null,
+              "targetEntryResolved": true,
+              "targetEntryDemoOnly": false,
+              "targetEntryOutOfRange": false
+            }
+          ],
+          "keys": [],
+          "itemsChecked": [],
+          "itemsGiven": [],
+          "itemsRemoved": [],
+          "flagsRead": [],
+          "flagsSet": [],
+          "character": "any",
+          "savePointId": null
+        }
+      ],
+      "label": null,
+      "note": null,
+      "approach": null
+    }
+  ],
+  "cameraZones": [
+    {
+      "index": 0,
+      "empty": false,
+      "center": [290, 150, 117.5],
+      "bounds": {"min": [-20, -20, -20], "max": [600, 320, 255]},
+      "triggers": [],
+      "label": null,
+      "note": null,
+      "approach": null
+    },
+    {
+      "index": 1,
+      "empty": false,
+      "center": [500, 150, 317.5],
+      "bounds": {"min": [400, -20, 95], "max": [600, 320, 540]},
+      "triggers": [],
+      "label": null,
+      "note": null,
+      "approach": null
+    },
+    {
+      "index": 2,
+      "empty": false,
+      "center": [500, 150, 720],
+      "bounds": {"min": [400, -20, 505], "max": [600, 320, 935]},
+      "triggers": [],
+      "label": null,
+      "note": null,
+      "approach": null
+    },
+    {
+      "index": 3,
+      "empty": false,
+      "center": [500, 150, 1012.5],
+      "bounds": {"min": [400, -20, 905], "max": [600, 320, 1120]},
+      "triggers": [],
+      "label": null,
+      "note": null,
+      "approach": null
+    }
+  ],
+  "footstepZones": [
+    {
+      "index": 0,
+      "empty": false,
+      "center": [612.5, -200, -187.5],
+      "bounds": {"min": [-1185, -210, -1505], "max": [2410, -190, 1130]}
+    }
+  ],
+  "noDropZones": [],
+  "unboundTriggers": [
+    {
+      "trigger": 0,
+      "cond": 18,
+      "condName": "RoomInit",
+      "kind": "other",
+      "disabled": false,
+      "zoneLayer": null,
+      "zoneIndex": null,
+      "wildcardZone": false,
+      "zoneOutOfRange": false,
+      "cameraMask": null,
+      "entryIndex": null,
+      "triggerItemId": null,
+      "doors": [],
+      "keys": [],
+      "itemsChecked": [],
+      "itemsGiven": [],
+      "itemsRemoved": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "conditional",
+      "savePointId": null
+    },
+    {
+      "trigger": 1,
+      "cond": 37,
+      "condName": "RoomTick",
+      "kind": "other",
+      "disabled": false,
+      "zoneLayer": null,
+      "zoneIndex": null,
+      "wildcardZone": false,
+      "zoneOutOfRange": false,
+      "cameraMask": null,
+      "entryIndex": null,
+      "triggerItemId": null,
+      "doors": [],
+      "keys": [],
+      "itemsChecked": [],
+      "itemsGiven": [],
+      "itemsRemoved": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "savePointId": null
+    }
+  ],
+  "doors": [
+    {
+      "doorId": 0,
+      "target": "pl09",
+      "targetRoomId": 150,
+      "targetEntry": 1,
+      "opcode": "door",
+      "model": 59,
+      "dir": 1,
+      "camera": null,
+      "offsets": ["0x0099"],
+      "bindings": [
+        {
+          "trigger": 2,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "zoneLayer": "b",
+          "zone": 0,
+          "entryIndex": null
+        }
+      ],
+      "keys": [],
+      "itemsChecked": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "targetEntryResolved": true,
+      "targetEntryDemoOnly": false,
+      "targetEntryOutOfRange": false,
+      "mapNodes": [{"node": "pl0a", "target": "pl09", "kind": null, "requires": []}],
+      "label": null,
+      "note": null
+    },
+    {
+      "doorId": 1,
+      "target": "pl0b",
+      "targetRoomId": 152,
+      "targetEntry": 0,
+      "opcode": "door",
+      "model": 63,
+      "dir": 0,
+      "camera": null,
+      "offsets": ["0x00a4"],
+      "bindings": [
+        {
+          "trigger": 3,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "zoneLayer": "b",
+          "zone": 1,
+          "entryIndex": null
+        }
+      ],
+      "keys": [],
+      "itemsChecked": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "targetEntryResolved": true,
+      "targetEntryDemoOnly": false,
+      "targetEntryOutOfRange": false,
+      "mapNodes": [{"node": "pl0a", "target": "pl0b", "kind": null, "requires": []}],
+      "label": null,
+      "note": null
+    }
+  ],
+  "pickups": [],
+  "scriptPickups": [],
+  "enemies": [
+    {
+      "id": 0,
+      "type": 48,
+      "typeName": "Lurker",
+      "pos": [455, 0, 490],
+      "rawPos": [455, 0, 490],
+      "enemyFlag": 170,
+      "actFlag": 193,
+      "displayFlag": 0,
+      "state": 0,
+      "param": 0
+    },
+    {
+      "id": 1,
+      "type": 21,
+      "typeName": "Zombie (test subject)",
+      "pos": [534, 0, 534],
+      "rawPos": [534, 0, 534],
+      "enemyFlag": 171,
+      "actFlag": 0,
+      "displayFlag": 0,
+      "state": 1,
+      "param": 2
+    }
+  ],
+  "save": null,
+  "itemBox": null,
+  "notes": []
+}

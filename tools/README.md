@@ -95,6 +95,16 @@ dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install 
 
 `EnemyGameDataTests` checks the file against the game when `RE0_GAME_DIR` is set.
 
+## rooms
+
+`tools/rooms` generates `data/rooms/<scene>.json` and `data/rooms/index.json` (walk grids, floors, walls,
+entries, cameras, `.evc2`/`.bes2` zones and triggers, doors, pickups, enemies, and save points), merging
+optional manual annotations from `data/rooms/overrides.json`. See [rooms/README.md](rooms/README.md).
+
+```sh
+dotnet run --project tools/rooms -- --game <Resident Evil 0 install folder>
+```
+
 ## fetch-loader.sh
 
 The generator embeds the `dinput8.dll` loader from `src/BioRand.RE0/data/dinput8.dll`, which is not in git.

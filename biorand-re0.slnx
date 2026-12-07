@@ -11,5 +11,6 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/bot/Channel/BioRand.RE0.BotChannel.csproj" />
+    <Project Path="tools/rooms/BioRand.RE0.Rooms.csproj" />
   </Folder>
 </Solution>

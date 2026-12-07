@@ -1,0 +1,437 @@
+{
+  "format": 1,
+  "id": "pl06",
+  "roomId": 147,
+  "base": null,
+  "variantFlag": null,
+  "variants": [],
+  "name": "B6F Auto-Lock Corridor",
+  "tags": ["door-start"],
+  "translation": [2200, 900, 1850],
+  "bounds": {
+    "min": [-165, 0, -75],
+    "max": [935, 320, 295]
+  },
+  "floor": {
+    "cellSize": 25,
+    "playerRadius": 30,
+    "wallMask": 1,
+    "origin": [-175, -75],
+    "width": 45,
+    "depth": 15,
+    "levels": [
+      {
+        "level": 0,
+        "y": 0,
+        "minY": 0,
+        "maxY": 0,
+        "hasStairs": false,
+        "walkableCount": 112,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8//8/AID///8HAPD///8AAP7//x8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "wallSegments": [[15, 185, 15, 20], [775, 185, 15, 185], [775, 185, 775, 20], [15, 20, 775, 20]]
+      }
+    ]
+  },
+  "walls": [
+    {"mask": 1, "name": "primary", "faceCount": 8, "bounds": {"min": [15, 0, 20], "max": [775, 320, 185]}}
+  ],
+  "entries": [
+    {
+      "index": 0,
+      "pos": [59, 0, 100],
+      "rot": [0, -1.5708, 0],
+      "heading": 1.5708,
+      "headingDeg": 90,
+      "altPos": [59, 0, 55],
+      "altRot": [0, -1.5708, 0],
+      "partnerPos": [59, 0, 150],
+      "partnerRot": [0, -1.5708, 0],
+      "hasPrimary": true,
+      "hasAlt": true,
+      "hasPartner": true,
+      "demoOnly": false,
+      "walkable": true,
+      "floorLevel": 0,
+      "snappedCell": [9, 7],
+      "snappedPos": [62.5, 0, 112.5],
+      "snapDistance": 0,
+      "label": null,
+      "character": null,
+      "note": null
+    },
+    {
+      "index": 1,
+      "pos": [731, 0, 100],
+      "rot": [0, 1.5708, 0],
+      "heading": -1.5708,
+      "headingDeg": -90,
+      "altPos": [731, 0, 55],
+      "altRot": [0, 1.5708, 0],
+      "partnerPos": [731, 0, 150],
+      "partnerRot": [0, 1.5708, 0],
+      "hasPrimary": true,
+      "hasAlt": true,
+      "hasPartner": true,
+      "demoOnly": false,
+      "walkable": true,
+      "floorLevel": 0,
+      "snappedCell": [36, 7],
+      "snappedPos": [737.5, 0, 112.5],
+      "snapDistance": 0,
+      "label": null,
+      "character": null,
+      "note": null
+    }
+  ],
+  "cameras": [
+    {
+      "index": 0,
+      "floorId": 3,
+      "floorLabel": "B6",
+      "pos": [955.076, 655.104, 231.124],
+      "rot": [-1.4062, -0.7674, 0],
+      "target": null,
+      "fovFlag": false,
+      "dist": 2.716,
+      "near": 0.01,
+      "far": 500,
+      "scrolling": false
+    },
+    {
+      "index": 1,
+      "floorId": 3,
+      "floorLabel": "B6",
+      "pos": [336.197, 308.462, 456.938],
+      "rot": [0.8238, -0.4712, 0],
+      "target": null,
+      "fovFlag": false,
+      "dist": 2.716,
+      "near": 0.01,
+      "far": 500,
+      "scrolling": false
+    }
+  ],
+  "zones": [
+    {
+      "index": 0,
+      "empty": false,
+      "center": [0.068, -0.2, 102.357],
+      "bounds": {"min": [-24.932, -10.2, 52.583], "max": [25.068, 9.8, 152.131]},
+      "triggers": [
+        {
+          "trigger": 2,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "disabled": false,
+          "zoneLayer": "b",
+          "zoneIndex": 0,
+          "wildcardZone": false,
+          "zoneOutOfRange": false,
+          "cameraMask": null,
+          "entryIndex": null,
+          "triggerItemId": null,
+          "doors": [
+            {
+              "target": "pl03",
+              "targetRoomId": 144,
+              "targetEntry": 2,
+              "opcode": "door",
+              "offset": "0x00a9",
+              "model": 56,
+              "dir": 0,
+              "camera": null,
+              "targetEntryResolved": true,
+              "targetEntryDemoOnly": false,
+              "targetEntryOutOfRange": false
+            }
+          ],
+          "keys": [],
+          "itemsChecked": [],
+          "itemsGiven": [],
+          "itemsRemoved": [],
+          "flagsRead": [],
+          "flagsSet": [],
+          "character": "any",
+          "savePointId": null
+        }
+      ],
+      "label": null,
+      "note": null,
+      "approach": null
+    },
+    {
+      "index": 1,
+      "empty": false,
+      "center": [790.016, -0.2, 102.357],
+      "bounds": {"min": [765.016, -10.2, 52.583], "max": [815.016, 9.8, 152.131]},
+      "triggers": [
+        {
+          "trigger": 3,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "disabled": false,
+          "zoneLayer": "b",
+          "zoneIndex": 1,
+          "wildcardZone": false,
+          "zoneOutOfRange": false,
+          "cameraMask": null,
+          "entryIndex": null,
+          "triggerItemId": null,
+          "doors": [
+            {
+              "target": "pl07",
+              "targetRoomId": 148,
+              "targetEntry": 1,
+              "opcode": "door",
+              "offset": "0x00b4",
+              "model": 57,
+              "dir": 1,
+              "camera": null,
+              "targetEntryResolved": true,
+              "targetEntryDemoOnly": false,
+              "targetEntryOutOfRange": false
+            }
+          ],
+          "keys": [],
+          "itemsChecked": [],
+          "itemsGiven": [],
+          "itemsRemoved": [],
+          "flagsRead": [],
+          "flagsSet": [],
+          "character": "any",
+          "savePointId": null
+        }
+      ],
+      "label": null,
+      "note": null,
+      "approach": null
+    }
+  ],
+  "cameraZones": [
+    {
+      "index": 0,
+      "empty": false,
+      "center": [257.487, 174.486, 100],
+      "bounds": {"min": [-50, -50, -50], "max": [564.973, 398.973, 250]},
+      "triggers": [],
+      "label": null,
+      "note": null,
+      "approach": null
+    },
+    {
+      "index": 1,
+      "empty": false,
+      "center": [694.281, 174.486, 100],
+      "bounds": {"min": [538.561, -50, -50], "max": [850, 398.973, 250]},
+      "triggers": [],
+      "label": null,
+      "note": null,
+      "approach": null
+    }
+  ],
+  "footstepZones": [
+    {
+      "index": 0,
+      "empty": false,
+      "center": [245.956, -0.344, 50.215],
+      "bounds": {"min": [223.79, -10.259, 24.938], "max": [268.122, 9.57, 75.493]}
+    }
+  ],
+  "noDropZones": [],
+  "unboundTriggers": [
+    {
+      "trigger": 0,
+      "cond": 18,
+      "condName": "RoomInit",
+      "kind": "other",
+      "disabled": false,
+      "zoneLayer": null,
+      "zoneIndex": null,
+      "wildcardZone": false,
+      "zoneOutOfRange": false,
+      "cameraMask": null,
+      "entryIndex": null,
+      "triggerItemId": null,
+      "doors": [],
+      "keys": [],
+      "itemsChecked": [],
+      "itemsGiven": [],
+      "itemsRemoved": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "conditional",
+      "savePointId": null
+    },
+    {
+      "trigger": 1,
+      "cond": 37,
+      "condName": "RoomTick",
+      "kind": "other",
+      "disabled": false,
+      "zoneLayer": null,
+      "zoneIndex": null,
+      "wildcardZone": false,
+      "zoneOutOfRange": false,
+      "cameraMask": null,
+      "entryIndex": null,
+      "triggerItemId": null,
+      "doors": [],
+      "keys": [],
+      "itemsChecked": [],
+      "itemsGiven": [],
+      "itemsRemoved": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "savePointId": null
+    },
+    {
+      "trigger": 4,
+      "cond": 2,
+      "condName": "ExamineZone",
+      "kind": "examine",
+      "disabled": false,
+      "zoneLayer": "b",
+      "zoneIndex": 2,
+      "wildcardZone": false,
+      "zoneOutOfRange": true,
+      "cameraMask": null,
+      "entryIndex": null,
+      "triggerItemId": null,
+      "doors": [],
+      "keys": [],
+      "itemsChecked": [],
+      "itemsGiven": [],
+      "itemsRemoved": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "savePointId": null
+    }
+  ],
+  "doors": [
+    {
+      "doorId": 0,
+      "target": "pl03",
+      "targetRoomId": 144,
+      "targetEntry": 2,
+      "opcode": "door",
+      "model": 56,
+      "dir": 0,
+      "camera": null,
+      "offsets": ["0x00a9"],
+      "bindings": [
+        {
+          "trigger": 2,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "zoneLayer": "b",
+          "zone": 0,
+          "entryIndex": null
+        }
+      ],
+      "keys": [],
+      "itemsChecked": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "targetEntryResolved": true,
+      "targetEntryDemoOnly": false,
+      "targetEntryOutOfRange": false,
+      "mapNodes": [{"node": "pl06", "target": "pl03", "kind": null, "requires": []}],
+      "label": null,
+      "note": null
+    },
+    {
+      "doorId": 1,
+      "target": "pl07",
+      "targetRoomId": 148,
+      "targetEntry": 1,
+      "opcode": "door",
+      "model": 57,
+      "dir": 1,
+      "camera": null,
+      "offsets": ["0x00b4"],
+      "bindings": [
+        {
+          "trigger": 3,
+          "cond": 31,
+          "condName": "DoorInteract",
+          "kind": "door",
+          "zoneLayer": "b",
+          "zone": 1,
+          "entryIndex": null
+        }
+      ],
+      "keys": [],
+      "itemsChecked": [],
+      "flagsRead": [],
+      "flagsSet": [],
+      "character": "any",
+      "targetEntryResolved": true,
+      "targetEntryDemoOnly": false,
+      "targetEntryOutOfRange": false,
+      "mapNodes": [{"node": "pl06", "target": "pl07", "kind": null, "requires": []}],
+      "label": null,
+      "note": null
+    }
+  ],
+  "pickups": [],
+  "scriptPickups": [],
+  "enemies": [
+    {
+      "id": 0,
+      "type": 47,
+      "typeName": "Hunter",
+      "pos": [493, 5, 141],
+      "rawPos": [493, 5, 141],
+      "enemyFlag": 173,
+      "actFlag": 0,
+      "displayFlag": 0,
+      "state": 8,
+      "param": 0
+    },
+    {
+      "id": 1,
+      "type": 47,
+      "typeName": "Hunter",
+      "pos": [397, 5, 60],
+      "rawPos": [397, 5, 60],
+      "enemyFlag": 173,
+      "actFlag": 0,
+      "displayFlag": 0,
+      "state": 1,
+      "param": 0
+    },
+    {
+      "id": 2,
+      "type": 91,
+      "typeName": "Zombie (worker, hardhat)",
+      "pos": [335, 0, 62],
+      "rawPos": [335, 0, 62],
+      "enemyFlag": 174,
+      "actFlag": 0,
+      "displayFlag": 0,
+      "state": 1,
+      "param": 2
+    },
+    {
+      "id": 3,
+      "type": 90,
+      "typeName": "Zombie (worker, green)",
+      "pos": [519, 0, 155],
+      "rawPos": [519, 0, 155],
+      "enemyFlag": 174,
+      "actFlag": 0,
+      "displayFlag": 0,
+      "state": 1,
+      "param": 2
+    }
+  ],
+  "save": null,
+  "itemBox": null,
+  "notes": ["out-of-range zone trigger T04 (cond=2) -> b[2]"]
+}
