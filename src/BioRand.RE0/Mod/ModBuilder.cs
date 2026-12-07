@@ -44,6 +44,11 @@ public sealed class ModBuilder
     public List<ArrangeEdit> ArrangeEdits { get; } = [];
 
     /// <summary>
+    /// Static memory patches to write to <c>biorand/patches.dat</c> for the loader to apply.
+    /// </summary>
+    public List<MemoryPatch> MemoryPatches { get; } = [];
+
+    /// <summary>
     /// Adds a file to the zip. <paramref name="path"/> uses forward slashes, e.g. <c>biorand/log.txt</c>.
     /// </summary>
     public ModBuilder AddFile(string path, byte[] data)
@@ -122,6 +127,8 @@ public sealed class ModBuilder
         var files = new SortedDictionary<string, byte[]>(_files, StringComparer.Ordinal);
         if (ArrangeEdits.Count != 0)
             files[GetOverlayPath(LocTbl.ArcPath)] = BuildLocTbl();
+        if (MemoryPatches.Count != 0)
+            files[MemoryPatchFile.ModPath] = MemoryPatchFile.Write(MemoryPatches);
         files[LoaderFileName] = LoaderDll.GetBytes();
         if (files.Keys.FirstOrDefault(IsDebugIni) is { } debugIni)
             throw new InvalidOperationException($"{debugIni} turns on the loader's test options and must never be in a mod.");

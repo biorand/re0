@@ -1,4 +1,5 @@
 #include "hook.h"
+#include "log.h"
 
 #include <cstring>
 
@@ -10,7 +11,13 @@ namespace biorand
         if (!VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &old))
             return false;
         std::memcpy(address, data, size);
-        VirtualProtect(address, size, old, &old);
+        DWORD ignored;
+        if (!VirtualProtect(address, size, old, &ignored))
+        {
+            const DWORD err = GetLastError();
+            Log("warning: WriteMemory failed to restore protection at 0x%08X (%zu bytes, error %lu)",
+                static_cast<unsigned>(reinterpret_cast<uintptr_t>(address)), size, err);
+        }
         FlushInstructionCache(GetCurrentProcess(), address, size);
         return true;
     }
