@@ -5,25 +5,16 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// <summary>
 /// A static memory patch to apply to <c>re0hd.exe</c> after SteamStub unpacks <c>.text</c>.
 /// Addresses are 32-bit virtual addresses (Jan 28 2025 build, image base <c>0x00400000</c>, no ASLR).
+/// Original <see cref="ExpectedBytes"/> are mandatory so the loader never patches an unexpected exe layout.
 /// </summary>
 public sealed class MemoryPatch : IEquatable<MemoryPatch>
 {
     public uint Address { get; }
     public ImmutableArray<byte> Bytes { get; }
-    public ImmutableArray<byte>? ExpectedBytes { get; }
+    public ImmutableArray<byte> ExpectedBytes { get; }
     public string? Description { get; }
 
     public int Size => Bytes.Length;
-    public bool HasExpectedBytes => ExpectedBytes.HasValue;
-
-    public MemoryPatch(uint address, ReadOnlySpan<byte> bytes, string? description = null)
-    {
-        ValidateRange(address, bytes);
-        Address = address;
-        Bytes = [.. bytes];
-        ExpectedBytes = null;
-        Description = description;
-    }
 
     public MemoryPatch(uint address, ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> expectedBytes, string? description = null)
     {
@@ -66,11 +57,10 @@ public sealed class MemoryPatch : IEquatable<MemoryPatch>
     {
         if (ReferenceEquals(this, other))
             return true;
-        if (other is null || Address != other.Address || HasExpectedBytes != other.HasExpectedBytes)
+        if (other is null || Address != other.Address)
             return false;
-        if (!Bytes.AsSpan().SequenceEqual(other.Bytes.AsSpan()))
-            return false;
-        return !ExpectedBytes.HasValue || ExpectedBytes.Value.AsSpan().SequenceEqual(other.ExpectedBytes!.Value.AsSpan());
+        return Bytes.AsSpan().SequenceEqual(other.Bytes.AsSpan())
+            && ExpectedBytes.AsSpan().SequenceEqual(other.ExpectedBytes.AsSpan());
     }
 
     /// <inheritdoc />
@@ -82,15 +72,13 @@ public sealed class MemoryPatch : IEquatable<MemoryPatch>
         var hc = new HashCode();
         hc.Add(Address);
         hc.AddBytes(Bytes.AsSpan());
-        hc.Add(HasExpectedBytes);
-        if (ExpectedBytes is { } expected)
-            hc.AddBytes(expected.AsSpan());
+        hc.AddBytes(ExpectedBytes.AsSpan());
         return hc.ToHashCode();
     }
 
     public override string ToString()
     {
-        var summary = $"0x{Address:X8} ({Size} byte{(Size == 1 ? "" : "s")}" + (HasExpectedBytes ? ", guarded" : "") + ")";
+        var summary = $"0x{Address:X8} ({Size} byte{(Size == 1 ? "" : "s")})";
         return Description is null ? summary : $"{summary} ({Description})";
     }
 }

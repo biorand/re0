@@ -1,6 +1,7 @@
 // Applies static memory patches from <game>\biorand\patches.dat once SteamStub has
-// finished decrypting .text. Validates image base, decrypted OEP bytes, PE section
-// bounds (excluding .bind and discardable sections), and optional expected bytes.
+// finished decrypting .text. Validates image base, decrypted OEP bytes, allowed PE
+// sections (.text, .rdata, .data excluding IAT), non-overlap, and mandatory expected
+// bytes across all entries before writing any patch (all-or-none).
 
 #include "hook.h"
 #include "loader.h"
@@ -32,6 +33,12 @@ namespace
         ScopedHandle& operator=(const ScopedHandle&) = delete;
     };
 
+    struct AddressRange
+    {
+        uint64_t start = 0;
+        uint64_t end = 0;
+    };
+
     struct SectionRange
     {
         uint64_t start;
@@ -55,9 +62,22 @@ namespace
             std::snprintf(out + pos, sizeof(out) - pos, "...");
     }
 
-    bool CollectSections(HMODULE exe, std::vector<SectionRange>& outSections)
+    bool IsAllowedPatchSectionName(const char* name)
+    {
+        return std::strcmp(name, ".text") == 0 ||
+               std::strcmp(name, ".rdata") == 0 ||
+               std::strcmp(name, ".data") == 0;
+    }
+
+    bool RangesOverlap(uint64_t aStart, uint64_t aEnd, uint64_t bStart, uint64_t bEnd)
+    {
+        return aStart < bEnd && bStart < aEnd;
+    }
+
+    bool CollectPeLayout(HMODULE exe, std::vector<SectionRange>& outSections, AddressRange& outIat)
     {
         outSections.clear();
+        outIat = {};
         if (exe == nullptr)
             return false;
 
@@ -74,6 +94,21 @@ namespace
         const uint64_t imageEnd = imageBase + static_cast<uint64_t>(nt->OptionalHeader.SizeOfImage);
         const auto sec = IMAGE_FIRST_SECTION(nt);
 
+        if (nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IAT)
+        {
+            const auto& iatDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT];
+            if (iatDir.VirtualAddress != 0 && iatDir.Size != 0)
+            {
+                const uint64_t iatStart = imageBase + static_cast<uint64_t>(iatDir.VirtualAddress);
+                if (iatStart < imageEnd)
+                {
+                    const uint64_t iatEnd = std::min<uint64_t>(iatStart + static_cast<uint64_t>(iatDir.Size), imageEnd);
+                    if (iatEnd > iatStart)
+                        outIat = AddressRange{iatStart, iatEnd};
+                }
+            }
+        }
+
         for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
         {
             if ((sec[i].Characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0)
@@ -84,7 +119,7 @@ namespace
             SectionRange range{};
             std::memcpy(range.name, sec[i].Name, 8);
             range.name[8] = '\0';
-            if (std::strcmp(range.name, ".bind") == 0)
+            if (!IsAllowedPatchSectionName(range.name))
                 continue;
 
             const uint32_t vsize = sec[i].Misc.VirtualSize != 0 ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
@@ -124,14 +159,15 @@ namespace
         OepEncrypted,
     };
 
-    OepCheckResult CheckDecryptedOep(HMODULE exe, std::vector<SectionRange>& outSections)
+    OepCheckResult CheckDecryptedOep(HMODULE exe, std::vector<SectionRange>& outSections, AddressRange& outIat)
     {
         outSections.clear();
+        outIat = {};
         const uintptr_t actualBase = reinterpret_cast<uintptr_t>(exe);
         if (exe == nullptr || actualBase != kExpectedImageBase)
             return OepCheckResult::UnexpectedImageBase;
 
-        if (!CollectSections(exe, outSections))
+        if (!CollectPeLayout(exe, outSections, outIat))
             return OepCheckResult::InvalidPeHeaders;
 
         const SectionRange* oepSec = FindContainingSection(
@@ -205,13 +241,15 @@ namespace biorand
     bool IsExeTextDecrypted(HMODULE exe)
     {
         std::vector<SectionRange> sections;
-        return CheckDecryptedOep(exe, sections) == OepCheckResult::Ok;
+        AddressRange iat;
+        return CheckDecryptedOep(exe, sections, iat) == OepCheckResult::Ok;
     }
 
     bool IsExeTextEncrypted(HMODULE exe)
     {
         std::vector<SectionRange> sections;
-        return CheckDecryptedOep(exe, sections) == OepCheckResult::OepEncrypted;
+        AddressRange iat;
+        return CheckDecryptedOep(exe, sections, iat) == OepCheckResult::OepEncrypted;
     }
 
     void ApplyMemoryPatches(HMODULE exe)
@@ -243,7 +281,8 @@ namespace biorand
         }
 
         std::vector<SectionRange> sections;
-        switch (CheckDecryptedOep(exe, sections))
+        AddressRange iatRange;
+        switch (CheckDecryptedOep(exe, sections, iatRange))
         {
         case OepCheckResult::Ok:
             break;
@@ -270,9 +309,18 @@ namespace biorand
         }
         }
 
-        size_t applied = 0;
-        size_t skipped = 0;
+        // Pass 1: validate every entry (non-overlap, allowed section, outside IAT, expected bytes)
+        // before modifying any memory.
+        size_t overlapA = 0;
+        size_t overlapB = 0;
+        if (FindOverlappingPatches(entries, overlapA, overlapB))
+        {
+            Log("patches: entries %zu and %zu overlap; skipping all %zu patches",
+                overlapA, overlapB, entries.size());
+            return;
+        }
 
+        std::vector<const SectionRange*> entrySections(entries.size(), nullptr);
         for (size_t i = 0; i < entries.size(); ++i)
         {
             const PatchEntry& entry = entries[i];
@@ -282,46 +330,78 @@ namespace biorand
             const SectionRange* sec = FindContainingSection(sections, patchStart, patchEnd);
             if (sec == nullptr)
             {
-                Log("patch[%zu] 0x%08X (%u bytes): skipped (outside allowed exe sections)",
-                    i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size));
-                ++skipped;
-                continue;
+                Log("patches: entry %zu at 0x%08X (%u bytes) outside allowed exe sections (.text/.rdata/.data); skipping all %zu patches",
+                    i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), entries.size());
+                return;
+            }
+
+            if (iatRange.end > iatRange.start && RangesOverlap(patchStart, patchEnd, iatRange.start, iatRange.end))
+            {
+                Log("patches: entry %zu at 0x%08X (%u bytes, %s) overlaps IAT (0x%08X..0x%08X); skipping all %zu patches",
+                    i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), sec->name,
+                    static_cast<unsigned>(iatRange.start), static_cast<unsigned>(iatRange.end), entries.size());
+                return;
+            }
+
+            if (entry.expected == nullptr)
+            {
+                Log("patches: entry %zu has no expected bytes; skipping all %zu patches", i, entries.size());
+                return;
             }
 
             const auto target = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(entry.address));
-            if (entry.expected != nullptr && std::memcmp(target, entry.expected, entry.size) != 0)
+            if (std::memcmp(target, entry.expected, entry.size) != 0)
             {
                 char expectedHex[64]{};
                 char actualHex[64]{};
                 FormatHexPreview(entry.expected, entry.size, expectedHex);
                 FormatHexPreview(target, entry.size, actualHex);
-                Log("patch[%zu] 0x%08X (%u bytes, %s): skipped (expected bytes mismatch: expected [%s], actual [%s])",
+                Log("patches: entry %zu at 0x%08X (%u bytes, %s) expected bytes mismatch (expected [%s], actual [%s]); skipping all %zu patches",
                     i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), sec->name,
-                    expectedHex, actualHex);
-                ++skipped;
-                continue;
+                    expectedHex, actualHex, entries.size());
+                return;
             }
 
+            entrySections[i] = sec;
+        }
+
+        // Pass 2: apply all validated patches; roll back on an unexpected WriteMemory failure.
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const PatchEntry& entry = entries[i];
             char beforeHex[64]{};
             char afterHex[64]{};
-            FormatHexPreview(target, entry.size, beforeHex);
+            FormatHexPreview(entry.expected, entry.size, beforeHex);
             FormatHexPreview(entry.bytes, entry.size, afterHex);
 
             if (!WriteMemory(reinterpret_cast<void*>(static_cast<uintptr_t>(entry.address)), entry.bytes, entry.size))
             {
                 const DWORD err = GetLastError();
-                Log("patch[%zu] 0x%08X (%u bytes, %s): skipped (WriteMemory failed, error %lu)",
-                    i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), sec->name, err);
-                ++skipped;
-                continue;
+                Log("patches: ERROR: entry %zu at 0x%08X (%u bytes, %s) WriteMemory failed (error %lu); rolling back %zu applied patches",
+                    i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), entrySections[i]->name, err, i);
+
+                for (size_t k = i; k-- > 0;)
+                {
+                    const PatchEntry& prev = entries[k];
+                    if (!WriteMemory(reinterpret_cast<void*>(static_cast<uintptr_t>(prev.address)), prev.expected, prev.size))
+                    {
+                        Log("patches: ERROR: rollback failed for entry %zu at 0x%08X (%u bytes, error %lu)",
+                            k, static_cast<unsigned>(prev.address), static_cast<unsigned>(prev.size), GetLastError());
+                    }
+                    else
+                    {
+                        Log("patches: rolled back entry %zu at 0x%08X (%u bytes)",
+                            k, static_cast<unsigned>(prev.address), static_cast<unsigned>(prev.size));
+                    }
+                }
+                return;
             }
 
             Log("patch[%zu] 0x%08X (%u bytes, %s): applied ([%s] -> [%s])",
-                i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), sec->name,
+                i, static_cast<unsigned>(entry.address), static_cast<unsigned>(entry.size), entrySections[i]->name,
                 beforeHex, afterHex);
-            ++applied;
         }
 
-        Log("patches: %zu applied, %zu skipped (total %zu)", applied, skipped, entries.size());
+        Log("patches: applied all %zu patches", entries.size());
     }
 }

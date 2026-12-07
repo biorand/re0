@@ -128,7 +128,9 @@ namespace
     HANDLE WINAPI Hook_CreateFileA(LPCSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                    DWORD disposition, DWORD flags, HANDLE templ)
     {
-        biorand::RunDeferredInit(true);
+        // Fallback only for when the GetSystemTimeAsFileTime hook fails to install;
+        // CreateFileA may run on a resource-loader thread while the main thread is running.
+        biorand::RunDeferredInit();
         wchar_t wpath[MAX_PATH * 2];
         bool haveWide = ToWide(path, wpath);
         if (haveWide)

@@ -138,7 +138,7 @@ namespace biorand
         return s_gameDir;
     }
 
-    void RunDeferredInit(bool deferIfEncrypted)
+    void RunDeferredInit()
     {
         if (InterlockedCompareExchange(&s_deferredDone, 0, 0) != 0)
             return;
@@ -164,7 +164,7 @@ namespace biorand
             return;
         }
 
-        if (deferIfEncrypted && IsExeTextEncrypted(s_exe))
+        if (IsExeTextEncrypted(s_exe))
         {
             if (!s_loggedWaitingForDecrypt)
             {

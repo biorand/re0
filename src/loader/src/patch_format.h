@@ -10,8 +10,6 @@ namespace biorand
 {
     inline constexpr uint8_t kPatchMagic[4] = {'B', 'R', 'P', 'T'};
     inline constexpr uint32_t kPatchFormatVersion = 1;
-    inline constexpr uint32_t kPatchEntryFlagHasExpected = 1u << 0;
-    inline constexpr uint32_t kPatchEntryKnownFlags = kPatchEntryFlagHasExpected;
 
     inline constexpr size_t kPatchHeaderSize = 16;
     inline constexpr size_t kPatchEntryHeaderSize = 12;
@@ -44,6 +42,7 @@ namespace biorand
         UnsupportedEntryFlags,
         TruncatedPatchData,
         TrailingBytes,
+        OverlappingPatches,
     };
 
     inline const char* PatchParseErrorString(PatchParseError err)
@@ -73,11 +72,13 @@ namespace biorand
         case PatchParseError::AddressOverflow:
             return "patch address + size overflows 32-bit address space";
         case PatchParseError::UnsupportedEntryFlags:
-            return "unsupported patch entry flags";
+            return "unsupported non-zero patch entry flags";
         case PatchParseError::TruncatedPatchData:
             return "truncated patch byte payload";
         case PatchParseError::TrailingBytes:
             return "unexpected trailing bytes after last patch entry";
+        case PatchParseError::OverlappingPatches:
+            return "overlapping patch address ranges";
         default:
             return "unknown error";
         }
@@ -89,6 +90,51 @@ namespace biorand
                (static_cast<uint32_t>(p[1]) << 8) |
                (static_cast<uint32_t>(p[2]) << 16) |
                (static_cast<uint32_t>(p[3]) << 24);
+    }
+
+    inline bool FindOverlappingPatches(
+        const std::vector<PatchEntry>& entries,
+        size_t& outFirstIndex,
+        size_t& outSecondIndex)
+    {
+        if (entries.size() < 2)
+            return false;
+
+        struct EntryRange
+        {
+            uint64_t start;
+            uint64_t end;
+            size_t index;
+        };
+
+        std::vector<EntryRange> ranges;
+        ranges.reserve(entries.size());
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const uint64_t start = static_cast<uint64_t>(entries[i].address);
+            const uint64_t end = start + static_cast<uint64_t>(entries[i].size);
+            ranges.push_back(EntryRange{start, end, i});
+        }
+
+        std::sort(ranges.begin(), ranges.end(), [](const EntryRange& a, const EntryRange& b) {
+            if (a.start != b.start)
+                return a.start < b.start;
+            if (a.end != b.end)
+                return a.end < b.end;
+            return a.index < b.index;
+        });
+
+        for (size_t i = 1; i < ranges.size(); ++i)
+        {
+            if (ranges[i].start < ranges[i - 1].end)
+            {
+                outFirstIndex = ranges[i - 1].index;
+                outSecondIndex = ranges[i].index;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     inline PatchParseError ParsePatchFile(const uint8_t* data, size_t length, std::vector<PatchEntry>& outEntries)
@@ -144,14 +190,13 @@ namespace biorand
                 outEntries.clear();
                 return PatchParseError::AddressOverflow;
             }
-            if ((flags & ~kPatchEntryKnownFlags) != 0)
+            if (flags != 0)
             {
                 outEntries.clear();
                 return PatchParseError::UnsupportedEntryFlags;
             }
 
-            const bool hasExpected = (flags & kPatchEntryFlagHasExpected) != 0;
-            const size_t payloadSize = hasExpected ? static_cast<size_t>(size) * 2u : static_cast<size_t>(size);
+            const size_t payloadSize = static_cast<size_t>(size) * 2u;
             if (length - offset < payloadSize)
             {
                 outEntries.clear();
@@ -159,7 +204,7 @@ namespace biorand
             }
 
             const uint8_t* bytes = data + offset;
-            const uint8_t* expected = hasExpected ? (data + offset + size) : nullptr;
+            const uint8_t* expected = data + offset + size;
             offset += payloadSize;
 
             outEntries.push_back(PatchEntry{address, size, flags, bytes, expected});
@@ -169,6 +214,14 @@ namespace biorand
         {
             outEntries.clear();
             return PatchParseError::TrailingBytes;
+        }
+
+        size_t firstOverlap = 0;
+        size_t secondOverlap = 0;
+        if (FindOverlappingPatches(outEntries, firstOverlap, secondOverlap))
+        {
+            outEntries.clear();
+            return PatchParseError::OverlappingPatches;
         }
 
         return PatchParseError::Ok;

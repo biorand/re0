@@ -12,9 +12,9 @@ namespace biorand
 
     // Runs the one-time initialisation that must wait until the game's code is decrypted
     // (applying biorand\patches.dat, loading *.asi files, the build mismatch message).
-    // When deferIfEncrypted is true, a call made before .text is decrypted returns without
-    // latching so a post-unpack hook can run initialisation later. Thread-safe.
-    void RunDeferredInit(bool deferIfEncrypted = false);
+    // Calls made while .text is still encrypted return without latching so a post-unpack
+    // hook can run initialisation later. Thread-safe.
+    void RunDeferredInit();
 
     // Returns true if exe is loaded at 0x00400000 with decrypted OEP bytes at 0x00C48248.
     bool IsExeTextDecrypted(HMODULE exe);

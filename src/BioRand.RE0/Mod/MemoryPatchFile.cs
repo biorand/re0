@@ -13,8 +13,6 @@ public static class MemoryPatchFile
 
     public static ReadOnlySpan<byte> Magic => "BRPT"u8;
     public const uint FormatVersion = 1;
-    public const uint EntryFlagHasExpected = 1u << 0;
-    public const uint KnownEntryFlags = EntryFlagHasExpected;
 
     public const int HeaderSize = 16;
     public const int EntryHeaderSize = 12;
@@ -36,27 +34,14 @@ public static class MemoryPatchFile
                 throw new InvalidOperationException($"Patch count cannot exceed {MaxPatchCount}.");
 
             list.Add(patch);
-            long payloadSize = patch.HasExpectedBytes ? (long)patch.Size * 2 : patch.Size;
+            long payloadSize = (long)patch.Size * 2;
             totalSize += EntryHeaderSize + payloadSize;
             if (totalSize > MaxFileSize)
                 throw new InvalidOperationException($"Patch file cannot exceed {MaxFileSize} bytes.");
         }
 
-        if (list.Count > 1)
-        {
-            var ranges = new (ulong Start, ulong End)[list.Count];
-            for (var i = 0; i < list.Count; i++)
-                ranges[i] = (list[i].Address, (ulong)list[i].Address + (ulong)list[i].Size);
-            Array.Sort(ranges, static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.End.CompareTo(b.End));
-            for (var i = 1; i < ranges.Length; i++)
-            {
-                if (ranges[i].Start < ranges[i - 1].End)
-                {
-                    throw new InvalidOperationException(
-                        $"Overlapping memory patches at 0x{ranges[i - 1].Start:X8}..0x{ranges[i - 1].End:X8} and 0x{ranges[i].Start:X8}..0x{ranges[i].End:X8}.");
-                }
-            }
-        }
+        if (FindOverlapError(list) is { } overlapError)
+            throw new InvalidOperationException(overlapError);
 
         var output = new byte[totalSize];
         var span = output.AsSpan();
@@ -70,17 +55,14 @@ public static class MemoryPatchFile
         {
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset, 4), patch.Address);
             BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset + 4, 4), (uint)patch.Size);
-            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset + 8, 4), patch.HasExpectedBytes ? EntryFlagHasExpected : 0u);
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset + 8, 4), 0u);
             offset += EntryHeaderSize;
 
             patch.Bytes.AsSpan().CopyTo(span.Slice(offset, patch.Size));
             offset += patch.Size;
 
-            if (patch.ExpectedBytes is { } expected)
-            {
-                expected.AsSpan().CopyTo(span.Slice(offset, patch.Size));
-                offset += patch.Size;
-            }
+            patch.ExpectedBytes.AsSpan().CopyTo(span.Slice(offset, patch.Size));
+            offset += patch.Size;
         }
 
         return output;
@@ -133,29 +115,24 @@ public static class MemoryPatchFile
                 throw new InvalidDataException($"Patch {i}: size {size} exceeds maximum {MaxPatchSize}.");
             if ((ulong)address + size > uint.MaxValue + 1UL)
                 throw new InvalidDataException($"Patch {i}: address 0x{address:X8} + {size} overflows 32-bit address space.");
-            if ((flags & ~KnownEntryFlags) != 0)
-                throw new InvalidDataException($"Patch {i}: unsupported entry flags 0x{flags:X8}.");
+            if (flags != 0)
+                throw new InvalidDataException($"Patch {i}: unsupported non-zero entry flags 0x{flags:X8}.");
 
-            var hasExpected = (flags & EntryFlagHasExpected) != 0;
-            var payloadSize = hasExpected ? (int)size * 2 : (int)size;
+            var payloadSize = (int)size * 2;
             if (data.Length - offset < payloadSize)
                 throw new InvalidDataException($"Patch {i}: truncated patch byte payload.");
 
             var bytes = data.Slice(offset, (int)size);
-            if (hasExpected)
-            {
-                var expected = data.Slice(offset + (int)size, (int)size);
-                builder.Add(new MemoryPatch(address, bytes, expected));
-            }
-            else
-            {
-                builder.Add(new MemoryPatch(address, bytes));
-            }
+            var expected = data.Slice(offset + (int)size, (int)size);
+            builder.Add(new MemoryPatch(address, bytes, expected));
             offset += payloadSize;
         }
 
         if (offset != data.Length)
             throw new InvalidDataException($"Unexpected {data.Length - offset} trailing bytes after last patch entry.");
+
+        if (FindOverlapError(builder) is { } overlapError)
+            throw new InvalidDataException(overlapError);
 
         return builder.MoveToImmutable();
     }
@@ -179,5 +156,27 @@ public static class MemoryPatchFile
         }
 
         return Read(ms.GetBuffer().AsSpan(0, (int)ms.Length));
+    }
+
+    private static string? FindOverlapError(IReadOnlyList<MemoryPatch> patches)
+    {
+        if (patches.Count < 2)
+            return null;
+
+        var ranges = new (ulong Start, ulong End)[patches.Count];
+        for (var i = 0; i < patches.Count; i++)
+            ranges[i] = (patches[i].Address, (ulong)patches[i].Address + (ulong)patches[i].Size);
+        Array.Sort(ranges, static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.End.CompareTo(b.End));
+
+        for (var i = 1; i < ranges.Length; i++)
+        {
+            if (ranges[i].Start < ranges[i - 1].End)
+            {
+                return $"Overlapping memory patches at 0x{ranges[i - 1].Start:X8}..0x{ranges[i - 1].End:X8} " +
+                       $"and 0x{ranges[i].Start:X8}..0x{ranges[i].End:X8}.";
+            }
+        }
+
+        return null;
     }
 }
