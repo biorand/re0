@@ -85,7 +85,9 @@ public sealed class EnemyRandomizerOptions
 /// <item>Cross-family swaps (<c>enemies/cross-family</c>) only touch floor records of zombies, Cerberus,
 /// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to the target default and keep
 /// <c>param</c> within the campaign tiers the new family uses. Wide families stay out of narrow rooms,
-/// Lurkers out of dry ones, and pooled families stay within their 20-slot pool cap.</item>
+/// Lurkers out of dry ones, and pooled families stay within their 20-slot pool cap. A room that keeps
+/// a Lurker gets no second one, and a room whose kept records spawn together with replaceable records
+/// of their sound family keeps that family (one enemy sound bank at a time; in practice <c>tr07</c>).</item>
 /// <item>The flags (spawn, AI activation, display) and the position never change, so room scripts
 /// still trigger the same records.</item>
 /// </list>
@@ -227,9 +229,28 @@ public sealed class EnemyRandomizer
         int replaceableCount,
         EnemyFamily family)
     {
+        var kept = records.Where(r => !EnemyTypes.CanReplace(r)).ToArray();
+
+        // The Lurker AI moves to the room's water basin whatever the record's position, so a second
+        // Lurker lands on the kept one and both get pushed out of the basin (seen in game, #60).
+        if (family.WaterOnly && kept.Any(r => family.Types.Contains(r.Type)))
+            return false;
+
+        // A kept record that spawns with replaceable records (same spawn flag) and shares their sound
+        // bank family must keep that family. Otherwise the room needs two enemy sound banks at once,
+        // and the game holds one: in tr07 the Eliminator bank loaded and Edward's zombie bank was
+        // requested again every second without loading (seen in game, #60).
+        foreach (var k in kept)
+        {
+            if (EnemyTypes.GetPlaceableFamily(k.Type) is not { } keptFamily || keptFamily == family)
+                continue;
+            if (records.Any(r => EnemyTypes.CanReplace(r) && r.EnemyFlag == k.EnemyFlag && EnemyTypes.GetPlaceableFamily(r.Type) == keptFamily))
+                return false;
+        }
+
         var keptInPool = family.Pool == ArrangeEnemyPool.None
             ? 0
-            : records.Count(r => !EnemyTypes.CanReplace(r) && ArrangeEnemyInfo.Find(r.Type)?.Pool == family.Pool);
+            : kept.Count(r => ArrangeEnemyInfo.Find(r.Type)?.Pool == family.Pool);
         return EnemyTypes.CanHost(room, family, replaceableCount + keptInPool);
     }
 
