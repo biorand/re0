@@ -228,7 +228,8 @@ namespace
         return items != nullptr ? items + kBagOffsets[character] : nullptr;
     }
 
-    // Rooms of a stage that have a scene archive (the others can't be loaded).
+    // Rooms of a stage that RequestRoomWarp accepts: gameplay rooms (id < 175) with a scene archive.
+    // The cutscene stages (dt, ds, dd, dc, dp) have none, so the stage row skips them.
     const std::vector<int>& StageRoomList(int stage)
     {
         if (!s_stageRoomsBuilt[stage])
@@ -237,17 +238,23 @@ namespace
             int first, end;
             biorand::StageRooms(stage, first, end);
             for (int room = first; room < end; room++)
-            {
-                char code[16];
-                biorand::FormatRoomCode(room, code);
-                wchar_t path[MAX_PATH * 2];
-                if (!biorand::FormatPath(path, L"%s\\nativePC\\arc\\scene\\%hs.arc", biorand::GameDir(), code))
-                    continue;
-                if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+                if (biorand::WarpRoomProblem(room) == nullptr)
                     s_stageRooms[stage].push_back(room);
-            }
         }
         return s_stageRooms[stage];
+    }
+
+    // The next stage in direction step (+1/-1) that has a room to jump to; stage itself if none.
+    int NextStage(int stage, int step)
+    {
+        int count = biorand::StageCount();
+        for (int i = 1; i <= count; i++)
+        {
+            int next = ((stage + step * i) % count + count) % count;
+            if (!StageRoomList(next).empty())
+                return next;
+        }
+        return stage;
     }
 
     int SelectedRoom()
@@ -526,7 +533,7 @@ namespace
         case Page::Room:
             if (row == 0)
             {
-                s_stage = Wrap(s_stage + (delta > 0 ? 1 : -1), biorand::StageCount());
+                s_stage = NextStage(s_stage, delta > 0 ? 1 : -1);
                 s_roomPos = 0;
                 s_entry = 0;
             }
@@ -1072,6 +1079,7 @@ namespace biorand
                     SetStatus("Jump to %s:%d", code, p.entry);
                 if (RequestRoomWarp(p.room, p.entry))
                     return true;
+                SetStatus("Jump to %s:%d not possible (see biorand.log)", code, p.entry);
                 break;
             }
             case Action::Save:
