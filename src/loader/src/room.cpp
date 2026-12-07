@@ -39,6 +39,11 @@ namespace
     constexpr uintptr_t kDoorLoad = 0xDCBEB8;            // sDoorLoad*
     constexpr uintptr_t kDoorLoadRequest = 0x552AE0;     // __thiscall(sDoorLoad*, room, entry, doorModel, doorDir), ret 0x10
     constexpr uintptr_t kItemManager = 0xDCBF44;         // sItem*
+    constexpr uintptr_t kFlagManager = 0xDCC014;         // sFlag*
+    constexpr uintptr_t kBgChangeManager = 0xDCFFFC;     // bgchange.bct2 table manager
+    constexpr size_t kBgChangeTreeHead = 0x28;           // std::map::_Myhead
+    constexpr size_t kBgChangeTreeRoot = 0x04;           // _Myhead->_Parent (root node)
+    constexpr uintptr_t kResolveBgChangeRoom = 0x61FE90; // int __cdecl(int room)
     constexpr uintptr_t kStageCodes = 0xDB1110;          // const char* [12]
     constexpr uintptr_t kStageBaseRoomIndex = 0xDB0B70;  // u32 [11]
     constexpr int kStageCount = 11;
@@ -76,6 +81,7 @@ namespace
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
     using DoorLoadRequestFn = void(__thiscall*)(void* self, int room, int entry, int doorModel, int doorDir);
+    using ResolveBgChangeRoomFn = int(__cdecl*)(int room);
 
     RoomPhaseUpdateFn s_realRoomPhaseMainUpdate;
 
@@ -111,6 +117,7 @@ namespace
     LONG s_spawnLoggedLoad = -1;
     size_t s_warpListNext;
     bool s_keyWasDown;
+    bool s_bgChangeFaultLogged;
 
     template <typename T>
     T Read(uintptr_t address)
@@ -450,6 +457,32 @@ namespace
         return result;
     }
 
+    // Resolves a room's active bgchange.bct2 variant via 0x61FE90.
+    // No C++ objects with destructors here, so SEH can guard the raw reads and call.
+    bool TryResolveBgChange(int room, int& resolved, unsigned& exceptionCode)
+    {
+        resolved = room;
+        exceptionCode = 0;
+        __try
+        {
+            auto bgMgr = *reinterpret_cast<const uint8_t* const*>(kBgChangeManager);
+            void* flagMgr = *reinterpret_cast<void* const*>(kFlagManager);
+            if (bgMgr == nullptr || flagMgr == nullptr)
+                return true;
+            auto head = *reinterpret_cast<const uint8_t* const*>(bgMgr + kBgChangeTreeHead);
+            if (head == nullptr || *reinterpret_cast<const void* const*>(head + kBgChangeTreeRoot) == nullptr)
+                return true;
+            resolved = reinterpret_cast<ResolveBgChangeRoomFn>(kResolveBgChangeRoom)(room);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            exceptionCode = static_cast<unsigned>(GetExceptionCode());
+            resolved = room;
+            return false;
+        }
+    }
+
     using SceneForRoomFn = uintptr_t(__thiscall*)(void* self, int room, unsigned flags);
 
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
@@ -554,6 +587,24 @@ namespace biorand
         return roomControl != nullptr ? *reinterpret_cast<int*>(roomControl + kRoomControlRoom) : -1;
     }
 
+    int ResolveRoomVariant(int room)
+    {
+        if (room < 0 || room >= kWarpRoomCount)
+            return room;
+        int resolved = room;
+        unsigned exceptionCode = 0;
+        if (!TryResolveBgChange(room, resolved, exceptionCode))
+        {
+            if (!s_bgChangeFaultLogged)
+            {
+                s_bgChangeFaultLogged = true;
+                Log("error: bgchange lookup faulted (0x%08X); using base room", exceptionCode);
+            }
+            return room;
+        }
+        return resolved;
+    }
+
     int SceneEntryCount(int room)
     {
         char code[16];
@@ -612,8 +663,9 @@ namespace biorand
                *reinterpret_cast<int*>(roomControl + kRoomControlPendingPhase) == -1;
     }
 
-    // Asks for a room change the way a room script's door opcode (0x579010) does. The entry is
-    // checked against the room's .bscn first: an entry the room doesn't have would end the game.
+    // Asks for a room change the way a room script's door opcode (0x579010) does. Resolves the
+    // active bgchange variant first, then checks WarpRoomProblem and SceneEntryCount against it:
+    // an entry the resolved room doesn't have would end the game (including on the same-room path).
     bool RequestRoomWarp(int room, int entry)
     {
         void* roomControl = Read<void*>(kRoomControl);
@@ -625,25 +677,50 @@ namespace biorand
             Log("debug: warp to %s:%d skipped (no sRoomControl/sDoorLoad)", code, entry);
             return false;
         }
-        // The room change asserts on these, and loading a room without its scene archive fails.
-        if (const char* problem = WarpRoomProblem(room))
+        // sRoomControl::changeRoom asserts base room <= 0xAE (cutscene slots cannot be warped to).
+        if (room < 0 || room >= kWarpRoomCount)
         {
-            Log("debug: warp to %s:%d skipped (%s)", code, entry, problem);
+            Log("debug: warp to %s:%d skipped (%s)", code, entry, WarpRoomProblem(room));
             return false;
         }
-        int count = SceneEntryCount(room);
+        int resolvedRoom = ResolveRoomVariant(room);
+        bool hasVariant = resolvedRoom != room;
+        char resolvedCode[16];
+        RoomCode(resolvedRoom, resolvedCode);
+        // Loading a room or variant without its scene archive fails in sSceneInfo (0x61B8E0).
+        if (const char* problem = WarpRoomProblem(resolvedRoom))
+        {
+            if (hasVariant)
+                Log("debug: warp to %s:%d (variant %s) skipped (%s)", code, entry, resolvedCode, problem);
+            else
+                Log("debug: warp to %s:%d skipped (%s)", code, entry, problem);
+            return false;
+        }
+        int count = SceneEntryCount(resolvedRoom);
         if (count < 0)
         {
-            Log("debug: entry count of %s unknown (scene\\%s.bscn not readable)", code, code);
+            if (hasVariant)
+                Log("debug: entry count of %s (variant %s) unknown (scene\\%s.bscn not readable)", code, resolvedCode,
+                    resolvedCode);
+            else
+                Log("debug: entry count of %s unknown (scene\\%s.bscn not readable)", code, code);
         }
         else if (entry < 0 || entry >= count)
         {
-            Log("debug: entry %d out of range for %s (%d entries in scene\\%s.bscn); using entry 0", entry, code,
-                count, code);
+            if (hasVariant)
+                Log("debug: entry %d out of range for %s (variant %s, %d entries in scene\\%s.bscn); using entry 0",
+                    entry, code, resolvedCode, count, resolvedCode);
+            else
+                Log("debug: entry %d out of range for %s (%d entries in scene\\%s.bscn); using entry 0", entry, code,
+                    count, code);
             entry = 0;
         }
-        Log("debug: warp to %s:%d", code, entry);
+        if (hasVariant)
+            Log("debug: warp to %s:%d (variant %s)", code, entry, resolvedCode);
+        else
+            Log("debug: warp to %s:%d", code, entry);
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
+        // Pass the canonical room so sRoomControl::changeRoom resolves bgchange as normal.
         reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, room, entry, 0, 0);
         return true;
     }

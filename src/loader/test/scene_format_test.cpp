@@ -226,6 +226,136 @@ int main()
         CHECK(Count(b.data) == -1);
     }
 
+    // Null buffer and schemaSize smaller than classCount * 4.
+    CHECK(biorand::scene::EntryCount(nullptr, 0) == -1);
+    CHECK(biorand::scene::EntryCount(nullptr, 64) == -1);
+    {
+        bad = good;
+        std::memcpy(&bad[0x14], "\x0B\x00\x00\x00", 4); // 11 < 3 * 4
+        CHECK(Count(bad) == -1);
+        std::memset(&bad[0x14], 0, 4);
+        CHECK(Count(bad) == -1);
+    }
+
+    // Helper to read a little-endian u32 from a test buffer.
+    auto getU32 = [](const std::vector<uint8_t>& v, size_t at) {
+        uint32_t out = 0;
+        std::memcpy(&out, &v[at], 4);
+        return out;
+    };
+    auto putU32 = [](std::vector<uint8_t>& v, size_t at, uint32_t val) { std::memcpy(&v[at], &val, 4); };
+
+    // Malformed classOffset values: 32-bit wraparound and out-of-schema offsets.
+    {
+        const uint32_t schemaSize = getU32(good, 0x14);
+        const uint32_t badOffsets[] = {
+            0xFFFFFFE8u, // 0x18 + classOffset == 0 on 32-bit
+            0xFFFFFFE4u, // 0x18 + classOffset + 4 == 0 on 32-bit
+            0xFFFFFFE0u, // 0x18 + classOffset + 8 == 0 on 32-bit
+            0xFFFFFFFFu,
+            schemaSize,
+            schemaSize - 4, // < 8 bytes remaining in schema
+        };
+        for (uint32_t off : badOffsets)
+        {
+            // Root class (class 0) offset at 0x18.
+            bad = good;
+            putU32(bad, 0x18, off);
+            CHECK(Count(bad) == -1);
+
+            // Nested mEntry container class (class 1) offset at 0x1C.
+            bad = good;
+            putU32(bad, 0x1C, off);
+            CHECK(Count(bad) == -1);
+        }
+    }
+
+    // Malformed propCount overflowing past schemaSize (including into object data).
+    {
+        const uint32_t schemaSize = getU32(good, 0x14);
+        const uint32_t class0Off = getU32(good, 0x18);
+        const uint32_t class1Off = getU32(good, 0x1C);
+        const uint32_t class0Overflow = (schemaSize - class0Off - 8) / 0x18 + 1;
+        const uint32_t class1Overflow = (schemaSize - class1Off - 8) / 0x18 + 1;
+
+        bad = good;
+        putU32(bad, 0x18 + class0Off + 4, class0Overflow);
+        CHECK(Count(bad) == -1);
+
+        bad = good;
+        putU32(bad, 0x18 + class0Off + 4, 0x7FFFu);
+        CHECK(Count(bad) == -1);
+
+        bad = good;
+        putU32(bad, 0x18 + class1Off + 4, class1Overflow);
+        CHECK(Count(bad) == -1);
+
+        bad = good;
+        putU32(bad, 0x18 + class1Off + 4, 0x7FFFu);
+        CHECK(Count(bad) == -1);
+    }
+
+    // Malformed nameOffset values: 32-bit wraparound, past schemaSize, and straddling schema end.
+    {
+        const uint32_t schemaSize = getU32(good, 0x14);
+        const uint32_t class0Off = getU32(good, 0x18);
+        const size_t prop0Def = 0x18 + class0Off + 8;             // mQuality (skipped before mEntry)
+        const size_t prop3Def = 0x18 + class0Off + 8 + 3 * 0x18;  // mEntry
+
+        const uint32_t badNameOffsets[] = {
+            0xFFFFFFE8u, // 0x18 + nameOffset == 0 on 32-bit
+            0xFFFFFFFFu,
+            schemaSize,
+            schemaSize + 8,
+        };
+        for (uint32_t off : badNameOffsets)
+        {
+            bad = good;
+            putU32(bad, prop0Def, off);
+            CHECK(Count(bad) == -1);
+
+            bad = good;
+            putU32(bad, prop3Def, off);
+            CHECK(Count(bad) == -1);
+        }
+
+        // Put "mEntry\0" in trailing bytes past schemaSize and point prop 0's nameOffset there.
+        bad = good;
+        const size_t fakeNamePos = bad.size();
+        for (char ch : std::string("mEntry", 7))
+            bad.push_back(static_cast<uint8_t>(ch));
+        putU32(bad, prop0Def, static_cast<uint32_t>(fakeNamePos - 0x18));
+        CHECK(Count(bad) == -1);
+
+        // NameIs must reject strings that cross schemaEnd into object data.
+        const uint8_t buf[] = {'X', 'F', 'S', '\0', 'm', 'E', 'n', 't', 'r', 'y', '\0'};
+        biorand::scene::detail::Reader r{buf, sizeof(buf)};
+        CHECK(r.NameIs(4, sizeof(buf), "mEntry"));
+        CHECK(!r.NameIs(4, 10, "mEntry")); // NUL byte is at index 10 == limit
+        CHECK(!r.NameIs(4, 7, "mEntry"));  // straddles limit
+    }
+
+    // Nested object whose size exceeds its enclosing root object's end (even within file size).
+    {
+        bad = Scene(1, 2);
+        const uint32_t schemaSize = getU32(bad, 0x14);
+        const size_t cameraObj = 0x18 + schemaSize + 8 + 8 + 16 + 4;
+        const uint32_t origCamSize = getU32(bad, cameraObj + 4);
+        // Append trailing space so objSize fits in the file buffer, only exceeding root's end.
+        bad.resize(bad.size() + 64, 0);
+        putU32(bad, cameraObj + 4, origCamSize + 32);
+        CHECK(Count(bad) == -1);
+    }
+
+    // 32-bit count * elementSize multiplication overflow in skipped property.
+    {
+        bad = Scene(1, 2);
+        const uint32_t schemaSize = getU32(bad, 0x14);
+        const size_t qualityCountAt = 0x18 + schemaSize + 8; // mQuality count (elementSize = 4)
+        putU32(bad, qualityCountAt, 0x40000001u);            // 0x40000001 * 4 wraps to 4 in 32-bit
+        CHECK(Count(bad) == -1);
+    }
+
     if (g_failures == 0)
         std::printf("scene_format_test: all passed\n");
     return g_failures == 0 ? 0 : 1;

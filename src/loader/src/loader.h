@@ -54,6 +54,8 @@ namespace biorand
     void StageRooms(int stage, int& first, int& end);
     // Room being played (after bgchange), or -1.
     int CurrentRoom();
+    // Active bgchange.bct2 variant for a gameplay room, or room itself if none/unavailable. Game thread only.
+    int ResolveRoomVariant(int room);
     // Number of entry points in a room's .bscn (biorand\ overlay first, then nativePC\), or -1.
     int SceneEntryCount(int room);
     // Why a room can't be warped to (a cutscene slot, id >= 175, or no arc\scene\<room>.arc in the
@@ -61,8 +63,10 @@ namespace biorand
     const char* WarpRoomProblem(int room);
     // A room is loaded and no phase change is pending.
     bool CanRequestWarp();
-    // Changes room like a door with no animation. A room WarpRoomProblem rejects is skipped (returns
-    // false); an entry the room doesn't have is replaced with entry 0. Both are logged. Game thread only.
+    // Changes room like a door with no animation. Resolves any active bgchange variant before
+    // checking WarpRoomProblem and SceneEntryCount; a room WarpRoomProblem rejects is skipped
+    // (returns false), and an entry the resolved room doesn't have is replaced with entry 0. Both
+    // are logged. Game thread only.
     bool RequestRoomWarp(int room, int entry);
 
     // Debug menu (debugmenu.cpp), only with debug.ini.
