@@ -44,6 +44,7 @@ namespace
     constexpr size_t kBgChangeTreeHead = 0x28;           // std::map::_Myhead
     constexpr size_t kBgChangeTreeRoot = 0x04;           // _Myhead->_Parent (root node)
     constexpr uintptr_t kResolveBgChangeRoom = 0x61FE90; // int __cdecl(int room)
+    constexpr uintptr_t kCanonicalRoom = 0x61FF70;       // int __cdecl(int room): variant -> base room
     constexpr uintptr_t kStageCodes = 0xDB1110;          // const char* [12]
     constexpr uintptr_t kStageBaseRoomIndex = 0xDB0B70;  // u32 [11]
     constexpr int kStageCount = 11;
@@ -81,7 +82,7 @@ namespace
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
     using DoorLoadRequestFn = void(__thiscall*)(void* self, int room, int entry, int doorModel, int doorDir);
-    using ResolveBgChangeRoomFn = int(__cdecl*)(int room);
+    using BgChangeRoomFn = int(__cdecl*)(int room);
 
     RoomPhaseUpdateFn s_realRoomPhaseMainUpdate;
 
@@ -457,30 +458,49 @@ namespace
         return result;
     }
 
-    // Resolves a room's active bgchange.bct2 variant via 0x61FE90.
+    // Calls one of the bgchange.bct2 lookups: 0x61FE90 (base room -> active variant, reads sFlag) or
+    // 0x61FF70 (variant -> base room). Leaves room as is while the table isn't loaded.
     // No C++ objects with destructors here, so SEH can guard the raw reads and call.
-    bool TryResolveBgChange(int room, int& resolved, unsigned& exceptionCode)
+    bool TryBgChangeLookup(uintptr_t function, bool needsFlags, int room, int& result, unsigned& exceptionCode)
     {
-        resolved = room;
+        result = room;
         exceptionCode = 0;
         __try
         {
             auto bgMgr = *reinterpret_cast<const uint8_t* const*>(kBgChangeManager);
             void* flagMgr = *reinterpret_cast<void* const*>(kFlagManager);
-            if (bgMgr == nullptr || flagMgr == nullptr)
+            if (bgMgr == nullptr || (needsFlags && flagMgr == nullptr))
                 return true;
             auto head = *reinterpret_cast<const uint8_t* const*>(bgMgr + kBgChangeTreeHead);
             if (head == nullptr || *reinterpret_cast<const void* const*>(head + kBgChangeTreeRoot) == nullptr)
                 return true;
-            resolved = reinterpret_cast<ResolveBgChangeRoomFn>(kResolveBgChangeRoom)(room);
+            result = reinterpret_cast<BgChangeRoomFn>(function)(room);
             return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
             exceptionCode = static_cast<unsigned>(GetExceptionCode());
-            resolved = room;
+            result = room;
             return false;
         }
+    }
+
+    int BgChangeLookup(uintptr_t function, bool needsFlags, int room)
+    {
+        if (room < 0 || room >= kWarpRoomCount)
+            return room;
+        int result = room;
+        unsigned exceptionCode = 0;
+        if (!TryBgChangeLookup(function, needsFlags, room, result, exceptionCode))
+        {
+            if (!s_bgChangeFaultLogged)
+            {
+                s_bgChangeFaultLogged = true;
+                biorand::Log("error: bgchange lookup faulted (0x%08X); using the room as given", exceptionCode);
+            }
+            return room;
+        }
+        return result >= 0 && result < kWarpRoomCount ? result : room;
     }
 
     using SceneForRoomFn = uintptr_t(__thiscall*)(void* self, int room, unsigned flags);
@@ -589,20 +609,12 @@ namespace biorand
 
     int ResolveRoomVariant(int room)
     {
-        if (room < 0 || room >= kWarpRoomCount)
-            return room;
-        int resolved = room;
-        unsigned exceptionCode = 0;
-        if (!TryResolveBgChange(room, resolved, exceptionCode))
-        {
-            if (!s_bgChangeFaultLogged)
-            {
-                s_bgChangeFaultLogged = true;
-                Log("error: bgchange lookup faulted (0x%08X); using base room", exceptionCode);
-            }
-            return room;
-        }
-        return resolved;
+        return BgChangeLookup(kResolveBgChangeRoom, true, room);
+    }
+
+    int BaseRoom(int room)
+    {
+        return BgChangeLookup(kCanonicalRoom, false, room);
     }
 
     int SceneEntryCount(int room)
@@ -663,9 +675,10 @@ namespace biorand
                *reinterpret_cast<int*>(roomControl + kRoomControlPendingPhase) == -1;
     }
 
-    // Asks for a room change the way a room script's door opcode (0x579010) does. Resolves the
-    // active bgchange variant first, then checks WarpRoomProblem and SceneEntryCount against it:
-    // an entry the resolved room doesn't have would end the game (including on the same-room path).
+    // Asks for a room change the way a room script's door opcode (0x579010) does. Door targets are
+    // always base rooms, so a bgchange variant id is mapped back to its base room first (#83). Then
+    // the active variant is resolved, and WarpRoomProblem and SceneEntryCount are checked against
+    // it: an entry the resolved room doesn't have would end the game (including on the same-room path).
     bool RequestRoomWarp(int room, int entry)
     {
         void* roomControl = Read<void*>(kRoomControl);
@@ -683,6 +696,21 @@ namespace biorand
             Log("debug: warp to %s:%d skipped (%s)", code, entry, WarpRoomProblem(room));
             return false;
         }
+        // The room transition (0x61E2C0) takes its same-room path only if the target equals the
+        // loaded scene's base room (scene+0x08), which a variant id never does. Warping to the
+        // variant that is already loaded then tears the scene down (0x61DDE0) and gets the same
+        // scene back from 0x61E0F0 without a reload (its +0x0C already matches), and the game ends
+        // in 0x401F50 (the cut index check in 0x618C10). Doors always target base rooms; with the
+        // base room the game resolves the variant itself.
+        int baseRoom = BaseRoom(room);
+        if (baseRoom != room)
+        {
+            char baseCode[16];
+            RoomCode(baseRoom, baseCode);
+            Log("debug: %s is a bgchange variant of %s; warping to %s:%d", code, baseCode, baseCode, entry);
+            room = baseRoom;
+            std::memcpy(code, baseCode, sizeof(code));
+        }
         int resolvedRoom = ResolveRoomVariant(room);
         bool hasVariant = resolvedRoom != room;
         char resolvedCode[16];
@@ -694,6 +722,23 @@ namespace biorand
                 Log("debug: warp to %s:%d (variant %s) skipped (%s)", code, entry, resolvedCode, problem);
             else
                 Log("debug: warp to %s:%d skipped (%s)", code, entry, problem);
+            return false;
+        }
+        // Already in this room, but a flag change since it loaded selects another variant: the
+        // transition takes its same-room path (0x61E39C) and keeps the loaded scene while the other
+        // variant's room arcs load. The screen stays black (#83), and an entry only the new variant
+        // has would be out of range for the kept scene.
+        int current = CurrentRoom();
+        if (current >= 0 && current < kWarpRoomCount && current != resolvedRoom && BaseRoom(current) == room)
+        {
+            char currentCode[16];
+            RoomCode(current, currentCode);
+            if (hasVariant)
+                Log("debug: warp to %s:%d (variant %s) skipped (%s is loaded as %s; warp to another room first)",
+                    code, entry, resolvedCode, code, currentCode);
+            else
+                Log("debug: warp to %s:%d skipped (%s is loaded as %s; warp to another room first)", code, entry,
+                    code, currentCode);
             return false;
         }
         int count = SceneEntryCount(resolvedRoom);
