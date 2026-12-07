@@ -44,3 +44,28 @@ dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install 
 ```
 
 `EnemyGameDataTests` checks the file against the game when `RE0_GAME_DIR` is set.
+
+## fetch-loader.sh
+
+The generator embeds the `dinput8.dll` loader from `src/BioRand.RE0/data/dinput8.dll`, which is not in git.
+On Windows, `src/loader/build.ps1` builds it. Elsewhere (Linux, macOS), download the build CI publishes from
+`staging` as the rolling [`loader` release](https://github.com/biorand/re0/releases/tag/loader). It is public,
+so no GitHub login is needed, and the DLL is checked against the `dinput8.dll.sha256` next to it:
+
+```sh
+tools/fetch-loader.sh
+```
+
+The Docker image runs the same script before `dotnet publish -p:RequireLoader=true`.
+
+Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
+CI builds the loader first and passes `-p:RequireLoader=true`, so a CI build without it fails.
+
+## Generating a seed for in-game tests
+
+```sh
+dotnet run --project src/biorand-re0 -- generate -s 27003 -i <game folder> -o out/biorand-re0-27003.zip --test-only-remove-enemies tr06
+```
+
+`--test-only-remove-enemies <room>` (hidden, repeatable) takes every enemy record of a room out of the Normal
+table so a scripted walk is safe. It is for automated tests only and is not part of the seed configuration.

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.Mt.Arrange;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -33,6 +35,11 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
             return ValidationResult.Error("Game directory not specified (-i)");
         if (!Directory.Exists(settings.InputPath))
             return ValidationResult.Error($"Game directory not found: {settings.InputPath}");
+        // Fail at start-up, not on every queued seed.
+        if (!File.Exists(ModBuilder.GetNativePath(settings.InputPath, LocTbl.ArcPath)))
+            return ValidationResult.Error($"Game file not found: nativePC/{LocTbl.ArcPath.Replace('\\', '/')}. Check the game directory (-i).");
+        if (!LoaderDll.IsAvailable)
+            return ValidationResult.Error("This build does not contain the loader (dinput8.dll), so it can not make mods. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh, then rebuild.");
         return base.Validate(context, settings);
     }
 

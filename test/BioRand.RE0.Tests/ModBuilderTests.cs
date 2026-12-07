@@ -1,0 +1,250 @@
+using System.IO.Compression;
+using System.Text;
+using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.BioRand.RE0.Randomization;
+using IntelOrca.Biohazard.Mt.Arc;
+using IntelOrca.Biohazard.Mt.Arrange;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
+
+/// <summary>
+/// Mod builder tests on the real game data (<c>RE0_GAME_DIR</c>).
+/// </summary>
+public class ModBuilderTests
+{
+    private const int Seed = 35825;
+    private static readonly string LocTblZipPath = ModBuilder.GetOverlayPath(LocTbl.ArcPath);
+
+    private static RandomizerOutput Randomize(int seed = Seed, string config = "{}") =>
+        new Re0Randomizer().Randomize(
+            new RandomizerInput { Seed = seed, Configuration = RandomizerConfiguration.FromJson(config) },
+            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
+
+    private static Dictionary<string, byte[]> ReadZip(byte[] zip)
+    {
+        using var archive = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
+        return archive.Entries.ToDictionary(x => x.FullName, x =>
+        {
+            using var stream = x.Open();
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            return ms.ToArray();
+        });
+    }
+
+    private static ArcFile ReadVanillaArc() => new(File.ReadAllBytes(ModBuilder.GetNativePath(GameData.RequiredDirectory, LocTbl.ArcPath)));
+
+    private static (ArcFile Vanilla, ArcFile Patched, Re0Generation Generation) Generate(int seed = Seed)
+    {
+        var output = Randomize(seed);
+        var files = ReadZip(output.Assets.Single(x => x.FileName.EndsWith(".zip")).Data);
+        var randomizer = new Re0Randomizer();
+        var generation = Re0Generator.Generate(randomizer.Map, randomizer.DefaultConfiguration, seed);
+        return (ReadVanillaArc(), new ArcFile(files[LocTblZipPath]), generation);
+    }
+
+    private static ArrangeFile GetTable(ArcFile arc, string table) => new(arc.GetFileData(LocTbl.WithExtension(table)));
+
+    [GameDataFact]
+    public void Zip_HasLoaderOverlayAndLogs()
+    {
+        var output = Randomize();
+        Assert.Equal(["biorand-re0-35825.zip", "biorand-re0-35825-log.html"], output.Assets.Select(x => x.FileName));
+        var files = ReadZip(output.Assets[0].Data);
+        Assert.Equal(
+            new[] { ModBuilder.LoaderFileName, LocTblZipPath, "biorand/biorand-re0.json", Re0Randomizer.LogFileName }.Order(StringComparer.Ordinal),
+            files.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(LoaderDll.GetBytes(), files[ModBuilder.LoaderFileName]);
+        Assert.Contains("seed 35825", Encoding.UTF8.GetString(files[Re0Randomizer.LogFileName]));
+        Assert.StartsWith("<!DOCTYPE html>", Encoding.UTF8.GetString(output.Assets[1].Data));
+    }
+
+    [GameDataFact]
+    public void PatchedTable_ReflectsEveryPlacement()
+    {
+        var (vanilla, patched, generation) = Generate();
+        var map = new Re0Randomizer().Map;
+        var vanillaTable = GetTable(vanilla, LocTbl.Normal);
+        var table = GetTable(patched, LocTbl.Normal);
+
+        var checkedCount = 0;
+        foreach (var placement in generation.Placements)
+        {
+            var room = map.GetRoom(placement.Room)!;
+            var location = room.Items.Single(x => x.Id == placement.LocationId);
+            if (location.Id >= 100)
+            {
+                // Script pickups are not in the table and always keep their vanilla item.
+                Assert.True(location.Fixed, placement.Location);
+                Assert.Equal(location.Item, placement.ItemId);
+                continue;
+            }
+
+            var roomId = RoomIds.GetIndex(room.GameId);
+            var entry = table.GetEntries(roomId)[location.Id];
+            var vanillaEntry = vanillaTable.GetEntries(roomId)[location.Id];
+            Assert.True(vanillaEntry.IsItem, placement.Location);
+            if (placement.IsEmpty)
+            {
+                Assert.Equal(0, entry.EntityType);
+            }
+            else
+            {
+                Assert.True(entry.IsItem, placement.Location);
+                Assert.Equal(placement.ItemId, entry.ItemId);
+                Assert.Equal(placement.Count, entry.Amount);
+            }
+            checkedCount++;
+        }
+        Assert.Equal(220, checkedCount);
+        Assert.Contains(generation.Placements, x => !x.IsEmpty && map.GetRoom(x.Room)!.Items.Single(l => l.Id == x.LocationId).Item != x.ItemId);
+    }
+
+    [GameDataFact]
+    public void PatchedTable_ChangesOnlyItemsAndEnemyEdits()
+    {
+        var (vanilla, patched, generation) = Generate();
+        var vanillaTable = GetTable(vanilla, LocTbl.Normal);
+        var table = GetTable(patched, LocTbl.Normal);
+        var anyEmpty = generation.Placements.Any(x => x.IsEmpty);
+        var enemyEdits = generation.Enemies.ToDictionary(x => (x.RoomId, x.EntryIndex));
+        var map = new Re0Randomizer().Map;
+        var fixedRecords = map.AllItemLocations
+            .Where(x => x.Location.Fixed && x.Location.Id < 100)
+            .Select(x => (RoomIds.GetIndex(x.Room.GameId), x.Location.Id))
+            .ToHashSet();
+        Assert.NotEmpty(fixedRecords);
+
+        // Same layout: the record count and every record's position in the file are unchanged.
+        Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
+        Assert.Equal(vanillaTable.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)), table.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)));
+        Assert.Equal(vanillaTable.DemoRoomIds, table.DemoRoomIds);
+
+        for (var r = 0; r < vanillaTable.Count; r++)
+        {
+            for (var i = 0; i < vanillaTable[r].Entries.Count; i++)
+            {
+                var before = vanillaTable[r].Entries[i].Data.ToArray();
+                var after = table[r].Entries[i].Data.ToArray();
+                if (enemyEdits.TryGetValue((vanillaTable[r].RoomId, i), out var enemy))
+                {
+                    // Enemy records: only type, state and param change, to the randomizer's values.
+                    Assert.Equal(enemy.NewType, after[0]);
+                    Assert.Equal(enemy.NewState, after[5]);
+                    Assert.Equal(enemy.NewParam, BitConverter.ToUInt16(after, 6));
+                    for (var b = 0; b < before.Length; b++)
+                    {
+                        if (b is not (0 or 5 or 6 or 7))
+                            Assert.True(before[b] == after[b], $"enemy room {vanillaTable[r].RoomId} record {i} byte {b} changed");
+                    }
+                    continue;
+                }
+                if (before[0] != ArrangeEntityType.Item || fixedRecords.Contains((vanillaTable[r].RoomId, i)))
+                {
+                    // Non-item records and fixed locations (e.g. script-linked pickups) are untouched.
+                    Assert.Equal(before, after);
+                    continue;
+                }
+                // Item records: only the type (empty locations), item id and amount may change.
+                for (var b = 0; b < before.Length; b++)
+                {
+                    if (b is 1 or 6 or 7 || (b == 0 && anyEmpty && after[0] == 0))
+                        continue;
+                    Assert.True(before[b] == after[b], $"room {vanillaTable[r].RoomId} record {i} byte {b} changed");
+                }
+            }
+        }
+    }
+
+    [GameDataFact]
+    public void PatchedArc_KeepsOtherTablesIdentical()
+    {
+        var (vanilla, patched, _) = Generate();
+        Assert.Equal(vanilla.Count, patched.Count);
+        for (var i = 0; i < vanilla.Count; i++)
+        {
+            Assert.Equal(vanilla[i].Path, patched[i].Path);
+            Assert.Equal(vanilla[i].TypeHash, patched[i].TypeHash);
+            if (string.Equals(vanilla[i].Path, LocTbl.Normal, StringComparison.OrdinalIgnoreCase))
+                continue;
+            // Not just the same contents: the original compressed stream is kept.
+            Assert.Equal(vanilla.GetCompressedData(i).ToArray(), patched.GetCompressedData(i).ToArray());
+            Assert.Equal(vanilla.GetFileData(i).ToArray(), patched.GetFileData(i).ToArray());
+        }
+    }
+
+    [GameDataFact]
+    public void SameSeedAndConfig_SameZip()
+    {
+        const string config = """{ "items/distribution/ammo/handgun": 0.5 }""";
+        var a = Randomize(Seed, config).Assets[0].Data;
+        var b = Randomize(Seed, config).Assets[0].Data;
+        Assert.Equal(ReadZip(a).OrderBy(x => x.Key).Select(x => (x.Key, Convert.ToHexString(x.Value))), ReadZip(b).OrderBy(x => x.Key).Select(x => (x.Key, Convert.ToHexString(x.Value))));
+        Assert.Equal(a, b);
+
+        var other = ReadZip(Randomize(Seed + 1, config).Assets[0].Data);
+        Assert.NotEqual(ReadZip(a)[LocTblZipPath], other[LocTblZipPath]);
+    }
+
+    [GameDataFact]
+    public void TestOnlyRemoveEnemies_KeepsRecords()
+    {
+        var output = new Re0Randomizer().Randomize(
+            new RandomizerInput { Seed = Seed },
+            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, TestOnlyRemoveEnemiesInRooms = ["tr06"] });
+        var vanillaTable = GetTable(ReadVanillaArc(), LocTbl.Normal);
+        var table = GetTable(new ArcFile(ReadZip(output.Assets[0].Data)[LocTblZipPath]), LocTbl.Normal);
+        var before = vanillaTable.GetEntries(RoomIds.GetIndex("tr06"));
+        var after = table.GetEntries(RoomIds.GetIndex("tr06"));
+        Assert.Equal(before.Count, after.Count);
+        Assert.Contains(before, x => x.IsEnemy);
+        Assert.DoesNotContain(after, x => x.IsEnemy);
+        Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
+    }
+
+    [Fact]
+    public void Randomize_RequiresGameDirectory()
+    {
+        Assert.Throws<RandomizerUserException>(() => new Re0Randomizer().Randomize(new RandomizerInput { Seed = 1 }));
+    }
+
+    [Fact]
+    public void Randomize_FailsForMissingGameFiles()
+    {
+        var empty = Directory.CreateTempSubdirectory("biorand-re0-tests-");
+        try
+        {
+            Assert.Throws<RandomizerUserException>(() => new Re0Randomizer().Randomize(
+                new RandomizerInput { Seed = 1 },
+                new Re0RandomizerOptions { GameInputPath = empty.FullName }));
+        }
+        finally
+        {
+            empty.Delete(recursive: true);
+        }
+    }
+
+    [LoaderFact]
+    public void Loader_IsEmbedded()
+    {
+        Assert.True(LoaderDll.IsAvailable, "src/BioRand.RE0/data/dinput8.dll was not embedded.");
+        var dll = LoaderDll.GetBytes();
+        Assert.Equal((byte)'M', dll[0]);
+        Assert.Equal((byte)'Z', dll[1]);
+    }
+
+    [Fact]
+    public void SpoilerLog_ListsEveryLocation()
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var generation = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), Seed);
+        var html = SpoilerLogHtml.Create(map, Seed, generation, "test");
+        Assert.Contains("<h2>Route</h2>", html);
+        Assert.Contains("<h2>Key placements</h2>", html);
+        foreach (var (room, location) in map.AllItemLocations)
+            Assert.Contains($"<td>{System.Net.WebUtility.HtmlEncode(location.GetLocationId(room))}</td>", html);
+        foreach (var key in generation.Keys.RouteOrder)
+            Assert.Contains(System.Net.WebUtility.HtmlEncode(map.GetItem(key.ItemId)!.Name), html);
+    }
+}

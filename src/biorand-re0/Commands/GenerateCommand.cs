@@ -20,9 +20,15 @@ internal sealed class GenerateCommand : AsyncCommand<GenerateCommand.Settings>
         [CommandOption("-i|--input")]
         public string? InputPath { get; init; }
 
-        [Description("Output zip file")]
+        [Description("Output zip file. The spoiler log is written next to it as <name>-log.html.")]
         [CommandOption("-o|--output")]
         public string? OutputPath { get; init; }
+
+        /// <summary>
+        /// Test only: rooms (e.g. tr06) whose enemies are removed, for automated in-game tests.
+        /// </summary>
+        [CommandOption("--test-only-remove-enemies", IsHidden = true)]
+        public string[] TestOnlyRemoveEnemies { get; init; } = [];
     }
 
     public override ValidationResult Validate(CommandContext context, Settings settings)
@@ -53,7 +59,8 @@ internal sealed class GenerateCommand : AsyncCommand<GenerateCommand.Settings>
         var randomizer = new Re0Randomizer();
         var output = randomizer.Randomize(input, new Re0RandomizerOptions
         {
-            GameInputPath = settings.InputPath
+            GameInputPath = settings.InputPath,
+            TestOnlyRemoveEnemiesInRooms = settings.TestOnlyRemoveEnemies,
         });
 
         var mod = output.Assets.First(x => x.FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
@@ -63,6 +70,17 @@ internal sealed class GenerateCommand : AsyncCommand<GenerateCommand.Settings>
             Directory.CreateDirectory(outputDirectory);
         await File.WriteAllBytesAsync(outputPath, mod.Data, cancellationToken);
         AnsiConsole.MarkupLine("Generated seed {0} to {1}", settings.Seed, Markup.Escape(outputPath));
+
+        var log = output.Assets.FirstOrDefault(x => x.FileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase));
+        if (log != null)
+        {
+            var logPath = GetSpoilerLogPath(outputPath);
+            await File.WriteAllBytesAsync(logPath, log.Data, cancellationToken);
+            AnsiConsole.MarkupLine("Spoiler log: {0}", Markup.Escape(logPath));
+        }
         return 0;
     }
+
+    public static string GetSpoilerLogPath(string zipPath) =>
+        Path.Combine(Path.GetDirectoryName(zipPath) ?? "", Path.GetFileNameWithoutExtension(zipPath) + "-log.html");
 }

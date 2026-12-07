@@ -1,14 +1,12 @@
-using System.IO.Compression;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
-using CliProgram = IntelOrca.Biohazard.BioRand.RE0.Cli.Program;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
 /// Tests on the real map, src/BioRand.RE0/data/map.json.
 /// </summary>
-public sealed class RealMapTests : IDisposable
+public sealed class RealMapTests
 {
     /// <summary>
     /// Item pickups (entity type 0x71) in arrange\loctbl0100 (Normal), see the Item Placement Format wiki page.
@@ -16,14 +14,6 @@ public sealed class RealMapTests : IDisposable
     private const int NormalPickupCount = 220;
 
     private static readonly Map RealMap = Map.LoadEmbedded();
-
-    private readonly string _tempDirectory = Path.Combine(Path.GetTempPath(), $"biorand-re0-tests-{Guid.NewGuid():N}");
-
-    public void Dispose()
-    {
-        if (Directory.Exists(_tempDirectory))
-            Directory.Delete(_tempDirectory, recursive: true);
-    }
 
     [Fact]
     public void IsValid()
@@ -91,20 +81,9 @@ public sealed class RealMapTests : IDisposable
     [Fact]
     public void Generate_LogCoversAllPickups()
     {
-        var gameDirectory = Directory.CreateDirectory(Path.Combine(_tempDirectory, "game")).FullName;
-        var configPath = Path.Combine(_tempDirectory, "config.json");
-        File.WriteAllText(configPath, "{}");
-        var outputPath = Path.Combine(_tempDirectory, "out", "biorand-re0-1234.zip");
-
-        var exitCode = CliProgram.CreateApp().Run(["generate", "--seed", "1234", "--config", configPath, "-i", gameDirectory, "-o", outputPath]);
-        Assert.Equal(0, exitCode);
-
-        using var archive = ZipFile.OpenRead(outputPath);
-        using var reader = new StreamReader(archive.GetEntry(Re0Randomizer.LogFileName)!.Open());
-        var log = reader.ReadToEnd();
-
         // The item section lists every location of every room as "<id>: <item>".
         var generation = Re0Generator.Generate(RealMap, TestMaps.DefaultConfig(RealMap), 1234);
+        var log = generation.SpoilerLog;
         var all = RealMap.AllItemLocations.Select(x => x.Location.GetLocationId(x.Room)).Order().ToArray();
         Assert.Equal(all, generation.Placements.Select(x => x.Location).Order());
         Assert.Equal(NormalPickupCount, generation.Placements.Count(x => x.LocationId < 100));

@@ -5,24 +5,25 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 public class RandomizerTests
 {
-    [Fact]
+    private static Re0RandomizerOptions GameOptions => new() { GameInputPath = GameData.RequiredDirectory };
+
+    [GameDataFact]
     public void Randomize_ProducesValidModZip()
     {
         var randomizer = new Re0Randomizer();
-        var output = randomizer.Randomize(new RandomizerInput { Seed = 35825 });
+        var output = randomizer.Randomize(new RandomizerInput { Seed = 35825 }, GameOptions);
 
-        var asset = Assert.Single(output.Assets);
+        var asset = output.Assets[0];
         Assert.Equal("biorand-re0-35825.zip", asset.FileName);
 
         using var archive = new ZipArchive(new MemoryStream(asset.Data), ZipArchiveMode.Read);
-        Assert.Equal(["biorand/biorand-re0.json", Re0Randomizer.LogFileName], archive.Entries.Select(x => x.FullName).Order());
         using var json = JsonDocument.Parse(archive.GetEntry("biorand/biorand-re0.json")!.Open());
         Assert.Equal(35825, json.RootElement.GetProperty("seed").GetInt32());
         using var log = new StreamReader(archive.GetEntry(Re0Randomizer.LogFileName)!.Open());
         Assert.Contains("seed 35825", log.ReadToEnd());
     }
 
-    [Fact]
+    [GameDataFact]
     public void Randomize_IncludesUserConfiguration()
     {
         var randomizer = new Re0Randomizer();
@@ -30,7 +31,7 @@ public class RandomizerTests
         {
             Seed = 1,
             Configuration = RandomizerConfiguration.FromJson("""{ "test/value": 7 }""")
-        });
+        }, GameOptions);
 
         using var archive = new ZipArchive(new MemoryStream(output.Assets[0].Data), ZipArchiveMode.Read);
         using var json = JsonDocument.Parse(archive.GetEntry("biorand/biorand-re0.json")!.Open());

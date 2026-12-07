@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
+using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0;
@@ -51,28 +52,43 @@ public sealed class Re0Randomizer
         options ??= new Re0RandomizerOptions();
         var configuration = GetConfiguration(input);
 
-        // Placements and enemy edits are not written to game files yet; the mod carries
-        // the seed metadata and the spoiler log.
+        if (string.IsNullOrEmpty(options.GameInputPath))
+            throw new RandomizerUserException("The game directory is not set.");
+
         var generation = Generate(input, configuration);
-        var modZip = new ZipFileBuilder()
-            .AddEntry("biorand/biorand-re0.json", CreateMetadata(input, configuration, options))
-            .AddEntry(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog))
-            .Build();
+        var mod = new ModBuilder(options.GameInputPath)
+            .AddFile("biorand/biorand-re0.json", CreateMetadata(input, configuration, options))
+            .AddFile(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog));
+        mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
+        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
+        mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
+        var modZip = mod.BuildZip();
+        var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
         var assets = ImmutableArray.Create(
             new RandomizerOutputAsset(
                 "1-mod",
                 "Mod",
-                "Extract into your Resident Evil 0 HD install folder.",
+                "Extract into your Resident Evil 0 HD install folder. Normal difficulty only.",
                 GetModFileName(input.Seed),
-                modZip));
+                modZip),
+            new RandomizerOutputAsset(
+                "2-log",
+                "Spoiler log",
+                "Every key, item and enemy change for this seed.",
+                GetSpoilerLogFileName(input.Seed),
+                Encoding.UTF8.GetBytes(spoilerLog)));
 
         return new RandomizerOutput(
             assets,
-            "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe).");
+            "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe), " +
+            "so that dinput8.dll and the biorand folder sit next to re0hd.exe. Start a new game on Normal: " +
+            "the other difficulties are not randomized. To uninstall, delete dinput8.dll and the biorand folder.");
     }
 
     public static string GetModFileName(int seed) => $"biorand-re0-{seed}.zip";
+
+    public static string GetSpoilerLogFileName(int seed) => $"biorand-re0-{seed}-log.html";
 
     private byte[] CreateMetadata(RandomizerInput input, RandomizerConfiguration configuration, Re0RandomizerOptions options)
     {
