@@ -65,6 +65,13 @@ public sealed class Map
 
     public static Map LoadEmbedded() => FromJson(EmbeddedData.GetText("map.json"));
 
+    public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+    /// <summary>
+    /// A deep copy, e.g. to change door targets without touching this map.
+    /// </summary>
+    public Map Clone() => FromJson(ToJson());
+
     public MapItemDefinition? GetItem(int id) => Items.TryGetValue(id, out var result) ? result : null;
 
     public MapRoom? GetRoom(string key) => Rooms.TryGetValue(key, out var result) ? result : null;
@@ -261,7 +268,8 @@ public sealed class MapDoor : MapEdge
     public string Target { get; set; } = "";
 
     /// <summary>
-    /// Game door/exit ID, for door randomization later.
+    /// Game door/exit ID: the door's index in its game room in <c>data/map.draft.json</c>. The door
+    /// randomizer uses it to find the door's script operands.
     /// </summary>
     public int? Id { get; set; }
 

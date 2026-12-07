@@ -14,6 +14,8 @@
   <ItemGroup>
     <!-- Normalise separators so nested files are data/a/b.json on Windows too, not data/a\b.json. -->
     <EmbeddedResource Include="data\**\*" LogicalName="data/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
+    <!-- Door operands (target room and entry, script offsets, opcode) and scene variants, read by the door randomizer. -->
+    <EmbeddedResource Include="..\..\data\map.draft.json" LogicalName="data/map.draft.json" />
   </ItemGroup>
   <!--
     data/dinput8.dll is the loader from src/loader. It is not in git: CI builds it and embeds it,

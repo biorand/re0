@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
@@ -54,6 +55,7 @@ public sealed class Re0Randomizer
 
         if (string.IsNullOrEmpty(options.GameInputPath))
             throw new RandomizerUserException("The game directory is not set.");
+        CheckDoorGameData(options.GameInputPath, configuration);
 
         var generation = Generate(input, configuration);
         var mod = new ModBuilder(options.GameInputPath)
@@ -62,6 +64,7 @@ public sealed class Re0Randomizer
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
+        mod.DoorChanges.AddRange(generation.Doors);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -84,6 +87,25 @@ public sealed class Re0Randomizer
             "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe), " +
             "so that dinput8.dll and the biorand folder sit next to re0hd.exe. Start a new game on Normal: " +
             "the other difficulties are not randomized. To uninstall, delete dinput8.dll and the biorand folder.");
+    }
+
+    /// <summary>
+    /// Door randomization rewrites room scripts, which are read from <c>nativePC/arc/scene/*.arc</c>.
+    /// Fails before generating anything when that folder is missing (for example on an agent whose
+    /// data folder only has <c>loctbl.arc</c>). The archives a seed needs are checked again when the
+    /// mod is built.
+    /// </summary>
+    private static void CheckDoorGameData(string gamePath, RandomizerConfiguration configuration)
+    {
+        if (!DoorRandomizerOptions.FromConfiguration(configuration).Enabled)
+            return;
+        var sceneDirectory = ModBuilder.GetNativePath(gamePath, DoorScriptPatcher.SceneArcDirectory);
+        if (!Directory.Exists(sceneDirectory) || !Directory.EnumerateFiles(sceneDirectory, "*.arc").Any())
+        {
+            throw new RandomizerUserException(
+                $"Door randomization needs the game's scene archives (nativePC/{DoorScriptPatcher.SceneArcDirectory}/*.arc), " +
+                "which are missing from the game directory. Turn off door randomization or add them.");
+        }
     }
 
     public static string GetModFileName(int seed) => $"biorand-re0-{seed}.zip";

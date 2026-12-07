@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
@@ -38,6 +39,26 @@ public static class SpoilerLogHtml
         sb.AppendLine($"<style>{Style}</style></head><body>");
         sb.AppendLine($"<h1>BioRand RE0 spoiler log</h1>");
         sb.AppendLine($"<p class=\"meta\">Seed {seed} · Normal difficulty" + (string.IsNullOrEmpty(version) ? "" : $" · build {E(version)}") + "</p>");
+
+        // Doors (only with door randomization on)
+        if (generation.DoorResult is DoorRandomizerResult doors)
+        {
+            sb.AppendLine("<h2>Doors</h2>");
+            sb.AppendLine("<p class=\"meta\">Doors that lead somewhere new. Every other door is vanilla.</p>");
+            if (doors.Changes.IsEmpty)
+            {
+                sb.AppendLine("<p class=\"empty\">No door changes.</p>");
+            }
+            else
+            {
+                sb.AppendLine("<table><thead><tr><th>Room</th><th class=\"n\">Door</th><th>Vanilla target</th><th>Now leads to</th></tr></thead><tbody>");
+                foreach (var change in doors.Changes)
+                {
+                    sb.AppendLine($"<tr><td>{E(GetRoomLabel(map, change.Room))}</td><td class=\"n\">{change.DoorId}</td><td>{E(GetRoomLabel(map, change.OldTarget))}</td><td>{E(GetRoomLabel(map, change.NewTarget))}, entry {change.NewTargetEntry}</td></tr>");
+                }
+                sb.AppendLine("</tbody></table>");
+            }
+        }
 
         // Route
         sb.AppendLine("<h2>Route</h2>");
@@ -118,6 +139,8 @@ public static class SpoilerLogHtml
     }
 
     private static string E(string s) => WebUtility.HtmlEncode(s);
+
+    private static string GetRoomLabel(Map map, string key) => map.GetRoom(key)?.Label ?? key;
 
     private static MapItemLocation? GetLocation(Map map, ItemPlacement placement) =>
         map.GetRoom(placement.Room)?.Items.FirstOrDefault(x => x.Id == placement.LocationId);

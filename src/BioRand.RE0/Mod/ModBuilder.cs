@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
 
@@ -12,7 +13,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// <remarks>
 /// Changes to placement tables are given as <see cref="ArrangeEdits"/> (items, and later enemies);
 /// the builder reads the vanilla <c>loctbl.arc</c> from the game folder and writes the edited
-/// copy. Other files are added with <see cref="AddFile"/>.
+/// copy. Door changes are given as <see cref="DoorChanges"/>; the builder patches the room scripts in
+/// the vanilla scene archives (<c>arc/scene</c>) and writes every changed archive. Other files are
+/// added with <see cref="AddFile"/>.
 /// </remarks>
 public sealed class ModBuilder
 {
@@ -42,6 +45,11 @@ public sealed class ModBuilder
     /// Record edits to apply to the placement tables in <c>loctbl.arc</c>.
     /// </summary>
     public List<ArrangeEdit> ArrangeEdits { get; } = [];
+
+    /// <summary>
+    /// Doors whose target changed (door randomizer).
+    /// </summary>
+    public List<DoorChange> DoorChanges { get; } = [];
 
     /// <summary>
     /// Static memory patches to write to <c>biorand/patches.dat</c> for the loader to apply.
@@ -127,6 +135,11 @@ public sealed class ModBuilder
         var files = new SortedDictionary<string, byte[]>(_files, StringComparer.Ordinal);
         if (ArrangeEdits.Count != 0)
             files[GetOverlayPath(LocTbl.ArcPath)] = BuildLocTbl();
+        if (DoorChanges.Count != 0)
+        {
+            foreach (var (name, data) in DoorScriptPatcher.BuildSceneArcs(_gamePath, DoorChanges, DoorTable.LoadEmbedded()))
+                files[GetOverlayPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
+        }
         if (MemoryPatches.Count != 0)
             files[MemoryPatchFile.ModPath] = MemoryPatchFile.Write(MemoryPatches);
         files[LoaderFileName] = LoaderDll.GetBytes();

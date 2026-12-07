@@ -1,3 +1,4 @@
+using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using GroupItem = IntelOrca.Biohazard.BioRand.RandomizerConfigurationDefinition.GroupItem;
@@ -20,7 +21,43 @@ public static class Re0ConfigurationDefinition
         result.CreatePage("General");
         AddItemOptions(result, map);
         AddEnemyOptions(result);
+        AddDoorOptions(result);
         return result;
+    }
+
+    private static void AddDoorOptions(RandomizerConfigurationDefinition result)
+    {
+        var page = result.CreatePage("Doors");
+        var group = page.CreateGroup("General");
+        group.Warning = "Experimental, not yet tested in game. Only plain doors between ordinary rooms are shuffled: locked doors, story, boss, lift and elevator rooms, and the train keep their vanilla doors.";
+        group.Items.Add(new GroupItem()
+        {
+            Id = DoorRandomizerOptions.RandomizeKey,
+            Label = "Randomize doors (experimental)",
+            Description = "Reconnect doors between rooms. Keys are placed for the new layout, and a typewriter can always be reached from the start of each part of the game.",
+            Type = "switch",
+            Default = false
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = DoorRandomizerOptions.ModeKey,
+            Label = "Mode",
+            Description = "Coop uses all rooms. Solo only uses rooms where Rebecca alone is needed: rooms with Billy-only or two-character actions, and split rooms, keep their vanilla doors.",
+            Type = "dropdown",
+            Options = DoorRandomizerOptions.ModeOptions,
+            Default = "coop"
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = DoorRandomizerOptions.RoomsKey,
+            Label = "Rooms",
+            Description = "Fraction of the eligible rooms whose doors are shuffled.",
+            Type = "range",
+            Min = 0,
+            Max = 1,
+            Step = 0.01,
+            Default = 1.0
+        });
     }
 
     private static void AddItemOptions(RandomizerConfigurationDefinition result, Map map)
