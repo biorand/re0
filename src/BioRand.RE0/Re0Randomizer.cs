@@ -93,8 +93,19 @@ public sealed class Re0Randomizer
         if (attribute == null)
             return string.Empty;
 
-        var version = attribute.InformationalVersion;
-        var plusIndex = version.IndexOf('+');
-        return plusIndex == -1 ? version : version[(plusIndex + 1)..];
+        return FormatBuildVersion(attribute.InformationalVersion);
+    }
+
+    /// <summary>
+    /// Reduces an informational version such as "1.0.0+&lt;40-char sha&gt;" to the short (7 character) git sha.
+    /// </summary>
+    internal static string FormatBuildVersion(string informationalVersion)
+    {
+        var plusIndex = informationalVersion.IndexOf('+');
+        if (plusIndex == -1)
+            return informationalVersion;
+
+        var sha = informationalVersion[(plusIndex + 1)..];
+        return sha.Length > 7 ? sha[..7] : sha;
     }
 }
