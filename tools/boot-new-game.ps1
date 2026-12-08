@@ -27,8 +27,8 @@ param(
     [switch]$Close,
     # Walk forward briefly at the end to prove the room is playable.
     [switch]$Walk,
-    # <room>:<entry>, e.g. tr05:0. Writes biorand\debug.ini so the loader warps there from the first
-    # room, waits for the room, and deletes debug.ini again.
+    # <room>:<entry>, e.g. tr05:0. Writes biorand-debug.ini so the loader warps there from the first
+    # room, waits for the room, and deletes biorand-debug.ini again.
     [string]$Warp
 )
 
@@ -52,7 +52,7 @@ function Step($name) {
 # With -Close, also close the game when a step fails, so the next run can start it again.
 trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 
-if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (debug.ini is read at launch). Stop-Re0 first.' }
+if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (biorand-debug.ini is read at launch). Stop-Re0 first.' }
 $started = $false
 if (-not (Get-Re0Process)) {
     Start-Re0 -Warp $Warp | Out-Null

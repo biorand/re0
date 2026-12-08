@@ -18,12 +18,21 @@ public sealed class Re0Randomizer
 {
     public const string GameMoniker = "re0";
     public const string TesterTag = "re0:tester";
-    public const string LogFileName = "biorand/log.txt";
+    /// <summary>
+    /// The spoiler log, at the root of the mod (<c>mods/biorand.zip</c>).
+    /// </summary>
+    public const string LogFileName = "log.txt";
 
     /// <summary>
-    /// Where a new game starts (door randomizer only). The loader reads it; see the Loader wiki page.
+    /// The seed, configuration and version, at the root of the mod.
     /// </summary>
-    public const string StartFileName = "biorand/start.ini";
+    public const string MetadataFileName = "biorand-re0.json";
+
+    /// <summary>
+    /// Where a new game starts (door randomizer only), at the root of the mod. The loader reads it;
+    /// see the Loader wiki page.
+    /// </summary>
+    public const string StartFileName = "start.ini";
 
     private RandomizerConfigurationDefinition? _configurationDefinition;
     private Map? _map;
@@ -64,7 +73,7 @@ public sealed class Re0Randomizer
 
         var generation = Generate(input, configuration);
         var mod = new ModBuilder(options.GameInputPath)
-            .AddFile("biorand/biorand-re0.json", CreateMetadata(input, configuration, options))
+            .AddFile(MetadataFileName, CreateMetadata(input, configuration, options))
             .AddFile(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
@@ -80,7 +89,7 @@ public sealed class Re0Randomizer
             new RandomizerOutputAsset(
                 "1-mod",
                 "Mod",
-                "Extract into your Resident Evil 0 HD install folder. Normal difficulty only.",
+                "Extract into your Resident Evil 0 HD install folder and overwrite. Normal difficulty only.",
                 GetModFileName(input.Seed),
                 modZip),
             new RandomizerOutputAsset(
@@ -92,9 +101,11 @@ public sealed class Re0Randomizer
 
         return new RandomizerOutput(
             assets,
-            "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe), " +
-            "so that dinput8.dll and the biorand folder sit next to re0hd.exe. Start a new game on Normal: " +
-            "the other difficulties are not randomized. To uninstall, delete dinput8.dll and the biorand folder.");
+            "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe) " +
+            "and overwrite the existing files, so that dinput8.dll and the mods folder sit next to re0hd.exe. " +
+            "Start a new game on Normal: the other difficulties are not randomized. " +
+            "If you installed a seed before that had a biorand folder, delete that folder. " +
+            "To uninstall, delete dinput8.dll and the mods folder.");
     }
 
     /// <summary>

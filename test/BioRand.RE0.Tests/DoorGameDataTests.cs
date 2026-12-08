@@ -210,8 +210,8 @@ public sealed class DoorGameDataTests
         var mod = new ModBuilder(GameData.RequiredDirectory);
         mod.DoorChanges.AddRange(generation.Doors);
         var files = mod.BuildFiles();
-        var expected = DoorScriptPatcher.GetSceneArcs(generation.Doors, Table).Select(x => $"biorand/arc/scene/{x}.arc");
-        Assert.Equal(expected.Order(StringComparer.Ordinal), files.Keys.Where(x => x.StartsWith("biorand/arc/scene/", StringComparison.Ordinal)));
+        var expected = DoorScriptPatcher.GetSceneArcs(generation.Doors, Table).Select(x => $"nativePC/arc/scene/{x}.arc");
+        Assert.Equal(expected.Order(StringComparer.Ordinal), files.Keys.Where(x => x.StartsWith("nativePC/arc/scene/", StringComparison.Ordinal)));
 
         // Without door randomization no scene archive is written.
         var off = new ModBuilder(GameData.RequiredDirectory);
@@ -236,16 +236,10 @@ public sealed class DoorGameDataTests
             Assert.NotEmpty(doors);
 
             var zipBytes = output.Assets.Single(x => x.FileName.EndsWith(".zip")).Data;
-            using var archive = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
-            var sceneEntries = archive.Entries
-                .Where(x => x.FullName.StartsWith("biorand/arc/scene/", StringComparison.Ordinal))
-                .ToDictionary(x => Path.GetFileNameWithoutExtension(x.FullName), x =>
-                {
-                    using var stream = x.Open();
-                    using var ms = new MemoryStream();
-                    stream.CopyTo(ms);
-                    return new ArcFile(ms.ToArray());
-                }, StringComparer.Ordinal);
+            var mod = SeedZip.ReadMod(zipBytes);
+            var sceneEntries = mod
+                .Where(x => x.Key.StartsWith("nativePC/arc/scene/", StringComparison.Ordinal))
+                .ToDictionary(x => Path.GetFileNameWithoutExtension(x.Key), x => new ArcFile(x.Value), StringComparer.Ordinal);
 
             var expectedArcs = doors
                 .Select(x => (string)x!["room"]!)
@@ -257,7 +251,7 @@ public sealed class DoorGameDataTests
 
             // The start file is in the mod.
             Assert.NotNull(json["start"]);
-            Assert.NotNull(archive.GetEntry(Re0Randomizer.StartFileName));
+            Assert.Contains(Re0Randomizer.StartFileName, mod.Keys);
 
             foreach (var entry in doors)
             {

@@ -1,6 +1,6 @@
 // Debug only: logs what the game placed in the room being played, so a test can compare a seed's
 // spoiler log with the game, record by record. Called from the room hook (room.cpp) on the game
-// thread, once per room, when debug.ini is present.
+// thread, once per room, when biorand-debug.ini is present.
 //
 // Sources (Jan 28 2025 build, see the Item Placement Format and Enemy Spawn Format wiki pages):
 //  * sArrange (*0xDCC010): the placement table the game loaded from loctbl.arc. 1256 nodes of 0x5C

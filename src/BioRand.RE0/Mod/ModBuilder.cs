@@ -6,26 +6,48 @@ using IntelOrca.Biohazard.Mt.Arrange;
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
-/// Builds the mod zip: the <c>dinput8.dll</c> loader plus a <c>biorand/</c> overlay that mirrors
-/// <c>nativePC/</c>. The loader makes the game read <c>biorand/&lt;path&gt;</c> instead of
-/// <c>nativePC/&lt;path&gt;</c> when it exists, so no original game file is changed.
+/// Builds the seed zip, which holds only the <c>dinput8.dll</c> loader and the mod
+/// <c>mods/biorand.zip</c>. Installing a seed replaces <c>mods/biorand.zip</c> as a whole, so no
+/// file of an older seed is left behind.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The mod mirrors the game folder: game files go under <c>nativePC/</c>, and the loader makes the
+/// game read <c>nativePC/&lt;path&gt;</c> from the mod instead of the game folder when the mod has
+/// it, so no original game file is changed. Files for the loader (<c>patches.dat</c>,
+/// <c>start.ini</c>) and the seed's own files (<c>biorand-re0.json</c>, <c>log.txt</c>) go at the
+/// mod's root. Paths given to <see cref="AddFile"/> and returned by <see cref="BuildFiles"/> are
+/// relative to the mod's root.
+/// </para>
+/// </remarks>
+/// <remarks>
+/// <para>
 /// Changes to placement tables are given as <see cref="ArrangeEdits"/> (items, and later enemies);
 /// the builder reads the vanilla <c>loctbl.arc</c> from the game folder and writes the edited
 /// copy. Door changes are given as <see cref="DoorChanges"/>; the builder patches the room scripts in
 /// the vanilla scene archives (<c>arc/scene</c>) and writes every changed archive. Other files are
 /// added with <see cref="AddFile"/>.
+/// </para>
 /// </remarks>
 public sealed class ModBuilder
 {
-    public const string OverlayDirectory = "biorand";
     public const string LoaderFileName = "dinput8.dll";
 
     /// <summary>
-    /// The loader's debug options (warp, give) for automated tests. Never part of a mod.
+    /// Path of the mod in the seed zip. The loader loads every zip and folder in <c>mods/</c>.
     /// </summary>
-    public const string DebugIniPath = $"{OverlayDirectory}/debug.ini";
+    public const string ModZipPath = "mods/biorand.zip";
+
+    /// <summary>
+    /// Folder of the game files in the mod, mirroring the game's <c>nativePC</c> folder.
+    /// </summary>
+    public const string NativeDirectory = "nativePC";
+
+    /// <summary>
+    /// The loader's debug options (warp, give, bot) for automated tests, read only from
+    /// <c>&lt;game&gt;/biorand-debug.ini</c>. Never part of a seed.
+    /// </summary>
+    public const string DebugIniFileName = "biorand-debug.ini";
 
     /// <summary>
     /// Timestamp of every zip entry, so the same input gives the same zip.
@@ -52,40 +74,42 @@ public sealed class ModBuilder
     public List<DoorChange> DoorChanges { get; } = [];
 
     /// <summary>
-    /// Static memory patches to write to <c>biorand/patches.dat</c> for the loader to apply.
+    /// Static memory patches to write to <c>patches.dat</c> for the loader to apply.
     /// </summary>
     public List<MemoryPatch> MemoryPatches { get; } = [];
 
     /// <summary>
-    /// Adds a file to the zip. <paramref name="path"/> uses forward slashes, e.g. <c>biorand/log.txt</c>.
+    /// Adds a file to the mod. <paramref name="path"/> is relative to the mod's root and uses
+    /// forward slashes, e.g. <c>log.txt</c> or <c>nativePC/arc/arrange/loctbl.arc</c>.
     /// </summary>
     public ModBuilder AddFile(string path, byte[] data)
     {
         if (IsDebugIni(path))
-            throw new ArgumentException($"{DebugIniPath} turns on the loader's test options and must never be in a mod.", nameof(path));
+            throw new ArgumentException($"{DebugIniFileName} turns on the loader's test options and must never be in a seed.", nameof(path));
         _files[path] = data;
         return this;
     }
 
     /// <summary>
-    /// True if <paramref name="path"/> would extract to <see cref="DebugIniPath"/> on Windows: either slash,
-    /// any case, empty or <c>.</c> segments, and trailing dots or spaces (which Windows drops from names).
+    /// True if the file name of <paramref name="path"/> is <see cref="DebugIniFileName"/> on Windows:
+    /// either slash, any case, and trailing dots or spaces (which Windows drops from names). The
+    /// loader never reads it from a mod; this keeps it out of seeds altogether.
     /// </summary>
     public static bool IsDebugIni(string path)
     {
-        var segments = path.Split('/', '\\')
+        var name = path.Split('/', '\\')
             .Select(x => x.TrimEnd('.', ' '))
-            .Where(x => x.Length != 0);
-        return string.Equals(string.Join('/', segments), DebugIniPath, StringComparison.OrdinalIgnoreCase);
+            .LastOrDefault(x => x.Length != 0);
+        return string.Equals(name, DebugIniFileName, StringComparison.OrdinalIgnoreCase);
     }
 
     public static string GetNativePath(string gamePath, string path) =>
         Path.Combine(gamePath, "nativePC", path.Replace('\\', Path.DirectorySeparatorChar));
 
     /// <summary>
-    /// Zip path of the overlay copy of a <c>nativePC</c> file, e.g. <c>biorand/arc/arrange/loctbl.arc</c>.
+    /// Path in the mod of a <c>nativePC</c> file, e.g. <c>nativePC/arc/arrange/loctbl.arc</c>.
     /// </summary>
-    public static string GetOverlayPath(string path) => $"{OverlayDirectory}/{path.Replace('\\', '/')}";
+    public static string GetModPath(string path) => $"{NativeDirectory}/{path.Replace('\\', '/')}";
 
     /// <summary>
     /// The vanilla <c>loctbl.arc</c> from the game folder.
@@ -128,34 +152,47 @@ public sealed class ModBuilder
     }
 
     /// <summary>
-    /// All files of the mod by zip path.
+    /// All files of the mod (<c>mods/biorand.zip</c>) by path relative to the mod's root.
     /// </summary>
     public IReadOnlyDictionary<string, byte[]> BuildFiles()
     {
         var files = new SortedDictionary<string, byte[]>(_files, StringComparer.Ordinal);
         if (ArrangeEdits.Count != 0)
-            files[GetOverlayPath(LocTbl.ArcPath)] = BuildLocTbl();
+            files[GetModPath(LocTbl.ArcPath)] = BuildLocTbl();
         if (DoorChanges.Count != 0)
         {
             foreach (var (name, data) in DoorScriptPatcher.BuildSceneArcs(_gamePath, DoorChanges, DoorTable.LoadEmbedded()))
-                files[GetOverlayPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
+                files[GetModPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
         }
         if (MemoryPatches.Count != 0)
-            files[MemoryPatchFile.ModPath] = MemoryPatchFile.Write(MemoryPatches);
-        files[LoaderFileName] = LoaderDll.GetBytes();
+            files[MemoryPatchFile.FileName] = MemoryPatchFile.Write(MemoryPatches);
         if (files.Keys.FirstOrDefault(IsDebugIni) is { } debugIni)
-            throw new InvalidOperationException($"{debugIni} turns on the loader's test options and must never be in a mod.");
+            throw new InvalidOperationException($"{debugIni} turns on the loader's test options and must never be in a seed.");
         return files;
     }
 
-    public byte[] BuildZip()
+    /// <summary>
+    /// The mod, <c>mods/biorand.zip</c>: the files of <see cref="BuildFiles"/>.
+    /// </summary>
+    public byte[] BuildModZip() => CreateZip(BuildFiles().Select(x => (x.Key, x.Value, CompressionLevel.Optimal)));
+
+    /// <summary>
+    /// The seed zip: <c>dinput8.dll</c> and <c>mods/biorand.zip</c>. The mod is stored as is (it is
+    /// already compressed).
+    /// </summary>
+    public byte[] BuildZip() => CreateZip([
+        (LoaderFileName, LoaderDll.GetBytes(), CompressionLevel.Optimal),
+        (ModZipPath, BuildModZip(), CompressionLevel.NoCompression),
+    ]);
+
+    private static byte[] CreateZip(IEnumerable<(string Path, byte[] Data, CompressionLevel Level)> files)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            foreach (var (path, data) in BuildFiles())
+            foreach (var (path, data, level) in files)
             {
-                var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
+                var entry = zip.CreateEntry(path, level);
                 entry.LastWriteTime = EntryTime;
                 using var stream = entry.Open();
                 stream.Write(data);

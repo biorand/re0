@@ -1,0 +1,615 @@
+// Tests for mod_format.h: inflate, the zip reader, entry path checks and mod load order.
+//
+// Fixtures (test/fixtures, found through MOD_FIXTURE_DIR):
+//  * dotnet.zip: written by .NET's ZipArchive. Entries: a directory "nativePC/arc/",
+//    "nativePC/arc/lines.txt" (Optimal: dynamic Huffman, see Lines()), "patches.dat" (Optimal:
+//    fixed Huffman, "hello hello hello"), "stored.txt" (NoCompression: method 0, "stored"),
+//    "empty.txt" (empty) and "nativePC/café.txt" (UTF-8 name flag, "utf8").
+//  * mixed.deflate: a raw deflate stream of Words(48000) from zlib (level 9) with a sync flush at
+//    10000 and a full flush at 30000 (empty stored blocks, several dynamic blocks, long distances).
+
+#include "mod_format.h"
+
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#ifndef MOD_FIXTURE_DIR
+#define MOD_FIXTURE_DIR "test/fixtures"
+#endif
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool cond, const char* expr, int line)
+    {
+        if (!cond)
+        {
+            std::fprintf(stderr, "FAIL (line %d): %s\n", line, expr);
+            ++g_failures;
+        }
+    }
+
+    std::vector<uint8_t> ReadFixture(const char* name)
+    {
+        std::string path = std::string(MOD_FIXTURE_DIR) + "/" + name;
+        std::ifstream f(path, std::ios::binary);
+        if (!f)
+        {
+            std::fprintf(stderr, "FAIL: cannot open fixture %s\n", path.c_str());
+            ++g_failures;
+            return {};
+        }
+        return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+
+    std::vector<uint8_t> Bytes(const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s)); }
+
+    // Contents of nativePC/arc/lines.txt in dotnet.zip.
+    std::vector<uint8_t> Lines()
+    {
+        std::string s;
+        for (int i = 0; i < 300; i++)
+            s += "line " + std::to_string(i) + ": " + std::to_string(i * i % 97) + "\n";
+        return std::vector<uint8_t>(s.begin(), s.end());
+    }
+
+    // Uncompressed data of mixed.deflate.
+    std::vector<uint8_t> Words(size_t n)
+    {
+        static const char* const kWords[] = {"alpha", "beta", "gamma", "delta", "nativePC", "arc",  "scene", "room",
+                                             " ",     "\n",   "0",     "1",     "zz",       "q",    "\xff",  "end"};
+        std::vector<uint8_t> out;
+        uint32_t x = 12345;
+        while (out.size() < n)
+        {
+            x = (x * 1103515245u + 12345u) & 0x7FFFFFFFu;
+            int w = (x >> 16) & 15;
+            if (w == 14)
+            {
+                // "\x00\xff" (strlen would stop at the NUL).
+                out.push_back(0x00);
+                out.push_back(0xFF);
+            }
+            else
+            {
+                out.insert(out.end(), kWords[w], kWords[w] + std::strlen(kWords[w]));
+            }
+        }
+        out.resize(n);
+        return out;
+    }
+
+    // Minimal zip writer for cases the fixtures don't cover. Method 8 entries hold the data in
+    // stored deflate blocks (at most 65535 bytes each).
+    struct ZipWriter
+    {
+        std::vector<uint8_t> data;
+        std::vector<uint8_t> central;
+        uint16_t count = 0;
+
+        void Put16(std::vector<uint8_t>& v, uint32_t x)
+        {
+            v.push_back(static_cast<uint8_t>(x));
+            v.push_back(static_cast<uint8_t>(x >> 8));
+        }
+        void Put32(std::vector<uint8_t>& v, uint32_t x)
+        {
+            Put16(v, x & 0xFFFF);
+            Put16(v, x >> 16);
+        }
+
+        static std::vector<uint8_t> StoredDeflate(const std::vector<uint8_t>& raw)
+        {
+            std::vector<uint8_t> out;
+            size_t pos = 0;
+            do
+            {
+                size_t n = std::min<size_t>(raw.size() - pos, 0xFFFF);
+                bool last = pos + n == raw.size();
+                out.push_back(last ? 1 : 0);
+                out.push_back(static_cast<uint8_t>(n));
+                out.push_back(static_cast<uint8_t>(n >> 8));
+                out.push_back(static_cast<uint8_t>(~n));
+                out.push_back(static_cast<uint8_t>(~n >> 8));
+                out.insert(out.end(), raw.begin() + pos, raw.begin() + pos + n);
+                pos += n;
+            } while (pos < raw.size());
+            return out;
+        }
+
+        void Add(const std::string& name, const std::vector<uint8_t>& raw, uint16_t method = 0, uint16_t flags = 0)
+        {
+            std::vector<uint8_t> body = method == 8 ? StoredDeflate(raw) : raw;
+            uint32_t crc = biorand::mods::Crc32(raw.data(), raw.size());
+            uint32_t offset = static_cast<uint32_t>(data.size());
+            Put32(data, 0x04034B50);
+            Put16(data, 20);
+            Put16(data, flags);
+            Put16(data, method);
+            Put32(data, 0);
+            Put32(data, crc);
+            Put32(data, static_cast<uint32_t>(body.size()));
+            Put32(data, static_cast<uint32_t>(raw.size()));
+            Put16(data, static_cast<uint32_t>(name.size()));
+            Put16(data, 0);
+            data.insert(data.end(), name.begin(), name.end());
+            data.insert(data.end(), body.begin(), body.end());
+
+            Put32(central, 0x02014B50);
+            Put16(central, 20);
+            Put16(central, 20);
+            Put16(central, flags);
+            Put16(central, method);
+            Put32(central, 0);
+            Put32(central, crc);
+            Put32(central, static_cast<uint32_t>(body.size()));
+            Put32(central, static_cast<uint32_t>(raw.size()));
+            Put16(central, static_cast<uint32_t>(name.size()));
+            Put16(central, 0);
+            Put16(central, 0);
+            Put16(central, 0);
+            Put16(central, 0);
+            Put32(central, 0);
+            Put32(central, offset);
+            central.insert(central.end(), name.begin(), name.end());
+            count++;
+        }
+
+        std::vector<uint8_t> Finish(const std::string& comment = "")
+        {
+            std::vector<uint8_t> out = data;
+            uint32_t cdOffset = static_cast<uint32_t>(out.size());
+            out.insert(out.end(), central.begin(), central.end());
+            Put32(out, 0x06054B50);
+            Put16(out, 0);
+            Put16(out, 0);
+            Put16(out, count);
+            Put16(out, count);
+            Put32(out, static_cast<uint32_t>(central.size()));
+            Put32(out, cdOffset);
+            Put16(out, static_cast<uint32_t>(comment.size()));
+            out.insert(out.end(), comment.begin(), comment.end());
+            return out;
+        }
+    };
+
+    const biorand::mods::ZipEntry* FindEntry(const std::vector<biorand::mods::ZipEntry>& entries, const char* name)
+    {
+        for (const auto& e : entries)
+            if (e.name == name)
+                return &e;
+        return nullptr;
+    }
+
+    // Reads and extracts every entry; must never crash. Returns true if all of it worked.
+    bool ExtractAll(const std::vector<uint8_t>& zip)
+    {
+        std::vector<biorand::mods::ZipEntry> entries;
+        if (biorand::mods::ReadZipDirectory(zip.data(), zip.size(), entries) != biorand::mods::ZipError::Ok)
+            return false;
+        bool ok = true;
+        std::vector<uint8_t> out;
+        for (const auto& e : entries)
+            if (!e.IsDirectory() && biorand::mods::ExtractZipEntry(zip.data(), zip.size(), e, out) != biorand::mods::ZipError::Ok)
+                ok = false;
+        return ok;
+    }
+}
+
+#define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
+
+using namespace biorand::mods;
+
+void TestCrc32()
+{
+    CHECK(Crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u);
+    CHECK(Crc32(nullptr, 0) == 0);
+}
+
+void TestInflateStoredBlocks()
+{
+    std::vector<uint8_t> raw = Words(70000); // two stored blocks
+    std::vector<uint8_t> stream = ZipWriter::StoredDeflate(raw);
+    std::vector<uint8_t> out(raw.size());
+    size_t written = 0;
+    CHECK(Inflate(stream.data(), stream.size(), out.data(), out.size(), &written) == InflateError::Ok);
+    CHECK(written == raw.size());
+    CHECK(out == raw);
+
+    // Too small an output buffer.
+    std::vector<uint8_t> small(raw.size() - 1);
+    CHECK(Inflate(stream.data(), stream.size(), small.data(), small.size(), &written) == InflateError::OutputOverflow);
+
+    // LEN and NLEN disagree.
+    std::vector<uint8_t> bad = stream;
+    bad[3] ^= 1;
+    CHECK(Inflate(bad.data(), bad.size(), out.data(), out.size(), &written) == InflateError::BadStoredLength);
+
+    // Block type 3.
+    const uint8_t type3[] = {0x07};
+    CHECK(Inflate(type3, 1, out.data(), out.size(), &written) == InflateError::BadBlockType);
+
+    // Empty input.
+    CHECK(Inflate(nullptr, 0, out.data(), out.size(), &written) == InflateError::Truncated);
+
+    // Empty final stored block.
+    const uint8_t empty[] = {0x01, 0x00, 0x00, 0xFF, 0xFF};
+    CHECK(Inflate(empty, sizeof(empty), nullptr, 0, &written) == InflateError::Ok);
+    CHECK(written == 0);
+}
+
+void TestInflateZlibStream()
+{
+    std::vector<uint8_t> stream = ReadFixture("mixed.deflate");
+    std::vector<uint8_t> expected = Words(48000);
+    CHECK(Crc32(expected.data(), expected.size()) == 0xE3C96498u);
+    std::vector<uint8_t> out(expected.size());
+    size_t written = 0;
+    CHECK(Inflate(stream.data(), stream.size(), out.data(), out.size(), &written) == InflateError::Ok);
+    CHECK(written == expected.size());
+    CHECK(out == expected);
+
+    // Every truncation fails cleanly (the last block ends in the last byte).
+    int truncatedOk = 0;
+    for (size_t n = 0; n < stream.size(); n += (n < 64 ? 1 : 97))
+        if (Inflate(stream.data(), n, out.data(), out.size(), &written) == InflateError::Ok)
+            truncatedOk++;
+    CHECK(truncatedOk == 0);
+
+    // Corrupt bytes: any result, but no crash and never past the buffer (checked under sanitizers).
+    for (size_t i = 0; i < stream.size(); i += 13)
+    {
+        std::vector<uint8_t> bad = stream;
+        bad[i] ^= static_cast<uint8_t>(0x5A + i);
+        Inflate(bad.data(), bad.size(), out.data(), out.size(), &written);
+        CHECK(written <= out.size());
+    }
+
+    // Random input.
+    uint32_t x = 1;
+    for (int round = 0; round < 2000; round++)
+    {
+        std::vector<uint8_t> noise(1 + round % 300);
+        for (auto& b : noise)
+        {
+            x = x * 1664525u + 1013904223u;
+            b = static_cast<uint8_t>(x >> 24);
+        }
+        std::vector<uint8_t> small(256);
+        Inflate(noise.data(), noise.size(), small.data(), small.size(), &written);
+        CHECK(written <= small.size());
+    }
+}
+
+void TestDotNetZip()
+{
+    std::vector<uint8_t> zip = ReadFixture("dotnet.zip");
+    std::vector<ZipEntry> entries;
+    CHECK(ReadZipDirectory(zip.data(), zip.size(), entries) == ZipError::Ok);
+    CHECK(entries.size() == 6);
+
+    std::vector<uint8_t> out;
+    const ZipEntry* dir = FindEntry(entries, "nativePC/arc/");
+    CHECK(dir != nullptr && dir->IsDirectory());
+
+    const ZipEntry* lines = FindEntry(entries, "nativePC/arc/lines.txt");
+    CHECK(lines != nullptr && lines->method == 8 && !lines->IsDirectory());
+    if (lines != nullptr)
+    {
+        CHECK(ExtractZipEntry(zip.data(), zip.size(), *lines, out) == ZipError::Ok);
+        CHECK(out == Lines());
+        // Over the caller's size limit.
+        CHECK(ExtractZipEntry(zip.data(), zip.size(), *lines, out, 100) == ZipError::TooLarge);
+    }
+
+    const ZipEntry* patches = FindEntry(entries, "patches.dat");
+    CHECK(patches != nullptr && patches->method == 8);
+    if (patches != nullptr)
+    {
+        CHECK(ExtractZipEntry(zip.data(), zip.size(), *patches, out) == ZipError::Ok);
+        CHECK(out == Bytes("hello hello hello"));
+    }
+
+    const ZipEntry* stored = FindEntry(entries, "stored.txt");
+    CHECK(stored != nullptr && stored->method == 0);
+    if (stored != nullptr)
+    {
+        CHECK(ExtractZipEntry(zip.data(), zip.size(), *stored, out) == ZipError::Ok);
+        CHECK(out == Bytes("stored"));
+    }
+
+    const ZipEntry* empty = FindEntry(entries, "empty.txt");
+    CHECK(empty != nullptr);
+    if (empty != nullptr)
+    {
+        CHECK(ExtractZipEntry(zip.data(), zip.size(), *empty, out) == ZipError::Ok);
+        CHECK(out.empty());
+    }
+
+    const ZipEntry* utf8 = FindEntry(entries, "nativePC/caf\xC3\xA9.txt");
+    CHECK(utf8 != nullptr && utf8->Utf8Name());
+    if (utf8 != nullptr)
+    {
+        CHECK(ExtractZipEntry(zip.data(), zip.size(), *utf8, out) == ZipError::Ok);
+        CHECK(out == Bytes("utf8"));
+    }
+    CHECK(lines == nullptr || !lines->Utf8Name());
+}
+
+void TestBadZips()
+{
+    std::vector<uint8_t> zip = ReadFixture("dotnet.zip");
+    std::vector<ZipEntry> entries;
+
+    CHECK(ReadZipDirectory(nullptr, 0, entries) == ZipError::NoEndRecord);
+    std::vector<uint8_t> text = Bytes("this is not a zip file at all, just some text");
+    CHECK(ReadZipDirectory(text.data(), text.size(), entries) == ZipError::NoEndRecord);
+
+    // Every truncation: the directory or an entry fails, never a crash.
+    for (size_t n = 0; n < zip.size(); n++)
+    {
+        std::vector<uint8_t> cut(zip.begin(), zip.begin() + n);
+        CHECK(!ExtractAll(cut));
+    }
+
+    // Every single-byte corruption: no crash (data errors are caught by the CRC).
+    for (size_t i = 0; i < zip.size(); i++)
+    {
+        std::vector<uint8_t> bad = zip;
+        bad[i] ^= 0xFF;
+        ExtractAll(bad);
+    }
+
+    // A corrupt payload is caught by the CRC (stored) or the decoder/CRC (deflate).
+    {
+        ZipWriter w;
+        w.Add("a.txt", Bytes("abcdef"));
+        std::vector<uint8_t> z = w.Finish();
+        z[30 + 5] ^= 1; // first byte of the data
+        CHECK(ReadZipDirectory(z.data(), z.size(), entries) == ZipError::Ok);
+        std::vector<uint8_t> out;
+        CHECK(ExtractZipEntry(z.data(), z.size(), entries[0], out) == ZipError::CrcMismatch);
+    }
+
+    // Unsupported features.
+    {
+        ZipWriter w;
+        w.Add("enc.txt", Bytes("x"), 0, 0x0001);
+        w.Add("bzip2.txt", Bytes("x"), 12);
+        std::vector<uint8_t> z = w.Finish();
+        CHECK(ReadZipDirectory(z.data(), z.size(), entries) == ZipError::Ok);
+        std::vector<uint8_t> out;
+        CHECK(ExtractZipEntry(z.data(), z.size(), entries[0], out) == ZipError::Encrypted);
+        CHECK(ExtractZipEntry(z.data(), z.size(), entries[1], out) == ZipError::UnsupportedMethod);
+    }
+
+    // Zip64 markers.
+    {
+        std::vector<uint8_t> z = zip;
+        size_t end = z.size() - 22;
+        z[end + 16] = z[end + 17] = z[end + 18] = z[end + 19] = 0xFF;
+        CHECK(ReadZipDirectory(z.data(), z.size(), entries) == ZipError::Zip64);
+    }
+
+    // Central directory past the end record.
+    {
+        std::vector<uint8_t> z = zip;
+        size_t end = z.size() - 22;
+        z[end + 12] = 0xFF; // cdSize
+        z[end + 13] = 0xFF;
+        CHECK(ReadZipDirectory(z.data(), z.size(), entries) == ZipError::BadCentralDirectory);
+    }
+}
+
+void TestBuiltZip()
+{
+    // Stored and deflate (stored blocks) entries, a comment, and a large entry over 64 KiB.
+    ZipWriter w;
+    std::vector<uint8_t> big = Words(100000);
+    w.Add("nativePC/arc/big.arc", big, 8);
+    w.Add("start.ini", Bytes("start=tr05:0\n"));
+    w.Add("dup.txt", Bytes("first"));
+    w.Add("dup.txt", Bytes("second"));
+    std::vector<uint8_t> z = w.Finish("a zip comment");
+
+    std::vector<ZipEntry> entries;
+    CHECK(ReadZipDirectory(z.data(), z.size(), entries) == ZipError::Ok);
+    CHECK(entries.size() == 4);
+    std::vector<uint8_t> out;
+    CHECK(ExtractZipEntry(z.data(), z.size(), entries[0], out) == ZipError::Ok);
+    CHECK(out == big);
+    CHECK(ExtractZipEntry(z.data(), z.size(), entries[1], out) == ZipError::Ok);
+    CHECK(out == Bytes("start=tr05:0\n"));
+    CHECK(ExtractZipEntry(z.data(), z.size(), entries[3], out) == ZipError::Ok);
+    CHECK(out == Bytes("second"));
+
+    // A byte after the comment (e.g. padding) does not hide the end record.
+    std::vector<uint8_t> trailing = z;
+    trailing.push_back(0);
+    CHECK(ReadZipDirectory(trailing.data(), trailing.size(), entries) == ZipError::Ok);
+    CHECK(entries.size() == 4);
+
+    // An empty zip.
+    ZipWriter none;
+    std::vector<uint8_t> e = none.Finish();
+    CHECK(e.size() == 22);
+    CHECK(ReadZipDirectory(e.data(), e.size(), entries) == ZipError::Ok);
+    CHECK(entries.empty());
+}
+
+void TestFingerprint()
+{
+    auto make = [](const char* content) {
+        ZipWriter w;
+        w.Add("nativePC/arc/a.arc", Bytes(content), 8);
+        w.Add("log.txt", Bytes("same"));
+        return w.Finish();
+    };
+    // Same size and names, different contents (as two seeds can be): different fingerprints.
+    std::vector<uint8_t> a = make("seed one"), b = make("seed two"), a2 = make("seed one");
+    CHECK(a.size() == b.size());
+    uint32_t fa = 0, fb = 0, fa2 = 0;
+    CHECK(ZipFingerprint(a.data(), a.size(), fa));
+    CHECK(ZipFingerprint(b.data(), b.size(), fb));
+    CHECK(ZipFingerprint(a2.data(), a2.size(), fa2));
+    CHECK(fa != fb);
+    CHECK(fa == fa2);
+
+    std::vector<uint8_t> text = Bytes("not a zip");
+    uint32_t f = 0;
+    CHECK(!ZipFingerprint(text.data(), text.size(), f));
+    CHECK(!ZipFingerprint(nullptr, 0, f));
+    // A bad directory offset is clamped, not read out of bounds.
+    std::vector<uint8_t> bad = a;
+    bad[bad.size() - 22 + 16] = 0xFF;
+    bad[bad.size() - 22 + 19] = 0x7F;
+    CHECK(ZipFingerprint(bad.data(), bad.size(), f));
+}
+
+void TestEntryPaths()
+{
+    std::string out;
+    CHECK(NormalizeEntryPath("nativePC/arc/scene/tr05.arc", out) && out == "nativePC\\arc\\scene\\tr05.arc");
+    CHECK(NormalizeEntryPath("nativePC\\arc\\x.arc", out) && out == "nativePC\\arc\\x.arc");
+    CHECK(NormalizeEntryPath("nativePC/arc/", out) && out == "nativePC\\arc");
+    CHECK(NormalizeEntryPath("patches.dat", out) && out == "patches.dat");
+    CHECK(NormalizeEntryPath(".hidden/a.txt", out) && out == ".hidden\\a.txt");
+    CHECK(NormalizeEntryPath("console.txt", out));
+    CHECK(NormalizeEntryPath("nul2.txt", out));
+
+    const char* bad[] = {"",
+                         "/",
+                         "/abs.txt",
+                         "\\abs.txt",
+                         "C:/x.txt",
+                         "C:x.txt",
+                         "a/../../x.txt",
+                         "..",
+                         "../x",
+                         "a/./b",
+                         "a//b",
+                         "a/b./c",
+                         "a/b /c",
+                         "file.txt.",
+                         "file.txt ",
+                         "a/b:stream",
+                         "a*b",
+                         "a?b",
+                         "a\"b",
+                         "a<b",
+                         "a>b",
+                         "a|b",
+                         "a\tb",
+                         "nul",
+                         "NUL.txt",
+                         "dir/con",
+                         "Com1.dat",
+                         "lpt9",
+                         "conout$"};
+    for (const char* name : bad)
+    {
+        bool ok = NormalizeEntryPath(name, out);
+        if (ok)
+            std::fprintf(stderr, "  accepted unsafe name '%s'\n", name);
+        CHECK(!ok);
+    }
+}
+
+void TestModNames()
+{
+    CHECK(IsModName(L"biorand.zip", false));
+    CHECK(IsModName(L"BIORAND.ZIP", false));
+    CHECK(IsModName(L"my mod", true));
+    CHECK(IsModName(L"x.zip", true)); // a folder named like a zip is still a folder mod
+    CHECK(!IsModName(L".cache", true));
+    CHECK(!IsModName(L".hidden.zip", false));
+    CHECK(!IsModName(L"readme.txt", false));
+    CHECK(!IsModName(L"archive.7z", false));
+    CHECK(!IsModName(L".zip", false));
+    CHECK(!IsModName(L"zip", false));
+    CHECK(!IsModName(L"", true));
+
+    CHECK(ZipCacheName(L"biorand.zip") == L"biorand");
+    CHECK(ZipCacheName(L"My.Mod.ZIP") == L"My.Mod");
+
+    std::vector<std::wstring> names = {L"zeta.zip", L"Biorand.zip", L"alpha", L"beta", L"biorand", L"ALPHA2", L"10-x",
+                                       L"2-x"};
+    SortModNames(names);
+    std::vector<std::wstring> expected = {L"10-x", L"2-x", L"alpha", L"ALPHA2", L"beta", L"biorand", L"Biorand.zip",
+                                          L"zeta.zip"};
+    CHECK(names == expected);
+
+    // Names that differ only in case still sort the same way every time.
+    std::vector<std::wstring> a = {L"mod", L"MOD"}, b = {L"MOD", L"mod"};
+    SortModNames(a);
+    SortModNames(b);
+    CHECK(a == b);
+}
+
+void TestModIndex()
+{
+    std::vector<ModFiles> mods = {
+        {L"a-base", {L"nativePC\\arc\\a.arc", L"nativePC\\arc\\shared.arc", L"patches.dat", L"start.ini"}},
+        {L"b-mod.zip", {L"nativePC\\arc\\b.arc", L"NATIVEPC\\ARC\\SHARED.ARC", L"patches.dat"}},
+        {L"c-last", {L"nativePC/arc/shared.arc"}},
+    };
+    ModIndex index;
+    std::vector<ModConflict> conflicts;
+    index.Build(mods, &conflicts);
+
+    CHECK(index.Size() == 5);
+    CHECK(index.Find(L"nativePC\\arc\\a.arc") == 0);
+    CHECK(index.Find(L"nativepc/ARC/a.arc") == 0);
+    CHECK(index.Find(L"nativePC\\arc\\b.arc") == 1);
+    CHECK(index.Find(L"nativePC\\arc\\shared.arc") == 2); // later wins
+    CHECK(index.Find(L"patches.dat") == 1);
+    CHECK(index.Find(L"start.ini") == 0);
+    CHECK(index.Find(L"nativePC\\arc\\missing.arc") == -1);
+
+    CHECK(conflicts.size() == 3);
+    if (conflicts.size() == 3)
+    {
+        CHECK(conflicts[0].path == L"NATIVEPC\\ARC\\SHARED.ARC" && conflicts[0].loser == 0 && conflicts[0].winner == 1);
+        CHECK(conflicts[1].path == L"patches.dat" && conflicts[1].loser == 0 && conflicts[1].winner == 1);
+        CHECK(conflicts[2].path == L"nativePC/arc/shared.arc" && conflicts[2].loser == 1 && conflicts[2].winner == 2);
+    }
+
+    // The same file listed twice by one mod is not a conflict.
+    ModIndex single;
+    std::vector<ModConflict> none;
+    single.Build({{L"m", {L"x.txt", L"X.TXT"}}}, &none);
+    CHECK(none.empty());
+    CHECK(single.Find(L"x.txt") == 0);
+
+    ModIndex empty;
+    empty.Build({}, nullptr);
+    CHECK(empty.Empty());
+    CHECK(empty.Find(L"patches.dat") == -1);
+}
+
+int main()
+{
+    TestCrc32();
+    TestInflateStoredBlocks();
+    TestInflateZlibStream();
+    TestDotNetZip();
+    TestBadZips();
+    TestBuiltZip();
+    TestFingerprint();
+    TestEntryPaths();
+    TestModNames();
+    TestModIndex();
+
+    if (g_failures == 0)
+    {
+        std::printf("mod_format_test: all assertions passed\n");
+        return 0;
+    }
+    std::fprintf(stderr, "mod_format_test: %d failures\n", g_failures);
+    return 1;
+}

@@ -405,7 +405,7 @@ public class EnemyHealthTests
         var defaultGen = Re0Generator.Generate(RealMap, TestMaps.DefaultConfig(RealMap), 100);
         var defaultBuilder = new ModBuilder("unused");
         defaultBuilder.MemoryPatches.AddRange(EnemyHealthPatches.Create(defaultGen.Health));
-        Assert.DoesNotContain(MemoryPatchFile.ModPath, defaultBuilder.BuildFiles().Keys);
+        Assert.DoesNotContain(MemoryPatchFile.FileName, defaultBuilder.BuildFiles().Keys);
 
         var customConfig = Config("""{"health/enemy/random": true, "health/boss/random": true}""");
         var customGen = Re0Generator.Generate(RealMap, customConfig, 100);
@@ -413,11 +413,8 @@ public class EnemyHealthTests
         var customBuilder = new ModBuilder("unused");
         customBuilder.MemoryPatches.AddRange(customPatches);
 
-        var zipBytes = customBuilder.BuildZip();
-        using var archive = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
-        var entry = archive.GetEntry(MemoryPatchFile.ModPath);
-        Assert.NotNull(entry);
-        using var stream = entry.Open();
-        Assert.Equal(customPatches.ToArray(), MemoryPatchFile.Read(stream).ToArray());
+        var patchData = SeedZip.ReadModFile(customBuilder.BuildZip(), MemoryPatchFile.FileName);
+        Assert.NotNull(patchData);
+        Assert.Equal(customPatches.ToArray(), MemoryPatchFile.Read(patchData).ToArray());
     }
 }

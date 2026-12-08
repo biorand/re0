@@ -142,8 +142,8 @@ public class BotChannelTests
     }
 
     [Theory]
-    [InlineData("biorand/debug.ini")]
-    [InlineData("biorand\\debug.ini")]
+    [InlineData("biorand-debug.ini")]
+    [InlineData("nativePC\\Biorand-Debug.ini")]
     public void ModBuilder_RejectsBotEnabledDebugIni(string path)
     {
         var iniBytes = Encoding.ASCII.GetBytes("bot=1\nbot_speed=2.0\n");

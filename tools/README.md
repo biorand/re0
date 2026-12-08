@@ -22,8 +22,8 @@ Stop-Re0
 ## Warping to a room
 
 With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
-that room the way a door does, so a test can start anywhere. It writes `<game>\biorand\debug.ini`, waits for the
-loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `debug.ini` again.
+that room the way a door does, so a test can start anywhere. It writes `<game>\biorand-debug.ini`, waits for the
+loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `biorand-debug.ini` again.
 
 ```powershell
 ./tools/boot-new-game.ps1 -Warp tr05:0 -Close
@@ -33,12 +33,13 @@ Set-Re0Debug -WarpList 'tr02:0', 'tr05:0' -Give '43:1'   # then Start-Re0 / boot
 Clear-Re0Debug
 ```
 
-`debug.ini` is for tests only: the mod builder refuses to put it in a seed zip. See
-[Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-debugini).
+`biorand-debug.ini` is for tests only: the loader reads it only from the game folder, never from a mod, and the
+mod builder refuses to put it in a seed zip. See
+[Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-biorand-debugini).
 
 ## Debug menu
 
-F5 always opens the loader's debug menu over the game, with or without `debug.ini`: room jump, save anywhere,
+F5 always opens the loader's debug menu over the game, with or without `biorand-debug.ini`: room jump, save anywhere,
 invincibility and an inventory editor. Arrow keys and Enter navigate, Esc goes back. Each action is logged with a
 `debug menu:` line. See [Debug Menu](https://github.com/biorand/re0/wiki/Debug-Menu).
 

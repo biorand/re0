@@ -5,16 +5,18 @@ what the game placed with the seed's spoiler data.
 
 .DESCRIPTION
 1. Installs the seed zip into the game folder, optionally with another loader (-Loader), and writes
-   biorand\debug.ini with the room list. The game folder must not have a mod installed already.
+   biorand-debug.ini with the room list. The game folder must not have a mod installed already
+   (no dinput8.dll or mods folder).
 2. Boots a new game on Normal (boot-new-game.ps1), warps to the first room and presses F9 for each
    next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
    see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
    a screenshot, restarts the game and goes on with the next room.
 3. Compares the log with the spoiler JSON (generate --spoiler-json). Without one, it regenerates it
-   from the seed and config in the zip's biorand/biorand-re0.json, and checks that the regenerated
+   from the seed and config in biorand-re0.json in the zip's mod (mods/biorand.zip), and checks that the regenerated
    loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
 4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
-   uninstalls the seed: dinput8.dll, biorand\ and biorand.log are removed again.
+   uninstalls the seed: dinput8.dll, mods\ (with the loader's cache), biorand-debug.ini and
+   biorand.log are removed again.
 
 Checks per record, addressed as <room>/<index in the room's block of arrange\loctbl0100>:
  * item location: the record holds the spoiler's item id and amount, and its pickup unit gives that
@@ -79,11 +81,26 @@ function Read-ZipEntry($zip, $name) {
     finally { $z.Dispose() }
 }
 
+# A file of the mod in a seed zip (mods/biorand.zip holds the seed's files).
+function Read-ModEntry($zip, $name) {
+    $mod = Read-ZipEntry $zip 'mods/biorand.zip'
+    if (-not $mod) { return $null }
+    $z = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new([byte[]]$mod), [IO.Compression.ZipArchiveMode]::Read)
+    try {
+        $e = $z.GetEntry($name)
+        if (-not $e) { return $null }
+        $ms = [IO.MemoryStream]::new()
+        $s = $e.Open(); try { $s.CopyTo($ms) } finally { $s.Dispose() }
+        , $ms.ToArray()
+    }
+    finally { $z.Dispose() }
+}
+
 if (-not $Spoiler) {
     $candidate = Join-Path (Split-Path $Seed) "$seedName-spoiler.json"
     if (Test-Path -LiteralPath $candidate) { $Spoiler = $candidate }
 }
-$meta = [Text.Encoding]::UTF8.GetString((Read-ZipEntry $Seed 'biorand/biorand-re0.json')) | ConvertFrom-Json
+$meta = [Text.Encoding]::UTF8.GetString((Read-ModEntry $Seed 'biorand-re0.json')) | ConvertFrom-Json
 if (-not $Spoiler) {
     # Regenerate from the seed and config the zip was made with.
     $work = Join-Path $OutDir 'regenerated'
@@ -94,8 +111,8 @@ if (-not $Spoiler) {
     Write-Step "Regenerating the spoiler for seed $($meta.seed) (zip version $($meta.version))"
     & dotnet run --project (Join-Path $repo 'src/biorand-re0') -c Release -- generate --seed $meta.seed -c $config -i $GameDir -o $regen --spoiler-json | Out-Host
     if ($LASTEXITCODE) { throw 'generate failed' }
-    $a = Read-ZipEntry $Seed 'biorand/arc/arrange/loctbl.arc'
-    $b = Read-ZipEntry $regen 'biorand/arc/arrange/loctbl.arc'
+    $a = Read-ModEntry $Seed 'nativePC/arc/arrange/loctbl.arc'
+    $b = Read-ModEntry $regen 'nativePC/arc/arrange/loctbl.arc'
     if (-not $a -or -not $b -or -not [Linq.Enumerable]::SequenceEqual([byte[]]$a, [byte[]]$b)) {
         throw "The regenerated loctbl.arc differs from the zip's (zip version $($meta.version)). Check out that version, or pass -Spoiler."
     }
@@ -128,12 +145,13 @@ Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')"
 
 # --- Install ---------------------------------------------------------------------------------------
 
-# Everything the seed puts in the game folder: the zip's top-level entries, and the loader's log.
+# Everything the seed puts in the game folder: the zip's top-level entries (dinput8.dll, mods), the
+# debug options and the loader's log. The loader's zip cache is in mods\.cache.
 $zipTop = & {
     $z = [IO.Compression.ZipFile]::OpenRead($Seed)
     try { $z.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } } finally { $z.Dispose() }
 }
-$owned = @(@($zipTop) + 'dinput8.dll', 'biorand', 'biorand.log' | Where-Object { $_ } | Sort-Object -Unique)
+$owned = @(@($zipTop) + 'dinput8.dll', 'mods', 'biorand-debug.ini', 'biorand.log' | Where-Object { $_ } | Sort-Object -Unique)
 
 if (Get-Re0Process) { throw 'The game is running. Close it first.' }
 $installed = $owned | Where-Object { Test-Path -LiteralPath (Join-Path $GameDir $_) }

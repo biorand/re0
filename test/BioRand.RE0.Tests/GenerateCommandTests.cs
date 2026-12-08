@@ -39,10 +39,11 @@ public sealed class GenerateCommandTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.True(File.Exists(outputPath));
-        using var archive = ZipFile.OpenRead(outputPath);
-        Assert.NotNull(archive.GetEntry("biorand/biorand-re0.json"));
-        Assert.NotNull(archive.GetEntry("biorand/arc/arrange/loctbl.arc"));
-        Assert.NotNull(archive.GetEntry("dinput8.dll"));
+        var seedZip = File.ReadAllBytes(outputPath);
+        Assert.Equal(["dinput8.dll", "mods/biorand.zip"], SeedZip.ReadZip(seedZip).Keys.Order(StringComparer.Ordinal));
+        var mod = SeedZip.ReadMod(seedZip);
+        Assert.Contains("biorand-re0.json", mod.Keys);
+        Assert.Contains("nativePC/arc/arrange/loctbl.arc", mod.Keys);
         Assert.True(File.Exists(Path.Combine(_tempDirectory, "out", "biorand-re0-35825-log.html")));
     }
 
@@ -90,19 +91,15 @@ public sealed class GenerateCommandTests : IDisposable
             var doors = json["doors"]!.AsArray();
             Assert.NotEmpty(doors);
 
-            using var archive = ZipFile.OpenRead(withJson);
+            var mod = SeedZip.ReadMod(File.ReadAllBytes(withJson));
             var scripts = new Dictionary<string, EventScriptFile>(StringComparer.Ordinal);
             foreach (var entry in doors)
             {
                 var room = (string)entry!["room"]!;
                 if (!scripts.TryGetValue(room, out var script))
                 {
-                    var arcEntry = archive.GetEntry($"biorand/arc/scene/{room}.arc");
-                    Assert.NotNull(arcEntry);
-                    using var stream = arcEntry.Open();
-                    using var ms = new MemoryStream();
-                    stream.CopyTo(ms);
-                    scripts[room] = script = EventScriptSceneArc.ReadScript(new ArcFile(ms.ToArray()), room);
+                    Assert.True(mod.TryGetValue($"nativePC/arc/scene/{room}.arc", out var arcData), room);
+                    scripts[room] = script = EventScriptSceneArc.ReadScript(new ArcFile(arcData), room);
                 }
 
                 var offsets = entry["offsets"]!.AsArray().Select(x => (int)x!).ToArray();

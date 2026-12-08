@@ -115,7 +115,7 @@ namespace biorand::bot
         SetHp = 11,             // i0 = charIndex (-1=active,0=Rebecca,1=Billy), i1 = hp
         SetInvincible = 12,     // i0 = enabled (0|1)
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
-        SetSpeedMultiplier = 14 // f0 = speed (0.25..8.0, requires bot_speed=1 in debug.ini)
+        SetSpeedMultiplier = 14 // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
     };
 
 #pragma pack(push, 1)

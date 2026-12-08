@@ -273,7 +273,7 @@ public class MemoryPatchFileTests
     {
         var emptyBuilder = new ModBuilder("unused");
         var emptyFiles = emptyBuilder.BuildFiles();
-        Assert.DoesNotContain(MemoryPatchFile.ModPath, emptyFiles.Keys);
+        Assert.DoesNotContain(MemoryPatchFile.FileName, emptyFiles.Keys);
 
         var patches = new[]
         {
@@ -284,14 +284,12 @@ public class MemoryPatchFileTests
         builder.MemoryPatches.AddRange(patches);
 
         var files = builder.BuildFiles();
-        Assert.True(files.TryGetValue(MemoryPatchFile.ModPath, out var raw));
+        Assert.True(files.TryGetValue(MemoryPatchFile.FileName, out var raw));
         Assert.Equal(patches, MemoryPatchFile.Read(raw));
 
-        var zipBytes = builder.BuildZip();
-        using var archive = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
-        var entry = archive.GetEntry(MemoryPatchFile.ModPath);
-        Assert.NotNull(entry);
-        using var entryStream = entry.Open();
-        Assert.Equal(patches, MemoryPatchFile.Read(entryStream));
+        // patches.dat is at the root of the mod, mods/biorand.zip.
+        var inSeed = SeedZip.ReadModFile(builder.BuildZip(), MemoryPatchFile.FileName);
+        Assert.NotNull(inSeed);
+        Assert.Equal(patches, MemoryPatchFile.Read(inSeed));
     }
 }
