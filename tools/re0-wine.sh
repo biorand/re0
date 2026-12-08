@@ -18,8 +18,8 @@
 #   --size WxH      Wine virtual desktop size (default 1280x720). The game's config.ini is set to
 #                   fullscreen at this size, so it fills the desktop.
 #   --no-desktop    No virtual desktop: the game opens a window on the current display.
-#   --loader FILE   Loader to install (default: src/BioRand.RE0/data/dinput8.dll, downloaded with
-#                   tools/fetch-loader.sh if it is missing).
+#   --loader FILE   Loader to install (default: src/BioRand.RE0/data/dinput8.dll, built with
+#                   tools/build-loader.sh if it is missing).
 #   --no-loader     Run the game without the loader.
 #   --seed ZIP      Install a seed zip (its dinput8.dll and its mods/ or biorand/ folder) and use its
 #                   loader. The seed stays installed until the next --seed or --no-seed.
@@ -200,8 +200,8 @@ else
     if [ "$loader" = auto ]; then
         loader="$root/src/BioRand.RE0/data/dinput8.dll"
         if [ ! -f "$loader" ]; then
-            info "no loader at $loader, fetching it"
-            "$root/tools/fetch-loader.sh"
+            info "no loader at $loader, building it"
+            "$root/tools/build-loader.sh"
         fi
     fi
     if [ "$loader" = none ]; then

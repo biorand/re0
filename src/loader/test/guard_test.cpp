@@ -1,0 +1,125 @@
+// Tests GuardedCall (src/guard.cpp), the SEH guard around game reads. Windows only; under Linux run
+// it with Wine.
+
+#include "guard.h"
+
+#include <cstdio>
+
+namespace
+{
+    int s_failures = 0;
+
+    void Check(bool ok, const char* what)
+    {
+        if (!ok)
+        {
+            std::printf("FAIL: %s\n", what);
+            s_failures++;
+        }
+    }
+
+    EXCEPTION_REGISTRATION_RECORD* ExceptionList()
+    {
+#ifdef _MSC_VER
+        return reinterpret_cast<NT_TIB*>(NtCurrentTeb())->ExceptionList;
+#else
+        EXCEPTION_REGISTRATION_RECORD* head;
+        asm volatile("movl %%fs:0, %0" : "=r"(head));
+        return head;
+#endif
+    }
+
+    void SetExceptionList(EXCEPTION_REGISTRATION_RECORD* head)
+    {
+#ifdef _MSC_VER
+        reinterpret_cast<NT_TIB*>(NtCurrentTeb())->ExceptionList = head;
+#else
+        asm volatile("movl %0, %%fs:0" : : "r"(head) : "memory");
+#endif
+    }
+
+    // Keeps the compiler from proving the pointer null and dropping the read.
+    int Read(volatile int* p)
+    {
+        return *p;
+    }
+    volatile int* volatile s_bad = nullptr;
+
+#ifndef _MSC_VER
+    // A frame like the ones game code registers for its own __try/__finally: it must see the unwind
+    // and be popped from the chain. (MSVC links tests with /SAFESEH, which would reject this handler;
+    // there __except does the unwinding itself.)
+    int s_unwinds = 0;
+
+    EXCEPTION_DISPOSITION NTAPI CountUnwinds(EXCEPTION_RECORD* record, void*, CONTEXT*, void*)
+    {
+        if ((record->ExceptionFlags & EXCEPTION_UNWINDING) != 0)
+            s_unwinds++;
+        return ExceptionContinueSearch;
+    }
+
+    __attribute__((noinline)) void FaultInsideFrame()
+    {
+        EXCEPTION_REGISTRATION_RECORD record;
+        record.Handler = reinterpret_cast<PEXCEPTION_ROUTINE>(CountUnwinds);
+        record.Next = ExceptionList();
+        SetExceptionList(&record);
+        Read(s_bad);
+        SetExceptionList(record.Next);
+    }
+#endif
+}
+
+int main()
+{
+    auto chain = ExceptionList();
+
+    int value = 0;
+    Check(biorand::Guarded([&] { value = 42; }), "a call that does not fault returns true");
+    Check(value == 42, "the call runs");
+    Check(ExceptionList() == chain, "the chain is restored after a normal return");
+
+    DWORD code = 0;
+    Check(!biorand::Guarded([&] { value = Read(s_bad); }, &code), "a null read returns false");
+    Check(code == EXCEPTION_ACCESS_VIOLATION, "the exception code is an access violation");
+    Check(ExceptionList() == chain, "the chain is restored after a fault");
+
+    Check(biorand::GuardedOr(-1, [&] { return Read(s_bad); }) == -1, "GuardedOr returns the fallback on a fault");
+    Check(biorand::GuardedOr(-1, [&] { return 7; }) == 7, "GuardedOr returns the result");
+
+    bool inner = true;
+    Check(biorand::Guarded([&] { inner = biorand::Guarded([&] { Read(s_bad); }); }), "the outer guard sees no fault");
+    Check(!inner, "the inner guard catches the fault");
+    Check(ExceptionList() == chain, "the chain is restored after nested guards");
+
+    code = 0;
+    Check(!biorand::Guarded([&] { RaiseException(0xE0001234, 0, 0, nullptr); }, &code), "RaiseException is caught");
+    Check(code == 0xE0001234, "the raised code is reported");
+
+    // Locals in callee-saved registers survive the jump back.
+    int a = 1, b = 2, c = 3;
+    for (int i = 0; i < 1000; i++)
+    {
+        biorand::Guarded([&] { Read(s_bad); });
+        a += 1;
+        b += 2;
+        c += 3;
+    }
+    Check(a == 1001 && b == 2002 && c == 3003, "locals survive repeated faults");
+    Check(ExceptionList() == chain, "the chain is restored after repeated faults");
+
+#ifndef _MSC_VER
+    s_unwinds = 0;
+    Check(!biorand::Guarded([] { FaultInsideFrame(); }), "a fault inside an inner SEH frame is caught");
+    Check(s_unwinds == 1, "the inner frame is unwound once");
+    Check(ExceptionList() == chain, "the inner frame is popped from the chain");
+#endif
+
+    if (s_failures != 0)
+    {
+        std::printf("%d failure(s)\n", s_failures);
+        return 1;
+    }
+    std::printf("guard_test: all passed\n");
+    return 0;
+}

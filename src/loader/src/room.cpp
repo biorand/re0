@@ -16,6 +16,7 @@
 //    against the loaded room's entry count before the player is placed.
 
 #include "bot_format.h"
+#include "guard.h"
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
@@ -27,8 +28,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
-#include <intrin.h>
 #include <vector>
+
+#ifdef _MSC_VER
+#include <intrin.h>
+#define RETURN_ADDRESS_SLOT() static_cast<uintptr_t*>(_AddressOfReturnAddress())
+#else
+// __builtin_frame_address(0) gives the function a standard ebp frame, so the return address is at ebp+4.
+#define RETURN_ADDRESS_SLOT() (reinterpret_cast<uintptr_t*>(__builtin_frame_address(0)) + 1)
+#endif
 
 namespace
 {
@@ -598,7 +606,8 @@ namespace
     {
         result = room;
         exceptionCode = 0;
-        __try
+        DWORD code = 0;
+        auto ok = biorand::GuardedResult([&]
         {
             auto bgMgr = *reinterpret_cast<const uint8_t* const*>(kBgChangeManager);
             void* flagMgr = *reinterpret_cast<void* const*>(kFlagManager);
@@ -609,13 +618,14 @@ namespace
                 return true;
             result = reinterpret_cast<BgChangeRoomFn>(function)(room);
             return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        }, &code);
+        if (!ok)
         {
-            exceptionCode = static_cast<unsigned>(GetExceptionCode());
+            exceptionCode = static_cast<unsigned>(code);
             result = room;
             return false;
         }
+        return *ok;
     }
 
     int BgChangeLookup(uintptr_t function, bool needsFlags, int room)
@@ -652,7 +662,7 @@ namespace
     // No C++ objects here, so SEH can guard the raw reads: a bad read must not end the transition.
     void CheckSceneEntry(uintptr_t scene, int* entry)
     {
-        __try
+        bool ok = biorand::Guarded([&]
         {
             int count = *reinterpret_cast<int*>(scene + kSceneEntryCount);
             if (count > 0 && count <= kMaxEntries && (*entry < 0 || *entry >= count))
@@ -663,8 +673,8 @@ namespace
                              *entry, code, count);
                 *entry = 0;
             }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!ok)
         {
             biorand::Log("error: entry check in the room transition faulted; entry left as is");
         }
@@ -673,7 +683,7 @@ namespace
     uintptr_t __fastcall Hook_SceneForRoom(void* self, void* /*edx*/, int room, unsigned flags)
     {
         uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneForRoom)(self, room, flags);
-        auto ret = static_cast<uintptr_t*>(_AddressOfReturnAddress());
+        auto ret = RETURN_ADDRESS_SLOT();
         if (scene == 0 || *ret != kSceneForRoomReturn)
             return scene;
         // Our return address, then the two stack arguments; above them is the caller's frame.

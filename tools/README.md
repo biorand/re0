@@ -109,21 +109,21 @@ dotnet run --project tools/rooms -- --game <Resident Evil 0 install folder>
 dotnet run --project tools/rooms -- render
 ```
 
-## fetch-loader.sh
+## build-loader.sh
 
 The generator embeds the `dinput8.dll` loader from `src/BioRand.RE0/data/dinput8.dll`, which is not in git.
-On Windows, `src/loader/build.ps1` builds it. Elsewhere (Linux, macOS), download the build CI publishes from
-`staging` as the rolling [`loader` release](https://github.com/biorand/re0/releases/tag/loader). It is public,
-so no GitHub login is needed, and the DLL is checked against the `dinput8.dll.sha256` next to it:
+The Dockerfile's `loader` stage builds it with MinGW (Debian's `g++-mingw-w64-i686`) and runs its format tests;
+this script runs that stage and copies the DLL out (needs Docker):
 
 ```sh
-tools/fetch-loader.sh
+tools/build-loader.sh
 ```
 
-The Docker image runs the same script before `dotnet publish -p:RequireLoader=true`.
+On Windows, `src/loader/build.ps1` builds it with MSVC instead. The image and CI build the loader from the same
+checkout as the generator, so a deployed image always has the loader of its own commit.
 
 Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
-CI builds the loader first and passes `-p:RequireLoader=true`, so a CI build without it fails.
+The image passes `-p:RequireLoader=true`, so an image build without it fails.
 
 ## re0-wine.sh (Linux)
 
@@ -142,7 +142,7 @@ tools/re0-wine.sh --kill          # stop the game
 tools/re0-wine.sh --headless --seed out/biorand-re0-27003.zip   # install a seed (and its loader), then start
 ```
 
-Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (fetched with `fetch-loader.sh` if missing).
+Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (built with `build-loader.sh` if missing).
 An installed seed (`<work>/game/mods`, or `<work>/game/biorand` for seeds made before #109) stays until the next
 `--seed` or `--no-seed`. The loader log is `<work>/game/biorand.log`, and debug options go in
 `<work>/game/biorand-debug.ini`. `<work>` is `~/.local/share/biorand-re0-wine` unless `RE0_WINE_DIR` is set.

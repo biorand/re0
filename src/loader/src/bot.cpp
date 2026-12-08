@@ -8,13 +8,14 @@
 // Game addresses verified statically against the Jan 28 2025 Steam build (base 0x400000).
 
 #include "bot_format.h"
+#include "guard.h"
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
 
 #include <windows.h>
 #include <sddl.h>
-#include <Xinput.h>
+#include <xinput.h>
 
 #include <cmath>
 #include <cstdint>
@@ -467,7 +468,7 @@ namespace
         snap->ui.subMenuMode = -1;
         snap->ui.saveSlot = -1;
 
-        __try
+        return biorand::GuardedOr(false, [&]
         {
             auto sMain = SafeReadPtr<const uint8_t*>(kMain);
             if (sMain != nullptr && ReadField<uint8_t>(sMain, kMainPaused) != 0)
@@ -704,11 +705,7 @@ namespace
 
             snap->snapshotFlags |= kSnapshotValid;
             return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            return false;
-        }
+        });
     }
 
     // --- Main-thread Debug Actions --------------------------------------------------------------
@@ -798,7 +795,7 @@ namespace
 
     bool ExecuteActionSeh(const DebugAction& a, bool inRoomPlayable, bool* outPendingLoad)
     {
-        __try
+        return biorand::GuardedOr(false, [&]
         {
             switch (static_cast<DebugActionKind>(a.kind))
             {
@@ -967,17 +964,13 @@ namespace
             default:
                 return false;
             }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            return false;
-        }
+        });
     }
 
     bool TryCompletePendingLoadSeh(bool* outStillPending)
     {
         *outStillPending = true;
-        __try
+        auto result = biorand::GuardedResult([&]
         {
             auto saveMgr = SafeReadPtr<uint8_t*>(kSaveManager);
             if (saveMgr == nullptr)
@@ -1000,30 +993,28 @@ namespace
             auto vtable = *reinterpret_cast<void* const* const*>(sArea);
             reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(sArea, reinterpret_cast<const void*>(kAreaGameStartDti));
             return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!result)
         {
             *outStillPending = false;
             return false;
         }
+        return *result;
     }
 
     void ApplyGlobalSpeedSeh(float speed)
     {
-        __try
+        biorand::Guarded([&]
         {
             auto sMain = SafeReadPtr<uint8_t*>(kMain);
             if (sMain != nullptr)
                 WriteField<float>(sMain, kMainGlobalSpeed, speed);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
+        });
     }
 
     void NudgePadHotplugSeh()
     {
-        __try
+        biorand::Guarded([&]
         {
             auto sPad = SafeReadPtr<uint8_t*>(kPadManager);
             if (sPad != nullptr && ReadField<uint8_t>(sPad, kPadSlot0DeviceType) == 0)
@@ -1032,10 +1023,7 @@ namespace
                 // Match sPad::init (0x7500A5) with -1024 so the next poll probes virtual controller 0 at once.
                 WriteField<int32_t>(sPad, kPadSlot0LastHotplugMs, -1024);
             }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
+        });
     }
 
     // Intentionally callable off the game thread (on pipe client connect/disconnect) because the
@@ -1064,7 +1052,7 @@ namespace
 
         uint8_t prev = 0;
         bool wrote = false;
-        __try
+        bool ok = biorand::Guarded([&]
         {
             auto app = SafeReadPtr<uint8_t*>(kApp);
             if (app != nullptr)
@@ -1074,8 +1062,8 @@ namespace
                 WriteField<uint8_t>(app, kAppRunInBg, targetValue);
                 wrote = true;
             }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!ok)
         {
             wrote = false;
         }
@@ -1112,7 +1100,7 @@ namespace
         bool forcedFocus = false;
         if (biorand::BotEnabled() && biorand::BotWantsInput())
         {
-            __try
+            bool ok = biorand::Guarded([&]
             {
                 app = SafeReadPtr<uint8_t*>(kApp);
                 if (app != nullptr)
@@ -1124,8 +1112,8 @@ namespace
                         forcedFocus = true;
                     }
                 }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER)
+            });
+            if (!ok)
             {
                 forcedFocus = false;
             }
@@ -1136,13 +1124,10 @@ namespace
 
         if (forcedFocus)
         {
-            __try
+            biorand::Guarded([&]
             {
                 WriteField<uint8_t>(app, kAppFocused, prevFocused);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+            });
         }
     }
 
@@ -1742,12 +1727,12 @@ namespace biorand
             return;
 
         int32_t phaseState = -1;
-        __try
+        bool ok = biorand::Guarded([&]
         {
             if (phase != nullptr)
                 phaseState = ReadField<int32_t>(phase, kRoomPhaseMainState);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!ok)
         {
             phaseState = -1;
         }
