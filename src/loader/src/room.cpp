@@ -32,10 +32,6 @@
 
 #ifdef _MSC_VER
 #include <intrin.h>
-#define RETURN_ADDRESS_SLOT() static_cast<uintptr_t*>(_AddressOfReturnAddress())
-#else
-// __builtin_frame_address(0) gives the function a standard ebp frame, so the return address is at ebp+4.
-#define RETURN_ADDRESS_SLOT() (reinterpret_cast<uintptr_t*>(__builtin_frame_address(0)) + 1)
 #endif
 
 namespace
@@ -683,7 +679,14 @@ namespace
     uintptr_t __fastcall Hook_SceneForRoom(void* self, void* /*edx*/, int room, unsigned flags)
     {
         uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneForRoom)(self, room, flags);
-        auto ret = RETURN_ADDRESS_SLOT();
+#ifdef _MSC_VER
+        auto ret = static_cast<uintptr_t*>(_AddressOfReturnAddress());
+#else
+        // The slot below the first stack argument. Not __builtin_frame_address(0) + 1: GCC realigns
+        // this frame to 16 bytes (the game calls with 4-byte alignment) and ebp+4 is then a copy of
+        // the return address, away from the arguments.
+        auto ret = reinterpret_cast<uintptr_t*>(&room) - 1;
+#endif
         if (scene == 0 || *ret != kSceneForRoomReturn)
             return scene;
         // Our return address, then the two stack arguments; above them is the caller's frame.
