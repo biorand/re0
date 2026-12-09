@@ -1,0 +1,3 @@
+data/**/*.json text eol=lf
+src/BioRand.RE0/data/**/*.json text eol=lf
+test/BioRand.RE0.Tests/data/**/*.json text eol=lf
