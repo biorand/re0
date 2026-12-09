@@ -90,6 +90,11 @@ game's Normal item table and hand-curated overrides. See [map/README.md](map/REA
 `tools/enemies/generate-enemies.cs` writes the vanilla enemy records of the Normal table (`arrange\loctbl0100`) to
 `src/BioRand.RE0/data/enemies.json`, which the enemy randomizer reads. The game folder is only read.
 
+Each record's `clearance` is the wall-free disk radius in cm around the spawn, measured on the room's
+`scene\scr\<room>a.sbc` with `IntelOrca.Biohazard.Mt.Collision.RoomCollision.MeasureClearance` (biohazard-utils) at
+the game's exact float position. `pos` is rounded to 0.1 for readability, so measuring at the rounded `pos` can give a
+different value (pl09/29: 57.5 at z = 864.99994, 58 at z = 865).
+
 ```sh
 dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install folder>
 ```
