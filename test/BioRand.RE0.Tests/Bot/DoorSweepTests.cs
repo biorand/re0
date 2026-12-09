@@ -274,6 +274,47 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_StopsTheLaunchWhenAnArrivalLeavesNoControlAndResumesInANewGame()
+    {
+        var doors = ExpectedDoors.Build(Catalog, ["tr01", "tr05", "tr04"], []).Where(d => d.Key is "tr01/0" or "tr05/0" or "tr04/0").ToList();
+        var first = new SimulatedGame(Catalog, "tr07", 0);
+        first.LoseControlAfter.Add("tr01/0");
+        var options = new DoorSweepOptions { SettleTimeoutFrames = 240 };
+        var stopped = await new DoorSweeper(first, Catalog, options).RunAsync(doors);
+
+        var lost = stopped.Results.Single(r => r.Key == "tr01/0");
+        Assert.Equal(DoorOutcome.Pass, lost.Outcome);
+        Assert.True(lost.LostControl);
+        Assert.True(stopped.NeedsRestart);
+        Assert.Equal(2, stopped.Summary.NotRun);
+        Assert.Equal(["tr01/0"], stopped.Summary.LostControlAfter);
+
+        var dir = Directory.CreateTempSubdirectory("door-sweep-resume").FullName;
+        try
+        {
+            stopped.Write(dir);
+            var loaded = DoorSweepReport.Load(Path.Combine(dir, "door-sweep.json"));
+            Assert.Equal(stopped.Results.Select(r => (r.Key, r.Outcome, r.NotRun)), loaded.Results.Select(r => (r.Key, r.Outcome, r.NotRun)));
+
+            var remaining = doors.Where(d => loaded.Results.Single(r => r.Key == d.Key).NotRun).ToList();
+            var second = await new DoorSweeper(new SimulatedGame(Catalog, "tr07", 0), Catalog, options).RunAsync(remaining);
+            var merged = loaded.Resume(second);
+
+            Assert.All(merged.Results, r => Assert.Equal(DoorOutcome.Pass, r.Outcome));
+            Assert.Equal(doors.Select(d => d.Key), merged.Results.Select(r => r.Key));
+            Assert.Equal(2, merged.Summary.Launches);
+            Assert.Equal(1, merged.Results.Single(r => r.Key == "tr01/0").Launch);
+            Assert.Equal(2, merged.Results.Single(r => r.Key == "tr05/0").Launch);
+            Assert.False(merged.NeedsRestart);
+            Assert.False(merged.HasFailures);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public async Task Sweep_KeepsGoingAfterALockedDoorMessage()
     {
         var game = new SimulatedGame(Catalog, "tr02", 0);

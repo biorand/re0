@@ -10,11 +10,13 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
         public const int ExitOk = 0;
         public const int ExitFailures = 1;
         public const int ExitUsage = 2;
+        public const int ExitRestart = 3;
 
         public const string Usage = """
             usage:
               door-sweep [--rooms a,b | --all] [--doors tr05/0,...] [--spoiler <file>] [--out <dir>]
                          [--rooms-dir <dir>] [--pipe <name>] [--no-teleport] [--max-doors <n>] [--trace <file>]
+                         [--resume <door-sweep.json>]
               plan       [--rooms a,b | --all] [--rooms-dir <dir>]
             """;
 
@@ -68,6 +70,13 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     return ExitOk;
                 case "door-sweep":
                 {
+                    var previous = options.Resume is { } resumePath && File.Exists(resumePath) ? DoorSweepReport.Load(resumePath) : null;
+                    if (previous is not null)
+                    {
+                        var done = previous.Results.Where(r => !r.NotRun).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        doors = doors.Where(d => !done.Contains(d.Key)).ToList();
+                        output.WriteLine($"resuming: {done.Count} doors done in {previous.Summary.Launches} launches");
+                    }
                     output.WriteLine($"door sweep: {doors.Count} doors in {rooms.Count} rooms");
                     await using var game = await ChannelBotGame.ConnectAsync(options.Pipe, 10000, cancellationToken);
                     await using var trace = options.Trace is null ? null : new StreamWriter(options.Trace) { AutoFlush = true };
@@ -78,11 +87,18 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                         Trace = trace is null ? null : trace.WriteLine,
                     });
                     var report = await sweeper.RunAsync(doors, cancellationToken);
+                    if (previous is not null)
+                        report = previous.Resume(report);
                     var outDir = options.Out ?? Directory.GetCurrentDirectory();
                     report.Write(outDir);
                     var s = report.Summary;
                     output.WriteLine($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped{(s.Aborted ? $", aborted: {s.AbortReason}" : "")}");
                     output.WriteLine($"report: {Path.Combine(outDir, "door-sweep.md")}");
+                    if (report.NeedsRestart)
+                    {
+                        output.WriteLine($"{s.NotRun} doors not run: restart the game and run again with --resume");
+                        return ExitRestart;
+                    }
                     return report.HasFailures ? ExitFailures : ExitOk;
                 }
                 default:
@@ -154,6 +170,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             public bool NoTeleport { get; private set; }
             public int? MaxDoors { get; private set; }
             public string? Trace { get; private set; }
+            public string? Resume { get; private set; }
 
             public static Options Parse(string[] args)
             {
@@ -187,6 +204,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                             break;
                         case "--no-teleport":
                             o.NoTeleport = true;
+                            break;
+                        case "--resume":
+                            o.Resume = Value();
                             break;
                         case "--trace":
                             o.Trace = Value();

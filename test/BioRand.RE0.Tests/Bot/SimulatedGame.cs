@@ -23,6 +23,9 @@ internal sealed class SimulatedGame : IBotGame
     private int _turnHeld;
     private bool _frozen;
     public HashSet<string> NoControlEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> LoseControlAfter { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private bool _lostControl;
+    private bool _loseControlOnArrival;
     public int TurnWindUpFrames { get; set; } = 10;
     private int _transitionFrames;
     private (RoomMap Room, int Entry)? _arrival;
@@ -108,6 +111,8 @@ internal sealed class SimulatedGame : IBotGame
         {
             if (--_transitionFrames == 0 && _arrival is { } a)
             {
+                _lostControl |= _loseControlOnArrival;
+                _loseControlOnArrival = false;
                 Place(a.Room, a.Entry);
                 _arrival = null;
             }
@@ -223,6 +228,7 @@ internal sealed class SimulatedGame : IBotGame
         var (target, entry) = Redirects.TryGetValue(key, out var r) ? r : (door.Target, door.TargetEntry);
         _arrival = (_catalog.Get(target)!, entry);
         _transitionFrames = DoorFrames;
+        _loseControlOnArrival = LoseControlAfter.Contains(key);
     }
 
     private void Move(Vector2 direction, float speed)
@@ -255,7 +261,7 @@ internal sealed class SimulatedGame : IBotGame
         var e = room.GetEntry(entry);
         _local = e?.Position ?? Vector3.Zero;
         _yaw = TankSteering.ToRad(e?.HeadingDeg ?? 0);
-        _frozen = NoControlEntries.Contains($"{room.Id}:{entry}");
+        _frozen = _lostControl || NoControlEntries.Contains($"{room.Id}:{entry}");
     }
 
     private WalkGrid Grid(RoomMap room)

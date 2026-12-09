@@ -11,6 +11,7 @@ public sealed class DoorSweepOptions
     public int InteractWaitFrames { get; init; } = 90;
     public int TransitionTimeoutFrames { get; init; } = 1800;
     public int StableFrames { get; init; } = 5;
+    public int SettleTimeoutFrames { get; init; } = 1200;
     public float WaypointRadius { get; init; } = 14f;
     public float SpawnTolerance { get; init; } = 60f;
     public float ArrivalTolerance { get; init; } = 80f;
@@ -32,6 +33,7 @@ public sealed class DoorSweeper
     private const int TurnProbeFrames = 30;
     private const int MaxEntryTries = 3;
     private const int MaxNoControlDoors = 3;
+    private const int SettleQuietFrames = 60;
 
     private readonly IBotGame _game;
     private readonly RoomCatalog _catalog;
@@ -69,7 +71,7 @@ public sealed class DoorSweeper
             {
                 var notRun = NewResult(door);
                 notRun.Outcome = DoorOutcome.Skipped;
-                notRun.Detail = "not run: sweep aborted";
+                notRun.Detail = DoorSweepResult.NotRunDetail;
                 results.Add(notRun);
                 continue;
             }
@@ -94,6 +96,8 @@ public sealed class DoorSweeper
             }
             results.Add(result);
             Log($"{result.Key} -> {result.Outcome} {result.Arrived} {result.Detail}");
+            if (abortReason is null && result.LostControl)
+                abortReason = $"no control after arriving through {result.Key}; the game needs a restart";
 
             if (abortReason is null && result.Outcome == DoorOutcome.Softlock)
             {
@@ -237,6 +241,31 @@ public sealed class DoorSweeper
             return;
         }
         Verify(expected, landed.Value, result);
+        await SettleAfterArrivalAsync(result, ct).ConfigureAwait(false);
+    }
+
+    private async Task SettleAfterArrivalAsync(DoorSweepResult result, CancellationToken ct)
+    {
+        uint start = _last.FrameNumber;
+        int skips = 0;
+        while (_last.FrameNumber - start < _options.SettleTimeoutFrames)
+        {
+            if (_last.IsPlayable() && await CanTurnAsync(ct).ConfigureAwait(false))
+            {
+                uint waited = _last.FrameNumber - start;
+                if (waited > SettleQuietFrames)
+                    result.Detail = AppendDetail(result.Detail, $"control returned {waited} frames after arrival{(skips > 0 ? $" after {skips} skip presses" : "")}");
+                return;
+            }
+            if (_last.FrameNumber - start >= _options.SettleTimeoutFrames / 2)
+            {
+                skips++;
+                await PressOnceAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+            }
+            await NextAsync(SettleQuietFrames, ct).ConfigureAwait(false);
+        }
+        result.Detail = AppendDetail(result.Detail, $"no control {_options.SettleTimeoutFrames} frames after arrival");
+        result.LostControl = true;
     }
 
     private void Verify(ExpectedDoor expected, BotSnapshot landed, DoorSweepResult result)
@@ -670,7 +699,7 @@ public sealed class DoorSweeper
         var u = s.ControlledUnit();
         var ui = s.Ui;
         _options.Trace(FormattableString.Invariant(
-            $"f{s.FrameNumber} room {s.RoomId:x}:{s.EntryIndex} flags {s.SnapshotFlags:x} pos {u.PosX:0.0},{u.PosY:0.0},{u.PosZ:0.0} yaw {u.Yaw * 180 / MathF.PI:0.0} msg v{ui.MessageVisible} ph{ui.MessagePhase} g{ui.MessageGroup} id{ui.MessageId} ch{ui.RequestChoice}/{ui.ChoiceType}/{ui.ChoiceCount}/{ui.ChoiceCursor} door{ui.DoorActive} ev{ui.EventActive} sub{ui.SubMenuMode} inv{ui.InventoryOpen} fade{ui.FadeColor:x}"));
+            $"f{s.FrameNumber} room {s.RoomId:x}:{s.EntryIndex} flags {s.SnapshotFlags:x} pos {u.PosX:0.0},{u.PosY:0.0},{u.PosZ:0.0} yaw {u.Yaw * 180 / MathF.PI:0.0} msg v{ui.MessageVisible} ph{ui.MessagePhase} g{ui.MessageGroup} id{ui.MessageId} ch{ui.RequestChoice}/{ui.ChoiceType}/{ui.ChoiceCount}/{ui.ChoiceCursor} door{ui.DoorActive} ev{ui.EventActive}/{ui.EventSkippable} mov{ui.MovieActive} dead{ui.DeadActive} pause{ui.PauseOpen} map{ui.MapOpen} file{ui.FileOpen} sub{ui.SubMenuMode} inv{ui.InventoryOpen} fd{ui.FadeDone} fade{ui.FadeColor:x} area{s.GameArea}"));
     }
 
     private async Task TrySetInvincibleAsync(CancellationToken ct)

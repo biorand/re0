@@ -11,7 +11,8 @@ param(
     [switch]$KeepInstalled,
     [switch]$DoorSweep,
     [switch]$DoorSweepOnly,
-    [string[]]$DoorSweepRooms
+    [string[]]$DoorSweepRooms,
+    [int]$DoorSweepLaunches = 6
 )
 
 $ErrorActionPreference = 'Stop'
@@ -107,6 +108,7 @@ if ($sweep -and -not $sweepRooms) { throw 'No rooms for the door sweep: pass -Do
 if ($roomList) { Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')" }
 if ($sweep) { Write-Step "Door sweep: $($sweepRooms.Count) rooms: $($sweepRooms -join ' ')" }
 $sweepDir = Join-Path $OutDir 'door-sweep'
+$sweepJson = Join-Path $sweepDir 'door-sweep.json'
 $sweepExit = $null
 
 
@@ -236,23 +238,33 @@ try {
     }
 
     if ($sweep) {
-        $session++
         [void](New-Item -ItemType Directory -Force -Path $sweepDir)
-        Write-Step "Launch $session`: door sweep"
-        [void](Set-Re0Debug -Bot)
-        $bootError = $null
-        try { & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -TankControls | Out-Null }
-        catch { $bootError = $_ }
-        if (Get-Re0Process) {
+        Remove-Item -LiteralPath $sweepJson -ErrorAction SilentlyContinue
+        $notRun = [int]::MaxValue
+        for ($launch = 1; $launch -le $DoorSweepLaunches; $launch++) {
+            $session++
+            Write-Step "Launch $session`: door sweep ($launch)"
+            [void](Set-Re0Debug -Bot)
+            $bootError = $null
+            try { & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -TankControls | Out-Null }
+            catch { $bootError = $_ }
+            if (-not (Get-Re0Process)) {
+                Add-Event 'door-sweep' 'crash' "the game did not start for the door sweep: $bootError"
+                break
+            }
             if ($bootError) { Write-Step "  boot: $bootError" }
-            $botArgs = @('door-sweep', '--rooms', ($sweepRooms -join ','), '--out', $sweepDir)
+            $botArgs = @('door-sweep', '--rooms', ($sweepRooms -join ','), '--out', $sweepDir, '--resume', $sweepJson)
             if ($Spoiler) { $botArgs += @('--spoiler', $Spoiler) }
             & dotnet run --project (Join-Path $repo 'tools/bot/Bot') -c Release -- @botArgs | Out-Host
             $sweepExit = $LASTEXITCODE
+            @(Get-Re0Log) | Set-Content -LiteralPath (Join-Path $sweepDir "biorand-$launch.log") -Encoding utf8
+            Stop-Re0
+            if ($sweepExit -ne 3 -or -not (Test-Path -LiteralPath $sweepJson)) { break }
+            $left = (Get-Content -LiteralPath $sweepJson -Raw | ConvertFrom-Json).summary.notRun
+            if ($left -ge $notRun) { Write-Step "  door sweep made no progress ($left doors left)"; break }
+            $notRun = $left
+            Write-Step "  $left doors left: restarting the game"
         }
-        else { Add-Event 'door-sweep' 'crash' "the game did not start for the door sweep: $bootError" }
-        @(Get-Re0Log) | Set-Content -LiteralPath (Join-Path $sweepDir 'biorand.log') -Encoding utf8
-        Stop-Re0
     }
 }
 finally {
@@ -335,7 +347,6 @@ $results = foreach ($exp in $expected.Values) {
 
 $doorReport = $null
 if ($sweep) {
-    $sweepJson = Join-Path $sweepDir 'door-sweep.json'
     if (Test-Path -LiteralPath $sweepJson) { $doorReport = Get-Content -LiteralPath $sweepJson -Raw | ConvertFrom-Json }
     elseif (-not ($events | Where-Object Room -eq 'door-sweep')) { Add-Event 'door-sweep' 'error' "the bot wrote no report (exit code $sweepExit)" }
 }

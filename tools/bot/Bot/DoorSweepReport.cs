@@ -8,10 +8,35 @@ public sealed class DoorSweepReport
 {
     public const int FormatVersion = 1;
 
-    public DoorSweepReport(IReadOnlyList<DoorSweepResult> results, string? abortReason)
+    public DoorSweepReport(IReadOnlyList<DoorSweepResult> results, string? abortReason, int launches = 1)
     {
         Results = results;
-        Summary = DoorSweepSummary.From(results, abortReason);
+        Summary = DoorSweepSummary.From(results, abortReason, launches);
+    }
+
+    public static DoorSweepReport Load(string path)
+    {
+        var file = JsonSerializer.Deserialize<ReportFile>(File.ReadAllText(path), s_json)
+            ?? throw new InvalidDataException($"{path} is not a door sweep report.");
+        return new DoorSweepReport(file.Results, file.Summary?.AbortReason, file.Summary?.Launches ?? 1);
+    }
+
+    public DoorSweepReport Resume(DoorSweepReport next)
+    {
+        int launch = Summary.Launches + 1;
+        var fresh = next.Results.ToDictionary(r => r.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var r in fresh.Values)
+            r.Launch = launch;
+        var merged = Results.Select(r => r.NotRun && fresh.Remove(r.Key, out var redo) ? redo : r).Concat(fresh.Values).ToList();
+        return new DoorSweepReport(merged, next.Summary.AbortReason, launch);
+    }
+
+    public bool NeedsRestart => Summary.Aborted && Summary.NotRun > 0;
+
+    private sealed class ReportFile
+    {
+        public DoorSweepSummary? Summary { get; init; }
+        public List<DoorSweepResult> Results { get; init; } = [];
     }
 
     public DoorSweepSummary Summary { get; }
@@ -39,9 +64,11 @@ public sealed class DoorSweepReport
         var md = new StringBuilder();
         var s = Summary;
         md.Append("## Door sweep\n\n");
-        md.Append($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped.");
+        md.Append($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped, {s.Launches} game launch{(s.Launches == 1 ? "" : "es")}.");
         if (s.Aborted)
-            md.Append($" **Aborted**: {s.AbortReason}.");
+            md.Append($" **Aborted**: {s.AbortReason}{(s.NotRun > 0 ? $" ({s.NotRun} doors not run)" : "")}.");
+        if (s.LostControlAfter.Count > 0)
+            md.Append($" The game needed a restart after: {string.Join(", ", s.LostControlAfter.Select(k => $"`{k}`"))}.");
         md.Append("\n\n");
 
         var failures = Results.Where(r => r.IsFailure).ToList();

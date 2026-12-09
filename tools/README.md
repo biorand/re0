@@ -79,7 +79,9 @@ presses F and checks the room and entry she arrives in against the spoiler's doo
 unchanged doors). The rooms are the ones with door changes, else the checked rooms; `-DoorSweepRooms` picks them and
 `-DoorSweepOnly` skips the item and enemy walk. Results go to `door-sweep/door-sweep.{json,md}` and into
 `report.md` and `report.json`; a broken door makes the exit code 1. The launch sets `bot=1` and Control Type
-Original (`boot-new-game.ps1 -TankControls`). See [Bot](https://github.com/biorand/re0/wiki/Bot).
+Original (`boot-new-game.ps1 -TankControls`). When a door leaves the game without control (a story event that
+the warps broke), the bot stops and the script restarts the game and resumes with the doors not yet run, up to
+`-DoorSweepLaunches` launches (6). See [Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ```powershell
 ./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweep
@@ -96,11 +98,13 @@ Original (`boot-new-game.ps1 -TankControls`). See [Bot](https://github.com/biora
 Set-Re0Debug -Bot; ./tools/boot-new-game.ps1 -TankControls
 dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr05,tr07 --out out/door-sweep
 dotnet run --project tools/bot/Bot -c Release -- door-sweep --doors tr05/0 --spoiler out/biorand-re0-1234-spoiler.json
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr00,tr01 --out out/door-sweep --resume out/door-sweep/door-sweep.json --trace out/door-sweep/trace.txt
 dotnet run --project tools/bot/Bot -c Release -- plan --all
 ```
 
-Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep. See
-[Bot](https://github.com/biorand/re0/wiki/Bot).
+Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep; 3 means the game needs a
+restart and `--resume` with the same report continues with the doors not yet run. `--trace` logs every key press and
+snapshot. See [Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ## run-beta-agent.ps1
 

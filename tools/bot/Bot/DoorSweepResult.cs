@@ -18,6 +18,8 @@ public enum DoorOutcome
 
 public sealed class DoorSweepResult
 {
+    public const string NotRunDetail = "not run: sweep aborted";
+
     public string Room { get; init; } = "";
     public string? Scene { get; set; }
     public int Door { get; init; }
@@ -35,6 +37,8 @@ public sealed class DoorSweepResult
     public int Recoveries { get; set; }
     public int Frames { get; set; }
     public string Detail { get; set; } = "";
+    public bool LostControl { get; set; }
+    public int Launch { get; set; } = 1;
 
     [JsonIgnore]
     public string Key => $"{Room}/{Door}";
@@ -42,6 +46,9 @@ public sealed class DoorSweepResult
     [JsonIgnore]
     public bool IsFailure => Outcome is DoorOutcome.WrongTarget or DoorOutcome.WrongEntry or DoorOutcome.Softlock or DoorOutcome.Error
         || (Outcome == DoorOutcome.NoTransition && !HasRequirements && Expected != "sealed");
+
+    [JsonIgnore]
+    public bool NotRun => Outcome == DoorOutcome.Skipped && Detail == NotRunDetail;
 
     [JsonIgnore]
     public bool IsWarning => !IsFailure && Outcome is DoorOutcome.NoTransition or DoorOutcome.Unreachable or DoorOutcome.Ambiguous;
@@ -54,17 +61,23 @@ public sealed class DoorSweepSummary
     public int Failures { get; init; }
     public int Warnings { get; init; }
     public int Skipped { get; init; }
+    public int NotRun { get; init; }
+    public int Launches { get; init; } = 1;
+    public List<string> LostControlAfter { get; init; } = [];
     public Dictionary<string, int> ByOutcome { get; init; } = [];
     public bool Aborted { get; init; }
     public string? AbortReason { get; init; }
 
-    public static DoorSweepSummary From(IReadOnlyCollection<DoorSweepResult> results, string? abortReason) => new()
+    public static DoorSweepSummary From(IReadOnlyCollection<DoorSweepResult> results, string? abortReason, int launches = 1) => new()
     {
         Doors = results.Count,
         Pass = results.Count(r => r.Outcome == DoorOutcome.Pass),
         Failures = results.Count(r => r.IsFailure),
         Warnings = results.Count(r => r.IsWarning),
         Skipped = results.Count(r => r.Outcome == DoorOutcome.Skipped),
+        NotRun = results.Count(r => r.NotRun),
+        Launches = launches,
+        LostControlAfter = results.Where(r => r.LostControl).Select(r => r.Key).ToList(),
         ByOutcome = results.GroupBy(r => r.Outcome.ToString()).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),
         Aborted = abortReason is not null,
         AbortReason = abortReason,
