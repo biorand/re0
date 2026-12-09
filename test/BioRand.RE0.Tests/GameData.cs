@@ -3,10 +3,6 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
-/// <summary>
-/// The game install given by <c>RE0_GAME_DIR</c>. Tests that need it use
-/// <see cref="GameDataFactAttribute"/> and are skipped when it is not set.
-/// </summary>
 internal static class GameData
 {
     public static string? Directory
@@ -23,9 +19,6 @@ internal static class GameData
     public static string RequiredDirectory => Directory ?? throw new InvalidOperationException("RE0_GAME_DIR is not set.");
 }
 
-/// <summary>
-/// A test that reads the game files from <c>RE0_GAME_DIR</c>, skipped when it is not set.
-/// </summary>
 public sealed class GameDataFactAttribute : FactAttribute
 {
     public GameDataFactAttribute()
@@ -35,10 +28,15 @@ public sealed class GameDataFactAttribute : FactAttribute
     }
 }
 
-/// <summary>
-/// A test that needs the embedded loader. Skipped when it is missing, unless
-/// <c>RE0_REQUIRE_LOADER</c> is set (CI), so a CI build without the loader fails.
-/// </summary>
+public sealed class GameDataTheoryAttribute : TheoryAttribute
+{
+    public GameDataTheoryAttribute()
+    {
+        if (GameData.Directory is null)
+            Skip = "Set RE0_GAME_DIR to the Resident Evil 0 HD install folder to run this test.";
+    }
+}
+
 public sealed class LoaderFactAttribute : FactAttribute
 {
     public LoaderFactAttribute()

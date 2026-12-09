@@ -4,42 +4,16 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
-/// <summary>
-/// An in-place change to one record of a placement table (an <c>arrange\loctbl*</c> entry of
-/// <c>loctbl.arc</c>). A record is addressed by its room id and its index within that room's
-/// block. Only the fields that are set are written; every other byte keeps its vanilla value.
-/// </summary>
-/// <remarks>
-/// Edits never add, remove or reorder records: the game gives every record a save slot by its
-/// position in the whole table, so shifting records would break saves made with this table.
-/// To take a record out of the game, set <see cref="EntityType"/> to 0, the value the game
-/// itself writes when a pickup is taken.
-/// </remarks>
 public sealed record ArrangeEdit(int RoomId, int Index)
 {
-    /// <summary>
-    /// The table to edit, see <see cref="LocTbl"/>. Normal is the only supported difficulty.
-    /// </summary>
     public string Table { get; init; } = LocTbl.Normal;
 
-    /// <summary>
-    /// If set, the record must have this entity type before the edit.
-    /// </summary>
     public byte? ExpectedEntityType { get; init; }
 
-    /// <summary>
-    /// If set, the record must have this sub type (item id for pickups) before the edit.
-    /// </summary>
     public byte? ExpectedSubType { get; init; }
 
-    /// <summary>
-    /// If set, the record must have this byte at +0x05 (param 5; enemy state) before the edit.
-    /// </summary>
     public byte? ExpectedParam5 { get; init; }
 
-    /// <summary>
-    /// If set, the record must have this value at +0x06 (amount; enemy param) before the edit.
-    /// </summary>
     public ushort? ExpectedAmount { get; init; }
 
     public byte? EntityType { get; init; }
@@ -52,17 +26,11 @@ public sealed record ArrangeEdit(int RoomId, int Index)
     public Vector3? Position { get; init; }
     public Vector3? Rotation { get; init; }
 
-    /// <summary>
-    /// What the edit is for, used in error messages.
-    /// </summary>
     public string? Description { get; init; }
 
     public override string ToString() =>
         $"{Table} room {RoomIds.GetCode(RoomId)} ({RoomId}) record {Index}" + (Description is null ? "" : $" ({Description})");
 
-    /// <summary>
-    /// Checks the expected values and writes the set fields to <paramref name="entry"/>.
-    /// </summary>
     public void Apply(ArrangeBuilderEntry entry)
     {
         if (ExpectedEntityType is byte expectedType && entry.EntityType != expectedType)
@@ -94,10 +62,6 @@ public sealed record ArrangeEdit(int RoomId, int Index)
             entry.Rotation = rotation;
     }
 
-    /// <summary>
-    /// Applies edits to a table. Every edit must address an existing record, and a record can
-    /// only be edited once.
-    /// </summary>
     public static ArrangeFile ApplyAll(ArrangeFile table, IEnumerable<ArrangeEdit> edits)
     {
         var builder = table.ToBuilder();

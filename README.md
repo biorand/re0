@@ -16,7 +16,7 @@
   <a href="https://discord.gg/8WAr38Svxd"><img src="https://img.shields.io/badge/Discord-BioRand-5865F2?logo=discord&logoColor=white" alt="BioRand Discord"></a>
 </p>
 
-Randomizes key items, pickups, and enemies in Resident Evil 0 (Normal difficulty only). Key placement checks Billy and Rebecca's split points so seeds stay beatable. Installing a seed adds `dinput8.dll` and `mods\biorand.zip` to your game folder without modifying your original game files.
+Randomizes key items, pickups, and enemies in Resident Evil 0. Play seeds on Normal: enemies are randomized on every difficulty, but key items and pickups only on Normal. Key placement checks Billy and Rebecca's split points so seeds stay beatable. Installing a seed adds `dinput8.dll` and `mods\biorand.zip` to your game folder without modifying your original game files.
 
 Part of [BioRand](https://biorand.net).
 
