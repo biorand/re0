@@ -3,16 +3,6 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
-/// <summary>
-/// An in-place change to one enemy record of a <c>.loc2</c> table: the record at
-/// <see cref="EntryIndex"/> of <see cref="Room"/> gets a new type, and the fields that depend on the
-/// type (<c>state</c> at +0x05, <c>param</c> at +0x06). Every other byte, including the flags and the
-/// position, stays. Records are never added or removed, because that would shift the save slots.
-/// </summary>
-/// <remarks>
-/// The entry indices come from <c>arrange\loctbl0100</c> (Normal). Easy (<c>loctbl0000</c>) and Hard
-/// (<c>loctbl0200</c>) hold the same enemy records at the same indices, so the edits apply to them too.
-/// </remarks>
 public sealed record EnemyEdit(
     string Room,
     int EntryIndex,
@@ -25,12 +15,6 @@ public sealed record EnemyEdit(
 {
     public int RoomId => RoomIds.GetIndex(Room);
 
-    /// <summary>
-    /// Applies the edit to an <see cref="ArrangeBuilderEntry"/> via
-    /// <see cref="ArrangeBuilderEntry.SetEnemyType"/>. Throws if the entry does not hold the
-    /// expected vanilla type, state and param, so an edit is never applied to the wrong table or
-    /// applied twice.
-    /// </summary>
     public void ApplyTo(ArrangeBuilderEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -55,9 +39,6 @@ public sealed record EnemyEdit(
 
 public static class EnemyEditExtensions
 {
-    /// <summary>
-    /// Applies enemy edits to a <c>.loc2</c> table being rebuilt.
-    /// </summary>
     public static void Apply(this ArrangeFile.Builder builder, IEnumerable<EnemyEdit> edits)
     {
         foreach (var edit in edits)

@@ -60,6 +60,19 @@ that never become playable are reported with a screenshot, and the game is resta
 Afterwards the seed is uninstalled again. See
 [Workflow](https://github.com/biorand/re0/wiki/Workflow#verifying-a-seed-in-game-toolsverify-seedps1).
 
+Checks per record, addressed as `<room>/<index in the room's block of arrange\loctbl0100>`:
+
+* item location: the record holds the spoiler's item and amount, and its pickup unit gives them. An empty location
+  must be type 0 with no unit.
+* enemy edit: the record holds the new type, state and param. A record without a spawn flag must have a live unit;
+  with a flag, the unit can be missing because warps skip the story.
+* added enemy (`enemyCount.added`): the appended record holds the spoiler's type, state and param, has no spawn
+  flag and has a live unit.
+* removed enemy (`enemyCount.removed`): the record is type 0 and has no unit.
+
+The game folder must not have a mod installed (no `dinput8.dll` or `mods` folder); the script restores it to
+vanilla afterwards, also on errors.
+
 ```powershell
 dotnet run --project src/biorand-re0 -- generate --seed 1234 -i $env:RE0_GAME_DIR -o out/biorand-re0-1234.zip --spoiler-json
 ./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip            # report in out/verify-biorand-re0-1234/
@@ -95,6 +108,20 @@ dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install 
 ```
 
 `EnemyGameDataTests` checks the file against the game when `RE0_GAME_DIR` is set.
+
+`tools/enemies/generate-spawns.cs` writes `src/BioRand.RE0/data/enemy-spawns.json`: per room, the number of records
+in the room's `loctbl0100` and `locfix00` blocks and up to 24 floor points where the enemy count option
+(`enemies/count/*`, #102) may add enemies. It reads `data/rooms/<room>.json` and the scene archives. A point is the
+center of a walk-grid cell on the room's main floor level (within 50 cm of height 0, no stairs) with at least 60 cm
+of `<room>a.sbc` clearance in the room and each of its variant scenes, at least 250 cm from every entry point,
+150 cm from save points and item boxes, 100 cm from vanilla enemies, 75 cm from pickups and objects, outside door
+and entry trigger zones (plus 100 cm) and event trigger zones (plus 50 cm), and 100 cm from the other points.
+
+```sh
+dotnet run tools/enemies/generate-spawns.cs -- --game <Resident Evil 0 install folder>
+```
+
+`EnemyCountGameDataTests` checks the record counts against the game when `RE0_GAME_DIR` is set.
 
 ## rooms
 
