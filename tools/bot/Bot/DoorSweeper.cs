@@ -91,7 +91,7 @@ public sealed class DoorSweeper
             {
                 result = NewResult(door);
                 result.Outcome = DoorOutcome.Error;
-                result.Detail = $"bot channel failed: {ex.Message}";
+                result.Detail = $"{DoorSweepResult.CrashDetail} (bot channel: {ex.Message})";
                 abortReason = $"bot channel failed at {door.Key} (did the game exit?)";
             }
             results.Add(result);
@@ -232,7 +232,14 @@ public sealed class DoorSweeper
             return;
         }
 
-        var landed = await WaitPlayableAsync(_ => true, _options.TransitionTimeoutFrames, ct).ConfigureAwait(false);
+        int sourceRoom = scene.RoomId;
+        BotSnapshot? spawn = null;
+        var landed = await WaitPlayableAsync(s =>
+        {
+            if (spawn is null && s.RoomId != sourceRoom && _catalog.GetCanonical(s.RoomId) is not null)
+                spawn = s;
+            return true;
+        }, _options.TransitionTimeoutFrames, ct).ConfigureAwait(false);
         if (landed is null)
         {
             result.Outcome = DoorOutcome.Softlock;
@@ -240,7 +247,7 @@ public sealed class DoorSweeper
             result.Arrived = $"{_last.GetSceneCode()}:{_last.EntryIndex}";
             return;
         }
-        Verify(expected, landed.Value, result);
+        Verify(expected, landed.Value, spawn?.RoomId == landed.Value.RoomId ? spawn.Value : landed.Value, result);
         await SettleAfterArrivalAsync(result, ct).ConfigureAwait(false);
     }
 
@@ -268,7 +275,7 @@ public sealed class DoorSweeper
         result.LostControl = true;
     }
 
-    private void Verify(ExpectedDoor expected, BotSnapshot landed, DoorSweepResult result)
+    private void Verify(ExpectedDoor expected, BotSnapshot landed, BotSnapshot spawn, DoorSweepResult result)
     {
         string sceneCode = landed.GetSceneCode();
         result.Arrived = $"{sceneCode}:{landed.EntryIndex}";
@@ -303,7 +310,7 @@ public sealed class DoorSweeper
         }
         if (arrivedScene?.GetEntry(landed.EntryIndex) is { Pos: not null } e)
         {
-            var local = arrivedScene.ToLocal(landed.ControlledUnit().StagePosition());
+            var local = arrivedScene.ToLocal(spawn.ControlledUnit().StagePosition());
             result.ArrivalError = Round(DistanceXZ(local, e.Position));
             if (result.ArrivalError > _options.ArrivalTolerance)
             {
@@ -466,7 +473,7 @@ public sealed class DoorSweeper
                 var command = TankSteering.Steer(LocalXZ(scene), _last.ControlledUnit().Yaw, center, 4f);
                 await StepAsync(command.IsIdle ? BotKeys.Forward : command.Keys, Math.Max(command.Frames, 4), ct).ConfigureAwait(false);
             }
-            return await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false);
+            return await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false);
         }
 
         for (int attempt = 0; attempt < 3; attempt++)
@@ -482,15 +489,21 @@ public sealed class DoorSweeper
                 await StepAsync(BotKeys.Back, 6, ct).ConfigureAwait(false);
             await FaceAsync(scene, face, ct).ConfigureAwait(false);
             await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
-            if (await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false))
+            if (await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false))
                 return true;
             for (int press = 0; press < MaxModalPresses && !await CanTurnAsync(ct).ConfigureAwait(false); press++)
             {
                 if (_last.IsTransitioning())
                     return true;
+                if (!_last.IsPlayable())
+                {
+                    if (await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false))
+                        return true;
+                    continue;
+                }
                 result.Detail = AppendDetail(result.Detail, "pressed through a message");
                 await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
-                if (await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false))
+                if (await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false))
                     return true;
             }
         }
@@ -572,17 +585,31 @@ public sealed class DoorSweeper
         }
     }
 
-    private async Task<bool> WaitTransitionStartAsync(int frames, CancellationToken ct)
+    private async Task<bool> WaitTransitionStartAsync(int startRoom, int frames, DoorSweepResult result, CancellationToken ct)
     {
-        int startRoom = _last.RoomId;
         uint start = _last.FrameNumber;
         while (_last.FrameNumber - start < frames)
         {
-            if (_last.IsTransitioning() || _last.RoomId != startRoom)
+            if (_last.IsTransitioning())
                 return true;
+            if (_last.RoomId != startRoom)
+                return await IsDoorRoomChangeAsync(startRoom, result, ct).ConfigureAwait(false);
             await NextAsync(1, ct).ConfigureAwait(false);
         }
-        return _last.IsTransitioning() || _last.RoomId != startRoom;
+        if (_last.IsTransitioning())
+            return true;
+        return _last.RoomId != startRoom && await IsDoorRoomChangeAsync(startRoom, result, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> IsDoorRoomChangeAsync(int startRoom, DoorSweepResult result, CancellationToken ct)
+    {
+        if (_catalog.GetCanonical(_last.RoomId) is not null)
+            return true;
+        int eventRoom = _last.RoomId;
+        if (await WaitPlayableAsync(_ => true, _options.TransitionTimeoutFrames, ct).ConfigureAwait(false) is null || _last.RoomId != startRoom)
+            return true;
+        result.Detail = AppendDetail(result.Detail, $"event {eventRoom:x} played instead of the door");
+        return false;
     }
 
     private async Task CheckControlsAsync(CancellationToken ct)

@@ -27,11 +27,21 @@ public sealed class DoorSweepReport
         var fresh = next.Results.ToDictionary(r => r.Key, StringComparer.OrdinalIgnoreCase);
         foreach (var r in fresh.Values)
             r.Launch = launch;
-        var merged = Results.Select(r => r.NotRun && fresh.Remove(r.Key, out var redo) ? redo : r).Concat(fresh.Values).ToList();
+        var merged = Results.Select(r => !r.IsDone && fresh.Remove(r.Key, out var redo) ? Retried(r, redo) : r).Concat(fresh.Values).ToList();
         return new DoorSweepReport(merged, next.Summary.AbortReason, launch);
     }
 
-    public bool NeedsRestart => Summary.Aborted && Summary.NotRun > 0;
+    public bool NeedsRestart => Summary.Aborted && Summary.Remaining > 0;
+
+    private static DoorSweepResult Retried(DoorSweepResult before, DoorSweepResult redo)
+    {
+        if (before.LostTheGame)
+        {
+            redo.Attempts = before.Attempts + 1;
+            redo.Detail = $"{redo.Detail}; attempt {redo.Attempts} after {(before.Crashed ? "a crash" : "a softlock")}";
+        }
+        return redo;
+    }
 
     private sealed class ReportFile
     {
@@ -66,7 +76,9 @@ public sealed class DoorSweepReport
         md.Append("## Door sweep\n\n");
         md.Append($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped, {s.Launches} game launch{(s.Launches == 1 ? "" : "es")}.");
         if (s.Aborted)
-            md.Append($" **Aborted**: {s.AbortReason}{(s.NotRun > 0 ? $" ({s.NotRun} doors not run)" : "")}.");
+            md.Append($" **Aborted**: {s.AbortReason}{(s.Remaining > 0 ? $" ({s.Remaining} doors left)" : "")}.");
+        if (s.Crashes.Count > 0)
+            md.Append($" The game closed at: {string.Join(", ", s.Crashes.Select(k => $"`{k}`"))}.");
         if (s.LostControlAfter.Count > 0)
             md.Append($" The game needed a restart after: {string.Join(", ", s.LostControlAfter.Select(k => $"`{k}`"))}.");
         md.Append("\n\n");

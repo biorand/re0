@@ -260,7 +260,7 @@ try {
             @(Get-Re0Log) | Set-Content -LiteralPath (Join-Path $sweepDir "biorand-$launch.log") -Encoding utf8
             Stop-Re0
             if ($sweepExit -ne 3 -or -not (Test-Path -LiteralPath $sweepJson)) { break }
-            $left = (Get-Content -LiteralPath $sweepJson -Raw | ConvertFrom-Json).summary.notRun
+            $left = (Get-Content -LiteralPath $sweepJson -Raw | ConvertFrom-Json).summary.remaining
             if ($left -ge $notRun) { Write-Step "  door sweep made no progress ($left doors left)"; break }
             $notRun = $left
             Write-Step "  $left doors left: restarting the game"

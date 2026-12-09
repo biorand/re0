@@ -19,6 +19,8 @@ public enum DoorOutcome
 public sealed class DoorSweepResult
 {
     public const string NotRunDetail = "not run: sweep aborted";
+    public const string CrashDetail = "the game closed";
+    public const int MaxCrashAttempts = 2;
 
     public string Room { get; init; } = "";
     public string? Scene { get; set; }
@@ -39,6 +41,7 @@ public sealed class DoorSweepResult
     public string Detail { get; set; } = "";
     public bool LostControl { get; set; }
     public int Launch { get; set; } = 1;
+    public int Attempts { get; set; } = 1;
 
     [JsonIgnore]
     public string Key => $"{Room}/{Door}";
@@ -49,6 +52,15 @@ public sealed class DoorSweepResult
 
     [JsonIgnore]
     public bool NotRun => Outcome == DoorOutcome.Skipped && Detail == NotRunDetail;
+
+    [JsonIgnore]
+    public bool Crashed => Outcome == DoorOutcome.Error && Detail.StartsWith(CrashDetail, StringComparison.Ordinal);
+
+    [JsonIgnore]
+    public bool LostTheGame => Crashed || Outcome == DoorOutcome.Softlock;
+
+    [JsonIgnore]
+    public bool IsDone => !NotRun && !(LostTheGame && Attempts < MaxCrashAttempts);
 
     [JsonIgnore]
     public bool IsWarning => !IsFailure && Outcome is DoorOutcome.NoTransition or DoorOutcome.Unreachable or DoorOutcome.Ambiguous;
@@ -62,6 +74,8 @@ public sealed class DoorSweepSummary
     public int Warnings { get; init; }
     public int Skipped { get; init; }
     public int NotRun { get; init; }
+    public int Remaining { get; init; }
+    public List<string> Crashes { get; init; } = [];
     public int Launches { get; init; } = 1;
     public List<string> LostControlAfter { get; init; } = [];
     public Dictionary<string, int> ByOutcome { get; init; } = [];
@@ -76,6 +90,8 @@ public sealed class DoorSweepSummary
         Warnings = results.Count(r => r.IsWarning),
         Skipped = results.Count(r => r.Outcome == DoorOutcome.Skipped),
         NotRun = results.Count(r => r.NotRun),
+        Remaining = results.Count(r => !r.IsDone),
+        Crashes = results.Where(r => r.Crashed).Select(r => $"{r.Key} ({r.Attempts} attempt{(r.Attempts == 1 ? "" : "s")})").ToList(),
         Launches = launches,
         LostControlAfter = results.Where(r => r.LostControl).Select(r => r.Key).ToList(),
         ByOutcome = results.GroupBy(r => r.Outcome.ToString()).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),

@@ -315,6 +315,68 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_RetriesADoorWhenAnEventRoomPlaysInsteadOfTheDoor()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.EventDoors.Add("tr05/0");
+        var doors = ExpectedDoors.Build(Catalog, ["tr05"], []);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Equal("tr02:4", result.Arrived);
+        Assert.Contains("event b2 played instead of the door", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_RetriesADoorThatClosedTheGameOnceInANewLaunch()
+    {
+        var doors = ExpectedDoors.Build(Catalog, ["tr04", "tr05"], []);
+        var first = new SimulatedGame(Catalog, "tr07", 0);
+        first.CrashDoors.Add("tr05/0");
+        var crashed = await new DoorSweeper(first, Catalog).RunAsync(doors.Where(d => d.Key == "tr05/0").Concat(doors.Where(d => d.Key == "tr04/0")).ToList());
+
+        var crash = crashed.Results[0];
+        Assert.True(crash.Crashed);
+        Assert.True(crash.LostTheGame);
+        Assert.False(crash.IsDone);
+        Assert.True(crashed.NeedsRestart);
+        Assert.Equal(2, crashed.Summary.Remaining);
+
+        var again = new SimulatedGame(Catalog, "tr07", 0);
+        again.CrashDoors.Add("tr05/0");
+        var retry = await new DoorSweeper(again, Catalog).RunAsync(doors.Where(d => !crashed.Results.Single(r => r.Key == d.Key).IsDone).OrderBy(d => d.Key == "tr05/0" ? 0 : 1).ToList());
+        var merged = crashed.Resume(retry);
+
+        var twice = merged.Results.Single(r => r.Key == "tr05/0");
+        Assert.True(twice.Crashed);
+        Assert.Equal(2, twice.Attempts);
+        Assert.True(twice.IsDone);
+        Assert.Contains("attempt 2 after a crash", twice.Detail);
+        Assert.Equal(["tr05/0 (2 attempts)"], merged.Summary.Crashes);
+        Assert.True(merged.NeedsRestart);
+        Assert.True(merged.HasFailures);
+
+        var last = await new DoorSweeper(new SimulatedGame(Catalog, "tr07", 0), Catalog).RunAsync(doors.Where(d => !merged.Results.Single(r => r.Key == d.Key).IsDone).ToList());
+        var final = merged.Resume(last);
+        Assert.Equal(DoorOutcome.Pass, final.Results.Single(r => r.Key == "tr04/0").Outcome);
+        Assert.False(final.NeedsRestart);
+        Assert.Equal(0, final.Summary.Remaining);
+    }
+
+    [Fact]
+    public async Task Sweep_ChecksTheArrivalPositionOnTheFirstFrameOfTheNewRoom()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.MoveAfterArrival["tr05/0"] = new Vector3(600, 0, 0);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05"], []));
+
+        var result = Assert.Single(report.Results);
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Detail}");
+        Assert.True(result.ArrivalError < 1f);
+    }
+
+    [Fact]
     public async Task Sweep_KeepsGoingAfterALockedDoorMessage()
     {
         var game = new SimulatedGame(Catalog, "tr02", 0);
@@ -364,6 +426,8 @@ public class DoorSweepTests
 
         Assert.Equal(DoorOutcome.Softlock, report.Results[0].Outcome);
         Assert.True(report.Summary.Aborted);
+        Assert.False(report.Results[0].IsDone);
+        Assert.True(report.NeedsRestart);
         Assert.All(report.Results.Skip(1), r => Assert.Equal("not run: sweep aborted", r.Detail));
     }
 

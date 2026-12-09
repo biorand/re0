@@ -73,8 +73,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     var previous = options.Resume is { } resumePath && File.Exists(resumePath) ? DoorSweepReport.Load(resumePath) : null;
                     if (previous is not null)
                     {
-                        var done = previous.Results.Where(r => !r.NotRun).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        doors = doors.Where(d => !done.Contains(d.Key)).ToList();
+                        var done = previous.Results.Where(r => r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        var retry = previous.Results.Where(r => r.LostTheGame && !r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        doors = doors.Where(d => !done.Contains(d.Key)).OrderBy(d => retry.Contains(d.Key) ? 0 : 1).ToList();
                         output.WriteLine($"resuming: {done.Count} doors done in {previous.Summary.Launches} launches");
                     }
                     output.WriteLine($"door sweep: {doors.Count} doors in {rooms.Count} rooms");
@@ -96,7 +97,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     output.WriteLine($"report: {Path.Combine(outDir, "door-sweep.md")}");
                     if (report.NeedsRestart)
                     {
-                        output.WriteLine($"{s.NotRun} doors not run: restart the game and run again with --resume");
+                        output.WriteLine($"{s.Remaining} doors left: restart the game and run again with --resume");
                         return ExitRestart;
                     }
                     return report.HasFailures ? ExitFailures : ExitOk;

@@ -24,6 +24,15 @@ internal sealed class SimulatedGame : IBotGame
     private bool _frozen;
     public HashSet<string> NoControlEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> LoseControlAfter { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> EventDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> CrashDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, Vector3> MoveAfterArrival { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private Vector3? _moveOnArrival;
+    private Vector3? _scriptedMove;
+    private bool _crashed;
+    public const int EventRoomId = 0xB2;
+    public const int EventFrames = 400;
+    private int _eventFrames;
     private bool _lostControl;
     private bool _loseControlOnArrival;
     public int TurnWindUpFrames { get; set; } = 10;
@@ -69,7 +78,7 @@ internal sealed class SimulatedGame : IBotGame
             Version = 1,
             FrameNumber = _frame,
             GameArea = BotGameArea.Game,
-            RoomId = _room.RoomId,
+            RoomId = _eventFrames > 0 ? EventRoomId : _room.RoomId,
             LoadedRoomId = _room.RoomId,
             EntryIndex = _entry,
             ControlledChar = 0,
@@ -77,9 +86,11 @@ internal sealed class SimulatedGame : IBotGame
         s.SetSceneCode(_room.Id);
         bool transitioning = _transitionFrames > 0 || _softlocked;
         s.SnapshotFlags = BotSnapshotFlags.Valid | BotSnapshotFlags.InGameArea |
-            (transitioning ? BotSnapshotFlags.RoomLoading : BotSnapshotFlags.RoomPlayable) |
+            (transitioning ? BotSnapshotFlags.RoomLoading : _eventFrames > 0 ? 0 : BotSnapshotFlags.RoomPlayable) |
             (Invincible ? BotSnapshotFlags.Invincible : 0);
         s.Ui.DoorActive = (byte)(transitioning ? 1 : 0);
+        s.Ui.EventActive = (byte)(_eventFrames > 0 ? 1 : 0);
+        s.Ui.EventSkippable = s.Ui.EventActive;
         s.Ui.MessageVisible = 1;
         s.Ui.RequestChoice = 1;
         s.Ui.MessagePhase = 7;
@@ -115,7 +126,15 @@ internal sealed class SimulatedGame : IBotGame
                 _loseControlOnArrival = false;
                 Place(a.Room, a.Entry);
                 _arrival = null;
+                _scriptedMove = _moveOnArrival;
+                _moveOnArrival = null;
             }
+            return;
+        }
+        if (_scriptedMove is { } move)
+        {
+            _local += move;
+            _scriptedMove = null;
             return;
         }
         if (_pendingWarp is { } w)
@@ -134,6 +153,12 @@ internal sealed class SimulatedGame : IBotGame
         bool interactPressed = interactDown && !_interactWasDown;
         _interactWasDown = interactDown;
 
+        if (_eventFrames > 0)
+        {
+            bool skip = _ttl > 0 && (_held & BotKeys.Cancel) != 0;
+            _eventFrames = skip ? 0 : _eventFrames - 1;
+            return;
+        }
         if (_frozen)
             return;
         if (_message)
@@ -220,6 +245,16 @@ internal sealed class SimulatedGame : IBotGame
             _choiceDoor = _choice ? key : null;
             return;
         }
+        if (CrashDoors.Contains(key))
+        {
+            _crashed = true;
+            return;
+        }
+        if (EventDoors.Remove(key))
+        {
+            _eventFrames = EventFrames;
+            return;
+        }
         if (SoftlockDoors.Contains(key))
         {
             _softlocked = true;
@@ -229,6 +264,7 @@ internal sealed class SimulatedGame : IBotGame
         _arrival = (_catalog.Get(target)!, entry);
         _transitionFrames = DoorFrames;
         _loseControlOnArrival = LoseControlAfter.Contains(key);
+        _moveOnArrival = MoveAfterArrival.TryGetValue(key, out var offset) ? offset : null;
     }
 
     private void Move(Vector2 direction, float speed)
@@ -316,7 +352,7 @@ internal sealed class SimulatedGame : IBotGame
     public Task<BotSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult(Snapshot());
 
     public Task<BotSnapshot?> WaitFrameAsync(uint afterFrame, uint timeoutMs, CancellationToken cancellationToken = default) =>
-        Task.FromResult(WaitFrame(afterFrame));
+        _crashed ? throw new IOException("Bot pipe closed before the full message was received.") : Task.FromResult(WaitFrame(afterFrame));
 
     public Task PressAsync(BotKeys keys, int frames, CancellationToken cancellationToken = default)
     {
