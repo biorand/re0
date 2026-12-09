@@ -5,7 +5,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
-    <!-- Multi-seed RouteFinder tests allocate heavily across parallel workers; Server GC (with .NET 10 DATAS) avoids single-heap Workstation GC stop-the-world pauses while keeping RSS bounded. -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
@@ -25,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\BioRand.RE0\BioRand.RE0.csproj" />
     <ProjectReference Include="..\..\src\biorand-re0\biorand-re0.csproj" />
+    <ProjectReference Include="..\..\tools\bot\Bot\BioRand.RE0.Bot.csproj" />
     <ProjectReference Include="..\..\tools\bot\Channel\BioRand.RE0.BotChannel.csproj" />
     <ProjectReference Include="..\..\tools\rooms\BioRand.RE0.Rooms.csproj" />
   </ItemGroup>

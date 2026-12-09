@@ -1,0 +1,72 @@
+using System.Text.Json.Serialization;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Bot;
+
+[JsonConverter(typeof(JsonStringEnumConverter<DoorOutcome>))]
+public enum DoorOutcome
+{
+    Pass,
+    WrongTarget,
+    WrongEntry,
+    Softlock,
+    NoTransition,
+    Ambiguous,
+    Unreachable,
+    Skipped,
+    Error,
+}
+
+public sealed class DoorSweepResult
+{
+    public string Room { get; init; } = "";
+    public string? Scene { get; set; }
+    public int Door { get; init; }
+    public string Binding { get; set; } = "";
+    public string Expected { get; init; } = "";
+    public string Vanilla { get; init; } = "";
+    public bool Randomized { get; init; }
+    public bool HasRequirements { get; init; }
+    public DoorOutcome Outcome { get; set; }
+    public string? Arrived { get; set; }
+    public int? FromEntry { get; set; }
+    public float? SpawnError { get; set; }
+    public float? ArrivalError { get; set; }
+    public bool Teleported { get; set; }
+    public int Recoveries { get; set; }
+    public int Frames { get; set; }
+    public string Detail { get; set; } = "";
+
+    [JsonIgnore]
+    public string Key => $"{Room}/{Door}";
+
+    [JsonIgnore]
+    public bool IsFailure => Outcome is DoorOutcome.WrongTarget or DoorOutcome.WrongEntry or DoorOutcome.Softlock or DoorOutcome.Error
+        || (Outcome == DoorOutcome.NoTransition && !HasRequirements && Expected != "sealed");
+
+    [JsonIgnore]
+    public bool IsWarning => !IsFailure && Outcome is DoorOutcome.NoTransition or DoorOutcome.Unreachable or DoorOutcome.Ambiguous;
+}
+
+public sealed class DoorSweepSummary
+{
+    public int Doors { get; init; }
+    public int Pass { get; init; }
+    public int Failures { get; init; }
+    public int Warnings { get; init; }
+    public int Skipped { get; init; }
+    public Dictionary<string, int> ByOutcome { get; init; } = [];
+    public bool Aborted { get; init; }
+    public string? AbortReason { get; init; }
+
+    public static DoorSweepSummary From(IReadOnlyCollection<DoorSweepResult> results, string? abortReason) => new()
+    {
+        Doors = results.Count,
+        Pass = results.Count(r => r.Outcome == DoorOutcome.Pass),
+        Failures = results.Count(r => r.IsFailure),
+        Warnings = results.Count(r => r.IsWarning),
+        Skipped = results.Count(r => r.Outcome == DoorOutcome.Skipped),
+        ByOutcome = results.GroupBy(r => r.Outcome.ToString()).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),
+        Aborted = abortReason is not null,
+        AbortReason = abortReason,
+    };
+}

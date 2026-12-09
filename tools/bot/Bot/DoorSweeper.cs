@@ -1,0 +1,675 @@
+using System.Numerics;
+using IntelOrca.Biohazard.BioRand.RE0.BotChannel;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Bot;
+
+public sealed class DoorSweepOptions
+{
+    public uint WaitTimeoutMs { get; init; } = 5000;
+    public int PlayableTimeoutFrames { get; init; } = 900;
+    public int NavigateFrameBudget { get; init; } = 2400;
+    public int InteractWaitFrames { get; init; } = 90;
+    public int TransitionTimeoutFrames { get; init; } = 1800;
+    public int StableFrames { get; init; } = 5;
+    public float WaypointRadius { get; init; } = 14f;
+    public float SpawnTolerance { get; init; } = 60f;
+    public float ArrivalTolerance { get; init; } = 80f;
+    public bool TeleportFallback { get; init; } = true;
+    public int MaxRecoveries { get; init; } = 3;
+    public bool CheckControls { get; init; } = true;
+    public bool GiveDoorItems { get; init; } = true;
+    public Action<string>? Log { get; init; }
+}
+
+public sealed class SweepAbortedException(string message) : Exception(message);
+
+public sealed class DoorSweeper
+{
+    private const int StuckWindowFrames = 60;
+    private const float StuckDistance = 6f;
+
+    private readonly IBotGame _game;
+    private readonly RoomCatalog _catalog;
+    private readonly DoorSweepOptions _options;
+    private BotSnapshot _last;
+    private bool _controlsChecked;
+    private IReadOnlyList<ExpectedDoor> _doors = [];
+
+    public DoorSweeper(IBotGame game, RoomCatalog catalog, DoorSweepOptions? options = null)
+    {
+        _game = game;
+        _catalog = catalog;
+        _options = options ?? new DoorSweepOptions();
+    }
+
+    public async Task<DoorSweepReport> RunAsync(IReadOnlyList<ExpectedDoor> doors, CancellationToken cancellationToken = default)
+    {
+        _doors = doors;
+        var results = new List<DoorSweepResult>();
+        string? abortReason = null;
+        try
+        {
+            _last = await _game.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            await TrySetInvincibleAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsChannelFailure(ex))
+        {
+            abortReason = $"bot channel failed before the sweep: {ex.Message}";
+        }
+
+        foreach (var door in doors)
+        {
+            if (abortReason is not null)
+            {
+                var notRun = NewResult(door);
+                notRun.Outcome = DoorOutcome.Skipped;
+                notRun.Detail = "not run: sweep aborted";
+                results.Add(notRun);
+                continue;
+            }
+            DoorSweepResult result;
+            try
+            {
+                result = await SweepDoorAsync(door, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SweepAbortedException ex)
+            {
+                result = NewResult(door);
+                result.Outcome = DoorOutcome.Error;
+                result.Detail = ex.Message;
+                abortReason = ex.Message;
+            }
+            catch (Exception ex) when (IsChannelFailure(ex))
+            {
+                result = NewResult(door);
+                result.Outcome = DoorOutcome.Error;
+                result.Detail = $"bot channel failed: {ex.Message}";
+                abortReason = $"bot channel failed at {door.Key} (did the game exit?)";
+            }
+            results.Add(result);
+            Log($"{result.Key} -> {result.Outcome} {result.Arrived} {result.Detail}");
+
+            if (abortReason is null && result.Outcome == DoorOutcome.Softlock)
+            {
+                try
+                {
+                    if (await WaitPlayableAsync(_ => true, _options.PlayableTimeoutFrames, cancellationToken).ConfigureAwait(false) is null)
+                        abortReason = $"the game stayed unplayable after {result.Key}";
+                }
+                catch (Exception ex) when (IsChannelFailure(ex))
+                {
+                    abortReason = $"bot channel failed after {result.Key}: {ex.Message}";
+                }
+            }
+        }
+
+        try
+        {
+            await _game.ReleaseAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsChannelFailure(ex))
+        {
+        }
+        return new DoorSweepReport(results, abortReason);
+    }
+
+    private async Task<DoorSweepResult> SweepDoorAsync(ExpectedDoor expected, CancellationToken ct)
+    {
+        var result = NewResult(expected);
+        uint startFrame = _last.FrameNumber;
+        try
+        {
+            await SweepDoorCoreAsync(expected, result, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            result.Frames = (int)(_last.FrameNumber - startFrame);
+        }
+        return result;
+    }
+
+    private async Task SweepDoorCoreAsync(ExpectedDoor expected, DoorSweepResult result, CancellationToken ct)
+    {
+        var room = expected.Room;
+        var plan = DoorPlanner.Plan(room, expected.Door);
+        result.Binding = plan.Binding?.CondName ?? "";
+        if (!plan.IsPlayable)
+        {
+            result.Outcome = DoorOutcome.Skipped;
+            result.Detail = plan.Problem ?? "no plan";
+            return;
+        }
+        if (!CanControlCharacter(expected.Door.Character))
+        {
+            result.Outcome = DoorOutcome.Skipped;
+            result.Detail = $"door is for character '{expected.Door.Character}'";
+            return;
+        }
+
+        var route = plan.Routes.FirstOrDefault();
+        var entry = route?.Entry ?? room.Entries.FirstOrDefault(e => e.IsUsable) ?? room.Entries.FirstOrDefault();
+        int entryIndex = entry?.Index ?? 0;
+        result.FromEntry = entryIndex;
+
+        var arrived = await WarpAsync(room, entryIndex, ct).ConfigureAwait(false);
+        if (arrived is null)
+        {
+            result.Outcome = DoorOutcome.Error;
+            result.Detail = $"warp to {room.Id}:{entryIndex} did not become playable";
+            return;
+        }
+
+        var scene = SceneMap(arrived.Value, room);
+        result.Scene = scene.Id;
+        if (!ReferenceEquals(scene, room))
+        {
+            var door = scene.Doors.FirstOrDefault(d => d.DoorId == expected.Door.DoorId) ?? expected.Door;
+            plan = DoorPlanner.Plan(scene, door);
+            if (!plan.IsPlayable)
+            {
+                result.Outcome = DoorOutcome.Skipped;
+                result.Detail = $"variant {scene.Id}: {plan.Problem}";
+                return;
+            }
+        }
+
+        var grid = new WalkGrid(scene.Floor);
+        if (scene.GetEntry(entryIndex) is { Pos: not null } spawnEntry)
+        {
+            var local = scene.ToLocal(arrived.Value.ControlledUnit().StagePosition());
+            result.SpawnError = Round(DistanceXZ(local, spawnEntry.Position));
+            if (result.SpawnError > _options.SpawnTolerance)
+                Log($"{expected.Key}: spawn {local} is {result.SpawnError} from entry {entryIndex} {spawnEntry.Position}");
+        }
+
+        if (_options.CheckControls && !_controlsChecked)
+        {
+            await CheckControlsAsync(ct).ConfigureAwait(false);
+            _controlsChecked = true;
+        }
+
+        bool gaveItems = await GiveDoorItemsAsync(plan.Door, result, ct).ConfigureAwait(false);
+
+        var nav = await NavigateAsync(plan, grid, scene, result, ct).ConfigureAwait(false);
+        if (nav == NavResult.Failed)
+        {
+            if (!_options.TeleportFallback)
+            {
+                result.Outcome = DoorOutcome.Unreachable;
+                result.Detail = "steering did not reach the door";
+                return;
+            }
+            await TeleportToGoalAsync(plan, grid, scene, ct).ConfigureAwait(false);
+            result.Teleported = true;
+        }
+
+        bool started = nav == NavResult.Transitioned || await InteractAsync(plan, scene, result, gaveItems, ct).ConfigureAwait(false);
+        if (!started)
+        {
+            if (expected.Sealed)
+            {
+                result.Outcome = DoorOutcome.Pass;
+                result.Detail = AppendDetail(result.Detail, "sealed: no transition");
+            }
+            else if (plan.IsZoneOutOfReach)
+            {
+                result.Outcome = DoorOutcome.Unreachable;
+                result.Detail = AppendDetail(result.Detail, $"no transition; the door zone is {plan.ApproachGap:0} units from the nearest walkable cell");
+            }
+            else
+            {
+                result.Outcome = DoorOutcome.NoTransition;
+                result.Detail = AppendDetail(result.Detail, expected.Door.HasRequirements
+                    ? "no transition (door has key/item/flag requirements)"
+                    : "no transition");
+            }
+            await DismissMessagesAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        var landed = await WaitPlayableAsync(_ => true, _options.TransitionTimeoutFrames, ct).ConfigureAwait(false);
+        if (landed is null)
+        {
+            result.Outcome = DoorOutcome.Softlock;
+            result.Detail = AppendDetail(result.Detail, $"not playable {_options.TransitionTimeoutFrames} frames after the door");
+            result.Arrived = $"{_last.GetSceneCode()}:{_last.EntryIndex}";
+            return;
+        }
+        Verify(expected, landed.Value, result);
+    }
+
+    private void Verify(ExpectedDoor expected, BotSnapshot landed, DoorSweepResult result)
+    {
+        string sceneCode = landed.GetSceneCode();
+        result.Arrived = $"{sceneCode}:{landed.EntryIndex}";
+        if (expected.Sealed)
+        {
+            result.Outcome = DoorOutcome.WrongTarget;
+            result.Detail = AppendDetail(result.Detail, "sealed door led somewhere");
+            return;
+        }
+        var arrivedScene = _catalog.Get(sceneCode);
+        string arrivedCanonical = arrivedScene?.CanonicalId ?? sceneCode;
+        bool roomOk = string.Equals(arrivedCanonical, expected.Target, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sceneCode, expected.Target, StringComparison.OrdinalIgnoreCase)
+            || (expected.TargetRoomId is int id && landed.RoomId == id);
+        if (!roomOk && SharedTriggerSibling(expected, arrivedCanonical, landed.EntryIndex) is { } sibling)
+        {
+            result.Outcome = DoorOutcome.Ambiguous;
+            result.Detail = AppendDetail(result.Detail, $"trigger zone shared with door {sibling.DoorId}, which leads to {result.Arrived}");
+            return;
+        }
+        if (!roomOk)
+        {
+            result.Outcome = DoorOutcome.WrongTarget;
+            result.Detail = AppendDetail(result.Detail, $"expected {expected.ExpectedText}, arrived {result.Arrived}");
+            return;
+        }
+        if (expected.TargetEntry is int entry && landed.EntryIndex != entry)
+        {
+            result.Outcome = DoorOutcome.WrongEntry;
+            result.Detail = AppendDetail(result.Detail, $"expected entry {entry}, arrived {result.Arrived}");
+            return;
+        }
+        if (arrivedScene?.GetEntry(landed.EntryIndex) is { Pos: not null } e)
+        {
+            var local = arrivedScene.ToLocal(landed.ControlledUnit().StagePosition());
+            result.ArrivalError = Round(DistanceXZ(local, e.Position));
+            if (result.ArrivalError > _options.ArrivalTolerance)
+            {
+                result.Outcome = DoorOutcome.WrongEntry;
+                result.Detail = AppendDetail(result.Detail, $"arrived {result.ArrivalError} units from entry {landed.EntryIndex}");
+                return;
+            }
+        }
+        result.Outcome = DoorOutcome.Pass;
+    }
+
+    private RoomDoor? SharedTriggerSibling(ExpectedDoor expected, string arrivedRoom, int arrivedEntry)
+    {
+        var zones = expected.Door.Bindings.Select(b => (b.ZoneLayer, b.Zone)).ToHashSet();
+        foreach (var other in expected.Room.Doors.Where(d => d.DoorId != expected.Door.DoorId))
+        {
+            if (!other.Bindings.Any(b => zones.Contains((b.ZoneLayer, b.Zone))))
+                continue;
+            var planned = _doors.FirstOrDefault(d => d.Room == expected.Room && d.Door.DoorId == other.DoorId);
+            string? target = planned is null ? other.Target : planned.Target;
+            int? entry = planned is null ? other.TargetEntry : planned.TargetEntry;
+            if (string.Equals(target, arrivedRoom, StringComparison.OrdinalIgnoreCase) && entry == arrivedEntry)
+                return other;
+        }
+        return null;
+    }
+
+    private enum NavResult
+    {
+        Arrived,
+        Transitioned,
+        Failed,
+    }
+
+    private async Task<NavResult> NavigateAsync(DoorPlan plan, WalkGrid grid, RoomMap scene, DoorSweepResult result, CancellationToken ct)
+    {
+        int level = plan.Level;
+        int budget = _options.NavigateFrameBudget;
+        uint start = _last.FrameNumber;
+        int recoveries = 0;
+        IReadOnlyList<Vector2>? waypoints = null;
+        int index = 0;
+        var windowStart = LocalXZ(scene);
+        uint windowFrame = _last.FrameNumber;
+        bool forwardInWindow = false;
+        int turnSign = 1;
+
+        while (_last.FrameNumber - start < budget)
+        {
+            if (_last.IsTransitioning())
+                return NavResult.Transitioned;
+            if (!_last.IsPlayable())
+            {
+                int roomBefore = _last.RoomId;
+                if (await WaitPlayableAsync(_ => true, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false) is null)
+                    return NavResult.Transitioned;
+                if (_last.RoomId != roomBefore)
+                    return NavResult.Transitioned;
+                waypoints = null;
+                continue;
+            }
+
+            var position = LocalXZ(scene);
+            var cell = grid.CellOf(position);
+            if (plan.Goals.Contains(cell) && Vector2.Distance(position, grid.CenterOf(cell)) <= grid.CellSize * 0.6f)
+                return NavResult.Arrived;
+
+            if (waypoints is null)
+            {
+                var startCell = grid.NearestWalkable(level, position, DoorPlanner.EntrySnapDistance);
+                var path = startCell is Cell s ? PathPlanner.FindPath(grid, level, s, plan.Goals, plan.Avoid) : null;
+                if (path is null)
+                {
+                    result.Detail = AppendDetail(result.Detail, $"no path from ({position.X:0},{position.Y:0})");
+                    return NavResult.Failed;
+                }
+                waypoints = PathPlanner.Smooth(grid, level, position, path, plan.Avoid);
+                index = 0;
+            }
+
+            while (index < waypoints.Count - 1 && Vector2.Distance(position, waypoints[index]) <= _options.WaypointRadius)
+                index++;
+            var target = waypoints[index];
+            var command = TankSteering.Steer(position, _last.ControlledUnit().Yaw, target, index == waypoints.Count - 1 ? 6f : _options.WaypointRadius);
+            if (command.IsIdle)
+            {
+                if (index == waypoints.Count - 1)
+                    return NavResult.Arrived;
+                index++;
+                continue;
+            }
+            forwardInWindow |= (command.Keys & BotKeys.Forward) != 0;
+            await StepAsync(command.Keys, command.Frames, ct).ConfigureAwait(false);
+
+            if (_last.FrameNumber - windowFrame >= StuckWindowFrames)
+            {
+                var now = LocalXZ(scene);
+                if (forwardInWindow && Vector2.Distance(now, windowStart) < StuckDistance)
+                {
+                    recoveries++;
+                    result.Recoveries = recoveries;
+                    if (recoveries > _options.MaxRecoveries)
+                    {
+                        result.Detail = AppendDetail(result.Detail, $"stuck at ({now.X:0},{now.Y:0})");
+                        return NavResult.Failed;
+                    }
+                    await RecoverAsync(turnSign, ct).ConfigureAwait(false);
+                    turnSign = -turnSign;
+                    waypoints = null;
+                }
+                windowStart = LocalXZ(scene);
+                windowFrame = _last.FrameNumber;
+                forwardInWindow = false;
+            }
+        }
+        result.Detail = AppendDetail(result.Detail, $"navigation budget of {budget} frames used up");
+        return NavResult.Failed;
+    }
+
+    private async Task RecoverAsync(int turnSign, CancellationToken ct)
+    {
+        await StepAsync(BotKeys.Back, 15, ct).ConfigureAwait(false);
+        await StepAsync(turnSign > 0 ? BotKeys.TurnLeft : BotKeys.TurnRight, 30, ct).ConfigureAwait(false);
+        await StepAsync(BotKeys.Forward, 20, ct).ConfigureAwait(false);
+    }
+
+    private async Task TeleportToGoalAsync(DoorPlan plan, WalkGrid grid, RoomMap scene, CancellationToken ct)
+    {
+        var zoneCenter = new Vector2(plan.Zone!.Center[0], plan.Zone.Center[2]);
+        var goal = plan.Goals.OrderBy(c => plan.Zone.Bounds.DistanceXZ(grid.CenterOf(c))).ThenBy(c => c.Z).ThenBy(c => c.X).First();
+        var xz = grid.CenterOf(goal);
+        var local = new Vector3(xz.X, grid.LevelY(plan.Level), xz.Y);
+        float yaw = TankSteering.HeadingTo(xz, plan.Interaction == DoorInteraction.WalkIn ? zoneCenter : plan.Zone.Bounds.ClosestPointXZ(xz));
+        await _game.TeleportAsync(scene.ToStage(local), yaw, ct).ConfigureAwait(false);
+        await NextAsync(10, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> GiveDoorItemsAsync(RoomDoor door, DoorSweepResult result, CancellationToken ct)
+    {
+        var items = door.Keys.Concat(door.ItemsChecked).Distinct().ToList();
+        if (!_options.GiveDoorItems || items.Count == 0)
+            return false;
+        await _game.ClearBagAsync(ct).ConfigureAwait(false);
+        foreach (var item in items)
+            await _game.GiveItemAsync(item, 1, ct).ConfigureAwait(false);
+        await NextAsync(4, ct).ConfigureAwait(false);
+        result.Detail = AppendDetail(result.Detail, $"gave item {string.Join(", ", items)}");
+        return true;
+    }
+
+    private async Task<bool> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, bool answerYes, CancellationToken ct)
+    {
+        if (plan.Interaction == DoorInteraction.WalkIn)
+        {
+            var center = new Vector2(plan.Zone!.Center[0], plan.Zone.Center[2]);
+            uint start = _last.FrameNumber;
+            while (_last.FrameNumber - start < 300)
+            {
+                if (_last.IsTransitioning() || _last.RoomId != scene.RoomId && _last.RoomId >= 0)
+                    return true;
+                var command = TankSteering.Steer(LocalXZ(scene), _last.ControlledUnit().Yaw, center, 4f);
+                await StepAsync(command.IsIdle ? BotKeys.Forward : command.Keys, Math.Max(command.Frames, 4), ct).ConfigureAwait(false);
+            }
+            return await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false);
+        }
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var position = LocalXZ(scene);
+            var face = attempt == 1
+                ? new Vector2(plan.Zone!.Center[0], plan.Zone.Center[2])
+                : plan.FacePoint(position);
+            await FaceAsync(scene, face, ct).ConfigureAwait(false);
+            if (attempt < 2)
+                await StepAsync(BotKeys.Forward, attempt == 0 ? 12 : 20, ct).ConfigureAwait(false);
+            else
+                await StepAsync(BotKeys.Back, 6, ct).ConfigureAwait(false);
+            await FaceAsync(scene, face, ct).ConfigureAwait(false);
+            await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+            if (await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false))
+                return true;
+            if (answerYes && _last.Ui.RequestChoice != 0)
+            {
+                result.Detail = AppendDetail(result.Detail, "answered yes");
+                await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+                if (await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false))
+                    return true;
+            }
+            if (_last.Ui.MessageVisible != 0)
+            {
+                result.Detail = AppendDetail(result.Detail, $"message {_last.Ui.MessageGroup}/{_last.Ui.MessageId}");
+                await DismissMessagesAsync(ct).ConfigureAwait(false);
+                if (_last.IsTransitioning())
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private async Task FaceAsync(RoomMap scene, Vector2 point, CancellationToken ct)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            var position = LocalXZ(scene);
+            if (Vector2.Distance(position, point) < 1f)
+                return;
+            var command = TankSteering.Face(_last.ControlledUnit().Yaw, TankSteering.HeadingTo(position, point));
+            if (command.IsIdle)
+                return;
+            await StepAsync(command.Keys, command.Frames, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> WaitTransitionStartAsync(int frames, CancellationToken ct)
+    {
+        int startRoom = _last.RoomId;
+        uint start = _last.FrameNumber;
+        while (_last.FrameNumber - start < frames)
+        {
+            if (_last.IsTransitioning() || _last.RoomId != startRoom)
+                return true;
+            if (_last.Ui.MessageVisible != 0 && _last.Ui.RequestChoice != 0)
+                return false;
+            await NextAsync(1, ct).ConfigureAwait(false);
+        }
+        return _last.IsTransitioning() || _last.RoomId != startRoom;
+    }
+
+    private async Task DismissMessagesAsync(CancellationToken ct)
+    {
+        for (int i = 0; i < 6 && _last.Ui.MessageVisible != 0; i++)
+        {
+            await PressOnceAsync(_last.Ui.RequestChoice != 0 ? BotKeys.Cancel : BotKeys.Interact, ct).ConfigureAwait(false);
+            await NextAsync(20, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task CheckControlsAsync(CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var unit = _last.ControlledUnit();
+            var before = new Vector2(unit.PosX, unit.PosZ);
+            var forward = TankSteering.Forward(unit.Yaw);
+            await StepAsync(BotKeys.Forward, 20, ct).ConfigureAwait(false);
+            await NextAsync(6, ct).ConfigureAwait(false);
+            var after = new Vector2(_last.ControlledUnit().PosX, _last.ControlledUnit().PosZ);
+            var moved = after - before;
+            if (moved.Length() >= 4f)
+            {
+                float dot = Vector2.Dot(Vector2.Normalize(moved), forward);
+                if (dot < 0.8f)
+                {
+                    throw new SweepAbortedException(
+                        $"walking forward moved the character off its facing (dot {dot:0.00}): set Control Type to Original (tank controls)");
+                }
+                Log($"controls ok (moved {moved.Length():0.0} along the facing, dot {dot:0.00})");
+                return;
+            }
+            await StepAsync(BotKeys.TurnLeft, 80, ct).ConfigureAwait(false);
+        }
+        Log("controls check inconclusive: the character did not move");
+    }
+
+    private async Task<BotSnapshot?> WarpAsync(RoomMap room, int entry, CancellationToken ct)
+    {
+        await _game.ReleaseAsync(ct).ConfigureAwait(false);
+        await DismissMessagesAsync(ct).ConfigureAwait(false);
+        if (!_last.IsPlayable())
+        {
+            if (await WaitPlayableAsync(_ => true, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false) is null)
+                throw new SweepAbortedException($"cannot warp to {room.Id}:{entry}: the current room is not playable");
+        }
+        uint warpFrame = _last.FrameNumber;
+        await _game.WarpAsync(room.RoomId, entry, ct).ConfigureAwait(false);
+        bool left = false;
+        return await WaitPlayableAsync(s =>
+        {
+            left |= s.IsTransitioning() || !s.IsPlayable();
+            return left && s.FrameNumber > warpFrame && MatchesRoom(s, room);
+        }, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false);
+    }
+
+    private bool MatchesRoom(in BotSnapshot s, RoomMap room)
+    {
+        if (s.RoomId == room.RoomId)
+            return true;
+        var scene = _catalog.Get(s.GetSceneCode());
+        return scene is not null && string.Equals(scene.CanonicalId, room.CanonicalId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<BotSnapshot?> WaitPlayableAsync(Func<BotSnapshot, bool> match, int timeoutFrames, CancellationToken ct)
+    {
+        uint start = _last.FrameNumber;
+        int stable = 0;
+        uint lastNudge = start;
+        while (_last.FrameNumber - start < timeoutFrames)
+        {
+            var s = await NextAsync(1, ct).ConfigureAwait(false);
+            bool matched = match(s);
+            if (s.IsPlayable() && matched)
+            {
+                if (++stable >= _options.StableFrames)
+                    return s;
+                continue;
+            }
+            stable = 0;
+            if (s.FrameNumber - lastNudge >= 30)
+            {
+                if (s.Ui.EventActive != 0 && s.Ui.EventSkippable != 0)
+                {
+                    await PressOnceAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+                    lastNudge = _last.FrameNumber;
+                }
+                else if (s.Ui.MessageVisible != 0 && !s.IsTransitioning())
+                {
+                    await PressOnceAsync(s.Ui.RequestChoice != 0 ? BotKeys.Cancel : BotKeys.Interact, ct).ConfigureAwait(false);
+                    lastNudge = _last.FrameNumber;
+                }
+            }
+        }
+        return null;
+    }
+
+    private async Task PressOnceAsync(BotKeys keys, CancellationToken ct)
+    {
+        await _game.PressAsync(keys, 4, ct).ConfigureAwait(false);
+        await NextAsync(6, ct).ConfigureAwait(false);
+    }
+
+    private async Task<BotSnapshot> StepAsync(BotKeys keys, int frames, CancellationToken ct)
+    {
+        frames = Math.Max(frames, 1);
+        await _game.PressAsync(keys, frames + 2, ct).ConfigureAwait(false);
+        return await NextAsync(frames, ct).ConfigureAwait(false);
+    }
+
+    private async Task<BotSnapshot> NextAsync(int frames, CancellationToken ct)
+    {
+        uint after = _last.FrameNumber + (uint)Math.Max(frames, 1) - 1;
+        var s = await _game.WaitFrameAsync(after, _options.WaitTimeoutMs, ct).ConfigureAwait(false);
+        _last = s ?? throw new SweepAbortedException($"no game frame within {_options.WaitTimeoutMs} ms (game frozen or closed)");
+        return _last;
+    }
+
+    private async Task TrySetInvincibleAsync(CancellationToken ct)
+    {
+        try
+        {
+            await _game.SetInvincibleAsync(true, ct).ConfigureAwait(false);
+        }
+        catch (BotChannelException ex)
+        {
+            Log($"invincibility not set: {ex.Message}");
+        }
+    }
+
+    private bool CanControlCharacter(string character) => character switch
+    {
+        "rebecca" => _last.ControlledChar == 0,
+        "billy" => _last.ControlledChar == 1,
+        _ => true,
+    };
+
+    private RoomMap SceneMap(in BotSnapshot s, RoomMap fallback)
+    {
+        var code = s.GetSceneCode();
+        return _catalog.Get(code) is { } scene && string.Equals(scene.CanonicalId, fallback.CanonicalId, StringComparison.OrdinalIgnoreCase)
+            ? scene
+            : fallback;
+    }
+
+    private Vector2 LocalXZ(RoomMap scene)
+    {
+        var local = scene.ToLocal(_last.ControlledUnit().StagePosition());
+        return new Vector2(local.X, local.Z);
+    }
+
+    private static float DistanceXZ(Vector3 a, Vector3 b) => Vector2.Distance(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z));
+
+    private static float Round(float value) => MathF.Round(value, 1);
+
+    private static string AppendDetail(string detail, string text) => string.IsNullOrEmpty(detail) ? text : $"{detail}; {text}";
+
+    private static DoorSweepResult NewResult(ExpectedDoor door) => new()
+    {
+        Room = door.Room.Id,
+        Door = door.Door.DoorId,
+        Expected = door.ExpectedText,
+        Vanilla = $"{door.VanillaTarget}:{door.VanillaEntry}",
+        Randomized = door.Randomized,
+        HasRequirements = door.Door.HasRequirements,
+    };
+
+    private static bool IsChannelFailure(Exception ex) =>
+        ex is IOException or EndOfStreamException or ObjectDisposedException or TimeoutException or BotChannelException;
+
+    private void Log(string message) => _options.Log?.Invoke(message);
+}

@@ -1,0 +1,335 @@
+using System.Numerics;
+using IntelOrca.Biohazard.BioRand.RE0.Bot;
+using IntelOrca.Biohazard.BioRand.RE0.BotChannel;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests.Bot;
+
+internal sealed class SimulatedGame : IBotGame
+{
+    private const float ProbeDistance = DoorPlanner.PressReach;
+    private const int DoorFrames = 30;
+    private const int WarpFrames = 20;
+
+    private readonly RoomCatalog _catalog;
+    private readonly Dictionary<RoomMap, WalkGrid> _grids = [];
+    private RoomMap _room;
+    private Vector3 _local;
+    private float _yaw;
+    private int _entry;
+    private uint _frame = 100;
+    private BotKeys _held;
+    private int _ttl;
+    private bool _interactWasDown;
+    private int _transitionFrames;
+    private (RoomMap Room, int Entry)? _arrival;
+    private (int RoomId, int Entry)? _pendingWarp;
+    private bool _softlocked;
+    private bool _message;
+
+    public SimulatedGame(RoomCatalog catalog, string room, int entry)
+    {
+        _catalog = catalog;
+        _room = catalog.Get(room)!;
+        Place(_room, entry);
+    }
+
+    public Dictionary<string, (string Room, int Entry)> Redirects { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> SealedDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> SoftlockDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool CameraRelativeControls { get; set; }
+    public Dictionary<string, int> KeyDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<int> Bag { get; } = [];
+    private bool _choice;
+    private string? _choiceDoor;
+    public List<string> Triggered { get; } = [];
+    public List<(int RoomId, int Entry)> Warps { get; } = [];
+    public int Teleports { get; private set; }
+    public bool Invincible { get; private set; }
+    public RoomMap Room => _room;
+
+    public BotSnapshot Snapshot()
+    {
+        var s = new BotSnapshot
+        {
+            Version = 1,
+            FrameNumber = _frame,
+            GameArea = BotGameArea.Game,
+            RoomId = _room.RoomId,
+            LoadedRoomId = _room.RoomId,
+            EntryIndex = _entry,
+            ControlledChar = 0,
+        };
+        s.SetSceneCode(_room.Id);
+        bool transitioning = _transitionFrames > 0 || _softlocked;
+        s.SnapshotFlags = BotSnapshotFlags.Valid | BotSnapshotFlags.InGameArea |
+            (transitioning ? BotSnapshotFlags.RoomLoading : BotSnapshotFlags.RoomPlayable) |
+            (Invincible ? BotSnapshotFlags.Invincible : 0);
+        s.Ui.DoorActive = (byte)(transitioning ? 1 : 0);
+        s.Ui.MessageVisible = (byte)(_message ? 1 : 0);
+        s.Ui.RequestChoice = (byte)(_choice ? 1 : 0);
+        var stage = _room.ToStage(_local);
+        s.RebeccaUnit = new BotPlayerUnit
+        {
+            Present = 1,
+            Controlled = 1,
+            CharId = 0,
+            Hp = 150,
+            MaxHp = 150,
+            PosX = stage.X,
+            PosY = stage.Y,
+            PosZ = stage.Z,
+            Yaw = _yaw,
+            RoomId = _room.RoomId,
+        };
+        return s;
+    }
+
+    public void Tick()
+    {
+        _frame++;
+        if (_softlocked)
+            return;
+        if (_transitionFrames > 0)
+        {
+            if (--_transitionFrames == 0 && _arrival is { } a)
+            {
+                Place(a.Room, a.Entry);
+                _arrival = null;
+            }
+            return;
+        }
+        if (_pendingWarp is { } w)
+        {
+            _pendingWarp = null;
+            var target = _catalog.GetCanonical(w.RoomId)!;
+            _arrival = (target, w.Entry);
+            _transitionFrames = WarpFrames;
+            return;
+        }
+
+        var keys = _ttl > 0 ? _held : BotKeys.None;
+        if (_ttl > 0 && --_ttl == 0)
+            _held = BotKeys.None;
+        bool interactDown = (keys & BotKeys.Interact) != 0;
+        bool interactPressed = interactDown && !_interactWasDown;
+        _interactWasDown = interactDown;
+
+        if (_message)
+        {
+            bool accepted = interactPressed && _choice;
+            if (interactPressed || (keys & BotKeys.Cancel) != 0)
+            {
+                _message = false;
+                _choice = false;
+            }
+            if (accepted && _choiceDoor is { } unlocked)
+            {
+                KeyDoors.Remove(unlocked);
+                _choiceDoor = null;
+            }
+            return;
+        }
+
+        if ((keys & BotKeys.TurnLeft) != 0)
+            _yaw = TankSteering.WrapRad(_yaw + TankSteering.ToRad(TankSteering.TurnRateDegPerFrame));
+        if ((keys & BotKeys.TurnRight) != 0)
+            _yaw = TankSteering.WrapRad(_yaw - TankSteering.ToRad(TankSteering.TurnRateDegPerFrame));
+        if ((keys & BotKeys.Forward) != 0)
+            Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), TankSteering.WalkSpeedPerFrame);
+        if ((keys & BotKeys.Back) != 0)
+            Move(-TankSteering.Forward(_yaw), 1f);
+
+        var xz = new Vector2(_local.X, _local.Z);
+        var probe = xz + TankSteering.Forward(_yaw) * ProbeDistance;
+        RoomDoor? fired = null;
+        float best = float.MaxValue;
+        foreach (var door in _room.Doors)
+        {
+            foreach (var binding in door.Bindings)
+            {
+                var zone = _room.GetZone(binding.ZoneLayer, binding.Zone);
+                var interaction = DoorPlanner.InteractionOf(binding);
+                if (zone is null || interaction == DoorInteraction.Press && (_local.Y < zone.Bounds.Min[1] - 40 || _local.Y > zone.Bounds.Max[1] + 40))
+                    continue;
+                bool fire = interaction switch
+                {
+                    DoorInteraction.Press => interactPressed && SegmentHits(zone, xz, probe),
+                    DoorInteraction.WalkIn => Inside(zone, xz),
+                    _ => false,
+                };
+                float distance = zone.Bounds.DistanceXZ(xz);
+                if (fire && distance < best)
+                {
+                    best = distance;
+                    fired = door;
+                }
+            }
+        }
+        if (fired is not null)
+            Trigger(fired);
+    }
+
+    private static bool SegmentHits(RoomZone zone, Vector2 from, Vector2 to)
+    {
+        for (int i = 0; i <= 8; i++)
+        {
+            if (Inside(zone, Vector2.Lerp(from, to, i / 8f)))
+                return true;
+        }
+        return false;
+    }
+
+    private void Trigger(RoomDoor door)
+    {
+        string key = $"{_room.Id}/{door.DoorId}";
+        Triggered.Add(key);
+        if (SealedDoors.Contains(key))
+        {
+            _message = true;
+            return;
+        }
+        if (KeyDoors.TryGetValue(key, out var item))
+        {
+            _message = true;
+            _choice = Bag.Contains(item);
+            _choiceDoor = _choice ? key : null;
+            return;
+        }
+        if (SoftlockDoors.Contains(key))
+        {
+            _softlocked = true;
+            return;
+        }
+        var (target, entry) = Redirects.TryGetValue(key, out var r) ? r : (door.Target, door.TargetEntry);
+        _arrival = (_catalog.Get(target)!, entry);
+        _transitionFrames = DoorFrames;
+    }
+
+    private void Move(Vector2 direction, float speed)
+    {
+        var grid = Grid(_room);
+        int level = grid.NearestLevel(_local.Y);
+        var xz = new Vector2(_local.X, _local.Z);
+        bool freeFromHere = !grid.IsWalkable(level, grid.CellOf(xz));
+        var step = direction * speed;
+        foreach (var candidate in new[] { xz + step, xz + new Vector2(step.X, 0), xz + new Vector2(0, step.Y) })
+        {
+            if (freeFromHere || grid.IsWalkable(level, grid.CellOf(candidate)) || InWalkInZone(candidate))
+            {
+                _local = new Vector3(candidate.X, _local.Y, candidate.Y);
+                return;
+            }
+        }
+    }
+
+    private bool InWalkInZone(Vector2 p) =>
+        _room.Doors.SelectMany(d => d.Bindings)
+            .Where(b => DoorPlanner.InteractionOf(b) == DoorInteraction.WalkIn)
+            .Select(b => _room.GetZone(b.ZoneLayer, b.Zone))
+            .Any(z => z is not null && z.Bounds.DistanceXZ(p) <= 60);
+
+    private void Place(RoomMap room, int entry)
+    {
+        _room = room;
+        _entry = entry;
+        var e = room.GetEntry(entry);
+        _local = e?.Position ?? Vector3.Zero;
+        _yaw = TankSteering.ToRad(e?.HeadingDeg ?? 0);
+    }
+
+    private WalkGrid Grid(RoomMap room)
+    {
+        if (!_grids.TryGetValue(room, out var grid))
+            _grids[room] = grid = new WalkGrid(room.Floor);
+        return grid;
+    }
+
+    private static bool Inside(RoomZone zone, Vector2 p) =>
+        p.X >= zone.Bounds.Min[0] && p.X <= zone.Bounds.Max[0] && p.Y >= zone.Bounds.Min[2] && p.Y <= zone.Bounds.Max[2];
+
+    public void Press(BotKeys keys, int frames)
+    {
+        _held = keys;
+        _ttl = frames;
+    }
+
+    public void Release()
+    {
+        _held = BotKeys.None;
+        _ttl = 0;
+    }
+
+    public bool QueueWarp(int roomId, int entry)
+    {
+        Warps.Add((roomId, entry));
+        if (_catalog.GetCanonical(roomId) is null)
+            return false;
+        _pendingWarp = (roomId, entry);
+        return true;
+    }
+
+    public void Teleport(Vector3 stage, float yaw)
+    {
+        Teleports++;
+        _local = _room.ToLocal(stage);
+        _yaw = yaw;
+    }
+
+    public void SetInvincible(bool enabled) => Invincible = enabled;
+
+    public BotSnapshot? WaitFrame(uint afterFrame)
+    {
+        if (afterFrame > _frame + 100_000)
+            return null;
+        while (_frame <= afterFrame)
+            Tick();
+        return Snapshot();
+    }
+
+    public Task<BotSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult(Snapshot());
+
+    public Task<BotSnapshot?> WaitFrameAsync(uint afterFrame, uint timeoutMs, CancellationToken cancellationToken = default) =>
+        Task.FromResult(WaitFrame(afterFrame));
+
+    public Task PressAsync(BotKeys keys, int frames, CancellationToken cancellationToken = default)
+    {
+        Press(keys, frames);
+        return Task.CompletedTask;
+    }
+
+    public Task ReleaseAsync(CancellationToken cancellationToken = default)
+    {
+        Release();
+        return Task.CompletedTask;
+    }
+
+    public Task WarpAsync(int roomId, int entry, CancellationToken cancellationToken = default)
+    {
+        QueueWarp(roomId, entry);
+        return Task.CompletedTask;
+    }
+
+    public Task TeleportAsync(Vector3 stagePosition, float yawRad, CancellationToken cancellationToken = default)
+    {
+        Teleport(stagePosition, yawRad);
+        return Task.CompletedTask;
+    }
+
+    public Task ClearBagAsync(CancellationToken cancellationToken = default)
+    {
+        Bag.Clear();
+        return Task.CompletedTask;
+    }
+
+    public Task GiveItemAsync(int itemId, int count, CancellationToken cancellationToken = default)
+    {
+        Bag.Add(itemId);
+        return Task.CompletedTask;
+    }
+
+    public Task SetInvincibleAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        SetInvincible(enabled);
+        return Task.CompletedTask;
+    }
+}

@@ -1,0 +1,465 @@
+using System.IO.Pipes;
+using System.Numerics;
+using System.Text.Json;
+using IntelOrca.Biohazard.BioRand.RE0.Bot;
+using IntelOrca.Biohazard.BioRand.RE0.BotChannel;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests.Bot;
+
+public class DoorSweepTests
+{
+    private static readonly Lazy<RoomCatalog> s_catalog = new(() => RoomCatalog.LoadDirectory(RoomsDirectory()));
+
+    private static RoomCatalog Catalog => s_catalog.Value;
+
+    [Fact]
+    public void WalkGrid_DecodesTr05AndMapsCells()
+    {
+        var room = Catalog.Get("tr05")!;
+        var grid = new WalkGrid(room.Floor);
+
+        Assert.Equal(2, grid.LevelCount);
+        Assert.Equal(21, grid.WalkableCount(0));
+        Assert.Equal(5, grid.WalkableCount(1));
+        var cell = grid.CellOf(new Vector2(71, 188));
+        Assert.Equal(new Cell(2, 7), cell);
+        Assert.Equal(new Vector2(62.5f, 187.5f), grid.CenterOf(cell));
+        Assert.True(grid.IsWalkable(0, cell));
+        Assert.False(grid.IsWalkable(0, new Cell(-1, 0)));
+    }
+
+    [Fact]
+    public void WalkGrid_NearestLevelPrefersTheClosestFloorAmongOverlappingLevels()
+    {
+        var grid = new WalkGrid(Catalog.Get("tr0c")!.Floor);
+        Assert.Equal(0, grid.LevelY(grid.NearestLevel(-0.231f)));
+        Assert.Equal(-125, grid.LevelY(grid.NearestLevel(-125)));
+    }
+
+    [Theory]
+    [InlineData(0, 10, 0)]
+    [InlineData(10, 0, 90)]
+    [InlineData(0, -10, 180)]
+    [InlineData(-10, 0, -90)]
+    public void TankSteering_HeadingIsZeroAlongPlusZAndPositiveTowardPlusX(float dx, float dz, float expectedDeg)
+    {
+        float heading = TankSteering.ToDeg(TankSteering.HeadingTo(Vector2.Zero, new Vector2(dx, dz)));
+        Assert.Equal(expectedDeg, MathF.Abs(expectedDeg) == 180 ? MathF.Abs(heading) : heading, 3);
+        var forward = TankSteering.Forward(TankSteering.ToRad(expectedDeg));
+        Assert.Equal(dx / 10, forward.X, 3);
+        Assert.Equal(dz / 10, forward.Y, 3);
+    }
+
+    [Fact]
+    public void TankSteering_TurnsLeftToRaiseYawAndWalksWhenAligned()
+    {
+        var turnLeft = TankSteering.Steer(Vector2.Zero, 0, new Vector2(100, 0), 10);
+        Assert.Equal(BotKeys.TurnLeft, turnLeft.Keys);
+        Assert.Equal(12, turnLeft.Frames);
+
+        var turnRight = TankSteering.Steer(Vector2.Zero, 0, new Vector2(-100, 0), 10);
+        Assert.Equal(BotKeys.TurnRight, turnRight.Keys);
+
+        var curve = TankSteering.Steer(Vector2.Zero, 0, new Vector2(30, 100), 10);
+        Assert.Equal(BotKeys.Forward | BotKeys.TurnLeft, curve.Keys);
+
+        var walk = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 100), 10);
+        Assert.Equal(BotKeys.Forward, walk.Keys);
+        Assert.Equal(8, walk.Frames);
+
+        Assert.True(TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 5), 10).IsIdle);
+        Assert.True(TankSteering.Face(TankSteering.ToRad(179), TankSteering.ToRad(-179)).IsIdle);
+        Assert.Equal(BotKeys.TurnRight, TankSteering.Face(TankSteering.ToRad(-170), TankSteering.ToRad(170)).Keys);
+    }
+
+    [Fact]
+    public void PathPlanner_GoesAroundWallsWithoutCuttingCorners()
+    {
+        var grid = SyntheticGrid(
+            "......",
+            ".####.",
+            ".#....",
+            ".#.##.",
+            "......");
+        var start = new Cell(2, 2);
+        var goal = new Cell(2, 0);
+        var path = PathPlanner.FindPath(grid, 0, start, new HashSet<Cell> { goal });
+
+        Assert.NotNull(path);
+        Assert.Equal(start, path![0]);
+        Assert.Equal(goal, path[^1]);
+        for (int i = 1; i < path.Count; i++)
+        {
+            var a = path[i - 1];
+            var b = path[i];
+            Assert.True(grid.IsWalkable(0, b));
+            if (a.X != b.X && a.Z != b.Z)
+            {
+                Assert.True(grid.IsWalkable(0, new Cell(b.X, a.Z)));
+                Assert.True(grid.IsWalkable(0, new Cell(a.X, b.Z)));
+            }
+        }
+
+        var waypoints = PathPlanner.Smooth(grid, 0, grid.CenterOf(start), path);
+        Assert.True(waypoints.Count < path.Count);
+        var previous = grid.CenterOf(start);
+        foreach (var w in waypoints)
+        {
+            Assert.True(grid.HasLineOfSight(0, previous, w));
+            previous = w;
+        }
+        Assert.Null(PathPlanner.FindPath(grid, 0, start, new HashSet<Cell> { new(1, 1) }));
+    }
+
+    [Fact]
+    public void DoorPlanner_Tr05DoorIsPressedFromEntry0()
+    {
+        var room = Catalog.Get("tr05")!;
+        var plan = DoorPlanner.Plan(room, room.Doors.Single());
+
+        Assert.True(plan.IsPlayable);
+        Assert.Equal(DoorInteraction.Press, plan.Interaction);
+        Assert.Equal(0, plan.Level);
+        Assert.NotEmpty(plan.Goals);
+        Assert.Equal(0, plan.Routes[0].Entry.Index);
+        var grid = new WalkGrid(room.Floor);
+        Assert.All(plan.Goals, g => Assert.True(plan.Zone!.Bounds.DistanceXZ(grid.CenterOf(g)) <= DoorPlanner.PressReach));
+    }
+
+    [Fact]
+    public void DoorPlanner_SkipsDoorsBotV0CannotOpen()
+    {
+        var room = Catalog.Get("ch01")!;
+        var plan = DoorPlanner.Plan(room, room.Doors.Single(d => d.DoorId == 2));
+        Assert.False(plan.IsPlayable);
+        Assert.Contains("DirectUseItem", plan.Problem);
+    }
+
+    [Fact]
+    public void DoorPlanner_PlansNearlyEveryCanonicalDoor()
+    {
+        var plans = Catalog.CanonicalRooms.SelectMany(r => r.Doors.Select(d => DoorPlanner.Plan(r, d))).ToList();
+        Assert.Equal(245, plans.Count);
+        Assert.True(plans.Count(p => p.IsPlayable) >= 235, $"{plans.Count(p => p.IsPlayable)} plannable doors");
+        Assert.True(plans.Count(p => p.IsPlayable && p.Routes.Count > 0) >= 233);
+    }
+
+    [Fact]
+    public void ExpectedDoors_OverlaySpoilerChanges()
+    {
+        var spoiler = """
+            {"doors":[
+              {"room":"tr05","door":0,"oldTarget":"tr02","oldTargetEntry":4,"newTarget":"tr07","newTargetEntry":1,"sealed":false},
+              {"room":"tr07","door":1,"oldTarget":"tr08","oldTargetEntry":0,"newTarget":null,"newTargetEntry":null,"sealed":true}
+            ],"rooms":["tr05","tr07"]}
+            """;
+        var changes = ExpectedDoors.ReadSpoilerDoors(spoiler);
+        var doors = ExpectedDoors.Build(Catalog, ["tr05", "tr07"], changes);
+
+        var tr05 = doors.Single(d => d.Key == "tr05/0");
+        Assert.True(tr05.Randomized);
+        Assert.Equal("tr07:1", tr05.ExpectedText);
+        Assert.Equal(7, tr05.TargetRoomId);
+        var sealedDoor = doors.Single(d => d.Key == "tr07/1");
+        Assert.True(sealedDoor.Sealed);
+        Assert.Equal("sealed", sealedDoor.ExpectedText);
+        Assert.All(doors.Where(d => d.Key is not ("tr05/0" or "tr07/1")), d => Assert.False(d.Randomized));
+        Assert.Equal(["tr05", "tr07"], ExpectedDoors.ReadSpoilerRooms(spoiler));
+    }
+
+    [Fact]
+    public async Task Sweep_PassesVanillaDoorsInTrainRooms()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        var doors = ExpectedDoors.Build(Catalog, ["tr05", "tr07", "tr0c"], []).Where(d => d.Key != "tr0c/3").ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        Assert.False(report.HasFailures, report.ToMarkdown());
+        Assert.All(report.Results, r => Assert.Equal(DoorOutcome.Pass, r.Outcome));
+        Assert.True(game.Invincible);
+        Assert.Contains((5, 0), game.Warps);
+        var tr05 = report.Results.Single(r => r.Key == "tr05/0");
+        Assert.Equal("tr02:4", tr05.Arrived);
+        Assert.Equal(0f, tr05.SpawnError);
+        Assert.False(tr05.Teleported);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsRedirectedDoorAsWrongTarget()
+    {
+        var game = new SimulatedGame(Catalog, "tr05", 0);
+        game.Redirects["tr05/0"] = ("tr03", 0);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05"], []));
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DoorOutcome.WrongTarget, result.Outcome);
+        Assert.Equal("tr03:0", result.Arrived);
+        Assert.True(result.IsFailure);
+        Assert.True(report.HasFailures);
+        Assert.Contains("`tr05/0` expected tr02:4: **WrongTarget** (arrived tr03:0)", report.ToMarkdown());
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsWrongEntry()
+    {
+        var game = new SimulatedGame(Catalog, "tr05", 0);
+        game.Redirects["tr05/0"] = ("tr02", 0);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05"], []));
+        Assert.Equal(DoorOutcome.WrongEntry, Assert.Single(report.Results).Outcome);
+    }
+
+    [Fact]
+    public async Task Sweep_FollowsSpoilerTargetsAndSealedDoors()
+    {
+        var spoiler = """
+            {"doors":[
+              {"room":"tr05","door":0,"newTarget":"tr07","newTargetEntry":1,"sealed":false},
+              {"room":"tr07","door":1,"newTarget":null,"newTargetEntry":null,"sealed":true}
+            ]}
+            """;
+        var game = new SimulatedGame(Catalog, "tr05", 0);
+        game.Redirects["tr05/0"] = ("tr07", 1);
+        game.SealedDoors.Add("tr07/1");
+        var doors = ExpectedDoors.Build(Catalog, ["tr05", "tr07"], ExpectedDoors.ReadSpoilerDoors(spoiler))
+            .Where(d => d.Key is "tr05/0" or "tr07/1")
+            .ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        Assert.All(report.Results, r => Assert.Equal(DoorOutcome.Pass, r.Outcome));
+        Assert.Equal("tr07:1", report.Results[0].Arrived);
+        Assert.Contains("sealed: no transition", report.Results[1].Detail);
+        Assert.Contains("tr07/1", game.Triggered);
+    }
+
+    [Fact]
+    public async Task Sweep_GivesTheDoorKeyAndAnswersTheUsePrompt()
+    {
+        var room = Catalog.Get("ch04")!;
+        var keyDoor = room.Doors.First(d => d.Keys.Count > 0);
+        var game = new SimulatedGame(Catalog, "ch04", 0);
+        game.KeyDoors[$"ch04/{keyDoor.DoorId}"] = keyDoor.Keys[0];
+        var doors = ExpectedDoors.Build(Catalog, ["ch04"], []).Where(d => d.Door.DoorId == keyDoor.DoorId).ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DoorOutcome.Pass, result.Outcome);
+        Assert.Contains($"gave item {keyDoor.Keys[0]}", result.Detail);
+        Assert.Contains("answered yes", result.Detail);
+        Assert.Contains(keyDoor.Keys[0], game.Bag);
+
+        var noKeys = new SimulatedGame(Catalog, "ch04", 0);
+        noKeys.KeyDoors[$"ch04/{keyDoor.DoorId}"] = keyDoor.Keys[0];
+        var locked = await new DoorSweeper(noKeys, Catalog, new DoorSweepOptions { GiveDoorItems = false }).RunAsync(doors);
+        Assert.Equal(DoorOutcome.NoTransition, Assert.Single(locked.Results).Outcome);
+        Assert.True(locked.Results[0].IsWarning);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsSoftlockAndAbortsWhenTheGameNeverRecovers()
+    {
+        var game = new SimulatedGame(Catalog, "tr05", 0);
+        game.SoftlockDoors.Add("tr05/0");
+        var doors = ExpectedDoors.Build(Catalog, ["tr05", "tr07"], []);
+        var options = new DoorSweepOptions { TransitionTimeoutFrames = 300, PlayableTimeoutFrames = 300 };
+        var report = await new DoorSweeper(game, Catalog, options).RunAsync(doors);
+
+        Assert.Equal(DoorOutcome.Softlock, report.Results[0].Outcome);
+        Assert.True(report.Summary.Aborted);
+        Assert.All(report.Results.Skip(1), r => Assert.Equal("not run: sweep aborted", r.Detail));
+    }
+
+    [Fact]
+    public async Task Sweep_AbortsWhenControlsAreCameraRelative()
+    {
+        var game = new SimulatedGame(Catalog, "tr05", 0) { CameraRelativeControls = true };
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05"], []));
+
+        Assert.True(report.Summary.Aborted);
+        Assert.Contains("Control Type to Original", report.Summary.AbortReason);
+    }
+
+    [Fact]
+    public async Task Sweep_TeleportsToTheDoorWhenSteeringFails()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        var doors = ExpectedDoors.Build(Catalog, ["tr07"], []).Where(d => d.Key == "tr07/1").ToList();
+        var report = await new DoorSweeper(game, Catalog, new DoorSweepOptions { NavigateFrameBudget = 30 }).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.True(result.Teleported);
+        Assert.Equal(DoorOutcome.Pass, result.Outcome);
+        Assert.Equal(1, game.Teleports);
+        Assert.Contains("navigation budget of 30 frames used up", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsUnreachableWithoutTeleportFallback()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        var doors = ExpectedDoors.Build(Catalog, ["tr07"], []).Where(d => d.Key == "tr07/1").ToList();
+        var options = new DoorSweepOptions { NavigateFrameBudget = 30, TeleportFallback = false };
+        var report = await new DoorSweeper(game, Catalog, options).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DoorOutcome.Unreachable, result.Outcome);
+        Assert.True(result.IsWarning);
+        Assert.Equal(0, game.Teleports);
+    }
+
+    [Fact]
+    public async Task Sweep_DoesNotFailDoorsBehindStoryBarriers()
+    {
+        var game = new SimulatedGame(Catalog, "tr0c", 1);
+        var doors = ExpectedDoors.Build(Catalog, ["tr0c"], []).Where(d => d.Key == "tr0c/3").ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DoorOutcome.Unreachable, result.Outcome);
+        Assert.False(report.HasFailures);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsDoorsSharingATriggerZoneAsAmbiguous()
+    {
+        var game = new SimulatedGame(Catalog, "pl19", 0);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["pl19"], []));
+
+        Assert.Equal(DoorOutcome.Pass, report.Results[0].Outcome);
+        Assert.All(report.Results.Skip(1), r => Assert.Equal(DoorOutcome.Ambiguous, r.Outcome));
+        Assert.False(report.HasFailures);
+    }
+
+    [Fact]
+    public async Task Sweep_CoversAllCanonicalDoorsInSimulation()
+    {
+        var game = new SimulatedGame(Catalog, "tr00", 0);
+        var rooms = Catalog.CanonicalRooms.Where(r => r.Doors.Count > 0).Select(r => r.Id);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, rooms, []));
+
+        Assert.False(report.Summary.Aborted, report.Summary.AbortReason);
+        Assert.Equal(245, report.Summary.Doors);
+        Assert.True(report.Summary.Pass >= 230, report.ToMarkdown());
+        Assert.Equal(0, report.Summary.Failures);
+        Assert.Equal(7, report.Summary.Skipped);
+    }
+
+    [Fact]
+    public async Task Sweep_RunsOverTheBotChannelProtocol()
+    {
+        using var c2sRead = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+        using var c2sWrite = new AnonymousPipeClientStream(PipeDirection.Out, c2sRead.ClientSafePipeHandle);
+        using var s2cWrite = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+        using var s2cRead = new AnonymousPipeClientStream(PipeDirection.In, s2cWrite.ClientSafePipeHandle);
+        var sim = new SimulatedGame(Catalog, "tr07", 0);
+        var server = new FakeLoaderServer(c2sRead, s2cWrite, sim);
+        var serverTask = Task.Run(server.RunAsync);
+
+        DoorSweepReport report;
+        await using (var game = new ChannelBotGame(s2cRead, c2sWrite))
+        {
+            report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05"], []));
+        }
+        c2sWrite.Dispose();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(DoorOutcome.Pass, Assert.Single(report.Results).Outcome);
+        Assert.Contains(server.Actions, a => a.Kind == BotDebugActionKind.WarpRoom && a.I0 == 5 && a.I1 == 0);
+        Assert.Contains(server.Actions, a => a.Kind == BotDebugActionKind.SetInvincible && a.I0 == 1);
+        var pressed = server.Inputs.Select(FakeLoaderServer.ToKeys).Aggregate(BotKeys.None, (a, b) => a | b);
+        Assert.True(pressed.HasFlag(BotKeys.Forward));
+        Assert.True(pressed.HasFlag(BotKeys.Interact));
+        Assert.True(pressed.HasFlag(BotKeys.TurnLeft) || pressed.HasFlag(BotKeys.TurnRight));
+        Assert.All(server.Inputs, i => Assert.Equal(BotInputFlags.Keyboard, i.Flags));
+        Assert.All(server.Inputs, i => Assert.InRange(i.TtlFrames, 1u, BotProtocolConstants.MaxInputTtlFrames));
+        Assert.Contains(BotMessageType.WaitNextFrame, server.Requests);
+        Assert.Equal(BotMessageType.ClearInput, server.Requests[^1]);
+    }
+
+    [Fact]
+    public async Task Report_WritesJsonAndMarkdownForVerifySeed()
+    {
+        var game = new SimulatedGame(Catalog, "tr05", 0);
+        game.Redirects["tr05/0"] = ("tr03", 0);
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05", "ch01"], []));
+        var dir = Directory.CreateTempSubdirectory("door-sweep-").FullName;
+        try
+        {
+            report.Write(dir);
+            using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "door-sweep.json")));
+            var root = json.RootElement;
+            Assert.Equal(DoorSweepReport.FormatVersion, root.GetProperty("format").GetInt32());
+            var summary = root.GetProperty("summary");
+            Assert.Equal(report.Results.Count, summary.GetProperty("doors").GetInt32());
+            Assert.True(summary.GetProperty("failures").GetInt32() >= 1);
+            var first = root.GetProperty("results")[0];
+            Assert.Equal("tr05", first.GetProperty("room").GetString());
+            Assert.Equal("WrongTarget", first.GetProperty("outcome").GetString());
+            Assert.Equal("tr03:0", first.GetProperty("arrived").GetString());
+            Assert.Contains(root.GetProperty("results").EnumerateArray(), r => r.GetProperty("outcome").GetString() == "Skipped");
+
+            var md = File.ReadAllText(Path.Combine(dir, "door-sweep.md"));
+            Assert.StartsWith("## Door sweep", md);
+            Assert.Contains("### Broken doors", md);
+            Assert.Contains("| `ch01/2` | DirectUseItem |", md);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Cli_PlanPrintsRoutesAndRejectsUnknownRooms()
+    {
+        var output = new StringWriter();
+        var error = new StringWriter();
+        int code = await BotCli.RunAsync(["plan", "--rooms", "tr05", "--rooms-dir", RoomsDirectory()], output, error);
+        Assert.Equal(BotCli.ExitOk, code);
+        Assert.Contains("tr05/0 -> tr02:4: DoorInteract zone b[0] level 0", output.ToString());
+
+        code = await BotCli.RunAsync(["plan", "--rooms", "zz99", "--rooms-dir", RoomsDirectory()], output, error);
+        Assert.Equal(BotCli.ExitUsage, code);
+        Assert.Contains("Unknown room 'zz99'", error.ToString());
+
+        code = await BotCli.RunAsync(["door-sweep", "--bogus"], output, error);
+        Assert.Equal(BotCli.ExitUsage, code);
+    }
+
+    private static WalkGrid SyntheticGrid(params string[] rows)
+    {
+        int width = rows[0].Length;
+        int depth = rows.Length;
+        var bytes = new byte[(width * depth + 7) / 8];
+        for (int z = 0; z < depth; z++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                if (rows[z][x] == '.')
+                {
+                    int bit = z * width + x;
+                    bytes[bit >> 3] |= (byte)(1 << (bit & 7));
+                }
+            }
+        }
+        return new WalkGrid(new RoomFloor
+        {
+            CellSize = 25,
+            Width = width,
+            Depth = depth,
+            Levels = [new RoomFloorLevel { Level = 0, Walkable = Convert.ToBase64String(bytes) }],
+        });
+    }
+
+    private static string RoomsDirectory()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "biorand-re0.slnx")))
+                    return Path.Combine(dir.FullName, "data", "rooms");
+            }
+        }
+        throw new DirectoryNotFoundException("Repository root not found.");
+    }
+}

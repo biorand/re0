@@ -1,55 +1,17 @@
-<#
-.SYNOPSIS
-Checks a seed in game: warps through every room with randomized pickups or enemy edits and compares
-what the game placed with the seed's spoiler data.
-
-.DESCRIPTION
-1. Installs the seed zip into the game folder, optionally with another loader (-Loader), and writes
-   biorand-debug.ini with the room list. The game folder must not have a mod installed already
-   (no dinput8.dll or mods folder).
-2. Boots a new game on Normal (boot-new-game.ps1), warps to the first room and presses F9 for each
-   next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
-   see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
-   a screenshot, restarts the game and goes on with the next room.
-3. Compares the log with the spoiler JSON (generate --spoiler-json). Without one, it regenerates it
-   from the seed and config in biorand-re0.json in the zip's mod (mods/biorand.zip), and checks that the regenerated
-   loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
-4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
-   uninstalls the seed: dinput8.dll, mods\ (with the loader's cache), biorand-debug.ini and
-   biorand.log are removed again.
-
-Checks per record, addressed as <room>/<index in the room's block of arrange\loctbl0100>:
- * item location: the record holds the spoiler's item id and amount, and its pickup unit gives that
-   item and amount. An empty location must be record type 0 and have no unit.
- * enemy edit: the record holds the new type, state and param. A record without a spawn flag must
-   have a live unit; with a flag, the unit can be missing because warps skip the story.
-
-.EXAMPLE
-$env:RE0_GAME_DIR = '<game folder>'
-./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -OutDir out/verify-1234
-
-.EXAMPLE
-# A beta seed: its zip has the published loader, so use one with the spawn log.
-./src/loader/build.ps1
-./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
-#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Seed,
-    # Spoiler JSON. Default: <zip name>-spoiler.json next to the zip, else regenerated.
     [string]$Spoiler,
-    # dinput8.dll to install instead of the zip's (needs the spawn log: loader from this repo).
     [string]$Loader,
     [string]$GameDir,
     [string]$OutDir,
-    # Only these rooms (codes), e.g. for a quick check.
     [string[]]$Rooms,
-    # Seconds to wait for a room to become playable after a warp.
     [int]$RoomTimeoutSec = 40,
-    # Warp entry per room (default 0). tr0c entry 0 shows a camera without an HD background (black).
     [hashtable]$Entries = @{ tr0c = 1 },
-    # Leave the seed installed afterwards.
-    [switch]$KeepInstalled
+    [switch]$KeepInstalled,
+    [switch]$DoorSweep,
+    [switch]$DoorSweepOnly,
+    [string[]]$DoorSweepRooms
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,8 +28,6 @@ $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 function Write-Step($text) { Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $text" }
 function Get-Warp($room) { "${room}:$(if ($Entries.ContainsKey($room)) { $Entries[$room] } else { 0 })" }
 
-# --- Spoiler ---------------------------------------------------------------------------------------
-
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Read-ZipEntry($zip, $name) {
     $z = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -81,7 +41,6 @@ function Read-ZipEntry($zip, $name) {
     finally { $z.Dispose() }
 }
 
-# A file of the mod in a seed zip (mods/biorand.zip holds the seed's files).
 function Read-ModEntry($zip, $name) {
     $mod = Read-ZipEntry $zip 'mods/biorand.zip'
     if (-not $mod) { return $null }
@@ -102,7 +61,6 @@ if (-not $Spoiler) {
 }
 $meta = [Text.Encoding]::UTF8.GetString((Read-ModEntry $Seed 'biorand-re0.json')) | ConvertFrom-Json
 if (-not $Spoiler) {
-    # Regenerate from the seed and config the zip was made with.
     $work = Join-Path $OutDir 'regenerated'
     [void](New-Item -ItemType Directory -Force -Path $work)
     $config = Join-Path $work 'config.json'
@@ -121,7 +79,6 @@ if (-not $Spoiler) {
 $spoilerData = Get-Content -LiteralPath $Spoiler -Raw | ConvertFrom-Json
 Write-Step "Spoiler: $Spoiler (seed $($spoilerData.seed), version $($spoilerData.version))"
 
-# Expected records by "<room>/<index>".
 $expected = [ordered]@{}
 foreach ($i in $spoilerData.items) {
     if ($i.script) { continue }
@@ -136,17 +93,23 @@ foreach ($e in $spoilerData.enemies) {
         Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
     }
 }
-# Rooms with something randomized: a non-fixed item location or an enemy edit.
 $roomList = @($expected.Values | Where-Object { $_.Kind -eq 'enemy' -or -not $_.Fixed } | ForEach-Object Room |
         Sort-Object -Unique)
 if ($Rooms) { $roomList = @($roomList | Where-Object { $Rooms -contains $_ }) }
-if (-not $roomList) { throw 'No rooms to check.' }
-Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')"
+if ($DoorSweepOnly) { $roomList = @() }
+$sweep = $DoorSweep -or $DoorSweepOnly
+$doorChanges = @($spoilerData.doors | Where-Object { $_ })
+$sweepRooms = if ($DoorSweepRooms) { @($DoorSweepRooms) }
+elseif ($doorChanges) { @($doorChanges | ForEach-Object room | Sort-Object -Unique) }
+else { @($roomList) }
+if (-not $roomList -and -not $sweep) { throw 'No rooms to check.' }
+if ($sweep -and -not $sweepRooms) { throw 'No rooms for the door sweep: pass -DoorSweepRooms.' }
+if ($roomList) { Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')" }
+if ($sweep) { Write-Step "Door sweep: $($sweepRooms.Count) rooms: $($sweepRooms -join ' ')" }
+$sweepDir = Join-Path $OutDir 'door-sweep'
+$sweepExit = $null
 
-# --- Install ---------------------------------------------------------------------------------------
 
-# Everything the seed puts in the game folder: the zip's top-level entries (dinput8.dll, mods), the
-# debug options and the loader's log. The loader's zip cache is in mods\.cache.
 $zipTop = & {
     $z = [IO.Compression.ZipFile]::OpenRead($Seed)
     try { $z.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } } finally { $z.Dispose() }
@@ -165,11 +128,10 @@ function Uninstall-Seed {
     }
 }
 
-# --- Walk the rooms --------------------------------------------------------------------------------
 
-$sessions = [Collections.Generic.List[object]]::new()   # one per game launch: its log lines
-$events = [Collections.Generic.List[object]]::new()     # crashes, hangs, odd rooms
-$visited = @{}                                           # room -> spawn lines
+$sessions = [Collections.Generic.List[object]]::new()
+$events = [Collections.Generic.List[object]]::new()
+$visited = @{}
 
 function Save-Log($n) {
     $lines = @(Get-Re0Log)
@@ -184,7 +146,6 @@ function Add-Event($room, $kind, $text) {
     Write-Step "  ${kind}: $room - $text"
 }
 
-# Waits for the next "spawn: end" after log line $skip; returns its room, or $null on timeout.
 function Wait-Spawn([int]$skip, [int]$timeoutSec) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     while ((Get-Date) -lt $deadline) {
@@ -199,19 +160,15 @@ function Wait-Spawn([int]$skip, [int]$timeoutSec) {
 $pending = [Collections.Generic.Queue[string]]::new([string[]]$roomList)
 $session = 0
 $retried = @{}
-# A room that hung or crashed after an F9 warp gets one more try as the first room of a new launch.
 function Request-Retry($room) {
     if ($retried.ContainsKey($room)) { return }
     $retried[$room] = $true
     $script:pending = [Collections.Generic.Queue[string]]::new([string[]](@($room) + @($pending)))
     Write-Step "  retrying $room in a new launch"
 }
-# The harness functions and boot-new-game.ps1 read these; restored afterwards.
 $savedEnv = @{ RE0_GAME_DIR = $env:RE0_GAME_DIR; RE0_SHOT_DIR = $env:RE0_SHOT_DIR }
 $env:RE0_GAME_DIR = $GameDir
 $env:RE0_SHOT_DIR = $OutDir
-# Everything from the install on is inside try/finally, so the game folder is restored to vanilla
-# on errors and Ctrl-C too.
 try {
     Write-Step "Installing $Seed"
     [IO.Compression.ZipFile]::ExtractToDirectory($Seed, $GameDir)
@@ -231,8 +188,6 @@ try {
         if (-not (@(Get-Re0Log) -match 'debug: spawn log')) {
             throw 'The loader has no spawn log (debug: spawn log line missing). Pass -Loader with a loader built from this repo.'
         }
-        # The first room's spawn log. The boot script also waits for the room to render; a room can
-        # be playable (and logged) but black, which is reported but not fatal.
         $warpLine = @(Get-Re0Log) | Where-Object { $_ -match "debug: warp to ${current}:" } | Select-Object -First 1
         $got = if ($warpLine) { Wait-Spawn ([array]::IndexOf(@(Get-Re0Log), $warpLine)) $RoomTimeoutSec } else { $null }
         if ($got) {
@@ -252,7 +207,6 @@ try {
             $next = $pending.Peek()
             $skip = @(Get-Re0Log).Count
             $warped = $false
-            # F9 only works while the room is being played; retry a few times, skipping events with Esc.
             for ($try = 0; $try -lt 4 -and -not $warped; $try++) {
                 if ($try -gt 0) { Send-Re0Key Esc; Start-Sleep -Seconds 2 }
                 Send-Re0Key F9
@@ -268,7 +222,6 @@ try {
             if (-not $got) {
                 if (-not (Get-Re0Process)) { Add-Event $current 'crash' 'the game exited after the warp' }
                 else {
-                    # A room script may start an event on entry; try to skip it.
                     Send-Re0Key Esc -Count 2
                     $got = Wait-Spawn $skip 15
                     if (-not $got) { Add-Event $current 'hang' 'room never became playable after the warp' }
@@ -279,6 +232,26 @@ try {
             Write-Verbose "$current -> $got"
         }
         Save-Log $session
+        Stop-Re0
+    }
+
+    if ($sweep) {
+        $session++
+        [void](New-Item -ItemType Directory -Force -Path $sweepDir)
+        Write-Step "Launch $session`: door sweep"
+        [void](Set-Re0Debug -Bot)
+        $bootError = $null
+        try { & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -TankControls | Out-Null }
+        catch { $bootError = $_ }
+        if (Get-Re0Process) {
+            if ($bootError) { Write-Step "  boot: $bootError" }
+            $botArgs = @('door-sweep', '--rooms', ($sweepRooms -join ','), '--out', $sweepDir)
+            if ($Spoiler) { $botArgs += @('--spoiler', $Spoiler) }
+            & dotnet run --project (Join-Path $repo 'tools/bot/Bot') -c Release -- @botArgs | Out-Host
+            $sweepExit = $LASTEXITCODE
+        }
+        else { Add-Event 'door-sweep' 'crash' "the game did not start for the door sweep: $bootError" }
+        @(Get-Re0Log) | Set-Content -LiteralPath (Join-Path $sweepDir 'biorand.log') -Encoding utf8
         Stop-Re0
     }
 }
@@ -294,16 +267,14 @@ finally {
     }
 }
 
-# A hang or crash is resolved when the room was logged on a retry.
 foreach ($e in $events) { if ($e.Kind -in 'hang', 'crash' -and $visited.ContainsKey($e.Room) -and $retried.ContainsKey($e.Room)) { $e.Resolved = $true } }
 
-# --- Compare ---------------------------------------------------------------------------------------
 
 $recPattern = '^spawn: rec (?<key>\w+/\d+) table=(?<table>\w+) kind=(?<kind>\w+) slot=\d+ type=0x(?<type>[0-9A-F]+) ' +
     'sub=(?<sub>\d+) amount=(?<amount>\d+) state=0x(?<state>[0-9A-F]+) flag=(?<flag>\d+) act=\d+ disp=\d+ pos=\S+ ' +
     'unit=(?<unit>\d)(?: unit_item=(?<uitem>\d+) unit_amount=(?<uamount>\d+))?(?: unit_state=0x(?<ustate>[0-9A-F]+))?$'
-$records = @{}      # key -> parsed record (last seen)
-$roomOfBlock = @{}  # room -> spawn block seen
+$records = @{}
+$roomOfBlock = @{}
 foreach ($lines in $sessions) {
     $block = $null
     foreach ($line in $lines) {
@@ -362,6 +333,13 @@ $results = foreach ($exp in $expected.Values) {
     }
 }
 
+$doorReport = $null
+if ($sweep) {
+    $sweepJson = Join-Path $sweepDir 'door-sweep.json'
+    if (Test-Path -LiteralPath $sweepJson) { $doorReport = Get-Content -LiteralPath $sweepJson -Raw | ConvertFrom-Json }
+    elseif (-not ($events | Where-Object Room -eq 'door-sweep')) { Add-Event 'door-sweep' 'error' "the bot wrote no report (exit code $sweepExit)" }
+}
+
 $variants = foreach ($room in $visited.Keys) { if ($visited[$room] -ne $room) { "$room -> $($visited[$room])" } }
 $summary = [ordered]@{
     seed = $spoilerData.seed; version = $meta.version; rooms = $roomList.Count
@@ -374,9 +352,12 @@ $summary = [ordered]@{
     emptyChecked = @($results | Where-Object { $_.Expected -eq '(empty)' -and $_.Status -eq 'ok' }).Count
     enemiesSpawned = @($results | Where-Object { $_.Kind -eq 'enemy' -and $_.Notes -like 'enemy spawned*' }).Count
     events = @($events | Where-Object { -not $_.Resolved }).Count
+    doorsSwept = if ($doorReport) { $doorReport.summary.doors } else { 0 }
+    doorsPassed = if ($doorReport) { $doorReport.summary.pass } else { 0 }
+    doorFailures = if ($doorReport) { $doorReport.summary.failures + [int][bool]$doorReport.summary.aborted } else { 0 }
 }
-[ordered]@{ summary = $summary; events = $events; variants = @($variants); results = @($results) } |
-    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutDir 'report.json') -Encoding utf8
+[ordered]@{ summary = $summary; events = $events; variants = @($variants); results = @($results); doorSweep = $doorReport } |
+    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutDir 'report.json') -Encoding utf8
 
 $md = [Collections.Generic.List[string]]::new()
 $md.Add("# Seed $($summary.seed) in-game check")
@@ -399,8 +380,12 @@ else { $md.Add('None.') }
 $md.Add(''); $md.Add('## All records'); $md.Add('')
 $md.Add('| Record | Kind | Spoiler | Status | Game |'); $md.Add('|---|---|---|---|---|')
 foreach ($r in $results) { $md.Add("| ``$($r.Key)`` | $($r.Kind) | $($r.Expected) | $($r.Status) | $($r.Notes) |") }
+if ($doorReport) {
+    $md.Add('')
+    foreach ($line in (Get-Content -LiteralPath (Join-Path $sweepDir 'door-sweep.md'))) { $md.Add($line) }
+}
 $md | Set-Content -LiteralPath (Join-Path $OutDir 'report.md') -Encoding utf8
 
 Write-Step "Report: $(Join-Path $OutDir 'report.md')"
 [pscustomobject]$summary
-if ($summary.mismatch -or $summary.missing -or $summary.events) { exit 1 }
+if ($summary.mismatch -or $summary.missing -or $summary.events -or $summary.doorFailures) { exit 1 }

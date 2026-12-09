@@ -9,6 +9,7 @@ $env:RE0_SHOT_DIR = '<where screenshots go>'
 
 # Boot to a new game on Normal and capture the first room, then close the game.
 ./tools/boot-new-game.ps1 -Walk -Close
+# -TankControls picks Control Type Original in Game Setup (needed by the bot).
 
 # Or drive the game step by step.
 Import-Module ./tools/Re0Harness.psm1
@@ -69,6 +70,37 @@ dotnet run --project src/biorand-re0 -- generate --seed 1234 -i $env:RE0_GAME_DI
 ./src/loader/build.ps1
 ./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
 ```
+
+### Door sweep (Bot v0)
+
+`-DoorSweep` adds a launch in which `tools/bot/Bot` walks through doors with the loader's bot channel: for each door
+it warps to a room entry, steers Rebecca to the door's trigger zone over the room's walk grid (`data/rooms/`),
+presses F and checks the room and entry she arrives in against the spoiler's door changes (vanilla targets for
+unchanged doors). The rooms are the ones with door changes, else the checked rooms; `-DoorSweepRooms` picks them and
+`-DoorSweepOnly` skips the item and enemy walk. Results go to `door-sweep/door-sweep.{json,md}` and into
+`report.md` and `report.json`; a broken door makes the exit code 1. The launch sets `bot=1` and Control Type
+Original (`boot-new-game.ps1 -TankControls`). See [Bot](https://github.com/biorand/re0/wiki/Bot).
+
+```powershell
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweep
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweepOnly -DoorSweepRooms tr05,tr07
+```
+
+## bot
+
+`tools/bot/Channel` is the client of the loader's bot pipe ([Bot Channel](https://github.com/biorand/re0/wiki/Bot-Channel)).
+`tools/bot/Bot` is Bot v0, a door sweeper on top of it. It needs a running game with `bot=1` in
+`biorand-debug.ini` and Control Type Original; `plan` needs neither and prints how each door would be reached.
+
+```powershell
+Set-Re0Debug -Bot; ./tools/boot-new-game.ps1 -TankControls
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr05,tr07 --out out/door-sweep
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --doors tr05/0 --spoiler out/biorand-re0-1234-spoiler.json
+dotnet run --project tools/bot/Bot -c Release -- plan --all
+```
+
+Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep. See
+[Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ## run-beta-agent.ps1
 
