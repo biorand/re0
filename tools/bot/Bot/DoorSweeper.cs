@@ -19,6 +19,7 @@ public sealed class DoorSweepOptions
     public bool CheckControls { get; init; } = true;
     public bool GiveDoorItems { get; init; } = true;
     public Action<string>? Log { get; init; }
+    public Action<string>? Trace { get; init; }
 }
 
 public sealed class SweepAbortedException(string message) : Exception(message);
@@ -27,12 +28,17 @@ public sealed class DoorSweeper
 {
     private const int StuckWindowFrames = 60;
     private const float StuckDistance = 6f;
+    private const int MaxModalPresses = 4;
+    private const int TurnProbeFrames = 30;
+    private const int MaxEntryTries = 3;
+    private const int MaxNoControlDoors = 3;
 
     private readonly IBotGame _game;
     private readonly RoomCatalog _catalog;
     private readonly DoorSweepOptions _options;
     private BotSnapshot _last;
     private bool _controlsChecked;
+    private int _noControlStreak;
     private IReadOnlyList<ExpectedDoor> _doors = [];
 
     public DoorSweeper(IBotGame game, RoomCatalog catalog, DoorSweepOptions? options = null)
@@ -146,16 +152,10 @@ public sealed class DoorSweeper
             return;
         }
 
-        var route = plan.Routes.FirstOrDefault();
-        var entry = route?.Entry ?? room.Entries.FirstOrDefault(e => e.IsUsable) ?? room.Entries.FirstOrDefault();
-        int entryIndex = entry?.Index ?? 0;
-        result.FromEntry = entryIndex;
-
-        var arrived = await WarpAsync(room, entryIndex, ct).ConfigureAwait(false);
+        var (arrived, entryIndex, warpFailed) = await WarpIntoControlAsync(room, plan, result, ct).ConfigureAwait(false);
         if (arrived is null)
         {
-            result.Outcome = DoorOutcome.Error;
-            result.Detail = $"warp to {room.Id}:{entryIndex} did not become playable";
+            result.Outcome = warpFailed ? DoorOutcome.Error : DoorOutcome.Unreachable;
             return;
         }
 
@@ -188,7 +188,7 @@ public sealed class DoorSweeper
             _controlsChecked = true;
         }
 
-        bool gaveItems = await GiveDoorItemsAsync(plan.Door, result, ct).ConfigureAwait(false);
+        await GiveDoorItemsAsync(plan.Door, result, ct).ConfigureAwait(false);
 
         var nav = await NavigateAsync(plan, grid, scene, result, ct).ConfigureAwait(false);
         if (nav == NavResult.Failed)
@@ -203,7 +203,7 @@ public sealed class DoorSweeper
             result.Teleported = true;
         }
 
-        bool started = nav == NavResult.Transitioned || await InteractAsync(plan, scene, result, gaveItems, ct).ConfigureAwait(false);
+        bool started = nav == NavResult.Transitioned || await InteractAsync(plan, scene, result, ct).ConfigureAwait(false);
         if (!started)
         {
             if (expected.Sealed)
@@ -223,7 +223,8 @@ public sealed class DoorSweeper
                     ? "no transition (door has key/item/flag requirements)"
                     : "no transition");
             }
-            await DismissMessagesAsync(ct).ConfigureAwait(false);
+            if (!await RegainControlAsync(result, ct).ConfigureAwait(false))
+                result.Detail = AppendDetail(result.Detail, "still no control after the door attempt");
             return;
         }
 
@@ -411,20 +412,19 @@ public sealed class DoorSweeper
         await NextAsync(10, ct).ConfigureAwait(false);
     }
 
-    private async Task<bool> GiveDoorItemsAsync(RoomDoor door, DoorSweepResult result, CancellationToken ct)
+    private async Task GiveDoorItemsAsync(RoomDoor door, DoorSweepResult result, CancellationToken ct)
     {
         var items = door.Keys.Concat(door.ItemsChecked).Distinct().ToList();
         if (!_options.GiveDoorItems || items.Count == 0)
-            return false;
+            return;
         await _game.ClearBagAsync(ct).ConfigureAwait(false);
         foreach (var item in items)
             await _game.GiveItemAsync(item, 1, ct).ConfigureAwait(false);
         await NextAsync(4, ct).ConfigureAwait(false);
         result.Detail = AppendDetail(result.Detail, $"gave item {string.Join(", ", items)}");
-        return true;
     }
 
-    private async Task<bool> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, bool answerYes, CancellationToken ct)
+    private async Task<bool> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, CancellationToken ct)
     {
         if (plan.Interaction == DoorInteraction.WalkIn)
         {
@@ -455,22 +455,78 @@ public sealed class DoorSweeper
             await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
             if (await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false))
                 return true;
-            if (answerYes && _last.Ui.RequestChoice != 0)
+            for (int press = 0; press < MaxModalPresses && !await CanTurnAsync(ct).ConfigureAwait(false); press++)
             {
-                result.Detail = AppendDetail(result.Detail, "answered yes");
+                if (_last.IsTransitioning())
+                    return true;
+                result.Detail = AppendDetail(result.Detail, "pressed through a message");
                 await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
                 if (await WaitTransitionStartAsync(_options.InteractWaitFrames, ct).ConfigureAwait(false))
                     return true;
             }
-            if (_last.Ui.MessageVisible != 0)
-            {
-                result.Detail = AppendDetail(result.Detail, $"message {_last.Ui.MessageGroup}/{_last.Ui.MessageId}");
-                await DismissMessagesAsync(ct).ConfigureAwait(false);
-                if (_last.IsTransitioning())
-                    return true;
-            }
         }
         return false;
+    }
+
+    private async Task<bool> CanTurnAsync(CancellationToken ct)
+    {
+        if (!_last.IsPlayable())
+            return false;
+        float before = _last.ControlledUnit().Yaw;
+        TraceKeys(BotKeys.TurnLeft, TurnProbeFrames + 2);
+        await _game.PressAsync(BotKeys.TurnLeft, TurnProbeFrames + 2, ct).ConfigureAwait(false);
+        bool turned = false;
+        for (int i = 0; i < TurnProbeFrames && !turned; i++)
+        {
+            await NextAsync(1, ct).ConfigureAwait(false);
+            turned = MathF.Abs(TankSteering.WrapRad(_last.ControlledUnit().Yaw - before)) >= TankSteering.ToRad(1f);
+        }
+        await _game.ReleaseAsync(ct).ConfigureAwait(false);
+        await NextAsync(2, ct).ConfigureAwait(false);
+        return turned;
+    }
+
+    private async Task<(BotSnapshot? Arrived, int Entry, bool WarpFailed)> WarpIntoControlAsync(
+        RoomMap room, DoorPlan plan, DoorSweepResult result, CancellationToken ct)
+    {
+        var entries = plan.Routes.Select(r => r.Entry.Index).Distinct().Take(MaxEntryTries).ToList();
+        if (entries.Count == 0)
+            entries.Add((room.Entries.FirstOrDefault(e => e.IsUsable) ?? room.Entries.FirstOrDefault())?.Index ?? 0);
+        bool warpFailed = false;
+        foreach (int entry in entries)
+        {
+            result.FromEntry = entry;
+            var arrived = await WarpAsync(room, entry, ct).ConfigureAwait(false);
+            if (arrived is null)
+            {
+                warpFailed = true;
+                result.Detail = AppendDetail(result.Detail, $"warp to {room.Id}:{entry} did not become playable");
+                continue;
+            }
+            if (await RegainControlAsync(result, ct).ConfigureAwait(false))
+            {
+                _noControlStreak = 0;
+                return (arrived, entry, false);
+            }
+            result.Detail = AppendDetail(result.Detail, $"no control after warp to {room.Id}:{entry}");
+        }
+        if (!warpFailed && ++_noControlStreak >= MaxNoControlDoors)
+            throw new SweepAbortedException($"no control after the warps of {MaxNoControlDoors} doors in a row (a menu or message is stuck open)");
+        return (null, entries[^1], warpFailed);
+    }
+
+    private async Task<bool> RegainControlAsync(DoorSweepResult? result, CancellationToken ct)
+    {
+        for (int press = 0; press < MaxModalPresses; press++)
+        {
+            if (!_last.IsPlayable() || await CanTurnAsync(ct).ConfigureAwait(false))
+                return true;
+            if (result is not null)
+                result.Detail = AppendDetail(result.Detail, "pressed interact to regain control");
+            await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+            await NextAsync(20, ct).ConfigureAwait(false);
+        }
+        return !_last.IsPlayable() || await CanTurnAsync(ct).ConfigureAwait(false);
     }
 
     private async Task FaceAsync(RoomMap scene, Vector2 point, CancellationToken ct)
@@ -495,20 +551,9 @@ public sealed class DoorSweeper
         {
             if (_last.IsTransitioning() || _last.RoomId != startRoom)
                 return true;
-            if (_last.Ui.MessageVisible != 0 && _last.Ui.RequestChoice != 0)
-                return false;
             await NextAsync(1, ct).ConfigureAwait(false);
         }
         return _last.IsTransitioning() || _last.RoomId != startRoom;
-    }
-
-    private async Task DismissMessagesAsync(CancellationToken ct)
-    {
-        for (int i = 0; i < 6 && _last.Ui.MessageVisible != 0; i++)
-        {
-            await PressOnceAsync(_last.Ui.RequestChoice != 0 ? BotKeys.Cancel : BotKeys.Interact, ct).ConfigureAwait(false);
-            await NextAsync(20, ct).ConfigureAwait(false);
-        }
     }
 
     private async Task CheckControlsAsync(CancellationToken ct)
@@ -541,7 +586,6 @@ public sealed class DoorSweeper
     private async Task<BotSnapshot?> WarpAsync(RoomMap room, int entry, CancellationToken ct)
     {
         await _game.ReleaseAsync(ct).ConfigureAwait(false);
-        await DismissMessagesAsync(ct).ConfigureAwait(false);
         if (!_last.IsPlayable())
         {
             if (await WaitPlayableAsync(_ => true, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false) is null)
@@ -588,11 +632,6 @@ public sealed class DoorSweeper
                     await PressOnceAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
                     lastNudge = _last.FrameNumber;
                 }
-                else if (s.Ui.MessageVisible != 0 && !s.IsTransitioning())
-                {
-                    await PressOnceAsync(s.Ui.RequestChoice != 0 ? BotKeys.Cancel : BotKeys.Interact, ct).ConfigureAwait(false);
-                    lastNudge = _last.FrameNumber;
-                }
             }
         }
         return null;
@@ -600,6 +639,7 @@ public sealed class DoorSweeper
 
     private async Task PressOnceAsync(BotKeys keys, CancellationToken ct)
     {
+        TraceKeys(keys, 4);
         await _game.PressAsync(keys, 4, ct).ConfigureAwait(false);
         await NextAsync(6, ct).ConfigureAwait(false);
     }
@@ -607,6 +647,7 @@ public sealed class DoorSweeper
     private async Task<BotSnapshot> StepAsync(BotKeys keys, int frames, CancellationToken ct)
     {
         frames = Math.Max(frames, 1);
+        TraceKeys(keys, frames + 2);
         await _game.PressAsync(keys, frames + 2, ct).ConfigureAwait(false);
         return await NextAsync(frames, ct).ConfigureAwait(false);
     }
@@ -616,7 +657,20 @@ public sealed class DoorSweeper
         uint after = _last.FrameNumber + (uint)Math.Max(frames, 1) - 1;
         var s = await _game.WaitFrameAsync(after, _options.WaitTimeoutMs, ct).ConfigureAwait(false);
         _last = s ?? throw new SweepAbortedException($"no game frame within {_options.WaitTimeoutMs} ms (game frozen or closed)");
+        TraceSnapshot(_last);
         return _last;
+    }
+
+    private void TraceKeys(BotKeys keys, int frames) => _options.Trace?.Invoke($"keys {keys} x{frames}");
+
+    private void TraceSnapshot(BotSnapshot s)
+    {
+        if (_options.Trace is null)
+            return;
+        var u = s.ControlledUnit();
+        var ui = s.Ui;
+        _options.Trace(FormattableString.Invariant(
+            $"f{s.FrameNumber} room {s.RoomId:x}:{s.EntryIndex} flags {s.SnapshotFlags:x} pos {u.PosX:0.0},{u.PosY:0.0},{u.PosZ:0.0} yaw {u.Yaw * 180 / MathF.PI:0.0} msg v{ui.MessageVisible} ph{ui.MessagePhase} g{ui.MessageGroup} id{ui.MessageId} ch{ui.RequestChoice}/{ui.ChoiceType}/{ui.ChoiceCount}/{ui.ChoiceCursor} door{ui.DoorActive} ev{ui.EventActive} sub{ui.SubMenuMode} inv{ui.InventoryOpen} fade{ui.FadeColor:x}"));
     }
 
     private async Task TrySetInvincibleAsync(CancellationToken ct)

@@ -14,7 +14,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
         public const string Usage = """
             usage:
               door-sweep [--rooms a,b | --all] [--doors tr05/0,...] [--spoiler <file>] [--out <dir>]
-                         [--rooms-dir <dir>] [--pipe <name>] [--no-teleport] [--max-doors <n>]
+                         [--rooms-dir <dir>] [--pipe <name>] [--no-teleport] [--max-doors <n>] [--trace <file>]
               plan       [--rooms a,b | --all] [--rooms-dir <dir>]
             """;
 
@@ -70,10 +70,12 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                 {
                     output.WriteLine($"door sweep: {doors.Count} doors in {rooms.Count} rooms");
                     await using var game = await ChannelBotGame.ConnectAsync(options.Pipe, 10000, cancellationToken);
+                    await using var trace = options.Trace is null ? null : new StreamWriter(options.Trace) { AutoFlush = true };
                     var sweeper = new DoorSweeper(game, catalog, new DoorSweepOptions
                     {
                         TeleportFallback = !options.NoTeleport,
                         Log = line => output.WriteLine($"[{DateTime.Now:HH:mm:ss}] {line}"),
+                        Trace = trace is null ? null : trace.WriteLine,
                     });
                     var report = await sweeper.RunAsync(doors, cancellationToken);
                     var outDir = options.Out ?? Directory.GetCurrentDirectory();
@@ -151,6 +153,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             public string Pipe { get; private set; } = BotProtocolConstants.PipeName;
             public bool NoTeleport { get; private set; }
             public int? MaxDoors { get; private set; }
+            public string? Trace { get; private set; }
 
             public static Options Parse(string[] args)
             {
@@ -184,6 +187,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                             break;
                         case "--no-teleport":
                             o.NoTeleport = true;
+                            break;
+                        case "--trace":
+                            o.Trace = Value();
                             break;
                         case "--max-doors":
                             o.MaxDoors = int.TryParse(Value(), out var n) && n > 0 ? n : throw new ArgumentException("--max-doors needs a positive number.");

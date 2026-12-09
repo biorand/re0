@@ -20,6 +20,10 @@ internal sealed class SimulatedGame : IBotGame
     private BotKeys _held;
     private int _ttl;
     private bool _interactWasDown;
+    private int _turnHeld;
+    private bool _frozen;
+    public HashSet<string> NoControlEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int TurnWindUpFrames { get; set; } = 10;
     private int _transitionFrames;
     private (RoomMap Room, int Entry)? _arrival;
     private (int RoomId, int Entry)? _pendingWarp;
@@ -45,6 +49,14 @@ internal sealed class SimulatedGame : IBotGame
     public List<(int RoomId, int Entry)> Warps { get; } = [];
     public int Teleports { get; private set; }
     public bool Invincible { get; private set; }
+    public bool MessageOpen => _message;
+    public int MessagesShown { get; private set; }
+
+    public void OpenMessage()
+    {
+        _message = true;
+        MessagesShown++;
+    }
     public RoomMap Room => _room;
 
     public BotSnapshot Snapshot()
@@ -65,8 +77,11 @@ internal sealed class SimulatedGame : IBotGame
             (transitioning ? BotSnapshotFlags.RoomLoading : BotSnapshotFlags.RoomPlayable) |
             (Invincible ? BotSnapshotFlags.Invincible : 0);
         s.Ui.DoorActive = (byte)(transitioning ? 1 : 0);
-        s.Ui.MessageVisible = (byte)(_message ? 1 : 0);
-        s.Ui.RequestChoice = (byte)(_choice ? 1 : 0);
+        s.Ui.MessageVisible = 1;
+        s.Ui.RequestChoice = 1;
+        s.Ui.MessagePhase = 7;
+        s.Ui.ChoiceType = -1;
+        s.Ui.MessageGroup = 0x41000000;
         var stage = _room.ToStage(_local);
         s.RebeccaUnit = new BotPlayerUnit
         {
@@ -114,10 +129,12 @@ internal sealed class SimulatedGame : IBotGame
         bool interactPressed = interactDown && !_interactWasDown;
         _interactWasDown = interactDown;
 
+        if (_frozen)
+            return;
         if (_message)
         {
             bool accepted = interactPressed && _choice;
-            if (interactPressed || (keys & BotKeys.Cancel) != 0)
+            if (interactPressed)
             {
                 _message = false;
                 _choice = false;
@@ -130,9 +147,12 @@ internal sealed class SimulatedGame : IBotGame
             return;
         }
 
-        if ((keys & BotKeys.TurnLeft) != 0)
+        bool turning = (keys & (BotKeys.TurnLeft | BotKeys.TurnRight | BotKeys.Forward | BotKeys.Back)) != 0;
+        _turnHeld = turning ? _turnHeld + 1 : 0;
+        bool turnStarted = _turnHeld > TurnWindUpFrames || (keys & (BotKeys.Forward | BotKeys.Back)) != 0;
+        if ((keys & BotKeys.TurnLeft) != 0 && turnStarted)
             _yaw = TankSteering.WrapRad(_yaw + TankSteering.ToRad(TankSteering.TurnRateDegPerFrame));
-        if ((keys & BotKeys.TurnRight) != 0)
+        if ((keys & BotKeys.TurnRight) != 0 && turnStarted)
             _yaw = TankSteering.WrapRad(_yaw - TankSteering.ToRad(TankSteering.TurnRateDegPerFrame));
         if ((keys & BotKeys.Forward) != 0)
             Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), TankSteering.WalkSpeedPerFrame);
@@ -185,12 +205,12 @@ internal sealed class SimulatedGame : IBotGame
         Triggered.Add(key);
         if (SealedDoors.Contains(key))
         {
-            _message = true;
+            OpenMessage();
             return;
         }
         if (KeyDoors.TryGetValue(key, out var item))
         {
-            _message = true;
+            OpenMessage();
             _choice = Bag.Contains(item);
             _choiceDoor = _choice ? key : null;
             return;
@@ -235,6 +255,7 @@ internal sealed class SimulatedGame : IBotGame
         var e = room.GetEntry(entry);
         _local = e?.Position ?? Vector3.Zero;
         _yaw = TankSteering.ToRad(e?.HeadingDeg ?? 0);
+        _frozen = NoControlEntries.Contains($"{room.Id}:{entry}");
     }
 
     private WalkGrid Grid(RoomMap room)
