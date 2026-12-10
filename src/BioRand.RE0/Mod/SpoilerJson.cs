@@ -44,7 +44,7 @@ public static class SpoilerJson
         }
 
         var enemies = new JsonArray();
-        foreach (var edit in generation.Enemies.OrderBy(x => x.RoomId).ThenBy(x => x.EntryIndex))
+        foreach (var edit in generation.TypeEdits.OrderBy(x => x.RoomId).ThenBy(x => x.EntryIndex))
         {
             if (removedEnemyRooms.Contains(edit.Room, StringComparer.OrdinalIgnoreCase))
                 continue;

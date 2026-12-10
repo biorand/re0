@@ -394,6 +394,22 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
+    public void SpoilerJson_ListsTypeEditsOfRecordsRemovedOnNormal()
+    {
+        var generation = Re0Generator.Generate(RealMap, Config(min: 0, max: 0), 0);
+        var removed = generation.EnemyCount.Removed.Select(x => (x.Room, x.EntryIndex)).ToHashSet();
+        var edit = generation.TypeEdits.First(x => removed.Contains((x.Room, x.EntryIndex)) && x.NewType != x.OldType);
+        JsonNode[] Listed(params string[] excludedRooms) =>
+            [.. JsonNode.Parse(SpoilerJson.Create(RealMap, 0, generation, "test", excludedRooms))!["enemies"]!.AsArray().Select(x => x!)];
+
+        var entry = Assert.Single(Listed(), x => (string?)x["room"] == edit.Room && (int)x["index"]! == edit.EntryIndex);
+        Assert.Equal(
+            (edit.NewType, edit.NewState, edit.NewParam),
+            ((int)entry["newType"]!, (int)entry["newState"]!, (int)entry["newParam"]!));
+        Assert.DoesNotContain(Listed(edit.Room), x => (string?)x["room"] == edit.Room);
+    }
+
+    [Fact]
     public void ArrangeAddition_AppendsAtTheNextIndexOnly()
     {
         var builder = new ArrangeFile.Builder();

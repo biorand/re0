@@ -74,6 +74,9 @@ Checks per record, addressed as `<room>/<index in the room's block of arrange\lo
   flag and has a live unit.
 * removed enemy (`enemyCount.removed`): the record is type 0 and has no unit.
 
+Enemy Count only changes the Normal table, so the added and removed checks run on Normal only. On Easy and Hard,
+records removed on Normal are checked as enemy edits.
+
 The game folder must not have a mod installed (no `dinput8.dll` or `mods` folder); the script restores it to
 vanilla afterwards, also on errors.
 
