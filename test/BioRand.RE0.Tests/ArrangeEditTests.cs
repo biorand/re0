@@ -106,4 +106,35 @@ public class ArrangeEditTests
         var placement = new ItemPlacement(location.GetLocationId(room), room.Key, location.Id, other, 1, false);
         Assert.Throws<InvalidOperationException>(() => ItemArrangeEdits.Create(map, [placement]));
     }
+
+    [Fact]
+    public void EnemyEdits_WriteEveryCampaignTable()
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var enemies = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), 1234).Enemies;
+        Assert.NotEmpty(enemies);
+
+        var edits = EnemyArrangeEdits.Create(enemies).ToList();
+
+        Assert.Equal(enemies.Length * LocTbl.Campaign.Count, edits.Count);
+        foreach (var table in LocTbl.Campaign)
+        {
+            var tableEdits = edits.Where(x => x.Table == table).ToList();
+            Assert.Equal(enemies.Select(x => (x.RoomId, x.EntryIndex, x.OldType, x.NewType, x.OldState, x.NewState, x.OldParam, x.NewParam)),
+                tableEdits.Select(x => (x.RoomId, x.Index, x.ExpectedEntityType!.Value, x.EntityType!.Value, x.ExpectedParam5!.Value, x.Param5!.Value, x.ExpectedAmount!.Value, x.Amount!.Value)));
+        }
+    }
+
+    [Fact]
+    public void EnemyEdits_LeaveOutExceptedRoomsInEveryTable()
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var enemies = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), 1234).Enemies;
+        var room = enemies[0].Room;
+
+        var edits = EnemyArrangeEdits.Create(enemies, except: [room.ToUpperInvariant()]).ToList();
+
+        Assert.DoesNotContain(edits, x => x.RoomId == enemies[0].RoomId);
+        Assert.Equal(enemies.Count(x => x.Room != room) * LocTbl.Campaign.Count, edits.Count);
+    }
 }

@@ -9,9 +9,6 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
-/// <summary>
-/// Mod builder tests on the real game data (<c>RE0_GAME_DIR</c>).
-/// </summary>
 public class ModBuilderTests
 {
     private const int Seed = 35825;
@@ -76,7 +73,6 @@ public class ModBuilderTests
         Assert.Equal([Re0Randomizer.LogFileName], mod.Keys);
         Assert.DoesNotContain(mod.Keys, ModBuilder.IsDebugIni);
 
-        // The mod is stored as is in the seed zip.
         using var archive = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read);
         var modEntry = archive.GetEntry(ModBuilder.ModZipPath)!;
         Assert.Equal(modEntry.Length, modEntry.CompressedLength);
@@ -88,12 +84,10 @@ public class ModBuilderTests
         var output = Randomize();
         Assert.Equal(["biorand-re0-35825.zip", "biorand-re0-35825-log.html"], output.Assets.Select(x => x.FileName));
 
-        // The seed zip: only the loader and the mod.
         var seed = ReadZip(output.Assets[0].Data);
         Assert.Equal([ModBuilder.LoaderFileName, ModBuilder.ModZipPath], seed.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(LoaderDll.GetBytes(), seed[ModBuilder.LoaderFileName]);
 
-        // The mod: game files under nativePC/, the seed's files at its root.
         var files = ReadZip(seed[ModBuilder.ModZipPath]);
         Assert.Equal(
             new[] { "nativePC/arc/arrange/loctbl.arc", "biorand-re0.json", "log.txt" }.Order(StringComparer.Ordinal),
@@ -131,7 +125,6 @@ public class ModBuilderTests
             var location = room.Items.Single(x => x.Id == placement.LocationId);
             if (location.Id >= 100)
             {
-                // Script pickups are not in the table and always keep their vanilla item.
                 Assert.True(location.Fixed, placement.Location);
                 Assert.Equal(location.Item, placement.ItemId);
                 continue;
@@ -172,7 +165,6 @@ public class ModBuilderTests
             .ToHashSet();
         Assert.NotEmpty(fixedRecords);
 
-        // Same layout: the record count and every record's position in the file are unchanged.
         Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
         Assert.Equal(vanillaTable.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)), table.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)));
         Assert.Equal(vanillaTable.DemoRoomIds, table.DemoRoomIds);
@@ -185,7 +177,6 @@ public class ModBuilderTests
                 var after = table[r].Entries[i].Data.ToArray();
                 if (enemyEdits.TryGetValue((vanillaTable[r].RoomId, i), out var enemy))
                 {
-                    // Enemy records: only type, state and param change, to the randomizer's values.
                     Assert.Equal(enemy.NewType, after[0]);
                     Assert.Equal(enemy.NewState, after[5]);
                     Assert.Equal(enemy.NewParam, BitConverter.ToUInt16(after, 6));
@@ -198,11 +189,9 @@ public class ModBuilderTests
                 }
                 if (before[0] != ArrangeEntityType.Item || fixedRecords.Contains((vanillaTable[r].RoomId, i)))
                 {
-                    // Non-item records and fixed locations (e.g. script-linked pickups) are untouched.
                     Assert.Equal(before, after);
                     continue;
                 }
-                // Item records: only the type (empty locations), item id and amount may change.
                 for (var b = 0; b < before.Length; b++)
                 {
                     if (b is 1 or 6 or 7 || (b == 0 && anyEmpty && after[0] == 0))
@@ -222,9 +211,8 @@ public class ModBuilderTests
         {
             Assert.Equal(vanilla[i].Path, patched[i].Path);
             Assert.Equal(vanilla[i].TypeHash, patched[i].TypeHash);
-            if (string.Equals(vanilla[i].Path, LocTbl.Normal, StringComparison.OrdinalIgnoreCase))
+            if (LocTbl.Campaign.Contains(vanilla[i].Path, StringComparer.OrdinalIgnoreCase))
                 continue;
-            // Not just the same contents: the original compressed stream is kept.
             Assert.Equal(vanilla.GetCompressedData(i).ToArray(), patched.GetCompressedData(i).ToArray());
             Assert.Equal(vanilla.GetFileData(i).ToArray(), patched.GetFileData(i).ToArray());
         }
@@ -244,19 +232,65 @@ public class ModBuilderTests
     }
 
     [GameDataFact]
-    public void TestOnlyRemoveEnemies_KeepsRecords()
+    public void TestOnlyRemoveEnemies_KeepsRecordsInEveryCampaignTable()
     {
         var output = new Re0Randomizer().Randomize(
             new RandomizerInput { Seed = Seed },
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, TestOnlyRemoveEnemiesInRooms = ["tr06"] });
-        var vanillaTable = GetTable(ReadVanillaArc(), LocTbl.Normal);
-        var table = GetTable(new ArcFile(ReadMod(output.Assets[0].Data)[LocTblZipPath]), LocTbl.Normal);
-        var before = vanillaTable.GetEntries(RoomIds.GetIndex("tr06"));
-        var after = table.GetEntries(RoomIds.GetIndex("tr06"));
-        Assert.Equal(before.Count, after.Count);
-        Assert.Contains(before, x => x.IsEnemy);
-        Assert.DoesNotContain(after, x => x.IsEnemy);
+        var vanilla = ReadVanillaArc();
+        var patched = new ArcFile(ReadMod(output.Assets[0].Data)[LocTblZipPath]);
+        foreach (var tableName in LocTbl.Campaign)
+        {
+            var vanillaTable = GetTable(vanilla, tableName);
+            var table = GetTable(patched, tableName);
+            var before = vanillaTable.GetEntries(RoomIds.GetIndex("tr06"));
+            var after = table.GetEntries(RoomIds.GetIndex("tr06"));
+            Assert.Equal(before.Count, after.Count);
+            Assert.Contains(before, x => x.IsEnemy);
+            Assert.DoesNotContain(after, x => x.IsEnemy);
+            Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
+        }
+    }
+
+    [GameDataTheory]
+    [InlineData(LocTbl.Easy)]
+    [InlineData(LocTbl.Hard)]
+    public void EasyAndHard_GetTheNormalEnemyEditsAndKeepTheirItems(string tableName)
+    {
+        var (vanilla, patched, generation) = Generate();
+        var vanillaTable = GetTable(vanilla, tableName);
+        var table = GetTable(patched, tableName);
+        var enemyEdits = generation.Enemies.ToDictionary(x => (x.RoomId, x.EntryIndex));
+        Assert.NotEmpty(enemyEdits);
+
         Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
+        Assert.Equal(vanillaTable.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)), table.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)));
+
+        var edited = 0;
+        for (var r = 0; r < vanillaTable.Count; r++)
+        {
+            for (var i = 0; i < vanillaTable[r].Entries.Count; i++)
+            {
+                var before = vanillaTable[r].Entries[i].Data.ToArray();
+                var after = table[r].Entries[i].Data.ToArray();
+                if (!enemyEdits.TryGetValue((vanillaTable[r].RoomId, i), out var enemy))
+                {
+                    Assert.Equal(before, after);
+                    continue;
+                }
+                Assert.Equal(enemy.OldType, before[0]);
+                Assert.Equal(enemy.NewType, after[0]);
+                Assert.Equal(enemy.NewState, after[5]);
+                Assert.Equal(enemy.NewParam, BitConverter.ToUInt16(after, 6));
+                for (var b = 0; b < before.Length; b++)
+                {
+                    if (b is not (0 or 5 or 6 or 7))
+                        Assert.True(before[b] == after[b], $"{tableName} room {vanillaTable[r].RoomId} record {i} byte {b} changed");
+                }
+                edited++;
+            }
+        }
+        Assert.Equal(enemyEdits.Count, edited);
     }
 
     [Fact]
@@ -312,7 +346,6 @@ public class ModBuilderTests
         Assert.Equal(Seed, (int)json["seed"]!);
         Assert.Equal(LocTbl.Normal, (string)json["table"]!);
 
-        // Every location, addressed by game room and record index, as the item edits address it.
         var items = json["items"]!.AsArray();
         Assert.Equal(map.AllItemLocations.Count(), items.Count);
         var edits = ItemArrangeEdits.Create(map, generation.Placements)
@@ -385,7 +418,6 @@ public class ModBuilderTests
             Assert.Equal(change.Offsets.ToArray(), node["offsets"]!.AsArray().Select(x => (int)x!).ToArray());
         }
 
-        // The start and the rooms of the seed are listed, and only their item locations.
         Assert.Equal(generation.DoorResult!.Start.Room, (string)json["start"]!["room"]!);
         Assert.Equal(generation.DoorResult.Rooms.ToArray(), json["rooms"]!.AsArray().Select(x => (string)x!).ToArray());
         Assert.All(json["items"]!.AsArray(), x => Assert.Contains(generation.Map.Rooms.Values, r => r.GameId == (string)x!["room"]!));
