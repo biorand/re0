@@ -407,6 +407,39 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_WaitsOutALongUnskippableEventAfterArrivalWithoutPressingSkip()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ArrivalEvents["tr07/1"] = 3300;
+        var doors = ExpectedDoors.Build(Catalog, ["tr07"], []).Where(d => d.Key == "tr07/1").ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.False(result.LostControl);
+        Assert.True(game.CinematicFramesPlayed >= 3300);
+        Assert.Equal(0, game.CancelPresses);
+        Assert.Equal(0, result.SkipPresses);
+        Assert.DoesNotContain("skip presses", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsASoftlockWhenAnArrivalEventNeverEnds()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ArrivalEvents["tr07/1"] = int.MaxValue;
+        var doors = ExpectedDoors.Build(Catalog, ["tr07"], []).Where(d => d.Key == "tr07/1").ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        Assert.True(result.LostControl);
+        Assert.Contains("event did not end 7200 frames after arrival", result.Detail);
+        Assert.InRange(game.CinematicFramesPlayed, 7100, 7300);
+        Assert.Equal(0, game.CancelPresses);
+    }
+
+    [Fact]
     public async Task Sweep_RetriesADoorWhenAnEventRoomPlaysInsteadOfTheDoor()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);

@@ -38,6 +38,12 @@ internal sealed class SimulatedGame : IBotGame
     public const int EventRoomId = 0xB2;
     public const int EventFrames = 400;
     private int _eventFrames;
+    private bool _eventUnskippable;
+    public const int ArrivalEventDelayFrames = 6;
+    public Dictionary<string, int> ArrivalEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private int? _eventOnArrival;
+    private (int Delay, int Frames)? _pendingEvent;
+    public int CancelPresses { get; private set; }
     private bool _lostControl;
     private bool _loseControlOnArrival;
     private int _transitionFrames;
@@ -104,7 +110,7 @@ internal sealed class SimulatedGame : IBotGame
             (Invincible ? BotSnapshotFlags.Invincible : 0);
         s.Ui.DoorActive = (byte)(transitioning ? 1 : 0);
         s.Ui.EventActive = (byte)(_eventFrames > 0 ? 1 : 0);
-        s.Ui.EventSkippable = s.Ui.EventActive;
+        s.Ui.EventSkippable = (byte)(_eventFrames > 0 && !_eventUnskippable ? 1 : 0);
         s.Ui.MovieActive = (byte)(_movieFrames > 0 ? 1 : 0);
         s.Ui.MessageVisible = 1;
         s.Ui.RequestChoice = 1;
@@ -143,6 +149,9 @@ internal sealed class SimulatedGame : IBotGame
                 _arrival = null;
                 _scriptedMove = _moveOnArrival;
                 _moveOnArrival = null;
+                if (_eventOnArrival is { } frames)
+                    _pendingEvent = (ArrivalEventDelayFrames, frames);
+                _eventOnArrival = null;
             }
             return;
         }
@@ -161,6 +170,16 @@ internal sealed class SimulatedGame : IBotGame
             return;
         }
 
+        if (_pendingEvent is { } pending)
+        {
+            _pendingEvent = pending.Delay > 1 ? (pending.Delay - 1, pending.Frames) : null;
+            if (pending.Delay == 1)
+            {
+                _eventFrames = pending.Frames;
+                _eventUnskippable = true;
+            }
+        }
+
         var keys = _ttl > 0 ? _held : BotKeys.None;
         if (_ttl > 0 && --_ttl == 0)
             _held = BotKeys.None;
@@ -169,11 +188,13 @@ internal sealed class SimulatedGame : IBotGame
         _interactWasDown = interactDown;
 
         bool cancelPressed = (keys & BotKeys.Cancel) != 0 && (_previousKeys & BotKeys.Cancel) == 0;
+        if (cancelPressed)
+            CancelPresses++;
         if (_eventFrames > 0 || _movieFrames > 0)
         {
             CinematicFramesPlayed++;
             _previousKeys = keys;
-            _eventFrames = cancelPressed ? 0 : Math.Max(0, _eventFrames - 1);
+            _eventFrames = cancelPressed && !_eventUnskippable ? 0 : Math.Max(0, _eventFrames - 1);
             _movieFrames = cancelPressed ? 0 : Math.Max(0, _movieFrames - 1);
             return;
         }
@@ -303,6 +324,7 @@ internal sealed class SimulatedGame : IBotGame
         if (EventDoors.Remove(key))
         {
             _eventFrames = EventFrames;
+            _eventUnskippable = false;
             return;
         }
         if (SoftlockDoors.Contains(key))
@@ -315,6 +337,7 @@ internal sealed class SimulatedGame : IBotGame
         _transitionFrames = DoorFrames;
         _loseControlOnArrival = LoseControlAfter.Contains(key);
         _moveOnArrival = MoveAfterArrival.TryGetValue(key, out var offset) ? offset : null;
+        _eventOnArrival = ArrivalEvents.TryGetValue(key, out var eventFrames) ? eventFrames : null;
     }
 
     private void Move(Vector2 direction, float speed)

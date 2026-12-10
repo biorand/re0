@@ -12,6 +12,7 @@ public sealed class DoorSweepOptions
     public int TransitionTimeoutFrames { get; init; } = 1800;
     public int StableFrames { get; init; } = 5;
     public int SettleTimeoutFrames { get; init; } = 1200;
+    public int MaxCinematicFrames { get; init; } = 7200;
     public float WaypointRadius { get; init; } = 14f;
     public float SpawnTolerance { get; init; } = 60f;
     public float ArrivalTolerance { get; init; } = 80f;
@@ -291,9 +292,12 @@ public sealed class DoorSweeper
     private async Task SettleAfterArrivalAsync(DoorSweepResult result, CancellationToken ct)
     {
         uint start = _last.FrameNumber;
+        uint idleStart = start;
         int skips = 0;
-        while (_last.FrameNumber - start < _options.SettleTimeoutFrames)
+        while (_last.FrameNumber - idleStart < _options.SettleTimeoutFrames && _last.FrameNumber - start < _options.MaxCinematicFrames)
         {
+            if (_last.IsCinematic())
+                idleStart = _last.FrameNumber;
             if (!_last.IsPlayable())
             {
                 if (!await SkipInterruptionAsync(ct).ConfigureAwait(false))
@@ -307,11 +311,16 @@ public sealed class DoorSweeper
                     result.Detail = AppendDetail(result.Detail, $"control returned {waited} frames after arrival{(skips > 0 ? $" after {skips} skip presses" : "")}");
                 return;
             }
+            // An event can start during the turn probe; the checks above decide whether it takes a skip press.
+            if (!_last.IsPlayable())
+                continue;
             skips++;
             await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
             await NextAsync(ControlRetryFrames, ct).ConfigureAwait(false);
         }
-        result.Detail = AppendDetail(result.Detail, $"no control {_options.SettleTimeoutFrames} frames after arrival");
+        result.Detail = AppendDetail(result.Detail, _last.FrameNumber - idleStart < _options.SettleTimeoutFrames
+            ? $"event did not end {_options.MaxCinematicFrames} frames after arrival"
+            : $"no control {_options.SettleTimeoutFrames} frames after arrival");
         result.LostControl = true;
         if (!result.IsFailure)
             result.Outcome = DoorOutcome.Softlock;
