@@ -12,11 +12,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  DOTNET_NOLOGO: true
-  DOTNET_CLI_TELEMETRY_OPTOUT: true
-  NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
-
 jobs:
   scripts:
     name: PowerShell scripts
@@ -30,8 +25,52 @@ jobs:
         shell: pwsh
         run: Invoke-Pester -Path tools/tests -Output Detailed -CI
 
-  loader:
-    name: Loader (Win32)
+  build:
+    name: Build and test
+    # Everything runs in the Dockerfile, so `docker build --target test .` reproduces CI locally.
+    # Its loader stage builds dinput8.dll with MinGW and runs the loader tests; the test stage embeds
+    # that DLL and runs the .NET tests; the default target is the image the server deploys.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Test (loader and .NET)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          cache-from: type=gha
+
+      - name: Loader
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: loader-dll
+          cache-from: type=gha
+          outputs: type=local,dest=out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dinput8
+          path: out/dinput8.dll
+          if-no-files-found: error
+
+  loader-msvc:
+    name: Loader (MSVC)
+    # The shipped DLL is the MinGW build above. src/loader/build.ps1 still builds it with MSVC on
+    # Windows, so build that too (its _MSC_VER branches) and run the loader tests, guard_test included.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -44,99 +83,5 @@ jobs:
       - name: Build
         run: cmake --build build/loader --config Release
 
-      - name: Test patch parser
-        run: .\build\loader\Release\patch_format_test.exe
-
-      - name: Test scene parser
-        run: .\build\loader\Release\scene_format_test.exe
-
-      - name: Test bot protocol
-        run: .\build\loader\Release\bot_format_test.exe
-
-      - name: Test mod loading (zip, inflate, load order)
-        run: .\build\loader\Release\mod_format_test.exe
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dinput8
-          path: build/loader/Release/dinput8.dll
-          if-no-files-found: error
-
-  dotnet:
-    name: .NET (${{ matrix.os }})
-    # The generator embeds the loader DLL built above, see src/BioRand.RE0/BioRand.RE0.csproj.
-    needs: loader
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-
-      - uses: actions/cache@v6
-        with:
-          path: ${{ env.NUGET_PACKAGES }}
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets') }}
-          restore-keys: nuget-${{ runner.os }}-
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: dinput8
-          path: src/BioRand.RE0/data
-
-      - name: Restore
-        run: dotnet restore biorand-re0.slnx
-
-      - name: Build
-        run: dotnet build biorand-re0.slnx --configuration Release --no-restore -p:RequireLoader=true
-
       - name: Test
-        run: dotnet test biorand-re0.slnx --configuration Release --no-build --verbosity normal
-        env:
-          RE0_REQUIRE_LOADER: 'true'
-
-  loader-release:
-    name: Loader release
-    # Publishes the loader built from staging as the rolling `loader` release, which the Dockerfile and
-    # tools/fetch-loader.sh download without GitHub auth (workflow artifacts need a signed-in user).
-    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
-    needs: loader
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: loader-release
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: dinput8
-          path: release
-
-      - name: Checksum
-        working-directory: release
-        run: |
-          test "$(head -c 2 dinput8.dll)" = MZ
-          sha256sum dinput8.dll > dinput8.dll.sha256
-          cat dinput8.dll.sha256
-
-      - name: Publish
-        working-directory: release
-        run: |
-          notes="Rolling build of the dinput8.dll loader (src/loader), from staging ${GITHUB_SHA::7}. Replaced on every push to staging."
-          if ! gh release view loader >/dev/null 2>&1; then
-            gh release create loader --prerelease --title "Loader (rolling)" --target "$GITHUB_SHA" --notes "$notes"
-          fi
-          gh release upload loader dinput8.dll dinput8.dll.sha256 --clobber
-          gh release edit loader --notes "$notes"
+        run: ctest --test-dir build/loader -C Release --output-on-failure

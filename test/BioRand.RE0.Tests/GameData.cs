@@ -42,6 +42,6 @@ public sealed class LoaderFactAttribute : FactAttribute
     public LoaderFactAttribute()
     {
         if (!LoaderDll.IsAvailable && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RE0_REQUIRE_LOADER")))
-            Skip = "The loader is not embedded (src/BioRand.RE0/data/dinput8.dll). Run src/loader/build.ps1 or tools/fetch-loader.sh.";
+            Skip = "The loader is not embedded (src/BioRand.RE0/data/dinput8.dll). Run tools/build-loader.sh or src/loader/build.ps1.";
     }
 }
