@@ -75,6 +75,11 @@ Describe 'Records of a launch on the wrong difficulty' {
         Get-RecordStatus $status 'Hard' $launch | Should -Be 'wrong difficulty'
     }
 
+    It 'labels ok as wrong difficulty when Normal was requested and Easy loaded' {
+        $easyOnNormal = Get-LaunchDifficulty $tables (Get-LoggedItems $tables.Easy) 'Normal'
+        Get-RecordStatus 'ok' 'Normal' $easyOnNormal | Should -Be 'wrong difficulty'
+    }
+
     It 'keeps <status>' -ForEach @(@{ status = 'mismatch' }, @{ status = 'missing' }) {
         Get-RecordStatus $status 'Hard' $launch | Should -Be $status
     }
