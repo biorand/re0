@@ -14,7 +14,8 @@ public sealed class Re0Generation(
     string spoilerLog,
     DoorRandomizerResult? doors = null,
     EnemyHealthResult? health = null,
-    EnemyCountResult? enemyCount = null)
+    EnemyCountResult? enemyCount = null,
+    ImmutableArray<EnemyEdit>? typeEdits = null)
 {
     public Map Map => map;
 
@@ -25,6 +26,12 @@ public sealed class Re0Generation(
     public KeyRandomizerResult Keys => keys;
 
     public ImmutableArray<EnemyEdit> Enemies => enemies;
+
+    /// <summary>
+    /// <see cref="Enemies"/> plus the edits of records Enemy Count removes. Removals only apply to Normal,
+    /// so Easy and Hard still need those.
+    /// </summary>
+    public ImmutableArray<EnemyEdit> TypeEdits => typeEdits ?? enemies;
 
     public ImmutableArray<ItemPlacement> Items => items;
 
@@ -79,7 +86,7 @@ public static class Re0Generator
         var enemies = enemyCount.WithoutRemoved(typeEdits);
         var health = new EnemyHealthRandomizer().Randomize(config, CreateRng(seed, "health-enemy"), CreateRng(seed, "health-boss"));
         var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, enemyCount, doors, health);
-        return new Re0Generation(map, keys, items, enemies, log, doors, health, enemyCount);
+        return new Re0Generation(map, keys, items, enemies, log, doors, health, enemyCount, typeEdits);
     }
 
     internal static (DoorRandomizerResult Doors, KeyRandomizerResult Keys) RandomizeDoorsAndKeys(Map map, DoorRandomizerOptions options, int seed)

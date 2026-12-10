@@ -54,7 +54,10 @@ public sealed class Re0Randomizer
             .AddFile(MetadataFileName, CreateMetadata(input, configuration, options))
             .AddFile(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
-        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
+        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(
+            generation.TypeEdits,
+            except: options.TestOnlyRemoveEnemiesInRooms,
+            removedOnNormal: generation.EnemyCount.Removed));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Remove(generation.EnemyCount.Removed));
         mod.ArrangeAdditions.AddRange(EnemyArrangeEdits.Add(generation.EnemyCount.Added));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));

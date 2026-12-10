@@ -321,6 +321,34 @@ public class EnemyCountRandomizerTests
     }
 
     [GameDataFact]
+    public void RecordRemovedOnNormal_KeepsItsTypeEditOnEasyAndHard()
+    {
+        var input = new RandomizerInput { Seed = 0, Configuration = Config(min: 0, max: 0) };
+        var removed = new Re0Randomizer().Generate(input).EnemyCount.Removed.Select(x => (x.Room, x.EntryIndex)).ToHashSet();
+        var typeEdits = new Re0Randomizer()
+            .Generate(new RandomizerInput { Seed = 0, Configuration = Config(enabled: false) })
+            .Enemies.Where(x => removed.Contains((x.Room, x.EntryIndex)))
+            .ToArray();
+        Assert.Contains(typeEdits, x => x.NewType != x.OldType);
+
+        var output = new Re0Randomizer().Randomize(input, new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
+
+        var arc = new ArcFile(SeedZip.ReadModFile(output.Assets[0].Data, "nativePC/arc/arrange/loctbl.arc")!);
+        ArrangeFile Table(string name) => new(arc.GetFileData(LocTbl.WithExtension(name)));
+        foreach (var name in new[] { LocTbl.Easy, LocTbl.Hard })
+        {
+            var table = Table(name);
+            Assert.All(typeEdits, edit =>
+            {
+                var record = table.GetEntries(edit.RoomId)[edit.EntryIndex].Data.ToArray();
+                Assert.Equal((edit.NewType, edit.NewState, edit.NewParam), (record[0], record[5], BitConverter.ToUInt16(record, 6)));
+            });
+        }
+        var normal = Table(LocTbl.Normal);
+        Assert.All(typeEdits, edit => Assert.Equal(0, normal.GetEntries(edit.RoomId)[edit.EntryIndex].EntityType));
+    }
+
+    [GameDataFact]
     public void Spoilers_OmitEnemyCountChangesInTestOnlyRemovedRooms()
     {
         var input = new RandomizerInput { Seed = 0, Configuration = Config(min: 16, max: 16, emptyRooms: 1) };

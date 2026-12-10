@@ -23,6 +23,8 @@ Checks per record, addressed as <room>/<index in the room's block of the difficu
    gives that item and amount. An empty location must be record type 0 and have no unit.
  * enemy edit: the record holds the new type, state and param. A record without a spawn flag must
    have a live unit; with a flag, the unit can be missing because warps skip the story.
+ * enemy added or removed by Enemy Count (Normal only): an added record holds the spoiler's type,
+   state and param, has no spawn flag and has a live unit. A removed record is type 0 and has no unit.
 
 Each launch's difficulty is checked by comparing the logged item records with the Easy, Normal and
 Hard tables in the zip. The script fails if a launch loaded another difficulty's table, and reports
@@ -197,31 +199,38 @@ function Get-MismatchLines($results, $launches) {
     }
 }
 
-$expected = [ordered]@{}
-foreach ($i in $spoilerData.items) {
-    if ($i.script -or $Difficulty -ne 'Normal') { continue }
-    $expected["$($i.room)/$($i.index)"] = [pscustomobject]@{
-        Key = "$($i.room)/$($i.index)"; Room = $i.room; Kind = 'item'; Location = $i.location; Fixed = $i.fixed
-        Empty = $i.empty; Item = [int]$i.item; Count = [int]$i.count; Name = $i.name
+# Enemy Count only edits the Normal table.
+function Get-ExpectedRecords($spoilerData, [string]$difficulty) {
+    $expected = [ordered]@{}
+    foreach ($i in $spoilerData.items) {
+        if ($i.script -or $difficulty -ne 'Normal') { continue }
+        $expected["$($i.room)/$($i.index)"] = [pscustomobject]@{
+            Key = "$($i.room)/$($i.index)"; Room = $i.room; Kind = 'item'; Location = $i.location; Fixed = $i.fixed
+            Empty = $i.empty; Item = [int]$i.item; Count = [int]$i.count; Name = $i.name
+        }
     }
-}
-foreach ($e in $spoilerData.enemies) {
-    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
-        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'enemy'; Type = [int]$e.newType; State = [int]$e.newState
-        Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
+    foreach ($e in $spoilerData.enemies) {
+        $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+            Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'enemy'; Type = [int]$e.newType; State = [int]$e.newState
+            Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
+        }
     }
-}
-foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_ })) {
-    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
-        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'removed'; OldType = [int]$e.oldType; Name = $e.name
+    if ($difficulty -eq 'Normal') {
+        foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_ })) {
+            $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+                Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'removed'; OldType = [int]$e.oldType; Name = $e.name
+            }
+        }
+        foreach ($e in @($spoilerData.enemyCount.added | Where-Object { $_ })) {
+            $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+                Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'added'; Type = [int]$e.type; State = [int]$e.state
+                Param = [int]$e.param; Name = $e.name
+            }
+        }
     }
+    $expected
 }
-foreach ($e in @($spoilerData.enemyCount.added | Where-Object { $_ })) {
-    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
-        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'added'; Type = [int]$e.type; State = [int]$e.state
-        Param = [int]$e.param; Name = $e.name
-    }
-}
+$expected = Get-ExpectedRecords $spoilerData $Difficulty
 $roomList = @($expected.Values | Where-Object { $_.Kind -ne 'item' -or -not $_.Fixed } | ForEach-Object Room |
         Sort-Object -Unique)
 if ($Rooms) { $roomList = @($roomList | Where-Object { $Rooms -contains $_ }) }

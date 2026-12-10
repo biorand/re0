@@ -10,6 +10,7 @@ BeforeAll {
     . (Get-ScriptFunction 'verify-seed.ps1' 'Get-LaunchDifficulty')
     . (Get-ScriptFunction 'verify-seed.ps1' 'Get-RecordStatus')
     . (Get-ScriptFunction 'verify-seed.ps1' 'Get-MismatchLines')
+    . (Get-ScriptFunction 'verify-seed.ps1' 'Get-ExpectedRecords')
 
     $tables = @{
         Easy   = @{ aa01 = '0:1:10 2:2:1'; aa02 = '1:3:5' }
@@ -89,5 +90,30 @@ Describe 'Records of a launch on the wrong difficulty' {
         $lines = @(Get-MismatchLines @() @($wrong))
         $lines | Should -HaveCount 1
         $lines[0] | Should -BeLike '- Launch 1: wrong difficulty: aa01 has the items of Normal'
+    }
+}
+
+Describe 'Expected records with Enemy Count' {
+    BeforeAll {
+        $spoiler = '{
+            "items": [],
+            "enemies": [ { "room": "aa01", "index": 0, "oldType": 18, "newType": 21, "newState": 0, "newParam": 1 } ],
+            "enemyCount": {
+                "removed": [ { "room": "aa01", "index": 1, "oldType": 18 } ],
+                "added": [ { "room": "aa02", "index": 4, "type": 21, "state": 0, "param": 0 } ]
+            }
+        }' | ConvertFrom-Json
+    }
+
+    It 'expects added and removed records on Normal' {
+        $expected = Get-ExpectedRecords $spoiler 'Normal'
+        $expected.Keys | Should -Be @('aa01/0', 'aa01/1', 'aa02/4')
+        $expected.Values.Kind | Should -Be @('enemy', 'removed', 'added')
+    }
+
+    It 'expects only the enemy edits on <difficulty>' -ForEach @(@{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }) {
+        $expected = Get-ExpectedRecords $spoiler $difficulty
+        $expected.Keys | Should -Be @('aa01/0')
+        $expected.Values.Kind | Should -Be 'enemy'
     }
 }
