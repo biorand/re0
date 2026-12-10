@@ -55,7 +55,10 @@ public class EnemyGameDataTests
                 Assert.Equal(a with { Position = default, Clearance = default }, b with { Position = default, Clearance = default });
                 Assert.True((a.Position - b.Position).Length() < 0.1f, $"{path} {b}: position differs");
                 Assert.True(a.Clearance.HasValue && b.Clearance.HasValue, $"{path} {b}: missing clearance");
-                Assert.True(MathF.Abs(a.Clearance.Value - b.Clearance.Value) < 0.1f, $"{path} {b}: clearance differs ({a.Clearance} vs {b.Clearance})");
+                if (path == LocTbl.Normal)
+                    Assert.Equal(a.Clearance, b.Clearance);
+                else
+                    Assert.True(MathF.Abs(a.Clearance.Value - b.Clearance.Value) < 0.1f, $"{path} {b}: clearance differs ({a.Clearance} vs {b.Clearance})");
             }
         }
     }
