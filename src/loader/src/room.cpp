@@ -597,7 +597,8 @@ namespace
 
     // Calls one of the bgchange.bct2 lookups: 0x61FE90 (base room -> active variant, reads sFlag) or
     // 0x61FF70 (variant -> base room). Leaves room as is while the table isn't loaded.
-    // No C++ objects with destructors here, so SEH can guard the raw reads and call.
+    // The raw reads and the call run under biorand::Guarded. Keep C++ objects with destructors out of
+    // the guarded lambda: a fault jumps past them without running their destructors.
     bool TryBgChangeLookup(uintptr_t function, bool needsFlags, int room, int& result, unsigned& exceptionCode)
     {
         result = room;
@@ -655,7 +656,8 @@ namespace
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
     // the players are placed. An entry the scene doesn't have ends the game in a bounds check
     // ("array index out of range"), so use entry 0 instead.
-    // No C++ objects here, so SEH can guard the raw reads: a bad read must not end the transition.
+    // The raw reads run under biorand::Guarded (no C++ objects with destructors in the lambda: a fault
+    // skips them), because a bad read must not end the transition.
     void CheckSceneEntry(uintptr_t scene, int* entry)
     {
         bool ok = biorand::Guarded([&]
@@ -686,6 +688,18 @@ namespace
         // this frame to 16 bytes (the game calls with 4-byte alignment) and ebp+4 is then a copy of
         // the return address, away from the arguments.
         auto ret = reinterpret_cast<uintptr_t*>(&room) - 1;
+        // That needs room to stay in its incoming stack slot, which no ABI promises. If a compiler
+        // change moves it, say so in biorand.log rather than silently switching the check off.
+        if (*ret != reinterpret_cast<uintptr_t>(__builtin_return_address(0)))
+        {
+            static bool s_logged = false;
+            if (!s_logged)
+            {
+                s_logged = true;
+                biorand::Log("error: entry check: the return address is not below the stack arguments; check off");
+            }
+            return scene;
+        }
 #endif
         if (scene == 0 || *ret != kSceneForRoomReturn)
             return scene;

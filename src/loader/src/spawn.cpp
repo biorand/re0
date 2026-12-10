@@ -130,8 +130,8 @@ namespace
             snap.listRooms[snap.listRoomCount++] = room;
     }
 
-    // Fills s_snapshot. No C++ objects with destructors, so it can use SEH. Returns false if the
-    // game structures are missing or a read faulted.
+    // Fills s_snapshot under biorand::Guarded (no C++ objects with destructors in the guarded code: a
+    // fault skips them). Returns false if the game structures are missing or a read faulted.
     bool TakeSnapshot(int room, char* error, size_t errorSize)
     {
         Snapshot& snap = s_snapshot;

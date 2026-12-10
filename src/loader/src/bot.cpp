@@ -431,7 +431,7 @@ namespace
         out.equippedSlot = ReadField<int32_t>(bag, kBagEquippedSlot);
     }
 
-    bool CaptureSnapshotSeh(Snapshot* snap, uint32_t frameNumber, uint32_t sourceFlag, int32_t roomPhaseState,
+    bool CaptureSnapshotGuarded(Snapshot* snap, uint32_t frameNumber, uint32_t sourceFlag, int32_t roomPhaseState,
                             bool globalInvincible, int32_t transitionRoom, int32_t transitionEntry,
                             bool speedEnabled, float speedMultiplier, uint32_t inputTtl, bool inputActive)
     {
@@ -793,7 +793,7 @@ namespace
         return true;
     }
 
-    bool ExecuteActionSeh(const DebugAction& a, bool inRoomPlayable, bool* outPendingLoad)
+    bool ExecuteActionGuarded(const DebugAction& a, bool inRoomPlayable, bool* outPendingLoad)
     {
         return biorand::GuardedOr(false, [&]
         {
@@ -967,7 +967,7 @@ namespace
         });
     }
 
-    bool TryCompletePendingLoadSeh(bool* outStillPending)
+    bool TryCompletePendingLoadGuarded(bool* outStillPending)
     {
         *outStillPending = true;
         auto result = biorand::GuardedResult([&]
@@ -1002,7 +1002,7 @@ namespace
         return *result;
     }
 
-    void ApplyGlobalSpeedSeh(float speed)
+    void ApplyGlobalSpeedGuarded(float speed)
     {
         biorand::Guarded([&]
         {
@@ -1012,7 +1012,7 @@ namespace
         });
     }
 
-    void NudgePadHotplugSeh()
+    void NudgePadHotplugGuarded()
     {
         biorand::Guarded([&]
         {
@@ -1051,22 +1051,16 @@ namespace
             return;
 
         uint8_t prev = 0;
-        bool wrote = false;
-        bool ok = biorand::Guarded([&]
+        bool wrote = biorand::GuardedOr(false, [&]
         {
             auto app = SafeReadPtr<uint8_t*>(kApp);
-            if (app != nullptr)
-            {
-                if (captureSaved)
-                    prev = ReadField<uint8_t>(app, kAppRunInBg);
-                WriteField<uint8_t>(app, kAppRunInBg, targetValue);
-                wrote = true;
-            }
+            if (app == nullptr)
+                return false;
+            if (captureSaved)
+                prev = ReadField<uint8_t>(app, kAppRunInBg);
+            WriteField<uint8_t>(app, kAppRunInBg, targetValue);
+            return true;
         });
-        if (!ok)
-        {
-            wrote = false;
-        }
 
         if (wrote)
         {
@@ -1100,23 +1094,17 @@ namespace
         bool forcedFocus = false;
         if (biorand::BotEnabled() && biorand::BotWantsInput())
         {
-            bool ok = biorand::Guarded([&]
+            forcedFocus = biorand::GuardedOr(false, [&]
             {
                 app = SafeReadPtr<uint8_t*>(kApp);
-                if (app != nullptr)
-                {
-                    prevFocused = ReadField<uint8_t>(app, kAppFocused);
-                    if (prevFocused == 0)
-                    {
-                        WriteField<uint8_t>(app, kAppFocused, 1);
-                        forcedFocus = true;
-                    }
-                }
+                if (app == nullptr)
+                    return false;
+                prevFocused = ReadField<uint8_t>(app, kAppFocused);
+                if (prevFocused != 0)
+                    return false;
+                WriteField<uint8_t>(app, kAppFocused, 1);
+                return true;
             });
-            if (!ok)
-            {
-                forcedFocus = false;
-            }
         }
 
         if (s_realGameKeyboardMove != nullptr)
@@ -1176,7 +1164,7 @@ namespace
             LeaveCriticalSection(&s_lock);
 
             bool pendingLoad = false;
-            bool ok = ExecuteActionSeh(item.action, inRoomPlayable, &pendingLoad);
+            bool ok = ExecuteActionGuarded(item.action, inRoomPlayable, &pendingLoad);
             if (pendingLoad)
             {
                 EnterCriticalSection(&s_lock);
@@ -1210,7 +1198,7 @@ namespace
         bool speedEnabled = biorand::BotSpeedEnabled();
 
         Snapshot local{};
-        if (!CaptureSnapshotSeh(&local, nextFrame, sourceFlag, roomPhaseState, invincible, transitionRoom,
+        if (!CaptureSnapshotGuarded(&local, nextFrame, sourceFlag, roomPhaseState, invincible, transitionRoom,
                                 transitionEntry, speedEnabled, speed, inputTtl, inputActive))
         {
             return;
@@ -1707,7 +1695,7 @@ namespace biorand
         }
         UpdateAppBackgroundKeepAlive(false);
         if (BotSpeedEnabled())
-            ApplyGlobalSpeedSeh(1.0f);
+            ApplyGlobalSpeedGuarded(1.0f);
         s_installed = false;
     }
 
@@ -1726,16 +1714,10 @@ namespace biorand
         if (!s_installed || !BotEnabled())
             return;
 
-        int32_t phaseState = -1;
-        bool ok = biorand::Guarded([&]
+        int32_t phaseState = biorand::GuardedOr<int32_t>(-1, [&]
         {
-            if (phase != nullptr)
-                phaseState = ReadField<int32_t>(phase, kRoomPhaseMainState);
+            return phase != nullptr ? ReadField<int32_t>(phase, kRoomPhaseMainState) : -1;
         });
-        if (!ok)
-        {
-            phaseState = -1;
-        }
 
         EnterCriticalSection(&s_lock);
         s_lastRoomPhaseState = phaseState;
@@ -1767,10 +1749,10 @@ namespace biorand
         UpdateAppBackgroundKeepAlive(keepBg);
 
         if (virtualPad)
-            NudgePadHotplugSeh();
+            NudgePadHotplugGuarded();
 
         if (speedEnabled)
-            ApplyGlobalSpeedSeh(speed);
+            ApplyGlobalSpeedGuarded(speed);
 
         if (pendingLoad)
         {
@@ -1778,7 +1760,7 @@ namespace biorand
             if (GetTickCount64() - loadMs > 15000)
                 stillPending = false;
             else
-                TryCompletePendingLoadSeh(&stillPending);
+                TryCompletePendingLoadGuarded(&stillPending);
             if (!stillPending)
             {
                 EnterCriticalSection(&s_lock);

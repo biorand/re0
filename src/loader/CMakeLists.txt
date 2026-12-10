@@ -22,12 +22,23 @@ else()
     set(warnings -Wall)
 endif()
 
+# MinGW code generation for the DLL and its tests, so the tests (guard_test) run the code the way the
+# game does. The game calls our hooks with 4-byte stack alignment; GCC otherwise assumes 16 for SSE
+# spills. The game memory casts and null checks follow MSVC rules, so turn off the GCC optimisations
+# that assume strict aliasing and that a dereferenced pointer is not null.
+set(mingw_codegen)
+if(MINGW)
+    set(mingw_codegen
+        -msse2 -mfpmath=sse -mincoming-stack-boundary=2
+        -fno-strict-aliasing -fno-delete-null-pointer-checks)
+endif()
+
 enable_testing()
 
 function(loader_test name)
     add_executable(${name} test/${name}.cpp ${ARGN})
     target_include_directories(${name} PRIVATE src)
-    target_compile_options(${name} PRIVATE ${warnings})
+    target_compile_options(${name} PRIVATE ${warnings} ${mingw_codegen})
     if(MINGW)
         target_link_options(${name} PRIVATE -static)
     endif()
@@ -67,16 +78,10 @@ add_library(dinput8 SHARED
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(dinput8 PRIVATE ${warnings})
+target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
 target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32)
 
 if(MINGW)
-    # The game calls our hooks with 4-byte stack alignment; GCC otherwise assumes 16 for SSE spills.
-    # The game memory casts and null checks follow MSVC rules, so turn off the GCC optimisations
-    # that assume strict aliasing and that a dereferenced pointer is not null.
-    target_compile_options(dinput8 PRIVATE
-        -msse2 -mfpmath=sse -mincoming-stack-boundary=2
-        -fno-strict-aliasing -fno-delete-null-pointer-checks)
     # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
     # (kernel32, user32, ..., and msvcrt.dll, the C runtime every Windows version has).
     # --enable-stdcall-fixup maps the undecorated names in dinput8.def to the stdcall symbols.

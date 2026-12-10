@@ -3,12 +3,11 @@
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86)
 
-set(MINGW_PREFIX i686-w64-mingw32 CACHE STRING "MinGW target triple (compiler prefix)")
-find_program(MINGW_CXX NAMES ${MINGW_PREFIX}-g++-posix ${MINGW_PREFIX}-g++ ${MINGW_PREFIX}-clang++ REQUIRED)
+# GCC only: clang's i686-mingw target does not handle the loader's SEH guard (src/guard.cpp).
+find_program(MINGW_CXX NAMES i686-w64-mingw32-g++-posix i686-w64-mingw32-g++ REQUIRED)
 set(CMAKE_CXX_COMPILER ${MINGW_CXX})
-find_program(CMAKE_RC_COMPILER NAMES ${MINGW_PREFIX}-windres)
 
-set(CMAKE_FIND_ROOT_PATH /usr/${MINGW_PREFIX})
+set(CMAKE_FIND_ROOT_PATH /usr/i686-w64-mingw32)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)

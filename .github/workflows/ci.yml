@@ -54,3 +54,22 @@ jobs:
           name: dinput8
           path: out/dinput8.dll
           if-no-files-found: error
+
+  loader-msvc:
+    name: Loader (MSVC)
+    # The shipped DLL is the MinGW build above. src/loader/build.ps1 still builds it with MSVC on
+    # Windows, so build that too (its _MSC_VER branches) and run the loader tests, guard_test included.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Configure
+        run: cmake -S src/loader -B build/loader -A Win32
+
+      - name: Build
+        run: cmake --build build/loader --config Release
+
+      - name: Test
+        run: ctest --test-dir build/loader -C Release --output-on-failure

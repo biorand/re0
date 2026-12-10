@@ -3,6 +3,7 @@
 
 #include "guard.h"
 
+#include <cstdint>
 #include <cstdio>
 
 namespace
@@ -67,6 +68,49 @@ namespace
         Read(s_bad);
         SetExceptionList(record.Next);
     }
+
+    // The game calls our hooks with only 4-byte stack alignment, and the DLL and this test are built
+    // for that (-mincoming-stack-boundary=2). Calls fn with esp at the given offset below a 16-byte
+    // boundary, so the guard runs from a frame entered the way the game enters a hook.
+    __attribute__((noinline)) int CallWithStackOffset(int (*fn)(), unsigned offset)
+    {
+        int result;
+        asm volatile(
+            "movl %%esp, %%esi\n\t"
+            "andl $-16, %%esp\n\t"
+            "subl %2, %%esp\n\t"
+            "call *%1\n\t"
+            "movl %%esi, %%esp\n\t"
+            : "=a"(result)
+            : "r"(fn), "r"(offset)
+            : "esi", "ecx", "edx", "memory", "cc");
+        return result;
+    }
+
+    EXCEPTION_REGISTRATION_RECORD* s_chain = nullptr;
+    volatile float s_one = 1.0f;
+
+    // 16-byte aligned locals around and inside the guard make GCC realign the frames.
+    __attribute__((noinline)) int FaultFromMisalignedEntry()
+    {
+        alignas(16) volatile float outer[4] = {s_one, 2.0f, 3.0f, 4.0f};
+        DWORD code = 0;
+        bool ok = biorand::Guarded([&]
+        {
+            alignas(16) volatile float inner[4] = {outer[0], outer[1], outer[2], outer[3]};
+            if ((reinterpret_cast<uintptr_t>(&inner) & 15) == 0)
+                Read(s_bad);
+        }, &code);
+        if ((reinterpret_cast<uintptr_t>(&outer) & 15) != 0)
+            return 1; // the frame was not realigned
+        if (ok || code != EXCEPTION_ACCESS_VIOLATION)
+            return 2; // no fault caught (or the inner frame was not realigned)
+        if (ExceptionList() != s_chain)
+            return 3;
+        if (outer[0] != 1.0f || outer[3] != 4.0f)
+            return 4;
+        return 0;
+    }
 #endif
 }
 
@@ -109,6 +153,16 @@ int main()
     Check(ExceptionList() == chain, "the chain is restored after repeated faults");
 
 #ifndef _MSC_VER
+    s_chain = chain;
+    for (unsigned offset = 0; offset < 16; offset += 4)
+    {
+        char what[96];
+        int result = CallWithStackOffset(FaultFromMisalignedEntry, offset);
+        // The call pushes the return address, so the callee starts with esp % 16 == (12 - offset) % 16.
+        std::snprintf(what, sizeof(what), "a guard entered with esp %% 16 == %u works (error %d)", (28 - offset) % 16, result);
+        Check(result == 0, what);
+    }
+
     s_unwinds = 0;
     Check(!biorand::Guarded([] { FaultInsideFrame(); }), "a fault inside an inner SEH frame is caught");
     Check(s_unwinds == 1, "the inner frame is unwound once");

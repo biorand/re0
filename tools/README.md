@@ -119,8 +119,21 @@ this script runs that stage and copies the DLL out (needs Docker):
 tools/build-loader.sh
 ```
 
-On Windows, `src/loader/build.ps1` builds it with MSVC instead. The image and CI build the loader from the same
-checkout as the generator, so a deployed image always has the loader of its own commit.
+Without Docker, install MinGW-w64 and CMake (Debian/Ubuntu: `g++-mingw-w64-i686-posix cmake ninja-build`) and
+build it directly:
+
+```sh
+cmake -S src/loader -B build/loader -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.cmake
+cmake --build build/loader
+cp build/loader/dinput8.dll src/BioRand.RE0/data/
+```
+
+With Wine installed (32-bit, e.g. Debian's `wine32:i386`), `ctest --test-dir build/loader` also runs the tests
+under Wine, including `guard_test`. `docker build --target test .` does that too.
+
+On Windows, `src/loader/build.ps1` builds it with MSVC instead; CI builds that path as well (build only). The image
+and CI's MinGW build use the same checkout as the generator, so a deployed image always has the loader of its own
+commit.
 
 Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
 The image passes `-p:RequireLoader=true`, so an image build without it fails.
