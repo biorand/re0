@@ -12,7 +12,7 @@ public sealed class DoorSweepOptions
     public int TransitionTimeoutFrames { get; init; } = 1800;
     public int StableFrames { get; init; } = 5;
     public int SettleTimeoutFrames { get; init; } = 1200;
-    public int MaxCinematicFrames { get; init; } = 7200;
+    public int MaxWaitFrames { get; init; } = 7200;
     public float WaypointRadius { get; init; } = 14f;
     public float SpawnTolerance { get; init; } = 60f;
     public float ArrivalTolerance { get; init; } = 80f;
@@ -273,15 +273,16 @@ public sealed class DoorSweeper
         }
         if (_last.RoomId != sourceRoom)
             Capture(_last);
+        var arrival = EventAwareLimit(_options.TransitionTimeoutFrames);
         var landed = await WaitPlayableAsync(s =>
         {
             Capture(s);
             return true;
-        }, _options.TransitionTimeoutFrames, ct).ConfigureAwait(false);
+        }, arrival, ct).ConfigureAwait(false);
         if (landed is null)
         {
             result.Outcome = DoorOutcome.Softlock;
-            result.Detail = AppendDetail(result.Detail, $"not playable {_options.TransitionTimeoutFrames} frames after the door");
+            result.Detail = AppendDetail(result.Detail, DescribeExpiry(arrival, "not playable", "the door"));
             result.Arrived = $"{_last.GetSceneCode()}:{_last.EntryIndex}";
             return;
         }
@@ -291,13 +292,10 @@ public sealed class DoorSweeper
 
     private async Task SettleAfterArrivalAsync(DoorSweepResult result, CancellationToken ct)
     {
-        uint start = _last.FrameNumber;
-        uint idleStart = start;
-        int skips = 0;
-        while (_last.FrameNumber - idleStart < _options.SettleTimeoutFrames && _last.FrameNumber - start < _options.MaxCinematicFrames)
+        var limit = EventAwareLimit(_options.SettleTimeoutFrames);
+        int skipsBefore = result.SkipPresses;
+        while (!limit.Expired(_last))
         {
-            if (_last.IsCinematic())
-                idleStart = _last.FrameNumber;
             if (!_last.IsPlayable())
             {
                 if (!await SkipInterruptionAsync(ct).ConfigureAwait(false))
@@ -306,21 +304,18 @@ public sealed class DoorSweeper
             }
             if (await CanTurnAsync(ct).ConfigureAwait(false))
             {
-                uint waited = _last.FrameNumber - start;
+                uint waited = _last.FrameNumber - limit.Start;
+                int skips = result.SkipPresses - skipsBefore;
                 if (skips > 0 || waited > SettleQuietFrames)
                     result.Detail = AppendDetail(result.Detail, $"control returned {waited} frames after arrival{(skips > 0 ? $" after {skips} skip presses" : "")}");
                 return;
             }
-            // An event can start during the turn probe; the checks above decide whether it takes a skip press.
             if (!_last.IsPlayable())
                 continue;
-            skips++;
-            await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+            await TapSkipAsync(ct).ConfigureAwait(false);
             await NextAsync(ControlRetryFrames, ct).ConfigureAwait(false);
         }
-        result.Detail = AppendDetail(result.Detail, _last.FrameNumber - idleStart < _options.SettleTimeoutFrames
-            ? $"event did not end {_options.MaxCinematicFrames} frames after arrival"
-            : $"no control {_options.SettleTimeoutFrames} frames after arrival");
+        result.Detail = AppendDetail(result.Detail, DescribeExpiry(limit, "no control", "arrival"));
         result.LostControl = true;
         if (!result.IsFailure)
             result.Outcome = DoorOutcome.Softlock;
@@ -759,7 +754,7 @@ public sealed class DoorSweeper
         await _game.ReleaseAsync(ct).ConfigureAwait(false);
         if (!_last.IsPlayable())
         {
-            if (await WaitPlayableAsync(_ => true, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false) is null)
+            if (await WaitPlayableAsync(_ => true, EventAwareLimit(_options.PlayableTimeoutFrames), ct).ConfigureAwait(false) is null)
                 throw new RestartNeededException($"cannot warp to {room.Id}:{entry}: the current room is not playable");
         }
         uint warpFrame = _last.FrameNumber;
@@ -769,7 +764,7 @@ public sealed class DoorSweeper
         {
             left |= s.IsTransitioning() || !s.IsPlayable();
             return left && s.FrameNumber > warpFrame && MatchesRoom(s, room);
-        }, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false);
+        }, EventAwareLimit(_options.PlayableTimeoutFrames), ct).ConfigureAwait(false);
     }
 
     private bool MatchesRoom(in BotSnapshot s, RoomMap room)
@@ -780,11 +775,36 @@ public sealed class DoorSweeper
         return scene is not null && string.Equals(scene.CanonicalId, room.CanonicalId, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<BotSnapshot?> WaitPlayableAsync(Func<BotSnapshot, bool> match, int timeoutFrames, CancellationToken ct)
+    private sealed class WaitLimit(uint start, int idleFrames, int maxFrames)
     {
-        uint start = _last.FrameNumber;
+        private uint _idleStart = start;
+
+        public uint Start { get; } = start;
+        public bool MaxReached { get; private set; }
+        public int Frames => MaxReached ? maxFrames : idleFrames;
+
+        public bool Expired(in BotSnapshot s)
+        {
+            if (s.IsCinematic())
+                _idleStart = s.FrameNumber;
+            MaxReached = s.FrameNumber - Start >= maxFrames;
+            return MaxReached || s.FrameNumber - _idleStart >= idleFrames;
+        }
+    }
+
+    private WaitLimit EventAwareLimit(int idleFrames) => new(_last.FrameNumber, idleFrames, _options.MaxWaitFrames);
+
+    private string DescribeExpiry(WaitLimit limit, string failure, string since) => limit.MaxReached && _last.IsCinematic()
+        ? $"event did not end {limit.Frames} frames after {since}"
+        : $"{failure} {limit.Frames} frames after {since}";
+
+    private Task<BotSnapshot?> WaitPlayableAsync(Func<BotSnapshot, bool> match, int timeoutFrames, CancellationToken ct) =>
+        WaitPlayableAsync(match, new WaitLimit(_last.FrameNumber, timeoutFrames, timeoutFrames), ct);
+
+    private async Task<BotSnapshot?> WaitPlayableAsync(Func<BotSnapshot, bool> match, WaitLimit limit, CancellationToken ct)
+    {
         int stable = 0;
-        while (_last.FrameNumber - start < timeoutFrames)
+        while (!limit.Expired(_last))
         {
             var s = await NextAsync(1, ct).ConfigureAwait(false);
             bool matched = match(s);
@@ -805,9 +825,7 @@ public sealed class DoorSweeper
     {
         if (_last.IsSkippableCinematic())
         {
-            if (_current is not null)
-                _current.SkipPresses++;
-            await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+            await TapSkipAsync(ct).ConfigureAwait(false);
             return true;
         }
         if (_last.IsCinematic())
@@ -825,6 +843,13 @@ public sealed class DoorSweeper
             return true;
         }
         return false;
+    }
+
+    private async Task TapSkipAsync(CancellationToken ct)
+    {
+        if (_current is not null)
+            _current.SkipPresses++;
+        await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
     }
 
     private async Task TapAsync(BotKeys keys, CancellationToken ct)

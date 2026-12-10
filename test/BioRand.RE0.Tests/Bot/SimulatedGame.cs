@@ -39,10 +39,13 @@ internal sealed class SimulatedGame : IBotGame
     public const int EventFrames = 400;
     private int _eventFrames;
     private bool _eventUnskippable;
+    private bool _eventInRoom;
     public const int ArrivalEventDelayFrames = 6;
-    public Dictionary<string, int> ArrivalEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private int? _eventOnArrival;
-    private (int Delay, int Frames)? _pendingEvent;
+    public record struct SimEvent(int Frames, bool Skippable = false, int Delay = ArrivalEventDelayFrames);
+    public Dictionary<string, SimEvent> ArrivalEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> EventInsteadOfDoor { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private SimEvent? _eventOnArrival;
+    private SimEvent? _pendingEvent;
     public int CancelPresses { get; private set; }
     private bool _lostControl;
     private bool _loseControlOnArrival;
@@ -96,7 +99,7 @@ internal sealed class SimulatedGame : IBotGame
             Version = 1,
             FrameNumber = _frame,
             GameArea = BotGameArea.Game,
-            RoomId = _eventFrames > 0 ? EventRoomId : _room.RoomId,
+            RoomId = _eventFrames > 0 && !_eventInRoom ? EventRoomId : _room.RoomId,
             LoadedRoomId = _room.RoomId,
             EntryIndex = _entry,
             ControlledChar = 0,
@@ -149,8 +152,10 @@ internal sealed class SimulatedGame : IBotGame
                 _arrival = null;
                 _scriptedMove = _moveOnArrival;
                 _moveOnArrival = null;
-                if (_eventOnArrival is { } frames)
-                    _pendingEvent = (ArrivalEventDelayFrames, frames);
+                if (_eventOnArrival is { Delay: 0 } now)
+                    StartEvent(now);
+                else
+                    _pendingEvent = _eventOnArrival;
                 _eventOnArrival = null;
             }
             return;
@@ -172,12 +177,9 @@ internal sealed class SimulatedGame : IBotGame
 
         if (_pendingEvent is { } pending)
         {
-            _pendingEvent = pending.Delay > 1 ? (pending.Delay - 1, pending.Frames) : null;
+            _pendingEvent = pending.Delay > 1 ? pending with { Delay = pending.Delay - 1 } : null;
             if (pending.Delay == 1)
-            {
-                _eventFrames = pending.Frames;
-                _eventUnskippable = true;
-            }
+                StartEvent(pending);
         }
 
         var keys = _ttl > 0 ? _held : BotKeys.None;
@@ -325,6 +327,12 @@ internal sealed class SimulatedGame : IBotGame
         {
             _eventFrames = EventFrames;
             _eventUnskippable = false;
+            _eventInRoom = false;
+            return;
+        }
+        if (EventInsteadOfDoor.Remove(key, out var length))
+        {
+            StartEvent(new SimEvent(length), inRoom: true);
             return;
         }
         if (SoftlockDoors.Contains(key))
@@ -337,7 +345,14 @@ internal sealed class SimulatedGame : IBotGame
         _transitionFrames = DoorFrames;
         _loseControlOnArrival = LoseControlAfter.Contains(key);
         _moveOnArrival = MoveAfterArrival.TryGetValue(key, out var offset) ? offset : null;
-        _eventOnArrival = ArrivalEvents.TryGetValue(key, out var eventFrames) ? eventFrames : null;
+        _eventOnArrival = ArrivalEvents.TryGetValue(key, out var arrivalEvent) ? arrivalEvent : null;
+    }
+
+    private void StartEvent(SimEvent e, bool inRoom = false)
+    {
+        _eventInRoom = inRoom;
+        _eventFrames = e.Frames;
+        _eventUnskippable = !e.Skippable;
     }
 
     private void Move(Vector2 direction, float speed)
