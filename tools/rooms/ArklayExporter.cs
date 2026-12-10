@@ -88,7 +88,7 @@ public sealed class ArklayExporter
             var fullPath = Path.Combine(outputDirectory, path);
             if (!File.Exists(fullPath))
                 mismatches.Add($"Missing {fullPath}");
-            else if (!string.Equals(File.ReadAllText(fullPath, Utf8NoBom), expected, StringComparison.Ordinal))
+            else if (!File.ReadAllBytes(fullPath).AsSpan().SequenceEqual(Utf8NoBom.GetBytes(expected)))
                 mismatches.Add($"Differs: {fullPath}");
         }
         foreach (var stale in FindStaleRoomFiles(bundle, outputDirectory))
@@ -98,16 +98,37 @@ public sealed class ArklayExporter
 
     private static IEnumerable<string> FindStaleRoomFiles(ArklayExportBundle bundle, string outputDirectory)
     {
-        var roomRoot = Path.Combine(outputDirectory, RoomRoot);
-        if (!Directory.Exists(roomRoot))
-            return [];
+        var roomRoot = new DirectoryInfo(Path.GetFullPath(outputDirectory));
+        foreach (var segment in RoomRoot.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            roomRoot = new DirectoryInfo(Path.Combine(roomRoot.FullName, segment));
+            if (!roomRoot.Exists || roomRoot.LinkTarget != null)
+                return [];
+        }
         var expected = bundle.Files
             .Select(f => Path.GetFullPath(Path.Combine(outputDirectory, f.Path)))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return Directory.EnumerateFiles(roomRoot, "random.xml", SearchOption.AllDirectories)
-            .Where(f => !expected.Contains(Path.GetFullPath(f)))
+            .ToHashSet(StringComparer.Ordinal);
+        var expectedIgnoringCase = expected.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return EnumerateRoomFiles(roomRoot)
+            .Where(f => !expected.Contains(f)
+                && !(expectedIgnoringCase.TryGetValue(f, out var canonical) && IsSameFileOnDisk(canonical)))
             .Order(StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private static IEnumerable<string> EnumerateRoomFiles(DirectoryInfo directory) =>
+        directory.EnumerateFiles("random.xml")
+            .Select(f => f.FullName)
+            .Concat(directory.EnumerateDirectories()
+                .Where(d => d.LinkTarget == null)
+                .SelectMany(EnumerateRoomFiles));
+
+    // On a case-insensitive filesystem the canonical path resolves although no directory entry has its spelling.
+    private static bool IsSameFileOnDisk(string canonical)
+    {
+        var directory = Path.GetDirectoryName(canonical)!;
+        return File.Exists(canonical)
+            && !Directory.GetDirectories(Path.GetDirectoryName(directory)!).Contains(directory, StringComparer.Ordinal);
     }
 
     private ArklayExportBundle Build()

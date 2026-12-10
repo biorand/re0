@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -147,6 +148,84 @@ public sealed partial class ArklayExportTests
 
             File.AppendAllText(Path.Combine(outDir, ArklayExporter.MapFile), " ");
             Assert.Single(ArklayExporter.CheckOutput(bundle, outDir));
+        }
+        finally
+        {
+            if (Directory.Exists(outDir))
+                Directory.Delete(outDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WriteOutput_DoesNotDeleteThroughDirectoryLinks()
+    {
+        var bundle = Bundle.Value;
+        var tempDir = Path.Combine(Path.GetTempPath(), "biorand-re0-arklay-" + Guid.NewGuid().ToString("N"));
+        var outDir = Path.Combine(tempDir, "out");
+        var outside = Path.Combine(tempDir, "outside");
+        var link = Path.Combine(outDir, ArklayExporter.RoomRoot, "linked");
+        try
+        {
+            ArklayExporter.WriteOutput(bundle, outDir);
+            Directory.CreateDirectory(outside);
+            var external = Path.Combine(outside, "random.xml");
+            File.WriteAllText(external, "<random/>");
+            Directory.CreateSymbolicLink(link, outside);
+
+            Assert.Empty(ArklayExporter.CheckOutput(bundle, outDir));
+            ArklayExporter.WriteOutput(bundle, outDir);
+            Assert.True(File.Exists(external));
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+                Directory.Delete(link);
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CheckOutput_RejectsEncodingOnlyChange()
+    {
+        var bundle = Bundle.Value;
+        var outDir = Path.Combine(Path.GetTempPath(), "biorand-re0-arklay-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            ArklayExporter.WriteOutput(bundle, outDir);
+            var mapFile = Path.Combine(outDir, ArklayExporter.MapFile);
+            File.WriteAllText(mapFile, bundle.GetFile(ArklayExporter.MapFile), Encoding.Unicode);
+
+            Assert.StartsWith("Differs", Assert.Single(ArklayExporter.CheckOutput(bundle, outDir)));
+        }
+        finally
+        {
+            if (Directory.Exists(outDir))
+                Directory.Delete(outDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WriteOutput_RemovesCaseOnlyDuplicateRoomDirectory()
+    {
+        var bundle = Bundle.Value;
+        var outDir = Path.Combine(Path.GetTempPath(), "biorand-re0-arklay-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            ArklayExporter.WriteOutput(bundle, outDir);
+            var canonical = Path.Combine(outDir, ArklayExporter.RoomFile("01-0c"));
+            var duplicate = Path.Combine(outDir, ArklayExporter.RoomFile("01-0C"));
+            // Case-insensitive filesystems cannot hold both spellings.
+            if (File.Exists(duplicate))
+                return;
+            Directory.CreateDirectory(Path.GetDirectoryName(duplicate)!);
+            File.Copy(canonical, duplicate);
+            Assert.StartsWith("Unexpected", Assert.Single(ArklayExporter.CheckOutput(bundle, outDir)));
+
+            ArklayExporter.WriteOutput(bundle, outDir);
+            Assert.False(Directory.Exists(Path.GetDirectoryName(duplicate)));
+            Assert.True(File.Exists(canonical));
+            Assert.Empty(ArklayExporter.CheckOutput(bundle, outDir));
         }
         finally
         {
