@@ -18,6 +18,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                          [--rooms-dir <dir>] [--pipe <name>] [--no-teleport] [--max-doors <n>] [--trace <file>]
                          [--resume <door-sweep.json>]
               plan       [--rooms a,b | --all] [--rooms-dir <dir>]
+              measure    [--room tr02] [--entry 0] [--out <dir>] [--pipe <name>]
+              benchmark  --report <door-sweep.json> [--label <name>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
             """;
 
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -38,6 +40,11 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                 error.WriteLine(Usage);
                 return ExitUsage;
             }
+
+            if (args[0] == "measure")
+                return await MeasureAsync(options, output, cancellationToken);
+            if (args[0] == "benchmark")
+                return await BenchmarkAsync(options, output, error, cancellationToken);
 
             var roomsDir = options.RoomsDir ?? FindRoomsDirectory();
             if (roomsDir is null || !Directory.Exists(roomsDir))
@@ -145,6 +152,45 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             }
         }
 
+        private static async Task<int> MeasureAsync(Options options, TextWriter output, CancellationToken ct)
+        {
+            var roomsDir = options.RoomsDir ?? FindRoomsDirectory();
+            var room = roomsDir is null ? null : RoomCatalog.LoadDirectory(roomsDir).Get(options.Room);
+            if (room is null)
+            {
+                output.WriteLine($"room {options.Room} not found in data/rooms");
+                return ExitUsage;
+            }
+            await using var game = await ChannelBotGame.ConnectAsync(options.Pipe, 10000, ct);
+            await game.SetInvincibleAsync(true, ct);
+            var probe = new MovementProbe(game, line => output.WriteLine($"[{DateTime.Now:HH:mm:ss}] {line}"));
+            var trials = await probe.RunAsync(room, options.Entry, ct);
+            var outDir = options.Out ?? Directory.GetCurrentDirectory();
+            Directory.CreateDirectory(outDir);
+            await File.WriteAllTextAsync(Path.Combine(outDir, "movement.json"), MovementProbe.ToJson(trials), ct);
+            await File.WriteAllTextAsync(Path.Combine(outDir, "movement.md"), MovementProbe.ToMarkdown(trials), ct);
+            output.Write(MovementProbe.ToMarkdown(trials));
+            return ExitOk;
+        }
+
+        private static async Task<int> BenchmarkAsync(Options options, TextWriter output, TextWriter error, CancellationToken ct)
+        {
+            if (options.Report is null || !File.Exists(options.Report))
+            {
+                error.WriteLine("benchmark needs --report <door-sweep.json>.");
+                return ExitUsage;
+            }
+            var report = DoorSweepReport.Load(options.Report);
+            var doorSet = options.Doors.Count == 0 ? null : options.Doors;
+            var benchmark = SweepBenchmark.From(report.Results, options.Label ?? Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(options.Report))) ?? "sweep",
+                launches: report.Summary.Launches, doorSet: doorSet) with { Date = DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) };
+            output.Write(SweepBenchmark.TableHeader);
+            output.Write(benchmark.ToTableRow());
+            if (options.Append is { } path)
+                await File.AppendAllTextAsync(path, benchmark.ToJsonLine() + "\n", ct);
+            return ExitOk;
+        }
+
         private static string? FindRoomsDirectory()
         {
             foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
@@ -172,6 +218,11 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             public int? MaxDoors { get; private set; }
             public string? Trace { get; private set; }
             public string? Resume { get; private set; }
+            public string Room { get; private set; } = "tr02";
+            public int Entry { get; private set; }
+            public string? Report { get; private set; }
+            public string? Label { get; private set; }
+            public string? Append { get; private set; }
 
             public static Options Parse(string[] args)
             {
@@ -205,6 +256,21 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                             break;
                         case "--no-teleport":
                             o.NoTeleport = true;
+                            break;
+                        case "--room":
+                            o.Room = Value();
+                            break;
+                        case "--entry":
+                            o.Entry = int.TryParse(Value(), out var entry) && entry >= 0 ? entry : throw new ArgumentException("--entry needs a number.");
+                            break;
+                        case "--report":
+                            o.Report = Value();
+                            break;
+                        case "--label":
+                            o.Label = Value();
+                            break;
+                        case "--append":
+                            o.Append = Value();
                             break;
                         case "--resume":
                             o.Resume = Value();

@@ -38,6 +38,16 @@ public sealed class DoorSweepResult
     public bool Teleported { get; set; }
     public int Recoveries { get; set; }
     public int Frames { get; set; }
+    public int NavFrames { get; set; }
+    public float PathLength { get; set; }
+    public float GridPathLength { get; set; }
+    public float Travelled { get; set; }
+    public int CinematicFrames { get; set; }
+    public int MenuFrames { get; set; }
+    public int LoadingFrames { get; set; }
+    public int SkipPresses { get; set; }
+    public int MessagePresses { get; set; }
+    public int WallMs { get; set; }
     public string Detail { get; set; } = "";
     public bool LostControl { get; set; }
     public int Launch { get; set; } = 1;

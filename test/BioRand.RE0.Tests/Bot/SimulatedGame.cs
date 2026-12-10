@@ -21,6 +21,10 @@ internal sealed class SimulatedGame : IBotGame
     private int _ttl;
     private bool _interactWasDown;
     private int _turnHeld;
+    private BotKeys _previousKeys;
+    private int _quickTurnLeft;
+    public int QuickTurns { get; private set; }
+    public int RunFrames { get; private set; }
     private bool _frozen;
     public HashSet<string> NoControlEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> LoseControlAfter { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -35,12 +39,17 @@ internal sealed class SimulatedGame : IBotGame
     private int _eventFrames;
     private bool _lostControl;
     private bool _loseControlOnArrival;
-    public int TurnWindUpFrames { get; set; } = 10;
     private int _transitionFrames;
     private (RoomMap Room, int Entry)? _arrival;
     private (int RoomId, int Entry)? _pendingWarp;
     private bool _softlocked;
     private bool _message;
+    private int _messageFrames;
+    private int _movieFrames;
+    public const int MessageInputDelayFrames = 6;
+    public const int MovieFrames = 900;
+    public int CinematicFramesPlayed { get; private set; }
+    public HashSet<string> MovieArrivals { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public SimulatedGame(RoomCatalog catalog, string room, int entry)
     {
@@ -67,6 +76,7 @@ internal sealed class SimulatedGame : IBotGame
     public void OpenMessage()
     {
         _message = true;
+        _messageFrames = 0;
         MessagesShown++;
     }
     public RoomMap Room => _room;
@@ -85,12 +95,15 @@ internal sealed class SimulatedGame : IBotGame
         };
         s.SetSceneCode(_room.Id);
         bool transitioning = _transitionFrames > 0 || _softlocked;
+        bool paused = _message || _movieFrames > 0;
         s.SnapshotFlags = BotSnapshotFlags.Valid | BotSnapshotFlags.InGameArea |
-            (transitioning ? BotSnapshotFlags.RoomLoading : _eventFrames > 0 ? 0 : BotSnapshotFlags.RoomPlayable) |
+            (paused ? BotSnapshotFlags.FromLateHook : BotSnapshotFlags.FromRoomHook) |
+            (transitioning ? BotSnapshotFlags.RoomLoading : _eventFrames > 0 || paused ? 0 : BotSnapshotFlags.RoomPlayable) |
             (Invincible ? BotSnapshotFlags.Invincible : 0);
         s.Ui.DoorActive = (byte)(transitioning ? 1 : 0);
         s.Ui.EventActive = (byte)(_eventFrames > 0 ? 1 : 0);
         s.Ui.EventSkippable = s.Ui.EventActive;
+        s.Ui.MovieActive = (byte)(_movieFrames > 0 ? 1 : 0);
         s.Ui.MessageVisible = 1;
         s.Ui.RequestChoice = 1;
         s.Ui.MessagePhase = 7;
@@ -153,16 +166,22 @@ internal sealed class SimulatedGame : IBotGame
         bool interactPressed = interactDown && !_interactWasDown;
         _interactWasDown = interactDown;
 
-        if (_eventFrames > 0)
+        bool cancelPressed = (keys & BotKeys.Cancel) != 0 && (_previousKeys & BotKeys.Cancel) == 0;
+        if (_eventFrames > 0 || _movieFrames > 0)
         {
-            bool skip = _ttl > 0 && (_held & BotKeys.Cancel) != 0;
-            _eventFrames = skip ? 0 : _eventFrames - 1;
+            CinematicFramesPlayed++;
+            _previousKeys = keys;
+            _eventFrames = cancelPressed ? 0 : Math.Max(0, _eventFrames - 1);
+            _movieFrames = cancelPressed ? 0 : Math.Max(0, _movieFrames - 1);
             return;
         }
         if (_frozen)
             return;
         if (_message)
         {
+            _previousKeys = keys;
+            if (++_messageFrames <= MessageInputDelayFrames)
+                return;
             bool accepted = interactPressed && _choice;
             if (interactPressed)
             {
@@ -177,17 +196,41 @@ internal sealed class SimulatedGame : IBotGame
             return;
         }
 
-        bool turning = (keys & (BotKeys.TurnLeft | BotKeys.TurnRight | BotKeys.Forward | BotKeys.Back)) != 0;
+        var model = TankSteering.Model;
+        bool quickTurnKeys = (keys & (BotKeys.Back | BotKeys.Run)) == (BotKeys.Back | BotKeys.Run);
+        bool quickTurnEdge = quickTurnKeys && (_previousKeys & (BotKeys.Back | BotKeys.Run)) != (BotKeys.Back | BotKeys.Run);
+        _previousKeys = keys;
+        if (_quickTurnLeft > 0)
+        {
+            _yaw = TankSteering.WrapRad(_yaw + MathF.PI / model.QuickTurnFrames);
+            _quickTurnLeft--;
+            return;
+        }
+        if (quickTurnEdge)
+        {
+            QuickTurns++;
+            _quickTurnLeft = model.QuickTurnFrames - 1;
+            _yaw = TankSteering.WrapRad(_yaw + MathF.PI / model.QuickTurnFrames);
+            return;
+        }
+
+        bool moving = (keys & (BotKeys.Forward | BotKeys.Back)) != 0;
+        bool turning = (keys & (BotKeys.TurnLeft | BotKeys.TurnRight)) != 0 || moving;
         _turnHeld = turning ? _turnHeld + 1 : 0;
-        bool turnStarted = _turnHeld > TurnWindUpFrames || (keys & (BotKeys.Forward | BotKeys.Back)) != 0;
+        bool turnStarted = _turnHeld > model.TurnWindUpFrames || moving;
+        float turnRate = TankSteering.ToRad(moving ? model.MovingTurnRateDeg : model.TurnRateDeg);
         if ((keys & BotKeys.TurnLeft) != 0 && turnStarted)
-            _yaw = TankSteering.WrapRad(_yaw + TankSteering.ToRad(TankSteering.TurnRateDegPerFrame));
+            _yaw = TankSteering.WrapRad(_yaw + turnRate);
         if ((keys & BotKeys.TurnRight) != 0 && turnStarted)
-            _yaw = TankSteering.WrapRad(_yaw - TankSteering.ToRad(TankSteering.TurnRateDegPerFrame));
+            _yaw = TankSteering.WrapRad(_yaw - turnRate);
+        bool running = (keys & BotKeys.Run) != 0;
         if ((keys & BotKeys.Forward) != 0)
-            Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), TankSteering.WalkSpeedPerFrame);
+        {
+            RunFrames += running ? 1 : 0;
+            Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), running ? model.RunSpeed : model.WalkSpeed);
+        }
         if ((keys & BotKeys.Back) != 0)
-            Move(-TankSteering.Forward(_yaw), 1f);
+            Move(-TankSteering.Forward(_yaw), model.BackSpeed);
 
         var xz = new Vector2(_local.X, _local.Z);
         var probe = xz + TankSteering.Forward(_yaw) * ProbeDistance;
@@ -298,6 +341,9 @@ internal sealed class SimulatedGame : IBotGame
         _local = e?.Position ?? Vector3.Zero;
         _yaw = TankSteering.ToRad(e?.HeadingDeg ?? 0);
         _frozen = _lostControl || NoControlEntries.Contains($"{room.Id}:{entry}");
+        _quickTurnLeft = 0;
+        if (MovieArrivals.Contains($"{room.Id}:{entry}"))
+            _movieFrames = MovieFrames;
     }
 
     private WalkGrid Grid(RoomMap room)

@@ -51,25 +51,45 @@ public class DoorSweepTests
     }
 
     [Fact]
-    public void TankSteering_TurnsLeftToRaiseYawAndWalksWhenAligned()
+    public void TankSteering_RunsCurvesAndQuickTurnsTowardTheTarget()
     {
-        var turnLeft = TankSteering.Steer(Vector2.Zero, 0, new Vector2(100, 0), 10);
-        Assert.Equal(BotKeys.TurnLeft, turnLeft.Keys);
-        Assert.Equal(12, turnLeft.Frames);
+        var model = TankSteering.Model;
 
-        var turnRight = TankSteering.Steer(Vector2.Zero, 0, new Vector2(-100, 0), 10);
+        var turnLeft = TankSteering.Steer(Vector2.Zero, 0, new Vector2(100, 0), 10, model);
+        Assert.Equal(BotKeys.TurnLeft, turnLeft.Keys);
+        Assert.Equal(SteerKind.TurnInPlace, turnLeft.Kind);
+
+        var turnRight = TankSteering.Steer(Vector2.Zero, 0, new Vector2(-100, 0), 10, model);
         Assert.Equal(BotKeys.TurnRight, turnRight.Keys);
 
-        var curve = TankSteering.Steer(Vector2.Zero, 0, new Vector2(30, 100), 10);
-        Assert.Equal(BotKeys.Forward | BotKeys.TurnLeft, curve.Keys);
+        var curve = TankSteering.Steer(Vector2.Zero, 0, new Vector2(30, 100), 10, model);
+        Assert.Equal(BotKeys.Forward | BotKeys.TurnLeft | BotKeys.Run, curve.Keys);
+        Assert.Equal(SteerKind.Curve, curve.Kind);
 
-        var walk = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 100), 10);
+        var run = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 100), 10, model);
+        Assert.Equal(BotKeys.Forward | BotKeys.Run, run.Keys);
+        Assert.Equal(TankSteering.MaxStraightFrames, run.Frames);
+
+        var walk = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 100), 10, model, allowRun: false);
         Assert.Equal(BotKeys.Forward, walk.Keys);
-        Assert.Equal(8, walk.Frames);
 
-        Assert.True(TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 5), 10).IsIdle);
-        Assert.True(TankSteering.Face(TankSteering.ToRad(179), TankSteering.ToRad(-179)).IsIdle);
-        Assert.Equal(BotKeys.TurnRight, TankSteering.Face(TankSteering.ToRad(-170), TankSteering.ToRad(170)).Keys);
+        var quick = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, -100), 10, model);
+        Assert.Equal(SteerKind.QuickTurn, quick.Kind);
+        Assert.Equal(BotKeys.Back | BotKeys.Run, quick.Keys);
+        Assert.True(quick.KeyFrames < quick.Frames);
+
+        Assert.True(TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 5), 10, model).IsIdle);
+        Assert.True(TankSteering.Face(TankSteering.ToRad(179), TankSteering.ToRad(-179), model).IsIdle);
+        Assert.Equal(BotKeys.TurnRight, TankSteering.Face(TankSteering.ToRad(-170), TankSteering.ToRad(170), model).Keys);
+    }
+
+    [Fact]
+    public void TankSteering_SkipsTheWindUpWhenAlreadyTurning()
+    {
+        var model = TankSteering.Model;
+        var cold = TankSteering.Face(0, TankSteering.ToRad(30), model);
+        var warm = TankSteering.Face(0, TankSteering.ToRad(30), model, BotKeys.TurnLeft);
+        Assert.Equal(model.TurnWindUpFrames, cold.Frames - warm.Frames);
     }
 
     [Fact]
@@ -233,7 +253,7 @@ public class DoorSweepTests
     }
 
     [Fact]
-    public async Task Sweep_ClosesAMessageLeftOpenBeforeTheWarpWithInteractNotEscape()
+    public async Task Sweep_ClosesAMessageLeftOpenOnItsFirstPausedFrameWithInteract()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);
         game.OpenMessage();
@@ -241,7 +261,8 @@ public class DoorSweepTests
         var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
 
         Assert.All(report.Results, r => Assert.Equal(DoorOutcome.Pass, r.Outcome));
-        Assert.Contains("pressed interact to regain control", report.Results[0].Detail);
+        Assert.True(report.Results[0].MessagePresses > 0);
+        Assert.True(report.Results[0].MenuFrames > 0);
         Assert.False(game.MessageOpen);
     }
 
@@ -374,6 +395,24 @@ public class DoorSweepTests
         var result = Assert.Single(report.Results);
         Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Detail}");
         Assert.True(result.ArrivalError < 1f);
+    }
+
+    [Fact]
+    public async Task MovementProbe_MeasuresTheSimulatedMovementModel()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        var trials = await new MovementProbe(game).RunAsync(Catalog.Get("tr02")!, 0);
+
+        var walk = trials.Single(t => t.Name == "walk");
+        Assert.Equal(TankSteering.Model.WalkSpeed, walk.SteadySpeed, 0.05f);
+        var turn = trials.Single(t => t.Name == "turn");
+        Assert.Equal(TankSteering.Model.TurnRateDeg, turn.SteadyTurnDeg, 0.05f);
+        Assert.InRange(turn.OnsetFrames, TankSteering.Model.TurnWindUpFrames - 1, TankSteering.Model.TurnWindUpFrames + 2);
+        var run = trials.Single(t => t.Name == "run");
+        Assert.Equal(TankSteering.Model.RunSpeed, run.SteadySpeed, 0.05f);
+        var quick = trials.Single(t => t.Name == "quick-turn");
+        Assert.Equal(180f, MathF.Abs(quick.TotalYawDeg), 2f);
+        Assert.Contains("| quick-turn |", MovementProbe.ToMarkdown(trials));
     }
 
     [Fact]
@@ -613,7 +652,7 @@ public class DoorSweepTests
         });
     }
 
-    private static string RoomsDirectory()
+    internal static string RoomsDirectory()
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {

@@ -12,21 +12,51 @@ public enum BotKeys
     TurnRight = 1 << 3,
     Interact = 1 << 4,
     Cancel = 1 << 5,
+    Run = 1 << 6,
 }
 
-public readonly record struct SteerCommand(BotKeys Keys, int Frames)
+public enum SteerKind
 {
-    public static SteerCommand Idle { get; } = new(BotKeys.None, 0);
+    Idle,
+    Straight,
+    Curve,
+    TurnInPlace,
+    QuickTurn,
+}
+
+public readonly record struct SteerCommand(BotKeys Keys, int Frames, SteerKind Kind = SteerKind.Straight, int HoldFrames = 0)
+{
+    public static SteerCommand Idle { get; } = new(BotKeys.None, 0, SteerKind.Idle);
 
     public bool IsIdle => Keys == BotKeys.None;
+
+    public int KeyFrames => HoldFrames > 0 ? HoldFrames : Frames;
+}
+
+public sealed record MovementModel
+{
+    public float WalkSpeed { get; init; } = 1.6f;
+    public float RunSpeed { get; init; } = 3.2f;
+    public float BackSpeed { get; init; } = 1.0f;
+    public float TurnRateDeg { get; init; } = 2.25f;
+    public float MovingTurnRateDeg { get; init; } = 2.25f;
+    public int TurnWindUpFrames { get; init; } = 10;
+    public int QuickTurnFrames { get; init; } = 16;
+    public int QuickTurnHoldFrames { get; init; } = 4;
+
+    public float TurnRadius(bool run) => (run ? RunSpeed : WalkSpeed) / TankSteering.ToRad(MovingTurnRateDeg);
 }
 
 public static class TankSteering
 {
-    public const float TurnRateDegPerFrame = 2.25f;
-    public const float WalkSpeedPerFrame = 1.6f;
-    public const float TurnInPlaceAboveDeg = 40f;
-    public const float AlignedBelowDeg = 8f;
+    public static MovementModel Model { get; } = new();
+
+    public const float QuickTurnAboveDeg = 120f;
+    public const float CurveBelowDeg = 60f;
+    public const float AlignedBelowDeg = 4f;
+    public const int MaxStraightFrames = 30;
+    public const int MaxCurveFrames = 12;
+    public const int MaxTurnFrames = 40;
 
     public static Vector2 Forward(float yawRad) => new(MathF.Sin(yawRad), MathF.Cos(yawRad));
 
@@ -48,34 +78,62 @@ public static class TankSteering
 
     public static BotKeys TurnToward(float errorRad) => errorRad > 0 ? BotKeys.TurnLeft : BotKeys.TurnRight;
 
-    public static SteerCommand Face(float yawRad, float desiredRad, float toleranceDeg = 6f)
+    public static bool IsTurning(BotKeys keys) => (keys & (BotKeys.TurnLeft | BotKeys.TurnRight)) != 0;
+
+    public static bool IsMoving(BotKeys keys) => (keys & (BotKeys.Forward | BotKeys.Back)) != 0;
+
+    public static SteerCommand Face(float yawRad, float desiredRad, MovementModel model, BotKeys previous = BotKeys.None, float toleranceDeg = 6f)
     {
         float error = WrapRad(desiredRad - yawRad);
         float errorDeg = MathF.Abs(ToDeg(error));
         if (errorDeg <= toleranceDeg)
             return SteerCommand.Idle;
-        int frames = Math.Clamp((int)MathF.Round(errorDeg / TurnRateDegPerFrame), 1, 16);
-        return new SteerCommand(TurnToward(error), frames);
+        return TurnInPlace(error, model, previous);
     }
 
-    public static SteerCommand Steer(Vector2 position, float yawRad, Vector2 target, float arriveRadius)
+    public static SteerCommand Steer(Vector2 position, float yawRad, Vector2 target, float arriveRadius, MovementModel model,
+        bool allowRun = true, BotKeys previous = BotKeys.None)
     {
         float distance = Vector2.Distance(position, target);
         if (distance <= arriveRadius)
             return SteerCommand.Idle;
         float error = WrapRad(HeadingTo(position, target) - yawRad);
         float errorDeg = MathF.Abs(ToDeg(error));
-        if (errorDeg > TurnInPlaceAboveDeg)
-        {
-            int frames = Math.Clamp((int)MathF.Round(errorDeg / TurnRateDegPerFrame), 1, 12);
-            return new SteerCommand(TurnToward(error), frames);
-        }
+
+        if (errorDeg > QuickTurnAboveDeg && distance > arriveRadius + model.WalkSpeed * 4)
+            return new SteerCommand(BotKeys.Back | BotKeys.Run, model.QuickTurnFrames, SteerKind.QuickTurn, model.QuickTurnHoldFrames);
+
         if (errorDeg > AlignedBelowDeg)
         {
-            int frames = Math.Clamp((int)MathF.Round(errorDeg / TurnRateDegPerFrame), 1, 4);
-            return new SteerCommand(BotKeys.Forward | TurnToward(error), frames);
+            if (errorDeg < CurveBelowDeg)
+            {
+                foreach (bool run in allowRun ? [true, false] : new[] { false })
+                {
+                    if (!CanCurve(distance, errorDeg, model.TurnRadius(run)))
+                        continue;
+                    float speed = run ? model.RunSpeed : model.WalkSpeed;
+                    int frames = Math.Clamp((int)MathF.Round(Math.Min(errorDeg / model.MovingTurnRateDeg, distance / speed)), 2, MaxCurveFrames);
+                    var keys = BotKeys.Forward | TurnToward(error) | (run ? BotKeys.Run : BotKeys.None);
+                    return new SteerCommand(keys, frames, SteerKind.Curve);
+                }
+            }
+            return TurnInPlace(error, model, previous);
         }
-        int walkFrames = Math.Clamp((int)MathF.Ceiling(distance / WalkSpeedPerFrame), 2, 8);
-        return new SteerCommand(BotKeys.Forward, walkFrames);
+
+        bool running = allowRun && distance - arriveRadius > model.RunSpeed * 6;
+        float straightSpeed = running ? model.RunSpeed : model.WalkSpeed;
+        int straightFrames = Math.Clamp((int)MathF.Ceiling((distance - arriveRadius * 0.5f) / straightSpeed), 2, MaxStraightFrames);
+        return new SteerCommand(BotKeys.Forward | (running ? BotKeys.Run : BotKeys.None), straightFrames, SteerKind.Straight);
+    }
+
+    public static bool CanCurve(float distance, float errorDeg, float radius) =>
+        distance >= 2f * radius * MathF.Sin(ToRad(errorDeg)) * 1.15f;
+
+    private static SteerCommand TurnInPlace(float error, MovementModel model, BotKeys previous)
+    {
+        float errorDeg = MathF.Abs(ToDeg(error));
+        int windUp = IsTurning(previous) || IsMoving(previous) ? 0 : model.TurnWindUpFrames;
+        int frames = Math.Clamp((int)MathF.Round(errorDeg / model.TurnRateDeg) + windUp, 1, MaxTurnFrames);
+        return new SteerCommand(TurnToward(error), frames, SteerKind.TurnInPlace);
     }
 }

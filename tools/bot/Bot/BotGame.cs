@@ -23,6 +23,7 @@ public interface IBotGame
     Task ClearBagAsync(CancellationToken cancellationToken = default);
 
     Task GiveItemAsync(int itemId, int count, CancellationToken cancellationToken = default);
+
 }
 
 public static class BotSnapshotExtensions
@@ -42,6 +43,23 @@ public static class BotSnapshotExtensions
 
     public static bool IsTransitioning(this in BotSnapshot snapshot) =>
         snapshot.Ui.DoorActive != 0 || (snapshot.SnapshotFlags & BotSnapshotFlags.RoomLoading) != 0;
+
+    public static bool IsCinematic(this in BotSnapshot snapshot) =>
+        snapshot.Ui.MovieActive != 0 || snapshot.Ui.EventActive != 0;
+
+    public static bool IsSkippableCinematic(this in BotSnapshot snapshot) =>
+        snapshot.Ui.MovieActive != 0 || snapshot.Ui.EventActive != 0 && snapshot.Ui.EventSkippable != 0;
+
+    public static bool IsMenuOpen(this in BotSnapshot snapshot) =>
+        snapshot.Ui.PauseOpen != 0 || snapshot.Ui.InventoryOpen != 0 || snapshot.Ui.MapOpen != 0 || snapshot.Ui.FileOpen != 0;
+
+    public static bool IsUiPaused(this in BotSnapshot snapshot) =>
+        snapshot.GameArea == BotGameArea.Game &&
+        (snapshot.SnapshotFlags & BotSnapshotFlags.InGameArea) != 0 &&
+        (snapshot.SnapshotFlags & (BotSnapshotFlags.FromRoomHook | BotSnapshotFlags.RoomPlayable | BotSnapshotFlags.RoomLoading)) == 0 &&
+        snapshot.Ui.DoorActive == 0 &&
+        !snapshot.IsCinematic() &&
+        snapshot.Ui.DeadActive == 0;
 }
 
 public static class BotKeyMap
@@ -54,6 +72,7 @@ public static class BotKeyMap
         (BotKeys.TurnRight, BotDikKeys.D),
         (BotKeys.Interact, BotDikKeys.F),
         (BotKeys.Cancel, BotDikKeys.Escape),
+        (BotKeys.Run, BotDikKeys.Space),
     ];
 
     public static BotInputCommand ToCommand(BotKeys keys, int frames)
@@ -137,6 +156,7 @@ public sealed class ChannelBotGame : IBotGame, IAsyncDisposable
 
     public async Task GiveItemAsync(int itemId, int count, CancellationToken cancellationToken = default) =>
         await _setup.GiveItemAsync(itemId, count, cancellationToken: cancellationToken).ConfigureAwait(false);
+
 
     public async ValueTask DisposeAsync()
     {

@@ -8,7 +8,7 @@ public sealed class DoorSweepOptions
     public uint WaitTimeoutMs { get; init; } = 5000;
     public int PlayableTimeoutFrames { get; init; } = 900;
     public int NavigateFrameBudget { get; init; } = 2400;
-    public int InteractWaitFrames { get; init; } = 90;
+    public int InteractWaitFrames { get; init; } = 30;
     public int TransitionTimeoutFrames { get; init; } = 1800;
     public int StableFrames { get; init; } = 5;
     public int SettleTimeoutFrames { get; init; } = 1200;
@@ -19,11 +19,17 @@ public sealed class DoorSweepOptions
     public int MaxRecoveries { get; init; } = 3;
     public bool CheckControls { get; init; } = true;
     public bool GiveDoorItems { get; init; } = true;
+    public bool Run { get; init; } = true;
+    public bool FarthestEntryFirst { get; init; }
+    public float WalkApproachDistance { get; init; } = 70f;
+    public IRouteProvider Routes { get; init; } = GridRouteProvider.Instance;
     public Action<string>? Log { get; init; }
     public Action<string>? Trace { get; init; }
 }
 
-public sealed class SweepAbortedException(string message) : Exception(message);
+public class SweepAbortedException(string message) : Exception(message);
+
+public sealed class RestartNeededException(string message) : SweepAbortedException(message);
 
 public sealed class DoorSweeper
 {
@@ -34,12 +40,17 @@ public sealed class DoorSweeper
     private const int MaxEntryTries = 3;
     private const int MaxNoControlDoors = 3;
     private const int SettleQuietFrames = 60;
+    private const int TapFrames = 2;
+    private const int MessageQuietFrames = 15;
+    private const int ControlRetryFrames = 10;
 
     private readonly IBotGame _game;
     private readonly RoomCatalog _catalog;
     private readonly DoorSweepOptions _options;
     private BotSnapshot _last;
     private bool _controlsChecked;
+    private BotKeys _lastKeys;
+    private DoorSweepResult? _current;
     private int _noControlStreak;
     private IReadOnlyList<ExpectedDoor> _doors = [];
 
@@ -79,6 +90,13 @@ public sealed class DoorSweeper
             try
             {
                 result = await SweepDoorAsync(door, cancellationToken).ConfigureAwait(false);
+            }
+            catch (RestartNeededException ex)
+            {
+                result = NewResult(door);
+                result.Outcome = DoorOutcome.Skipped;
+                result.Detail = DoorSweepResult.NotRunDetail;
+                abortReason = ex.Message;
             }
             catch (SweepAbortedException ex)
             {
@@ -127,13 +145,17 @@ public sealed class DoorSweeper
     {
         var result = NewResult(expected);
         uint startFrame = _last.FrameNumber;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        _current = result;
         try
         {
             await SweepDoorCoreAsync(expected, result, ct).ConfigureAwait(false);
         }
         finally
         {
+            _current = null;
             result.Frames = (int)(_last.FrameNumber - startFrame);
+            result.WallMs = (int)clock.ElapsedMilliseconds;
         }
         return result;
     }
@@ -257,19 +279,22 @@ public sealed class DoorSweeper
         int skips = 0;
         while (_last.FrameNumber - start < _options.SettleTimeoutFrames)
         {
-            if (_last.IsPlayable() && await CanTurnAsync(ct).ConfigureAwait(false))
+            if (!_last.IsPlayable())
+            {
+                if (!await SkipInterruptionAsync(ct).ConfigureAwait(false))
+                    await NextAsync(1, ct).ConfigureAwait(false);
+                continue;
+            }
+            if (await CanTurnAsync(ct).ConfigureAwait(false))
             {
                 uint waited = _last.FrameNumber - start;
-                if (waited > SettleQuietFrames)
+                if (skips > 0 || waited > SettleQuietFrames)
                     result.Detail = AppendDetail(result.Detail, $"control returned {waited} frames after arrival{(skips > 0 ? $" after {skips} skip presses" : "")}");
                 return;
             }
-            if (_last.FrameNumber - start >= _options.SettleTimeoutFrames / 2)
-            {
-                skips++;
-                await PressOnceAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
-            }
-            await NextAsync(SettleQuietFrames, ct).ConfigureAwait(false);
+            skips++;
+            await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+            await NextAsync(ControlRetryFrames, ct).ConfigureAwait(false);
         }
         result.Detail = AppendDetail(result.Detail, $"no control {_options.SettleTimeoutFrames} frames after arrival");
         result.LostControl = true;
@@ -347,7 +372,6 @@ public sealed class DoorSweeper
 
     private async Task<NavResult> NavigateAsync(DoorPlan plan, WalkGrid grid, RoomMap scene, DoorSweepResult result, CancellationToken ct)
     {
-        int level = plan.Level;
         int budget = _options.NavigateFrameBudget;
         uint start = _last.FrameNumber;
         int recoveries = 0;
@@ -380,30 +404,40 @@ public sealed class DoorSweeper
 
             if (waypoints is null)
             {
-                var startCell = grid.NearestWalkable(level, position, DoorPlanner.EntrySnapDistance);
-                var path = startCell is Cell s ? PathPlanner.FindPath(grid, level, s, plan.Goals, plan.Avoid) : null;
-                if (path is null)
+                var key = new RouteKey(scene.Id, result.FromEntry ?? -1, $"door{plan.Door.DoorId}");
+                var route = _options.Routes.Plan(new RouteRequest(key, scene, grid, plan, position));
+                if (route is null)
                 {
                     result.Detail = AppendDetail(result.Detail, $"no path from ({position.X:0},{position.Y:0})");
                     return NavResult.Failed;
                 }
-                waypoints = PathPlanner.Smooth(grid, level, position, path, plan.Avoid);
+                waypoints = route.Waypoints;
                 index = 0;
+                if (result.PathLength == 0)
+                {
+                    result.PathLength = Round(route.Length);
+                    result.GridPathLength = Round(route.GridLength);
+                }
             }
 
             while (index < waypoints.Count - 1 && Vector2.Distance(position, waypoints[index]) <= _options.WaypointRadius)
                 index++;
             var target = waypoints[index];
-            var command = TankSteering.Steer(position, _last.ControlledUnit().Yaw, target, index == waypoints.Count - 1 ? 6f : _options.WaypointRadius);
+            bool last = index == waypoints.Count - 1;
+            bool allowRun = _options.Run && (!last || Vector2.Distance(position, target) > _options.WalkApproachDistance);
+            var command = TankSteering.Steer(position, _last.ControlledUnit().Yaw, target, last ? 6f : _options.WaypointRadius, Model, allowRun, _lastKeys);
             if (command.IsIdle)
             {
-                if (index == waypoints.Count - 1)
+                if (last)
                     return NavResult.Arrived;
                 index++;
                 continue;
             }
             forwardInWindow |= (command.Keys & BotKeys.Forward) != 0;
-            await StepAsync(command.Keys, command.Frames, ct).ConfigureAwait(false);
+            await StepAsync(command, ct).ConfigureAwait(false);
+            var moved = LocalXZ(scene);
+            result.Travelled = Round(result.Travelled + Vector2.Distance(position, moved));
+            result.NavFrames = (int)(_last.FrameNumber - start);
 
             if (_last.FrameNumber - windowFrame >= StuckWindowFrames)
             {
@@ -470,8 +504,11 @@ public sealed class DoorSweeper
             {
                 if (_last.IsTransitioning() || _last.RoomId != scene.RoomId && _last.RoomId >= 0)
                     return true;
-                var command = TankSteering.Steer(LocalXZ(scene), _last.ControlledUnit().Yaw, center, 4f);
-                await StepAsync(command.IsIdle ? BotKeys.Forward : command.Keys, Math.Max(command.Frames, 4), ct).ConfigureAwait(false);
+                var command = TankSteering.Steer(LocalXZ(scene), _last.ControlledUnit().Yaw, center, 4f, Model, allowRun: false, _lastKeys);
+                if (command.IsIdle)
+                    await StepAsync(BotKeys.Forward, 4, ct).ConfigureAwait(false);
+                else
+                    await StepAsync(command with { Frames = Math.Max(command.Frames, 4) }, ct).ConfigureAwait(false);
             }
             return await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false);
         }
@@ -488,24 +525,41 @@ public sealed class DoorSweeper
             else
                 await StepAsync(BotKeys.Back, 6, ct).ConfigureAwait(false);
             await FaceAsync(scene, face, ct).ConfigureAwait(false);
-            await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
-            if (await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false))
+            if (_last.IsTransitioning())
                 return true;
-            for (int press = 0; press < MaxModalPresses && !await CanTurnAsync(ct).ConfigureAwait(false); press++)
+            await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+            if (await AfterInteractAsync(scene.RoomId, result, ct).ConfigureAwait(false))
+                return true;
+        }
+        return false;
+    }
+
+    private async Task<bool> AfterInteractAsync(int startRoom, DoorSweepResult result, CancellationToken ct)
+    {
+        uint start = _last.FrameNumber;
+        uint quietFrom = start;
+        bool sawMessage = false;
+        while (_last.FrameNumber - start < _options.TransitionTimeoutFrames)
+        {
+            if (_last.IsTransitioning())
+                return true;
+            if (_last.RoomId != startRoom)
+                return await IsDoorRoomChangeAsync(startRoom, result, ct).ConfigureAwait(false);
+            if (!_last.IsPlayable())
             {
-                if (_last.IsTransitioning())
-                    return true;
-                if (!_last.IsPlayable())
+                if (_last.IsUiPaused() && !sawMessage)
                 {
-                    if (await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false))
-                        return true;
-                    continue;
+                    sawMessage = true;
+                    result.Detail = AppendDetail(result.Detail, "pressed through a message");
                 }
-                result.Detail = AppendDetail(result.Detail, "pressed through a message");
-                await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
-                if (await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false))
-                    return true;
+                if (!await SkipInterruptionAsync(ct).ConfigureAwait(false))
+                    await NextAsync(1, ct).ConfigureAwait(false);
+                quietFrom = _last.FrameNumber;
+                continue;
             }
+            if (_last.FrameNumber - quietFrom >= (sawMessage ? MessageQuietFrames : _options.InteractWaitFrames))
+                return false;
+            await NextAsync(1, ct).ConfigureAwait(false);
         }
         return false;
     }
@@ -531,7 +585,10 @@ public sealed class DoorSweeper
     private async Task<(BotSnapshot? Arrived, int Entry, bool WarpFailed)> WarpIntoControlAsync(
         RoomMap room, DoorPlan plan, DoorSweepResult result, CancellationToken ct)
     {
-        var entries = plan.Routes.Select(r => r.Entry.Index).Distinct().Take(MaxEntryTries).ToList();
+        var routes = _options.FarthestEntryFirst
+            ? plan.Routes.OrderByDescending(r => r.Length(new WalkGrid(room.Floor))).ToList()
+            : plan.Routes;
+        var entries = routes.Select(r => r.Entry.Index).Distinct().Take(MaxEntryTries).ToList();
         if (entries.Count == 0)
             entries.Add((room.Entries.FirstOrDefault(e => e.IsUsable) ?? room.Entries.FirstOrDefault())?.Index ?? 0);
         bool warpFailed = false;
@@ -561,12 +618,18 @@ public sealed class DoorSweeper
     {
         for (int press = 0; press < MaxModalPresses; press++)
         {
-            if (!_last.IsPlayable() || await CanTurnAsync(ct).ConfigureAwait(false))
+            if (!_last.IsPlayable())
+            {
+                if (_last.IsTransitioning() || !await SkipInterruptionAsync(ct).ConfigureAwait(false))
+                    return true;
+                continue;
+            }
+            if (await CanTurnAsync(ct).ConfigureAwait(false))
                 return true;
             if (result is not null)
                 result.Detail = AppendDetail(result.Detail, "pressed interact to regain control");
-            await PressOnceAsync(BotKeys.Interact, ct).ConfigureAwait(false);
-            await NextAsync(20, ct).ConfigureAwait(false);
+            await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+            await NextAsync(ControlRetryFrames, ct).ConfigureAwait(false);
         }
         return !_last.IsPlayable() || await CanTurnAsync(ct).ConfigureAwait(false);
     }
@@ -578,7 +641,7 @@ public sealed class DoorSweeper
             var position = LocalXZ(scene);
             if (Vector2.Distance(position, point) < 1f)
                 return;
-            var command = TankSteering.Face(_last.ControlledUnit().Yaw, TankSteering.HeadingTo(position, point));
+            var command = TankSteering.Face(_last.ControlledUnit().Yaw, TankSteering.HeadingTo(position, point), Model, _lastKeys);
             if (command.IsIdle)
                 return;
             await StepAsync(command.Keys, command.Frames, ct).ConfigureAwait(false);
@@ -645,7 +708,7 @@ public sealed class DoorSweeper
         if (!_last.IsPlayable())
         {
             if (await WaitPlayableAsync(_ => true, _options.PlayableTimeoutFrames, ct).ConfigureAwait(false) is null)
-                throw new SweepAbortedException($"cannot warp to {room.Id}:{entry}: the current room is not playable");
+                throw new RestartNeededException($"cannot warp to {room.Id}:{entry}: the current room is not playable");
         }
         uint warpFrame = _last.FrameNumber;
         await _game.WarpAsync(room.RoomId, entry, ct).ConfigureAwait(false);
@@ -669,7 +732,6 @@ public sealed class DoorSweeper
     {
         uint start = _last.FrameNumber;
         int stable = 0;
-        uint lastNudge = start;
         while (_last.FrameNumber - start < timeoutFrames)
         {
             var s = await NextAsync(1, ct).ConfigureAwait(false);
@@ -681,40 +743,88 @@ public sealed class DoorSweeper
                 continue;
             }
             stable = 0;
-            if (s.FrameNumber - lastNudge >= 30)
-            {
-                if (s.Ui.EventActive != 0 && s.Ui.EventSkippable != 0)
-                {
-                    await PressOnceAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
-                    lastNudge = _last.FrameNumber;
-                }
-            }
+            if (!s.IsTransitioning())
+                await SkipInterruptionAsync(ct).ConfigureAwait(false);
         }
         return null;
     }
 
-    private async Task PressOnceAsync(BotKeys keys, CancellationToken ct)
+    private async Task<bool> SkipInterruptionAsync(CancellationToken ct)
     {
-        TraceKeys(keys, 4);
-        await _game.PressAsync(keys, 4, ct).ConfigureAwait(false);
-        await NextAsync(6, ct).ConfigureAwait(false);
+        if (_last.IsSkippableCinematic())
+        {
+            if (_current is not null)
+                _current.SkipPresses++;
+            await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+            return true;
+        }
+        if (_last.IsCinematic())
+            return false;
+        if (_last.IsMenuOpen())
+        {
+            await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
+            return true;
+        }
+        if (_last.IsUiPaused())
+        {
+            if (_current is not null)
+                _current.MessagePresses++;
+            await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+            return true;
+        }
+        return false;
+    }
+
+    private async Task TapAsync(BotKeys keys, CancellationToken ct)
+    {
+        TraceKeys(keys, TapFrames);
+        await _game.PressAsync(keys, TapFrames, ct).ConfigureAwait(false);
+        await NextAsync(TapFrames + 1, ct).ConfigureAwait(false);
     }
 
     private async Task<BotSnapshot> StepAsync(BotKeys keys, int frames, CancellationToken ct)
     {
         frames = Math.Max(frames, 1);
         TraceKeys(keys, frames + 2);
+        _lastKeys = keys;
         await _game.PressAsync(keys, frames + 2, ct).ConfigureAwait(false);
         return await NextAsync(frames, ct).ConfigureAwait(false);
     }
 
+    private async Task<BotSnapshot> StepAsync(SteerCommand command, CancellationToken ct)
+    {
+        int frames = Math.Max(command.Frames, 1);
+        int hold = Math.Clamp(command.KeyFrames, 1, frames);
+        int ttl = hold == frames ? frames + 2 : hold;
+        TraceKeys(command.Keys, ttl);
+        _lastKeys = command.Kind == SteerKind.QuickTurn ? BotKeys.None : command.Keys;
+        await _game.PressAsync(command.Keys, ttl, ct).ConfigureAwait(false);
+        return await NextAsync(frames, ct).ConfigureAwait(false);
+    }
+
+    private MovementModel Model => TankSteering.Model;
+
     private async Task<BotSnapshot> NextAsync(int frames, CancellationToken ct)
     {
-        uint after = _last.FrameNumber + (uint)Math.Max(frames, 1) - 1;
+        uint before = _last.FrameNumber;
+        uint after = before + (uint)Math.Max(frames, 1) - 1;
         var s = await _game.WaitFrameAsync(after, _options.WaitTimeoutMs, ct).ConfigureAwait(false);
         _last = s ?? throw new SweepAbortedException($"no game frame within {_options.WaitTimeoutMs} ms (game frozen or closed)");
+        Account(_last, (int)(_last.FrameNumber - before));
         TraceSnapshot(_last);
         return _last;
+    }
+
+    private void Account(in BotSnapshot s, int frames)
+    {
+        if (_current is null || frames <= 0)
+            return;
+        if (s.IsCinematic())
+            _current.CinematicFrames += frames;
+        else if (s.IsUiPaused() || s.IsMenuOpen())
+            _current.MenuFrames += frames;
+        else if (s.IsTransitioning())
+            _current.LoadingFrames += frames;
     }
 
     private void TraceKeys(BotKeys keys, int frames) => _options.Trace?.Invoke($"keys {keys} x{frames}");
