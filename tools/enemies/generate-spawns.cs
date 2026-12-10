@@ -9,6 +9,7 @@ using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
 using RoomCollision = IntelOrca.Biohazard.Mt.Collision.RoomCollision;
+using WalkGrid = IntelOrca.Biohazard.Mt.Collision.WalkGrid;
 
 string? gamePath = null;
 string? outputPath = null;
@@ -105,13 +106,13 @@ static List<EnemySpawnPoint> FindPoints(
     List<(Vector2 Point, float Radius)> avoid,
     List<(Vector2 Min, Vector2 Max)> zones)
 {
-    var primary = collisions[0];
-    var grid = primary.BuildWalkGrid(
+    var grids = collisions.Select(x => x.BuildWalkGrid(
         RoomCollision.DefaultCellSize,
         RoomCollision.DefaultPlayerRadius,
         RoomCollision.PrimaryWallMask,
         RoomCollision.DefaultFloorMask,
-        RoomCollision.DefaultLevelHeightTolerance);
+        RoomCollision.DefaultLevelHeightTolerance)).ToList();
+    var grid = grids[0];
     var level = grid.Levels
         .Where(x => Math.Abs(x.Y) <= EnemyTypes.RaisedHeight)
         .OrderByDescending(x => x.WalkableCellCount)
@@ -135,7 +136,10 @@ static List<EnemySpawnPoint> FindPoints(
             var clearance = collisions.Min(c => c.MeasureClearance(center));
             if (clearance < EnemySpawnRules.MinClearance)
                 continue;
-            candidates.Add(new EnemySpawnPoint(new Vector3(MathF.Round(center.X), MathF.Round(y), MathF.Round(center.Z)), MathF.Round(clearance, 1)));
+            var position = new Vector3(MathF.Round(center.X), MathF.Round(y), MathF.Round(center.Z));
+            if (!grids.All(g => HasFloor(g, position)))
+                continue;
+            candidates.Add(new EnemySpawnPoint(position, MathF.Round(clearance, 1)));
         }
     }
 
@@ -151,6 +155,10 @@ static List<EnemySpawnPoint> FindPoints(
 }
 
 static Vector2 Flat(Vector3 v) => new(v.X, v.Z);
+
+static bool HasFloor(WalkGrid grid, Vector3 position) =>
+    grid.TryWorldToCell(position.X, position.Z, out var x, out var z) &&
+    grid.Levels.Any(l => l.TryGetHeight(x, z, out var y) && Math.Abs(y - position.Y) <= EnemySpawnRules.MaxFloorSlope);
 
 static void CollectAvoidance(JsonElement room, List<(Vector2 Point, float Radius)> avoid, List<(Vector2 Min, Vector2 Max)> zones)
 {
