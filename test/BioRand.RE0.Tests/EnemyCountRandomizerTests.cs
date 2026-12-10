@@ -484,6 +484,8 @@ public class EnemyCountGameDataTests
     }
 
     // With Enemy Count off, loctbl.arc must equal the one built without the option, whatever its other settings.
+    // Hashes generated at 7a6b88f (staging 07f42a4 merged with #122), which has no Enemy Count.
+    // Regenerate: `git checkout 7a6b88f`, then run AssertLocTbl's hashing there without the Enemy Count settings and edits.
     [GameDataFact]
     public void Off_LocTblMatchesStagingBaseline()
     {

@@ -126,6 +126,19 @@ public class ArrangeEditTests
     }
 
     [Fact]
+    public void EnemyEdits_ForRecordRemovedOnNormal_WriteOnlyEasyAndHard()
+    {
+        var map = Mapping.Map.LoadEmbedded();
+        var edit = Re0Generator.Generate(map, TestMaps.DefaultConfig(map), 1234).Enemies[0];
+        var removal = new EnemyRemoval(edit.Room, edit.EntryIndex, edit.OldType, edit.OldState, edit.OldParam);
+
+        var edits = EnemyArrangeEdits.Create([edit], removedOnNormal: [removal]).ToList();
+
+        Assert.Equal([@"arrange\loctbl0000", @"arrange\loctbl0200"], edits.Select(x => x.Table).Order());
+        Assert.All(edits, x => Assert.Equal(edit.NewType, x.EntityType));
+    }
+
+    [Fact]
     public void EnemyEdits_LeaveOutExceptedRoomsInEveryTable()
     {
         var map = Mapping.Map.LoadEmbedded();

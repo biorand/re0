@@ -218,11 +218,15 @@ function Get-ExpectedRecords($spoilerData, [string]$difficulty) {
         }
     }
     if ($difficulty -ne 'Normal') {
-        foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_.easyHard })) {
+        foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_ })) {
+            # Without easyHard, Easy and Hard keep the vanilla record.
+            $type, $state, $param, $name = if ($e.easyHard) {
+                $e.easyHard.newType, $e.easyHard.newState, $e.easyHard.newParam, $e.easyHard.name
+            }
+            else { $e.oldType, $e.oldState, $e.oldParam, $e.name }
             $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
-                Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'enemy'; Type = [int]$e.easyHard.newType
-                State = [int]$e.easyHard.newState; Param = [int]$e.easyHard.newParam; OldType = [int]$e.oldType
-                Name = $e.easyHard.name
+                Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'enemy'; Type = [int]$type; State = [int]$state
+                Param = [int]$param; OldType = [int]$e.oldType; Name = $name
             }
         }
     }

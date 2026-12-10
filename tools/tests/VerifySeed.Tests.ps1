@@ -111,10 +111,10 @@ Describe 'Expected records with Enemy Count' {
         $expected.Values.Kind | Should -Be @('enemy', 'removed', 'added')
     }
 
-    It 'expects only the enemy edits on <difficulty>' -ForEach @(@{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }) {
+    It 'expects no added or removed records on <difficulty>' -ForEach @(@{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }) {
         $expected = Get-ExpectedRecords $spoiler $difficulty
-        $expected.Keys | Should -Be @('aa01/0')
-        $expected.Values.Kind | Should -Be 'enemy'
+        $expected.Keys | Should -Be @('aa01/0', 'aa01/1')
+        $expected.Values.Kind | Should -Be @('enemy', 'enemy')
     }
 }
 
@@ -127,7 +127,7 @@ Describe 'Records that Enemy Count removes on Normal' {
                 "removed": [
                     { "room": "aa01", "index": 1, "oldType": 18,
                       "easyHard": { "newType": 21, "newState": 2, "newParam": 3, "name": "Swapped" } },
-                    { "room": "aa01", "index": 2, "oldType": 18 }
+                    { "room": "aa01", "index": 2, "oldType": 18, "oldState": 4, "oldParam": 5, "name": "Vanilla" }
                 ],
                 "added": []
             }
@@ -140,11 +140,20 @@ Describe 'Records that Enemy Count removes on Normal' {
         $expected.Values.Kind | Should -Be @('removed', 'removed')
     }
 
-    It 'are expected as their easyHard edit on <difficulty>, and skipped without one' -ForEach @(
+    It 'are expected as the vanilla record on <difficulty> without an easyHard edit' -ForEach @(
+        @{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }
+    ) {
+        $record = (Get-ExpectedRecords $spoiler $difficulty)['aa01/2']
+        $record.Kind | Should -Be 'enemy'
+        $record.Name | Should -Be 'Vanilla'
+        @($record.Type, $record.State, $record.Param) | Should -Be @(18, 4, 5)
+    }
+
+    It 'are expected as their easyHard edit on <difficulty>' -ForEach @(
         @{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }
     ) {
         $expected = Get-ExpectedRecords $spoiler $difficulty
-        $expected.Keys | Should -Be @('aa01/1')
+        $expected.Keys | Should -Be @('aa01/1', 'aa01/2')
         $record = $expected['aa01/1']
         $record.Kind | Should -Be 'enemy'
         $record.Name | Should -Be 'Swapped'
