@@ -25,9 +25,10 @@ Checks per record, addressed as <room>/<index in the room's block of the difficu
    have a live unit; with a flag, the unit can be missing because warps skip the story.
 
 Each launch's difficulty is checked by comparing the logged item records with the Easy, Normal and
-Hard tables in the zip. The script fails if a launch loaded another difficulty's table. On Easy and
-Hard, records from a launch where no room tells the tables apart are reported as
-"difficulty not confirmed" instead of ok, and the script fails too.
+Hard tables in the zip. The script fails if a launch loaded another difficulty's table, and reports
+that launch's matching records as "wrong difficulty". On Easy and Hard, records from a launch where no
+room tells the tables apart are reported as "difficulty not confirmed" instead of ok, and the script
+fails too. Rooms whose logged items match none of the three tables are listed per launch.
 
 .EXAMPLE
 $env:RE0_GAME_DIR = '<game folder>'
@@ -166,6 +167,41 @@ function Read-DifficultyTables([byte[]]$arc) {
 }
 $locTbl = Read-ModEntry $Seed 'nativePC/arc/arrange/loctbl.arc'
 $tables = if ($locTbl) { Read-DifficultyTables $locTbl } else { @{} }
+
+# $items: room code -> @{ record index = "index:item:amount" } for the item records one launch logged.
+function Get-LaunchDifficulty($tables, $items, [string]$difficulty) {
+    $candidates = @('Easy', 'Normal', 'Hard')
+    $wrong = @()
+    $unmatched = @()
+    foreach ($room in $items.Keys | Sort-Object) {
+        $logged = @($items[$room].Keys | Sort-Object | ForEach-Object { $items[$room][$_] }) -join ' '
+        $match = @($tables.Keys | Where-Object { [string]$tables[$_][$room] -eq $logged } | Sort-Object)
+        if (-not $match) { $unmatched += $room; continue }
+        $candidates = @($candidates | Where-Object { $match -contains $_ })
+        if ($match -notcontains $difficulty) { $wrong += "$room has the items of $($match -join ' or ')" }
+    }
+    $confirmed = -not $wrong -and $candidates.Count -eq 1
+    $text = if ($wrong) { "wrong difficulty: $($wrong -join '; ')" }
+    elseif ($confirmed) { "$difficulty confirmed by the item records" }
+    else { 'difficulty not confirmed: no logged room tells the tables apart' }
+    if ($unmatched) { $text += " ($($unmatched.Count) room(s) match no table: $($unmatched -join ', '))" }
+    [pscustomobject]@{ Confirmed = $confirmed; Wrong = [bool]$wrong; Unmatched = $unmatched; Text = $text }
+}
+
+# Enemy records are the same on every difficulty, so a match alone says nothing about Easy or Hard.
+function Get-RecordStatus([string]$status, [string]$difficulty, $launch) {
+    if ($status -notin 'ok', 'gated') { return $status }
+    if ($launch.Wrong) { return 'wrong difficulty' }
+    if ($difficulty -ne 'Normal' -and -not $launch.Confirmed) { return 'difficulty not confirmed' }
+    $status
+}
+
+function Get-MismatchLines($results, $launches) {
+    foreach ($l in $launches | Where-Object Wrong) { "- Launch $($l.Launch): $($l.Text)" }
+    foreach ($b in $results | Where-Object { $_.Status -in 'mismatch', 'missing' }) {
+        "- ``$($b.Key)`` ($($b.Kind)) expected $($b.Expected): **$($b.Status)**, $($b.Notes)"
+    }
+}
 
 $expected = [ordered]@{}
 foreach ($i in $spoilerData.items) {
@@ -356,22 +392,8 @@ $launches = @(for ($n = 0; $n -lt $sessions.Count; $n++) {
         if ($records[$Matches.key].Type -eq 0x71) { $items[$room][[int]$index] = "${index}:$($Matches.sub):$($Matches.amount)" }
     }
 
-    $candidates = @('Easy', 'Normal', 'Hard')
-    $wrong = @()
-    foreach ($room in $items.Keys) {
-        $logged = @($items[$room].Keys | Sort-Object | ForEach-Object { $items[$room][$_] }) -join ' '
-        $match = @($tables.Keys | Where-Object { [string]$tables[$_][$room] -eq $logged })
-        if (-not $match) { continue }
-        $candidates = @($candidates | Where-Object { $match -contains $_ })
-        if ($match -notcontains $Difficulty) { $wrong += "$room has the items of $($match -join ' or ')" }
-    }
-    $confirmed = -not $wrong -and $candidates.Count -eq 1
-    [pscustomobject]@{
-        Launch = $n + 1; Confirmed = $confirmed; Wrong = [bool]$wrong
-        Text = if ($wrong) { "wrong difficulty: $($wrong -join '; ')" }
-        elseif ($confirmed) { "$Difficulty confirmed by the item records" }
-        else { 'difficulty not confirmed: no logged room tells the tables apart' }
-    }
+    Get-LaunchDifficulty $tables $items $Difficulty |
+        Select-Object @{ Name = 'Launch'; Expression = { $n + 1 } }, Confirmed, Wrong, Unmatched, Text
 })
 $wrongLaunches = @($launches | Where-Object Wrong)
 foreach ($l in $launches) { Write-Step "Launch $($l.Launch): $($l.Text)" }
@@ -412,10 +434,7 @@ $results = foreach ($exp in $expected.Values) {
         elseif ($r.Flag -ne 0) { $status = 'gated'; $notes += "not spawned: needs flag $($r.Flag)" }
         else { $status = 'mismatch'; $notes += 'no enemy unit although the record has no spawn flag' }
     }
-    # Enemy records are the same on every difficulty, so a match alone says nothing about Easy or Hard.
-    if ($r -and $Difficulty -ne 'Normal' -and $status -in 'ok', 'gated' -and -not $launches[$r.Launch].Confirmed) {
-        $status = 'difficulty not confirmed'
-    }
+    if ($r) { $status = Get-RecordStatus $status $Difficulty $launches[$r.Launch] }
     [pscustomobject]@{
         Key = $exp.Key; Room = $exp.Room; Kind = $exp.Kind
         Expected = if ($exp.Kind -eq 'enemy') { "$($exp.Name) (0x$($exp.Type.ToString('X2')))" } elseif ($exp.Empty) { '(empty)' } else { "$($exp.Name) x$($exp.Count)" }
@@ -433,6 +452,7 @@ $summary = [ordered]@{
     mismatch = @($results | Where-Object Status -eq 'mismatch').Count
     missing = @($results | Where-Object Status -eq 'missing').Count
     unconfirmed = @($results | Where-Object Status -eq 'difficulty not confirmed').Count
+    wrongDifficulty = @($results | Where-Object Status -eq 'wrong difficulty').Count
     wrongDifficultyLaunches = $wrongLaunches.Count
     emptyChecked = @($results | Where-Object { $_.Expected -eq '(empty)' -and $_.Status -eq 'ok' }).Count
     enemiesSpawned = @($results | Where-Object { $_.Kind -eq 'enemy' -and $_.Notes -like 'enemy spawned*' }).Count
@@ -448,7 +468,7 @@ $md.Add("Version $($summary.version). $($summary.roomsReached)/$($summary.rooms)
     "$($summary.checked) records: $($summary.ok) ok, $($summary.gated) gated by a story flag, $($summary.mismatch) mismatched, $($summary.missing) missing. " +
     "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned).")
 if ($wrongLaunches) {
-    $md.Add(''); $md.Add("**Wrong difficulty: $Difficulty was requested, but the game loaded another table.**")
+    $md.Add(''); $md.Add("**Wrong difficulty: $Difficulty was requested, but the game loaded another table ($($summary.wrongDifficulty) records affected).**")
 }
 if ($summary.unconfirmed) {
     $md.Add(''); $md.Add("**$($summary.unconfirmed) records: difficulty not confirmed.**")
@@ -463,9 +483,9 @@ if ($events) {
     }
 }
 if ($variants) { $md.Add(''); $md.Add("Room variants loaded: $($variants -join ', ')") }
-$bad = @($results | Where-Object { $_.Status -in 'mismatch', 'missing' })
+$bad = @(Get-MismatchLines $results $launches)
 $md.Add(''); $md.Add('## Mismatches'); $md.Add('')
-if ($bad) { foreach ($b in $bad) { $md.Add("- ``$($b.Key)`` ($($b.Kind)) expected $($b.Expected): **$($b.Status)**, $($b.Notes)") } }
+if ($bad) { $md.AddRange([string[]]$bad) }
 else { $md.Add('None.') }
 $md.Add(''); $md.Add('## All records'); $md.Add('')
 $md.Add('| Record | Kind | Spoiler | Status | Game |'); $md.Add('|---|---|---|---|---|')

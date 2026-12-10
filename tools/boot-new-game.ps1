@@ -53,6 +53,8 @@ function Step($name) {
     Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $name -> $p"
 }
 
+function Get-DifficultyRow([string]$Difficulty) { @{ Easy = 0; Normal = 1; Hard = 2 }[$Difficulty] }
+
 trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 
 if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (biorand-debug.ini is read at launch). Stop-Re0 first.' }
@@ -106,7 +108,7 @@ Send-Re0Key Enter
 
 [void](Wait-Re0Menu $DifficultyRows -MinGap 60 -TimeoutSec 20)
 Step 'difficulty'
-Select-Re0MenuRow $DifficultyRows (@{ Easy = 0; Normal = 1; Hard = 2 }[$Difficulty]) -MinGap 60
+Select-Re0MenuRow $DifficultyRows (Get-DifficultyRow $Difficulty) -MinGap 60
 Send-Re0Key Enter
 
 Start-Sleep -Seconds 3
