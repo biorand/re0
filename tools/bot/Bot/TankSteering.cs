@@ -35,16 +35,23 @@ public readonly record struct SteerCommand(BotKeys Keys, int Frames, SteerKind K
 
 public sealed record MovementModel
 {
-    public float WalkSpeed { get; init; } = 1.6f;
-    public float RunSpeed { get; init; } = 3.2f;
-    public float BackSpeed { get; init; } = 1.0f;
-    public float TurnRateDeg { get; init; } = 2.25f;
-    public float MovingTurnRateDeg { get; init; } = 2.25f;
-    public int TurnWindUpFrames { get; init; } = 10;
-    public int QuickTurnFrames { get; init; } = 16;
+    public float WalkSpeed { get; init; } = 1.567f;
+    public float RunSpeed { get; init; } = 4.443f;
+    public float WalkCurveSpeed { get; init; } = 1.532f;
+    public float RunCurveSpeed { get; init; } = 3.623f;
+    public float BackSpeed { get; init; } = 0.32f;
+    public float TurnRateDeg { get; init; } = 2.571f;
+    public float WalkTurnRateDeg { get; init; } = 1.667f;
+    public float RunTurnRateDeg { get; init; } = 2.5f;
+    public int TurnWindUpFrames { get; init; } = 3;
+    public int QuickTurnFrames { get; init; } = 46;
     public int QuickTurnHoldFrames { get; init; } = 4;
 
-    public float TurnRadius(bool run) => (run ? RunSpeed : WalkSpeed) / TankSteering.ToRad(MovingTurnRateDeg);
+    public float CurveSpeed(bool run) => run ? RunCurveSpeed : WalkCurveSpeed;
+
+    public float CurveTurnRateDeg(bool run) => run ? RunTurnRateDeg : WalkTurnRateDeg;
+
+    public float TurnRadius(bool run) => CurveSpeed(run) / TankSteering.ToRad(CurveTurnRateDeg(run));
 }
 
 public static class TankSteering
@@ -53,7 +60,7 @@ public static class TankSteering
 
     public const float QuickTurnAboveDeg = 120f;
     public const float CurveBelowDeg = 60f;
-    public const float AlignedBelowDeg = 4f;
+    public const float AlignedBelowDeg = 1.5f;
     public const int MaxStraightFrames = 30;
     public const int MaxCurveFrames = 12;
     public const int MaxTurnFrames = 40;
@@ -100,7 +107,7 @@ public static class TankSteering
         float error = WrapRad(HeadingTo(position, target) - yawRad);
         float errorDeg = MathF.Abs(ToDeg(error));
 
-        if (errorDeg > QuickTurnAboveDeg && distance > arriveRadius + model.WalkSpeed * 4)
+        if (errorDeg > QuickTurnAboveDeg && (previous & BotKeys.Forward) == 0 && distance > arriveRadius + model.WalkSpeed * 4)
             return new SteerCommand(BotKeys.Back | BotKeys.Run, model.QuickTurnFrames, SteerKind.QuickTurn, model.QuickTurnHoldFrames);
 
         if (errorDeg > AlignedBelowDeg)
@@ -111,8 +118,7 @@ public static class TankSteering
                 {
                     if (!CanCurve(distance, errorDeg, model.TurnRadius(run)))
                         continue;
-                    float speed = run ? model.RunSpeed : model.WalkSpeed;
-                    int frames = Math.Clamp((int)MathF.Round(Math.Min(errorDeg / model.MovingTurnRateDeg, distance / speed)), 2, MaxCurveFrames);
+                    int frames = Math.Clamp((int)MathF.Round(Math.Min(errorDeg / model.CurveTurnRateDeg(run), distance / model.CurveSpeed(run))), 1, MaxCurveFrames);
                     var keys = BotKeys.Forward | TurnToward(error) | (run ? BotKeys.Run : BotKeys.None);
                     return new SteerCommand(keys, frames, SteerKind.Curve);
                 }

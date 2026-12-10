@@ -66,7 +66,7 @@ public class DoorSweepTests
         Assert.Equal(BotKeys.Forward | BotKeys.TurnLeft | BotKeys.Run, curve.Keys);
         Assert.Equal(SteerKind.Curve, curve.Kind);
 
-        var run = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 100), 10, model);
+        var run = TankSteering.Steer(Vector2.Zero, 0, new Vector2(0, 300), 10, model);
         Assert.Equal(BotKeys.Forward | BotKeys.Run, run.Keys);
         Assert.Equal(TankSteering.MaxStraightFrames, run.Frames);
 

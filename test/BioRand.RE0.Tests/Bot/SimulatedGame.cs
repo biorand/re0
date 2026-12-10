@@ -23,6 +23,7 @@ internal sealed class SimulatedGame : IBotGame
     private int _turnHeld;
     private BotKeys _previousKeys;
     private int _quickTurnLeft;
+    private bool _wasMoving;
     public int QuickTurns { get; private set; }
     public int RunFrames { get; private set; }
     private bool _frozen;
@@ -198,7 +199,7 @@ internal sealed class SimulatedGame : IBotGame
 
         var model = TankSteering.Model;
         bool quickTurnKeys = (keys & (BotKeys.Back | BotKeys.Run)) == (BotKeys.Back | BotKeys.Run);
-        bool quickTurnEdge = quickTurnKeys && (_previousKeys & (BotKeys.Back | BotKeys.Run)) != (BotKeys.Back | BotKeys.Run);
+        bool quickTurnEdge = quickTurnKeys && (_previousKeys & (BotKeys.Back | BotKeys.Run)) != (BotKeys.Back | BotKeys.Run) && !_wasMoving;
         _previousKeys = keys;
         if (_quickTurnLeft > 0)
         {
@@ -215,19 +216,22 @@ internal sealed class SimulatedGame : IBotGame
         }
 
         bool moving = (keys & (BotKeys.Forward | BotKeys.Back)) != 0;
+        bool running = (keys & BotKeys.Run) != 0;
         bool turning = (keys & (BotKeys.TurnLeft | BotKeys.TurnRight)) != 0 || moving;
         _turnHeld = turning ? _turnHeld + 1 : 0;
         bool turnStarted = _turnHeld > model.TurnWindUpFrames || moving;
-        float turnRate = TankSteering.ToRad(moving ? model.MovingTurnRateDeg : model.TurnRateDeg);
+        float turnRate = TankSteering.ToRad(moving ? model.CurveTurnRateDeg(running) : model.TurnRateDeg);
+        bool curving = (keys & BotKeys.Forward) != 0 && (keys & (BotKeys.TurnLeft | BotKeys.TurnRight)) != 0;
+        _wasMoving = (keys & BotKeys.Forward) != 0;
         if ((keys & BotKeys.TurnLeft) != 0 && turnStarted)
             _yaw = TankSteering.WrapRad(_yaw + turnRate);
         if ((keys & BotKeys.TurnRight) != 0 && turnStarted)
             _yaw = TankSteering.WrapRad(_yaw - turnRate);
-        bool running = (keys & BotKeys.Run) != 0;
         if ((keys & BotKeys.Forward) != 0)
         {
             RunFrames += running ? 1 : 0;
-            Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), running ? model.RunSpeed : model.WalkSpeed);
+            float speed = curving ? model.CurveSpeed(running) : running ? model.RunSpeed : model.WalkSpeed;
+            Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), speed);
         }
         if ((keys & BotKeys.Back) != 0)
             Move(-TankSteering.Forward(_yaw), model.BackSpeed);

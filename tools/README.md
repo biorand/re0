@@ -100,11 +100,20 @@ dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr05,tr07 --
 dotnet run --project tools/bot/Bot -c Release -- door-sweep --doors tr05/0 --spoiler out/biorand-re0-1234-spoiler.json
 dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr00,tr01 --out out/door-sweep --resume out/door-sweep/door-sweep.json --trace out/door-sweep/trace.txt
 dotnet run --project tools/bot/Bot -c Release -- plan --all
+dotnet run --project tools/bot/Bot -c Release -- measure --room tr02 --entry 0 --out out/movement
+dotnet run --project tools/bot/Bot -c Release -- benchmark --report out/door-sweep/door-sweep.json --label after --append tools/bot/benchmarks.jsonl
 ```
 
 Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep; 3 means the game needs a
 restart and `--resume` with the same report continues with the doors not yet run. `--trace` logs every key press and
-snapshot. See [Bot](https://github.com/biorand/re0/wiki/Bot).
+snapshot. `measure` drives walk, run, turn and quick-turn trials and writes the measured rates to `movement.md`.
+`benchmark` turns a report into success rate, frames per door (mean and p95), frames in navigation, cinematics,
+menus/messages and door animations, stuck count, path length against the grid path and wall clock.
+
+The bot plays at normal game speed: it never uses `SetSpeedMultiplier`. `tools/bot/benchmarks.jsonl` keeps the live
+and simulated benchmark history; `SweepBenchmarkTests` fails when the simulated train-room sweep gets slower or less
+successful than its last `simulated` line, so append a new line when a change makes it faster.
+See [Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ## run-beta-agent.ps1
 
