@@ -19,6 +19,10 @@ Get-Re0Log -Tail 20
 Stop-Re0
 ```
 
+Without the Steam client, set `RE0_LAUNCHER` to an exe that starts the game instead (for example gbe_fork's
+`steamclient_loader_x86.exe`). Setup, Defender, DirectX 9 runtime and first-start notes:
+[Workflow § Without the Steam client](https://github.com/biorand/re0/wiki/Workflow#without-the-steam-client-windows).
+
 ## Warping to a room
 
 With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
