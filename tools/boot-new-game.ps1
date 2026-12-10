@@ -1,10 +1,39 @@
+<#
+.SYNOPSIS
+Boots Resident Evil 0 to a new game and captures the first playable room. No human input needed.
+
+.DESCRIPTION
+Launches the game through Steam, skips the intro, picks Start Game -> New Game -> -Difficulty, accepts the
+Game Setup defaults, skips the opening cutscene and saves a screenshot of the first room
+(<ShotDir>/first-room.png). With -Warp, the loader then warps to that room and the script waits for it
+(<ShotDir>/warp-<room>.png). Each menu step is checked by finding the highlighted row on screen,
+and a screenshot of every step is saved for debugging.
+
+Assumes the default keyboard bindings, an English UI and a Steam profile that already has save data
+(the main menu then reads Load Game / New Game / Options / Extras).
+
+.EXAMPLE
+$env:RE0_GAME_DIR = '<game folder>'
+./tools/boot-new-game.ps1 -ShotDir <dir> -Close
+
+.EXAMPLE
+./tools/boot-new-game.ps1 -Difficulty Hard -Close
+
+.EXAMPLE
+./tools/boot-new-game.ps1 -Warp tr05:0 -Close   # needs the loader (dinput8.dll) in the game folder
+#>
 [CmdletBinding()]
 param(
     [string]$GameDir,
     [string]$ShotDir,
+    # Close the game when done.
     [switch]$Close,
+    # Walk forward briefly at the end to prove the room is playable.
     [switch]$Walk,
+    # <room>:<entry>, e.g. tr05:0. Writes biorand-debug.ini so the loader warps there from the first
+    # room, waits for the room, and deletes biorand-debug.ini again.
     [string]$Warp,
+    # Difficulty of the new game: Easy, Normal (default) or Hard.
     [ValidateSet('Easy', 'Normal', 'Hard')][string]$Difficulty = 'Normal'
 )
 
@@ -77,7 +106,7 @@ Send-Re0Key Enter
 
 [void](Wait-Re0Menu $DifficultyRows -MinGap 60 -TimeoutSec 20)
 Step 'difficulty'
-Select-Re0MenuRow $DifficultyRows ([array]::IndexOf(@('Easy', 'Normal', 'Hard'), $Difficulty)) -MinGap 60
+Select-Re0MenuRow $DifficultyRows (@{ Easy = 0; Normal = 1; Hard = 2 }[$Difficulty]) -MinGap 60
 Send-Re0Key Enter
 
 Start-Sleep -Seconds 3

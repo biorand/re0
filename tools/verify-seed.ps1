@@ -1,14 +1,66 @@
+<#
+.SYNOPSIS
+Checks a seed in game: warps through every room with randomized pickups or enemy edits and compares
+what the game placed with the seed's spoiler data.
+
+.DESCRIPTION
+1. Installs the seed zip into the game folder, optionally with another loader (-Loader), and writes
+   biorand-debug.ini with the room list. The game folder must not have a mod installed already
+   (no dinput8.dll or mods folder).
+2. Boots a new game on -Difficulty (boot-new-game.ps1), warps to the first room and presses F9 for each
+   next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
+   see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
+   a screenshot, restarts the game and goes on with the next room.
+3. Compares the log with the spoiler JSON (generate --spoiler-json). Without one, it regenerates it
+   from the seed and config in biorand-re0.json in the zip's mod (mods/biorand.zip), and checks that the regenerated
+   loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
+4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
+   uninstalls the seed: dinput8.dll, mods\ (with the loader's cache), biorand-debug.ini and
+   biorand.log are removed again.
+
+Checks per record, addressed as <room>/<index in the room's block of the difficulty's table>:
+ * item location (Normal only): the record holds the spoiler's item id and amount, and its pickup unit
+   gives that item and amount. An empty location must be record type 0 and have no unit.
+ * enemy edit: the record holds the new type, state and param. A record without a spawn flag must
+   have a live unit; with a flag, the unit can be missing because warps skip the story.
+
+Each launch's difficulty is checked by comparing the logged item records with the Easy, Normal and
+Hard tables in the zip. The script fails if a launch loaded another difficulty's table. On Easy and
+Hard, records from a launch where no room tells the tables apart are reported as
+"difficulty not confirmed" instead of ok, and the script fails too.
+
+.EXAMPLE
+$env:RE0_GAME_DIR = '<game folder>'
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -OutDir out/verify-1234
+
+.EXAMPLE
+# Enemy records on Hard.
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -Difficulty Hard -OutDir out/verify-1234-hard
+
+.EXAMPLE
+# A beta seed: its zip has the published loader, so use one with the spawn log.
+./src/loader/build.ps1
+./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
+#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Seed,
+    # Spoiler JSON. Default: <zip name>-spoiler.json next to the zip, else regenerated.
     [string]$Spoiler,
+    # dinput8.dll to install instead of the zip's (needs the spawn log: loader from this repo).
     [string]$Loader,
     [string]$GameDir,
     [string]$OutDir,
+    # Only these rooms (codes), e.g. for a quick check.
     [string[]]$Rooms,
+    # Seconds to wait for a room to become playable after a warp.
     [int]$RoomTimeoutSec = 40,
+    # Warp entry per room (default 0). tr0c entry 0 shows a camera without an HD background (black).
     [hashtable]$Entries = @{ tr0c = 1 },
+    # Leave the seed installed afterwards.
     [switch]$KeepInstalled,
+    # Difficulty of the new game: Easy, Normal (default) or Hard. Item locations are only randomized
+    # on Normal, so on Easy and Hard only the enemy records are checked.
     [ValidateSet('Easy', 'Normal', 'Hard')][string]$Difficulty = 'Normal'
 )
 
@@ -77,6 +129,43 @@ if (-not $Spoiler) {
 }
 $spoilerData = Get-Content -LiteralPath $Spoiler -Raw | ConvertFrom-Json
 Write-Step "Spoiler: $Spoiler (seed $($spoilerData.seed), version $($spoilerData.version))"
+
+# The item records (type 0x71) of each room in loctbl0000/0100/0200, as "index:item:amount". The game
+# loads only the table of the difficulty picked, so these show which one a launch is really on.
+# ARC and loc2 layouts: Executable wiki page.
+function Read-DifficultyTables([byte[]]$arc) {
+    $tables = @{}
+    for ($i = 0; $i -lt [BitConverter]::ToUInt16($arc, 6); $i++) {
+        $o = 8 + 80 * $i
+        $name = [Text.Encoding]::ASCII.GetString($arc, $o, 64).TrimEnd([char]0)
+        if ($name -notmatch '^arrange\\loctbl0([012])00$') { continue }
+        $difficultyName = @('Easy', 'Normal', 'Hard')[[int]$Matches[1]]
+        $packed = [IO.MemoryStream]::new($arc, [BitConverter]::ToInt32($arc, $o + 76), [BitConverter]::ToInt32($arc, $o + 68))
+        $unpacked = [IO.MemoryStream]::new()
+        $zlib = [IO.Compression.ZLibStream]::new($packed, [IO.Compression.CompressionMode]::Decompress)
+        try { $zlib.CopyTo($unpacked) } finally { $zlib.Dispose() }
+        $data = $unpacked.ToArray()
+        $rooms = @{}
+        $p = 12
+        for ($r = 0; $r -lt [BitConverter]::ToUInt32($data, 8); $r++) {
+            $id = [BitConverter]::ToUInt16($data, $p)
+            $count = [BitConverter]::ToUInt16($data, $p + 2)
+            $p += 4
+            $items = for ($k = 0; $k -lt $count; $k++) {
+                if ($data[$p] -eq 0x71) { "${k}:$($data[$p + 1]):$([BitConverter]::ToUInt16($data, $p + 6))" }
+                $p += 32
+            }
+            # Room index to code, as in RoomIds.cs.
+            $stage = @(@('pl', 141), @('bt', 132), @('ch', 99), @('dm', 86), @('sh', 36), @('tr', 0)) |
+                Where-Object { $id -ge $_[1] } | Select-Object -First 1
+            $rooms['{0}{1:x2}' -f $stage[0], ($id - $stage[1])] = @($items) -join ' '
+        }
+        $tables[$difficultyName] = $rooms
+    }
+    $tables
+}
+$locTbl = Read-ModEntry $Seed 'nativePC/arc/arrange/loctbl.arc'
+$tables = if ($locTbl) { Read-DifficultyTables $locTbl } else { @{} }
 
 $expected = [ordered]@{}
 foreach ($i in $spoilerData.items) {
@@ -244,20 +333,48 @@ $recPattern = '^spawn: rec (?<key>\w+/\d+) table=(?<table>\w+) kind=(?<kind>\w+)
     'unit=(?<unit>\d)(?: unit_item=(?<uitem>\d+) unit_amount=(?<uamount>\d+))?(?: unit_state=0x(?<ustate>[0-9A-F]+))?$'
 $records = @{}
 $roomOfBlock = @{}
-foreach ($lines in $sessions) {
+$launches = @(for ($n = 0; $n -lt $sessions.Count; $n++) {
     $block = $null
-    foreach ($line in $lines) {
+    $items = @{}
+    foreach ($line in $sessions[$n]) {
         $text = $line -replace '^\[[^\]]*\]\s*', ''
-        if ($text -match '^spawn: begin (\S+)') { $block = $Matches[1]; $roomOfBlock[$block] = $true; continue }
+        if ($text -match '^spawn: begin (\S+)') {
+            $block = $Matches[1]; $roomOfBlock[$block] = $true
+            $truncated = $text -match ' truncated$'
+            continue
+        }
         if ($text -match '^spawn: end') { $block = $null; continue }
         if (-not $block -or -not ($text -match $recPattern) -or $Matches.table -ne 'loc') { continue }
         $records[$Matches.key] = [pscustomobject]@{
-            Block = $block; Kind = $Matches.kind; Type = [Convert]::ToInt32($Matches.type, 16); Sub = [int]$Matches.sub
+            Launch = $n; Block = $block; Kind = $Matches.kind; Type = [Convert]::ToInt32($Matches.type, 16); Sub = [int]$Matches.sub
             Amount = [int]$Matches.amount; State = [Convert]::ToInt32($Matches.state, 16); Flag = [int]$Matches.flag
             Unit = $Matches.unit -eq '1'; UnitItem = $Matches.uitem; UnitAmount = $Matches.uamount; UnitState = $Matches.ustate
         }
+        if ($truncated) { continue }
+        $room, $index = $Matches.key -split '/'
+        if (-not $items.ContainsKey($room)) { $items[$room] = @{} }
+        if ($records[$Matches.key].Type -eq 0x71) { $items[$room][[int]$index] = "${index}:$($Matches.sub):$($Matches.amount)" }
     }
-}
+
+    $candidates = @('Easy', 'Normal', 'Hard')
+    $wrong = @()
+    foreach ($room in $items.Keys) {
+        $logged = @($items[$room].Keys | Sort-Object | ForEach-Object { $items[$room][$_] }) -join ' '
+        $match = @($tables.Keys | Where-Object { [string]$tables[$_][$room] -eq $logged })
+        if (-not $match) { continue }
+        $candidates = @($candidates | Where-Object { $match -contains $_ })
+        if ($match -notcontains $Difficulty) { $wrong += "$room has the items of $($match -join ' or ')" }
+    }
+    $confirmed = -not $wrong -and $candidates.Count -eq 1
+    [pscustomobject]@{
+        Launch = $n + 1; Confirmed = $confirmed; Wrong = [bool]$wrong
+        Text = if ($wrong) { "wrong difficulty: $($wrong -join '; ')" }
+        elseif ($confirmed) { "$Difficulty confirmed by the item records" }
+        else { 'difficulty not confirmed: no logged room tells the tables apart' }
+    }
+})
+$wrongLaunches = @($launches | Where-Object Wrong)
+foreach ($l in $launches) { Write-Step "Launch $($l.Launch): $($l.Text)" }
 
 $results = foreach ($exp in $expected.Values) {
     if ($roomList -notcontains $exp.Room) { continue }
@@ -295,6 +412,10 @@ $results = foreach ($exp in $expected.Values) {
         elseif ($r.Flag -ne 0) { $status = 'gated'; $notes += "not spawned: needs flag $($r.Flag)" }
         else { $status = 'mismatch'; $notes += 'no enemy unit although the record has no spawn flag' }
     }
+    # Enemy records are the same on every difficulty, so a match alone says nothing about Easy or Hard.
+    if ($r -and $Difficulty -ne 'Normal' -and $status -in 'ok', 'gated' -and -not $launches[$r.Launch].Confirmed) {
+        $status = 'difficulty not confirmed'
+    }
     [pscustomobject]@{
         Key = $exp.Key; Room = $exp.Room; Kind = $exp.Kind
         Expected = if ($exp.Kind -eq 'enemy') { "$($exp.Name) (0x$($exp.Type.ToString('X2')))" } elseif ($exp.Empty) { '(empty)' } else { "$($exp.Name) x$($exp.Count)" }
@@ -311,11 +432,13 @@ $summary = [ordered]@{
     gated = @($results | Where-Object Status -eq 'gated').Count
     mismatch = @($results | Where-Object Status -eq 'mismatch').Count
     missing = @($results | Where-Object Status -eq 'missing').Count
+    unconfirmed = @($results | Where-Object Status -eq 'difficulty not confirmed').Count
+    wrongDifficultyLaunches = $wrongLaunches.Count
     emptyChecked = @($results | Where-Object { $_.Expected -eq '(empty)' -and $_.Status -eq 'ok' }).Count
     enemiesSpawned = @($results | Where-Object { $_.Kind -eq 'enemy' -and $_.Notes -like 'enemy spawned*' }).Count
     events = @($events | Where-Object { -not $_.Resolved }).Count
 }
-[ordered]@{ summary = $summary; events = $events; variants = @($variants); results = @($results) } |
+[ordered]@{ summary = $summary; launches = @($launches); events = $events; variants = @($variants); results = @($results) } |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutDir 'report.json') -Encoding utf8
 
 $md = [Collections.Generic.List[string]]::new()
@@ -324,6 +447,14 @@ $md.Add('')
 $md.Add("Version $($summary.version). $($summary.roomsReached)/$($summary.rooms) rooms reached in $($summary.launches) launch(es). " +
     "$($summary.checked) records: $($summary.ok) ok, $($summary.gated) gated by a story flag, $($summary.mismatch) mismatched, $($summary.missing) missing. " +
     "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned).")
+if ($wrongLaunches) {
+    $md.Add(''); $md.Add("**Wrong difficulty: $Difficulty was requested, but the game loaded another table.**")
+}
+if ($summary.unconfirmed) {
+    $md.Add(''); $md.Add("**$($summary.unconfirmed) records: difficulty not confirmed.**")
+}
+$md.Add(''); $md.Add('## Difficulty per launch'); $md.Add('')
+foreach ($l in $launches) { $md.Add("- Launch $($l.Launch): $($l.Text)") }
 if ($events) {
     $md.Add(''); $md.Add('## Crashes, hangs and stuck rooms'); $md.Add('')
     foreach ($e in $events) {
@@ -343,4 +474,4 @@ $md | Set-Content -LiteralPath (Join-Path $OutDir 'report.md') -Encoding utf8
 
 Write-Step "Report: $(Join-Path $OutDir 'report.md')"
 [pscustomobject]$summary
-if ($summary.mismatch -or $summary.missing -or $summary.events) { exit 1 }
+if ($summary.mismatch -or $summary.missing -or $summary.events -or $summary.unconfirmed -or $wrongLaunches) { exit 1 }
