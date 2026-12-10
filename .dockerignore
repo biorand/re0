@@ -5,3 +5,5 @@
 /artifacts/
 TestResults/
 biorand-re0-*.zip
+# The loader is built in the image (Dockerfile loader stage); never use a local copy.
+src/BioRand.RE0/data/dinput8.dll

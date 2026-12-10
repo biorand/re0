@@ -14,6 +14,7 @@
 # Configuration (parameters override environment variables):
 #   RE0_GAME_DIR   game install folder (contains re0hd.exe)
 #   RE0_SHOT_DIR   where screenshots go (default: ./shots)
+#   RE0_LAUNCHER   optional exe that starts the game instead of steam:// (no Steam client)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -220,7 +221,8 @@ function Get-Re0Window {
 function Start-Re0 {
     <#
     .SYNOPSIS
-    Launches the game through Steam and waits for its window. Refuses to start a second instance.
+    Launches the game through Steam (or $env:RE0_LAUNCHER) and waits for its window. Refuses to
+    start a second instance.
 
     .PARAMETER Warp
     <room>:<entry> (e.g. tr05:0). Writes <game>\biorand-debug.ini first, so the loader warps there
@@ -238,7 +240,12 @@ function Start-Re0 {
         }
         else { [void](Set-Re0Debug -Warp $Warp) }
     }
-    Start-Process "steam://rungameid/$script:SteamAppId"
+    # RE0_LAUNCHER: an exe that starts the game without the Steam client, e.g. gbe_fork's
+    # steamclient_loader_x86.exe (wiki: Workflow, "Without the Steam client"). Default: Steam.
+    if ($env:RE0_LAUNCHER) {
+        Start-Process -FilePath $env:RE0_LAUNCHER -WorkingDirectory (Split-Path -Parent $env:RE0_LAUNCHER)
+    }
+    else { Start-Process "steam://rungameid/$script:SteamAppId" }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
