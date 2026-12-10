@@ -33,9 +33,13 @@ jobs:
         shell: bash
         run: |
           test "$(git config core.autocrlf)" = true
-          eol=$(git ls-files --eol data/rooms/bt00.json)
+          eol=$(git ls-files --eol -- 'data/*.json' 'src/BioRand.RE0/data/*.json' 'test/BioRand.RE0.Tests/data/*.json')
           echo "$eol"
-          [[ $eol == *w/lf* ]]
+          test -n "$eol"
+          for dir in data/ src/BioRand.RE0/data/ test/BioRand.RE0.Tests/data/; do
+            grep -q "	$dir" <<< "$eol"
+          done
+          ! grep -v 'w/lf' <<< "$eol"
 
   loader:
     name: Loader (Win32)
