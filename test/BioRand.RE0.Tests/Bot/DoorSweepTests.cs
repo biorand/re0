@@ -458,9 +458,11 @@ public class DoorSweepTests
     public async Task Sweep_SkipsASkippableArrivalEventAndCountsThePress()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);
-        game.ArrivalEvents["tr07/1"] = new(3300, Skippable: true);
+        const int stableFrames = 5;
+        game.ArrivalEvents["tr07/1"] = new(3300, Skippable: true, Delay: stableFrames + 1);
         var doors = ExpectedDoors.Build(Catalog, ["tr07"], []).Where(d => d.Key == "tr07/1").ToList();
-        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+        var options = new DoorSweepOptions { StableFrames = stableFrames };
+        var report = await new DoorSweeper(game, Catalog, options).RunAsync(doors);
 
         var result = Assert.Single(report.Results);
         Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
@@ -483,20 +485,160 @@ public class DoorSweepTests
         Assert.Equal(DoorOutcome.Softlock, result.Outcome);
         Assert.Contains("no control 300 frames after arrival", result.Detail);
         Assert.DoesNotContain("event did not end", result.Detail);
+        Assert.True(game.CancelPresses > 0);
+        Assert.Equal(0, result.SkipPresses);
+    }
+
+    [Fact]
+    public async Task Sweep_CountsASkipPressedWhileWaitingForTheArrival()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ArrivalEvents["tr07/1"] = new(3300, Skippable: true, Delay: 0);
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Equal(1, result.SkipPresses);
+        Assert.Contains("after 1 skip presses", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsNoControlSinceTheEndOfAnArrivalEvent()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ArrivalEvents["tr07/1"] = new(1000, ThenNoControl: true);
+
+        var result = await SweepOne(game, "tr07/1", new() { SettleTimeoutFrames = 300 });
+
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        Assert.Matches(@"no control 3\d\d frames after the event ended", result.Detail);
+        Assert.DoesNotContain("frames after arrival", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_WaitsOutALongUnskippableEventInTheWarpDestination()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.WarpEvents["tr07"] = new(3300, Delay: 0);
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.DoesNotContain("did not become playable", result.Detail);
+        Assert.Single(game.Warps);
+        Assert.True(game.CinematicFramesPlayed >= 3300);
+        Assert.Equal(0, game.CancelPresses);
+    }
+
+    [Fact]
+    public async Task Sweep_WaitsOutALongEventRoomInsteadOfTheDoor()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.EventRoomInsteadOfDoor["tr07/1"] = 3000;
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Contains("event b2 played instead of the door", result.Detail);
+        Assert.Equal(0, game.CancelPresses);
+    }
+
+    [Fact]
+    public async Task Sweep_FailsADoorIntoAnUnknownRoomThatNeverBecomesPlayable()
+    {
+        Assert.Null(Catalog.GetCanonical(SimulatedGame.UnknownRoomId));
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.UnknownRoomDoors.Add("tr07/1");
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        Assert.Contains("not playable 1800 frames after the door", result.Detail);
+        Assert.InRange(result.Frames, 3600, 4500);
+    }
+
+    [Fact]
+    public async Task Sweep_WaitsOutALongEventThatInterruptsTheWalk()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.WalkEvents["tr07"] = 3000;
+
+        var result = await SweepOne(game, "tr07/1", new() { CheckControls = false, FarthestEntryFirst = true });
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.False(result.Teleported);
+        Assert.DoesNotContain("navigation budget", result.Detail);
+        Assert.Equal(0, game.CancelPresses);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsASoftlockWhenTheWalkStallsWithoutAnEvent()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.WalkStalls.Add("tr07");
+
+        var result = await SweepOne(game, "tr07/1", new() { CheckControls = false, FarthestEntryFirst = true });
+
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        Assert.Contains("not playable 900 frames after the walk was interrupted", result.Detail);
+        Assert.InRange(result.Frames, 900, 1500);
+    }
+
+    [Fact]
+    public async Task Sweep_WaitsOutALongInRoomEventInsteadOfTheDoor()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.EventInsteadOfDoor["tr07/1"] = 6000;
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Equal(0, game.CancelPresses);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsNoTransitionWhenTheDoorPressStallsWithoutAnEvent()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.StallDoors.Add("tr07/1");
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.Equal(DoorOutcome.NoTransition, result.Outcome);
+        Assert.InRange(result.Frames, 5400, 6500);
+    }
+
+    [Theory]
+    [InlineData("in room")]
+    [InlineData("event room")]
+    [InlineData("walk")]
+    public async Task Sweep_ReportsASoftlockWhenAnEventBeforeTheTransitionNeverEnds(string where)
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        if (where == "in room")
+            game.EventInsteadOfDoor["tr07/1"] = int.MaxValue;
+        else if (where == "event room")
+            game.EventRoomInsteadOfDoor["tr07/1"] = int.MaxValue;
+        else
+            game.WalkEvents["tr07"] = int.MaxValue;
+
+        var result = await SweepOne(game, "tr07/1", new() { CheckControls = false, FarthestEntryFirst = where == "walk", MaxWaitFrames = 2400 });
+
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        string since = where == "walk" ? "the walk was interrupted" : "the door press";
+        Assert.Contains($"event did not end 2400 frames after {since}", result.Detail);
+        Assert.InRange(result.Frames, 2400, 3500);
     }
 
     [Fact]
     public async Task Sweep_WaitsForARunningEventBeforeWarpingToTheNextDoor()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);
-        game.EventInsteadOfDoor["tr07/1"] = 2000;
-        var door = ExpectedDoors.Build(Catalog, ["tr07"], []).Single(d => d.Key == "tr07/1");
-        var options = new DoorSweepOptions { TransitionTimeoutFrames = 300, PlayableTimeoutFrames = 300 };
-        var report = await new DoorSweeper(game, Catalog, options).RunAsync([door, door]);
+        game.PlayEvent(2000);
 
-        Assert.Null(report.Summary.AbortReason);
-        Assert.Equal(DoorOutcome.NoTransition, report.Results[0].Outcome);
-        Assert.True(report.Results[1].Outcome == DoorOutcome.Pass, $"{report.Results[1].Outcome} {report.Results[1].Detail}");
+        var result = await SweepOne(game, "tr07/1", new() { PlayableTimeoutFrames = 300 });
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Detail}");
         Assert.True(game.CinematicFramesPlayed >= 2000);
         Assert.Equal(0, game.CancelPresses);
     }
@@ -840,6 +982,13 @@ public class DoorSweepTests
         Assert.Equal(BotCli.ExitUsage, code);
         Assert.Contains(message, error.ToString());
         Assert.Equal("", output.ToString());
+    }
+
+    private static async Task<DoorSweepResult> SweepOne(SimulatedGame game, string key, DoorSweepOptions? options = null)
+    {
+        var doors = ExpectedDoors.Build(Catalog, [key.Split('/')[0]], []).Where(d => d.Key == key).ToList();
+        var report = await new DoorSweeper(game, Catalog, options).RunAsync(doors);
+        return Assert.Single(report.Results);
     }
 
     private static WalkGrid SyntheticGrid(params string[] rows)
