@@ -229,7 +229,7 @@ public sealed class DoorSweeper
             if (!_options.TeleportFallback)
             {
                 result.Outcome = DoorOutcome.Unreachable;
-                result.Detail = "steering did not reach the door";
+                result.Detail = AppendDetail(result.Detail, "steering did not reach the door");
                 return;
             }
             await TeleportToGoalAsync(plan, grid, scene, ct).ConfigureAwait(false);
@@ -299,12 +299,13 @@ public sealed class DoorSweeper
             return;
         }
         Verify(expected, landed.Value, spawn?.RoomId == landed.Value.RoomId ? spawn.Value : landed.Value, result);
-        await SettleAfterArrivalAsync(result, ct).ConfigureAwait(false);
+        await SettleAfterArrivalAsync(arrival, result, ct).ConfigureAwait(false);
     }
 
-    private async Task SettleAfterArrivalAsync(DoorSweepResult result, CancellationToken ct)
+    private async Task SettleAfterArrivalAsync(WaitLimit arrival, DoorSweepResult result, CancellationToken ct)
     {
         var limit = WaitLimit.EventAware(_options.SettleTimeoutFrames, _options.MaxWaitFrames);
+        limit.CarryEventFrom(arrival);
         while (!limit.Expired(_last))
         {
             if (!_last.IsPlayable())
@@ -432,6 +433,7 @@ public sealed class DoorSweeper
         uint windowFrame = _last.FrameNumber;
         bool forwardInWindow = false;
         int turnSign = 1;
+        int eventFrames = 0;
 
         while (_last.FrameNumber - start < budget)
         {
@@ -441,11 +443,18 @@ public sealed class DoorSweeper
             {
                 int roomBefore = _last.RoomId;
                 int cinematicBefore = result.CinematicFrames;
-                var limit = WaitLimit.EventAware(_options.PlayableTimeoutFrames, _options.MaxWaitFrames);
+                int eventFramesLeft = _options.MaxWaitFrames - eventFrames;
+                var limit = WaitLimit.EventAware(_options.PlayableTimeoutFrames, _options.MaxWaitFrames,
+                    () => result.CinematicFrames - cinematicBefore > eventFramesLeft);
                 if (await WaitPlayableAsync(_ => true, limit, ct).ConfigureAwait(false) is null)
                 {
                     if (_last.IsTransitioning() || _last.RoomId != roomBefore && !_last.IsCinematic())
                         return NavResult.Transitioned;
+                    if (limit.EventCapReached)
+                    {
+                        result.Detail = AppendDetail(result.Detail, $"event time cap of {_options.MaxWaitFrames} frames reached during the walk");
+                        return NavResult.Failed;
+                    }
                     result.Detail = AppendDetail(result.Detail, DescribeExpiry(limit, "not playable", "the walk was interrupted"));
                     return NavResult.Stuck;
                 }
@@ -454,6 +463,7 @@ public sealed class DoorSweeper
                 int cinematic = result.CinematicFrames - cinematicBefore;
                 if (cinematic > 0)
                 {
+                    eventFrames += cinematic;
                     start += (uint)cinematic;
                     windowStart = LocalXZ(scene);
                     windowFrame = _last.FrameNumber;
@@ -754,7 +764,7 @@ public sealed class DoorSweeper
         int eventRoom = _last.RoomId;
         var limit = WaitLimit.EventAware(_options.TransitionTimeoutFrames, _options.MaxWaitFrames);
         var landed = await WaitPlayableAsync(_ => true, limit, ct).ConfigureAwait(false);
-        if (landed is null && limit.MaxReached && _last.IsCinematic())
+        if (landed is null && limit.MaxReached && _last.IsCinematic() && !_last.IsTransitioning())
         {
             result.Detail = AppendDetail(result.Detail, DescribeExpiry(limit, "not playable", "the door press"));
             return DoorResponse.Stuck;
@@ -825,24 +835,30 @@ public sealed class DoorSweeper
         private readonly int _idleFrames;
         private readonly int _maxFrames;
         private readonly bool _eventAware;
+        private readonly Func<bool>? _eventCap;
         private uint? _start;
         private uint _idleStart;
 
-        private WaitLimit(int idleFrames, int maxFrames, bool eventAware)
+        private WaitLimit(int idleFrames, int maxFrames, bool eventAware, Func<bool>? eventCap = null)
         {
             _idleFrames = idleFrames;
             _maxFrames = maxFrames;
             _eventAware = eventAware;
+            _eventCap = eventCap;
         }
 
         public static WaitLimit Fixed(int frames) => new(frames, frames, eventAware: false);
 
-        public static WaitLimit EventAware(int idleFrames, int maxFrames) => new(idleFrames, maxFrames, eventAware: true);
+        public static WaitLimit EventAware(int idleFrames, int maxFrames, Func<bool>? eventCap = null) =>
+            new(idleFrames, maxFrames, eventAware: true, eventCap);
 
         public uint Start => _start ?? 0;
         public uint? LastCinematicFrame { get; private set; }
         public bool MaxReached { get; private set; }
+        public bool EventCapReached { get; private set; }
         public int Frames => MaxReached ? _maxFrames : _idleFrames;
+
+        public void CarryEventFrom(WaitLimit earlier) => LastCinematicFrame = earlier.LastCinematicFrame;
 
         public bool Expired(in BotSnapshot s)
         {
@@ -854,7 +870,8 @@ public sealed class DoorSweeper
                 LastCinematicFrame = s.FrameNumber;
             }
             MaxReached = s.FrameNumber - Start >= _maxFrames;
-            return MaxReached || s.FrameNumber - _idleStart >= _idleFrames;
+            EventCapReached = _eventCap?.Invoke() == true;
+            return EventCapReached || MaxReached || s.FrameNumber - _idleStart >= _idleFrames;
         }
     }
 

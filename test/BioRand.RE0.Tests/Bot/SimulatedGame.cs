@@ -45,7 +45,12 @@ internal sealed class SimulatedGame : IBotGame
     public const int UnknownRoomId = 0xEE;
     public Dictionary<string, SimEvent> WarpEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> WalkEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool RearmWalkEvents { get; set; }
     public HashSet<string> WalkStalls { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (int EventFrames, int DoorFrames)> DoorDuringEventRoom { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private int _framesUntilEventDoor;
+    private int _eventDoorFrames;
+    private (RoomMap Room, int Entry)? _eventDoorArrival;
     public Dictionary<string, int> EventRoomInsteadOfDoor { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> StallDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> UnknownRoomDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -160,6 +165,7 @@ internal sealed class SimulatedGame : IBotGame
                 _loseControlOnArrival = false;
                 Place(a.Room, a.Entry);
                 _arrival = null;
+                _eventFrames = 0;
                 _scriptedMove = _moveOnArrival;
                 _moveOnArrival = null;
                 if (_eventOnArrival is { Delay: 0 } now)
@@ -211,6 +217,11 @@ internal sealed class SimulatedGame : IBotGame
             _movieFrames = cancelPressed ? 0 : Math.Max(0, _movieFrames - 1);
             if (_eventFrames == 0 && _noControlAfterEvent)
                 _frozen = true;
+            if (_framesUntilEventDoor > 0 && --_framesUntilEventDoor == 0)
+            {
+                _arrival = _eventDoorArrival;
+                _transitionFrames = _eventDoorFrames;
+            }
             return;
         }
         if (_frozen)
@@ -259,8 +270,10 @@ internal sealed class SimulatedGame : IBotGame
                 _stalled = true;
                 return;
             }
-            if (WalkEvents.Remove(_room.Id, out var walkFrames))
+            if (WalkEvents.TryGetValue(_room.Id, out var walkFrames))
             {
+                if (!RearmWalkEvents)
+                    WalkEvents.Remove(_room.Id);
                 StartEvent(new SimEvent(walkFrames), inRoom: true);
                 return;
             }
@@ -365,6 +378,14 @@ internal sealed class SimulatedGame : IBotGame
         if (EventRoomInsteadOfDoor.Remove(key, out var roomLength))
         {
             StartEvent(new SimEvent(roomLength));
+            return;
+        }
+        if (DoorDuringEventRoom.Remove(key, out var eventDoor))
+        {
+            StartEvent(new SimEvent(int.MaxValue));
+            _framesUntilEventDoor = eventDoor.EventFrames;
+            _eventDoorFrames = eventDoor.DoorFrames;
+            _eventDoorArrival = (_catalog.Get(door.Target)!, door.TargetEntry);
             return;
         }
         if (StallDoors.Contains(key))

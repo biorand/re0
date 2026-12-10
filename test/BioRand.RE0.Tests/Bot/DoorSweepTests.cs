@@ -502,17 +502,72 @@ public class DoorSweepTests
         Assert.Contains("after 1 skip presses", result.Detail);
     }
 
-    [Fact]
-    public async Task Sweep_ReportsNoControlSinceTheEndOfAnArrivalEvent()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(6)]
+    public async Task Sweep_ReportsNoControlSinceTheEndOfAnArrivalEvent(int delay)
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);
-        game.ArrivalEvents["tr07/1"] = new(1000, ThenNoControl: true);
+        game.ArrivalEvents["tr07/1"] = new(1000, Delay: delay, ThenNoControl: true);
 
-        var result = await SweepOne(game, "tr07/1", new() { SettleTimeoutFrames = 300 });
+        var result = await SweepOne(game, "tr07/1", new() { StableFrames = 5, SettleTimeoutFrames = 300 });
 
         Assert.Equal(DoorOutcome.Softlock, result.Outcome);
         Assert.Matches(@"no control 3\d\d frames after the event ended", result.Detail);
         Assert.DoesNotContain("frames after arrival", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_ReportsASoftlockWhenAnEventStartingOnArrivalNeverEnds()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ArrivalEvents["tr07/1"] = new(int.MaxValue, Delay: 0);
+
+        var result = await SweepOne(game, "tr07/1", new() { MaxWaitFrames = 2400 });
+
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        Assert.Contains("event did not end 2400 frames after the door", result.Detail);
+    }
+
+    [Fact]
+    public async Task Sweep_CountsMessageBoxDismissalsAsSkipPresses()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.SealedDoors.Add("tr07/1");
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.True(game.MessagesShown > 0);
+        Assert.True(result.SkipPresses >= game.MessagesShown, $"{result.SkipPresses} presses for {game.MessagesShown} messages");
+        Assert.Equal(result.MessagePresses, result.SkipPresses);
+        Assert.Equal(0, game.CancelPresses);
+    }
+
+    [Fact]
+    public async Task Sweep_CapsTheEventTimeSkippedDuringOneWalk()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0) { RearmWalkEvents = true };
+        game.WalkEvents["tr07"] = 250;
+        var options = new DoorSweepOptions { CheckControls = false, FarthestEntryFirst = true, TeleportFallback = false, MaxWaitFrames = 600 };
+
+        var result = await SweepOne(game, "tr07/1", options);
+
+        Assert.Equal(DoorOutcome.Unreachable, result.Outcome);
+        Assert.Contains("event time cap of 600 frames reached during the walk", result.Detail);
+        // 100 frames of slack cover the warp load, the turn probe and the last wait step.
+        Assert.InRange(result.Frames, 600, options.NavigateFrameBudget + options.MaxWaitFrames + 100);
+    }
+
+    [Fact]
+    public async Task Sweep_DoesNotReportAStuckEventWhileADoorTransitionIsRunning()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.DoorDuringEventRoom["tr07/1"] = (EventFrames: 300, DoorFrames: 600);
+
+        var result = await SweepOne(game, "tr07/1", new() { MaxWaitFrames = 600 });
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.DoesNotContain("event did not end", result.Detail);
     }
 
     [Fact]
@@ -569,6 +624,9 @@ public class DoorSweepTests
         Assert.False(result.Teleported);
         Assert.DoesNotContain("navigation budget", result.Detail);
         Assert.Equal(0, game.CancelPresses);
+        // The event is longer than the walk budget: its frames are spent but not counted as navigation.
+        Assert.InRange(result.NavFrames, 1, new DoorSweepOptions().NavigateFrameBudget - 1);
+        Assert.InRange(result.Frames, 3000, 3000 + new DoorSweepOptions().NavigateFrameBudget);
     }
 
     [Fact]
