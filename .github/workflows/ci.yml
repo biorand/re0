@@ -18,6 +18,25 @@ env:
   NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
 
 jobs:
+  line-endings:
+    name: Line endings (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Enable autocrlf
+        run: git config --global core.autocrlf true
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check committed JSON is LF
+        shell: bash
+        run: |
+          test "$(git config core.autocrlf)" = true
+          eol=$(git ls-files --eol data/rooms/bt00.json)
+          echo "$eol"
+          [[ $eol == *w/lf* ]]
+
   loader:
     name: Loader (Win32)
     runs-on: windows-latest
