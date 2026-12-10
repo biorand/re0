@@ -170,7 +170,15 @@ public sealed partial class ArklayExportTests
             Directory.CreateDirectory(outside);
             var external = Path.Combine(outside, "random.xml");
             File.WriteAllText(external, "<random/>");
-            Directory.CreateSymbolicLink(link, outside);
+            try
+            {
+                Directory.CreateSymbolicLink(link, outside);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Windows without admin rights or Developer Mode cannot create symbolic links.
+                return;
+            }
 
             Assert.Empty(ArklayExporter.CheckOutput(bundle, outDir));
             ArklayExporter.WriteOutput(bundle, outDir);
