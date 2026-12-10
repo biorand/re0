@@ -116,6 +116,7 @@ center of a walk-grid cell on the room's main floor level (within 50 cm of heigh
 of `<room>a.sbc` clearance in the room and each of its variant scenes, at least 250 cm from every entry point,
 150 cm from save points and item boxes, 100 cm from vanilla enemies, 75 cm from pickups and objects, outside door
 and entry trigger zones (plus 100 cm) and event trigger zones (plus 50 cm), and 100 cm from the other points.
+Each point also needs walkable floor within 10 cm of its height in every variant scene.
 
 ```sh
 dotnet run tools/enemies/generate-spawns.cs -- --game <Resident Evil 0 install folder>

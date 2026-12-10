@@ -320,6 +320,25 @@ public class EnemyCountRandomizerTests
         Assert.Equal(json, EnemySpawnTable.FromJson(json).ToJson(LocTbl.Normal));
     }
 
+    [GameDataFact]
+    public void Spoilers_OmitEnemyCountChangesInTestOnlyRemovedRooms()
+    {
+        var input = new RandomizerInput { Seed = 0, Configuration = Config(min: 16, max: 16, emptyRooms: 1) };
+        Assert.Contains(new Re0Randomizer().Generate(input).EnemyCount.Added, x => x.Room == "sh0e");
+
+        var output = new Re0Randomizer().Randomize(
+            input,
+            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, TestOnlyRemoveEnemiesInRooms = ["sh0e"] });
+
+        var text = Encoding.UTF8.GetString(SeedZip.ReadModFile(output.Assets[0].Data, Re0Randomizer.LogFileName)!);
+        Assert.DoesNotContain("sh0e", text[text.IndexOf("Enemy Count", StringComparison.Ordinal)..]);
+
+        var html = Encoding.UTF8.GetString(output.Assets[1].Data);
+        var section = html[html.IndexOf("<h2>Enemy Count</h2>", StringComparison.Ordinal)..];
+        section = section[..section.IndexOf("</table>", StringComparison.Ordinal)];
+        Assert.DoesNotContain("sh0e", section);
+    }
+
     [Fact]
     public void Spoilers_ListAddedAndRemovedEnemies()
     {

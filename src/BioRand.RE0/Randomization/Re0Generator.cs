@@ -47,7 +47,8 @@ public static class Re0Generator
         RandomizerConfiguration config,
         int seed,
         EnemyTable? enemyTable = null,
-        EnemySpawnTable? spawnTable = null)
+        EnemySpawnTable? spawnTable = null,
+        IReadOnlyCollection<string>? excludedRooms = null)
     {
         DoorRandomizerResult? doors = null;
         KeyRandomizerResult keys;
@@ -69,6 +70,13 @@ public static class Re0Generator
             ? new EnemyCountRandomizer().Randomize(enemyTable, spawnTable ?? EnemySpawnTable.LoadEmbedded(), typeEdits, map, config, CreateRng(seed, "enemy-count"))
             : EnemyCountResult.Empty;
         var enemies = enemyCount.WithoutRemoved(typeEdits);
+        if (excludedRooms is { Count: > 0 })
+        {
+            var excluded = excludedRooms.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            enemyCount = new EnemyCountResult(
+                [.. enemyCount.Removed.Where(x => !excluded.Contains(x.Room))],
+                [.. enemyCount.Added.Where(x => !excluded.Contains(x.Room))]);
+        }
         var health = new EnemyHealthRandomizer().Randomize(config, CreateRng(seed, "health-enemy"), CreateRng(seed, "health-boss"));
         var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, enemyCount, doors, health);
         return new Re0Generation(map, keys, items, enemies, log, doors, health, enemyCount);
