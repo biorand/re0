@@ -229,13 +229,20 @@ public sealed class DoorSweeper
             result.Teleported = true;
         }
 
-        bool started = nav == NavResult.Transitioned || await InteractAsync(plan, scene, result, ct).ConfigureAwait(false);
-        if (!started)
+        var response = nav == NavResult.Transitioned
+            ? DoorResponse.Transition
+            : await InteractAsync(plan, scene, result, ct).ConfigureAwait(false);
+        if (response != DoorResponse.Transition)
         {
-            if (expected.Sealed)
+            if (expected.Sealed && response == DoorResponse.Message && OwnLock(plan.Door) is { } ownLock)
+            {
+                result.Outcome = DoorOutcome.Ambiguous;
+                result.Detail = AppendDetail(result.Detail, $"sealed not verified: a message and no transition, which the door's own lock ({ownLock}) gives too");
+            }
+            else if (expected.Sealed && response == DoorResponse.Message)
             {
                 result.Outcome = DoorOutcome.Pass;
-                result.Detail = AppendDetail(result.Detail, "sealed: no transition");
+                result.Detail = AppendDetail(result.Detail, "sealed: a message and no transition");
             }
             else if (plan.IsZoneOutOfReach)
             {
@@ -245,9 +252,11 @@ public sealed class DoorSweeper
             else
             {
                 result.Outcome = DoorOutcome.NoTransition;
-                result.Detail = AppendDetail(result.Detail, expected.Door.HasRequirements
-                    ? "no transition (door has key/item/flag requirements)"
-                    : "no transition");
+                result.Detail = AppendDetail(result.Detail, expected.Sealed
+                    ? "sealed not verified: no trigger answered the press"
+                    : expected.Door.HasRequirements
+                        ? "no transition (door has key/item/flag requirements)"
+                        : "no transition");
             }
             if (!await RegainControlAsync(result, ct).ConfigureAwait(false))
                 result.Detail = AppendDetail(result.Detail, "still no control after the door attempt");
@@ -256,10 +265,16 @@ public sealed class DoorSweeper
 
         int sourceRoom = scene.RoomId;
         BotSnapshot? spawn = null;
+        void Capture(in BotSnapshot s)
+        {
+            if (spawn is null && IsKnownScene(s) && (s.RoomId != sourceRoom || !s.IsTransitioning()))
+                spawn = s;
+        }
+        if (_last.RoomId != sourceRoom)
+            Capture(_last);
         var landed = await WaitPlayableAsync(s =>
         {
-            if (spawn is null && s.RoomId != sourceRoom && _catalog.GetCanonical(s.RoomId) is not null)
-                spawn = s;
+            Capture(s);
             return true;
         }, _options.TransitionTimeoutFrames, ct).ConfigureAwait(false);
         if (landed is null)
@@ -298,6 +313,18 @@ public sealed class DoorSweeper
         }
         result.Detail = AppendDetail(result.Detail, $"no control {_options.SettleTimeoutFrames} frames after arrival");
         result.LostControl = true;
+        if (!result.IsFailure)
+            result.Outcome = DoorOutcome.Softlock;
+    }
+
+    private bool IsKnownScene(in BotSnapshot s) =>
+        _catalog.GetCanonical(s.RoomId) is not null || _catalog.Get(s.GetSceneCode())?.RoomId == s.RoomId;
+
+    private string? OwnLock(RoomDoor door)
+    {
+        if (door.FlagsRead.Count > 0)
+            return "flags";
+        return !_options.GiveDoorItems && (door.Keys.Count > 0 || door.ItemsChecked.Count > 0) ? "key items not given" : null;
     }
 
     private void Verify(ExpectedDoor expected, BotSnapshot landed, BotSnapshot spawn, DoorSweepResult result)
@@ -361,6 +388,13 @@ public sealed class DoorSweeper
                 return other;
         }
         return null;
+    }
+
+    private enum DoorResponse
+    {
+        None,
+        Message,
+        Transition,
     }
 
     private enum NavResult
@@ -494,7 +528,7 @@ public sealed class DoorSweeper
         result.Detail = AppendDetail(result.Detail, $"gave item {string.Join(", ", items)}");
     }
 
-    private async Task<bool> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, CancellationToken ct)
+    private async Task<DoorResponse> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, CancellationToken ct)
     {
         if (plan.Interaction == DoorInteraction.WalkIn)
         {
@@ -503,16 +537,19 @@ public sealed class DoorSweeper
             while (_last.FrameNumber - start < 300)
             {
                 if (_last.IsTransitioning() || _last.RoomId != scene.RoomId && _last.RoomId >= 0)
-                    return true;
+                    return DoorResponse.Transition;
                 var command = TankSteering.Steer(LocalXZ(scene), _last.ControlledUnit().Yaw, center, 4f, Model, allowRun: false, _lastKeys);
                 if (command.IsIdle)
                     await StepAsync(BotKeys.Forward, 4, ct).ConfigureAwait(false);
                 else
                     await StepAsync(command with { Frames = Math.Max(command.Frames, 4) }, ct).ConfigureAwait(false);
             }
-            return await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false);
+            return await WaitTransitionStartAsync(scene.RoomId, _options.InteractWaitFrames, result, ct).ConfigureAwait(false)
+                ? DoorResponse.Transition
+                : DoorResponse.None;
         }
 
+        bool message = false;
         for (int attempt = 0; attempt < 3; attempt++)
         {
             var position = LocalXZ(scene);
@@ -526,15 +563,17 @@ public sealed class DoorSweeper
                 await StepAsync(BotKeys.Back, 6, ct).ConfigureAwait(false);
             await FaceAsync(scene, face, ct).ConfigureAwait(false);
             if (_last.IsTransitioning())
-                return true;
+                return DoorResponse.Transition;
             await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
-            if (await AfterInteractAsync(scene.RoomId, result, ct).ConfigureAwait(false))
-                return true;
+            var response = await AfterInteractAsync(scene.RoomId, result, ct).ConfigureAwait(false);
+            if (response == DoorResponse.Transition)
+                return response;
+            message |= response == DoorResponse.Message;
         }
-        return false;
+        return message ? DoorResponse.Message : DoorResponse.None;
     }
 
-    private async Task<bool> AfterInteractAsync(int startRoom, DoorSweepResult result, CancellationToken ct)
+    private async Task<DoorResponse> AfterInteractAsync(int startRoom, DoorSweepResult result, CancellationToken ct)
     {
         uint start = _last.FrameNumber;
         uint quietFrom = start;
@@ -542,9 +581,13 @@ public sealed class DoorSweeper
         while (_last.FrameNumber - start < _options.TransitionTimeoutFrames)
         {
             if (_last.IsTransitioning())
-                return true;
+                return DoorResponse.Transition;
             if (_last.RoomId != startRoom)
-                return await IsDoorRoomChangeAsync(startRoom, result, ct).ConfigureAwait(false);
+            {
+                if (await IsDoorRoomChangeAsync(startRoom, result, ct).ConfigureAwait(false))
+                    return DoorResponse.Transition;
+                return sawMessage ? DoorResponse.Message : DoorResponse.None;
+            }
             if (!_last.IsPlayable())
             {
                 if (_last.IsUiPaused() && !sawMessage)
@@ -558,10 +601,10 @@ public sealed class DoorSweeper
                 continue;
             }
             if (_last.FrameNumber - quietFrom >= (sawMessage ? MessageQuietFrames : _options.InteractWaitFrames))
-                return false;
+                break;
             await NextAsync(1, ct).ConfigureAwait(false);
         }
-        return false;
+        return sawMessage ? DoorResponse.Message : DoorResponse.None;
     }
 
     private async Task<bool> CanTurnAsync(CancellationToken ct)

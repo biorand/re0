@@ -17,6 +17,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
+. (Join-Path $PSScriptRoot 'VerifySeedRooms.ps1')
 $GameDir = Get-Re0GameDir -GameDir $GameDir
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..')
 $Seed = (Resolve-Path -LiteralPath $Seed).Path
@@ -94,17 +95,12 @@ foreach ($e in $spoilerData.enemies) {
         Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
     }
 }
-$roomList = @($expected.Values | Where-Object { $_.Kind -eq 'enemy' -or -not $_.Fixed } | ForEach-Object Room |
-        Sort-Object -Unique)
-if ($Rooms) { $roomList = @($roomList | Where-Object { $Rooms -contains $_ }) }
-if ($DoorSweepOnly) { $roomList = @() }
-$sweep = $DoorSweep -or $DoorSweepOnly
-$doorChanges = @($spoilerData.doors | Where-Object { $_ })
-$sweepRooms = if ($DoorSweepRooms) { @($DoorSweepRooms) }
-elseif ($doorChanges) { @($doorChanges | ForEach-Object room | Sort-Object -Unique) }
-else { @($roomList) }
-if (-not $roomList -and -not $sweep) { throw 'No rooms to check.' }
-if ($sweep -and -not $sweepRooms) { throw 'No rooms for the door sweep: pass -DoorSweepRooms.' }
+$selection = Resolve-VerifySeedRooms -Rooms $Rooms -DoorSweepRooms $DoorSweepRooms -DoorSweep:$DoorSweep -DoorSweepOnly:$DoorSweepOnly `
+    -PlacementRooms @($expected.Values | Where-Object { $_.Kind -eq 'enemy' -or -not $_.Fixed } | ForEach-Object Room) `
+    -DoorChangeRooms @($spoilerData.doors | Where-Object { $_ } | ForEach-Object room)
+$roomList = @($selection.Rooms)
+$sweep = $selection.Sweep
+$sweepRooms = @($selection.SweepRooms)
 if ($roomList) { Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')" }
 if ($sweep) { Write-Step "Door sweep: $($sweepRooms.Count) rooms: $($sweepRooms -join ' ')" }
 $sweepDir = Join-Path $OutDir 'door-sweep'

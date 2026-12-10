@@ -62,6 +62,7 @@ internal sealed class SimulatedGame : IBotGame
     public Dictionary<string, (string Room, int Entry)> Redirects { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> SealedDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> SoftlockDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> DeadDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
     public bool CameraRelativeControls { get; set; }
     public Dictionary<string, int> KeyDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<int> Bag { get; } = [];
@@ -280,6 +281,8 @@ internal sealed class SimulatedGame : IBotGame
     {
         string key = $"{_room.Id}/{door.DoorId}";
         Triggered.Add(key);
+        if (DeadDoors.Contains(key))
+            return;
         if (SealedDoors.Contains(key))
         {
             OpenMessage();

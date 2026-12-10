@@ -65,7 +65,15 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                 return ExitUsage;
             }
             var changes = spoilerJson is null ? [] : ExpectedDoors.ReadSpoilerDoors(spoilerJson);
-            var doors = ExpectedDoors.Build(catalog, rooms, changes)
+            var allDoors = ExpectedDoors.Build(catalog, rooms, changes);
+            var known = allDoors.Select(d => d.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var unknownDoors = options.Doors.Where(d => !known.Contains(d)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            if (unknownDoors.Count > 0)
+            {
+                error.WriteLine($"Unknown door{(unknownDoors.Count == 1 ? "" : "s")} {string.Join(", ", unknownDoors.Select(d => $"'{d}'"))}: --doors takes room/door ids from the room data, such as tr05/0.");
+                return ExitUsage;
+            }
+            var doors = allDoors
                 .Where(d => options.Doors.Count == 0 || options.Doors.Contains(d.Key))
                 .Take(options.MaxDoors ?? int.MaxValue)
                 .ToList();
