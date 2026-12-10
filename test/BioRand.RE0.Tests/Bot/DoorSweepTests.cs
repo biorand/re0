@@ -559,6 +559,21 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_DoesNotTeleportWhileTheEventThatHitTheWalkCapIsPlaying()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0) { RearmWalkEvents = true };
+        game.WalkEvents["tr07"] = 250;
+        var options = new DoorSweepOptions { CheckControls = false, FarthestEntryFirst = true, TeleportFallback = true, MaxWaitFrames = 600 };
+
+        var result = await SweepOne(game, "tr07/1", options);
+
+        Assert.Equal(DoorOutcome.Unreachable, result.Outcome);
+        Assert.False(result.Teleported);
+        Assert.Contains("event time cap of 600 frames reached during the walk", result.Detail);
+        Assert.Contains("no teleport during an event", result.Detail);
+    }
+
+    [Fact]
     public async Task Sweep_DoesNotReportAStuckEventWhileADoorTransitionIsRunning()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);

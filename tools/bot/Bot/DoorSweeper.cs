@@ -232,6 +232,13 @@ public sealed class DoorSweeper
                 result.Detail = AppendDetail(result.Detail, "steering did not reach the door");
                 return;
             }
+            // Moving the player while an event script runs is untested in the game.
+            if (!_last.IsPlayable())
+            {
+                result.Outcome = DoorOutcome.Unreachable;
+                result.Detail = AppendDetail(result.Detail, "no teleport during an event");
+                return;
+            }
             await TeleportToGoalAsync(plan, grid, scene, ct).ConfigureAwait(false);
             result.Teleported = true;
         }
