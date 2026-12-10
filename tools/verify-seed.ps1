@@ -46,17 +46,12 @@ $env:RE0_GAME_DIR = '<game folder>'
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Seed,
-    # Spoiler JSON. Default: <zip name>-spoiler.json next to the zip, else regenerated.
     [string]$Spoiler,
-    # dinput8.dll to install instead of the zip's (needs the spawn log: loader from this repo).
     [string]$Loader,
     [string]$GameDir,
     [string]$OutDir,
-    # Only these rooms (codes), e.g. for a quick check.
     [string[]]$Rooms,
-    # Seconds to wait for a room to become playable after a warp.
     [int]$RoomTimeoutSec = 40,
-    # Warp entry per room (default 0). tr0c entry 0 shows a camera without an HD background (black).
     [hashtable]$Entries = @{ tr0c = 1 },
     # Leave the seed installed afterwards.
     [switch]$KeepInstalled,
@@ -78,7 +73,6 @@ $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 
 function Write-Step($text) { Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $text" }
 function Get-Warp($room) { "${room}:$(if ($Entries.ContainsKey($room)) { $Entries[$room] } else { 0 })" }
-
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Read-ZipEntry($zip, $name) {
@@ -217,12 +211,22 @@ foreach ($e in $spoilerData.enemies) {
         Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
     }
 }
-$roomList = @($expected.Values | Where-Object { $_.Kind -eq 'enemy' -or -not $_.Fixed } | ForEach-Object Room |
+foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_ })) {
+    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'removed'; OldType = [int]$e.oldType; Name = $e.name
+    }
+}
+foreach ($e in @($spoilerData.enemyCount.added | Where-Object { $_ })) {
+    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'added'; Type = [int]$e.type; State = [int]$e.state
+        Param = [int]$e.param; Name = $e.name
+    }
+}
+$roomList = @($expected.Values | Where-Object { $_.Kind -ne 'item' -or -not $_.Fixed } | ForEach-Object Room |
         Sort-Object -Unique)
 if ($Rooms) { $roomList = @($roomList | Where-Object { $Rooms -contains $_ }) }
 if (-not $roomList) { throw 'No rooms to check.' }
 Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')"
-
 
 $zipTop = & {
     $z = [IO.Compression.ZipFile]::OpenRead($Seed)
@@ -241,7 +245,6 @@ function Uninstall-Seed {
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
     }
 }
-
 
 $sessions = [Collections.Generic.List[object]]::new()
 $events = [Collections.Generic.List[object]]::new()
@@ -363,7 +366,6 @@ finally {
 
 foreach ($e in $events) { if ($e.Kind -in 'hang', 'crash' -and $visited.ContainsKey($e.Room) -and $retried.ContainsKey($e.Room)) { $e.Resolved = $true } }
 
-
 $recPattern = '^spawn: rec (?<key>\w+/\d+) table=(?<table>\w+) kind=(?<kind>\w+) slot=\d+ type=0x(?<type>[0-9A-F]+) ' +
     'sub=(?<sub>\d+) amount=(?<amount>\d+) state=0x(?<state>[0-9A-F]+) flag=(?<flag>\d+) act=\d+ disp=\d+ pos=\S+ ' +
     'unit=(?<unit>\d)(?: unit_item=(?<uitem>\d+) unit_amount=(?<uamount>\d+))?(?: unit_state=0x(?<ustate>[0-9A-F]+))?$'
@@ -406,6 +408,20 @@ $results = foreach ($exp in $expected.Values) {
         $status = if ($visited.ContainsKey($exp.Room)) { 'mismatch' } else { 'missing' }
         $notes += if ($status -eq 'missing') { 'room not reached' } else { 'record not in the spawn log' }
     }
+    elseif ($exp.Kind -eq 'removed') {
+        if ($r.Type -ne 0) { $status = 'mismatch'; $notes += "expected removed (type 0), found type 0x$($r.Type.ToString('X2'))" }
+        elseif ($r.Unit) { $status = 'mismatch'; $notes += 'removed enemy has a unit' }
+        else { $notes += 'removed, no unit' }
+    }
+    elseif ($exp.Kind -eq 'added') {
+        if ($r.Type -ne $exp.Type -or $r.State -ne $exp.State -or $r.Amount -ne $exp.Param) {
+            $status = 'mismatch'
+            $notes += "expected type 0x$($exp.Type.ToString('X2')) state 0x$($exp.State.ToString('X2')) param $($exp.Param), found type 0x$($r.Type.ToString('X2')) state 0x$($r.State.ToString('X2')) param $($r.Amount)"
+        }
+        elseif ($r.Flag -ne 0) { $status = 'mismatch'; $notes += "added enemy has spawn flag $($r.Flag)" }
+        elseif ($r.Unit) { $notes += 'added enemy spawned' + $(if ($r.UnitState) { " (state 0x$($r.UnitState))" }) }
+        else { $status = 'mismatch'; $notes += 'no unit for the added enemy' }
+    }
     elseif ($exp.Kind -eq 'item' -and $exp.Empty) {
         if ($r.Type -ne 0) { $status = 'mismatch'; $notes += "expected empty (type 0), found type 0x$($r.Type.ToString('X2')) item $($r.Sub)" }
         elseif ($r.Unit) { $status = 'mismatch'; $notes += 'empty location has a unit' }
@@ -437,7 +453,7 @@ $results = foreach ($exp in $expected.Values) {
     if ($r) { $status = Get-RecordStatus $status $Difficulty $launches[$r.Launch] }
     [pscustomobject]@{
         Key = $exp.Key; Room = $exp.Room; Kind = $exp.Kind
-        Expected = if ($exp.Kind -eq 'enemy') { "$($exp.Name) (0x$($exp.Type.ToString('X2')))" } elseif ($exp.Empty) { '(empty)' } else { "$($exp.Name) x$($exp.Count)" }
+        Expected = if ($exp.Kind -in 'enemy', 'added') { "$($exp.Name) (0x$($exp.Type.ToString('X2')))" } elseif ($exp.Kind -eq 'removed') { "(removed $($exp.Name))" } elseif ($exp.Empty) { '(empty)' } else { "$($exp.Name) x$($exp.Count)" }
         Status = $status; Notes = $notes -join '; '
     }
 }
@@ -456,6 +472,10 @@ $summary = [ordered]@{
     wrongDifficultyLaunches = $wrongLaunches.Count
     emptyChecked = @($results | Where-Object { $_.Expected -eq '(empty)' -and $_.Status -eq 'ok' }).Count
     enemiesSpawned = @($results | Where-Object { $_.Kind -eq 'enemy' -and $_.Notes -like 'enemy spawned*' }).Count
+    addedSpawned = @($results | Where-Object { $_.Kind -eq 'added' -and $_.Notes -like 'added enemy spawned*' }).Count
+    addedExpected = @($results | Where-Object Kind -eq 'added').Count
+    removedChecked = @($results | Where-Object { $_.Kind -eq 'removed' -and $_.Status -eq 'ok' }).Count
+    removedExpected = @($results | Where-Object Kind -eq 'removed').Count
     events = @($events | Where-Object { -not $_.Resolved }).Count
 }
 [ordered]@{ summary = $summary; launches = @($launches); events = $events; variants = @($variants); results = @($results) } |
@@ -466,7 +486,8 @@ $md.Add("# Seed $($summary.seed) in-game check ($Difficulty)")
 $md.Add('')
 $md.Add("Version $($summary.version). $($summary.roomsReached)/$($summary.rooms) rooms reached in $($summary.launches) launch(es). " +
     "$($summary.checked) records: $($summary.ok) ok, $($summary.gated) gated by a story flag, $($summary.mismatch) mismatched, $($summary.missing) missing. " +
-    "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned).")
+    "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned). " +
+    "Added enemies spawned: $($summary.addedSpawned)/$($summary.addedExpected). Removed enemies gone: $($summary.removedChecked)/$($summary.removedExpected).")
 if ($wrongLaunches) {
     $md.Add(''); $md.Add("**Wrong difficulty: $Difficulty was requested, but the game loaded another table ($($summary.wrongDifficulty) records affected).**")
 }

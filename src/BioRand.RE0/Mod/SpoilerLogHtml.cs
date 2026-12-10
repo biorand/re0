@@ -7,9 +7,6 @@ using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
-/// <summary>
-/// The HTML spoiler log: the key route, key placements and every location's item.
-/// </summary>
 public static class SpoilerLogHtml
 {
     private const string Style = """
@@ -41,7 +38,6 @@ public static class SpoilerLogHtml
         sb.AppendLine($"<h1>BioRand RE0 spoiler log</h1>");
         sb.AppendLine($"<p class=\"meta\">Seed {seed} · Normal difficulty" + (string.IsNullOrEmpty(version) ? "" : $" · build {E(version)}") + "</p>");
 
-        // Doors (only with door randomization on)
         if (generation.DoorResult is DoorRandomizerResult doors)
         {
             sb.AppendLine("<h2>Rooms</h2>");
@@ -64,7 +60,6 @@ public static class SpoilerLogHtml
             }
         }
 
-        // Route
         sb.AppendLine("<h2>Route</h2>");
         sb.AppendLine("<p class=\"meta\">Key items in the order the route needs them.</p>");
         if (generation.Keys.RouteOrder.IsEmpty)
@@ -79,7 +74,6 @@ public static class SpoilerLogHtml
             sb.AppendLine("</ol>");
         }
 
-        // Key placements
         sb.AppendLine("<h2>Key placements</h2>");
         sb.AppendLine("<table><thead><tr><th>Key item</th><th>Location</th><th>Vanilla item there</th></tr></thead><tbody>");
         foreach (var placement in generation.Keys.Placements.OrderBy(x => GetItemName(map, x), StringComparer.Ordinal).ThenBy(x => x.Location, StringComparer.Ordinal))
@@ -89,13 +83,11 @@ public static class SpoilerLogHtml
         }
         sb.AppendLine("</tbody></table>");
 
-        // Every location
         sb.AppendLine("<h2>All locations</h2>");
         sb.AppendLine("<table><thead><tr><th>Location</th><th>Item</th><th class=\"n\">Count</th><th>Vanilla</th><th>Notes</th></tr></thead><tbody>");
         var byLocation = generation.Placements.ToDictionary(x => x.Location, StringComparer.Ordinal);
         foreach (var room in map.Rooms.Values)
         {
-            // Rooms left out of the seed by the door randomizer keep their vanilla items.
             if (room.Items.Length == 0 || generation.Map.GetRoom(room.Key) == null)
                 continue;
             sb.AppendLine($"<tr class=\"room\"><th colspan=\"5\">{E(room.Label + GetSideSuffix(map, room))}</th></tr>");
@@ -122,7 +114,6 @@ public static class SpoilerLogHtml
         }
         sb.AppendLine("</tbody></table>");
 
-        // Enemies
         sb.AppendLine("<h2>Enemies</h2>");
         if (generation.Enemies.IsEmpty)
         {
@@ -139,7 +130,25 @@ public static class SpoilerLogHtml
             }
             sb.AppendLine("</tbody></table>");
         }
-        // Health (only when custom enemy or boss HP is on)
+        if (!generation.EnemyCount.IsEmpty)
+        {
+            var count = generation.EnemyCount;
+            sb.AppendLine("<h2>Enemy Count</h2>");
+            sb.AppendLine($"<p>{count.Added.Length} enemies added, {count.Removed.Length} removed.</p>");
+            sb.AppendLine("<table><thead><tr><th>Room</th><th class=\"n\">Record</th><th>Change</th><th>Enemy</th><th>Position</th></tr></thead><tbody>");
+            var rows = count.Removed.Select(x => (x.RoomId, x.Room, x.EntryIndex, Change: "removed", x.Type, Position: ""))
+                .Concat(count.Added.Select(x => (x.RoomId, x.Room, x.EntryIndex, Change: "added", x.Type,
+                    Position: string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{x.Position.X:0}, {x.Position.Y:0}, {x.Position.Z:0}"))))
+                .OrderBy(x => x.RoomId)
+                .ThenBy(x => x.EntryIndex);
+            foreach (var row in rows)
+            {
+                var room = map.GetRoom(row.Room) ?? map.Rooms.Values.FirstOrDefault(x => x.GameId == row.Room);
+                var label = room?.Name is string roomName ? $"{row.Room} ({roomName})" : row.Room;
+                sb.AppendLine($"<tr><td>{E(label)}</td><td class=\"n\">{row.EntryIndex}</td><td>{row.Change}</td><td>{E(EnemyTypes.GetName(row.Type))}</td><td>{row.Position}</td></tr>");
+            }
+            sb.AppendLine("</tbody></table>");
+        }
         if (generation.Health is { IsEmpty: false } health)
         {
             sb.AppendLine("<h2>Health</h2>");
