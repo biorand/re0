@@ -74,8 +74,17 @@ Checks per record, addressed as `<room>/<index in the room's block of arrange\lo
   flag and has a live unit.
 * removed enemy (`enemyCount.removed`): the record is type 0 and has no unit.
 
-Enemy Count only changes the Normal table, so the added and removed checks run on Normal only. On Easy and Hard,
-records removed on Normal are checked as enemy edits.
+Enemy Count only changes the Normal table, so the added and removed checks run on Normal only. The spoiler JSON's
+`enemies` array lists the enemy edits of records that are alive on Normal. A removed record that has a type edit on
+Easy and Hard carries it in `enemyCount.removed[].easyHard`:
+
+```json
+{ "room": "sh01", "index": 0, "oldType": 22, "oldState": 15, "oldParam": 0, "name": "Zombie (vest, two straps)",
+  "easyHard": { "newType": 47, "newState": 0, "newParam": 0, "name": "Hunter" } }
+```
+
+On Easy and Hard, the script checks such a record as that enemy edit. Without `easyHard`, the record keeps its
+vanilla enemy (`oldType`, `oldState`, `oldParam`) on Easy and Hard, and the script does not check it.
 
 The game folder must not have a mod installed (no `dinput8.dll` or `mods` folder); the script restores it to
 vanilla afterwards, also on errors.

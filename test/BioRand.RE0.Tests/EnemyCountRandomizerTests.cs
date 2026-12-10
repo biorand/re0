@@ -394,19 +394,39 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
-    public void SpoilerJson_ListsTypeEditsOfRecordsRemovedOnNormal()
+    public void SpoilerJson_PutsTypeEditsOfRecordsRemovedOnNormalUnderEasyHard()
     {
         var generation = Re0Generator.Generate(RealMap, Config(min: 0, max: 0), 0);
         var removed = generation.EnemyCount.Removed.Select(x => (x.Room, x.EntryIndex)).ToHashSet();
         var edit = generation.TypeEdits.First(x => removed.Contains((x.Room, x.EntryIndex)) && x.NewType != x.OldType);
-        JsonNode[] Listed(params string[] excludedRooms) =>
-            [.. JsonNode.Parse(SpoilerJson.Create(RealMap, 0, generation, "test", excludedRooms))!["enemies"]!.AsArray().Select(x => x!)];
+        JsonNode Parse(params string[] excludedRooms) =>
+            JsonNode.Parse(SpoilerJson.Create(RealMap, 0, generation, "test", excludedRooms))!;
+        static bool IsRecord(JsonNode? x, string room, int index) =>
+            (string?)x!["room"] == room && (int)x["index"]! == index;
 
-        var entry = Assert.Single(Listed(), x => (string?)x["room"] == edit.Room && (int)x["index"]! == edit.EntryIndex);
+        var json = Parse();
+        Assert.DoesNotContain(json["enemies"]!.AsArray(), x => IsRecord(x, edit.Room, edit.EntryIndex));
+        var entry = Assert.Single(json["enemyCount"]!["removed"]!.AsArray(), x => IsRecord(x, edit.Room, edit.EntryIndex))!;
+        var easyHard = entry["easyHard"];
+        Assert.NotNull(easyHard);
         Assert.Equal(
             (edit.NewType, edit.NewState, edit.NewParam),
-            ((int)entry["newType"]!, (int)entry["newState"]!, (int)entry["newParam"]!));
-        Assert.DoesNotContain(Listed(edit.Room), x => (string?)x["room"] == edit.Room);
+            ((int)easyHard["newType"]!, (int)easyHard["newState"]!, (int)easyHard["newParam"]!));
+        Assert.DoesNotContain(Parse(edit.Room)["enemyCount"]!["removed"]!.AsArray(), x => (string?)x!["room"] == edit.Room);
+    }
+
+    [Fact]
+    public void SpoilerJson_OmitsEasyHardForRemovedRecordsWithoutTypeEdit()
+    {
+        var generation = Re0Generator.Generate(RealMap, Config(min: 0, max: 0), 0);
+        var edited = generation.TypeEdits.Select(x => (x.Room, x.EntryIndex)).ToHashSet();
+        var removal = generation.EnemyCount.Removed.First(x => !edited.Contains((x.Room, x.EntryIndex)));
+
+        var json = JsonNode.Parse(SpoilerJson.Create(RealMap, 0, generation, "test"))!;
+        var entry = Assert.Single(
+            json["enemyCount"]!["removed"]!.AsArray(),
+            x => (string?)x!["room"] == removal.Room && (int)x["index"]! == removal.EntryIndex)!;
+        Assert.Null(entry["easyHard"]);
     }
 
     [Fact]
@@ -463,8 +483,7 @@ public class EnemyCountGameDataTests
         }
     }
 
-    // Hashes of the decompressed loctbl.arc entries built by staging at 07f42a4 with #122 (5e14f68)
-    // merged, before this option existed.
+    // With Enemy Count off, loctbl.arc must equal the one built without the option, whatever its other settings.
     [GameDataFact]
     public void Off_LocTblMatchesStagingBaseline()
     {

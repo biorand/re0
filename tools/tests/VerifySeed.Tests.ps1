@@ -118,27 +118,36 @@ Describe 'Expected records with Enemy Count' {
     }
 }
 
-Describe 'A record with a type edit that Enemy Count removes on Normal' {
+Describe 'Records that Enemy Count removes on Normal' {
     BeforeAll {
         $spoiler = '{
             "items": [],
-            "enemies": [ { "room": "aa01", "index": 1, "oldType": 18, "newType": 21, "newState": 2, "newParam": 3 } ],
-            "enemyCount": { "removed": [ { "room": "aa01", "index": 1, "oldType": 18 } ], "added": [] }
+            "enemies": [],
+            "enemyCount": {
+                "removed": [
+                    { "room": "aa01", "index": 1, "oldType": 18,
+                      "easyHard": { "newType": 21, "newState": 2, "newParam": 3, "name": "Swapped" } },
+                    { "room": "aa01", "index": 2, "oldType": 18 }
+                ],
+                "added": []
+            }
         }' | ConvertFrom-Json
     }
 
-    It 'is expected as removed on Normal' {
+    It 'are expected as removed on Normal' {
         $expected = Get-ExpectedRecords $spoiler 'Normal'
-        $expected.Keys | Should -Be @('aa01/1')
-        $expected['aa01/1'].Kind | Should -Be 'removed'
-        $expected['aa01/1'].Type | Should -BeNullOrEmpty
+        $expected.Keys | Should -Be @('aa01/1', 'aa01/2')
+        $expected.Values.Kind | Should -Be @('removed', 'removed')
     }
 
-    It 'is expected as its type edit on <difficulty>' -ForEach @(@{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }) {
+    It 'are expected as their easyHard edit on <difficulty>, and skipped without one' -ForEach @(
+        @{ difficulty = 'Easy' }, @{ difficulty = 'Hard' }
+    ) {
         $expected = Get-ExpectedRecords $spoiler $difficulty
         $expected.Keys | Should -Be @('aa01/1')
         $record = $expected['aa01/1']
         $record.Kind | Should -Be 'enemy'
+        $record.Name | Should -Be 'Swapped'
         @($record.Type, $record.State, $record.Param) | Should -Be @(21, 2, 3)
     }
 }

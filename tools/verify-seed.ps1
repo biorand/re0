@@ -25,6 +25,8 @@ Checks per record, addressed as <room>/<index in the room's block of the difficu
    have a live unit; with a flag, the unit can be missing because warps skip the story.
  * enemy added or removed by Enemy Count (Normal only): an added record holds the spoiler's type,
    state and param, has no spawn flag and has a live unit. A removed record is type 0 and has no unit.
+   On Easy and Hard, a removed record is checked as the enemy edit in its easyHard field; without
+   that field it keeps its vanilla enemy there and is not checked.
 
 Each launch's difficulty is checked by comparing the logged item records with the Easy, Normal and
 Hard tables in the zip. The script fails if a launch loaded another difficulty's table, and reports
@@ -184,7 +186,7 @@ function Get-LaunchDifficulty($tables, $items, [string]$difficulty) {
     [pscustomobject]@{ Confirmed = $confirmed; Wrong = [bool]$wrong; Unmatched = $unmatched; Text = $text }
 }
 
-# Enemy records are the same on every difficulty, so a match alone says nothing about Easy or Hard.
+# Easy and Hard share the enemy records, so a match alone does not confirm the difficulty.
 function Get-RecordStatus([string]$status, [string]$difficulty, $launch) {
     if ($status -notin 'ok', 'gated') { return $status }
     if ($launch.Wrong) { return 'wrong difficulty' }
@@ -215,7 +217,16 @@ function Get-ExpectedRecords($spoilerData, [string]$difficulty) {
             Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
         }
     }
-    if ($difficulty -eq 'Normal') {
+    if ($difficulty -ne 'Normal') {
+        foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_.easyHard })) {
+            $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+                Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'enemy'; Type = [int]$e.easyHard.newType
+                State = [int]$e.easyHard.newState; Param = [int]$e.easyHard.newParam; OldType = [int]$e.oldType
+                Name = $e.easyHard.name
+            }
+        }
+    }
+    else {
         foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_ })) {
             $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
                 Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'removed'; OldType = [int]$e.oldType; Name = $e.name

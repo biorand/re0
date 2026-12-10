@@ -44,7 +44,7 @@ public static class SpoilerJson
         }
 
         var enemies = new JsonArray();
-        foreach (var edit in generation.TypeEdits.OrderBy(x => x.RoomId).ThenBy(x => x.EntryIndex))
+        foreach (var edit in generation.Enemies.OrderBy(x => x.RoomId).ThenBy(x => x.EntryIndex))
         {
             if (removedEnemyRooms.Contains(edit.Room, StringComparer.OrdinalIgnoreCase))
                 continue;
@@ -95,7 +95,7 @@ public static class SpoilerJson
             json["rooms"] = new JsonArray([.. doorResult.Rooms.Select(x => JsonValue.Create(x))]);
         }
         if (!generation.EnemyCount.IsEmpty)
-            json["enemyCount"] = CreateEnemyCount(generation.EnemyCount, removedEnemyRooms);
+            json["enemyCount"] = CreateEnemyCount(generation.EnemyCount, generation.TypeEdits, removedEnemyRooms);
         if (generation.Health is { IsEmpty: false } health)
         {
             var healthEntries = new JsonArray();
@@ -130,14 +130,15 @@ public static class SpoilerJson
         return json.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
-    private static JsonObject CreateEnemyCount(EnemyCountResult count, IReadOnlyCollection<string> removedEnemyRooms)
+    private static JsonObject CreateEnemyCount(EnemyCountResult count, IEnumerable<EnemyEdit> typeEdits, IReadOnlyCollection<string> removedEnemyRooms)
     {
+        var editsByRecord = typeEdits.ToDictionary(x => (x.RoomId, x.EntryIndex));
         var removed = new JsonArray();
         foreach (var removal in count.Removed)
         {
             if (removedEnemyRooms.Contains(removal.Room, StringComparer.OrdinalIgnoreCase))
                 continue;
-            removed.Add(new JsonObject
+            var item = new JsonObject
             {
                 ["room"] = removal.Room,
                 ["index"] = removal.EntryIndex,
@@ -145,7 +146,19 @@ public static class SpoilerJson
                 ["oldState"] = removal.State,
                 ["oldParam"] = removal.Param,
                 ["name"] = EnemyTypes.GetName(removal.Type),
-            });
+            };
+            // The removal is Normal only. Without easyHard, Easy and Hard keep the vanilla enemy.
+            if (editsByRecord.TryGetValue((removal.RoomId, removal.EntryIndex), out var edit))
+            {
+                item["easyHard"] = new JsonObject
+                {
+                    ["newType"] = edit.NewType,
+                    ["newState"] = edit.NewState,
+                    ["newParam"] = edit.NewParam,
+                    ["name"] = EnemyTypes.GetName(edit.NewType),
+                };
+            }
+            removed.Add(item);
         }
         var added = new JsonArray();
         foreach (var addition in count.Added)
