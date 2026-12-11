@@ -44,8 +44,15 @@ public sealed class Re0Randomizer
     /// </summary>
     public Map Map => _map ??= Map.LoadEmbedded();
 
+    /// <summary>
+    /// Whether the configuration offers the <see cref="ItemBoxMode.Box"/> item box. Its seeds carry a
+    /// model and textures built from Resident Evil HD Remaster's files, so only a generator run by the
+    /// player, on their own copy of that game, offers it: the cloud agent sets this to false.
+    /// </summary>
+    public bool OfferBox { get; init; } = true;
+
     public RandomizerConfigurationDefinition ConfigurationDefinition =>
-        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map);
+        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map, OfferBox);
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
@@ -82,7 +89,7 @@ public sealed class Re0Randomizer
         mod.DoorChanges.AddRange(generation.Doors);
         if (generation.DoorResult is { } doors)
             mod.AddFile(StartFileName, CreateStartFile(doors.Start));
-        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath);
+        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath, options.Re1hdGamePath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -129,16 +136,34 @@ public sealed class Re0Randomizer
     }
 
     /// <summary>
-    /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader and
-    /// the typewriter messages of every language. Nothing with the item box set to None.
+    /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader. With
+    /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
+    /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
+    /// typewriter room (<see cref="ItemBoxRooms"/>). Nothing with the item box set to None.
     /// </summary>
-    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
+    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath, string? re1hdGamePath = null)
     {
         if (!itemBox.Enabled)
             return;
-        mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(itemBox.ToSeedIni()));
-        foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
-            mod.AddFile(ModBuilder.GetModPath(path), data);
+        var seedIni = itemBox.ToSeedIni();
+        if (itemBox.Mode == ItemBoxMode.Box)
+        {
+            if (string.IsNullOrEmpty(re1hdGamePath))
+            {
+                throw new RandomizerUserException(
+                    "The Box item box isn't available here: it needs Resident Evil HD Remaster's files for the box model, " +
+                    $"which this generator doesn't have (set {Re0RandomizerOptions.Re1hdGameDirVariable} to its install folder). " +
+                    "Choose the Typewriter or None item box instead.");
+            }
+            mod.AddFile(ModBuilder.GetModPath(ItemBoxModel.ArcPath), ItemBoxModel.BuildArc(gamePath, re1hdGamePath));
+            mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
+        }
+        else
+        {
+            foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
+                mod.AddFile(ModBuilder.GetModPath(path), data);
+        }
+        mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(seedIni));
     }
 
     /// <summary>

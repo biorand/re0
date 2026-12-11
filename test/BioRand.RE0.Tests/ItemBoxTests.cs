@@ -29,7 +29,7 @@ public class ItemBoxTests
     [InlineData("Typewriter", ItemBoxMode.Typewriter)]
     [InlineData("typewriter", ItemBoxMode.Typewriter)]
     [InlineData("None", ItemBoxMode.None)]
-    [InlineData("Box", ItemBoxMode.None)] // not yet (#132): treated as None
+    [InlineData("Box", ItemBoxMode.Box)]
     [InlineData("1", ItemBoxMode.None)]
     public void Options_ParsesMode(string value, ItemBoxMode expected)
     {
@@ -62,6 +62,17 @@ public class ItemBoxTests
         var leave = group.Items[1];
         Assert.Equal("switch", leave.Type);
         Assert.Equal(false, leave.Default);
+    }
+
+    [Fact]
+    public void ConfigurationDefinition_WithoutBox_OffersOnlyNoneAndTypewriter()
+    {
+        // The cloud agent (biorand/re0#132): Box seeds carry files built from RE1HD's, so it doesn't offer Box.
+        var definition = new Re0Randomizer { OfferBox = false }.ConfigurationDefinition;
+        var group = Assert.Single(Assert.Single(definition.Pages, p => p.Label == "General").Groups, g => g.Label == "Item Box");
+        var mode = group.Items[0];
+        Assert.Equal([nameof(ItemBoxMode.None), nameof(ItemBoxMode.Typewriter)], mode.Options ?? []);
+        Assert.DoesNotContain("Box:", group.Warning ?? "");
     }
 
     [Fact]
