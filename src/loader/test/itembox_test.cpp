@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 using namespace biorand::itembox;
@@ -358,6 +359,134 @@ namespace
         return std::memcmp(a, b.begin(), b.size()) == 0;
     }
 
+    void TestSettings()
+    {
+        Settings s = ParseSettings("# BioRand\r\nitem_box=typewriter\r\nallow_leave=0\r\n");
+        CHECK(s.mode == Mode::Typewriter && !s.allowLeave && s.errors.empty());
+
+        s = ParseSettings("  item_box = TypeWriter \n[section]\n; comment\nallow_leave = 1\nunknown=3\nno equals\n");
+        CHECK(s.mode == Mode::Typewriter && s.allowLeave && s.errors.empty());
+
+        // Without seed.ini lines: the defaults.
+        s = ParseSettings("");
+        CHECK(s.mode == Mode::None && !s.allowLeave && s.errors.empty());
+
+        // A bad item_box value turns the box off, even after a good one.
+        s = ParseSettings("item_box=typewriter\nitem_box=typewritter\n");
+        CHECK(s.mode == Mode::None && s.errors.size() == 1);
+        s = ParseSettings("item_box=typewriter\nitem_box=none\n");
+        CHECK(s.mode == Mode::None && s.errors.empty());
+
+        // allow_leave: 0/1 and the usual words; anything else is 0.
+        for (const char* v : {"1", "true", "YES", "on"})
+            CHECK(ParseSettings(std::string("allow_leave=") + v).allowLeave);
+        for (const char* v : {"0", "false", "No", "off"})
+        {
+            s = ParseSettings(std::string("allow_leave=1\nallow_leave=") + v);
+            CHECK(!s.allowLeave && s.errors.empty());
+        }
+        s = ParseSettings("allow_leave=1\nallow_leave=maybe\n");
+        CHECK(!s.allowLeave && s.errors.size() == 1);
+    }
+
+    void TestIsSaveFile()
+    {
+        CHECK(IsSaveFile("data0.bin"));
+        CHECK(IsSaveFile("DATA0.BIN"));
+        CHECK(IsSaveFile("remote\\data0.bin"));
+        CHECK(IsSaveFile("a/b/data0.bin"));
+        CHECK(!IsSaveFile(nullptr));
+        CHECK(!IsSaveFile(""));
+        CHECK(!IsSaveFile("data1.bin"));
+        CHECK(!IsSaveFile("data0.bin.bak"));
+        CHECK(!IsSaveFile("xdata0.bin"));
+
+        std::vector<uint8_t> data(kVanillaSaveSize);
+        CHECK(IsVanillaSaveWrite("data0.bin", data.data(), static_cast<int64_t>(kVanillaSaveSize)));
+        CHECK(!IsVanillaSaveWrite("other.bin", data.data(), static_cast<int64_t>(kVanillaSaveSize)));
+        CHECK(!IsVanillaSaveWrite("data0.bin", data.data(), static_cast<int64_t>(kVanillaSaveSize) - 1));
+        CHECK(!IsVanillaSaveWrite("data0.bin", nullptr, static_cast<int64_t>(kVanillaSaveSize)));
+    }
+
+    // The save hooks' decisions: what the game sees and what is written back, by mode and file.
+    void TestSaveDecisions()
+    {
+        SaveBoxes boxes;
+        boxes.slots[3] = {I(kGreenHerb, 2)};
+        std::vector<uint8_t> ibox = WriteTail(boxes);
+        std::vector<uint8_t> vanilla(kVanillaSaveSize, 0xAB);
+        auto withTail = [&](const std::vector<uint8_t>& tail) {
+            std::vector<uint8_t> f = vanilla;
+            f.insert(f.end(), tail.begin(), tail.end());
+            return f;
+        };
+        const std::vector<uint8_t> junk = {1, 2, 3, 4, 5};
+
+        for (Mode mode : {Mode::None, Mode::Typewriter})
+        {
+            bool box = mode == Mode::Typewriter;
+
+            // No tail (a vanilla save, or a smaller file): nothing to keep; boxes are written with the box on.
+            SaveBoxes s;
+            s.trailing = {9};
+            ReadOutcome r = ReadSave(mode, vanilla.data(), vanilla.size(), s);
+            CHECK(r.gameSize == kVanillaSaveSize && r.result == ParseResult::NoBoxData);
+            CHECK(r.tailMode == (box ? TailMode::Boxes : TailMode::Passthrough));
+            CHECK(s.trailing.empty());
+            CHECK(TailToWrite(r.tailMode, s).empty() == !box);
+            r = ReadSave(mode, nullptr, 0, s);
+            CHECK(r.gameSize == 0);
+
+            // An IBOX block: read with the box on; kept byte for byte with it off.
+            std::vector<uint8_t> f = withTail(ibox);
+            r = ReadSave(mode, f.data(), f.size(), s);
+            CHECK(r.gameSize == kVanillaSaveSize);
+            if (box)
+            {
+                CHECK(r.result == ParseResult::Ok && r.tailMode == TailMode::Boxes);
+                CHECK(s.slots[3] == boxes.slots[3]);
+            }
+            else
+            {
+                CHECK(r.tailMode == TailMode::Passthrough);
+                CHECK(s.slots[3].empty());
+            }
+            CHECK(TailToWrite(r.tailMode, s) == ibox);
+
+            // Something else after the vanilla data: always kept, never replaced by boxes.
+            f = withTail(junk);
+            r = ReadSave(mode, f.data(), f.size(), s);
+            CHECK(r.gameSize == kVanillaSaveSize && r.tailMode == TailMode::Passthrough);
+            if (box)
+                CHECK(r.result == ParseResult::Invalid);
+            CHECK(TailToWrite(r.tailMode, s) == junk);
+        }
+    }
+
+    void TestDropInvalidItems()
+    {
+        std::vector<Item> items = {I(kGreenHerb), I(0), I(-1), I(kShotgun), F(), I(181), I(kFirstAid, -2), I(179)};
+        CHECK(DropInvalidItems(items) == 4);
+        CHECK(Ids(items) == (std::vector<int32_t>{kGreenHerb, kShotgun, kFiller, 179}));
+        CHECK(DropInvalidItems(items) == 0);
+    }
+
+    // Scrolling and closing take a change the game made in the view, even without an organize pass.
+    void TestScrollAndCloseSyncFirst()
+    {
+        ItemBox box;
+        box.SetContents({I(kGreenHerb), I(kFirstAid), I(kInkRibbon), I(kHandgunAmmo), I(kGreenHerb), I(kFirstAid),
+                         I(kInkRibbon), I(kHandgunAmmo)});
+        box.Open();
+        box.View().items[0] = I(kInkRibbon, 5); // the game swapped an item in, tidy
+        CHECK(box.Scroll(1));
+        CHECK(box.Slots()[0] == I(kInkRibbon, 5));
+
+        box.View().items[1] = I(kHandgunAmmo, 7);
+        box.Close();
+        CHECK(box.Slots()[3] == I(kHandgunAmmo, 7));
+    }
+
     void TestEmitter()
     {
         using namespace biorand::x86;
@@ -395,6 +524,16 @@ namespace
         CHECK(BranchAt(site, 7, 0x8B3AA1, 0x8B3AA1 + 0x100, false) == 7);
         CHECK(Same(site, {0xE9, 0xFB, 0x00, 0x00, 0x00, 0x90, 0x90}));
 
+        // [esp+disp] above 0x7F needs a disp32: a disp8 of 0x84 would be -0x7C.
+        std::memset(buf, 0, sizeof(buf));
+        Emitter big(buf, sizeof(buf), 0);
+        big.LeaEcxEsp(0x7F);
+        big.LeaEcxEsp(0x84);
+        big.PushEspDisp(0x7F);
+        big.PushEspDisp(0x84);
+        CHECK(Same(buf, {0x8D, 0x4C, 0x24, 0x7F, 0x8D, 0x8C, 0x24, 0x84, 0x00, 0x00, 0x00, 0xFF, 0x74, 0x24, 0x7F,
+                         0xFF, 0xB4, 0x24, 0x84, 0x00, 0x00, 0x00}));
+
         // Forward labels.
         Emitter f(buf, sizeof(buf), 0x1000);
         size_t label = f.JccForward(Jz);
@@ -423,6 +562,11 @@ int main()
     TestSaveFormat();
     TestLoadedBoxIsOrganized();
     TestEmitter();
+    TestSettings();
+    TestIsSaveFile();
+    TestSaveDecisions();
+    TestDropInvalidItems();
+    TestScrollAndCloseSyncFirst();
 
     if (g_failures != 0)
     {

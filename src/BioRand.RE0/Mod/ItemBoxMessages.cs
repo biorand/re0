@@ -55,24 +55,28 @@ public static class ItemBoxMessages
     public static string GetCommonMessagePath(string language) => $@"message\message_commonmsg_{language}";
 
     /// <summary>
-    /// The patched <c>msg_&lt;lang&gt;.arc</c> of every language whose archive is in the game folder,
-    /// by path relative to <c>nativePC</c>.
+    /// The patched <c>msg_&lt;lang&gt;.arc</c> of every language, by path relative to <c>nativePC</c>.
+    /// Every language's archive must be in the game folder: a language left vanilla would show the
+    /// no-ribbon message without a choice, while the loader waits for one.
     /// </summary>
     public static IReadOnlyDictionary<string, byte[]> BuildArcs(string gamePath)
     {
+        var missing = Texts
+            .Select(x => GetArcPath(x.Language))
+            .Where(x => !File.Exists(ModBuilder.GetNativePath(gamePath, x)))
+            .ToArray();
+        if (missing.Length != 0)
+        {
+            throw new RandomizerUserException(
+                "The item box needs the game's message archives, and these are missing from the game directory: " +
+                string.Join(", ", missing.Select(x => "nativePC/" + x.Replace('\\', '/'))) +
+                ". Set the item box to None or restore them (verify the game files).");
+        }
         var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var text in Texts)
         {
             var path = ModBuilder.GetNativePath(gamePath, GetArcPath(text.Language));
-            if (!File.Exists(path))
-                continue;
             result[GetArcPath(text.Language)] = PatchArc(new ArcFile(File.ReadAllBytes(path)), text);
-        }
-        if (result.Count == 0)
-        {
-            throw new RandomizerUserException(
-                $"The item box needs the game's message archives (nativePC/{ArcDirectory.Replace('\\', '/')}/msg_*.arc), " +
-                "which are missing from the game directory. Set the item box to None or add them.");
         }
         return result;
     }

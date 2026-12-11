@@ -80,13 +80,22 @@ namespace biorand::x86
             Byte(0x68);
             Dword(v);
         }
-        // push dword ptr [esp+disp]
-        void PushEspDisp(uint8_t disp)
+        // push dword ptr [esp+disp] (disp8 up to 0x7F, disp32 above: a disp8 is sign-extended)
+        void PushEspDisp(uint32_t disp)
         {
             Byte(0xFF);
-            Byte(0x74);
-            Byte(0x24);
-            Byte(disp);
+            if (disp <= 0x7F)
+            {
+                Byte(0x74);
+                Byte(0x24);
+                Byte(static_cast<uint8_t>(disp));
+            }
+            else
+            {
+                Byte(0xB4);
+                Byte(0x24);
+                Dword(disp);
+            }
         }
         // push dword ptr [base+disp32] (base != esp)
         void PushMem(Reg base, int32_t disp)
@@ -154,13 +163,22 @@ namespace biorand::x86
             Byte(0x85);
             Byte(static_cast<uint8_t>(0xC0 | (r << 3) | r));
         }
-        // lea ecx, [esp+disp8]
-        void LeaEcxEsp(uint8_t disp)
+        // lea ecx, [esp+disp] (disp8 up to 0x7F, disp32 above: a disp8 is sign-extended)
+        void LeaEcxEsp(uint32_t disp)
         {
             Byte(0x8D);
-            Byte(0x4C);
-            Byte(0x24);
-            Byte(disp);
+            if (disp <= 0x7F)
+            {
+                Byte(0x4C);
+                Byte(0x24);
+                Byte(static_cast<uint8_t>(disp));
+            }
+            else
+            {
+                Byte(0x8C);
+                Byte(0x24);
+                Dword(disp);
+            }
         }
         void AddEsp(uint8_t n)
         {

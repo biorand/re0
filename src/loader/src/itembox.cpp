@@ -33,6 +33,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -79,6 +81,7 @@ namespace
     // Save data (always installed unless re0box is running).
     constexpr Site kSaveRead = {"save read (memory stream over the data0.bin buffer)", 0x8B3755, 11,
                                 {0x55, 0x53, 0x8D, 0x4C, 0x24, 0x34, 0xE8, 0xA0, 0x69, 0xE4, 0xFF}};
+    constexpr uint8_t kSaveReadName = 0x7C; // the file name at kSaveRead: esp + this
     constexpr Site kSaveWrite = {"save write (ISteamRemoteStorage::FileWrite)", 0x8B3AA1, 7,
                                  {0x50, 0x8B, 0x07, 0x8B, 0xCB, 0xFF, 0xD0}};
 
@@ -121,17 +124,8 @@ namespace
 
     // --- State ---------------------------------------------------------------------------------------
 
-    enum class Mode
-    {
-        None,
-        Typewriter,
-    };
-
-    enum class TailMode
-    {
-        Passthrough, // write back what followed the vanilla data, unchanged
-        Boxes,       // write an IBOX block from s_saves
-    };
+    using ib::Mode;
+    using ib::TailMode;
 
     Mode s_mode = Mode::None;
     bool s_allowLeave = false;
@@ -313,7 +307,13 @@ namespace
         if (!s_openRequested)
             return 0;
         s_openRequested = false;
-        reinterpret_cast<bool(__thiscall*)(void*)>(kPrepareInventory)(*reinterpret_cast<void**>(kInventoryManager));
+        void* inventory = *reinterpret_cast<void**>(kInventoryManager);
+        if (inventory == nullptr)
+        {
+            biorand::Log("itembox: error: no inventory manager; the box is not opened");
+            return 0;
+        }
+        reinterpret_cast<bool(__thiscall*)(void*)>(kPrepareInventory)(inventory);
         Lock lock;
         s_box.Open();
         s_open = 1;
@@ -405,58 +405,45 @@ namespace
             return;
         Lock lock;
         s_open = 0;
-        s_box.SetContents(s_saves.slots[static_cast<size_t>(slot)]);
+        std::vector<ib::Item> items = s_saves.slots[static_cast<size_t>(slot)];
+        if (size_t dropped = ib::DropInvalidItems(items))
+            biorand::Log("itembox: slot %d: dropped %zu items with an unknown id or a negative count", slot, dropped);
+        s_box.SetContents(items);
         char what[48];
         std::snprintf(what, sizeof(what), "loaded from slot %d", slot);
         LogBox(what);
     }
 
-    // data0.bin was read into buf. Returns the size the game should see: the vanilla data only.
-    uint32_t __cdecl Hook_SaveRead(const uint8_t* buf, uint32_t size)
+    // A file was read into buf through the save code (the name is the game's own buffer). For data0.bin,
+    // returns the size the game should see: the vanilla data only. Other files are left alone.
+    uint32_t __cdecl Hook_SaveRead(const char* name, const uint8_t* buf, uint32_t size)
     {
-        if (buf == nullptr || size <= ib::kVanillaSaveSize)
+        if (!ib::IsSaveFile(name))
         {
-            Lock lock;
-            s_saves.Clear();
-            s_tailMode = s_mode == Mode::Typewriter ? TailMode::Boxes : TailMode::Passthrough;
-            biorand::Log("itembox: read save data (%u bytes, no box data)", size);
+            biorand::Log("itembox: read %s (%u bytes): not the save file, left alone", name != nullptr ? name : "?", size);
             return size;
         }
         Lock lock;
-        const uint8_t* tail = buf + ib::kVanillaSaveSize;
-        size_t tailSize = size - ib::kVanillaSaveSize;
-        if (s_mode != Mode::Typewriter)
-        {
-            s_saves.Clear();
-            s_saves.trailing.assign(tail, tail + tailSize);
-            s_tailMode = TailMode::Passthrough;
+        ib::ReadOutcome read = ib::ReadSave(s_mode, buf, size, s_saves);
+        s_tailMode = read.tailMode;
+        if (buf == nullptr || size <= ib::kVanillaSaveSize)
+            biorand::Log("itembox: read save data (%u bytes, no box data)", size);
+        else if (s_mode != Mode::Typewriter)
             biorand::Log("itembox: read save data; %zu bytes after the vanilla data kept as they are (item box off)",
-                         tailSize);
-            return static_cast<uint32_t>(ib::kVanillaSaveSize);
-        }
-        switch (ib::ParseTail(tail, tailSize, s_saves))
+                         s_saves.trailing.size());
+        else if (read.result == ib::ParseResult::Ok)
         {
-        case ib::ParseResult::Ok:
-        {
-            s_tailMode = TailMode::Boxes;
             int used = 0;
             for (const auto& slot : s_saves.slots)
                 used += slot.empty() ? 0 : 1;
-            biorand::Log("itembox: read save data; IBOX block with %d non-empty boxes, %zu bytes after it",
-                         used, s_saves.trailing.size());
-            break;
+            biorand::Log("itembox: read save data; IBOX block with %d non-empty boxes, %zu bytes after it", used,
+                         s_saves.trailing.size());
         }
-        case ib::ParseResult::Invalid:
+        else if (read.result == ib::ParseResult::Invalid)
             // Never destroy data we don't understand: keep it, and don't save boxes this session.
-            s_tailMode = TailMode::Passthrough;
             biorand::Log("itembox: error: %zu bytes after the vanilla save data are not an IBOX block; "
-                         "they are kept, and boxes are not saved this session", tailSize);
-            break;
-        case ib::ParseResult::NoBoxData:
-            s_tailMode = TailMode::Boxes;
-            break;
-        }
-        return static_cast<uint32_t>(ib::kVanillaSaveSize);
+                         "they are kept, and boxes are not saved this session", s_saves.trailing.size());
+        return static_cast<uint32_t>(read.gameSize);
     }
 
     using FileWriteFn = bool(__thiscall*)(void* self, const char* name, const void* data, int32_t size);
@@ -465,13 +452,13 @@ namespace
     bool __stdcall Hook_SaveWrite(void* storage, const char* name, const void* data, int32_t size)
     {
         auto fileWrite = (*reinterpret_cast<FileWriteFn**>(storage))[0];
-        if (data == nullptr || size != static_cast<int32_t>(ib::kVanillaSaveSize))
+        if (!ib::IsVanillaSaveWrite(name, data, size))
             return fileWrite(storage, name, data, size);
 
         std::vector<uint8_t> tail;
         {
             Lock lock;
-            tail = s_tailMode == TailMode::Boxes ? ib::WriteTail(s_saves) : s_saves.trailing;
+            tail = ib::TailToWrite(s_tailMode, s_saves);
         }
         if (tail.empty())
             return fileWrite(storage, name, data, size);
@@ -571,12 +558,16 @@ namespace
     void BuildSavePatches(std::vector<Patch>& patches, bool& ok)
     {
         // Save read: after GetFileSize/FileRead, ebx = buffer, ebp = size; `push 1` is already on the
-        // stack. size = Hook_SaveRead(ebx, ebp); then the original stream setup with that size.
+        // stack, and the file name (a char buffer the reads used, [esp+0x70] before the three pushes)
+        // is at [esp+0x7C]. size = Hook_SaveRead(name, ebx, ebp); then the original stream setup with
+        // that size.
         uintptr_t t = Trampoline([](Emitter& e) {
             e.Push(Ebp);
             e.Push(Ebx);
+            e.LeaEcxEsp(kSaveReadName + 8);
+            e.Push(Ecx);
             e.Call(Fn(&Hook_SaveRead));
-            e.AddEsp(8);
+            e.AddEsp(12);
             e.Push(Eax);
             e.Push(Ebx);
             e.LeaEcxEsp(0x34);
@@ -860,40 +851,11 @@ namespace
         CloseHandle(f);
         text[read] = '\0';
 
-        char* next = nullptr;
-        for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
-        {
-            while (*line == ' ' || *line == '\t')
-                line++;
-            if (*line == '\0' || *line == '#' || *line == ';' || *line == '[')
-                continue;
-            char* eq = std::strchr(line, '=');
-            if (eq == nullptr)
-                continue;
-            *eq = '\0';
-            char* key = line;
-            char* value = eq + 1;
-            for (char* end = eq; end > key && (end[-1] == ' ' || end[-1] == '\t'); end--)
-                end[-1] = '\0';
-            while (*value == ' ' || *value == '\t')
-                value++;
-            for (size_t n = std::strlen(value); n > 0 && (value[n - 1] == ' ' || value[n - 1] == '\t'); n--)
-                value[n - 1] = '\0';
-
-            if (_stricmp(key, "item_box") == 0)
-            {
-                if (_stricmp(value, "typewriter") == 0)
-                    s_mode = Mode::Typewriter;
-                else if (_stricmp(value, "none") == 0)
-                    s_mode = Mode::None;
-                else
-                    biorand::Log("itembox: unknown item_box '%s' (expected none or typewriter); none", value);
-            }
-            else if (_stricmp(key, "allow_leave") == 0)
-            {
-                s_allowLeave = std::strcmp(value, "0") != 0;
-            }
-        }
+        ib::Settings settings = ib::ParseSettings(std::string_view(text, read));
+        for (const std::string& error : settings.errors)
+            biorand::Log("itembox: %s", error.c_str());
+        s_mode = settings.mode;
+        s_allowLeave = settings.allowLeave;
     }
 
     // re0box hooks the same code. If it runs, leave everything to it.
@@ -927,7 +889,12 @@ namespace biorand
         s_tailMode = s_mode == Mode::Typewriter ? TailMode::Boxes : TailMode::Passthrough;
 
         if (Re0BoxRunning())
+        {
+            if (s_mode == Mode::Typewriter)
+                Log("itembox: note: this seed's typewriter messages offer BioRand's box; with re0box loaded, "
+                    "re0box handles the typewriter");
             return;
+        }
 
         std::vector<const Site*> sites = {&kSaveRead, &kSaveWrite};
         if (s_mode == Mode::Typewriter)
@@ -947,16 +914,23 @@ namespace biorand
         bool sitesOk = true;
         for (const Site* s : sites)
             sitesOk &= CheckSite(*s);
+        auto noBox = [] {
+            if (s_mode == Mode::Typewriter)
+                Log("itembox: error: the item box is not available: the typewriter still offers it (this seed's "
+                    "messages), but choosing it does nothing");
+        };
         if (!sitesOk)
         {
             Log("itembox: error: game code differs from the Jan 28 2025 build (or another mod changed it); "
                 "no item box or save hooks installed");
+            noBox();
             return;
         }
 
         if (!s_arena.Init(0x2000))
         {
             Log("itembox: error: VirtualAlloc failed (%lu); nothing installed", GetLastError());
+            noBox();
             return;
         }
         std::vector<Patch> patches;
@@ -967,12 +941,26 @@ namespace biorand
         if (!ok)
         {
             Log("itembox: error: trampoline space exhausted; nothing installed");
+            noBox();
             return;
         }
-        for (const Patch& p : patches)
+        // All or nothing, like the site check: a read hook without its write hook would drop the box data
+        // on the next save. On a failed write, the patches already written are put back.
+        for (size_t i = 0; i < patches.size(); i++)
         {
-            if (!WriteMemory(reinterpret_cast<void*>(p.site->address), p.bytes, p.site->length))
-                Log("itembox: error: could not patch 0x%08X (%s)", static_cast<unsigned>(p.site->address), p.site->name);
+            const Site& site = *patches[i].site;
+            if (WriteMemory(reinterpret_cast<void*>(site.address), patches[i].bytes, site.length))
+                continue;
+            Log("itembox: error: could not patch 0x%08X (%s); undoing the %zu patches written, nothing installed",
+                static_cast<unsigned>(site.address), site.name, i);
+            for (size_t j = i; j-- > 0;)
+            {
+                const Site& done = *patches[j].site;
+                if (!WriteMemory(reinterpret_cast<void*>(done.address), done.expect, done.length))
+                    Log("itembox: error: could not restore 0x%08X (%s)", static_cast<unsigned>(done.address), done.name);
+            }
+            noBox();
+            return;
         }
         s_installed = true;
         Log("itembox: installed %zu patches (%s)", patches.size(),

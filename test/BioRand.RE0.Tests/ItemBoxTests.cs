@@ -166,6 +166,29 @@ public class ItemBoxTests
         Assert.All(ItemBoxMessages.Texts, x => Assert.Contains("{0}", x.UseHint));
     }
 
+    [Fact]
+    public void BuildArcs_AnyLanguageMissing_IsAUserError()
+    {
+        var dir = Directory.CreateTempSubdirectory("biorand-itembox-");
+        try
+        {
+            // Every archive but English (empty files: the check comes before any is read).
+            foreach (var text in ItemBoxMessages.Texts.Where(x => x.Language != "eng"))
+            {
+                var path = ModBuilder.GetNativePath(dir.FullName, ItemBoxMessages.GetArcPath(text.Language));
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, []);
+            }
+            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxMessages.BuildArcs(dir.FullName));
+            Assert.Contains("msg_eng.arc", ex.Message);
+            Assert.DoesNotContain("msg_fre.arc", ex.Message);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
     [GameDataFact]
     public void GameData_EveryLanguagePatches_WithCharactersTheFontHas()
     {

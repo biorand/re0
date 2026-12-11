@@ -20,6 +20,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace biorand::itembox
@@ -31,6 +34,8 @@ namespace biorand::itembox
     inline constexpr uint8_t kMagic[4] = {'I', 'B', 'O', 'X'};
     // Sanity limit for one slot's box when reading a save; the box never gets near it in play.
     inline constexpr uint32_t kMaxSavedItems = 4096;
+    // The save file the hooks change. Other files read or written through the same code are left alone.
+    inline constexpr const char* kSaveFileName = "data0.bin";
 
     struct Item
     {
@@ -38,6 +43,8 @@ namespace biorand::itembox
         int32_t count = 0;
 
         bool Empty() const { return id == 0; }
+        // An item the game knows (1-179, or the filler 180) with a count that isn't negative.
+        bool IsValid() const { return id >= 1 && id <= kFiller && count >= 0; }
         bool IsFiller() const { return id == kFiller; }
         friend bool operator==(const Item& a, const Item& b) { return a.id == b.id && a.count == b.count; }
     };
@@ -191,6 +198,7 @@ namespace biorand::itembox
 
         void Close()
         {
+            SyncFromView(); // a change the game made since the last organize pass
             open_ = false;
             Organize();
             top_ = 0;
@@ -214,6 +222,7 @@ namespace biorand::itembox
         // Moves the view by rows (negative is up). Returns false if it can't move.
         bool Scroll(int rows)
         {
+            SyncFromView(); // take a change in the view before it is replaced
             int top = std::clamp(top_ + rows * 2, 0, MaxTop());
             if (top == top_)
                 return false;
@@ -390,5 +399,171 @@ namespace biorand::itembox
         }
         out.insert(out.end(), boxes.trailing.begin(), boxes.trailing.end());
         return out;
+    }
+    // Drops items the game doesn't know (a damaged or foreign save) so they never reach the bag code.
+    // Returns how many were dropped.
+    inline size_t DropInvalidItems(std::vector<Item>& items)
+    {
+        size_t before = items.size();
+        items.erase(std::remove_if(items.begin(), items.end(), [](const Item& item) { return !item.IsValid(); }),
+                    items.end());
+        return before - items.size();
+    }
+
+    inline bool EqualsIgnoreCase(std::string_view a, std::string_view b)
+    {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); i++)
+        {
+            auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+            if (lower(a[i]) != lower(b[i]))
+                return false;
+        }
+        return true;
+    }
+
+    // Whether a file read or written through the save code is data0.bin (the name may have a path).
+    inline bool IsSaveFile(const char* name)
+    {
+        if (name == nullptr)
+            return false;
+        std::string_view s(name);
+        size_t slash = s.find_last_of("/\\");
+        if (slash != std::string_view::npos)
+            s = s.substr(slash + 1);
+        return EqualsIgnoreCase(s, kSaveFileName);
+    }
+
+    // --- Settings (seed.ini) ------------------------------------------------------------------------
+
+    enum class Mode
+    {
+        None,
+        Typewriter,
+    };
+
+    struct Settings
+    {
+        Mode mode = Mode::None;
+        bool allowLeave = false;
+        std::vector<std::string> errors; // one line each, for the log
+    };
+
+    // 0/1, false/true, no/yes, off/on (any case).
+    inline bool ParseBool(std::string_view value, bool& out)
+    {
+        for (const char* s : {"1", "true", "yes", "on"})
+            if (EqualsIgnoreCase(value, s))
+                return out = true, true;
+        for (const char* s : {"0", "false", "no", "off"})
+            if (EqualsIgnoreCase(value, s))
+                return out = false, true;
+        return false;
+    }
+
+    // Parses seed.ini: `key=value` lines; blank lines and lines starting with #, ; or [ are skipped.
+    // A bad item_box value means none (the box off), a bad allow_leave value means 0 (Leave off),
+    // whatever came before it.
+    inline Settings ParseSettings(std::string_view text)
+    {
+        auto trim = [](std::string_view s) {
+            while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
+                s.remove_prefix(1);
+            while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))
+                s.remove_suffix(1);
+            return s;
+        };
+        Settings settings;
+        while (!text.empty())
+        {
+            size_t end = text.find_first_of("\r\n");
+            std::string_view line = trim(text.substr(0, end));
+            text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
+            if (line.empty() || line.front() == '#' || line.front() == ';' || line.front() == '[')
+                continue;
+            size_t eq = line.find('=');
+            if (eq == std::string_view::npos)
+                continue;
+            std::string_view key = trim(line.substr(0, eq));
+            std::string_view value = trim(line.substr(eq + 1));
+            if (EqualsIgnoreCase(key, "item_box"))
+            {
+                if (EqualsIgnoreCase(value, "typewriter"))
+                    settings.mode = Mode::Typewriter;
+                else
+                {
+                    settings.mode = Mode::None;
+                    if (!EqualsIgnoreCase(value, "none"))
+                        settings.errors.push_back("unknown item_box '" + std::string(value) +
+                                                  "' (expected none or typewriter); none");
+                }
+            }
+            else if (EqualsIgnoreCase(key, "allow_leave"))
+            {
+                if (!ParseBool(value, settings.allowLeave))
+                {
+                    settings.allowLeave = false;
+                    settings.errors.push_back("unknown allow_leave '" + std::string(value) + "' (expected 0 or 1); 0");
+                }
+            }
+        }
+        return settings;
+    }
+
+    // --- Save data decisions ------------------------------------------------------------------------
+
+    enum class TailMode
+    {
+        Passthrough, // write back what followed the vanilla data, unchanged
+        Boxes,       // write an IBOX block from the boxes
+    };
+
+    // What to do with data0.bin after it was read (size bytes at file).
+    struct ReadOutcome
+    {
+        TailMode tailMode = TailMode::Passthrough;
+        ParseResult result = ParseResult::NoBoxData;
+        size_t gameSize = 0; // the size the game sees: never more than the vanilla data
+    };
+
+    // The read side of the save hooks. With the box on, an IBOX block is read into `saves`; if what
+    // follows the vanilla data is not one, it is kept and boxes are not written (Passthrough). With the
+    // box off, whatever follows is kept as it is, so a box saved by a box seed survives a None seed.
+    inline ReadOutcome ReadSave(Mode mode, const uint8_t* file, size_t size, SaveBoxes& saves)
+    {
+        ReadOutcome outcome;
+        outcome.gameSize = size;
+        if (file == nullptr || size <= kVanillaSaveSize)
+        {
+            saves.Clear();
+            outcome.tailMode = mode == Mode::Typewriter ? TailMode::Boxes : TailMode::Passthrough;
+            return outcome;
+        }
+        outcome.gameSize = kVanillaSaveSize;
+        const uint8_t* tail = file + kVanillaSaveSize;
+        size_t tailSize = size - kVanillaSaveSize;
+        if (mode != Mode::Typewriter)
+        {
+            saves.Clear();
+            saves.trailing.assign(tail, tail + tailSize);
+            outcome.tailMode = TailMode::Passthrough;
+            return outcome;
+        }
+        outcome.result = ParseTail(tail, tailSize, saves);
+        outcome.tailMode = outcome.result == ParseResult::Invalid ? TailMode::Passthrough : TailMode::Boxes;
+        return outcome;
+    }
+
+    // The bytes to write after the vanilla data (none: write the game's data unchanged).
+    inline std::vector<uint8_t> TailToWrite(TailMode mode, const SaveBoxes& saves)
+    {
+        return mode == TailMode::Boxes ? WriteTail(saves) : saves.trailing;
+    }
+
+    // Whether the write hook adds a tail to this write: data0.bin with exactly the vanilla data.
+    inline bool IsVanillaSaveWrite(const char* name, const void* data, int64_t size)
+    {
+        return data != nullptr && size == static_cast<int64_t>(kVanillaSaveSize) && IsSaveFile(name);
     }
 }
