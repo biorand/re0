@@ -34,7 +34,22 @@ public class ItemBoxReachabilityTests
 
         var before = Measure(doc, level, null);
         var after = Measure(doc, level, (min, max));
+        // Something to measure: the flood found the room.
+        Assert.Contains(before.Values, x => x < float.MaxValue);
         var problems = new List<string>();
+        // No wall runs through the box (touching one is fine: dm05 stands on its wall line).
+        foreach (var s in level.WallSegments)
+        {
+            for (var k = 0; k <= 100; k++)
+            {
+                float x = s[0] + (s[2] - s[0]) * k / 100, z = s[1] + (s[3] - s[1]) * k / 100;
+                if (x > min.X + 1 && x < max.X - 1 && z > min.Y + 1 && z < max.Y - 1)
+                {
+                    problems.Add($"wall ({s[0]:0},{s[1]:0})-({s[2]:0},{s[3]:0}) runs through the box");
+                    break;
+                }
+            }
+        }
         foreach (var (name, distance) in before)
         {
             var now = after[name];

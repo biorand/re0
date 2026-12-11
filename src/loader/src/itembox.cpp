@@ -981,10 +981,15 @@ namespace
         e.Bytes(mask, sizeof(mask));
         e.Jmp(kYesSavePoint.address + kYesSavePoint.length);
         if (e.Overflowed())
+        {
+            VirtualFree(code, 0, MEM_RELEASE);
             return false;
+        }
         FlushInstructionCache(GetCurrentProcess(), code, e.Size());
         Patch p = Branch(kYesSavePoint, reinterpret_cast<uintptr_t>(code), false);
         installed = biorand::WriteMemory(reinterpret_cast<void*>(kYesSavePoint.address), p.bytes, kYesSavePoint.length);
+        if (!installed)
+            VirtualFree(code, 0, MEM_RELEASE);
         return installed;
     }
 

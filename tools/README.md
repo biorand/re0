@@ -84,9 +84,10 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
-Box item box seeds also need Resident Evil HD Remaster's files: set `$env:RE1HD_GAME_DIR` (or pass `--re1hd` to
-`biorand-re0 agent`). The agent says at startup whether Box seeds can be made; without the files they fail with a
-message to the user.
+The agent never makes Box item box seeds: they carry files built from Resident Evil HD Remaster's, so its
+configuration offers only None and Typewriter, it refuses Box with a message to the user, and it ignores
+`RE1HD_GAME_DIR`. Make Box seeds locally with `biorand-re0 generate` and `$env:RE1HD_GAME_DIR` set to your own
+RE1HD install.
 
 ## map
 

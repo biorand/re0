@@ -71,8 +71,8 @@ public class ItemBoxTests
         var definition = new Re0Randomizer { OfferBox = false }.ConfigurationDefinition;
         var group = Assert.Single(Assert.Single(definition.Pages, p => p.Label == "General").Groups, g => g.Label == "Item Box");
         var mode = group.Items[0];
-        Assert.Equal([nameof(ItemBoxMode.None), nameof(ItemBoxMode.Typewriter)], mode.Options);
-        Assert.DoesNotContain("Box:", group.Warning);
+        Assert.Equal([nameof(ItemBoxMode.None), nameof(ItemBoxMode.Typewriter)], mode.Options ?? []);
+        Assert.DoesNotContain("Box:", group.Warning ?? "");
     }
 
     [Fact]

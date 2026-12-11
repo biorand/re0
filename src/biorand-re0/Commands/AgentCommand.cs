@@ -106,7 +106,7 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
             {
                 throw new RandomizerUserException("The RE 0 cloud randomizer is currently only available to testers.");
             }
-            if (ItemBoxOptions.FromConfiguration(input.Configuration).Mode == ItemBoxMode.Box)
+            if (ItemBoxOptions.FromConfiguration(input.Configuration ?? new RandomizerConfiguration()).Mode == ItemBoxMode.Box)
             {
                 throw new RandomizerUserException(
                     "The Box item box is only available when you generate the seed yourself, with your own copy of " +
