@@ -2,6 +2,8 @@ using System.Numerics;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Bot;
 
+public readonly record struct LevelCell(int Level, Cell Cell);
+
 public static class PathPlanner
 {
     private static readonly (int Dx, int Dz, float Cost)[] s_moves =
@@ -49,6 +51,107 @@ public static class PathPlanner
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// A path that may change floor level where a cell is walkable on both levels and the levels'
+    /// height ranges join (stairs and ramps overlap the two floors they join). It ends on a goal cell
+    /// of <paramref name="goalLevel"/>.
+    /// </summary>
+    public static IReadOnlyList<LevelCell>? FindPathAcrossLevels(WalkGrid grid, int startLevel, Cell start, int goalLevel, IReadOnlySet<Cell> goals, IReadOnlySet<Cell>? avoid = null)
+    {
+        bool Passable(int level, Cell c) => grid.IsWalkable(level, c) && (avoid is null || !avoid.Contains(c) || level == goalLevel && goals.Contains(c));
+        if (goals.Count == 0 || !grid.IsWalkable(startLevel, start))
+            return null;
+        var first = new LevelCell(startLevel, start);
+        var open = new PriorityQueue<LevelCell, float>();
+        var cameFrom = new Dictionary<LevelCell, LevelCell>();
+        var cost = new Dictionary<LevelCell, float> { [first] = 0 };
+        var closed = new HashSet<LevelCell>();
+        open.Enqueue(first, Heuristic(start, goals));
+        while (open.TryDequeue(out var current, out _))
+        {
+            if (!closed.Add(current))
+                continue;
+            if (current.Level == goalLevel && goals.Contains(current.Cell))
+            {
+                var path = new List<LevelCell> { current };
+                while (cameFrom.TryGetValue(path[^1], out var prev))
+                    path.Add(prev);
+                path.Reverse();
+                return path;
+            }
+            void Visit(LevelCell next, float step)
+            {
+                if (closed.Contains(next))
+                    return;
+                float g = cost[current] + step;
+                if (cost.TryGetValue(next, out var known) && known <= g)
+                    return;
+                cost[next] = g;
+                cameFrom[next] = current;
+                open.Enqueue(next, g + Heuristic(next.Cell, goals));
+            }
+            int level = current.Level;
+            var c = current.Cell;
+            foreach (var (dx, dz, step) in s_moves)
+            {
+                var next = new Cell(c.X + dx, c.Z + dz);
+                if (!Passable(level, next))
+                    continue;
+                if (dx != 0 && dz != 0 && (!Passable(level, new Cell(c.X + dx, c.Z)) || !Passable(level, new Cell(c.X, c.Z + dz))))
+                    continue;
+                Visit(new LevelCell(level, next), step);
+            }
+            for (int other = 0; other < grid.LevelCount; other++)
+            {
+                if (other != level && grid.LevelsJoin(level, other) && Passable(other, c))
+                    Visit(new LevelCell(other, c), 1);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Waypoints of a path across levels: each run on one level smoothed on that level.</summary>
+    public static IReadOnlyList<Vector2> SmoothAcrossLevels(WalkGrid grid, Vector2 start, IReadOnlyList<LevelCell> path, IReadOnlySet<Cell>? avoid = null)
+    {
+        var result = new List<Vector2>();
+        var anchor = start;
+        int i = 0;
+        while (i < path.Count)
+        {
+            int level = path[i].Level;
+            int end = i;
+            while (end + 1 < path.Count && path[end + 1].Level == level)
+                end++;
+            var run = path.Skip(i).Take(end - i + 1).Select(x => x.Cell).ToList();
+            var points = Smooth(grid, level, anchor, run, avoid);
+            foreach (var p in points)
+            {
+                if (result.Count == 0 || result[^1] != p)
+                    result.Add(p);
+            }
+            if (points.Count > 0)
+                anchor = points[^1];
+            i = end + 1;
+        }
+        return result;
+    }
+
+    /// <summary>Whether a player standing at <paramref name="from"/> can walk to the goal.</summary>
+    public static bool CanReach(WalkGrid grid, Vector3 from, NavGoal goal)
+    {
+        var xz = new Vector2(from.X, from.Z);
+        if (grid.NearestWalkable(goal.Level, xz, DoorPlanner.EntrySnapDistance) is Cell same
+            && grid.NearestLevel(from.Y) == goal.Level
+            && FindPath(grid, goal.Level, same, goal.Goals, goal.Avoid) is not null)
+        {
+            return true;
+        }
+        int level = grid.NearestLevel(from.Y);
+        return level >= 0
+            && grid.NearestWalkable(level, xz, DoorPlanner.EntrySnapDistance) is Cell start
+            && FindPathAcrossLevels(grid, level, start, goal.Level, goal.Goals, goal.Avoid) is not null;
     }
 
     public static IReadOnlyList<Vector2> Smooth(WalkGrid grid, int level, Vector2 start, IReadOnlyList<Cell> path, IReadOnlySet<Cell>? avoid = null)

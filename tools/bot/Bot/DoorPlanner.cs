@@ -38,6 +38,8 @@ public sealed record DoorPlan(
 
     public bool IsPlayable => Problem is null && Zone is not null && Interaction != DoorInteraction.Unsupported && Goals.Count > 0;
 
+    public NavGoal ToNavGoal() => new(Level, Goals, Avoid, $"door{Door.DoorId}");
+
     public Vector2 FacePoint(Vector2 from) =>
         Interaction == DoorInteraction.WalkIn || Zone is null
             ? new Vector2(Zone?.Center[0] ?? from.X, Zone?.Center[2] ?? from.Y)

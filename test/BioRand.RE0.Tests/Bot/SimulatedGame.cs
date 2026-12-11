@@ -126,6 +126,34 @@ internal sealed class SimulatedGame : IBotGame
     }
     public RoomMap Room => _room;
 
+    /// <summary>An item on the floor: interact facing it within <see cref="PickupReach"/> opens a take prompt.</summary>
+    public sealed class SimPickup(string room, int itemId, Vector3 local)
+    {
+        public string Room => room;
+        public int ItemId => itemId;
+        public Vector3 Local => local;
+        public bool Taken { get; set; }
+    }
+
+    public List<SimPickup> Pickups { get; } = [];
+    public float PickupReach { get; set; } = 110f;
+    public int BagCapacity { get; set; } = BotProtocolConstants.BagSlotCount;
+    /// <summary>The take prompt closes and opens again without giving the item (a message loop).</summary>
+    public bool ReopeningPickupPrompt { get; set; }
+    public int PickupPrompts { get; private set; }
+    public int Controlled { get; private set; }
+    private SimPickup? _pickupPrompt;
+    private SimPickup? _reopenPickup;
+
+    /// <summary>Places a pickup at the room data position of a location.</summary>
+    public SimPickup AddPickup(string room, int locationId, int itemId)
+    {
+        var data = _catalog.Get(room)!.Pickups.First(p => p.Id == locationId);
+        var pickup = new SimPickup(room, itemId, data.Position);
+        Pickups.Add(pickup);
+        return pickup;
+    }
+
     public BotSnapshot Snapshot()
     {
         var s = new BotSnapshot
@@ -136,7 +164,7 @@ internal sealed class SimulatedGame : IBotGame
             RoomId = _inUnknownRoom ? UnknownRoomId : _eventFrames > 0 && !_eventInRoom ? EventRoomId : _room.RoomId,
             LoadedRoomId = _room.RoomId,
             EntryIndex = _entry,
-            ControlledChar = 0,
+            ControlledChar = Controlled,
         };
         s.SetSceneCode(_room.Id);
         bool transitioning = _transitionFrames > 0 || _softlocked;
@@ -179,7 +207,7 @@ internal sealed class SimulatedGame : IBotGame
         s.RebeccaUnit = new BotPlayerUnit
         {
             Present = 1,
-            Controlled = 1,
+            Controlled = (byte)(Controlled == 0 ? 1 : 0),
             CharId = 0,
             Hp = 150,
             MaxHp = 150,
@@ -189,6 +217,18 @@ internal sealed class SimulatedGame : IBotGame
             Yaw = _yaw,
             RoomId = _room.RoomId,
         };
+        s.BillyUnit = s.RebeccaUnit;
+        s.BillyUnit.CharId = 1;
+        s.BillyUnit.Controlled = (byte)(Controlled == 1 ? 1 : 0);
+        for (int i = 0; i < Math.Min(Bag.Count, BotProtocolConstants.BagSlotCount); i++)
+            s.RebeccaBag.SetSlot(i, new BotItemSlot { ItemId = Bag[i], Count = 1 });
+        int count = 0;
+        foreach (var p in Pickups.Where(p => !p.Taken && string.Equals(p.Room, _room.Id, StringComparison.OrdinalIgnoreCase)).Take(BotProtocolConstants.MaxPickups))
+        {
+            var at = _room.ToStage(p.Local);
+            s.SetPickup(count++, new BotPickupItem { Valid = 1, HasWorldPos = 1, ItemId = p.ItemId, Amount = 1, RoomId = _room.RoomId, PosX = at.X, PosY = at.Y, PosZ = at.Z });
+        }
+        s.PickupCount = (uint)count;
         return s;
     }
 
@@ -277,7 +317,12 @@ internal sealed class SimulatedGame : IBotGame
         {
             _previousKeys = keys;
             _reopenPending |= interactPressed;
-            if (--_closingFrames == 0 && _reopenPending && _messageDoor is { } reopened)
+            if (--_closingFrames == 0 && _reopenPickup is { } again)
+            {
+                _reopenPickup = null;
+                OpenPickupPrompt(again);
+            }
+            else if (_closingFrames == 0 && _reopenPending && _messageDoor is { } reopened)
             {
                 Reopened++;
                 Trigger(reopened);
@@ -301,6 +346,17 @@ internal sealed class SimulatedGame : IBotGame
             {
                 KeyDoors.Remove(unlocked);
                 _choiceDoor = null;
+            }
+            if (accepted && !NeverClosingMessages && _pickupPrompt is { } taken)
+            {
+                _pickupPrompt = null;
+                if (ReopeningPickupPrompt)
+                    _reopenPickup = taken;
+                else if (Bag.Count < BagCapacity)
+                {
+                    Bag.Add(taken.ItemId);
+                    taken.Taken = true;
+                }
             }
             return;
         }
@@ -361,6 +417,11 @@ internal sealed class SimulatedGame : IBotGame
             Move(-TankSteering.Forward(_yaw), model.BackSpeed);
 
         var xz = new Vector2(_local.X, _local.Z);
+        if (interactPressed && PickupInFront(xz) is { } inFront)
+        {
+            OpenPickupPrompt(inFront);
+            return;
+        }
         var probe = xz + TankSteering.Forward(_yaw) * ProbeDistance;
         RoomDoor? fired = null;
         float best = float.MaxValue;
@@ -388,6 +449,28 @@ internal sealed class SimulatedGame : IBotGame
         }
         if (fired is not null)
             Trigger(fired);
+    }
+
+    private SimPickup? PickupInFront(Vector2 xz)
+    {
+        var forward = TankSteering.Forward(_yaw);
+        return Pickups
+            .Where(p => !p.Taken && string.Equals(p.Room, _room.Id, StringComparison.OrdinalIgnoreCase))
+            .Select(p => (Pickup: p, To: new Vector2(p.Local.X, p.Local.Z) - xz))
+            .Where(x => x.To.Length() <= PickupReach && (x.To.Length() < 1f || Vector2.Dot(Vector2.Normalize(x.To), forward) >= MathF.Cos(MathF.PI / 4)))
+            .OrderBy(x => x.To.Length())
+            .Select(x => x.Pickup)
+            .FirstOrDefault();
+    }
+
+    private void OpenPickupPrompt(SimPickup pickup)
+    {
+        PickupPrompts++;
+        OpenMessage();
+        _choice = true;
+        _choiceDoor = null;
+        _messageDoor = null;
+        _pickupPrompt = pickup;
     }
 
     private bool PageWaiting => !_examineClosing && _pageFrames >= ExamineFadeFrames + PageTypingFrames;
@@ -640,6 +723,12 @@ internal sealed class SimulatedGame : IBotGame
     public Task GiveItemAsync(int itemId, int count, CancellationToken cancellationToken = default)
     {
         Bag.Add(itemId);
+        return Task.CompletedTask;
+    }
+
+    public Task SwitchCharacterAsync(int charIndex, CancellationToken cancellationToken = default)
+    {
+        Controlled = charIndex;
         return Task.CompletedTask;
     }
 

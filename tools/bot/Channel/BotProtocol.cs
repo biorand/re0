@@ -287,6 +287,16 @@ public unsafe struct BotBagState
             return Unsafe.ReadUnaligned<BotItemSlot>(p + index * sizeof(BotItemSlot));
         }
     }
+
+    public void SetSlot(int index, in BotItemSlot value)
+    {
+        if ((uint)index >= BotProtocolConstants.BagSlotCount)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (byte* p = SlotsRaw)
+        {
+            Unsafe.WriteUnaligned(p + index * sizeof(BotItemSlot), value);
+        }
+    }
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

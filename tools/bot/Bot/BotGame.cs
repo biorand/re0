@@ -24,6 +24,8 @@ public interface IBotGame
 
     Task GiveItemAsync(int itemId, int count, CancellationToken cancellationToken = default);
 
+    /// <summary>Takes control of a character (0 Rebecca, 1 Billy) with the debug action.</summary>
+    Task SwitchCharacterAsync(int charIndex, CancellationToken cancellationToken = default);
 }
 
 public static class BotSnapshotExtensions
@@ -167,6 +169,8 @@ public sealed class ChannelBotGame : IBotGame, IAsyncDisposable
     public async Task GiveItemAsync(int itemId, int count, CancellationToken cancellationToken = default) =>
         await _setup.GiveItemAsync(itemId, count, cancellationToken: cancellationToken).ConfigureAwait(false);
 
+    public async Task SwitchCharacterAsync(int charIndex, CancellationToken cancellationToken = default) =>
+        await _setup.SwitchCharacterAsync(charIndex, cancellationToken).ConfigureAwait(false);
 
     public async ValueTask DisposeAsync()
     {

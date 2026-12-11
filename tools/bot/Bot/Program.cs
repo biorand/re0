@@ -1,4 +1,5 @@
 using IntelOrca.Biohazard.BioRand.RE0.Bot;
+using IntelOrca.Biohazard.BioRand.RE0.Bot.Playthrough;
 using IntelOrca.Biohazard.BioRand.RE0.BotChannel;
 
 return await BotCli.RunAsync(args, Console.Out, Console.Error);
@@ -11,6 +12,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
         public const int ExitFailures = 1;
         public const int ExitUsage = 2;
         public const int ExitRestart = 3;
+        public const int ExitStuck = PlaythroughReport.ExitStuck;
+        public const int ExitError = PlaythroughReport.ExitError;
 
         public const string Usage = """
             usage:
@@ -18,6 +21,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                          [--rooms-dir <dir>] [--pipe <name>] [--no-teleport] [--max-doors <n>] [--trace <file>]
                          [--resume <door-sweep.json>]
               plan       [--rooms a,b | --all] [--rooms-dir <dir>]
+              route      --spoiler <file> [--rooms-dir <dir>] [--json]
+              playthrough --spoiler <file> [--from-step <n>] [--out <dir>] [--rooms-dir <dir>] [--pipe <name>] [--trace <file>]
               measure    [--room tr02] [--entry 0] [--out <dir>] [--pipe <name>]
               benchmark  --report <door-sweep.json> [--label <name>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
             """;
@@ -54,6 +59,18 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             }
             var catalog = RoomCatalog.LoadDirectory(roomsDir);
             var spoilerJson = options.Spoiler is null ? null : await File.ReadAllTextAsync(options.Spoiler, cancellationToken);
+            if (args[0] is "route" or "playthrough")
+            {
+                if (spoilerJson is null)
+                {
+                    error.WriteLine($"{args[0]} needs --spoiler <file>.");
+                    return ExitUsage;
+                }
+                var route = RoutePlanner.FromSpoiler(spoilerJson, catalog);
+                if (args[0] == "route")
+                    return WriteRoute(route, options.Json, output);
+                return await PlaythroughAsync(route, catalog, options, output, error, cancellationToken);
+            }
             IReadOnlyList<string> rooms;
             try
             {
@@ -146,6 +163,45 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             return [.. rooms.Distinct(StringComparer.OrdinalIgnoreCase)];
         }
 
+        internal static int WriteRoute(RoutePlan route, bool json, TextWriter output)
+        {
+            if (json)
+            {
+                output.WriteLine(route.ToJson());
+                return ExitOk;
+            }
+            output.WriteLine($"start {route.Layout.StartRoom}:{route.Layout.StartEntry}, {route.Steps.Count} steps, {route.Unplannable.Count()} unplannable{(route.Playthrough.Completed ? "" : ", the checker can not complete the seed")}");
+            foreach (var step in route.Steps)
+                output.WriteLine(step.ToString());
+            return ExitOk;
+        }
+
+        private static async Task<int> PlaythroughAsync(RoutePlan route, RoomCatalog catalog, Options options, TextWriter output, TextWriter error, CancellationToken ct)
+        {
+            if (options.FromStep >= route.Steps.Count)
+            {
+                error.WriteLine($"--from-step must be below {route.Steps.Count}.");
+                return ExitUsage;
+            }
+            var outDir = options.Out ?? Directory.GetCurrentDirectory();
+            output.WriteLine($"playthrough: {route.Steps.Count} steps from step {options.FromStep}, {route.Unplannable.Count()} unplannable");
+            await using var game = await ChannelBotGame.ConnectAsync(options.Pipe, 10000, ct);
+            await using var trace = options.Trace is null ? null : new StreamWriter(options.Trace) { AutoFlush = true };
+            var runner = new PlaythroughRunner(game, catalog, route, new PlaythroughOptions
+            {
+                FromStep = options.FromStep,
+                Spoiler = options.Spoiler,
+                Log = line => output.WriteLine($"[{DateTime.Now:HH:mm:ss}] {line}"),
+                Trace = trace is null ? null : trace.WriteLine,
+            });
+            var report = await runner.RunAsync(outDir, ct);
+            output.WriteLine(report.Summary);
+            output.WriteLine($"report: {Path.Combine(outDir, "playthrough.md")}");
+            if (report.StoppedAt is int stopped)
+                output.WriteLine($"resume: --from-step {stopped}");
+            return report.ExitCode;
+        }
+
         internal static void WritePlans(IEnumerable<ExpectedDoor> doors, TextWriter output)
         {
             foreach (var door in doors)
@@ -231,6 +287,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             public string? Report { get; private set; }
             public string? Label { get; private set; }
             public string? Append { get; private set; }
+            public int FromStep { get; private set; }
+            public bool Json { get; private set; }
 
             public static Options Parse(string[] args)
             {
@@ -282,6 +340,12 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                             break;
                         case "--resume":
                             o.Resume = Value();
+                            break;
+                        case "--from-step":
+                            o.FromStep = int.TryParse(Value(), out var step) && step >= 0 ? step : throw new ArgumentException("--from-step needs a step index (0 or more).");
+                            break;
+                        case "--json":
+                            o.Json = true;
                             break;
                         case "--trace":
                             o.Trace = Value();
