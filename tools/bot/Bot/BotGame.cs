@@ -50,6 +50,11 @@ public static class BotSnapshotExtensions
     public static bool IsSkippableCinematic(this in BotSnapshot snapshot) =>
         snapshot.Ui.MovieActive != 0 || snapshot.Ui.EventActive != 0 && snapshot.Ui.EventSkippable != 0;
 
+    // An unskippable event can stop on a message page until a press. Jan 28 2025, ch04/2:
+    // MessagePhase is 0 while the text types, 2 or 4 while the page waits, and 7 during the fades.
+    public static bool IsMessageWaitingForPress(this in BotSnapshot snapshot) =>
+        snapshot.Ui.MessagePhase is 2 or 4 && snapshot.Ui.ChoiceCount == 0;
+
     public static bool IsMenuOpen(this in BotSnapshot snapshot) =>
         snapshot.Ui.PauseOpen != 0 || snapshot.Ui.InventoryOpen != 0 || snapshot.Ui.MapOpen != 0 || snapshot.Ui.FileOpen != 0;
 

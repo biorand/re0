@@ -1057,6 +1057,51 @@ public class DoorSweepTests
         Assert.Equal("", output.ToString());
     }
 
+    [Fact]
+    public async Task Sweep_PressesThroughTheMessagePagesOfAnUnskippableExamineEvent()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ExamineDoors["ch04/2"] = new(Pages: 2);
+        var options = new DoorSweepOptions();
+
+        var result = await SweepOne(game, "ch04/2", options);
+
+        Assert.True(result.Outcome == DoorOutcome.NoTransition, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Equal(2, result.MessagePresses);
+        Assert.Equal(0, game.CancelPresses);
+        Assert.InRange(result.Frames, 1, options.MaxWaitFrames / 3);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public async Task Sweep_PressesNothingDuringAnUnskippableEventWithNoWaitingMessage(int messagePhase)
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0) { EventMessagePhase = messagePhase };
+        game.EventInsteadOfDoor["tr07/1"] = 3000;
+
+        var result = await SweepOne(game, "tr07/1");
+
+        Assert.True(result.Outcome == DoorOutcome.Pass, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Equal(0, game.InteractPressesDuringEvent);
+        Assert.Equal(0, game.CancelPresses);
+        Assert.Equal(0, result.MessagePresses);
+    }
+
+    [Fact]
+    public async Task Sweep_DoesNotConfirmAChoiceShownByAnUnskippableEvent()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0);
+        game.ExamineDoors["ch04/2"] = new(Pages: 1, ChoiceCount: 2);
+
+        var result = await SweepOne(game, "ch04/2", new() { MaxWaitFrames = 600 });
+
+        Assert.Equal(DoorOutcome.Softlock, result.Outcome);
+        Assert.Contains("event did not end 600 frames after the door press", result.Detail);
+        Assert.Equal(0, game.InteractPressesDuringEvent);
+        Assert.Equal(0, result.MessagePresses);
+    }
+
     private static async Task<DoorSweepResult> SweepOne(SimulatedGame game, string key, DoorSweepOptions? options = null)
     {
         var doors = ExpectedDoors.Build(Catalog, [key.Split('/')[0]], []).Where(d => d.Key == key).ToList();

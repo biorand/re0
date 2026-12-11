@@ -43,6 +43,17 @@ internal sealed class SimulatedGame : IBotGame
     public const int ArrivalEventDelayFrames = 6;
     public record struct SimEvent(int Frames, bool Skippable = false, int Delay = ArrivalEventDelayFrames, bool ThenNoControl = false);
     public const int UnknownRoomId = 0xEE;
+    public record struct SimExamine(int Pages, int ChoiceCount = 0);
+    public Dictionary<string, SimExamine> ExamineDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private const int ExamineFadeFrames = 100;
+    private const int PageTypingFrames = 90;
+    private const int ExamineCloseFrames = 40;
+    private SimExamine? _examine;
+    private int _pagesLeft;
+    private int _pageFrames;
+    private bool _examineClosing;
+    public int EventMessagePhase { get; set; } = 7;
+    public int InteractPressesDuringEvent { get; private set; }
     public Dictionary<string, SimEvent> WarpEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> WalkEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public bool RearmWalkEvents { get; set; }
@@ -132,9 +143,23 @@ internal sealed class SimulatedGame : IBotGame
         s.Ui.MovieActive = (byte)(_movieFrames > 0 ? 1 : 0);
         s.Ui.MessageVisible = 1;
         s.Ui.RequestChoice = 1;
-        s.Ui.MessagePhase = 7;
+        s.Ui.MessagePhase = _eventFrames > 0 ? EventMessagePhase : 7;
         s.Ui.ChoiceType = -1;
         s.Ui.MessageGroup = 0x41000000;
+        if (_examine is { } examine && !_examineClosing)
+        {
+            if (_pageFrames >= ExamineFadeFrames)
+            {
+                s.Ui.MessagePhase = 0;
+                s.Ui.MessageId = 1;
+            }
+            if (PageWaiting)
+            {
+                s.Ui.MessagePhase = _pagesLeft > 1 ? 2 : 4;
+                s.Ui.MessageId = _pagesLeft > 1 ? 4 : 0;
+                s.Ui.ChoiceCount = examine.ChoiceCount;
+            }
+        }
         var stage = _room.ToStage(_local);
         s.RebeccaUnit = new BotPlayerUnit
         {
@@ -213,6 +238,13 @@ internal sealed class SimulatedGame : IBotGame
         {
             CinematicFramesPlayed++;
             _previousKeys = keys;
+            if (interactPressed)
+                InteractPressesDuringEvent++;
+            if (_examine is not null)
+            {
+                TickExamine(interactPressed || cancelPressed);
+                return;
+            }
             _eventFrames = cancelPressed && !_eventUnskippable ? 0 : Math.Max(0, _eventFrames - 1);
             _movieFrames = cancelPressed ? 0 : Math.Max(0, _movieFrames - 1);
             if (_eventFrames == 0 && _noControlAfterEvent)
@@ -330,6 +362,30 @@ internal sealed class SimulatedGame : IBotGame
             Trigger(fired);
     }
 
+    private bool PageWaiting => !_examineClosing && _pageFrames >= ExamineFadeFrames + PageTypingFrames;
+
+    private void TickExamine(bool confirmPressed)
+    {
+        if (_examineClosing)
+        {
+            if (++_pageFrames >= ExamineCloseFrames)
+            {
+                _examine = null;
+                _eventFrames = 0;
+            }
+            return;
+        }
+        if (!PageWaiting)
+        {
+            _pageFrames++;
+            return;
+        }
+        if (!confirmPressed)
+            return;
+        _examineClosing = --_pagesLeft == 0;
+        _pageFrames = _examineClosing ? 0 : ExamineFadeFrames;
+    }
+
     private static bool SegmentHits(RoomZone zone, Vector2 from, Vector2 to)
     {
         for (int i = 0; i <= 8; i++)
@@ -356,6 +412,15 @@ internal sealed class SimulatedGame : IBotGame
             OpenMessage();
             _choice = Bag.Contains(item);
             _choiceDoor = _choice ? key : null;
+            return;
+        }
+        if (ExamineDoors.TryGetValue(key, out var examine))
+        {
+            StartEvent(new SimEvent(int.MaxValue), inRoom: true);
+            _examine = examine;
+            _pagesLeft = examine.Pages;
+            _pageFrames = 0;
+            _examineClosing = false;
             return;
         }
         if (CrashDoors.Contains(key))

@@ -54,6 +54,7 @@ public sealed class DoorSweeper
     private DoorSweepResult? _current;
     private int _noControlStreak;
     private int _skipsAtDoorPress;
+    private bool _pressedEventMessage;
     private IReadOnlyList<ExpectedDoor> _doors = [];
 
     public DoorSweeper(IBotGame game, RoomCatalog catalog, DoorSweepOptions? options = null)
@@ -613,11 +614,15 @@ public sealed class DoorSweeper
             if (_last.IsTransitioning())
                 return DoorResponse.Transition;
             _skipsAtDoorPress = result.SkipPresses;
+            _pressedEventMessage = false;
             await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
             var response = await AfterInteractAsync(scene.RoomId, result, ct).ConfigureAwait(false);
             if (response is DoorResponse.Transition or DoorResponse.Stuck)
                 return response;
             message |= response == DoorResponse.Message;
+            // The door answered with an event; another press plays it again.
+            if (_pressedEventMessage)
+                break;
         }
         return message ? DoorResponse.Message : DoorResponse.None;
     }
@@ -920,7 +925,13 @@ public sealed class DoorSweeper
             return true;
         }
         if (_last.IsCinematic())
-            return false;
+        {
+            if (!_last.IsMessageWaitingForPress())
+                return false;
+            _pressedEventMessage = true;
+            await PressThroughMessageAsync(ct).ConfigureAwait(false);
+            return true;
+        }
         if (_last.IsMenuOpen())
         {
             await TapAsync(BotKeys.Cancel, ct).ConfigureAwait(false);
@@ -928,13 +939,18 @@ public sealed class DoorSweeper
         }
         if (_last.IsUiPaused())
         {
-            if (_current is not null)
-                _current.MessagePresses++;
-            CountSkipPress();
-            await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
+            await PressThroughMessageAsync(ct).ConfigureAwait(false);
             return true;
         }
         return false;
+    }
+
+    private async Task PressThroughMessageAsync(CancellationToken ct)
+    {
+        if (_current is not null)
+            _current.MessagePresses++;
+        CountSkipPress();
+        await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
     }
 
     private void CountSkipPress()
