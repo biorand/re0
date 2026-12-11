@@ -622,7 +622,11 @@ public sealed class DoorSweeper
             message |= response == DoorResponse.Message;
             // The door answered with an event; another press plays it again.
             if (_pressedEventMessage)
+            {
+                message = true;
+                result.Detail = AppendDetail(result.Detail, "not retried: the door press played an event with a message");
                 break;
+            }
         }
         return message ? DoorResponse.Message : DoorResponse.None;
     }

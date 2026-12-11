@@ -1070,6 +1070,7 @@ public class DoorSweepTests
         Assert.Equal(2, result.MessagePresses);
         Assert.Equal(0, game.CancelPresses);
         Assert.InRange(result.Frames, 1, options.MaxWaitFrames / 3);
+        Assert.Contains("not retried: the door press played an event with a message", result.Detail);
     }
 
     [Theory]
