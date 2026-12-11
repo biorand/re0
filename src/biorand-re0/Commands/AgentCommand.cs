@@ -22,6 +22,10 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         [CommandOption("-i|--input")]
         public string? InputPath { get; init; }
 
+        [Description("Resident Evil HD Remaster install directory, for the Box item box (default: RE1HD_GAME_DIR)")]
+        [CommandOption("--re1hd")]
+        public string? Re1hdPath { get; init; }
+
         [Description("Run as the beta randomizer")]
         [CommandOption("-b|--beta")]
         public bool Beta { get; init; }
@@ -38,6 +42,8 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         // Fail at start-up, not on every queued seed.
         if (!File.Exists(ModBuilder.GetNativePath(settings.InputPath, LocTbl.ArcPath)))
             return ValidationResult.Error($"Game file not found: nativePC/{LocTbl.ArcPath.Replace('\\', '/')}. Check the game directory (-i).");
+        if (!string.IsNullOrEmpty(settings.Re1hdPath) && !File.Exists(ModBuilder.GetNativePath(settings.Re1hdPath, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))))
+            return ValidationResult.Error($"RE1HD file not found: nativePC/arc/{ItemBoxModel.Re1hdRoomArc.Replace('\\', '/')}. Check the RE1HD directory (--re1hd).");
         if (!LoaderDll.IsAvailable)
             return ValidationResult.Error("This build does not contain the loader (dinput8.dll), so it can not make mods. Build it with tools/build-loader.sh (Docker) or src/loader/build.ps1 (Windows), then rebuild.");
         return base.Validate(context, settings);
@@ -47,11 +53,20 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
     {
         var gameId = await GetGameIdAsync(settings.Host, Re0Randomizer.GameMoniker)
             ?? throw new Exception($"{Re0Randomizer.GameMoniker} game moniker not found.");
-        var handler = new RandomizerAgentHandler(new Re0Randomizer(), new Re0RandomizerOptions
+        var options = new Re0RandomizerOptions
         {
             GameInputPath = settings.InputPath,
-            Beta = settings.Beta
-        });
+            Beta = settings.Beta,
+            Re1hdGamePath = string.IsNullOrEmpty(settings.Re1hdPath)
+                ? Environment.GetEnvironmentVariable(Re0RandomizerOptions.Re1hdGameDirVariable)
+                : settings.Re1hdPath,
+        };
+        var re1hd = !string.IsNullOrEmpty(options.Re1hdGamePath) &&
+            File.Exists(ModBuilder.GetNativePath(options.Re1hdGamePath, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc)));
+        AnsiConsole.MarkupLine(re1hd
+            ? "[gray]Box item box: available (RE1HD files found).[/]"
+            : "[yellow]Box item box: not available on this agent (no RE1HD files; set --re1hd or RE1HD_GAME_DIR). Box seeds fail with a message to the user.[/]");
+        var handler = new RandomizerAgentHandler(new Re0Randomizer(), options);
         using var agent = new RandomizerAgent(settings.Host, settings.ApiKey!, gameId, handler);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

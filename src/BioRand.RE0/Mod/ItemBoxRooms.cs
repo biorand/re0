@@ -143,14 +143,19 @@ public static class ItemBoxRooms
     }
 
     /// <summary>
-    /// The first examine zone index that no event collision has and no examine trigger of the script
-    /// names. Some scripts have triggers for zones their collision lacks (<c>pl07</c> examines zone 7, which
+    /// The first zone index that no event collision has and no zone trigger of the script names (examine,
+    /// enter, leave, use item, door and the other conditions that name a zone of the <c>b</c> collision;
+    /// <c>0xFFFFFFFF</c>, "anywhere", is not a zone). Some scripts have triggers for zones their collision lacks (<c>pl07</c> examines zone 7, which
     /// shows the coffee pot message, but has zones 0 to 6 only); a box zone there would run both triggers.
     /// </summary>
     public static int GetFreeZoneIndex(EventScriptFile script, IEnumerable<EventCollisionFile> collisions)
     {
         var zones = collisions.Max(x => x.Zones.Count);
-        var triggers = script.Triggers.Where(x => x.ConditionType == ExamineZoneCondition).Select(x => (int)x.Param1 + 1).DefaultIfEmpty(0).Max();
+        var triggers = script.Triggers
+            .Where(x => EventScriptConditionType.UsesEventZone(x.ConditionType) && x.Param1 != uint.MaxValue)
+            .Select(x => (int)x.Param1 + 1)
+            .DefaultIfEmpty(0)
+            .Max();
         return Math.Max(zones, triggers);
     }
 

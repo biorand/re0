@@ -35,7 +35,8 @@ if (re0 is null || re1 is null || room is null || pos is null || output is null)
 }
 var p = pos.Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
 var yaw = float.Parse(Arg("--yaw") ?? "0", CultureInfo.InvariantCulture);
-var param5 = byte.Parse(Arg("--param5") ?? "08", NumberStyles.HexNumber);
+// 00: collision from the game's obstacle table, as Box mode (needs a Box-mode loader); 08: no collision.
+var param5 = byte.Parse(Arg("--param5") ?? "00", NumberStyles.HexNumber);
 
 var scale = Arg("--scale") is { } scaleArg ? float.Parse(scaleArg, CultureInfo.InvariantCulture) : ItemBoxModel.DefaultScale;
 var naArc = ItemBoxModel.BuildArc(re0, re1, scale);

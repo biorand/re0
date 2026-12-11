@@ -144,7 +144,9 @@ public sealed class Re0Randomizer
             if (string.IsNullOrEmpty(re1hdGamePath))
             {
                 throw new RandomizerUserException(
-                    $"The Box item box needs Resident Evil HD Remaster's files for the box model: set {Re0RandomizerOptions.Re1hdGameDirVariable} to its install folder.");
+                    "The Box item box isn't available here: it needs Resident Evil HD Remaster's files for the box model, " +
+                    $"which this generator doesn't have (set {Re0RandomizerOptions.Re1hdGameDirVariable} to its install folder). " +
+                    "Choose the Typewriter or None item box instead.");
             }
             mod.AddFile(ModBuilder.GetModPath(ItemBoxModel.ArcPath), ItemBoxModel.BuildArc(gamePath, re1hdGamePath));
             mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);

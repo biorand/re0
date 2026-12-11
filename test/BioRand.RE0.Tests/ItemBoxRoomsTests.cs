@@ -196,6 +196,29 @@ public class ItemBoxRoomsTests
     }
 
     [GameDataFact]
+    public void GameData_FreeZoneIndex_SkipsEveryZoneTrigger_ButNotAnywhere()
+    {
+        var arc = ReadSceneArc("tr04");
+        var evc = EventCollisionFile.FromSceneArc(arc, "tr04", EventCollisionLayer.Event);
+        var script = EventScriptSceneArc.ReadScript(arc, "tr04");
+        var free = ItemBoxRooms.GetFreeZoneIndex(script, [evc]);
+
+        // A dangling enter-zone or door trigger past the zones moves the box zone past it too.
+        foreach (var condition in new[] { EventScriptConditionType.EnterZone, EventScriptConditionType.DoorInteract, EventScriptConditionType.UseItemInZone })
+        {
+            var builder = script.ToBuilder();
+            builder.Triggers.Add(new EventScriptBuilderTrigger { ConditionType = condition, Param1 = (uint)free + 2, Target = builder.Triggers[0].Target });
+            Assert.Equal(free + 3, ItemBoxRooms.GetFreeZoneIndex(builder.ToEventScriptFile(), [evc]));
+        }
+
+        // "Anywhere" (0xFFFFFFFF) and conditions that don't name a zone change nothing.
+        var anywhere = script.ToBuilder();
+        anywhere.Triggers.Add(new EventScriptBuilderTrigger { ConditionType = EventScriptConditionType.UseItemInZone, Param1 = uint.MaxValue, Target = anywhere.Triggers[0].Target });
+        anywhere.Triggers.Add(new EventScriptBuilderTrigger { ConditionType = EventScriptConditionType.StoryFlagRange, Param1 = 50, Target = anywhere.Triggers[0].Target });
+        Assert.Equal(free, ItemBoxRooms.GetFreeZoneIndex(anywhere.ToEventScriptFile(), [evc]));
+    }
+
+    [GameDataFact]
     public void GameData_AddExamineTrigger_KeepsTheScriptAndAppends()
     {
         var script = EventScriptSceneArc.ReadScript(ReadSceneArc("tr04"), "tr04");

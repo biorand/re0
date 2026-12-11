@@ -748,21 +748,23 @@ namespace
         }
 
         // Typewriter choice: replaces `cmp dword [esp+0x60],1` (then jne cancel). ZF set = go on.
-        t = Trampoline([](Emitter& e) {
-            e.Push(Eax);
-            e.Push(Ecx);
-            e.Push(Edx);
-            e.PushEspDisp(0x60 + 4 + 12);
-            e.Call(Fn(&Hook_TypewriterChoice));
-            e.AddEsp(4);
-            e.CmpEaxImm8(1);
-            e.Pop(Edx);
-            e.Pop(Ecx);
-            e.Pop(Eax);
-            e.Ret();
-        });
         if (s_mode == Mode::Typewriter)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Push(Eax);
+                e.Push(Ecx);
+                e.Push(Edx);
+                e.PushEspDisp(0x60 + 4 + 12);
+                e.Call(Fn(&Hook_TypewriterChoice));
+                e.AddEsp(4);
+                e.CmpEaxImm8(1);
+                e.Pop(Edx);
+                e.Pop(Ecx);
+                e.Pop(Eax);
+                e.Ret();
+            });
             add(kTypewriterChoice, t, true);
+        }
 
         // Box examined: Hook_BoxExamine(save point operand, [esp+0xB]). If it is a box's, clear the flag and
         // take the typewriter's "Yes" path (save point, then the phase request below opens the box).
@@ -953,6 +955,30 @@ namespace
         s_allowLeave = settings.allowLeave;
     }
 
+    // Box mode without the item box hooks (re0box loaded, game code differs, or an install failure): the
+    // boxes' room scripts still run `save_point (id | 0x80)`, and the game would keep 0x81-0x8D as the
+    // save's location. If the prompt site is vanilla, patch only that: clear the flag, so examining a box
+    // is the room's typewriter with its own save point. Returns whether it was installed.
+    bool InstallBoxSavePointFallback()
+    {
+        if (s_mode != Mode::Box ||
+            std::memcmp(reinterpret_cast<const void*>(kBoxExamine.address), kBoxExamine.expect, kBoxExamine.length) != 0)
+            return false;
+        auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (code == nullptr)
+            return false;
+        Emitter e(code, 64, reinterpret_cast<uintptr_t>(code));
+        const uint8_t clear[] = {0x80, 0x64, 0x24, 0x0B, 0x7F}; // and byte [esp+0xB], 0x7F
+        e.Bytes(clear, sizeof(clear));
+        e.Bytes(kBoxExamine.expect, kBoxExamine.length);       // mov dword [edi+0x10], 1.0
+        e.Jmp(kBoxExamine.address + kBoxExamine.length);
+        if (e.Overflowed())
+            return false;
+        FlushInstructionCache(GetCurrentProcess(), code, e.Size());
+        Patch p = Branch(kBoxExamine, reinterpret_cast<uintptr_t>(code), false);
+        return biorand::WriteMemory(reinterpret_cast<void*>(kBoxExamine.address), p.bytes, kBoxExamine.length);
+    }
+
     // re0box hooks the same code. If it runs, leave everything to it.
     bool Re0BoxRunning()
     {
@@ -988,7 +1014,8 @@ namespace biorand
                 Log("itembox: note: this seed's typewriter messages offer BioRand's box; with re0box loaded, "
                     "re0box handles the typewriter");
             else if (s_mode == Mode::Box)
-                Log("itembox: note: with re0box loaded, the boxes in the typewriter rooms are only scenery");
+                Log("itembox: note: with re0box loaded, the boxes in the typewriter rooms are typewriters (%s)",
+                    InstallBoxSavePointFallback() ? "save point fixed" : "error: their save point could not be fixed");
             return;
         }
 
@@ -1024,8 +1051,10 @@ namespace biorand
                 Log("itembox: error: the item box is not available: the typewriter still offers it (this seed's "
                     "messages), but choosing it does nothing");
             else if (s_mode == Mode::Box)
-                Log("itembox: error: the item box is not available: the boxes in the typewriter rooms are only "
-                    "scenery, and examining one runs the typewriter instead");
+                Log("itembox: error: the item box is not available: examining a box in a typewriter room runs that "
+                    "room's typewriter instead (%s)",
+                    InstallBoxSavePointFallback() ? "save point fixed"
+                                                  : "error: its save point could not be fixed; don't save from a box");
         };
         if (!sitesOk)
         {

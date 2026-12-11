@@ -129,6 +129,8 @@ public static class ItemBoxModel
         var re0 = ModBuilder.GetNativePath(re0GamePath, Path.Combine("arc", Re0TemplateArc));
         if (!File.Exists(re1))
             throw new RandomizerUserException($"The item box model needs Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')}, which is missing.");
+        if (!File.Exists(re0))
+            throw new RandomizerUserException($"The item box model needs the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}, which is missing.");
         return BuildArc(new ArcFile(File.ReadAllBytes(re1)), new ArcFile(File.ReadAllBytes(re0)), scale);
     }
 

@@ -84,6 +84,10 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
+Box item box seeds also need Resident Evil HD Remaster's files: set `$env:RE1HD_GAME_DIR` (or pass `--re1hd` to
+`biorand-re0 agent`). The agent says at startup whether Box seeds can be made; without the files they fail with a
+message to the user.
+
 ## map
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
@@ -186,4 +190,5 @@ dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <Reside
 Makes a mod with the RE1HD item box model (`nativePC/arc/game/ia/ia7f/ia7f.arc`) and one more `locfix00` obstacle
 record that places it in a room (room id, room-local position, optional `--yaw` in radians). Put it in the game
 folder as `mods\biorand.zip` with the loader and start a new game (for example `boot-new-game.ps1 -Warp tr04:0`).
-Both game folders are only read. Details: [Item Box Model](https://github.com/biorand/re0/wiki/Item-Box-Model).
+`--param5` defaults to `00`: the box gets its collision from the game's obstacle table, which only a loader in
+`item_box=box` mode extends (`08` turns collision off). Both game folders are only read. Details: [Item Box Model](https://github.com/biorand/re0/wiki/Item-Box-Model).
