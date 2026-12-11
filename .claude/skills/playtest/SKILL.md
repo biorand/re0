@@ -20,7 +20,14 @@ Harness setup, warps and the debug menu: [`tools/README.md`](../../../tools/READ
 
 Every bot or harness call runs under a hard timeout: 120 s per door, 60 s per pickup. Watch every call for these two states:
 
-- **Crash:** re0hd.exe exits, an access violation or WER dialog appears, or frames stop advancing for 60 s. Before the first launch, enable full dumps with WER LocalDumps for `re0hd.exe` (`DumpType=2`), or with `procdump -e -ma`.
+- **Crash:** any one of these:
+  - re0hd.exe exits;
+  - a `WerFault.exe` process or "stopped working" dialog appears (the dialog keeps re0hd.exe alive, so a check for process exit alone misses the crash);
+  - the window reports Not Responding;
+  - frames stop advancing for 60 s;
+  - a new Application event log 1000/1001/1002 entry names re0hd.exe.
+
+  Check these during long scripted runs such as `verify-seed.ps1` too, not only during bot calls. Before every launch, arm full dumps with WER LocalDumps for `re0hd.exe` (`DumpType=2`) or `procdump -e -ma -w re0hd`, and keep them armed until the game is closed.
 - **Stuck:** the game runs but makes no progress. Any one of these counts:
   - the same door or action has been pressed more than 3 times;
   - the same message has been visible for 30 s with no room change;
