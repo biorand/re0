@@ -29,7 +29,7 @@ public class ItemBoxTests
     [InlineData("Typewriter", ItemBoxMode.Typewriter)]
     [InlineData("typewriter", ItemBoxMode.Typewriter)]
     [InlineData("None", ItemBoxMode.None)]
-    [InlineData("Box", ItemBoxMode.None)] // not yet (#132): treated as None
+    [InlineData("Box", ItemBoxMode.Box)]
     [InlineData("1", ItemBoxMode.None)]
     public void Options_ParsesMode(string value, ItemBoxMode expected)
     {

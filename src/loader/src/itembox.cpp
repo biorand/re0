@@ -1,8 +1,9 @@
-// Item box (biorand/re0#129): a box shared by both characters, opened from any typewriter.
+// Item box (biorand/re0#129, #132): a box shared by both characters, opened from any typewriter or
+// from item boxes placed in the typewriter rooms.
 //
 // Seed options, from seed.ini at the root of a mod (the last mod that has one):
-//   item_box=none|typewriter   (default none)
-//   allow_leave=0|1            (default 0: the inventory's Leave option is off while there is a box)
+//   item_box=none|typewriter|box   (default none)
+//   allow_leave=0|1                (default 0: the inventory's Leave option is off while there is a box)
 //
 // The approach and the patch points follow descawed's re0box (github.com/descawed/re0box), which
 // supports the same build; the code is our own. Every address below was checked against the Jan 28
@@ -15,6 +16,11 @@
 //    it ask for a choice instead (the patched message ends with <SEL Yes_No>). With a ribbon it shows
 //    message 12, patched to <SEL Yes_No_Use>. "Yes" without a ribbon, or "Use" with one, asks for room
 //    phase 5 (the inventory) instead of phase 6 (save).
+//  * Box (item_box=box). The mod places an item box model in each typewriter room, with an examine
+//    zone whose trigger runs the typewriter opcode with bit 0x80 set in its save point. Examined, the
+//    box goes straight to the inventory phase; typewriters are vanilla. The box's obstacle subtype
+//    (0x9F) is added to the game's table of obstacle collision boxes, so the game keeps characters
+//    out of it like any other obstacle.
 //  * Box screen. While the box is open, the partner's bag the inventory shows is the box's six-slot
 //    view (ItemBox, itembox_logic.h). The cursor handlers of the partner's bag scroll the view when
 //    the cursor moves past its first or last row.
@@ -23,6 +29,7 @@
 //    the slot load restores it. With item_box=none, whatever follows the vanilla data is written
 //    back unchanged.
 
+#include "guard.h"
 #include "hook.h"
 #include "itembox_logic.h"
 #include "loader.h"
@@ -31,6 +38,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -101,6 +109,17 @@ namespace
     constexpr Site kNoRibbon = {"typewriter: no ink ribbon", 0x57ADA4, 7, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x00, 0x00}};
     constexpr Site kTypewriterChoice = {"typewriter: choice", 0x57ADF7, 5, {0x83, 0x7C, 0x24, 0x60, 0x01}};
     constexpr Site kTypewriterPhase = {"typewriter: save phase", 0x57AE36, 5, {0xE8, 0xC5, 0x5F, 0x09, 0x00}};
+    // Box: the typewriter opcode is about to show its prompt (mov dword [edi+0x10],1.0f).
+    constexpr Site kBoxExamine = {"box: typewriter prompt", 0x57AC6E, 7, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x80, 0x3F}};
+    // Box: the obstacle collision table of the obstacle setup at 0x4E6CB0, used when the record's
+    // flags (+0x67A0) have no bit of 0xF set: cmp dword [0xD88EB8],-1 and mov edi,0xD88EB8. Both are
+    // pointed at a copy of the table with an entry for the box.
+    constexpr Site kObstacleTableCmp = {"box: obstacle collision table (cmp)", 0x4E6DA0, 7, {0x83, 0x3D, 0xB8, 0x8E, 0xD8, 0x00, 0xFF}};
+    constexpr Site kObstacleTableMov = {"box: obstacle collision table (mov)", 0x4E6DA7, 5, {0xBF, 0xB8, 0x8E, 0xD8, 0x00}};
+    constexpr uintptr_t kObstacleTable = 0xD88EB8;
+    constexpr int kObstacleEntrySize = 0x20;
+    constexpr int kMaxObstacleEntries = 64;
+    constexpr int kBoxObstacleSubType = 0x9F;
     constexpr Site kMenuOpenAnimation = {"inventory: open animation", 0x5E1EBF, 5, {0xE8, 0xAC, 0xA2, 0xFF, 0xFF}};
     constexpr Site kMenuStart = {"inventory: start", 0x5E1EF6, 6, {0xFF, 0x87, 0x94, 0x02, 0x00, 0x00}};
     constexpr Site kMenuChangeCharacter = {"inventory: change character", 0x5E2F3A, 7,
@@ -121,11 +140,19 @@ namespace
     // Return and branch targets.
     constexpr uintptr_t kCursorNoMove = 0x5E510E;     // the cursor handlers' "nothing to do" exit
     constexpr uintptr_t kShaftCheckSkip = 0x5E41AD;   // after the shaft key check
+    constexpr uintptr_t kTypewriterYes = 0x57AE02;    // the typewriter's "Yes": save point, then phase 6
+
+    constexpr uint8_t kBoxSavePointFlag = 0x80;
 
     // --- State ---------------------------------------------------------------------------------------
 
     using ib::Mode;
     using ib::TailMode;
+
+    const char* ModeName(Mode mode)
+    {
+        return mode == Mode::Typewriter ? "typewriter" : mode == Mode::Box ? "box" : "none";
+    }
 
     Mode s_mode = Mode::None;
     bool s_allowLeave = false;
@@ -321,6 +348,17 @@ namespace
         return 1;
     }
 
+    // Box: the typewriter opcode, about to prompt, with its save point operand. Returns nonzero when the
+    // operand is a box's (bit 0x80): open the box rather than prompt.
+    int __cdecl Hook_BoxExamine(int savePoint)
+    {
+        if ((savePoint & kBoxSavePointFlag) == 0)
+            return 0;
+        s_openRequested = true;
+        biorand::Log("itembox: box examined (save point %d)", savePoint & ~kBoxSavePointFlag);
+        return 1;
+    }
+
     // The inventory's open animation: show the partner's side (the box) rather than the partner panel.
     int __cdecl Hook_MenuOpenAnimation(void* menu)
     {
@@ -428,7 +466,7 @@ namespace
         s_tailMode = read.tailMode;
         if (buf == nullptr || size <= ib::kVanillaSaveSize)
             biorand::Log("itembox: read save data (%u bytes, no box data)", size);
-        else if (s_mode != Mode::Typewriter)
+        else if (s_mode == Mode::None)
             biorand::Log("itembox: read save data; %zu bytes after the vanilla data kept as they are (item box off)",
                          s_saves.trailing.size());
         else if (read.result == ib::ParseResult::Ok)
@@ -695,9 +733,11 @@ namespace
         add(kScrollRightTwo, t, false);
 
         // Typewriter with / without an ink ribbon: remember which, and wait for a choice either way
-        // (state 2.0f; without a ribbon the game would set 0).
+        // (state 2.0f; without a ribbon the game would set 0). Only with item_box=typewriter.
         for (const Site* site : {&kHasRibbon, &kNoRibbon})
         {
+            if (s_mode != Mode::Typewriter)
+                break;
             bool ribbon = site == &kHasRibbon;
             t = Trampoline([&](Emitter& e) {
                 e.MovByteAbs(reinterpret_cast<uintptr_t>(&s_hadRibbon), ribbon ? 1 : 0);
@@ -721,7 +761,62 @@ namespace
             e.Pop(Eax);
             e.Ret();
         });
-        add(kTypewriterChoice, t, true);
+        if (s_mode == Mode::Typewriter)
+            add(kTypewriterChoice, t, true);
+
+        // Box examined: Hook_BoxExamine(save point operand, [esp+0xB]). If it is a box's, clear the flag and
+        // take the typewriter's "Yes" path (save point, then the phase request below opens the box).
+        if (s_mode == Mode::Box)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Pushad();
+                const uint8_t movzx[] = {0x0F, 0xB6, 0x44, 0x24, 0x20 + 0x0B}; // movzx eax, byte [esp+0x2B]
+                e.Bytes(movzx, sizeof(movzx));
+                e.Push(Eax);
+                e.Call(Fn(&Hook_BoxExamine));
+                e.AddEsp(4);
+                e.Test(Eax);
+                e.Popad();
+                size_t prompt = e.JccForward(Jz);
+                const uint8_t clear[] = {0x80, 0x64, 0x24, 0x0B, 0x7F}; // and byte [esp+0xB], 0x7F
+                e.Bytes(clear, sizeof(clear));
+                e.Jmp(kTypewriterYes);
+                e.Bind(prompt);
+                e.MovMemImm(Edi, 0x10, 0x3F800000);
+                e.Jmp(kBoxExamine.address + kBoxExamine.length);
+            });
+            add(kBoxExamine, t, false);
+
+            // The box's collision: a copy of the game's table with an entry for subtype 0x9F.
+            // Entry: s32 subtype, then max.x, min.x, max.y, min.y, max.z, min.z in the obstacle's own space
+            // (up is -y, as in the game's entries), and at +0x1C a u8 shape (4, as most of them). The bounds
+            // are the half-size model's: 70 long, 43 high, z -25..20.5 (ItemBoxPlacement in BioRand.RE0).
+            static alignas(16) uint8_t table[(kMaxObstacleEntries + 2) * kObstacleEntrySize];
+            int n = 0;
+            auto game = reinterpret_cast<const uint8_t*>(kObstacleTable);
+            while (n < kMaxObstacleEntries && *reinterpret_cast<const int32_t*>(game + n * kObstacleEntrySize) != -1)
+            {
+                std::memcpy(table + n * kObstacleEntrySize, game + n * kObstacleEntrySize, kObstacleEntrySize);
+                n++;
+            }
+            uint8_t* box = table + n * kObstacleEntrySize;
+            const int32_t sub = kBoxObstacleSubType;
+            const float bounds[6] = {35.0f, -35.0f, 0.0f, -43.0f, 21.0f, -25.0f};
+            std::memcpy(box, &sub, 4);
+            std::memcpy(box + 4, bounds, sizeof(bounds));
+            box[0x1C] = 4;
+            const int32_t end = -1;
+            std::memcpy(table + (n + 1) * kObstacleEntrySize, &end, 4);
+
+            const auto address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(table));
+            Patch cmp{&kObstacleTableCmp, {0x83, 0x3D}};
+            std::memcpy(cmp.bytes + 2, &address, 4);
+            cmp.bytes[6] = 0xFF;
+            patches.push_back(cmp);
+            Patch mov{&kObstacleTableMov, {0xBF}};
+            std::memcpy(mov.bytes + 1, &address, 4);
+            patches.push_back(mov);
+        }
 
         // Typewriter save phase: request the inventory phase instead when the box was chosen.
         t = Trampoline([](Emitter& e) {
@@ -845,7 +940,7 @@ namespace
         HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return;
-        char text[4096];
+        char text[8192];
         DWORD read = 0;
         ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
         CloseHandle(f);
@@ -884,27 +979,37 @@ namespace biorand
     {
         InitializeCriticalSection(&s_lock);
         LoadSettings();
-        Log("itembox: item_box=%s allow_leave=%d", s_mode == Mode::Typewriter ? "typewriter" : "none",
-            s_allowLeave ? 1 : 0);
-        s_tailMode = s_mode == Mode::Typewriter ? TailMode::Boxes : TailMode::Passthrough;
+        Log("itembox: item_box=%s allow_leave=%d", ModeName(s_mode), s_allowLeave ? 1 : 0);
+        s_tailMode = s_mode != Mode::None ? TailMode::Boxes : TailMode::Passthrough;
 
         if (Re0BoxRunning())
         {
             if (s_mode == Mode::Typewriter)
                 Log("itembox: note: this seed's typewriter messages offer BioRand's box; with re0box loaded, "
                     "re0box handles the typewriter");
+            else if (s_mode == Mode::Box)
+                Log("itembox: note: with re0box loaded, the boxes in the typewriter rooms are only scenery");
             return;
         }
 
         std::vector<const Site*> sites = {&kSaveRead, &kSaveWrite};
-        if (s_mode == Mode::Typewriter)
+        if (s_mode != Mode::None)
         {
             for (const Site* s : {&kGetPartnerBag, &kOrganizePartner, &kOrganizePartnerBag, &kOrganizeEnd1, &kOrganizeEnd2,
-                                  &kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo, &kHasRibbon,
-                                  &kNoRibbon, &kTypewriterChoice, &kTypewriterPhase, &kMenuOpenAnimation, &kMenuStart,
-                                  &kMenuChangeCharacter, &kMenuClose, &kExchangeFreeSlots, &kShaftCheck, &kNewGame,
-                                  &kSaveSlot, &kLoadSlot})
+                                  &kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo,
+                                  &kTypewriterPhase, &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter,
+                                  &kMenuClose, &kExchangeFreeSlots, &kShaftCheck, &kNewGame, &kSaveSlot, &kLoadSlot})
                 sites.push_back(s);
+            if (s_mode == Mode::Typewriter)
+            {
+                for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice})
+                    sites.push_back(s);
+            }
+            else
+            {
+                for (const Site* s : {&kBoxExamine, &kObstacleTableCmp, &kObstacleTableMov})
+                    sites.push_back(s);
+            }
             if (!s_allowLeave)
             {
                 sites.push_back(&kLeaveSound);
@@ -918,6 +1023,9 @@ namespace biorand
             if (s_mode == Mode::Typewriter)
                 Log("itembox: error: the item box is not available: the typewriter still offers it (this seed's "
                     "messages), but choosing it does nothing");
+            else if (s_mode == Mode::Box)
+                Log("itembox: error: the item box is not available: the boxes in the typewriter rooms are only "
+                    "scenery, and examining one runs the typewriter instead");
         };
         if (!sitesOk)
         {
@@ -936,7 +1044,7 @@ namespace biorand
         std::vector<Patch> patches;
         bool ok = true;
         BuildSavePatches(patches, ok);
-        if (s_mode == Mode::Typewriter)
+        if (s_mode != Mode::None)
             BuildBoxPatches(patches, ok);
         if (!ok)
         {
@@ -964,12 +1072,12 @@ namespace biorand
         }
         s_installed = true;
         Log("itembox: installed %zu patches (%s)", patches.size(),
-            s_mode == Mode::Typewriter ? "item box and save data" : "save data pass-through only");
+            s_mode != Mode::None ? "item box and save data" : "save data pass-through only");
     }
 
     bool ItemBoxEnabled()
     {
-        return s_installed && s_mode == Mode::Typewriter;
+        return s_installed && s_mode != Mode::None;
     }
 
     void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items)
