@@ -180,6 +180,14 @@ public sealed class PlaythroughRunner(IBotGame game, RoomCatalog catalog, RouteP
                 result.Detail = Append(result.Detail, r.Detail);
                 break;
             }
+            case RouteStepKind.Puzzle:
+            {
+                // The room data has the zone (UseItemPlanner); using an item takes the inventory menu.
+                var plan = UseItemPlanner.Plan(room!, step.Needs[0]);
+                result.Outcome = StepOutcome.Unreachable;
+                result.Detail = Append(result.Detail, $"the bot can not use items from the inventory yet (item {step.Needs[0]} at zone b[{plan.Zone?.Index}])");
+                break;
+            }
             default:
                 result.Outcome = StepOutcome.Unreachable;
                 result.Detail = $"the bot has no action for {step.Kind}";

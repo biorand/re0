@@ -33,10 +33,8 @@ public sealed class RoutePlannerTests(ITestOutputHelper output)
         Assert.Equal(Seed21249Rooms, plan.RoomOrder());
         var pickups = plan.Steps.Where(s => s.Kind == RouteStepKind.Pickup).Select(s => (s.Location, s.ItemId));
         Assert.Equal([("ch0e/0", 96), ("sh08/8", 127), ("sh01/5", 99), ("pl17/2", 102), ("pl20/2", 100)], pickups);
-        // Microfilm A lies on sh01's raised floor (level 1, y 80); the walk grid has no stairs up to it.
-        var unplannable = Assert.Single(plan.Unplannable);
-        Assert.Equal("sh01/5", unplannable.Location);
-        Assert.Contains("floor level 1", unplannable.Unplannable);
+        // Microfilm A lies on a sh01 table (y 80); the bot takes it from the floor beside it.
+        Assert.Empty(plan.Unplannable);
 
         var useKey = Assert.Single(plan.Steps, s => s.Kind == RouteStepKind.UseKey);
         Assert.Equal("UseKey pl17/1 [102,127] -> pl20:0", useKey.Describe());
@@ -148,6 +146,9 @@ public sealed class RoutePlannerTests(ITestOutputHelper output)
         output.WriteLine($"{seeds} seeds ({fraction}): {steps} steps, {unplannable} unplannable, {counts.Count(c => c.Unplannable == 0)} seeds fully planned");
         foreach (var (reason, n) in reasons.OrderByDescending(x => x.Value))
             output.WriteLine($"{n,5}  {reason}");
+        // Steps the room data can not plan, with why. None are left on these seeds.
+        string[] expected = [];
+        Assert.Equal(expected, reasons.Keys.Order(StringComparer.Ordinal));
         // The planner always finds the room-data door for a map move.
         Assert.DoesNotContain(reasons.Keys, r => r.Contains("in the room data (map door", StringComparison.Ordinal));
     }

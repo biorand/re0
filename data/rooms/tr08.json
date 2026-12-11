@@ -29,8 +29,19 @@
         "minY": -25,
         "maxY": 230,
         "hasStairs": true,
-        "walkableCount": 155,
-        "walkable": "AAAAAAAAAAAAAAAAAAAAAP//AD4HAABgAAAAAAyA/weAAfD/AXAQ/n8A/v//P8D/+P8HAADzDwAAIPgBAAAEAAAAgAAAAPAPAAAAAAAAAAAAAAAAAAAAAA==",
+        "reachable": true,
+        "walkableCount": 156,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAP//AD4HAABgAAAAAAyA/weAAfD/AXAQ/n8A/v//P8D/+P8HAADzDwAAIPgBAAAEAAAAwAAAAPAPAAAAAAAAAAAAAAAAAAAAAA==",
+        "joins": [
+          {
+            "level": 1,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAD4HAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+          },
+          {
+            "level": 2,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAD4GAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+          }
+        ],
         "wallSegments": [
           [515, 285, 445, 260],
           [350, 0, 350, 150],
@@ -76,8 +87,19 @@
         "minY": 100,
         "maxY": 100,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 44,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAP7/ADzH/x8AAADAAwAAAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "joins": [
+          {
+            "level": 0,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAADwHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+          },
+          {
+            "level": 2,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAADwGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+          }
+        ],
         "wallSegments": [
           [515, 285, 445, 260],
           [350, 0, 350, 150],
@@ -118,8 +140,19 @@
         "minY": 165,
         "maxY": 165,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 8,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAALwHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "joins": [
+          {
+            "level": 0,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAADwHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+          },
+          {
+            "level": 1,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAADwHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+          }
+        ],
         "wallSegments": [
           [515, 285, 445, 260],
           [350, 0, 350, 150],

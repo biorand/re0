@@ -53,12 +53,19 @@ public static class PickupPlanner
                 ? l
                 : grid.NearestLevel(item.Y);
             var xz = new Vector2(item.X, item.Z);
-            var cells = grid.WalkableCells(level).Select(c => (Cell: c, Distance: Vector2.Distance(grid.CenterOf(c), xz))).ToList();
+            // Stand where a walk from a door entry gets to: cells under a counter or walled in
+            // behind furniture are walkable on the grid but no use.
+            var reachable = PathPlanner.ReachableFromEntries(room, grid);
+            var standable = grid.WalkableCells(level).ToList();
+            bool walked = standable.Any(c => reachable.Contains(new LevelCell(level, c)));
+            if (walked)
+                standable.RemoveAll(c => !reachable.Contains(new LevelCell(level, c)));
+            var cells = standable.Select(c => (Cell: c, Distance: Vector2.Distance(grid.CenterOf(c), xz))).ToList();
             if (cells.Count == 0)
                 return Failed(room, locationId, $"no walkable cell on floor level {level}");
             float nearest = cells.Min(c => c.Distance);
             if (nearest > MaxGap)
-                return Failed(room, locationId, $"the item is {nearest:0} units from the nearest walkable cell") with { Item = item, Level = level, Gap = nearest };
+                return Failed(room, locationId, $"the item is {nearest:0} units from the nearest {(walked ? "cell a walk from the door entries reaches" : "walkable cell")}") with { Item = item, Level = level, Gap = nearest };
             float limit = Math.Max(NearDistance, nearest + grid.CellSize * 0.75f);
             var goals = cells.Where(c => c.Distance <= limit).Select(c => c.Cell).ToHashSet();
             var avoid = DoorPlanner.FindWalkInCells(room, s_noDoor, grid, level);
@@ -100,7 +107,7 @@ public static class PickupPlanner
         int entryLevel = grid.NearestLevel(entry.Position.Y);
         return entryLevel == plan.Level
             ? $"no walkable path from entry {entry.Index} to the item"
-            : $"the item is on floor level {plan.Level} (y {grid.LevelY(plan.Level):0}) and no walk-grid cells join it to entry {entry.Index} on level {entryLevel} (stairs not in the grid)";
+            : $"the item's stand cells are on floor level {plan.Level} (y {grid.LevelY(plan.Level):0}) and no stairs or ramp in the walk grid join it to entry {entry.Index} on level {entryLevel}";
     }
 
     private static PickupPlan Failed(RoomMap room, int locationId, string problem) =>

@@ -26,8 +26,10 @@
         "minY": -375,
         "maxY": -125,
         "hasStairs": true,
+        "reachable": true,
         "walkableCount": 39,
         "walkable": "AAAAAAAAAAAAADAAAP8PAOAAAAwAwAAADADAAAAMAMAAAAwAwAAADADAAAAMAAAAAAA=",
+        "joins": [{"level": 1, "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAADADAAAAMAMAAAAwAwAAADADAAAAAAAAAAAA="}],
         "wallSegments": [
           [45, -5, 45, 115],
           [45, -5, 140, -5],
@@ -45,8 +47,13 @@
         "minY": -130,
         "maxY": 0,
         "hasStairs": true,
+        "reachable": true,
         "walkableCount": 34,
         "walkable": "AAAAAAAAAAAAAAAAAPgPAOAAAAwAwAAADADAAAAMAMAAAAwAwAAADADAAAAMAAAAAAA=",
+        "joins": [
+          {"level": 0, "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAAwAwAAADADAAAAMAMAAAAwAwAAADAAAAAAAAAAAAAA="},
+          {"level": 2, "cells": "AAAAAAAAAAAAAAAAAPgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}
+        ],
         "wallSegments": [
           [45, -5, 45, 115],
           [45, -5, 140, -5],
@@ -64,8 +71,10 @@
         "minY": 0,
         "maxY": 0,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 10,
         "walkable": "AAAAAAAAAAAAADAAAP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "joins": [{"level": 1, "cells": "AAAAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}],
         "wallSegments": [
           [45, -5, 45, 115],
           [45, -5, 140, -5],

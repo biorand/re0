@@ -78,16 +78,104 @@ public sealed class PickupPlannerTests
         Assert.Equal("location sh08/77 is not in the room data", plan.Problem);
     }
 
+    /// <summary>
+    /// Items on tables and counters (y 75 to 100 surfaces no stairs or ramp reach) are taken from the
+    /// floor beside them: the stand cells are on a level a walk from the door entries reaches. sh1a/2
+    /// is past a corridor jog the grid joins with a bridge cell.
+    /// </summary>
+    [Theory]
+    [InlineData("sh01", 5)]
+    [InlineData("sh10", 3)]
+    [InlineData("sh0d", 2)]
+    [InlineData("sh02", 0)]
+    [InlineData("sh1a", 2)]
+    public void TableTopItem_IsTakenFromTheFloorAWalkReaches(string roomId, int locationId)
+    {
+        var room = Catalog.Get(roomId)!;
+        var grid = new WalkGrid(room.Floor);
+        var plan = PickupPlanner.Plan(room, locationId, grid);
+
+        Assert.True(plan.IsPlayable, plan.Problem);
+        Assert.True(grid.IsReachable(plan.Level));
+        foreach (var entry in room.Entries.Where(e => e.IsUsable))
+        {
+            Assert.Null(PickupPlanner.CheckReachable(plan, grid, entry));
+            int level = grid.NearestLevel(entry.Position.Y);
+            var start = grid.NearestWalkable(level, new Vector2(entry.Position.X, entry.Position.Z), DoorPlanner.EntrySnapDistance)!.Value;
+            var path = PathPlanner.FindPathAcrossLevels(grid, level, start, plan.Level, plan.Goals, plan.Avoid);
+            Assert.NotNull(path);
+            Assert.Contains(path![^1].Cell, plan.Goals);
+        }
+    }
+
+    /// <summary>sh01's table tops (levels 1 to 3) have no stairs: no walk from the floor gets onto them.</summary>
     [Fact]
-    public void RaisedFloorWithoutStairs_IsUnreachableFromTheEntry()
+    public void TableTop_HasNoPathFromTheFloor()
     {
         var room = Catalog.Get("sh01")!;
         var grid = new WalkGrid(room.Floor);
-        var plan = PickupPlanner.Plan(room, 5, grid);
+        var entry = room.GetEntry(0)!;
+        var start = grid.NearestWalkable(0, new Vector2(entry.Position.X, entry.Position.Z), DoorPlanner.EntrySnapDistance)!.Value;
+
+        Assert.True(grid.IsReachable(0));
+        for (int level = 1; level < grid.LevelCount; level++)
+        {
+            Assert.False(grid.IsReachable(level));
+            Assert.Null(PathPlanner.FindPathAcrossLevels(grid, 0, start, level, grid.WalkableCells(level).ToHashSet()));
+        }
+        Assert.Equal(0, grid.NearestLevel(88));
+    }
+
+    /// <summary>pl18's stairs join the floor (level 0) to the landing at y 200 (level 1); the y 760 level is not reached.</summary>
+    [Fact]
+    public void Stairs_JoinTheirLevels()
+    {
+        var room = Catalog.Get("pl18")!;
+        var grid = new WalkGrid(room.Floor);
+        var entry = room.GetEntry(0)!;
+        var start = grid.NearestWalkable(0, new Vector2(entry.Position.X, entry.Position.Z), DoorPlanner.EntrySnapDistance)!.Value;
+
+        var up = PathPlanner.FindPathAcrossLevels(grid, 0, start, 1, grid.WalkableCells(1).ToHashSet());
+        Assert.NotNull(up);
+        Assert.Contains(up!, c => c.Level == 0);
+        Assert.Null(PathPlanner.FindPathAcrossLevels(grid, 0, start, 2, grid.WalkableCells(2).ToHashSet()));
+        Assert.False(grid.IsReachable(2));
+    }
+
+    [Fact]
+    public void PathAcrossLevels_WithJoins_ChangesLevelOnlyAtJoinCells()
+    {
+        // The same ramp and level 1, with level ranges that overlap everywhere: only the join cells
+        // (x 5 on level 0, x 5 on level 1) change level.
+        var floor = TwoLevels(level1MinY: 0, level1MaxY: 100);
+        floor.Levels[0].Joins = [new RoomFloorJoin { Level = 1, Cells = Bits(10, 5) }];
+        floor.Levels[1].Joins = [new RoomFloorJoin { Level = 0, Cells = Bits(10, 5) }];
+        var grid = new WalkGrid(floor);
+
+        var path = PathPlanner.FindPathAcrossLevels(grid, 0, new Cell(0, 0), 1, new HashSet<Cell> { new(9, 0) });
+        Assert.NotNull(path);
+        Assert.Contains(new LevelCell(1, new Cell(5, 0)), path!);
+        Assert.Null(PathPlanner.FindPathAcrossLevels(grid, 0, new Cell(0, 0), 1, new HashSet<Cell> { new(9, 0) }, new HashSet<Cell> { new(5, 0) }));
+
+        // No joins: a level over the floor is not reached, whatever its height range.
+        floor.Levels[0].Joins = [];
+        floor.Levels[1].Joins = [];
+        Assert.Null(PathPlanner.FindPathAcrossLevels(new WalkGrid(floor), 0, new Cell(0, 0), 1, new HashSet<Cell> { new(9, 0) }));
+    }
+
+    [Fact]
+    public void UseItem_SterilizingAgent_HasItsZoneInCh06()
+    {
+        var room = Catalog.Get("ch06")!;
+        var grid = new WalkGrid(room.Floor);
+        var plan = UseItemPlanner.Plan(room, 96, grid);
 
         Assert.True(plan.IsPlayable, plan.Problem);
-        Assert.Equal(1, plan.Level);
-        Assert.Contains("floor level 1", PickupPlanner.CheckReachable(plan, grid, room.GetEntry(0)));
+        Assert.Equal(2, plan.Zone!.Index);
+        Assert.Equal(4, plan.Trigger!.Trigger);
+        Assert.Equal([221], plan.Trigger.FlagsSet);
+        Assert.All(room.Entries.Where(e => e.IsUsable), e => Assert.Null(UseItemPlanner.CheckReachable(plan, grid, e)));
+        Assert.Equal("no zone of ch06 has a use-item trigger for item 97", UseItemPlanner.Plan(room, 97, grid).Problem);
     }
 
     [Fact]

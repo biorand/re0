@@ -54,9 +54,8 @@ public static class PathPlanner
     }
 
     /// <summary>
-    /// A path that may change floor level where a cell is walkable on both levels and the levels'
-    /// height ranges join (stairs and ramps overlap the two floors they join). It ends on a goal cell
-    /// of <paramref name="goalLevel"/>.
+    /// A path that may change floor level where stairs or a ramp join two levels
+    /// (<see cref="WalkGrid.LevelSteps"/>). It ends on a goal cell of <paramref name="goalLevel"/>.
     /// </summary>
     public static IReadOnlyList<LevelCell>? FindPathAcrossLevels(WalkGrid grid, int startLevel, Cell start, int goalLevel, IReadOnlySet<Cell> goals, IReadOnlySet<Cell>? avoid = null)
     {
@@ -105,11 +104,66 @@ public static class PathPlanner
             }
             for (int other = 0; other < grid.LevelCount; other++)
             {
-                if (other != level && grid.LevelsJoin(level, other) && Passable(other, c))
-                    Visit(new LevelCell(other, c), 1);
+                foreach (var step in grid.LevelSteps(level, c, other))
+                {
+                    if (Passable(other, step))
+                        Visit(new LevelCell(other, step), step == c ? 1 : step.X != c.X && step.Z != c.Z ? MathF.Sqrt(2) : 1);
+                }
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// Every cell a walk from <paramref name="starts"/> reaches, with the moves of
+    /// <see cref="FindPathAcrossLevels"/>.
+    /// </summary>
+    public static HashSet<LevelCell> ReachableCells(WalkGrid grid, IEnumerable<LevelCell> starts)
+    {
+        var result = new HashSet<LevelCell>();
+        var queue = new Queue<LevelCell>();
+        foreach (var s in starts)
+        {
+            if (grid.IsWalkable(s.Level, s.Cell) && result.Add(s))
+                queue.Enqueue(s);
+        }
+        while (queue.TryDequeue(out var current))
+        {
+            int level = current.Level;
+            var c = current.Cell;
+            foreach (var (dx, dz, _) in s_moves)
+            {
+                var next = new Cell(c.X + dx, c.Z + dz);
+                if (!grid.IsWalkable(level, next))
+                    continue;
+                if (dx != 0 && dz != 0 && (!grid.IsWalkable(level, new Cell(c.X + dx, c.Z)) || !grid.IsWalkable(level, new Cell(c.X, c.Z + dz))))
+                    continue;
+                if (result.Add(new LevelCell(level, next)))
+                    queue.Enqueue(new LevelCell(level, next));
+            }
+            for (int other = 0; other < grid.LevelCount; other++)
+            {
+                foreach (var step in grid.LevelSteps(level, c, other))
+                {
+                    if (result.Add(new LevelCell(other, step)))
+                        queue.Enqueue(new LevelCell(other, step));
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Cells a walk from the room's usable door entries reaches.</summary>
+    public static HashSet<LevelCell> ReachableFromEntries(RoomMap room, WalkGrid grid)
+    {
+        var starts = new List<LevelCell>();
+        foreach (var entry in room.Entries.Where(e => e.IsUsable))
+        {
+            int level = entry.FloorLevel is int l && grid.IsReachable(l) ? l : grid.NearestLevel(entry.Position.Y);
+            if (level >= 0 && grid.NearestWalkable(level, new Vector2(entry.Position.X, entry.Position.Z), DoorPlanner.EntrySnapDistance) is Cell c)
+                starts.Add(new LevelCell(level, c));
+        }
+        return ReachableCells(grid, starts);
     }
 
     /// <summary>Waypoints of a path across levels: each run on one level smoothed on that level.</summary>

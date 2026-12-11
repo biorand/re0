@@ -33,6 +33,12 @@ public sealed class RoomDataGenerator
     public const float PlaceholderHeight = 5000f;
     public const float PickupFloorReach = 150f;
 
+    /// <summary>
+    /// The farthest a reachable stand cell may be from an item for the item to snap to it. Items on
+    /// tables lie up to 92 units from the floor beside them (tr05/5).
+    /// </summary>
+    public const float StandCellReach = 100f;
+
     private static readonly string[] GameplayPrefixes = ["tr", "sh", "dm", "ch", "bt", "pl"];
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -128,6 +134,7 @@ public sealed class RoomDataGenerator
                 MtRoomCollision.PrimaryWallMask,
                 MtRoomCollision.DefaultFloorMask,
                 MtRoomCollision.DefaultLevelHeightTolerance);
+            walkGrid = FloorLevelLinks.BridgeDiagonalPinches(collision, walkGrid);
             walkGrids[sceneCode] = walkGrid;
 
             var mloc = MapLocateFile.FromArc(mapLocArc, sceneCode);
@@ -284,9 +291,19 @@ public sealed class RoomDataGenerator
             notes.Add($"variant has {scene.Entries.Count} entries vs base {baseCode} ({baseScene.Entries.Count})");
         }
 
-        var floor = BuildFloorData(collision, walkGrid);
-        var walls = BuildWalls(collision);
         var entries = BuildEntries(scene, walkGrid);
+        var joins = FloorLevelLinks.ComputeJoins(walkGrid);
+        var reachable = FloorLevelLinks.ComputeReachable(
+            walkGrid,
+            joins,
+            entries
+                .Where(e => e.HasPrimary && !e.DemoOnly && e.FloorLevel.HasValue && e.SnappedCell is { Length: 2 })
+                .Select(e => (e.FloorLevel!.Value, e.SnappedCell![0], e.SnappedCell[1])));
+        // Items and save points are taken from where the player can stand, so a table top or a
+        // counter no stairs reach is not their floor.
+        var standGrid = FloorLevelLinks.OnlyReachable(walkGrid, reachable);
+        var floor = BuildFloorData(collision, walkGrid, joins, reachable.Select(cells => cells.Any(c => c)).ToArray());
+        var walls = BuildWalls(collision);
         var cameras = BuildCameras(sceneCode, scene, mloc, errors);
 
         var zones = BuildJoinedZones(joined.EventZones, notes);
@@ -298,9 +315,9 @@ public sealed class RoomDataGenerator
         CollectTriggerNotes(joined, notes);
 
         var doors = BuildDoors(scriptStem, joined, mapRoomsForBase, notes, errors);
-        var (pickups, enemies) = BuildArrangeData(scriptStem, baseRoomId, loctbl, walkGrid, mapRoomsForBase, notes);
+        var (pickups, enemies) = BuildArrangeData(scriptStem, baseRoomId, loctbl, standGrid, walkGrid, mapRoomsForBase, notes);
         var scriptPickups = BuildScriptPickups(scriptStem, joined, mapRoomsForBase);
-        var save = BuildSaveData(joined, walkGrid);
+        var save = BuildSaveData(joined, standGrid, walkGrid);
 
         return new RoomDataDocument
         {
@@ -337,7 +354,7 @@ public sealed class RoomDataGenerator
         };
     }
 
-    private static RoomFloorData BuildFloorData(MtRoomCollision collision, WalkGrid walkGrid)
+    private static RoomFloorData BuildFloorData(MtRoomCollision collision, WalkGrid walkGrid, bool[][][] joins, bool[] reachable)
     {
         var exportedLevels = collision.GetFloorLevels();
         var levels = new List<RoomFloorLevel>(walkGrid.Levels.Count);
@@ -362,8 +379,14 @@ public sealed class RoomDataGenerator
                 MinY = RoomDataJson.RoundCoord(meta.MinY),
                 MaxY = RoomDataJson.RoundCoord(meta.MaxY),
                 HasStairs = meta.HasStairs,
+                Reachable = reachable[i],
                 WalkableCount = gridLevel.WalkableCellCount,
                 Walkable = gridLevel.WalkableBase64,
+                Joins = joins[i]
+                    .Select((cells, other) => (cells, other))
+                    .Where(j => j.cells.Any(c => c))
+                    .Select(j => new RoomLevelJoin { Level = j.other, Cells = FloorLevelLinks.ToBase64(j.cells) })
+                    .ToList(),
                 WallSegments = wallSegments,
             });
         }
@@ -756,6 +779,7 @@ public sealed class RoomDataGenerator
         string scriptStem,
         int baseRoomId,
         ArrangeFile loctbl,
+        WalkGrid standGrid,
         WalkGrid walkGrid,
         MapRoom[] mapRoomsForBase,
         List<string> notes)
@@ -786,7 +810,7 @@ public sealed class RoomDataGenerator
                 }
 
                 var snap = !placeholder
-                    ? WalkGridSnap.SnapPoint(walkGrid, entry.Position, preferFloorAtOrBelow: true)
+                    ? SnapToStandCell(standGrid, walkGrid, entry.Position)
                     : default;
                 var onFloor = !placeholder &&
                     snap.HasWalkableFloor &&
@@ -882,7 +906,20 @@ public sealed class RoomDataGenerator
         return result;
     }
 
-    private static RoomSaveData? BuildSaveData(RoomTriggerJoinResult joined, WalkGrid walkGrid)
+    /// <summary>
+    /// The stand cell for a point the player takes or uses from the floor: the nearest cell a walk from
+    /// a door entry reaches, or, when none is within <see cref="StandCellReach"/>, the nearest cell of
+    /// the whole grid (the room data then shows where the item lies, and the bot says no walk gets there).
+    /// </summary>
+    private static WalkGridSnapResult SnapToStandCell(WalkGrid standGrid, WalkGrid walkGrid, Vector3 pos)
+    {
+        var snap = WalkGridSnap.SnapPoint(standGrid, pos, preferFloorAtOrBelow: true);
+        return snap.HasWalkableFloor && snap.SnapDistance <= StandCellReach
+            ? snap
+            : WalkGridSnap.SnapPoint(walkGrid, pos, preferFloorAtOrBelow: true);
+    }
+
+    private static RoomSaveData? BuildSaveData(RoomTriggerJoinResult joined, WalkGrid standGrid, WalkGrid walkGrid)
     {
         if (joined.SavePoints.Count == 0)
             return null;
@@ -891,7 +928,7 @@ public sealed class RoomDataGenerator
         var a = saveTrig.Analysis;
         var pos = saveTrig.Zone != null && !saveTrig.Zone.IsEmpty ? saveTrig.Zone.Center : (Vector3?)null;
         var snap = pos.HasValue
-            ? WalkGridSnap.SnapPoint(walkGrid, pos.Value, preferFloorAtOrBelow: true)
+            ? SnapToStandCell(standGrid, walkGrid, pos.Value)
             : default;
 
         return new RoomSaveData
