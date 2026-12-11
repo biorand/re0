@@ -76,7 +76,7 @@ public static class ItemBoxRooms
         new("ch05", new Vector3(640, 0, 130), false),
         new("ch0d", new Vector3(220, 0, 305), false),
         new("ch0f", new Vector3(190, 0, 100), false),
-        new("dm03", new Vector3(340, 0, 100), true),
+        new("dm03", new Vector3(140, 0, 210), true),
         new("dm05", new Vector3(220, 0, 50), false),
         new("pl01", new Vector3(440, 475, 165), true),
         new("pl07", new Vector3(480, 0, 360), false),
@@ -152,7 +152,8 @@ public static class ItemBoxRooms
     {
         var zones = collisions.Max(x => x.Zones.Count);
         var triggers = script.Triggers
-            .Where(x => EventScriptConditionType.UsesEventZone(x.ConditionType) && x.Param1 != uint.MaxValue)
+            // uint.MaxValue is "anywhere"; no room has anywhere near int.MaxValue zones.
+            .Where(x => EventScriptConditionType.UsesEventZone(x.ConditionType) && x.Param1 < int.MaxValue)
             .Select(x => (int)x.Param1 + 1)
             .DefaultIfEmpty(0)
             .Max();

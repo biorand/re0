@@ -25,6 +25,19 @@ public sealed class ItemBoxModelTests
         Assert.Equal(@"motion\ia\ia7f\ia7f", ItemBoxModel.MotionPath);
     }
 
+    [Fact]
+    public void ObstacleSubType_MatchesTheLoadersCollisionEntry()
+    {
+        // The loader adds the box's collision under its own copy of the subtype; if the two differ, the box
+        // has no collision and nothing else fails.
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "biorand-re0.slnx")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var source = File.ReadAllText(Path.Combine(dir.FullName, "src", "loader", "src", "itembox.cpp"));
+        Assert.Contains($"constexpr int kBoxObstacleSubType = 0x{ItemBoxModel.ObstacleSubType:X2};", source);
+    }
+
     private static byte[] MakeMotionList(ushort version, params uint[] offsets)
     {
         var data = new byte[0x10 + offsets.Length * 4 + 0x40];
@@ -230,7 +243,9 @@ internal static class Re1hdGameData
             var path = Environment.GetEnvironmentVariable("RE1HD_GAME_DIR");
             if (string.IsNullOrEmpty(path))
                 return null;
-            return File.Exists(ModBuilder.GetNativePath(path, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))) ? path : null;
+            // Set but wrong runs the tests, which then fail on the missing files: a typo must not look
+            // like a pass.
+            return path;
         }
     }
 

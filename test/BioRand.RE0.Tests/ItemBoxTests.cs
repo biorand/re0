@@ -65,6 +65,17 @@ public class ItemBoxTests
     }
 
     [Fact]
+    public void ConfigurationDefinition_WithoutBox_OffersOnlyNoneAndTypewriter()
+    {
+        // The cloud agent (biorand/re0#132): Box seeds carry files built from RE1HD's, so it doesn't offer Box.
+        var definition = new Re0Randomizer { OfferBox = false }.ConfigurationDefinition;
+        var group = Assert.Single(Assert.Single(definition.Pages, p => p.Label == "General").Groups, g => g.Label == "Item Box");
+        var mode = group.Items[0];
+        Assert.Equal([nameof(ItemBoxMode.None), nameof(ItemBoxMode.Typewriter)], mode.Options);
+        Assert.DoesNotContain("Box:", group.Warning);
+    }
+
+    [Fact]
     public void SeedIni_HasLoaderNames()
     {
         var ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = false }.ToSeedIni();

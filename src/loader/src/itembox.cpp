@@ -111,6 +111,9 @@ namespace
     constexpr Site kTypewriterPhase = {"typewriter: save phase", 0x57AE36, 5, {0xE8, 0xC5, 0x5F, 0x09, 0x00}};
     // Box: the typewriter opcode is about to show its prompt (mov dword [edi+0x10],1.0f).
     constexpr Site kBoxExamine = {"box: typewriter prompt", 0x57AC6E, 7, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x80, 0x3F}};
+    // The typewriter's Yes path reads the save point: push ebx; mov bl,[esp+0xF]. Only patched by the Box
+    // mode fallback (InstallBoxSavePointFallback); re0box doesn't touch it.
+    constexpr Site kYesSavePoint = {"box: Yes save point", 0x57AE02, 5, {0x53, 0x8A, 0x5C, 0x24, 0x0F}};
     // Box: the obstacle collision table of the obstacle setup at 0x4E6CB0, used when the record's
     // flags (+0x67A0) have no bit of 0xF set: cmp dword [0xD88EB8],-1 and mov edi,0xD88EB8. Both are
     // pointed at a copy of the table with an entry for the box.
@@ -956,27 +959,33 @@ namespace
     }
 
     // Box mode without the item box hooks (re0box loaded, game code differs, or an install failure): the
-    // boxes' room scripts still run `save_point (id | 0x80)`, and the game would keep 0x81-0x8D as the
-    // save's location. If the prompt site is vanilla, patch only that: clear the flag, so examining a box
-    // is the room's typewriter with its own save point. Returns whether it was installed.
+    // boxes' room scripts still run `save_point (id | 0x80)`, and the game would store 0x81-0x8D as the
+    // save's location. Mask the flag where the Yes path reads the save point (0x57AE02). The prompt site
+    // doesn't do: save_point re-reads its operand into [esp+0xB] every frame and skips the prompt site on
+    // the later frames, so Yes would still read the flagged byte. Examining a box is then the room's
+    // typewriter with its own save point. Returns whether the patch is in.
     bool InstallBoxSavePointFallback()
     {
+        static bool installed = false;
+        if (installed)
+            return true;
         if (s_mode != Mode::Box ||
-            std::memcmp(reinterpret_cast<const void*>(kBoxExamine.address), kBoxExamine.expect, kBoxExamine.length) != 0)
+            std::memcmp(reinterpret_cast<const void*>(kYesSavePoint.address), kYesSavePoint.expect, kYesSavePoint.length) != 0)
             return false;
         auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
         if (code == nullptr)
             return false;
         Emitter e(code, 64, reinterpret_cast<uintptr_t>(code));
-        const uint8_t clear[] = {0x80, 0x64, 0x24, 0x0B, 0x7F}; // and byte [esp+0xB], 0x7F
-        e.Bytes(clear, sizeof(clear));
-        e.Bytes(kBoxExamine.expect, kBoxExamine.length);       // mov dword [edi+0x10], 1.0
-        e.Jmp(kBoxExamine.address + kBoxExamine.length);
+        e.Bytes(kYesSavePoint.expect, kYesSavePoint.length); // push ebx; mov bl, [esp+0xF]
+        const uint8_t mask[] = {0x80, 0xE3, 0x7F};            // and bl, 0x7F
+        e.Bytes(mask, sizeof(mask));
+        e.Jmp(kYesSavePoint.address + kYesSavePoint.length);
         if (e.Overflowed())
             return false;
         FlushInstructionCache(GetCurrentProcess(), code, e.Size());
-        Patch p = Branch(kBoxExamine, reinterpret_cast<uintptr_t>(code), false);
-        return biorand::WriteMemory(reinterpret_cast<void*>(kBoxExamine.address), p.bytes, kBoxExamine.length);
+        Patch p = Branch(kYesSavePoint, reinterpret_cast<uintptr_t>(code), false);
+        installed = biorand::WriteMemory(reinterpret_cast<void*>(kYesSavePoint.address), p.bytes, kYesSavePoint.length);
+        return installed;
     }
 
     // re0box hooks the same code. If it runs, leave everything to it.

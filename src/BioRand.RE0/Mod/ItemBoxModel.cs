@@ -75,9 +75,10 @@ public static class ItemBoxModel
 
     /// <summary>
     /// The box's motion list from RE1HD's <c>motion\ido\ido012</c>. It is an LMT of RE0's version (0x43)
-    /// with two motions: 0 closes the lid (62 frames, from open), 1 opens it (65 frames, from closed). The
-    /// two entries of the offset table are swapped so that motion 0, whose first frame a new obstacle
-    /// shows, is the one that starts closed (<see cref="OpenMotion"/>, <see cref="CloseMotion"/>).
+    /// with two motions. In RE1HD's file, motion 0 closes the lid (62 frames, from open) and motion 1 opens
+    /// it (65 frames, from closed). The two entries of the offset table are swapped, so in the result
+    /// motion 0 opens the lid (<see cref="OpenMotion"/>) and motion 1 closes it (<see cref="CloseMotion"/>):
+    /// a new obstacle shows the first frame of motion 0, the closed lid.
     /// </summary>
     /// <remarks>
     /// <code>

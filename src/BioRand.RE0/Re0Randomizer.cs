@@ -44,8 +44,15 @@ public sealed class Re0Randomizer
     /// </summary>
     public Map Map => _map ??= Map.LoadEmbedded();
 
+    /// <summary>
+    /// Whether the configuration offers the <see cref="ItemBoxMode.Box"/> item box. Its seeds carry a
+    /// model and textures built from Resident Evil HD Remaster's files, so only a generator run by the
+    /// player, on their own copy of that game, offers it: the cloud agent sets this to false.
+    /// </summary>
+    public bool OfferBox { get; init; } = true;
+
     public RandomizerConfigurationDefinition ConfigurationDefinition =>
-        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map);
+        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map, OfferBox);
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
