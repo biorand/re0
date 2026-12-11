@@ -52,8 +52,8 @@ public static class BotSnapshotExtensions
 
     // An unskippable event can stop on a message page until a press. Jan 28 2025, ch04/2:
     // MessagePhase is 0 while the text types, 2 or 4 while the page waits, and 7 when no page waits (fades and normal play).
-    // A yes/no prompt reads RequestChoice 0 with ChoiceCount 2; ChoiceCount keeps that value after the prompt closes,
-    // while RequestChoice goes back to 1, so only RequestChoice 0 marks a live choice.
+    // A waiting yes/no prompt reads RequestChoice 0 with ChoiceCount 2. ChoiceCount keeps 2 after the prompt closes,
+    // and a later plain page waits with RequestChoice 1, so a page is a choice only with RequestChoice 0.
     public static bool IsMessageWaitingForPress(this in BotSnapshot snapshot) =>
         snapshot.Ui.MessagePhase is 2 or 4 && (snapshot.Ui.RequestChoice != 0 || snapshot.Ui.ChoiceCount == 0);
 
