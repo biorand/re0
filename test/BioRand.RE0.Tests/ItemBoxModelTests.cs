@@ -1,0 +1,168 @@
+using System.Buffers.Binary;
+using System.Text;
+using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.Mt.Arc;
+
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
+
+public sealed class ItemBoxModelTests
+{
+    [Fact]
+    public void MaterialNameHash_IsJamCrcOfTheName()
+    {
+        // na02.mod names its material sm_oldtree; na02.mrl stores 0xD8218DEB.
+        Assert.Equal(0xD8218DEBu, ItemBoxModel.GetMaterialNameHash("sm_oldtree"));
+        // RE1HD ido012: S001_AlbedoAlpha__3 -> 0x8C968010.
+        Assert.Equal(0x8C968010u, ItemBoxModel.GetMaterialNameHash("S001_AlbedoAlpha__3"));
+    }
+
+    [Fact]
+    public void Paths_UseTheLastStaticObstacleId()
+    {
+        Assert.Equal(0x1F, ItemBoxModel.ObstacleSubType);
+        Assert.Equal(@"arc\game\na\na1f\na1f.arc", ItemBoxModel.ArcPath);
+        Assert.Equal(@"model\na\na1f\na1f", ItemBoxModel.ModelPath);
+    }
+
+    [Fact]
+    public void BuildMaterial_OneTemplateMaterialPerName_AlignedListsAndBoxTextures()
+    {
+        var template = MakeMaterialFile(
+            [@"model\na\na02\na02_00_NM", @"model\na\na02\na02_00_BM", @"model\textures\BH_boing_fs_BM", @"model\na\na02\na02_00_MM"],
+            [0xD8218DEB], listData: Enumerable.Range(0, 0x34).Select(x => (byte)x).ToArray());
+        var names = MakeMaterialFile([@"model\ido\ido012\ido012_00_BM"], [0x8C968010, 0x32F0EE00, 0x11FD7F19, 0x19733453], listData: new byte[12]);
+
+        var result = ItemBoxModel.BuildMaterial(template, names, @"model\ido\ido012\ido012");
+
+        Assert.Equal([0x8C968010u, 0x32F0EE00u, 0x11FD7F19u, 0x19733453u], ItemBoxModel.GetMaterialNameHashes(result));
+        Assert.Equal(
+            [@"model\ido\ido012\ido012_00_NM", @"model\ido\ido012\ido012_00_BM", @"model\textures\BH_boing_fs_BM", @"model\ido\ido012\ido012_00_MM"],
+            ItemBoxModel.GetTexturePaths(result));
+
+        var materialOffset = BinaryPrimitives.ReadInt32LittleEndian(result.AsSpan(0x18));
+        var templateList = BinaryPrimitives.ReadInt32LittleEndian(template.AsSpan(materialOffset + 0x34));
+        var listSize = BinaryPrimitives.ReadInt32LittleEndian(template.AsSpan(materialOffset + 0x08));
+        var previous = 0;
+        for (var m = 0; m < 4; m++)
+        {
+            var record = result.AsSpan(materialOffset + m * 0x3C, 0x3C);
+            var list = BinaryPrimitives.ReadInt32LittleEndian(record[0x34..]);
+            Assert.Equal(0, list % 16);
+            Assert.True(list >= materialOffset + 4 * 0x3C && list >= previous + listSize, $"material {m} list at 0x{list:X}");
+            previous = list;
+            // Same record as the template apart from the name and the list offset.
+            var expected = template.AsSpan(materialOffset, 0x3C).ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(expected.AsSpan(0x04), BinaryPrimitives.ReadUInt32LittleEndian(record[0x04..]));
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(0x34), list);
+            Assert.Equal(expected, record.ToArray());
+            Assert.Equal(template.AsSpan(templateList, listSize).ToArray(), result.AsSpan(list, listSize).ToArray());
+        }
+        // The header apart from the material count is the template's.
+        Assert.Equal(4, BinaryPrimitives.ReadInt32LittleEndian(result.AsSpan(0x08)));
+        Assert.Equal(template.AsSpan(0x0C, 0x10).ToArray(), result.AsSpan(0x0C, 0x10).ToArray());
+    }
+
+    [Fact]
+    public void BuildMaterial_RejectsOtherFiles()
+    {
+        var names = MakeMaterialFile([@"a_00_BM"], [1], new byte[12]);
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(new byte[0x40], names, "b"));
+    }
+
+    [Re1hdFact]
+    public void BuildArc_FromBothGames_HasTheModelItsMaterialsAndTextures()
+    {
+        var data = ItemBoxModel.BuildArc(GameData.RequiredDirectory, Re1hdGameData.RequiredDirectory);
+        var arc = new ArcFile(data);
+
+        var model = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.ModelType)).ToArray();
+        var material = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.MaterialType)).ToArray();
+
+        // Every material the model names has a material, by JAMCRC of the name.
+        var names = GetModelMaterialNames(model);
+        Assert.Equal(4, names.Count);
+        Assert.Equal(names.Select(ItemBoxModel.GetMaterialNameHash), ItemBoxModel.GetMaterialNameHashes(material));
+
+        // The box's textures are in the archive; the shared one is RE0's own.
+        var textures = ItemBoxModel.GetTexturePaths(material);
+        Assert.Contains(@"model\textures\BH_boing_fs_BM", textures);
+        foreach (var texture in textures.Where(x => x.StartsWith(ItemBoxModel.Re1hdModel, StringComparison.Ordinal)))
+            Assert.True(arc.IndexOf(texture, ItemBoxModel.TextureType) >= 0, texture);
+        Assert.Equal(3, textures.Count(x => x.StartsWith(ItemBoxModel.Re1hdModel, StringComparison.Ordinal)));
+    }
+
+    /// <summary>Material names of a version 210 model: 128-byte names at the material offset (header +0x2C).</summary>
+    private static List<string> GetModelMaterialNames(byte[] model)
+    {
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(model.AsSpan(0x0A));
+        var offset = BinaryPrimitives.ReadInt32LittleEndian(model.AsSpan(0x2C));
+        var result = new List<string>();
+        for (var i = 0; i < count; i++)
+        {
+            var field = model.AsSpan(offset + i * 128, 128);
+            result.Add(Encoding.ASCII.GetString(field[..field.IndexOf((byte)0)]));
+        }
+        return result;
+    }
+
+    /// <summary>A minimal version 0x22 material file: textures, then material records, then one command list.</summary>
+    private static byte[] MakeMaterialFile(string[] textures, uint[] names, byte[] listData)
+    {
+        const int textureOffset = 0x1C;
+        var materialOffset = textureOffset + textures.Length * 0x4C;
+        var listOffset = (materialOffset + names.Length * 0x3C + 15) & ~15;
+        var data = new byte[listOffset + listData.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(data, 0x004C524D);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4), 0x22);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), names.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(0x0C), textures.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(0x10), 0x419A398D);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(0x14), textureOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(0x18), materialOffset);
+        for (var t = 0; t < textures.Length; t++)
+        {
+            var entry = data.AsSpan(textureOffset + t * 0x4C, 0x4C);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry, ItemBoxModel.TextureType);
+            entry[12..].Fill(0xCD);
+            Encoding.ASCII.GetBytes(textures[t] + "\0").CopyTo(entry[12..]);
+        }
+        for (var m = 0; m < names.Length; m++)
+        {
+            var record = data.AsSpan(materialOffset + m * 0x3C, 0x3C);
+            BinaryPrimitives.WriteUInt32LittleEndian(record, 0x5FB0EBE4);
+            BinaryPrimitives.WriteUInt32LittleEndian(record[4..], names[m]);
+            BinaryPrimitives.WriteInt32LittleEndian(record[8..], listData.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(record[0x18..], 0xA00DC000 | (uint)(listData.Length / 12));
+            BinaryPrimitives.WriteInt32LittleEndian(record[0x34..], listOffset);
+        }
+        listData.CopyTo(data, listOffset);
+        return data;
+    }
+}
+
+/// <summary>The Resident Evil HD Remaster install given by <c>RE1HD_GAME_DIR</c>.</summary>
+internal static class Re1hdGameData
+{
+    public static string? Directory
+    {
+        get
+        {
+            var path = Environment.GetEnvironmentVariable("RE1HD_GAME_DIR");
+            if (string.IsNullOrEmpty(path))
+                return null;
+            return File.Exists(ModBuilder.GetNativePath(path, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))) ? path : null;
+        }
+    }
+
+    public static string RequiredDirectory => Directory ?? throw new InvalidOperationException("RE1HD_GAME_DIR is not set.");
+}
+
+/// <summary>A test that reads both RE0 (<c>RE0_GAME_DIR</c>) and RE1HD (<c>RE1HD_GAME_DIR</c>) files; skipped without them.</summary>
+public sealed class Re1hdFactAttribute : FactAttribute
+{
+    public Re1hdFactAttribute()
+    {
+        if (GameData.Directory is null || Re1hdGameData.Directory is null)
+            Skip = "Set RE0_GAME_DIR and RE1HD_GAME_DIR (Resident Evil HD Remaster) to run this test.";
+    }
+}

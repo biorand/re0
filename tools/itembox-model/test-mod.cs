@@ -1,0 +1,63 @@
+#:project ../../src/BioRand.RE0/BioRand.RE0.csproj
+#:property PublishAot=false
+#:property Nullable=enable
+
+// Makes a test mod with the RE1HD item box model placed in one room (biorand/re0#132).
+//
+//   dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder>
+//       --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] --out <mod.zip>
+//
+// The zip holds nativePC/arc/game/na/na1f/na1f.arc (ItemBoxModel.BuildArc) and arrange\locfix00 in
+// nativePC/arc/arrange/loctbl.arc with one more uObstacle record (type 0x70, subtype 0x1F) for the
+// room. Positions are room-local, as in the arrange tables. Copy it to <RE0>\mods\biorand.zip with the
+// loader and start a new game. Both game folders are only read.
+
+using System.Globalization;
+using System.IO.Compression;
+using System.Numerics;
+using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.Mt.Arc;
+using IntelOrca.Biohazard.Mt.Arrange;
+
+string? Arg(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
+var re0 = Arg("--re0");
+var re1 = Arg("--re1hd");
+var room = Arg("--room");
+var pos = Arg("--pos");
+var output = Arg("--out");
+if (re0 is null || re1 is null || room is null || pos is null || output is null)
+{
+    Console.Error.WriteLine("Usage: dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder> --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] --out <mod.zip>");
+    return 1;
+}
+var p = pos.Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+var yaw = float.Parse(Arg("--yaw") ?? "0", CultureInfo.InvariantCulture);
+var param5 = byte.Parse(Arg("--param5") ?? "08", NumberStyles.HexNumber);
+
+var naArc = ItemBoxModel.BuildArc(re0, re1);
+
+var locPath = ModBuilder.GetNativePath(re0, LocTbl.ArcPath);
+var loc = new ArcFile(File.ReadAllBytes(locPath));
+var index = Enumerable.Range(0, loc.Count).First(i => loc[i].Path == @"arrange\locfix00");
+var locfix = new ArrangeFile(loc.GetFileData(index)).ToBuilder();
+var record = new ArrangeBuilderEntry
+{
+    EntityType = 0x70,
+    SubType = ItemBoxModel.ObstacleSubType,
+    Param5 = param5,
+    Position = new Vector3(p[0], p[1], p[2]),
+    Rotation = new Vector3(0, yaw, 0),
+};
+locfix.GetOrAddRoom(ushort.Parse(room, CultureInfo.InvariantCulture)).Entries.Add(record);
+var locBuilder = loc.ToBuilder();
+locBuilder.Replace(index, locfix.ToArrangeFile().Data.ToArray());
+
+File.Delete(output);
+using (var zip = ZipFile.Open(output, ZipArchiveMode.Create))
+{
+    void Add(string name, ReadOnlySpan<byte> data) { using var s = zip.CreateEntry(name).Open(); s.Write(data); }
+    Add($"{ModBuilder.NativeDirectory}/{ItemBoxModel.ArcPath.Replace('\\', '/')}", naArc);
+    Add($"{ModBuilder.NativeDirectory}/{LocTbl.ArcPath.Replace('\\', '/')}", locBuilder.ToArcFile().Data.Span);
+}
+Console.WriteLine($"Wrote {output}: {ItemBoxModel.ArcPath} and locfix00 room {room} + {Convert.ToHexString(record.Data)}");
+return 0;
