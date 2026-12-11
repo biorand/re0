@@ -97,6 +97,11 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
+The agent never makes Box item box seeds: they carry files built from Resident Evil HD Remaster's, so its
+configuration offers only None and Typewriter, it refuses Box with a message to the user, and it ignores
+`RE1HD_GAME_DIR`. Make Box seeds locally with `biorand-re0 generate` and `$env:RE1HD_GAME_DIR` set to your own
+RE1HD install.
+
 ## map
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
@@ -203,3 +208,16 @@ dotnet run --project src/biorand-re0 -- generate -s 27003 -i <game folder> -o ou
 
 `--test-only-remove-enemies <room>` (hidden, repeatable) takes every enemy record of a room out of the Normal
 table so a scripted walk is safe. It is for automated tests only and is not part of the seed configuration.
+
+## Item box model test mod (#132)
+
+```sh
+dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder> \
+    --room 4 --pos 200,0,120 --out out/box-test.zip
+```
+
+Makes a mod with the RE1HD item box model (`nativePC/arc/game/ia/ia7f/ia7f.arc`) and one more `locfix00` obstacle
+record that places it in a room (room id, room-local position, optional `--yaw` in radians). Put it in the game
+folder as `mods\biorand.zip` with the loader and start a new game (for example `boot-new-game.ps1 -Warp tr04:0`).
+`--param5` defaults to `00`: the box gets its collision from the game's obstacle table, which only a loader in
+`item_box=box` mode extends (`08` turns collision off). Both game folders are only read. Details: [Item Box Model](https://github.com/biorand/re0/wiki/Item-Box-Model).

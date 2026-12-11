@@ -34,6 +34,17 @@ public sealed class ModBuilder
 
     public List<MemoryPatch> MemoryPatches { get; } = [];
 
+    /// <summary>
+    /// Item boxes to place (the <c>Box</c> item box mode): obstacle records in <c>arrange\locfix00</c>,
+    /// and an examine zone and trigger in each room's scene archives. The box model
+    /// (<see cref="ItemBoxModel.ArcPath"/>) is added with <see cref="AddFile"/>.
+    /// </summary>
+    public List<ItemBoxPlacement> ItemBoxes { get; } = [];
+
+    /// <summary>
+    /// Adds a file to the mod. <paramref name="path"/> is relative to the mod's root and uses
+    /// forward slashes, e.g. <c>log.txt</c> or <c>nativePC/arc/arrange/loctbl.arc</c>.
+    /// </summary>
     public ModBuilder AddFile(string path, byte[] data)
     {
         if (IsDebugIni(path))
@@ -77,10 +88,11 @@ public sealed class ModBuilder
     {
         var arc = VanillaLocTbl;
         var arcBuilder = arc.ToBuilder();
-        var tables = ArrangeEdits.Select(x => x.Table)
+        var tables = new Dictionary<string, ArrangeFile>(StringComparer.OrdinalIgnoreCase);
+        var names = ArrangeEdits.Select(x => x.Table)
             .Concat(ArrangeAdditions.Select(x => x.Table))
             .Distinct(StringComparer.OrdinalIgnoreCase);
-        foreach (var name in tables)
+        foreach (var name in names)
         {
             var table = ReadVanillaTable(name);
             var edits = ArrangeEdits.Where(x => string.Equals(x.Table, name, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -89,21 +101,64 @@ public sealed class ModBuilder
             var additions = ArrangeAdditions.Where(x => string.Equals(x.Table, name, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (additions.Length != 0)
                 table = ArrangeAddition.ApplyAll(table, additions);
-            arcBuilder.Replace(LocTbl.WithExtension(name), table.Data);
+            tables[name] = table;
         }
+        if (ItemBoxes.Count != 0)
+        {
+            // Records are only added for the boxes, after any edit or addition of locfix00 (edits address vanilla indices).
+            var locfix = (tables.TryGetValue(LocTbl.Obstacles, out var edited) ? edited : ReadVanillaTable(LocTbl.Obstacles)).ToBuilder();
+            ItemBoxRooms.AddObstacles(locfix, ItemBoxes);
+            tables[LocTbl.Obstacles] = locfix.ToArrangeFile();
+        }
+        foreach (var (name, table) in tables)
+            arcBuilder.Replace(LocTbl.WithExtension(name), table.Data);
         return arcBuilder.ToArcFile().Data.ToArray();
     }
 
+    /// <summary>
+    /// The changed scene archives by name: room scripts with door changes (<see cref="DoorChanges"/>),
+    /// then the item boxes' zones and triggers (<see cref="ItemBoxes"/>).
+    /// </summary>
+    public SortedDictionary<string, byte[]> BuildSceneArcs()
+    {
+        var table = DoorTable.LoadEmbedded();
+        var result = DoorChanges.Count != 0
+            ? DoorScriptPatcher.BuildSceneArcs(_gamePath, DoorChanges, table)
+            : new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        if (ItemBoxes.Count == 0)
+            return result;
+
+        var arcs = new Dictionary<string, ArcFile>(StringComparer.Ordinal);
+        foreach (var placement in ItemBoxes)
+        {
+            foreach (var name in ItemBoxRooms.GetSceneArcs(placement, table))
+                arcs[name] = result.TryGetValue(name, out var patched) ? new ArcFile(patched) : ReadVanillaSceneArc(name);
+            ItemBoxRooms.PatchSceneArcs(placement, table, arcs);
+        }
+        foreach (var (name, arc) in arcs)
+            result[name] = arc.Data.ToArray();
+        return result;
+    }
+
+    /// <summary>A vanilla scene archive from the game folder, e.g. <c>tr04</c>.</summary>
+    public ArcFile ReadVanillaSceneArc(string name)
+    {
+        var path = GetNativePath(_gamePath, DoorScriptPatcher.GetSceneArcPath(name));
+        if (!File.Exists(path))
+            throw new RandomizerUserException($"Game file not found: nativePC/{DoorScriptPatcher.GetSceneArcPath(name)}. Check the game directory.");
+        return new ArcFile(File.ReadAllBytes(path));
+    }
+
+    /// <summary>
+    /// All files of the mod (<c>mods/biorand.zip</c>) by path relative to the mod's root.
+    /// </summary>
     public IReadOnlyDictionary<string, byte[]> BuildFiles()
     {
         var files = new SortedDictionary<string, byte[]>(_files, StringComparer.Ordinal);
-        if (ArrangeEdits.Count != 0 || ArrangeAdditions.Count != 0)
+        if (ArrangeEdits.Count != 0 || ArrangeAdditions.Count != 0 || ItemBoxes.Count != 0)
             files[GetModPath(LocTbl.ArcPath)] = BuildLocTbl();
-        if (DoorChanges.Count != 0)
-        {
-            foreach (var (name, data) in DoorScriptPatcher.BuildSceneArcs(_gamePath, DoorChanges, DoorTable.LoadEmbedded()))
-                files[GetModPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
-        }
+        foreach (var (name, data) in BuildSceneArcs())
+            files[GetModPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
         if (MemoryPatches.Count != 0)
             files[MemoryPatchFile.FileName] = MemoryPatchFile.Write(MemoryPatches);
         if (files.Keys.FirstOrDefault(IsDebugIni) is { } debugIni)

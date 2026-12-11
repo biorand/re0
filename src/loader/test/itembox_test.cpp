@@ -364,6 +364,9 @@ namespace
         Settings s = ParseSettings("# BioRand\r\nitem_box=typewriter\r\nallow_leave=0\r\n");
         CHECK(s.mode == Mode::Typewriter && !s.allowLeave && s.errors.empty());
 
+        CHECK(ParseSettings("item_box=box").mode == Mode::Box);
+        CHECK(ParseSettings("item_box=BOX\nitem_box=boxes").mode == Mode::None);
+
         s = ParseSettings("  item_box = TypeWriter \n[section]\n; comment\nallow_leave = 1\nunknown=3\nno equals\n");
         CHECK(s.mode == Mode::Typewriter && s.allowLeave && s.errors.empty());
 
@@ -422,9 +425,9 @@ namespace
         };
         const std::vector<uint8_t> junk = {1, 2, 3, 4, 5};
 
-        for (Mode mode : {Mode::None, Mode::Typewriter})
+        for (Mode mode : {Mode::None, Mode::Typewriter, Mode::Box})
         {
-            bool box = mode == Mode::Typewriter;
+            bool box = mode != Mode::None;
 
             // No tail (a vanilla save, or a smaller file): nothing to keep; boxes are written with the box on.
             SaveBoxes s;
