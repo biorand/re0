@@ -1,0 +1,9 @@
+# Text files are stored with LF. A checkout can still use CRLF (core.autocrlf), and the code and
+# tests don't depend on it, except for the files below.
+
+# Shell scripts run under bash (Linux, Docker, WSL), which fails on CRLF.
+*.sh text eol=lf
+
+# Test fixtures: compared byte for byte.
+*.zip binary
+*.deflate binary

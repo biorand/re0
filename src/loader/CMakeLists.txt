@@ -49,6 +49,7 @@ loader_test(patch_format_test)
 loader_test(scene_format_test)
 loader_test(bot_format_test)
 loader_test(mod_format_test)
+loader_test(itembox_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 if(NOT WIN32)
@@ -74,6 +75,7 @@ add_library(dinput8 SHARED
     src/debugnames.cpp
     src/spawn.cpp
     src/bot.cpp
+    src/itembox.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
