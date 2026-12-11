@@ -68,6 +68,10 @@ Afterwards the seed is uninstalled again. See
 dotnet run --project src/biorand-re0 -- generate --seed 1234 -i $env:RE0_GAME_DIR -o out/biorand-re0-1234.zip --spoiler-json
 ./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip            # report in out/verify-biorand-re0-1234/
 
+# Enemies on Easy or Hard (also -Difficulty on boot-new-game.ps1). Item locations are only randomized on Normal,
+# so on Easy and Hard only the enemy records are checked.
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -Difficulty Easy -OutDir out/verify-1234-easy
+
 # A seed from beta has no spoiler JSON: the script regenerates it from the zip's seed and config and checks
 # that the regenerated loctbl.arc is identical. Its loader may predate the spawn log, so pass a local build.
 ./src/loader/build.ps1
@@ -178,8 +182,8 @@ just those plugins into `<work>` when they are not installed.
 dotnet run --project src/biorand-re0 -- generate -s 27003 -i <game folder> -o out/biorand-re0-27003.zip --test-only-remove-enemies tr06
 ```
 
-`--test-only-remove-enemies <room>` (hidden, repeatable) takes every enemy record of a room out of the Normal
-table so a scripted walk is safe. It is for automated tests only and is not part of the seed configuration.
+`--test-only-remove-enemies <room>` (hidden, repeatable) takes every enemy record of a room out of the Easy,
+Normal and Hard tables so a scripted walk is safe. It is for automated tests only and is not part of the seed configuration.
 
 ## Item box model test mod (#132)
 
