@@ -158,6 +158,59 @@ public sealed class DoorRandomizer
         throw new RandomizerUserException($"Door randomizer: no layout found. {lastError}");
     }
 
+    /// <summary>
+    /// A randomizable door side of a seed: connected to <see cref="NewTarget"/> (a map room key), or
+    /// sealed when that is null.
+    /// </summary>
+    public readonly record struct SeedDoor(string Room, int DoorId, string VanillaTarget, string? NewTarget);
+
+    /// <summary>
+    /// The map of a seed, from the vanilla map, the rooms in the seed, the start room and what became
+    /// of every randomizable door side in those rooms. Used by the randomizer and to rebuild a seed's
+    /// map from its spoiler.
+    /// </summary>
+    public static Map BuildSeedMap(Map map, IReadOnlySet<string> rooms, string startRoom, IEnumerable<SeedDoor> doors)
+    {
+        var result = map.Clone();
+        foreach (var key in result.Rooms.Keys.Where(x => !rooms.Contains(x)).ToArray())
+            result.Rooms.Remove(key);
+
+        foreach (var door in doors)
+        {
+            var room = result.GetRoom(door.Room)!;
+            var mapDoor = room.Doors.Single(x => x.Id == door.DoorId && x.Target == door.VanillaTarget);
+            if (door.NewTarget is string target)
+            {
+                // A connected door is free: a requirement it had was the lock of its vanilla
+                // other side (see DoorSlot.IsFree), which it no longer leads to.
+                mapDoor.Target = target;
+                mapDoor.Requires = [];
+            }
+            else
+            {
+                room.Doors = [.. room.Doors.Where(x => x != mapDoor)];
+            }
+        }
+
+        // Walls into rooms that are not in the seed go too.
+        foreach (var room in result.Rooms.Values)
+            room.Doors = [.. room.Doors.Where(x => result.Rooms.ContainsKey(x.Target))];
+
+        // The seed starts in the start room with both characters (the loader's start warp
+        // brings Billy into the party), and there are no story splits.
+        foreach (var room in result.Rooms.Values)
+        {
+            room.Tags = room.Tags.Remove(MapTags.Begin);
+            foreach (var edge in room.AllEdges)
+                edge.Requires = [.. edge.Requires.Where(x => !x.StartsWith("together(", StringComparison.Ordinal))];
+        }
+        result.GetRoom(startRoom)!.Tags = result.GetRoom(startRoom)!.Tags.Add(MapTags.Begin);
+        foreach (var character in result.Characters.Values)
+            character.Join = startRoom;
+        result.Splits.Clear();
+        return result;
+    }
+
     private sealed class DoorLayoutException(string message) : Exception(message);
 
     /// <summary>
@@ -439,22 +492,14 @@ public sealed class DoorRandomizer
         private DoorRandomizerResult CreateResult(Segment segment)
         {
             var usedRooms = segment.Used.SelectMany(x => x.Rooms).Select(x => x.Key).ToHashSet();
-            var result = map.Clone();
-            foreach (var key in result.Rooms.Keys.Where(x => !usedRooms.Contains(x)).ToArray())
-                result.Rooms.Remove(key);
-
             var changes = ImmutableArray.CreateBuilder<DoorChange>();
+            var seedDoors = new List<SeedDoor>();
             foreach (var door in segment.Doors)
             {
-                var room = result.GetRoom(door.Room.Key)!;
-                var mapDoor = room.Doors.Single(x => x.Id == door.Slot.DoorId && x.Target == door.Slot.Door.Target);
                 var script = door.Slot.Script;
                 if (door.Target is RoomPieceDoor target)
                 {
-                    // A connected door is free: a requirement it had was the lock of its vanilla
-                    // other side (see DoorSlot.IsFree), which it no longer leads to.
-                    mapDoor.Target = target.Room.Key;
-                    mapDoor.Requires = [];
+                    seedDoors.Add(new SeedDoor(door.Room.Key, door.Slot.DoorId, door.Slot.Door.Target, target.Room.Key));
                     var newRoomId = RoomIds.GetIndex(target.Room.GameId);
                     if (newRoomId == script.TargetRoomId && target.Slot.Entry == script.TargetEntry)
                         continue;
@@ -463,31 +508,14 @@ public sealed class DoorRandomizer
                 }
                 else
                 {
-                    room.Doors = [.. room.Doors.Where(x => x != mapDoor)];
+                    seedDoors.Add(new SeedDoor(door.Room.Key, door.Slot.DoorId, door.Slot.Door.Target, null));
                     changes.Add(new DoorChange(door.Room.Key, door.Slot.DoorId, door.Slot.Door.Target, null,
                         script.TargetRoomId, script.TargetEntry, -1, -1, script.Offsets));
                 }
             }
 
-            // Walls into rooms that are not in the seed go too.
-            foreach (var room in result.Rooms.Values)
-                room.Doors = [.. room.Doors.Where(x => result.Rooms.ContainsKey(x.Target))];
-
-            // The seed starts in the start room with both characters (the loader's start warp
-            // brings Billy into the party), and there are no story splits.
-            foreach (var room in result.Rooms.Values)
-            {
-                room.Tags = room.Tags.Remove(MapTags.Begin);
-                foreach (var edge in room.AllEdges)
-                    edge.Requires = [.. edge.Requires.Where(x => !x.StartsWith("together(", StringComparison.Ordinal))];
-            }
-            result.GetRoom(segment.StartRoom!)!.Tags = result.GetRoom(segment.StartRoom!)!.Tags.Add(MapTags.Begin);
-            foreach (var character in result.Characters.Values)
-                character.Join = segment.StartRoom;
-            result.Splits.Clear();
-
             return new DoorRandomizerResult(
-                result,
+                BuildSeedMap(map, usedRooms, segment.StartRoom!, seedDoors),
                 new DoorStart(segment.StartRoom!, 0),
                 [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
                 [.. usedRooms.Order(StringComparer.Ordinal)],

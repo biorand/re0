@@ -1,7 +1,6 @@
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
-using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
+namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 /// <summary>
 /// Plays through a map with a set of placements, independently of the route
@@ -28,8 +27,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// </list>
 /// Door targets can be given separately from the map (door randomizer), so a randomized layout is
 /// checked against the vanilla map plus the door changes, not against the randomizer's own copy.
+/// The bot's playthrough route is built from <see cref="Events"/>, so the checker and the bot share one model.
 /// </remarks>
-internal sealed class PlaythroughChecker
+public sealed class PlaythroughChecker
 {
     /// <summary>
     /// A one-way, one-time drop from one room into another, written as a plain door in the map
@@ -63,6 +63,11 @@ internal sealed class PlaythroughChecker
 
     public List<string> Log { get; } = [];
 
+    /// <summary>
+    /// What <see cref="Log"/> says, as data, in the order it happened.
+    /// </summary>
+    public List<PlaythroughEvent> Events { get; } = [];
+
     private PlaythroughChecker(Map map, IEnumerable<ItemPlacement> placements, Drop[] drops, string dropper, IReadOnlyDictionary<(string Room, int DoorId), string>? doorTargets)
     {
         _doorTargets = doorTargets ?? new Dictionary<(string, int), string>();
@@ -84,19 +89,30 @@ internal sealed class PlaythroughChecker
         IEnumerable<Drop>? drops = null,
         IReadOnlyDictionary<(string Room, int DoorId), string>? doorTargets = null)
     {
+        var result = RunDetailed(map, placements, drops, doorTargets);
+        return (result.Completed, [.. result.Log]);
+    }
+
+    /// <summary>
+    /// <see cref="Run"/>, with the events of the run the log comes from: the first run that fails, or the last run.
+    /// </summary>
+    public static PlaythroughResult RunDetailed(
+        Map map,
+        IEnumerable<ItemPlacement> placements,
+        IEnumerable<Drop>? drops = null,
+        IReadOnlyDictionary<(string Room, int DoorId), string>? doorTargets = null)
+    {
         var list = placements.ToList();
         var dropList = (drops ?? KnownDrops.Where(x => map.GetRoom(x.From) != null && map.GetRoom(x.To) != null)).ToArray();
         string[] droppers = dropList.Length == 0 ? [""] : [.. map.Characters.Keys];
-        List<string> log = [];
+        PlaythroughChecker? checker = null;
         foreach (var dropper in droppers)
         {
-            var checker = new PlaythroughChecker(map, list, dropList, dropper, doorTargets);
-            var completed = checker.Run();
-            log = checker.Log;
-            if (!completed)
-                return (false, log);
+            checker = new PlaythroughChecker(map, list, dropList, dropper, doorTargets);
+            if (!checker.Run())
+                return new PlaythroughResult(false, checker.Log, checker.Events);
         }
-        return (true, log);
+        return new PlaythroughResult(true, checker!.Log, checker.Events);
     }
 
     private bool Run()
@@ -118,15 +134,22 @@ internal sealed class PlaythroughChecker
 
             _exitsTaken.Add(exit.Name);
             Log.Add($"Take no-return exit {exit.Name}");
+            Events.Add(new PlaythroughEvent(exit.IsSplit ? PlaythroughEventKind.Split : PlaythroughEventKind.NoReturn, exit.Rooms[0])
+            {
+                From = exit.From,
+                DoorId = exit.DoorId,
+                Requirements = exit.Requirements,
+                Split = exit.IsSplit ? exit.Name : null,
+            });
             _reached.Clear();
             foreach (var room in exit.Rooms)
                 Reach(room);
         }
     }
 
-    private List<(string Name, string[] Rooms)> Explore()
+    private List<Exit> Explore()
     {
-        var exits = new List<(string, string[])>();
+        var exits = new List<Exit>();
         bool changed;
         do
         {
@@ -146,11 +169,16 @@ internal sealed class PlaythroughChecker
                         continue;
                     if (door.Kind == DoorKinds.NoReturn)
                     {
-                        exits.Add(($"{room.Key}->{target}", [target]));
+                        exits.Add(new Exit($"{room.Key}->{target}", [target], room.Key, door.Id, door.Requirements, IsSplit: false));
                         continue;
                     }
                     Consume(door.Requirements);
-                    Reach(target);
+                    Reach(target, new PlaythroughEvent(PlaythroughEventKind.Enter, target)
+                    {
+                        From = room.Key,
+                        DoorId = door.Id,
+                        Requirements = door.Requirements,
+                    });
                     changed = true;
                 }
                 foreach (var location in room.Items)
@@ -164,11 +192,13 @@ internal sealed class PlaythroughChecker
                         && location.AllowedKeys is int[] allowed && !allowed.Contains(placement.ItemId))
                     {
                         Log.Add($"{_map.GetItem(placement.ItemId)!.Name} at {id} can not leave the room");
+                        Events.Add(PickUpEvent(PlaythroughEventKind.KeyStuckInRoom, room, location, placement, side));
                     }
                     else if (placement != null && placement.IsKey)
                     {
                         _keys.Add((placement.ItemId, placement.Count, side, room.Key));
                         Log.Add($"Pick up {_map.GetItem(placement.ItemId)!.Name} at {id}{(side is SplitSide s ? $" as {s.Character}" : "")}");
+                        Events.Add(PickUpEvent(PlaythroughEventKind.PickUp, room, location, placement, side));
                     }
                     changed = true;
                 }
@@ -178,6 +208,7 @@ internal sealed class PlaythroughChecker
                         continue;
                     Consume(flag.Requirements);
                     _flags.Add(flag.Name!);
+                    Events.Add(new PlaythroughEvent(PlaythroughEventKind.Flag, room.Key) { Flag = flag.Name, Requirements = flag.Requirements });
                     changed = true;
                 }
             }
@@ -196,7 +227,14 @@ internal sealed class PlaythroughChecker
                     if (!IsSatisfied(door.Requirements, side))
                         continue;
                     Consume(door.Requirements);
-                    Reach(room.Key);
+                    // The door is listed on the entered room's side only: DoorId is a door of Room.
+                    Reach(room.Key, new PlaythroughEvent(PlaythroughEventKind.Enter, room.Key)
+                    {
+                        From = target,
+                        DoorId = door.Id,
+                        Reversed = true,
+                        Requirements = door.Requirements,
+                    });
                     changed = true;
                     break;
                 }
@@ -222,6 +260,13 @@ internal sealed class PlaythroughChecker
                 _dropsTaken.Add(drop);
                 if (side != null)
                     _reached.RemoveWhere(x => _map.GetSplitSide(_map.GetRoom(x)!) == side);
+                Events.Add(new PlaythroughEvent(PlaythroughEventKind.Drop, drop.To)
+                {
+                    From = drop.From,
+                    DoorId = door.Id,
+                    Requirements = door.Requirements,
+                    Character = dropper,
+                });
                 Reach(drop.To);
                 Log.Add($"{dropper} drops into {drop.To}");
                 if (!CanLeave(drop))
@@ -230,12 +275,14 @@ internal sealed class PlaythroughChecker
                     _trappedCharacter = dropper;
                     _flags.Remove($"character({dropper})");
                     Log.Add($"{dropper} is trapped in {drop.To}");
+                    Events.Add(new PlaythroughEvent(PlaythroughEventKind.Trapped, drop.To) { Character = dropper });
                 }
                 changed = true;
             }
             if (_trappedIn is Drop trapped && CanLeave(trapped))
             {
                 Log.Add($"{_trappedCharacter} gets out of {trapped.To}");
+                Events.Add(new PlaythroughEvent(PlaythroughEventKind.Escaped, trapped.To) { Character = _trappedCharacter });
                 _trappedIn = null;
                 _trappedCharacter = null;
                 changed = true;
@@ -256,7 +303,7 @@ internal sealed class PlaythroughChecker
                 // The split event needs both characters.
                 var bothJoined = _map.Characters.Keys.All(x => _flags.Contains($"character({x})"));
                 if (bothJoined && _reached.Contains(split.From) && IsSatisfied(split.Requires.Select(MapRequirement.Parse).ToArray(), null))
-                    exits.Add(($"split({name})", split.Sides.Values.Select(x => x.Begin).ToArray()));
+                    exits.Add(new Exit($"split({name})", split.Sides.Values.Select(x => x.Begin).ToArray(), split.From, null, [], IsSplit: true));
             }
         } while (changed);
         return exits;
@@ -295,12 +342,28 @@ internal sealed class PlaythroughChecker
         return false;
     }
 
-    private void Reach(string room)
+    private void Reach(string room, PlaythroughEvent? how = null)
     {
         if (_reached.Add(room))
+        {
             Log.Add($"Enter {room}");
+            Events.Add(how ?? new PlaythroughEvent(PlaythroughEventKind.Enter, room));
+        }
         _everReached.Add(room);
     }
+
+    private PlaythroughEvent PickUpEvent(PlaythroughEventKind kind, MapRoom room, MapItemLocation location, ItemPlacement placement, SplitSide? side) =>
+        new(kind, room.Key)
+        {
+            Location = location.GetLocationId(room),
+            LocationId = location.Id,
+            ItemId = placement.ItemId,
+            Count = placement.Count,
+            Requirements = location.Requirements,
+            Character = side?.Character,
+        };
+
+    private readonly record struct Exit(string Name, string[] Rooms, string From, int? DoorId, MapRequirement[] Requirements, bool IsSplit);
 
     private bool IsSatisfied(MapRequirement[] requirements, SplitSide? side)
     {
