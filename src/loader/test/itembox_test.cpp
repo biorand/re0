@@ -1,0 +1,434 @@
+#include "itembox_logic.h"
+#include "x86emit.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <vector>
+
+using namespace biorand::itembox;
+
+namespace
+{
+    int g_failures = 0;
+
+    void Fail(const char* expr, int line)
+    {
+        std::fprintf(stderr, "FAIL (%s:%d): %s\n", __FILE__, line, expr);
+        ++g_failures;
+    }
+
+#define CHECK(expr)                                                                                                    \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(expr))                                                                                                   \
+            Fail(#expr, __LINE__);                                                                                     \
+    } while (false)
+
+    constexpr int32_t kShotgun = 6;   // two-slot
+    constexpr int32_t kHookshot = 104; // two-slot
+    constexpr int32_t kHandgunAmmo = 32;
+    constexpr int32_t kGreenHerb = 43;
+    constexpr int32_t kFirstAid = 53;
+    constexpr int32_t kInkRibbon = 55;
+
+    Item I(int32_t id, int32_t count = 1) { return Item{id, count}; }
+    Item F() { return Item{kFiller, 0}; }
+
+    std::vector<int32_t> Ids(const std::vector<Item>& items)
+    {
+        std::vector<int32_t> ids;
+        for (const Item& i : items)
+            ids.push_back(i.id);
+        return ids;
+    }
+
+    std::vector<int32_t> ViewIds(const ItemBox& box)
+    {
+        std::vector<int32_t> ids;
+        for (const Item& i : box.View().items)
+            ids.push_back(i.id);
+        return ids;
+    }
+
+    bool AllTwoSlotAligned(const std::vector<Item>& slots)
+    {
+        for (size_t i = 0; i < slots.size(); i++)
+        {
+            if (IsTwoSlot(slots[i].id) && (i % 2 != 0 || i + 1 >= slots.size() || !slots[i + 1].IsFiller()))
+                return false;
+            if (slots[i].IsFiller() && (i == 0 || !IsTwoSlot(slots[i - 1].id)))
+                return false;
+        }
+        return true;
+    }
+
+    void TestTwoSlotIds()
+    {
+        const int32_t expected[] = {5, 6, 7, 8, 9, 11, 12, 23, 104};
+        int n = 0;
+        for (int32_t id = 0; id <= 180; id++)
+            n += IsTwoSlot(id) ? 1 : 0;
+        CHECK(n == 9);
+        for (int32_t id : expected)
+            CHECK(IsTwoSlot(id));
+    }
+
+    void TestLayout()
+    {
+        // Gaps are closed, order kept.
+        CHECK(Ids(Layout({I(kGreenHerb), I(0, 0), I(kHandgunAmmo), I(0, 0), I(kInkRibbon)})) ==
+              (std::vector<int32_t>{kGreenHerb, kHandgunAmmo, kInkRibbon}));
+
+        // A two-slot item on an odd slot waits for the next one-slot item.
+        auto slots = Layout({I(kGreenHerb), I(kShotgun), F(), I(kHandgunAmmo), I(kInkRibbon)});
+        CHECK(Ids(slots) == (std::vector<int32_t>{kGreenHerb, kHandgunAmmo, kShotgun, kFiller, kInkRibbon}));
+        CHECK(AllTwoSlotAligned(slots));
+
+        // No one-slot item after it: the one before moves to the end.
+        slots = Layout({I(kGreenHerb), I(kShotgun), F()});
+        CHECK(Ids(slots) == (std::vector<int32_t>{kShotgun, kFiller, kGreenHerb}));
+        CHECK(AllTwoSlotAligned(slots));
+
+        // Several waiting two-slot items.
+        slots = Layout({I(kGreenHerb), I(kShotgun), F(), I(kHookshot), F()});
+        CHECK(Ids(slots) == (std::vector<int32_t>{kShotgun, kFiller, kHookshot, kFiller, kGreenHerb}));
+        CHECK(AllTwoSlotAligned(slots));
+
+        // A missing filler is added; an orphan filler is dropped.
+        slots = Layout({I(kShotgun), I(kGreenHerb), F(), I(kInkRibbon)});
+        CHECK(Ids(slots) == (std::vector<int32_t>{kShotgun, kFiller, kGreenHerb, kInkRibbon}));
+        slots = Layout({F(), I(kGreenHerb)});
+        CHECK(Ids(slots) == (std::vector<int32_t>{kGreenHerb}));
+
+        // Counts are kept.
+        slots = Layout({I(kHandgunAmmo, 15), I(kGreenHerb, 1)});
+        CHECK(slots[0].count == 15);
+    }
+
+    void TestIsTidy()
+    {
+        Item tidy[6] = {I(kShotgun), F(), I(kGreenHerb), I(0, 0), I(0, 0), I(0, 0)};
+        CHECK(IsTidy(tidy, 6));
+        Item gap[6] = {I(kGreenHerb), I(0, 0), I(kInkRibbon), I(0, 0), I(0, 0), I(0, 0)};
+        CHECK(!IsTidy(gap, 6));
+        Item odd[6] = {I(kGreenHerb), I(kShotgun), F(), I(0, 0), I(0, 0), I(0, 0)};
+        CHECK(!IsTidy(odd, 6));
+        Item noFiller[6] = {I(kShotgun), I(kGreenHerb), I(0, 0), I(0, 0), I(0, 0), I(0, 0)};
+        CHECK(!IsTidy(noFiller, 6));
+        Item lastSlot[6] = {I(1), I(2), I(3), I(4), I(kInkRibbon), I(kShotgun)};
+        CHECK(!IsTidy(lastSlot, 6));
+    }
+
+    std::vector<Item> Numbered(int n)
+    {
+        // Distinct one-slot items (ids 130..) so positions are easy to check.
+        std::vector<Item> items;
+        for (int i = 0; i < n; i++)
+            items.push_back(I(130 + i));
+        return items;
+    }
+
+    void TestScroll()
+    {
+        ItemBox box;
+        box.SetContents(Numbered(9)); // rows: 0-1, 2-3, 4-5, 6-7, 8
+        box.Open();
+        CHECK(box.Top() == 0);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{130, 131, 132, 133, 134, 135}));
+
+        // Not circular: no scrolling above the top.
+        CHECK(!box.Scroll(-1));
+        CHECK(box.Top() == 0);
+
+        CHECK(box.Scroll(1));
+        CHECK(box.Top() == 2);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{132, 133, 134, 135, 136, 137}));
+
+        // Down to the row of the last item, not past it.
+        CHECK(box.Scroll(1));
+        CHECK(box.Scroll(1));
+        CHECK(box.Top() == 6);
+        CHECK(box.Scroll(1));
+        CHECK(box.Top() == 8);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{138, 0, 0, 0, 0, 0}));
+        CHECK(!box.Scroll(1));
+        CHECK(box.Top() == 8);
+
+        CHECK(box.Scroll(-10));
+        CHECK(box.Top() == 0);
+
+        // An empty box shows six empty slots and does not scroll.
+        ItemBox empty;
+        empty.Open();
+        CHECK(ViewIds(empty) == (std::vector<int32_t>{0, 0, 0, 0, 0, 0}));
+        CHECK(!empty.Scroll(1));
+    }
+
+    void TestSyncFromView()
+    {
+        ItemBox box;
+        box.SetContents(Numbered(8));
+        box.Open();
+        CHECK(box.Scroll(1)); // view 132..137
+
+        // The game takes an item out of the middle of the view and organizes it: the rest moves up and
+        // the next item comes into view.
+        Bag& v = box.View();
+        v.items[1] = I(0, 0);
+        CHECK(!box.SyncFromView()); // not tidy yet: the game hasn't organized the view
+        for (int i = 1; i < 5; i++)
+            v.items[i] = v.items[i + 1];
+        v.items[5] = I(0, 0);
+        CHECK(box.SyncFromView());
+        CHECK(Ids(box.Contents()) == (std::vector<int32_t>{130, 131, 132, 134, 135, 136, 137}));
+        CHECK(ViewIds(box) == (std::vector<int32_t>{132, 134, 135, 136, 137, 0}));
+
+        // Putting an item into the free slot.
+        box.View().items[5] = I(kFirstAid);
+        CHECK(box.SyncFromView());
+        CHECK(box.Contents().size() == 8);
+        CHECK(box.Contents().back().id == kFirstAid);
+
+        // Emptying the last rows pulls the view back up to the last item.
+        ItemBox small;
+        small.SetContents(Numbered(3));
+        small.Open();
+        CHECK(small.Scroll(1));
+        CHECK(small.Top() == 2);
+        small.View().items[0] = I(0, 0); // take item 132
+        CHECK(small.SyncFromView());
+        CHECK(small.Top() == 0);
+        CHECK(ViewIds(small) == (std::vector<int32_t>{130, 131, 0, 0, 0, 0}));
+    }
+
+    void TestSyncKeepsTwoSlotAligned()
+    {
+        ItemBox box;
+        box.SetContents({I(kGreenHerb), I(kHandgunAmmo), I(kInkRibbon)});
+        box.Open();
+        // The game put a shotgun into slots 4-5 of a tidy view.
+        box.View().items[2] = I(kInkRibbon);
+        box.View().items[3] = I(kFirstAid);
+        box.View().items[4] = I(kShotgun);
+        box.View().items[5] = F();
+        CHECK(box.SyncFromView());
+        CHECK(AllTwoSlotAligned(box.Slots()));
+        CHECK(box.Contents().size() == 6);
+    }
+
+    void TestMakeRoomForTwoSlot()
+    {
+        // A full view: putting a shotgun in on top of an item at slot 0 needs a free row.
+        ItemBox box;
+        box.SetContents(Numbered(6));
+        box.Open();
+        CHECK(box.MakeRoomForTwoSlot(0) == 0);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{130, 131, 0, 0, 132, 133}));
+        CHECK(box.Contents().size() == 6); // nothing left the box
+
+        // On the last row the view moves down a row first.
+        box.SetContents(Numbered(6));
+        box.Open();
+        CHECK(box.MakeRoomForTwoSlot(5) == 3);
+        CHECK(box.Top() == 2);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{132, 133, 134, 135, 0, 0}));
+        CHECK(box.Contents().size() == 6);
+
+        // Already room: nothing changes.
+        box.SetContents(Numbered(4));
+        box.Open();
+        CHECK(box.MakeRoomForTwoSlot(1) == 1);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{130, 131, 132, 133, 0, 0}));
+
+        // One free slot and the cursor next to it is enough: [a b c d e _], cursor 4.
+        box.SetContents(Numbered(5));
+        box.Open();
+        CHECK(box.MakeRoomForTwoSlot(4) == 4);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{130, 131, 132, 133, 134, 0}));
+
+        // Swapping with a two-slot item: the game handles it.
+        box.SetContents({I(kShotgun), F(), I(1), I(2), I(3), I(4)});
+        box.Open();
+        CHECK(box.MakeRoomForTwoSlot(0) == 0);
+        CHECK(box.MakeRoomForTwoSlot(1) == 1);
+        CHECK(ViewIds(box) == (std::vector<int32_t>{kShotgun, kFiller, 1, 2, 3, 4}));
+
+        // After the game has placed the item and organized, the box is tidy again.
+        box.SetContents(Numbered(6));
+        box.Open();
+        box.MakeRoomForTwoSlot(0);
+        Bag& v = box.View();
+        // Game: item at 0 goes to the player, the hookshot comes in and is organized to the front.
+        v.items[0] = I(131);
+        v.items[1] = I(kHookshot);
+        v.items[2] = F();
+        v.items[3] = I(0, 0);
+        CHECK(!box.SyncFromView());
+        Bag organized{};
+        organized.items[0] = I(kHookshot);
+        organized.items[1] = F();
+        organized.items[2] = I(131);
+        organized.items[3] = I(132);
+        organized.items[4] = I(133);
+        v = organized;
+        CHECK(box.SyncFromView());
+        CHECK(AllTwoSlotAligned(box.Slots()));
+        CHECK(Ids(box.Contents()) == (std::vector<int32_t>{kHookshot, kFiller, 131, 132, 133, 134, 135}));
+    }
+
+    void TestOpenCloseAndContents()
+    {
+        ItemBox box;
+        CHECK(!box.IsOpen());
+        box.SetContents({I(kGreenHerb, 1), I(0, 0), I(kHandgunAmmo, 15)});
+        CHECK(!box.IsOpen());
+        CHECK(box.Contents().size() == 2);
+        box.Open();
+        CHECK(box.IsOpen());
+        box.Scroll(1);
+        box.Close();
+        CHECK(!box.IsOpen());
+        CHECK(box.Top() == 0);
+        box.Open();
+        CHECK(box.Top() == 0);
+    }
+
+    void TestSaveFormat()
+    {
+        // Golden bytes: re0box's layout.
+        SaveBoxes boxes;
+        boxes.slots[0] = {I(kShotgun, 7), F()};
+        boxes.slots[19] = {I(kInkRibbon, 3)};
+        auto tail = WriteTail(boxes);
+        CHECK(tail.size() == 4 + 20 * 4 + 3 * 8);
+        CHECK(tail[0] == 'I' && tail[1] == 'B' && tail[2] == 'O' && tail[3] == 'X');
+        const uint8_t slot0[] = {2, 0, 0, 0, 6, 0, 0, 0, 7, 0, 0, 0, 180, 0, 0, 0, 0, 0, 0, 0};
+        CHECK(std::memcmp(tail.data() + 4, slot0, sizeof(slot0)) == 0);
+        CHECK(ReadU32(tail.data() + 4 + 20) == 0); // slot 1 is empty
+        size_t slot19 = 4 + 20 + 18 * 4;
+        CHECK(ReadU32(tail.data() + slot19) == 1);
+        CHECK(ReadU32(tail.data() + slot19 + 4) == kInkRibbon);
+        CHECK(ReadU32(tail.data() + slot19 + 8) == 3);
+
+        SaveBoxes read;
+        CHECK(ParseTail(tail.data(), tail.size(), read) == ParseResult::Ok);
+        CHECK(read.slots[0] == boxes.slots[0]);
+        CHECK(read.slots[19] == boxes.slots[19]);
+        CHECK(read.slots[5].empty());
+        CHECK(read.trailing.empty());
+
+        // Bytes after the IBOX block survive a round trip.
+        boxes.trailing = {'B', 'R', 'N', 'D', 1, 2, 3};
+        tail = WriteTail(boxes);
+        CHECK(ParseTail(tail.data(), tail.size(), read) == ParseResult::Ok);
+        CHECK(read.trailing == boxes.trailing);
+        CHECK(WriteTail(read) == tail);
+
+        // No data after the vanilla save.
+        CHECK(ParseTail(nullptr, 0, read) == ParseResult::NoBoxData);
+
+        // Not an IBOX block, or a truncated one: kept whole, no boxes.
+        const uint8_t junk[] = {'X', 'Y', 'Z', 'W', 9, 9};
+        CHECK(ParseTail(junk, sizeof(junk), read) == ParseResult::Invalid);
+        CHECK(read.trailing.size() == sizeof(junk));
+        CHECK(read.slots[0].empty());
+        boxes.trailing.clear();
+        tail = WriteTail(boxes);
+        CHECK(ParseTail(tail.data(), tail.size() - 1, read) == ParseResult::Invalid);
+        CHECK(read.trailing.size() == tail.size() - 1);
+
+        // A huge count is rejected rather than allocated.
+        std::vector<uint8_t> huge = {'I', 'B', 'O', 'X', 0xFF, 0xFF, 0xFF, 0x7F};
+        CHECK(ParseTail(huge.data(), huge.size(), read) == ParseResult::Invalid);
+    }
+
+    void TestLoadedBoxIsOrganized()
+    {
+        // A box saved in a broken state (by an older build or another tool) is fixed on load.
+        ItemBox box;
+        box.SetContents({I(kGreenHerb), I(kShotgun), I(kInkRibbon), F(), I(0, 0)});
+        CHECK(AllTwoSlotAligned(box.Slots()));
+        CHECK(box.Contents().size() == 4);
+    }
+
+    bool Same(const uint8_t* a, std::initializer_list<uint8_t> b)
+    {
+        return std::memcmp(a, b.begin(), b.size()) == 0;
+    }
+
+    void TestEmitter()
+    {
+        using namespace biorand::x86;
+        // Encodings, checked against the game's own instructions.
+        uint8_t buf[64] = {};
+        Emitter e(buf, sizeof(buf), 0x57AD69);
+        e.MovMemImm(Edi, 0x10, 0x40000000);
+        CHECK(Same(buf, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x00, 0x40}));
+        Emitter e2(buf, sizeof(buf), 0x5E3ECA);
+        e2.MovMemReg(Edi, 0x2BC, Eax);
+        CHECK(Same(buf, {0x89, 0x87, 0xBC, 0x02, 0x00, 0x00}));
+        Emitter e3(buf, sizeof(buf), 0x5E3D01);
+        e3.PushMem(Edi, 0x2BC);
+        CHECK(Same(buf, {0xFF, 0xB7, 0xBC, 0x02, 0x00, 0x00}));
+        Emitter e4(buf, sizeof(buf), 0x8B3757);
+        e4.LeaEcxEsp(0x34);
+        e4.PushEspDisp(0x20);
+        e4.CmpEaxImm8(6);
+        e4.Test(Eax);
+        e4.AddEsp(0x3C);
+        e4.Ret(4);
+        CHECK(Same(buf, {0x8D, 0x4C, 0x24, 0x34, 0xFF, 0x74, 0x24, 0x20, 0x83, 0xF8, 0x06, 0x85, 0xC0, 0x83, 0xC4, 0x3C,
+                         0xC2, 0x04, 0x00}));
+
+        // Relative branches: the game's `call 0x6FA100` at 0x8B375B and `jl 0x5E510E` at 0x5E3BDA.
+        Emitter call(buf, sizeof(buf), 0x8B375B);
+        call.Call(0x6FA100);
+        CHECK(Same(buf, {0xE8, 0xA0, 0x69, 0xE4, 0xFF}));
+        Emitter jl(buf, sizeof(buf), 0x5E3BDA);
+        jl.Jcc(Jl, 0x5E510E);
+        CHECK(Same(buf, {0x0F, 0x8C, 0x2E, 0x15, 0x00, 0x00}));
+        uint8_t site[8];
+        CHECK(JccAt(site, 6, 0x5E3BDA, Jl, 0x5E510E) == 6);
+        CHECK(Same(site, {0x0F, 0x8C, 0x2E, 0x15, 0x00, 0x00}));
+        CHECK(BranchAt(site, 7, 0x8B3AA1, 0x8B3AA1 + 0x100, false) == 7);
+        CHECK(Same(site, {0xE9, 0xFB, 0x00, 0x00, 0x00, 0x90, 0x90}));
+
+        // Forward labels.
+        Emitter f(buf, sizeof(buf), 0x1000);
+        size_t label = f.JccForward(Jz);
+        f.Ret();
+        f.Bind(label);
+        CHECK(Same(buf, {0x0F, 0x84, 0x01, 0x00, 0x00, 0x00, 0xC3}));
+
+        // Overflow is reported, not written past the end.
+        uint8_t small[4] = {};
+        Emitter o(small, sizeof(small), 0);
+        o.PushImm(1);
+        CHECK(o.Overflowed());
+    }
+}
+
+int main()
+{
+    TestTwoSlotIds();
+    TestLayout();
+    TestIsTidy();
+    TestScroll();
+    TestSyncFromView();
+    TestSyncKeepsTwoSlotAligned();
+    TestMakeRoomForTwoSlot();
+    TestOpenCloseAndContents();
+    TestSaveFormat();
+    TestLoadedBoxIsOrganized();
+    TestEmitter();
+
+    if (g_failures != 0)
+    {
+        std::fprintf(stderr, "itembox_test: %d failure(s)\n", g_failures);
+        return 1;
+    }
+    std::printf("itembox_test: all checks passed\n");
+    return 0;
+}
