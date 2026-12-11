@@ -10,28 +10,14 @@ using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0;
 
-/// <summary>
-/// Entry point for the Resident Evil 0 HD randomizer. Shared by the
-/// <c>generate</c> and <c>agent</c> commands.
-/// </summary>
 public sealed class Re0Randomizer
 {
     public const string GameMoniker = "re0";
     public const string TesterTag = "re0:tester";
-    /// <summary>
-    /// The spoiler log, at the root of the mod (<c>mods/biorand.zip</c>).
-    /// </summary>
     public const string LogFileName = "log.txt";
 
-    /// <summary>
-    /// The seed, configuration and version, at the root of the mod.
-    /// </summary>
     public const string MetadataFileName = "biorand-re0.json";
 
-    /// <summary>
-    /// Where a new game starts (door randomizer only), at the root of the mod. The loader reads it;
-    /// see the Loader wiki page.
-    /// </summary>
     public const string StartFileName = "start.ini";
 
     private RandomizerConfigurationDefinition? _configurationDefinition;
@@ -39,9 +25,6 @@ public sealed class Re0Randomizer
 
     public string BuildVersion { get; } = GetBuildVersion();
 
-    /// <summary>
-    /// The game map from <c>data/map.json</c>.
-    /// </summary>
     public Map Map => _map ??= Map.LoadEmbedded();
 
     /// <summary>
@@ -56,15 +39,10 @@ public sealed class Re0Randomizer
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
-    /// <summary>
-    /// Runs the randomizer pipeline without building the mod: key and item placements, and the
-    /// enemy record edits (<see cref="Re0Generation.Enemies"/>) for the mod builder to apply to
-    /// <c>loctbl.arc</c>.
-    /// </summary>
     public Re0Generation Generate(RandomizerInput input) => Generate(input, GetConfiguration(input));
 
-    private Re0Generation Generate(RandomizerInput input, RandomizerConfiguration configuration) =>
-        Re0Generator.Generate(Map, configuration, input.Seed);
+    private Re0Generation Generate(RandomizerInput input, RandomizerConfiguration configuration, IReadOnlyCollection<string>? excludedRooms = null) =>
+        Re0Generator.Generate(Map, configuration, input.Seed, excludedRooms: excludedRooms);
 
     private RandomizerConfiguration GetConfiguration(RandomizerInput input) =>
         DefaultConfiguration + (input.Configuration ?? new RandomizerConfiguration());
@@ -78,12 +56,14 @@ public sealed class Re0Randomizer
             throw new RandomizerUserException("The game directory is not set.");
         CheckDoorGameData(options.GameInputPath, configuration);
 
-        var generation = Generate(input, configuration);
+        var generation = Generate(input, configuration, options.TestOnlyRemoveEnemiesInRooms);
         var mod = new ModBuilder(options.GameInputPath)
             .AddFile(MetadataFileName, CreateMetadata(input, configuration, options))
             .AddFile(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
+        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Remove(generation.EnemyCount.Removed));
+        mod.ArrangeAdditions.AddRange(EnemyArrangeEdits.Add(generation.EnemyCount.Added));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
         mod.MemoryPatches.AddRange(EnemyHealthPatches.Create(generation.Health));
         mod.DoorChanges.AddRange(generation.Doors);
@@ -116,12 +96,6 @@ public sealed class Re0Randomizer
             "To uninstall, delete dinput8.dll and the mods folder.");
     }
 
-    /// <summary>
-    /// Door randomization rewrites room scripts, which are read from <c>nativePC/arc/scene/*.arc</c>.
-    /// Fails before generating anything when that folder is missing (for example on an agent whose
-    /// data folder only has <c>loctbl.arc</c>). The archives a seed needs are checked again when the
-    /// mod is built.
-    /// </summary>
     private static void CheckDoorGameData(string gamePath, RandomizerConfiguration configuration)
     {
         if (!DoorRandomizerOptions.FromConfiguration(configuration).Enabled)
@@ -199,9 +173,6 @@ public sealed class Re0Randomizer
         return FormatBuildVersion(attribute.InformationalVersion);
     }
 
-    /// <summary>
-    /// Reduces an informational version such as "1.0.0+&lt;40-char sha&gt;" to the short (7 character) git sha.
-    /// </summary>
     internal static string FormatBuildVersion(string informationalVersion)
     {
         var plusIndex = informationalVersion.IndexOf('+');

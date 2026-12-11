@@ -5,21 +5,14 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
-/// <summary>
-/// How much HP the randomized zombies get (<c>param</c>, the HP tier).
-/// </summary>
 public enum EnemyDifficulty
 {
-    /// <summary>Keep each record's tier.</summary>
     Vanilla,
 
-    /// <summary>The two weaker tiers.</summary>
     Easy,
 
-    /// <summary>Any tier.</summary>
     Medium,
 
-    /// <summary>The two stronger tiers.</summary>
     Hard,
 }
 
@@ -31,18 +24,10 @@ public sealed class EnemyRandomizerOptions
 
     public static readonly string[] DifficultyOptions = [.. Enum.GetNames<EnemyDifficulty>()];
 
-    /// <summary>
-    /// Fraction of the rooms with enemies that are randomized.
-    /// </summary>
     public double RoomFraction { get; init; } = 1;
 
     public EnemyDifficulty Difficulty { get; init; }
 
-    /// <summary>
-    /// Relative number of rooms given each family. Zombie is one of the families, so a room given
-    /// zombies only swaps between zombie models. With every weight 0, rooms only get variant swaps
-    /// within their own family.
-    /// </summary>
     public ImmutableDictionary<string, double> Weights { get; init; } =
         EnemyTypes.PlaceableFamilies.ToImmutableDictionary(x => x.Key, x => x.DefaultWeight);
 
@@ -62,34 +47,6 @@ public sealed class EnemyRandomizerOptions
     }
 }
 
-/// <summary>
-/// Changes the types of the vanilla enemy records in place, room by room. Based on BioRand classic's
-/// <c>EnemyRandomizer</c>: a share of the rooms (<c>enemies/rooms</c>) is randomized, save and safe
-/// rooms are left alone, and each room gets one family, chosen by
-/// <c>enemies/distribution/{family}</c> from the families that fit the room. Records that can not
-/// change family, and rooms that fit no weighted family, only swap between variants of their own
-/// family (zombie models).
-/// </summary>
-/// <remarks>
-/// Unlike classic, records can not be added or removed (that would shift save slots), so the number
-/// of enemies per room stays vanilla. Rules, from <see cref="ArrangeEnemyInfo"/> and the Enemy IDs
-/// and Enemy Spawn Format wiki pages:
-/// <list type="bullet">
-/// <item>Boss rooms stay vanilla. Bosses, Edward, Mimicry Marcus, Leeches, Crows, Giant Spiders,
-/// Small Bats and Lurkers keep their type.</item>
-/// <item>Types coupled to a room script (<c>EnemyDeathTypeAll</c> opcode/trigger or <c>ObjPosSetOff</c>) stay, and no record becomes one.</item>
-/// <item>Zombies swap between zombie models, keeping <c>state</c> (shared AI and motions).</item>
-/// <item>Cross-family swaps only touch floor records of zombies, Cerberus,
-/// Plague Crawlers, Hunters and Eliminators, reset <c>state</c> to the target default and keep
-/// <c>param</c> within the campaign tiers the new family uses. Wide families stay out of narrow rooms
-/// and rooms where any replaceable record lacks <see cref="EnemyTypes.WideClearance"/> in
-/// <c>&lt;room&gt;a.sbc</c>, Lurkers out of dry ones, and pooled families stay within their 20-slot pool cap.
-/// A room that keeps a Lurker gets no second one, and a room whose kept records spawn together with
-/// replaceable records of their sound family keeps that family (one enemy sound bank at a time; in practice <c>tr07</c>).</item>
-/// <item>The flags (spawn, AI activation, display) and the position never change, so room scripts
-/// still trigger the same records.</item>
-/// </list>
-/// </remarks>
 public sealed class EnemyRandomizer
 {
     public ImmutableArray<EnemyEdit> Randomize(EnemyTable table, Map map, RandomizerConfiguration config, Rng rng) =>
@@ -134,10 +91,6 @@ public sealed class EnemyRandomizer
         return [.. edits];
     }
 
-    /// <summary>
-    /// Gives each room one family, in the proportions of the distribution weights (as in classic),
-    /// handling the rooms with the fewest choices first.
-    /// </summary>
     private static void AssignFamilies(List<RoomState> rooms, EnemyRandomizerOptions options, Rng rng)
     {
         var candidates = rooms.Where(x => x.Supported.Length != 0).ToList();
@@ -198,7 +151,6 @@ public sealed class EnemyRandomizer
         EnemyDifficulty difficulty,
         Rng rng)
     {
-        // Only zombies have campaign HP tiers; Eliminator tiers 1-3 are 300-480 HP Leech Hunter tiers.
         if (target.SeFamily != ArrangeEnemySeFamily.Zombie)
             return 0;
 
@@ -208,7 +160,7 @@ public sealed class EnemyRandomizer
         return currentParam < targetInfo.HpTierCount ? currentParam : (ushort)0;
     }
 
-    private static ushort NextTier(ImmutableArray<ushort> tiers, EnemyDifficulty difficulty, Rng rng)
+    internal static ushort NextTier(ImmutableArray<ushort> tiers, EnemyDifficulty difficulty, Rng rng)
     {
         var half = tiers.Length / 2;
         var (start, end) = difficulty switch
@@ -228,15 +180,9 @@ public sealed class EnemyRandomizer
     {
         var kept = records.Where(r => !EnemyTypes.CanReplace(r)).ToArray();
 
-        // The Lurker AI moves to the room's water basin whatever the record's position, so a second
-        // Lurker lands on the kept one and both get pushed out of the basin (seen in game, #60).
         if (family.WaterOnly && kept.Any(r => family.Types.Contains(r.Type)))
             return false;
 
-        // A kept record that spawns with replaceable records (same spawn flag) and shares their sound
-        // bank family must keep that family. Otherwise the room needs two enemy sound banks at once,
-        // and the game holds one: in tr07 the Eliminator bank loaded and Edward's zombie bank was
-        // requested again every second without loading (seen in game, #60).
         foreach (var k in kept)
         {
             if (EnemyTypes.GetPlaceableFamily(k.Type) is not { } keptFamily || keptFamily == family)
@@ -245,9 +191,6 @@ public sealed class EnemyRandomizer
                 return false;
         }
 
-        // Wide families (Hunter, Plague Crawler) get trapped in tight furniture gaps or behind
-        // wall edges where zombies fit (seen in game on pl05/0 in the billiard table, #82).
-        // Checking every replaceable record at the room level keeps each room on one SE bank (#81).
         if (family.Wide && records.Any(r => EnemyTypes.CanReplace(r) && !EnemyTypes.HasWideClearance(r)))
             return false;
 
@@ -262,9 +205,6 @@ public sealed class EnemyRandomizer
         public string Room { get; }
         public ImmutableArray<EnemyRecord> Records { get; }
 
-        /// <summary>
-        /// Families this room can be given.
-        /// </summary>
         public ImmutableArray<EnemyFamily> Supported { get; }
 
         public EnemyFamily? Family { get; set; }

@@ -5,53 +5,16 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
-/// <summary>
-/// Builds the seed zip, which holds only the <c>dinput8.dll</c> loader and the mod
-/// <c>mods/biorand.zip</c>. Installing a seed replaces <c>mods/biorand.zip</c> as a whole, so no
-/// file of an older seed is left behind.
-/// </summary>
-/// <remarks>
-/// <para>
-/// The mod mirrors the game folder: game files go under <c>nativePC/</c>, and the loader makes the
-/// game read <c>nativePC/&lt;path&gt;</c> from the mod instead of the game folder when the mod has
-/// it, so no original game file is changed. Files for the loader (<c>patches.dat</c>,
-/// <c>start.ini</c>) and the seed's own files (<c>biorand-re0.json</c>, <c>log.txt</c>) go at the
-/// mod's root. Paths given to <see cref="AddFile"/> and returned by <see cref="BuildFiles"/> are
-/// relative to the mod's root.
-/// </para>
-/// </remarks>
-/// <remarks>
-/// <para>
-/// Changes to placement tables are given as <see cref="ArrangeEdits"/> (items, and later enemies);
-/// the builder reads the vanilla <c>loctbl.arc</c> from the game folder and writes the edited
-/// copy. Door changes are given as <see cref="DoorChanges"/>; the builder patches the room scripts in
-/// the vanilla scene archives (<c>arc/scene</c>) and writes every changed archive. Other files are
-/// added with <see cref="AddFile"/>.
-/// </para>
-/// </remarks>
 public sealed class ModBuilder
 {
     public const string LoaderFileName = "dinput8.dll";
 
-    /// <summary>
-    /// Path of the mod in the seed zip. The loader loads every zip and folder in <c>mods/</c>.
-    /// </summary>
     public const string ModZipPath = "mods/biorand.zip";
 
-    /// <summary>
-    /// Folder of the game files in the mod, mirroring the game's <c>nativePC</c> folder.
-    /// </summary>
     public const string NativeDirectory = "nativePC";
 
-    /// <summary>
-    /// The loader's debug options (warp, give, bot) for automated tests, read only from
-    /// <c>&lt;game&gt;/biorand-debug.ini</c>. Never part of a seed.
-    /// </summary>
     public const string DebugIniFileName = "biorand-debug.ini";
 
-    /// <summary>
-    /// Timestamp of every zip entry, so the same input gives the same zip.
-    /// </summary>
     private static readonly DateTimeOffset EntryTime = new(2025, 1, 28, 0, 0, 0, TimeSpan.Zero);
 
     private readonly string _gamePath;
@@ -63,19 +26,12 @@ public sealed class ModBuilder
         _gamePath = gamePath;
     }
 
-    /// <summary>
-    /// Record edits to apply to the placement tables in <c>loctbl.arc</c>.
-    /// </summary>
     public List<ArrangeEdit> ArrangeEdits { get; } = [];
 
-    /// <summary>
-    /// Doors whose target changed (door randomizer).
-    /// </summary>
+    public List<ArrangeAddition> ArrangeAdditions { get; } = [];
+
     public List<DoorChange> DoorChanges { get; } = [];
 
-    /// <summary>
-    /// Static memory patches to write to <c>patches.dat</c> for the loader to apply.
-    /// </summary>
     public List<MemoryPatch> MemoryPatches { get; } = [];
 
     /// <summary>
@@ -97,11 +53,6 @@ public sealed class ModBuilder
         return this;
     }
 
-    /// <summary>
-    /// True if the file name of <paramref name="path"/> is <see cref="DebugIniFileName"/> on Windows:
-    /// either slash, any case, and trailing dots or spaces (which Windows drops from names). The
-    /// loader never reads it from a mod; this keeps it out of seeds altogether.
-    /// </summary>
     public static bool IsDebugIni(string path)
     {
         var name = path.Split('/', '\\')
@@ -113,19 +64,10 @@ public sealed class ModBuilder
     public static string GetNativePath(string gamePath, string path) =>
         Path.Combine(gamePath, "nativePC", path.Replace('\\', Path.DirectorySeparatorChar));
 
-    /// <summary>
-    /// Path in the mod of a <c>nativePC</c> file, e.g. <c>nativePC/arc/arrange/loctbl.arc</c>.
-    /// </summary>
     public static string GetModPath(string path) => $"{NativeDirectory}/{path.Replace('\\', '/')}";
 
-    /// <summary>
-    /// The vanilla <c>loctbl.arc</c> from the game folder.
-    /// </summary>
     public ArcFile VanillaLocTbl => _vanillaLocTbl ??= ReadVanillaLocTbl();
 
-    /// <summary>
-    /// Reads a vanilla placement table (see <see cref="LocTbl"/>), e.g. to find the records to edit.
-    /// </summary>
     public ArrangeFile ReadVanillaTable(string table)
     {
         var path = LocTbl.WithExtension(table);
@@ -142,20 +84,28 @@ public sealed class ModBuilder
         return new ArcFile(File.ReadAllBytes(vanillaPath));
     }
 
-    /// <summary>
-    /// Applies <see cref="ArrangeEdits"/> to the vanilla <c>loctbl.arc</c>. Tables without edits
-    /// keep their original compressed data.
-    /// </summary>
     public byte[] BuildLocTbl()
     {
         var arc = VanillaLocTbl;
         var arcBuilder = arc.ToBuilder();
         var tables = new Dictionary<string, ArrangeFile>(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in ArrangeEdits.GroupBy(x => x.Table, StringComparer.OrdinalIgnoreCase))
-            tables[group.Key] = ArrangeEdit.ApplyAll(ReadVanillaTable(group.Key), group);
+        var names = ArrangeEdits.Select(x => x.Table)
+            .Concat(ArrangeAdditions.Select(x => x.Table))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            var table = ReadVanillaTable(name);
+            var edits = ArrangeEdits.Where(x => string.Equals(x.Table, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (edits.Length != 0)
+                table = ArrangeEdit.ApplyAll(table, edits);
+            var additions = ArrangeAdditions.Where(x => string.Equals(x.Table, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (additions.Length != 0)
+                table = ArrangeAddition.ApplyAll(table, additions);
+            tables[name] = table;
+        }
         if (ItemBoxes.Count != 0)
         {
-            // Records are only added for the boxes, after any edit of locfix00 (edits address vanilla indices).
+            // Records are only added for the boxes, after any edit or addition of locfix00 (edits address vanilla indices).
             var locfix = (tables.TryGetValue(LocTbl.Obstacles, out var edited) ? edited : ReadVanillaTable(LocTbl.Obstacles)).ToBuilder();
             ItemBoxRooms.AddObstacles(locfix, ItemBoxes);
             tables[LocTbl.Obstacles] = locfix.ToArrangeFile();
@@ -205,7 +155,7 @@ public sealed class ModBuilder
     public IReadOnlyDictionary<string, byte[]> BuildFiles()
     {
         var files = new SortedDictionary<string, byte[]>(_files, StringComparer.Ordinal);
-        if (ArrangeEdits.Count != 0 || ItemBoxes.Count != 0)
+        if (ArrangeEdits.Count != 0 || ArrangeAdditions.Count != 0 || ItemBoxes.Count != 0)
             files[GetModPath(LocTbl.ArcPath)] = BuildLocTbl();
         foreach (var (name, data) in BuildSceneArcs())
             files[GetModPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;
@@ -216,15 +166,8 @@ public sealed class ModBuilder
         return files;
     }
 
-    /// <summary>
-    /// The mod, <c>mods/biorand.zip</c>: the files of <see cref="BuildFiles"/>.
-    /// </summary>
     public byte[] BuildModZip() => CreateZip(BuildFiles().Select(x => (x.Key, x.Value, CompressionLevel.Optimal)));
 
-    /// <summary>
-    /// The seed zip: <c>dinput8.dll</c> and <c>mods/biorand.zip</c>. The mod is stored as is (it is
-    /// already compressed).
-    /// </summary>
     public byte[] BuildZip() => CreateZip([
         (LoaderFileName, LoaderDll.GetBytes(), CompressionLevel.Optimal),
         (ModZipPath, BuildModZip(), CompressionLevel.NoCompression),
