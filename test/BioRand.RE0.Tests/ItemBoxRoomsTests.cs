@@ -12,8 +12,8 @@ using IntelOrca.Biohazard.Mt.EventScript;
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
-/// The <c>Box</c> item box mode (biorand/re0#132): box placements, the examine zones and triggers, and
-/// the loader's <c>box=</c> lines.
+/// The <c>Box</c> item box mode (biorand/re0#132): box placements, the obstacle records, and the examine
+/// zones and triggers.
 /// </summary>
 public class ItemBoxRoomsTests
 {
@@ -157,16 +157,6 @@ public class ItemBoxRoomsTests
         }
     }
 
-    [GameDataFact]
-    public void GameData_ToSeedIni_OneLinePerRoomAndVariant_InWorldCoordinates()
-    {
-        var tr04 = ItemBoxRooms.Placements.Single(x => x.Room == "tr04");
-        var ini = ItemBoxRooms.ToSeedIni([tr04], Table, ReadSceneArc);
-        // tr04 and its variant tr1c share the scene translation (2365, 0, -35).
-        var lines = ini.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(Table.GetRoom("tr04")!.SceneArcs.Select(x => $"box={RoomIds.GetIndex(x)},2530,145,2580,215,-20,60"), lines);
-    }
-
     /// <summary>
     /// The instructions of the box trigger: pause, make "close" current, open, wait, continue, the box
     /// (<paramref name="savePoint"/>), close, exit.
@@ -234,6 +224,7 @@ public class ItemBoxRoomsTests
             Assert.Equal(ItemBoxRooms.ObstacleEntityType, box.EntityType);
             Assert.Equal(ItemBoxModel.ObstacleSubType, box.SubType);
             Assert.Equal(ItemBoxRooms.ObstacleParam5, box.Param5);
+            Assert.Equal(0, box.Param5 & 0x0F); // collision from the table the loader adds the box to
             Assert.Equal(placement.Position, box.Position);
             Assert.Equal(new Vector3(0, placement.Yaw, 0), box.Rotation);
 
@@ -253,7 +244,7 @@ public class ItemBoxRoomsTests
     }
 
     [Re1hdFact]
-    public void Mod_Box_HasModelObstaclesZonesAndBoxLines()
+    public void Mod_Box_HasModelObstaclesAndZones()
     {
         var files = SeedZip.ReadMod(new Re0Randomizer().Randomize(
             new RandomizerInput { Seed = 132, Configuration = RandomizerConfiguration.FromJson($$"""{"{{ItemBoxOptions.ModeKey}}": "Box"}""") },
@@ -261,8 +252,8 @@ public class ItemBoxRoomsTests
 
         var ini = Encoding.ASCII.GetString(files[ItemBoxOptions.SeedIniFileName]);
         Assert.Contains("item_box=box\n", ini);
-        var arcCount = ItemBoxRooms.Placements.Sum(x => ItemBoxRooms.GetSceneArcs(x, Table).Count);
-        Assert.Equal(arcCount, ini.Split('\n').Count(x => x.StartsWith("box=", StringComparison.Ordinal)));
+        // The game's obstacle collision keeps the characters out of the box: no keep-out lines for the loader.
+        Assert.DoesNotContain(ini.Split('\n'), x => x.StartsWith("box=", StringComparison.Ordinal));
 
         Assert.Contains(ModBuilder.GetModPath(ItemBoxModel.ArcPath), files.Keys);
         Assert.Contains(ModBuilder.GetModPath(LocTbl.ArcPath), files.Keys);

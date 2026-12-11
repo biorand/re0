@@ -1,15 +1,12 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Numerics;
-using System.Text;
 using IntelOrca.Biohazard.BioRand.RE0.Doors;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
 using IntelOrca.Biohazard.Mt.EventCollision;
 using IntelOrca.Biohazard.Mt.EventScript;
-using IntelOrca.Biohazard.Mt.Scene;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
@@ -44,8 +41,8 @@ public sealed record ItemBoxPlacement(string Room, Vector3 Position, bool Turned
 /// a typewriter. Each box is an obstacle record in <c>arrange\locfix00</c>, an examine zone around it in
 /// the room's event collision (<c>scene\event\&lt;room&gt;b</c>) and a trigger in the room script that
 /// runs <c>save_point</c> with <see cref="BoxSavePointFlag"/> set, which the loader turns into opening the
-/// box. The loader also keeps the characters out of the box (<see cref="ToSeedIni"/>). See the Item Box
-/// Model wiki page.
+/// box. The loader adds the box's subtype to the game's obstacle collision table, so the game keeps the
+/// characters out of it. See the Item Box Model wiki page.
 /// </summary>
 public static class ItemBoxRooms
 {
@@ -61,8 +58,12 @@ public static class ItemBoxRooms
     /// <summary>Entity type of an obstacle (<c>uObstacle</c>) record.</summary>
     public const byte ObstacleEntityType = 0x70;
 
-    /// <summary>Parameter byte 5 of the obstacle record: <c>0x08</c>, as on the game's fixed crates.</summary>
-    public const byte ObstacleParam5 = 0x08;
+    /// <summary>
+    /// Parameter byte 5 of the obstacle record, its collision flags: <c>0</c>, so the game takes the box's
+    /// collision from its table of obstacle boxes (the loader adds the box to it). <c>0x08</c> would turn
+    /// collision off; <c>0x01</c>-<c>0x07</c> select the table of pushable crates.
+    /// </summary>
+    public const byte ObstacleParam5 = 0x00;
 
     /// <summary>
     /// One box per typewriter room, by its base room; variants (<see cref="DoorTableRoom.Variants"/>) get the
@@ -309,41 +310,5 @@ public static class ItemBoxRooms
             BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(2), (ushort)id);
             BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), data.Length - 4);
         }
-    }
-
-    /// <summary>
-    /// <c>box=</c> lines of <c>seed.ini</c> for the loader, one per box room and variant: the engine room
-    /// id and the box's footprint in world coordinates (room-local plus the scene's translation),
-    /// <c>box=&lt;room&gt;,&lt;minX&gt;,&lt;minZ&gt;,&lt;maxX&gt;,&lt;maxZ&gt;,&lt;minY&gt;,&lt;maxY&gt;</c>.
-    /// The loader keeps characters out of it while their feet are between minY and maxY.
-    /// </summary>
-    public static string ToSeedIni(IEnumerable<ItemBoxPlacement> placements, DoorTable table, Func<string, ArcFile> readSceneArc)
-    {
-        var sb = new StringBuilder();
-        foreach (var placement in placements)
-        {
-            var (min, max) = placement.Footprint;
-            foreach (var name in GetSceneArcs(placement, table))
-            {
-                var t = new SceneFile(GetSceneData(readSceneArc(name), name)).Translation;
-                var y = placement.Position.Y + t.Y;
-                sb.Append(string.Create(CultureInfo.InvariantCulture,
-                    $"box={RoomIds.GetIndex(name)},{min.X + t.X},{min.Y + t.Z},{max.X + t.X},{max.Y + t.Z},{y - 20},{y + 60}\n"));
-            }
-        }
-        return sb.ToString();
-    }
-
-    private static readonly uint SceneTypeHash = ArcResourceTypes.GetHash("bscn");
-
-    private static ReadOnlyMemory<byte> GetSceneData(ArcFile arc, string name)
-    {
-        var path = $@"scene\{name}";
-        for (var i = 0; i < arc.Count; i++)
-        {
-            if (string.Equals(arc[i].Path, path, StringComparison.OrdinalIgnoreCase) && arc[i].TypeHash == SceneTypeHash)
-                return arc.GetFileData(i);
-        }
-        throw new InvalidDataException($"{name}.arc has no {path}.bscn.");
     }
 }

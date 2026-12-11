@@ -148,7 +148,6 @@ public sealed class Re0Randomizer
             }
             mod.AddFile(ModBuilder.GetModPath(ItemBoxModel.ArcPath), ItemBoxModel.BuildArc(gamePath, re1hdGamePath));
             mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
-            seedIni += ItemBoxRooms.ToSeedIni(ItemBoxRooms.Placements, DoorTable.LoadEmbedded(), mod.ReadVanillaSceneArc);
         }
         else
         {
