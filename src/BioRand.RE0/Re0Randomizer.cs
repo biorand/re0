@@ -82,6 +82,7 @@ public sealed class Re0Randomizer
         mod.DoorChanges.AddRange(generation.Doors);
         if (generation.DoorResult is { } doors)
             mod.AddFile(StartFileName, CreateStartFile(doors.Start));
+        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -125,6 +126,19 @@ public sealed class Re0Randomizer
                 $"Door randomization needs the game's scene archives (nativePC/{DoorScriptPatcher.SceneArcDirectory}/*.arc), " +
                 "which are missing from the game directory. Turn off door randomization or add them.");
         }
+    }
+
+    /// <summary>
+    /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader and
+    /// the typewriter messages of every language. Nothing with the item box set to None.
+    /// </summary>
+    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
+    {
+        if (!itemBox.Enabled)
+            return;
+        mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(itemBox.ToSeedIni()));
+        foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
+            mod.AddFile(ModBuilder.GetModPath(path), data);
     }
 
     /// <summary>
