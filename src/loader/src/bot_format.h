@@ -493,11 +493,16 @@ namespace biorand::bot
     }
 
     // Why an action cannot run in the current area, or nullptr if it can.
-    // LoadSlot is limited to the title screen, where the game's own Load Game runs.
-    inline const char* DebugActionRefusal(const DebugAction& action, GameArea area)
+    // LoadSlot is limited to the title screen, where the game's own Load Game runs, and to one load at a time.
+    // loadInProgress: a LoadSlot is queued, or its load has not finished.
+    inline const char* DebugActionRefusal(const DebugAction& action, GameArea area, bool loadInProgress = false)
     {
-        if (static_cast<DebugActionKind>(action.kind) == DebugActionKind::LoadSlot && area != GameArea::Title)
+        if (static_cast<DebugActionKind>(action.kind) != DebugActionKind::LoadSlot)
+            return nullptr;
+        if (area != GameArea::Title)
             return "LoadSlot is only allowed on the title screen";
+        if (loadInProgress)
+            return "a LoadSlot is already in progress";
         return nullptr;
     }
 
@@ -509,6 +514,7 @@ namespace biorand::bot
         Continue,
         SlotNotLoaded,
         ClearSave,
+        LeftTitle,
     };
 
     struct LoadCompletion
@@ -519,10 +525,12 @@ namespace biorand::bot
     };
 
     // What to do once the save manager finished a load without error. currentSlot is sSaveManager+0x24;
-    // savePoint and recordFlag60 are bytes +0x04 and +0x08 of the requested slot's record.
+    // savePoint and recordFlag60 are bytes +0x04 and +0x08 of the requested slot's record; area is the current area.
     inline LoadCompletion DecideLoadCompletion(int32_t requestedSlot, int32_t currentSlot, uint8_t savePoint,
-                                               uint8_t recordFlag60)
+                                               uint8_t recordFlag60, GameArea area)
     {
+        if (area != GameArea::Title)
+            return {LoadResult::LeftTitle, 0, 0};
         if (currentSlot != requestedSlot)
             return {LoadResult::SlotNotLoaded, 0, 0};
         if (savePoint == kSavePointClearSave)

@@ -908,7 +908,10 @@ namespace
 
             case DebugActionKind::LoadSlot:
             {
-                if (DebugActionRefusal(a, IdentifyGameArea(SafeReadPtr<const void*>(kArea))) != nullptr)
+                EnterCriticalSection(&s_lock);
+                bool loadInProgress = s_pendingLoadTransition;
+                LeaveCriticalSection(&s_lock);
+                if (DebugActionRefusal(a, IdentifyGameArea(SafeReadPtr<const void*>(kArea)), loadInProgress) != nullptr)
                     return false;
                 auto saveMgr = SafeReadPtr<uint8_t*>(kSaveManager);
                 if (saveMgr == nullptr)
@@ -1004,7 +1007,13 @@ namespace
             const uint8_t* record = cSave + kSaveSlotTable + static_cast<size_t>(slot) * kSaveSlotStride;
             int32_t currentSlot = ReadField<int32_t>(saveMgr, kSaveSlotOffset);
             LoadCompletion load = DecideLoadCompletion(slot, currentSlot, record[kSlotRecordSavePoint],
-                                                       record[kSlotRecordFlag60]);
+                                                       record[kSlotRecordFlag60],
+                                                       IdentifyGameArea(SafeReadPtr<const void*>(kArea)));
+            if (load.result == LoadResult::LeftTitle)
+            {
+                biorand::Log("bot: load of slot %d not continued: the game left the title screen", slot);
+                return false;
+            }
             if (load.result == LoadResult::SlotNotLoaded)
             {
                 biorand::Log("bot: load of slot %d rejected: current slot is %d", slot, currentSlot);
@@ -1511,7 +1520,10 @@ namespace
 
             EnterCriticalSection(&s_lock);
             uint32_t frame = s_frameNumber;
-            const char* refusal = DebugActionRefusal(act, static_cast<GameArea>(s_latestSnapshot.gameArea));
+            bool loadInProgress = s_pendingLoadTransition;
+            for (const auto& queued : s_actionQueue)
+                loadInProgress |= static_cast<DebugActionKind>(queued.action.kind) == DebugActionKind::LoadSlot;
+            const char* refusal = DebugActionRefusal(act, static_cast<GameArea>(s_latestSnapshot.gameArea), loadInProgress);
             if (refusal != nullptr)
             {
                 LeaveCriticalSection(&s_lock);

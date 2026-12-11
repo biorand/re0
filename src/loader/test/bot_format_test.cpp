@@ -247,26 +247,40 @@ void TestLoadSlotAreaGate()
     DebugAction save{};
     save.kind = static_cast<uint32_t>(DebugActionKind::SaveSlot);
     CHECK(DebugActionRefusal(save, GameArea::Game) == nullptr);
+
+    // A second LoadSlot while one is queued or loading could start op 5 during the area change.
+    const char* busy = DebugActionRefusal(load, GameArea::Title, true);
+    CHECK(busy != nullptr);
+    if (busy != nullptr)
+    {
+        CHECK(std::strstr(busy, "in progress") != nullptr);
+        CHECK(std::strlen(busy) < sizeof(Ack::message));
+    }
+    CHECK(DebugActionRefusal(save, GameArea::Game, true) == nullptr);
 }
 
 void TestLoadCompletion()
 {
     // A normal save: continue it (aInGameStart mode 1) and restore sGameState+0x60 from the record.
-    LoadCompletion c = DecideLoadCompletion(3, 3, 0x01, 0);
+    LoadCompletion c = DecideLoadCompletion(3, 3, 0x01, 0, GameArea::Title);
     CHECK(c.result == LoadResult::Continue);
     CHECK(c.startMode == 1);
     CHECK(c.flag60 == 0);
 
-    c = DecideLoadCompletion(0, 0, 0x00, 7);
+    c = DecideLoadCompletion(0, 0, 0x00, 7, GameArea::Title);
     CHECK(c.result == LoadResult::Continue);
     CHECK(c.flag60 == 1);
 
     // The game did not make the requested slot current.
-    CHECK(DecideLoadCompletion(3, 2, 0x01, 0).result == LoadResult::SlotNotLoaded);
-    CHECK(DecideLoadCompletion(3, -1, 0x01, 0).result == LoadResult::SlotNotLoaded);
+    CHECK(DecideLoadCompletion(3, 2, 0x01, 0, GameArea::Title).result == LoadResult::SlotNotLoaded);
+    CHECK(DecideLoadCompletion(3, -1, 0x01, 0, GameArea::Title).result == LoadResult::SlotNotLoaded);
 
     // A clear save cannot be continued.
-    CHECK(DecideLoadCompletion(3, 3, 0x0C, 0).result == LoadResult::ClearSave);
+    CHECK(DecideLoadCompletion(3, 3, 0x0C, 0, GameArea::Title).result == LoadResult::ClearSave);
+
+    // The game left the title while op 5 ran: no mode change or area change.
+    CHECK(DecideLoadCompletion(3, 3, 0x01, 0, GameArea::Game).result == LoadResult::LeftTitle);
+    CHECK(DecideLoadCompletion(3, 3, 0x01, 0, GameArea::Unknown).result == LoadResult::LeftTitle);
 }
 
 int main()
