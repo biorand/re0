@@ -89,22 +89,23 @@ public static class ItemBoxRooms
     public static IReadOnlyList<string> GetSceneArcs(ItemBoxPlacement placement, DoorTable table) =>
         [.. (table.GetRoom(placement.Room) ?? throw new InvalidOperationException($"Unknown room {placement.Room}.")).SceneArcs];
 
-    /// <summary>Adds one obstacle record per box room and variant to <c>arrange\locfix00</c>.</summary>
-    public static void AddObstacles(ArrangeFile.Builder locfix, IEnumerable<ItemBoxPlacement> placements, DoorTable table)
+    /// <summary>
+    /// Adds one obstacle record per box room to <c>arrange\locfix00</c>, in the base room only: the game
+    /// spawns a base room's records in its variants too (no vanilla variant has records of its own), so
+    /// a record per variant would stack copies of the box.
+    /// </summary>
+    public static void AddObstacles(ArrangeFile.Builder locfix, IEnumerable<ItemBoxPlacement> placements)
     {
         foreach (var placement in placements)
         {
-            foreach (var room in GetSceneArcs(placement, table))
+            locfix.GetOrAddRoom((ushort)RoomIds.GetIndex(placement.Room)).Entries.Add(new ArrangeBuilderEntry
             {
-                locfix.GetOrAddRoom((ushort)RoomIds.GetIndex(room)).Entries.Add(new ArrangeBuilderEntry
-                {
-                    EntityType = ObstacleEntityType,
-                    SubType = ItemBoxModel.ObstacleSubType,
-                    Param5 = ObstacleParam5,
-                    Position = placement.Position,
-                    Rotation = new Vector3(0, placement.Yaw, 0),
-                });
-            }
+                EntityType = ObstacleEntityType,
+                SubType = ItemBoxModel.ObstacleSubType,
+                Param5 = ObstacleParam5,
+                Position = placement.Position,
+                Rotation = new Vector3(0, placement.Yaw, 0),
+            });
         }
     }
 
@@ -117,12 +118,12 @@ public static class ItemBoxRooms
     public static void PatchSceneArcs(ItemBoxPlacement placement, DoorTable table, IDictionary<string, ArcFile> arcs)
     {
         var names = GetSceneArcs(placement, table);
-        var zoneIndex = names.Max(name => GetEventCollision(arcs[name], name).Zones.Count);
+        var baseScript = EventScriptSceneArc.ReadScript(arcs[placement.Room], placement.Room);
+        var zoneIndex = GetFreeZoneIndex(baseScript, names.Select(name => GetEventCollision(arcs[name], name)));
         var (min, max) = placement.Footprint;
         min -= new Vector2(ExamineMargin);
         max += new Vector2(ExamineMargin);
 
-        var baseScript = EventScriptSceneArc.ReadScript(arcs[placement.Room], placement.Room);
         var script = AddExamineTrigger(baseScript, zoneIndex);
         foreach (var name in names)
         {
@@ -140,12 +141,40 @@ public static class ItemBoxRooms
         }
     }
 
+    /// <summary>
+    /// The first examine zone index that no event collision has and no examine trigger of the script
+    /// names. Some scripts have triggers for zones their collision lacks (<c>pl07</c> examines zone 7, which
+    /// shows the coffee pot message, but has zones 0 to 6 only); a box zone there would run both triggers.
+    /// </summary>
+    public static int GetFreeZoneIndex(EventScriptFile script, IEnumerable<EventCollisionFile> collisions)
+    {
+        var zones = collisions.Max(x => x.Zones.Count);
+        var triggers = script.Triggers.Where(x => x.ConditionType == ExamineZoneCondition).Select(x => (int)x.Param1 + 1).DefaultIfEmpty(0).Max();
+        return Math.Max(zones, triggers);
+    }
+
     private static EventCollisionFile GetEventCollision(ArcFile arc, string name) =>
         EventCollisionFile.FromSceneArc(arc, name, EventCollisionLayer.Event);
 
     /// <summary>
-    /// Adds a trigger "player examines zone <paramref name="zone"/>" running <c>save_point (id | 0x80); exit</c>,
-    /// with the id of the script's own typewriter. Instructions are only added at the end.
+    /// Adds a trigger "player examines zone <paramref name="zone"/>" that opens the lid, opens the item
+    /// box with <c>save_point (id | 0x80)</c> (the id of the script's own typewriter), then closes the lid.
+    /// Instructions are only added at the end:
+    /// <code>
+    /// PlayerPause; CharPause                       ; the characters wait for the lid, as in tr03
+    /// anim_settype2 0x70, box, close, 0, 0, 61     ; only makes "close" the current motion (see below)
+    /// anim_settype2 0x70, box, open, 0, 0, 0
+    /// anim_WaitType 0x70, box
+    /// CharContinue; PlayerContinue
+    /// save_point id | 0x80                         ; the box screen; the script goes on when it closes
+    /// anim_settype2 0x70, box, close, 0, 0, 0
+    /// exit
+    /// </code>
+    /// <c>anim_settype2</c> (handler <c>0x579A90</c>) does nothing when the obstacle's current motion
+    /// (<c>unit+0x4A4</c>) is the one asked for, and a new obstacle's is 0, <see cref="ItemBoxModel.OpenMotion"/>
+    /// (shown at its first frame, closed). So the first time the box is examined, "open" would be ignored and
+    /// <c>anim_WaitType</c> would wait forever; asking for "close" just before makes "open" a change. Both run
+    /// in the same frame, so the close motion is never seen.
     /// </summary>
     public static EventScriptFile AddExamineTrigger(EventScriptFile script, int zone)
     {
@@ -153,11 +182,22 @@ public static class ItemBoxRooms
         if (savePoints.Length != 1)
             throw new InvalidOperationException($"Expected one typewriter save point in the script, found {savePoints.Length}.");
         var builder = script.ToBuilder();
-        var open = EventScriptBuilderInstruction.Create(EventScriptOpcode.save_point, (byte)(savePoints[0] | BoxSavePointFlag));
-        builder.Instructions.Add(open);
+        var first = new EventScriptBuilderInstruction(EventScriptOpcode.PlayerPause);
+        builder.Instructions.Add(first);
+        builder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.CharPause));
+        builder.Instructions.Add(PlayMotion(ItemBoxModel.CloseMotion, ItemBoxModel.CloseMotionLastFrame));
+        builder.Instructions.Add(PlayMotion(ItemBoxModel.OpenMotion, 0));
+        builder.Instructions.Add(EventScriptBuilderInstruction.Create(EventScriptOpcode.anim_WaitType, (uint)ObstacleEntityType, ItemBoxModel.ObstacleSubType));
+        builder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.CharContinue));
+        builder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.PlayerContinue));
+        builder.Instructions.Add(EventScriptBuilderInstruction.Create(EventScriptOpcode.save_point, (byte)(savePoints[0] | BoxSavePointFlag)));
+        builder.Instructions.Add(PlayMotion(ItemBoxModel.CloseMotion, 0));
         builder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.exit));
-        builder.Triggers.Add(new EventScriptBuilderTrigger { ConditionType = ExamineZoneCondition, Param1 = (uint)zone, Target = open });
+        builder.Triggers.Add(new EventScriptBuilderTrigger { ConditionType = ExamineZoneCondition, Param1 = (uint)zone, Target = first });
         return builder.ToEventScriptFile();
+
+        static EventScriptBuilderInstruction PlayMotion(ushort motion, float frame) =>
+            EventScriptBuilderInstruction.Create(EventScriptOpcode.anim_settype2, ObstacleEntityType, ItemBoxModel.ObstacleSubType, motion, (ushort)0, 0f, frame);
     }
 
     /// <summary>Trigger condition 2: the player examines a zone of the <c>b</c> event collision.</summary>

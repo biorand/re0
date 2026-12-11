@@ -9,9 +9,10 @@
 //
 // --scale defaults to ItemBoxModel.DefaultScale (0.5).
 //
-// The zip holds nativePC/arc/game/na/na1f/na1f.arc (ItemBoxModel.BuildArc) and arrange\locfix00 in
-// nativePC/arc/arrange/loctbl.arc with one more uObstacle record (type 0x70, subtype 0x1F) for the
-// room. Positions are room-local, as in the arrange tables. Copy it to <RE0>\mods\biorand.zip with the
+// The zip holds nativePC/arc/game/ia/ia7f/ia7f.arc (ItemBoxModel.BuildArc: model, materials, textures
+// and the lid's motions) and arrange\locfix00 in nativePC/arc/arrange/loctbl.arc with one more uObstacle
+// record (type 0x70, subtype 0x9F) for the room. The lid stays closed: only the Box mode's room script
+// plays its motions. Positions are room-local, as in the arrange tables. Copy it to <RE0>\mods\biorand.zip with the
 // loader and start a new game. Both game folders are only read.
 
 using System.Globalization;

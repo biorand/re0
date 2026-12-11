@@ -7,8 +7,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
 /// The item box model of Resident Evil HD Remaster (RE1HD, <c>ido012</c>) as an RE0 obstacle model
-/// (biorand/re0#132). RE0 loads the model of obstacle subtype <c>n</c> (below 0x20) from
-/// <c>arc\game\na\na&lt;n&gt;\na&lt;n&gt;.arc</c>, resource <c>model\na\na&lt;n&gt;\na&lt;n&gt;</c>.
+/// (biorand/re0#132). RE0 loads the model of an animated obstacle, subtype <c>0x20 + n</c>, from
+/// <c>arc\game\ia\ia&lt;n&gt;\ia&lt;n&gt;.arc</c>: resource <c>model\ia\ia&lt;n&gt;\ia&lt;n&gt;</c> and its
+/// motions <c>motion\ia\ia&lt;n&gt;\ia&lt;n&gt;</c>, which room scripts play with <c>anim_settype2</c>.
 /// See the Item Box Model wiki page.
 /// </summary>
 /// <remarks>
@@ -21,8 +22,20 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// </remarks>
 public static class ItemBoxModel
 {
-    /// <summary>Obstacle subtype of the box model: <c>na1f</c>, the last static obstacle model id (unused by the game).</summary>
-    public const byte ObstacleSubType = 0x1F;
+    /// <summary>
+    /// Obstacle subtype of the box: <c>0x9F</c>, animated obstacle model <c>ia7f</c> (the game's go up to
+    /// <c>ia74</c>).
+    /// </summary>
+    public const byte ObstacleSubType = 0x9F;
+
+    /// <summary>
+    /// The lid's motions in the box's motion list (<see cref="BuildMotion"/>). A new obstacle shows the first
+    /// frame of motion 0 without playing it, so motion 0 is the one that starts closed: opening.
+    /// </summary>
+    public const ushort OpenMotion = 0, CloseMotion = 1;
+
+    /// <summary>The last frame of <see cref="CloseMotion"/> (62 frames).</summary>
+    public const float CloseMotionLastFrame = 61;
 
     /// <summary>
     /// Size of the box in RE0. RE1HD's box (140 x 85 x 91 units) is built for RE1's larger rooms and
@@ -34,24 +47,56 @@ public static class ItemBoxModel
     public const string Re1hdModel = @"model\ido\ido012\ido012";
     public const string Re0TemplateArc = @"game\na\na02\na02.arc";
     public const string Re0TemplateModel = @"model\na\na02\na02";
+    public const string Re1hdMotion = @"motion\ido\ido012";
 
     public const uint ModelType = 0x58A15856;    // rModel (.mod)
     public const uint MaterialType = 0x2749C8A8; // rMaterial (.mrl)
     public const uint TextureType = 0x241F5DEB;  // rTexture (.tex)
+    public const uint MotionType = 0x76820D81;   // rMotionList (.lmt)
 
     private const uint MrlMagic = 0x004C524D;    // "MRL\0"
     private const uint MrlVersion = 0x22;
+    private const uint LmtMagic = 0x00544D4C;    // "LMT\0"
+    private const ushort LmtVersion = 0x43;
     private const int MaterialSize = 0x3C;
     private const int TextureEntrySize = 0x4C;
     private const int TexturePathOffset = 12;
     private const int TexturePathSize = 64;
 
-    public static string ObstacleName => $"na{ObstacleSubType:x2}";
+    public static string ObstacleName => $"ia{ObstacleSubType - 0x20:x2}";
 
-    /// <summary>The archive path relative to <c>nativePC</c>, e.g. <c>arc\game\na\na1f\na1f.arc</c>.</summary>
-    public static string ArcPath => $@"arc\game\na\{ObstacleName}\{ObstacleName}.arc";
+    /// <summary>The archive path relative to <c>nativePC</c>: <c>arc\game\ia\ia7f\ia7f.arc</c>.</summary>
+    public static string ArcPath => $@"arc\game\ia\{ObstacleName}\{ObstacleName}.arc";
 
-    public static string ModelPath => $@"model\na\{ObstacleName}\{ObstacleName}";
+    public static string ModelPath => $@"model\ia\{ObstacleName}\{ObstacleName}";
+
+    /// <summary>The lid's motions (<see cref="BuildMotion"/>).</summary>
+    public static string MotionPath => $@"motion\ia\{ObstacleName}\{ObstacleName}";
+
+    /// <summary>
+    /// The box's motion list from RE1HD's <c>motion\ido\ido012</c>. It is an LMT of RE0's version (0x43)
+    /// with two motions: 0 closes the lid (62 frames, from open), 1 opens it (65 frames, from closed). The
+    /// two entries of the offset table are swapped so that motion 0, whose first frame a new obstacle
+    /// shows, is the one that starts closed (<see cref="OpenMotion"/>, <see cref="CloseMotion"/>).
+    /// </summary>
+    /// <remarks>
+    /// <code>
+    /// 0x00 "LMT\0", u16 version 0x43, u16 motionCount, u32 motionOffset[motionCount]
+    /// motion (0x40): u32 trackOffset, u32 trackCount, u32 frameCount, s32 loopFrame, ...
+    /// </code>
+    /// </remarks>
+    public static byte[] BuildMotion(byte[] lmt)
+    {
+        if (lmt.Length < 0x10 || ReadUInt(lmt, 0) != LmtMagic || BinaryPrimitives.ReadUInt16LittleEndian(lmt.AsSpan(4)) != LmtVersion ||
+            BinaryPrimitives.ReadUInt16LittleEndian(lmt.AsSpan(6)) != 2)
+        {
+            throw new InvalidDataException("Not a version 0x43 motion list with two motions.");
+        }
+        var result = (byte[])lmt.Clone();
+        lmt.AsSpan(0x08, 4).CopyTo(result.AsSpan(0x0C));
+        lmt.AsSpan(0x0C, 4).CopyTo(result.AsSpan(0x08));
+        return result;
+    }
 
     /// <summary>
     /// Builds the box archive from RE1HD's room archive with the box (<see cref="Re1hdRoomArc"/>) and
@@ -74,6 +119,7 @@ public static class ItemBoxModel
         }
         builder.Add(ModelPath, MaterialType, material);
         builder.Add(ModelPath, ModelType, model);
+        builder.Add(MotionPath, MotionType, BuildMotion(GetData(re1hdRoom, Re1hdMotion, MotionType)));
         return builder.ToArcFile().Data.ToArray();
     }
 

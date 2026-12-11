@@ -157,7 +157,7 @@ public sealed class ModBuilder
         {
             // Records are only added for the boxes, after any edit of locfix00 (edits address vanilla indices).
             var locfix = (tables.TryGetValue(LocTbl.Obstacles, out var edited) ? edited : ReadVanillaTable(LocTbl.Obstacles)).ToBuilder();
-            ItemBoxRooms.AddObstacles(locfix, ItemBoxes, DoorTable.LoadEmbedded());
+            ItemBoxRooms.AddObstacles(locfix, ItemBoxes);
             tables[LocTbl.Obstacles] = locfix.ToArrangeFile();
         }
         foreach (var (name, table) in tables)

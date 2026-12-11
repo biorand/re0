@@ -122,8 +122,12 @@ public class ItemBoxRoomsTests
             var arcs = new Dictionary<string, ArcFile>(vanilla);
             ItemBoxRooms.PatchSceneArcs(placement, Table, arcs);
 
-            var zoneIndex = names.Max(x => EventCollisionFile.FromSceneArc(vanilla[x], x, EventCollisionLayer.Event).Zones.Count);
             var before = EventScriptSceneArc.ReadScript(vanilla[placement.Room], placement.Room);
+            var zoneIndex = ItemBoxRooms.GetFreeZoneIndex(before, names.Select(x => EventCollisionFile.FromSceneArc(vanilla[x], x, EventCollisionLayer.Event)));
+            // A zone of its own: past every collision's zones, and no vanilla examine trigger names it.
+            Assert.All(names, x => Assert.True(zoneIndex >= EventCollisionFile.FromSceneArc(vanilla[x], x, EventCollisionLayer.Event).Zones.Count));
+            Assert.DoesNotContain(before.Triggers, t => t.ConditionType == ItemBoxRooms.ExamineZoneCondition && t.Param1 == zoneIndex);
+            Assert.True(zoneIndex < 32, $"{placement.Room}: zone {zoneIndex}");
             var savePoint = (byte)before.Instructions.First(x => x.Opcode == EventScriptOpcode.save_point).GetOperandValue(0);
             foreach (var name in names)
             {
@@ -140,16 +144,15 @@ public class ItemBoxRoomsTests
                 Assert.Equal(new Vector3(min.X - ItemBoxRooms.ExamineMargin, placement.Position.Y - 10, min.Y - ItemBoxRooms.ExamineMargin), bounds.Min);
                 Assert.Equal(new Vector3(max.X + ItemBoxRooms.ExamineMargin, placement.Position.Y + 10, max.Y + ItemBoxRooms.ExamineMargin), bounds.Max);
 
-                // One more trigger: examine the zone, then save_point with the flag, then exit.
+                // One more trigger: examine the zone, then the lid and the box (see AddExamineTrigger).
                 var script = EventScriptSceneArc.ReadScript(arcs[name], placement.Room);
                 Assert.Equal(before.Triggers.Count + 1, script.Triggers.Count);
                 var trigger = script.Triggers[^1];
                 Assert.Equal(ItemBoxRooms.ExamineZoneCondition, trigger.ConditionType);
                 Assert.Equal((uint)zoneIndex, trigger.Param1);
-                var open = script.Instructions[script.IndexOfInstructionAtOffset((int)trigger.CodeOffset)];
-                Assert.Equal(EventScriptOpcode.save_point, open.Opcode);
-                Assert.Equal((byte)(savePoint | ItemBoxRooms.BoxSavePointFlag), (byte)open.GetOperandValue(0));
-                Assert.Equal(EventScriptOpcode.exit, script.Instructions[^1].Opcode);
+                var start = script.IndexOfInstructionAtOffset((int)trigger.CodeOffset);
+                var added = script.Instructions.Skip(start).ToArray();
+                AssertBoxTrigger(added, (byte)(savePoint | ItemBoxRooms.BoxSavePointFlag));
             }
         }
     }
@@ -164,28 +167,79 @@ public class ItemBoxRoomsTests
         Assert.Equal(Table.GetRoom("tr04")!.SceneArcs.Select(x => $"box={RoomIds.GetIndex(x)},2530,145,2580,215,-20,60"), lines);
     }
 
+    /// <summary>
+    /// The instructions of the box trigger: pause, make "close" current, open, wait, continue, the box
+    /// (<paramref name="savePoint"/>), close, exit.
+    /// </summary>
+    private static void AssertBoxTrigger(IReadOnlyList<EventScriptInstruction> added, byte savePoint)
+    {
+        Assert.Equal(
+            [EventScriptOpcode.PlayerPause, EventScriptOpcode.CharPause, EventScriptOpcode.anim_settype2, EventScriptOpcode.anim_settype2,
+             EventScriptOpcode.anim_WaitType, EventScriptOpcode.CharContinue, EventScriptOpcode.PlayerContinue, EventScriptOpcode.save_point,
+             EventScriptOpcode.anim_settype2, EventScriptOpcode.exit],
+            added.Select(x => x.Opcode));
+
+        void AssertMotion(EventScriptInstruction i, ushort motion, float frame)
+        {
+            Assert.Equal(ItemBoxRooms.ObstacleEntityType, Convert.ToByte(i.GetOperandValue(0)));
+            Assert.Equal(ItemBoxModel.ObstacleSubType, Convert.ToByte(i.GetOperandValue(1)));
+            Assert.Equal(motion, Convert.ToUInt16(i.GetOperandValue(2)));
+            Assert.Equal(frame, Convert.ToSingle(i.GetOperandValue(5)));
+        }
+        AssertMotion(added[2], ItemBoxModel.CloseMotion, ItemBoxModel.CloseMotionLastFrame);
+        AssertMotion(added[3], ItemBoxModel.OpenMotion, 0);
+        Assert.Equal(ItemBoxRooms.ObstacleEntityType, Convert.ToUInt32(added[4].GetOperandValue(0)));
+        Assert.Equal(ItemBoxModel.ObstacleSubType, Convert.ToByte(added[4].GetOperandValue(1)));
+        Assert.Equal(savePoint, Convert.ToByte(added[7].GetOperandValue(0)));
+        AssertMotion(added[8], ItemBoxModel.CloseMotion, 0);
+    }
+
     [GameDataFact]
-    public void GameData_ModBuilder_AddsObstaclesToLocfix()
+    public void GameData_FreeZoneIndex_SkipsTriggersWithoutAZone()
+    {
+        // pl07 has zones 0-6 and an examine trigger for zone 7 (the coffee pot message).
+        var arc = ReadSceneArc("pl07");
+        var script = EventScriptSceneArc.ReadScript(arc, "pl07");
+        Assert.Equal(7, EventCollisionFile.FromSceneArc(arc, "pl07", EventCollisionLayer.Event).Zones.Count);
+        Assert.Contains(script.Triggers, t => t.ConditionType == ItemBoxRooms.ExamineZoneCondition && t.Param1 == 7);
+        Assert.Equal(8, ItemBoxRooms.GetFreeZoneIndex(script, [EventCollisionFile.FromSceneArc(arc, "pl07", EventCollisionLayer.Event)]));
+    }
+
+    [GameDataFact]
+    public void GameData_AddExamineTrigger_KeepsTheScriptAndAppends()
+    {
+        var script = EventScriptSceneArc.ReadScript(ReadSceneArc("tr04"), "tr04");
+        var patched = ItemBoxRooms.AddExamineTrigger(script, 7);
+        // The original bytecode and triggers are kept; the new instructions follow them.
+        Assert.Equal(script.Instructions.Select(x => x.Data.ToArray()), patched.Instructions.Take(script.Instructions.Count).Select(x => x.Data.ToArray()));
+        Assert.Equal(script.Triggers.Select(x => (x.ConditionType, x.Param1, x.Param2)), patched.Triggers.Take(script.Triggers.Count).Select(x => (x.ConditionType, x.Param1, x.Param2)));
+        var savePoint = (byte)script.Instructions.Single(x => x.Opcode == EventScriptOpcode.save_point).GetOperandValue(0);
+        AssertBoxTrigger(patched.Instructions.Skip(script.Instructions.Count).ToArray(), (byte)(savePoint | ItemBoxRooms.BoxSavePointFlag));
+    }
+
+    [GameDataFact]
+    public void GameData_ModBuilder_AddsOneObstaclePerBaseRoom()
     {
         var mod = new ModBuilder(GameData.RequiredDirectory);
         mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
         var vanilla = mod.ReadVanillaTable(LocTbl.Obstacles);
         var locfix = new ArrangeFile(new ArcFile(mod.BuildLocTbl()).GetFileData(LocTbl.WithExtension(LocTbl.Obstacles)));
+        int Count(ArrangeFile f, int roomId) => f.IndexOfRoom(roomId) >= 0 ? f.GetEntries(roomId).Count : 0;
         foreach (var placement in ItemBoxRooms.Placements)
         {
-            foreach (var name in ItemBoxRooms.GetSceneArcs(placement, Table))
-            {
-                var roomId = RoomIds.GetIndex(name);
-                var before = vanilla.IndexOfRoom(roomId) >= 0 ? vanilla.GetEntries(roomId) : [];
-                var after = locfix.GetEntries(roomId);
-                Assert.Equal(before.Count + 1, after.Count);
-                var box = after[^1];
-                Assert.Equal(ItemBoxRooms.ObstacleEntityType, box.EntityType);
-                Assert.Equal(ItemBoxModel.ObstacleSubType, box.SubType);
-                Assert.Equal(ItemBoxRooms.ObstacleParam5, box.Param5);
-                Assert.Equal(placement.Position, box.Position);
-                Assert.Equal(new Vector3(0, placement.Yaw, 0), box.Rotation);
-            }
+            var roomId = RoomIds.GetIndex(placement.Room);
+            var after = locfix.GetEntries(roomId);
+            Assert.Equal(Count(vanilla, roomId) + 1, after.Count);
+            var box = after[^1];
+            Assert.Equal(ItemBoxRooms.ObstacleEntityType, box.EntityType);
+            Assert.Equal(ItemBoxModel.ObstacleSubType, box.SubType);
+            Assert.Equal(ItemBoxRooms.ObstacleParam5, box.Param5);
+            Assert.Equal(placement.Position, box.Position);
+            Assert.Equal(new Vector3(0, placement.Yaw, 0), box.Rotation);
+
+            // The game spawns the base room's records in its variants: they get none (no stacked boxes).
+            foreach (var variant in Table.GetRoom(placement.Room)!.Variants)
+                Assert.Equal(Count(vanilla, RoomIds.GetIndex(variant)), Count(locfix, RoomIds.GetIndex(variant)));
         }
     }
 

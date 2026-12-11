@@ -17,11 +17,45 @@ public sealed class ItemBoxModelTests
     }
 
     [Fact]
-    public void Paths_UseTheLastStaticObstacleId()
+    public void Paths_UseAnUnusedAnimatedObstacleId()
     {
-        Assert.Equal(0x1F, ItemBoxModel.ObstacleSubType);
-        Assert.Equal(@"arc\game\na\na1f\na1f.arc", ItemBoxModel.ArcPath);
-        Assert.Equal(@"model\na\na1f\na1f", ItemBoxModel.ModelPath);
+        Assert.Equal(0x9F, ItemBoxModel.ObstacleSubType);
+        Assert.Equal(@"arc\game\ia\ia7f\ia7f.arc", ItemBoxModel.ArcPath);
+        Assert.Equal(@"model\ia\ia7f\ia7f", ItemBoxModel.ModelPath);
+        Assert.Equal(@"motion\ia\ia7f\ia7f", ItemBoxModel.MotionPath);
+    }
+
+    private static byte[] MakeMotionList(ushort version, params uint[] offsets)
+    {
+        var data = new byte[0x10 + offsets.Length * 4 + 0x40];
+        "LMT\0"u8.CopyTo(data);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4), version);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6), (ushort)offsets.Length);
+        for (var i = 0; i < offsets.Length; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8 + i * 4), offsets[i]);
+        for (var i = 8 + offsets.Length * 4; i < data.Length; i++)
+            data[i] = (byte)i;
+        return data;
+    }
+
+    [Fact]
+    public void BuildMotion_SwapsTheTwoMotions_AndKeepsTheRest()
+    {
+        var lmt = MakeMotionList(0x43, 0x10, 0x50);
+        var result = ItemBoxModel.BuildMotion(lmt);
+        Assert.Equal(lmt.Length, result.Length);
+        Assert.Equal(0x50u, BinaryPrimitives.ReadUInt32LittleEndian(result.AsSpan(8)));
+        Assert.Equal(0x10u, BinaryPrimitives.ReadUInt32LittleEndian(result.AsSpan(12)));
+        Assert.Equal(lmt.AsSpan(0, 8).ToArray(), result.AsSpan(0, 8).ToArray());
+        Assert.Equal(lmt.AsSpan(0x10).ToArray(), result.AsSpan(0x10).ToArray());
+    }
+
+    [Fact]
+    public void BuildMotion_RejectsOtherFiles()
+    {
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMotion(MakeMotionList(0x42, 0x10, 0x50)));
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMotion(MakeMotionList(0x43, 0x10, 0x50, 0x90)));
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMotion(new byte[0x20]));
     }
 
     [Fact]
@@ -89,6 +123,17 @@ public sealed class ItemBoxModelTests
         foreach (var texture in textures.Where(x => x.StartsWith(ItemBoxModel.Re1hdModel, StringComparison.Ordinal)))
             Assert.True(arc.IndexOf(texture, ItemBoxModel.TextureType) >= 0, texture);
         Assert.Equal(3, textures.Count(x => x.StartsWith(ItemBoxModel.Re1hdModel, StringComparison.Ordinal)));
+
+        // The lid's motions: RE1HD's list with its two motions swapped (open first), the rest as it is.
+        var motion = arc.GetFileData(arc.IndexOf(ItemBoxModel.MotionPath, ItemBoxModel.MotionType)).ToArray();
+        var room = new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))));
+        var original = room.GetFileData(room.IndexOf(ItemBoxModel.Re1hdMotion, ItemBoxModel.MotionType)).ToArray();
+        Assert.Equal(ItemBoxModel.BuildMotion(original), motion);
+        uint FrameCount(byte[] lmt, int index) =>
+            BinaryPrimitives.ReadUInt32LittleEndian(lmt.AsSpan((int)BinaryPrimitives.ReadUInt32LittleEndian(lmt.AsSpan(8 + index * 4)) + 8));
+        Assert.Equal(65u, FrameCount(motion, ItemBoxModel.OpenMotion));
+        Assert.Equal(62u, FrameCount(motion, ItemBoxModel.CloseMotion));
+        Assert.Equal(ItemBoxModel.CloseMotionLastFrame, FrameCount(motion, ItemBoxModel.CloseMotion) - 1);
     }
 
     [Fact]
