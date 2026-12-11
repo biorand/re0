@@ -53,6 +53,8 @@ internal sealed class SimulatedGame : IBotGame
     private int _pageFrames;
     private bool _examineClosing;
     public int EventMessagePhase { get; set; } = 7;
+    // The game keeps ChoiceCount from the last yes/no prompt until the next one (Jan 28 2025).
+    public int StaleChoiceCount { get; set; }
     public int InteractPressesDuringEvent { get; private set; }
     public Dictionary<string, SimEvent> WarpEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> WalkEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -145,6 +147,7 @@ internal sealed class SimulatedGame : IBotGame
         s.Ui.RequestChoice = 1;
         s.Ui.MessagePhase = _eventFrames > 0 ? EventMessagePhase : 7;
         s.Ui.ChoiceType = -1;
+        s.Ui.ChoiceCount = (byte)StaleChoiceCount;
         s.Ui.MessageGroup = 0x41000000;
         if (_examine is { } examine && !_examineClosing)
         {
@@ -157,7 +160,13 @@ internal sealed class SimulatedGame : IBotGame
             {
                 s.Ui.MessagePhase = _pagesLeft > 1 ? 2 : 4;
                 s.Ui.MessageId = _pagesLeft > 1 ? 4 : 0;
-                s.Ui.ChoiceCount = examine.ChoiceCount;
+                if (examine.ChoiceCount > 0)
+                {
+                    // A live yes/no prompt reads RequestChoice 0, ChoiceType 0.
+                    s.Ui.RequestChoice = 0;
+                    s.Ui.ChoiceType = 0;
+                    s.Ui.ChoiceCount = (byte)examine.ChoiceCount;
+                }
             }
         }
         var stage = _room.ToStage(_local);

@@ -1090,6 +1090,18 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_PressesThroughEventMessagesWhenAnEarlierPromptLeftChoiceCountSet()
+    {
+        var game = new SimulatedGame(Catalog, "tr07", 0) { StaleChoiceCount = 2 };
+        game.ExamineDoors["ch04/2"] = new(Pages: 2);
+
+        var result = await SweepOne(game, "ch04/2");
+
+        Assert.True(result.Outcome == DoorOutcome.NoTransition, $"{result.Outcome} {result.Arrived} {result.Detail}");
+        Assert.Equal(2, result.MessagePresses);
+    }
+
+    [Fact]
     public async Task Sweep_DoesNotConfirmAChoiceShownByAnUnskippableEvent()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);
