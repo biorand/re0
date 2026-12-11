@@ -793,7 +793,7 @@ namespace
             // Entry: s32 subtype, then max.x, min.x, max.y, min.y, max.z, min.z in the obstacle's own space
             // (up is -y, as in the game's entries), and at +0x1C a u8 shape (4, as most of them). The bounds
             // are the half-size model's: 70 long, 43 high, z -25..20.5 (ItemBoxPlacement in BioRand.RE0).
-            static alignas(16) uint8_t table[(kMaxObstacleEntries + 2) * kObstacleEntrySize];
+            alignas(16) static uint8_t table[(kMaxObstacleEntries + 2) * kObstacleEntrySize];
             int n = 0;
             auto game = reinterpret_cast<const uint8_t*>(kObstacleTable);
             while (n < kMaxObstacleEntries && *reinterpret_cast<const int32_t*>(game + n * kObstacleEntrySize) != -1)
