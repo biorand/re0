@@ -150,7 +150,9 @@ public static class SpoilerLogHtml
             sb.AppendLine("</tbody></table>");
         }
         sb.AppendLine("</body></html>");
-        return sb.ToString();
+        // LF on every platform, whatever line endings this file (Style) was checked out with, so a
+        // seed's files are the same on every machine.
+        return sb.ToString().ReplaceLineEndings("\n");
     }
 
     private static void AppendHealthRows(StringBuilder sb, string heading, IEnumerable<EnemyHealthEntry> entries)
