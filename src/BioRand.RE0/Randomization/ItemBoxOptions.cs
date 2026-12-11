@@ -12,6 +12,12 @@ public enum ItemBoxMode
 
     /// <summary>The box opens from any typewriter, with or without an ink ribbon.</summary>
     Typewriter,
+
+    /// <summary>
+    /// An item box (the model from Resident Evil HD Remaster) stands in every typewriter room and opens when
+    /// examined; typewriters only save (biorand/re0#132). Needs an RE1HD install to generate.
+    /// </summary>
+    Box,
 }
 
 /// <summary>
@@ -58,6 +64,7 @@ public sealed class ItemBoxOptions
     {
         ItemBoxMode.None => "none",
         ItemBoxMode.Typewriter => "typewriter",
+        ItemBoxMode.Box => "box",
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 

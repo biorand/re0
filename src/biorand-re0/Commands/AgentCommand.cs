@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arrange;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -47,11 +48,16 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
     {
         var gameId = await GetGameIdAsync(settings.Host, Re0Randomizer.GameMoniker)
             ?? throw new Exception($"{Re0Randomizer.GameMoniker} game moniker not found.");
-        var handler = new RandomizerAgentHandler(new Re0Randomizer(), new Re0RandomizerOptions
+        // The Box item box is never made here: its seeds carry a model and textures built from Resident Evil
+        // HD Remaster's files, which must not reach players who don't own that game (biorand/re0#132). The
+        // configuration doesn't offer it, and RE1HD_GAME_DIR is ignored.
+        var options = new Re0RandomizerOptions
         {
             GameInputPath = settings.InputPath,
-            Beta = settings.Beta
-        });
+            Beta = settings.Beta,
+            Re1hdGamePath = null,
+        };
+        var handler = new RandomizerAgentHandler(new Re0Randomizer { OfferBox = false }, options);
         using var agent = new RandomizerAgent(settings.Host, settings.ApiKey!, gameId, handler);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -99,6 +105,12 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
             if (queueItem.UserTags?.Contains(Re0Randomizer.TesterTag) != true)
             {
                 throw new RandomizerUserException("The RE 0 cloud randomizer is currently only available to testers.");
+            }
+            if (ItemBoxOptions.FromConfiguration(input.Configuration ?? new RandomizerConfiguration()).Mode == ItemBoxMode.Box)
+            {
+                throw new RandomizerUserException(
+                    "The Box item box is only available when you generate the seed yourself, with your own copy of " +
+                    "Resident Evil HD Remaster. Choose the Typewriter or None item box instead.");
             }
             return Task.FromResult(randomizer.Randomize(input, options));
         }

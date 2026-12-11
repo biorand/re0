@@ -13,6 +13,18 @@ public sealed class Re0RandomizerOptions
     public string? GameInputPath { get; init; }
 
     /// <summary>
+    /// Environment variable with the Resident Evil HD Remaster (RE1HD) install directory, the default of
+    /// <see cref="Re1hdGamePath"/>.
+    /// </summary>
+    public const string Re1hdGameDirVariable = "RE1HD_GAME_DIR";
+
+    /// <summary>
+    /// Path to a Resident Evil HD Remaster (PC) install directory, for the item box model of the <c>Box</c>
+    /// item box mode (biorand/re0#132). Only read. Defaults to <see cref="Re1hdGameDirVariable"/>.
+    /// </summary>
+    public string? Re1hdGamePath { get; init; } = Environment.GetEnvironmentVariable(Re1hdGameDirVariable);
+
+    /// <summary>
     /// Whether this is the beta randomizer (enables features still in testing).
     /// </summary>
     public bool Beta { get; init; }

@@ -440,7 +440,8 @@ namespace biorand::itembox
     enum class Mode
     {
         None,
-        Typewriter,
+        Typewriter, // the box at the typewriters
+        Box,        // item boxes in the typewriter rooms
     };
 
     struct Settings
@@ -491,12 +492,14 @@ namespace biorand::itembox
             {
                 if (EqualsIgnoreCase(value, "typewriter"))
                     settings.mode = Mode::Typewriter;
+                else if (EqualsIgnoreCase(value, "box"))
+                    settings.mode = Mode::Box;
                 else
                 {
                     settings.mode = Mode::None;
                     if (!EqualsIgnoreCase(value, "none"))
                         settings.errors.push_back("unknown item_box '" + std::string(value) +
-                                                  "' (expected none or typewriter); none");
+                                                  "' (expected none, typewriter or box); none");
                 }
             }
             else if (EqualsIgnoreCase(key, "allow_leave"))
@@ -527,7 +530,7 @@ namespace biorand::itembox
         size_t gameSize = 0; // the size the game sees: never more than the vanilla data
     };
 
-    // The read side of the save hooks. With the box on, an IBOX block is read into `saves`; if what
+    // The read side of the save hooks. With the box on (Typewriter or Box), an IBOX block is read into `saves`; if what
     // follows the vanilla data is not one, it is kept and boxes are not written (Passthrough). With the
     // box off, whatever follows is kept as it is, so a box saved by a box seed survives a None seed.
     inline ReadOutcome ReadSave(Mode mode, const uint8_t* file, size_t size, SaveBoxes& saves)
@@ -537,13 +540,13 @@ namespace biorand::itembox
         if (file == nullptr || size <= kVanillaSaveSize)
         {
             saves.Clear();
-            outcome.tailMode = mode == Mode::Typewriter ? TailMode::Boxes : TailMode::Passthrough;
+            outcome.tailMode = mode != Mode::None ? TailMode::Boxes : TailMode::Passthrough;
             return outcome;
         }
         outcome.gameSize = kVanillaSaveSize;
         const uint8_t* tail = file + kVanillaSaveSize;
         size_t tailSize = size - kVanillaSaveSize;
-        if (mode != Mode::Typewriter)
+        if (mode == Mode::None)
         {
             saves.Clear();
             saves.trailing.assign(tail, tail + tailSize);
