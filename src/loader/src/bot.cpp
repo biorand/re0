@@ -185,13 +185,20 @@ namespace
     constexpr size_t kSaveOp = 0x04;
     constexpr size_t kSaveBusy = 0x08;
     constexpr size_t kSaveResult = 0x0C;
-    constexpr size_t kSaveSlotOffset = 0x24;
+    constexpr size_t kSaveSlotOffset = 0x24;       // i32, set by a successful save or load
     constexpr size_t kSavePointOffset = 0x28;
+    constexpr size_t kSaveSlotTable = 0xC8;        // cSaveManager: slot records
+    constexpr size_t kSaveSlotStride = 0x1C850;
+    constexpr size_t kSlotRecordSavePoint = 0x04;  // u8
+    constexpr size_t kSlotRecordFlag60 = 0x08;     // u8, copy of sGameState+0x60
     constexpr uintptr_t kSaveRequestFn = 0x613CB0; // bool __thiscall(sSaveManager*, i32 slot, i32 mode), ret 8
-    constexpr uintptr_t kLoadRequestFn = 0x613CC0; // bool __thiscall(sSaveManager*, i32 slot, i32 mode), ret 8
+    // Queues cSaveManager op 5: read the save file and apply the slot. The neighbouring 0x613CC0 is
+    // op 4, which copies the current slot over the given one and writes the file.
+    constexpr uintptr_t kLoadRequestFn = 0x613C40; // bool __thiscall(sSaveManager*, i32 slot), ret 4
 
     constexpr uintptr_t kGameState = 0xDCBE9C;     // sGameState*
     constexpr uintptr_t kGameStateSetModeFn = 0xA891F0; // void __thiscall(sGameState*, i32 mode), ret 4
+    constexpr uintptr_t kGameStateSetFlag60Fn = 0x59D530; // void __thiscall(sGameState*, bool), ret 4
 
     // DirectInput buffered object layout (DX3 = 16 bytes, DX8 = 20 bytes on x86).
     struct DiObjectDataHeader
@@ -213,7 +220,9 @@ namespace
     using BagEquipSlotFn = void(__thiscall*)(void* bag, int slot);
     using FlagSetFn = void(__thiscall*)(void* sFlag, uint32_t flagId, uint32_t value);
     using SaveReqFn = uint8_t(__thiscall*)(void* sSaveManager, int slot, int mode);
+    using LoadReqFn = uint8_t(__thiscall*)(void* sSaveManager, int slot);
     using GameStateSetModeFn = void(__thiscall*)(void* sGameState, int mode);
+    using GameStateSetFlag60Fn = void(__thiscall*)(void* sGameState, uint8_t value);
 
     // --- State ----------------------------------------------------------------------------------
 
@@ -259,6 +268,7 @@ namespace
     uint32_t s_nextActionId = 1;
     bool s_pendingLoadTransition;
     ULONGLONG s_loadRequestedMs;
+    int32_t s_loadSlot;
     float s_speedMultiplier = 1.0f;
 
     // --- Helpers --------------------------------------------------------------------------------
@@ -898,6 +908,8 @@ namespace
 
             case DebugActionKind::LoadSlot:
             {
+                if (DebugActionRefusal(a, IdentifyGameArea(SafeReadPtr<const void*>(kArea))) != nullptr)
+                    return false;
                 auto saveMgr = SafeReadPtr<uint8_t*>(kSaveManager);
                 if (saveMgr == nullptr)
                     return false;
@@ -905,7 +917,7 @@ namespace
                 if (cSave == nullptr || ReadField<int32_t>(cSave, kSaveOp) != 0 ||
                     ReadField<int32_t>(cSave, kSaveBusy) != 0)
                     return false;
-                bool ok = reinterpret_cast<SaveReqFn>(kLoadRequestFn)(saveMgr, a.i0, 0) != 0;
+                bool ok = reinterpret_cast<LoadReqFn>(kLoadRequestFn)(saveMgr, a.i0) != 0;
                 if (ok && outPendingLoad != nullptr)
                     *outPendingLoad = true;
                 return ok;
@@ -967,7 +979,7 @@ namespace
         });
     }
 
-    bool TryCompletePendingLoadGuarded(bool* outStillPending)
+    bool TryCompletePendingLoadGuarded(int32_t slot, bool* outStillPending)
     {
         *outStillPending = true;
         auto result = biorand::GuardedResult([&]
@@ -982,14 +994,35 @@ namespace
                 return true;
 
             *outStillPending = false;
-            if (ReadField<int32_t>(cSave, kSaveResult) != 0)
+            int32_t saveResult = ReadField<int32_t>(cSave, kSaveResult);
+            if (saveResult != 0)
+            {
+                biorand::Log("bot: load of slot %d failed (save result %d)", slot, saveResult);
                 return false;
+            }
+
+            const uint8_t* record = cSave + kSaveSlotTable + static_cast<size_t>(slot) * kSaveSlotStride;
+            int32_t currentSlot = ReadField<int32_t>(saveMgr, kSaveSlotOffset);
+            LoadCompletion load = DecideLoadCompletion(slot, currentSlot, record[kSlotRecordSavePoint],
+                                                       record[kSlotRecordFlag60]);
+            if (load.result == LoadResult::SlotNotLoaded)
+            {
+                biorand::Log("bot: load of slot %d rejected: current slot is %d", slot, currentSlot);
+                return false;
+            }
+            if (load.result == LoadResult::ClearSave)
+            {
+                biorand::Log("bot: load of slot %d rejected: clear save", slot);
+                return false;
+            }
 
             auto gameState = SafeReadPtr<void*>(kGameState);
             auto sArea = SafeReadPtr<void*>(kArea);
             if (gameState == nullptr || sArea == nullptr)
                 return false;
-            reinterpret_cast<GameStateSetModeFn>(kGameStateSetModeFn)(gameState, 2);
+            // Same order as the title's Load Game.
+            reinterpret_cast<GameStateSetFlag60Fn>(kGameStateSetFlag60Fn)(gameState, load.flag60);
+            reinterpret_cast<GameStateSetModeFn>(kGameStateSetModeFn)(gameState, load.startMode);
             auto vtable = *reinterpret_cast<void* const* const*>(sArea);
             reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(sArea, reinterpret_cast<const void*>(kAreaGameStartDti));
             return true;
@@ -1170,6 +1203,7 @@ namespace
                 EnterCriticalSection(&s_lock);
                 s_pendingLoadTransition = true;
                 s_loadRequestedMs = GetTickCount64();
+                s_loadSlot = item.action.i0;
                 LeaveCriticalSection(&s_lock);
             }
             biorand::Log("bot: action #%u kind=%u %s", item.actionId, item.action.kind, ok ? "ok" : "rejected");
@@ -1477,6 +1511,12 @@ namespace
 
             EnterCriticalSection(&s_lock);
             uint32_t frame = s_frameNumber;
+            const char* refusal = DebugActionRefusal(act, static_cast<GameArea>(s_latestSnapshot.gameArea));
+            if (refusal != nullptr)
+            {
+                LeaveCriticalSection(&s_lock);
+                return SendAck(pipe, hdr.seq, Status::Rejected, frame, 0, refusal);
+            }
             if (s_actionQueue.size() >= 16)
             {
                 LeaveCriticalSection(&s_lock);
@@ -1741,6 +1781,7 @@ namespace biorand
         bool virtualPad = s_virtualPadActive;
         bool pendingLoad = s_pendingLoadTransition;
         ULONGLONG loadMs = s_loadRequestedMs;
+        int32_t loadSlot = s_loadSlot;
         bool speedEnabled = BotSpeedEnabled();
         float speed = s_speedMultiplier;
         int32_t roomState = s_lastRoomPhaseState;
@@ -1760,7 +1801,7 @@ namespace biorand
             if (GetTickCount64() - loadMs > 15000)
                 stillPending = false;
             else
-                TryCompletePendingLoadGuarded(&stillPending);
+                TryCompletePendingLoadGuarded(loadSlot, &stillPending);
             if (!stillPending)
             {
                 EnterCriticalSection(&s_lock);

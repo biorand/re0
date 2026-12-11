@@ -225,6 +225,50 @@ void TestIniGatingDefaults()
     CHECK(!cfg.botEnabled);
 }
 
+void TestLoadSlotAreaGate()
+{
+    DebugAction load{};
+    load.kind = static_cast<uint32_t>(DebugActionKind::LoadSlot);
+    CHECK(DebugActionRefusal(load, GameArea::Title) == nullptr);
+    for (int a = static_cast<int>(GameArea::Unknown); a <= static_cast<int>(GameArea::LeechHunterTitle); a++)
+    {
+        auto area = static_cast<GameArea>(a);
+        if (area == GameArea::Title)
+            continue;
+        const char* refusal = DebugActionRefusal(load, area);
+        CHECK(refusal != nullptr);
+        if (refusal != nullptr)
+        {
+            CHECK(std::strstr(refusal, "title screen") != nullptr);
+            CHECK(std::strlen(refusal) < sizeof(Ack::message));
+        }
+    }
+
+    DebugAction save{};
+    save.kind = static_cast<uint32_t>(DebugActionKind::SaveSlot);
+    CHECK(DebugActionRefusal(save, GameArea::Game) == nullptr);
+}
+
+void TestLoadCompletion()
+{
+    // A normal save: continue it (aInGameStart mode 1) and restore sGameState+0x60 from the record.
+    LoadCompletion c = DecideLoadCompletion(3, 3, 0x01, 0);
+    CHECK(c.result == LoadResult::Continue);
+    CHECK(c.startMode == 1);
+    CHECK(c.flag60 == 0);
+
+    c = DecideLoadCompletion(0, 0, 0x00, 7);
+    CHECK(c.result == LoadResult::Continue);
+    CHECK(c.flag60 == 1);
+
+    // The game did not make the requested slot current.
+    CHECK(DecideLoadCompletion(3, 2, 0x01, 0).result == LoadResult::SlotNotLoaded);
+    CHECK(DecideLoadCompletion(3, -1, 0x01, 0).result == LoadResult::SlotNotLoaded);
+
+    // A clear save cannot be continued.
+    CHECK(DecideLoadCompletion(3, 3, 0x0C, 0).result == LoadResult::ClearSave);
+}
+
 int main()
 {
     TestStructSizesAndOffsets();
@@ -233,6 +277,8 @@ int main()
     TestDebugActionValidation();
     TestSnapshotFlagHelpers();
     TestIniGatingDefaults();
+    TestLoadSlotAreaGate();
+    TestLoadCompletion();
 
     if (g_failures == 0)
     {

@@ -137,6 +137,12 @@ public sealed class BotDebugSetupClient : IDisposable, IAsyncDisposable
             I0 = slot,
         }, cancellationToken);
 
+    /// <summary>
+    /// Loads save slot <paramref name="slot"/> and continues it, as the title's Load Game does.
+    /// Only accepted on the title screen; elsewhere this throws <see cref="BotChannelException"/>
+    /// with <see cref="BotStatus.Rejected"/>. The ack means the load was queued: a failed load or a
+    /// clear save is reported in the loader log and the game stays on the title screen.
+    /// </summary>
     public Task<BotAck> LoadSlotAsync(int slot, CancellationToken cancellationToken = default)
         => SendActionAsync(new BotDebugAction
         {

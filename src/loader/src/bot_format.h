@@ -492,6 +492,44 @@ namespace biorand::bot
         }
     }
 
+    // Why an action cannot run in the current area, or nullptr if it can.
+    // LoadSlot is limited to the title screen, where the game's own Load Game runs.
+    inline const char* DebugActionRefusal(const DebugAction& action, GameArea area)
+    {
+        if (static_cast<DebugActionKind>(action.kind) == DebugActionKind::LoadSlot && area != GameArea::Title)
+            return "LoadSlot is only allowed on the title screen";
+        return nullptr;
+    }
+
+    inline constexpr uint8_t kSavePointClearSave = 0x0C; // slot record +0x04
+    inline constexpr int32_t kGameStartModeLoad = 1;     // aInGameStart: 0 new game, 1 load, 2 new game from a clear save
+
+    enum class LoadResult
+    {
+        Continue,
+        SlotNotLoaded,
+        ClearSave,
+    };
+
+    struct LoadCompletion
+    {
+        LoadResult result;
+        int32_t startMode; // sGameState start mode to set before changing to aInGameStart
+        uint8_t flag60;    // value for sGameState+0x60
+    };
+
+    // What to do once the save manager finished a load without error. currentSlot is sSaveManager+0x24;
+    // savePoint and recordFlag60 are bytes +0x04 and +0x08 of the requested slot's record.
+    inline LoadCompletion DecideLoadCompletion(int32_t requestedSlot, int32_t currentSlot, uint8_t savePoint,
+                                               uint8_t recordFlag60)
+    {
+        if (currentSlot != requestedSlot)
+            return {LoadResult::SlotNotLoaded, 0, 0};
+        if (savePoint == kSavePointClearSave)
+            return {LoadResult::ClearSave, 0, 0};
+        return {LoadResult::Continue, kGameStartModeLoad, static_cast<uint8_t>(recordFlag60 != 0 ? 1 : 0)};
+    }
+
     inline bool GetSnapshotFlag(const Snapshot& snapshot, size_t flagId)
     {
         if (flagId >= kMaxFlagCount)
