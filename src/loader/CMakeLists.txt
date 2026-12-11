@@ -1,22 +1,71 @@
 cmake_minimum_required(VERSION 3.20)
 project(biorand_loader LANGUAGES CXX)
 
-# dinput8.dll proxy for re0hd.exe, which is 32-bit only.
-# Configure with: cmake -S src/loader -B build/loader -A Win32
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(FATAL_ERROR "The loader must be built as 32-bit (use -A Win32).")
-endif()
+# dinput8.dll proxy for re0hd.exe, which is 32-bit only. Two ways to build it:
+#   MinGW (Linux, the Dockerfile): cmake -S src/loader -B build/loader -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.cmake
+#   MSVC (Windows, build.ps1):     cmake -S src/loader -B build/loader -A Win32
+# The format tests do not need Windows: configured without a toolchain on Linux, only they are built
+# and `ctest` runs them natively.
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-# Static CRT so the DLL needs no VC++ redistributable.
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+if(MSVC)
+    set(warnings /W4 /permissive- /utf-8)
+    # Static CRT so the DLL needs no VC++ redistributable.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+    set(warnings -Wall)
+endif()
+
+# MinGW code generation for the DLL and its tests, so the tests (guard_test) run the code the way the
+# game does. The game calls our hooks with 4-byte stack alignment; GCC otherwise assumes 16 for SSE
+# spills. The game memory casts and null checks follow MSVC rules, so turn off the GCC optimisations
+# that assume strict aliasing and that a dereferenced pointer is not null.
+set(mingw_codegen)
+if(MINGW)
+    set(mingw_codegen
+        -msse2 -mfpmath=sse -mincoming-stack-boundary=2
+        -fno-strict-aliasing -fno-delete-null-pointer-checks)
+endif()
+
+enable_testing()
+
+function(loader_test name)
+    add_executable(${name} test/${name}.cpp ${ARGN})
+    target_include_directories(${name} PRIVATE src)
+    target_compile_options(${name} PRIVATE ${warnings} ${mingw_codegen})
+    if(MINGW)
+        target_link_options(${name} PRIVATE -static)
+    endif()
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+loader_test(patch_format_test)
+loader_test(scene_format_test)
+loader_test(bot_format_test)
+loader_test(mod_format_test)
+loader_test(itembox_test)
+target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+
+if(NOT WIN32)
+    return()
+endif()
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "The loader must be built as 32-bit (MSVC: -A Win32, MinGW: cmake/mingw-i686.cmake).")
+endif()
 
 add_library(dinput8 SHARED
     src/main.cpp
     src/proxy.cpp
     src/log.cpp
     src/hook.cpp
+    src/guard.cpp
     src/overlay.cpp
     src/mods.cpp
     src/room.cpp
@@ -26,34 +75,20 @@ add_library(dinput8 SHARED
     src/debugnames.cpp
     src/spawn.cpp
     src/bot.cpp
+    src/itembox.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(dinput8 PRIVATE /W4 /permissive- /utf-8)
+target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
 target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32)
 
-add_executable(patch_format_test
-    test/patch_format_test.cpp
-)
-target_include_directories(patch_format_test PRIVATE src)
-target_compile_options(patch_format_test PRIVATE /W4 /permissive- /utf-8)
+if(MINGW)
+    # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
+    # (kernel32, user32, ..., and msvcrt.dll, the C runtime every Windows version has).
+    # --enable-stdcall-fixup maps the undecorated names in dinput8.def to the stdcall symbols.
+    target_link_options(dinput8 PRIVATE -static -s -Wl,--enable-stdcall-fixup)
+endif()
 
-add_executable(scene_format_test
-    test/scene_format_test.cpp
-)
-target_include_directories(scene_format_test PRIVATE src)
-target_compile_options(scene_format_test PRIVATE /W4 /permissive- /utf-8)
-
-add_executable(bot_format_test
-    test/bot_format_test.cpp
-)
-target_include_directories(bot_format_test PRIVATE src)
-target_compile_options(bot_format_test PRIVATE /W4 /permissive- /utf-8)
-
-add_executable(mod_format_test
-    test/mod_format_test.cpp
-)
-target_include_directories(mod_format_test PRIVATE src)
-target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
-target_compile_options(mod_format_test PRIVATE /W4 /permissive- /utf-8)
+# The SEH guard (src/guard.cpp). Windows only: run it with Wine on Linux.
+loader_test(guard_test src/guard.cpp)

@@ -39,7 +39,7 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         if (!File.Exists(ModBuilder.GetNativePath(settings.InputPath, LocTbl.ArcPath)))
             return ValidationResult.Error($"Game file not found: nativePC/{LocTbl.ArcPath.Replace('\\', '/')}. Check the game directory (-i).");
         if (!LoaderDll.IsAvailable)
-            return ValidationResult.Error("This build does not contain the loader (dinput8.dll), so it can not make mods. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh, then rebuild.");
+            return ValidationResult.Error("This build does not contain the loader (dinput8.dll), so it can not make mods. Build it with tools/build-loader.sh (Docker) or src/loader/build.ps1 (Windows), then rebuild.");
         return base.Validate(context, settings);
     }
 

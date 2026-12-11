@@ -4,6 +4,8 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 namespace biorand
 {
@@ -116,6 +118,14 @@ namespace biorand
     bool BotApplyGetDeviceData(DWORD objectSize, void* data, DWORD* count, DWORD flags, HRESULT& hr);
     bool BotApplyXInputGetState(DWORD user, void* xinputState, DWORD& result);
     bool BotApplyXInputGetCapabilities(DWORD user, DWORD flags, void* xinputCaps, DWORD& result);
+
+    // Item box (itembox.cpp): reads seed.ini from the mods and installs the typewriter item box and
+    // the save data hooks. Needs decrypted game code; runs after the *.asi plugins are loaded.
+    void InstallItemBox();
+    // True when the item box hooks are installed (item_box=typewriter).
+    bool ItemBoxEnabled();
+    // Debug only (biorand-debug.ini box_items=): replaces the box contents. Game thread only.
+    void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.

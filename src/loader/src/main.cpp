@@ -191,6 +191,7 @@ namespace biorand
         ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
         LoadAsiFiles();
+        InstallItemBox();
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }
@@ -224,7 +225,8 @@ static void Init(HMODULE self)
         biorand::InstallFileHooks(s_exe);
 }
 
-BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+// extern "C": MinGW otherwise links its own empty DllMain instead.
+extern "C" BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {

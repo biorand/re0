@@ -16,6 +16,7 @@
 //    against the loaded room's entry count before the player is placed.
 
 #include "bot_format.h"
+#include "guard.h"
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
@@ -27,8 +28,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
-#include <intrin.h>
 #include <vector>
+
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace
 {
@@ -80,13 +84,25 @@ namespace
     constexpr int kRoomPhaseMainPlaying = 2;
     // sItem: Rebecca's bag at +0x20: { i32; { i32 id; i32 count; } items[6]; personal item; equipped index }
     // (see the Item IDs wiki page).
-    constexpr size_t kRebeccaBagSlots = 0x20 + 4;
+    constexpr size_t kRebeccaBag = 0x20;
+    constexpr size_t kRebeccaBagSlots = kRebeccaBag + 4;
+    constexpr uintptr_t kBagAddItem = 0x4DB4C0; // int __thiscall(bag*, id, count), ret 8: slot or -1
     constexpr int kBagSlots = 6;
 
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
     using DoorLoadRequestFn = void(__thiscall*)(void* self, int room, int entry, int doorModel, int doorDir);
     using BgChangeRoomFn = int(__cdecl*)(int room);
+    using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
+
+    bool IsTwoSlotItem(int id)
+    {
+        constexpr int kTwoSlot[] = {5, 6, 7, 8, 9, 11, 12, 23, 104};
+        for (int t : kTwoSlot)
+            if (id == t)
+                return true;
+        return false;
+    }
 
     RoomPhaseUpdateFn s_realRoomPhaseMainUpdate;
 
@@ -104,7 +120,9 @@ namespace
         std::vector<Warp> warpList;
         int warpDelayMs = 1500;
         int warpKey = VK_F9;
-        std::vector<std::pair<int, int>> give; // item id, count
+        std::vector<std::pair<int, int>> give;     // item id, count
+        std::vector<std::pair<int, int>> boxItems; // item id, count
+        bool boxItemsSet = false;
         bool menu = true;
         int menuKey = VK_F5;
         bool spawnLog = true;
@@ -290,15 +308,28 @@ namespace
             char* end;
             long id = std::strtol(value, &end, 0);
             long count = *end == ':' ? std::strtol(end + 1, &end, 0) : 1;
-            // Two-slot items need a filler in the next slot; not supported.
-            constexpr long kTwoSlot[] = {5, 6, 7, 8, 9, 11, 12, 23, 104};
-            bool twoSlot = false;
-            for (long t : kTwoSlot)
-                twoSlot |= id == t;
-            if (*end == '\0' && id > 1 && id < 180 && count > 0 && !twoSlot)
+            // Two-slot items go through the game's own bag function, which adds the filler slot.
+            if (*end == '\0' && id > 1 && id < 180 && count > 0)
                 s_debug.give.emplace_back(static_cast<int>(id), static_cast<int>(count));
             else
-                biorand::Log("debug: bad give '%s' (expected <item id>[:<count>], one-slot items only)", value);
+                biorand::Log("debug: bad give '%s' (expected <item id>[:<count>])", value);
+        }
+        else if (_stricmp(key, "box_items") == 0)
+        {
+            // <item id>[:<count>],...: the item box contents (item_box=typewriter only).
+            char* next = nullptr;
+            for (char* tok = strtok_s(value, ",", &next); tok != nullptr; tok = strtok_s(nullptr, ",", &next))
+            {
+                Trim(tok);
+                char* end;
+                long id = std::strtol(tok, &end, 0);
+                long count = *end == ':' ? std::strtol(end + 1, &end, 0) : 1;
+                if (*end == '\0' && id > 1 && id < 180 && count >= 0)
+                    s_debug.boxItems.emplace_back(static_cast<int>(id), static_cast<int>(count));
+                else
+                    biorand::Log("debug: bad box_items entry '%s'", tok);
+            }
+            s_debug.boxItemsSet = true;
         }
         else if (biorand::bot::ParseBotIniOption(key, value, s_debug.bot))
         {
@@ -453,6 +484,8 @@ namespace
         }
         for (const auto& g : s_debug.give)
             biorand::Log("debug: give item %d x%d", g.first, g.second);
+        if (s_debug.boxItemsSet)
+            biorand::Log("debug: box_items: %zu items", s_debug.boxItems.size());
         if (s_debug.spawnLog)
             biorand::Log("debug: spawn log %d ms after each room is playable", s_debug.spawnLogDelayMs);
     }
@@ -473,6 +506,15 @@ namespace
         auto slots = reinterpret_cast<int32_t*>(items + kRebeccaBagSlots);
         for (const auto& g : s_debug.give)
         {
+            if (IsTwoSlotItem(g.first))
+            {
+                int slot = reinterpret_cast<BagAddFn>(kBagAddItem)(items + kRebeccaBag, g.first, g.second);
+                if (slot < 0)
+                    biorand::Log("debug: give item %d skipped (no two free slots in a row)", g.first);
+                else
+                    biorand::Log("debug: gave item %d x%d (Rebecca's bag slots %d-%d)", g.first, g.second, slot, slot + 1);
+                continue;
+            }
             int i = 0;
             while (i < kBagSlots && slots[i * 2] != 0)
                 i++;
@@ -567,6 +609,8 @@ namespace
             s_firstRoomDone = true;
             if (!s_debug.give.empty())
                 GiveItems();
+            if (s_debug.boxItemsSet)
+                biorand::ItemBoxDebugFill(s_debug.boxItems);
             if (s_debug.warpSet && RequestWarp(s_debug.warp))
                 return;
         }
@@ -593,12 +637,14 @@ namespace
 
     // Calls one of the bgchange.bct2 lookups: 0x61FE90 (base room -> active variant, reads sFlag) or
     // 0x61FF70 (variant -> base room). Leaves room as is while the table isn't loaded.
-    // No C++ objects with destructors here, so SEH can guard the raw reads and call.
+    // The raw reads and the call run under biorand::Guarded. Keep C++ objects with destructors out of
+    // the guarded lambda: a fault jumps past them without running their destructors.
     bool TryBgChangeLookup(uintptr_t function, bool needsFlags, int room, int& result, unsigned& exceptionCode)
     {
         result = room;
         exceptionCode = 0;
-        __try
+        DWORD code = 0;
+        auto ok = biorand::GuardedResult([&]
         {
             auto bgMgr = *reinterpret_cast<const uint8_t* const*>(kBgChangeManager);
             void* flagMgr = *reinterpret_cast<void* const*>(kFlagManager);
@@ -609,13 +655,14 @@ namespace
                 return true;
             result = reinterpret_cast<BgChangeRoomFn>(function)(room);
             return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        }, &code);
+        if (!ok)
         {
-            exceptionCode = static_cast<unsigned>(GetExceptionCode());
+            exceptionCode = static_cast<unsigned>(code);
             result = room;
             return false;
         }
+        return *ok;
     }
 
     int BgChangeLookup(uintptr_t function, bool needsFlags, int room)
@@ -649,10 +696,11 @@ namespace
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
     // the players are placed. An entry the scene doesn't have ends the game in a bounds check
     // ("array index out of range"), so use entry 0 instead.
-    // No C++ objects here, so SEH can guard the raw reads: a bad read must not end the transition.
+    // The raw reads run under biorand::Guarded (no C++ objects with destructors in the lambda: a fault
+    // skips them), because a bad read must not end the transition.
     void CheckSceneEntry(uintptr_t scene, int* entry)
     {
-        __try
+        bool ok = biorand::Guarded([&]
         {
             int count = *reinterpret_cast<int*>(scene + kSceneEntryCount);
             if (count > 0 && count <= kMaxEntries && (*entry < 0 || *entry >= count))
@@ -663,8 +711,8 @@ namespace
                              *entry, code, count);
                 *entry = 0;
             }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!ok)
         {
             biorand::Log("error: entry check in the room transition faulted; entry left as is");
         }
@@ -673,7 +721,26 @@ namespace
     uintptr_t __fastcall Hook_SceneForRoom(void* self, void* /*edx*/, int room, unsigned flags)
     {
         uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneForRoom)(self, room, flags);
+#ifdef _MSC_VER
         auto ret = static_cast<uintptr_t*>(_AddressOfReturnAddress());
+#else
+        // The slot below the first stack argument. Not __builtin_frame_address(0) + 1: GCC realigns
+        // this frame to 16 bytes (the game calls with 4-byte alignment) and ebp+4 is then a copy of
+        // the return address, away from the arguments.
+        auto ret = reinterpret_cast<uintptr_t*>(&room) - 1;
+        // That needs room to stay in its incoming stack slot, which no ABI promises. If a compiler
+        // change moves it, say so in biorand.log rather than silently switching the check off.
+        if (*ret != reinterpret_cast<uintptr_t>(__builtin_return_address(0)))
+        {
+            static bool s_logged = false;
+            if (!s_logged)
+            {
+                s_logged = true;
+                biorand::Log("error: entry check: the return address is not below the stack arguments; check off");
+            }
+            return scene;
+        }
+#endif
         if (scene == 0 || *ret != kSceneForRoomReturn)
             return scene;
         // Our return address, then the two stack arguments; above them is the caller's frame.
