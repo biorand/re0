@@ -215,7 +215,7 @@ public sealed class RoomDataGenerator
                 continue;
             }
             var actual = File.ReadAllText(path, Utf8NoBom);
-            if (!string.Equals(actual, expected, StringComparison.Ordinal))
+            if (!TextCompare.SameText(actual, expected))
                 mismatches.Add($"Differs: {path}");
         }
 
@@ -225,7 +225,7 @@ public sealed class RoomDataGenerator
             var expectedIndex = RoomDataJson.SerializeIndex(bundle.Index);
             if (!File.Exists(indexPath))
                 mismatches.Add($"Missing {indexPath}");
-            else if (!string.Equals(File.ReadAllText(indexPath, Utf8NoBom), expectedIndex, StringComparison.Ordinal))
+            else if (!TextCompare.SameText(File.ReadAllText(indexPath, Utf8NoBom), expectedIndex))
                 mismatches.Add($"Differs: {indexPath}");
         }
 
