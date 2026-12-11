@@ -28,8 +28,10 @@
         "minY": 0,
         "maxY": 0,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 23,
         "walkable": "AAAAAAAAgADwA36AD/ABAAAAAAA=",
+        "joins": [],
         "wallSegments": [
           [165, 75, 155, 5],
           [295, 5, 90, 5],
@@ -46,8 +48,10 @@
         "minY": 85,
         "maxY": 85,
         "hasStairs": false,
+        "reachable": false,
         "walkableCount": 9,
         "walkable": "AAAAwAfwAAAAAAAAAAAAAAAAAAA=",
+        "joins": [],
         "wallSegments": [[295, 5, 90, 5], [90, 140, 90, 5], [145, 235, 90, 140], [145, 235, 295, 235], [295, 235, 295, 5]]
       }
     ]
@@ -377,10 +381,10 @@
       "fixed": false,
       "optional": false,
       "onFloor": true,
-      "floorLevel": 1,
-      "snappedCell": [8, 2],
-      "snappedPos": [262.5, 85, 37.5],
-      "snapDistance": 27.212,
+      "floorLevel": 0,
+      "snappedCell": [8, 5],
+      "snappedPos": [262.5, 0, 112.5],
+      "snapDistance": 70.289,
       "label": null,
       "note": null,
       "approach": null

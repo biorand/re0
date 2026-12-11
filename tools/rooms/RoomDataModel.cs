@@ -96,9 +96,23 @@ public sealed class RoomFloorLevel
     public float MinY { get; set; }
     public float MaxY { get; set; }
     public bool HasStairs { get; set; }
+
+    /// <summary>A walk from a door entry reaches a cell of this level (through <see cref="Joins"/> when the entry is on another level).</summary>
+    public bool Reachable { get; set; } = true;
     public int WalkableCount { get; set; }
     public string Walkable { get; set; } = "";
+
+    /// <summary>Where the player can step from this level onto another one (stairs and ramps).</summary>
+    public List<RoomLevelJoin> Joins { get; set; } = [];
     public List<float[]> WallSegments { get; set; } = [];
+}
+
+public sealed class RoomLevelJoin
+{
+    public int Level { get; set; }
+
+    /// <summary>Cells of this level next to a cell of <see cref="Level"/> at the same height (bitmap like <c>walkable</c>).</summary>
+    public string Cells { get; set; } = "";
 }
 
 public sealed class RoomWallGroup

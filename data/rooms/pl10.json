@@ -26,8 +26,15 @@
         "minY": -385,
         "maxY": 0,
         "hasStairs": true,
+        "reachable": true,
         "walkableCount": 22,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPADAPgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAGAAADAAABgAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "joins": [
+          {
+            "level": 1,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPADAPgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAGAAADAAABgAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          }
+        ],
         "wallSegments": [[10, 675, 10, 515], [10, 515, 140, 515], [140, 675, 140, 515]]
       },
       {
@@ -36,8 +43,15 @@
         "minY": 0,
         "maxY": 0,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 418,
         "walkable": "AAAAfwCAPwDAHwDgHwDwfxz4/w/A/wfg/wPw/wHw/wD4f/D9P/j4HwD4DwD8BwD+AwD/AYD/AMB/AOA/APAfMPgPGPwHDP4HBv8Pg/+Hw//D///h///w/3/4/z/8/x/+/w8AAAA=",
+        "joins": [
+          {
+            "level": 0,
+            "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPABAPgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAGAAADAAABgAAAwCAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          }
+        ],
         "wallSegments": [
           [240, 0, 5, 0],
           [5, 195, 5, 0],

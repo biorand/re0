@@ -47,33 +47,21 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
             Log = output.WriteLine,
         });
 
-    /// <summary>
-    /// The route stops at the one step the room data has no plan for (Microfilm A on sh01's raised
-    /// floor); with the item taken by hand, <c>--from-step</c> plays the rest to the end room.
-    /// </summary>
+    /// <summary>The whole route plays from the first step to the end room, Microfilm A included.</summary>
     [Fact]
     public async Task Seed21249_PlaysTheWholeRoute()
     {
         var plan = s_plan.Value;
         var game = SeedGame(plan, "sh13", 0);
         game.KeyDoors["pl17/1"] = 102;
-        int blocked = plan.Steps.FindIndex(s => s.Location == "sh01/5");
 
         var report = await Runner(game, plan).RunAsync(_out);
 
-        Assert.Equal(blocked, report.StoppedAt);
-        Assert.All(report.Results.Take(blocked), r => Assert.Equal(StepOutcome.Pass, r.Outcome));
-        Assert.Equal(StepOutcome.Unreachable, report.Results[^1].Outcome);
-        Assert.StartsWith("unplannable:", report.Results[^1].Detail);
-        Assert.Equal(PlaythroughReport.ExitFailed, report.ExitCode);
-        Assert.Equal([96, 127], game.Bag);
-
-        game.Bag.Add(99);
-        var resumed = await Runner(game, plan, blocked + 1).RunAsync(_out);
-
-        Assert.True(resumed.Completed, resumed.Summary);
-        Assert.Equal(0, resumed.ExitCode);
-        Assert.Equal(plan.Steps.Count - blocked - 1, resumed.Results.Count);
+        Assert.True(report.Completed, report.Summary);
+        Assert.Null(report.StoppedAt);
+        Assert.Equal(0, report.ExitCode);
+        Assert.Equal(plan.Steps.Count, report.Results.Count);
+        Assert.All(report.Results, r => Assert.Equal(StepOutcome.Pass, r.Outcome));
         Assert.Equal("pl18", game.Room.Id);
         Assert.Equal([96, 127, 99, 102, 100], game.Bag);
         Assert.Empty(game.Warps);
@@ -204,7 +192,7 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
 
         Assert.Equal(StepOutcome.Pass, report.Results[0].Outcome);
         Assert.True(game.CinematicFramesPlayed >= 1500);
-        Assert.Equal(plan.Steps.FindIndex(s => s.Location == "sh01/5"), report.StoppedAt);
+        Assert.True(report.Completed, report.Summary);
     }
 
     [Fact]
@@ -234,7 +222,7 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
         int code = await BotCli.RunAsync(["route", "--spoiler", spoiler, "--rooms-dir", DoorSweepTests.RoomsDirectory()], stdout, stderr);
 
         Assert.Equal(BotCli.ExitOk, code);
-        Assert.Contains("start sh13:0, 43 steps, 1 unplannable", stdout.ToString());
+        Assert.Contains("start sh13:0, 43 steps, 0 unplannable", stdout.ToString());
         Assert.Contains("40: UseKey pl17/1 [102,127] -> pl20:0", stdout.ToString());
 
         code = await BotCli.RunAsync(["playthrough", "--rooms-dir", DoorSweepTests.RoomsDirectory()], stdout, stderr);

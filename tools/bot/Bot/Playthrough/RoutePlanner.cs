@@ -400,9 +400,7 @@ public sealed class RoutePlanner
             Flag = e.Flag,
             Needs = items,
             BagRemove = used,
-            Unplannable = items.Count > 0
-                ? $"puzzle {e.Flag}: where to use the items is not in the room data"
-                : $"puzzle {e.Flag}: how to set the flag is not in the room data",
+            Unplannable = items.Count > 0 ? null : $"puzzle {e.Flag}: how to set the flag is not in the room data",
         });
     }
 
@@ -452,7 +450,8 @@ public sealed class RoutePlanner
 
     /// <summary>
     /// Marks steps the room data has no plan for: a door the planner can not walk to from the entry the
-    /// bot comes in by, or an item with no standing cell next to it.
+    /// bot comes in by, an item with no standing cell next to it, or a puzzle item with no use-item
+    /// zone the bot can walk to.
     /// </summary>
     public static void CheckPlans(IEnumerable<RouteStep> steps, RoomCatalog catalog)
     {
@@ -486,6 +485,15 @@ public sealed class RoutePlanner
                 var grid = new WalkGrid(scene.Floor);
                 var plan = PickupPlanner.Plan(scene, step.LocationId ?? -1, grid);
                 step.Unplannable = PickupPlanner.CheckReachable(plan, grid, entry);
+            }
+            else if (step.Kind == RouteStepKind.Puzzle)
+            {
+                var grid = new WalkGrid(scene.Floor);
+                var problem = step.Needs
+                    .Select(item => UseItemPlanner.CheckReachable(UseItemPlanner.Plan(scene, item, grid), grid, entry))
+                    .FirstOrDefault(p => p is not null);
+                if (problem is not null)
+                    step.Unplannable = $"puzzle {step.Flag}: {problem}";
             }
         }
     }
