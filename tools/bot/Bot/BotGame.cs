@@ -57,6 +57,9 @@ public static class BotSnapshotExtensions
     public static bool IsMessageWaitingForPress(this in BotSnapshot snapshot) =>
         snapshot.Ui.MessagePhase is 2 or 4 && (snapshot.Ui.RequestChoice != 0 || snapshot.Ui.ChoiceCount == 0);
 
+    public static bool IsPausedPageWaiting(this in BotSnapshot snapshot) =>
+        snapshot.Ui.MessagePhase is 2 or 4;
+
     public static bool IsMenuOpen(this in BotSnapshot snapshot) =>
         snapshot.Ui.PauseOpen != 0 || snapshot.Ui.InventoryOpen != 0 || snapshot.Ui.MapOpen != 0 || snapshot.Ui.FileOpen != 0;
 

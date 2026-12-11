@@ -253,6 +253,44 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_PressesASealedDoorOnceAndDismissesItsMessageOnce()
+    {
+        var spoiler = """{"doors":[{"room":"tr02","door":2,"newTarget":null,"newTargetEntry":null,"sealed":true}]}""";
+        var game = new SimulatedGame(Catalog, "tr02", 0);
+        game.SealedDoors.Add("tr02/2");
+        var doors = ExpectedDoors.Build(Catalog, ["tr02"], ExpectedDoors.ReadSpoilerDoors(spoiler)).Where(d => d.Key == "tr02/2").ToList();
+        var report = await new DoorSweeper(game, Catalog).RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DoorOutcome.Pass, result.Outcome);
+        Assert.Contains("sealed: a message and no transition", result.Detail);
+        Assert.Equal(0, game.Reopened);
+        Assert.Equal(1, game.MessagesShown);
+        Assert.Single(game.Triggered, k => k == "tr02/2");
+        Assert.Equal(1, result.MessagePresses);
+        Assert.False(game.MessageOpen);
+    }
+
+    [Fact]
+    public async Task Sweep_StopsPressingAMessageThatNeverClosesAndAsksForARestart()
+    {
+        var game = new SimulatedGame(Catalog, "tr02", 0) { NeverClosingMessages = true };
+        game.SealedDoors.Add("tr02/2");
+        var doors = ExpectedDoors.Build(Catalog, ["tr02"], []).Where(d => d.Key is "tr02/2" or "tr02/3").ToList();
+        var options = new DoorSweepOptions { MaxMessagePresses = 10 };
+        var report = await new DoorSweeper(game, Catalog, options).RunAsync(doors);
+
+        var stuck = report.Results[0];
+        Assert.Equal(DoorOutcome.Error, stuck.Outcome);
+        Assert.True(stuck.Stuck);
+        Assert.Contains("stuck: a message was still open after 10 presses", stuck.Detail);
+        Assert.True(stuck.IsDone);
+        Assert.Equal(10, stuck.MessagePresses);
+        Assert.True(report.Results[1].NotRun);
+        Assert.True(report.NeedsRestart);
+    }
+
+    [Fact]
     public async Task Sweep_DoesNotVerifyASealWhenNoTriggerAnswersThePress()
     {
         var spoiler = """{"doors":[{"room":"tr02","door":2,"newTarget":null,"newTargetEntry":null,"sealed":true}]}""";

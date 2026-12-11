@@ -13,6 +13,7 @@ public sealed class DoorSweepOptions
     public int StableFrames { get; init; } = 5;
     public int SettleTimeoutFrames { get; init; } = 1200;
     public int MaxWaitFrames { get; init; } = 7200;
+    public int MaxMessagePresses { get; init; } = 24;
     public float WaypointRadius { get; init; } = 14f;
     public float SpawnTolerance { get; init; } = 60f;
     public float ArrivalTolerance { get; init; } = 80f;
@@ -32,6 +33,8 @@ public class SweepAbortedException(string message) : Exception(message);
 
 public sealed class RestartNeededException(string message) : SweepAbortedException(message);
 
+public sealed class DoorStuckException(string message) : Exception(message);
+
 public sealed class DoorSweeper
 {
     private const int StuckWindowFrames = 60;
@@ -44,6 +47,8 @@ public sealed class DoorSweeper
     private const int TapFrames = 2;
     private const int MessageQuietFrames = 15;
     private const int ControlRetryFrames = 10;
+    private const int MessagePressGapFrames = 6;
+    private const int MaxUnreadyMessageFrames = 60;
 
     private readonly IBotGame _game;
     private readonly RoomCatalog _catalog;
@@ -53,6 +58,8 @@ public sealed class DoorSweeper
     private BotKeys _lastKeys;
     private DoorSweepResult? _current;
     private int _noControlStreak;
+    private int _pausedMessagePresses;
+    private int _unreadyMessageFrames;
     private int _skipsAtDoorPress;
     private bool _pressedEventMessage;
     private IReadOnlyList<ExpectedDoor> _doors = [];
@@ -120,7 +127,7 @@ public sealed class DoorSweeper
             if (abortReason is null && result.LostControl)
                 abortReason = $"no control after arriving through {result.Key}; the game needs a restart";
 
-            if (abortReason is null && result.Outcome == DoorOutcome.Softlock)
+            if (abortReason is null && (result.Outcome == DoorOutcome.Softlock || result.Stuck))
             {
                 try
                 {
@@ -150,9 +157,17 @@ public sealed class DoorSweeper
         uint startFrame = _last.FrameNumber;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         _current = result;
+        _pausedMessagePresses = 0;
         try
         {
             await SweepDoorCoreAsync(expected, result, ct).ConfigureAwait(false);
+        }
+        catch (DoorStuckException ex)
+        {
+            result.Outcome = DoorOutcome.Error;
+            result.Stuck = true;
+            result.Detail = AppendDetail(result.Detail, $"stuck: {ex.Message}");
+            await _game.ReleaseAsync(ct).ConfigureAwait(false);
         }
         finally
         {
@@ -247,7 +262,7 @@ public sealed class DoorSweeper
         _skipsAtDoorPress = result.SkipPresses;
         var response = nav == NavResult.Transitioned
             ? DoorResponse.Transition
-            : await InteractAsync(plan, scene, result, ct).ConfigureAwait(false);
+            : await InteractAsync(plan, scene, result, expected.Sealed && !GivesDoorItems(plan.Door), ct).ConfigureAwait(false);
         if (response == DoorResponse.Stuck)
         {
             result.Outcome = DoorOutcome.Softlock;
@@ -566,11 +581,13 @@ public sealed class DoorSweeper
         await NextAsync(10, ct).ConfigureAwait(false);
     }
 
+    private bool GivesDoorItems(RoomDoor door) => _options.GiveDoorItems && (door.Keys.Count > 0 || door.ItemsChecked.Count > 0);
+
     private async Task GiveDoorItemsAsync(RoomDoor door, DoorSweepResult result, CancellationToken ct)
     {
-        var items = door.Keys.Concat(door.ItemsChecked).Distinct().ToList();
-        if (!_options.GiveDoorItems || items.Count == 0)
+        if (!GivesDoorItems(door))
             return;
+        var items = door.Keys.Concat(door.ItemsChecked).Distinct().ToList();
         await _game.ClearBagAsync(ct).ConfigureAwait(false);
         foreach (var item in items)
             await _game.GiveItemAsync(item, 1, ct).ConfigureAwait(false);
@@ -578,7 +595,7 @@ public sealed class DoorSweeper
         result.Detail = AppendDetail(result.Detail, $"gave item {string.Join(", ", items)}");
     }
 
-    private async Task<DoorResponse> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, CancellationToken ct)
+    private async Task<DoorResponse> InteractAsync(DoorPlan plan, RoomMap scene, DoorSweepResult result, bool stopAtMessage, CancellationToken ct)
     {
         if (plan.Interaction == DoorInteraction.WalkIn)
         {
@@ -620,6 +637,8 @@ public sealed class DoorSweeper
             if (response is DoorResponse.Transition or DoorResponse.Stuck)
                 return response;
             message |= response == DoorResponse.Message;
+            if (stopAtMessage && message)
+                break;
             // The door answered with an event; another press plays it again.
             if (_pressedEventMessage)
             {
@@ -943,7 +962,15 @@ public sealed class DoorSweeper
         }
         if (_last.IsUiPaused())
         {
+            if (!_last.IsPausedPageWaiting() && _unreadyMessageFrames < MaxUnreadyMessageFrames)
+            {
+                await NextAsync(1, ct).ConfigureAwait(false);
+                return true;
+            }
+            if (_current is not null && ++_pausedMessagePresses > _options.MaxMessagePresses)
+                throw new DoorStuckException($"a message was still open after {_options.MaxMessagePresses} presses (it reopens or never closes)");
             await PressThroughMessageAsync(ct).ConfigureAwait(false);
+            await NextAsync(MessagePressGapFrames, ct).ConfigureAwait(false);
             return true;
         }
         return false;
@@ -999,6 +1026,9 @@ public sealed class DoorSweeper
         var s = await _game.WaitFrameAsync(after, _options.WaitTimeoutMs, ct).ConfigureAwait(false);
         _last = s ?? throw new SweepAbortedException($"no game frame within {_options.WaitTimeoutMs} ms (game frozen or closed)");
         Account(_last, (int)(_last.FrameNumber - before));
+        _unreadyMessageFrames = _last.IsUiPaused() && !_last.IsPausedPageWaiting()
+            ? _unreadyMessageFrames + (int)(_last.FrameNumber - before)
+            : 0;
         TraceSnapshot(_last);
         return _last;
     }

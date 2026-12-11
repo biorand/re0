@@ -50,6 +50,7 @@ public sealed class DoorSweepResult
     public int WallMs { get; set; }
     public string Detail { get; set; } = "";
     public bool LostControl { get; set; }
+    public bool Stuck { get; set; }
     public int Launch { get; set; } = 1;
     public int Attempts { get; set; } = 1;
 

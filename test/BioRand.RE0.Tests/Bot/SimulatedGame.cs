@@ -83,6 +83,12 @@ internal sealed class SimulatedGame : IBotGame
     private bool _softlocked;
     private bool _message;
     private int _messageFrames;
+    private int _closingFrames;
+    private bool _reopenPending;
+    private RoomDoor? _messageDoor;
+    public const int MessageCloseFrames = 4;
+    public int Reopened { get; private set; }
+    public bool NeverClosingMessages { get; set; }
     private int _movieFrames;
     public const int MessageInputDelayFrames = 6;
     public const int MovieFrames = 900;
@@ -134,7 +140,7 @@ internal sealed class SimulatedGame : IBotGame
         };
         s.SetSceneCode(_room.Id);
         bool transitioning = _transitionFrames > 0 || _softlocked;
-        bool paused = _message || _movieFrames > 0;
+        bool paused = _message || _closingFrames > 0 || _movieFrames > 0;
         s.SnapshotFlags = BotSnapshotFlags.Valid | BotSnapshotFlags.InGameArea |
             (paused ? BotSnapshotFlags.FromLateHook : BotSnapshotFlags.FromRoomHook) |
             (transitioning ? BotSnapshotFlags.RoomLoading : _eventFrames > 0 || paused || _stalled ? 0 : BotSnapshotFlags.RoomPlayable) |
@@ -145,7 +151,7 @@ internal sealed class SimulatedGame : IBotGame
         s.Ui.MovieActive = (byte)(_movieFrames > 0 ? 1 : 0);
         s.Ui.MessageVisible = 1;
         s.Ui.RequestChoice = 1;
-        s.Ui.MessagePhase = _eventFrames > 0 ? EventMessagePhase : 7;
+        s.Ui.MessagePhase = _message ? (_messageFrames <= MessageInputDelayFrames ? 0 : 4) : _eventFrames > 0 ? EventMessagePhase : 7;
         s.Ui.ChoiceType = -1;
         s.Ui.ChoiceCount = (byte)StaleChoiceCount;
         s.Ui.MessageGroup = 0x41000000;
@@ -267,16 +273,29 @@ internal sealed class SimulatedGame : IBotGame
         }
         if (_frozen)
             return;
+        if (_closingFrames > 0)
+        {
+            _previousKeys = keys;
+            _reopenPending |= interactPressed;
+            if (--_closingFrames == 0 && _reopenPending && _messageDoor is { } reopened)
+            {
+                Reopened++;
+                Trigger(reopened);
+            }
+            return;
+        }
         if (_message)
         {
             _previousKeys = keys;
             if (++_messageFrames <= MessageInputDelayFrames)
                 return;
             bool accepted = interactPressed && _choice;
-            if (interactPressed)
+            if (interactPressed && !NeverClosingMessages)
             {
                 _message = false;
                 _choice = false;
+                _closingFrames = MessageCloseFrames;
+                _reopenPending = false;
             }
             if (accepted && _choiceDoor is { } unlocked)
             {
@@ -409,6 +428,7 @@ internal sealed class SimulatedGame : IBotGame
     {
         string key = $"{_room.Id}/{door.DoorId}";
         Triggered.Add(key);
+        _messageDoor = door;
         if (DeadDoors.Contains(key))
             return;
         if (SealedDoors.Contains(key))
@@ -528,6 +548,7 @@ internal sealed class SimulatedGame : IBotGame
         _yaw = TankSteering.ToRad(e?.HeadingDeg ?? 0);
         _frozen = _lostControl || NoControlEntries.Contains($"{room.Id}:{entry}");
         _quickTurnLeft = 0;
+        _closingFrames = 0;
         if (MovieArrivals.Contains($"{room.Id}:{entry}"))
             _movieFrames = MovieFrames;
     }
