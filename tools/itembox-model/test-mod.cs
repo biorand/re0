@@ -5,7 +5,9 @@
 // Makes a test mod with the RE1HD item box model placed in one room (biorand/re0#132).
 //
 //   dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder>
-//       --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] --out <mod.zip>
+//       --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] [--scale <factor>] --out <mod.zip>
+//
+// --scale defaults to ItemBoxModel.DefaultScale (0.5).
 //
 // The zip holds nativePC/arc/game/na/na1f/na1f.arc (ItemBoxModel.BuildArc) and arrange\locfix00 in
 // nativePC/arc/arrange/loctbl.arc with one more uObstacle record (type 0x70, subtype 0x1F) for the
@@ -27,14 +29,15 @@ var pos = Arg("--pos");
 var output = Arg("--out");
 if (re0 is null || re1 is null || room is null || pos is null || output is null)
 {
-    Console.Error.WriteLine("Usage: dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder> --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] --out <mod.zip>");
+    Console.Error.WriteLine("Usage: dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder> --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] [--scale <factor>] --out <mod.zip>");
     return 1;
 }
 var p = pos.Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
 var yaw = float.Parse(Arg("--yaw") ?? "0", CultureInfo.InvariantCulture);
 var param5 = byte.Parse(Arg("--param5") ?? "08", NumberStyles.HexNumber);
 
-var naArc = ItemBoxModel.BuildArc(re0, re1);
+var scale = Arg("--scale") is { } scaleArg ? float.Parse(scaleArg, CultureInfo.InvariantCulture) : ItemBoxModel.DefaultScale;
+var naArc = ItemBoxModel.BuildArc(re0, re1, scale);
 
 var locPath = ModBuilder.GetNativePath(re0, LocTbl.ArcPath);
 var loc = new ArcFile(File.ReadAllBytes(locPath));

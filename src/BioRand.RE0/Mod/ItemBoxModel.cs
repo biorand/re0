@@ -24,6 +24,12 @@ public static class ItemBoxModel
     /// <summary>Obstacle subtype of the box model: <c>na1f</c>, the last static obstacle model id (unused by the game).</summary>
     public const byte ObstacleSubType = 0x1F;
 
+    /// <summary>
+    /// Size of the box in RE0. RE1HD's box (140 x 85 x 91 units) is built for RE1's larger rooms and
+    /// covers a typewriter table in RE0's train; at half size it fits beside one.
+    /// </summary>
+    public const float DefaultScale = 0.5f;
+
     public const string Re1hdRoomArc = @"room\st01\r100.arc";
     public const string Re1hdModel = @"model\ido\ido012\ido012";
     public const string Re0TemplateArc = @"game\na\na02\na02.arc";
@@ -51,9 +57,11 @@ public static class ItemBoxModel
     /// Builds the box archive from RE1HD's room archive with the box (<see cref="Re1hdRoomArc"/>) and
     /// RE0's crate archive (<see cref="Re0TemplateArc"/>).
     /// </summary>
-    public static byte[] BuildArc(ArcFile re1hdRoom, ArcFile re0Template)
+    public static byte[] BuildArc(ArcFile re1hdRoom, ArcFile re0Template, float scale = DefaultScale)
     {
         var model = GetData(re1hdRoom, Re1hdModel, ModelType);
+        if (scale != 1)
+            model = ScaleModel(model, scale);
         var re1Material = GetData(re1hdRoom, Re1hdModel, MaterialType);
         var template = GetData(re0Template, Re0TemplateModel, MaterialType);
         var material = BuildMaterial(template, re1Material, Re1hdModel);
@@ -69,13 +77,77 @@ public static class ItemBoxModel
         return builder.ToArcFile().Data.ToArray();
     }
 
-    public static byte[] BuildArc(string re0GamePath, string re1hdGamePath)
+    public static byte[] BuildArc(string re0GamePath, string re1hdGamePath, float scale = DefaultScale)
     {
         var re1 = ModBuilder.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdRoomArc));
         var re0 = ModBuilder.GetNativePath(re0GamePath, Path.Combine("arc", Re0TemplateArc));
         if (!File.Exists(re1))
             throw new RandomizerUserException($"The item box model needs Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')}, which is missing.");
-        return BuildArc(new ArcFile(File.ReadAllBytes(re1)), new ArcFile(File.ReadAllBytes(re0)));
+        return BuildArc(new ArcFile(File.ReadAllBytes(re1)), new ArcFile(File.ReadAllBytes(re0)), scale);
+    }
+
+    /// <summary>
+    /// Scales a version 210 model about its origin. Vertex positions are 16-bit values that each bone's
+    /// second matrix turns into model space (<c>scale * v / 32768 + offset</c>), so scaling those
+    /// matrices, the bone transforms and the bounding volumes scales the model; the vertices stay as they are.
+    /// </summary>
+    /// <remarks>
+    /// <code>
+    /// 0x06 u16 boneCount, 0x08 u16 meshCount, 0x24 u32 boneOffset, 0x28 u32 groupOffset, 0x30 u32 meshOffset, 0x34 u32 vertexOffset
+    /// 0x40 f32 sphere[4], 0x50 f32 min[4], 0x60 f32 max[4]
+    /// bones: info (24 bytes: u8 index, parent, mirror, palette, f32 length, f32 offset[3]) [boneCount],
+    ///   local matrix [boneCount], decode matrix [boneCount] (64 bytes each)
+    /// group (32 bytes at groupOffset): u32 id, 3 x pad, f32 sphere[4]
+    /// after the meshes (48 bytes each) up to the vertices: one 144-byte record per mesh:
+    ///   u32 bone, 3 x pad, f32 sphere[4], f32 min[4], f32 max[4], matrix[16], f32 extent[4]
+    /// </code>
+    /// </remarks>
+    public static byte[] ScaleModel(byte[] model, float scale)
+    {
+        var d = (byte[])model.Clone();
+        if (d.Length < 0x70 || ReadUInt(d, 0) != 0x00444F4D || BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(4)) != 210)
+            throw new InvalidDataException("Not a version 210 model.");
+        var boneCount = BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(6));
+        var meshCount = BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(8));
+        var boneOffset = ReadInt(d, 0x24);
+        var groupOffset = ReadInt(d, 0x28);
+        var meshOffset = ReadInt(d, 0x30);
+        var vertexOffset = ReadInt(d, 0x34);
+        var meshEnd = meshOffset + meshCount * 48;
+        if ((vertexOffset - meshEnd) != meshCount * 144)
+            throw new InvalidDataException("Unexpected model layout.");
+
+        void Scale(int offset, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var o = offset + i * 4;
+                BinaryPrimitives.WriteSingleLittleEndian(d.AsSpan(o), BinaryPrimitives.ReadSingleLittleEndian(d.AsSpan(o)) * scale);
+            }
+        }
+
+        Scale(0x40, 4);  // sphere (centre, radius)
+        Scale(0x50, 3);  // min
+        Scale(0x60, 3);  // max
+        for (var b = 0; b < boneCount; b++)
+        {
+            Scale(boneOffset + b * 24 + 4, 4);                                  // length, offset
+            Scale(boneOffset + boneCount * 24 + b * 64 + 48, 3);                // local translation
+            var decode = boneOffset + boneCount * 24 + boneCount * 64 + b * 64;
+            Scale(decode, 3); Scale(decode + 16, 3); Scale(decode + 32, 3);     // decode scale
+            Scale(decode + 48, 3);                                              // decode offset
+        }
+        Scale(groupOffset + 16, 4);
+        for (var m = 0; m < meshCount; m++)
+        {
+            var r = meshEnd + m * 144;
+            Scale(r + 16, 4);       // sphere
+            Scale(r + 32, 3);       // min
+            Scale(r + 48, 3);       // max
+            Scale(r + 64 + 48, 3);  // matrix translation
+            Scale(r + 128, 3);      // extent
+        }
+        return d;
     }
 
     /// <summary>

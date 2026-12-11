@@ -91,6 +91,41 @@ public sealed class ItemBoxModelTests
         Assert.Equal(3, textures.Count(x => x.StartsWith(ItemBoxModel.Re1hdModel, StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public void ScaleModel_RejectsOtherFiles()
+    {
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.ScaleModel(new byte[0x100], 0.5f));
+    }
+
+    [Re1hdFact]
+    public void ScaleModel_HalvesTheBoxAndKeepsItsVertices()
+    {
+        var room = new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))));
+        var model = room.GetFileData(room.IndexOf(ItemBoxModel.Re1hdModel, ItemBoxModel.ModelType)).ToArray();
+
+        var half = ItemBoxModel.ScaleModel(model, 0.5f);
+
+        Assert.Equal(model.Length, half.Length);
+        // Bounding box and sphere: x -70..70, y 0..85 becomes -35..35, 0..42.5.
+        foreach (var offset in new[] { 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x60, 0x64, 0x68 })
+            Assert.Equal(ReadSingle(model, offset) / 2, ReadSingle(half, offset));
+        // The vertices and indices are not touched; each bone's decode matrix is halved.
+        var vertexOffset = BinaryPrimitives.ReadInt32LittleEndian(model.AsSpan(0x34));
+        Assert.Equal(model.AsSpan(vertexOffset).ToArray(), half.AsSpan(vertexOffset).ToArray());
+        var boneCount = BinaryPrimitives.ReadUInt16LittleEndian(model.AsSpan(6));
+        var decode = BinaryPrimitives.ReadInt32LittleEndian(model.AsSpan(0x24)) + boneCount * (24 + 64);
+        for (var b = 0; b < boneCount; b++)
+        {
+            foreach (var cell in new[] { 0, 5, 10, 12, 13, 14 })
+                Assert.Equal(ReadSingle(model, decode + b * 64 + cell * 4) / 2, ReadSingle(half, decode + b * 64 + cell * 4));
+            Assert.Equal(ReadSingle(model, decode + b * 64 + 60), ReadSingle(half, decode + b * 64 + 60));
+        }
+        // Scaling by powers of two is exact: back to the original bytes.
+        Assert.Equal(model, ItemBoxModel.ScaleModel(half, 2));
+    }
+
+    private static float ReadSingle(byte[] data, int offset) => BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset));
+
     /// <summary>Material names of a version 210 model: 128-byte names at the material offset (header +0x2C).</summary>
     private static List<string> GetModelMaterialNames(byte[] model)
     {
