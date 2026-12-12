@@ -154,9 +154,10 @@ public static class ItemBoxModel
         {
             return BuildArc(new ArcFile(File.ReadAllBytes(re0)), new ArcFile(File.ReadAllBytes(re1)), scale);
         }
-        catch (InvalidDataException ex)
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException
+                                       or ArgumentException or IndexOutOfRangeException)
         {
-            // An incomplete or different archive (another version of either game).
+            // An incomplete or different archive (another version of either game), or one that can't be read.
             throw new RandomizerUserException(
                 $"The item box model could not be built from Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')} " +
                 $"and the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}: {ex.Message}");
@@ -190,9 +191,14 @@ public static class ItemBoxModel
         var groupOffset = ReadInt(d, 0x28);
         var meshOffset = ReadInt(d, 0x30);
         var vertexOffset = ReadInt(d, 0x34);
-        var meshEnd = meshOffset + meshCount * 48;
-        if ((vertexOffset - meshEnd) != meshCount * 144)
+        var meshEnd = (long)meshOffset + meshCount * 48;
+        // The blocks rewritten below: the bones (info, local and decode matrices), the group and the
+        // mesh records between the meshes and the vertices.
+        if (meshOffset < 0 || vertexOffset - meshEnd != meshCount * 144 || !InRange(d, vertexOffset, 0) ||
+            !InRange(d, boneOffset, boneCount * (24L + 64 + 64)) || !InRange(d, groupOffset, 32))
+        {
             throw new InvalidDataException("Unexpected model layout.");
+        }
 
         void Scale(int offset, int count)
         {
@@ -217,7 +223,7 @@ public static class ItemBoxModel
         Scale(groupOffset + 16, 4);
         for (var m = 0; m < meshCount; m++)
         {
-            var r = meshEnd + m * 144;
+            var r = (int)meshEnd + m * 144;
             Scale(r + 16, 4);       // sphere
             Scale(r + 32, 3);       // min
             Scale(r + 48, 3);       // max
@@ -250,8 +256,10 @@ public static class ItemBoxModel
         var textureOffset = ReadInt(template, 0x14);
         var materialOffset = ReadInt(template, 0x18);
         var namesOffset = ReadInt(namesFrom, 0x18);
+        // The textures are rewritten in the copy of the template's header (up to its first material).
         if (count <= 0 || !InRange(template, materialOffset, MaterialSize) || !InRange(namesFrom, namesOffset, (long)count * MaterialSize) ||
-            !InRange(template, textureOffset, (long)textureCount * TextureEntrySize))
+            !InRange(template, textureOffset, (long)textureCount * TextureEntrySize) ||
+            textureOffset + (long)textureCount * TextureEntrySize > materialOffset)
         {
             throw new InvalidDataException("Unexpected material file layout.");
         }
@@ -263,7 +271,10 @@ public static class ItemBoxModel
         var block = template[listOffset..(listOffset + listSize)];
         var blockStride = Align16(listSize);
         var firstList = Align16(materialOffset + count * MaterialSize);
-        var result = new byte[firstList + count * blockStride];
+        var size = firstList + (long)count * blockStride;
+        if (size > MaxMaterialSize)
+            throw new InvalidDataException("Unexpected material file layout.");
+        var result = new byte[size];
         template[..materialOffset].CopyTo(result);
         BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(0x08), count);
 
@@ -356,6 +367,9 @@ public static class ItemBoxModel
     /// <summary>Whether <paramref name="length"/> bytes at <paramref name="offset"/> are inside the data.</summary>
     private static bool InRange(ReadOnlySpan<byte> data, int offset, long length) =>
         offset >= 0 && length >= 0 && offset + length <= data.Length;
+
+    // Far more than a material file needs (the crate's is about 3 KB): keeps the multiplies above in range.
+    private const long MaxMaterialSize = 16 * 1024 * 1024;
 
     private static int Align16(int value) => (value + 15) & ~15;
     private static int ReadInt(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadInt32LittleEndian(data[offset..]);

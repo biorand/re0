@@ -35,20 +35,31 @@ if (re0 is null || re1 is null || room is null || pos is null || output is null)
     Console.Error.WriteLine("Usage: dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder> --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] [--scale <factor>] --out <mod.zip>");
     return 1;
 }
-var p = pos.Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
-if (p.Length != 3)
+bool Float(string text, out float value) =>
+    float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
+int Fail(string message)
 {
-    Console.Error.WriteLine($"--pos needs three numbers, x,y,z (got {pos}).");
+    Console.Error.WriteLine(message);
     return 1;
 }
-var yaw = float.Parse(Arg("--yaw") ?? "0", CultureInfo.InvariantCulture);
+
+var posParts = pos.Split(',');
+var p = new float[posParts.Length];
+if (posParts.Length != 3 || !posParts.Select((x, i) => Float(x.Trim(), out p[i])).All(ok => ok))
+    return Fail($"--pos needs three numbers, x,y,z (got {pos}).");
+var yaw = 0f;
+if (Arg("--yaw") is { } yawArg && !Float(yawArg, out yaw))
+    return Fail($"--yaw needs a number of radians (got {yawArg}).");
 // 00: collision from the game's obstacle table, as Box mode (needs a Box-mode loader); 08: no collision.
 var param5Arg = Arg("--param5") ?? "00";
-if (param5Arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-    param5Arg = param5Arg[2..];
-var param5 = byte.Parse(param5Arg, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-
-var scale = Arg("--scale") is { } scaleArg ? float.Parse(scaleArg, CultureInfo.InvariantCulture) : ItemBoxModel.DefaultScale;
+var param5Hex = param5Arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? param5Arg[2..] : param5Arg;
+if (!byte.TryParse(param5Hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var param5))
+    return Fail($"--param5 needs a byte in hex, 00 to FF (got {param5Arg}).");
+var scale = ItemBoxModel.DefaultScale;
+if (Arg("--scale") is { } scaleArg && (!Float(scaleArg, out scale) || scale <= 0))
+    return Fail($"--scale needs a positive number (got {scaleArg}).");
+if (!ushort.TryParse(room, NumberStyles.None, CultureInfo.InvariantCulture, out var roomId))
+    return Fail($"--room needs a room id, 0 to 65535 (got {room}).");
 var naArc = ItemBoxModel.BuildArc(re0, re1, scale);
 
 var locPath = ModBuilder.GetNativePath(re0, LocTbl.ArcPath);
@@ -63,7 +74,7 @@ var record = new ArrangeBuilderEntry
     Position = new Vector3(p[0], p[1], p[2]),
     Rotation = new Vector3(0, yaw, 0),
 };
-locfix.GetOrAddRoom(ushort.Parse(room, CultureInfo.InvariantCulture)).Entries.Add(record);
+locfix.GetOrAddRoom(roomId).Entries.Add(record);
 var locBuilder = loc.ToBuilder();
 locBuilder.Replace(index, locfix.ToArrangeFile().Data.ToArray());
 

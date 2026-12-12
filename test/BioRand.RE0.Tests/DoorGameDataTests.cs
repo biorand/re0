@@ -237,6 +237,28 @@ public sealed class DoorGameDataTests
         }
     }
 
+    [GameDataFact]
+    public void ModBuilder_ItemBoxesWithoutDoorChanges_PatchOnlyTheBoxRooms()
+    {
+        var mod = new ModBuilder(GameData.RequiredDirectory);
+        mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
+        var arcs = mod.BuildSceneArcs();
+
+        var boxArcs = ItemBoxRooms.Placements.SelectMany(p => ItemBoxRooms.GetSceneArcs(p, Table).Select(name => (p.Room, name))).ToArray();
+        Assert.Equal(boxArcs.Select(x => x.name).Distinct().Order(StringComparer.Ordinal), arcs.Keys.Order(StringComparer.Ordinal));
+        foreach (var (room, name) in boxArcs)
+        {
+            var before = EventScriptSceneArc.ReadScript(ReadArc(name), room);
+            var after = EventScriptSceneArc.ReadScript(new ArcFile(arcs[name]), room);
+            var (beforeCode, beforeTriggers) = Shape(before);
+            var (afterCode, afterTriggers) = Shape(after);
+            Assert.Equal(beforeCode, afterCode.Take(beforeCode.Length));
+            Assert.Equal(beforeTriggers, afterTriggers.Take(beforeTriggers.Length));
+            Assert.Equal(before.Triggers.Count + 1, after.Triggers.Count);
+            Assert.Equal(ItemBoxRooms.ExamineZoneCondition, after.Triggers[^1].ConditionType);
+        }
+    }
+
     /// <summary>
     /// A script's instructions (bytes, or opcode and target index for branches) and triggers (condition,
     /// params and target index), independent of where the code is.
