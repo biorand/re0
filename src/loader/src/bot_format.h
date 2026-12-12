@@ -116,6 +116,7 @@ namespace biorand::bot
         SetInvincible = 12,     // i0 = enabled (0|1)
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
         SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
+        CoopTest = 15            // i0 = test (1 = story: drop the other player's trigger replays for i1 ms), i1 = argument
         // 15 is CoopTest on the co-op branches.
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
@@ -522,6 +523,8 @@ namespace biorand::bot
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;
+        case DebugActionKind::CoopTest:
+            return action.i0 == 1 && action.i1 >= 0 && action.i1 <= 60000;
         default:
             return false;
         }

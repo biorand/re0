@@ -169,6 +169,8 @@ namespace
         uint32_t sinceMs;
     };
     std::vector<PendingReplay> s_pendingReplays;
+    std::atomic<uint32_t> s_dropReplaysMs{0};    // test: drop replays for this long (from the next frame)
+    uint32_t s_dropReplaysUntil;
     uint16_t s_followRoom = sync::kNoRoom;
     uint32_t s_followSinceMs;
     char s_status[96];
@@ -851,8 +853,22 @@ namespace
             RoomCode(h.m.room, code);
             Log("coop: story: the other player's trigger %s T%d (type %d) not replayed: %s", code, h.m.index, h.m.type, w < 6 ? kWhy[w] : "?");
         }
+        if (uint32_t ms = s_dropReplaysMs.exchange(0))
+        {
+            s_dropReplaysUntil = now + ms;
+            Log("coop: story: test: the other player's trigger replays are dropped for %u ms", ms);
+        }
         for (const auto& r : a.replays)
+        {
+            if (static_cast<int32_t>(s_dropReplaysUntil - now) > 0)
+            {
+                char code[16];
+                RoomCode(r.room, code);
+                Log("coop: story: test: replay of %s T%d dropped", code, r.index);
+                continue;
+            }
             s_pendingReplays.push_back({r, now});
+        }
         // Replays run on a playable frame in their room (one that arrives during the door load
         // waits), straight through 0x57F800: the authority already accepted them.
         for (size_t i = 0; i < s_pendingReplays.size();)
@@ -1150,6 +1166,8 @@ namespace biorand::coop
     }
 
     const char* StoryStatus() { return s_status; }
+
+    void StoryTestDropReplays(uint32_t ms) { s_dropReplaysMs = ms == 0 ? 1 : ms; }
 
     bool StoryInjectingInput()
     {

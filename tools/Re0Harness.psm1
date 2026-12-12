@@ -1160,6 +1160,7 @@ function Send-Re0DebugAction {
         [Parameter(Mandatory)][ValidateSet(
             'WarpRoom', 'Teleport', 'GiveItem', 'SetBagSlot', 'EquipSlot', 'ClearBag',
             'SetFlag', 'SaveSlot', 'LoadSlot', 'SwitchCharacter', 'SetHp', 'SetInvincible',
+            'SetTeamMode', 'SetSpeedMultiplier', 'CoopTest'
             'SetTeamMode', 'SetSpeedMultiplier', 'OpenItemBox'
         )][string]$Action,
         [uint32]$Flags = 0,
@@ -1176,6 +1177,7 @@ function Send-Re0DebugAction {
     $kinds = @{
         'WarpRoom' = 1; 'Teleport' = 2; 'GiveItem' = 3; 'SetBagSlot' = 4; 'EquipSlot' = 5; 'ClearBag' = 6
         'SetFlag' = 7; 'SaveSlot' = 8; 'LoadSlot' = 9; 'SwitchCharacter' = 10; 'SetHp' = 11
+        'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14; 'CoopTest' = 15
         'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14; 'OpenItemBox' = 16
     }
     $act = [byte[]]::new(48)
