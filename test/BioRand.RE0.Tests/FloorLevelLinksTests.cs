@@ -163,6 +163,8 @@ public sealed class FloorLevelLinksTests
         var dir = Path.Combine(RepoRoot(), "data", "rooms");
         var catalog = Nav.RoomCatalog.LoadDirectory(dir);
         var differ = new List<string>();
+        var uncovered = new List<string>();
+        int covered = 0;
         foreach (var room in catalog.Rooms)
         {
             var doc = Load(room.Id);
@@ -187,7 +189,11 @@ public sealed class FloorLevelLinksTests
                 .Select(e => (e.FloorLevel!.Value, e.SnappedCell![0], e.SnappedCell[1]))
                 .ToList();
             if (!starts.Any(s => grid.Levels[s.Item1].IsWalkable(s.Item2, s.Item3)))
+            {
+                uncovered.Add(room.Id);
                 continue;
+            }
+            covered++;
             var expected = FloorLevelLinks.ComputeReachable(grid, joins, starts, diagonals);
 
             var bot = Nav.PathPlanner.ReachableFromEntries(room, new Nav.WalkGrid(room.Floor));
@@ -202,6 +208,11 @@ public sealed class FloorLevelLinksTests
             }
         }
         Assert.Empty(differ);
+        // A room with no walkable start would be skipped silently: every room in index.json (159) is compared.
+        using var index = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "index.json")));
+        int expectedRooms = index.RootElement.GetProperty("roomCount").GetInt32();
+        Assert.Empty(uncovered);
+        Assert.Equal(expectedRooms, covered);
     }
 
     private static string RepoRoot()
