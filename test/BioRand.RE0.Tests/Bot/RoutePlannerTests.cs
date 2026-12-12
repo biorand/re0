@@ -286,8 +286,11 @@ public sealed class RoutePlannerTests(ITestOutputHelper output)
         output.WriteLine($"{seeds} seeds ({fraction}): {steps} steps, {unplannable} unplannable, {counts.Count(c => c.Unplannable == 0)} seeds fully planned");
         foreach (var (reason, n) in reasons.OrderByDescending(x => x.Value))
             output.WriteLine($"{n,5}  {reason}");
-        // Steps the room data can not plan, with why. None are left on these seeds.
-        string[] expected = [];
+        // Steps the bot can not play, with why. A puzzle that needs an item is one: the zone is in the
+        // room data, but the bot does not drive the inventory menu.
+        string[] expected = fraction == 1.0
+            ? ["Puzzle ch06: puzzle chamber-sterilized: the bot can not use items from the inventory yet (ch06 item 96 at b[2])"]
+            : [];
         Assert.Equal(expected, reasons.Keys.Order(StringComparer.Ordinal));
         // The planner always finds the room-data door for a map move.
         Assert.DoesNotContain(reasons.Keys, r => r.Contains("in the room data (map door", StringComparison.Ordinal));

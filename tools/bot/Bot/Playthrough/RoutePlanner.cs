@@ -516,7 +516,7 @@ public sealed class RoutePlanner
     /// <summary>
     /// Marks steps the room data has no plan for: a door the planner can not walk to from the entry the
     /// bot comes in by, an item with no standing cell next to it, or a puzzle item with no use-item
-    /// zone the bot can walk to.
+    /// zone the bot can walk to. Every puzzle that needs items is marked: the runner can not use them.
     /// </summary>
     public static void CheckPlans(IEnumerable<RouteStep> steps, RoomCatalog catalog)
     {
@@ -554,11 +554,14 @@ public sealed class RoutePlanner
             else if (step.Kind == RouteStepKind.Puzzle)
             {
                 var grid = new WalkGrid(scene.Floor);
-                var problem = step.Needs
-                    .Select(item => UseItemPlanner.CheckReachable(UseItemPlanner.Plan(scene, item, grid), grid, entry))
+                var plans = step.Needs.Select(item => UseItemPlanner.Plan(scene, item, grid)).ToList();
+                var problem = plans
+                    .Select(plan => UseItemPlanner.CheckReachable(plan, grid, entry))
                     .FirstOrDefault(p => p is not null);
-                if (problem is not null)
-                    step.Unplannable = $"puzzle {step.Flag}: {problem}";
+                // The zone is known, but using an item takes the inventory menu, which the bot can not drive.
+                step.Unplannable = problem is not null
+                    ? $"puzzle {step.Flag}: {problem}"
+                    : $"puzzle {step.Flag}: the bot can not use items from the inventory yet ({step.Room} {string.Join(", ", plans.Select(p => $"item {p.ItemId} at b[{p.Zone?.Index}]"))})";
             }
         }
     }
