@@ -486,6 +486,57 @@ namespace
     int __cdecl Hook_DemoStart(uint8_t* t) { return EventOp(t, story::EventKind::Demo, s_origDemo); }
     int __cdecl Hook_PlayMovie(uint8_t* t) { return EventOp(t, story::EventKind::Movie, s_origMovie); }
 
+    // Direct playback: this PC has no script at the op (it missed the trigger, and a late start of
+    // the trigger would see the flags the other PC's run already set and take another branch). The
+    // original handler runs on a private thread whose script is just that op (big-endian opcode and
+    // arguments, as 0x57CCC0 reads them), every frame until it advances its pc, like a script would.
+    struct DirectPlay
+    {
+        bool active = false;
+        story::EventKind kind = story::EventKind::Demo;
+        uint32_t id = 0;
+        uint32_t startMs = 0;
+        alignas(4) uint8_t thread[0x88] = {};
+        uint8_t script[8] = {};
+    };
+    DirectPlay s_direct;
+
+    void StartDirect(const story::EventStart& e, uint32_t now)
+    {
+        s_direct = DirectPlay{};
+        s_direct.kind = e.kind;
+        s_direct.id = e.id;
+        s_direct.startMs = now;
+        uint8_t op = e.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
+        uint8_t script[] = {0x00, op, static_cast<uint8_t>(e.id >> 8), static_cast<uint8_t>(e.id), 0x00, 0x00, 0x00, 0x00};
+        std::memcpy(s_direct.script, script, sizeof(script));
+        s_direct.thread[0] = 1;
+        WriteAt<int32_t>(s_direct.thread, kThreadRoom, e.room);
+        WriteAt<uint8_t*>(s_direct.thread, kThreadScript, s_direct.script);
+        WriteAt<int32_t>(s_direct.thread, kThreadPc, 0);
+        WriteAt<int16_t>(s_direct.thread, kThreadTrigger, -1);
+        s_direct.active = true;
+        char code[16];
+        RoomCode(e.room, code);
+        Log("coop: story: %s %u in %s plays here directly (no script at the op on this PC)", KindName(e.kind), e.id, code);
+    }
+
+    void RunDirect(uint32_t now)
+    {
+        if (!s_direct.active)
+            return;
+        OpFn f = s_direct.kind == story::EventKind::Demo ? s_origDemo : s_origMovie;
+        f(s_direct.thread);
+        if (ReadAt<int32_t>(s_direct.thread, kThreadPc) == 0 && now - s_direct.startMs < 300000)
+            return;
+        s_direct.active = false;
+        bool hold = Active() && s_story->Barrier().OnLocalEnd(now, s_out);
+        s_holdSinceMs = now;
+        Log("coop: story: direct %s %u finished after %u ms%s", KindName(s_direct.kind), s_direct.id, now - s_direct.startMs,
+            hold ? "; waiting for the other player (end barrier)" : "");
+        Flush();
+    }
+
     // --- Split ops ---------------------------------------------------------------------------------------
 
     void OnRolesChanged(const char* why);
@@ -591,10 +642,9 @@ namespace
         story::StoryConfig c;
         c.self = Self();
         c.localCharacter = LocalChar();
-        // A PC without the event's script plays it "directly", which isn't done in game yet: wait
-        // longer for the script (a replayed trigger) before calling this PC ready without one.
+        // A PC without the event's script plays it directly (RunDirect) after this grace.
         c.triggers.replayActions = false; // see RemoteTriggerResult::ActionNotReplayed
-        c.barrier.directGraceMs = 3000;
+        c.barrier.directGraceMs = 1500;
         c.barrier.scriptGraceMs = 6000;
         s_story = std::make_unique<story::StorySync>(c);
         s_story->Splits().FromFlags(GetFlag);
@@ -686,11 +736,7 @@ namespace
             s_lastWarpMs = now;
         }
         for (const auto& e : a.playDirect)
-        {
-            char code[16];
-            RoomCode(e.room, code);
-            Log("coop: story: %s %u in %s should play here without a script: not supported yet, skipped", KindName(e.kind), e.id, code);
-        }
+            StartDirect(e, now);
         for (const auto& r : a.releases)
         {
             static const char* const kPhase[] = {"?", "start", "end", "skip", "cancel"};
@@ -718,46 +764,6 @@ namespace
             s_lastWarpMs = now;
         }
         a.Clear();
-    }
-
-    // An event waits in this room, but this PC never ran its trigger (it arrived after the trigger
-    // fired, e.g. pulled in, or following as a spectator): start the trigger here, so this PC's copy
-    // of the script reaches the same op and holds there (instead of a direct playback).
-    uint32_t s_lateStartSerial;
-    void StartMissedTrigger()
-    {
-        auto& b = s_story->Barrier();
-        if (b.Stage() != story::BarrierStage::WaitStart || b.Serial() == s_lateStartSerial || !s_playableThisFrame)
-            return;
-        const story::EventStart& ev = b.Current();
-        if (ev.room != s_localRoom || ev.triggerRoom != s_localRoom || ev.triggerIndex == story::kNoTrigger)
-            return;
-        for (const auto& p : s_pendingReplays)
-            if (p.m.room == ev.triggerRoom && p.m.index == ev.triggerIndex)
-                return; // its replay is about to run
-        // Not an Action trigger's script on a playing PC: it would open the door or show the
-        // message here too.
-        s_lateStartSerial = b.Serial();
-        auto trig = Global<void>(kTrigger);
-        // Running here already (a replay or our own run is on its way to the op, or held at it).
-        if (trig == nullptr || reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, ev.triggerRoom, ev.triggerIndex) != nullptr)
-            return;
-        auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, ev.triggerRoom, ev.triggerIndex);
-        if (rec == nullptr)
-            return;
-        int type = ReadAt<int32_t>(rec, 0);
-        if (type < 0 || type >= story::kTriggerTypeCount ||
-            (story::ClassifyTrigger(static_cast<uint8_t>(type), ReadAt<uint32_t>(rec, 0x0C)) == story::TriggerClass::Action &&
-             !s_story->Triggers().Passive()))
-        {
-            Log("coop: story: %s %u: its trigger T%d is an action (type %d); not started here", KindName(ev.kind), ev.id, ev.triggerIndex, type);
-            return;
-        }
-        uint32_t r = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, ev.triggerRoom, ev.triggerIndex, type);
-        char code[16];
-        RoomCode(ev.room, code);
-        Log("coop: story: %s %u in %s waits and this PC missed its trigger: started %s T%d here (%s)", KindName(ev.kind), ev.id, code, code,
-            ev.triggerIndex, r != 0 ? "ok" : "failed");
     }
 
     void UpdateStatus()
@@ -909,11 +915,11 @@ namespace biorand::coop
                 }
                 s_story->Update(now, s_out, s_apply);
                 ApplyStory(now);
-                StartMissedTrigger();
                 Flush();
                 // Keep the player still while an event waits to start or for the other PC to end.
                 SetPause(s_story->Barrier().ShouldHold());
             }
+            RunDirect(NowMs());
             UpdateStatus();
         });
         s_playableThisFrame = false;
