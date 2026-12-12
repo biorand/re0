@@ -23,6 +23,7 @@
 
 #include "../coop/coop.h"
 #include "../coop/game_format.h"
+#include "../coop/steam_link.h"
 #include "../coop/transport.h"
 #include "../debugdraw.h"
 #include "../guard.h"
@@ -1066,6 +1067,7 @@ namespace biorand::coop
             s_statSince = now;
         if (GetConfig().session)
         {
+            net::SteamGameThreadTick(); // transport=steam: registers steam_api.dll callbacks on this thread
             ReceiveMessages();
             SendState();
             if (now - s_statSince >= 5000)

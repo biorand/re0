@@ -1,11 +1,12 @@
-// Co-op UDP transport (see transport.h). Winsock must come before windows.h (log.h includes it).
+// Co-op transport (see transport.h): the network thread, the game-thread queues and the UDP link.
+// Winsock must come before windows.h (log.h includes it).
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #include "transport.h"
 
 #include "../log.h"
-#include "reliable.h"
+#include "steam_link.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -21,13 +22,7 @@ namespace biorand::coop::net
 {
     namespace
     {
-        constexpr uint64_t kHelloIntervalMs = 250;
-        constexpr uint64_t kWaitingLogMs = 5000;
-        constexpr uint64_t kLingerMs = 2000;
         constexpr uint64_t kResolveRetryMs = 5000;
-        // A Hello from the current guest's IP replaces its connection only when that connection has
-        // been silent this long (the guest's game restarted); an active one means a second guest.
-        constexpr uint64_t kReplaceSilentMs = 1500;
         constexpr DWORD kTickMs = 5;
         constexpr size_t kMaxOutboxBytes = 16 * 1024 * 1024;
 
@@ -61,37 +56,196 @@ namespace biorand::coop::net
             return s != 0 ? s : 1;
         }
 
-        void FormatAddress(const sockaddr_in& a, char (&out)[32])
+        LinkAddress ToLink(const sockaddr_in& a)
         {
-            char ip[INET_ADDRSTRLEN] = "?";
-            inet_ntop(AF_INET, &a.sin_addr, ip, sizeof(ip));
-            std::snprintf(out, sizeof(out), "%s:%u", ip, static_cast<unsigned>(ntohs(a.sin_port)));
+            LinkAddress l;
+            l.host = a.sin_addr.s_addr;
+            l.port = ntohs(a.sin_port);
+            return l;
         }
 
-        bool SameAddress(const sockaddr_in& a, const sockaddr_in& b)
+        sockaddr_in ToSockaddr(const LinkAddress& l)
         {
-            return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = static_cast<ULONG>(l.host);
+            a.sin_port = htons(static_cast<u_short>(l.port));
+            return a;
         }
 
-        void CopyText(char* out, size_t size, const char* text)
+        // UDP over Winsock, bound to config.bindAddress.
+        class UdpLink : public IDatagramLink
         {
-            JoinText(out, size, text);
-        }
-    }
+        public:
+            using LogFn = Endpoint::LogFn;
 
-    const char* StateName(State s)
-    {
-        switch (s)
-        {
-        case State::Off: return "off";
-        case State::Listening: return "listening";
-        case State::Connecting: return "connecting";
-        case State::Connected: return "connected";
-        case State::Rejected: return "rejected";
-        case State::TimedOut: return "timed out";
-        case State::Disconnected: return "disconnected";
-        }
-        return "?";
+            UdpLink(const Config& config, LogFn log) : m_config(config), m_log(std::move(log)) {}
+            ~UdpLink() override { Close(); }
+
+            bool Open()
+            {
+                WSADATA wsa;
+                if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+                {
+                    Log("WSAStartup failed");
+                    return false;
+                }
+                m_wsaStarted = true;
+                m_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                if (m_sock == INVALID_SOCKET)
+                {
+                    Log("socket failed (%d)", WSAGetLastError());
+                    return false;
+                }
+                // Without this, an ICMP "port unreachable" (the host isn't up yet) makes the next
+                // recvfrom fail with WSAECONNRESET.
+                BOOL off = FALSE;
+                DWORD bytes = 0;
+                WSAIoctl(m_sock, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+                int bufSize = 1 << 20;
+                setsockopt(m_sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bufSize), sizeof(bufSize));
+                setsockopt(m_sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bufSize), sizeof(bufSize));
+
+                sockaddr_in local{};
+                local.sin_family = AF_INET;
+                local.sin_port = htons(m_config.host ? m_config.port : m_config.localPort);
+                if (inet_pton(AF_INET, m_config.bindAddress, &local.sin_addr) != 1)
+                {
+                    Log("bind=%s is not an IPv4 address", m_config.bindAddress);
+                    return false;
+                }
+                if (bind(m_sock, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == SOCKET_ERROR)
+                {
+                    Log("could not bind UDP %s:%u (%d); is another game using it?", m_config.bindAddress,
+                        static_cast<unsigned>(ntohs(local.sin_port)), WSAGetLastError());
+                    return false;
+                }
+                int len = sizeof(local);
+                getsockname(m_sock, reinterpret_cast<sockaddr*>(&local), &len);
+                m_boundPort = ntohs(local.sin_port);
+
+                m_event = WSACreateEvent();
+                if (m_event == WSA_INVALID_EVENT || WSAEventSelect(m_sock, m_event, FD_READ) == SOCKET_ERROR)
+                {
+                    Log("could not create the socket event");
+                    return false;
+                }
+                if (m_config.host)
+                    Log("listening on UDP %s:%u", m_config.bindAddress, static_cast<unsigned>(m_boundPort));
+                return true;
+            }
+
+            void Close()
+            {
+                if (m_sock != INVALID_SOCKET)
+                {
+                    closesocket(m_sock);
+                    m_sock = INVALID_SOCKET;
+                }
+                if (m_event != WSA_INVALID_EVENT)
+                {
+                    WSACloseEvent(m_event);
+                    m_event = WSA_INVALID_EVENT;
+                }
+                if (m_wsaStarted)
+                {
+                    WSACleanup();
+                    m_wsaStarted = false;
+                }
+            }
+
+            uint16_t BoundPort() const { return m_boundPort; }
+
+            void Update(uint64_t) override
+            {
+                WSANETWORKEVENTS ignored{};
+                WSAEnumNetworkEvents(m_sock, m_event, &ignored); // resets the event
+            }
+
+            bool Receive(LinkAddress& from, uint8_t* buffer, size_t capacity, size_t& size) override
+            {
+                for (;;)
+                {
+                    sockaddr_in addr{};
+                    int addrLen = sizeof(addr);
+                    int n = recvfrom(m_sock, reinterpret_cast<char*>(buffer), static_cast<int>(capacity), 0,
+                                     reinterpret_cast<sockaddr*>(&addr), &addrLen);
+                    if (n == SOCKET_ERROR)
+                    {
+                        int err = WSAGetLastError();
+                        // WSAEMSGSIZE (not ours, too large) and WSAECONNRESET: skip that datagram.
+                        if (err == WSAEMSGSIZE || err == WSAECONNRESET)
+                            continue;
+                        return false; // WSAEWOULDBLOCK: nothing more
+                    }
+                    if (addr.sin_family != AF_INET)
+                        continue;
+                    from = ToLink(addr);
+                    size = static_cast<size_t>(n);
+                    return true;
+                }
+            }
+
+            void Send(const LinkAddress& to, const uint8_t* data, size_t size) override
+            {
+                sockaddr_in a = ToSockaddr(to);
+                sendto(m_sock, reinterpret_cast<const char*>(data), static_cast<int>(size), 0,
+                       reinterpret_cast<const sockaddr*>(&a), sizeof(a));
+            }
+
+            bool ResolvePeer(uint64_t now, LinkAddress& out) override
+            {
+                if (now < m_nextResolve)
+                    return false;
+                m_nextResolve = now + kResolveRetryMs;
+                addrinfo hints{};
+                hints.ai_family = AF_INET;
+                hints.ai_socktype = SOCK_DGRAM;
+                addrinfo* result = nullptr;
+                char port[8];
+                std::snprintf(port, sizeof(port), "%u", static_cast<unsigned>(m_config.port));
+                int err = getaddrinfo(m_config.peerHost, port, &hints, &result);
+                if (err != 0 || result == nullptr)
+                {
+                    Log("could not resolve peer=%s (error %d); retrying", m_config.peerHost, err);
+                    return false;
+                }
+                sockaddr_in a{};
+                std::memcpy(&a, result->ai_addr, sizeof(a));
+                freeaddrinfo(result);
+                out = ToLink(a);
+                return true;
+            }
+
+            void Format(const LinkAddress& address, char* out, size_t size) const override
+            {
+                sockaddr_in a = ToSockaddr(address);
+                char ip[INET_ADDRSTRLEN] = "?";
+                inet_ntop(AF_INET, &a.sin_addr, ip, sizeof(ip));
+                std::snprintf(out, size, "%s:%u", ip, static_cast<unsigned>(address.port));
+            }
+
+            void* WaitHandle() const override { return m_event; }
+
+        private:
+            Config m_config;
+            LogFn m_log;
+            SOCKET m_sock = INVALID_SOCKET;
+            WSAEVENT m_event = WSA_INVALID_EVENT;
+            bool m_wsaStarted = false;
+            uint16_t m_boundPort = 0;
+            uint64_t m_nextResolve = 0;
+
+            void Log(const char* fmt, ...)
+            {
+                char line[512];
+                va_list args;
+                va_start(args, fmt);
+                std::vsnprintf(line, sizeof(line), fmt, args);
+                va_end(args);
+                m_log(line);
+            }
+        };
     }
 
     struct Transport::Impl
@@ -104,12 +258,10 @@ namespace biorand::coop::net
         };
 
         Config config{};
-        Hello localHello{};
-        SOCKET sock = INVALID_SOCKET;
-        bool wsaStarted = false;
+        std::unique_ptr<IDatagramLink> link;
+        std::unique_ptr<Endpoint> endpoint;
         HANDLE thread = nullptr;
-        HANDLE wake = nullptr;     // set by the game thread (new messages) and Stop
-        HANDLE sockEvent = nullptr; // socket readable
+        HANDLE wake = nullptr; // set by the game thread (new messages) and Stop
         std::atomic<bool> stop{false};
 
         // Shared with the game thread (under lock).
@@ -125,19 +277,10 @@ namespace biorand::coop::net
         std::atomic<uint32_t> connections{0};
         std::atomic<uint16_t> boundPort{0};
 
-        // Network thread only.
-        std::unique_ptr<Connection> conn;
-        sockaddr_in peer{};
-        bool havePeer = false;
-        uint32_t session = 0;          // guest: the session of the current attempt
-        uint64_t nextHello = 0;
-        uint64_t nextWaitingLog = 0;
-        uint64_t nextResolve = 0;
-        uint64_t lingerUntil = 0;
-        uint32_t lastRejectedSession = 0; // host: log each refused attempt once
-
         Impl() { InitializeCriticalSection(&lock); }
         ~Impl() { DeleteCriticalSection(&lock); }
+
+        void LogLine(const char* line) { biorand::Log("%s: net: %s", config.logTag, line); }
 
         void Log(const char* fmt, ...)
         {
@@ -146,11 +289,10 @@ namespace biorand::coop::net
             va_start(args, fmt);
             std::vsnprintf(line, sizeof(line), fmt, args);
             va_end(args);
-            biorand::Log("%s: net: %s", config.logTag, line);
+            LogLine(line);
         }
 
         State GetState() const { return static_cast<State>(state.load()); }
-        void SetState(State s) { state.store(static_cast<int>(s)); }
 
         static DWORD WINAPI ThreadMain(LPVOID param)
         {
@@ -158,334 +300,65 @@ namespace biorand::coop::net
             return 0;
         }
 
-        void SendTo(const sockaddr_in& to, const uint8_t* data, size_t size)
+        // Copies the endpoint's state for the game thread.
+        void Publish()
         {
-            sendto(sock, reinterpret_cast<const char*>(data), static_cast<int>(size), 0,
-                   reinterpret_cast<const sockaddr*>(&to), sizeof(to));
-        }
-
-        void SendControl(const sockaddr_in& to, PacketKind kind, uint32_t sessionId, const Hello* hello,
-                         const HelloReply* reply)
-        {
-            uint8_t buf[kMaxPacketSize];
-            Writer w(buf, sizeof(buf));
-            PacketHeader h;
-            h.kind = kind;
-            h.session = sessionId;
-            WriteHeader(w, h);
-            if (hello != nullptr)
-                WriteHello(w, *hello);
-            if (reply != nullptr)
-                WriteHelloReply(w, *reply);
-            if (w.Ok())
-                SendTo(to, buf, w.Size());
-        }
-
-        bool ResolvePeer(uint64_t now)
-        {
-            if (havePeer)
-                return true;
-            if (now < nextResolve)
-                return false;
-            nextResolve = now + kResolveRetryMs;
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_DGRAM;
-            addrinfo* result = nullptr;
-            char port[8];
-            std::snprintf(port, sizeof(port), "%u", static_cast<unsigned>(config.port));
-            int err = getaddrinfo(config.peerHost, port, &hints, &result);
-            if (err != 0 || result == nullptr)
-            {
-                Log("could not resolve peer=%s (error %d); retrying", config.peerHost, err);
-                return false;
-            }
-            std::memcpy(&peer, result->ai_addr, sizeof(peer));
-            freeaddrinfo(result);
-            havePeer = true;
-            char addr[32];
-            FormatAddress(peer, addr);
-            Log("connecting to %s (%s)", config.peerHost, addr);
-            return true;
-        }
-
-        void Connected(uint32_t sessionId, const sockaddr_in& from, const char* name, uint64_t now)
-        {
-            ConnectionConfig cc;
-            cc.timeoutMs = config.timeoutMs;
-            conn = std::make_unique<Connection>(sessionId, now, cc);
-            peer = from;
+            Endpoint& ep = *endpoint;
+            uint32_t count = ep.ConnectionCount();
+            bool newConnection = count != connections.load();
+            Message msg;
             EnterCriticalSection(&lock);
-            peerName = name;
-            outbox.clear();
-            outboxBytes = 0;
+            // Messages queued for an earlier connection (or while not connected) are dropped.
+            if (newConnection || !ep.Connected())
+            {
+                outbox.clear();
+                outboxBytes = 0;
+            }
+            while (ep.Receive(msg))
+                inbox.push_back(std::move(msg));
+            if (newConnection)
+                peerName = ep.PeerName();
+            rejectText = ep.RejectText();
             LeaveCriticalSection(&lock);
-            lost.store(0);
-            rtt.store(0.0f);
-            connections++;
-            SetState(State::Connected);
-            char addr[32];
-            FormatAddress(from, addr);
-            Log("connected to %s at %s (session %08X, connection #%u)", name, addr, sessionId,
-                static_cast<unsigned>(connections.load()));
+            if (newConnection)
+            {
+                lost.store(0);
+                rtt.store(0.0f);
+                connections.store(count);
+            }
+            rtt.store(ep.RttMs());
+            lost.store(ep.PacketsLost());
+            state.store(static_cast<int>(ep.GetState()));
         }
 
-        void Dropped(State why, uint64_t now)
+        // Moves the game thread's messages into the connection.
+        void Flush()
         {
-            conn.reset();
-            SetState(why);
-            lingerUntil = now + kLingerMs;
-            EnterCriticalSection(&lock);
-            outbox.clear();
-            outboxBytes = 0;
-            LeaveCriticalSection(&lock);
-        }
-
-        void OnHello(const PacketHeader& h, Reader& r, const sockaddr_in& from, uint64_t now)
-        {
-            char addr[32];
-            FormatAddress(from, addr);
-            if (!config.host)
-            {
-                // Two guests pointed at each other: tell the other one.
-                HelloReply reply;
-                reply.reason = RejectReason::RoleConflict;
-                CopyText(reply.reasonText, sizeof(reply.reasonText), "both players are set to role=guest");
-                SendControl(from, PacketKind::HelloReply, h.session, nullptr, &reply);
-                return;
-            }
-            if (h.session == 0)
-                return;
-            // A repeated Hello of the current guest (our reply was lost): answer it again.
-            if (conn && conn->Session() == h.session && SameAddress(from, peer))
-            {
-                Hello same = localHello;
-                same.role = Role::Guest;
-                HelloReply reply = EvaluateHello(localHello, same, false);
-                SendControl(from, PacketKind::HelloReply, h.session, nullptr, &reply);
-                return;
-            }
-            Hello remote;
-            HelloReply reply;
-            if (h.protocol != kProtocolVersion)
-            {
-                remote.protocolVersion = h.protocol;
-                reply = EvaluateHello(localHello, remote, false);
-            }
-            else if (!ReadHello(r, remote))
-            {
-                reply.reason = RejectReason::Malformed;
-                CopyText(reply.reasonText, sizeof(reply.reasonText), "malformed Hello");
-            }
-            else
-            {
-                // A new attempt from the same IP whose old connection went quiet is the same player
-                // reconnecting before the old connection timed out: it replaces the old one.
-                bool other = conn && (from.sin_addr.s_addr != peer.sin_addr.s_addr ||
-                                      now - conn->LastReceiveMs() < kReplaceSilentMs);
-                reply = EvaluateHello(localHello, remote, other);
-            }
-            SendControl(from, PacketKind::HelloReply, h.session, nullptr, &reply);
-            if (!reply.accepted)
-            {
-                if (lastRejectedSession != h.session)
-                {
-                    lastRejectedSession = h.session;
-                    Log("refused guest \"%s\" at %s: %s (%s)", remote.playerName, addr, reply.reasonText,
-                        RejectReasonName(reply.reason));
-                }
-                return;
-            }
-            if (conn)
-                Log("guest at %s connected again; dropping the old connection", addr);
-            Connected(h.session, from, remote.playerName, now);
-        }
-
-        void OnHelloReply(const PacketHeader& h, Reader& r, const sockaddr_in& from, uint64_t now)
-        {
-            if (config.host || GetState() != State::Connecting || h.session != session || !havePeer ||
-                !SameAddress(from, peer))
-                return;
-            HelloReply reply;
-            if (h.protocol != kProtocolVersion)
-            {
-                char text[96];
-                std::snprintf(text, sizeof(text), "different co-op protocol version (host %u, us %u; update BioRand)",
-                              static_cast<unsigned>(h.protocol), static_cast<unsigned>(kProtocolVersion));
-                CopyText(reply.reasonText, sizeof(reply.reasonText), text);
-                reply.reason = RejectReason::ProtocolVersion;
-            }
-            else if (!ReadHelloReply(r, reply))
-            {
-                return;
-            }
-            if (reply.accepted)
-            {
-                Connected(session, from, reply.hostName, now);
-                return;
-            }
-            EnterCriticalSection(&lock);
-            rejectText = reply.reasonText;
-            LeaveCriticalSection(&lock);
-            SetState(State::Rejected);
-            Log("the host refused us: %s (%s)", reply.reasonText, RejectReasonName(reply.reason));
-        }
-
-        void OnDatagram(const uint8_t* data, size_t size, const sockaddr_in& from, uint64_t now)
-        {
-            Reader r(data, size);
-            PacketHeader h;
-            if (!ReadHeader(r, h))
-                return;
-            switch (h.kind)
-            {
-            case PacketKind::Hello:
-                OnHello(h, r, from, now);
-                break;
-            case PacketKind::HelloReply:
-                OnHelloReply(h, r, from, now);
-                break;
-            case PacketKind::Data:
-                if (conn && h.session == conn->Session() && SameAddress(from, peer))
-                {
-                    conn->OnPacket(data, size, now);
-                    Message msg;
-                    EnterCriticalSection(&lock);
-                    while (conn->Receive(msg))
-                        inbox.push_back(std::move(msg));
-                    LeaveCriticalSection(&lock);
-                }
-                break;
-            case PacketKind::Disconnect:
-                if (conn && h.session == conn->Session() && SameAddress(from, peer))
-                {
-                    Log("the other player disconnected");
-                    Dropped(State::Disconnected, now);
-                }
-                break;
-            }
-        }
-
-        void ReceiveAll(uint64_t now)
-        {
-            uint8_t buf[2048];
-            for (;;)
-            {
-                sockaddr_in from{};
-                int fromLen = sizeof(from);
-                int n = recvfrom(sock, reinterpret_cast<char*>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr*>(&from),
-                                 &fromLen);
-                if (n == SOCKET_ERROR)
-                {
-                    int err = WSAGetLastError();
-                    if (err == WSAEWOULDBLOCK)
-                        return;
-                    // WSAEMSGSIZE (not ours, too large) and others: skip that datagram.
-                    if (err != WSAEMSGSIZE && err != WSAECONNRESET)
-                        return;
-                    continue;
-                }
-                if (from.sin_family == AF_INET)
-                    OnDatagram(buf, static_cast<size_t>(n), from, now);
-            }
-        }
-
-        void Tick(uint64_t now)
-        {
-            State s = GetState();
-            if ((s == State::TimedOut || s == State::Disconnected) && now >= lingerUntil)
-            {
-                if (config.host)
-                {
-                    SetState(State::Listening);
-                    Log("listening for a guest again");
-                }
-                else
-                {
-                    StartConnecting(now);
-                }
-                s = GetState();
-            }
-
-            if (s == State::Connecting && ResolvePeer(now) && now >= nextHello)
-            {
-                nextHello = now + kHelloIntervalMs;
-                SendControl(peer, PacketKind::Hello, session, &localHello, nullptr);
-                if (now >= nextWaitingLog)
-                {
-                    if (nextWaitingLog != 0)
-                        Log("still waiting for the host at %s:%u", config.peerHost, static_cast<unsigned>(config.port));
-                    nextWaitingLog = now + kWaitingLogMs;
-                }
-            }
-
-            if (!conn)
-                return;
-
             std::deque<Outgoing> pending;
             EnterCriticalSection(&lock);
             pending.swap(outbox);
             outboxBytes = 0;
             LeaveCriticalSection(&lock);
+            if (!endpoint->Connected())
+                return;
             for (auto& o : pending)
-            {
-                bool ok = o.reliable ? conn->QueueReliable(o.type, o.data.data(), o.data.size())
-                                     : conn->QueueUnreliable(o.type, o.data.data(), o.data.size());
-                if (!ok)
+                if (!endpoint->Queue(o.type, o.reliable, o.data.data(), o.data.size()))
                     Log("send queue full: dropped a %s message of type 0x%X (%zu bytes)",
                         o.reliable ? "reliable" : "unreliable", static_cast<unsigned>(o.type), o.data.size());
-            }
-
-            if (conn->Failed())
-            {
-                Log("protocol error from the other player (%s); disconnecting", conn->FailReason());
-                SendControl(peer, PacketKind::Disconnect, conn->Session(), nullptr, nullptr);
-                Dropped(State::Disconnected, now);
-                return;
-            }
-            if (conn->TimedOut(now))
-            {
-                Log("connection timed out (nothing received for %u ms)", static_cast<unsigned>(config.timeoutMs));
-                Dropped(State::TimedOut, now);
-                return;
-            }
-            std::vector<std::vector<uint8_t>> packets;
-            conn->Update(now, packets);
-            for (const auto& p : packets)
-                SendTo(peer, p.data(), p.size());
-            rtt.store(conn->RttMs());
-            lost.store(conn->Stats().packetsLost);
-        }
-
-        void StartConnecting(uint64_t now)
-        {
-            session = NewSession();
-            nextHello = now;
-            nextWaitingLog = 0;
-            SetState(State::Connecting);
         }
 
         void Run()
         {
-            uint64_t now = 0;
-            HANDLE events[2] = {wake, sockEvent};
+            HANDLE events[2] = {wake, static_cast<HANDLE>(link->WaitHandle())};
+            DWORD count = events[1] != nullptr ? 2 : 1;
             while (!stop.load())
             {
-                WaitForMultipleObjects(2, events, FALSE, kTickMs);
-                WSANETWORKEVENTS ignored{};
-                WSAEnumNetworkEvents(sock, sockEvent, &ignored); // resets sockEvent
-                now = NowMs();
-                ReceiveAll(now);
-                Tick(now);
+                WaitForMultipleObjects(count, events, FALSE, kTickMs);
+                Flush();
+                endpoint->Poll(NowMs());
+                Publish();
             }
-            if (conn)
-            {
-                // Said three times: a lost Disconnect only costs the other side a timeout.
-                for (int i = 0; i < 3; i++)
-                    SendControl(peer, PacketKind::Disconnect, conn->Session(), nullptr, nullptr);
-                Log("disconnected");
-                conn.reset();
-            }
+            endpoint->Close();
         }
 
         bool Queue(uint16_t type, bool reliable, const void* data, size_t size)
@@ -525,84 +398,58 @@ namespace biorand::coop::net
         m.config.playerName[sizeof(m.config.playerName) - 1] = '\0';
         m.config.logTag[sizeof(m.config.logTag) - 1] = '\0';
         m.config.bindAddress[sizeof(m.config.bindAddress) - 1] = '\0';
-        m.localHello = Hello{};
-        m.localHello.role = config.host ? Role::Host : Role::Guest;
-        CopyText(m.localHello.exeBuild, sizeof(m.localHello.exeBuild), config.exeBuild);
-        CopyText(m.localHello.loaderVersion, sizeof(m.localHello.loaderVersion), config.loaderVersion);
-        CopyText(m.localHello.playerName, sizeof(m.localHello.playerName), m.config.playerName);
-        m.localHello.modsHash = config.modsHash;
-        m.conn.reset();
-        m.havePeer = false;
-        m.nextResolve = 0;
-        m.lastRejectedSession = 0;
         m.inbox.clear();
         m.outbox.clear();
         m.outboxBytes = 0;
         m.peerName.clear();
         m.rejectText.clear();
+        m.connections.store(0);
+        m.rtt.store(0.0f);
+        m.lost.store(0);
+        m.boundPort.store(0);
 
-        WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        Endpoint::LogFn log = [&m](const char* line) { m.LogLine(line); };
+        if (config.link == LinkKind::Steam)
         {
-            m.Log("WSAStartup failed");
-            return false;
+            m.link = CreateSteamLink(m.config, log);
+            if (!m.link)
+            {
+                Stop();
+                return false;
+            }
         }
-        m.wsaStarted = true;
-        m.sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (m.sock == INVALID_SOCKET)
+        else
         {
-            m.Log("socket failed (%d)", WSAGetLastError());
-            Stop();
-            return false;
+            auto udp = std::make_unique<UdpLink>(m.config, log);
+            if (!udp->Open())
+            {
+                udp.reset();
+                Stop();
+                return false;
+            }
+            m.boundPort.store(udp->BoundPort());
+            m.link = std::move(udp);
         }
-        // Without this, an ICMP "port unreachable" (the host isn't up yet) makes the next recvfrom
-        // fail with WSAECONNRESET.
-        BOOL off = FALSE;
-        DWORD bytes = 0;
-        WSAIoctl(m.sock, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
-        int bufSize = 1 << 20;
-        setsockopt(m.sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bufSize), sizeof(bufSize));
-        setsockopt(m.sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bufSize), sizeof(bufSize));
 
-        sockaddr_in local{};
-        local.sin_family = AF_INET;
-        local.sin_port = htons(config.host ? config.port : config.localPort);
-        if (inet_pton(AF_INET, m.config.bindAddress, &local.sin_addr) != 1)
-        {
-            m.Log("bind=%s is not an IPv4 address", m.config.bindAddress);
-            Stop();
-            return false;
-        }
-        if (bind(m.sock, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == SOCKET_ERROR)
-        {
-            m.Log("could not bind UDP %s:%u (%d); is another game using it?", m.config.bindAddress,
-                  static_cast<unsigned>(ntohs(local.sin_port)), WSAGetLastError());
-            Stop();
-            return false;
-        }
-        int len = sizeof(local);
-        getsockname(m.sock, reinterpret_cast<sockaddr*>(&local), &len);
-        m.boundPort.store(ntohs(local.sin_port));
+        EndpointConfig ec;
+        ec.host = config.host;
+        ec.timeoutMs = config.timeoutMs;
+        JoinText(ec.hello.exeBuild, sizeof(ec.hello.exeBuild), config.exeBuild);
+        JoinText(ec.hello.loaderVersion, sizeof(ec.hello.loaderVersion), config.loaderVersion);
+        JoinText(ec.hello.playerName, sizeof(ec.hello.playerName), m.config.playerName);
+        ec.hello.modsHash = config.modsHash;
+        m.endpoint = std::make_unique<Endpoint>(*m.link, ec, log, &NewSession);
 
         m.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        m.sockEvent = WSACreateEvent();
-        if (m.wake == nullptr || m.sockEvent == WSA_INVALID_EVENT ||
-            WSAEventSelect(m.sock, m.sockEvent, FD_READ) == SOCKET_ERROR)
+        if (m.wake == nullptr)
         {
-            m.Log("could not create the socket events");
+            m.Log("could not create the wake event");
             Stop();
             return false;
         }
         // The first state is set here, not on the thread, so it is right as soon as Start returns.
-        if (config.host)
-        {
-            m.SetState(State::Listening);
-            m.Log("listening on UDP %s:%u", m.config.bindAddress, static_cast<unsigned>(m.boundPort.load()));
-        }
-        else
-        {
-            m.StartConnecting(NowMs());
-        }
+        m.endpoint->Start(NowMs());
+        m.state.store(static_cast<int>(m.endpoint->GetState()));
         m.stop.store(false);
         m.thread = CreateThread(nullptr, 0, &Impl::ThreadMain, &m, 0, nullptr);
         if (m.thread == nullptr)
@@ -625,24 +472,12 @@ namespace biorand::coop::net
             CloseHandle(m.thread);
             m.thread = nullptr;
         }
-        if (m.sock != INVALID_SOCKET)
-        {
-            closesocket(m.sock);
-            m.sock = INVALID_SOCKET;
-        }
-        if (m.sockEvent != nullptr && m.sockEvent != WSA_INVALID_EVENT)
-            WSACloseEvent(m.sockEvent);
-        m.sockEvent = nullptr;
         if (m.wake != nullptr)
             CloseHandle(m.wake);
         m.wake = nullptr;
-        if (m.wsaStarted)
-        {
-            WSACleanup();
-            m.wsaStarted = false;
-        }
-        m.conn.reset();
-        m.SetState(State::Off);
+        m.endpoint.reset();
+        m.link.reset();
+        m.state.store(static_cast<int>(State::Off));
     }
 
     State Transport::GetState() const

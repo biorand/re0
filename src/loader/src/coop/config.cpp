@@ -105,9 +105,20 @@ namespace biorand::coop
         net::JoinText(nc.exeBuild, sizeof(nc.exeBuild), exeBuild);
         LoaderVersion(nc.loaderVersion);
         nc.modsHash = ModsHash();
-        Log("coop: role=%s peer=%s port=%u local_port=%u bind=%s name=%s", nc.host ? "host" : "guest",
-            nc.host ? "-" : nc.peerHost, static_cast<unsigned>(nc.port), static_cast<unsigned>(nc.localPort),
-            nc.bindAddress, nc.playerName);
+        nc.link = s_config.steam ? net::LinkKind::Steam : net::LinkKind::Udp;
+        nc.peerSteamId = s_config.peerSteamId;
+        nc.steamApi = s_config.steamApi == "messages" ? net::SteamApi::Messages
+                      : s_config.steamApi == "p2p"    ? net::SteamApi::P2P
+                                                      : net::SteamApi::Auto;
+        nc.steamChannel = s_config.steamChannel;
+        if (s_config.steam)
+            Log("coop: role=%s transport=steam peer_steamid=%llu steam_api=%s steam_channel=%d name=%s",
+                nc.host ? "host" : "guest", static_cast<unsigned long long>(nc.peerSteamId), s_config.steamApi.c_str(),
+                nc.steamChannel, nc.playerName);
+        else
+            Log("coop: role=%s peer=%s port=%u local_port=%u bind=%s name=%s", nc.host ? "host" : "guest",
+                nc.host ? "-" : nc.peerHost, static_cast<unsigned>(nc.port), static_cast<unsigned>(nc.localPort),
+                nc.bindAddress, nc.playerName);
         Log("coop: handshake: protocol %u, exe \"%s\", loader %s, mods %016llx",
             static_cast<unsigned>(net::kProtocolVersion), nc.exeBuild, nc.loaderVersion,
             static_cast<unsigned long long>(nc.modsHash));
