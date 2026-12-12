@@ -943,12 +943,22 @@ namespace biorand::coop
             // The hit also runs on the puppet, so the enemy's attack goes on as in the game (a grab
             // only proceeds when +0x88 accepts it); the puppet keeps the remote HP. The grab phases
             // and the life the enemy takes during the grab go out from DrivePuppet (EnemyPuppetGrab).
+            // Its own damage/grab state must not run, though: the puppet's motions come from the
+            // remote player, and pl_damage.inl read a null pointer (0x4FD370 from 0x513570) when
+            // the zombie let go of a puppet that was parked. So the think state goes back at once.
             int32_t hp = ReadAt<int32_t>(u, kUnitLife);
+            auto think = ReadAt<uint8_t*>(u, kPlayerThink);
+            int32_t st[3] = {};
+            if (think != nullptr)
+                for (int i = 0; i < 3; i++)
+                    st[i] = ReadAt<int32_t>(think, 0x08 + i * 4);
             s_fromNetwork = true;
             result = static_cast<int>(reinterpret_cast<PlayerDamageFn>(kPlayerDamage)(
                 u, attacker, hitPos, group, index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(attacker))));
             s_fromNetwork = false;
             WriteAt<int32_t>(u, kUnitLife, hp);
+            if (think != nullptr && (ReadAt<int32_t>(think, 0x08) != st[0] || ReadAt<int32_t>(think, 0x0C) != st[1]))
+                reinterpret_cast<ChangeStateFn>(kChangeState)(think, st[0], st[1], st[2]);
             Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u, puppet result %d): sent to its PC", id.slot,
                 type, group, index, result);
         });

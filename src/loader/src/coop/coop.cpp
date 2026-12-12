@@ -432,6 +432,18 @@ namespace
         char room[16];
         biorand::FormatRoomCode(RoomOf(unit), room);
         reinterpret_cast<SetHideReasonFn>(kSetHideReason)(unit, kHideParked, false);
+        // A parked puppet in a damage or dying think state would run pl_damage.inl against an
+        // enemy that has let go (null read at 0x4FD370): back to state 0.
+        if (auto think = ReadAt<uint8_t*>(unit, kUnitThink))
+        {
+            int32_t state = ReadAt<int32_t>(think, 0x08);
+            if (state == 2 || state == 3)
+            {
+                using ChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
+                reinterpret_cast<ChangeStateFn>(0x4FB2A0)(think, 0, 0, 0);
+                biorand::Log("coop: puppet think state %d reset to 0 for parking", state);
+            }
+        }
         s_parkPos[0] = ReadAt<float>(unit, kUnitPos + 0);
         s_parkPos[1] = ReadAt<float>(unit, kUnitPos + 4) - kParkDepth;
         s_parkPos[2] = ReadAt<float>(unit, kUnitPos + 8);
