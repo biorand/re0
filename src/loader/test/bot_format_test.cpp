@@ -170,7 +170,7 @@ void TestDebugActionValidation()
 
     act = {};
     act.kind = static_cast<uint32_t>(DebugActionKind::OpenItemBox);
-    CHECK(act.kind == 15);
+    CHECK(act.kind == 16); // 15 is CoopTest on the co-op branches
     CHECK(ValidateDebugAction(act, false));
 
     act = {};
