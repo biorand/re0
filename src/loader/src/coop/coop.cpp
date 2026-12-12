@@ -679,9 +679,11 @@ namespace
         if (s_frame - s_puppetLogFrame >= 300)
         {
             s_puppetLogFrame = s_frame;
-            biorand::Log("coop: puppet at (%.1f, %.1f, %.1f) yaw %.1f motion 0x%04X frame %.1f (remote 0x%04X %.1f) hp %d",
+            biorand::Log("coop: puppet at (%.1f, %.1f, %.1f) yaw %.1f motion 0x%04X frame %.1f (remote 0x%04X %.1f) hp %d "
+                         "weapon %u (remote %u) remote flags 0x%X think %u/%u",
                          t.pos[0], t.pos[1], t.pos[2], t.yaw * 57.29578f, ReadAt<uint16_t>(unit, kUnitMotion),
-                         ReadAt<float>(unit, kUnitMotionFrame), t.motion0, t.frame0, hp);
+                         ReadAt<float>(unit, kUnitMotionFrame), t.motion0, t.frame0, hp, ReadAt<uint32_t>(unit, kUnitWeapon),
+                         t.weapon, t.flags, t.thinkState, t.thinkSub);
         }
     }
 
@@ -716,7 +718,10 @@ namespace
                 }
                 else
                 {
-                    // In another loaded room: the vanilla "stayed behind" partner.
+                    // In another loaded room: the vanilla "stayed behind" partner, back where it was hidden.
+                    WriteAt<float>(partner, kUnitPos + 0, s_parkPos[0]);
+                    WriteAt<float>(partner, kUnitPos + 4, s_parkPos[1] + kParkDepth);
+                    WriteAt<float>(partner, kUnitPos + 8, s_parkPos[2]);
                     reinterpret_cast<SetHideReasonFn>(kSetHideReason)(partner, kHideParked, true);
                     s_parkedByUs = false;
                     biorand::Log("coop: puppet unhidden in its own room: the AI takes over");
