@@ -7,3 +7,8 @@
 # Test fixtures: compared byte for byte.
 *.zip binary
 *.deflate binary
+
+# Generated data JSON: checked out as generated (LF), so a regenerated file shows no diff (#117).
+data/**/*.json text eol=lf
+src/BioRand.RE0/data/**/*.json text eol=lf
+test/BioRand.RE0.Tests/data/**/*.json text eol=lf

@@ -13,6 +13,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  line-endings:
+    name: Line endings (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Enable autocrlf
+        run: git config --global core.autocrlf true
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check committed JSON is LF
+        shell: bash
+        run: |
+          test "$(git config core.autocrlf)" = true
+          eol=$(git ls-files --eol -- 'data/*.json' 'src/BioRand.RE0/data/*.json' 'test/BioRand.RE0.Tests/data/*.json')
+          echo "$eol"
+          test -n "$eol"
+          for dir in data/ src/BioRand.RE0/data/ test/BioRand.RE0.Tests/data/; do
+            grep -q "	$dir" <<< "$eol"
+          done
+          ! grep -v 'w/lf' <<< "$eol"
+
   build:
     name: Build and test
     # Everything runs in the Dockerfile, so `docker build --target test .` reproduces CI locally.
