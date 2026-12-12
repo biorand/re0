@@ -581,6 +581,7 @@ namespace
         c.localCharacter = LocalChar();
         // A PC without the event's script plays it "directly", which isn't done in game yet: wait
         // longer for the script (a replayed trigger) before calling this PC ready without one.
+        c.triggers.replayActions = false; // see RemoteTriggerResult::ActionNotReplayed
         c.barrier.directGraceMs = 3000;
         c.barrier.scriptGraceMs = 6000;
         s_story = std::make_unique<story::StorySync>(c);
@@ -607,6 +608,17 @@ namespace
     void ApplyStory(uint32_t now)
     {
         auto& a = s_apply;
+        for (const auto& h : a.heard)
+        {
+            static const char* const kWhy[] = {"replay", "duplicate", "this player is in another room", "ran here too (dedupe)",
+                                               "disconnected", "an action: its effects come by state sync"};
+            unsigned w = static_cast<unsigned>(h.result);
+            if (h.result == story::RemoteTriggerResult::Replay)
+                continue;
+            char code[16];
+            RoomCode(h.m.room, code);
+            Log("coop: story: the other player's trigger %s T%d (type %d) not replayed: %s", code, h.m.index, h.m.type, w < 6 ? kWhy[w] : "?");
+        }
         for (const auto& r : a.replays)
         {
             auto trig = Global<void>(kTrigger);
@@ -665,6 +677,43 @@ namespace
             s_lastWarpMs = now;
         }
         a.Clear();
+    }
+
+    // An event waits in this room, but this PC never ran its trigger (it arrived after the trigger
+    // fired, e.g. pulled in, or following as a spectator): start the trigger here, so this PC's copy
+    // of the script reaches the same op and holds there (instead of a direct playback).
+    uint32_t s_lateStartSerial;
+    void StartMissedTrigger(uint32_t now)
+    {
+        auto& b = s_story->Barrier();
+        if (b.Stage() != story::BarrierStage::WaitStart || b.Serial() == s_lateStartSerial || !s_playableThisFrame)
+            return;
+        const story::EventStart& ev = b.Current();
+        if (ev.room != s_localRoom || ev.triggerRoom != s_localRoom || ev.triggerIndex == story::kNoTrigger)
+            return;
+        // Not an Action trigger's script on a playing PC: it would open the door or show the
+        // message here too.
+        s_lateStartSerial = b.Serial();
+        auto trig = Global<void>(kTrigger);
+        if (trig == nullptr || s_story->Triggers().RanRecently(ev.triggerRoom, ev.triggerIndex, now) ||
+            reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, ev.triggerRoom, ev.triggerIndex) != nullptr)
+            return;
+        auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, ev.triggerRoom, ev.triggerIndex);
+        if (rec == nullptr)
+            return;
+        int type = ReadAt<int32_t>(rec, 0);
+        if (type < 0 || type >= story::kTriggerTypeCount ||
+            (story::ClassifyTrigger(static_cast<uint8_t>(type), ReadAt<uint32_t>(rec, 0x0C)) == story::TriggerClass::Action &&
+             !s_story->Triggers().Passive()))
+        {
+            Log("coop: story: %s %u: its trigger T%d is an action (type %d); not started here", KindName(ev.kind), ev.id, ev.triggerIndex, type);
+            return;
+        }
+        uint32_t r = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, ev.triggerRoom, ev.triggerIndex, type);
+        char code[16];
+        RoomCode(ev.room, code);
+        Log("coop: story: %s %u in %s waits and this PC missed its trigger: started %s T%d here (%s)", KindName(ev.kind), ev.id, code, code,
+            ev.triggerIndex, r != 0 ? "ok" : "failed");
     }
 
     void UpdateStatus()
@@ -816,6 +865,7 @@ namespace biorand::coop
                 }
                 s_story->Update(now, s_out, s_apply);
                 ApplyStory(now);
+                StartMissedTrigger(now);
                 Flush();
                 // Keep the player still while an event waits to start or for the other PC to end.
                 SetPause(s_story->Barrier().ShouldHold());

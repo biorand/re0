@@ -109,6 +109,9 @@ namespace biorand::coop::story
         NotInRoom,       // this PC's player isn't in that room (its effects arrive by state sync)
         AlreadyRan,      // this PC ran the same trigger within the dedupe window
         Disconnected,
+        ActionNotReplayed, // an Action trigger (door, examine, item use) of a playing peer: its effects
+                           // come by state sync; replaying it would walk this player through the door
+                           // or show the message here too (TriggerConfig::replayActions)
     };
 
     struct TriggerOverride
@@ -122,6 +125,7 @@ namespace biorand::coop::story
     {
         Player self = Player::Host;
         uint32_t dedupeWindowMs = 1000; // the same (room, index) from both PCs within this: one run
+        bool replayActions = true;       // false: Action triggers are replayed only on a passive PC
         std::vector<TriggerOverride> overrides;
     };
 
@@ -229,6 +233,8 @@ namespace biorand::coop::story
             m_recvSeq = m.seq;
             if (RoomOf(m_cfg.self) != m.room)
                 return Ignore(RemoteTriggerResult::NotInRoom);
+            if (m.cls == TriggerClass::Action && !m_cfg.replayActions && !m_passive)
+                return Ignore(RemoteTriggerResult::ActionNotReplayed);
             Prune(nowMs);
             if (Recent(m.room, m.index, Source::Local))
                 return Ignore(RemoteTriggerResult::AlreadyRan);
@@ -1479,8 +1485,15 @@ namespace biorand::coop::story
         BarrierConfig barrier; // self / ranTrigger are filled in by StorySync
     };
 
+    struct HeardTrigger
+    {
+        TriggerFired m;
+        RemoteTriggerResult result = RemoteTriggerResult::Replay;
+    };
+
     struct StoryApply : BarrierApply
     {
+        std::vector<HeardTrigger> heard;            // every TriggerFired received and what was done (log)
         std::vector<TriggerFired> replays;          // 0x57F800(room, index, type) through the hook,
                                                     // then apply the rest of the received messages next frame
         std::vector<SplitDirective> directives;     // roles changed by the peer
@@ -1550,7 +1563,9 @@ namespace biorand::coop::story
                     m_stats.rejected++;
                     return;
                 }
-                if (m_triggers.OnRemoteTrigger(m, nowMs) == RemoteTriggerResult::Replay)
+                RemoteTriggerResult r = m_triggers.OnRemoteTrigger(m, nowMs);
+                apply.heard.push_back({m, r});
+                if (r == RemoteTriggerResult::Replay)
                     apply.replays.push_back(m);
                 return;
             }
