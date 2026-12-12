@@ -143,19 +143,27 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
-    // Seed start room (biorand\start.ini, written by the door randomizer). A new game starts on
-    // the train in tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin)
-    // brings Billy into the party, and from there to the start room.
+    // Seed start room (start.ini, written by the door randomizer). A new game starts on the train in
+    // tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin) brings Billy
+    // into the party, and from there to the start room. Solo (partner=0, biorand/re0#164): straight to
+    // the start room, and Billy joins the same way, through pl0f, the first time Rebecca reaches
+    // partner_join=<room>:<entry> (the final rooms need both), then back to that room and entry.
     constexpr int kNewGameRoom = 0x07;     // tr07
     constexpr int kPartnerJoinRoom = 0x9C; // pl0f
     constexpr ULONGLONG kStartDelayMs = 1000;
+    constexpr uintptr_t kPlayerManager = 0xDCBF3C; // sPlayer*
+    constexpr size_t kPlayerPartner = 0x3C;        // partner unit, null without one
     enum class StartStep
     {
         Idle,
-        Joining,
+        Joining, // warped to pl0f; then to s_joinTarget
     };
     bool s_startSet;
     Warp s_start;
+    bool s_startPartner = true;
+    bool s_partnerJoinSet;
+    Warp s_partnerJoin;
+    Warp s_joinTarget;
     StartStep s_startStep = StartStep::Idle;
     ULONGLONG s_startPlayableSince;
 
@@ -367,6 +375,29 @@ namespace
         for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
         {
             Trim(line);
+            if (_strnicmp(line, "partner=", 8) == 0)
+            {
+                s_startPartner = atoi(line + 8) != 0;
+                biorand::Log("start: partner=%d", s_startPartner ? 1 : 0);
+                continue;
+            }
+            if (_strnicmp(line, "partner_join=", 13) == 0)
+            {
+                Warp join;
+                char joinCode[16];
+                if (!ParseWarp(line + 13, join) || biorand::WarpRoomProblem(join.room) != nullptr)
+                {
+                    biorand::Log("start: bad partner_join '%s'", line + 13);
+                }
+                else
+                {
+                    s_partnerJoinSet = true;
+                    s_partnerJoin = join;
+                    RoomCode(join.room, joinCode);
+                    biorand::Log("start: the partner joins in %s:%d", joinCode, join.entry);
+                }
+                continue;
+            }
             if (_strnicmp(line, "start=", 6) != 0)
                 continue;
             Warp warp;
@@ -389,15 +420,37 @@ namespace
         }
     }
 
-    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room. Returns true if
-    // it asked for a warp.
+    bool HasPartner()
+    {
+        auto players = Read<uint8_t*>(kPlayerManager);
+        return players != nullptr && *reinterpret_cast<void**>(players + kPlayerPartner) != nullptr;
+    }
+
+    // Warps to pl0f:0 (Billy joins); OnStartRoom then goes on to target.
+    bool JoinThenWarp(const Warp& target)
+    {
+        if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
+        {
+            s_joinTarget = target;
+            s_startStep = StartStep::Joining;
+            return true;
+        }
+        biorand::Log("start: warp to pl0f failed");
+        return false;
+    }
+
+    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room; solo, straight
+    // to the start room. Solo, Rebecca reaching the partner_join room without a partner: through pl0f
+    // and back. Returns true if it asked for a warp.
     bool OnStartRoom(int room)
     {
         if (!s_startSet)
             return false;
-        bool newGame = room == kNewGameRoom;
+        bool newGame = room == kNewGameRoom && s_startStep == StartStep::Idle;
         bool joined = s_startStep == StartStep::Joining && room == kPartnerJoinRoom;
-        if (!newGame && !joined)
+        bool joinRoom = s_partnerJoinSet && !s_startPartner && s_startStep == StartStep::Idle &&
+                        room == s_partnerJoin.room && !HasPartner();
+        if (!newGame && !joined && !joinRoom)
         {
             s_startPlayableSince = 0;
             return false;
@@ -410,23 +463,26 @@ namespace
         s_startPlayableSince = 0;
 
         char code[16];
-        if (newGame)
+        if (newGame && s_startPartner)
         {
             biorand::Log("start: new game, warping to pl0f:0 to bring Billy into the party");
-            if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
-            {
-                s_startStep = StartStep::Joining;
+            if (JoinThenWarp(s_start))
                 return true;
-            }
-            biorand::Log("start: warp to pl0f failed");
             s_startSet = false;
             return false;
         }
+        if (joinRoom)
+        {
+            RoomCode(room, code);
+            biorand::Log("start: solo, %s reached without a partner, warping to pl0f:0 to bring Billy into the party", code);
+            return JoinThenWarp(s_partnerJoin);
+        }
 
-        RoomCode(s_start.room, code);
-        biorand::Log("start: warping to %s:%d", code, s_start.entry);
+        const Warp& target = newGame ? s_start : s_joinTarget;
+        RoomCode(target.room, code);
+        biorand::Log(newGame ? "start: new game, solo, warping to %s:%d" : "start: warping to %s:%d", code, target.entry);
         s_startStep = StartStep::Idle;
-        return biorand::RequestRoomWarp(s_start.room, s_start.entry);
+        return biorand::RequestRoomWarp(target.room, target.entry);
     }
 
     // key=value lines; '#' and ';' start comments; [sections] are ignored.

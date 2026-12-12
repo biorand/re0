@@ -34,12 +34,14 @@ public sealed record DoorSlot(MapRoom Room, MapDoor Door, DoorTableDoor Script, 
 /// <param name="DisabledRooms">Map rooms left out of door randomization, with the reason.</param>
 /// <param name="EndRoom">The final arena (the room tagged <c>end</c>); its piece ends the segment.</param>
 /// <param name="StartRooms">Rooms in the pool a seed may start in (tagged <c>door-start</c>).</param>
+/// <param name="EndPiece">The end room and the rooms joined to it by doors that are not randomized, sorted.</param>
 public sealed record DoorPool(
     string EndRoom,
     ImmutableArray<string> StartRooms,
     ImmutableArray<MapRoom> Rooms,
     ImmutableDictionary<string, DoorSlot> Slots,
-    ImmutableSortedDictionary<string, string> DisabledRooms);
+    ImmutableSortedDictionary<string, string> DisabledRooms,
+    ImmutableArray<string> EndPiece);
 
 /// <summary>
 /// Which doors the door randomizer may reconnect (classic's <c>randomize</c> door flag), and which
@@ -73,6 +75,7 @@ public static class DoorRules
         // Left out: rooms tagged doorRandoDisabled, rooms split into several map rooms (one script
         // serves them all) and rooms only one character can be in.
         var disabled = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var endPiece = GetPieceRooms(map, endRoom, slots);
         foreach (var room in map.Rooms.Values)
         {
             var code = room.GameId;
@@ -82,7 +85,7 @@ public static class DoorRules
                 disabled[room.Key] = "The game room is split into several map rooms.";
             else if (room.Character != null || room.Split != null)
                 disabled[room.Key] = "Only one character can be in this room.";
-            else if (mode == DoorMode.Solo && NeedsAnotherCharacter(room) is string requirement)
+            else if (mode == DoorMode.Solo && !endPiece.Contains(room.Key) && NeedsAnotherCharacter(room) is string requirement)
                 disabled[room.Key] = $"Solo: the room needs {requirement}.";
         }
 
@@ -120,7 +123,47 @@ public static class DoorRules
             [.. rooms.Where(x => x.HasTag(MapTags.DoorStart)).Select(x => x.Key)],
             rooms,
             slots.Where(x => inPool.Contains(x.Value.Room.Key)).ToImmutableDictionary(StringComparer.Ordinal),
-            disabled.ToImmutableSortedDictionary(StringComparer.Ordinal));
+            disabled.ToImmutableSortedDictionary(StringComparer.Ordinal),
+            [.. endPiece.Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>
+    /// The rooms joined to <paramref name="room"/> by doors that are not randomized (its piece). In Solo the end
+    /// piece is kept although its rooms need Billy: he joins when Rebecca enters it (biorand/re0#164).
+    /// </summary>
+    private static HashSet<string> GetPieceRooms(Map map, string room, IReadOnlyDictionary<string, DoorSlot> slots)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal) { room };
+        var queue = new Queue<string>([room]);
+        while (queue.TryDequeue(out var key))
+        {
+            if (map.GetRoom(key) is not MapRoom current)
+                continue;
+            foreach (var door in current.Doors)
+            {
+                if (door.Kind == DoorKinds.Blocked || slots.ContainsKey(GetKey(current, door)))
+                    continue;
+                if (map.GetRoom(door.Target) is not null && result.Add(door.Target))
+                    queue.Enqueue(door.Target);
+            }
+        }
+        // Doors are listed on both sides, but a one-way door may only be listed on one: look the other way too.
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var other in map.Rooms.Values)
+            {
+                if (result.Contains(other.Key))
+                    continue;
+                if (other.Doors.Any(d => d.Kind != DoorKinds.Blocked && !slots.ContainsKey(GetKey(other, d)) && result.Contains(d.Target)))
+                {
+                    result.Add(other.Key);
+                    changed = true;
+                }
+            }
+        } while (changed);
+        return result;
     }
 
     /// <summary>

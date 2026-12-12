@@ -54,8 +54,11 @@ public sealed record DoorChange(
 /// <summary>
 /// Where a seed starts: the loader warps a new game to this room and entry.
 /// </summary>
-/// <param name="Solo">Rebecca alone: the loader does not bring Billy into the party (biorand/re0#164).</param>
-public sealed record DoorStart(string Room, int Entry, bool Solo = false)
+/// <param name="Solo">
+/// Rebecca alone (biorand/re0#164): the loader does not bring Billy into the party at the start, only when she reaches
+/// <paramref name="PartnerJoin"/>, the entrance of the end piece (room and entry).
+/// </param>
+public sealed record DoorStart(string Room, int Entry, bool Solo = false, (string Room, int Entry)? PartnerJoin = null)
 {
     public override string ToString() => $"{Room}:{Entry}";
 }
@@ -487,18 +490,26 @@ public sealed class DoorRandomizer
                 character.Join = segment.StartRoom;
             result.Splits.Clear();
 
-            // Solo: Rebecca alone (biorand/re0#164). Billy is not in the seed, so keys are routed without him and
-            // his starting weapon does not count as placed. The pool has no room that needs him.
-            var solo = options.Mode == DoorMode.Solo;
-            if (solo)
+            // Solo: Rebecca alone (biorand/re0#164) until she enters the end piece, whose rooms need both; the
+            // loader brings Billy into the party there. Keys are routed with Billy joining in that room, and no
+            // other room of the pool needs him.
+            (string Room, int Entry)? partnerJoin = null;
+            if (options.Mode == DoorMode.Solo)
             {
-                foreach (var name in result.Characters.Keys.Where(x => x != DoorRandomizerOptions.SoloCharacter).ToArray())
-                    result.Characters.Remove(name);
+                var entrances = segment.End!.Doors.Where(x => x.Target != null).ToArray();
+                if (entrances.Length != 1)
+                    throw new DoorLayoutException($"Solo: the end piece has {entrances.Length} entrances, not 1.");
+                partnerJoin = (entrances[0].Room.Key, entrances[0].Slot.Entry);
+                foreach (var (name, character) in result.Characters)
+                {
+                    if (name != DoorRandomizerOptions.SoloCharacter)
+                        character.Join = partnerJoin.Value.Room;
+                }
             }
 
             return new DoorRandomizerResult(
                 result,
-                new DoorStart(segment.StartRoom!, 0, solo),
+                new DoorStart(segment.StartRoom!, 0, partnerJoin is not null, partnerJoin),
                 [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
                 [.. usedRooms.Order(StringComparer.Ordinal)],
                 [.. _connections.Select(x => (x.Item1.Slot.Key, x.Item2.Slot.Key))]);
