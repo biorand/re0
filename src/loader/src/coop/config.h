@@ -83,6 +83,7 @@ namespace biorand::coop
         bool sync = false;                      // sync=0: no shared world state (flags, bags, rooms)
         bool join = false;                      // join=0: the guest keeps its own game on connect
         int spareSlot = 19;                     // resync_slot=<1..20>: the save slot borrowed in memory
+        bool sharedDeath = false;               // shared_death=0: one player's death doesn't end the other's game
     };
 
     struct CoopConfig
@@ -252,6 +253,7 @@ namespace biorand::coop
             g.background = true;
             g.sync = true;
             g.join = true;
+            g.sharedDeath = true;
         }
         auto flag = [](const std::string& v) { return !(v == "0" || v == "off" || v == "false" || v == "no"); };
         auto number = [&](const std::string& key, const std::string& v, int def, int lo, int hi) {
@@ -336,6 +338,8 @@ namespace biorand::coop
                 g.sync = flag(v);
             else if (key == "join")
                 g.join = flag(v);
+            else if (key == "shared_death")
+                g.sharedDeath = flag(v);
             else if (key == "resync_slot")
                 g.spareSlot = number(key, v, 20, 1, 20) - 1;
             else
