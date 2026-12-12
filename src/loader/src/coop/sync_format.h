@@ -1,0 +1,658 @@
+#pragma once
+
+// Co-op shared world state sync: wire format (issue #139, milestone M2). No Windows dependency and
+// no game memory access: everything works on byte buffers, so the tests run on Linux too.
+//
+// All sync messages go over the reliable ordered channel, ids 0x180..0x1BF (game messages start at
+// net::kFirstGameMessage; 0x100..0x17F belong to coop/game_format.h). Integers are little-endian and
+// written field by field with net::Writer/Reader; the offsets below are wire offsets. The wiki page
+// Co-op-Network ("State sync (design)") documents the same layout.
+//
+// Game constants (Jan 28 2025 build):
+//   sFlag bitset   *0xDCC014 + 0x20, 0x11C bytes, flag n = bit (n & 31) of dword (n >> 5)
+//   Bag            sItem + 0x20 (Rebecca) / + 0x60 (Billy), 0x40 bytes; per-character byte at
+//                  sItem + 0xA0 / + 0xA1 (carried as a 17th word, see BagData)
+//   sArrange node  0x5C bytes at sArrange + 0x28 + slot * 0x5C; room heads at sArrange + 0x24CE8
+//   Save record    0x1C850 bytes
+
+#include "net_format.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace biorand::coop::sync
+{
+    using net::Reader;
+    using net::Writer;
+
+    // ---- Game sizes -----------------------------------------------------------------------------
+
+    inline constexpr size_t kFlagBytes = 0x11C;
+    inline constexpr uint16_t kFlagCount = static_cast<uint16_t>(kFlagBytes * 8); // 2272, ids 0..0x8DF
+    inline constexpr size_t kBagBytes = 0x40;
+    inline constexpr size_t kBagWords = 17;                  // 16 bag words + the per-character byte
+    inline constexpr size_t kBagDataBytes = kBagWords * 4;  // 0x44
+    inline constexpr size_t kNodeSize = 0x5C;
+    inline constexpr size_t kSaveRecordSize = 0x1C850;
+    inline constexpr uint16_t kRoomCount = 175;
+    inline constexpr uint16_t kNoRoom = 0xFFFF;
+
+    inline bool GetBit(const uint8_t* bits, uint16_t id) { return (bits[id >> 3] >> (id & 7)) & 1; }
+    inline void SetBit(uint8_t* bits, uint16_t id, bool value)
+    {
+        uint8_t mask = static_cast<uint8_t>(1u << (id & 7));
+        bits[id >> 3] = value ? static_cast<uint8_t>(bits[id >> 3] | mask) : static_cast<uint8_t>(bits[id >> 3] & ~mask);
+    }
+
+    // A bag as synced: the 0x40-byte Bag struct (charId, 6 slots, personal slot, equipped) as words
+    // 0..15, and word 16 = the per-character byte (sItem + 0xA0 + character) zero-extended.
+    struct BagData
+    {
+        std::array<uint8_t, kBagDataBytes> bytes{};
+
+        uint32_t Word(size_t i) const
+        {
+            uint32_t v = 0;
+            std::memcpy(&v, bytes.data() + i * 4, 4); // the game and the wire are both little-endian
+            return v;
+        }
+        void SetWord(size_t i, uint32_t v) { std::memcpy(bytes.data() + i * 4, &v, 4); }
+        bool operator==(const BagData&) const = default;
+
+        static BagData From(const uint8_t* bag0x40, uint8_t characterByte)
+        {
+            BagData d;
+            std::memcpy(d.bytes.data(), bag0x40, kBagBytes);
+            d.SetWord(16, characterByte);
+            return d;
+        }
+    };
+
+    struct Node
+    {
+        std::array<uint8_t, kNodeSize> bytes{};
+        bool operator==(const Node&) const = default;
+    };
+
+    // ---- Message ids ----------------------------------------------------------------------------
+
+    enum class SyncMessage : uint16_t
+    {
+        FlagDelta = 0x180,
+        FlagFull = 0x181,
+        BagState = 0x182,
+        BagProposal = 0x183,
+        RoomNodes = 0x184,
+        NodeEvent = 0x185,
+        PlayerRoom = 0x186,
+        StateHashes = 0x187,
+        ResyncRequest = 0x188,
+        ResyncBlock = 0x189,
+        // 0x18A..0x1BF reserved for state sync.
+    };
+    inline constexpr uint16_t kFirstSyncMessage = 0x180;
+    inline constexpr uint16_t kLastSyncMessage = 0x1BF;
+    inline constexpr bool IsSyncMessage(uint16_t type) { return type >= kFirstSyncMessage && type <= kLastSyncMessage; }
+
+    // Players by network role (host = 0, guest = 1), characters by net::Character (Rebecca 0, Billy 1).
+    enum class Player : uint8_t
+    {
+        Host = 0,
+        Guest = 1,
+    };
+    inline Player Other(Player p) { return p == Player::Host ? Player::Guest : Player::Host; }
+
+    // A message ready to send on the reliable channel.
+    struct OutMessage
+    {
+        uint16_t type = 0;
+        std::vector<uint8_t> payload;
+    };
+    using Outbox = std::vector<OutMessage>;
+
+    // ---- FlagDelta (0x180) ----------------------------------------------------------------------
+    //   0x00 u32 seq     sender's flag sequence: +1 per FlagDelta with changes (an ack-only delta
+    //                    repeats the last one)
+    //   0x04 u32 ack     newest peer flag seq the sender has applied (the host's ack lets the guest
+    //                    drop its pending changes)
+    //   0x08 u16 count
+    //   0x0A u16 reserved
+    //   0x0C count x { u16 id; u8 value (0/1); u8 reserved }
+    struct FlagChange
+    {
+        uint16_t id = 0;
+        uint8_t value = 0;
+        bool operator==(const FlagChange&) const = default;
+    };
+    struct FlagDelta
+    {
+        uint32_t seq = 0;
+        uint32_t ack = 0;
+        std::vector<FlagChange> changes;
+    };
+
+    inline size_t EncodedSize(const FlagDelta& m) { return 0x0C + m.changes.size() * 4; }
+    inline void Write(Writer& w, const FlagDelta& m)
+    {
+        w.U32(m.seq);
+        w.U32(m.ack);
+        w.U16(static_cast<uint16_t>(m.changes.size()));
+        w.U16(0);
+        for (const auto& c : m.changes)
+        {
+            w.U16(c.id);
+            w.U8(c.value);
+            w.U8(0);
+        }
+    }
+    inline bool Read(Reader& r, FlagDelta& m)
+    {
+        m.seq = r.U32();
+        m.ack = r.U32();
+        uint16_t count = r.U16();
+        r.U16();
+        if (!r.Ok() || count > kFlagCount || r.Remaining() < count * 4u)
+            return false;
+        m.changes.resize(count);
+        for (auto& c : m.changes)
+        {
+            c.id = r.U16();
+            c.value = r.U8();
+            r.U8();
+            if (c.id >= kFlagCount || c.value > 1)
+                return false;
+        }
+        return r.Ok();
+    }
+
+    // ---- FlagFull (0x181) -----------------------------------------------------------------------
+    //   0x00 u32 seq     the host's flag seq this bitset includes
+    //   0x04 u32 ack     newest guest flag seq included
+    //   0x08 u64 hash    StateHash of the bitset (checked by the receiver)
+    //   0x10 u8[0x11C]   bitset
+    struct FlagFull
+    {
+        uint32_t seq = 0;
+        uint32_t ack = 0;
+        uint64_t hash = 0;
+        std::array<uint8_t, kFlagBytes> bits{};
+    };
+    inline size_t EncodedSize(const FlagFull&) { return 0x10 + kFlagBytes; }
+    inline void Write(Writer& w, const FlagFull& m)
+    {
+        w.U32(m.seq);
+        w.U32(m.ack);
+        w.U64(m.hash);
+        w.Bytes(m.bits.data(), m.bits.size());
+    }
+    inline bool Read(Reader& r, FlagFull& m)
+    {
+        m.seq = r.U32();
+        m.ack = r.U32();
+        m.hash = r.U64();
+        const uint8_t* p = r.Skip(kFlagBytes);
+        if (p == nullptr)
+            return false;
+        std::memcpy(m.bits.data(), p, kFlagBytes);
+        return r.Ok();
+    }
+
+    // ---- BagState (0x182) -----------------------------------------------------------------------
+    // The owner's bag (the PC controlling that character), sent whole whenever it changes and as
+    // the answer to every proposal.
+    //   0x00 u8  character      net::Character
+    //   0x01 u8  answer         BagAnswer for `proposal`
+    //   0x02 u16 reserved
+    //   0x04 u32 version        owner's bag version, +1 per change
+    //   0x08 u32 proposal       id of the proposal this answers (0 = none)
+    //   0x0C u8[0x44]           BagData
+    enum class BagAnswer : uint8_t
+    {
+        None = 0,
+        Accepted = 1,
+        Rejected = 2,
+    };
+    struct BagState
+    {
+        uint8_t character = 0;
+        BagAnswer answer = BagAnswer::None;
+        uint32_t version = 0;
+        uint32_t proposal = 0;
+        BagData bag;
+    };
+    inline size_t EncodedSize(const BagState&) { return 0x0C + kBagDataBytes; }
+    inline void Write(Writer& w, const BagState& m)
+    {
+        w.U8(m.character);
+        w.U8(static_cast<uint8_t>(m.answer));
+        w.U16(0);
+        w.U32(m.version);
+        w.U32(m.proposal);
+        w.Bytes(m.bag.bytes.data(), kBagDataBytes);
+    }
+    inline bool Read(Reader& r, BagState& m)
+    {
+        m.character = r.U8();
+        m.answer = static_cast<BagAnswer>(r.U8());
+        r.U16();
+        m.version = r.U32();
+        m.proposal = r.U32();
+        const uint8_t* p = r.Skip(kBagDataBytes);
+        if (p == nullptr || m.character > 1 || static_cast<uint8_t>(m.answer) > 2)
+            return false;
+        std::memcpy(m.bag.bytes.data(), p, kBagDataBytes);
+        return r.Ok();
+    }
+
+    // ---- BagProposal (0x183) --------------------------------------------------------------------
+    // A change the sender made to a bag it doesn't own (exchange/give). Word-level compare-and-set:
+    // the owner applies it only if every `old` still matches its bag, all words or none.
+    //   0x00 u8  character
+    //   0x01 u8  count          1..17
+    //   0x02 u16 reserved
+    //   0x04 u32 id             proposer's proposal id, +1 each (never 0)
+    //   0x08 u32 baseVersion    the owner's version the proposer had applied (diagnostics)
+    //   0x0C count x { u8 word (0..16); u8[3] reserved; u32 old; u32 new }
+    struct WordChange
+    {
+        uint8_t word = 0;
+        uint32_t oldValue = 0;
+        uint32_t newValue = 0;
+        bool operator==(const WordChange&) const = default;
+    };
+    struct BagProposal
+    {
+        uint8_t character = 0;
+        uint32_t id = 0;
+        uint32_t baseVersion = 0;
+        std::vector<WordChange> words;
+    };
+    inline size_t EncodedSize(const BagProposal& m) { return 0x0C + m.words.size() * 12; }
+    inline void Write(Writer& w, const BagProposal& m)
+    {
+        w.U8(m.character);
+        w.U8(static_cast<uint8_t>(m.words.size()));
+        w.U16(0);
+        w.U32(m.id);
+        w.U32(m.baseVersion);
+        for (const auto& c : m.words)
+        {
+            w.U8(c.word);
+            w.U8(0);
+            w.U16(0);
+            w.U32(c.oldValue);
+            w.U32(c.newValue);
+        }
+    }
+    inline bool Read(Reader& r, BagProposal& m)
+    {
+        m.character = r.U8();
+        uint8_t count = r.U8();
+        r.U16();
+        m.id = r.U32();
+        m.baseVersion = r.U32();
+        if (!r.Ok() || m.character > 1 || count == 0 || count > kBagWords)
+            return false;
+        m.words.resize(count);
+        for (auto& c : m.words)
+        {
+            c.word = r.U8();
+            r.U8();
+            r.U16();
+            c.oldValue = r.U32();
+            c.newValue = r.U32();
+            if (c.word >= kBagWords)
+                return false;
+        }
+        return r.Ok();
+    }
+
+    // ---- RoomNodes (0x184) ----------------------------------------------------------------------
+    // A room's whole sArrange node list (its state). The receiver makes its list for that room
+    // exactly this one (ArrangeView::ApplyRoom).
+    //   0x00 u16 room
+    //   0x02 u8  reason         RoomNodesReason
+    //   0x03 u8  reserved
+    //   0x04 u16 count
+    //   0x06 u16 reserved
+    //   0x08 count x { u16 slot; u16 reserved; u8[0x5C] node }   (sorted by slot)
+    enum class RoomNodesReason : uint8_t
+    {
+        Handoff = 1, // the sender owned the room and stops owning it, or left it
+        Resync = 2,  // hashes differed
+        Request = 3, // answer to a ResyncRequest
+    };
+    struct RoomNodeEntry
+    {
+        uint16_t slot = 0;
+        Node node;
+        bool operator==(const RoomNodeEntry&) const = default;
+    };
+    struct RoomNodes
+    {
+        uint16_t room = 0;
+        RoomNodesReason reason = RoomNodesReason::Handoff;
+        std::vector<RoomNodeEntry> nodes;
+    };
+    inline constexpr size_t kMaxRoomNodes = 0x4E8; // every node of sArrange
+    inline size_t EncodedSize(const RoomNodes& m) { return 0x08 + m.nodes.size() * (4 + kNodeSize); }
+    inline void Write(Writer& w, const RoomNodes& m)
+    {
+        w.U16(m.room);
+        w.U8(static_cast<uint8_t>(m.reason));
+        w.U8(0);
+        w.U16(static_cast<uint16_t>(m.nodes.size()));
+        w.U16(0);
+        for (const auto& e : m.nodes)
+        {
+            w.U16(e.slot);
+            w.U16(0);
+            w.Bytes(e.node.bytes.data(), kNodeSize);
+        }
+    }
+    inline bool Read(Reader& r, RoomNodes& m)
+    {
+        m.room = r.U16();
+        m.reason = static_cast<RoomNodesReason>(r.U8());
+        r.U8();
+        uint16_t count = r.U16();
+        r.U16();
+        if (!r.Ok() || m.room >= kRoomCount || count > kMaxRoomNodes || r.Remaining() < count * (4 + kNodeSize))
+            return false;
+        m.nodes.resize(count);
+        for (auto& e : m.nodes)
+        {
+            e.slot = r.U16();
+            r.U16();
+            const uint8_t* p = r.Skip(kNodeSize);
+            if (p == nullptr || e.slot >= kMaxRoomNodes)
+                return false;
+            std::memcpy(e.node.bytes.data(), p, kNodeSize);
+        }
+        return r.Ok();
+    }
+
+    // ---- NodeEvent (0x185) ----------------------------------------------------------------------
+    //   0x00 u16 room
+    //   0x02 u16 slot
+    //   0x04 u8  kind           NodeEventKind
+    //   0x05 u8  reserved
+    //   0x06 u16 tempSlot       Drop answering a DropRequest: the requester's local slot (else 0xFFFF)
+    //   0x08 i32 item           item id (pickup/drop; 0 otherwise)
+    //   0x0C i32 amount
+    //   0x10 u8[0x5C] node      Drop/DropRequest/Update: the node; zero otherwise
+    enum class NodeEventKind : uint8_t
+    {
+        Pickup = 1,         // the item at (room, slot) was picked up (owner: fact; non-owner: claim)
+        PickupRejected = 2, // owner -> claimer: someone else had it; take `item`/`amount` back out of the bag
+        Drop = 3,           // owner -> peer: a node was allocated at `slot` with this content
+        DropRequest = 4,    // non-owner -> owner: please allocate; `slot` is the requester's local slot
+        Update = 5,         // owner -> peer: node content changed (partial pickup, script item taken)
+        Free = 6,           // owner -> peer: the node was freed
+    };
+    inline constexpr uint16_t kNoSlot = 0xFFFF;
+    struct NodeEvent
+    {
+        uint16_t room = 0;
+        uint16_t slot = 0;
+        NodeEventKind kind = NodeEventKind::Pickup;
+        uint16_t tempSlot = kNoSlot;
+        int32_t item = 0;
+        int32_t amount = 0;
+        Node node;
+    };
+    inline size_t EncodedSize(const NodeEvent&) { return 0x10 + kNodeSize; }
+    inline void Write(Writer& w, const NodeEvent& m)
+    {
+        w.U16(m.room);
+        w.U16(m.slot);
+        w.U8(static_cast<uint8_t>(m.kind));
+        w.U8(0);
+        w.U16(m.tempSlot);
+        w.U32(static_cast<uint32_t>(m.item));
+        w.U32(static_cast<uint32_t>(m.amount));
+        w.Bytes(m.node.bytes.data(), kNodeSize);
+    }
+    inline bool Read(Reader& r, NodeEvent& m)
+    {
+        m.room = r.U16();
+        m.slot = r.U16();
+        m.kind = static_cast<NodeEventKind>(r.U8());
+        r.U8();
+        m.tempSlot = r.U16();
+        m.item = static_cast<int32_t>(r.U32());
+        m.amount = static_cast<int32_t>(r.U32());
+        const uint8_t* p = r.Skip(kNodeSize);
+        if (p == nullptr || m.room >= kRoomCount || m.slot >= kMaxRoomNodes)
+            return false;
+        auto k = static_cast<uint8_t>(m.kind);
+        if (k < 1 || k > 6)
+            return false;
+        std::memcpy(m.node.bytes.data(), p, kNodeSize);
+        return r.Ok();
+    }
+
+    // ---- PlayerRoom (0x186) ---------------------------------------------------------------------
+    // The sender's player is now in `room` (kNoRoom while loading / on the title screen). Drives
+    // RoomOwnership on both PCs, in order with the node events.
+    //   0x00 u16 room
+    //   0x02 u16 reserved
+    //   0x04 u32 seq            +1 per room change of the sender
+    struct PlayerRoom
+    {
+        uint16_t room = kNoRoom;
+        uint32_t seq = 0;
+    };
+    inline size_t EncodedSize(const PlayerRoom&) { return 8; }
+    inline void Write(Writer& w, const PlayerRoom& m)
+    {
+        w.U16(m.room);
+        w.U16(0);
+        w.U32(m.seq);
+    }
+    inline bool Read(Reader& r, PlayerRoom& m)
+    {
+        m.room = r.U16();
+        r.U16();
+        m.seq = r.U32();
+        return r.Ok() && (m.room < kRoomCount || m.room == kNoRoom);
+    }
+
+    // ---- StateHashes (0x187) --------------------------------------------------------------------
+    // Sent every ~2 s on the reliable channel, so it arrives after every sync message the sender
+    // sent before it. Compared only when the sender had processed everything the receiver sent
+    // (recvCount == receiver's sentCount): see state_hash.h.
+    //   0x00 u32 sentCount      sync messages the sender sent before this one (StateHashes excluded)
+    //   0x04 u32 recvCount      sync messages the sender had received and applied (StateHashes excluded)
+    //   0x08 u64 flags          hash of the flag bitset
+    //   0x10 u64 bag[2]         hash of each BagData (Rebecca, Billy)
+    //   0x20 i32 hp[2]          life of Rebecca, Billy (unit +0x1030) as the sender sees it
+    //   0x28 u16 roomCount
+    //   0x2A u16 reserved
+    //   0x2C roomCount x { u16 room; u16 reserved; u64 hash }  rooms neither player is in, sorted
+    struct RoomHash
+    {
+        uint16_t room = 0;
+        uint64_t hash = 0;
+        bool operator==(const RoomHash&) const = default;
+    };
+    struct StateHashes
+    {
+        uint32_t sentCount = 0;
+        uint32_t recvCount = 0;
+        uint64_t flags = 0;
+        uint64_t bag[2] = {};
+        int32_t hp[2] = {};
+        std::vector<RoomHash> rooms;
+    };
+    inline size_t EncodedSize(const StateHashes& m) { return 0x2C + m.rooms.size() * 12; }
+    inline void Write(Writer& w, const StateHashes& m)
+    {
+        w.U32(m.sentCount);
+        w.U32(m.recvCount);
+        w.U64(m.flags);
+        w.U64(m.bag[0]);
+        w.U64(m.bag[1]);
+        w.U32(static_cast<uint32_t>(m.hp[0]));
+        w.U32(static_cast<uint32_t>(m.hp[1]));
+        w.U16(static_cast<uint16_t>(m.rooms.size()));
+        w.U16(0);
+        for (const auto& h : m.rooms)
+        {
+            w.U16(h.room);
+            w.U16(0);
+            w.U64(h.hash);
+        }
+    }
+    inline bool Read(Reader& r, StateHashes& m)
+    {
+        m.sentCount = r.U32();
+        m.recvCount = r.U32();
+        m.flags = r.U64();
+        m.bag[0] = r.U64();
+        m.bag[1] = r.U64();
+        m.hp[0] = static_cast<int32_t>(r.U32());
+        m.hp[1] = static_cast<int32_t>(r.U32());
+        uint16_t count = r.U16();
+        r.U16();
+        if (!r.Ok() || count > kRoomCount || r.Remaining() < count * 12u)
+            return false;
+        m.rooms.resize(count);
+        for (auto& h : m.rooms)
+        {
+            h.room = r.U16();
+            r.U16();
+            h.hash = r.U64();
+            if (h.room >= kRoomCount)
+                return false;
+        }
+        return r.Ok();
+    }
+
+    // ---- Resync blocks --------------------------------------------------------------------------
+
+    enum class BlockKind : uint8_t
+    {
+        Flags = 1, // payload: FlagFull
+        Bag = 2,   // index = character; payload: BagState
+        Room = 3,  // room; payload: RoomNodes
+        Hp = 4,    // index = character; payload: i32 life
+        Save = 5,  // payload: a 0x1C850-byte save record (hard resync, applied by the game glue)
+    };
+    struct BlockId
+    {
+        BlockKind kind = BlockKind::Flags;
+        uint8_t index = 0;
+        uint16_t room = 0;
+        bool operator==(const BlockId&) const = default;
+    };
+
+    // ResyncRequest (0x188): "send me these blocks" (to the block's authority).
+    //   0x00 u16 count
+    //   0x02 u16 reserved
+    //   0x04 count x { u8 kind; u8 index; u16 room }
+    struct ResyncRequest
+    {
+        std::vector<BlockId> blocks;
+    };
+    inline size_t EncodedSize(const ResyncRequest& m) { return 4 + m.blocks.size() * 4; }
+    inline void Write(Writer& w, const ResyncRequest& m)
+    {
+        w.U16(static_cast<uint16_t>(m.blocks.size()));
+        w.U16(0);
+        for (const auto& b : m.blocks)
+        {
+            w.U8(static_cast<uint8_t>(b.kind));
+            w.U8(b.index);
+            w.U16(b.room);
+        }
+    }
+    inline bool Read(Reader& r, ResyncRequest& m)
+    {
+        uint16_t count = r.U16();
+        r.U16();
+        if (!r.Ok() || r.Remaining() < count * 4u)
+            return false;
+        m.blocks.resize(count);
+        for (auto& b : m.blocks)
+        {
+            b.kind = static_cast<BlockKind>(r.U8());
+            b.index = r.U8();
+            b.room = r.U16();
+            auto k = static_cast<uint8_t>(b.kind);
+            if (k < 1 || k > 5)
+                return false;
+        }
+        return r.Ok();
+    }
+
+    // ResyncBlock (0x189): one block of authoritative state; may be large (a save record).
+    //   0x00 u8  kind
+    //   0x01 u8  index
+    //   0x02 u16 room
+    //   0x04 u32 length
+    //   0x08 u8[length] payload (see BlockKind)
+    struct ResyncBlock
+    {
+        BlockId block;
+        std::vector<uint8_t> payload;
+    };
+    inline size_t EncodedSize(const ResyncBlock& m) { return 8 + m.payload.size(); }
+    inline void Write(Writer& w, const ResyncBlock& m)
+    {
+        w.U8(static_cast<uint8_t>(m.block.kind));
+        w.U8(m.block.index);
+        w.U16(m.block.room);
+        w.U32(static_cast<uint32_t>(m.payload.size()));
+        w.Bytes(m.payload.data(), m.payload.size());
+    }
+    inline bool Read(Reader& r, ResyncBlock& m)
+    {
+        m.block.kind = static_cast<BlockKind>(r.U8());
+        m.block.index = r.U8();
+        m.block.room = r.U16();
+        uint32_t length = r.U32();
+        auto k = static_cast<uint8_t>(m.block.kind);
+        if (!r.Ok() || k < 1 || k > 5 || length != r.Remaining())
+            return false;
+        const uint8_t* p = r.Skip(length);
+        if (p == nullptr && length != 0)
+            return false;
+        m.payload.assign(p, p + length);
+        return r.Ok();
+    }
+
+    // ---- Encode / decode ------------------------------------------------------------------------
+
+    template <class T>
+    std::vector<uint8_t> Encode(const T& m)
+    {
+        std::vector<uint8_t> out(EncodedSize(m));
+        Writer w(out.data(), out.size());
+        Write(w, m);
+        out.resize(w.Size());
+        return out;
+    }
+
+    // Decodes a whole payload: fails on a short payload or trailing bytes.
+    template <class T>
+    bool Decode(const uint8_t* data, size_t size, T& m)
+    {
+        Reader r(data, size);
+        return Read(r, m) && r.Ok() && r.Remaining() == 0;
+    }
+    template <class T>
+    bool Decode(const std::vector<uint8_t>& data, T& m)
+    {
+        return Decode(data.data(), data.size(), m);
+    }
+
+    template <class T>
+    void Post(Outbox& out, SyncMessage type, const T& m)
+    {
+        out.push_back(OutMessage{static_cast<uint16_t>(type), Encode(m)});
+    }
+}
