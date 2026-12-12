@@ -99,6 +99,20 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
     }
 
     [Fact]
+    public async Task FromStep_WithoutTheKeys_SaysTheBagIsNotRestored()
+    {
+        var plan = s_plan.Value;
+        int from = plan.Steps.FindIndex(s => s.Kind == RouteStepKind.UseKey);
+        var step = plan.Steps[from];
+        var game = SeedGame(plan, step.Room, step.FromEntry!.Value);
+
+        var report = await Runner(game, plan, from).RunAsync(_out);
+
+        Assert.Equal(StepOutcome.Error, report.Results[0].Outcome);
+        Assert.Equal($"item 102, 127 is not in a bag (--from-step {from} does not restore the bag: take the route's earlier pickups first)", report.Results[0].Detail);
+    }
+
+    [Fact]
     public async Task FromStep_InTheWrongRoom_IsAnError()
     {
         var plan = s_plan.Value;
