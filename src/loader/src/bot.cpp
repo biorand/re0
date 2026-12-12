@@ -1550,9 +1550,8 @@ namespace
 
     DWORD WINAPI PipeServerMain(LPVOID)
     {
-        wchar_t widePipe[64] = {};
-        for (size_t i = 0; i < sizeof(kPipeName) && i < _countof(widePipe); i++)
-            widePipe[i] = static_cast<wchar_t>(kPipeName[i]);
+        wchar_t widePipe[96] = {};
+        swprintf_s(widePipe, L"\\\\.\\pipe\\%hs", biorand::BotPipeName());
 
         PSECURITY_DESCRIPTOR sd = nullptr;
         if (!CreateCurrentUserSecurityDescriptor(&sd))
@@ -1663,7 +1662,7 @@ namespace biorand
 
         s_installed = true;
         s_pipeThread = CreateThread(nullptr, 0, PipeServerMain, nullptr, 0, nullptr);
-        Log("bot: named pipe %s ready (speed_multiplier=%s)", kPipeName,
+        Log("bot: named pipe \\\\.\\pipe\\%s ready (speed_multiplier=%s)", BotPipeName(),
             BotSpeedEnabled() ? "enabled" : "off");
     }
 

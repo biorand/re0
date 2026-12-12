@@ -77,6 +77,7 @@ add_library(dinput8 SHARED
     src/bot.cpp
     src/itembox.cpp
     src/coop/instance.cpp
+    src/coop/coop.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

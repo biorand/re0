@@ -191,6 +191,7 @@ namespace biorand
         }
         ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
+        coop::InstallGameHooks();
         LoadAsiFiles();
         InstallItemBox();
         InterlockedExchange(&s_deferredDone, 1);
@@ -229,7 +230,10 @@ static void Init(HMODULE self)
     wchar_t coopIni[MAX_PATH * 2];
     if (s_enabled && biorand::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
         GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES)
+    {
         biorand::coop::InstallInstanceHooks(s_exe);
+        biorand::coop::LoadConfig(coopIni);
+    }
 }
 
 // extern "C": MinGW otherwise links its own empty DllMain instead.

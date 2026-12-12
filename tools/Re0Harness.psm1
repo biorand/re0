@@ -15,12 +15,19 @@
 #   RE0_GAME_DIR   game install folder (contains re0hd.exe)
 #   RE0_SHOT_DIR   where screenshots go (default: ./shots)
 #   RE0_LAUNCHER   optional exe that starts the game instead of steam:// (no Steam client)
+#   RE0_COOP_ROOT  folder with one game folder per instance (A, B, ...) for -Instance (co-op tests)
+#
+# Several instances (co-op, biorand-coop.ini in each game folder): Start-Re0 -Instance A starts
+# <RE0_COOP_ROOT>\A\re0hd.exe directly and makes it the current instance; Use-Re0Instance B switches.
+# The other functions then act on the current instance's folder, process, window and bot pipe.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:SteamAppId = 339340
 $script:ProcessName = 're0hd'
+# Current instance (Use-Re0Instance / Start-Re0 -GameDir|-Instance). Empty: RE0_GAME_DIR, any re0hd process.
+$script:CurrentGameDir = $null
 
 if (-not ('Re0Harness.Native' -as [type])) {
     # System.Drawing lives in different assemblies depending on the .NET version.
@@ -68,6 +75,8 @@ namespace Re0Harness
         [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hWnd, out RECT r);
         [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        public static bool MoveTo(IntPtr hWnd, int x, int y) { return SetWindowPos(hWnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
         static Native() { SetProcessDPIAware(); }
@@ -200,6 +209,7 @@ $script:ExtendedScanCodes = @{
 function Get-Re0GameDir {
     [CmdletBinding()]
     param([string]$GameDir)
+    if (-not $GameDir) { $GameDir = $script:CurrentGameDir }
     if (-not $GameDir) { $GameDir = $env:RE0_GAME_DIR }
     if (-not $GameDir) { throw 'Set RE0_GAME_DIR (or pass -GameDir) to the Resident Evil 0 install folder.' }
     if (-not (Test-Path -LiteralPath (Join-Path $GameDir 're0hd.exe'))) { throw "re0hd.exe not found in '$GameDir'." }
@@ -207,7 +217,74 @@ function Get-Re0GameDir {
 }
 
 function Get-Re0Process {
-    Get-Process -Name $script:ProcessName -ErrorAction SilentlyContinue | Select-Object -First 1
+    # With a current instance, only the re0hd.exe started from its folder.
+    param([string]$GameDir)
+    if (-not $GameDir) { $GameDir = $script:CurrentGameDir }
+    $all = @(Get-Process -Name $script:ProcessName -ErrorAction SilentlyContinue)
+    if ($GameDir) {
+        $exe = Join-Path (Resolve-Path -LiteralPath $GameDir).Path 're0hd.exe'
+        $all = @($all | Where-Object { try { $_.Path -eq $exe } catch { $false } })
+    }
+    $all | Select-Object -First 1
+}
+
+function Get-Re0InstanceDir {
+    <#
+    .SYNOPSIS
+    The game folder of instance <name> (A, B, ...): <RE0_COOP_ROOT>\<name>.
+    #>
+    param([Parameter(Mandatory)][string]$Instance)
+    if (-not $env:RE0_COOP_ROOT) { throw 'Set RE0_COOP_ROOT to the folder that holds the instance folders (A, B, ...).' }
+    Get-Re0GameDir (Join-Path $env:RE0_COOP_ROOT $Instance)
+}
+
+function Get-Re0BotPipeName {
+    <#
+    .SYNOPSIS
+    The bot pipe name the loader of a game folder uses: bot_pipe= in its biorand-debug.ini, else biorand-re0-bot.
+    #>
+    param([string]$GameDir)
+    $ini = Join-Path (Get-Re0GameDir $GameDir) 'biorand-debug.ini'
+    if (Test-Path -LiteralPath $ini) {
+        $m = Get-Content -LiteralPath $ini | Where-Object { $_ -match '^\s*bot_pipe\s*=\s*(\S+)\s*$' } | Select-Object -Last 1
+        if ($m -and $m -match '^\s*bot_pipe\s*=\s*(\S+)\s*$') { return $Matches[1] }
+    }
+    'biorand-re0-bot'
+}
+
+function Use-Re0Instance {
+    <#
+    .SYNOPSIS
+    Makes a game folder the current instance: the other functions then use its folder, its re0hd
+    process and window, and its bot pipe (bot_pipe= in its biorand-debug.ini). No argument: back to
+    RE0_GAME_DIR and any re0hd process. Bot sessions of other instances stay open.
+    .EXAMPLE
+    Use-Re0Instance -Instance B
+    Use-Re0Instance -GameDir F:\re0-coop\A
+    #>
+    [CmdletBinding()]
+    param([string]$GameDir, [string]$Instance)
+    if ($Instance) { $GameDir = Get-Re0InstanceDir $Instance }
+    if ($GameDir) {
+        $script:CurrentGameDir = Get-Re0GameDir $GameDir
+        [Re0Harness.BotPipe]::PipeName = Get-Re0BotPipeName $script:CurrentGameDir
+    }
+    else {
+        $script:CurrentGameDir = $null
+        [Re0Harness.BotPipe]::PipeName = 'biorand-re0-bot'
+    }
+    Write-Verbose "current instance: $(if ($script:CurrentGameDir) { $script:CurrentGameDir } else { '(default)' }), pipe $([Re0Harness.BotPipe]::PipeName)"
+}
+
+function Set-Re0WindowPosition {
+    <#
+    .SYNOPSIS
+    Moves the current instance's window so its top-left corner is at (X, Y) in physical screen pixels,
+    e.g. two instances side by side on two monitors.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$X, [Parameter(Mandatory)][int]$Y)
+    [void][Re0Harness.Native]::MoveTo((Get-Re0Window), $X, $Y)
 }
 
 function Get-Re0Window {
@@ -229,8 +306,20 @@ function Start-Re0 {
     once a new game reaches its first room. Other options already in the file are kept. See Set-Re0Debug.
     #>
     [CmdletBinding()]
-    param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp)
-    if (Get-Re0Process) { throw 'The game is already running. Stop-Re0 first.' }
+    param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp, [string]$GameDir, [string]$Instance)
+    # -GameDir / -Instance: start that folder's re0hd.exe directly (co-op: several instances at once,
+    # needs biorand-coop.ini there) and make it the current instance. Only a running process from the
+    # same folder stops it.
+    if ($Instance) { $GameDir = Get-Re0InstanceDir $Instance }
+    if ($GameDir) {
+        Use-Re0Instance -GameDir $GameDir
+        $dir = $script:CurrentGameDir
+        if (Get-Re0Process) { throw "The game in $dir is already running. Stop-Re0 first." }
+        if (-not (Test-Path -LiteralPath (Join-Path $dir 'biorand-coop.ini'))) {
+            Write-Warning "$dir has no biorand-coop.ini: the game refuses to run next to another instance."
+        }
+    }
+    elseif (Get-Re0Process) { throw 'The game is already running. Stop-Re0 first.' }
     if ($Warp) {
         # Keep any other options already in biorand-debug.ini (Set-Re0Debug), replace only the warp line.
         $ini = Get-Re0DebugIniPath
@@ -242,7 +331,10 @@ function Start-Re0 {
     }
     # RE0_LAUNCHER: an exe that starts the game without the Steam client, e.g. gbe_fork's
     # steamclient_loader_x86.exe (wiki: Workflow, "Without the Steam client"). Default: Steam.
-    if ($env:RE0_LAUNCHER) {
+    if ($GameDir) {
+        Start-Process -FilePath (Join-Path $script:CurrentGameDir 're0hd.exe') -WorkingDirectory $script:CurrentGameDir
+    }
+    elseif ($env:RE0_LAUNCHER) {
         Start-Process -FilePath $env:RE0_LAUNCHER -WorkingDirectory (Split-Path -Parent $env:RE0_LAUNCHER)
     }
     else { Start-Process "steam://rungameid/$script:SteamAppId" }
@@ -288,6 +380,7 @@ function Set-Re0Debug {
         [int]$WarpDelayMs = 0,
         [switch]$Bot,
         [string]$BotSpeed,
+        [string]$BotPipe,
         [string]$GameDir
     )
     $lines = @('# BioRand loader debug options (for tests; delete this file to turn them off)')
@@ -298,6 +391,7 @@ function Set-Re0Debug {
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
+    if ($BotPipe) { $lines += "bot_pipe=$BotPipe" }
     $path = Get-Re0DebugIniPath $GameDir
     Set-Content -LiteralPath $path -Value $lines -Encoding ascii
     Write-Verbose "wrote $path"
@@ -595,15 +689,24 @@ namespace Re0Harness
 {
     public static class BotPipe
     {
-        public const string PipeName = "biorand-re0-bot";
+        // Pipe used by the calls below (Use-Re0Instance sets it). Sessions are kept per pipe name, so
+        // several instances can stay connected (a connected client keeps an unfocused game running).
+        public static string PipeName = "biorand-re0-bot";
+        private static readonly System.Collections.Generic.Dictionary<string, NamedPipeClientStream> _sessions =
+            new System.Collections.Generic.Dictionary<string, NamedPipeClientStream>();
         public const uint Magic = 0x544F4252u;
         public const ushort Version = 1;
         public const int SnapshotSize = 3564;
         public const int AckSize = 80;
 
         private static readonly object _sync = new object();
-        private static NamedPipeClientStream _session;
         private static uint _seq = 1;
+
+        private static NamedPipeClientStream _session
+        {
+            get { NamedPipeClientStream s; return _sessions.TryGetValue(PipeName, out s) ? s : null; }
+            set { if (value == null) _sessions.Remove(PipeName); else _sessions[PipeName] = value; }
+        }
 
         public static bool IsConnected
         {
@@ -738,6 +841,7 @@ function Connect-Re0Bot {
     #>
     [CmdletBinding()]
     param([int]$TimeoutMs = 5000)
+    Write-Verbose "connecting to \\.\pipe\$([Re0Harness.BotPipe]::PipeName)"
     [Re0Harness.BotPipe]::Connect($TimeoutMs)
 }
 
@@ -1090,7 +1194,8 @@ function Send-Re0DebugAction {
     ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
 }
 
-Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
+Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0InstanceDir, Get-Re0BotPipeName,
+    Use-Re0Instance, Set-Re0WindowPosition, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
     Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
     Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Connect-Re0Bot, Disconnect-Re0Bot,

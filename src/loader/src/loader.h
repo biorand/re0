@@ -107,6 +107,8 @@ namespace biorand
     bool BotEnabled();
     bool BotSpeedEnabled();
     float BotInitialSpeed();
+    // bot_pipe= (default "biorand-re0-bot"), without the \\.\pipe\ prefix.
+    const char* BotPipeName();
     void InstallBotChannel();
     void ShutdownBotChannel();
     void BotOnRoomPhaseMain(void* phase, bool playable);
