@@ -150,7 +150,8 @@ public sealed class StepWatchdog
         hash.Add((int)MathF.Floor(u.PosX / CellSize));
         hash.Add((int)MathF.Floor(u.PosZ / CellSize));
         hash.Add((int)MathF.Floor(TankSteering.WrapRad(u.Yaw) / (2 * MathF.PI) * YawBuckets + YawBuckets) % YawBuckets);
-        hash.Add(s.IsUiPaused() || s.IsMenuOpen());
+        // A message opening is not progress (it would forgive the press that opened it); a menu is.
+        hash.Add(s.IsMenuOpen());
         hash.Add(BagHash(s.RebeccaBag));
         hash.Add(BagHash(s.BillyBag));
         return hash.ToHashCode();

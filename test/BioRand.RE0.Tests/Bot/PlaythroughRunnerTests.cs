@@ -100,6 +100,26 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
         Assert.Equal($"item 102, 127 is not in a bag (--from-step {from} does not restore the bag: take the route's earlier pickups first)", report.Results[0].Detail);
     }
 
+    /// <summary>The hint is for every step from <c>--from-step</c> on, not only the first: a later key can be missing too.</summary>
+    [Fact]
+    public async Task FromStep_LaterUseKeyWithoutTheKey_SaysTheBagIsNotRestored()
+    {
+        var plan = s_plan.Value;
+        int from = plan.Steps.FindIndex(s => s.Kind == RouteStepKind.Pickup && s.Location == "pl17/2");
+        int useKey = plan.Steps.FindIndex(s => s.Kind == RouteStepKind.UseKey);
+        Assert.True(useKey > from);
+        var step = plan.Steps[from];
+        var game = SeedGame(plan, step.Room, step.FromEntry!.Value);
+        game.Bag.AddRange([96, 99]);
+
+        var report = await Runner(game, plan, from).RunAsync(_out);
+
+        Assert.Equal(useKey, report.StoppedAt);
+        var result = report.Results[^1];
+        Assert.Equal(StepOutcome.Error, result.Outcome);
+        Assert.Equal($"item 127 is not in a bag (--from-step {from} does not restore the bag: take the route's earlier pickups first)", result.Detail);
+    }
+
     [Fact]
     public async Task FromStep_InTheWrongRoom_IsAnError()
     {

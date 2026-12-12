@@ -145,10 +145,12 @@ public sealed class StepWatchdogTests
         var dog = new StepWatchdog(clock: () => TimeSpan.Zero);
         uint f = 0;
         dog.Observe(Frame(f++));
+        int presses = 0;
         var ex = Abort(() =>
         {
             for (int cycle = 0; cycle < 50; cycle++)
             {
+                presses++;
                 dog.ActionPress("door 1");
                 for (int i = 0; i < 10; i++)
                     dog.Observe(Frame(f++, message: true, messagePhase: 2));
@@ -158,6 +160,26 @@ public sealed class StepWatchdogTests
         });
         Assert.Equal(StepOutcome.Stuck, ex.Outcome);
         Assert.Equal("door 1 pressed 4 times without progress", ex.Message);
+        // MaxActionPresses (3) presses are allowed, the fourth ends the step: the press that opens the
+        // first message is not forgiven.
+        Assert.Equal(4, presses);
+    }
+
+    /// <summary>One press that opens a long multi-page message is one press: the pages never trip the cap.</summary>
+    [Fact]
+    public void OnePress_ThenAMultiPageMessage_DoesNotTrip()
+    {
+        var dog = new StepWatchdog(clock: () => TimeSpan.Zero);
+        uint f = 0;
+        dog.Observe(Frame(f++));
+        dog.ActionPress("door 1");
+        for (int page = 0; page < 20; page++)
+        {
+            for (int i = 0; i < 30; i++)
+                dog.Observe(Frame(f++, message: true, messagePhase: 2));
+            dog.Observe(Frame(f++, message: true, messagePhase: 3));
+        }
+        Assert.Equal(1, dog.Presses["door 1"]);
     }
 
     [Fact]

@@ -467,6 +467,18 @@ public sealed partial class DoorSweeper
         Stuck,
     }
 
+    /// <summary>
+    /// Whether the player stands on a goal cell of the goal's floor level: a player on a balcony above a
+    /// ground goal cell has the same XZ but is not there.
+    /// </summary>
+    internal static bool IsAtGoal(NavGoal goal, WalkGrid grid, Vector2 position, float y)
+    {
+        var cell = grid.CellOf(position);
+        return goal.Goals.Contains(cell)
+            && Vector2.Distance(position, grid.CenterOf(cell)) <= grid.CellSize * 0.6f
+            && (grid.LevelCount == 0 || grid.NearestLevel(y) == goal.Level);
+    }
+
     private async Task<NavResult> NavigateAsync(NavGoal goal, WalkGrid grid, RoomMap scene, DoorSweepResult result, CancellationToken ct)
     {
         int budget = _options.NavigateFrameBudget;
@@ -519,8 +531,7 @@ public sealed partial class DoorSweeper
             }
 
             var position = LocalXZ(scene);
-            var cell = grid.CellOf(position);
-            if (goal.Goals.Contains(cell) && Vector2.Distance(position, grid.CenterOf(cell)) <= grid.CellSize * 0.6f)
+            if (IsAtGoal(goal, grid, position, scene.ToLocal(_last.ControlledUnit().StagePosition()).Y))
                 return NavResult.Arrived;
 
             if (waypoints is null)

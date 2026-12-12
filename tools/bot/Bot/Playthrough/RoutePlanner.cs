@@ -352,10 +352,18 @@ public sealed class RoutePlanner
     private void Traverse(Edge edge, RouteStepKind kind)
     {
         var doorCharacter = edge.Door?.Door.Character;
+        string? joinProblem = null;
         if (doorCharacter is "rebecca" or "billy" && doorCharacter != _character)
         {
-            Add(new RouteStep { Kind = RouteStepKind.SwitchPartner, Room = Code(edge.From), FromEntry = _entry, Character = doorCharacter });
-            _character = doorCharacter;
+            if (HasJoined(doorCharacter))
+            {
+                Add(new RouteStep { Kind = RouteStepKind.SwitchPartner, Room = Code(edge.From), FromEntry = _entry, Character = doorCharacter });
+                _character = doorCharacter;
+            }
+            else
+            {
+                joinProblem = NotJoined(doorCharacter);
+            }
         }
         var pair = Pair(edge.From, edge.To);
         var items = edge.Requirements.Where(r => r.Kind == MapRequirementKind.Item).Select(r => r.ItemId).ToList();
@@ -368,10 +376,17 @@ public sealed class RoutePlanner
             var other = Partner(_character);
             if (!Carries(_character, items) && doorCharacter is not ("rebecca" or "billy") && Carries(other, items))
             {
-                Add(new RouteStep { Kind = RouteStepKind.SwitchPartner, Room = Code(edge.From), FromEntry = _entry, Character = other });
-                _character = other;
+                if (HasJoined(other))
+                {
+                    Add(new RouteStep { Kind = RouteStepKind.SwitchPartner, Room = Code(edge.From), FromEntry = _entry, Character = other });
+                    _character = other;
+                }
+                else
+                {
+                    joinProblem ??= NotJoined(other);
+                }
             }
-            if (!Carries(_character, items))
+            if (joinProblem is null && !Carries(_character, items))
             {
                 carrierProblem = doorCharacter is "rebecca" or "billy"
                     ? $"the door is {_character}'s and item {string.Join(", ", items.Where(i => !Carries(_character, [i])))} is in {other}'s bag; the bot does not trade items"
@@ -389,7 +404,7 @@ public sealed class RoutePlanner
             Needs = useKey ? items : [],
             BagRemove = used,
             Character = doorCharacter is "rebecca" or "billy" or "both" ? doorCharacter : null,
-            Unplannable = edge.Problem ?? carrierProblem,
+            Unplannable = edge.Problem ?? joinProblem ?? carrierProblem,
         });
         if (useKey)
         {
@@ -492,6 +507,15 @@ public sealed class RoutePlanner
             _bags[character] = bag = [];
         return bag;
     }
+
+    /// <summary>The same rule as <see cref="MapRequirementKind.Character"/>: a partner can be switched to once their join room has been entered.</summary>
+    private bool HasJoined(string character) =>
+        _map.Characters.TryGetValue(character, out var c) && (c.Join is null || _everEntered.Contains(c.Join));
+
+    private string NotJoined(string character) =>
+        _map.Characters.TryGetValue(character, out var c) && c.Join is not null
+            ? $"{character} has not joined yet (joins in {c.Join}); SwitchCharacter would fail"
+            : $"{character} is not in the map's characters; SwitchCharacter would fail";
 
     private static string Partner(string character) => character == "billy" ? "rebecca" : "billy";
 
