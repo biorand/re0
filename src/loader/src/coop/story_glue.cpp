@@ -702,6 +702,76 @@ namespace
         return fns[i];
     }
 
+    // --- PlayerCheck after a skipped character change ---------------------------------------------------
+    // In single-player CharChange2 hands control to the other character, and the script's next
+    // PlayerCheck (op 0x81, 0x569C30: thread +0x30 = 0 Rebecca / 1.0 Billy, the controlled unit)
+    // picks the branch for that character. When the op is skipped here (KeepOwn: each player keeps
+    // their own), PlayerCheck would still see this PC's character, and the two PCs take different
+    // branches (tr00 T3: the Rebecca PC played Demo 14 "Rebecca runs" while the Billy PC played
+    // Demo 13 "Billy runs", Flag 109 = 1). A thread whose character change was skipped gets the
+    // other character from PlayerCheck until it ends.
+    struct SwappedThread
+    {
+        uint8_t* thread;
+        uint16_t room;
+        uint8_t index;
+    };
+    std::vector<SwappedThread> s_swappedThreads;
+    OpFn s_origPlayerCheck;
+
+    bool LiveThreadMark(uint8_t* t, uint16_t room, uint8_t index)
+    {
+        uint16_t r;
+        uint8_t i;
+        return t[0] != 0 && ThreadTrigger(t, r, i) && r == room && i == index;
+    }
+
+    void ToggleSwapped(uint8_t* t)
+    {
+        uint16_t room;
+        uint8_t index;
+        if (!ThreadTrigger(t, room, index))
+            return;
+        std::erase_if(s_swappedThreads, [](const SwappedThread& s) { return !LiveThreadMark(s.thread, s.room, s.index); });
+        for (size_t i = 0; i < s_swappedThreads.size(); i++)
+            if (s_swappedThreads[i].thread == t)
+            {
+                s_swappedThreads.erase(s_swappedThreads.begin() + i); // changed back
+                return;
+            }
+        s_swappedThreads.push_back({t, room, index});
+    }
+
+    bool IsSwapped(uint8_t* t)
+    {
+        for (size_t i = 0; i < s_swappedThreads.size(); i++)
+            if (s_swappedThreads[i].thread == t)
+            {
+                if (LiveThreadMark(t, s_swappedThreads[i].room, s_swappedThreads[i].index))
+                    return true;
+                s_swappedThreads.erase(s_swappedThreads.begin() + i);
+                return false;
+            }
+        return false;
+    }
+
+    int __cdecl Hook_PlayerCheck(uint8_t* t)
+    {
+        int r = s_origPlayerCheck(t);
+        if (t != nullptr && Active() && IsSwapped(t))
+        {
+            float v = ReadAt<float>(t, kThreadResult);
+            WriteAt<float>(t, kThreadResult, v != 0.0f ? 0.0f : 1.0f);
+            uint16_t room;
+            uint8_t index;
+            ThreadTrigger(t, room, index);
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: PlayerCheck in %s T%d: %s (the character change was skipped here)", code, index, v != 0.0f ? "Rebecca" : "Billy");
+        }
+        return r;
+    }
+
     // --- Split ops ---------------------------------------------------------------------------------------
 
     void OnRolesChanged(const char* why);
@@ -755,6 +825,8 @@ namespace
         }
         if (!o.runOriginal && !runSubMove)
         {
+            if (def.op == story::SplitOp::CharChange2 || def.op == story::SplitOp::CharChange)
+                ToggleSwapped(t);
             AdvanceOp(t);
             return 1;
         }
@@ -1067,6 +1139,7 @@ namespace biorand::coop
             s_origSplit[i] = reinterpret_cast<OpFn>(current);
             s += WriteMemory(slot(kSplitOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
+        int pc = hookOp(0x81, 0x569C30, reinterpret_cast<void*>(&Hook_PlayerCheck), s_origPlayerCheck);
         int it = 0;
         for (size_t i = 0; i < kItemOpCount; i++)
         {
@@ -1075,8 +1148,8 @@ namespace biorand::coop
             s_origItem[i] = reinterpret_cast<OpFn>(current);
             it += WriteMemory(slot(kItemOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
-        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu", n, e, s, kSplitOpCount, it,
-            kItemOpCount);
+        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck %d", n, e, s, kSplitOpCount, it,
+            kItemOpCount, pc);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
