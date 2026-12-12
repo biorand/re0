@@ -147,12 +147,9 @@ namespace
     std::unique_ptr<story::StorySync> s_story;
     sync::Outbox s_out;
     story::StoryApply s_apply;
-    struct Inbound
-    {
-        uint16_t type;
-        std::vector<uint8_t> payload;
-    };
-    std::deque<Inbound> s_inbox;
+    // Story messages are few (events, triggers, splits): a small bound; a reliable one that does not
+    // fit resets the connection (QueueBounded).
+    net::Inbox s_inbox{1024, 1024 * 1024};
     uint32_t s_connection;
     bool s_syncWasActive;
     bool s_playableThisFrame;
@@ -1087,7 +1084,7 @@ namespace biorand::coop
         if (!story::IsStoryMessage(type))
             return false;
         if (Opt().story)
-            s_inbox.push_back(Inbound{type, payload});
+            QueueBounded(s_inbox, type, true, payload, "story");
         return true;
     }
 
@@ -1128,7 +1125,7 @@ namespace biorand::coop
             {
                 DropStory(connected ? "new connection" : "disconnected");
                 s_connection = connected ? net::ConnectionCount() : 0;
-                s_inbox.clear();
+                s_inbox.Clear();
             }
             bool syncActive = SyncActive();
             if (!syncActive && s_syncWasActive)
@@ -1144,10 +1141,9 @@ namespace biorand::coop
                 s_story->SetRoom(sync::Other(Self()), s_peerRoom, now);
                 // The received messages, in order; after a replay the rest waits a frame (the
                 // replayed script must start first).
-                while (!s_inbox.empty() && s_apply.replays.empty())
+                net::Message m;
+                while (s_apply.replays.empty() && s_inbox.Pop(1, m))
                 {
-                    Inbound m = std::move(s_inbox.front());
-                    s_inbox.pop_front();
                     s_story->OnMessage(m.type, m.payload.data(), m.payload.size(), now, s_out, s_apply);
                 }
                 s_story->Update(now, s_out, s_apply);
