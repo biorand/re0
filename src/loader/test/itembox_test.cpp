@@ -11,8 +11,12 @@
 
 #if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
 #define ITEMBOX_TEST_RUNS_X86 1
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #endif
 
@@ -602,6 +606,10 @@ namespace
         rows = list::RowsOf(slots, 2, view);
         CHECK((RowSlots(rows) == std::vector<int>{0, 2, 5}));
         CHECK(rows[1].id == kInkRibbon && rows[2].id == kHookshot);
+        // An untidy view: the hookshot at an odd slot (5) still takes its filler's slot (6).
+        CHECK(list::HighlightRow(rows, 5) == 2);
+        CHECK(list::HighlightRow(rows, 6) == 2);
+        CHECK(list::HighlightRow(rows, 7) == 3); // the empty row
         CHECK(list::RowsOf({}, 0, nullptr).empty());
 
         // RowOfSlot: either slot of a two-slot item, a hole (the next item), after the last (the empty row).
@@ -712,6 +720,81 @@ namespace
         VirtualFree(code, 0, MEM_RELEASE);
 #endif
     }
+
+    void TestListHighlightAndKeys()
+    {
+        // Herbs at 0-3, a hole at 4-5 (MakeRoomForTwoSlot), a shotgun at 6-7, then nothing.
+        auto slots = Herbs(4);
+        slots.insert(slots.end(), {Item{}, Item{}, I(kShotgun), F()});
+        auto rows = list::RowsOf(slots, 0, nullptr);
+        CHECK(list::HighlightRow(rows, 2) == 2);
+        CHECK(list::HighlightRow(rows, 4) == -1); // a hole: no row (the page is the next item's)
+        CHECK(list::HighlightRow(rows, 5) == -1);
+        CHECK(list::RowOfSlot(rows, 4) == 4);
+        CHECK(list::HighlightRow(rows, 6) == 4);
+        CHECK(list::HighlightRow(rows, 7) == 4); // the shotgun's filler
+        CHECK(list::HighlightRow(rows, 8) == 5); // the empty row
+        CHECK(list::HighlightRow(rows, 11) == 5);
+
+        // Keys: up / down become the game's left / right, left / right turn a page, other bits stay.
+        using list::kKeyDown;
+        using list::kKeyLeft;
+        using list::kKeyRight;
+        using list::kKeyUp;
+        const uint32_t other = 0x100;
+        auto k = list::RemapListKeys(kKeyUp | other, rows, 2);
+        CHECK(k.keys == (kKeyLeft | other) && k.pages == 0);
+        k = list::RemapListKeys(kKeyDown | other, rows, 2);
+        CHECK(k.keys == (kKeyRight | other) && k.pages == 0);
+        k = list::RemapListKeys(kKeyLeft | other, rows, 2);
+        CHECK(k.keys == other && k.pages == -1);
+        k = list::RemapListKeys(kKeyRight, rows, 2);
+        CHECK(k.keys == 0 && k.pages == 1);
+        CHECK(list::RemapListKeys(other, rows, 2).keys == other);
+        // Down stops at the empty row: from the shotgun it goes there, from there nowhere.
+        CHECK(list::RemapListKeys(kKeyDown, rows, 6).keys == kKeyRight);
+        k = list::RemapListKeys(kKeyDown, rows, 8);
+        CHECK(k.keys == 0 && k.pages == 0);
+        CHECK(list::RemapListKeys(kKeyUp, rows, 8).keys == kKeyLeft);
+        // An empty box: the cursor is on the empty row.
+        CHECK(list::RemapListKeys(kKeyDown, {}, 0).keys == 0);
+
+        // A hole before the first item: no highlight, the page is the first item's, Down goes on.
+        std::vector<Item> holeFirst = {Item{}, Item{}, I(kGreenHerb), I(kGreenHerb)};
+        auto holeRows = list::RowsOf(holeFirst, 0, nullptr);
+        CHECK(list::HighlightRow(holeRows, 0) == -1);
+        CHECK(list::RowOfSlot(holeRows, 1) == 0);
+        CHECK(list::RemapListKeys(kKeyDown, holeRows, 0).keys == kKeyRight);
+        // Down from the hole in the middle goes on; from a hole after the last item (the empty row) not.
+        CHECK(list::RemapListKeys(kKeyDown, rows, 4).keys == kKeyRight);
+        auto holeLast = Herbs(2);
+        holeLast.insert(holeLast.end(), {Item{}, Item{}});
+        CHECK(list::RemapListKeys(kKeyDown, list::RowsOf(holeLast, 0, nullptr), 2).keys == 0);
+    }
+
+    void TestListCounts()
+    {
+        CHECK(list::CountText(kHandgunAmmo, 30) == "30");
+        CHECK(list::CountText(3, 0) == "0"); // an empty handgun
+        CHECK(list::CountText(kInkRibbon, 1) == "1");
+        CHECK(list::CountText(3, 0xFFFF) == "\xE2\x88\x9E");
+        CHECK(list::CountText(40, 0xFFFF) == "\xE2\x88\x9E"); // infinite comes before the percentage
+        // Sub-machinegun (11) and machinegun ammo (40): percent of 300, rounded up in single precision.
+        CHECK(list::CountText(40, 300) == "100%");
+        CHECK(list::CountText(11, 0) == "0%");
+        CHECK(list::CountText(11, 1) == "1%");
+        CHECK(list::CountText(40, 3) == "1%");
+        CHECK(list::CountText(40, 150) == "50%");
+        CHECK(list::CountText(40, 100) == "34%"); // 100 * (float)(1/300) * 100 is a little over 33.33
+        CHECK(list::CountText(12, 300) == "100%"); // unused, but the game counts it in percent too
+        // Single precision makes some whole percentages a little over, so the bag rounds them up: pinned
+        // here, so a "fix" of the rounding doesn't drift from what the bag shows.
+        CHECK(list::CountText(40, 39) == "14%");
+        CHECK(list::CountText(11, 45) == "16%");
+        // 0xRRGGBBAA (the game's count colours) to a message's 0xAABBGGRR.
+        CHECK(list::RgbaToAbgr(0x87BC7AFF) == 0xFF7ABC87u);
+        CHECK(list::RgbaToAbgr(0) == 0u);
+    }
 }
 
 int main()
@@ -735,6 +818,8 @@ int main()
     TestScrollAndCloseSyncFirst();
     TestListRows();
     TestTurnPage();
+    TestListHighlightAndKeys();
+    TestListCounts();
 
     if (g_failures != 0)
     {

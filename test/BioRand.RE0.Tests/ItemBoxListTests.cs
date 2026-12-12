@@ -11,12 +11,13 @@ public sealed class ItemBoxListTests
     private const int StringSection = 0x130;
     private const int Length = 0x18A; // not a multiple of 16
 
-    private static byte[] MakeGui(uint version = ItemBoxList.Re1hdGuiVersion, uint fonts = 0)
+    private static byte[] MakeGui(uint version = ItemBoxList.Re1hdGuiVersion, uint fonts = 0, uint hash = ItemBoxList.GuiHash)
     {
         var data = new byte[Length];
         "GUI\0"u8.CopyTo(data);
         WriteUInt(data, 4, version);
         WriteUInt(data, 8, Length);
+        WriteUInt(data, ItemBoxList.HashOffset, hash);
         WriteUInt(data, 0x74, fonts);
         for (var i = 0; i < 32; i++)
             WriteUInt(data, 0xA4 + i * 4, StringSection);
@@ -55,9 +56,12 @@ public sealed class ItemBoxListTests
     {
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(MakeGui(version: ItemBoxList.Re0GuiVersion)));
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(MakeGui(fonts: 1)));
+        Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(MakeGui(hash: 0x12345678)));
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(new byte[0x40]));
         var badStrings = MakeGui();
         WriteUInt(badStrings, 0xA4 + 24 * 4, 0x40); // inside the header
+        Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(badStrings));
+        WriteUInt(badStrings, 0xA4 + 24 * 4, Length + 1); // past the end
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(badStrings));
         var gui = MakeGui();
         gui[0] = (byte)'X';
@@ -77,6 +81,58 @@ public sealed class ItemBoxListTests
         Assert.Contains($"L\"nativePC\\\\{escaped}.gui\"", File.ReadAllText(Path.Combine(src, "itembox.cpp")));
         Assert.Contains($"\"{escaped}\"", File.ReadAllText(Path.Combine(src, "itemboxscreen.cpp")));
         Assert.Contains($"kGuiHash = 0x{ItemBoxList.GuiHash:X8};", File.ReadAllText(Path.Combine(src, "itemboxscreen.cpp")));
+    }
+
+    [Fact]
+    public void BuildFiles_WithoutMapArc_IsAUserError()
+    {
+        var dir = Directory.CreateTempSubdirectory("biorand-re0-re1hd-");
+        try
+        {
+            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
+            Assert.Contains("missing", ex.Message);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]   // not an ARC (InvalidDataException)
+    [InlineData(1)]   // an ARC of another version (NotSupportedException)
+    [InlineData(2)]   // an ARC without the list's files
+    public void BuildFiles_WithABrokenMapArc_IsAUserError(int kind)
+    {
+        var dir = Directory.CreateTempSubdirectory("biorand-re0-re1hd-");
+        try
+        {
+            var path = ModBuilder.GetNativePath(dir.FullName, Path.Combine("arc", ItemBoxList.Re1hdArc));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var data = kind switch
+            {
+                0 => new byte[64],
+                1 => [(byte)'A', (byte)'R', (byte)'C', 0, 8, 0, 0, 0, .. new byte[56]],
+                _ => new ArcFile.Builder().ToArcFile().Data.ToArray(),
+            };
+            File.WriteAllBytes(path, data);
+            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
+            Assert.Contains("not as expected", ex.Message);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [GameDataFact]
+    public void AddItemBox_TypewriterWithoutRe1hd_HasNoList()
+    {
+        var mod = new ModBuilder(GameData.RequiredDirectory);
+        Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = ItemBoxMode.Typewriter }, GameData.RequiredDirectory, re1hdGamePath: null);
+        using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
+        Assert.DoesNotContain(archive.Entries, x => x.FullName.StartsWith("nativePC/id/", StringComparison.Ordinal));
+        Assert.Contains(archive.Entries, x => x.FullName.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
     }
 
     [Re1hdFact]

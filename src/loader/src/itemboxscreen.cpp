@@ -26,6 +26,8 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +72,10 @@ namespace
     constexpr uintptr_t kSwapGuiTexture = 0x885D40;    // rTexture* __thiscall(rGUI*, int id, rTexture*)
     constexpr uintptr_t kInventoryManager = 0xDCEBD0;
     constexpr uintptr_t kItemIcon = 0x5D79B0;          // rTexture* __thiscall(inventory manager, item id)
+    // The inventory menu's state (+0x294; the switch at 0x5E1E8E): 7 runs the partner's bag's cursor
+    // (0x5E3B74), i.e. the cursor is in the box window.
+    constexpr int kMenuStateBoxWindow = 7;
+    constexpr uintptr_t kCountColor = 0x4DC9C0;        // u32 __stdcall(item id): 0xRRGGBBAA, 0 = the bag shows no count
     constexpr uintptr_t kAddRef = 0x71BE40;            // __thiscall(resource)
     constexpr uintptr_t kRelease = 0x71C1E0;           // __thiscall(resource)
 
@@ -146,7 +152,7 @@ namespace
     uintptr_t s_baseMove;
     std::atomic<bool> s_bound;  // the rGUI is bound (on a worker thread)
     bool s_started;             // the start sequence was played
-    bool s_shown;
+    std::atomic<bool> s_shown;
     std::atomic<bool> s_failed; // something went wrong: never try again this session
 
     // What the box shows, set by Show() on the game's main thread and read by the unit's move, which
@@ -159,6 +165,7 @@ namespace
         Item view[kViewSlots] = {};                // the box window as it was at Show()
         const volatile Item* liveView = nullptr; // the box window, read every frame
         const volatile int* cursor = nullptr;
+        const volatile int* menuState = nullptr;
         bool changed = false;
         bool restart = false; // shown again: play the start sequence
     };
@@ -173,6 +180,7 @@ namespace
     bool s_hasPending;
     const volatile Item* s_liveView;
     const volatile int* s_cursor;
+    const volatile int* s_menuState;
     std::vector<Row> s_rows;
     int s_page = -1;
     int s_highlight = -1;
@@ -208,19 +216,22 @@ namespace
             reinterpret_cast<void(__thiscall*)(void*, void*, int, int)>(kSetObjectMessage)(s_unit, obj, kMessageItemName, id);
     }
 
-    void SetIcon(int row, int id)
+    // Puts the item's icon into the row's texture. Returns false if there is none (the row's texture
+    // still has the last one).
+    bool SetIcon(int row, int id)
     {
         void* gui = At<void*>(s_unit, kUnitGui);
         void* inventory = *reinterpret_cast<void**>(kInventoryManager);
         if (gui == nullptr || inventory == nullptr)
-            return;
+            return false;
         void* tex = reinterpret_cast<void*(__thiscall*)(void*, int)>(kItemIcon)(inventory, id);
         if (tex == nullptr)
-            return;
+            return false;
         reinterpret_cast<void(__thiscall*)(void*)>(kAddRef)(tex);
         void* old = reinterpret_cast<void*(__thiscall*)(void*, int, void*)>(kSwapGuiTexture)(gui, kIconTexture[row], tex);
         if (old != nullptr)
             reinterpret_cast<void(__thiscall*)(void*)>(kRelease)(old);
+        return true;
     }
 
     // The instances' positions as the file has them (once bound, before the first move).
@@ -301,10 +312,13 @@ namespace
             SetColor(name, index == s_highlight ? kColorCursor : InView(r) ? kColorInView : kColorOther);
             if (icon != nullptr)
                 reinterpret_cast<void(__thiscall*)(void*, int)>(kSetTextureIndex)(icon, kIconTexture[i]);
-            SetIcon(i, r.id);
-            SetIconRect(icon, biorand::itembox::IsTwoSlot(r.id) ? kTwoSlotIconRect : kIconRect);
-            std::snprintf(text, sizeof(text), "%d", r.count);
-            SetText(count, r.count > 1 ? text : "");
+            bool hasIcon = SetIcon(i, r.id);
+            SetIconRect(icon, !hasIcon ? kNoIconRect : biorand::itembox::IsTwoSlot(r.id) ? kTwoSlotIconRect : kIconRect);
+            // The count as the bag shows it: in the item's count colour, none where that is 0.
+            uint32_t color = reinterpret_cast<uint32_t(__stdcall*)(int)>(kCountColor)(r.id);
+            SetText(count, color != 0 ? biorand::itemboxscreen::CountText(r.id, r.count).c_str() : "");
+            if (color != 0)
+                SetColor(count, biorand::itemboxscreen::RgbaToAbgr(color));
         }
     }
 
@@ -337,23 +351,28 @@ namespace
         return true;
     }
 
-    // The row under the box window's cursor (rows.size(): the empty slots after the last item), or -1.
-    int CursorRow()
+    struct Cursor
     {
-        if (s_cursor == nullptr)
-            return -1;
-        int cursor = *s_cursor;
-        if (cursor < 0 || cursor >= kViewSlots)
-            return -1;
-        return biorand::itemboxscreen::RowOfSlot(s_rows, s_viewTop + cursor);
-    }
+        int slot = -1;         // the box window's cursor (0-5), or -1 if there is none
+        bool inWindow = false; // the cursor is in the box window (not the player's bag or a command list)
+    };
 
-    // The page to show: the cursor's, else that of the first item in the box window.
-    int PageOf(int highlight)
+    // The box window's cursor. Only state 7 moves it, so elsewhere it is where the box window's cursor
+    // was last. Read under a guard of its own: the menu outlives the list today, but a fault here
+    // shouldn't turn the list off.
+    Cursor ReadCursor()
     {
-        if (highlight >= 0)
-            return highlight / kRows;
-        return biorand::itemboxscreen::RowOfSlot(s_rows, s_viewTop) / kRows;
+        const volatile int* cursor = s_cursor;
+        const volatile int* state = s_menuState;
+        Cursor c;
+        if (cursor != nullptr && !biorand::Guarded([&] {
+                c.slot = *cursor;
+                c.inWindow = state == nullptr || *state == kMenuStateBoxWindow;
+            }))
+            c = {};
+        if (c.slot < 0 || c.slot >= kViewSlots)
+            c = {};
+        return c;
     }
 
     void Update(bool changed)
@@ -372,8 +391,13 @@ namespace
             s_started = true;
             dirty = true;
         }
-        int highlight = CursorRow();
-        int page = PageOf(highlight);
+        // The page: the cursor's (a hole's is the next item's) in every state, so it stays put while the
+        // player's bag or a command list has the focus; else the first item's in the box window. The
+        // highlight only while the cursor is in the box window.
+        Cursor cursor = ReadCursor();
+        int slot = s_viewTop + (cursor.slot >= 0 ? cursor.slot : 0);
+        int highlight = cursor.inWindow ? biorand::itemboxscreen::HighlightRow(s_rows, slot) : -1;
+        int page = biorand::itemboxscreen::RowOfSlot(s_rows, slot) / kRows;
         if (highlight != s_highlight || page != s_page)
         {
             s_highlight = highlight;
@@ -405,6 +429,7 @@ namespace
                 s_hasPending = false;
                 s_liveView = s_input.liveView;
                 s_cursor = s_input.cursor;
+                s_menuState = s_input.menuState;
                 if (s_input.restart)
                     s_started = false;
                 s_input.changed = false;
@@ -484,10 +509,12 @@ namespace
     {
         if (s_unit == nullptr)
             return;
+        // Atomic: the failure path runs on the unit's worker thread.
+        auto flags = reinterpret_cast<volatile long*>(&At<uint32_t>(s_unit, kUnitFlags));
         if (shown)
-            At<uint32_t>(s_unit, kUnitFlags) |= kUnitShown;
+            _InterlockedOr(flags, static_cast<long>(kUnitShown));
         else
-            At<uint32_t>(s_unit, kUnitFlags) &= ~kUnitShown;
+            _InterlockedAnd(flags, ~static_cast<long>(kUnitShown));
         s_shown = shown;
     }
 }
@@ -513,7 +540,8 @@ namespace biorand::itemboxscreen
         }
     }
 
-    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor)
+    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor,
+              const volatile int* menuState)
     {
         if (s_failed || s_unit == nullptr)
             return;
@@ -525,11 +553,16 @@ namespace biorand::itemboxscreen
                 s_input.view[i] = view != nullptr ? view[i] : Item{};
             s_input.liveView = view;
             s_input.cursor = cursor;
+            s_input.menuState = menuState;
             s_input.changed = true;
             if (!s_shown)
                 s_input.restart = true;
         }
         Guarded([] { SetShown(true); });
+        // The move thread may have failed (and hidden the list) after the check above: hide it again.
+        // It sets s_failed before it hides, so one of the two hides comes after this show.
+        if (s_failed)
+            Guarded([] { SetShown(false); });
     }
 
     void Hide()
@@ -537,6 +570,7 @@ namespace biorand::itemboxscreen
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_input.liveView = nullptr;
+            s_input.menuState = nullptr;
             s_input.cursor = nullptr;
             s_input.changed = true;
         }
