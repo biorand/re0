@@ -74,6 +74,98 @@ public sealed class RoutePlannerTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    /// sh1c, sh0b and sh08 with their real door ids: sh1c unlocks the door to sh0b (sh0b's side is
+    /// locked), and sh1c's door to sh08 needs the key in sh0b. The checker enters sh0b, takes the key, and
+    /// enters sh08 from sh1c, so the route has to walk back through the door it unlocked.
+    /// </summary>
+    private static SeedLayout UnlockLayout(string kind)
+    {
+        var lockedKind = kind == DoorKinds.Unlock ? DoorKinds.Locked : DoorKinds.Blocked;
+        var map = Map.FromJson($$"""
+            {
+              "items": { "57": { "name": "Key", "kind": "key/reusable" } },
+              "characters": { "rebecca": { "join": "sh1c" }, "billy": { "join": "sh1c" } },
+              "rooms": {
+                "sh1c": { "name": "sh1c", "tags": ["begin"], "doors": [
+                  { "target": "sh08", "id": 0, "requires": ["item(57)"] },
+                  { "target": "sh0b", "id": 1, "kind": "{{kind}}" } ] },
+                "sh0b": { "name": "sh0b", "doors": [{ "target": "sh1c", "id": 3, "kind": "{{lockedKind}}" }],
+                  "items": [{ "id": 0, "item": 57 }] },
+                "sh08": { "name": "sh08", "tags": ["end"], "doors": [{ "target": "sh1c", "id": 1, "requires": ["item(57)"] }] }
+              }
+            }
+            """);
+        return new SeedLayout(map, "sh1c", 0, [new ItemPlacement("sh0b/0", "sh0b", 0, 57, 1, true)], []);
+    }
+
+    [Theory]
+    [InlineData(DoorKinds.Unlock)]
+    [InlineData(DoorKinds.Unblock)]
+    public void OpenedDoor_IsWalkedBack(string kind)
+    {
+        var plan = RoutePlanner.Build(UnlockLayout(kind), Catalog.Value);
+        foreach (var step in plan.Steps)
+            output.WriteLine(step.ToString());
+
+        Assert.Equal(["sh1c", "sh0b", "sh08"], plan.RoomOrder());
+        Assert.DoesNotContain(plan.Steps, s => s.Unplannable?.StartsWith("no open way", StringComparison.Ordinal) == true);
+        Assert.Equal(
+            ["Walk sh1c/1 -> sh0b:3", "Pickup sh0b/0 item 57", "Walk sh0b/3 -> sh1c:1", "UseKey sh1c/0 [57] -> sh08:1"],
+            plan.Steps.Select(s => s.Describe()));
+    }
+
+    /// <summary>
+    /// sh0b is entered from sh08 (an invented plain door) and sh1c later from sh08 with key 57. Key 58 in
+    /// sh0b needs key 59 from sh1c, so the route goes back from sh1c to sh0b: through sh1c's unlock door,
+    /// which the checker never used, and back through sh0b's side, now open.
+    /// </summary>
+    [Fact]
+    public void UnlockDoorBetweenEnteredRooms_IsUsed()
+    {
+        var map = Map.FromJson("""
+            {
+              "items": {
+                "57": { "name": "Key A", "kind": "key/reusable" },
+                "58": { "name": "Key B", "kind": "key/reusable" },
+                "59": { "name": "Key C", "kind": "key/reusable" }
+              },
+              "characters": { "rebecca": { "join": "sh08" }, "billy": { "join": "sh08" } },
+              "rooms": {
+                "sh08": { "name": "sh08", "tags": ["begin"], "doors": [
+                  { "target": "sh0b" },
+                  { "target": "sh1c", "id": 1, "requires": ["item(57)"] } ] },
+                "sh0b": { "name": "sh0b", "doors": [
+                  { "target": "sh08" },
+                  { "target": "sh1c", "id": 3, "kind": "locked" } ],
+                  "items": [{ "id": 0, "item": 57 }, { "id": 1, "item": 58, "requires": ["item(59)"] }] },
+                "sh1c": { "name": "sh1c", "doors": [
+                  { "target": "sh08", "id": 0, "requires": ["item(57)"] },
+                  { "target": "sh0b", "id": 1, "kind": "unlock" },
+                  { "target": "sh07", "id": 2, "requires": ["item(58)"] } ],
+                  "items": [{ "id": 0, "item": 59 }] },
+                "sh07": { "name": "sh07", "tags": ["end"], "doors": [{ "target": "sh1c", "id": 0, "requires": ["item(58)"] }] }
+              }
+            }
+            """);
+        var layout = new SeedLayout(map, "sh08", 0,
+        [
+            new ItemPlacement("sh0b/0", "sh0b", 0, 57, 1, true),
+            new ItemPlacement("sh0b/1", "sh0b", 1, 58, 1, true),
+            new ItemPlacement("sh1c/0", "sh1c", 0, 59, 1, true),
+        ], []);
+
+        var plan = RoutePlanner.Build(layout, Catalog.Value);
+        foreach (var step in plan.Steps)
+            output.WriteLine(step.ToString());
+
+        var steps = plan.Steps.Select(s => s.Describe()).ToList();
+        int fromSh1c = steps.IndexOf("Pickup sh1c/0 item 59");
+        Assert.True(fromSh1c >= 0);
+        Assert.Equal(["Walk sh1c/1 -> sh0b:3", "Pickup sh0b/1 item 58", "Walk sh0b/3 -> sh1c:1"], steps.Skip(fromSh1c + 1).Take(3));
+        Assert.DoesNotContain(plan.Steps, s => s.Unplannable?.StartsWith("no open way", StringComparison.Ordinal) == true);
+    }
+
+    /// <summary>
     /// Map door ids are script door ids: every map door with an id in a door randomizer room has the
     /// room data door of that id, leading to the same room.
     /// </summary>

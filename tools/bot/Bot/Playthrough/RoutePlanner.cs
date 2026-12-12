@@ -106,8 +106,10 @@ public sealed class RoutePlanner
                 case PlaythroughEventKind.PickUp:
                     if (_pending.Contains(e) && !_picked.Contains(e.Location!))
                     {
+                        // Walking into the room picks up what can be taken there (PickUpHere).
                         MoveTo(e.Room);
-                        PickUp(e);
+                        if (!_picked.Contains(e.Location!))
+                            PickUp(e);
                     }
                     break;
                 case PlaythroughEventKind.Flag:
@@ -192,15 +194,18 @@ public sealed class RoutePlanner
         _entry = entry;
     }
 
-    /// <summary>Plain doors without requirements between the new room and rooms already entered.</summary>
+    /// <summary>
+    /// Doors without requirements between the new room and rooms already entered: plain doors both ways,
+    /// and unlock or unblock doors from the side that opens them (<see cref="Traverse"/> adds the way back).
+    /// </summary>
     private void ConnectOpenDoors(string room)
     {
         foreach (var door in _map.GetRoom(room)?.Doors ?? [])
         {
-            if (door.Kind == null && door.Requires.Length == 0 && _entered.Contains(door.Target) && door.Target != room)
+            if (IsWalkableFromHere(door) && door.Requires.Length == 0 && _entered.Contains(door.Target) && door.Target != room)
             {
                 AddEdge(room, door.Target, door.Id, []);
-                if (!_map.GetRoom(door.Target)!.Doors.Any(d => d.Target == room))
+                if (door.Kind == null && !_map.GetRoom(door.Target)!.Doors.Any(d => d.Target == room))
                     AddEdge(door.Target, room, null, []);
             }
         }
@@ -210,10 +215,27 @@ public sealed class RoutePlanner
                 continue;
             foreach (var door in _map.GetRoom(other)?.Doors ?? [])
             {
-                if (door.Target == room && door.Kind == null && door.Requires.Length == 0)
+                if (door.Target == room && IsWalkableFromHere(door) && door.Requires.Length == 0)
                     AddEdge(other, room, door.Id, []);
             }
         }
+    }
+
+    private static bool IsWalkableFromHere(MapDoor door) => door.Kind is null or DoorKinds.Unlock or DoorKinds.Unblock;
+
+    private static bool OpensBothWays(MapDoor door) => door.Kind is DoorKinds.Unlock or DoorKinds.Unblock;
+
+    /// <summary>
+    /// After the bot goes through an unlock or unblock door, the door is open from both sides: the way
+    /// back goes through the other side's locked or blocked door, with no requirements.
+    /// </summary>
+    private void AddWayBack(Edge edge)
+    {
+        var from = _map.GetRoom(edge.From);
+        if (from is null || !from.Doors.Any(d => d.Target == edge.To && OpensBothWays(d)))
+            return;
+        var back = _map.GetRoom(edge.To)?.Doors.FirstOrDefault(d => d.Target == edge.From);
+        AddEdge(edge.To, edge.From, back?.Id, []);
     }
 
     private void AddEdge(string from, string to, int? doorId, MapRequirement[] requirements)
@@ -355,6 +377,8 @@ public sealed class RoutePlanner
                 _held[item] = _held.GetValueOrDefault(item) - 1;
             _opened.Add(pair);
         }
+        if (kind != RouteStepKind.NoReturn)
+            AddWayBack(edge);
         _current = edge.To;
         _entry = edge.Door?.TargetEntry;
         PickUpHere();
