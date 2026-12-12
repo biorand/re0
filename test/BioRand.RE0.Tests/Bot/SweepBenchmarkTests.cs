@@ -29,7 +29,9 @@ public class SweepBenchmarkTests
     [InlineData(true)]
     public async Task SimulatedTrainSweep_IsNotSlowerOrLessSuccessfulThanTheRecordedBenchmark(bool farthestEntry)
     {
-        var (current, game) = await RunSimulatedTrainSweepAsync(farthestEntry);
+        var (measured, game) = await RunSimulatedTrainSweepAsync(farthestEntry);
+        // A line to append carries the commit it measured (HEAD, -dirty with uncommitted changes).
+        var current = measured with { Commit = SweepBenchmark.GitCommit(AppContext.BaseDirectory) };
         var recorded = SweepBenchmark.ReadHistory(HistoryPath())
             .LastOrDefault(b => b.Kind == "simulated" && b.Label == current.Label);
         Assert.True(recorded is not null, $"no simulated benchmark recorded in tools/bot/benchmarks.jsonl; add: {current.ToJsonLine()}");
@@ -58,6 +60,30 @@ public class SweepBenchmarkTests
         var (current, game) = await RunSimulatedTrainSweepAsync();
         Assert.True(game.CinematicFramesPlayed <= 12, $"{game.CinematicFramesPlayed} cinematic frames played");
         Assert.True(current.CinematicFrames <= 12);
+    }
+
+    [Fact]
+    public async Task Cli_BenchmarkRecordsTheCommit()
+    {
+        var dir = Directory.CreateTempSubdirectory("bot-benchmark").FullName;
+        try
+        {
+            var report = new DoorSweepReport([new DoorSweepResult { Room = "tr05", Door = 0, Outcome = DoorOutcome.Pass, Frames = 100 }], null);
+            report.Write(dir);
+            var history = Path.Combine(dir, "benchmarks.jsonl");
+            var args = new[] { "benchmark", "--report", Path.Combine(dir, "door-sweep.json"), "--label", "t", "--append", history };
+            Assert.Equal(BotCli.ExitOk, await BotCli.RunAsync([.. args, "--commit", "abc1234"], new StringWriter(), new StringWriter()));
+            Assert.Equal(BotCli.ExitOk, await BotCli.RunAsync(args, new StringWriter(), new StringWriter()));
+
+            var lines = SweepBenchmark.ReadHistory(history);
+            Assert.Equal("abc1234", lines[0].Commit);
+            // Without --commit: the checkout the bot was built from.
+            Assert.Matches("^[0-9a-f]{7,}(-dirty)?$", lines[1].Commit);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
     }
 
     [Fact]

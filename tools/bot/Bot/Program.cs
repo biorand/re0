@@ -19,7 +19,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                          [--resume <door-sweep.json>]
               plan       [--rooms a,b | --all] [--rooms-dir <dir>]
               measure    [--room tr02] [--entry 0] [--out <dir>] [--pipe <name>]
-              benchmark  --report <door-sweep.json> [--label <name>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
+              benchmark  --report <door-sweep.json> [--label <name>] [--commit <sha>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
             """;
 
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -190,7 +190,11 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             var report = DoorSweepReport.Load(options.Report);
             var doorSet = options.Doors.Count == 0 ? null : options.Doors;
             var benchmark = SweepBenchmark.From(report.Results, options.Label ?? Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(options.Report))) ?? "sweep",
-                launches: report.Summary.Launches, doorSet: doorSet) with { Date = DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) };
+                launches: report.Summary.Launches, doorSet: doorSet) with
+                {
+                    Date = DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    Commit = options.Commit ?? SweepBenchmark.GitCommit(AppContext.BaseDirectory),
+                };
             output.Write(SweepBenchmark.TableHeader);
             output.Write(benchmark.ToTableRow());
             if (options.Append is { } path)
@@ -228,6 +232,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             public string Room { get; private set; } = "tr02";
             public int Entry { get; private set; }
             public string? Report { get; private set; }
+            public string? Commit { get; private set; }
             public string? Label { get; private set; }
             public string? Append { get; private set; }
 
@@ -272,6 +277,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                             break;
                         case "--report":
                             o.Report = Value();
+                            break;
+                        case "--commit":
+                            o.Commit = Value();
                             break;
                         case "--label":
                             o.Label = Value();
