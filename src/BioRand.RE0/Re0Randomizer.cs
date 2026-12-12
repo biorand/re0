@@ -44,15 +44,8 @@ public sealed class Re0Randomizer
     /// </summary>
     public Map Map => _map ??= Map.LoadEmbedded();
 
-    /// <summary>
-    /// Whether the configuration offers the <see cref="ItemBoxMode.Box"/> item box. Its seeds carry a
-    /// model and textures built from Resident Evil HD Remaster's files, so only a generator run by the
-    /// player, on their own copy of that game, offers it: the cloud agent sets this to false.
-    /// </summary>
-    public bool OfferBox { get; init; } = true;
-
     public RandomizerConfigurationDefinition ConfigurationDefinition =>
-        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map, OfferBox);
+        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map);
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
@@ -89,7 +82,7 @@ public sealed class Re0Randomizer
         mod.DoorChanges.AddRange(generation.Doors);
         if (generation.DoorResult is { } doors)
             mod.AddFile(StartFileName, CreateStartFile(doors.Start));
-        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath, options.Re1hdGamePath);
+        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -139,27 +132,18 @@ public sealed class Re0Randomizer
     /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader. With
     /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
     /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
-    /// typewriter room (<see cref="ItemBoxRooms"/>). With RE1HD's files (<paramref name="re1hdGamePath"/>), in
-    /// either mode, RE1HD's box list over the inventory's box window (<see cref="ItemBoxList"/>,
-    /// biorand/re0#133); without them the box window is the game's own. Nothing with the item box set to None.
-    /// A <paramref name="re1hdGamePath"/> whose list files are missing or differ is a user error in either mode:
-    /// the path was given for them.
+    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, RE1HD's box list over the inventory's box
+    /// window (<see cref="ItemBoxList"/>, biorand/re0#133). The RE1HD files are embedded
+    /// (<see cref="ItemBoxData"/>, biorand/re0#158). Nothing with the item box set to None.
     /// </summary>
-    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath, string? re1hdGamePath = null)
+    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
     {
         if (!itemBox.Enabled)
             return;
         var seedIni = itemBox.ToSeedIni();
         if (itemBox.Mode == ItemBoxMode.Box)
         {
-            if (string.IsNullOrEmpty(re1hdGamePath))
-            {
-                throw new RandomizerUserException(
-                    "The Box item box isn't available here: it needs Resident Evil HD Remaster's files for the box model, " +
-                    $"which this generator doesn't have (set {Re0RandomizerOptions.Re1hdGameDirVariable} to its install folder). " +
-                    "Choose the Typewriter or None item box instead.");
-            }
-            mod.AddFile(ModBuilder.GetModPath(ItemBoxModel.ArcPath), ItemBoxModel.BuildArc(gamePath, re1hdGamePath));
+            mod.AddFile(ItemBoxData.BoxArcPath, ItemBoxData.GetBoxArc());
             mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
         }
         else
@@ -167,11 +151,8 @@ public sealed class Re0Randomizer
             foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
                 mod.AddFile(ModBuilder.GetModPath(path), data);
         }
-        if (!string.IsNullOrEmpty(re1hdGamePath))
-        {
-            foreach (var (path, data) in ItemBoxList.BuildFiles(re1hdGamePath))
-                mod.AddFile(ModBuilder.GetModPath(path), data);
-        }
+        foreach (var (path, data) in ItemBoxData.GetListFiles())
+            mod.AddFile(path, data);
         mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(seedIni));
     }
 
