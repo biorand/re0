@@ -53,6 +53,7 @@ loader_test(itembox_test)
 loader_test(coop_net_test)
 loader_test(coop_sync_test)
 loader_test(coop_game_test)
+loader_test(coop_link_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 if(NOT WIN32)
@@ -82,6 +83,7 @@ add_library(dinput8 SHARED
     src/coop/instance.cpp
     src/coop/config.cpp
     src/coop/transport.cpp
+    src/coop/steam_link.cpp
     src/coop/coop.cpp
     dinput8.def
 )
@@ -101,6 +103,16 @@ endif()
 loader_test(guard_test src/guard.cpp)
 
 # The co-op UDP transport: a host and a guest in one process on 127.0.0.1.
-loader_test(coop_transport_test src/coop/transport.cpp src/log.cpp)
+loader_test(coop_transport_test src/coop/transport.cpp src/coop/steam_link.cpp src/log.cpp)
 target_compile_definitions(coop_transport_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(coop_transport_test PRIVATE ws2_32)
+
+# Steam probe (not a test: it needs the Steam client and the game's steam_api.dll; see the file).
+add_executable(coop_steam_probe tools/coop_steam_probe.cpp)
+target_include_directories(coop_steam_probe PRIVATE src)
+target_compile_definitions(coop_steam_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(coop_steam_probe PRIVATE ${warnings} ${mingw_codegen})
+target_link_libraries(coop_steam_probe PRIVATE ws2_32 iphlpapi)
+if(MINGW)
+    target_link_options(coop_steam_probe PRIVATE -static -municode)
+endif()

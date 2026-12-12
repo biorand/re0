@@ -716,6 +716,23 @@ void TestConfig()
     CHECK(bad.port == kDefaultPort);
     CHECK(bad.localPort == 0);
     CHECK(warnings.size() == 4);
+
+    // Steam transport keys.
+    auto udp = ParseCoopIni("[coop]\nrole=guest\n");
+    CHECK(!udp.steam && udp.peerSteamId == 0 && udp.steamApi == "auto" && udp.steamChannel == 0);
+    warnings.clear();
+    auto steam = ParseCoopIni("[coop]\nrole=guest\ntransport=Steam\npeer_steamid=76561190000000002 ; host\n"
+                              "steam_api=P2P\nsteam_channel=3\n",
+                              &warnings);
+    CHECK(steam.steam);
+    CHECK(steam.peerSteamId == 76561190000000002ull);
+    CHECK(steam.steamApi == "p2p");
+    CHECK(steam.steamChannel == 3);
+    CHECK(warnings.empty());
+    warnings.clear();
+    auto badSteam = ParseCoopIni("[coop]\ntransport=tcp\npeer_steamid=ted\nsteam_api=sockets\nsteam_channel=-1\n", &warnings);
+    CHECK(!badSteam.steam && badSteam.peerSteamId == 0 && badSteam.steamApi == "auto" && badSteam.steamChannel == 0);
+    CHECK(warnings.size() == 4);
 }
 
 int main()

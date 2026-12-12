@@ -1,17 +1,17 @@
 #pragma once
 
-// Co-op transport: UDP to a direct IP:port (LAN, localhost, or a forwarded port), with the
-// reliable and unreliable channels of reliable.h. A background thread owns the socket; the game
-// thread only touches queues, so Send/Receive never block on the network.
-//
-// The host listens; the guest sends Hello every 250 ms until the host answers. The host refuses a
-// guest with another protocol version, exe build, loader version or mods hash (both sides log
-// why), or when it already has a guest. After a timeout or disconnect the state shows it for two
-// seconds, then the host listens again and the guest tries to reconnect (a new connection:
-// ConnectionCount goes up, so the game knows to resync).
+// Co-op transport: the connection of endpoint.h over a datagram link, on a background thread that
+// owns the link; the game thread only touches queues, so Send/Receive never block on the network.
+// Two links:
+//  * UDP (the default) to a direct IP:port (LAN, localhost, or a forwarded port).
+//  * Steam (steam_link.cpp): datagrams to a SteamID through the Steam client's relays, over
+//    ISteamNetworkingMessages002 (reached through the game's old steam_api.dll) or, failing that,
+//    the old ISteamNetworking005 P2P API. Uses the game's own Steam initialisation.
 //
 // Transport is a class so a test can run a host and a guest in one process; the game uses the
 // single instance behind the free functions at the bottom.
+
+#include "endpoint.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,9 +21,23 @@
 
 namespace biorand::coop::net
 {
+    enum class LinkKind
+    {
+        Udp,
+        Steam,
+    };
+
+    enum class SteamApi
+    {
+        Auto,     // ISteamNetworkingMessages002 if the Steam client serves it, else ISteamNetworking005
+        Messages, // ISteamNetworkingMessages002 only
+        P2P,      // ISteamNetworking005 only
+    };
+
     struct Config
     {
         bool host = true;
+        LinkKind link = LinkKind::Udp;
         char peerHost[64] = "127.0.0.1"; // guest: the host's address or name
         uint16_t port = 27350;           // host: listen port; guest: the host's port
         uint16_t localPort = 0;          // guest: local port (0 = any)
@@ -35,22 +49,15 @@ namespace biorand::coop::net
         char exeBuild[64] = "";
         char loaderVersion[16] = "";
         uint32_t timeoutMs = 10000;
+        // Steam link: the other player's SteamID64. Required for the guest (the host to connect to);
+        // optional for the host (then only that account may connect; without it the host accepts
+        // whoever sends a session request, which needs the SteamNetworkingMessages callback).
+        uint64_t peerSteamId = 0;
+        SteamApi steamApi = SteamApi::Auto;
+        int steamChannel = 0; // Messages: local and remote channel; P2P: channel (the game sends none)
         // Prefix for log lines, e.g. "coop" -> "coop: net: ...". Tests use "host" / "guest".
         char logTag[16] = "coop";
     };
-
-    enum class State
-    {
-        Off,
-        Listening,
-        Connecting,
-        Connected,
-        Rejected,
-        TimedOut,
-        Disconnected,
-    };
-
-    const char* StateName(State s);
 
     class Transport
     {
@@ -60,7 +67,8 @@ namespace biorand::coop::net
         Transport(const Transport&) = delete;
         Transport& operator=(const Transport&) = delete;
 
-        // Opens the socket and starts the network thread. False if the port can't be bound.
+        // Opens the link and starts the network thread. False if the UDP port can't be bound (the
+        // Steam link starts even before Steam is up: it waits for the game's SteamAPI_Init).
         bool Start(const Config& config);
         // Tells the peer we are leaving and stops the thread. Safe to call when not started.
         void Stop();
@@ -82,7 +90,7 @@ namespace biorand::coop::net
         // The other player's name, and why the host refused us (guest, State::Rejected).
         std::string PeerName() const;
         std::string RejectText() const;
-        // The local UDP port actually bound (useful with port 0).
+        // The local UDP port actually bound (useful with port 0); 0 for Steam.
         uint16_t BoundPort() const;
 
         struct Impl;

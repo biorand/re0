@@ -10,6 +10,11 @@
 //   bind=127.0.0.1       local address to bind; 127.0.0.1 (default for now) = this PC only, no
 //                        firewall prompt; 0.0.0.0 for LAN / internet play
 //   name=Ted             player name shown to the other player
+//   transport=udp        udp (default) | steam: packets through the Steam client (relayed)
+//   peer_steamid=7656... steam: the other player's SteamID64 (guest: the host's, required;
+//                        host: optional, then only that account may connect)
+//   steam_api=auto       steam: auto | messages (ISteamNetworkingMessages002) | p2p (ISteamNetworking005)
+//   steam_channel=0      steam: channel number (both players must use the same)
 //
 // With role= set, a co-op session needs nothing else: the host plays Rebecca and the guest Billy,
 // zapping is off, the partner is the other player's network puppet, hits on it are dropped and the
@@ -85,6 +90,10 @@ namespace biorand::coop
         uint16_t localPort = 0;
         std::string bindAddress = "127.0.0.1";
         std::string name = "Player";
+        bool steam = false;            // transport=steam
+        uint64_t peerSteamId = 0;      // peer_steamid
+        std::string steamApi = "auto"; // steam_api: auto | messages | p2p
+        int steamChannel = 0;          // steam_channel
         // role= is set: a network session (the network starts, and the session defaults apply).
         bool session = false;
         GameOptions game;
@@ -202,6 +211,31 @@ namespace biorand::coop
         if (auto name = cfg.Find("name"); name && !name->empty())
             cfg.name = name->substr(0, 31);
 
+        std::string transport = CoopConfig::Lower(cfg.GetString("transport", "udp"));
+        if (transport == "steam")
+            cfg.steam = true;
+        else if (transport != "udp" && !transport.empty())
+            warn("transport=" + transport + " is not udp or steam; using udp");
+        if (auto id = cfg.Find("peer_steamid"); id && !id->empty())
+        {
+            char* end = nullptr;
+            unsigned long long n = std::strtoull(id->c_str(), &end, 10);
+            if (end != nullptr && *end == '\0' && n != 0)
+                cfg.peerSteamId = n;
+            else
+                warn("peer_steamid=" + *id + " is not a SteamID64 (a 17-digit number)");
+        }
+        std::string api = CoopConfig::Lower(cfg.GetString("steam_api", "auto"));
+        if (api == "auto" || api == "messages" || api == "p2p")
+            cfg.steamApi = api;
+        else
+            warn("steam_api=" + api + " is not auto, messages or p2p; using auto");
+        int channel = cfg.GetInt("steam_channel", 0);
+        if (channel < 0)
+            warn("steam_channel=" + cfg.GetString("steam_channel") + " is negative; using 0");
+        else
+            cfg.steamChannel = channel;
+
         // Game options: the session defaults first, then every key in file order.
         GameOptions& g = cfg.game;
         cfg.session = !cfg.GetString("role", "").empty();
@@ -229,7 +263,8 @@ namespace biorand::coop
         for (const auto& [key, raw] : cfg.values)
         {
             std::string v = CoopConfig::Lower(raw);
-            if (key == "role" || key == "peer" || key == "port" || key == "local_port" || key == "bind" || key == "name")
+            if (key == "role" || key == "peer" || key == "port" || key == "local_port" || key == "bind" || key == "name" ||
+                key == "transport" || key == "peer_steamid" || key == "steam_api" || key == "steam_channel")
                 continue;
             if (key == "character")
             {
