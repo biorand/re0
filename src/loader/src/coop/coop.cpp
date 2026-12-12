@@ -19,7 +19,10 @@
 //                             same frame; index: the puppet keeps its own bank and plays the local
 //                             motion index; off (default): motion untouched.
 //   state_log=<n>             logs the local player's state every n frames (0 = off).
-//   inventory_pause=0         the inventory (cRoomPhaseSubScreen) does not turn on pause modes 7 and 8.
+//   inventory_pause=0         the inventory (cRoomPhaseSubScreen) runs with pause modes 7 and 8 off.
+//                             cRoomPhaseMain turns 7 and 8 on itself before it requests the sub-screen
+//                             (0x6090D6 ...) and the sub-screen's leave turns them off, so the two
+//                             calls in the sub-screen's enter are turned into "off" calls.
 //   background=1              keeps the game running while its window is not focused (sApp +0x20, the
 //                             flag the main loop checks at 0x755D94), for two instances on one PC.
 //   character_on_load=0       do not rewrite the game's own swapPlayer(1|2) calls while a room or save
@@ -77,9 +80,12 @@ namespace
     constexpr uintptr_t kCameraFollow = 0x53F7A0;    // __thiscall(cam*, cScene*, float* pos), ret 8
     constexpr uintptr_t kUnitGetScene = 0x526490;    // __thiscall(uCharaBase*) -> cScene*
 
-    // Inventory pause modes: sGameUnit::setPauseMode(mode, on) calls in cRoomPhaseSubScreen enter/leave.
+    // Inventory pause modes: sGameUnit::setPauseMode(mode, on) calls in cRoomPhaseSubScreen enter (on);
+    // its leave (0x60C5B4, 0x60C5C3) turns them off and stays as it is.
     constexpr uintptr_t kSetPauseMode = 0x652CE0;    // __thiscall(sGameUnit*, int mode, int on), ret 8
-    constexpr uintptr_t kSubScreenPauseSites[] = {0x60BF30, 0x60BF3F, 0x60C5B4, 0x60C5C3};
+    constexpr uintptr_t kSubScreenPauseSites[] = {0x60BF30, 0x60BF3F};
+    constexpr uintptr_t kGameUnit = 0xE2D434;        // sGameUnit*
+    constexpr size_t kGameUnitPauseModes = 0x33D8D0; // u32 mask of enabled pause modes
 
     // Units
     constexpr size_t kUnitPos = 0x40;                // float[3]
@@ -340,10 +346,10 @@ namespace
 
     void __fastcall Hook_SubScreenPause(void* gameUnit, void* /*edx*/, int mode, int on)
     {
-        if (s_cfg.inventoryNoPause && (mode == 7 || mode == 8))
+        if (s_cfg.inventoryNoPause && (mode == 7 || mode == 8) && on != 0)
         {
-            biorand::Log("coop: inventory pause mode %d %s skipped", mode, on ? "on" : "off");
-            return;
+            biorand::Log("coop: inventory enter: pause mode %d turned off instead of on", mode);
+            on = 0;
         }
         reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(gameUnit, mode, on);
     }
@@ -527,9 +533,11 @@ namespace
             return;
         char room[16];
         biorand::FormatRoomCode(RoomOf(ctrl), room);
-        biorand::Log("coop: state f=%u %s %s pos=(%.1f,%.1f,%.1f) yaw=%.1f motion=0x%04X m+4=%.3f hp=%d team=%u"
+        auto gameUnit = *reinterpret_cast<uint8_t**>(kGameUnit);
+        biorand::Log("coop: state f=%u pause=0x%04X %s %s pos=(%.1f,%.1f,%.1f) yaw=%.1f motion=0x%04X m+4=%.3f hp=%d team=%u"
                      " partner=%s pos=(%.1f,%.1f,%.1f) motion=0x%04X",
-                     s_frame, CharacterOf(ctrl) == 2 ? "billy" : "rebecca", room, ReadAt<float>(ctrl, kUnitPos),
+                     s_frame, gameUnit != nullptr ? ReadAt<uint32_t>(gameUnit, kGameUnitPauseModes) : 0xFFFFu,
+                     CharacterOf(ctrl) == 2 ? "billy" : "rebecca", room, ReadAt<float>(ctrl, kUnitPos),
                      ReadAt<float>(ctrl, kUnitPos + 4), ReadAt<float>(ctrl, kUnitPos + 8), YawOf(ctrl) * 57.29578f,
                      ReadAt<uint16_t>(ctrl, kUnitMotion), ReadAt<float>(ctrl, kUnitMotionFrame),
                      ReadAt<int32_t>(ctrl, kUnitHealth), ReadAt<uint8_t>(players, kPlayerTeamMode),
@@ -636,7 +644,7 @@ namespace biorand::coop
             int n = 0;
             for (auto site : kSubScreenPauseSites)
                 n += PatchCallTo(site, kSetPauseMode, reinterpret_cast<void*>(&Hook_SubScreenPause)) ? 1 : 0;
-            Log("coop: inventory pause call sites hooked: %d/4", n);
+            Log("coop: inventory pause call sites hooked: %d/2", n);
         }
     }
 
