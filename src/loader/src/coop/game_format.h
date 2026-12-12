@@ -24,6 +24,8 @@ namespace biorand::coop::game
     inline constexpr uint16_t kStateDamage = 0x0004;   // think state 2 (hit reaction, grab)
     inline constexpr uint16_t kStateDying = 0x0008;    // think state 3, or HP <= 0
     inline constexpr uint16_t kStatePoisoned = 0x0010; // status bit 0x1
+    inline constexpr uint16_t kStateSpectating = 0x0020; // M6: the sender's character is out of play (it
+                                                          // watches ours); don't drive the puppet from it
 
     // The sender's own character, sent unreliably about 30 times a second.
     //
