@@ -908,10 +908,9 @@ namespace
 
             case DebugActionKind::LoadSlot:
             {
-                EnterCriticalSection(&s_lock);
-                bool loadInProgress = s_pendingLoadTransition;
-                LeaveCriticalSection(&s_lock);
-                if (DebugActionRefusal(a, IdentifyGameArea(SafeReadPtr<const void*>(kArea)), loadInProgress) != nullptr)
+                // DrainQueuedActions marks this load as in progress when it dequeues the action, and the pipe
+                // thread has already refused a second LoadSlot, so only the area is checked here.
+                if (DebugActionRefusal(a, IdentifyGameArea(SafeReadPtr<const void*>(kArea)), false) != nullptr)
                     return false;
                 auto saveMgr = SafeReadPtr<uint8_t*>(kSaveManager);
                 if (saveMgr == nullptr)
@@ -1198,6 +1197,10 @@ namespace
             }
             item = s_actionQueue[static_cast<size_t>(found)];
             s_actionQueue.erase(s_actionQueue.begin() + found);
+            // Mark the load in progress under the same lock, so the pipe thread always sees it as queued or pending.
+            const bool isLoad = static_cast<DebugActionKind>(item.action.kind) == DebugActionKind::LoadSlot;
+            if (isLoad)
+                s_pendingLoadTransition = true;
             if (static_cast<DebugActionKind>(item.action.kind) == DebugActionKind::SetSpeedMultiplier &&
                 biorand::BotSpeedEnabled())
             {
@@ -1207,12 +1210,18 @@ namespace
 
             bool pendingLoad = false;
             bool ok = ExecuteActionGuarded(item.action, inRoomPlayable, &pendingLoad);
-            if (pendingLoad)
+            if (isLoad)
             {
                 EnterCriticalSection(&s_lock);
-                s_pendingLoadTransition = true;
-                s_loadRequestedMs = GetTickCount64();
-                s_loadSlot = item.action.i0;
+                if (ok && pendingLoad)
+                {
+                    s_loadRequestedMs = GetTickCount64();
+                    s_loadSlot = item.action.i0;
+                }
+                else
+                {
+                    s_pendingLoadTransition = false;
+                }
                 LeaveCriticalSection(&s_lock);
             }
             biorand::Log("bot: action #%u kind=%u %s", item.actionId, item.action.kind, ok ? "ok" : "rejected");
@@ -1811,7 +1820,10 @@ namespace biorand
         {
             bool stillPending = false;
             if (GetTickCount64() - loadMs > 15000)
+            {
+                biorand::Log("bot: load of slot %d timed out after 15 s", loadSlot);
                 stillPending = false;
+            }
             else
                 TryCompletePendingLoadGuarded(loadSlot, &stillPending);
             if (!stillPending)
