@@ -805,9 +805,26 @@ namespace
         // into the room (tr0f T4 brings Billy in for the first time), so it runs whenever there is a
         // partner unit; the puppet is placed from the network again on the next frame.
         bool runSubMove = def.op == story::SplitOp::SubMove && PartnerUnit() != nullptr;
-        Log("coop: story: %s in %s T%d: %s%s%s%s%s", def.name, code, trig == story::kNoTrigger ? -1 : trig, a < 9 ? kAction[a] : "?",
-            o.runOriginal || runSubMove ? ", op runs" : ", op skipped", o.endScript ? ", script ends here" : "", o.pulled ? ", pulled the other player" : "",
-            o.rolesChanged ? ", roles changed" : "");
+        // A trigger whose condition stays true runs its first ops every frame (tr00 T3's SubAreaCheck
+        // after the brake split): the same line is logged once per 10 s.
+        static struct
+        {
+            uint16_t room;
+            uint8_t trig;
+            uint8_t op;
+            unsigned action;
+            uint32_t ms;
+        } s_lastSplitLog{sync::kNoRoom, 0, 0, 0, 0};
+        uint32_t nowMs = NowMs();
+        bool repeat = s_lastSplitLog.room == room && s_lastSplitLog.trig == trig && s_lastSplitLog.op == static_cast<uint8_t>(i) &&
+                      s_lastSplitLog.action == a && nowMs - s_lastSplitLog.ms < 10000 && !o.rolesChanged && !o.pulled;
+        if (!repeat)
+        {
+            s_lastSplitLog = {room, trig, static_cast<uint8_t>(i), a, nowMs};
+            Log("coop: story: %s in %s T%d: %s%s%s%s%s", def.name, code, trig == story::kNoTrigger ? -1 : trig, a < 9 ? kAction[a] : "?",
+                o.runOriginal || runSubMove ? ", op runs" : ", op skipped", o.endScript ? ", script ends here" : "", o.pulled ? ", pulled the other player" : "",
+                o.rolesChanged ? ", roles changed" : "");
+        }
         if (o.rolesChanged)
             OnRolesChanged(def.name);
         if (o.result >= 0)
