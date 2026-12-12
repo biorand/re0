@@ -1,0 +1,1235 @@
+// Co-op story sync (story_format.h, story_sync.h): wire formats, the trigger authority, the event
+// barrier (two simulated peers over an ordered link with latency), the split table and roles, and
+// the game over policy.
+
+#include "coop/combat_format.h"
+#include "coop/story_format.h"
+#include "coop/story_sync.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <limits>
+#include <set>
+#include <vector>
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool cond, const char* expr, int line)
+    {
+        if (!cond)
+        {
+            std::fprintf(stderr, "FAIL (line %d): %s\n", line, expr);
+            ++g_failures;
+        }
+    }
+}
+
+#define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
+
+using namespace biorand::coop;
+using namespace biorand::coop::story;
+using sync::Outbox;
+using sync::Player;
+
+namespace
+{
+    // ---- Wire formats -----------------------------------------------------------------------------
+
+    template <class T>
+    bool RoundTrip(const T& m, T& back, size_t expectSize)
+    {
+        std::vector<uint8_t> bytes = Encode(m);
+        if (bytes.size() != expectSize || bytes.size() != EncodedSize(m))
+            return false;
+        if (!Decode(bytes, back))
+            return false;
+        // Truncated and padded payloads are refused.
+        T tmp;
+        for (size_t n = 0; n < bytes.size(); n++)
+            if (Decode(bytes.data(), n, tmp))
+                return false;
+        std::vector<uint8_t> padded = bytes;
+        padded.push_back(0);
+        return !Decode(padded, tmp);
+    }
+
+    template <class T>
+    bool Rejects(const T& m)
+    {
+        T back;
+        return !Decode(Encode(m), back);
+    }
+
+    void TestFormats()
+    {
+        CHECK(IsStoryMessage(0x200) && IsStoryMessage(0x23F) && !IsStoryMessage(0x1FF) && !IsStoryMessage(0x240));
+        CHECK(!sync::IsSyncMessage(0x200));
+
+        TriggerFired t;
+        t.seq = 7;
+        t.room = 102;
+        t.index = 2;
+        t.type = 31;
+        t.who = Player::Guest;
+        t.cls = TriggerClass::Action;
+        t.subject = 0x20000;
+        TriggerFired tb;
+        CHECK(RoundTrip(t, tb, 16));
+        CHECK(tb.seq == 7 && tb.room == 102 && tb.index == 2 && tb.type == 31 && tb.who == Player::Guest && tb.cls == TriggerClass::Action &&
+              tb.subject == 0x20000);
+        {
+            TriggerFired b = t;
+            b.seq = 0;
+            CHECK(Rejects(b));
+            b = t;
+            b.room = 175;
+            CHECK(Rejects(b));
+            b = t;
+            b.room = kNoRoom;
+            CHECK(Rejects(b));
+            b = t;
+            b.type = 45;
+            CHECK(Rejects(b));
+            b = t;
+            b.cls = TriggerClass::Local; // never sent
+            CHECK(Rejects(b));
+            b = t;
+            b.who = static_cast<Player>(2);
+            CHECK(Rejects(b));
+        }
+
+        EventStart e;
+        e.serial = 3;
+        e.proposal = 9;
+        e.kind = EventKind::Movie;
+        e.proposer = Player::Guest;
+        e.room = 156;
+        e.id = 31;
+        e.scriptPos = 0x1234;
+        e.triggerRoom = 156;
+        e.triggerIndex = 4;
+        e.pos[0] = 1.5f;
+        e.pos[1] = -2;
+        e.pos[2] = 3;
+        e.yaw = 0.25f;
+        EventStart eb;
+        CHECK(RoundTrip(e, eb, 40));
+        CHECK(eb.serial == 3 && eb.proposal == 9 && eb.kind == EventKind::Movie && eb.proposer == Player::Guest && eb.room == 156 && eb.id == 31 &&
+              eb.scriptPos == 0x1234 && eb.triggerRoom == 156 && eb.triggerIndex == 4 && eb.pos[0] == 1.5f && eb.pos[1] == -2 && eb.yaw == 0.25f);
+        {
+            EventStart b = e;
+            b.proposal = 0;
+            CHECK(Rejects(b));
+            b = e;
+            b.kind = static_cast<EventKind>(5);
+            CHECK(Rejects(b));
+            b = e;
+            b.pos[1] = std::numeric_limits<float>::quiet_NaN();
+            CHECK(Rejects(b));
+            b = e;
+            b.yaw = std::numeric_limits<float>::infinity();
+            CHECK(Rejects(b));
+            b = e;
+            b.triggerRoom = 200;
+            CHECK(Rejects(b));
+            b = e;
+            b.serial = 0; // a guest proposal is fine
+            EventStart ok;
+            CHECK(Decode(Encode(b), ok) && ok.serial == 0);
+        }
+
+        EventReady r{5, Player::Guest, ReadyMode::Direct, 15};
+        EventReady rb;
+        CHECK(RoundTrip(r, rb, 8));
+        CHECK(rb.serial == 5 && rb.who == Player::Guest && rb.mode == ReadyMode::Direct && rb.room == 15);
+        CHECK(Rejects(EventReady{0, Player::Guest, ReadyMode::Script, 15}));
+        CHECK(Rejects(EventReady{5, Player::Guest, static_cast<ReadyMode>(3), 15}));
+
+        EventDone d{5, Player::Guest, true};
+        EventDone db;
+        CHECK(RoundTrip(d, db, 8));
+        CHECK(db.serial == 5 && db.skipped);
+        CHECK(Rejects(EventDone{0, Player::Guest, false}));
+
+        SkipVote v{5, Player::Host, true};
+        SkipVote vb;
+        CHECK(RoundTrip(v, vb, 8));
+        CHECK(vb.serial == 5 && vb.who == Player::Host && vb.skip);
+        CHECK(Rejects(SkipVote{0, Player::Host, true}));
+
+        PullRequest p;
+        p.serial = 5;
+        p.room = 65;
+        p.entry = 2;
+        p.reason = PullReason::Split;
+        p.pos[2] = 4;
+        p.yaw = 1;
+        PullRequest pb;
+        CHECK(RoundTrip(p, pb, 24));
+        CHECK(pb.serial == 5 && pb.room == 65 && pb.entry == 2 && pb.reason == PullReason::Split && pb.pos[2] == 4 && pb.yaw == 1);
+        {
+            PullRequest b = p;
+            b.room = kNoRoom;
+            CHECK(Rejects(b));
+            b = p;
+            b.reason = static_cast<PullReason>(0);
+            CHECK(Rejects(b));
+            b = p;
+            b.pos[0] = std::numeric_limits<float>::quiet_NaN();
+            CHECK(Rejects(b));
+        }
+
+        EventRelease rel{5, ReleasePhase::Skip, true};
+        EventRelease relb;
+        CHECK(RoundTrip(rel, relb, 8));
+        CHECK(relb.serial == 5 && relb.phase == ReleasePhase::Skip && relb.timedOut);
+        CHECK(Rejects(EventRelease{5, static_cast<ReleasePhase>(5), false}));
+        CHECK(Rejects(EventRelease{0, ReleasePhase::Start, false}));
+
+        SplitDirective s;
+        s.seq = 2;
+        s.split = SplitId::CableCar;
+        s.op = SplitOp::SubDelete;
+        s.room = 102;
+        s.trigger = 2;
+        s.action = CoopAction::SpectateBegin;
+        s.rebecca = Role::Play;
+        s.billy = Role::Spectate;
+        s.phase = DirectivePhase::Apply;
+        s.endsAt = SplitId::PlantReunion;
+        SplitDirective sb;
+        CHECK(RoundTrip(s, sb, 16));
+        CHECK(sb.seq == 2 && sb.split == SplitId::CableCar && sb.op == SplitOp::SubDelete && sb.room == 102 && sb.trigger == 2 &&
+              sb.action == CoopAction::SpectateBegin && sb.rebecca == Role::Play && sb.billy == Role::Spectate && sb.endsAt == SplitId::PlantReunion);
+        {
+            SplitDirective b = s;
+            b.split = static_cast<SplitId>(12);
+            CHECK(Rejects(b));
+            b = s;
+            b.op = static_cast<SplitOp>(15);
+            CHECK(Rejects(b));
+            b = s;
+            b.billy = static_cast<Role>(4);
+            CHECK(Rejects(b));
+            b = s;
+            b.action = static_cast<CoopAction>(9);
+            CHECK(Rejects(b));
+            b = s;
+            b.phase = static_cast<DirectivePhase>(0);
+            CHECK(Rejects(b));
+            b = s;
+            b.room = kNoRoom; // a State directive
+            SplitDirective ok;
+            CHECK(Decode(Encode(b), ok));
+        }
+    }
+
+    // ---- Simulated link ---------------------------------------------------------------------------
+
+    struct InFlight
+    {
+        uint32_t at;
+        sync::OutMessage msg;
+    };
+
+    // One PC: a StorySync plus what the glue would do.
+    struct Peer
+    {
+        explicit Peer(Player p, uint8_t character, BarrierConfig barrier = {}) : self(p), story(MakeConfig(p, character, barrier)) {}
+
+        static StoryConfig MakeConfig(Player p, uint8_t character, BarrierConfig barrier)
+        {
+            StoryConfig c;
+            c.self = p;
+            c.localCharacter = character;
+            c.barrier = barrier;
+            return c;
+        }
+
+        Player self;
+        StorySync story;
+        Outbox out;
+        StoryApply apply;
+        std::vector<InFlight> inbox;
+
+        // Glue-side state.
+        uint16_t room = kNoRoom;
+        uint16_t pendingWarp = kNoRoom;
+        uint32_t warpDoneAt = 0;
+        std::vector<TriggerFired> replays;
+        int replayRuns = 0;
+        std::vector<EventRelease> releases;
+        std::vector<EventStart> directs;
+        std::vector<PullRequest> pulls;
+        std::vector<SplitDirective> directives;
+        uint32_t lastStartRelease = 0;
+        uint32_t lastEndRelease = 0;
+    };
+
+    struct Link
+    {
+        Peer& host;
+        Peer& guest;
+        uint32_t latencyMs = 40;
+        uint32_t now = 1000;
+        uint32_t loadMs = 1500; // a warp takes this long
+        bool up = true;
+
+        void Connect()
+        {
+            host.story.SetConnected(true, host.out, host.apply);
+            guest.story.SetConnected(true, guest.out, guest.apply);
+            Flush();
+        }
+
+        void SetRoom(Peer& p, uint16_t room)
+        {
+            p.room = room;
+            host.story.SetRoom(p.self, room, now);
+            guest.story.SetRoom(p.self, room, now);
+        }
+
+        void Flush()
+        {
+            for (Peer* p : {&host, &guest})
+            {
+                Peer& to = p == &host ? guest : host;
+                for (sync::OutMessage& m : p->out)
+                    if (up)
+                        to.inbox.push_back({now + latencyMs, std::move(m)});
+                p->out.clear();
+            }
+        }
+
+        void Collect(Peer& p)
+        {
+            for (const TriggerFired& t : p.apply.replays)
+            {
+                p.replays.push_back(t);
+                // The glue calls 0x57F800 through the hook: it runs once and sends nothing.
+                size_t before = p.out.size();
+                if (p.story.Triggers().OnLocalTrigger(t.room, t.index, t.type, t.subject, now, p.out) == TriggerDecision::RunLocal && p.out.size() == before)
+                    p.replayRuns++;
+            }
+            for (const EventRelease& r : p.apply.releases)
+            {
+                p.releases.push_back(r);
+                if (r.phase == ReleasePhase::Start)
+                    p.lastStartRelease = now;
+                if (r.phase == ReleasePhase::End)
+                    p.lastEndRelease = now;
+            }
+            for (const EventStart& e : p.apply.playDirect)
+                p.directs.push_back(e);
+            for (const PullRequest& r : p.apply.pulls)
+            {
+                p.pulls.push_back(r);
+                p.pendingWarp = r.room;
+                p.warpDoneAt = now + loadMs;
+            }
+            for (const SplitDirective& d : p.apply.directives)
+                p.directives.push_back(d);
+            p.apply.Clear();
+        }
+
+        // One frame on both PCs.
+        void Step(uint32_t dt = 16)
+        {
+            now += dt;
+            for (Peer* p : {&host, &guest})
+            {
+                if (p->pendingWarp != kNoRoom && now >= p->warpDoneAt)
+                {
+                    uint16_t r = p->pendingWarp;
+                    p->pendingWarp = kNoRoom;
+                    SetRoom(*p, r);
+                }
+                std::vector<InFlight> later;
+                for (InFlight& f : p->inbox)
+                {
+                    if (f.at <= now)
+                        p->story.OnMessage(f.msg.type, f.msg.payload.data(), f.msg.payload.size(), now, p->out, p->apply);
+                    else
+                        later.push_back(std::move(f));
+                }
+                p->inbox.swap(later);
+                p->story.Update(now, p->out, p->apply);
+                Collect(*p);
+            }
+            Flush();
+        }
+
+        void Run(uint32_t ms)
+        {
+            uint32_t end = now + ms;
+            while (now < end)
+                Step();
+        }
+
+        void Disconnect()
+        {
+            up = false;
+            host.inbox.clear();
+            guest.inbox.clear();
+            host.story.SetConnected(false, host.out, host.apply);
+            guest.story.SetConnected(false, guest.out, guest.apply);
+            Collect(host);
+            Collect(guest);
+        }
+    };
+
+    // ---- Trigger authority ------------------------------------------------------------------------
+
+    void TestClassify()
+    {
+        for (int t : {1, 2, 8, 30, 31})
+            CHECK(ClassifyTrigger(static_cast<uint8_t>(t), 0) == TriggerClass::Action);
+        for (int t : {12, 18, 35, 36})
+            CHECK(ClassifyTrigger(static_cast<uint8_t>(t), 0) == TriggerClass::Local);
+        CHECK(ClassifyTrigger(6, 0) == TriggerClass::PlayerAuto);
+        CHECK(ClassifyTrigger(4, kSubjectControlled) == TriggerClass::PlayerAuto);
+        CHECK(ClassifyTrigger(5, kSubjectControlled | 3) == TriggerClass::PlayerAuto);
+        CHECK(ClassifyTrigger(4, kSubjectPartner) == TriggerClass::RoomAuto);
+        CHECK(ClassifyTrigger(4, kSubjectAnyChara) == TriggerClass::RoomAuto);
+        for (int t : {10, 11, 14, 15, 17, 25, 26, 27, 34, 37, 40, 44})
+            CHECK(ClassifyTrigger(static_cast<uint8_t>(t), 0) == TriggerClass::RoomAuto);
+    }
+
+    // Fires a trigger on a peer the way the hook would, and replays what arrives.
+    struct TriggerRun
+    {
+        int runs = 0;
+    };
+
+    void TestTriggers()
+    {
+        Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        Link link{host, guest};
+
+        // Not connected: everything runs locally, nothing is sent.
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 1, 31, 0, link.now, host.out) == TriggerDecision::RunLocal);
+        CHECK(host.out.empty());
+
+        link.Connect();
+        link.SetRoom(host, 50);
+        link.SetRoom(guest, 50);
+
+        // Local types: both run their own, nothing sent.
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 0, 18, 0, link.now, host.out) == TriggerDecision::RunLocal);
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 0, 18, 0, link.now, guest.out) == TriggerDecision::RunLocal);
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 3, 35, 0, link.now, guest.out) == TriggerDecision::RunLocal);
+        CHECK(host.out.empty() && guest.out.empty());
+
+        // Action by the guest in the shared room: runs there, the host replays it once.
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 10, 1, 0, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
+        CHECK(guest.out.size() == 1);
+        link.Run(100);
+        CHECK(host.replays.size() == 1 && host.replays[0].room == 50 && host.replays[0].index == 10 && host.replays[0].who == Player::Guest);
+        CHECK(host.replayRuns == 1); // through the hook: ran once, sent nothing
+        // The host's own scanner seeing it again within the window: suppressed (it is the guest's run).
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 10, 1, 0, link.now, host.out) == TriggerDecision::Suppress);
+        link.Run(1100);
+        // After the window it is a new press.
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 10, 1, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        link.Run(100);
+        CHECK(guest.replays.size() == 1 && guest.replayRuns == 1);
+        link.Run(1100);
+
+        // Automatic in the shared room: the host (owner) runs and broadcasts, the guest suppresses
+        // its own and replays the host's.
+        host.replays.clear();
+        guest.replays.clear();
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 5, 11, 0, link.now, guest.out) == TriggerDecision::Suppress);
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 6, 4, kSubjectPartner, link.now, guest.out) == TriggerDecision::Suppress);
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 5, 11, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        link.Run(100);
+        CHECK(guest.replays.size() == 1 && guest.replays[0].index == 5 && guest.replays[0].cls == TriggerClass::RoomAuto);
+        CHECK(guest.replayRuns == 2);
+        // The guest's scanner still sees the condition: suppressed (the host owns the room).
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 5, 11, 0, link.now, guest.out) == TriggerDecision::Suppress);
+        // An armed replay the glue never runs through the hook expires after a frame.
+        {
+            TriggerConfig cfg;
+            cfg.self = Player::Guest;
+            TriggerAuthority ta(cfg);
+            ta.SetConnected(true);
+            ta.SetRoom(Player::Guest, 50);
+            TriggerFired f;
+            f.seq = 1;
+            f.room = 50;
+            f.index = 1;
+            f.type = 1;
+            f.cls = TriggerClass::Action;
+            CHECK(ta.OnRemoteTrigger(f, 0) == RemoteTriggerResult::Replay);
+            ta.Update(16);
+            ta.Update(32);
+            Outbox o;
+            CHECK(ta.OnLocalTrigger(50, 2, 1, 0, 2000, o) == TriggerDecision::RunAndBroadcast);
+            CHECK(ta.OnLocalTrigger(50, 1, 1, 0, 2000, o) == TriggerDecision::RunAndBroadcast); // not taken as the replay
+        }
+        link.Run(1100);
+
+        // The guest alone in its room owns it: its automatic triggers run there; the host, elsewhere,
+        // doesn't replay (state sync carries the effects).
+        link.SetRoom(guest, 60);
+        host.replays.clear();
+        guest.replays.clear();
+        CHECK(guest.story.Triggers().OnLocalTrigger(60, 2, 25, 0, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 2, 25, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        link.Run(100);
+        CHECK(host.replays.empty());
+        CHECK(guest.replays.empty()); // room 50 isn't the guest's
+        CHECK(host.story.Triggers().Stats().ignored >= 1 && guest.story.Triggers().Stats().ignored >= 1);
+        link.Run(1100);
+
+        // Both PCs fire the same PlayerAuto trigger in the same frame (each player walked into the
+        // zone): each runs it once, neither replays the other's.
+        link.SetRoom(guest, 50);
+        host.replays.clear();
+        guest.replays.clear();
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 7, 4, kSubjectControlled, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 7, 4, kSubjectControlled, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
+        link.Run(100);
+        CHECK(host.replays.empty() && guest.replays.empty());
+        link.Run(1100);
+
+        // Ownership race: both believe they own a room (stale rooms) and fire the same automatic
+        // trigger: one run each, no replays.
+        CHECK(host.story.Triggers().OnLocalTrigger(50, 8, 14, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        TriggerFired fake;
+        fake.seq = 1000;
+        fake.room = 50;
+        fake.index = 8;
+        fake.type = 14;
+        fake.who = Player::Guest;
+        CHECK(host.story.Triggers().OnRemoteTrigger(fake, link.now) == RemoteTriggerResult::AlreadyRan);
+        // A repeated seq is a duplicate.
+        CHECK(host.story.Triggers().OnRemoteTrigger(fake, link.now) == RemoteTriggerResult::Duplicate);
+        link.Run(1100);
+
+        // Overrides: a per-trigger class wins over the type table.
+        {
+            TriggerConfig cfg;
+            cfg.self = Player::Guest;
+            cfg.overrides.push_back({50, 9, TriggerClass::Local});
+            TriggerAuthority ta(cfg);
+            ta.SetConnected(true);
+            ta.SetRoom(Player::Host, 50);
+            ta.SetRoom(Player::Guest, 50);
+            Outbox o;
+            CHECK(ta.OnLocalTrigger(50, 9, 11, 0, 0, o) == TriggerDecision::RunLocal);
+            CHECK(ta.OnLocalTrigger(50, 8, 11, 0, 0, o) == TriggerDecision::Suppress);
+            CHECK(o.empty());
+        }
+
+        // Disconnect: no more suppression, sequences restart.
+        link.Disconnect();
+        CHECK(guest.story.Triggers().OnLocalTrigger(50, 5, 11, 0, link.now, guest.out) == TriggerDecision::RunLocal);
+        TriggerFired again = fake;
+        again.seq = 1;
+        CHECK(host.story.Triggers().OnRemoteTrigger(again, link.now) == RemoteTriggerResult::Disconnected);
+    }
+
+    // ---- Event barrier ----------------------------------------------------------------------------
+
+    LocalOp Demo(uint16_t room, uint32_t id, uint32_t pos = 0x40, uint8_t trigger = 4)
+    {
+        LocalOp op;
+        op.kind = EventKind::Demo;
+        op.id = id;
+        op.room = room;
+        op.scriptPos = pos;
+        op.triggerRoom = room;
+        op.triggerIndex = trigger;
+        op.pos[0] = 10;
+        op.yaw = 1;
+        return op;
+    }
+
+    // A script held at an event op, as the glue drives it: calls OnLocalOp every frame while step 0,
+    // then plays for `playMs`, then calls OnLocalEnd until free.
+    struct ScriptSim
+    {
+        Peer* peer = nullptr;
+        LocalOp op;
+        bool active = false;
+        bool playing = false;
+        bool waitingEnd = false;
+        bool done = false;
+        bool skippedOp = false;
+        uint32_t playMs = 3000;
+        uint32_t playUntil = 0;
+        uint32_t ranAt = 0;
+        uint32_t holdFrames = 0;
+
+        void Start(Peer& p, const LocalOp& o)
+        {
+            peer = &p;
+            op = o;
+            active = true;
+        }
+
+        void Frame(uint32_t now)
+        {
+            if (!active || done)
+                return;
+            if (!playing && !waitingEnd)
+            {
+                OpDecision d = peer->story.Barrier().OnLocalOp(op, now, peer->out);
+                if (d == OpDecision::Hold)
+                {
+                    holdFrames++;
+                    return;
+                }
+                if (d == OpDecision::SkipOp)
+                {
+                    skippedOp = true;
+                    done = true;
+                    return;
+                }
+                playing = true;
+                ranAt = now;
+                playUntil = now + playMs;
+                return;
+            }
+            if (playing)
+            {
+                bool skip = std::any_of(peer->releases.begin(), peer->releases.end(), [](const EventRelease& r) { return r.phase == ReleasePhase::Skip; });
+                if (now < playUntil && !skip)
+                    return;
+                playing = false;
+                waitingEnd = true;
+            }
+            if (waitingEnd && !peer->story.Barrier().OnLocalEnd(now, peer->out))
+            {
+                waitingEnd = false;
+                done = true;
+            }
+        }
+    };
+
+    // The glue's direct playback (released, no local script at the op).
+    struct DirectSim
+    {
+        Peer* peer = nullptr;
+        size_t seen = 0;
+        bool playing = false;
+        bool waitingEnd = false;
+        uint32_t playUntil = 0;
+        uint32_t playMs = 3000;
+        int plays = 0;
+
+        void Frame(uint32_t now)
+        {
+            if (peer->directs.size() > seen)
+            {
+                seen = peer->directs.size();
+                playing = true;
+                plays++;
+                playUntil = now + playMs;
+            }
+            if (playing)
+            {
+                bool skip = std::any_of(peer->releases.begin(), peer->releases.end(), [](const EventRelease& r) { return r.phase == ReleasePhase::Skip; });
+                if (now < playUntil && !skip)
+                    return;
+                playing = false;
+                waitingEnd = true;
+            }
+            if (waitingEnd && !peer->story.Barrier().OnLocalEnd(now, peer->out))
+                waitingEnd = false;
+        }
+    };
+
+    struct Scene
+    {
+        Peer host{Player::Host, kRebecca, Cfg()};
+        Peer guest{Player::Guest, kBilly, Cfg()};
+        Link link{host, guest};
+        ScriptSim hs, gs;
+        DirectSim hd, gd;
+
+        static BarrierConfig Cfg()
+        {
+            BarrierConfig c;
+            c.startTimeoutMs = 10000;
+            c.endTimeoutMs = 8000;
+            c.skipTimeoutMs = 4000;
+            return c;
+        }
+
+        Scene()
+        {
+            hd.peer = &host;
+            gd.peer = &guest;
+            link.Connect();
+        }
+
+        void Run(uint32_t ms)
+        {
+            uint32_t end = link.now + ms;
+            while (link.now < end)
+            {
+                link.Step();
+                hs.Frame(link.now);
+                gs.Frame(link.now);
+                hd.Frame(link.now);
+                gd.Frame(link.now);
+                link.Flush();
+            }
+        }
+
+        bool Released(Peer& p, ReleasePhase phase) const
+        {
+            return std::any_of(p.releases.begin(), p.releases.end(), [&](const EventRelease& r) { return r.phase == phase; });
+        }
+    };
+
+    void TestBarrierBothInRoom()
+    {
+        Scene s;
+        s.link.SetRoom(s.host, 15);
+        s.link.SetRoom(s.guest, 15);
+        // The host's script reaches Demo_Start 26; the guest's replayed copy 200 ms later.
+        s.hs.Start(s.host, Demo(15, 26));
+        s.Run(50);
+        CHECK(s.host.story.Barrier().ShouldHold());
+        CHECK(s.hs.holdFrames > 0 && !s.hs.playing);
+        CHECK(s.guest.story.Barrier().Stage() == BarrierStage::WaitStart);
+        s.Run(150);
+        s.gs.Start(s.guest, Demo(15, 26));
+        s.Run(200);
+        // Both scripts ran the op, released by the same EventRelease.
+        CHECK(s.hs.playing && s.gs.playing);
+        CHECK(s.host.directs.empty() && s.guest.directs.empty());
+        CHECK(s.guest.lastStartRelease - s.host.lastStartRelease >= s.link.latencyMs);
+        CHECK(s.guest.lastStartRelease - s.host.lastStartRelease < s.link.latencyMs + 32); // one frame of rounding
+        // The host finishes first and waits for the guest.
+        s.gs.playMs = 0;
+        s.gs.playUntil += 500;
+        s.Run(3000);
+        CHECK(s.hs.waitingEnd && !s.hs.done);
+        CHECK(s.host.story.Barrier().ShouldHold());
+        s.Run(1000);
+        CHECK(s.hs.done && s.gs.done);
+        CHECK(!s.host.story.Barrier().ShouldHold() && !s.guest.story.Barrier().ShouldHold());
+        CHECK(s.Released(s.host, ReleasePhase::End) && s.Released(s.guest, ReleasePhase::End));
+        CHECK(s.host.story.Barrier().Stats().startTimeouts == 0 && s.host.story.Barrier().Stats().endTimeouts == 0);
+        CHECK(s.host.pulls.empty() && s.guest.pulls.empty());
+
+        // The same op reached again (a slow copy of the script): already shown -> SkipOp.
+        OpDecision again = s.guest.story.Barrier().OnLocalOp(Demo(15, 26), s.link.now, s.guest.out);
+        CHECK(again == OpDecision::SkipOp);
+        // EventExec is never held and sends nothing.
+        LocalOp exec = Demo(15, 3);
+        exec.kind = EventKind::EventExec;
+        CHECK(s.host.story.Barrier().OnLocalOp(exec, s.link.now, s.host.out) == OpDecision::Run);
+        CHECK(s.host.out.empty());
+    }
+
+    void TestBarrierCrossingProposals()
+    {
+        // Both scripts reach the same op in the same frame (the guest's proposal crosses the host's
+        // event): one event, both run the op.
+        Scene s;
+        s.link.SetRoom(s.host, 65);
+        s.link.SetRoom(s.guest, 65);
+        s.hs.Start(s.host, Demo(65, 51));
+        s.gs.Start(s.guest, Demo(65, 51));
+        s.Run(500);
+        CHECK(s.hs.playing && s.gs.playing);
+        CHECK(s.host.story.Barrier().Stats().events == 1 && s.guest.story.Barrier().Stats().events == 1);
+        CHECK(s.host.directs.empty() && s.guest.directs.empty());
+        s.Run(4000);
+        CHECK(s.hs.done && s.gs.done);
+    }
+
+    void TestBarrierPull()
+    {
+        // The guest is elsewhere: the host's demo pulls it in, waits for it to load, then the guest
+        // plays the demo directly (no script there).
+        Scene s;
+        s.link.SetRoom(s.host, 0);
+        s.link.SetRoom(s.guest, 10);
+        s.hs.Start(s.host, Demo(0, 7));
+        s.Run(200);
+        CHECK(s.guest.pulls.size() == 1 && s.guest.pulls[0].room == 0 && s.guest.pulls[0].reason == PullReason::Event && s.guest.pulls[0].pos[0] == 10);
+        CHECK(s.host.story.Barrier().ShouldHold() && !s.hs.playing);
+        s.Run(1500); // loading
+        CHECK(s.guest.room == 0);
+        CHECK(!s.hs.playing);
+        s.Run(800); // direct grace
+        CHECK(s.hs.playing);
+        CHECK(s.guest.directs.size() == 1 && s.guest.directs[0].id == 7);
+        CHECK(s.gd.plays == 1);
+        s.Run(4000);
+        CHECK(s.hs.done && !s.gd.playing && !s.gd.waitingEnd);
+        CHECK(!s.guest.story.Barrier().ShouldHold());
+        // The guest's own script reaching the same op later: already shown.
+        CHECK(s.guest.story.Barrier().OnLocalOp(Demo(0, 7), s.link.now, s.guest.out) == OpDecision::SkipOp);
+    }
+
+    void TestBarrierGuestProposal()
+    {
+        // The guest's script reaches a movie; the host is elsewhere and pulls itself in.
+        Scene s;
+        s.link.SetRoom(s.host, 50);
+        s.link.SetRoom(s.guest, 156);
+        LocalOp movie = Demo(156, 31);
+        movie.kind = EventKind::Movie;
+        s.gs.Start(s.guest, movie);
+        s.Run(200);
+        CHECK(s.host.pulls.size() == 1 && s.host.pulls[0].room == 156);
+        CHECK(s.guest.pulls.empty());
+        CHECK(s.guest.story.Barrier().ShouldHold() && !s.gs.playing);
+        s.Run(2500);
+        CHECK(s.host.room == 156);
+        CHECK(s.gs.playing && s.host.directs.size() == 1 && s.host.directs[0].kind == EventKind::Movie);
+        s.Run(4000);
+        CHECK(s.gs.done && !s.host.story.Barrier().ShouldHold() && !s.guest.story.Barrier().ShouldHold());
+    }
+
+    void TestBarrierSkip()
+    {
+        // Both vote: skipped at once.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 15);
+            s.link.SetRoom(s.guest, 15);
+            s.hs.playMs = s.gs.playMs = 60000;
+            s.hs.Start(s.host, Demo(15, 26));
+            s.gs.Start(s.guest, Demo(15, 26));
+            s.Run(300);
+            CHECK(s.hs.playing && s.gs.playing);
+            s.guest.story.Barrier().VoteSkip(true, s.link.now, s.guest.out);
+            s.Run(200);
+            CHECK(!s.Released(s.host, ReleasePhase::Skip));
+            CHECK(!s.host.releases.empty());
+            s.host.story.Barrier().VoteSkip(true, s.link.now, s.host.out);
+            s.Run(200);
+            CHECK(s.Released(s.host, ReleasePhase::Skip) && s.Released(s.guest, ReleasePhase::Skip));
+            CHECK(s.guest.apply.peerVotes.empty()); // collected each frame; the host's vote reached the guest
+            s.Run(500);
+            CHECK(s.hs.done && s.gs.done);
+            CHECK(s.host.story.Barrier().Stats().skips == 1);
+        }
+        // Only the guest votes: never forced.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 15);
+            s.link.SetRoom(s.guest, 15);
+            s.hs.playMs = s.gs.playMs = 20000;
+            s.hs.Start(s.host, Demo(15, 26));
+            s.gs.Start(s.guest, Demo(15, 26));
+            s.Run(300);
+            s.guest.story.Barrier().VoteSkip(true, s.link.now, s.guest.out);
+            s.Run(10000);
+            CHECK(!s.Released(s.host, ReleasePhase::Skip));
+            // Withdrawing and the host voting: the host decides after skipTimeoutMs.
+            s.guest.story.Barrier().VoteSkip(false, s.link.now, s.guest.out);
+            s.Run(200);
+            s.host.story.Barrier().VoteSkip(true, s.link.now, s.host.out);
+            s.Run(3000);
+            CHECK(!s.Released(s.host, ReleasePhase::Skip));
+            s.Run(1200);
+            CHECK(s.Released(s.host, ReleasePhase::Skip) && s.Released(s.guest, ReleasePhase::Skip));
+        }
+        // skipTimeoutMs = 0: both must vote.
+        {
+            BarrierConfig c = Scene::Cfg();
+            c.skipTimeoutMs = 0;
+            Peer host(Player::Host, kRebecca, c), guest(Player::Guest, kBilly, c);
+            Link link{host, guest};
+            link.Connect();
+            link.SetRoom(host, 15);
+            link.SetRoom(guest, 15);
+            ScriptSim hs;
+            hs.playMs = 30000;
+            hs.Start(host, Demo(15, 26));
+            DirectSim gd;
+            gd.peer = &guest;
+            for (int i = 0; i < 100; i++)
+            {
+                link.Step();
+                hs.Frame(link.now);
+                gd.Frame(link.now);
+                link.Flush();
+            }
+            CHECK(hs.playing && gd.plays == 1);
+            host.story.Barrier().VoteSkip(true, link.now, host.out);
+            for (int i = 0; i < 1000; i++)
+            {
+                link.Step();
+                hs.Frame(link.now);
+                gd.Frame(link.now);
+                link.Flush();
+            }
+            CHECK(std::none_of(host.releases.begin(), host.releases.end(), [](const EventRelease& r) { return r.phase == ReleasePhase::Skip; }));
+        }
+    }
+
+    void TestBarrierTimeouts()
+    {
+        // Start timeout: the guest never arrives (its load hangs): the host plays alone after
+        // startTimeoutMs; the guest, when it is finally there, doesn't play it.
+        {
+            Scene s;
+            s.link.loadMs = 60000;
+            s.link.SetRoom(s.host, 0);
+            s.link.SetRoom(s.guest, 10);
+            s.hs.Start(s.host, Demo(0, 7));
+            s.Run(9000);
+            CHECK(!s.hs.playing);
+            s.Run(1500);
+            CHECK(s.hs.playing);
+            CHECK(s.host.story.Barrier().Stats().startTimeouts == 1);
+            CHECK(!s.guest.releases.empty() && s.guest.releases[0].timedOut);
+            CHECK(s.guest.directs.empty());
+            s.Run(3500);
+            CHECK(s.hs.done); // the guest's (skipped) EventDone came at the release
+            CHECK(s.host.story.Barrier().Stats().endTimeouts == 0);
+            CHECK(!s.guest.story.Barrier().ShouldHold());
+        }
+        // End timeout: the guest never reports its end.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 15);
+            s.link.SetRoom(s.guest, 15);
+            s.hs.Start(s.host, Demo(15, 26));
+            s.gs.Start(s.guest, Demo(15, 26));
+            s.gs.playMs = 600000;
+            s.Run(4000);
+            CHECK(s.hs.waitingEnd);
+            s.Run(7000);
+            CHECK(s.hs.waitingEnd);
+            s.Run(1500);
+            CHECK(s.hs.done);
+            CHECK(s.host.story.Barrier().Stats().endTimeouts == 1);
+            CHECK(s.Released(s.guest, ReleasePhase::End));
+        }
+    }
+
+    void TestBarrierDisconnect()
+    {
+        Scene s;
+        s.link.SetRoom(s.host, 0);
+        s.link.SetRoom(s.guest, 10);
+        s.hs.Start(s.host, Demo(0, 7));
+        s.Run(300);
+        CHECK(s.host.story.Barrier().ShouldHold());
+        s.link.Disconnect();
+        CHECK(s.Released(s.host, ReleasePhase::Cancel));
+        CHECK(s.Released(s.guest, ReleasePhase::Cancel));
+        CHECK(!s.host.story.Barrier().ShouldHold() && !s.guest.story.Barrier().ShouldHold());
+        s.Run(100);
+        CHECK(s.hs.playing); // single-player from here
+        // A new op while disconnected just runs.
+        CHECK(s.guest.story.Barrier().OnLocalOp(Demo(10, 9), s.link.now, s.guest.out) == OpDecision::Run);
+
+        // Disconnect mid-playback while the host waits at the end.
+        Scene t;
+        t.link.SetRoom(t.host, 15);
+        t.link.SetRoom(t.guest, 15);
+        t.hs.Start(t.host, Demo(15, 26));
+        t.gs.Start(t.guest, Demo(15, 26));
+        t.gs.playMs = 600000;
+        t.Run(4000);
+        CHECK(t.hs.waitingEnd);
+        t.link.Disconnect();
+        t.Run(100);
+        CHECK(t.hs.done);
+    }
+
+    void TestBarrierTwoRooms()
+    {
+        // The guest's script is held at its own event in room 91 when the host's event in room 65
+        // starts: the guest sits the host's event out (not pulled), then its own event runs and
+        // pulls the host.
+        Scene s;
+        s.link.SetRoom(s.host, 65);
+        s.link.SetRoom(s.guest, 91);
+        s.gs.Start(s.guest, Demo(91, 59));
+        s.hs.Start(s.host, Demo(65, 52));
+        s.Run(600);
+        // The host's event: either one went first; both must finish without a deadlock.
+        s.Run(20000);
+        CHECK(s.hs.done || s.hs.skippedOp);
+        CHECK(s.gs.done || s.gs.skippedOp);
+        CHECK(!s.host.story.Barrier().ShouldHold() && !s.guest.story.Barrier().ShouldHold());
+        CHECK(s.host.story.Barrier().Stats().events == 2);
+        CHECK(s.host.story.Barrier().Stats().startTimeouts == 0);
+    }
+
+    // ---- Split policy -----------------------------------------------------------------------------
+
+    void TestSplitTable()
+    {
+        // Every story split 1..11 has rows; every row is valid.
+        std::set<int> splits;
+        for (const SplitRule& r : SplitTable())
+        {
+            splits.insert(static_cast<int>(r.split));
+            CHECK(ValidSplit(static_cast<uint8_t>(r.split)) && ValidOp(static_cast<uint8_t>(r.op)) && ValidAction(static_cast<uint8_t>(r.action)));
+            CHECK(r.room == kNoRoom || r.room < kRoomCount);
+            CHECK(r.what && r.what[0]);
+            // A row that starts a spectate says when it ends, and that split ends it.
+            if (r.action == CoopAction::SpectateBegin && r.split != SplitId::None)
+            {
+                CHECK(r.endsAt != SplitId::None);
+                bool ends = std::any_of(SplitTable().begin(), SplitTable().end(), [&](const SplitRule& e) {
+                    return e.split == r.endsAt && (e.action == CoopAction::SpectateEnd || (e.rebecca == Role::Play && e.billy == Role::Play));
+                });
+                CHECK(ends);
+            }
+        }
+        for (int i = 1; i <= 11; i++)
+            CHECK(splits.count(i) == 1);
+
+        // Lookups.
+        const SplitRule* r = FindSplitRule(rooms::ch03, 2, SplitOp::SubDelete);
+        CHECK(r && r->split == SplitId::CableCar && r->billy == Role::Spectate && r->endsAt == SplitId::PlantReunion);
+        r = FindSplitRule(rooms::pl0f, 4, SplitOp::TraceOn);
+        CHECK(r && r->split == SplitId::PlantReunion && r->action == CoopAction::SpectateEnd);
+        r = FindSplitRule(rooms::sh1d, 15, SplitOp::CharChange2);
+        CHECK(r && r->split == SplitId::Centurion && r->rebecca == Role::Spectate && r->forced == kBilly);
+        r = FindSplitRule(rooms::tr00, 3, SplitOp::CharChange2);
+        CHECK(r && r->split == SplitId::TrainBrake && r->roleFlag == 109);
+        r = FindSplitRule(rooms::sh1a, 13, SplitOp::TraceOff); // any-trigger row
+        CHECK(r && r->split == SplitId::PuzzleTraceOff);
+        r = FindSplitRule(30, 1, SplitOp::CharChange2); // generic
+        CHECK(r && r->split == SplitId::None && r->action == CoopAction::KeepOwn);
+        r = FindSplitRule(30, 1, SplitOp::SubAreaCheck);
+        CHECK(r && r->action == CoopAction::BothPresent);
+        r = FindSplitRule(30, 1, SplitOp::GameOver);
+        CHECK(r && r->action == CoopAction::EndBoth);
+        r = FindSplitRule(30, 1, SplitOp::TimeAttack);
+        CHECK(r && r->action == CoopAction::HostTimer);
+        CHECK(FindSplitRule(kNoRoom, kNoTrigger, SplitOp::Start)->split == SplitId::PreJoin);
+        CHECK(FindSplitRule(30, 1, SplitOp::None) == nullptr);
+    }
+
+    void TestSplitPolicy()
+    {
+        Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        Link link{host, guest};
+        auto noFlags = [](uint16_t) { return false; };
+        float pos[3] = {1, 2, 3};
+
+        // Not connected: ops run as is.
+        SplitOutcome o = guest.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::SubDelete, noFlags, pos, 0, guest.out);
+        CHECK(o.runOriginal && o.action == CoopAction::RunAsIs);
+
+        link.Connect();
+        CHECK(guest.directives.empty());
+        link.Run(100);
+        CHECK(guest.directives.size() == 1 && guest.directives[0].phase == DirectivePhase::State); // host state on connect
+
+        link.SetRoom(host, rooms::ch03);
+        link.SetRoom(guest, rooms::ch03);
+        // ch03 T2 gate: SubAreaCheck against real players.
+        o = host.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(!o.runOriginal && o.result == 1);
+        // CharChange2 forcing Rebecca: the Rebecca PC goes on, the Billy PC ends its script copy.
+        o = host.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::CharChange2, noFlags, pos, 0, host.out);
+        CHECK(!o.runOriginal && !o.endScript);
+        o = guest.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::CharChange2, noFlags, pos, 0, guest.out);
+        CHECK(!o.runOriginal && o.endScript);
+        // SubDelete on the Rebecca PC deletes Billy's puppet; Billy's PC spectates.
+        o = host.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::SubDelete, noFlags, pos, 0, host.out);
+        CHECK(o.runOriginal && o.rolesChanged && o.action == CoopAction::SpectateBegin);
+        CHECK(host.story.Splits().RoleOf(kBilly) == Role::Spectate && host.story.Splits().EndsAt(kBilly) == SplitId::PlantReunion);
+        link.Run(100);
+        CHECK(guest.directives.size() == 2 && guest.directives[1].billy == Role::Spectate);
+        CHECK(guest.story.Splits().LocalSpectating());
+        // The Billy PC's own copy of the op must not delete Rebecca's puppet; roles already set.
+        o = guest.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::SubDelete, noFlags, pos, 0, guest.out);
+        CHECK(!o.runOriginal && !o.rolesChanged);
+        // The spectator follows Rebecca room to room.
+        link.SetRoom(host, rooms::ch03 + 2);
+        link.Run(50);
+        CHECK(guest.apply.spectatorWarp == kNoRoom); // collected; check the live value
+        CHECK(guest.story.Splits().SpectatorWarp() == rooms::ch03 + 2);
+        CHECK(host.story.Splits().SpectatorWarp() == kNoRoom);
+        // Rejoin in pl0f T4.
+        link.SetRoom(host, rooms::pl0f);
+        link.SetRoom(guest, rooms::pl0f);
+        o = host.story.Splits().OnLocalOp(rooms::pl0f, 4, SplitOp::TraceOn, noFlags, pos, 0, host.out);
+        CHECK(!o.runOriginal && o.rolesChanged);
+        link.Run(100);
+        CHECK(!guest.story.Splits().LocalSpectating() && guest.story.Splits().RoleOf(kBilly) == Role::Play);
+        CHECK(guest.story.Splits().EndsAt(kBilly) == SplitId::None);
+
+        // Train brake: Flag 109 = 1 -> Billy runs, Rebecca waits.
+        o = guest.story.Splits().OnLocalOp(rooms::tr00, 3, SplitOp::CharChange2, [](uint16_t f) { return f == 109; }, pos, 0, guest.out);
+        CHECK(!o.runOriginal && !o.endScript);
+        CHECK(guest.story.Splits().RoleOf(kRebecca) == Role::Wait && guest.story.Splits().RoleOf(kBilly) == Role::Play);
+        link.Run(100);
+        CHECK(host.story.Splits().RoleOf(kRebecca) == Role::Wait);
+        o = host.story.Splits().OnLocalOp(rooms::tr0a, 5, SplitOp::CharChange2, noFlags, pos, 0, host.out);
+        CHECK(host.story.Splits().RoleOf(kRebecca) == Role::Play);
+
+        // SubMove with the other player elsewhere: pull it here (either direction).
+        link.SetRoom(host, rooms::tr00);
+        link.SetRoom(guest, rooms::tr0a);
+        o = host.story.Splits().OnLocalOp(rooms::tr00, 2, SplitOp::SubMove, noFlags, pos, 0.5f, host.out);
+        CHECK(!o.runOriginal && o.pulled);
+        link.Run(100);
+        CHECK(guest.pulls.size() == 1 && guest.pulls[0].reason == PullReason::Split && guest.pulls[0].room == rooms::tr00 && guest.pulls[0].pos[1] == 2);
+        link.Run(2000);
+        CHECK(guest.room == rooms::tr00);
+        o = guest.story.Splits().OnLocalOp(rooms::tr00, 2, SplitOp::SubMove, noFlags, pos, 0, guest.out);
+        CHECK(!o.pulled); // both there already
+        // SubAreaCheck with one player missing.
+        link.SetRoom(guest, rooms::tr0a);
+        o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(o.result == 0);
+        // TraceOff / TraceOn of a puzzle: skipped.
+        o = host.story.Splits().OnLocalOp(rooms::bt02, 6, SplitOp::TraceOff, noFlags, pos, 0, host.out);
+        CHECK(!o.runOriginal && o.action == CoopAction::Skip && !o.rolesChanged);
+
+        // A repeated directive seq is ignored.
+        SplitDirective d;
+        d.seq = 1;
+        d.split = SplitId::Centurion;
+        d.rebecca = Role::Spectate;
+        d.billy = Role::Play;
+        CHECK(!guest.story.Splits().OnDirective(d)); // seq 1 already seen (state on connect)
+
+        // Roles from flags after a load.
+        SplitPolicy sp(Player::Guest, kBilly);
+        sp.FromFlags([](uint16_t) { return false; });
+        CHECK(sp.RoleOf(kBilly) == Role::Spectate && sp.EndsAt(kBilly) == SplitId::TrainPartner && sp.Current() == SplitId::PreJoin);
+        sp.FromFlags([](uint16_t f) { return f == 98 || f == 178; });
+        CHECK(sp.RoleOf(kRebecca) == Role::Spectate && sp.RoleOf(kBilly) == Role::Play && sp.EndsAt(kRebecca) == SplitId::CenturionDead);
+        sp.FromFlags([](uint16_t f) { return f == 98 || f == 192; });
+        CHECK(sp.RoleOf(kRebecca) == Role::Spectate && sp.EndsAt(kRebecca) == SplitId::BasementRescue);
+        sp.FromFlags([](uint16_t f) { return f == 98 || f == 217; });
+        CHECK(sp.RoleOf(kBilly) == Role::Spectate && sp.Current() == SplitId::CableCar);
+        sp.FromFlags([](uint16_t f) { return f == 98 || f == 217 || f == 258; });
+        CHECK(sp.RoleOf(kBilly) == Role::Play && sp.RoleOf(kRebecca) == Role::Play);
+        sp.FromFlags([](uint16_t f) { return f == 98 || f == 121; });
+        CHECK(sp.RoleOf(kBilly) == Role::Wait && sp.RoleOf(kRebecca) == Role::Play);
+    }
+
+    // ---- Game over --------------------------------------------------------------------------------
+
+    void TestGameOver()
+    {
+        GameOverPolicy host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        host.SetConnected(true);
+        guest.SetConnected(true);
+        Outbox out;
+
+        // The guest dies: the host starts its game over once.
+        guest.OnLocalDeath(combat::DeathCause::Enemy, enemy::EnemyNetId::Arranged(50, 3), 100, out);
+        CHECK(guest.Over() && guest.WhoDied() == kBilly);
+        CHECK(out.size() == 2 && out[0].type == 0x1D4 && out[1].type == 0x1D5);
+        combat::PlayerDied died;
+        combat::GameOver over;
+        CHECK(combat::Decode(out[0].payload, died) && died.character == kBilly);
+        CHECK(combat::Decode(out[1].payload, over) && over.reason == combat::GameOverReason::PlayerDied);
+        CHECK(host.OnRemoteDied(died) == GameOverAction::StartGameOver);
+        CHECK(host.OnRemoteGameOver(over) == GameOverAction::None); // once
+        CHECK(host.Over() && host.WhoDied() == kBilly);
+        // A second local death while over sends nothing.
+        out.clear();
+        guest.OnLocalDeath(combat::DeathCause::Enemy, {}, 101, out);
+        CHECK(out.empty());
+
+        // The guest asks to retry: the host sees it, decides; then both retry.
+        CHECK(guest.Choose(true, 200, out) == GameOverAction::None);
+        CHECK(out.size() == 1 && combat::Decode(out[0].payload, over));
+        CHECK(host.OnRemoteGameOver(over) == GameOverAction::PeerChoice);
+        out.clear();
+        CHECK(host.Choose(true, 210, out) == GameOverAction::Retry);
+        CHECK(combat::Decode(out[0].payload, over) && guest.OnRemoteGameOver(over) == GameOverAction::Retry);
+        host.Reset();
+        guest.Reset();
+        CHECK(!host.Over() && !guest.Over());
+
+        // Both die in the same frame: each starts its game over once.
+        out.clear();
+        Outbox out2;
+        host.OnLocalDeath(combat::DeathCause::Poison, {}, 300, out);
+        guest.OnLocalDeath(combat::DeathCause::Enemy, {}, 300, out2);
+        CHECK(combat::Decode(out2[0].payload, died) && host.OnRemoteDied(died) == GameOverAction::None);
+        CHECK(combat::Decode(out[0].payload, died) && guest.OnRemoteDied(died) == GameOverAction::None);
+
+        // A script GameOver (the basement Alone timer) on the host.
+        host.Reset();
+        guest.Reset();
+        out.clear();
+        host.OnLocalGameOverOp(400, out);
+        CHECK(out.size() == 1 && combat::Decode(out[0].payload, over) && over.character == 0);
+        CHECK(guest.OnRemoteGameOver(over) == GameOverAction::StartGameOver);
+        // The host quits: the guest goes too.
+        out.clear();
+        CHECK(host.Choose(false, 500, out) == GameOverAction::Quit);
+        CHECK(combat::Decode(out[0].payload, over) && guest.OnRemoteGameOver(over) == GameOverAction::Quit);
+
+        // Not connected: nothing sent, the local choice is final.
+        GameOverPolicy solo(Player::Guest, kBilly);
+        out.clear();
+        solo.OnLocalDeath(combat::DeathCause::Other, {}, 1, out);
+        CHECK(out.empty() && solo.Over());
+        CHECK(solo.Choose(true, 2, out) == GameOverAction::Retry && out.empty());
+    }
+
+    // ---- StorySync message handling ---------------------------------------------------------------
+
+    void TestStorySyncMessages()
+    {
+        Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        Link link{host, guest};
+        link.Connect();
+        // Garbage is rejected and counted; non-story ids ignored.
+        uint8_t junk[3] = {1, 2, 3};
+        for (uint16_t t = 0x200; t <= 0x207; t++)
+            host.story.OnMessage(t, junk, sizeof junk, link.now, host.out, host.apply);
+        host.story.OnMessage(0x180, junk, sizeof junk, link.now, host.out, host.apply);
+        CHECK(host.story.Stats().received == 8);
+        CHECK(host.story.Stats().rejected == 3); // TriggerFired, PullRequest, SplitDirective (the barrier drops the rest)
+        CHECK(host.out.empty());
+        // The host ignores event pulls and releases (it is the coordinator).
+        PullRequest p;
+        p.serial = 1;
+        p.room = 3;
+        std::vector<uint8_t> b = Encode(p);
+        host.story.OnMessage(0x205, b.data(), b.size(), link.now, host.out, host.apply);
+        CHECK(host.apply.pulls.empty());
+        // A guest gets no event pull without its event.
+        guest.story.OnMessage(0x205, b.data(), b.size(), link.now, guest.out, guest.apply);
+        CHECK(guest.apply.pulls.empty());
+    }
+}
+
+int main()
+{
+    TestFormats();
+    TestClassify();
+    TestTriggers();
+    TestBarrierBothInRoom();
+    TestBarrierCrossingProposals();
+    TestBarrierPull();
+    TestBarrierGuestProposal();
+    TestBarrierSkip();
+    TestBarrierTimeouts();
+    TestBarrierDisconnect();
+    TestBarrierTwoRooms();
+    TestSplitTable();
+    TestSplitPolicy();
+    TestGameOver();
+    TestStorySyncMessages();
+    if (g_failures != 0)
+    {
+        std::fprintf(stderr, "%d failure(s)\n", g_failures);
+        return 1;
+    }
+    std::printf("coop_story_test: all passed\n");
+    return 0;
+}
