@@ -4,6 +4,9 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace biorand
 {
@@ -51,6 +54,15 @@ namespace biorand
     // Full path of rel in the last mod (in load order) that has it. modName (optional) receives
     // the mod's file or folder name.
     bool FindModFile(const wchar_t* rel, wchar_t (&out)[MAX_PATH * 2], const wchar_t** modName = nullptr);
+    // A loader setting from the mods' mod.ini files (biorand/re0#147), by key (lower case): the value from the
+    // last mod (in load order) whose mod.ini has it. modName (optional) receives that mod's file or folder name.
+    bool FindModSetting(const char* key, std::string& value, const wchar_t** modName = nullptr);
+    // key from the mod.ini of the mod that gives leader (the last one that has leader), so settings that only
+    // make sense together (start, partner, partner_join; item_box, allow_leave) come from one mod.
+    bool FindModSettingInGroup(const char* leader, const char* key, std::string& value, const wchar_t** modName = nullptr);
+    // Whether any mod has a mod.ini. Old start.ini/seed.ini files are only read when none has: a seed made
+    // before biorand/re0#147 on its own.
+    bool AnyModIni();
     // Full path of a game file (relative to nativePC\): from a mod if one has it, else <game>\nativePC\.
     bool ResolveGameFile(const wchar_t* nativeRel, wchar_t (&out)[MAX_PATH * 2]);
 
@@ -116,6 +128,14 @@ namespace biorand
     bool BotApplyGetDeviceData(DWORD objectSize, void* data, DWORD* count, DWORD flags, HRESULT& hr);
     bool BotApplyXInputGetState(DWORD user, void* xinputState, DWORD& result);
     bool BotApplyXInputGetCapabilities(DWORD user, DWORD flags, void* xinputCaps, DWORD& result);
+
+    // Item box (itembox.cpp): reads its settings from the mods' mod.ini (seed.ini before #147) and installs the typewriter item box and
+    // the save data hooks. Needs decrypted game code; runs after the *.asi plugins are loaded.
+    void InstallItemBox();
+    // True when the item box hooks are installed (item_box=typewriter).
+    bool ItemBoxEnabled();
+    // Debug only (biorand-debug.ini box_items=): replaces the box contents. Game thread only.
+    void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.

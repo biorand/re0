@@ -20,6 +20,8 @@ public sealed class DoorSweepResult
 {
     public const string NotRunDetail = "not run: sweep aborted";
     public const string CrashDetail = "the game closed";
+    public const string FrozenDetail = "the game stopped sending frames";
+    // A door that lost the game (crash, freeze, softlock, stuck message) gets this many attempts, each in a fresh launch.
     public const int MaxCrashAttempts = 2;
 
     public string Room { get; init; } = "";
@@ -65,11 +67,13 @@ public sealed class DoorSweepResult
     public bool NotRun => Outcome == DoorOutcome.Skipped && Detail == NotRunDetail;
 
     [JsonIgnore]
-    public bool Crashed => Outcome == DoorOutcome.Error && Detail.StartsWith(CrashDetail, StringComparison.Ordinal);
+    public bool Crashed => Outcome == DoorOutcome.Error &&
+        (Detail.StartsWith(CrashDetail, StringComparison.Ordinal) || Detail.StartsWith(FrozenDetail, StringComparison.Ordinal));
 
     [JsonIgnore]
-    public bool LostTheGame => Crashed || Outcome == DoorOutcome.Softlock;
+    public bool LostTheGame => Crashed || Outcome == DoorOutcome.Softlock || Stuck;
 
+    // Done doors are not run again; every other door runs on the next launch (--resume).
     [JsonIgnore]
     public bool IsDone => !NotRun && !(LostTheGame && Attempts < MaxCrashAttempts);
 
@@ -85,6 +89,7 @@ public sealed class DoorSweepSummary
     public int Warnings { get; init; }
     public int Skipped { get; init; }
     public int NotRun { get; init; }
+    // Doors that run on the next launch: not run yet, or lost the game with an attempt left.
     public int Remaining { get; init; }
     public List<string> Crashes { get; init; } = [];
     public int Launches { get; init; } = 1;

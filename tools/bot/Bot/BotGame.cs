@@ -59,6 +59,9 @@ public static class BotSnapshotExtensions
     public static bool IsMessageWaitingForPress(this in BotSnapshot snapshot) =>
         snapshot.Ui.MessagePhase is 2 or 4 && (snapshot.Ui.RequestChoice != 0 || snapshot.Ui.ChoiceCount == 0);
 
+    // A paused message outside events (live trace of "It is locked" at sh04/2, #141): MessagePhase 0 while the
+    // page types, 4 while it waits, 7 while it closes. Unlike IsMessageWaitingForPress, a choice is not held back:
+    // F answers a paused yes/no prompt with its default, Yes, which a key door's use-item prompt needs.
     public static bool IsPausedPageWaiting(this in BotSnapshot snapshot) =>
         snapshot.Ui.MessagePhase is 2 or 4;
 

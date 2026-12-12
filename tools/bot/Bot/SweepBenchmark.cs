@@ -76,6 +76,31 @@ public sealed record SweepBenchmark
 
     public string ToJsonLine() => JsonSerializer.Serialize(this, s_json);
 
+    // The commit of the bot that ran, for the benchmark line: `git describe --always --dirty` in the bot's
+    // directory (inside the checkout it was built from), "-dirty" when the working tree had changes. Null without git.
+    public static string? GitCommit(string directory)
+    {
+        try
+        {
+            var info = new System.Diagnostics.ProcessStartInfo("git", ["-C", directory, "describe", "--always", "--dirty", "--abbrev=7"])
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var git = System.Diagnostics.Process.Start(info);
+            if (git is null)
+                return null;
+            string output = git.StandardOutput.ReadToEnd().Trim();
+            git.WaitForExit();
+            return git.ExitCode == 0 && output.Length > 0 ? output : null;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
     public static IReadOnlyList<SweepBenchmark> ReadHistory(string path) =>
         File.ReadLines(path)
             .Where(line => !string.IsNullOrWhiteSpace(line))

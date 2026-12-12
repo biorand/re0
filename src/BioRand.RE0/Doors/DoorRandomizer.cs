@@ -54,8 +54,17 @@ public sealed record DoorChange(
 /// <summary>
 /// Where a seed starts: the loader warps a new game to this room and entry.
 /// </summary>
-public sealed record DoorStart(string Room, int Entry)
+/// <param name="PartnerJoin">
+/// Solo (biorand/re0#164): Rebecca alone; the loader does not bring Billy into the party at the start, only when she
+/// reaches this room and entry, the entrance of the end piece. Null in Coop.
+/// </param>
+public sealed record DoorStart(string Room, int Entry, (string Room, int Entry)? PartnerJoin = null)
 {
+    /// <summary>
+    /// Solo: Rebecca alone until <see cref="PartnerJoin"/>.
+    /// </summary>
+    public bool Solo => PartnerJoin is not null;
+
     public override string ToString() => $"{Room}:{Entry}";
 }
 
@@ -100,7 +109,7 @@ public sealed class DoorRandomizerResult(
 /// (<see cref="DoorRules"/>); its doors are the randomizable doors of its rooms. The seed is one
 /// segment, from a start piece (a room tagged <c>door-start</c>) to the end piece (the room tagged
 /// <c>end</c>, the final arena). The pieces in the seed are the start, the end, <see cref="HubCount"/>
-/// hubs (the pieces with the most free doors) and more pieces until <c>doors/rooms</c> of the pool's
+/// hubs (the pieces with the most free doors) and more pieces until <c>doors/rooms-percent</c> of the pool's
 /// rooms are in, each with the pieces it depends on (a <c>room(...)</c> requirement or a flag set in
 /// another piece).
 /// </para>
@@ -138,11 +147,11 @@ public sealed class DoorRandomizer
         _table = table ?? s_embeddedTable.Value;
     }
 
-    public DoorPool GetPool(Map map) => DoorRules.GetPool(map, _table);
+    public DoorPool GetPool(Map map, DoorMode mode = DoorMode.Coop) => DoorRules.GetPool(map, _table, mode);
 
     public DoorRandomizerResult Randomize(Map map, DoorRandomizerOptions options, Rng rng)
     {
-        var pool = GetPool(map);
+        var pool = GetPool(map, options.Mode);
         string? lastError = null;
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
@@ -167,9 +176,11 @@ public sealed class DoorRandomizer
     /// <summary>
     /// The map of a seed, from the vanilla map, the rooms in the seed, the start room and what became
     /// of every randomizable door side in those rooms. Used by the randomizer and to rebuild a seed's
-    /// map from its spoiler.
+    /// map from its spoiler. In Solo mode <paramref name="partnerJoinRoom"/> is the room where the
+    /// partner joins (see <see cref="DoorStart.PartnerJoin"/>).
     /// </summary>
-    public static Map BuildSeedMap(Map map, IReadOnlySet<string> rooms, string startRoom, IEnumerable<SeedDoor> doors)
+    public static Map BuildSeedMap(Map map, IReadOnlySet<string> rooms, string startRoom, IEnumerable<SeedDoor> doors,
+        string? partnerJoinRoom = null)
     {
         var result = map.Clone();
         foreach (var key in result.Rooms.Keys.Where(x => !rooms.Contains(x)).ToArray())
@@ -208,6 +219,18 @@ public sealed class DoorRandomizer
         foreach (var character in result.Characters.Values)
             character.Join = startRoom;
         result.Splits.Clear();
+
+        // Solo: Rebecca alone (biorand/re0#164) until she enters the end piece, whose rooms need both; the
+        // loader brings Billy into the party there. Keys are routed with Billy joining in that room, and no
+        // other room of the pool needs him.
+        if (partnerJoinRoom is not null)
+        {
+            foreach (var (name, character) in result.Characters)
+            {
+                if (name != DoorRandomizerOptions.SoloCharacter)
+                    character.Join = partnerJoinRoom;
+            }
+        }
         return result;
     }
 
@@ -514,9 +537,18 @@ public sealed class DoorRandomizer
                 }
             }
 
+            (string Room, int Entry)? partnerJoin = null;
+            if (options.Mode == DoorMode.Solo)
+            {
+                var entrances = segment.End!.Doors.Where(x => x.Target != null).ToArray();
+                if (entrances.Length != 1)
+                    throw new DoorLayoutException($"Solo: the end piece has {entrances.Length} entrances, not 1.");
+                partnerJoin = (entrances[0].Room.Key, entrances[0].Slot.Entry);
+            }
+
             return new DoorRandomizerResult(
-                BuildSeedMap(map, usedRooms, segment.StartRoom!, seedDoors),
-                new DoorStart(segment.StartRoom!, 0),
+                BuildSeedMap(map, usedRooms, segment.StartRoom!, seedDoors, partnerJoin?.Room),
+                new DoorStart(segment.StartRoom!, 0, partnerJoin),
                 [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
                 [.. usedRooms.Order(StringComparer.Ordinal)],
                 [.. _connections.Select(x => (x.Item1.Slot.Key, x.Item2.Slot.Key))]);
