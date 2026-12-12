@@ -618,6 +618,25 @@ void TestModIni()
     const auto* s = settings.Find("start");
     CHECK(s != nullptr && s->value == "sh03:0" && s->mod == 0);
     CHECK(settings.Find("partner") == nullptr);
+
+    // Groups come from one mod: a Solo seed (mod 0) then a Coop seed (mod 1) gives the Coop start alone.
+    ModSettings seeds;
+    seeds.Add(0, ParseIni("start=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n"));
+    seeds.Add(1, ParseIni("start=sh13:0\nitem_box=typewriter\n"));
+    const std::string* start2 = seeds.FindInGroup("start", "start");
+    CHECK(start2 != nullptr && *start2 == "sh13:0");
+    CHECK(seeds.FindInGroup("start", "partner") == nullptr);
+    CHECK(seeds.FindInGroup("start", "partner_join") == nullptr);
+    CHECK(seeds.Find("partner") != nullptr); // merged view still has it, the group view does not
+    const std::string* box2 = seeds.FindInGroup("item_box", "item_box");
+    CHECK(box2 != nullptr && *box2 == "typewriter");
+    CHECK(seeds.FindInGroup("item_box", "allow_leave") == nullptr);
+    CHECK(seeds.FindInGroup("missing", "start") == nullptr);
+
+    // mod.ini saved as UTF-16 is recognised for the log.
+    CHECK(LooksLikeUtf16(std::string("\xFF\xFEn\0a\0", 6)));
+    CHECK(LooksLikeUtf16(std::string("n\0a\0m\0e\0", 8)));
+    CHECK(!LooksLikeUtf16("name=x\n"));
 }
 
 int main()

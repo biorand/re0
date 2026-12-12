@@ -861,6 +861,11 @@ namespace biorand::mods
 
     // The loader settings of every mod's mod.ini, merged in load order: a later mod wins on the same key.
     // `name` and `description` describe one mod and are not merged.
+    //
+    // Some settings only make sense together (the start: start, partner, partner_join; the item box:
+    // item_box, allow_leave). FindInGroup takes all of a group from the one mod that gives its leading
+    // key, so two seeds in mods\ can't mix (a later Coop seed's start with an earlier Solo seed's
+    // partner=0).
     class ModSettings
     {
     public:
@@ -877,6 +882,7 @@ namespace biorand::mods
                 if (e.key == "name" || e.key == "description")
                     continue;
                 _map[e.key] = {e.value, mod};
+                _entries.push_back({e.key, e.value, mod});
             }
         }
 
@@ -887,9 +893,38 @@ namespace biorand::mods
             return it == _map.end() ? nullptr : &it->second;
         }
 
+        // key from the mod that gives leader (the last mod whose mod.ini has leader), or null: null too when
+        // no mod gives leader, or when that mod does not give key.
+        const std::string* FindInGroup(std::string_view leader, std::string_view key) const
+        {
+            const Setting* lead = Find(leader);
+            if (lead == nullptr)
+                return nullptr;
+            for (const auto& e : _entries)
+                if (e.mod == lead->mod && e.key == key)
+                    return &e.value;
+            return nullptr;
+        }
+
         bool Empty() const { return _map.empty(); }
 
     private:
+        struct Entry
+        {
+            std::string key;
+            std::string value;
+            size_t mod;
+        };
         std::unordered_map<std::string, Setting> _map;
+        std::vector<Entry> _entries;
     };
+
+    // How a mod.ini's bytes look, for the log: UTF-16 (a BOM or NULs) is not read.
+    inline bool LooksLikeUtf16(std::string_view text)
+    {
+        if (text.size() >= 2 && ((static_cast<unsigned char>(text[0]) == 0xFF && static_cast<unsigned char>(text[1]) == 0xFE) ||
+                                 (static_cast<unsigned char>(text[0]) == 0xFE && static_cast<unsigned char>(text[1]) == 0xFF)))
+            return true;
+        return text.find('\0') != std::string_view::npos;
+    }
 }

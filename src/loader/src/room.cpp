@@ -362,46 +362,49 @@ namespace
     // Part of a seed, not a debug option, so it is read whether or not biorand-debug.ini exists.
     void LoadStartConfig()
     {
-        // mod.ini (biorand/re0#147): each key from the last mod whose mod.ini has it. A seed made before
-        // #147 has start.ini instead; it is still read when no mod.ini sets start.
-        char text[1024];
-        text[0] = '\0';
-        size_t length = 0;
-        struct Key
+        // mod.ini (biorand/re0#147): the start keys all come from the mod that gives start, so two seeds
+        // can't mix. A seed made before #147 has start.ini instead; it is only read when no mod has a
+        // mod.ini at all (an old seed left in mods\ can't change a new one).
+        std::string config;
+        std::string start;
+        const wchar_t* modName = nullptr;
+        if (biorand::FindModSettingInGroup("start", "start", start, &modName))
         {
-            const char* name;
-            const wchar_t* wide; // for the log
-        };
-        for (const Key& k : {Key{"start", L"start"}, Key{"partner", L"partner"}, Key{"partner_join", L"partner_join"}})
-        {
-            const char* key = k.name;
-            std::string value;
-            const wchar_t* modName = nullptr;
-            if (!biorand::FindModSetting(key, value, &modName))
-                continue;
-            biorand::LogW(L"start: %s from the mod.ini of %s", k.wide, modName);
-            int n = snprintf(text + length, sizeof(text) - length, "%s=%s\n", key, value.c_str());
-            if (n > 0 && length + static_cast<size_t>(n) < sizeof(text))
-                length += static_cast<size_t>(n);
+            biorand::LogW(L"start: start, partner, partner_join from the mod.ini of %s", modName);
+            config = "start=" + start + "\n";
+            for (const char* key : {"partner", "partner_join"})
+            {
+                std::string value;
+                if (biorand::FindModSettingInGroup("start", key, value))
+                    config += std::string(key) + "=" + value + "\n";
+            }
         }
-        if (length == 0)
+        else if (!biorand::AnyModIni())
         {
             wchar_t path[MAX_PATH * 2];
-            const wchar_t* modName = nullptr;
             if (!biorand::FindModFile(L"start.ini", path, &modName))
                 return;
             biorand::LogW(L"start: start.ini from %s (a seed made before mod.ini)", modName);
             HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
             if (f == INVALID_HANDLE_VALUE)
                 return;
+            char buffer[4096];
             DWORD read = 0;
-            ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
+            BOOL ok = ReadFile(f, buffer, sizeof(buffer), &read, nullptr);
             CloseHandle(f);
-            text[read] = '\0';
+            if (!ok)
+                return;
+            config.assign(buffer, read);
         }
+        else
+        {
+            return;
+        }
+        std::vector<char> text(config.begin(), config.end());
+        text.push_back('\0');
 
         char* next = nullptr;
-        for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
+        for (char* line = strtok_s(text.data(), "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
         {
             Trim(line);
             if (_strnicmp(line, "partner=", 8) == 0)
