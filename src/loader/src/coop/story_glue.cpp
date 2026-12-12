@@ -391,8 +391,8 @@ namespace
         auto d = ta.OnLocalTrigger(static_cast<uint16_t>(room), static_cast<uint8_t>(index), static_cast<uint8_t>(type), subject, now, s_out);
         char code[16];
         RoomCode(room, code);
-        static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto"};
-        const char* clsName = kClass[static_cast<int>(cls) & 3];
+        static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto", "PartnerOnly"};
+        const char* clsName = static_cast<unsigned>(cls) < 5 ? kClass[static_cast<int>(cls)] : "?";
         if (d == story::TriggerDecision::Suppress)
         {
             bool log = true;
@@ -409,7 +409,9 @@ namespace
                     s_suppressLogs.erase(s_suppressLogs.begin());
                 s_suppressLogs.push_back({static_cast<uint16_t>(room), static_cast<uint8_t>(index), now});
                 Log("coop: story: trigger %s T%d (type %d, %s, subject 0x%X) suppressed here: %s", code, index, type, clsName, subject,
-                    ta.Passive() ? "this player spectates" : "the room owner or the other player runs it");
+                    cls == story::TriggerClass::PartnerOnly ? "it only moves the AI partner, here the other player"
+                    : ta.Passive()                          ? "this player spectates"
+                                                            : "the room owner or the other player runs it");
             }
             return 0;
         }

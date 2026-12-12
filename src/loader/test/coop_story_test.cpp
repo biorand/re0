@@ -1371,8 +1371,38 @@ namespace
     }
 }
 
+namespace
+{
+    void TestTriggerStreakAndPartnerOnly()
+    {
+        TriggerConfig cfg;
+        cfg.self = Player::Host;
+        TriggerAuthority host(cfg);
+        host.SetConnected(true);
+        host.SetRoom(Player::Host, 0);
+        host.SetRoom(Player::Guest, 0);
+        Outbox out;
+        // tr00 T4 (type 11): only the AI partner: runs on neither PC while connected.
+        CHECK(host.Classify(0, 4, 11, 0x71) == TriggerClass::PartnerOnly);
+        CHECK(host.OnLocalTrigger(0, 4, 11, 0x71, 0, out) == TriggerDecision::Suppress);
+        CHECK(out.empty());
+        // Not connected: the AI partner is the partner, so it runs.
+        TriggerAuthority solo(cfg);
+        CHECK(solo.OnLocalTrigger(0, 4, 11, 0x71, 0, out) == TriggerDecision::RunLocal);
+        // A trigger whose condition stays true (restarts every frame for 3 s): sent once.
+        int sent = 0;
+        for (uint32_t ms = 0; ms <= 3000; ms += 16)
+            if (host.OnLocalTrigger(0, 3, 6, 0, 1000 + ms, out) == TriggerDecision::RunAndBroadcast)
+                sent++;
+        CHECK(sent == 1);
+        // False for longer than the dedupe window, then true again: sent again.
+        CHECK(host.OnLocalTrigger(0, 3, 6, 0, 1000 + 3000 + cfg.dedupeWindowMs + 10, out) == TriggerDecision::RunAndBroadcast);
+    }
+}
+
 int main()
 {
+    TestTriggerStreakAndPartnerOnly();
     TestChoices();
     TestTriggersPassive();
     TestTriggersNoActionReplay();
