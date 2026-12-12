@@ -18,6 +18,9 @@
 //                             copy: the puppet plays the local player's packed motion (+0x4A4) from the
 //                             same frame; index: the puppet keeps its own bank and plays the local
 //                             motion index; off (default): motion untouched.
+//   puppet_damage=0           hits on the puppet (uPlayerBase::damage, vtable +0x88) are logged and
+//                             dropped, and its HP is kept at the value it had when the room became
+//                             playable (enemies also subtract HP themselves during grabs).
 //   state_log=<n>             logs the local player's state every n frames (0 = off).
 //   flag_watch=1              a thread polls the game-state flags (sGameState +0x50) every 5 ms and logs
 //                             each change with the room phase, also outside playable rooms.
@@ -135,6 +138,7 @@ namespace
         int delay = 60;
         int stateLog = 0;
         int puppetMotion = 0; // 0 off, 1 copy, 2 index
+        bool puppetNoDamage = false;
         bool inventoryNoPause = false;
         bool background = false;
         bool characterOnLoad = true;
@@ -264,6 +268,8 @@ namespace
         }
         else if (_stricmp(key, "puppet_motion") == 0)
             s_cfg.puppetMotion = _stricmp(value, "copy") == 0 ? 1 : _stricmp(value, "index") == 0 ? 2 : 0;
+        else if (_stricmp(key, "puppet_damage") == 0)
+            s_cfg.puppetNoDamage = std::atoi(value) == 0;
         else if (_stricmp(key, "state_log") == 0)
             s_cfg.stateLog = std::atoi(value);
         else if (_stricmp(key, "inventory_pause") == 0)
@@ -422,6 +428,28 @@ namespace
 
     SubThinkFn s_realSubThink;
 
+    // uPlayerBase::damage(attacker, hitPos, group, index, u32), vtable +0x88 of the four player vtables.
+    constexpr uintptr_t kDamage = 0x512570;
+    constexpr uintptr_t kDamageSlots[] = {0xCCFD10 + 0x88, 0xCCF900 + 0x88, 0xCCF5A0 + 0x88, 0xCCFA50 + 0x88};
+    using DamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index,
+                                           uint32_t extra);
+    int32_t s_puppetHp = -1;
+    void* s_puppetHpUnit;
+
+    uint32_t __fastcall Hook_Damage(void* unit, void* /*edx*/, void* attacker, float* hitPos, uint32_t group,
+                                    uint32_t index, uint32_t extra)
+    {
+        auto players = Players();
+        if (s_cfg.puppet && s_cfg.puppetNoDamage && players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit)
+        {
+            biorand::Log("coop: puppet hit dropped: attacker %p (vtable 0x%08X) group %u index %u extra %u hp %d",
+                         attacker, attacker != nullptr ? *static_cast<uint32_t*>(attacker) : 0u, group, index, extra,
+                         ReadAt<int32_t>(unit, kUnitHealth));
+            return 0;
+        }
+        return reinterpret_cast<DamageFn>(kDamage)(unit, attacker, hitPos, group, index, extra);
+    }
+
     // The partner's think. With partner=puppet the AI does not run and the unit is placed instead.
     void __fastcall Hook_SubThink(void* think, void* /*edx*/, void* unit)
     {
@@ -439,6 +467,20 @@ namespace
             auto local = ReadAt<uint8_t*>(players, kPlayerControlled);
             if (local == nullptr)
                 return;
+            if (s_cfg.puppetNoDamage)
+            {
+                if (s_puppetHpUnit != unit)
+                {
+                    s_puppetHpUnit = unit;
+                    s_puppetHp = ReadAt<int32_t>(unit, kUnitHealth);
+                }
+                int32_t hp = ReadAt<int32_t>(unit, kUnitHealth);
+                if (hp != s_puppetHp)
+                {
+                    biorand::Log("coop: puppet hp %d -> %d by the game; set back", s_puppetHp, hp);
+                    WriteAt<int32_t>(unit, kUnitHealth, s_puppetHp);
+                }
+            }
             Sample t;
             if (!PuppetTarget(local, t) || t.room != RoomOf(local) || RoomOf(unit) != t.room)
                 return;
@@ -663,6 +705,19 @@ namespace biorand::coop
             }
             else
                 Log("coop: unexpected cPlayerSubThink vtable; puppet off");
+            if (s_cfg.puppetNoDamage)
+            {
+                int n = 0;
+                for (auto slotAddr : kDamageSlots)
+                {
+                    auto dslot = reinterpret_cast<void**>(slotAddr);
+                    if (reinterpret_cast<uintptr_t>(*dslot) != kDamage)
+                        continue;
+                    void* hook = reinterpret_cast<void*>(&Hook_Damage);
+                    n += WriteMemory(dslot, &hook, sizeof(hook)) ? 1 : 0;
+                }
+                Log("coop: player damage slots hooked: %d/4", n);
+            }
         }
         if (s_cfg.background)
         {
