@@ -124,6 +124,8 @@ public enum BotDebugActionKind : uint
     SetInvincible = 12,
     SetTeamMode = 13,
     SetSpeedMultiplier = 14,
+    // 15 is CoopTest on the co-op branches.
+    OpenItemBox = 16,
 }
 
 [Flags]

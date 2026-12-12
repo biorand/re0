@@ -26,7 +26,12 @@ namespace biorand::itemboxscreen
         int slot; // the item's (first) box slot
     };
 
-    inline constexpr int kRows = 8; // rows on a page
+    inline constexpr int kRows = 8; // rows Left / Right move (TurnPage)
+
+    // RE1HD's item box list (biorand/re0#160): five lines show, the cursor's on the middle one; the
+    // list moves under it (bhd.exe's ITEMBOX_TOP / CENTER / BOTTOM areas, mouse\subscr).
+    inline constexpr int kVisibleLines = 5;
+    inline constexpr int kCursorLine = 2;
 
     // The rows of the box's slots, with view (the box window's kViewSlots slots, if not null) laid over
     // slots top to top + kViewSlots - 1: the game changes the window before the box takes the change in.
@@ -74,21 +79,33 @@ namespace biorand::itemboxscreen
         return onItem ? row : -1;
     }
 
-    struct PageView
+    struct ListView
     {
-        int page;      // the list's page (kRows rows each)
-        int highlight; // the highlighted row, or -1
+        int lines[kVisibleLines]; // the row shown on each line, or -1 for a blank line
+        bool band;                // the cursor band (the middle line's red rules) shows
     };
 
-    // The list's page and highlight for the box window at box slot `top` with its cursor at `cursor`
-    // (0-5, or -1 for none). The page is the cursor's row's in every state, so it stays put while the
-    // player's bag or a command list has the focus; with no cursor, the window's first slot's. The
-    // highlight only while the cursor is in the box window (`inWindow`). With exactly 8, 16, ... items
-    // the empty row (where a deposit goes) is on a page of its own: a full page has no room for it.
-    inline PageView PageOf(const std::vector<Row>& rows, int top, int cursor, bool inWindow)
+    // What the list shows for the box window at box slot `top` with its cursor at `cursor` (0-5, or -1
+    // for none): the cursor's item on the middle line and its neighbours around it, as RE1HD does. A
+    // hole (MakeRoomForTwoSlot leaves two; the organize pass closes them) and the empty slot after the
+    // last item (where a deposit goes) are a blank middle line. The list follows the cursor in every
+    // state, so it stays put while the player's bag or a command list has the focus; the band shows only
+    // while the cursor is in the box window (`inWindow`).
+    inline ListView ListOf(const std::vector<Row>& rows, int top, int cursor, bool inWindow)
     {
         int slot = top + (cursor >= 0 ? cursor : 0);
-        return {RowOfSlot(rows, slot) / kRows, inWindow && cursor >= 0 ? HighlightRow(rows, slot) : -1};
+        int anchor = RowOfSlot(rows, slot);
+        bool blank = HighlightRow(rows, slot) != anchor; // a hole: the cursor is before row `anchor`
+        int count = static_cast<int>(rows.size());
+        ListView v{};
+        v.band = inWindow && cursor >= 0;
+        for (int i = 0; i < kVisibleLines; i++)
+        {
+            int d = i - kCursorLine;
+            int row = !blank ? anchor + d : d < 0 ? anchor + d : d == 0 ? -1 : anchor + d - 1;
+            v.lines[i] = row >= 0 && row < count ? row : -1;
+        }
+        return v;
     }
 
     // An item's count as the game's bag shows it (0x5DC090), for an item whose count the bag shows (its
