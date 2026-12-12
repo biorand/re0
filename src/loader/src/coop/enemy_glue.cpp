@@ -121,6 +121,8 @@ namespace
     using GrabPhaseFn = void(__thiscall*)(void* unit, uint32_t phase);
     using BagUseAmmoFn = uint32_t(__thiscall*)(void* bag, void* unit, uint32_t n);
     using BagReloadFn = uint32_t(__thiscall*)(void* bag);
+    using BloodFn = void(__thiscall*)(void* enemy, float* hitPos, int part, uint32_t weapon);
+    constexpr uintptr_t kHitBlood = 0x4C8B80;        // __thiscall(enemy, vec4* hitPos, part, weapon), ret 0xC: hit effect by weapon
 
     template <class T>
     T ReadAt(const void* base, size_t offset)
@@ -699,6 +701,10 @@ namespace
             s_es->SendEnemyHit(h, s_out);
             Flush();
             s_hitsToOwner++;
+            // The owner decides the damage; the shooter still sees blood where the shot landed
+            // (the zombie's +0x8C does the same, 0x4203D6).
+            if (hitPos != nullptr)
+                reinterpret_cast<BloodFn>(kHitBlood)(unit, hitPos, 0, h.weapon);
             biorand::Log("coop: enemy: our hit on slot %u (weapon %u level %d) sent to the room owner", id.slot, h.weapon, h.level);
         });
         if (route == enemy::HitRoute::ApplyLocal)
