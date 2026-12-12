@@ -54,12 +54,19 @@ namespace biorand::coop::net
         // First packet and message numbers (tests start them near 0xFFFF to cover wraparound).
         uint16_t firstPacketSeq = 0;
         uint16_t firstMessageSeq = 0;
+        // The host's epoch for this connection (PacketHeader.epoch): sent in every packet, and a
+        // packet with another epoch is not for this connection.
+        uint32_t epoch = 0;
+        // QueueReliable fails past this many queued messages (an empty message costs no bytes).
+        size_t maxQueuedMessages = 16384;
     };
 
     struct Message
     {
         uint16_t type = 0;
         bool reliable = false;
+        // The connection it arrived on (Endpoint::ConnectionCount, from 1); 0 from a bare Connection.
+        uint32_t epoch = 0;
         std::vector<uint8_t> payload;
     };
 
@@ -88,11 +95,13 @@ namespace biorand::coop::net
         }
 
         uint32_t Session() const { return m_session; }
+        uint32_t Epoch() const { return m_config.epoch; }
 
         // Queues a reliable ordered message. False if it is too large or the send queue is full.
         bool QueueReliable(uint16_t type, const void* data, size_t size)
         {
-            if (size > kMaxReliableSize || m_queuedBytes + size > m_config.maxQueuedBytes)
+            if (size > kMaxReliableSize || m_queuedBytes + size > m_config.maxQueuedBytes ||
+                m_out.size() >= m_config.maxQueuedMessages)
                 return false;
             OutMessage m;
             m.seq = m_nextMessage++;
@@ -132,7 +141,7 @@ namespace biorand::coop::net
             Reader r(data, size);
             PacketHeader h;
             if (!ReadHeader(r, h) || h.protocol != kProtocolVersion || h.kind != PacketKind::Data ||
-                h.session != m_session)
+                h.session != m_session || h.epoch != m_config.epoch)
                 return false;
             m_lastReceive = nowMs;
             m_stats.packetsReceived++;
@@ -380,6 +389,7 @@ namespace biorand::coop::net
                 PacketHeader h;
                 h.kind = PacketKind::Data;
                 h.session = m_c.m_session;
+                h.epoch = m_c.m_config.epoch;
                 h.sequence = seq;
                 if (m_c.m_haveRemote)
                 {
