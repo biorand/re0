@@ -71,7 +71,7 @@ public sealed class ItemBoxSheetTests
         AssertPixel(image, 719, 511, 100, 255);
         AssertPixel(image, 1920 + 32, 1920 + 50, 0, 0);       // sub_item's black: transparent
         AssertPixel(image, 1920 + 32, 1920 + 103, 255, 255);  // its rule
-        AssertPixel(image, 1700, 1310, 200, 200);    // the title: alpha is its brightness
+        AssertPixel(image, 1700, 1310, 230, 230);    // the title: alpha is its brightness, stretched (its 95th percentile to 230)
         AssertPixel(image, 1000, 1600, 100, 100);    // the gradient's area too
         AssertPixel(image, 1500, 1520, 150, 255);    // RE0's frame strip: opaque
         AssertPixel(image, 1600, 1400, 150, 255);    // RE0's portrait bezel
