@@ -1,0 +1,276 @@
+#pragma once
+
+// Co-op game messages (pure, no Windows dependency; tested by coop_game_test). They travel as
+// game messages of the transport (type >= net::kFirstGameMessage), written field by field with the
+// little-endian Writer/Reader of net_format.h. The wiki page Co-op-Network documents the layout.
+
+#include "net_format.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace biorand::coop::game
+{
+    // Game message types.
+    inline constexpr uint16_t kMsgPlayerState = net::kFirstGameMessage + 0; // unreliable, ~30 Hz
+
+    inline constexpr uint8_t kPlayerStateVersion = 1;
+
+    // PlayerState flags.
+    inline constexpr uint16_t kStatePlayable = 0x0001; // the sender's room is playable (cRoomPhaseMain)
+    inline constexpr uint16_t kStateAiming = 0x0002;   // think state 1 (weapon)
+    inline constexpr uint16_t kStateDamage = 0x0004;   // think state 2 (hit reaction, grab)
+    inline constexpr uint16_t kStateDying = 0x0008;    // think state 3, or HP <= 0
+    inline constexpr uint16_t kStatePoisoned = 0x0010; // status bit 0x1
+
+    // The sender's own character, sent unreliably about 30 times a second.
+    //
+    // Wire layout (72 bytes):
+    //   0x00 u8   version       kPlayerStateVersion
+    //   0x01 u8   character     1 Rebecca, 2 Billy (swapPlayer numbers), 0 unknown
+    //   0x02 u16  flags         kState*
+    //   0x04 u32  frame         the sender's frame counter (playable frames)
+    //   0x08 u32  timeMs        the sender's clock in ms (any origin; only differences count)
+    //   0x0C i32  room          scene room (cScene +0x0C: stage << 8 | room, after bgchange), -1 none
+    //   0x10 i32  cameraCut     cScene +0x10
+    //   0x14 f32  pos[3]        unit +0x40
+    //   0x20 f32  yaw           radians, 2 * atan2(qy, qw) of unit +0x50
+    //   0x24 u16  motion0       layer 0 packed motion (bank << 8 | index), unit +0x4A4; 0xFFFF none
+    //   0x26 u16  motion1       layer 1 packed motion, unit +0x5E4
+    //   0x28 f32  frame0        layer 0 frame, unit +0x4EC
+    //   0x2C f32  frame1        layer 1 frame, unit +0x62C
+    //   0x30 f32  speed0        layer 0 speed, unit +0x4FC
+    //   0x34 u32  weapon        equipped weapon item id, unit +0x6950
+    //   0x38 i16  hp            unit +0x1030
+    //   0x3A i16  maxHp         150 Rebecca, 250 Billy
+    //   0x3C u32  status        unit +0x68C4 (0x1 poison, 0x4000 invincible)
+    //   0x40 u8   condition     unit +0x68BC (0 Fine, 1 Caution, 2 Danger)
+    //   0x41 u8   thinkState    think +0x08 (0 move, 1 weapon, 2 damage, 3 death)
+    //   0x42 u8   thinkSub      think +0x0C
+    //   0x43 u8   aimDir        unit +0x6954
+    //   0x44 u32  reserved      0
+    struct PlayerState
+    {
+        uint8_t version = kPlayerStateVersion;
+        uint8_t character = 0;
+        uint16_t flags = 0;
+        uint32_t frame = 0;
+        uint32_t timeMs = 0;
+        int32_t room = -1;
+        int32_t cameraCut = -1;
+        float pos[3] = {};
+        float yaw = 0;
+        uint16_t motion0 = 0xFFFF;
+        uint16_t motion1 = 0xFFFF;
+        float frame0 = 0;
+        float frame1 = 0;
+        float speed0 = 0;
+        uint32_t weapon = 0;
+        int16_t hp = 0;
+        int16_t maxHp = 0;
+        uint32_t status = 0;
+        uint8_t condition = 0;
+        uint8_t thinkState = 0;
+        uint8_t thinkSub = 0;
+        uint8_t aimDir = 0;
+    };
+    inline constexpr size_t kPlayerStateSize = 72;
+
+    inline uint32_t FloatBits(float f)
+    {
+        uint32_t u;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    }
+    inline float BitsFloat(uint32_t u)
+    {
+        float f;
+        std::memcpy(&f, &u, sizeof(f));
+        return f;
+    }
+
+    inline void WritePlayerState(net::Writer& w, const PlayerState& s)
+    {
+        w.U8(s.version);
+        w.U8(s.character);
+        w.U16(s.flags);
+        w.U32(s.frame);
+        w.U32(s.timeMs);
+        w.U32(static_cast<uint32_t>(s.room));
+        w.U32(static_cast<uint32_t>(s.cameraCut));
+        for (float p : s.pos)
+            w.U32(FloatBits(p));
+        w.U32(FloatBits(s.yaw));
+        w.U16(s.motion0);
+        w.U16(s.motion1);
+        w.U32(FloatBits(s.frame0));
+        w.U32(FloatBits(s.frame1));
+        w.U32(FloatBits(s.speed0));
+        w.U32(s.weapon);
+        w.U16(static_cast<uint16_t>(s.hp));
+        w.U16(static_cast<uint16_t>(s.maxHp));
+        w.U32(s.status);
+        w.U8(s.condition);
+        w.U8(s.thinkState);
+        w.U8(s.thinkSub);
+        w.U8(s.aimDir);
+        w.U32(0);
+    }
+
+    // False for a short or newer-version message, or a non-finite position (a bad packet must
+    // never put NaN into a game unit).
+    inline bool ReadPlayerState(net::Reader& r, PlayerState& s)
+    {
+        s.version = r.U8();
+        s.character = r.U8();
+        s.flags = r.U16();
+        s.frame = r.U32();
+        s.timeMs = r.U32();
+        s.room = static_cast<int32_t>(r.U32());
+        s.cameraCut = static_cast<int32_t>(r.U32());
+        for (float& p : s.pos)
+            p = BitsFloat(r.U32());
+        s.yaw = BitsFloat(r.U32());
+        s.motion0 = r.U16();
+        s.motion1 = r.U16();
+        s.frame0 = BitsFloat(r.U32());
+        s.frame1 = BitsFloat(r.U32());
+        s.speed0 = BitsFloat(r.U32());
+        s.weapon = r.U32();
+        s.hp = static_cast<int16_t>(r.U16());
+        s.maxHp = static_cast<int16_t>(r.U16());
+        s.status = r.U32();
+        s.condition = r.U8();
+        s.thinkState = r.U8();
+        s.thinkSub = r.U8();
+        s.aimDir = r.U8();
+        r.U32();
+        if (!r.Ok() || s.version != kPlayerStateVersion)
+            return false;
+        for (float f : {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed0})
+            if (!std::isfinite(f))
+                return false;
+        return true;
+    }
+
+    inline size_t EncodePlayerState(const PlayerState& s, uint8_t* out, size_t capacity)
+    {
+        net::Writer w(out, capacity);
+        WritePlayerState(w, s);
+        return w.Ok() ? w.Size() : 0;
+    }
+
+    inline bool DecodePlayerState(const uint8_t* data, size_t size, PlayerState& s)
+    {
+        net::Reader r(data, size);
+        return ReadPlayerState(r, s);
+    }
+
+    // ---- Interpolation ------------------------------------------------------------------------
+
+    inline constexpr float kPi = 3.14159265358979f;
+
+    // a + (b - a) * t along the shorter way round the circle.
+    inline float LerpAngle(float a, float b, float t)
+    {
+        float d = std::fmod(b - a, 2 * kPi);
+        if (d > kPi)
+            d -= 2 * kPi;
+        else if (d < -kPi)
+            d += 2 * kPi;
+        return a + d * t;
+    }
+
+    // Remote states in arrival order, played back `delayMs` behind the sender's clock. The clock
+    // offset (local - remote) is the smallest one seen recently, so jitter only ever adds delay.
+    class StateBuffer
+    {
+    public:
+        static constexpr int kCapacity = 32;
+
+        void Reset()
+        {
+            m_count = 0;
+            m_haveOffset = false;
+        }
+
+        // A state received at local time nowMs. Old or duplicate frames are dropped (false).
+        bool Push(const PlayerState& s, uint32_t nowMs)
+        {
+            if (m_count > 0)
+            {
+                const PlayerState& last = At(m_count - 1);
+                if (static_cast<int32_t>(s.timeMs - last.timeMs) <= 0)
+                    return false;
+            }
+            int32_t offset = static_cast<int32_t>(nowMs - s.timeMs);
+            // Let the offset grow back slowly (1 ms per later state, never past what was seen) so a
+            // clock that drifts is followed.
+            if (!m_haveOffset || offset < m_offset)
+                m_offset = offset;
+            else if (offset > m_offset)
+                m_offset++;
+            m_haveOffset = true;
+            if (m_count == kCapacity)
+            {
+                m_head = (m_head + 1) % kCapacity;
+                m_count--;
+            }
+            m_states[(m_head + m_count) % kCapacity] = s;
+            m_count++;
+            return true;
+        }
+
+        int Count() const { return m_count; }
+        const PlayerState& Latest() const { return At(m_count - 1); }
+
+        // The state to show at local time nowMs: interpolated between the two states around
+        // (now - offset - delay) when both are in the same room, else the nearest older one. False
+        // when empty.
+        bool Sample(uint32_t nowMs, uint32_t delayMs, PlayerState& out) const
+        {
+            if (m_count == 0)
+                return false;
+            uint32_t t = nowMs - static_cast<uint32_t>(m_offset) - delayMs;
+            // Newest state at or before t.
+            int i = m_count - 1;
+            while (i > 0 && static_cast<int32_t>(At(i).timeMs - t) > 0)
+                i--;
+            const PlayerState& a = At(i);
+            out = a;
+            if (static_cast<int32_t>(a.timeMs - t) > 0 || i == m_count - 1)
+                return true; // before the oldest, or past the newest: hold
+            const PlayerState& b = At(i + 1);
+            if (a.room != b.room)
+                return true;
+            float f = static_cast<float>(t - a.timeMs) / static_cast<float>(b.timeMs - a.timeMs);
+            for (int k = 0; k < 3; k++)
+                out.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f;
+            out.yaw = LerpAngle(a.yaw, b.yaw, f);
+            if (a.motion0 == b.motion0 && b.frame0 >= a.frame0)
+                out.frame0 = a.frame0 + (b.frame0 - a.frame0) * f;
+            return true;
+        }
+
+    private:
+        const PlayerState& At(int i) const { return m_states[(m_head + i) % kCapacity]; }
+
+        PlayerState m_states[kCapacity];
+        int m_head = 0;
+        int m_count = 0;
+        int32_t m_offset = 0;
+        bool m_haveOffset = false;
+    };
+
+    // Frames between two motion frames of a looping motion of length `length` (lastFrame + 1),
+    // the short way round. Used to decide when the puppet's frame drifted too far.
+    inline float FrameDistance(float a, float b, float length)
+    {
+        float d = std::fabs(a - b);
+        if (length > 1 && d > length / 2)
+            d = length - d;
+        return d;
+    }
+}
