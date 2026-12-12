@@ -519,6 +519,16 @@ void TestInterpolation()
     es.OnMessage(static_cast<uint16_t>(EnemyMessage::Died), Encode(EnemyDied{ds}), 15610, apply, out);
     CHECK(apply.deaths.size() == 1);
     CHECK(es.Sample(id, 15700, got) == PuppetStatus::Dying && got.hp == 0 && got.routine == 2);
+    // The owner's enemy gets back up (seen in game: a zombie at -2 HP stood up with 10): the next
+    // live state ends Dying, and the puppet is driven again.
+    EnemyRoomBatch alive = dead;
+    alive.seq = 11;
+    alive.timeMs = 10300;
+    alive.states[0].hp = 10;
+    alive.states[0].routine = 1;
+    es.OnMessage(BatchMessageType(0), Encode(alive), 15700, apply, out);
+    CHECK(es.Stats().revived == 1);
+    CHECK(es.Sample(id, 20000, got) == PuppetStatus::Drive && got.hp == 10 && got.routine == 1);
 }
 
 // ---- Two peers over a lossy link -------------------------------------------------------------
@@ -905,6 +915,17 @@ void TestSharedRoom(double loss, uint32_t jitter, uint32_t seed, const char* nam
     EnemyState t;
     CHECK(w.guest.es.Sample(w.guest.units[k1].s.id, w.Now(), t) == PuppetStatus::Dying);
     CHECK(w.host.es.Stats().deathsSent == 1);
+
+    // It gets back up on the host: the guest's puppet follows it again, and a second death is
+    // reported again.
+    w.host.units[k1].s.hp = 10;
+    w.host.units[k1].s.state &= ~kStateDead;
+    w.Run(1000);
+    CHECK(w.guest.es.Sample(w.guest.units[k1].s.id, w.Now(), t) == PuppetStatus::Drive && t.hp == 10);
+    w.host.units[k1].s.hp = 0;
+    w.Run(1000);
+    CHECK(w.host.es.Stats().deathsSent == 2);
+    CHECK(w.guest.es.Sample(w.guest.units[k1].s.id, w.Now(), t) == PuppetStatus::Dying);
 }
 
 // Spawn mismatch: the owner has a unit the guest lacks, the guest has one the owner lacks, and one

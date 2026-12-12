@@ -272,6 +272,7 @@ namespace biorand::coop::enemy
         uint32_t rostersSent = 0;
         uint32_t spawnRequests = 0;
         uint32_t deathsSent = 0;
+        uint32_t revived = 0;          // puppets whose owner state was alive again after a death
     };
 
     // ---- EnemySync --------------------------------------------------------------------------------
@@ -446,7 +447,9 @@ namespace biorand::coop::enemy
 
             // Deaths, once per enemy.
             for (const auto& s : states)
-                if (s.Dead() && m_deathSent.insert(s.id.Key()).second)
+                if (!s.Dead())
+                    m_deathSent.erase(s.id.Key()); // got back up: its next death is reported again
+                else if (m_deathSent.insert(s.id.Key()).second)
                 {
                     Post(out.reliable, EnemyMessage::Died, EnemyDied{s});
                     m_stats.deathsSent++;
@@ -1005,6 +1008,13 @@ namespace biorand::coop::enemy
                 r.Push(b.timeMs, s);
                 if (s.Dead())
                     MarkDying(r, s, apply);
+                else if (r.dying)
+                {
+                    // The owner's enemy is alive again (a zombie can get back up after a "kill"
+                    // seen in game): the puppet follows its states again.
+                    r.dying = false;
+                    m_stats.revived++;
+                }
             }
         }
 
