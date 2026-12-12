@@ -95,6 +95,8 @@ namespace biorand::coop
     // once the vote passes (both players, or the host's alone after 5 s) Esc is pressed on both PCs.
     void StoryFilterKeyboardState(uint32_t size, void* data);
     void StoryFilterKeyboardData(uint32_t objectSize, void* data, unsigned long* count, uint32_t cap, uint32_t flags);
+    // The same for an XInput pad (debugmenu.cpp's XInputGetState hook): Start or Back is the vote.
+    void StoryFilterPadButtons(uint32_t user, uint16_t* buttons);
     // The skip's Esc is being pressed: a failing Acquire / Poll / read counts as a success (the
     // window may be in the background; the other player's vote still skips here).
     bool StoryInjectingInput();
