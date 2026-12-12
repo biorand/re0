@@ -493,6 +493,7 @@ namespace
     // values at the start and before a layout file. Rects are in the sheet texture (ItemBoxSheet: RE1HD's
     // atlas with sub_item at 1920,1920, RE0's frame strip at 1400,1512 and its portrait bezel at
     // 1540,1350); places are in the GUI's 1280x720 units (RE0's inventory background's pixels):
+    //  * RE0's status screen (its condition) left in view between the rail and the portrait (no strip);
     //  * the paper close against RE0's frame, rows 84 pixels as RE1HD's, a gradient shadow at its top
     //    and above the roller (deco15, deco10);
     //  * names at 1.15 with letter spacing 1, counts left-aligned and a little bigger (icon_scale);
@@ -512,7 +513,7 @@ namespace
         "rule=16,20,4\n"
         "title=0,0,0\n"
         "roller_src=30,928,800,1008\n"
-        "roller=242,501,558,52\n"
+        "roller=220,501,580,52\n"
         "rail=762,92,40,410\n"
         "arrow_up_src=871,313,919,349\n"
         "arrow_down_src=871,363,919,399\n"
@@ -523,24 +524,25 @@ namespace
         "count2=0,0\n"
         "fill_src=1472,782,1484,794\n"
         "color_fill=0xFFFFFFFF\n"
-        "deco3=2,52,1460,72,1930,803,96,10,462\n"
+        "deco3=2,52,1460,72,1930,803,196,10,362\n"
         "color_rule=0xFF4D63B0\n"
-        "deco13=1,30,928,62,1008,242,501,23,52,7\n"
+        "deco13=1,30,928,62,1008,220,501,23,52,7\n"
         "deco13_color=0xFF90A8D8\n"
         "deco14=1,768,928,800,1008,777,501,23,52,7\n"
         "deco14_color=0xFF90A8D8\n"
         "color_arrow_off=0xFF606060\n"
-        "deco12=1,0,890,28,1008,233,498,14,59,8\n"
+        "deco12=1,0,890,28,1008,211,498,14,59,8\n"
         "deco12_color=0xFF60A0C8\n"
         "deco6=2,200,873,980,887,231,553,585,7\n"
         "color_roller=0xFFD0C8C0\n"
-        "deco10=0,866,1870,878,1430,236,480,526,26,3\n"
+        "deco10=0,866,1870,878,1430,214,480,548,26,3\n"
         "deco10_color=0xFF000000\n"
-        "deco15=0,866,1430,878,1870,236,92,526,10,3\n"
+        "deco15=0,866,1430,878,1870,214,92,548,10,3\n"
         "deco15_color=0x80000000\n"
-        "sheet=236,92,526,416\n"
+        "sheet=214,92,548,416\n"
         "icon_scale=1.15\n"
         "backdrop=212,88,604,474\n"
+        "strip=0,0,0,0\n"
         "deco2=2,1400,1512,1656,1544,214,46,358,40,1\n"
         "deco9=2,1754,1512,2000,1544,708,46,342,40,1\n"
         "deco11=1,1637,1299,1789,1322,583.5,59.5,112,16,8\n"
