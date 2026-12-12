@@ -32,6 +32,8 @@ namespace biorand::coop
     // Game thread, around sSceneInfo::transition (0x61E2C0) from changeRoom: a door or a warp.
     void OnRoomTransition(int room, int entry, unsigned flags);
     void OnRoomTransitionDone();
+    // The puppet's weapon was changed by someone else: DrivePuppet sets the remote one again.
+    void PuppetWeaponReset();
 
     // Shared world state (sync_glue.cpp, M2). All game thread.
     void InstallSyncHooks();

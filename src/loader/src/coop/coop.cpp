@@ -1089,6 +1089,11 @@ namespace biorand::coop
         s_playableThisFrame = false;
     }
 
+    void PuppetWeaponReset()
+    {
+        s_appliedWeapon = 0xFFFFFFFF;
+    }
+
     void OnRoomTransition(int room, int entry, unsigned flags)
     {
         if (!NetPartner())
