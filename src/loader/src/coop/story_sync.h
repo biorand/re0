@@ -1006,13 +1006,16 @@ namespace biorand::coop::story
         using R = Role;
         namespace r = rooms;
         static const SplitRule table[] = {
-            // #1 Start: solo Rebecca. Billy isn't a partner until tr0f T4 (Flag 48 = 0, Flag 64 = 0).
+            // #1 Start: solo Rebecca. Billy isn't a partner until he joins in tr0f (Flag 99; Flag 48 = 0,
+            // Flag 64 = 0 before).
             {PreJoin, O::Start, kNoRoom, kNoTrigger, A::SpectateBegin, 0, R::Play, R::Spectate, 0xFFFF, TrainPartner,
-             "New game: the Billy player spectates Rebecca until Billy joins in tr0f T4"},
-            // #2 tr0f T4: PlayMovie 3/4, SubMove [0], TraceOn, Demo_Start 26.
-            {TrainPartner, O::SubMove, r::tr0f, 4, A::PullOther, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "New game: the Billy player spectates Rebecca until Billy joins in tr0f (T5/T6/T10)"},
+            // #2 tr0f: T4 (zone 3) sets Flag 98 and plays PlayMovie 3 (Marcus). The join is whichever
+            // of T5 (Marcus dead), T6 (zone 4, the stairs) or T10 (Rebecca's HP 1..40) comes first:
+            // Flag 99, PlayMovie 4, SubMove 0, Flag 48, TraceOn, Flag 64, Demo_Start 26.
+            {TrainPartner, O::SubMove, r::tr0f, kNoTrigger, A::PullOther, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
              "Billy joins: his player's character is put next to Rebecca in tr0f"},
-            {TrainPartner, O::TraceOn, r::tr0f, 4, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None,
+            {TrainPartner, O::TraceOn, r::tr0f, kNoTrigger, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None,
              "Billy joins: the Billy player takes control of Billy (Flag 48 = 1)"},
             // #3 tr00 T3: who stays is chosen (Flag 109), CharChange2, TraceOff, TimeAttack 3:30.
             {TrainBrake, O::CharChange2, r::tr00, 3, A::KeepOwn, 0, R::Play, R::Wait, 109, None,
@@ -1142,7 +1145,7 @@ namespace biorand::coop::story
     // Story flags the split state is derived from after a load (Billy-and-Rebecca-Splits section 3).
     namespace flags
     {
-        inline constexpr uint16_t kPartnerJoined = 98;  // tr0f T4
+        inline constexpr uint16_t kPartnerJoined = 99;  // tr0f T5 / T6 / T10 (98 is T4, the Marcus movie before it)
         inline constexpr uint16_t kBrakeStarted = 121;  // tr00 T3
         inline constexpr uint16_t kBrakeRunner = 109;   // 0: Rebecca runs, 1: Billy runs
         inline constexpr uint16_t kCardUsed = 113;      // tr0a T4/T5
