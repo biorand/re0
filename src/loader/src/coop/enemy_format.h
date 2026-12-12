@@ -266,7 +266,7 @@ namespace biorand::coop::enemy
     // ---- EnemyRoomBatch (0x1C0 + part, unreliable) ------------------------------------------------
 
     // The owner's enemies of one room, sampled together. Split into parts so each fits in one
-    // unreliable message (net::kMaxUnreliableSize, 1172 bytes): 14 states per part, at most 8
+    // unreliable message (net::kMaxUnreliableSize, 1168 bytes): 14 states per part, at most 8
     // parts (112 enemies). Every part carries the whole header, so each is usable on its own.
     //
     // Wire layout (20 + 80n bytes):
