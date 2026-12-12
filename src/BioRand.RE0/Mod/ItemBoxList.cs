@@ -68,7 +68,8 @@ public static class ItemBoxList
     /// file (<see cref="ConvertGui"/>, with <see cref="ItemBoxSheet.SetGuiTextureSize"/>), the sheet
     /// texture in place of the map texture, and the icons' placeholder.
     /// </summary>
-    public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(ArcFile mapArc, ArcFile statusArc, ArcFile itemArc)
+    public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(ArcFile mapArc, ArcFile statusArc, ArcFile itemArc,
+        ArcFile? re0Arc = null)
     {
         var gui = ConvertGui(GetData(mapArc, GuiPath, GuiType));
         ItemBoxSheet.SetGuiTextureSize(gui);
@@ -76,13 +77,33 @@ public static class ItemBoxList
         return
         [
             (GuiPath + ".gui", gui),
-            (TexturePaths[0] + ".tex", ItemBoxSheet.Build(statusArc, itemArc, map)),
+            (TexturePaths[0] + ".tex", ItemBoxSheet.Build(statusArc, itemArc, map, re0Arc)),
             (TexturePaths[1] + ".tex", GetData(mapArc, TexturePaths[1], TextureType)),
         ];
     }
 
-    public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(string re1hdGamePath)
+    /// <summary>
+    /// The list's files from RE1HD's install, and RE0's (<paramref name="re0GamePath"/>, if given) for the
+    /// frame metal the box screen draws over the inventory's tabs.
+    /// </summary>
+    public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(string re1hdGamePath, string? re0GamePath = null)
     {
+        ArcFile? re0Arc = null;
+        if (re0GamePath != null)
+        {
+            var name = ItemBoxSheet.Re0Arc.Replace('\\', '/');
+            var path = ModBuilder.GetNativePath(re0GamePath, Path.Combine("arc", ItemBoxSheet.Re0Arc));
+            if (!File.Exists(path))
+                throw new RandomizerUserException($"The item box list needs Resident Evil 0's nativePC/arc/{name}, which is missing.");
+            try
+            {
+                re0Arc = new ArcFile(File.ReadAllBytes(path));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+            {
+                throw new RandomizerUserException($"Resident Evil 0's nativePC/arc/{name} is not as expected ({ex.Message}).");
+            }
+        }
         var arcs = new ArcFile[Re1hdArcs.Length];
         for (var i = 0; i < arcs.Length; i++)
         {
@@ -101,7 +122,7 @@ public static class ItemBoxList
         }
         try
         {
-            return BuildFiles(arcs[0], arcs[1], arcs[2]);
+            return BuildFiles(arcs[0], arcs[1], arcs[2], re0Arc);
         }
         // The conversions check their offsets and throw InvalidDataException; anything else from them is a bug.
         catch (InvalidDataException ex)

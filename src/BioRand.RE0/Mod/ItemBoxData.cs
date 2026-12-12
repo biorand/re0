@@ -40,7 +40,7 @@ public static class ItemBoxData
     /// </summary>
     public static IReadOnlyList<(string ModPath, byte[] Data)> Build(string re0GamePath, string re1hdGamePath)
     {
-        var list = ItemBoxList.BuildFiles(re1hdGamePath).ToDictionary(x => ModBuilder.GetModPath(x.Path), x => x.Data);
+        var list = ItemBoxList.BuildFiles(re1hdGamePath, re0GamePath).ToDictionary(x => ModBuilder.GetModPath(x.Path), x => x.Data);
         var result = new List<(string, byte[])> { (BoxArcPath, ItemBoxModel.BuildArc(re0GamePath, re1hdGamePath)) };
         foreach (var path in ListPaths)
             result.Add((path, list[path]));

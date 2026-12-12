@@ -30,6 +30,7 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -85,6 +86,10 @@ namespace
     constexpr uintptr_t kSetObjectY = 0x894310;        // void __thiscall(cGUIObj*, float): "PosY", +0x84
     constexpr uintptr_t kSetObjectPriority = 0x894370; // void __thiscall(cGUIObj*, int): "Priority", u16 +0x60
     constexpr uintptr_t kSetObjectVisible = 0x895190;  // void __thiscall(cGUIObj*, bool): "Visible"
+    constexpr uintptr_t kSetRotation = 0x894650;       // void __thiscall(cGUIObj2D*, float): "Rotation"
+    constexpr uintptr_t kSetControlPoint = 0x893890;   // void __thiscall(cGUIObj2D*, int): "ControlPoint" (the pivot)
+    constexpr uintptr_t kSetMessageLayout = 0x893EE0;  // void __thiscall(cGUIObjMessage*, int): "Layout", byte +0x100 (alignment)
+    constexpr uintptr_t kSetLetterSpace = 0x893F10;    // void __thiscall(cGUIObjMessage*, int): "LetterSpace", s16 +0x106
     constexpr uintptr_t kSetMessageSize = 0x8949B0;    // void __thiscall(cGUIObjMessage*, const float[2]): "Size", +0xD0
     // cGUIObjTexture virtuals (its properties: 0x88FFC0, 0x88DB30, 0x88EBC0, 0x88FDC0).
     constexpr int kSlotVertexColor = 22;               // void (const uint32_t*): "VertexColor", the four corners +0xB0-0xBC
@@ -122,8 +127,14 @@ namespace
     constexpr int kNameInstance = 1;  // i_panel01
     constexpr int kIconInstance = 4;  // i_panel03
     constexpr int kFrameInstance = 3; // i_panel02
-    constexpr int kShownInstances[] = {kNameInstance, kIconInstance, kFrameInstance};
-    constexpr int kHiddenInstances[] = {2, 5, 6}; // i_cursor_l, i_cursor_r, i_panel04
+    // RE0's inventory menu is a GUI unit itself (ui\\20_sub\\sub; 0x5E14AB and its neighbours show and
+    // hide its instances with ecx = the menu). Its tabs (Partner, Map, Files, Options, Exit) are its
+    // instances 62-66 (i_main_partner ... i_main_exit): hidden while the box screen is up.
+    constexpr size_t kMenuStateOffset = 0x294;
+    constexpr int kDecoInstance = 6;  // i_panel04: decorations (Tune::deco, layer 2) and the preview
+    constexpr int kPreviewIcon = 7;   // i_panel04's last icon
+    constexpr int kShownInstances[] = {kNameInstance, kIconInstance, kFrameInstance, kDecoInstance};
+    constexpr int kHiddenInstances[] = {2, 5}; // i_cursor_l, i_cursor_r
     constexpr int kBgObject = 1;        // the parent of the texts and icons
     constexpr int kBgShadowObject = 27;
     constexpr int kPageObject = 2;
@@ -146,19 +157,10 @@ namespace
     constexpr int kFrameIcons = 5;
     // Texture ids the list's icons are drawn with: icon01..icon05 (SetIcon swaps the item's icon in).
     constexpr int kIconTexture[kVisibleLines] = {7, 6, 5, 4, 3};
-    // Texture 1 (map_00_ID_HQ in the file) is the generator's 1024x1024 sheet texture, built from
-    // RE1HD's sub screen atlas (sub_status_00_ID_HQ) and sub_item_00_ID_HQ: ItemBoxSheet.Build.
+    // Texture 1 (map_00_ID_HQ in the file) is the generator's 2048x2048 sheet texture: RE1HD's sub
+    // screen atlas (sub_status_00_ID_HQ, opaque) with sub_item_00_ID_HQ at (1920, 1920): ItemBoxSheet.Build.
+    // Every sprite's rect in it (mTextureRect: left, top, right, bottom, in pixels) is in Tune.
     constexpr int kSheetTexture = 1;
-    // mTextureRect: left, top, right, bottom, in the texture's pixels.
-    constexpr float kSheetRect[4] = {0.0f, 0.0f, 718.0f, 509.0f};
-    // Black texels draw transparent: the backdrop is white texels (sub_item's), tinted black.
-    constexpr float kWhiteRect[4] = {772.0f, 4.0f, 788.0f, 20.0f};
-    constexpr float kRuleRect[4] = {768.0f, 101.0f, 896.0f, 107.0f};
-    constexpr float kTitleRect[4] = {769.0f, 131.0f, 921.0f, 154.0f};
-    constexpr float kArrowUpRect[4] = {864.0f, 4.0f, 896.0f, 30.0f};
-    constexpr float kArrowDownRect[4] = {864.0f, 34.0f, 896.0f, 62.0f};
-    constexpr float kRollerRect[4] = {0.0f, 528.0f, 772.0f, 608.0f};
-    constexpr float kRailRect[4] = {768.0f, 176.0f, 842.0f, 702.0f};
     constexpr int kSequenceStart = 1;
 
     // The layout, in the GUI's 1280x720 units (origin top left; 1.25 pixels a unit in a 1600x900
@@ -167,8 +169,26 @@ namespace
     // left side (the status window, the box window, the partner's panel and the command list), between
     // the tabs and the message bar, on a black backdrop as RE1HD's frame, with RE1HD's title above it.
     // A debug run can change any of it while the game runs (biorand-itembox-layout.ini, LoadTune).
+    // A decoration: a sprite of any part of the sheet texture, for the frame. layer 0 draws under the
+    // list (i_panel02, after the frame's own sprites), 1 over everything (i_panel01), 2 in i_panel04.
+    struct Deco
+    {
+        float v[10] = {};   // layer, src left, top, right, bottom, x, y, w, h, priority
+        uint32_t color = 0xFFFFFFFF;
+    };
+    constexpr int kMaxDecos = 16;
+
     struct Tune
     {
+        // Where each piece comes from in the sheet texture.
+        float sheetSrc[4] = {144.0f, 1344.0f, 862.0f, 1853.0f};   // RE1HD's item box sheet
+        float titleSrc[4] = {1637.0f, 1299.0f, 1789.0f, 1322.0f}; // "Item box"
+        float rollerSrc[4] = {28.0f, 928.0f, 800.0f, 1008.0f};
+        float railSrc[4] = {50.0f, 1452.0f, 124.0f, 1978.0f};
+        float ruleSrc[4] = {1920.0f, 2021.0f, 2048.0f, 2027.0f};  // sub_item's
+        float arrowUpSrc[4] = {2016.0f, 1924.0f, 2048.0f, 1950.0f};
+        float arrowDownSrc[4] = {2016.0f, 1954.0f, 2048.0f, 1982.0f};
+        float fillSrc[4] = {8.0f, 1032.0f, 24.0f, 1048.0f};       // opaque texels, tinted colorFill
         float backdrop[4] = {231.0f, 90.0f, 585.0f, 472.0f}; // x, y, w, h
         float strip[4] = {760.0f, 90.0f, 134.0f, 107.0f};    // over the rest of the status window
         float sheet[4] = {248.0f, 128.0f, 512.0f, 380.0f};
@@ -182,10 +202,17 @@ namespace
         // (0x893C10) breaks the GUI's drawing, so the list's instance is scaled instead, and its
         // objects' places and sizes divided by the scale.
         float scale[1] = {1.45f};
+        // The icons' instance's scale (it draws the counts bigger); its places and sizes are divided by it.
+        float iconScale[1] = {1.0f};
         float name[2] = {8.0f, 24.0f};                       // from the icon column's line, from the sheet's right
         // RE0's item icons are 100x80 (200x80 for a two-slot item).
         float icon[2] = {71.0f, 57.0f};
         float icon2[2] = {100.0f, 40.0f};
+        // The icons' column: left and right insets from the sheet's left edge and the column's line.
+        float iconColumn[2] = {0.0f, 0.0f};
+        // A two-slot icon in the list: rotation (degrees, about its top left), x and y offsets from its
+        // centred place, and its count's rotation (a count is the icon's child).
+        float icon2Turn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         // The icons' mTextureRect (left, top, right, bottom) in the swapped-in item icon. A 100x80 icon
         // maps with its own size, a 200x80 one with the file's texture entry (128x128): (0, 0, 128, 51.2)
         // is all of it (200x80 cut the stock and the magazine off, and repeated the barrel).
@@ -194,13 +221,37 @@ namespace
         // From the sheet's left and the icon's bottom, w, h. The text is centred in it: a narrow box
         // keeps short counts at the icon's bottom left and long ones ("100%") on the sheet.
         float count[4] = {0.0f, 22.0f, 56.0f, 22.0f};
+        float count2[2] = {0.0f, 22.0f};
+        // The item on the cursor line, larger (as RE1HD shows the chosen item): x, y, w, h of the box it
+        // is fitted into (a two-slot icon keeps its 5:2 shape), and its priority. w 0 turns it off.
+        float preview[5] = {0.0f, 0.0f, 0.0f, 0.0f, 6.0f};
+        // A two-slot item's preview: x, y, w, h (its icon's own size, not fitted), rotation, control point.
+        // w 0 fits it into preview's box like the others.
+        float preview2[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        // The inventory menu's instances to hide while the box screen is up (-1: none), and how: 0 the
+        // instance's visibility, 1 its ColorScale (alpha 0).
+        float menuHide[9] = {62.0f, 63.0f, 64.0f, 65.0f, 66.0f, -1.0f, -1.0f, -1.0f, 0.0f};
+        // And objects of one of its instances: the instance, then up to 7 objects (-1: none). The tab
+        // buttons are objects 2-6 of i_main_window (main_partner_off ... main_exit_off).
+        float menuChild[8] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, -1.0f, -1.0f};                     // a two-slot item's: from the sheet's left and the icon's bottom
+        // Message Layout (alignment) and LetterSpace for the names and counts; -999 keeps the file's.
+        float nameText[2] = {-999.0f, -999.0f};
+        float countText[2] = {-999.0f, -999.0f};
         // Colours (0xAABBGGRR): the names as RE1HD's, its red cursor rules (176, 99, 77 on its screen),
         // and the sheet as RE1HD draws it, browner than the texture: (0.95, 0.81, 0.78).
         uint32_t colorName = 0xFFD8E8E8;
         uint32_t colorRule = 0xFF4D63B0;
         uint32_t colorSheet = 0xFFC8D0F2;
+        uint32_t colorFill = 0xFF000000;
+        uint32_t colorTitle = 0xFFFFFFFF;
+        uint32_t colorRoller = 0xFFFFFFFF;
+        uint32_t colorRail = 0xFFFFFFFF;
+        // An arrow with nothing more that way: 0 hides it, otherwise it is drawn in this colour.
+        uint32_t colorArrowOff = 0;
+        Deco deco[kMaxDecos];
     };
     Tune s_tune;
+    bool s_tuneDefaulted;
 
     // The sheet texture's rules: the first at y 46, 84 apart; the icon column's line at x 142.
     constexpr float kSheetFirstLine = 46.0f, kSheetLineStep = 84.0f, kSheetColumn = 142.0f;
@@ -346,6 +397,17 @@ namespace
             reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetMessageSize)(obj, size);
     }
 
+    // Alignment and letter spacing (-999: leave as the file has them). They apply when the text is set.
+    void SetTextStyle(void* obj, const float* style)
+    {
+        if (obj == nullptr)
+            return;
+        if (style[0] > -999.0f)
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetMessageLayout)(obj, static_cast<int>(style[0]));
+        if (style[1] > -999.0f)
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetLetterSpace)(obj, static_cast<int>(style[1]));
+    }
+
     void SetVertexColor(void* obj, uint32_t color)
     {
         if (obj == nullptr)
@@ -421,9 +483,73 @@ namespace
     float SheetY() { return s_tune.sheet[1]; }
     float SheetW() { return s_tune.sheet[2]; }
     float SheetH() { return s_tune.sheet[3]; }
-    float LineHeight() { return kSheetLineStep * SheetH() / kSheetRect[3]; }
-    float ColumnX() { return SheetX() + kSheetColumn * SheetW() / kSheetRect[2]; }
-    float LineY(int line) { return SheetY() + kSheetFirstLine * SheetH() / kSheetRect[3] + LineHeight() * static_cast<float>(line); }
+    float SheetSrcW() { return s_tune.sheetSrc[2] - s_tune.sheetSrc[0]; }
+    float SheetSrcH() { return s_tune.sheetSrc[3] - s_tune.sheetSrc[1]; }
+    float LineHeight() { return kSheetLineStep * SheetH() / SheetSrcH(); }
+    float ColumnX() { return SheetX() + kSheetColumn * SheetW() / SheetSrcW(); }
+    float LineY(int line) { return SheetY() + kSheetFirstLine * SheetH() / SheetSrcH() + LineHeight() * static_cast<float>(line); }
+
+    // The screen's look (biorand/re0#172), in the layout file's form (see LoadTune), applied over Tune's
+    // values at the start and before a layout file. Rects are in the sheet texture (ItemBoxSheet: RE1HD's
+    // atlas with sub_item at 1920,1920, RE0's frame strip at 1400,1512 and its portrait bezel at
+    // 1540,1350); places are in the GUI's 1280x720 units (RE0's inventory background's pixels):
+    //  * the paper close against RE0's frame, rows 84 pixels as RE1HD's, a gradient shadow at its top
+    //    and above the roller (deco15, deco10);
+    //  * names at 1.15 with letter spacing 1, counts left-aligned and a little bigger (icon_scale);
+    //  * icons in the ruled span with their art's margins cropped; long items diagonal;
+    //  * the rail with RE1HD's arrow tiles (dimmed at the ends), the roller with copper caps and a brass
+    //    clip (deco12-14), a metal line under it (deco6), the rail's edge beside the bag (deco3);
+    //  * the preview in RE0's portrait bezel, level with the portrait (deco4);
+    //  * RE0's frame stone over the outer tab plates (the tabs are hidden: menu_child), and the title on
+    //    the middle plate, drawn three times as it is faint (deco2, deco9; deco11, deco16, deco5).
+    constexpr const char* kDefaultLayout =
+        "scale=1.15\n"
+        "name_text=-999,1\n"
+        "icon=64,52\n"
+        "icon_rect=6,4,94,76\n"
+        "icon2=80,32\n"
+        "icon_column=22,6\n"
+        "icon2_turn=28,12.2,-16.95,-28\n"
+        "rule=16,20,4\n"
+        "title=0,0,0\n"
+        "roller_src=30,928,800,1008\n"
+        "roller=242,501,558,52\n"
+        "rail=762,92,40,410\n"
+        "arrow_up_src=871,313,919,349\n"
+        "arrow_down_src=871,363,919,399\n"
+        "arrow_up=-7,2,30,23\n"
+        "arrow_down=-7,64,30,23\n"
+        "count_text=0,-999\n"
+        "count=32,26,56,22\n"
+        "count2=0,0\n"
+        "fill_src=1472,782,1484,794\n"
+        "color_fill=0xFFFFFFFF\n"
+        "deco3=2,52,1460,72,1930,803,96,10,462\n"
+        "preview=821,104,63,76,6\n"
+        "preview2=843.3,104.5,72,28,55,0\n"
+        "color_rule=0xFF4D63B0\n"
+        "deco13=1,30,928,62,1008,242,501,23,52,7\n"
+        "deco13_color=0xFF90A8D8\n"
+        "deco14=1,768,928,800,1008,777,501,23,52,7\n"
+        "deco14_color=0xFF90A8D8\n"
+        "color_arrow_off=0xFF606060\n"
+        "deco12=1,0,890,28,1008,233,498,14,59,8\n"
+        "deco12_color=0xFF60A0C8\n"
+        "deco6=2,200,873,980,887,231,553,585,7\n"
+        "color_roller=0xFFD0C8C0\n"
+        "deco10=0,866,1870,878,1430,236,480,526,26,3\n"
+        "deco10_color=0xFF000000\n"
+        "deco15=0,866,1430,878,1870,236,92,526,10,3\n"
+        "deco15_color=0x80000000\n"
+        "sheet=236,92,526,416\n"
+        "icon_scale=1.15\n"
+        "deco4=2,1540,1350,1672,1462,812,92,82,100,4\n"
+        "backdrop=212,88,604,474\n"
+        "deco2=2,1400,1512,1656,1544,214,46,358,40,1\n"
+        "deco9=2,1754,1512,2000,1544,708,46,342,40,1\n"
+        "deco11=1,1637,1299,1789,1322,583.5,59.5,112,16,8\n"
+        "deco16=1,1637,1299,1789,1322,583.5,59.5,112,16,9\n"
+        "deco5=1,1637,1299,1789,1322,583.5,59.5,112,16,10\n";
 
     // --- Live layout (debug) --------------------------------------------------------------------------
     // With biorand-debug.ini, <game>\biorand-itembox-layout.ini sets Tune's values while the game runs:
@@ -452,12 +578,20 @@ namespace
             {"backdrop", s_tune.backdrop, 4}, {"strip", s_tune.strip, 4}, {"sheet", s_tune.sheet, 4},
             {"roller", s_tune.roller, 4}, {"rail", s_tune.rail, 4},
             {"title", s_tune.title, 3}, {"rule", s_tune.rule, 3}, {"arrow_up", s_tune.arrowUp, 4},
-            {"arrow_down", s_tune.arrowDown, 4}, {"scale", s_tune.scale, 1}, {"name", s_tune.name, 2},
+            {"arrow_down", s_tune.arrowDown, 4}, {"scale", s_tune.scale, 1}, {"icon_scale", s_tune.iconScale, 1}, {"name", s_tune.name, 2},
             {"icon", s_tune.icon, 2}, {"icon2", s_tune.icon2, 2}, {"count", s_tune.count, 4},
             {"icon_rect", s_tune.iconRect, 4}, {"icon2_rect", s_tune.icon2Rect, 4},
+            {"count2", s_tune.count2, 2}, {"preview", s_tune.preview, 5}, {"preview2", s_tune.preview2, 6}, {"menu_hide", s_tune.menuHide, 9}, {"menu_child", s_tune.menuChild, 8},
+            {"icon_column", s_tune.iconColumn, 2}, {"icon2_turn", s_tune.icon2Turn, 4}, {"name_text", s_tune.nameText, 2}, {"count_text", s_tune.countText, 2},
+            {"sheet_src", s_tune.sheetSrc, 4}, {"title_src", s_tune.titleSrc, 4}, {"roller_src", s_tune.rollerSrc, 4},
+            {"rail_src", s_tune.railSrc, 4}, {"rule_src", s_tune.ruleSrc, 4}, {"arrow_up_src", s_tune.arrowUpSrc, 4},
+            {"arrow_down_src", s_tune.arrowDownSrc, 4}, {"fill_src", s_tune.fillSrc, 4},
         };
         const TuneColor colors[] = {
             {"color_name", &s_tune.colorName}, {"color_rule", &s_tune.colorRule}, {"color_sheet", &s_tune.colorSheet},
+            {"color_fill", &s_tune.colorFill}, {"color_title", &s_tune.colorTitle},
+            {"color_roller", &s_tune.colorRoller}, {"color_rail", &s_tune.colorRail},
+            {"color_arrow_off", &s_tune.colorArrowOff},
         };
         char* eq = std::strchr(line, '=');
         if (eq == nullptr)
@@ -465,6 +599,33 @@ namespace
         *eq = '\0';
         const char* key = line;
         const char* value = eq + 1;
+        // decoN=layer,l,t,r,b,x,y,w,h[,priority] and decoN_color=0xAABBGGRR, N 1-16.
+        char* numberEnd = nullptr;
+        long n = std::strncmp(key, "deco", 4) == 0 ? std::strtol(key + 4, &numberEnd, 10) : 0;
+        if (n >= 1 && n <= kMaxDecos && numberEnd != key + 4)
+        {
+            const size_t used = static_cast<size_t>(numberEnd - key);
+            Deco& d = s_tune.deco[n - 1];
+            if (std::strcmp(key + used, "_color") == 0)
+            {
+                d.color = static_cast<uint32_t>(std::strtoul(value, nullptr, 0));
+                return;
+            }
+            if (key[used] == '\0')
+            {
+                d.v[9] = static_cast<float>(kPriorityTitle);
+                for (int i = 0; i < 10 && *value != '\0'; i++)
+                {
+                    char* end = nullptr;
+                    float v = std::strtof(value, &end);
+                    if (end == value)
+                        break;
+                    d.v[i] = v;
+                    value = *end == ',' ? end + 1 : end;
+                }
+                return;
+            }
+        }
         for (const auto& f : fields)
         {
             if (std::strcmp(key, f.key) != 0)
@@ -493,6 +654,25 @@ namespace
     }
 
     // Every 10 frames: when the file's time changed, start from the defaults and apply it.
+    void ApplyTuneLine(char* line);
+
+    // Tune's values with kDefaultLayout applied.
+    Tune DefaultTune()
+    {
+        Tune saved = s_tune;
+        s_tune = Tune{};
+        static char text[4096];
+        const size_t length = std::min(std::strlen(kDefaultLayout), sizeof(text) - 1);
+        std::memcpy(text, kDefaultLayout, length);
+        text[length] = '\0';
+        char* next = nullptr;
+        for (char* line = strtok_s(text, "\n", &next); line != nullptr; line = strtok_s(nullptr, "\n", &next))
+            ApplyTuneLine(line);
+        Tune result = s_tune;
+        s_tune = saved;
+        return result;
+    }
+
     void LoadTune()
     {
         if (!biorand::DebugEnabled() || ++s_tuneFrames < 10)
@@ -515,7 +695,7 @@ namespace
         CloseHandle(f);
         text[read] = '\0';
         s_tuneTime = info.ftLastWriteTime;
-        s_tune = Tune{};
+        s_tune = DefaultTune();
         s_tuneChanged = true;
         char* next = nullptr;
         int lines = 0;
@@ -536,12 +716,21 @@ namespace
         for (int index : kHiddenInstances)
             SetInstanceVisible(index, false);
         const float k = t.scale[0] > 0.1f ? t.scale[0] : 1.0f;
+        const float q = t.iconScale[0] > 0.1f ? t.iconScale[0] : 1.0f;
         for (int index : kShownInstances)
         {
             SetInstanceVisible(index, true);
             SetInstancePos(index, 0.0f, 0.0f);
             SetInstanceColor(index);
-            SetInstanceScale(index, index == kNameInstance ? k : 1.0f);
+            SetInstanceScale(index, index == kNameInstance ? k : index == kIconInstance ? q : 1.0f);
+            if (index == kDecoInstance)
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    SetObjectVisible(GetChild(GetInstance(index), kNameObjects[i]), false);
+                    SetObjectVisible(GetChild(GetInstance(index), kCountObjects[i]), false);
+                }
+            }
             void* inst = GetInstance(index);
             // bg is the parent of the texts and icons: it stays, transparent, at the instance's origin.
             void* bg = GetChild(inst, kBgObject);
@@ -581,7 +770,7 @@ namespace
                 SetObjectVisible(icon, false);
                 continue;
             }
-            Sprite(icon, kRuleRect, i == kRuleTopIcon ? ruleTop : ruleBottom, kPriorityTop, k);
+            Sprite(icon, t.ruleSrc, i == kRuleTopIcon ? ruleTop : ruleBottom, kPriorityTop, k);
             SetVertexColor(icon, t.colorRule);
             SetObjectVisible(icon, s_band);
         }
@@ -600,26 +789,50 @@ namespace
             const float* size = s_twoSlot[i] ? t.icon2 : t.icon;
             SetObjectVisible(icon, true);
             SetObjectPriority(icon, kPriorityText);
-            const float iconX = SheetX() + (columnX - SheetX() - size[0]) / 2.0f;
-            SetObjectPos(icon, iconX, LineY(i) + (lineHeight - size[1]) / 2.0f);
-            SetTextureSize(icon, size[0], size[1]);
+            const float colLeft = SheetX() + t.iconColumn[0], colRight = columnX - t.iconColumn[1];
+            const bool turn = s_twoSlot[i] && t.icon2Turn[0] != 0.0f;
+            const float iconX = colLeft + (colRight - colLeft - size[0]) / 2.0f + (turn ? t.icon2Turn[1] : 0.0f);
+            SetObjectPos(icon, iconX / q, (LineY(i) + (lineHeight - size[1]) / 2.0f + (turn ? t.icon2Turn[2] : 0.0f)) / q);
+            SetTextureSize(icon, size[0] / q, size[1] / q);
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetControlPoint)(icon, 0);
+            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotation)(icon, turn ? t.icon2Turn[0] : 0.0f);
+            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotation)(count, turn ? t.icon2Turn[3] : 0.0f);
             SetIconRect(icon, !s_hasIcon[i] ? kNoIconRect : s_twoSlot[i] ? t.icon2Rect : t.iconRect);
             // A count is the icon's child: its place is from the icon's top left.
             SetObjectVisible(count, true);
-            SetObjectPos(count, SheetX() + t.count[0] - iconX, size[1] - t.count[1]);
-            SetMessageSize(count, t.count[2], t.count[3]);
+            if (turn)
+            {
+                // Where a one-slot item's count goes, in the turned icon's frame (rotated about its
+                // top left, clockwise on the screen), plus count2's offset.
+                const float iconY = LineY(i) + (lineHeight - size[1]) / 2.0f + t.icon2Turn[2];
+                const float dx = SheetX() + t.count[0] + t.count2[0] - iconX;
+                const float dy = LineY(i) + (lineHeight + t.icon[1]) / 2.0f - t.count[1] + t.count2[1] - iconY;
+                const float a = t.icon2Turn[0] * 3.14159265f / 180.0f;
+                const float c = std::cos(a), sn = std::sin(a);
+                SetObjectPos(count, (c * dx + sn * dy) / q, (-sn * dx + c * dy) / q);
+            }
+            else
+            {
+                const float* countAt = s_twoSlot[i] ? t.count2 : t.count;
+                SetObjectPos(count, (SheetX() + countAt[0] - iconX) / q, (size[1] - countAt[1]) / q);
+            }
+            SetMessageSize(count, t.count[2] / q, t.count[3] / q);
             SetObjectPriority(count, kPriorityTop);
         }
         const float title[4] = {SheetX() + (SheetW() - t.title[1]) / 2.0f, t.title[0], t.title[1], t.title[2]};
-        Sprite(GetChild(icons, kIconObjects[kTitleIcon]), kTitleRect, title, kPriorityTitle);
+        void* titleObj = GetChild(icons, kIconObjects[kTitleIcon]);
+        Sprite(titleObj, t.titleSrc, title, kPriorityTitle, q);
+        SetVertexColor(titleObj, t.colorTitle);
         const float up[4] = {SheetX() + SheetW() - t.arrowUp[0], SheetY() + t.arrowUp[1], t.arrowUp[2], t.arrowUp[3]};
         const float down[4] = {SheetX() + SheetW() - t.arrowDown[0], SheetY() + SheetH() - t.arrowDown[1], t.arrowDown[2], t.arrowDown[3]};
         void* arrowUp = GetChild(icons, kIconObjects[kArrowUpIcon]);
         void* arrowDown = GetChild(icons, kIconObjects[kArrowDownIcon]);
-        Sprite(arrowUp, kArrowUpRect, up, kPriorityTop);
-        Sprite(arrowDown, kArrowDownRect, down, kPriorityTop);
-        SetObjectVisible(arrowUp, s_more[0]);
-        SetObjectVisible(arrowDown, s_more[1]);
+        Sprite(arrowUp, t.arrowUpSrc, up, kPriorityTop, q);
+        Sprite(arrowDown, t.arrowDownSrc, down, kPriorityTop, q);
+        SetObjectVisible(arrowUp, s_more[0] || t.colorArrowOff != 0);
+        SetObjectVisible(arrowDown, s_more[1] || t.colorArrowOff != 0);
+        SetVertexColor(arrowUp, s_more[0] ? 0xFFFFFFFF : t.colorArrowOff);
+        SetVertexColor(arrowDown, s_more[1] ? 0xFFFFFFFF : t.colorArrowOff);
         for (int i : {kTitleIcon, kArrowUpIcon, kArrowDownIcon})
             SetObjectVisible(GetChild(icons, kCountObjects[i]), false);
 
@@ -632,16 +845,76 @@ namespace
                 SetObjectVisible(GetChild(frame, kIconObjects[i]), false);
         }
         void* backdrop = GetChild(frame, kIconObjects[kBackdropIcon]);
-        Sprite(backdrop, kWhiteRect, t.backdrop, kPriorityBackdrop);
-        SetVertexColor(backdrop, 0xFF000000);
+        Sprite(backdrop, t.fillSrc, t.backdrop, kPriorityBackdrop);
+        SetVertexColor(backdrop, t.colorFill);
         void* strip = GetChild(frame, kIconObjects[kBackdropStripIcon]);
-        Sprite(strip, kWhiteRect, t.strip, kPriorityBackdrop);
-        SetVertexColor(strip, 0xFF000000);
+        Sprite(strip, t.fillSrc, t.strip, kPriorityBackdrop);
+        SetVertexColor(strip, t.colorFill);
         void* sheetObj = GetChild(frame, kIconObjects[kSheetIcon]);
-        Sprite(sheetObj, kSheetRect, t.sheet, kPrioritySheet);
+        Sprite(sheetObj, t.sheetSrc, t.sheet, kPrioritySheet);
         SetVertexColor(sheetObj, t.colorSheet);
-        Sprite(GetChild(frame, kIconObjects[kRollerIcon]), kRollerRect, t.roller, kPriorityTitle);
-        Sprite(GetChild(frame, kIconObjects[kRailIcon]), kRailRect, t.rail, kPriorityTitle);
+        void* roller = GetChild(frame, kIconObjects[kRollerIcon]);
+        Sprite(roller, t.rollerSrc, t.roller, kPriorityTitle);
+        SetVertexColor(roller, t.colorRoller);
+        void* rail = GetChild(frame, kIconObjects[kRailIcon]);
+        Sprite(rail, t.railSrc, t.rail, kPriorityTitle);
+        SetVertexColor(rail, t.colorRail);
+
+        // Decorations, each on the next free icon of its layer: i_panel02's icons 6-8, i_panel01's 3-8
+        // (scaled), i_panel04's 1-8.
+        void* deco = GetInstance(kDecoInstance);
+        struct Layer { void* inst; int next; int end; float scale; };
+        Layer layers[3] = {{frame, kFrameIcons, 8, 1.0f}, {names, 2, 8, k}, {deco, 0, kPreviewIcon, 1.0f}};
+        for (const Deco& d : t.deco)
+        {
+            if (d.v[7] <= 0.0f || d.v[8] <= 0.0f)
+                continue;
+            int layer = static_cast<int>(d.v[0]);
+            if (layer < 0 || layer > 2 || layers[layer].next >= layers[layer].end)
+                continue;
+            Layer& l = layers[layer];
+            void* obj = GetChild(l.inst, kIconObjects[l.next++]);
+            Sprite(obj, d.v + 1, d.v + 5, static_cast<int>(d.v[9]), l.scale);
+            SetVertexColor(obj, d.color);
+        }
+        for (Layer& l : layers)
+        {
+            for (; l.next < l.end; l.next++)
+                SetObjectVisible(GetChild(l.inst, kIconObjects[l.next]), false);
+        }
+
+        // The preview: the cursor line's icon texture, fitted into its box.
+        void* preview = GetChild(deco, kIconObjects[kPreviewIcon]);
+        const bool showPreview = t.preview[2] > 0.0f && s_band && s_hasIcon[kCursorLine];
+        SetObjectVisible(preview, showPreview);
+        if (showPreview)
+        {
+            const bool two = s_twoSlot[kCursorLine];
+            const float aspect = two ? 2.5f : 1.25f;
+            float w = t.preview[2], h = w / aspect;
+            if (h > t.preview[3])
+            {
+                h = t.preview[3];
+                w = h * aspect;
+            }
+            SetTextureIndex(preview, kIconTexture[kCursorLine]);
+            SetIconRect(preview, two ? t.icon2Rect : t.iconRect);
+            const bool own = two && t.preview2[2] > 0.0f;
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetControlPoint)(preview, own ? static_cast<int>(t.preview2[5]) : 0);
+            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotation)(preview, own ? t.preview2[4] : 0.0f);
+            if (own)
+            {
+                SetObjectPos(preview, t.preview2[0], t.preview2[1]);
+                SetTextureSize(preview, t.preview2[2], t.preview2[3]);
+            }
+            else
+            {
+                SetObjectPos(preview, t.preview[0] + (t.preview[2] - w) / 2.0f, t.preview[1] + (t.preview[3] - h) / 2.0f);
+                SetTextureSize(preview, w, h);
+            }
+            SetObjectPriority(preview, static_cast<int>(t.preview[4]));
+            SetVertexColor(preview, 0xFFFFFFFF);
+        }
     }
 
     void WriteLines()
@@ -658,6 +931,8 @@ namespace
             void* countText = GetChild(icons, kCountObjects[i]);
             s_twoSlot[i] = false;
             s_hasIcon[i] = false;
+            SetTextStyle(name, s_tune.nameText);
+            SetTextStyle(countText, s_tune.countText);
             if (index < 0)
             {
                 SetText(name, "");
@@ -739,6 +1014,42 @@ namespace
         return c;
     }
 
+    // The inventory menu's tabs, from its state's address (Show's menuState).
+    void SetMenuTabsVisible(const volatile int* menuState, bool visible)
+    {
+        if (menuState == nullptr)
+            return;
+        void* menu = const_cast<char*>(reinterpret_cast<const volatile char*>(menuState)) - kMenuStateOffset;
+        const bool byColor = s_tune.menuHide[8] > 0.5f;
+        for (int k = 0; k < 8; k++)
+        {
+            int index = static_cast<int>(s_tune.menuHide[k]);
+            if (index < 0)
+                continue;
+            void* inst = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstance)(menu, index);
+            if (inst == nullptr)
+                continue;
+            if (byColor)
+            {
+                const float color[4] = {1.0f, 1.0f, 1.0f, visible ? 1.0f : 0.0f};
+                reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetInstanceColor)(inst, color);
+            }
+            else
+            {
+                reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstanceVisible)(menu, inst, visible);
+            }
+        }
+        if (s_tune.menuChild[0] >= 0.0f)
+        {
+            void* inst = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstance)(menu, static_cast<int>(s_tune.menuChild[0]));
+            for (int k = 1; inst != nullptr && k < 8; k++)
+            {
+                if (s_tune.menuChild[k] >= 0.0f)
+                    SetObjectVisible(reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetChild)(menu, inst, static_cast<int>(s_tune.menuChild[k])), visible);
+            }
+        }
+    }
+
     void Update(bool changed)
     {
         if (!s_bound || !s_shown)
@@ -755,6 +1066,12 @@ namespace
             s_started = true;
             dirty = true;
         }
+        if (!s_tuneDefaulted)
+        {
+            s_tune = DefaultTune();
+            s_tuneDefaulted = true;
+            s_tuneChanged = true;
+        }
         LoadTune();
         if (s_tuneChanged)
         {
@@ -769,9 +1086,14 @@ namespace
             s_band = view.band;
             dirty = true;
         }
-        if (dirty)
-            WriteLines();
+        // The objects' sizes first: a message lays its text out in its size when the text is set.
         Layout();
+        SetMenuTabsVisible(s_menuState, false);
+        if (dirty)
+        {
+            WriteLines();
+            Layout(); // the icons' sizes depend on the items
+        }
     }
 
     // --- Vtable slots -------------------------------------------------------------------------------
@@ -933,13 +1255,16 @@ namespace biorand::itemboxscreen
 
     void Hide()
     {
+        const volatile int* menuState = nullptr;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
+            menuState = s_input.menuState;
             s_input.liveView = nullptr;
             s_input.menuState = nullptr;
             s_input.cursor = nullptr;
             s_input.changed = true;
         }
         Guarded([] { SetShown(false); });
+        Guarded([menuState] { SetMenuTabsVisible(menuState, true); });
     }
 }
