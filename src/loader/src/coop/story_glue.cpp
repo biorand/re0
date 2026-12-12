@@ -938,7 +938,9 @@ namespace biorand::coop
 
     bool StoryDeferSyncInbox()
     {
-        bool d = s_deferSyncInbox;
+        // Also while a replay waits for its room to become playable: the flags its run set on the
+        // other PC (e.g. tr06 T8's "movie 2 seen", flag 73) would make the replayed script exit.
+        bool d = s_deferSyncInbox || !s_pendingReplays.empty();
         s_deferSyncInbox = false;
         return d;
     }
