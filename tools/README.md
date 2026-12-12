@@ -147,6 +147,10 @@ On Windows, `src/loader/build.ps1` builds it with MSVC instead; CI builds that p
 and CI's MinGW build use the same checkout as the generator, so a deployed image always has the loader of its own
 commit.
 
+The DLL carries file metadata (Properties > Details) with its git commit as the version (#148). `build-loader.sh`
+passes the commit to the Docker build (`--build-arg BIORAND_VERSION=...`); the MSVC and plain CMake builds read it
+with `git` at build time.
+
 Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
 The image passes `-p:RequireLoader=true`, so an image build without it fails.
 

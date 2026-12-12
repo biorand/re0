@@ -18,6 +18,11 @@ public sealed class Re0RandomizerOptions
     public bool Beta { get; init; }
 
     /// <summary>
+    /// When the seed is generated, for the header of the spoiler log (biorand/re0#147). Defaults to now (UTC).
+    /// </summary>
+    public DateTimeOffset? GeneratedAt { get; init; }
+
+    /// <summary>
     /// <b>Test only.</b> Removes every enemy record of these rooms (room codes such as <c>tr06</c>)
     /// from the Easy, Normal and Hard tables, so automated in-game tests can walk a route safely. Not part of the
     /// configuration definition and never set by the agent.

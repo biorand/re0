@@ -57,7 +57,7 @@ public sealed class DoorSoloTests
             Assert.Contains(room, end);
             Assert.All(doors.Rooms.Where(x => !end.Contains(x)), x => Assert.Null(DoorRules.NeedsAnotherCharacter(RealMap.GetRoom(x)!)));
 
-            var file = Encoding.ASCII.GetString(Re0Randomizer.CreateStartFile(doors.Start));
+            var file = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(seed, "abc1234", doors.Start, new ItemBoxOptions()));
             Assert.Contains($"start={doors.Start.Room}:0\npartner=0\npartner_join={room}:{entry}\n", file);
             Assert.Contains("Mode: Solo", generation.SpoilerLog);
 
@@ -80,7 +80,7 @@ public sealed class DoorSoloTests
     {
         var generation = Re0Generator.Generate(RealMap, Config("""{"doors/randomize": true}"""), 3);
         Assert.False(generation.DoorResult!.Start.Solo);
-        Assert.DoesNotContain("partner", Encoding.ASCII.GetString(Re0Randomizer.CreateStartFile(generation.DoorResult.Start)));
+        Assert.DoesNotContain("partner", Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(3, "abc1234", generation.DoorResult.Start, new ItemBoxOptions())));
         Assert.DoesNotContain("Mode: Solo", generation.SpoilerLog);
         var json = System.Text.Json.Nodes.JsonNode.Parse(IntelOrca.Biohazard.BioRand.RE0.Mod.SpoilerJson.CreateBytes(RealMap, 3, generation, "test", []))!;
         Assert.Null(json["partnerJoin"]);

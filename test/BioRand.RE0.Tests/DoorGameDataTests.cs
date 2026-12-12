@@ -324,9 +324,9 @@ public sealed class DoorGameDataTests
                 .ToArray();
             Assert.Equal(expectedArcs, sceneEntries.Keys.Order(StringComparer.Ordinal));
 
-            // The start file is in the mod.
+            // The start room is in the mod's mod.ini.
             Assert.NotNull(json["start"]);
-            Assert.Contains(Re0Randomizer.StartFileName, mod.Keys);
+            Assert.Contains("\nstart=", System.Text.Encoding.ASCII.GetString(mod[Re0Randomizer.ModIniFileName]));
 
             foreach (var entry in doors)
             {

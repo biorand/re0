@@ -11,5 +11,8 @@
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-docker build --target loader-dll --output "type=local,dest=$root/src/BioRand.RE0/data" "$root"
+# The loader's version is its commit (biorand/re0#148); the Dockerfile's loader stage has no .git.
+version="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
+docker build --target loader-dll --build-arg "BIORAND_VERSION=$version" \
+    --output "type=local,dest=$root/src/BioRand.RE0/data" "$root"
 echo "Built src/BioRand.RE0/data/dinput8.dll"

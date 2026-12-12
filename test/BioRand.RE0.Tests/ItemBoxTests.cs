@@ -72,10 +72,10 @@ public class ItemBoxTests
     [Fact]
     public void SeedIni_HasLoaderNames()
     {
-        var ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = false }.ToSeedIni();
+        var ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = false }.ToModIni();
         Assert.Contains("item_box=typewriter\n", ini);
         Assert.Contains("allow_leave=0\n", ini);
-        ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = true }.ToSeedIni();
+        ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = true }.ToModIni();
         Assert.Contains("allow_leave=1\n", ini);
         Assert.Equal("none", ItemBoxOptions.GetLoaderName(ItemBoxMode.None));
         // Every mode has a loader name, so adding one (#132) can't be forgotten here.
@@ -261,11 +261,11 @@ public class ItemBoxTests
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory }).Assets[0].Data);
 
     [GameDataFact]
-    public void Mod_Typewriter_HasSeedIniAndMessageArcs()
+    public void Mod_Typewriter_HasModIniSettingsAndMessageArcs()
     {
         var files = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter"}""");
-        Assert.Equal("# BioRand: loader settings of this seed\nitem_box=typewriter\nallow_leave=0\n",
-            Encoding.ASCII.GetString(files[ItemBoxOptions.SeedIniFileName]));
+        Assert.EndsWith("\nitem_box=typewriter\nallow_leave=0\n", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
+        Assert.DoesNotContain("seed.ini", files.Keys);
         foreach (var text in ItemBoxMessages.Texts)
             Assert.Contains($"nativePC/arc/message/msg_{text.Language}.arc", files.Keys);
     }
@@ -279,19 +279,19 @@ public class ItemBoxTests
         Assert.All(listPaths, x => Assert.Contains(x, on.Keys));
         var off = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter", "{{ItemBoxOptions.ListKey}}": false}""");
         Assert.All(listPaths, x => Assert.DoesNotContain(x, off.Keys));
+        Assert.Contains("item_box=typewriter", Encoding.ASCII.GetString(off[Re0Randomizer.ModIniFileName]));
 
         // Box mode too: the box model is still there, the list is not.
         var box = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box", "{{ItemBoxOptions.ListKey}}": false}""");
         Assert.All(listPaths, x => Assert.DoesNotContain(x, box.Keys));
         Assert.Contains(ItemBoxData.BoxArcPath, box.Keys);
-        Assert.Contains(ItemBoxOptions.SeedIniFileName, off.Keys);
     }
 
     [GameDataFact]
     public void Mod_None_HasNoItemBoxFiles()
     {
         var files = RandomizeMod("{}");
-        Assert.DoesNotContain(ItemBoxOptions.SeedIniFileName, files.Keys);
+        Assert.DoesNotContain("item_box", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
         Assert.DoesNotContain(files.Keys, x => x.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
     }
 }
