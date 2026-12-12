@@ -21,7 +21,7 @@ public sealed class ModIniTests
             plain);
 
         var all = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(5, "abc1234",
-            new DoorStart("sh03", 0, Solo: true, PartnerJoin: ("pl21", 1)),
+            new DoorStart("sh03", 0, PartnerJoin: ("pl21", 1)),
             new ItemBoxOptions { Mode = ItemBoxMode.Box, AllowLeave = true }));
         Assert.EndsWith("\nstart=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n", all);
     }
@@ -57,7 +57,19 @@ public sealed class ModIniTests
     [Fact]
     public void BuildVersion_IsTheShortGitSha()
     {
-        // Stamped from the git commit at build time (InformationalVersion "+<sha>"), locally and in CI.
-        Assert.Matches(new Regex("^[0-9a-f]{7}$"), new Re0Randomizer().BuildVersion);
+        // Stamped from the git commit at build time (InformationalVersion "+<sha>"), locally and in CI. A build
+        // from a source export without .git has no commit; the log header then says "unknown".
+        var version = new Re0Randomizer().BuildVersion;
+        if (!File.Exists(Path.Combine(FindRepositoryRoot(), ".git")) && !Directory.Exists(Path.Combine(FindRepositoryRoot(), ".git")))
+            return;
+        Assert.Matches(new Regex("^[0-9a-f]{7}$"), version);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "biorand-re0.slnx")))
+            dir = dir.Parent;
+        return dir?.FullName ?? AppContext.BaseDirectory;
     }
 }

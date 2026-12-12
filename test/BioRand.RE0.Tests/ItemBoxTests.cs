@@ -280,6 +280,11 @@ public class ItemBoxTests
         var off = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter", "{{ItemBoxOptions.ListKey}}": false}""");
         Assert.All(listPaths, x => Assert.DoesNotContain(x, off.Keys));
         Assert.Contains("item_box=typewriter", Encoding.ASCII.GetString(off[Re0Randomizer.ModIniFileName]));
+
+        // Box mode too: the box model is still there, the list is not.
+        var box = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box", "{{ItemBoxOptions.ListKey}}": false}""");
+        Assert.All(listPaths, x => Assert.DoesNotContain(x, box.Keys));
+        Assert.Contains(ItemBoxData.BoxArcPath, box.Keys);
     }
 
     [GameDataFact]

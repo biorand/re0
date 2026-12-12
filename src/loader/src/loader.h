@@ -57,6 +57,12 @@ namespace biorand
     // A loader setting from the mods' mod.ini files (biorand/re0#147), by key (lower case): the value from the
     // last mod (in load order) whose mod.ini has it. modName (optional) receives that mod's file or folder name.
     bool FindModSetting(const char* key, std::string& value, const wchar_t** modName = nullptr);
+    // key from the mod.ini of the mod that gives leader (the last one that has leader), so settings that only
+    // make sense together (start, partner, partner_join; item_box, allow_leave) come from one mod.
+    bool FindModSettingInGroup(const char* leader, const char* key, std::string& value, const wchar_t** modName = nullptr);
+    // Whether any mod has a mod.ini. Old start.ini/seed.ini files are only read when none has: a seed made
+    // before biorand/re0#147 on its own.
+    bool AnyModIni();
     // Full path of a game file (relative to nativePC\): from a mod if one has it, else <game>\nativePC\.
     bool ResolveGameFile(const wchar_t* nativeRel, wchar_t (&out)[MAX_PATH * 2]);
 
