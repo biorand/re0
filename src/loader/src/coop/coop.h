@@ -44,4 +44,6 @@ namespace biorand::coop
     // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
     void SyncRequestResync();
     void SyncDesyncTest(int flag);
+    // Debug menu: drops a test item at the player's feet through the hooked sItemPut::put.
+    void SyncDropTest();
 }

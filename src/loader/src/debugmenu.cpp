@@ -522,7 +522,7 @@ namespace
         switch (page)
         {
         case Page::Main:
-            return biorand::coop::GetConfig().session ? 7 : 5;
+            return biorand::coop::GetConfig().session ? 8 : 5;
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -677,6 +677,12 @@ namespace
             {
                 biorand::coop::SyncDesyncTest(kDesyncTestFlag);
                 SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
+            }
+            else if (row == 6 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::SyncDropTest();
+                SetStatus("Co-op: drop test queued");
+                s_open = false;
             }
             else
             {
@@ -873,7 +879,8 @@ namespace
             {
                 b.Row(4, "Co-op: resync from the host");
                 b.Row(5, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag);
-                b.Row(6, "Close");
+                b.Row(6, "Co-op: drop test item here");
+                b.Row(7, "Close");
             }
             else
                 b.Row(4, "Close");
