@@ -1206,6 +1206,42 @@ namespace
         guest.story.OnMessage(0x205, b.data(), b.size(), link.now, guest.out, guest.apply);
         CHECK(guest.apply.pulls.empty());
     }
+    // replayActions = false: an Action trigger of the peer is not replayed on a playing PC (its door
+    // or message would happen here too), but is on a spectating one; automatic ones still are.
+    void TestTriggersNoActionReplay()
+    {
+        StoryConfig hc, gc;
+        hc.self = Player::Host;
+        gc.self = Player::Guest;
+        gc.localCharacter = kBilly;
+        hc.triggers.replayActions = gc.triggers.replayActions = false;
+        StorySync h(hc), g(gc);
+        Outbox ho, go;
+        StoryApply ha, ga;
+        h.SetConnected(true, ho, ha);
+        g.SetConnected(true, go, ga);
+        for (StorySync* p : {&h, &g})
+        {
+            p->SetRoom(Player::Host, 7, 0);
+            p->SetRoom(Player::Guest, 7, 0);
+        }
+        ho.clear();
+        CHECK(h.Triggers().OnLocalTrigger(7, 1, 31, 0, 0, ho) == TriggerDecision::RunAndBroadcast);
+        CHECK(h.Triggers().OnLocalTrigger(7, 2, 6, 0, 0, ho) == TriggerDecision::RunAndBroadcast);
+        CHECK(ho.size() == 2);
+        for (auto& m : ho)
+            g.OnMessage(m.type, m.payload.data(), m.payload.size(), 10, go, ga);
+        CHECK(ga.replays.size() == 1 && ga.replays[0].index == 2);
+        ga.Clear();
+        // Passive: the door is replayed too (the spectator follows through it).
+        g.Triggers().SetPassive(true);
+        ho.clear();
+        CHECK(h.Triggers().OnLocalTrigger(7, 3, 31, 0, 2000, ho) == TriggerDecision::RunAndBroadcast);
+        for (auto& m : ho)
+            g.OnMessage(m.type, m.payload.data(), m.payload.size(), 2010, go, ga);
+        CHECK(ga.replays.size() == 1 && ga.replays[0].index == 3);
+    }
+
     // A spectating PC fires nothing itself (its controlled unit is a copy of the other player's
     // character), but runs Local triggers and replays the other player's.
     void TestTriggersPassive()
@@ -1245,6 +1281,7 @@ namespace
 int main()
 {
     TestTriggersPassive();
+    TestTriggersNoActionReplay();
     TestFormats();
     TestClassify();
     TestTriggers();
