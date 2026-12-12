@@ -56,6 +56,9 @@ public sealed class ItemBoxListTests
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(MakeGui(version: ItemBoxList.Re0GuiVersion)));
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(MakeGui(fonts: 1)));
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(new byte[0x40]));
+        var badStrings = MakeGui();
+        WriteUInt(badStrings, 0xA4 + 24 * 4, 0x40); // inside the header
+        Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(badStrings));
         var gui = MakeGui();
         gui[0] = (byte)'X';
         Assert.Throws<InvalidDataException>(() => ItemBoxList.ConvertGui(gui));
@@ -73,6 +76,7 @@ public sealed class ItemBoxListTests
         var escaped = ItemBoxList.GuiPath.Replace(@"\", @"\\");
         Assert.Contains($"L\"nativePC\\\\{escaped}.gui\"", File.ReadAllText(Path.Combine(src, "itembox.cpp")));
         Assert.Contains($"\"{escaped}\"", File.ReadAllText(Path.Combine(src, "itemboxscreen.cpp")));
+        Assert.Contains($"kGuiHash = 0x{ItemBoxList.GuiHash:X8};", File.ReadAllText(Path.Combine(src, "itemboxscreen.cpp")));
     }
 
     [Re1hdFact]
@@ -88,6 +92,7 @@ public sealed class ItemBoxListTests
         var gui = files[0].Data;
         Assert.Equal(ItemBoxList.Re0GuiVersion, ReadUInt(gui, 4));
         Assert.Equal(1u, ReadUInt(gui, 0x74));
+        Assert.Equal(ItemBoxList.GuiHash, ReadUInt(gui, ItemBoxList.HashOffset));
         foreach (var (texture, data) in ItemBoxList.TexturePaths.Zip(files.Skip(1).Select(x => x.Data)))
             Assert.Equal(arc.GetFileData(arc.IndexOf(texture, ItemBoxList.TextureType)).ToArray(), data);
     }

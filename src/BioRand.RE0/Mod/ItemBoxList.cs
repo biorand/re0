@@ -38,12 +38,16 @@ public static class ItemBoxList
     public const uint GuiType = 0x22948394;     // rGUI (.gui)
     public const uint TextureType = 0x241F5DEB; // rTexture (.tex)
 
+    /// <summary>other_box's header hash (<c>+0x10</c>), which the loader gives when it binds the file.</summary>
+    public const uint GuiHash = 0x5407BA04;
+
     public const uint Re1hdGuiVersion = 0x21F13;
     public const uint Re0GuiVersion = 0x22013;
 
     private const uint GuiMagic = 0x00495547; // "GUI\0"
     private const int VersionOffset = 4;
     private const int SizeOffset = 8;
+    public const int HashOffset = 0x10;
     private const int FontCountOffset = 0x74;
     private const int SectionOffsets = 0xA4; // 32 section offsets
     private const int FontSection = 18;      // entries of 0xC: ?, rFont* (set when loaded), path string offset
@@ -70,7 +74,14 @@ public static class ItemBoxList
         var path = ModBuilder.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdArc));
         if (!File.Exists(path))
             throw new RandomizerUserException($"The item box list needs Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')}, which is missing.");
-        return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
+        try
+        {
+            return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new RandomizerUserException($"Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')} is not as expected ({ex.Message}). Check its install folder.");
+        }
     }
 
     /// <summary>
@@ -86,7 +97,7 @@ public static class ItemBoxList
         if (ReadUInt(gui, FontCountOffset) != 0)
             throw new InvalidDataException("The box list already has fonts.");
         var strings = ReadInt(gui, SectionOffsets + StringSection * 4);
-        if (strings <= 0 || strings > gui.Length)
+        if (strings < HeaderSize || strings > gui.Length)
             throw new InvalidDataException("The box list's string section is out of range.");
 
         var path = Encoding.ASCII.GetBytes(FontPath + "\0");

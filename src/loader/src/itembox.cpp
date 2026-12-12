@@ -24,6 +24,9 @@
 //  * Box screen. While the box is open, the partner's bag the inventory shows is the box's six-slot
 //    view (ItemBox, itembox_logic.h). The cursor handlers of the partner's bag scroll the view when
 //    the cursor moves past its first or last row.
+//  * Box list (#133), when the mod has RE1HD's other_box GUI: itemboxscreen.cpp shows the whole box
+//    over the box window, a page of 8 at a time. In the box window, up and down then go one item and
+//    left and right a page (Hook_ListKeys).
 //  * Save data. data0.bin is read and written through ISteamRemoteStorage. After the vanilla data we
 //    keep re0box's IBOX block, one box per save slot. The slot save copies the live box into its slot,
 //    the slot load restores it. With item_box=none, whatever follows the vanilla data is written
@@ -210,25 +213,14 @@ namespace
         return player != nullptr ? *reinterpret_cast<void**>(player + kPlayerPartner) : nullptr;
     }
 
-    // Shows (or updates) the RE1HD box list beside the inventory, when the mod has it.
-    // The box list's rows: the box's items in slot order.
-    std::vector<biorand::itemboxscreen::Row> ListRows()
-    {
-        std::vector<biorand::itemboxscreen::Row> rows;
-        const auto& slots = s_box.Slots();
-        for (size_t i = 0; i < slots.size(); i++)
-            if (!slots[i].Empty() && !slots[i].IsFiller())
-                rows.push_back({slots[i].id, slots[i].count, static_cast<int>(i)});
-        return rows;
-    }
-
+    // Shows (or updates) the RE1HD box list over the box window, when the mod has it.
     void ShowList()
     {
         if (!s_listScreen || !s_open)
             return;
         const volatile int* cursor =
             s_menu != nullptr ? &At<int>(s_menu, kMenuPartnerCursor) : nullptr;
-        biorand::itemboxscreen::Show(ListRows(), s_box.Top(), cursor);
+        biorand::itemboxscreen::Show(s_box.Slots(), s_box.Top(), s_box.View().items, cursor);
     }
 
     void DrawBags(void* menu)
@@ -295,10 +287,11 @@ namespace
         Lock lock;
         if (!s_box.Scroll(-1))
             return;
-        DrawBags(menu);
         int& cursor = At<int>(menu, kMenuPartnerCursor);
         if (cursor > 0 && cursor < ib::kViewSlots && s_box.View().items[cursor].IsFiller())
             cursor--;
+        DrawBags(menu); // after the cursor: the list reads it
+
         // The "no move" exit doesn't play the cursor sound.
         PlaySound(kMoveSound);
     }
@@ -308,13 +301,17 @@ namespace
         if (!s_open)
             return index;
         Lock lock;
-        if (index >= ib::kViewSlots && s_box.Scroll(1))
-        {
-            DrawBags(menu);
+        bool scrolled = index >= ib::kViewSlots && s_box.Scroll(1);
+        if (scrolled)
             index -= 2;
-        }
         if (index > 0 && index < ib::kViewSlots && s_box.View().items[index].IsFiller())
             index--;
+        if (scrolled)
+        {
+            // The game writes the cursor when this returns; the list reads it from now.
+            At<int>(menu, kMenuPartnerCursor) = index;
+            DrawBags(menu);
+        }
         return index;
     }
 
@@ -360,18 +357,16 @@ namespace
     // last item stands for the empty slots, where a deposit goes.
     void TurnPage(void* menu, int pages)
     {
-        auto rows = ListRows();
+        s_box.SyncFromView(); // a change the game made in the view, before reading the slots
         int& cursor = At<int>(menu, kMenuPartnerCursor);
-        int row = biorand::itemboxscreen::RowOfSlot(rows, s_box.Top() + cursor);
-        int count = static_cast<int>(rows.size());
-        int target = std::clamp(row + pages * biorand::itemboxscreen::kRows, 0, count);
-        if (target == row)
+        if (cursor < 0 || cursor >= ib::kViewSlots)
             return;
-        int slot = target < count ? rows[static_cast<size_t>(target)].slot
-                                  : (count == 0 ? 0 : rows.back().slot + (ib::IsTwoSlot(rows.back().id) ? 2 : 1));
-        int top = std::min(slot & ~1, s_box.MaxTop());
-        s_box.Scroll((top - s_box.Top()) / 2);
-        cursor = std::clamp(slot - s_box.Top(), 0, ib::kViewSlots - 1);
+        auto rows = biorand::itemboxscreen::RowsOf(s_box.Slots(), s_box.Top(), nullptr);
+        biorand::itemboxscreen::PageTurn turn;
+        if (!biorand::itemboxscreen::TurnPage(rows, s_box.Top(), cursor, pages, turn))
+            return;
+        s_box.Scroll((turn.top - s_box.Top()) / 2);
+        cursor = std::clamp(turn.top + turn.cursor - s_box.Top(), 0, ib::kViewSlots - 1);
         DrawBags(menu);
         PlaySound(kMoveSound);
     }
@@ -469,6 +464,16 @@ namespace
         At<int8_t>(menu, kMenuExchange) = PartnerCharacter() == s_boxOwner ? 0 : s_savedExchange;
     }
 
+    // The box is closed without the inventory's close (a new game or a loaded save; the inventory isn't
+    // open then): forget the menu and hide the list. Under the lock.
+    void CloseList()
+    {
+        s_open = 0;
+        s_menu = nullptr;
+        if (s_listScreen)
+            biorand::itemboxscreen::Hide();
+    }
+
     void __cdecl Hook_MenuClose()
     {
         if (!s_open)
@@ -505,7 +510,7 @@ namespace
     void __cdecl Hook_NewGame()
     {
         Lock lock;
-        s_open = 0;
+        CloseList();
         s_box.SetContents({});
         biorand::Log("itembox: new game, box emptied");
     }
@@ -528,7 +533,7 @@ namespace
         if (slot < 0 || slot >= ib::kSaveSlots)
             return;
         Lock lock;
-        s_open = 0;
+        CloseList();
         std::vector<ib::Item> items = s_saves.slots[static_cast<size_t>(slot)];
         if (size_t dropped = ib::DropInvalidItems(items))
             biorand::Log("itembox: slot %d: dropped %zu items with an unknown id or a negative count", slot, dropped);

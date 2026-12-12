@@ -142,6 +142,8 @@ public sealed class Re0Randomizer
     /// typewriter room (<see cref="ItemBoxRooms"/>). With RE1HD's files (<paramref name="re1hdGamePath"/>), in
     /// either mode, RE1HD's box list over the inventory's box window (<see cref="ItemBoxList"/>,
     /// biorand/re0#133); without them the box window is the game's own. Nothing with the item box set to None.
+    /// A <paramref name="re1hdGamePath"/> whose list files are missing or differ is a user error in either mode:
+    /// the path was given for them.
     /// </summary>
     internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath, string? re1hdGamePath = null)
     {

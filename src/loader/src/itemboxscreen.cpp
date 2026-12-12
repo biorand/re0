@@ -12,7 +12,9 @@
 // The unit is a uGUICommonBG_Black (the game's smallest GUI unit: the base class and nothing else)
 // with a copy of its vtable, in which two slots are ours:
 //  * move (slot 8, every frame while the unit moves): the base move (it loads the requested
-//    resources), then the rows are written if they, the cursor or the page changed;
+//    resources), then the rows are written if they, the cursor or the page changed. The rows are the
+//    box's slots from the last Show(), with the box window's slots read live (a change the game makes
+//    there shows once it held for two frames: the window is written while the move runs);
 //  * on loaded (slot 55): binds the loaded rGUI to the unit, as the game's units do.
 // It is registered like the inventory's own units (inventory manager, 0x5D7C60), and shown and hidden
 // with the same unit flags the inventory uses for them (0xC00 at +0x0C).
@@ -28,11 +30,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <iterator>
 #include <mutex>
 
 namespace
 {
+    using biorand::itembox::Item;
+    using biorand::itembox::kViewSlots;
     using biorand::itemboxscreen::Row;
 
     // --- Game addresses (Jan 28 2025) --------------------------------------------------------------
@@ -139,18 +144,20 @@ namespace
     void* s_unit;
     void* s_vtable[kVtableSlots];
     uintptr_t s_baseMove;
-    bool s_bound;     // the rGUI is bound
-    bool s_started;   // the start sequence was played
+    std::atomic<bool> s_bound;  // the rGUI is bound (on a worker thread)
+    bool s_started;             // the start sequence was played
     bool s_shown;
-    bool s_failed;    // something went wrong: never try again this session
+    std::atomic<bool> s_failed; // something went wrong: never try again this session
 
     // What the box shows, set by Show() on the game's main thread and read by the unit's move, which
     // runs on a worker thread: under s_mutex. Never held while game code runs under a guard (a fault
     // there would skip the unlock).
     struct Input
     {
-        std::vector<Row> rows;
+        std::vector<Item> slots;
         int viewTop = 0;
+        Item view[kViewSlots] = {};                // the box window as it was at Show()
+        const volatile Item* liveView = nullptr; // the box window, read every frame
         const volatile int* cursor = nullptr;
         bool changed = false;
         bool restart = false; // shown again: play the start sequence
@@ -159,9 +166,14 @@ namespace
     Input s_input;
 
     // Move thread only.
-    std::vector<Row> s_rows;
+    std::vector<Item> s_slots;
     int s_viewTop;
+    Item s_view[kViewSlots];   // the box window the rows have
+    Item s_pending[kViewSlots]; // a change seen in the live window, not yet in the rows
+    bool s_hasPending;
+    const volatile Item* s_liveView;
     const volatile int* s_cursor;
+    std::vector<Row> s_rows;
     int s_page = -1;
     int s_highlight = -1;
 
@@ -255,7 +267,7 @@ namespace
 
     bool InView(const Row& r)
     {
-        return r.slot >= s_viewTop && r.slot < s_viewTop + biorand::itembox::kViewSlots;
+        return r.slot >= s_viewTop && r.slot < s_viewTop + kViewSlots;
     }
 
     void WriteRows()
@@ -296,13 +308,42 @@ namespace
         }
     }
 
+    // Takes a change the game made in the box window into the rows once it has held for two frames
+    // (the main thread writes the window while this runs). Returns whether the rows changed.
+    bool FollowLiveView()
+    {
+        if (s_liveView == nullptr)
+            return false;
+        Item live[kViewSlots];
+        for (int i = 0; i < kViewSlots; i++)
+        {
+            live[i].id = s_liveView[i].id;
+            live[i].count = s_liveView[i].count;
+        }
+        if (std::equal(live, live + kViewSlots, s_view))
+        {
+            s_hasPending = false;
+            return false;
+        }
+        if (!s_hasPending || !std::equal(live, live + kViewSlots, s_pending))
+        {
+            std::copy(live, live + kViewSlots, s_pending);
+            s_hasPending = true;
+            return false;
+        }
+        std::copy(live, live + kViewSlots, s_view);
+        s_hasPending = false;
+        s_rows = biorand::itemboxscreen::RowsOf(s_slots, s_viewTop, s_view);
+        return true;
+    }
+
     // The row under the box window's cursor (rows.size(): the empty slots after the last item), or -1.
     int CursorRow()
     {
         if (s_cursor == nullptr)
             return -1;
         int cursor = *s_cursor;
-        if (cursor < 0 || cursor >= biorand::itembox::kViewSlots)
+        if (cursor < 0 || cursor >= kViewSlots)
             return -1;
         return biorand::itemboxscreen::RowOfSlot(s_rows, s_viewTop + cursor);
     }
@@ -320,6 +361,8 @@ namespace
         if (!s_bound || !s_shown)
             return;
         bool dirty = changed;
+        if (FollowLiveView())
+            dirty = true;
         if (!s_started)
         {
             void* seq = reinterpret_cast<void*(__thiscall*)(void*, int)>(kFindSequence)(s_unit, kSequenceStart);
@@ -344,6 +387,8 @@ namespace
 
     // --- Vtable slots -------------------------------------------------------------------------------
 
+    void SetShown(bool shown);
+
     void __fastcall Unit_Move(void* self, void* /*edx*/)
     {
         reinterpret_cast<void(__thiscall*)(void*)>(s_baseMove)(self);
@@ -354,8 +399,11 @@ namespace
             std::lock_guard<std::mutex> lock(s_mutex);
             if (s_input.changed)
             {
-                s_rows = s_input.rows;
+                s_slots = s_input.slots;
                 s_viewTop = s_input.viewTop;
+                std::copy(s_input.view, s_input.view + kViewSlots, s_view);
+                s_hasPending = false;
+                s_liveView = s_input.liveView;
                 s_cursor = s_input.cursor;
                 if (s_input.restart)
                     s_started = false;
@@ -364,11 +412,15 @@ namespace
                 changed = true;
             }
         }
+        if (changed) // before Update: it does nothing until the GUI is bound
+            s_rows = biorand::itemboxscreen::RowsOf(s_slots, s_viewTop, s_view);
         DWORD code = 0;
         if (!biorand::Guarded([changed] { Update(changed); }, &code))
         {
             s_failed = true;
             biorand::Log("itembox screen: error: exception 0x%08lX while drawing the list; it is off for this session", code);
+            // Don't leave a half-drawn list on the screen.
+            biorand::Guarded([] { SetShown(false); });
         }
     }
 
@@ -444,7 +496,7 @@ namespace biorand::itemboxscreen
 {
     bool Available()
     {
-        return !s_failed;
+        return s_bound && !s_failed;
     }
 
     void __cdecl CreateUnit()
@@ -461,14 +513,17 @@ namespace biorand::itemboxscreen
         }
     }
 
-    void Show(const std::vector<Row>& rows, int viewTop, const volatile int* cursor)
+    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor)
     {
         if (s_failed || s_unit == nullptr)
             return;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_input.rows = rows;
+            s_input.slots = slots;
             s_input.viewTop = viewTop;
+            for (int i = 0; i < kViewSlots; i++)
+                s_input.view[i] = view != nullptr ? view[i] : Item{};
+            s_input.liveView = view;
             s_input.cursor = cursor;
             s_input.changed = true;
             if (!s_shown)
@@ -481,6 +536,7 @@ namespace biorand::itemboxscreen
     {
         {
             std::lock_guard<std::mutex> lock(s_mutex);
+            s_input.liveView = nullptr;
             s_input.cursor = nullptr;
             s_input.changed = true;
         }

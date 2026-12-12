@@ -88,7 +88,9 @@ The agent never makes Box item box seeds: they carry files built from Resident E
 configuration offers only None and Typewriter, it refuses Box with a message to the user, and it ignores
 `RE1HD_GAME_DIR`. Make Box seeds locally with `biorand-re0 generate` and `$env:RE1HD_GAME_DIR` set to your own
 RE1HD install. With it set, local seeds with either item box also get RE1HD's box list over the inventory's
-box window (biorand/re0#133); the agent's seeds keep the game's own box window.
+box window (biorand/re0#133); the agent's seeds keep the game's own box window. Point it at a complete
+install: with it set, generating fails with a message if RE1HD's `nativePC/arc/id/e_rom/subscr/map.arc` is
+missing or not as expected, in Typewriter mode too.
 
 ## map
 
