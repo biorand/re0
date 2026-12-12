@@ -1,7 +1,12 @@
 // The mods\ folder: every .zip file or folder in <game>\mods\ is a mod (see mod_format.h for
 // the rules). A mod mirrors the game folder: game files under nativePC\..., loader files
-// (patches.dat, start.ini) at its root. Mods load in name order and a later mod wins on the same
+// (patches.dat, mod.ini) at its root. Mods load in name order and a later mod wins on the same
 // file; every such conflict is logged.
+//
+// mod.ini (biorand/re0#147) names and describes its mod, and holds the loader settings of a seed
+// (start, partner, partner_join, item_box, allow_leave). A mod without one still loads, named after
+// its file or folder. Each setting comes from the last mod whose mod.ini has it (FindModSetting); settings
+// that belong together come from one mod (FindModSettingInGroup).
 //
 // Zip mods are extracted to <game>\mods\.cache\<name>\ and used from there. The cache keeps a
 // stamp with the zip's size, modified time and a CRC of its central directory, and is rebuilt when
@@ -42,6 +47,57 @@ namespace
     std::wstring s_modsDir; // <game>\mods\ (trailing backslash)
     std::vector<Mod> s_mods;
     biorand::mods::ModIndex s_index;
+    biorand::mods::ModSettings s_settings;
+    bool s_anyModIni = false; // some mod has a mod.ini (then old start.ini/seed.ini files are not read)
+    constexpr DWORD kMaxModIniSize = 64 * 1024;
+
+    // UTF-8 to UTF-16, for the log (MinGW and MSVC read %S differently in wide formats).
+    std::wstring Widen(const std::string& s)
+    {
+        if (s.empty())
+            return {};
+        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+        std::wstring result(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+        if (n > 0)
+            MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), result.data(), n);
+        return result;
+    }
+
+    // A mod's mod.ini, parsed; empty without one.
+    std::vector<biorand::mods::IniEntry> ReadModIni(const Mod& mod, const ModFiles& list)
+    {
+        bool has = false;
+        for (const auto& file : list.files)
+            has = has || biorand::mods::FoldPath(file) == L"mod.ini";
+        if (!has)
+            return {};
+        HANDLE f = CreateFileW((mod.root + L"mod.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE)
+            return {};
+        s_anyModIni = true;
+        LARGE_INTEGER size{};
+        GetFileSizeEx(f, &size);
+        std::string text(kMaxModIniSize, '\0');
+        DWORD read = 0;
+        if (!::ReadFile(f, text.data(), kMaxModIniSize, &read, nullptr))
+            read = 0;
+        CloseHandle(f);
+        text.resize(read);
+        if (size.QuadPart > kMaxModIniSize)
+        {
+            // Cut at the last full line, so no half line is read.
+            size_t end = text.find_last_of("\r\n");
+            text.resize(end == std::string::npos ? 0 : end);
+            biorand::LogW(L"mods: %s: warning: mod.ini is %lld bytes; only the first %lu are read", mod.name.c_str(),
+                          static_cast<long long>(size.QuadPart), static_cast<unsigned long>(kMaxModIniSize));
+        }
+        if (biorand::mods::LooksLikeUtf16(text))
+        {
+            biorand::LogW(L"mods: %s: warning: mod.ini is not UTF-8 or ASCII (UTF-16?); it is ignored", mod.name.c_str());
+            return {};
+        }
+        return biorand::mods::ParseIni(text);
+    }
 
     bool IsDirectory(const std::wstring& path)
     {
@@ -424,6 +480,22 @@ namespace biorand
             lists.push_back(std::move(list));
         }
 
+        // mod.ini: the name and description of each mod, and the merged settings.
+        for (size_t m = 0; m < s_mods.size(); m++)
+        {
+            auto ini = ReadModIni(s_mods[m], lists[m]);
+            const std::string* name = mods::FindIni(ini, "name");
+            const std::string* description = mods::FindIni(ini, "description");
+            std::wstring fallback = s_mods[m].zip ? mods::ZipCacheName(s_mods[m].name) : s_mods[m].name;
+            if (name != nullptr && !name->empty())
+                LogW(L"mods: %s: name \"%s\"", s_mods[m].name.c_str(), Widen(*name).c_str());
+            else
+                LogW(L"mods: %s: name \"%s\" (%s)", s_mods[m].name.c_str(), fallback.c_str(), ini.empty() ? L"no mod.ini" : L"mod.ini has no name");
+            if (description != nullptr && !description->empty())
+                LogW(L"mods: %s: %s", s_mods[m].name.c_str(), Widen(*description).c_str());
+            s_settings.Add(m, ini);
+        }
+
         std::vector<mods::ModConflict> conflicts;
         s_index.Build(lists, &conflicts);
         for (size_t i = 0; i < conflicts.size() && i < kMaxLoggedConflicts; i++)
@@ -464,6 +536,33 @@ namespace biorand
         if (modName != nullptr)
             *modName = s_mods[static_cast<size_t>(m)].name.c_str();
         return FormatPath(out, L"%s%s", s_mods[static_cast<size_t>(m)].root.c_str(), rel);
+    }
+
+    bool AnyModIni()
+    {
+        return s_anyModIni;
+    }
+
+    bool FindModSettingInGroup(const char* leader, const char* key, std::string& value, const wchar_t** modName)
+    {
+        const std::string* found = s_settings.FindInGroup(leader, key);
+        if (found == nullptr)
+            return false;
+        value = *found;
+        if (modName != nullptr)
+            *modName = s_mods[s_settings.Find(leader)->mod].name.c_str();
+        return true;
+    }
+
+    bool FindModSetting(const char* key, std::string& value, const wchar_t** modName)
+    {
+        const auto* setting = s_settings.Find(key);
+        if (setting == nullptr)
+            return false;
+        value = setting->value;
+        if (modName != nullptr)
+            *modName = s_mods[setting->mod].name.c_str();
+        return true;
     }
 
     bool ResolveGameFile(const wchar_t* nativeRel, wchar_t (&out)[MAX_PATH * 2])

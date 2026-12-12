@@ -274,7 +274,8 @@ function Set-Re0Debug {
 
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
-    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room. -Bot enables the
+    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room (two-slot items too).
+    -BoxItems <item id>[:<count>],... fills the item box in the first room (seeds with a box). -Bot enables the
     named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
     Needs the loader (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
     #>
@@ -283,6 +284,7 @@ function Set-Re0Debug {
         [string]$Warp,
         [string[]]$WarpList,
         [string[]]$Give,
+        [string[]]$BoxItems,
         [int]$WarpDelayMs = 0,
         [switch]$Bot,
         [string]$BotSpeed,
@@ -292,6 +294,7 @@ function Set-Re0Debug {
     if ($Warp) { $lines += "warp=$Warp" }
     if ($WarpList) { $lines += "warp_list=$($WarpList -join ',')" }
     foreach ($g in $Give) { $lines += "give=$g" }
+    if ($BoxItems) { $lines += "box_items=$($BoxItems -join ',')" }
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
@@ -1053,7 +1056,7 @@ function Send-Re0DebugAction {
         [Parameter(Mandatory)][ValidateSet(
             'WarpRoom', 'Teleport', 'GiveItem', 'SetBagSlot', 'EquipSlot', 'ClearBag',
             'SetFlag', 'SaveSlot', 'LoadSlot', 'SwitchCharacter', 'SetHp', 'SetInvincible',
-            'SetTeamMode', 'SetSpeedMultiplier'
+            'SetTeamMode', 'SetSpeedMultiplier', 'OpenItemBox'
         )][string]$Action,
         [uint32]$Flags = 0,
         [int]$I0 = 0,
@@ -1069,7 +1072,7 @@ function Send-Re0DebugAction {
     $kinds = @{
         'WarpRoom' = 1; 'Teleport' = 2; 'GiveItem' = 3; 'SetBagSlot' = 4; 'EquipSlot' = 5; 'ClearBag' = 6
         'SetFlag' = 7; 'SaveSlot' = 8; 'LoadSlot' = 9; 'SwitchCharacter' = 10; 'SetHp' = 11
-        'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14
+        'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14; 'OpenItemBox' = 16
     }
     $act = [byte[]]::new(48)
     [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$kinds[$Action]), 0, $act, 0, 4)

@@ -187,6 +187,10 @@ public sealed class BotDebugSetupClient : IDisposable, IAsyncDisposable
             F0 = speed,
         }, cancellationToken);
 
+    /// <summary>Opens the item box screen, as a typewriter does (a seed with an item box, room playable).</summary>
+    public Task<BotAck> OpenItemBoxAsync(CancellationToken cancellationToken = default)
+        => SendActionAsync(new BotDebugAction { Kind = BotDebugActionKind.OpenItemBox }, cancellationToken);
+
     public void Dispose() => _transport.Dispose();
 
     public ValueTask DisposeAsync() => _transport.DisposeAsync();
