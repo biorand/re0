@@ -24,15 +24,17 @@ public sealed class Re0Randomizer
     public const string LogFileName = "log.txt";
 
     /// <summary>
-    /// The seed, configuration and version, at the root of the mod.
+    /// The seed, configuration and version, at the root of the mod (<c>biorand-re0.json</c> before
+    /// biorand/re0#147).
     /// </summary>
-    public const string MetadataFileName = "biorand-re0.json";
+    public const string MetadataFileName = "config.json";
 
     /// <summary>
-    /// Where a new game starts (door randomizer only), at the root of the mod. The loader reads it;
-    /// see the Loader wiki page.
+    /// What the loader needs to know about the mod, at its root (biorand/re0#147): its name and description, and the
+    /// seed's loader settings (start room, partner, item box). It replaces <c>start.ini</c> and <c>seed.ini</c>; see
+    /// the Loader wiki page.
     /// </summary>
-    public const string StartFileName = "start.ini";
+    public const string ModIniFileName = "mod.ini";
 
     private RandomizerConfigurationDefinition? _configurationDefinition;
     private Map? _map;
@@ -72,17 +74,18 @@ public sealed class Re0Randomizer
         CheckDoorGameData(options.GameInputPath, configuration);
 
         var generation = Generate(input, configuration);
+        var generatedAt = options.GeneratedAt ?? DateTimeOffset.UtcNow;
+        var itemBox = ItemBoxOptions.FromConfiguration(configuration);
         var mod = new ModBuilder(options.GameInputPath)
             .AddFile(MetadataFileName, CreateMetadata(input, configuration, options))
-            .AddFile(LogFileName, Encoding.UTF8.GetBytes(generation.SpoilerLog));
+            .AddFile(LogFileName, Encoding.UTF8.GetBytes(CreateLogHeader(input, configuration, generatedAt) + generation.SpoilerLog))
+            .AddFile(ModIniFileName, CreateModIni(input.Seed, BuildVersion, generation.DoorResult?.Start, itemBox));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
         mod.MemoryPatches.AddRange(EnemyHealthPatches.Create(generation.Health));
         mod.DoorChanges.AddRange(generation.Doors);
-        if (generation.DoorResult is { } doors)
-            mod.AddFile(StartFileName, CreateStartFile(doors.Start));
-        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath);
+        AddItemBox(mod, itemBox, options.GameInputPath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -129,7 +132,7 @@ public sealed class Re0Randomizer
     }
 
     /// <summary>
-    /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader. With
+    /// The item box (biorand/re0#129); its loader settings are in <see cref="ModIniFileName"/>. With
     /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
     /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
     /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, unless <see cref="ItemBoxOptions.List"/> is off
@@ -141,7 +144,6 @@ public sealed class Re0Randomizer
     {
         if (!itemBox.Enabled)
             return;
-        var seedIni = itemBox.ToSeedIni();
         if (itemBox.Mode == ItemBoxMode.Box)
         {
             mod.AddFile(ItemBoxData.BoxArcPath, ItemBoxData.GetBoxArc());
@@ -157,25 +159,61 @@ public sealed class Re0Randomizer
             foreach (var (path, data) in ItemBoxData.GetListFiles())
                 mod.AddFile(path, data);
         }
-        mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(seedIni));
     }
 
     /// <summary>
-    /// <c>start=&lt;room&gt;:&lt;entry&gt;</c>: on a new game the loader brings Billy into the party and
-    /// warps to this room. Solo (biorand/re0#164) adds <c>partner=0</c> (the loader warps straight to the room,
-    /// and Rebecca plays alone) and <c>partner_join=&lt;room&gt;:&lt;entry&gt;</c> (Billy joins there, the end piece's
-    /// entrance, and the player is put back at that entry).
+    /// <see cref="ModIniFileName"/> (biorand/re0#147): <c>key=value</c> lines the loader reads. <c>name</c> and
+    /// <c>description</c> name the mod in the loader's log. With door randomization, <c>start=&lt;room&gt;:&lt;entry&gt;</c>:
+    /// on a new game the loader brings Billy into the party and warps to this room; Solo (biorand/re0#164) adds
+    /// <c>partner=0</c> (straight to the room, Rebecca alone) and <c>partner_join=&lt;room&gt;:&lt;entry&gt;</c> (Billy joins
+    /// there, the end piece's entrance). With an item box, <c>item_box</c> and <c>allow_leave</c>.
     /// </summary>
-    internal static byte[] CreateStartFile(DoorStart start)
+    internal static byte[] CreateModIni(int seed, string version, DoorStart? start, ItemBoxOptions itemBox)
     {
-        var text = $"# BioRand: where a new game starts (door randomizer)\nstart={start.Room}:{start.Entry}\n";
-        if (start.Solo)
+        var text = new StringBuilder();
+        text.Append("# BioRand: what the loader needs to know about this mod (see the Loader wiki page)\n");
+        text.Append($"name=BioRand RE0 seed {seed}\n");
+        text.Append($"description=Resident Evil 0 randomizer seed {seed}, BioRand {(string.IsNullOrEmpty(version) ? "(unknown version)" : version)}\n");
+        if (start != null)
         {
-            text += "partner=0\n";
-            if (start.PartnerJoin is var (room, entry))
-                text += $"partner_join={room}:{entry}\n";
+            text.Append($"start={start.Room}:{start.Entry}\n");
+            if (start.Solo)
+            {
+                text.Append("partner=0\n");
+                if (start.PartnerJoin is var (room, entry))
+                    text.Append($"partner_join={room}:{entry}\n");
+            }
         }
-        return Encoding.ASCII.GetBytes(text);
+        if (itemBox.Enabled)
+            text.Append(itemBox.ToModIni());
+        return Encoding.ASCII.GetBytes(text.ToString());
+    }
+
+    /// <summary>
+    /// The header of <see cref="LogFileName"/> (biorand/re0#147), as in classic BioRand: the version (the git SHA of
+    /// the build), when the seed was generated, the seed and profile, and every option that differs from its default.
+    /// </summary>
+    internal string CreateLogHeader(RandomizerInput input, RandomizerConfiguration configuration, DateTimeOffset generatedAt)
+    {
+        var sb = new StringBuilder();
+        sb.Append("BioRand: A Resident Evil 0 HD Randomizer\n");
+        sb.Append($"Version: {(string.IsNullOrEmpty(BuildVersion) ? "unknown" : BuildVersion)}\n");
+        sb.Append($"Generated: {generatedAt.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC\n");
+        sb.Append($"Seed: {input.Seed}\n");
+        if (!string.IsNullOrEmpty(input.ProfileName))
+            sb.Append($"Profile: {input.ProfileName}{(string.IsNullOrEmpty(input.ProfileAuthor) ? "" : $" by {input.ProfileAuthor}")}\n");
+
+        var defaults = JsonNode.Parse(DefaultConfiguration.ToJson(false))!.AsObject();
+        var values = JsonNode.Parse(configuration.ToJson(false))!.AsObject();
+        var changed = values
+            .Where(x => !defaults.TryGetPropertyValue(x.Key, out var d) || !JsonNode.DeepEquals(d, x.Value))
+            .OrderBy(x => x.Key, StringComparer.Ordinal)
+            .ToArray();
+        sb.Append(changed.Length == 0 ? "Configuration: defaults\n" : "Configuration (changed from the defaults):\n");
+        foreach (var (key, value) in changed)
+            sb.Append($"  {key}: {value?.ToJsonString() ?? "null"}\n");
+        sb.Append(new string('=', 80)).Append("\n\n");
+        return sb.ToString();
     }
 
     public static string GetModFileName(int seed) => $"biorand-re0-{seed}.zip";

@@ -15,7 +15,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// The mod mirrors the game folder: game files go under <c>nativePC/</c>, and the loader makes the
 /// game read <c>nativePC/&lt;path&gt;</c> from the mod instead of the game folder when the mod has
 /// it, so no original game file is changed. Files for the loader (<c>patches.dat</c>,
-/// <c>start.ini</c>) and the seed's own files (<c>biorand-re0.json</c>, <c>log.txt</c>) go at the
+/// <c>mod.ini</c>) and the seed's own files (<c>config.json</c>, <c>log.txt</c>) go at the
 /// mod's root. Paths given to <see cref="AddFile"/> and returned by <see cref="BuildFiles"/> are
 /// relative to the mod's root.
 /// </para>
