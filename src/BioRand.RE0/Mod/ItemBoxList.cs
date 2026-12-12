@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using IntelOrca.Biohazard.Mt.Arc;
+using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
@@ -78,8 +79,8 @@ public static class ItemBoxList
         {
             return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
         }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException
-                                       or ArgumentException or IndexOutOfRangeException)
+        // ConvertGui checks its offsets and throws InvalidDataException; anything else from it is a bug.
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             throw new RandomizerUserException($"Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')} is not as expected ({ex.Message}). Check its install folder.");
         }
@@ -116,14 +117,6 @@ public static class ItemBoxList
         WriteUInt(result, SectionOffsets + FontSection * 4, (uint)table);
         WriteUInt(result, table + 8, (uint)pathOffset);
         return result;
-    }
-
-    private static byte[] GetData(ArcFile arc, string path, uint type)
-    {
-        var index = arc.IndexOf(path, type);
-        if (index == -1)
-            throw new InvalidDataException($"The archive has no {path} (0x{type:X8}).");
-        return arc.GetFileData(index).ToArray();
     }
 
     private static int Align16(int value) => (value + 15) & ~15;

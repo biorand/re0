@@ -656,7 +656,8 @@ namespace
         return reinterpret_cast<uintptr_t>(f);
     }
 
-    bool CheckSite(const Site& site)
+    // optional: a site the item box works without; a mismatch is a note, not an error.
+    bool CheckSite(const Site& site, bool optional = false)
     {
         if (std::memcmp(reinterpret_cast<const void*>(site.address), site.expect, site.length) == 0)
             return true;
@@ -664,8 +665,8 @@ namespace
         auto p = reinterpret_cast<const uint8_t*>(site.address);
         for (int i = 0; i < site.length; i++)
             std::snprintf(found + i * 3, 4, "%02X ", p[i]);
-        biorand::Log("itembox: error: unexpected code at 0x%08X (%s): %s", static_cast<unsigned>(site.address), site.name,
-                     found);
+        biorand::Log("itembox: %s: unexpected code at 0x%08X (%s): %s", optional ? "note" : "error",
+                     static_cast<unsigned>(site.address), site.name, found);
         return false;
     }
 
@@ -1197,7 +1198,7 @@ namespace biorand
                 sites.push_back(&kInventoryUnits);
                 sites.push_back(&kListKeys);
                 // Not required: without it, a click in the box window still acts on the window under the list.
-                s_listMouse = CheckSite(kListMouse);
+                s_listMouse = CheckSite(kListMouse, true);
                 if (!s_listMouse)
                     Log("itembox: note: clicks in the box window are not turned off under the box list");
             }
