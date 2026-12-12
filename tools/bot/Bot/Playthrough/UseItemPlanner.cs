@@ -40,7 +40,7 @@ public static class UseItemPlanner
         string? problem = null;
         foreach (var (zone, trigger) in uses)
         {
-            int level = grid.NearestLevel(zone.Center[1]);
+            int level = grid.NearestReachableLevel(zone.Center[1]);
             var goals = DoorPlanner.FindGoals(grid, level, zone, DoorInteraction.Press);
             var avoid = DoorPlanner.FindWalkInCells(room, s_noDoor, grid, level);
             goals.ExceptWith(avoid);
@@ -58,7 +58,7 @@ public static class UseItemPlanner
             return plan.Problem;
         if (entry is not { Pos: not null })
             return null;
-        return PathPlanner.CanReach(grid, entry.Position, plan.ToNavGoal())
+        return PathPlanner.CanReachFromEntry(grid, entry, plan.ToNavGoal())
             ? null
             : $"no walkable path from entry {entry.Index} to zone b[{plan.Zone!.Index}] where item {plan.ItemId} is used";
     }

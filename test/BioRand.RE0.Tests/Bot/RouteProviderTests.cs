@@ -21,14 +21,18 @@ public sealed class RouteProviderTests
         Depth = Depth,
         Levels =
         [
-            Level(0, 0, 0, 0, Cells(Enumerable.Range(0, Width).SelectMany(x => new[] { (x, 0), (x, 1) }))),
-            Level(1, 100, 100, 100, Cells(Enumerable.Range(0, Width).Select(x => (x, 3)))),
-            Level(2, 50, 0, 100, Cells([(9, 1), (9, 2), (9, 3)])),
+            Level(0, 0, 0, 0, Cells(Enumerable.Range(0, Width).SelectMany(x => new[] { (x, 0), (x, 1) })), (2, [(9, 1)])),
+            Level(1, 100, 100, 100, Cells(Enumerable.Range(0, Width).Select(x => (x, 3))), (2, [(9, 3)])),
+            Level(2, 50, 0, 100, Cells([(9, 1), (9, 2), (9, 3)]), (0, [(9, 1)]), (1, [(9, 3)])),
         ],
     };
 
-    private static RoomFloorLevel Level(int level, float y, float minY, float maxY, string walkable) =>
-        new() { Level = level, Y = y, MinY = minY, MaxY = maxY, HasStairs = level == 2, Walkable = walkable };
+    private static RoomFloorLevel Level(int level, float y, float minY, float maxY, string walkable, params (int Level, (int, int)[] Cells)[] joins) =>
+        new()
+        {
+            Level = level, Y = y, MinY = minY, MaxY = maxY, HasStairs = level == 2, Walkable = walkable,
+            Joins = [.. joins.Select(j => new RoomFloorJoin { Level = j.Level, Cells = Cells(j.Cells) })],
+        };
 
     internal static string Cells(IEnumerable<(int X, int Z)> cells)
     {

@@ -89,7 +89,7 @@ public static class DoorPlanner
 
     public static IEnumerable<int> CandidateLevels(WalkGrid grid, RoomZone zone, DoorInteraction interaction)
     {
-        int nearest = grid.NearestLevel(zone.Center[1]);
+        int nearest = grid.NearestReachableLevel(zone.Center[1]);
         if (interaction != DoorInteraction.WalkIn)
             return [nearest];
         float min = zone.Bounds.Min[1];
@@ -112,7 +112,7 @@ public static class DoorPlanner
         foreach (var entry in room.Entries.Where(e => e.IsUsable))
         {
             var pos = entry.Position;
-            if (grid.NearestLevel(pos.Y) != level)
+            if (grid.NearestReachableLevel(pos.Y) != level)
                 continue;
             var start = grid.NearestWalkable(level, new Vector2(pos.X, pos.Z), EntrySnapDistance);
             if (start is not Cell s)

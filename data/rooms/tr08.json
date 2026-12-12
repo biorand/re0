@@ -30,8 +30,8 @@
         "maxY": 230,
         "hasStairs": true,
         "reachable": true,
-        "walkableCount": 156,
-        "walkable": "AAAAAAAAAAAAAAAAAAAAAP//AD4HAABgAAAAAAyA/weAAfD/AXAQ/n8A/v//P8D/+P8HAADzDwAAIPgBAAAEAAAAwAAAAPAPAAAAAAAAAAAAAAAAAAAAAA==",
+        "walkableCount": 155,
+        "walkable": "AAAAAAAAAAAAAAAAAAAAAP//AD4HAABgAAAAAAyA/weAAfD/AXAQ/n8A/v//P8D/+P8HAADzDwAAIPgBAAAEAAAAgAAAAPAPAAAAAAAAAAAAAAAAAAAAAA==",
         "joins": [
           {
             "level": 1,
@@ -42,6 +42,7 @@
             "cells": "AAAAAAAAAAAAAAAAAAAAAAAAAD4GAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
           }
         ],
+        "diagonals": [[17, 14, 16, 15]],
         "wallSegments": [
           [515, 285, 445, 260],
           [350, 0, 350, 150],

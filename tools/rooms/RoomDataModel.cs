@@ -104,6 +104,14 @@ public sealed class RoomFloorLevel
 
     /// <summary>Where the player can step from this level onto another one (stairs and ramps).</summary>
     public List<RoomLevelJoin> Joins { get; set; } = [];
+
+    /// <summary>
+    /// Pairs of walkable cells <c>[ax, az, bx, bz]</c> that touch only at a corner and that a walk may
+    /// cross diagonally (<see cref="FloorLevelLinks.FindDiagonalLinks(WalkGrid, Func{float, IReadOnlyList{CollisionWallSegment}})"/>).
+    /// Absent when the level has none.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<int[]>? Diagonals { get; set; }
     public List<float[]> WallSegments { get; set; } = [];
 }
 

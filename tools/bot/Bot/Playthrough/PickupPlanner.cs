@@ -51,7 +51,7 @@ public static class PickupPlanner
             var item = livePosition ?? pickup.Position;
             int level = pickup.FloorLevel is int l && l >= 0 && l < grid.LevelCount && livePosition is null
                 ? l
-                : grid.NearestLevel(item.Y);
+                : grid.NearestReachableLevel(item.Y);
             var xz = new Vector2(item.X, item.Z);
             // Stand where a walk from a door entry gets to: cells under a counter or walled in
             // behind furniture are walkable on the grid but no use.
@@ -80,7 +80,7 @@ public static class PickupPlanner
             var zone = room.GetZone(script.ZoneLayer, script.Zone);
             if (zone is null)
                 return Failed(room, locationId, $"script pickup zone {script.ZoneLayer}[{script.Zone}] not found");
-            int level = grid.NearestLevel(zone.Center[1]);
+            int level = grid.NearestReachableLevel(zone.Center[1]);
             var goals = DoorPlanner.FindGoals(grid, level, zone, DoorInteraction.Press);
             var avoid = DoorPlanner.FindWalkInCells(room, s_noDoor, grid, level);
             goals.ExceptWith(avoid);
@@ -102,9 +102,9 @@ public static class PickupPlanner
             return plan.Problem;
         if (entry is not { Pos: not null })
             return null;
-        if (PathPlanner.CanReach(grid, entry.Position, plan.ToNavGoal()))
+        if (PathPlanner.CanReachFromEntry(grid, entry, plan.ToNavGoal()))
             return null;
-        int entryLevel = grid.NearestLevel(entry.Position.Y);
+        int entryLevel = PathPlanner.EntryStart(grid, entry)?.Level ?? -1;
         return entryLevel == plan.Level
             ? $"no walkable path from entry {entry.Index} to the item"
             : $"the item's stand cells are on floor level {plan.Level} (y {grid.LevelY(plan.Level):0}) and no stairs or ramp in the walk grid join it to entry {entry.Index} on level {entryLevel}";

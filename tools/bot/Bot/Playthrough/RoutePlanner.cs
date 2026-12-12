@@ -542,7 +542,7 @@ public sealed class RoutePlanner
                 var plan = DoorPlanner.Plan(scene, door, grid);
                 if (!plan.IsPlayable)
                     step.Unplannable = plan.Problem ?? "no plan for the door";
-                else if (entry is { Pos: not null } from && plan.Routes.All(r => r.Entry.Index != from.Index) && !PathPlanner.CanReach(grid, from.Position, plan.ToNavGoal()))
+                else if (entry is { Pos: not null } from && plan.Routes.All(r => r.Entry.Index != from.Index) && !PathPlanner.CanReachFromEntry(grid, from, plan.ToNavGoal()))
                     step.Unplannable = $"no walkable path from entry {from.Index} to door {step.Key}";
             }
             else if (step.Kind == RouteStepKind.Pickup)

@@ -34,14 +34,8 @@ public static class PathPlanner
             foreach (var (dx, dz, step) in s_moves)
             {
                 var next = new Cell(current.X + dx, current.Z + dz);
-                if (!Passable(next) || closed.Contains(next))
+                if (closed.Contains(next) || !grid.CanStep(level, current, dx, dz, Passable))
                     continue;
-                if (dx != 0 && dz != 0 &&
-                    (!Passable(new Cell(current.X + dx, current.Z)) ||
-                     !Passable(new Cell(current.X, current.Z + dz))))
-                {
-                    continue;
-                }
                 float g = cost[current] + step;
                 if (cost.TryGetValue(next, out var known) && known <= g)
                     continue;
@@ -95,12 +89,8 @@ public static class PathPlanner
             var c = current.Cell;
             foreach (var (dx, dz, step) in s_moves)
             {
-                var next = new Cell(c.X + dx, c.Z + dz);
-                if (!Passable(level, next))
-                    continue;
-                if (dx != 0 && dz != 0 && (!Passable(level, new Cell(c.X + dx, c.Z)) || !Passable(level, new Cell(c.X, c.Z + dz))))
-                    continue;
-                Visit(new LevelCell(level, next), step);
+                if (grid.CanStep(level, c, dx, dz, x => Passable(level, x)))
+                    Visit(new LevelCell(level, new Cell(c.X + dx, c.Z + dz)), step);
             }
             for (int other = 0; other < grid.LevelCount; other++)
             {
@@ -134,11 +124,7 @@ public static class PathPlanner
             foreach (var (dx, dz, _) in s_moves)
             {
                 var next = new Cell(c.X + dx, c.Z + dz);
-                if (!grid.IsWalkable(level, next))
-                    continue;
-                if (dx != 0 && dz != 0 && (!grid.IsWalkable(level, new Cell(c.X + dx, c.Z)) || !grid.IsWalkable(level, new Cell(c.X, c.Z + dz))))
-                    continue;
-                if (result.Add(new LevelCell(level, next)))
+                if (grid.CanStep(level, c, dx, dz, x => grid.IsWalkable(level, x)) && result.Add(new LevelCell(level, next)))
                     queue.Enqueue(new LevelCell(level, next));
             }
             for (int other = 0; other < grid.LevelCount; other++)
@@ -153,18 +139,30 @@ public static class PathPlanner
         return result;
     }
 
-    /// <summary>Cells a walk from the room's usable door entries reaches.</summary>
-    public static HashSet<LevelCell> ReachableFromEntries(RoomMap room, WalkGrid grid)
+    /// <summary>
+    /// Cells a walk from the room's door entries reaches: from the cell each entry stands on in the room
+    /// data (<see cref="EntryStart"/>), the starts the room data's <c>reachable</c> flags come from.
+    /// </summary>
+    public static HashSet<LevelCell> ReachableFromEntries(RoomMap room, WalkGrid grid) =>
+        ReachableCells(grid, room.Entries.Where(e => e.IsUsable).Select(e => EntryStart(grid, e)).OfType<LevelCell>());
+
+    /// <summary>
+    /// The cell a door entry stands on: the room data's <c>floorLevel</c> and <c>snappedCell</c>, or, for
+    /// room data without them, the nearest walkable cell on the nearest reachable level.
+    /// </summary>
+    public static LevelCell? EntryStart(WalkGrid grid, RoomEntry entry)
     {
-        var starts = new List<LevelCell>();
-        foreach (var entry in room.Entries.Where(e => e.IsUsable))
-        {
-            int level = entry.FloorLevel is int l && grid.IsReachable(l) ? l : grid.NearestLevel(entry.Position.Y);
-            if (level >= 0 && grid.NearestWalkable(level, new Vector2(entry.Position.X, entry.Position.Z), DoorPlanner.EntrySnapDistance) is Cell c)
-                starts.Add(new LevelCell(level, c));
-        }
-        return ReachableCells(grid, starts);
+        if (entry.FloorLevel is int level && entry.SnappedCell is [int x, int z])
+            return grid.IsWalkable(level, new Cell(x, z)) ? new LevelCell(level, new Cell(x, z)) : null;
+        int nearest = grid.NearestReachableLevel(entry.Position.Y);
+        return nearest >= 0 && grid.NearestWalkable(nearest, new Vector2(entry.Position.X, entry.Position.Z), DoorPlanner.EntrySnapDistance) is Cell c
+            ? new LevelCell(nearest, c)
+            : null;
     }
+
+    /// <summary>Whether a player coming in by <paramref name="entry"/> can walk to the goal.</summary>
+    public static bool CanReachFromEntry(WalkGrid grid, RoomEntry entry, NavGoal goal) =>
+        EntryStart(grid, entry) is LevelCell start && FindRoute(grid, start, goal) is not null;
 
     /// <summary>Waypoints of a path across levels: each run on one level smoothed on that level.</summary>
     public static IReadOnlyList<Vector2> SmoothAcrossLevels(WalkGrid grid, Vector2 start, IReadOnlyList<LevelCell> path, IReadOnlySet<Cell>? avoid = null)
@@ -201,13 +199,17 @@ public static class PathPlanner
     /// level when it is the goal's level and a path there exists, otherwise by stairs and ramps. A player on
     /// a balcony above goal cells is not snapped down onto them.
     /// </summary>
-    public static IReadOnlyList<LevelCell>? FindRoute(WalkGrid grid, int level, Vector2 from, NavGoal goal)
+    public static IReadOnlyList<LevelCell>? FindRoute(WalkGrid grid, int level, Vector2 from, NavGoal goal) =>
+        level >= 0 && grid.NearestWalkable(level, from, DoorPlanner.EntrySnapDistance) is Cell start
+            ? FindRoute(grid, new LevelCell(level, start), goal)
+            : null;
+
+    /// <inheritdoc cref="FindRoute(WalkGrid, int, Vector2, NavGoal)"/>
+    public static IReadOnlyList<LevelCell>? FindRoute(WalkGrid grid, LevelCell start, NavGoal goal)
     {
-        if (level < 0 || grid.NearestWalkable(level, from, DoorPlanner.EntrySnapDistance) is not Cell start)
-            return null;
-        if (level == goal.Level && FindPath(grid, level, start, goal.Goals, goal.Avoid) is { } path)
-            return [.. path.Select(c => new LevelCell(level, c))];
-        return FindPathAcrossLevels(grid, level, start, goal.Level, goal.Goals, goal.Avoid);
+        if (start.Level == goal.Level && FindPath(grid, start.Level, start.Cell, goal.Goals, goal.Avoid) is { } path)
+            return [.. path.Select(c => new LevelCell(start.Level, c))];
+        return FindPathAcrossLevels(grid, start.Level, start.Cell, goal.Level, goal.Goals, goal.Avoid);
     }
 
     public static IReadOnlyList<Vector2> Smooth(WalkGrid grid, int level, Vector2 start, IReadOnlyList<Cell> path, IReadOnlySet<Cell>? avoid = null)

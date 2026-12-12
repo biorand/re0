@@ -651,7 +651,9 @@ internal sealed class SimulatedGame : IBotGame
         var step = direction * speed;
         foreach (var candidate in new[] { xz + step, xz + new Vector2(step.X, 0), xz + new Vector2(0, step.Y) })
         {
-            if (freeFromHere || grid.IsWalkable(level, grid.CellOf(candidate)) || InWalkInZone(candidate))
+            // A diagonal link crosses the corner between two cells that are not walkable.
+            if (freeFromHere || grid.IsWalkable(level, grid.CellOf(candidate)) || grid.NearDiagonalLink(level, candidate, grid.CellSize / 2)
+                || InWalkInZone(candidate))
             {
                 _local = new Vector3(candidate.X, _local.Y, candidate.Y);
                 return;

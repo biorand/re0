@@ -69,9 +69,15 @@ public sealed class RoomFloorLevel
 
     /// <summary>
     /// Where stairs or a ramp lead from this level to another one. Absent in room data written before
-    /// joins were exported; the walk grid then joins levels whose height ranges overlap.
+    /// joins were exported; the walk grid then joins no levels.
     /// </summary>
     [JsonPropertyName("joins")] public List<RoomFloorJoin>? Joins { get; set; }
+
+    /// <summary>
+    /// Walkable cells <c>[ax, az, bx, bz]</c> that touch only at a corner and that a walk may cross
+    /// diagonally (a corridor that turns at its narrowest). Absent when the level has none.
+    /// </summary>
+    [JsonPropertyName("diagonals")] public List<int[]>? Diagonals { get; set; }
 }
 
 public sealed class RoomFloorJoin
@@ -91,6 +97,9 @@ public sealed class RoomEntry
     [JsonPropertyName("demoOnly")] public bool DemoOnly { get; set; }
     [JsonPropertyName("walkable")] public bool Walkable { get; set; }
     [JsonPropertyName("floorLevel")] public int? FloorLevel { get; set; }
+
+    /// <summary>The walk-grid cell <c>[x, z]</c> the entry stands on, on <see cref="FloorLevel"/>.</summary>
+    [JsonPropertyName("snappedCell")] public int[]? SnappedCell { get; set; }
 
     public bool IsUsable => Pos is not null && HasPrimary && !DemoOnly;
 

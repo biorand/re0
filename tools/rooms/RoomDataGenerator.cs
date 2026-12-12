@@ -134,7 +134,6 @@ public sealed class RoomDataGenerator
                 MtRoomCollision.PrimaryWallMask,
                 MtRoomCollision.DefaultFloorMask,
                 MtRoomCollision.DefaultLevelHeightTolerance);
-            walkGrid = FloorLevelLinks.BridgeDiagonalPinches(collision, walkGrid);
             walkGrids[sceneCode] = walkGrid;
 
             var mloc = MapLocateFile.FromArc(mapLocArc, sceneCode);
@@ -293,16 +292,18 @@ public sealed class RoomDataGenerator
 
         var entries = BuildEntries(scene, walkGrid);
         var joins = FloorLevelLinks.ComputeJoins(walkGrid);
+        var diagonals = FloorLevelLinks.FindDiagonalLinks(collision, walkGrid);
         var reachable = FloorLevelLinks.ComputeReachable(
             walkGrid,
             joins,
             entries
                 .Where(e => e.HasPrimary && !e.DemoOnly && e.FloorLevel.HasValue && e.SnappedCell is { Length: 2 })
-                .Select(e => (e.FloorLevel!.Value, e.SnappedCell![0], e.SnappedCell[1])));
+                .Select(e => (e.FloorLevel!.Value, e.SnappedCell![0], e.SnappedCell[1])),
+            diagonals);
         // Items and save points are taken from where the player can stand, so a table top or a
         // counter no stairs reach is not their floor.
         var standGrid = FloorLevelLinks.OnlyReachable(walkGrid, reachable);
-        var floor = BuildFloorData(collision, walkGrid, joins, reachable.Select(cells => cells.Any(c => c)).ToArray());
+        var floor = BuildFloorData(collision, walkGrid, joins, diagonals, reachable.Select(cells => cells.Any(c => c)).ToArray());
         var walls = BuildWalls(collision);
         var cameras = BuildCameras(sceneCode, scene, mloc, errors);
 
@@ -354,7 +355,7 @@ public sealed class RoomDataGenerator
         };
     }
 
-    private static RoomFloorData BuildFloorData(MtRoomCollision collision, WalkGrid walkGrid, bool[][][] joins, bool[] reachable)
+    private static RoomFloorData BuildFloorData(MtRoomCollision collision, WalkGrid walkGrid, bool[][][] joins, List<DiagonalLink>[] diagonals, bool[] reachable)
     {
         var exportedLevels = collision.GetFloorLevels();
         var levels = new List<RoomFloorLevel>(walkGrid.Levels.Count);
@@ -387,6 +388,7 @@ public sealed class RoomDataGenerator
                     .Where(j => j.cells.Any(c => c))
                     .Select(j => new RoomLevelJoin { Level = j.other, Cells = FloorLevelLinks.ToBase64(j.cells) })
                     .ToList(),
+                Diagonals = diagonals[i].Count == 0 ? null : [.. diagonals[i].Select(d => new[] { d.Ax, d.Az, d.Bx, d.Bz })],
                 WallSegments = wallSegments,
             });
         }

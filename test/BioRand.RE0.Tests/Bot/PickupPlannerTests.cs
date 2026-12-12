@@ -123,7 +123,9 @@ public sealed class PickupPlannerTests
             Assert.False(grid.IsReachable(level));
             Assert.Null(PathPlanner.FindPathAcrossLevels(grid, 0, start, level, grid.WalkableCells(level).ToHashSet()));
         }
-        Assert.Equal(0, grid.NearestLevel(88));
+        // An item at y 88 is stood for from the floor; a player seen at y 88 is on a table top.
+        Assert.Equal(0, grid.NearestReachableLevel(88));
+        Assert.False(grid.IsReachable(grid.NearestLevel(88)));
     }
 
     /// <summary>pl18's stairs join the floor (level 0) to the landing at y 200 (level 1); the y 760 level is not reached.</summary>
@@ -202,17 +204,33 @@ public sealed class PickupPlannerTests
         Assert.Null(PathPlanner.FindPathAcrossLevels(grid, 0, new Cell(0, 0), 1, new HashSet<Cell> { new(9, 0) }));
     }
 
-    private static RoomFloor TwoLevels(float level1MinY, float level1MaxY) => new()
+    /// <summary>
+    /// The ramp and level 1 share cell x 5; when level 1 starts at the top of the ramp the room data
+    /// joins them there (the generator's <c>joins</c>), and a balcony above it has no joins.
+    /// </summary>
+    private static RoomFloor TwoLevels(float level1MinY, float level1MaxY)
     {
-        CellSize = 25,
-        Width = 10,
-        Depth = 1,
-        Levels =
-        [
-            new RoomFloorLevel { Level = 0, Y = 0, MinY = 0, MaxY = 80, HasStairs = true, Walkable = Bits(10, 0, 1, 2, 3, 4, 5) },
-            new RoomFloorLevel { Level = 1, Y = level1MinY, MinY = level1MinY, MaxY = level1MaxY, Walkable = Bits(10, 5, 6, 7, 8, 9) },
-        ],
-    };
+        bool joined = level1MinY <= 80 + 5;
+        return new()
+        {
+            CellSize = 25,
+            Width = 10,
+            Depth = 1,
+            Levels =
+            [
+                new RoomFloorLevel
+                {
+                    Level = 0, Y = 0, MinY = 0, MaxY = 80, HasStairs = true, Walkable = Bits(10, 0, 1, 2, 3, 4, 5),
+                    Joins = joined ? [new RoomFloorJoin { Level = 1, Cells = Bits(10, 5) }] : [],
+                },
+                new RoomFloorLevel
+                {
+                    Level = 1, Y = level1MinY, MinY = level1MinY, MaxY = level1MaxY, Walkable = Bits(10, 5, 6, 7, 8, 9),
+                    Joins = joined ? [new RoomFloorJoin { Level = 0, Cells = Bits(10, 5) }] : [],
+                },
+            ],
+        };
+    }
 
     private static string Bits(int count, params int[] set)
     {

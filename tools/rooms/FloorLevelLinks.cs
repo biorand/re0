@@ -3,6 +3,9 @@ using MtRoomCollision = IntelOrca.Biohazard.Mt.Collision.RoomCollision;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Rooms;
 
+/// <summary>Two walkable cells of a level, (Ax, Az) and (Bx, Bz), that a walk may cross diagonally.</summary>
+public readonly record struct DiagonalLink(int Ax, int Az, int Bx, int Bz);
+
 /// <summary>
 /// How the floor levels of a <see cref="WalkGrid"/> connect, from the floor heights the grid samples
 /// at each cell.
@@ -29,62 +32,51 @@ public static class FloorLevelLinks
     ];
 
     /// <summary>
-    /// The grid with a cell added where two walkable cells of a level touch only at a corner and the
-    /// diagonal between their centres keeps the player radius clear of every wall. The grid samples
-    /// clearance at cell centres only, so a corridor that turns at its narrowest width (sh1a's 75 unit
-    /// jog) leaves two halves joined at a corner, which no 4-connected path and no corner-cutting
-    /// diagonal crosses. The added cell is the orthogonal neighbour farther from the walls.
+    /// For each level, the diagonal links: two walkable cells of the level that touch only at a corner
+    /// (both orthogonal cells between them are not walkable), within <see cref="JoinStepHeight"/> of each
+    /// other, where the line between their centres keeps the player radius clear of every wall at their
+    /// mean height. The grid samples clearance at cell centres only, so a corridor that turns at its
+    /// narrowest width (sh1a's 75 unit jog) leaves two halves joined at a corner, which no 4-connected
+    /// path and no corner-cutting diagonal crosses. A link lets a walk take that one diagonal; no cell is
+    /// added, so nothing stands or snaps closer to a wall than the grid allows.
     /// </summary>
-    public static WalkGrid BridgeDiagonalPinches(MtRoomCollision collision, WalkGrid grid)
+    public static List<DiagonalLink>[] FindDiagonalLinks(MtRoomCollision collision, WalkGrid grid)
     {
-        var levels = new WalkGridLevel[grid.Levels.Count];
+        var wallsByHeight = new Dictionary<int, IReadOnlyList<CollisionWallSegment>>();
+        return FindDiagonalLinks(grid, y =>
+        {
+            var key = (int)MathF.Round(y / 5f);
+            if (!wallsByHeight.TryGetValue(key, out var walls))
+                wallsByHeight[key] = walls = collision.GetWallSegments(key * 5f, grid.WallMask);
+            return walls;
+        });
+    }
+
+    /// <inheritdoc cref="FindDiagonalLinks(MtRoomCollision, WalkGrid)"/>
+    public static List<DiagonalLink>[] FindDiagonalLinks(WalkGrid grid, Func<float, IReadOnlyList<CollisionWallSegment>> wallsAt)
+    {
+        var result = new List<DiagonalLink>[grid.Levels.Count];
         for (var li = 0; li < grid.Levels.Count; li++)
         {
             var level = grid.Levels[li];
-            var heights = new float[grid.Width * grid.Depth];
-            var bitmap = level.Bitmap.ToArray();
-            var count = level.WalkableCellCount;
-            for (var z = 0; z < grid.Depth; z++)
-            {
-                for (var x = 0; x < grid.Width; x++)
-                    heights[z * grid.Width + x] = level.TryGetHeight(x, z, out var h) ? h : float.NaN;
-            }
-
-            var wallsByHeight = new Dictionary<int, IReadOnlyList<CollisionWallSegment>>();
-            IReadOnlyList<CollisionWallSegment> WallsAt(float y)
-            {
-                var key = (int)MathF.Round(y / 5f);
-                if (!wallsByHeight.TryGetValue(key, out var walls))
-                {
-                    walls = collision.GetWallSegments(key * 5f, grid.WallMask);
-                    wallsByHeight[key] = walls;
-                }
-                return walls;
-            }
-
-            bool Walkable(int x, int z) => !float.IsNaN(Height(x, z));
-            float Height(int x, int z) =>
-                x >= 0 && z >= 0 && x < grid.Width && z < grid.Depth ? heights[z * grid.Width + x] : float.NaN;
-
+            var links = result[li] = [];
             for (var z = 0; z + 1 < grid.Depth; z++)
             {
                 for (var x = 0; x + 1 < grid.Width; x++)
                 {
-                    // The two diagonals of the 2x2 block at (x, z).
+                    // The two diagonals of the 2x2 block at (x, z), each from its lower z cell.
                     foreach (var (ax, az, bx, bz, ox1, oz1, ox2, oz2) in new[]
                     {
                         (x, z, x + 1, z + 1, x + 1, z, x, z + 1),
                         (x + 1, z, x, z + 1, x, z, x + 1, z + 1),
                     })
                     {
-                        if (!Walkable(ax, az) || !Walkable(bx, bz) || Walkable(ox1, oz1) || Walkable(ox2, oz2))
+                        if (!level.TryGetHeight(ax, az, out var ha) || !level.TryGetHeight(bx, bz, out var hb)
+                            || level.IsWalkable(ox1, oz1) || level.IsWalkable(ox2, oz2) || MathF.Abs(ha - hb) > JoinStepHeight)
+                        {
                             continue;
-                        var ha = Height(ax, az);
-                        var hb = Height(bx, bz);
-                        if (MathF.Abs(ha - hb) > JoinStepHeight)
-                            continue;
-                        var y = (ha + hb) / 2;
-                        var walls = WallsAt(y);
+                        }
+                        var walls = wallsAt((ha + hb) / 2);
                         var a = grid.GetCellCenter(ax, az);
                         var b = grid.GetCellCenter(bx, bz);
                         var clear = true;
@@ -93,24 +85,13 @@ public static class FloorLevelLinks
                             var t = i / 8f;
                             clear = WallDistance(walls, a.X + (b.X - a.X) * t, a.Z + (b.Z - a.Z) * t) >= grid.PlayerRadius;
                         }
-                        if (!clear)
-                            continue;
-
-                        var c1 = grid.GetCellCenter(ox1, oz1);
-                        var c2 = grid.GetCellCenter(ox2, oz2);
-                        var (cx, cz) = WallDistance(walls, c1.X, c1.Z) >= WallDistance(walls, c2.X, c2.Z) ? (ox1, oz1) : (ox2, oz2);
-                        var index = cz * grid.Width + cx;
-                        heights[index] = y;
-                        bitmap[index >> 3] |= (byte)(1 << (index & 7));
-                        count++;
+                        if (clear)
+                            links.Add(new DiagonalLink(ax, az, bx, bz));
                     }
                 }
             }
-
-            levels[li] = new WalkGridLevel(level.Level, level.Y, grid.Width, grid.Depth, count, bitmap, heights);
         }
-
-        return new WalkGrid(grid.CellSize, grid.PlayerRadius, grid.WallMask, grid.OriginX, grid.OriginZ, grid.Width, grid.Depth, levels);
+        return result;
     }
 
     /// <summary>
@@ -157,13 +138,25 @@ public static class FloorLevelLinks
     /// <summary>
     /// The cells a player can stand on, <c>[level][cell]</c>: those a walk reaches from the cells door
     /// entries stand on, moving to the eight neighbours on a level (a diagonal only past two walkable
-    /// cells, like the bot's planner) and between levels at join cells. Every cell counts when no
-    /// entry stands on the grid.
+    /// cells, or along a <see cref="FindDiagonalLinks(WalkGrid, Func{float, IReadOnlyList{CollisionWallSegment}})">diagonal link</see>,
+    /// like the bot's planner) and between levels at join cells. Every cell counts when no entry stands
+    /// on the grid.
     /// </summary>
-    public static bool[][] ComputeReachable(WalkGrid grid, bool[][][] joins, IEnumerable<(int Level, int X, int Z)> entryCells)
+    public static bool[][] ComputeReachable(WalkGrid grid, bool[][][] joins, IEnumerable<(int Level, int X, int Z)> entryCells,
+        IReadOnlyList<IReadOnlyList<DiagonalLink>>? diagonals = null)
     {
         var n = grid.Levels.Count;
         var width = grid.Width;
+        var linked = new HashSet<(int Level, int A, int B)>();
+        for (var l = 0; l < (diagonals?.Count ?? 0); l++)
+        {
+            foreach (var link in diagonals![l])
+            {
+                int a = link.Az * width + link.Ax, b = link.Bz * width + link.Bx;
+                linked.Add((l, a, b));
+                linked.Add((l, b, a));
+            }
+        }
         var reachable = new bool[n][];
         for (var l = 0; l < n; l++)
             reachable[l] = new bool[width * grid.Depth];
@@ -194,19 +187,30 @@ public static class FloorLevelLinks
             var walk = grid.Levels[c.Level];
             foreach (var (dx, dz) in s_around)
             {
-                if (dx != 0 && dz != 0 && (!walk.IsWalkable(c.X + dx, c.Z) || !walk.IsWalkable(c.X, c.Z + dz)))
+                if (dx != 0 && dz != 0 && (!walk.IsWalkable(c.X + dx, c.Z) || !walk.IsWalkable(c.X, c.Z + dz))
+                    && !linked.Contains((c.Level, c.Z * width + c.X, (c.Z + dz) * width + c.X + dx)))
+                {
                     continue;
+                }
                 Visit(c.Level, c.X + dx, c.Z + dz);
             }
             for (var other = 0; other < n; other++)
             {
                 if (other == c.Level || !joins[c.Level][other][c.Z * width + c.X])
                     continue;
+                var to = grid.Levels[other];
                 foreach (var (dx, dz) in s_around)
                 {
                     int x = c.X + dx, z = c.Z + dz;
-                    if (x >= 0 && z >= 0 && x < width && z < grid.Depth && joins[other][c.Level][z * width + x])
-                        Visit(other, x, z);
+                    if (x < 0 || z < 0 || x >= width || z >= grid.Depth || !joins[other][c.Level][z * width + x])
+                        continue;
+                    // A diagonal step needs both corner cells walkable on one of the two levels, as on one level.
+                    if (dx != 0 && dz != 0
+                        && (!walk.IsWalkable(x, c.Z) && !to.IsWalkable(x, c.Z) || !walk.IsWalkable(c.X, z) && !to.IsWalkable(c.X, z)))
+                    {
+                        continue;
+                    }
+                    Visit(other, x, z);
                 }
             }
         }
