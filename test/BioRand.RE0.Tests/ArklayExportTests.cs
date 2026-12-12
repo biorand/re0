@@ -474,6 +474,24 @@ public sealed partial class ArklayExportTests
     }
 
     [Fact]
+    public void Export_RejectsCatalogueAmountThatDoesNotFitInAByte()
+    {
+        var map = Map.LoadEmbedded();
+        map.Items[map.Items.Keys.Min()].Amount = 256;
+        var ex = Assert.Throws<InvalidDataException>(() => ArklayExporter.Generate(map, RoomsDirectory()));
+        Assert.Contains("amount", ex.Message);
+    }
+
+    [Fact]
+    public void Export_RejectsCatalogueMaxThatDoesNotFitIn16Bits()
+    {
+        var map = Map.LoadEmbedded();
+        map.Items[map.Items.Keys.Min()].Max = 65536;
+        var ex = Assert.Throws<InvalidDataException>(() => ArklayExporter.Generate(map, RoomsDirectory()));
+        Assert.Contains("max", ex.Message);
+    }
+
+    [Fact]
     public void Sidecar_PreservesCharactersSplitsAndVariants()
     {
         var keys = new ArklayRoomKeys(RealMap);
