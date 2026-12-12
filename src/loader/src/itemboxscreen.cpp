@@ -499,7 +499,6 @@ namespace
     //  * icons in the ruled span with their art's margins cropped; long items diagonal;
     //  * the rail with RE1HD's arrow tiles (dimmed at the ends), the roller with copper caps and a brass
     //    clip (deco12-14), a metal line under it (deco6), the rail's edge beside the bag (deco3);
-    //  * the preview in RE0's portrait bezel, level with the portrait (deco4);
     //  * RE0's frame stone over the outer tab plates (the tabs are hidden: menu_child), and the title on
     //    the middle plate, drawn three times as it is faint (deco2, deco9; deco11, deco16, deco5).
     constexpr const char* kDefaultLayout =
@@ -525,8 +524,6 @@ namespace
         "fill_src=1472,782,1484,794\n"
         "color_fill=0xFFFFFFFF\n"
         "deco3=2,52,1460,72,1930,803,96,10,462\n"
-        "preview=821,104,63,76,6\n"
-        "preview2=843.3,104.5,72,28,55,0\n"
         "color_rule=0xFF4D63B0\n"
         "deco13=1,30,928,62,1008,242,501,23,52,7\n"
         "deco13_color=0xFF90A8D8\n"
@@ -543,7 +540,6 @@ namespace
         "deco15_color=0x80000000\n"
         "sheet=236,92,526,416\n"
         "icon_scale=1.15\n"
-        "deco4=2,1540,1350,1672,1462,812,92,82,100,4\n"
         "backdrop=212,88,604,474\n"
         "deco2=2,1400,1512,1656,1544,214,46,358,40,1\n"
         "deco9=2,1754,1512,2000,1544,708,46,342,40,1\n"
