@@ -24,7 +24,7 @@ public sealed class DoorRandomizerOptions
         return new DoorRandomizerOptions
         {
             Enabled = config.GetValueOrDefault(RandomizeKey, false),
-            RoomFraction = Math.Clamp(config.GetValueOrDefault(RoomsKey, 0.0) / 100, 0, 1),
+            RoomFraction = Math.Clamp(config.GetValueOrDefault(RoomsKey, 100.0) / 100, 0, 1),
         };
     }
 }

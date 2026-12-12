@@ -279,6 +279,11 @@ public class ItemBoxTests
         Assert.All(listPaths, x => Assert.Contains(x, on.Keys));
         var off = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter", "{{ItemBoxOptions.ListKey}}": false}""");
         Assert.All(listPaths, x => Assert.DoesNotContain(x, off.Keys));
+
+        // Box mode too: the box model is still there, the list is not.
+        var box = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box", "{{ItemBoxOptions.ListKey}}": false}""");
+        Assert.All(listPaths, x => Assert.DoesNotContain(x, box.Keys));
+        Assert.Contains(ItemBoxData.BoxArcPath, box.Keys);
         Assert.Contains(ItemBoxOptions.SeedIniFileName, off.Keys);
     }
 

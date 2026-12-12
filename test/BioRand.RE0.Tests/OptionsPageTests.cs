@@ -45,6 +45,11 @@ public sealed class OptionsPageTests
         Assert.Equal(0.25, DoorRandomizerOptions.FromConfiguration(Config("""{"doors/rooms-percent": 25}""")).RoomFraction);
         Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(TestMaps.DefaultConfig(RealMap)).RoomFraction);
         Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(Config("""{"doors/rooms-percent": 250}""")).RoomFraction);
+
+        // A profile from before #161 still has doors/rooms (a fraction): it is ignored and gets the default, 100%.
+        Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(Config("""{"doors/randomize": true, "doors/rooms": 0.5}""")).RoomFraction);
+        // Without the definition's defaults merged in (a direct Re0Generator call), the fallback is 100% too.
+        Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(RandomizerConfiguration.FromJson("""{"doors/randomize": true}""")).RoomFraction);
     }
 
     [Theory]
@@ -61,6 +66,9 @@ public sealed class OptionsPageTests
         Assert.Equal(vanillaKeys, generation.Keys.Placements.Select(x => (x.Location, x.ItemId)).ToArray());
         Assert.Empty(generation.Keys.RouteOrder);
         Assert.Contains("(not randomized)", generation.SpoilerLog);
+        var html = IntelOrca.Biohazard.BioRand.RE0.Mod.SpoilerLogHtml.Create(RealMap, seed, generation, "test");
+        Assert.Contains("Keys are not randomized", html);
+        Assert.DoesNotContain("No key items.", html);
         Assert.NotEmpty(generation.Items.Where(x => !x.IsEmpty && x.ItemId != Vanilla(x.Location)));
     }
 
@@ -98,6 +106,14 @@ public sealed class OptionsPageTests
                 Assert.False(!placement.IsEmpty && RealMap.GetItem(placement.ItemId)!.IsKey && placement.ItemId != vanilla);
         }
 
+        // Optional spots (a second copy of a key) are filled after every normal spot keys left.
+        var vacated = generation.Items
+            .Where(x => RealMap.GetItem(Vanilla(x.Location))!.IsKey && !keyed.Contains(x.Location))
+            .Select(x => (Placement: x, Optional: Location(x.Location).Optional))
+            .ToArray();
+        if (vacated.Any(x => x.Optional && !x.Placement.IsEmpty))
+            Assert.DoesNotContain(vacated, x => !x.Optional && x.Placement.IsEmpty);
+
         // No item is made up: the moved items are the ones keys took the place of.
         var displaced = generation.Keys.Placements.Select(x => Vanilla(x.Location)).Where(x => !RealMap.GetItem(x)!.IsKey).Order().ToList();
         foreach (var moved in generation.Items.Where(x => !x.IsEmpty && x.ItemId != Vanilla(x.Location)))
@@ -112,6 +128,9 @@ public sealed class OptionsPageTests
             Re0Generator.Generate(RealMap, Config("""{"doors/randomize": true, "items/randomize-keys": false}"""), 1));
         Assert.Contains("Randomize keys", ex.Message);
     }
+
+    private static MapItemLocation Location(string location) =>
+        RealMap.AllItemLocations.First(x => x.Location.GetLocationId(x.Room) == location).Location;
 
     private static int Vanilla(string location)
     {

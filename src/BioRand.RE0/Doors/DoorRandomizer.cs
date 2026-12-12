@@ -100,7 +100,7 @@ public sealed class DoorRandomizerResult(
 /// (<see cref="DoorRules"/>); its doors are the randomizable doors of its rooms. The seed is one
 /// segment, from a start piece (a room tagged <c>door-start</c>) to the end piece (the room tagged
 /// <c>end</c>, the final arena). The pieces in the seed are the start, the end, <see cref="HubCount"/>
-/// hubs (the pieces with the most free doors) and more pieces until <c>doors/rooms</c> of the pool's
+/// hubs (the pieces with the most free doors) and more pieces until <c>doors/rooms-percent</c> of the pool's
 /// rooms are in, each with the pieces it depends on (a <c>room(...)</c> requirement or a flag set in
 /// another piece).
 /// </para>
