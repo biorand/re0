@@ -14,8 +14,16 @@
 //                             offset: puppet_offset=<x>,<z> from the local player, in its own frame
 //                             (default 120,0); trail: the local player's position puppet_delay frames
 //                             ago (default 60); none: left where it is.
+//   puppet_motion=copy|index|off
+//                             copy: the puppet plays the local player's packed motion (+0x4A4) from the
+//                             same frame; index: the puppet keeps its own bank and plays the local
+//                             motion index; off (default): motion untouched.
 //   state_log=<n>             logs the local player's state every n frames (0 = off).
 //   inventory_pause=0         the inventory (cRoomPhaseSubScreen) does not turn on pause modes 7 and 8.
+//   background=1              keeps the game running while its window is not focused (sApp +0x20, the
+//                             flag the main loop checks at 0x755D94), for two instances on one PC.
+//   character_on_load=0       do not rewrite the game's own swapPlayer(1|2) calls while a room or save
+//                             loads; the character is then only applied in the room (tests that swap).
 //
 // Game addresses (Jan 28 2025 build), see the Co-op and Executable wiki pages.
 
@@ -79,7 +87,8 @@ namespace
     constexpr size_t kUnitScene = 0xFF4;             // cScene*
     constexpr size_t kUnitHealth = 0x1030;           // i32
     constexpr size_t kUnitMotion = 0x4A4;            // u16: (bank << 8) | motion, vtable +0x10C reads it
-    constexpr size_t kUnitMotionFrame = 0x4A8;       // logged raw, meaning not confirmed
+    constexpr size_t kUnitMotionFrame = 0x4EC;       // float: layer 0 current frame
+    constexpr uintptr_t kUnitSetMotionLayer0 = 0x521AC0; // __thiscall(unit, packed, flag, float interp, float start), ret 0x10
     constexpr uintptr_t kUnitSetYaw = 0x71AC90;      // __thiscall(cUnit*, float rad), ret 4
     constexpr uintptr_t kBillyVtMain = 0xCCF5A0;
     constexpr uintptr_t kBillyVtDemo = 0xCCFA50;
@@ -117,7 +126,10 @@ namespace
         float offsetZ = 0.0f;
         int delay = 60;
         int stateLog = 0;
+        int puppetMotion = 0; // 0 off, 1 copy, 2 index
         bool inventoryNoPause = false;
+        bool background = false;
+        bool characterOnLoad = true;
     };
 
     Config s_cfg;
@@ -131,6 +143,25 @@ namespace
     using GetSceneFn = void*(__thiscall*)(void* unit);
     using SetPauseModeFn = void(__thiscall*)(void* gameUnit, int mode, int on);
     using SetYawFn = void(__thiscall*)(void* unit, float rad);
+    using SetMotionFn = void(__thiscall*)(void* unit, uint32_t packed, uint32_t flag, float interp, float start);
+
+    // Byte patches for zap=0 (from the static analysis in the Co-op wiki page).
+    struct BytePatch
+    {
+        uintptr_t address;
+        uint8_t expected[6];
+        uint8_t replacement[6];
+        size_t size;
+        const char* what;
+    };
+    const BytePatch kZapPatches[] = {
+        // cRoomPhaseMain update: je over the change-character key handling -> nop; jmp.
+        {0x60935F, {0x0F, 0x84, 0xC3, 0x00, 0x00, 0x00}, {0x90, 0xE9, 0xC3, 0x00, 0x00, 0x00}, 6, "change-character key"},
+        // cRoomPhaseMain update: je -> jmp over the partner-command key.
+        {0x609527, {0x74, 0x63}, {0xEB, 0x63}, 2, "partner-command key"},
+        // Inventory "Change" handler: xor eax, eax; ret 4.
+        {0x5E6000, {0x83, 0xEC, 0x08, 0x53, 0x55}, {0x31, 0xC0, 0xC2, 0x04, 0x00}, 5, "inventory Change command"},
+    };
 
     template <class T>
     T ReadAt(const void* base, size_t offset)
@@ -222,10 +253,16 @@ namespace
             int d = std::atoi(value);
             s_cfg.delay = d < 1 ? 1 : d;
         }
+        else if (_stricmp(key, "puppet_motion") == 0)
+            s_cfg.puppetMotion = _stricmp(value, "copy") == 0 ? 1 : _stricmp(value, "index") == 0 ? 2 : 0;
         else if (_stricmp(key, "state_log") == 0)
             s_cfg.stateLog = std::atoi(value);
         else if (_stricmp(key, "inventory_pause") == 0)
             s_cfg.inventoryNoPause = std::atoi(value) == 0;
+        else if (_stricmp(key, "background") == 0)
+            s_cfg.background = std::atoi(value) != 0;
+        else if (_stricmp(key, "character_on_load") == 0)
+            s_cfg.characterOnLoad = std::atoi(value) != 0;
         else
             biorand::Log("coop: unknown option '%s'", key);
     }
@@ -270,7 +307,7 @@ namespace
             biorand::Log("coop: blocked swapPlayer(0) (zap) from 0x%08X", static_cast<unsigned>(from));
             return;
         }
-        if ((mode == 1 || mode == 2) && desired > 0 && mode != desired)
+        if ((mode == 1 || mode == 2) && desired > 0 && mode != desired && s_cfg.characterOnLoad)
         {
             biorand::Log("coop: swapPlayer(%d) from 0x%08X -> swapPlayer(%d) (character=%s)", mode,
                          static_cast<unsigned>(from), desired, desired == 2 ? "billy" : "rebecca");
@@ -316,6 +353,8 @@ namespace
     {
         float x, y, z, yaw;
         int room;
+        uint16_t motion;
+        float frame;
     };
     constexpr int kTrailSize = 512;
     Sample s_trail[kTrailSize];
@@ -332,6 +371,8 @@ namespace
         s.z = ReadAt<float>(local, kUnitPos + 8);
         s.yaw = YawOf(local);
         s.room = RoomOf(local);
+        s.motion = ReadAt<uint16_t>(local, kUnitMotion);
+        s.frame = ReadAt<float>(local, kUnitMotionFrame);
         s_trailHead = (s_trailHead + 1) % kTrailSize;
         if (s_trailCount < kTrailSize)
             s_trailCount++;
@@ -351,6 +392,8 @@ namespace
             out.z = ReadAt<float>(local, kUnitPos + 8) - s_cfg.offsetX * s + s_cfg.offsetZ * c;
             out.yaw = yaw;
             out.room = RoomOf(local);
+            out.motion = ReadAt<uint16_t>(local, kUnitMotion);
+            out.frame = ReadAt<float>(local, kUnitMotionFrame);
             return true;
         }
         case PuppetSource::Trail:
@@ -392,6 +435,18 @@ namespace
             WriteAt<float>(unit, kUnitPos + 4, t.y);
             WriteAt<float>(unit, kUnitPos + 8, t.z);
             reinterpret_cast<SetYawFn>(kUnitSetYaw)(unit, t.yaw);
+            if (s_cfg.puppetMotion != 0 && t.motion != 0xFFFF)
+            {
+                uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion);
+                uint16_t want = s_cfg.puppetMotion == 1 ? t.motion
+                                                        : static_cast<uint16_t>((cur & 0xFF00) | (t.motion & 0xFF));
+                if (want != cur)
+                {
+                    reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, want, 0, 4.0f, t.frame);
+                    biorand::Log("coop: puppet motion 0x%04X -> 0x%04X (local 0x%04X frame %.1f) now 0x%04X", cur, want,
+                                 t.motion, t.frame, ReadAt<uint16_t>(unit, kUnitMotion));
+                }
+            }
             if (s_frame - s_puppetLogFrame >= 120)
             {
                 s_puppetLogFrame = s_frame;
@@ -399,6 +454,32 @@ namespace
                              t.yaw * 57.29578f, ReadAt<uint16_t>(unit, kUnitMotion));
             }
         });
+    }
+
+    // sApp: the main loop skips frames while +0x20 is 0 and the window is not focused.
+    constexpr uintptr_t kApp = 0xE2D82C;
+    constexpr size_t kAppRunInBackground = 0x20;
+
+    DWORD WINAPI BackgroundThread(LPVOID)
+    {
+        bool logged = false;
+        for (;;)
+        {
+            biorand::Guarded([&]
+            {
+                auto app = *reinterpret_cast<uint8_t**>(kApp);
+                if (app != nullptr && app[kAppRunInBackground] == 0)
+                {
+                    app[kAppRunInBackground] = 1;
+                    if (!logged)
+                    {
+                        logged = true;
+                        biorand::Log("coop: background=1: sApp+0x20 set, the game keeps running unfocused");
+                    }
+                }
+            });
+            Sleep(250);
+        }
     }
 
     // --- Per frame ----------------------------------------------------------------------------
@@ -495,10 +576,11 @@ namespace biorand::coop
             ApplyOption(key, value);
         }
         Log("coop: config character=%s zap=%d partner=%s puppet_source=%d offset=%.0f,%.0f delay=%d state_log=%d "
-            "inventory_pause=%d",
+            "inventory_pause=%d background=%d character_on_load=%d",
             s_cfg.character == Character::Billy ? "billy" : s_cfg.character == Character::Rebecca ? "rebecca" : "keep",
             s_cfg.blockZap ? 0 : 1, s_cfg.puppet ? "puppet" : "ai", static_cast<int>(s_cfg.source), s_cfg.offsetX,
-            s_cfg.offsetZ, s_cfg.delay, s_cfg.stateLog, s_cfg.inventoryNoPause ? 0 : 1);
+            s_cfg.offsetZ, s_cfg.delay, s_cfg.stateLog, s_cfg.inventoryNoPause ? 0 : 1, s_cfg.background ? 1 : 0,
+            s_cfg.characterOnLoad ? 1 : 0);
     }
 
     void InstallGameHooks()
@@ -523,6 +605,13 @@ namespace biorand::coop
             for (auto site : kSetTeamModeCallSites)
                 n += PatchCallTo(site, kSetTeamMode, reinterpret_cast<void*>(&Hook_SetTeamMode)) ? 1 : 0;
             Log("coop: setTeamMode call sites hooked: %d/%zu", n, sizeof(kSetTeamModeCallSites) / sizeof(uintptr_t));
+            for (const auto& bp : kZapPatches)
+            {
+                bool match = std::memcmp(reinterpret_cast<const void*>(bp.address), bp.expected, bp.size) == 0;
+                bool ok = match && WriteMemory(reinterpret_cast<void*>(bp.address), bp.replacement, bp.size);
+                Log("coop: patch 0x%08X (%s): %s", static_cast<unsigned>(bp.address), bp.what,
+                    ok ? "ok" : match ? "write failed" : "unexpected bytes, skipped");
+            }
         }
         if (s_cfg.puppet)
         {
@@ -535,6 +624,12 @@ namespace biorand::coop
             }
             else
                 Log("coop: unexpected cPlayerSubThink vtable; puppet off");
+        }
+        if (s_cfg.background)
+        {
+            HANDLE t = CreateThread(nullptr, 0, BackgroundThread, nullptr, 0, nullptr);
+            if (t != nullptr)
+                CloseHandle(t);
         }
         if (s_cfg.inventoryNoPause)
         {
