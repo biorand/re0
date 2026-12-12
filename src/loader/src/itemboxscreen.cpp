@@ -351,19 +351,28 @@ namespace
         return true;
     }
 
-    // The box window's cursor (0-5), or -1 (no cursor, or it is elsewhere: in the player's bag or a
-    // command list). Read under a guard of its own: the menu outlives the list today, but a fault here
+    struct Cursor
+    {
+        int slot = -1;         // the box window's cursor (0-5), or -1 if there is none
+        bool inWindow = false; // the cursor is in the box window (not the player's bag or a command list)
+    };
+
+    // The box window's cursor. Only state 7 moves it, so elsewhere it is where the box window's cursor
+    // was last. Read under a guard of its own: the menu outlives the list today, but a fault here
     // shouldn't turn the list off.
-    int ReadCursor()
+    Cursor ReadCursor()
     {
         const volatile int* cursor = s_cursor;
         const volatile int* state = s_menuState;
-        int value = -1;
+        Cursor c;
         if (cursor != nullptr && !biorand::Guarded([&] {
-                value = state == nullptr || *state == kMenuStateBoxWindow ? *cursor : -1;
+                c.slot = *cursor;
+                c.inWindow = state == nullptr || *state == kMenuStateBoxWindow;
             }))
-            value = -1;
-        return value >= 0 && value < kViewSlots ? value : -1;
+            c = {};
+        if (c.slot < 0 || c.slot >= kViewSlots)
+            c = {};
+        return c;
     }
 
     void Update(bool changed)
@@ -382,10 +391,12 @@ namespace
             s_started = true;
             dirty = true;
         }
-        // The page: the cursor's (a hole's is the next item's), else the first item's in the box window.
-        int cursor = ReadCursor();
-        int slot = s_viewTop + (cursor >= 0 ? cursor : 0);
-        int highlight = cursor >= 0 ? biorand::itemboxscreen::HighlightRow(s_rows, slot) : -1;
+        // The page: the cursor's (a hole's is the next item's) in every state, so it stays put while the
+        // player's bag or a command list has the focus; else the first item's in the box window. The
+        // highlight only while the cursor is in the box window.
+        Cursor cursor = ReadCursor();
+        int slot = s_viewTop + (cursor.slot >= 0 ? cursor.slot : 0);
+        int highlight = cursor.inWindow ? biorand::itemboxscreen::HighlightRow(s_rows, slot) : -1;
         int page = biorand::itemboxscreen::RowOfSlot(s_rows, slot) / kRows;
         if (highlight != s_highlight || page != s_page)
         {
@@ -548,6 +559,10 @@ namespace biorand::itemboxscreen
                 s_input.restart = true;
         }
         Guarded([] { SetShown(true); });
+        // The move thread may have failed (and hidden the list) after the check above: hide it again.
+        // It sets s_failed before it hides, so one of the two hides comes after this show.
+        if (s_failed)
+            Guarded([] { SetShown(false); });
     }
 
     void Hide()

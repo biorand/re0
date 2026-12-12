@@ -78,7 +78,8 @@ public static class ItemBoxList
         {
             return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
         }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException
+                                       or ArgumentException or IndexOutOfRangeException)
         {
             throw new RandomizerUserException($"Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')} is not as expected ({ex.Message}). Check its install folder.");
         }

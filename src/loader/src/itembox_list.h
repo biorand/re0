@@ -75,9 +75,9 @@ namespace biorand::itemboxscreen
     }
 
     // An item's count as the game's bag shows it (0x5DC090), for an item whose count the bag shows (its
-    // count colour, 0x4DC9C0, is not 0): 0xFFFF is infinite; the sub-machinegun and its ammo (11, 12, 40)
-    // show a percentage of 300 rounds, rounded up as the game does it, in single precision; others
-    // the number.
+    // count colour, 0x4DC9C0, is not 0): 0xFFFF is infinite; the sub-machinegun (11), its ammo (40) and
+    // the unused id 12 (two-slot like the sub-machinegun) show a percentage of 300 rounds, rounded up
+    // as the game does it, in single precision; others the number.
     inline std::string CountText(int id, int count)
     {
         if (count == 0xFFFF)

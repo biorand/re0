@@ -150,11 +150,13 @@ namespace
     // The partner's bag's cursor handler, where it tests the direction keys (ebx: keys pressed, edi:
     // the menu): test ebx,0x10010 (up). With the box list, the keys are remapped first.
     constexpr Site kListKeys = {"partner bag: direction keys", 0x5E3BC5, 6, {0xF7, 0xC3, 0x10, 0x00, 0x01, 0x00}};
-    // After the keys, the same handler asks whether the mouse moved (call 0x5EF9F0: al = [[0xE2E16C]+0x40]
-    // & 1) and, if so, puts the cursor on the box window's slot under it. The list covers that window,
-    // so while it is up the mouse doesn't move the cursor there.
-    constexpr Site kListMouse = {"partner bag: mouse moved", 0x5E3EE5, 5, {0xE8, 0x06, 0xBB, 0x00, 0x00}};
-    constexpr uintptr_t kMouseMoved = 0x5EF9F0; // bool (): no arguments, only eax changes
+    // After the keys, the same handler asks whether the left button was clicked this frame (call 0x5EF9F0:
+    // al = [[0xE2E16C]+0x40] & 1, a mask of the buttons pressed this frame). A click on another slot of
+    // the box window puts the cursor there; a click on the cursor's slot takes the item (0x5E3FC0, as
+    // the confirm key). The list covers that window, so while it is up clicks there do nothing; the keys
+    // still work. Optional: if these bytes differ, only the clicks stay on.
+    constexpr Site kListMouse = {"partner bag: mouse clicked", 0x5E3EE5, 5, {0xE8, 0x06, 0xBB, 0x00, 0x00}};
+    constexpr uintptr_t kMouseClicked = 0x5EF9F0; // bool (): no arguments, only eax changes
     constexpr Site kNewGame = {"new game", 0x41240C, 5, {0xE8, 0x9F, 0xEE, 0xFF, 0xFF}};
     constexpr Site kSaveSlot = {"save slot", 0x6136D9, 6, {0x69, 0xFF, 0x50, 0xC8, 0x01, 0x00}};
     constexpr Site kLoadSlot = {"load slot", 0x6127E1, 6, {0x69, 0xF6, 0x50, 0xC8, 0x01, 0x00}};
@@ -185,6 +187,7 @@ namespace
     Mode s_mode = Mode::None;
     bool s_allowLeave = false;
     bool s_listScreen = false; // the mod has the RE1HD box list (itemboxscreen.cpp)
+    bool s_listMouse = false;  // kListMouse is as expected: clicks are turned off under the list
     void* s_menu;              // the inventory menu while the box is open (for the list's cursor)
     bool s_installed = false;
 
@@ -400,12 +403,12 @@ namespace
         return remapped.keys;
     }
 
-    // In place of the mouse test of the partner's bag (kListMouse): no mouse while the list is up.
+    // In place of the click test of the partner's bag (kListMouse): no clicks while the list is up.
     uint32_t __cdecl Hook_ListMouse()
     {
         if (s_open && s_listScreen && biorand::itemboxscreen::Available())
             return 0;
-        return reinterpret_cast<uint8_t(__cdecl*)()>(kMouseMoved)();
+        return reinterpret_cast<uint8_t(__cdecl*)()>(kMouseClicked)();
     }
 
     // The typewriter showed its message. Returns nonzero if the game should go on (save or box).
@@ -1057,15 +1060,18 @@ namespace
             add(kListKeys, t, false);
 
             // A call: eax = Hook_ListMouse(), ecx and edx kept (the game's function changes only eax).
-            t = Trampoline([](Emitter& e) {
-                e.Push(Ecx);
-                e.Push(Edx);
-                e.Call(Fn(&Hook_ListMouse));
-                e.Pop(Edx);
-                e.Pop(Ecx);
-                e.Ret();
-            });
-            add(kListMouse, t, true);
+            if (s_listMouse)
+            {
+                t = Trampoline([](Emitter& e) {
+                    e.Push(Ecx);
+                    e.Push(Edx);
+                    e.Call(Fn(&Hook_ListMouse));
+                    e.Pop(Edx);
+                    e.Pop(Ecx);
+                    e.Ret();
+                });
+                add(kListMouse, t, true);
+            }
         }
 
         if (!s_allowLeave)
@@ -1190,7 +1196,10 @@ namespace biorand
             {
                 sites.push_back(&kInventoryUnits);
                 sites.push_back(&kListKeys);
-                sites.push_back(&kListMouse);
+                // Not required: without it, a click in the box window still acts on the window under the list.
+                s_listMouse = CheckSite(kListMouse);
+                if (!s_listMouse)
+                    Log("itembox: note: clicks in the box window are not turned off under the box list");
             }
             if (s_mode == Mode::Typewriter)
             {
