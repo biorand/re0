@@ -67,4 +67,6 @@ namespace biorand::coop
     // Owner: an enemy changed the puppet's grab phase or took life from it.
     void EnemyPuppetGrab(void* enemyUnit, uint32_t phase, int damage);
     const char* EnemyStatus();
+    // A door or warp starts (sends the room's hand-off while its units are still loaded).
+    void EnemyOnLocalLeave();
 }
