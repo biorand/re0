@@ -32,6 +32,7 @@
 #include "guard.h"
 #include "hook.h"
 #include "itembox_logic.h"
+#include "itemboxscreen.h"
 #include "loader.h"
 #include "log.h"
 #include "x86emit.h"
@@ -130,6 +131,17 @@ namespace
     constexpr Site kMenuClose = {"inventory: close", 0x5D8D03, 5, {0x8B, 0x46, 0x60, 0x6A, 0x00}};
     constexpr Site kExchangeFreeSlots = {"exchange: partner free slots", 0x5E4204, 5, {0xE8, 0x77, 0x72, 0xEF, 0xFF}};
     constexpr Site kShaftCheck = {"exchange: shaft key check", 0x5E40E3, 5, {0xE8, 0xA8, 0x23, 0xF4, 0xFF}};
+    // The end of the inventory manager's setup (0x5D7C60), where it creates its GUI units: the last
+    // and dword [eax+0xC],~0x800; ret. The box list's unit is created here too (itemboxscreen.cpp).
+    constexpr Site kInventoryUnits = {"inventory: units created", 0x5D7E61, 8,
+                                      {0x81, 0x60, 0x0C, 0xFF, 0xF7, 0xFF, 0xFF, 0xC3}};
+    // The partner's bag's cursor handler, where it tests the direction keys (ebx: keys pressed, edi:
+    // the menu): test ebx,0x10010 (up). With the box list, the keys are remapped first.
+    constexpr Site kListKeys = {"partner bag: direction keys", 0x5E3BC5, 6, {0xF7, 0xC3, 0x10, 0x00, 0x01, 0x00}};
+    constexpr uint32_t kKeyUp = 0x10010;
+    constexpr uint32_t kKeyDown = 0x40040;
+    constexpr uint32_t kKeyLeft = 0x80080;
+    constexpr uint32_t kKeyRight = 0x20020;
     constexpr Site kNewGame = {"new game", 0x41240C, 5, {0xE8, 0x9F, 0xEE, 0xFF, 0xFF}};
     constexpr Site kSaveSlot = {"save slot", 0x6136D9, 6, {0x69, 0xFF, 0x50, 0xC8, 0x01, 0x00}};
     constexpr Site kLoadSlot = {"load slot", 0x6127E1, 6, {0x69, 0xF6, 0x50, 0xC8, 0x01, 0x00}};
@@ -159,6 +171,8 @@ namespace
 
     Mode s_mode = Mode::None;
     bool s_allowLeave = false;
+    bool s_listScreen = false; // the mod has the RE1HD box list (itemboxscreen.cpp)
+    void* s_menu;              // the inventory menu while the box is open (for the list's cursor)
     bool s_installed = false;
 
     CRITICAL_SECTION s_lock;
@@ -196,9 +210,31 @@ namespace
         return player != nullptr ? *reinterpret_cast<void**>(player + kPlayerPartner) : nullptr;
     }
 
+    // Shows (or updates) the RE1HD box list beside the inventory, when the mod has it.
+    // The box list's rows: the box's items in slot order.
+    std::vector<biorand::itemboxscreen::Row> ListRows()
+    {
+        std::vector<biorand::itemboxscreen::Row> rows;
+        const auto& slots = s_box.Slots();
+        for (size_t i = 0; i < slots.size(); i++)
+            if (!slots[i].Empty() && !slots[i].IsFiller())
+                rows.push_back({slots[i].id, slots[i].count, static_cast<int>(i)});
+        return rows;
+    }
+
+    void ShowList()
+    {
+        if (!s_listScreen || !s_open)
+            return;
+        const volatile int* cursor =
+            s_menu != nullptr ? &At<int>(s_menu, kMenuPartnerCursor) : nullptr;
+        biorand::itemboxscreen::Show(ListRows(), s_box.Top(), cursor);
+    }
+
     void DrawBags(void* menu)
     {
         reinterpret_cast<void(__thiscall*)(void*)>(kDrawBags)(menu);
+        ShowList();
     }
 
     void PlaySound(int id)
@@ -249,6 +285,7 @@ namespace
             return;
         Lock lock;
         s_box.SyncFromView();
+        ShowList();
     }
 
     void __cdecl Hook_ScrollUp(void* menu)
@@ -319,6 +356,46 @@ namespace
         return ib::kViewSlots - 2;
     }
 
+    // Left / right in the box list: the cursor goes a page (eight rows) up or down. The row after the
+    // last item stands for the empty slots, where a deposit goes.
+    void TurnPage(void* menu, int pages)
+    {
+        auto rows = ListRows();
+        int& cursor = At<int>(menu, kMenuPartnerCursor);
+        int row = biorand::itemboxscreen::RowOfSlot(rows, s_box.Top() + cursor);
+        int count = static_cast<int>(rows.size());
+        int target = std::clamp(row + pages * biorand::itemboxscreen::kRows, 0, count);
+        if (target == row)
+            return;
+        int slot = target < count ? rows[static_cast<size_t>(target)].slot
+                                  : (count == 0 ? 0 : rows.back().slot + (ib::IsTwoSlot(rows.back().id) ? 2 : 1));
+        int top = std::min(slot & ~1, s_box.MaxTop());
+        s_box.Scroll((top - s_box.Top()) / 2);
+        cursor = std::clamp(slot - s_box.Top(), 0, ib::kViewSlots - 1);
+        DrawBags(menu);
+        PlaySound(kMoveSound);
+    }
+
+    // The direction keys in the partner's bag while the box list is shown: the list has one column,
+    // so up and down go one item (as left and right do in the game's two-column bag), and left and
+    // right turn a page. Returns the keys the game's handler sees.
+    uint32_t __cdecl Hook_ListKeys(void* menu, uint32_t keys)
+    {
+        if (!s_open || !s_listScreen || !biorand::itemboxscreen::Available())
+            return keys;
+        uint32_t out = keys & ~(kKeyUp | kKeyDown | kKeyLeft | kKeyRight);
+        if (keys & kKeyUp)
+            return out | kKeyLeft;
+        if (keys & kKeyDown)
+            return out | kKeyRight;
+        if (keys & (kKeyLeft | kKeyRight))
+        {
+            Lock lock;
+            TurnPage(menu, (keys & kKeyLeft) ? -1 : 1);
+        }
+        return out;
+    }
+
     // The typewriter showed its message. Returns nonzero if the game should go on (save or box).
     int __cdecl Hook_TypewriterChoice(int choice)
     {
@@ -380,6 +457,9 @@ namespace
         s_savedExchange = At<int8_t>(menu, kMenuExchange);
         At<int8_t>(menu, kMenuExchange) = 0;
         s_boxOwner = PartnerCharacter();
+        Lock lock;
+        s_menu = menu;
+        ShowList();
     }
 
     void __cdecl Hook_ChangeCharacter(void* menu)
@@ -395,7 +475,10 @@ namespace
             return;
         Lock lock;
         s_open = 0;
+        s_menu = nullptr;
         s_box.Close();
+        if (s_listScreen)
+            biorand::itemboxscreen::Hide();
         LogBox("closed");
     }
 
@@ -923,6 +1006,35 @@ namespace
         });
         add(kLoadSlot, t, false);
 
+        if (s_listScreen)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Bytes(kInventoryUnits.expect, kInventoryUnits.length - 1);
+                CallPreserving(e, Fn(&biorand::itemboxscreen::CreateUnit));
+                e.Ret();
+            });
+            add(kInventoryUnits, t, false);
+
+            // ebx = Hook_ListKeys(edi, ebx), then the original test.
+            t = Trampoline([](Emitter& e) {
+                e.Push(Eax);
+                e.Push(Ecx);
+                e.Push(Edx);
+                e.Push(Ebx);
+                e.Push(Edi);
+                e.Call(Fn(&Hook_ListKeys));
+                e.AddEsp(8);
+                e.Byte(0x8B); // mov ebx, eax
+                e.Byte(0xD8);
+                e.Pop(Edx);
+                e.Pop(Ecx);
+                e.Pop(Eax);
+                e.Bytes(kListKeys.expect, kListKeys.length);
+                e.Jmp(kListKeys.address + kListKeys.length);
+            });
+            add(kListKeys, t, false);
+        }
+
         if (!s_allowLeave)
         {
             Patch sound{&kLeaveSound, {}};
@@ -956,6 +1068,9 @@ namespace
             biorand::Log("itembox: %s", error.c_str());
         s_mode = settings.mode;
         s_allowLeave = settings.allowLeave;
+        s_listScreen = biorand::FindModFile(L"nativePC\\id\\e_rom\\common\\gui\\sub\\other_box.gui", path);
+        if (s_listScreen)
+            biorand::Log("itembox: the mod has the RE1HD box list (other_box.gui)");
     }
 
     // Box mode without the item box hooks (re0box loaded, game code differs, or an install failure): the
@@ -1041,6 +1156,11 @@ namespace biorand
                                   &kTypewriterPhase, &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter,
                                   &kMenuClose, &kExchangeFreeSlots, &kShaftCheck, &kNewGame, &kSaveSlot, &kLoadSlot})
                 sites.push_back(s);
+            if (s_listScreen)
+            {
+                sites.push_back(&kInventoryUnits);
+                sites.push_back(&kListKeys);
+            }
             if (s_mode == Mode::Typewriter)
             {
                 for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice})
