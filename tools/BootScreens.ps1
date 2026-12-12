@@ -1,3 +1,14 @@
+# Boot screen recognition, dot-sourced by boot-new-game.ps1 and by the tests: pure functions of region
+# luma readings, so recorded screens can be tested without the game.
+
+$BootIntroLimitSec = 60
+$BootScreenLimitSec = 30
+$BootUnknownLimitSec = 10
+$BootMenuLimitSec = 180
+$BootMaxLoadGameBacks = 2
+
+# Regions as <kind>, x0, y0, x1, y1 (fractions of the client area), measured at 16:9 on 1280x720 captures.
+# Line: mean of the brightest row of the strip; Max: brightest pixel; Mean: whole frame below the top 5%.
 $BootScreenRegions = [ordered]@{
     Mean            = 'Mean', 0, 0.05, 1, 1
     NoticeFrame     = 'Line', 0.234, 0.200, 0.766, 0.213
@@ -43,6 +54,9 @@ function New-BootScreen([string]$Name, [int]$Row = -1) {
 
 function Resolve-BootScreen {
     param([Parameter(Mandatory)][Collections.IDictionary]$Luma)
+    # Order matters. Dialogs (save notice, Loading content, Load successful) dim the whole frame and sit over
+    # the menu backdrop, so they come first; then Game Setup and Load Game, which have their own backdrops;
+    # then the logo screens: a main menu or difficulty row lit, else the title with its copyright line.
     $dialog = $Luma.Mean -le 15
     if ($dialog -and $Luma.NoticeFrame -ge 120 -and $Luma.NoticeOk -ge 150) { return New-BootScreen 'notice' }
     if ($dialog -and $Luma.LoadFrameTop -ge 120 -and $Luma.LoadFrameBottom -ge 120) {
@@ -67,12 +81,82 @@ function Resolve-BootScreen {
     New-BootScreen 'unknown'
 }
 
+# boot-new-game.ps1's menu loop, with its inputs injected so tests can drive it with a fake clock and screens.
+# $Io: Now (seconds since the boot started), ReadScreen, PeekScreen, LoadGameOpens, SetStep {name}, Shot {name},
+# Note {text}, Fail {reason} (throws), Send {key}, SkipIntro, Press {key, screen} (sends, waits for a reaction).
+function Invoke-BootMenuLoop {
+    param([Parameter(Mandatory)][hashtable]$Io, [switch]$TankControls)
+    $since = & $Io.Now
+    $screenName = 'unknown'
+    $titleSeen = $false
+    $fallbackSent = $false
+    $loadGameBacks = 0
+    $loadGameOpens = & $Io.LoadGameOpens
+    # The Load Game screen opened (its textures were loaded) and no recognised screen has shown since:
+    # a read during its fade-in still counts as the Load Game screen.
+    $loadGamePending = $false
+    while ($true) {
+        $screen = & $Io.ReadScreen
+        $opens = & $Io.LoadGameOpens
+        if ($screen.Name -ne 'unknown') { $loadGamePending = $false }
+        if ($opens -gt $loadGameOpens) { $loadGamePending = $true }
+        $loadGameOpens = $opens
+        if ($screen.Name -eq 'unknown' -and $loadGamePending) {
+            $screen = New-BootScreen 'load-game'
+            $loadGamePending = $false
+        }
+        if ($screen.Name -ne $screenName) {
+            $screenName = $screen.Name
+            $since = & $Io.Now
+            $fallbackSent = $false
+            if ($screenName -ne 'unknown') {
+                & $Io.SetStep $screenName
+                $titleSeen = $titleSeen -or $screenName -eq 'title'
+                & $Io.Shot $screenName
+            }
+        }
+        if ((& $Io.Now) -gt $BootMenuLimitSec) { & $Io.Fail "the menus took longer than $BootMenuLimitSec s" }
+        if ($screenName -eq 'unknown' -and -not $titleSeen) {
+            & $Io.SetStep 'intro'
+            if (((& $Io.Now) - $since) -gt $BootIntroLimitSec) { & $Io.Fail "no title screen within $BootIntroLimitSec s" }
+            & $Io.SkipIntro
+            continue
+        }
+        if (((& $Io.Now) - $since) -gt $BootScreenLimitSec) { & $Io.Fail "the $screenName screen lasted longer than $BootScreenLimitSec s" }
+        if ($screenName -eq 'unknown') {
+            if (-not $fallbackSent -and ((& $Io.Now) - $since) -gt $BootUnknownLimitSec) {
+                & $Io.Shot 'unknown'
+                & $Io.Send 'Enter'
+                $fallbackSent = $true
+                & $Io.Note 'unknown screen, pressed Enter'
+            }
+            continue
+        }
+        $key = Resolve-BootKey $screen -TankControls:$TankControls
+        if (-not $key) { continue }
+        if ($screenName -eq 'load-game' -and ++$loadGameBacks -gt $BootMaxLoadGameBacks) {
+            & $Io.Fail "the Load Game screen came back after $BootMaxLoadGameBacks x Esc"
+        }
+        & $Io.Note "$screenName row $($screen.Row): $key"
+        & $Io.Press $key $screen
+        if ($screenName -eq 'game-setup' -and $key -eq 'Enter' -and (& $Io.PeekScreen).Name -ne 'game-setup') { return }
+    }
+}
+
+# A boot error from the harness (capture, foreground) has no step: name it, so it counts as a boot failure.
+function Format-BootError {
+    param([string]$Step, [string]$Message)
+    if ($Message -match '^boot: ') { $Message } else { "boot: ${Step}: $Message" }
+}
+
 function Resolve-BootKey {
     param([Parameter(Mandatory)]$Screen, [switch]$TankControls)
     switch ($Screen.Name) {
         { $_ -in 'notice', 'load-ok' } { return 'Enter' }
         'load-game' { return 'Esc' }
         'game-setup' {
+            # An unknown row (the highlight pulsing between reads) gets no key, like the menus.
+            if ($Screen.Row -lt 0) { return $null }
             if (-not $TankControls -or $Screen.Row -eq 2) { return 'Enter' }
             return $(if ($Screen.Row -eq 0) { 'Down' } else { 'Right' })
         }

@@ -825,18 +825,23 @@ public sealed class DoorSweeper
     }
 
     // Walking forward must move along the facing (tank controls). A wall can deflect one sample: the character
-    // slides along it (live, seed 12401 tr05/0: dot 0.79), so the check fails only on two low readings, each
-    // taken after turning about 180° (away from the wall that deflected the one before), or on one reading
-    // against the facing.
+    // slides along it (live, seed 12401 tr05/0: dot 0.79), so the check fails only on two low readings taken
+    // on different headings (at least MinHeadingGapDeg apart), or on one reading against the facing. The
+    // samples face 0°, +180° and +270° from the start: a corner can deflect the first heading and block the
+    // second, but not also the third.
     private async Task CheckControlsAsync(CancellationToken ct)
     {
-        const int Samples = 3;
-        const int TurnAroundFrames = 70;
+        const float MinHeadingGapDeg = 45f;
+        int[] turnsDeg = [0, 180, 90];
         var low = new List<float>();
-        for (int sample = 0; sample < Samples; sample++)
+        var lowYaws = new List<float>();
+        foreach (int turnDeg in turnsDeg)
         {
-            if (sample > 0)
-                await StepAsync(BotKeys.TurnLeft, TurnAroundFrames, ct).ConfigureAwait(false);
+            if (turnDeg > 0)
+            {
+                int frames = TankSteering.Model.TurnWindUpFrames + (int)MathF.Round(turnDeg / TankSteering.Model.TurnRateDeg);
+                await StepAsync(BotKeys.TurnLeft, frames, ct).ConfigureAwait(false);
+            }
             var unit = _last.ControlledUnit();
             var before = new Vector2(unit.PosX, unit.PosZ);
             var forward = TankSteering.Forward(unit.Yaw);
@@ -852,7 +857,11 @@ public sealed class DoorSweeper
                 Log($"controls ok (moved {moved.Length():0.0} along the facing, dot {dot:0.00}{(low.Count > 0 ? $"; earlier sample {low[0]:0.00}, a wall" : "")})");
                 return;
             }
+            // The same heading again is the same wall, not a second reading.
+            if (dot >= 0 && lowYaws.Any(y => MathF.Abs(TankSteering.ToDeg(TankSteering.WrapRad(unit.Yaw - y))) < MinHeadingGapDeg))
+                continue;
             low.Add(dot);
+            lowYaws.Add(unit.Yaw);
             // A wall slide follows the facing's projection on the wall (dot >= 0); moving against the facing
             // is never a wall. Camera-relative controls give that on one of two opposite headings.
             if (low.Count >= 2 || dot < 0)

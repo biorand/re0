@@ -99,6 +99,14 @@ function Resolve-LaunchFailure {
     if ($Message -match 'boot: ([\w-]+):') { "boot step '$($Matches[1])' failed" } else { 'first warp of a launch failed' }
 }
 
+# What the circuit breaker compares between launches. A failure in a room names the room: failures in two
+# different rooms are two problems, not a loop. Boot and harness failures say nothing about a room.
+function Resolve-LaunchSignature {
+    param([string]$Failure, [string]$Room)
+    if (-not $Failure -or -not $Room -or $Failure -match '^boot step') { return $Failure }
+    "$Failure [$Room]"
+}
+
 function Find-RepeatedFailure {
     param([string[]]$Launches)
     if ($Launches.Count -lt 2) { return $null }

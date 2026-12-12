@@ -33,6 +33,8 @@ param(
     # <room>:<entry>, e.g. tr05:0. Writes biorand-debug.ini so the loader warps there from the first
     # room, waits for the room, and deletes biorand-debug.ini again.
     [string]$Warp,
+    # The seed's start room (<room>:<entry>) when the seed has one. With -Warp, the script waits for the
+    # loader's start warp to land before it waits for the -Warp room. Default: read from the loader's log.
     [string]$SeedStart,
     # Set Control Type to Original (tank controls) on the Game Setup screen instead of keeping the
     # default. The door sweep bot needs it: it steers by the character's facing.
@@ -47,12 +49,7 @@ if ($GameDir) { $env:RE0_GAME_DIR = $GameDir }
 if ($ShotDir) { $env:RE0_SHOT_DIR = $ShotDir }
 [void](Get-Re0GameDir)
 
-$IntroLimitSec = 60
-$ScreenLimitSec = 30
-$UnknownLimitSec = 10
-$MenuLimitSec = 180
 $KeyReactionSec = 5
-$MaxLoadGameBacks = 2
 
 $bootStarted = Get-Date
 $step = 'launch'
@@ -81,6 +78,8 @@ function Stop-Boot($reason) {
 
 function Read-Screen { Resolve-BootScreen (Get-Re0RegionLuma $BootScreenRegions) }
 
+# The menu highlight pulses, so one read can miss a row: a screen counts only when two reads 150 ms apart
+# agree on its name, and on its row when both reads have one.
 function Read-StableScreen {
     $before = Read-Screen
     Start-Sleep -Milliseconds 150
@@ -118,55 +117,20 @@ function Wait-FrameMean([double]$above, [double]$below, [int]$timeoutSec) {
 }
 
 function Invoke-BootMenus {
-    $since = Get-Date
-    $screenName = 'unknown'
-    $titleSeen = $false
-    $fallbackSent = $false
-    $loadGameBacks = 0
-    $loadGameOpens = Get-LoadGameOpens
-    while ($true) {
-        $screen = Read-StableScreen
-        $opens = Get-LoadGameOpens
-        if ($opens -gt $loadGameOpens -and $screen.Name -eq 'unknown') { $screen = New-BootScreen 'load-game' }
-        $loadGameOpens = $opens
-        if ($screen.Name -ne $screenName) {
-            $screenName = $screen.Name
-            $since = Get-Date
-            $fallbackSent = $false
-            if ($screenName -ne 'unknown') {
-                $script:step = $screenName
-                $titleSeen = $titleSeen -or $screenName -eq 'title'
-                Save-Step $screenName
-            }
-        }
-        if ((Get-Elapsed $bootStarted) -gt $MenuLimitSec) { Stop-Boot "the menus took longer than $MenuLimitSec s" }
-        if ($screenName -eq 'unknown' -and -not $titleSeen) {
-            $script:step = 'intro'
-            if ((Get-Elapsed $since) -gt $IntroLimitSec) { Stop-Boot "no title screen within $IntroLimitSec s" }
-            Send-Re0Key Esc
-            Start-Sleep -Milliseconds 600
-            continue
-        }
-        if ((Get-Elapsed $since) -gt $ScreenLimitSec) { Stop-Boot "the $screenName screen lasted longer than $ScreenLimitSec s" }
-        if ($screenName -eq 'unknown') {
-            if (-not $fallbackSent -and (Get-Elapsed $since) -gt $UnknownLimitSec) {
-                Save-Step 'unknown'
-                Send-Re0Key Enter
-                $fallbackSent = $true
-                Write-Boot 'unknown screen, pressed Enter'
-            }
-            continue
-        }
-        $key = Resolve-BootKey $screen -TankControls:$TankControls
-        if (-not $key) { continue }
-        if ($screenName -eq 'load-game' -and ++$loadGameBacks -gt $MaxLoadGameBacks) {
-            Stop-Boot "the Load Game screen came back after $MaxLoadGameBacks x Esc"
-        }
-        Write-Boot "$screenName row $($screen.Row): $key"
-        Send-Re0Key $key -DelayMs 100
-        Wait-ScreenChange $screen
-        if ($screenName -eq 'game-setup' -and $key -eq 'Enter' -and (Read-Screen).Name -ne 'game-setup') { return }
+    $io = @{
+        Now           = { Get-Elapsed $bootStarted }
+        ReadScreen    = { Read-StableScreen }
+        PeekScreen    = { Read-Screen }
+        LoadGameOpens = { Get-LoadGameOpens }
+        SetStep       = { param($name) $script:step = $name }
+        Shot          = { param($name) Save-Step $name }
+        Note          = { param($text) Write-Boot $text }
+        Fail          = { param($reason) Stop-Boot $reason }
+        Send          = { param($key) Send-Re0Key $key }
+        SkipIntro     = { Send-Re0Key Esc; Start-Sleep -Milliseconds 600 }
+        Press         = { param($key, $screen) Send-Re0Key $key -DelayMs 100; Wait-ScreenChange $screen }
     }
+    Invoke-BootMenuLoop $io -TankControls:$TankControls
 }
 
 function Skip-Opening {
@@ -206,22 +170,24 @@ function Wait-RequestedWarp {
     Write-Boot "Warped to $($landing.Room): $(Save-Re0Screenshot "warp-$($landing.Room)" -Scale 0.5)"
 }
 
+# With -Close, also close the game when a step fails, so the next run can start it again.
 trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 
 if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (biorand-debug.ini is read at launch). Stop-Re0 first.' }
 if (-not (Get-Re0Process)) {
-    try { Start-Re0 -Warp $Warp | Out-Null } catch { throw "boot: ${step}: $_" }
+    try { Start-Re0 -Warp $Warp | Out-Null } catch { throw (Format-BootError $step "$_") }
 }
-Reset-Re0Interference
-Save-Step 'launched'
 try {
+    Reset-Re0Interference
+    Save-Step 'launched'
     Invoke-BootMenus
     Skip-Opening
     Wait-FirstRoom
 }
 catch {
-    if (Get-Re0Process) { throw }
-    Stop-Boot 'the game exited'
+    if (-not (Get-Re0Process)) { Stop-Boot 'the game exited' }
+    # Capture and foreground errors from the harness carry no step: name it, so they count as boot failures.
+    throw (Format-BootError $step "$_")
 }
 if ($Warp) { Wait-RequestedWarp }
 $interference = Get-Re0Interference

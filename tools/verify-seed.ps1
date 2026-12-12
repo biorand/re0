@@ -312,7 +312,7 @@ try {
             $failure = Resolve-LaunchFailure "$bootError"
             $kind = if ($bootError -and -not $warped) { 'harness' } elseif (Get-Re0Process) { 'hang' } else { 'crash' }
             Add-Event $current $kind "$failure`: $(if ($bootError) { $bootError } else { 'no spawn log' })"
-            $launchResults.Add($failure)
+            $launchResults.Add($(if ($kind -eq 'harness') { $failure } else { Resolve-LaunchSignature $failure $current }))
             Save-Log $session
             Stop-Re0
             if ($kind -eq 'harness') { Request-Retry $current }
@@ -365,7 +365,7 @@ try {
             $visited[$current] = $got
             Write-Verbose "$current -> $got"
         }
-        $launchResults.Add($ended)
+        $launchResults.Add((Resolve-LaunchSignature $ended $current))
         Save-Log $session
         Stop-Re0
     }

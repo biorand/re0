@@ -154,6 +154,28 @@ public class VerifySeedRoomsTests
         Assert.Equal(expected, RunScript($"Find-RepeatedFailure @({launches})"));
     }
 
+    [PowerShellTheory]
+    [InlineData("the game exited after the warp", "tr05", "the game exited after the warp [tr05]")]
+    [InlineData("F9 did not warp", "tr07", "F9 did not warp [tr07]")]
+    [InlineData("first warp of a launch failed", "ch01", "first warp of a launch failed [ch01]")]
+    [InlineData("boot step 'title' failed", "tr05", "boot step 'title' failed")]
+    [InlineData("", "tr05", "")]
+    public void LaunchSignature_NamesTheRoomOfARoomFailureNotOfABootFailure(string failure, string room, string expected)
+    {
+        Assert.Equal(expected, RunScript($"Resolve-LaunchSignature '{failure.Replace("'", "''")}' '{room}'"));
+    }
+
+    [PowerShellTheory]
+    // The same failure in two different rooms is not a loop; in the same room twice it is.
+    [InlineData("'the game exited after the warp [tr05]','the game exited after the warp [tr07]'", "")]
+    [InlineData("'F9 did not warp [tr05]','F9 did not warp [tr07]'", "")]
+    [InlineData("'the game exited after the warp [tr05]','the game exited after the warp [tr05]'", "the game exited after the warp [tr05]")]
+    [InlineData("\"boot step 'title' failed\",\"boot step 'title' failed\"", "boot step 'title' failed")]
+    public void RepeatedFailure_NeedsTheSameRoomForARoomFailure(string launches, string expected)
+    {
+        Assert.Equal(expected, RunScript($"Find-RepeatedFailure @({launches})"));
+    }
+
     [PowerShellFact]
     public void LaunchFailure_IsNamedByTheBootStepNotByItsDetails()
     {

@@ -377,6 +377,24 @@ public class DoorSweepTests
     }
 
     [Fact]
+    public async Task Sweep_StartsEachDoorWithoutTheUnreadyMessageFramesOfTheLastOne()
+    {
+        // A message that never reads as waiting is pressed after 60 frames. Frames counted while the previous
+        // door ended on such a message must not shorten the wait of the next door.
+        var game = new SimulatedGame(Catalog, "tr07", 0) { PlainMessagePhase = 7 };
+        game.OpenMessage();
+        var sweeper = new DoorSweeper(game, Catalog);
+        typeof(DoorSweeper).GetField("_unreadyMessageFrames", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(sweeper, 59);
+        var doors = ExpectedDoors.Build(Catalog, ["tr05"], []).Where(d => d.Key == "tr05/0").ToList();
+        var report = await sweeper.RunAsync(doors);
+
+        var result = Assert.Single(report.Results);
+        Assert.True(result.MessagePresses > 0);
+        Assert.InRange(result.MenuFrames, 60, 150);
+    }
+
+    [Fact]
     public async Task Sweep_TriesAnotherEntryWhenAWarpLeavesTheCharacterWithoutControl()
     {
         var game = new SimulatedGame(Catalog, "tr07", 0);
@@ -1087,6 +1105,19 @@ public class DoorSweepTests
         Assert.True(report.Summary.Aborted);
         Assert.Contains("on two headings, dot 0.64, 0.64", report.Summary.AbortReason);
         Assert.True(Assert.Single(report.Results).NotRun);
+    }
+
+    [Fact]
+    public async Task Sweep_DoesNotStopTheLaunchWhenACornerDeflectsOnlyTheStartingHeading()
+    {
+        // Facing the start heading the character slides along a wall; facing the opposite one a corner blocks it.
+        // Only a third heading (+270°) is free. Two samples on the start heading must not count as two headings.
+        float start = Catalog.Get("tr05")!.GetEntry(0)?.HeadingDeg ?? 0f;
+        var game = new SimulatedGame(Catalog, "tr05", 0) { CornerHeadingDeg = start };
+        var report = await new DoorSweeper(game, Catalog).RunAsync(ExpectedDoors.Build(Catalog, ["tr05"], []).Where(d => d.Key == "tr05/0").ToList());
+
+        Assert.False(report.Summary.Aborted, report.Summary.AbortReason);
+        Assert.False(Assert.Single(report.Results).NotRun);
     }
 
     [Fact]

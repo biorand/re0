@@ -69,6 +69,9 @@ internal sealed class SimulatedGame : IBotGame
     // The next forward frames move off the facing by WallSlideDeg, as along a wall the character walks into.
     public int WallSlideFrames { get; set; }
     public float WallSlideDeg { get; set; } = 50f;
+    // A corner: facing within 45° of this heading the forward frames slide WallSlideDeg off the facing; facing
+    // within 45° of the opposite heading they do not move at all. Other headings are free.
+    public float? CornerHeadingDeg { get; set; }
     // A plain message that reads this MessagePhase from open to close, instead of 0 then 4.
     public int? PlainMessagePhase { get; set; }
     public Dictionary<string, (int EventFrames, int DoorFrames)> DoorDuringEventRoom { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -375,7 +378,17 @@ internal sealed class SimulatedGame : IBotGame
                 WallSlideFrames--;
                 direction = TankSteering.Forward(_yaw + TankSteering.ToRad(WallSlideDeg));
             }
-            Move(direction, speed);
+            bool blocked = false;
+            if (CornerHeadingDeg is float corner)
+            {
+                float offCorner = MathF.Abs(TankSteering.ToDeg(TankSteering.WrapRad(_yaw - TankSteering.ToRad(corner))));
+                if (offCorner < 45f)
+                    direction = TankSteering.Forward(_yaw + TankSteering.ToRad(WallSlideDeg));
+                else if (offCorner > 135f)
+                    blocked = true;
+            }
+            if (!blocked)
+                Move(direction, speed);
         }
         if ((keys & BotKeys.Back) != 0)
             Move(-TankSteering.Forward(_yaw), model.BackSpeed);

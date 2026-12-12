@@ -86,6 +86,7 @@ namespace Re0Harness
         {
             FocusLosses = 0;
             OutsideInputs = 0;
+            hadForeground = false;
             MarkOwnInput();
         }
 
@@ -100,16 +101,26 @@ namespace Re0Harness
             ownInputTick = info.dwTime;
         }
 
-        public static bool IsForeground(IntPtr hWnd) { return GetForegroundWindow() == hWnd; }
+        // True while the game had the foreground at the last check; a loss is counted once, when it goes away.
+        static bool hadForeground;
+
+        public static bool IsForeground(IntPtr hWnd)
+        {
+            bool fg = GetForegroundWindow() == hWnd;
+            if (fg) hadForeground = true;
+            return fg;
+        }
 
         // Windows only lets the foreground process change the foreground window.
         // Tapping Alt and attaching to the foreground thread's input queue lifts that.
         public static bool Focus(IntPtr hWnd)
         {
             if (IsIconic(hWnd)) ShowWindow(hWnd, 9 /* SW_RESTORE */);
-            if (GetForegroundWindow() == hWnd) return true;
+            if (IsForeground(hWnd)) return true;
             NoteOutsideInput();
-            FocusLosses++;
+            // Count a loss only when the game had the foreground before; retries of one loss do not add up.
+            if (hadForeground) FocusLosses++;
+            hadForeground = false;
             uint pid;
             uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
             uint me = GetCurrentThreadId();
