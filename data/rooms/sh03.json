@@ -26,8 +26,10 @@
         "minY": 0,
         "maxY": 0,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 176,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMD//wOA//8DAP//AwAAgAMAAAADAAAAAwAAAAMAAAADAACAA8D//wPAAPgDQADwA0AA8ANAAPABwABwAMAHeADA/z8AwP8/AAD4HwAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        "joins": [],
         "wallSegments": [
           [100, 305, 170, 325],
           [615, 85, 615, 610],

@@ -28,8 +28,10 @@
         "minY": 0,
         "maxY": 0,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 451,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgP//HwD4//8DgP//PwD4//8DgP//PwD4//8DgP//PwD4//8DgH8AOAD4B4ADgH8AOAD4AYAD4B8AOAD+AYAD4B8AOAD+AYAD4B8AOAD/B4AD8H8AOAD/B4AD8H8AOAD/B4AD8H8AOAD/B4AD8H8AcAD/BwAH8H8AcAD/BwAH8H8AcAAAAAAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "joins": [],
         "wallSegments": [
           [605, 755, 630, 770],
           [100, 115, 645, 115],
@@ -61,8 +63,10 @@
         "minY": 475,
         "maxY": 475,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 350,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAADwfwAAAP8HAADwfwAAAP8HAADwfwBwAIABAA8AGADwAIABAA8AGADwAIABAA8AGADwAIABAA8AGADwAYABAB8AGADwB4ABAH8AGADwB4ABAH8AGADwB4ABAH8AGADwB4ABAH4AGADgB4ABAH4AGABAAMABAAT4PwBAgB8DAAT4MADA/w8DAP7/MADg/w8DAP7/MADg/w8DAP7/AADg/w8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "joins": [],
         "wallSegments": [
           [145, 980, 145, 870],
           [145, 980, 575, 980],

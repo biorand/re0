@@ -26,8 +26,10 @@
         "minY": 0,
         "maxY": 0,
         "hasStairs": false,
+        "reachable": true,
         "walkableCount": 259,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAD4PPgD44+ADgD8MPgDAg+ADADwI/gDAg+APADwA/gDAA+APADwA/gDAA+APAP4P/gDg//8PAPz//wDA//8PAPz//wDI//8PgAQA4ABAAAAMAAAAAAAAAAAAAAAAAAA=",
+        "joins": [],
         "wallSegments": [
           [640, 500, 640, 475],
           [640, 460, 640, 475],
@@ -125,8 +127,10 @@
         "minY": 55,
         "maxY": 55,
         "hasStairs": false,
+        "reachable": false,
         "walkableCount": 8,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "joins": [],
         "wallSegments": [
           [640, 475, 640, 500],
           [640, 460, 640, 475],
@@ -236,8 +240,10 @@
         "minY": 80,
         "maxY": 105,
         "hasStairs": false,
+        "reachable": false,
         "walkableCount": 10,
         "walkable": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAgAAAAAAAAAAAgAAAAAAIAAAAgAAAAAAAAAAAgAAAAAAIAAAAAAAAAAAIAAAAgAAAAAAIAAAAAAAAAAAAAAAAAAA=",
+        "joins": [],
         "wallSegments": [
           [640, 475, 640, 500],
           [605, 500, 605, 475],

@@ -62,7 +62,30 @@ public sealed class RoomFloorLevel
     [JsonPropertyName("minY")] public float MinY { get; set; }
     [JsonPropertyName("maxY")] public float MaxY { get; set; }
     [JsonPropertyName("hasStairs")] public bool HasStairs { get; set; }
+
+    /// <summary>A walk from a door entry reaches a cell of this level. Table tops and counters are not reachable.</summary>
+    [JsonPropertyName("reachable")] public bool Reachable { get; set; } = true;
     [JsonPropertyName("walkable")] public string Walkable { get; set; } = "";
+
+    /// <summary>
+    /// Where stairs or a ramp lead from this level to another one. Absent in room data written before
+    /// joins were exported; the walk grid then joins no levels.
+    /// </summary>
+    [JsonPropertyName("joins")] public List<RoomFloorJoin>? Joins { get; set; }
+
+    /// <summary>
+    /// Walkable cells <c>[ax, az, bx, bz]</c> that touch only at a corner and that a walk may cross
+    /// diagonally (a corridor that turns at its narrowest). Absent when the level has none.
+    /// </summary>
+    [JsonPropertyName("diagonals")] public List<int[]>? Diagonals { get; set; }
+}
+
+public sealed class RoomFloorJoin
+{
+    [JsonPropertyName("level")] public int Level { get; set; }
+
+    /// <summary>Cells of the owning level next to a cell of <see cref="Level"/> at the same height.</summary>
+    [JsonPropertyName("cells")] public string Cells { get; set; } = "";
 }
 
 public sealed class RoomEntry
@@ -75,6 +98,9 @@ public sealed class RoomEntry
     [JsonPropertyName("walkable")] public bool Walkable { get; set; }
     [JsonPropertyName("floorLevel")] public int? FloorLevel { get; set; }
 
+    /// <summary>The walk-grid cell <c>[x, z]</c> the entry stands on, on <see cref="FloorLevel"/>.</summary>
+    [JsonPropertyName("snappedCell")] public int[]? SnappedCell { get; set; }
+
     public bool IsUsable => Pos is not null && HasPrimary && !DemoOnly;
 
     public Vector3 Position => Pos is { } p ? new Vector3(p[0], p[1], p[2]) : Vector3.Zero;
@@ -86,8 +112,20 @@ public sealed class RoomZone
     [JsonPropertyName("empty")] public bool Empty { get; set; }
     [JsonPropertyName("center")] public float[] Center { get; set; } = [0, 0, 0];
     [JsonPropertyName("bounds")] public RoomBounds Bounds { get; set; } = new();
+    [JsonPropertyName("triggers")] public List<RoomZoneTrigger> Triggers { get; set; } = [];
 
     public Vector3 CenterPosition => new(Center[0], Center[1], Center[2]);
+}
+
+/// <summary>A script trigger bound to a zone (<c>.bes2</c>).</summary>
+public sealed class RoomZoneTrigger
+{
+    [JsonPropertyName("trigger")] public int Trigger { get; set; }
+    [JsonPropertyName("cond")] public int Cond { get; set; }
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("disabled")] public bool Disabled { get; set; }
+    [JsonPropertyName("triggerItemId")] public int? TriggerItemId { get; set; }
+    [JsonPropertyName("flagsSet")] public List<int> FlagsSet { get; set; } = [];
 }
 
 public sealed class RoomBounds
