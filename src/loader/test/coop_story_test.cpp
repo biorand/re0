@@ -733,6 +733,32 @@ namespace
         CHECK(s.host.out.empty());
     }
 
+    void TestBarrierCharacterBranches()
+    {
+        // ch03 T6 branches by character: the host's script reaches Demo 82 (Rebecca) at 0x48C, the
+        // guest's Demo 81 (Billy) at 0x49E. Same trigger, first event op of the run: one event, each
+        // PC plays its own op, nobody plays directly.
+        Scene s;
+        s.link.SetRoom(s.host, 102);
+        s.link.SetRoom(s.guest, 102);
+        LocalOp h = Demo(102, 82, 0x48C, 6);
+        LocalOp g = Demo(102, 81, 0x49E, 6);
+        h.ordinal = g.ordinal = 1;
+        s.hs.Start(s.host, h);
+        s.Run(100);
+        s.gs.Start(s.guest, g);
+        s.Run(500);
+        CHECK(s.hs.playing && s.gs.playing);
+        CHECK(s.host.story.Barrier().Stats().events == 1 && s.guest.story.Barrier().Stats().events == 1);
+        CHECK(s.host.directs.empty() && s.guest.directs.empty());
+        s.Run(4000);
+        CHECK(s.hs.done && s.gs.done);
+        // The next event op of the same run (ordinal 2) is a new event, not "already shown".
+        LocalOp next = Demo(102, 83, 0x4B0, 6);
+        next.ordinal = 2;
+        CHECK(s.host.story.Barrier().OnLocalOp(next, s.link.now, s.host.out) == OpDecision::Hold);
+    }
+
     void TestBarrierCrossingProposals()
     {
         // Both scripts reach the same op in the same frame (the guest's proposal crosses the host's
@@ -1288,6 +1314,7 @@ int main()
     TestTriggers();
     TestBarrierBothInRoom();
     TestBarrierCrossingProposals();
+    TestBarrierCharacterBranches();
     TestBarrierPull();
     TestBarrierGuestProposal();
     TestBarrierSkip();

@@ -158,7 +158,10 @@ namespace biorand::coop::story
     //   0x10 u32  scriptPos     the op's offset in its script (with room + id: the event key)
     //   0x14 u16  triggerRoom   trigger whose script reached the op (kNoRoom: unknown)
     //   0x16 u8   triggerIndex  (0xFF: unknown)
-    //   0x17 u8   reserved
+    //   0x17 u8   ordinal       which event op of its trigger's run this is (1 = the first; 0 unknown).
+    //                           Two PCs whose scripts branch by character (PlayerCheck) reach
+    //                           different ops (ch03 T6: Demo 82 for Rebecca, 81 for Billy): with
+    //                           the same trigger and ordinal they are the same event.
     //   0x18 f32  pos[3]        proposer's position (where a pulled player is put)
     //   0x24 f32  yaw
     struct EventStart
@@ -172,6 +175,7 @@ namespace biorand::coop::story
         uint32_t scriptPos = 0;
         uint16_t triggerRoom = kNoRoom;
         uint8_t triggerIndex = kNoTrigger;
+        uint8_t ordinal = 0;
         float pos[3] = {};
         float yaw = 0;
     };
@@ -187,7 +191,7 @@ namespace biorand::coop::story
         w.U32(m.scriptPos);
         w.U16(m.triggerRoom);
         w.U8(m.triggerIndex);
-        w.U8(0);
+        w.U8(m.ordinal);
         for (float p : m.pos)
             WriteF32(w, p);
         WriteF32(w, m.yaw);
@@ -203,7 +207,7 @@ namespace biorand::coop::story
         m.scriptPos = r.U32();
         m.triggerRoom = r.U16();
         m.triggerIndex = r.U8();
-        r.U8();
+        m.ordinal = r.U8();
         for (float& p : m.pos)
             p = ReadF32(r);
         m.yaw = ReadF32(r);
