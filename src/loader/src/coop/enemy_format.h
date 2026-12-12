@@ -546,7 +546,8 @@ namespace biorand::coop::enemy
     // from a per-piece state machine in the parent (0x4A8CC0, run by the update after the routine):
     // states at +0x6F90 + i*4, flags at +0x6AB8 + i*4, matrices at +0x6B10 + i*0x40, which 0x4AE760
     // copies into the pieces. The states are set by routine code, which a puppet skips, so the owner
-    // sends them. Sent at the batch rate for each owned 0x43 while the peer is in its room.
+    // sends them. Sent at the batch rate for each owned 0x43 while the peer is in its room, only with
+    // leech_sync=1 (off by default: on the non-owner the pieces have no model yet, see Co-op M6e).
     //
     // Wire layout (8 + 56n bytes):
     //   0x00 u16  room
