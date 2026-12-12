@@ -659,8 +659,9 @@ namespace
             const char* sync = biorand::coop::SyncStatus();
             const char* story = biorand::coop::StoryStatus();
             bool spectating = biorand::coop::StorySpectating() || (s_remote.Count() > 0 && (s_remote.Latest().flags & game::kStateSpectating));
-            std::snprintf(line, sizeof(line), "co-op %s | %.0fms | %s%s%s%s%s%s", role, net::RttMs(), where,
-                          NetDriven() || spectating ? "" : " | AI", sync[0] ? " | " : "", sync, story[0] ? " | " : "", story);
+            // The overlay shows 64 columns: the story state (spectating, holding for an event) first.
+            std::snprintf(line, sizeof(line), "co-op %s | %.0fms | %s%s%s%s%s%s", role, net::RttMs(), story, story[0] ? " | " : "", where,
+                          NetDriven() || spectating ? "" : " | AI", sync[0] ? " | " : "", sync);
         }
         else
             std::snprintf(line, sizeof(line), "co-op %s | %s | partner: AI", role, net::StateText());
