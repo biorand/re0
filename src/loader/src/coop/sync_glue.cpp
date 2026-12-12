@@ -107,6 +107,9 @@ namespace
     constexpr uintptr_t kSpawnExtra = 0xDCF2E4;     // its third argument (as 0x4109F0 passes it)
     constexpr uintptr_t kItemPutManager = 0xDCE0A8; // sItemPut*
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
+    using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
+    constexpr size_t kUnitCollision = 0x16EC;         // u32: bit 0x1 not solid
+    constexpr uintptr_t kSetSolid = 0x528EC0;         // __thiscall(unit, bits): +0x16EC &= ~bits
 
     // Shared death (M6 groundwork): combat_format.h GameOver 0x1D5 (reason PlayerDied, the
     // character), reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
@@ -255,7 +258,7 @@ namespace
     uint32_t s_roomDiffLogs;
     uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
     uint32_t s_lastLogMs;
-    char s_status[64] = "";
+    char s_status[112] = "";
     bool s_remoteGameOver;       // the peer's player died: start our game over
     bool s_gameOverSent;         // our game over was sent (or came from the peer)
 
@@ -272,6 +275,7 @@ namespace
         s_resyncWanted = false;
         s_pendingRecord.clear();
         s_remoteGameOver = false;
+        biorand::coop::EnemyReset(why);
     }
 
     sync::ArrangeView* View()
@@ -441,6 +445,15 @@ namespace
                         biorand::coop::PuppetWeaponReset();
                         biorand::Log("coop: sync: capture: partner weapon %u -> %d (its bag's) for the record", worn, weapon);
                     }
+                }
+        // The puppet is not solid while the network drives it (+0x16EC bit 0x1, which the player's
+        // record keeps): clear it for the capture; the next driven frame sets it again.
+        if (auto players = Global<uint8_t>(kPlayerManager))
+            if (auto partner = ReadAt<uint8_t*>(players, kPlayerPartner))
+                if (ReadAt<uint32_t>(partner, kUnitCollision) & 1)
+                {
+                    reinterpret_cast<BitsFn>(kSetSolid)(partner, 1);
+                    biorand::Log("coop: sync: capture: puppet made solid again for the record");
                 }
         int slot = Opt().spareSlot;
         BorrowSlot(save, slot);
@@ -846,6 +859,12 @@ namespace
                 std::snprintf(s_status, sizeof(s_status), "sync ok (%u fixed)", d.resyncs);
             else
                 std::snprintf(s_status, sizeof(s_status), "sync ok");
+            const char* e = biorand::coop::EnemyStatus();
+            if (e[0] != '\0')
+            {
+                size_t n = std::strlen(s_status);
+                std::snprintf(s_status + n, sizeof(s_status) - n, " | %s", e);
+            }
             break;
         }
         }
@@ -997,6 +1016,7 @@ namespace biorand::coop
         for (auto site : kItemPutSites)
             m += PatchCall(site, kItemPut, reinterpret_cast<void*>(&Hook_ItemPut)) ? 1 : 0;
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
+        InstallEnemyHooks();
     }
 
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -1014,6 +1034,8 @@ namespace biorand::coop
             }
             return true;
         }
+        if (EnemyQueueMessage(type, payload))
+            return true;
         if (!sync::IsSyncMessage(type))
             return false;
         if (Opt().sync)
@@ -1200,6 +1222,8 @@ namespace biorand::coop
         Send(s_out);
         if (!s_pendingRecord.empty() && !IsHost())
             StartGuestLoad("hard resync");
+        if (s_join == Join::Synced && s_session != nullptr)
+            EnemyOnPlayable(LocalRoom());
 
         uint32_t now32 = static_cast<uint32_t>(now);
         if (now32 - s_lastLogMs >= 5000 && Opt().netLog)

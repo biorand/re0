@@ -1,0 +1,963 @@
+// Co-op M5 (issue #139): enemies and combat in game. Drives enemy::EnemySync (enemy_sync.h) from
+// the game: the room owner runs the enemies' AI and sends their states; on the other PC the same
+// units are puppets (their AI routine is skipped and the owner's state is written instead). Hits
+// are routed to the PC that decides them: a player's hit on an enemy to the room owner (EnemyHit),
+// an owned enemy's hit on the remote player to that player's PC (PlayerHit). Shots of the remote
+// player are replayed on its puppet (cosmetic; the puppet's own hits and ammo use are dropped).
+// Only with role=, sync on and enemies on (the session default). Log prefix "coop: enemy".
+//
+// Threading: everything runs on the game thread. Messages are queued by OnLateFrame and handled
+// on playable frames (EnemyOnPlayable, from SyncOnPlayable once the shared state is synced).
+//
+// Game addresses (Jan 28 2025 build), see the Co-op wiki page "M5: enemies".
+
+#include "../coop/coop.h"
+#include "../coop/enemy_sync.h"
+#include "../coop/transport.h"
+#include "../guard.h"
+#include "../hook.h"
+#include "../loader.h"
+#include "../log.h"
+#include "../x86emit.h"
+
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <set>
+#include <vector>
+
+namespace
+{
+    namespace enemy = biorand::coop::enemy;
+    namespace combat = biorand::coop::combat;
+    namespace net = biorand::coop::net;
+    namespace sync = biorand::coop::sync;
+    using biorand::x86::Emitter;
+    using enemy::EnemyNetId;
+    using enemy::EnemyState;
+
+    // Managers.
+    constexpr uintptr_t kPlayerManager = 0xDCBF3C;   // sPlayer*: +0x2C controlled, +0x3C partner
+    constexpr uintptr_t kGameChara = 0xDCC0D0;       // sGameChara*: units at +0x2C, stride 0x10, 90 entries
+    constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*: nodes at +0x28, 0x5C each (record at +8)
+    constexpr uintptr_t kItemManager = 0xDCBF44;     // sItem*: bags at +0x20 + c*0x40
+    constexpr uintptr_t kBillyVtMain = 0xCCF5A0, kBillyVtDemo = 0xCCFA50;
+
+    // Unit fields (uCharaBase / uEnemyBase).
+    constexpr size_t kUnitPos = 0x40, kUnitQuat = 0x50;
+    constexpr size_t kUnitMeshBits = 0x110;          // u32[2]
+    constexpr size_t kUnitMotion0 = 0x4A4, kUnitFrame0 = 0x4EC, kUnitLast0 = 0x4F4;
+    constexpr size_t kUnitMotion1 = 0x5E4, kUnitFrame1 = 0x62C;
+    constexpr size_t kUnitArrangeSlot = 0xFF0, kUnitScene = 0xFF4;
+    constexpr size_t kUnitSpeed = 0x1004;
+    constexpr size_t kUnitLife = 0x1030;
+    constexpr size_t kUnitCollision = 0x16EC;        // bit 0x1: not solid
+    constexpr size_t kEnemyRoutine = 0x67A4, kEnemySub = 0x67A8, kEnemyStep = 0x67AC, kEnemyArg = 0x67B0;
+    constexpr size_t kEnemyPose = 0x67C8;
+    constexpr size_t kEnemyVelocity = 0x6810;        // float[4]
+    constexpr size_t kEnemyAttr = 0x6840;            // u32[4]
+    constexpr size_t kEnemyLastAttacker = 0x6860, kEnemyLastWeapon = 0x6864;
+    constexpr size_t kEnemyState = 0x6A0C;
+    constexpr size_t kZombieVariant = 0x6AB0, kZombieTarget = 0x6B80;
+    constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900)
+    constexpr size_t kSceneRoom = 0x0C;
+    // Player fields.
+    constexpr size_t kPlayerThink = 0x67B8;          // cPlayerThinkBase*: +0x08 state, +0x0C sub, +0x10 step
+    constexpr size_t kPlayerWeapon = 0x6950, kPlayerAimDir = 0x6954;
+
+    // Functions.
+    constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float), ret 4
+    constexpr uintptr_t kSetMotion0 = 0x521AC0;      // __thiscall(unit, packed, flag, float interp, float start), ret 0x10
+    constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, interp, start), ret 0x14
+    constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
+    constexpr uintptr_t kPlayerDamage = 0x512570;    // uPlayerBase::damage (vtable +0x88)
+    constexpr uintptr_t kChangeState = 0x4FB2A0;     // __thiscall(think, state, sub, step), ret 0xC
+    constexpr uintptr_t kGrabPhase = 0x517340;       // __thiscall(player, phase), ret 4: +0x69CC = phase
+    constexpr uintptr_t kBagUseAmmo = 0x4DB9C0;      // __thiscall(Bag*, unit, n) -> rounds left, ret 8
+    constexpr uintptr_t kBagReload = 0x4DB6B0;       // __thiscall(Bag*) -> 1 if reloaded
+    constexpr size_t kVtSetAction = 0xFC;            // __thiscall(unit, routine, sub, step, arg), ret 0x10
+    constexpr size_t kVtDamage = 0x8C;               // __thiscall(unit, attacker, vec4* hitPos, HitInfo*), ret 0xC
+
+    // The five AI routine thunks every enemy update calls through its routine table
+    // (`mov eax,[ecx]; jmp [eax+0x104+r*4]`).
+    constexpr uintptr_t kRoutineThunks[5] = {0x4A01CD, 0x4449A9, 0x4CCC28, 0x4BFFAD, 0x4A01D5};
+
+    // Enemy vtables and their damage entry (+0x8C), from Enemy IDs "uEnemy* vtable table".
+    struct DamageSlot
+    {
+        uintptr_t vtable;
+        uintptr_t damage;
+    };
+    std::vector<DamageSlot> EnemyDamageSlots()
+    {
+        std::vector<DamageSlot> v = {
+            {0xCBDCD8, 0x4200C0}, {0xCC3FE8, 0x4D7120}, {0xCBF0D0, 0x438B00}, {0xCBF5F8, 0x442A60},
+            {0xCBF9A0, 0x44D240}, {0xCBFBC8, 0x453150}, {0xCBFE58, 0x45A910}, {0xCC01A8, 0x460B10},
+            {0xCC0458, 0x46CC30}, {0xCC08C0, 0x475330}, {0xCC5AE8, 0x475330}, {0xCC0CB0, 0x480570},
+            {0xCC13D8, 0x487600}, {0xCC5C60, 0x487600}, {0xCC18E8, 0x491070}, {0xCC1CE8, 0x49F230},
+            {0xCC1E60, 0x49F230}, {0xCC1FD8, 0x49F230}, {0xCC25D8, 0x4AF1F0}, {0xCC3248, 0x4BAF40},
+            {0xCC3710, 0x4C17B0},
+        };
+        for (uintptr_t vt = 0xCC4F28; vt <= 0xCC5970; vt += 0x178) // uEnemy11..1a
+            v.push_back({vt, 0x4200C0});
+        for (uintptr_t vt = 0xCC5DD8; vt <= 0xCC6530; vt += 0x178) // uEnemy50..
+            v.push_back({vt, 0x4200C0});
+        return v;
+    }
+
+    using SetYawFn = void(__thiscall*)(void* unit, float yaw);
+    using SetMotion0Fn = void(__thiscall*)(void* unit, uint32_t packed, uint32_t flag, float interp, float start);
+    using SetMotionLayerFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t packed, uint32_t flags, float interp,
+                                               float start);
+    using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
+    using SetActionFn = void(__thiscall*)(void* unit, uint32_t routine, uint32_t sub, uint32_t step, uint32_t arg);
+    using EnemyDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, void* info);
+    using PlayerDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index,
+                                                 uint32_t extra);
+    using ChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
+    using GrabPhaseFn = void(__thiscall*)(void* unit, uint32_t phase);
+    using BagUseAmmoFn = uint32_t(__thiscall*)(void* bag, void* unit, uint32_t n);
+    using BagReloadFn = uint32_t(__thiscall*)(void* bag);
+
+    template <class T>
+    T ReadAt(const void* base, size_t offset)
+    {
+        T v;
+        std::memcpy(&v, static_cast<const uint8_t*>(base) + offset, sizeof(T));
+        return v;
+    }
+    template <class T>
+    void WriteAt(void* base, size_t offset, T v)
+    {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(T));
+    }
+    template <class T>
+    T* Global(uintptr_t address)
+    {
+        return *reinterpret_cast<T**>(address);
+    }
+
+    const biorand::coop::GameOptions& Opt() { return biorand::coop::GetConfig().game; }
+    bool IsHost() { return biorand::coop::GetConfig().role == net::Role::Host; }
+    uint8_t LocalChar() { return Opt().character == biorand::coop::PlayerCharacter::Billy ? enemy::kBilly : enemy::kRebecca; }
+    uint8_t PeerChar() { return LocalChar() == enemy::kBilly ? enemy::kRebecca : enemy::kBilly; }
+
+    LARGE_INTEGER s_qpcFreq;
+    uint32_t NowMs()
+    {
+        if (s_qpcFreq.QuadPart == 0)
+            QueryPerformanceFrequency(&s_qpcFreq);
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        return static_cast<uint32_t>(now.QuadPart * 1000 / s_qpcFreq.QuadPart);
+    }
+
+    uint8_t* PlayerUnit(size_t slot)
+    {
+        auto players = Global<uint8_t>(kPlayerManager);
+        return players != nullptr ? ReadAt<uint8_t*>(players, slot) : nullptr;
+    }
+    uint8_t* LocalUnit() { return PlayerUnit(0x2C); }
+    // The remote player's puppet (the partner, while the network drives it).
+    uint8_t* PuppetUnit() { return biorand::coop::PuppetDriven() ? PlayerUnit(0x3C) : nullptr; }
+
+    int UnitRoom(const uint8_t* unit)
+    {
+        auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
+        return scene != nullptr ? ReadAt<int32_t>(scene, kSceneRoom) : -1;
+    }
+
+    // The arrange record type of a unit (its chara id), or -1.
+    int UnitType(const uint8_t* unit)
+    {
+        int32_t slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
+        auto arrange = Global<uint8_t>(kArrange);
+        if (arrange == nullptr || slot < 0 || slot >= enemy::kArrangeSlots)
+            return -1;
+        return ReadAt<int32_t>(arrange, sync::kArrangeNodeBase + slot * sync::kNodeSize + 0x0C);
+    }
+    bool IsEnemyType(int t) { return t >= 0x10 && t <= 0x6F && t != 0x3B; }
+    bool IsZombieType(int t) { return (t >= 0x10 && t <= 0x1A) || (t >= 0x50 && t <= 0x6B); }
+
+    // An enemy unit spawned from the arrange table: its net id (room from its scene).
+    bool EnemyIdOf(const uint8_t* unit, EnemyNetId& id, int* type = nullptr)
+    {
+        if (unit == nullptr)
+            return false;
+        int t = UnitType(unit);
+        int room = UnitRoom(unit);
+        if (!IsEnemyType(t) || room < 0 || room >= sync::kRoomCount)
+            return false;
+        id = EnemyNetId::Arranged(static_cast<uint16_t>(room), static_cast<uint16_t>(ReadAt<int32_t>(unit, kUnitArrangeSlot)));
+        if (type != nullptr)
+            *type = t;
+        return true;
+    }
+
+    template <class F>
+    void ForEachEnemy(int room, F f)
+    {
+        auto gc = Global<uint8_t>(kGameChara);
+        if (gc == nullptr)
+            return;
+        for (int i = 0; i < 0x5A; i++)
+        {
+            auto unit = ReadAt<uint8_t*>(gc, 0x2C + i * 0x10);
+            EnemyNetId id;
+            int type = 0;
+            if (unit == nullptr || !EnemyIdOf(unit, id, &type) || (room >= 0 && id.room != room))
+                continue;
+            f(unit, id, type);
+        }
+    }
+
+    uint8_t* FindEnemy(uint16_t room, uint16_t slot)
+    {
+        uint8_t* found = nullptr;
+        ForEachEnemy(room, [&](uint8_t* unit, const EnemyNetId& id, int) { if (id.slot == slot) found = unit; });
+        return found;
+    }
+
+    float YawOf(const uint8_t* unit)
+    {
+        return 2.0f * std::atan2(ReadAt<float>(unit, kUnitQuat + 4), ReadAt<float>(unit, kUnitQuat + 12));
+    }
+
+    uint8_t CharOfUnit(const void* p)
+    {
+        if (p == nullptr)
+            return enemy::kNoCharacter;
+        if (p == LocalUnit())
+            return LocalChar();
+        if (p == PlayerUnit(0x3C))
+            return PeerChar();
+        return enemy::kOtherAttacker;
+    }
+
+    float Finite(float v) { return std::isfinite(v) ? v : 0.0f; }
+
+    void ReadState(const uint8_t* unit, const EnemyNetId& id, int type, EnemyState& s)
+    {
+        s = EnemyState{};
+        s.id = id;
+        s.type = static_cast<uint8_t>(type);
+        s.flags = (ReadAt<uint32_t>(unit, kUnitCollision) & 1) ? 0x2 : 0;
+        uint32_t routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
+        s.routine = static_cast<uint8_t>(routine > 4 ? 4 : routine);
+        s.sub = static_cast<uint8_t>(ReadAt<uint32_t>(unit, kEnemySub));
+        for (int i = 0; i < 3; i++)
+            s.pos[i] = Finite(ReadAt<float>(unit, kUnitPos + i * 4));
+        s.yaw = Finite(YawOf(unit));
+        s.motion0 = ReadAt<uint16_t>(unit, kUnitMotion0);
+        s.motion1 = ReadAt<uint16_t>(unit, kUnitMotion1);
+        s.frame0 = Finite(ReadAt<float>(unit, kUnitFrame0));
+        s.frame1 = Finite(ReadAt<float>(unit, kUnitFrame1));
+        s.speed = Finite(ReadAt<float>(unit, kUnitSpeed));
+        int32_t hp = ReadAt<int32_t>(unit, kUnitLife);
+        s.hp = static_cast<int16_t>(hp < -32768 ? -32768 : hp > 32767 ? 32767 : hp);
+        if (IsZombieType(type))
+        {
+            s.target = CharOfUnit(ReadAt<void*>(unit, kZombieTarget));
+            if (s.target == enemy::kOtherAttacker)
+                s.target = enemy::kNoCharacter;
+            s.variant = ReadAt<uint8_t>(unit, kZombieVariant);
+        }
+        for (int i = 0; i < 4; i++)
+            s.attr[i] = ReadAt<uint32_t>(unit, kEnemyAttr + i * 4);
+        s.state = ReadAt<uint32_t>(unit, kEnemyState) & ~enemy::kStateNoCopy;
+        s.meshBits[0] = ReadAt<uint32_t>(unit, kUnitMeshBits);
+        s.meshBits[1] = ReadAt<uint32_t>(unit, kUnitMeshBits + 4);
+        s.arg = ReadAt<uint32_t>(unit, kEnemyArg);
+        s.pose = static_cast<uint8_t>(ReadAt<uint32_t>(unit, kEnemyPose));
+        s.lastAttacker = CharOfUnit(ReadAt<void*>(unit, kEnemyLastAttacker));
+        s.lastWeapon = static_cast<uint16_t>(ReadAt<uint32_t>(unit, kEnemyLastWeapon));
+    }
+
+    // Writes an owner state into a unit. `takeover`: also the fields only a takeover needs.
+    void WriteState(uint8_t* unit, const EnemyState& s, bool takeover)
+    {
+        for (int i = 0; i < 3; i++)
+            WriteAt<float>(unit, kUnitPos + i * 4, s.pos[i]);
+        reinterpret_cast<SetYawFn>(kSetYaw)(unit, s.yaw);
+        if (s.motion0 != 0xFFFF)
+        {
+            uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion0);
+            if (cur != s.motion0)
+                reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, s.motion0, 0, 4.0f, s.frame0);
+            else
+            {
+                float length = ReadAt<float>(unit, kUnitLast0) + 1.0f;
+                float d = std::fabs(ReadAt<float>(unit, kUnitFrame0) - s.frame0);
+                if (length > 1.0f && d > length * 0.5f)
+                    d = length - d; // the shorter way round a looping motion
+                if (d > 8.0f)
+                    reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, s.motion0, 0, 2.0f, s.frame0);
+            }
+        }
+        if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1)
+            reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, s.motion1, 0, 4.0f, s.frame1);
+        WriteAt<int32_t>(unit, kUnitLife, s.hp);
+        for (int i = 0; i < 4; i++)
+            WriteAt<uint32_t>(unit, kEnemyAttr + i * 4, s.attr[i]);
+        uint32_t st = ReadAt<uint32_t>(unit, kEnemyState);
+        WriteAt<uint32_t>(unit, kEnemyState, (st & enemy::kStateNoCopy) | (s.state & ~enemy::kStateNoCopy));
+        WriteAt<uint32_t>(unit, kUnitMeshBits, s.meshBits[0]);
+        WriteAt<uint32_t>(unit, kUnitMeshBits + 4, s.meshBits[1]);
+        WriteAt<uint32_t>(unit, kEnemyRoutine, s.routine);
+        WriteAt<uint32_t>(unit, kEnemySub, s.sub);
+        if ((s.flags & 0x2) && !(ReadAt<uint32_t>(unit, kUnitCollision) & 1))
+            reinterpret_cast<BitsFn>(kSetSolidOff)(unit, 1);
+        float zero[4] = {};
+        std::memcpy(unit + kEnemyVelocity, zero, sizeof(zero));
+        if (takeover)
+        {
+            WriteAt<uint32_t>(unit, kEnemyArg, s.arg);
+            WriteAt<uint32_t>(unit, kEnemyPose, s.pose);
+            if (IsZombieType(s.type))
+                WriteAt<uint8_t>(unit, kZombieVariant, s.variant);
+        }
+    }
+
+    // --- Session state ------------------------------------------------------------------------
+
+    struct Inbound
+    {
+        uint16_t type;
+        std::vector<uint8_t> payload;
+    };
+
+    std::unique_ptr<enemy::EnemySync> s_es;
+    std::deque<Inbound> s_inbox;
+    enemy::EnemyOutbox s_out;
+    enemy::EnemyApply s_apply;
+    uint16_t s_localRoom = enemy::kNoRoom, s_peerRoom = enemy::kNoRoom;
+    std::set<uint32_t> s_dyingCopied;     // puppets whose death state was copied (their routines run now)
+    bool s_fromNetwork;                   // applying a received hit: the damage hooks let it through
+    uint8_t s_lastThinkState = 0xFF, s_lastThinkSub = 0xFF;
+    uint32_t s_lastThinkStep;
+    char s_status[48] = "";
+    uint32_t s_lastLogMs;
+    // Statistics.
+    uint32_t s_puppetFrames, s_holdFrames, s_dyingCopies, s_hitsDropped, s_hitsToOwner, s_hitsApplied,
+        s_playerHitsSent, s_playerHitsApplied, s_shotsSent, s_shotsPlayed, s_ammoBlocked;
+
+    std::map<uintptr_t, EnemyDamageFn> s_damageOrig; // enemy vtable -> its +0x8C
+
+    void Flush()
+    {
+        for (auto& m : s_out.reliable)
+            if (!net::SendReliable(m.type, m.payload.data(), m.payload.size()))
+                biorand::Log("coop: enemy: send 0x%03X (%zu bytes) failed", m.type, m.payload.size());
+        for (auto& m : s_out.unreliable)
+            net::SendUnreliable(m.type, m.payload.data(), m.payload.size());
+        s_out.Clear();
+    }
+
+    const char* ModeName(enemy::RoomMode m)
+    {
+        switch (m)
+        {
+        case enemy::RoomMode::None: return "-";
+        case enemy::RoomMode::Owner: return "me";
+        case enemy::RoomMode::Puppet: return "peer";
+        case enemy::RoomMode::AwaitingHandoff: return "hand-off";
+        }
+        return "?";
+    }
+
+    enemy::Actor Classify(const uint8_t* unit)
+    {
+        if (unit == nullptr)
+            return enemy::Actor::Other;
+        if (unit == LocalUnit())
+            return enemy::Actor::LocalPlayer;
+        auto puppet = PuppetUnit();
+        if (puppet != nullptr && unit == puppet)
+            return enemy::Actor::Puppet;
+        // A projectile (chara 0x72) is the attacker of its own hits: its shooter is at +0x67B4.
+        EnemyNetId id;
+        if (!EnemyIdOf(unit, id))
+        {
+            const uint8_t* shooter = nullptr;
+            biorand::Guarded([&] { shooter = ReadAt<const uint8_t*>(unit, kProjectileShooter); });
+            if (shooter != nullptr && shooter == LocalUnit())
+                return enemy::Actor::LocalPlayer;
+            if (shooter != nullptr && puppet != nullptr && shooter == puppet)
+                return enemy::Actor::Puppet;
+        }
+        return enemy::Actor::Other;
+    }
+
+    uint32_t CallEnemyDamage(uint8_t* unit, void* attacker, float* hitPos, void* info)
+    {
+        auto it = s_damageOrig.find(ReadAt<uintptr_t>(unit, 0));
+        if (it == s_damageOrig.end())
+            return 0;
+        return it->second(unit, attacker, hitPos, info);
+    }
+
+    // Owner: a hit the other player's PC sent, applied with our puppet of the shooter as attacker.
+    void ApplyEnemyHit(const combat::EnemyHit& h)
+    {
+        auto unit = FindEnemy(h.target.room, h.target.slot);
+        if (unit == nullptr)
+        {
+            biorand::Log("coop: enemy: hit on slot %u: no such unit here; dropped", h.target.slot);
+            return;
+        }
+        auto attacker = PlayerUnit(0x3C);
+        uint8_t info[0x18] = {};
+        WriteAt<int32_t>(info, 0x00, h.level);
+        WriteAt<uint32_t>(info, 0x04, h.weapon);
+        WriteAt<uint32_t>(info, 0x08, h.extra1);
+        WriteAt<uint32_t>(info, 0x0C, h.extra2);
+        WriteAt<void*>(info, 0x10, attacker);
+        float pos[4] = {ReadAt<float>(unit, kUnitPos) + h.hitPos[0], ReadAt<float>(unit, kUnitPos + 4) + h.hitPos[1],
+                        ReadAt<float>(unit, kUnitPos + 8) + h.hitPos[2], 0.0f};
+        int32_t before = ReadAt<int32_t>(unit, kUnitLife);
+        s_fromNetwork = true;
+        CallEnemyDamage(unit, attacker, pos, info);
+        s_fromNetwork = false;
+        s_hitsApplied++;
+        biorand::Log("coop: enemy: applied %s's hit #%u on slot %u (weapon %u level %d): hp %d -> %d", h.attacker == 2 ? "Billy" : "Rebecca",
+                     h.seq, h.target.slot, h.weapon, h.level, before, ReadAt<int32_t>(unit, kUnitLife));
+    }
+
+    // Target's PC: an owned enemy's hit on our player, with our puppet of that enemy as attacker.
+    void ApplyPlayerHit(const combat::PlayerHit& h)
+    {
+        auto local = LocalUnit();
+        auto enemyUnit = FindEnemy(h.enemy.room, h.enemy.slot);
+        if (local == nullptr || enemyUnit == nullptr)
+        {
+            biorand::Log("coop: enemy: player hit from slot %u: %s; dropped", h.enemy.slot, local == nullptr ? "no player" : "no such enemy here");
+            return;
+        }
+        float pos[4] = {h.hitPos[0], h.hitPos[1], h.hitPos[2], h.hitPos[3]};
+        int32_t before = ReadAt<int32_t>(local, kUnitLife);
+        s_fromNetwork = true;
+        reinterpret_cast<PlayerDamageFn>(kPlayerDamage)(local, enemyUnit, pos, h.group, h.index,
+                                                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(enemyUnit)));
+        s_fromNetwork = false;
+        s_playerHitsApplied++;
+        biorand::Log("coop: enemy: hit #%u from slot %u (type 0x%02X) applied to our player: group %u index %u hp %d -> %d", h.seq,
+                     h.enemy.slot, h.enemyType, h.group, h.index, before, ReadAt<int32_t>(local, kUnitLife));
+    }
+
+    void ApplyGrab(const combat::GrabEvent& g)
+    {
+        auto local = LocalUnit();
+        if (local == nullptr)
+            return;
+        reinterpret_cast<GrabPhaseFn>(kGrabPhase)(local, g.phase);
+        if (g.damage != 0)
+            WriteAt<int32_t>(local, kUnitLife, ReadAt<int32_t>(local, kUnitLife) - g.damage);
+        biorand::Log("coop: enemy: grab #%u from slot %u: phase %u damage %d", g.seq, g.enemy.slot, g.phase, g.damage);
+    }
+
+    void PlayShots(const enemy::ShotReplay& r)
+    {
+        auto puppet = PuppetUnit();
+        auto local = LocalUnit();
+        if (puppet == nullptr || local == nullptr || UnitRoom(puppet) != UnitRoom(local) || r.shot.room != UnitRoom(local))
+            return;
+        auto think = ReadAt<uint8_t*>(puppet, kPlayerThink);
+        if (think == nullptr)
+            return;
+        int sub = r.shot.kind == combat::ShotKind::Reload ? 6 : 5;
+        WriteAt<uint32_t>(puppet, kPlayerAimDir, r.shot.aimDir);
+        for (int i = 0; i < r.count; i++)
+            reinterpret_cast<ChangeStateFn>(kChangeState)(think, 1, sub, 0);
+        s_shotsPlayed += static_cast<uint32_t>(r.count);
+        biorand::Log("coop: enemy: puppet %s x%d (weapon %u)", sub == 5 ? "fires" : "reloads", r.count, r.shot.weapon);
+    }
+
+    void ApplyAll()
+    {
+        uint32_t now = NowMs();
+        for (const auto& t : s_apply.takeovers)
+        {
+            int n = 0, actions = 0;
+            for (const auto& s : t.states)
+            {
+                auto unit = FindEnemy(t.room, s.id.slot);
+                if (unit == nullptr)
+                    continue;
+                WriteState(unit, s, true);
+                auto a = enemy::ChooseTakeoverAction(s);
+                if (a.setAction)
+                {
+                    auto vt = ReadAt<void**>(unit, 0);
+                    reinterpret_cast<SetActionFn>(vt[kVtSetAction / 4])(unit, a.routine, a.sub, 0, a.arg);
+                    actions++;
+                }
+                n++;
+            }
+            char code[16];
+            biorand::FormatRoomCode(t.room, code);
+            biorand::Log("coop: enemy: took over %s: %d/%zu units (%s), %d setAction, %zu unacked hits", code, n, t.states.size(),
+                         t.fromHandoff ? "from the hand-off" : "from the last batch", actions, t.unackedHits.size());
+            for (const auto& h : t.unackedHits)
+                ApplyEnemyHit(h);
+        }
+        for (auto room : s_apply.becamePuppets)
+        {
+            char code[16];
+            biorand::FormatRoomCode(room, code);
+            biorand::Log("coop: enemy: %s: the other PC runs the enemies now", code);
+        }
+        for (const auto& h : s_apply.enemyHits)
+            ApplyEnemyHit(h);
+        for (const auto& h : s_apply.playerHits)
+            ApplyPlayerHit(h);
+        for (const auto& g : s_apply.grabs)
+            ApplyGrab(g);
+        for (const auto& d : s_apply.deaths)
+            biorand::Log("coop: enemy: the owner reports slot %u dead (routine %u sub %u)", d.id.slot, d.routine, d.sub);
+        for (const auto& r : s_apply.shots)
+            PlayShots(r);
+        for (auto room : s_apply.rosterChanged)
+        {
+            std::vector<enemy::LocalEnemy> local;
+            ForEachEnemy(room, [&](uint8_t*, const EnemyNetId& id, int type) { local.push_back({id, static_cast<uint8_t>(type)}); });
+            auto c = s_es->CompareRoster(local);
+            char code[16];
+            biorand::FormatRoomCode(room, code);
+            biorand::Log("coop: enemy: roster of %s: %zu here, missing %zu, extra %zu, type mismatch %zu%s", code, local.size(),
+                         c.missingLocally.size(), c.extraLocally.size(), c.typeMismatch.size(), c.Ok() ? " (ok)" : "");
+        }
+        (void)now;
+        s_apply.Clear();
+    }
+
+    void Reset(const char* why)
+    {
+        if (s_es != nullptr)
+            biorand::Log("coop: enemy: sync reset (%s)", why);
+        s_es.reset();
+        s_inbox.clear();
+        s_out.Clear();
+        s_apply.Clear();
+        s_localRoom = s_peerRoom = enemy::kNoRoom;
+        s_dyingCopied.clear();
+        s_lastThinkState = s_lastThinkSub = 0xFF;
+        s_status[0] = '\0';
+    }
+
+    void Create()
+    {
+        enemy::EnemySyncConfig cfg;
+        cfg.self = IsHost() ? sync::Player::Host : sync::Player::Guest;
+        cfg.localCharacter = LocalChar();
+        s_es = std::make_unique<enemy::EnemySync>(cfg);
+        s_es->SetCollector([](uint16_t room, std::vector<EnemyState>& out)
+        {
+            ForEachEnemy(room, [&](uint8_t* unit, const EnemyNetId& id, int type)
+            {
+                EnemyState s;
+                ReadState(unit, id, type, s);
+                out.push_back(s);
+            });
+        });
+        biorand::Log("coop: enemy: sync started as %s", IsHost() ? "host" : "guest");
+    }
+
+    // The local player's weapon state machine entering (1, 5) / (1, 6): a ShotFired.
+    void PollShots()
+    {
+        auto local = LocalUnit();
+        auto think = local != nullptr ? ReadAt<const uint8_t*>(local, kPlayerThink) : nullptr;
+        if (think == nullptr)
+            return;
+        auto state = static_cast<uint8_t>(ReadAt<int32_t>(think, 0x08));
+        auto sub = static_cast<uint8_t>(ReadAt<int32_t>(think, 0x0C));
+        uint32_t step = ReadAt<uint32_t>(think, 0x10);
+        bool entered = state == 1 && (sub == 5 || sub == 6) &&
+                       (s_lastThinkState != 1 || s_lastThinkSub != sub || step < s_lastThinkStep);
+        s_lastThinkState = state;
+        s_lastThinkSub = sub;
+        s_lastThinkStep = step;
+        if (!entered)
+            return;
+        combat::ShotFired shot;
+        shot.kind = sub == 5 ? combat::ShotKind::Fire : combat::ShotKind::Reload;
+        shot.aimDir = static_cast<uint8_t>(ReadAt<uint32_t>(local, kPlayerAimDir));
+        int room = UnitRoom(local);
+        shot.room = room >= 0 ? static_cast<uint16_t>(room) : enemy::kNoRoom;
+        shot.weapon = ReadAt<uint32_t>(local, kPlayerWeapon);
+        for (int i = 0; i < 3; i++)
+            shot.pos[i] = ReadAt<float>(local, kUnitPos + i * 4);
+        shot.yaw = YawOf(local);
+        shot.timeMs = NowMs();
+        s_es->SendShot(shot, s_out);
+        s_shotsSent++;
+    }
+
+    void UpdateStatus()
+    {
+        if (s_es == nullptr)
+        {
+            s_status[0] = '\0';
+            return;
+        }
+        int n = 0;
+        if (s_localRoom != enemy::kNoRoom)
+            ForEachEnemy(s_localRoom, [&](uint8_t* unit, const EnemyNetId&, int) { n += ReadAt<int32_t>(unit, kUnitLife) > 0 ? 1 : 0; });
+        std::snprintf(s_status, sizeof(s_status), "AI:%s %d", ModeName(s_es->Mode()), n);
+    }
+
+    // --- Hooks ----------------------------------------------------------------------------------
+
+    // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
+    int __cdecl PuppetRoutine(uint8_t* unit, int r)
+    {
+        if (s_es == nullptr || unit == nullptr)
+            return 0;
+        int skip = 0;
+        biorand::Guarded([&]
+        {
+            EnemyNetId id;
+            if (!EnemyIdOf(unit, id) || !s_es->IsPuppet(id))
+                return;
+            EnemyState st;
+            switch (s_es->Sample(id, NowMs(), st))
+            {
+            case enemy::PuppetStatus::Unknown:
+                // No state from the owner yet: hold. The init routine runs (it only picks the
+                // posture from the synced pose and leaves routine 0).
+                if (r != 0)
+                {
+                    float zero[4] = {};
+                    std::memcpy(unit + kEnemyVelocity, zero, sizeof(zero));
+                    s_holdFrames++;
+                    skip = 1;
+                }
+                break;
+            case enemy::PuppetStatus::Drive:
+                WriteState(unit, st, false);
+                s_puppetFrames++;
+                skip = 1;
+                break;
+            case enemy::PuppetStatus::Dying:
+                // Copy the death state once, then the unit's own death routines play it out.
+                if (s_dyingCopied.insert(id.Key()).second)
+                {
+                    WriteState(unit, st, false);
+                    WriteAt<uint32_t>(unit, kEnemyStep, 0);
+                    s_dyingCopies++;
+                    biorand::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d)", id.slot, st.routine, st.sub, st.hp);
+                }
+                break;
+            }
+        });
+        return skip;
+    }
+
+    uint32_t __fastcall Hook_EnemyDamage(uint8_t* unit, void* /*edx*/, uint8_t* attacker, float* hitPos, uint8_t* info)
+    {
+        if (s_es == nullptr || s_fromNetwork || info == nullptr || ReadAt<uint8_t>(info, 0x14) != 0)
+            return CallEnemyDamage(unit, attacker, hitPos, info);
+        enemy::HitRoute route = enemy::HitRoute::ApplyLocal;
+        biorand::Guarded([&]
+        {
+            EnemyNetId id;
+            if (!EnemyIdOf(unit, id))
+                return;
+            enemy::Actor a = Classify(attacker);
+            route = s_es->RouteEnemyHit(id, a);
+            if (route != enemy::HitRoute::SendToOwner)
+            {
+                if (route == enemy::HitRoute::Drop)
+                    s_hitsDropped++;
+                return;
+            }
+            combat::EnemyHit h;
+            h.attacker = LocalChar();
+            h.source = attacker == LocalUnit() ? combat::HitSource::Shot : combat::HitSource::Projectile;
+            h.target = id;
+            h.level = ReadAt<int32_t>(info, 0x00);
+            h.weapon = ReadAt<uint32_t>(info, 0x04);
+            h.extra1 = ReadAt<uint32_t>(info, 0x08);
+            h.extra2 = ReadAt<uint32_t>(info, 0x0C);
+            for (int i = 0; i < 3; i++)
+            {
+                h.hitPos[i] = hitPos != nullptr ? hitPos[i] - ReadAt<float>(unit, kUnitPos + i * 4) : 0.0f;
+                h.attackerPos[i] = attacker != nullptr ? ReadAt<float>(attacker, kUnitPos + i * 4) : 0.0f;
+            }
+            h.attackerYaw = attacker != nullptr ? YawOf(attacker) : 0.0f;
+            s_es->SendEnemyHit(h, s_out);
+            Flush();
+            s_hitsToOwner++;
+            biorand::Log("coop: enemy: our hit on slot %u (weapon %u level %d) sent to the room owner", id.slot, h.weapon, h.level);
+        });
+        if (route == enemy::HitRoute::ApplyLocal)
+            return CallEnemyDamage(unit, attacker, hitPos, info);
+        return 0;
+    }
+
+    // Ammo and reloads of the puppet's bag are the other PC's (BagState brings them).
+    uint8_t* PuppetBag()
+    {
+        auto puppet = PuppetUnit();
+        auto items = Global<uint8_t>(kItemManager);
+        if (puppet == nullptr || items == nullptr)
+            return nullptr;
+        auto vt = ReadAt<uintptr_t>(puppet, 0);
+        int c = vt == kBillyVtMain || vt == kBillyVtDemo ? 1 : 0;
+        return items + 0x20 + c * 0x40;
+    }
+
+    uint32_t __fastcall Hook_BagUseAmmo(uint8_t* bag, void* /*edx*/, void* unit, uint32_t n)
+    {
+        if (s_es != nullptr && bag != nullptr && bag == PuppetBag())
+        {
+            s_ammoBlocked++;
+            int32_t eq = ReadAt<int32_t>(bag, 0x3C);
+            return eq >= 0 && eq < 6 ? ReadAt<uint16_t>(bag, 0x08 + eq * 8) : 0xFFFF;
+        }
+        return reinterpret_cast<BagUseAmmoFn>(kBagUseAmmo)(bag, unit, n);
+    }
+
+    uint32_t __fastcall Hook_BagReload(uint8_t* bag, void* /*edx*/)
+    {
+        if (s_es != nullptr && bag != nullptr && bag == PuppetBag())
+        {
+            s_ammoBlocked++;
+            return 1;
+        }
+        return reinterpret_cast<BagReloadFn>(kBagReload)(bag);
+    }
+
+    // Executable memory for the routine thunk trampolines.
+    uint8_t* s_arena;
+    size_t s_arenaUsed;
+
+    // Patches every `call target` (E8 rel32) in the game's code to `hook`. Returns the count.
+    int PatchAllCalls(uintptr_t target, void* hook)
+    {
+        int n = 0;
+        for (uintptr_t p = 0x401000; p + 5 < 0xC50000; p++)
+        {
+            auto b = reinterpret_cast<const uint8_t*>(p);
+            if (b[0] != 0xE8)
+                continue;
+            int32_t rel;
+            std::memcpy(&rel, b + 1, 4);
+            if (p + 5 + rel != target)
+                continue;
+            uint8_t code[5] = {0xE8};
+            int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hook) - (p + 5));
+            std::memcpy(code + 1, &newRel, 4);
+            if (biorand::WriteMemory(reinterpret_cast<void*>(p), code, 5))
+                n++;
+            p += 4;
+        }
+        return n;
+    }
+}
+
+namespace biorand::coop
+{
+    void InstallEnemyHooks()
+    {
+        if (!Opt().enemies || !Opt().sync)
+            return;
+        s_arena = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (s_arena == nullptr)
+            return;
+        int thunks = 0;
+        for (int r = 0; r < 5; r++)
+        {
+            uintptr_t site = kRoutineThunks[r];
+            uint32_t disp = 0x104 + r * 4;
+            uint8_t expect[8] = {0x8B, 0x01, 0xFF, 0xA0};
+            std::memcpy(expect + 4, &disp, 4);
+            if (std::memcmp(reinterpret_cast<const void*>(site), expect, 8) != 0)
+            {
+                Log("coop: enemy: unexpected code at routine thunk 0x%08X; not patched", static_cast<unsigned>(site));
+                continue;
+            }
+            // push ecx; push r; push ecx; call PuppetRoutine; add esp,8; pop ecx; test eax,eax;
+            // jnz skip; mov eax,[ecx]; jmp [eax+disp]; skip: ret
+            Emitter e(s_arena + s_arenaUsed, 4096 - s_arenaUsed, reinterpret_cast<uintptr_t>(s_arena + s_arenaUsed));
+            e.Push(biorand::x86::Ecx);
+            e.PushImm(static_cast<uint32_t>(r));
+            e.Push(biorand::x86::Ecx);
+            e.Call(reinterpret_cast<uintptr_t>(&PuppetRoutine));
+            e.AddEsp(8);
+            e.Pop(biorand::x86::Ecx);
+            e.Test(biorand::x86::Eax);
+            size_t skip = e.JccForward(biorand::x86::Jnz);
+            e.Bytes(expect, 8);
+            e.Bind(skip);
+            e.Ret();
+            if (e.Overflowed())
+                continue;
+            uintptr_t tramp = e.Start();
+            s_arenaUsed += (e.Size() + 15) & ~static_cast<size_t>(15);
+            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(tramp), e.Size());
+            uint8_t jump[8];
+            biorand::x86::BranchAt(jump, 8, site, tramp, false);
+            thunks += WriteMemory(reinterpret_cast<void*>(site), jump, 8) ? 1 : 0;
+        }
+        int slots = 0, total = 0;
+        for (const auto& d : EnemyDamageSlots())
+        {
+            total++;
+            auto slot = reinterpret_cast<uintptr_t*>(d.vtable + kVtDamage);
+            if (*slot != d.damage)
+            {
+                Log("coop: enemy: vtable 0x%08X +0x8C is 0x%08X, not 0x%08X; not hooked", static_cast<unsigned>(d.vtable),
+                    static_cast<unsigned>(*slot), static_cast<unsigned>(d.damage));
+                continue;
+            }
+            s_damageOrig[d.vtable] = reinterpret_cast<EnemyDamageFn>(d.damage);
+            void* hook = reinterpret_cast<void*>(&Hook_EnemyDamage);
+            slots += WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
+        }
+        int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
+        int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
+        Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d", thunks, slots,
+            total, ammo, reload);
+    }
+
+    bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
+    {
+        if (!enemy::IsEnemyMessage(type))
+            return false;
+        if (Opt().enemies)
+            s_inbox.push_back(Inbound{type, payload});
+        return true;
+    }
+
+    void EnemyReset(const char* why)
+    {
+        if (s_es != nullptr && net::GetState() != net::State::Connected)
+        {
+            // Every puppet of the local room is ours again.
+            s_es->OnDisconnect(NowMs(), s_apply);
+            ApplyAll();
+        }
+        Reset(why);
+    }
+
+    // Playable frames, while the shared state is synced (after SyncOnPlayable's own step).
+    void EnemyOnPlayable(uint16_t localRoom)
+    {
+        if (!Opt().enemies)
+            return;
+        Guarded([&]
+        {
+            if (s_es == nullptr)
+                Create();
+            uint32_t now = NowMs();
+            if (localRoom != s_localRoom)
+            {
+                s_localRoom = localRoom;
+                s_dyingCopied.clear();
+                s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
+            }
+            int peer = RemotePlayerRoom();
+            uint16_t peerRoom = peer >= 0 && peer < sync::kRoomCount ? static_cast<uint16_t>(peer) : enemy::kNoRoom;
+            if (peerRoom != s_peerRoom)
+            {
+                s_peerRoom = peerRoom;
+                s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
+            }
+            while (!s_inbox.empty())
+            {
+                auto m = std::move(s_inbox.front());
+                s_inbox.pop_front();
+                if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
+                    Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+            }
+            s_es->Update(now, s_out, s_apply);
+            ApplyAll();
+            PollShots();
+            Flush();
+            UpdateStatus();
+            if (now - s_lastLogMs >= 5000 && Opt().netLog)
+            {
+                s_lastLogMs = now;
+                const auto& st = s_es->Stats();
+                Log("coop: enemy: AI %s | batches sent %u received %u stale %u | puppet frames %u hold %u dying %u | "
+                    "hits to owner %u applied %u dropped %u | player hits sent %u applied %u | shots sent %u played %u ammo blocked %u | "
+                    "takeovers %u (timeouts %u) hand-offs %u",
+                    ModeName(s_es->Mode()), st.batchesSent, st.statesReceived, st.statesStale, s_puppetFrames, s_holdFrames,
+                    s_dyingCopies, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
+                    s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent);
+            }
+        });
+    }
+
+    // Player damage (+0x88) before the puppet rules: -1 = let the game (or the next rule) decide,
+    // otherwise the value to return. An owned enemy's hit on the puppet goes to its PC; a hit on our
+    // player by an enemy the other PC runs is dropped (it comes as PlayerHit).
+    int EnemyPlayerDamage(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index)
+    {
+        if (s_es == nullptr || s_fromNetwork)
+            return -1;
+        int result = -1;
+        Guarded([&]
+        {
+            EnemyNetId id;
+            int type = 0;
+            if (!EnemyIdOf(static_cast<const uint8_t*>(attacker), id, &type))
+                return;
+            auto u = static_cast<uint8_t*>(unit);
+            enemy::Actor target = u == LocalUnit() ? enemy::Actor::LocalPlayer
+                                  : (PuppetUnit() != nullptr && u == PuppetUnit()) ? enemy::Actor::Puppet
+                                                                                   : enemy::Actor::Other;
+            auto route = s_es->RoutePlayerHit(id, target);
+            if (route == enemy::HitRoute::ApplyLocal)
+                return;
+            result = 0;
+            if (route != enemy::HitRoute::SendToTarget)
+                return;
+            combat::PlayerHit h;
+            h.target = PeerChar();
+            h.enemyType = static_cast<uint8_t>(type);
+            h.enemy = id;
+            for (int i = 0; i < 4; i++)
+                h.hitPos[i] = hitPos != nullptr ? hitPos[i] : 0.0f;
+            h.group = group;
+            h.index = index;
+            auto a = static_cast<const uint8_t*>(attacker);
+            for (int i = 0; i < 3; i++)
+                h.enemyPos[i] = ReadAt<float>(a, kUnitPos + i * 4);
+            h.enemyYaw = YawOf(a);
+            s_es->SendPlayerHit(h, s_out);
+            Flush();
+            s_playerHitsSent++;
+            Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u): sent to its PC", id.slot, type, group, index);
+        });
+        return result;
+    }
+
+    // Owner: our enemy changed the puppet's grab phase (+0x69CC) or took life from it.
+    void EnemyPuppetGrab(void* enemyUnit, uint32_t phase, int damage)
+    {
+        if (s_es == nullptr)
+            return;
+        Guarded([&]
+        {
+            EnemyNetId id;
+            int type = 0;
+            if (!EnemyIdOf(static_cast<const uint8_t*>(enemyUnit), id, &type) || !s_es->RunsAi(id.room))
+                return;
+            combat::GrabEvent g;
+            g.target = PeerChar();
+            g.enemyType = static_cast<uint8_t>(type);
+            g.enemy = id;
+            g.phase = phase;
+            g.damage = static_cast<int16_t>(damage);
+            s_es->SendGrab(g, s_out);
+            Flush();
+            Log("coop: enemy: slot %u grab phase %u damage %d on the remote player: sent", id.slot, phase, damage);
+        });
+    }
+
+    const char* EnemyStatus() { return s_status; }
+}
