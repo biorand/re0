@@ -57,7 +57,7 @@ public static class DoorRules
 {
     public static string GetDoorKey(string room, int doorId) => $"{room}#{doorId}";
 
-    public static DoorPool GetPool(Map map, DoorTable table)
+    public static DoorPool GetPool(Map map, DoorTable table, DoorMode mode = DoorMode.Coop)
     {
         var endRoom = map.EndRoom?.Key ?? throw new MapException($"No room is tagged '{MapTags.End}'.");
         var slots = new Dictionary<string, DoorSlot>(StringComparer.Ordinal);
@@ -82,6 +82,8 @@ public static class DoorRules
                 disabled[room.Key] = "The game room is split into several map rooms.";
             else if (room.Character != null || room.Split != null)
                 disabled[room.Key] = "Only one character can be in this room.";
+            else if (mode == DoorMode.Solo && NeedsAnotherCharacter(room) is string requirement)
+                disabled[room.Key] = $"Solo: the room needs {requirement}.";
         }
 
         // A room with a door that is not randomized into a left-out room is left out too: it would
@@ -120,6 +122,16 @@ public static class DoorRules
             slots.Where(x => inPool.Contains(x.Value.Room.Key)).ToImmutableDictionary(StringComparer.Ordinal),
             disabled.ToImmutableSortedDictionary(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// The first <c>character(x)</c> requirement of a room (doors, items, flags) for a character other than
+    /// <see cref="DoorRandomizerOptions.SoloCharacter"/>, or null (biorand/re0#164).
+    /// </summary>
+    internal static string? NeedsAnotherCharacter(MapRoom room) => room.AllEdges
+        .SelectMany(x => x.Requires)
+        .FirstOrDefault(x => MapRequirement.TryParse(x, out var r)
+            && r.Kind == MapRequirementKind.Character
+            && r.Value != DoorRandomizerOptions.SoloCharacter);
 
     /// <summary>
     /// Whether a door of the map is randomizable, by its key; doors without an id never are.

@@ -54,7 +54,8 @@ public sealed record DoorChange(
 /// <summary>
 /// Where a seed starts: the loader warps a new game to this room and entry.
 /// </summary>
-public sealed record DoorStart(string Room, int Entry)
+/// <param name="Solo">Rebecca alone: the loader does not bring Billy into the party (biorand/re0#164).</param>
+public sealed record DoorStart(string Room, int Entry, bool Solo = false)
 {
     public override string ToString() => $"{Room}:{Entry}";
 }
@@ -138,11 +139,11 @@ public sealed class DoorRandomizer
         _table = table ?? s_embeddedTable.Value;
     }
 
-    public DoorPool GetPool(Map map) => DoorRules.GetPool(map, _table);
+    public DoorPool GetPool(Map map, DoorMode mode = DoorMode.Coop) => DoorRules.GetPool(map, _table, mode);
 
     public DoorRandomizerResult Randomize(Map map, DoorRandomizerOptions options, Rng rng)
     {
-        var pool = GetPool(map);
+        var pool = GetPool(map, options.Mode);
         string? lastError = null;
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
@@ -486,9 +487,18 @@ public sealed class DoorRandomizer
                 character.Join = segment.StartRoom;
             result.Splits.Clear();
 
+            // Solo: Rebecca alone (biorand/re0#164). Billy is not in the seed, so keys are routed without him and
+            // his starting weapon does not count as placed. The pool has no room that needs him.
+            var solo = options.Mode == DoorMode.Solo;
+            if (solo)
+            {
+                foreach (var name in result.Characters.Keys.Where(x => x != DoorRandomizerOptions.SoloCharacter).ToArray())
+                    result.Characters.Remove(name);
+            }
+
             return new DoorRandomizerResult(
                 result,
-                new DoorStart(segment.StartRoom!, 0),
+                new DoorStart(segment.StartRoom!, 0, solo),
                 [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
                 [.. usedRooms.Order(StringComparer.Ordinal)],
                 [.. _connections.Select(x => (x.Item1.Slot.Key, x.Item2.Slot.Key))]);

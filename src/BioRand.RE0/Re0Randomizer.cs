@@ -162,10 +162,12 @@ public sealed class Re0Randomizer
 
     /// <summary>
     /// <c>start=&lt;room&gt;:&lt;entry&gt;</c>: on a new game the loader brings Billy into the party and
-    /// warps to this room.
+    /// warps to this room. Solo (biorand/re0#164) adds <c>partner=0</c>: the loader warps straight to the room,
+    /// and Rebecca plays alone.
     /// </summary>
     internal static byte[] CreateStartFile(DoorStart start) =>
-        Encoding.ASCII.GetBytes($"# BioRand: where a new game starts (door randomizer)\nstart={start.Room}:{start.Entry}\n");
+        Encoding.ASCII.GetBytes($"# BioRand: where a new game starts (door randomizer)\nstart={start.Room}:{start.Entry}\n" +
+            (start.Solo ? "partner=0\n" : ""));
 
     public static string GetModFileName(int seed) => $"biorand-re0-{seed}.zip";
 

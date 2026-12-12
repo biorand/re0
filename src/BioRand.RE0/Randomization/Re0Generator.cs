@@ -157,6 +157,8 @@ public static class Re0Generator
         {
             logger.LogHeader("Doors");
             logger.LogLine($"Start: {GetRoomLabel(vanillaMap, doors.Start.Room)}, entry {doors.Start.Entry}");
+            if (doors.Start.Solo)
+                logger.LogLine("Mode: Solo (Rebecca alone)");
             logger.LogLine($"Rooms: {string.Join(", ", doors.Rooms)}");
             foreach (var room in doors.Changes.GroupBy(x => x.Room))
             {
