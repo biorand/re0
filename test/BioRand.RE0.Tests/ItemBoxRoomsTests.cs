@@ -258,27 +258,19 @@ public class ItemBoxRoomsTests
     }
 
     [GameDataFact]
-    public void Mod_Box_WithoutRe1hd_IsAUserError()
-    {
-        var ex = Assert.Throws<RandomizerUserException>(() => new Re0Randomizer().Randomize(
-            new RandomizerInput { Seed = 132, Configuration = RandomizerConfiguration.FromJson($$"""{"{{ItemBoxOptions.ModeKey}}": "Box"}""") },
-            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, Re1hdGamePath = null }));
-        Assert.Contains(Re0RandomizerOptions.Re1hdGameDirVariable, ex.Message);
-    }
-
-    [Re1hdFact]
     public void Mod_Box_HasModelObstaclesAndZones()
     {
+        // No RE1HD needed: its files are embedded (biorand/re0#158).
         var files = SeedZip.ReadMod(new Re0Randomizer().Randomize(
             new RandomizerInput { Seed = 132, Configuration = RandomizerConfiguration.FromJson($$"""{"{{ItemBoxOptions.ModeKey}}": "Box"}""") },
-            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, Re1hdGamePath = Re1hdGameData.RequiredDirectory }).Assets[0].Data);
+            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory }).Assets[0].Data);
 
         var ini = Encoding.ASCII.GetString(files[ItemBoxOptions.SeedIniFileName]);
         Assert.Contains("item_box=box\n", ini);
         // The game's obstacle collision keeps the characters out of the box: no keep-out lines for the loader.
         Assert.DoesNotContain(ini.Split('\n'), x => x.StartsWith("box=", StringComparison.Ordinal));
 
-        Assert.Contains(ModBuilder.GetModPath(ItemBoxModel.ArcPath), files.Keys);
+        Assert.Equal(ItemBoxData.GetBoxArc(), files[ModBuilder.GetModPath(ItemBoxModel.ArcPath)]);
         Assert.Contains(ModBuilder.GetModPath(LocTbl.ArcPath), files.Keys);
         foreach (var placement in ItemBoxRooms.Placements)
         {

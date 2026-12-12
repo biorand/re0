@@ -15,6 +15,8 @@
 // descawed's re0box, so a save works with either mod. Bytes after the IBOX block are kept as they
 // are, for a later chunk of our own.
 
+#include "x86emit.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -568,5 +570,19 @@ namespace biorand::itembox
     inline bool IsVanillaSaveWrite(const char* name, const void* data, int64_t size)
     {
         return data != nullptr && size == static_cast<int64_t>(kVanillaSaveSize) && IsSaveFile(name);
+    }
+
+    // The Box mode fallback without the item box hooks (itembox.cpp, InstallBoxSavePointFallback): the
+    // typewriter's Yes path at 0x57AE02 starts `push ebx; mov bl, [esp+0xF]` (the save point the script
+    // gave), and a jmp there runs this thunk. It replays the two instructions, clears the box flag 0x80
+    // in bl (`and bl, 0x7F`) and jumps back to `back` (0x57AE07), so the game saves the room's own
+    // typewriter id.
+    inline constexpr uint8_t kYesSavePointCode[5] = {0x53, 0x8A, 0x5C, 0x24, 0x0F};
+    inline void EmitBoxSavePointMask(biorand::x86::Emitter& e, uintptr_t back)
+    {
+        e.Bytes(kYesSavePointCode, sizeof(kYesSavePointCode));
+        const uint8_t mask[] = {0x80, 0xE3, 0x7F}; // and bl, 0x7F
+        e.Bytes(mask, sizeof(mask));
+        e.Jmp(back);
     }
 }

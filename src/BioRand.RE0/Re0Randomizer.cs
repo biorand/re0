@@ -27,15 +27,8 @@ public sealed class Re0Randomizer
 
     public Map Map => _map ??= Map.LoadEmbedded();
 
-    /// <summary>
-    /// Whether the configuration offers the <see cref="ItemBoxMode.Box"/> item box. Its seeds carry a
-    /// model and textures built from Resident Evil HD Remaster's files, so only a generator run by the
-    /// player, on their own copy of that game, offers it: the cloud agent sets this to false.
-    /// </summary>
-    public bool OfferBox { get; init; } = true;
-
     public RandomizerConfigurationDefinition ConfigurationDefinition =>
-        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map, OfferBox);
+        _configurationDefinition ??= Re0ConfigurationDefinition.Create(Map);
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
@@ -69,7 +62,7 @@ public sealed class Re0Randomizer
         mod.DoorChanges.AddRange(generation.Doors);
         if (generation.DoorResult is { } doors)
             mod.AddFile(StartFileName, CreateStartFile(doors.Start));
-        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath, options.Re1hdGamePath);
+        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -113,23 +106,19 @@ public sealed class Re0Randomizer
     /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader. With
     /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
     /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
-    /// typewriter room (<see cref="ItemBoxRooms"/>). Nothing with the item box set to None.
+    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, unless <see cref="ItemBoxOptions.List"/> is off
+    /// (biorand/re0#161), RE1HD's box list over the inventory's box window (<see cref="ItemBoxList"/>,
+    /// biorand/re0#133). The RE1HD files are embedded
+    /// (<see cref="ItemBoxData"/>, biorand/re0#158). Nothing with the item box set to None.
     /// </summary>
-    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath, string? re1hdGamePath = null)
+    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
     {
         if (!itemBox.Enabled)
             return;
         var seedIni = itemBox.ToSeedIni();
         if (itemBox.Mode == ItemBoxMode.Box)
         {
-            if (string.IsNullOrEmpty(re1hdGamePath))
-            {
-                throw new RandomizerUserException(
-                    "The Box item box isn't available here: it needs Resident Evil HD Remaster's files for the box model, " +
-                    $"which this generator doesn't have (set {Re0RandomizerOptions.Re1hdGameDirVariable} to its install folder). " +
-                    "Choose the Typewriter or None item box instead.");
-            }
-            mod.AddFile(ModBuilder.GetModPath(ItemBoxModel.ArcPath), ItemBoxModel.BuildArc(gamePath, re1hdGamePath));
+            mod.AddFile(ItemBoxData.BoxArcPath, ItemBoxData.GetBoxArc());
             mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
         }
         else
@@ -137,15 +126,31 @@ public sealed class Re0Randomizer
             foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
                 mod.AddFile(ModBuilder.GetModPath(path), data);
         }
+        if (itemBox.List)
+        {
+            foreach (var (path, data) in ItemBoxData.GetListFiles())
+                mod.AddFile(path, data);
+        }
         mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(seedIni));
     }
 
     /// <summary>
     /// <c>start=&lt;room&gt;:&lt;entry&gt;</c>: on a new game the loader brings Billy into the party and
-    /// warps to this room.
+    /// warps to this room. Solo (biorand/re0#164) adds <c>partner=0</c> (the loader warps straight to the room,
+    /// and Rebecca plays alone) and <c>partner_join=&lt;room&gt;:&lt;entry&gt;</c> (Billy joins there, the end piece's
+    /// entrance, and the player is put back at that entry).
     /// </summary>
-    internal static byte[] CreateStartFile(DoorStart start) =>
-        Encoding.ASCII.GetBytes($"# BioRand: where a new game starts (door randomizer)\nstart={start.Room}:{start.Entry}\n");
+    internal static byte[] CreateStartFile(DoorStart start)
+    {
+        var text = $"# BioRand: where a new game starts (door randomizer)\nstart={start.Room}:{start.Entry}\n";
+        if (start.Solo)
+        {
+            text += "partner=0\n";
+            if (start.PartnerJoin is var (room, entry))
+                text += $"partner_join={room}:{entry}\n";
+        }
+        return Encoding.ASCII.GetBytes(text);
+    }
 
     public static string GetModFileName(int seed) => $"biorand-re0-{seed}.zip";
 

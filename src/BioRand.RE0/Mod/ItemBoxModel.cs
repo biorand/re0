@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using IntelOrca.Biohazard.Mt;
 using IntelOrca.Biohazard.Mt.Arc;
+using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
@@ -42,6 +43,12 @@ public static class ItemBoxModel
     /// covers a typewriter table in RE0's train; at half size it fits beside one.
     /// </summary>
     public const float DefaultScale = 0.5f;
+
+    /// <summary>The box's length (model X, -70..70) at full size.</summary>
+    public const float FullLength = 140;
+
+    /// <summary>How far the box reaches from its origin along model Z at full size (-50..41): 50.</summary>
+    public const float FullDepthExtent = 50;
 
     public const string Re1hdRoomArc = @"room\st01\r100.arc";
     public const string Re1hdModel = @"model\ido\ido012\ido012";
@@ -93,6 +100,11 @@ public static class ItemBoxModel
         {
             throw new InvalidDataException("Not a version 0x43 motion list with two motions.");
         }
+        foreach (var offset in new[] { ReadUInt(lmt, 0x08), ReadUInt(lmt, 0x0C) })
+        {
+            if (offset < 0x10 || offset > lmt.Length - 0x40)
+                throw new InvalidDataException("The motion list's motions are out of range.");
+        }
         var result = (byte[])lmt.Clone();
         lmt.AsSpan(0x08, 4).CopyTo(result.AsSpan(0x0C));
         lmt.AsSpan(0x0C, 4).CopyTo(result.AsSpan(0x08));
@@ -103,7 +115,7 @@ public static class ItemBoxModel
     /// Builds the box archive from RE1HD's room archive with the box (<see cref="Re1hdRoomArc"/>) and
     /// RE0's crate archive (<see cref="Re0TemplateArc"/>).
     /// </summary>
-    public static byte[] BuildArc(ArcFile re1hdRoom, ArcFile re0Template, float scale = DefaultScale)
+    public static byte[] BuildArc(ArcFile re0Template, ArcFile re1hdRoom, float scale = DefaultScale)
     {
         var model = GetData(re1hdRoom, Re1hdModel, ModelType);
         if (scale != 1)
@@ -113,11 +125,18 @@ public static class ItemBoxModel
         var material = BuildMaterial(template, re1Material, Re1hdModel);
 
         var builder = new ArcFile.Builder();
+        var boxTextures = 0;
         foreach (var texture in GetTexturePaths(material))
         {
             if (texture.StartsWith(Re1hdModel, StringComparison.Ordinal))
+            {
                 builder.Add(texture, TextureType, GetData(re1hdRoom, texture, TextureType));
+                boxTextures++;
+            }
         }
+        // Without them the box would have the crate's textures.
+        if (boxTextures == 0)
+            throw new InvalidDataException($"The crate's material has no <model>_00_ textures to replace with {Re1hdModel}'s.");
         builder.Add(ModelPath, MaterialType, material);
         builder.Add(ModelPath, ModelType, model);
         builder.Add(MotionPath, MotionType, BuildMotion(GetData(re1hdRoom, Re1hdMotion, MotionType)));
@@ -132,7 +151,18 @@ public static class ItemBoxModel
             throw new RandomizerUserException($"The item box model needs Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')}, which is missing.");
         if (!File.Exists(re0))
             throw new RandomizerUserException($"The item box model needs the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}, which is missing.");
-        return BuildArc(new ArcFile(File.ReadAllBytes(re1)), new ArcFile(File.ReadAllBytes(re0)), scale);
+        try
+        {
+            return BuildArc(new ArcFile(File.ReadAllBytes(re0)), new ArcFile(File.ReadAllBytes(re1)), scale);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            // An incomplete or different archive (another version of either game), or one that can't be read.
+            // The builders check their offsets and throw InvalidDataException; anything else from them is a bug.
+            throw new RandomizerUserException(
+                $"The item box model could not be built from Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')} " +
+                $"and the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -162,9 +192,14 @@ public static class ItemBoxModel
         var groupOffset = ReadInt(d, 0x28);
         var meshOffset = ReadInt(d, 0x30);
         var vertexOffset = ReadInt(d, 0x34);
-        var meshEnd = meshOffset + meshCount * 48;
-        if ((vertexOffset - meshEnd) != meshCount * 144)
+        var meshEnd = (long)meshOffset + meshCount * 48;
+        // The blocks rewritten below: the bones (info, local and decode matrices), the group and the
+        // mesh records between the meshes and the vertices.
+        if (meshOffset < 0 || vertexOffset - meshEnd != meshCount * 144 || !InRange(d, vertexOffset, 0) ||
+            !InRange(d, boneOffset, boneCount * (24L + 64 + 64)) || !InRange(d, groupOffset, 32))
+        {
             throw new InvalidDataException("Unexpected model layout.");
+        }
 
         void Scale(int offset, int count)
         {
@@ -189,7 +224,7 @@ public static class ItemBoxModel
         Scale(groupOffset + 16, 4);
         for (var m = 0; m < meshCount; m++)
         {
-            var r = meshEnd + m * 144;
+            var r = (int)meshEnd + m * 144;
             Scale(r + 16, 4);       // sphere
             Scale(r + 32, 3);       // min
             Scale(r + 48, 3);       // max
@@ -222,15 +257,25 @@ public static class ItemBoxModel
         var textureOffset = ReadInt(template, 0x14);
         var materialOffset = ReadInt(template, 0x18);
         var namesOffset = ReadInt(namesFrom, 0x18);
+        // The textures are rewritten in the copy of the template's header (up to its first material).
+        if (count <= 0 || !InRange(template, materialOffset, MaterialSize) || !InRange(namesFrom, namesOffset, (long)count * MaterialSize) ||
+            !InRange(template, textureOffset, (long)textureCount * TextureEntrySize) ||
+            textureOffset + (long)textureCount * TextureEntrySize > materialOffset)
+        {
+            throw new InvalidDataException("Unexpected material file layout.");
+        }
         var listOffset = ReadInt(template, materialOffset + 0x34);
         var listSize = ReadInt(template, materialOffset + 0x08);
-        if (count <= 0 || listOffset < materialOffset + MaterialSize || listOffset + listSize > template.Length)
+        if (listOffset < materialOffset + MaterialSize || !InRange(template, listOffset, listSize))
             throw new InvalidDataException("Unexpected material file layout.");
 
         var block = template[listOffset..(listOffset + listSize)];
         var blockStride = Align16(listSize);
-        var firstList = Align16(materialOffset + count * MaterialSize);
-        var result = new byte[firstList + count * blockStride];
+        var firstList = (materialOffset + (long)count * MaterialSize + 15) & ~15L;
+        var size = firstList + (long)count * blockStride;
+        if (size > MaxMaterialSize)
+            throw new InvalidDataException("Unexpected material file layout.");
+        var result = new byte[size];
         template[..materialOffset].CopyTo(result);
         BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(0x08), count);
 
@@ -241,8 +286,11 @@ public static class ItemBoxModel
             var path = ReadPath(field);
             if (modelName != null && path.StartsWith(modelName + "_", StringComparison.Ordinal))
             {
+                var renamed = Encoding.ASCII.GetBytes(textureBase + path[modelName.Length..]);
+                if (renamed.Length >= TexturePathSize)
+                    throw new InvalidDataException($"The texture path {path} is too long once renamed to {textureBase}.");
                 field.Clear();
-                Encoding.ASCII.GetBytes(textureBase + path[modelName.Length..]).CopyTo(field);
+                renamed.CopyTo(field);
             }
         }
 
@@ -251,8 +299,8 @@ public static class ItemBoxModel
             var record = result.AsSpan(materialOffset + m * MaterialSize, MaterialSize);
             template.Slice(materialOffset, MaterialSize).CopyTo(record);
             BinaryPrimitives.WriteUInt32LittleEndian(record[0x04..], ReadUInt(namesFrom, namesOffset + m * MaterialSize + 0x04));
-            BinaryPrimitives.WriteInt32LittleEndian(record[0x34..], firstList + m * blockStride);
-            block.CopyTo(result.AsSpan(firstList + m * blockStride));
+            BinaryPrimitives.WriteInt32LittleEndian(record[0x34..], (int)firstList + m * blockStride);
+            block.CopyTo(result.AsSpan((int)firstList + m * blockStride));
         }
         return result;
     }
@@ -263,6 +311,8 @@ public static class ItemBoxModel
         CheckMaterialFile(material, nameof(material));
         var count = ReadInt(material, 0x0C);
         var offset = ReadInt(material, 0x14);
+        if (!InRange(material, offset, (long)count * TextureEntrySize))
+            throw new InvalidDataException("The material file's textures are out of range.");
         var result = new List<string>(count);
         for (var t = 0; t < count; t++)
             result.Add(ReadPath(material.Slice(offset + t * TextureEntrySize + TexturePathOffset, TexturePathSize)));
@@ -275,6 +325,8 @@ public static class ItemBoxModel
         CheckMaterialFile(material, nameof(material));
         var count = ReadInt(material, 0x08);
         var offset = ReadInt(material, 0x18);
+        if (!InRange(material, offset, (long)count * MaterialSize))
+            throw new InvalidDataException("The material file's materials are out of range.");
         var result = new uint[count];
         for (var m = 0; m < count; m++)
             result[m] = ReadUInt(material, offset + m * MaterialSize + 0x04);
@@ -296,14 +348,6 @@ public static class ItemBoxModel
         return null;
     }
 
-    private static byte[] GetData(ArcFile arc, string path, uint type)
-    {
-        var index = arc.IndexOf(path, type);
-        if (index == -1)
-            throw new InvalidDataException($"The archive has no {path} (0x{type:X8}).");
-        return arc.GetFileData(index).ToArray();
-    }
-
     private static void CheckMaterialFile(ReadOnlySpan<byte> data, string name)
     {
         if (data.Length < 0x1C || ReadUInt(data, 0) != MrlMagic || ReadUInt(data, 4) != MrlVersion)
@@ -315,6 +359,13 @@ public static class ItemBoxModel
         var end = field.IndexOf((byte)0);
         return Encoding.ASCII.GetString(end == -1 ? field : field[..end]);
     }
+
+    /// <summary>Whether <paramref name="length"/> bytes at <paramref name="offset"/> are inside the data.</summary>
+    private static bool InRange(ReadOnlySpan<byte> data, int offset, long length) =>
+        offset >= 0 && length >= 0 && offset + length <= data.Length;
+
+    // Far more than a material file needs (the crate's is about 3 KB): with it, every offset in the result fits an int.
+    private const long MaxMaterialSize = 16 * 1024 * 1024;
 
     private static int Align16(int value) => (value + 15) & ~15;
     private static int ReadInt(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadInt32LittleEndian(data[offset..]);

@@ -92,6 +92,9 @@ public static class SpoilerJson
         if (generation.DoorResult is { } doorResult)
         {
             json["start"] = new JsonObject { ["room"] = doorResult.Start.Room, ["entry"] = doorResult.Start.Entry };
+            // Solo (biorand/re0#164): where Billy joins. Absent in Coop, so a Coop file is unchanged.
+            if (doorResult.Start.PartnerJoin is var (joinRoom, joinEntry))
+                json["partnerJoin"] = new JsonObject { ["room"] = joinRoom, ["entry"] = joinEntry };
             json["rooms"] = new JsonArray([.. doorResult.Rooms.Select(x => JsonValue.Create(x))]);
         }
         if (!generation.EnemyCount.IsEmpty)

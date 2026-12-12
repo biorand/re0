@@ -27,6 +27,7 @@ public sealed class ItemBoxOptions
 {
     public const string ModeKey = "itembox/mode";
     public const string AllowLeaveKey = "itembox/allow-leave";
+    public const string ListKey = "itembox/list";
 
     /// <summary>
     /// Loader settings of the seed, at the root of the mod. See the Item Box and Loader wiki pages.
@@ -42,6 +43,12 @@ public sealed class ItemBoxOptions
     /// </summary>
     public bool AllowLeave { get; init; }
 
+    /// <summary>
+    /// Whether the mod has the box list from Resident Evil HD Remaster (biorand/re0#133). Without it, the loader
+    /// opens the box in the game's own partner bag window (biorand/re0#161).
+    /// </summary>
+    public bool List { get; init; } = true;
+
     public bool Enabled => Mode != ItemBoxMode.None;
 
     public static ItemBoxOptions FromConfiguration(RandomizerConfiguration config)
@@ -54,6 +61,7 @@ public sealed class ItemBoxOptions
         {
             Mode = mode,
             AllowLeave = config.GetValueOrDefault(AllowLeaveKey, false),
+            List = config.GetValueOrDefault(ListKey, true),
         };
     }
 
