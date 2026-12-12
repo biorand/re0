@@ -398,6 +398,7 @@ namespace
     uint32_t s_appliedWeapon = 0xFFFFFFFF;
     bool s_parkedByUs;
     float s_parkPos[3];
+    uint8_t* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
     int32_t s_puppetHpWritten = -1;    // the HP DrivePuppet wrote last
     uint32_t s_puppetGrabPhase;        // the puppet's grab phase (+0x69CC) last frame
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
@@ -425,7 +426,11 @@ namespace
     // remote player plays (a spectating player's state is a copy of our own character).
     bool NetDriven()
     {
-        return NetPartner() && NetAlive() && !(s_remote.Latest().flags & game::kStateSpectating) && !biorand::coop::StorySpectating();
+        // After a mid-game spectate the partner is this player's own (parked) character until the
+        // next playable frame swaps control back: not a puppet yet (pl0f T4 asserted at
+        // cPlayerThink.cpp:1022 when it was driven).
+        return NetPartner() && NetAlive() && !(s_remote.Latest().flags & game::kStateSpectating) && !biorand::coop::StorySpectating() &&
+               s_spectateParked == nullptr;
     }
 
     void* SceneOf(const void* unit)
@@ -1060,7 +1065,6 @@ namespace
 
     bool s_swapLogged;
     uint32_t s_lastGameFlags = 0xFFFFFFFF;
-    uint8_t* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
 
     // A spectator's own character (the partner unit after the swap) is out of play: hidden and kept
     // below the floor, so neither the AI nor an enemy moves it. When the player plays again it is
