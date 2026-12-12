@@ -98,4 +98,7 @@ namespace biorand::coop
     // The skip's Esc is being pressed: a failing Acquire / Poll / read counts as a success (the
     // window may be in the background; the other player's vote still skips here).
     bool StoryInjectingInput();
+    // Test (bot CoopTest 1): the other player's trigger replays are dropped for `ms`, so this PC
+    // has no script copy at the next event and plays it directly.
+    void StoryTestDropReplays(uint32_t ms);
 }

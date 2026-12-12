@@ -962,6 +962,10 @@ namespace
             case DebugActionKind::SetSpeedMultiplier:
                 return true; // Applied under lock by caller when BotSpeedEnabled() is true.
 
+            case DebugActionKind::CoopTest:
+                biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
+                return true;
+
             default:
                 return false;
             }
@@ -1133,7 +1137,8 @@ namespace
     {
         auto kind = static_cast<DebugActionKind>(a.kind);
         return kind == DebugActionKind::LoadSlot || kind == DebugActionKind::SetFlag ||
-               kind == DebugActionKind::SetInvincible || kind == DebugActionKind::SetSpeedMultiplier;
+               kind == DebugActionKind::SetInvincible || kind == DebugActionKind::SetSpeedMultiplier ||
+               kind == DebugActionKind::CoopTest;
     }
 
     void DrainQueuedActions(bool inRoomPlayable)
