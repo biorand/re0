@@ -67,6 +67,8 @@ namespace
         uint64_t delayMs = 20;
         uint64_t jitterMs = 0;
         bool down = false; // drop everything (an outage)
+        bool muteOn = false; // drop everything `muted` sends (a one-way outage)
+        LinkAddress muted{};
         uint64_t sent = 0;
         uint64_t dropped = 0;
 
@@ -79,7 +81,7 @@ namespace
             int copies = 1 + (Chance(duplicate) ? 1 : 0);
             for (int i = 0; i < copies; i++)
             {
-                if (down || Chance(loss))
+                if (down || (muteOn && from == muted) || Chance(loss))
                 {
                     dropped++;
                     continue;
@@ -183,6 +185,7 @@ namespace
         Endpoint endpoint;
         std::vector<std::string> log;
 
+        // sessionSeed 0: the session generator returns the same id every time.
         Side(MemoryNetwork& net, LinkAddress self, LinkAddress peer, const EndpointConfig& config, uint32_t sessionSeed)
             : link(net, self, peer), endpoint(link, config, MakeLog(), MakeSessions(sessionSeed))
         {
@@ -205,6 +208,8 @@ namespace
         static Endpoint::SessionFn MakeSessions(uint32_t seed)
         {
             auto counter = std::make_shared<uint32_t>(seed);
+            if (seed == 0)
+                return [] { return 0x5E55u; };
             return [counter] { return (*counter)++ * 2654435761u + 7; };
         }
     };
@@ -440,6 +445,171 @@ namespace
         CHECK(guest.Logged("connecting to mem:"));
     }
 
+    std::vector<uint8_t> Tagged(uint8_t generation, uint32_t index, size_t size)
+    {
+        auto p = Pattern(size, generation * 1000u + index);
+        p[0] = generation;
+        std::memcpy(p.data() + 1, &index, sizeof(index));
+        return p;
+    }
+
+    // The guest reconnects while messages of the first connection are still on the wire (some
+    // delayed past the reconnect) or not yet taken by the host, over 20% loss: the host gets
+    // only the second connection's messages, all of them and in order.
+    void TestReconnectWithPacketsInFlight()
+    {
+        MemoryNetwork net(21);
+        net.loss = 0.2;
+        net.duplicate = 0.05;
+        net.jitterMs = 30;
+        Side host(net, kHostAddr, {}, MakeConfig(true, "Host"), 1);
+        Side guest(net, kGuestAddr, kHostAddr, MakeConfig(false, "Guest"), 2);
+        uint64_t now = 0;
+        host.endpoint.Start(now);
+        guest.endpoint.Start(now);
+        CHECK(RunUntil(now, 10000, {&host, &guest}, [&] {
+            return host.endpoint.GetState() == State::Connected && guest.endpoint.GetState() == State::Connected;
+        }));
+        uint32_t firstSession = guest.endpoint.Session();
+        uint32_t firstEpoch = host.endpoint.Epoch();
+        CHECK(firstEpoch != 0 && guest.endpoint.Epoch() == firstEpoch);
+
+        // Generation 1: the host doesn't take these yet. The second half is slow (3 s on the wire).
+        for (uint32_t i = 0; i < 60; i++)
+        {
+            if (i == 30)
+            {
+                RunUntil(now, 200, {&host, &guest}, [] { return false; });
+                net.delayMs = 3000;
+            }
+            auto p = Tagged(1, i, 40 + i * 30);
+            CHECK(guest.endpoint.Queue(0x150, true, p.data(), p.size()));
+            CHECK(guest.endpoint.Queue(0x151, false, p.data(), 64));
+            CHECK(host.endpoint.Queue(0x152, true, p.data(), p.size()));
+        }
+        RunUntil(now, 100, {&host, &guest}, [] { return false; });
+        uint64_t slowUntil = now + 3500;
+        net.delayMs = 20;
+
+        // The guest drops the connection (as on a protocol error) and connects again.
+        guest.endpoint.Reset("test", now);
+        CHECK(guest.endpoint.GetState() == State::Disconnected);
+        CHECK(RunUntil(now, 15000, {&host, &guest}, [&] {
+            return host.endpoint.GetState() == State::Connected && guest.endpoint.GetState() == State::Connected &&
+                   host.endpoint.ConnectionCount() == 2 && guest.endpoint.ConnectionCount() == 2;
+        }));
+        CHECK(guest.endpoint.Session() != firstSession);
+        CHECK(host.endpoint.Epoch() != firstEpoch && guest.endpoint.Epoch() == host.endpoint.Epoch());
+
+        // Generation 2.
+        for (uint32_t i = 0; i < 30; i++)
+        {
+            auto p = Tagged(2, i, 40 + i * 30);
+            CHECK(guest.endpoint.Queue(0x150, true, p.data(), p.size()));
+            CHECK(guest.endpoint.Queue(0x151, false, p.data(), 64));
+        }
+        std::vector<Message> got;
+        int reliable = 0;
+        RunUntil(now, 20000, {&host, &guest}, [&] {
+            Message m;
+            while (host.endpoint.Receive(m))
+            {
+                reliable += m.reliable ? 1 : 0;
+                got.push_back(std::move(m));
+            }
+            Message g;
+            while (guest.endpoint.Receive(g))
+                got.push_back(std::move(g)); // nothing: the host's generation 1 went to the old connection
+            return reliable >= 30 && now >= slowUntil;
+        });
+        CHECK(reliable == 30);
+        bool onlyNew = true, inOrder = true;
+        uint32_t next = 0;
+        for (const auto& m : got)
+        {
+            onlyNew = onlyNew && m.payload[0] == 2 && m.type != 0x152 && m.epoch == 2;
+            if (m.type == 0x150)
+            {
+                inOrder = inOrder && m.payload == Tagged(2, next, 40 + next * 30);
+                next++;
+            }
+        }
+        CHECK(onlyNew);
+        CHECK(inOrder);
+        CHECK(host.endpoint.InboxStatistics().droppedStale > 0); // generation 1, never taken
+    }
+
+    // A late copy of the guest's first Hello reaches the host after the guest has reconnected
+    // with a new session, while that connection is quiet: it must not replace it.
+    void TestStaleHelloIgnored()
+    {
+        MemoryNetwork net(22);
+        Side host(net, kHostAddr, {}, MakeConfig(true, "Host"), 1);
+        Side guest(net, kGuestAddr, kHostAddr, MakeConfig(false, "Guest"), 2);
+        uint64_t now = 0;
+        host.endpoint.Start(now);
+        guest.endpoint.Start(now);
+        CHECK(RunUntil(now, 3000, {&host, &guest}, [&] { return guest.endpoint.GetState() == State::Connected; }));
+        uint32_t first = guest.endpoint.Session();
+        guest.endpoint.Reset("test", now);
+        CHECK(RunUntil(now, 8000, {&host, &guest}, [&] {
+            return host.endpoint.ConnectionCount() == 2 && guest.endpoint.GetState() == State::Connected;
+        }));
+        uint32_t second = guest.endpoint.Session();
+        CHECK(second != first && host.endpoint.Session() == second);
+
+        // The guest's game is busy for 1.6 s (nothing sent), then the old Hello arrives.
+        RunUntil(now, 1600, {&host}, [] { return false; });
+        uint8_t buf[kMaxPacketSize];
+        Writer w(buf, sizeof(buf));
+        PacketHeader h;
+        h.kind = PacketKind::Hello;
+        h.session = first;
+        WriteHeader(w, h);
+        Hello hello = MakeConfig(false, "Guest").hello;
+        hello.role = Role::Guest;
+        WriteHello(w, hello);
+        net.Send(kGuestAddr, kHostAddr, buf, w.Size(), now);
+        RunUntil(now, 100, {&host}, [] { return false; });
+        CHECK(host.endpoint.GetState() == State::Connected);
+        CHECK(host.endpoint.ConnectionCount() == 2 && host.endpoint.Session() == second);
+        CHECK(!host.Logged("connected again"));
+
+        // The guest carries on with its connection.
+        uint8_t hi[2] = {7, 8};
+        CHECK(guest.endpoint.Queue(0x160, true, hi, sizeof(hi)));
+        Message m;
+        CHECK(RunUntil(now, 2000, {&host, &guest}, [&] { return host.endpoint.Receive(m); }));
+        CHECK(m.type == 0x160 && m.epoch == 2);
+        CHECK(guest.endpoint.GetState() == State::Connected && guest.endpoint.ConnectionCount() == 2);
+    }
+
+    // The host accepts the guest, but none of its replies arrive and that connection times out.
+    // The guest, still sending Hellos of that session, is told the session is used and retries
+    // with a new one.
+    void TestStaleSessionRetry()
+    {
+        MemoryNetwork net(23);
+        net.muted = kHostAddr;
+        net.muteOn = true;
+        Side host(net, kHostAddr, {}, MakeConfig(true, "Host"), 1);
+        // A session generator that always returns the same id: the guest must still change it.
+        Side guest(net, kGuestAddr, kHostAddr, MakeConfig(false, "Guest"), 0);
+        uint64_t now = 0;
+        host.endpoint.Start(now);
+        guest.endpoint.Start(now);
+        RunUntil(now, 2500, {&host, &guest}, [] { return false; });
+        CHECK(host.Logged("timed out"));
+        CHECK(guest.endpoint.GetState() == State::Connecting);
+        net.muteOn = false;
+        CHECK(RunUntil(now, 5000, {&host, &guest}, [&] {
+            return host.endpoint.GetState() == State::Connected && guest.endpoint.GetState() == State::Connected;
+        }));
+        CHECK(guest.Logged("already used session"));
+        CHECK(host.endpoint.ConnectionCount() == 2 && guest.endpoint.ConnectionCount() == 1);
+        CHECK(host.endpoint.Session() == guest.endpoint.Session());
+    }
+
     void TestQueueNeedsConnection()
     {
         MemoryNetwork net(9);
@@ -463,6 +633,9 @@ int main()
     TestRestartedGuestReplacesConnection();
     TestPeerNotKnownYet();
     TestQueueNeedsConnection();
+    TestReconnectWithPacketsInFlight();
+    TestStaleHelloIgnored();
+    TestStaleSessionRetry();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

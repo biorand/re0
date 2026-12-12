@@ -10,7 +10,15 @@
 // why), or when it already has a guest. After a timeout or disconnect the state shows it for two
 // seconds, then the host listens again and the guest tries to reconnect (a new connection:
 // ConnectionCount goes up, so the game knows to resync).
+//
+// A connection is (session, epoch): the guest picks the session for each attempt, the host picks
+// the epoch for each guest it accepts and sends it in the HelloReply. Every Data and Disconnect
+// carries both, so packets of an earlier connection still in flight after a reconnect are dropped,
+// and the received messages are tagged with the connection count and dropped by the Inbox once a
+// later connection has begun. The host ignores a Hello of a session it has already accepted (a
+// late copy of the guest's previous attempt), so it cannot replace the guest's current connection.
 
+#include "inbox.h"
 #include "link.h"
 #include "net_format.h"
 #include "reliable.h"
@@ -69,6 +77,8 @@ namespace biorand::coop::net
         // that connection has been silent this long (the guest's game restarted); an active one
         // means a second guest.
         static constexpr uint64_t kReplaceSilentMs = 1500;
+        // Host: sessions accepted before, whose late Hellos are ignored.
+        static constexpr size_t kPastSessions = 16;
 
         using LogFn = std::function<void(const char* line)>;
         // A random, non-zero session id for each connection attempt.
@@ -84,7 +94,7 @@ namespace biorand::coop::net
         void Start(uint64_t now)
         {
             m_conn.reset();
-            m_inbox.clear();
+            m_inbox.Clear();
             m_peerName.clear();
             m_rejectText.clear();
             m_havePeer = false;
@@ -113,7 +123,7 @@ namespace biorand::coop::net
             if (m_conn)
             {
                 for (int i = 0; i < 3; i++)
-                    SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), nullptr, nullptr);
+                    SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
                 m_link.OnDisconnected(m_peer);
                 Log("disconnected");
                 m_conn.reset();
@@ -130,13 +140,18 @@ namespace biorand::coop::net
             return reliable ? m_conn->QueueReliable(type, data, size) : m_conn->QueueUnreliable(type, data, size);
         }
 
-        bool Receive(Message& out)
+        // The next message of the current connection (Message::epoch == ConnectionCount()).
+        bool Receive(Message& out) { return m_inbox.Pop(m_connections, out); }
+
+        // Ends the current connection as if the peer had broken the protocol: tells the peer, then
+        // lingers, listens / reconnects like after a disconnect (the reconnect resyncs the game).
+        void Reset(const char* why, uint64_t now)
         {
-            if (m_inbox.empty())
-                return false;
-            out = std::move(m_inbox.front());
-            m_inbox.pop_front();
-            return true;
+            if (!m_conn)
+                return;
+            Log("dropping the connection: %s", why);
+            SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
+            Dropped(State::Disconnected, now);
         }
 
         State GetState() const { return m_state; }
@@ -144,6 +159,11 @@ namespace biorand::coop::net
         float RttMs() const { return m_conn ? m_conn->RttMs() : 0.0f; }
         uint32_t PacketsLost() const { return m_conn ? m_conn->Stats().packetsLost : 0; }
         uint32_t ConnectionCount() const { return m_connections; }
+        // The current connection's session (guest: also of the attempt in progress).
+        uint32_t Session() const { return m_conn ? m_conn->Session() : m_session; }
+        // The current connection's epoch (0 when not connected).
+        uint32_t Epoch() const { return m_conn ? m_conn->Epoch() : 0; }
+        const InboxStats& InboxStatistics() const { return m_inbox.Stats(); }
         const std::string& PeerName() const { return m_peerName; }
         const std::string& RejectText() const { return m_rejectText; }
         const LinkAddress& Peer() const { return m_peer; }
@@ -156,7 +176,7 @@ namespace biorand::coop::net
 
         State m_state = State::Off;
         std::unique_ptr<Connection> m_conn;
-        std::deque<Message> m_inbox;
+        Inbox m_inbox;
         std::string m_peerName;
         std::string m_rejectText;
         uint32_t m_connections = 0;
@@ -167,6 +187,9 @@ namespace biorand::coop::net
         uint64_t m_nextWaitingLog = 0;
         uint64_t m_lingerUntil = 0;
         uint32_t m_lastRejectedSession = 0; // host: log each refused attempt once
+        uint32_t m_lastEpoch = 0;           // host: the epoch of the latest accepted connection
+        uint32_t m_pastSessions[kPastSessions] = {}; // host: sessions accepted so far (ring)
+        size_t m_pastSessionNext = 0;
 
         void Log(const char* fmt, ...)
         {
@@ -191,7 +214,7 @@ namespace biorand::coop::net
             return t;
         }
 
-        void SendControl(const LinkAddress& to, PacketKind kind, uint32_t sessionId, const Hello* hello,
+        void SendControl(const LinkAddress& to, PacketKind kind, uint32_t sessionId, uint32_t epoch, const Hello* hello,
                          const HelloReply* reply)
         {
             uint8_t buf[kMaxPacketSize];
@@ -199,6 +222,7 @@ namespace biorand::coop::net
             PacketHeader h;
             h.kind = kind;
             h.session = sessionId;
+            h.epoch = epoch;
             WriteHeader(w, h);
             if (hello != nullptr)
                 WriteHello(w, *hello);
@@ -210,25 +234,49 @@ namespace biorand::coop::net
 
         void StartConnecting(uint64_t now)
         {
-            uint32_t s = m_newSession ? m_newSession() : 1;
+            // Never the previous attempt's session: the host ignores a session it has accepted.
+            uint32_t s = m_newSession ? m_newSession() : m_session + 1;
+            if (s == 0 || s == m_session)
+                s = m_session + 1;
             m_session = s != 0 ? s : 1;
             m_nextHello = now;
             m_nextWaitingLog = 0;
             m_state = State::Connecting;
         }
 
-        void OnConnected(uint32_t sessionId, const LinkAddress& from, const char* name, uint64_t now)
+        // Host: a new connection's epoch, never 0 and never the previous one.
+        uint32_t NewEpoch()
+        {
+            uint32_t e = m_newSession ? m_newSession() : m_lastEpoch + 1;
+            if (e == 0 || e == m_lastEpoch)
+                e = m_lastEpoch + 1;
+            if (e == 0)
+                e = 1;
+            m_lastEpoch = e;
+            return e;
+        }
+
+        bool AcceptedBefore(uint32_t sessionId) const
+        {
+            for (uint32_t s : m_pastSessions)
+                if (s == sessionId)
+                    return true;
+            return false;
+        }
+
+        void OnConnected(uint32_t sessionId, uint32_t epoch, const LinkAddress& from, const char* name, uint64_t now)
         {
             ConnectionConfig cc;
             cc.timeoutMs = m_config.timeoutMs;
+            cc.epoch = epoch;
             m_conn = std::make_unique<Connection>(sessionId, now, cc);
             m_peer = from;
             m_peerName = name;
             m_connections++;
             m_state = State::Connected;
             m_link.OnConnected(from);
-            Log("connected to %s at %s (session %08X, connection #%u)", name, Format(from).text, sessionId,
-                static_cast<unsigned>(m_connections));
+            Log("connected to %s at %s (session %08X, epoch %08X, connection #%u)", name, Format(from).text, sessionId,
+                epoch, static_cast<unsigned>(m_connections));
         }
 
         void Dropped(State why, uint64_t now)
@@ -247,18 +295,31 @@ namespace biorand::coop::net
                 HelloReply reply;
                 reply.reason = RejectReason::RoleConflict;
                 JoinText(reply.reasonText, sizeof(reply.reasonText), "both players are set to role=guest");
-                SendControl(from, PacketKind::HelloReply, h.session, nullptr, &reply);
+                SendControl(from, PacketKind::HelloReply, h.session, 0, nullptr, &reply);
                 return;
             }
             if (h.session == 0)
                 return;
-            // A repeated Hello of the current guest (our reply was lost): answer it again.
+            // A repeated Hello of the current guest (our reply was lost): answer it again, with
+            // the same epoch.
             if (m_conn && m_conn->Session() == h.session && from == m_peer)
             {
                 Hello same = m_config.hello;
                 same.role = Role::Guest;
                 HelloReply reply = EvaluateHello(m_config.hello, same, false);
-                SendControl(from, PacketKind::HelloReply, h.session, nullptr, &reply);
+                SendControl(from, PacketKind::HelloReply, h.session, m_conn->Epoch(), nullptr, &reply);
+                return;
+            }
+            // A Hello of a session we accepted before: a late copy of a previous attempt (the guest
+            // has moved on to another session and ignores the answer), or the guest never got our
+            // reply and that connection is over. Either way it must not start or replace a
+            // connection; the refusal makes a guest still on that session retry with a new one.
+            if (AcceptedBefore(h.session))
+            {
+                HelloReply stale;
+                stale.reason = RejectReason::StaleSession;
+                JoinText(stale.reasonText, sizeof(stale.reasonText), "this attempt's session was already used");
+                SendControl(from, PacketKind::HelloReply, h.session, 0, nullptr, &stale);
                 return;
             }
             Hello remote;
@@ -280,7 +341,8 @@ namespace biorand::coop::net
                 bool other = m_conn && (!from.SameHost(m_peer) || now - m_conn->LastReceiveMs() < kReplaceSilentMs);
                 reply = EvaluateHello(m_config.hello, remote, other);
             }
-            SendControl(from, PacketKind::HelloReply, h.session, nullptr, &reply);
+            uint32_t epoch = reply.accepted ? NewEpoch() : 0;
+            SendControl(from, PacketKind::HelloReply, h.session, epoch, nullptr, &reply);
             if (!reply.accepted)
             {
                 if (m_lastRejectedSession != h.session)
@@ -296,7 +358,9 @@ namespace biorand::coop::net
                 Log("guest at %s connected again; dropping the old connection", Format(from).text);
                 m_link.OnDisconnected(m_peer);
             }
-            OnConnected(h.session, from, remote.playerName, now);
+            m_pastSessions[m_pastSessionNext] = h.session;
+            m_pastSessionNext = (m_pastSessionNext + 1) % kPastSessions;
+            OnConnected(h.session, epoch, from, remote.playerName, now);
         }
 
         void OnHelloReply(const PacketHeader& h, Reader& r, const LinkAddress& from, uint64_t now)
@@ -318,12 +382,27 @@ namespace biorand::coop::net
             }
             if (reply.accepted)
             {
-                OnConnected(m_session, from, reply.hostName, now);
+                if (h.epoch == 0)
+                    return; // an accepting reply always assigns an epoch
+                OnConnected(m_session, h.epoch, from, reply.hostName, now);
+                return;
+            }
+            if (reply.reason == RejectReason::StaleSession)
+            {
+                Log("the host has already used session %08X; retrying with a new one", m_session);
+                StartConnecting(now);
                 return;
             }
             m_rejectText = reply.reasonText;
             m_state = State::Rejected;
             Log("the host refused us: %s (%s)", reply.reasonText, RejectReasonName(reply.reason));
+        }
+
+        // A Data or Disconnect of the current connection (its session and epoch, from its peer).
+        bool IsCurrent(const PacketHeader& h, const LinkAddress& from) const
+        {
+            return m_conn && h.protocol == kProtocolVersion && h.session == m_conn->Session() &&
+                   h.epoch == m_conn->Epoch() && from == m_peer;
         }
 
         void OnDatagram(const uint8_t* data, size_t size, const LinkAddress& from, uint64_t now)
@@ -341,16 +420,24 @@ namespace biorand::coop::net
                 OnHelloReply(h, r, from, now);
                 break;
             case PacketKind::Data:
-                if (m_conn && h.session == m_conn->Session() && from == m_peer)
+                if (IsCurrent(h, from))
                 {
                     m_conn->OnPacket(data, size, now);
                     Message msg;
-                    while (m_conn->Receive(msg))
-                        m_inbox.push_back(std::move(msg));
+                    while (m_conn && m_conn->Receive(msg))
+                    {
+                        msg.epoch = m_connections;
+                        if (m_inbox.Push(std::move(msg)) == InboxPush::Overflow)
+                        {
+                            Log("receive queue full (%zu messages, %zu bytes; nobody takes them)", m_inbox.Count(),
+                                m_inbox.Bytes());
+                            Reset("receive queue full", now);
+                        }
+                    }
                 }
                 break;
             case PacketKind::Disconnect:
-                if (m_conn && h.session == m_conn->Session() && from == m_peer)
+                if (IsCurrent(h, from))
                 {
                     Log("the other player disconnected");
                     Dropped(State::Disconnected, now);
@@ -384,7 +471,7 @@ namespace biorand::coop::net
                 if (m_havePeer)
                 {
                     m_nextHello = now + kHelloIntervalMs;
-                    SendControl(m_peer, PacketKind::Hello, m_session, &m_config.hello, nullptr);
+                    SendControl(m_peer, PacketKind::Hello, m_session, 0, &m_config.hello, nullptr);
                     if (now >= m_nextWaitingLog)
                     {
                         if (m_nextWaitingLog != 0)
@@ -399,7 +486,7 @@ namespace biorand::coop::net
             if (m_conn->Failed())
             {
                 Log("protocol error from the other player (%s); disconnecting", m_conn->FailReason());
-                SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), nullptr, nullptr);
+                SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
                 Dropped(State::Disconnected, now);
                 return;
             }
