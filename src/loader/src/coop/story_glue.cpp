@@ -179,6 +179,13 @@ namespace
     std::atomic<bool> s_escVote{false};         // the hooks saw a new Esc press while filtering
     std::atomic<uint32_t> s_escInjectUntil{0};  // NowMs() until which Esc is held down
     std::atomic<int> s_escInjectEdges{0};       // buffered input: 2 = press + release due, 1 = release due
+    // Set with s_escInjectUntil. NowMs() wraps every 49.7 days, so the time comparisons are only
+    // meaningful while an injection is armed (with 0 they read "held" for half of every wrap).
+    std::atomic<bool> s_escInjectArmed{false};
+
+    // The input filters are called from the debug menu's DirectInput hooks whether co-op is on or
+    // not; without a session they must leave the input alone.
+    bool StoryInputSession() { return biorand::coop::Enabled() && biorand::coop::GetConfig().session; }
     bool s_escWasDown = false;
     // Gamepad (XInput): Start or Back during a synced event is the skip vote too (held back from the
     // game like Esc); the skip itself is still pressed as Esc on the keyboard.
@@ -1089,6 +1096,7 @@ namespace
                 s_escFilter = false;
                 s_escInjectUntil = now + kSkipPressMs;
                 s_escInjectEdges = 2;
+                s_escInjectArmed = true;
                 s_skipPressesLeft = 8;
                 s_nextSkipPressMs = now + 1000;
                 Log("coop: story: event %u skipped by vote; pressing Esc here", r.serial);
@@ -1134,6 +1142,7 @@ namespace
             s_nextSkipPressMs = now + 1000;
             s_escInjectUntil = now + kSkipPressMs;
             s_escInjectEdges = 2;
+            s_escInjectArmed = true;
             Log("coop: story: event %u still playing here after the skip; pressing Esc again", b.Serial());
         }
         if (filter && pressed && !b.Voted(Self()))
@@ -1329,13 +1338,18 @@ namespace biorand::coop
 
     bool StoryInjectingInput()
     {
+        if (!s_escInjectArmed.load())
+            return false;
         // The press, plus a moment for the buffered release.
-        return static_cast<int32_t>(s_escInjectUntil.load() + 200 - NowMs()) > 0;
+        if (static_cast<int32_t>(s_escInjectUntil.load() + 200 - NowMs()) > 0)
+            return true;
+        s_escInjectArmed = false;
+        return false;
     }
 
     void StoryFilterKeyboardState(uint32_t size, void* data)
     {
-        if (size != 256 || data == nullptr)
+        if (size != 256 || data == nullptr || !StoryInputSession())
             return;
         auto keys = static_cast<uint8_t*>(data);
         bool down = (keys[kDikEscape] & 0x80) != 0;
@@ -1346,13 +1360,13 @@ namespace biorand::coop
             keys[kDikEscape] = 0;
         }
         s_escWasDown = down;
-        if (static_cast<int32_t>(s_escInjectUntil.load() - NowMs()) > 0)
+        if (s_escInjectArmed.load() && static_cast<int32_t>(s_escInjectUntil.load() - NowMs()) > 0)
             keys[kDikEscape] = 0x80;
     }
 
     void StoryFilterPadButtons(uint32_t user, uint16_t* buttons)
     {
-        if (buttons == nullptr || user >= 4)
+        if (buttons == nullptr || user >= 4 || !StoryInputSession())
             return;
         uint16_t down = *buttons & kPadSkipButtons;
         if (s_escFilter)
@@ -1367,7 +1381,7 @@ namespace biorand::coop
     void StoryFilterKeyboardData(uint32_t objectSize, void* data, unsigned long* count, uint32_t cap, uint32_t flags)
     {
         // DIDEVICEOBJECTDATA: dwOfs, dwData, dwTimeStamp, dwSequence (+ uAppData when 20 bytes).
-        if (count == nullptr || data == nullptr || (objectSize != 16 && objectSize != 20))
+        if (count == nullptr || data == nullptr || (objectSize != 16 && objectSize != 20) || !StoryInputSession())
             return;
         auto bytes = static_cast<uint8_t*>(data);
         unsigned long n = *count;

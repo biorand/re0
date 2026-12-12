@@ -1042,5 +1042,7 @@ namespace biorand
         }
         if (BotEnabled())
             InstallBotChannel();
+        else if (biorand::coop::Enabled() && biorand::coop::GetConfig().session)
+            InstallKeyboardFocusHook(); // a passed skip vote's Esc reaches a background window
     }
 }

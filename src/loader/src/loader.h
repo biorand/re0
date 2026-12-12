@@ -114,6 +114,7 @@ namespace biorand
     // bot_pipe= (default "biorand-re0-bot"), without the \\.\pipe\ prefix.
     const char* BotPipeName();
     void InstallBotChannel();
+    void InstallKeyboardFocusHook();
     void ShutdownBotChannel();
     void BotOnRoomPhaseMain(void* phase, bool playable);
     void BotOnLateFrame();

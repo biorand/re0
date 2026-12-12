@@ -1628,6 +1628,29 @@ namespace
 
 namespace biorand
 {
+    // sGameKeyboard::move skips its read while the window is unfocused; the hook pretends focus
+    // while the bot injects input or co-op presses a passed skip vote's Esc. Needed by co-op
+    // without the bot too, so it is installed on its own (once).
+    void InstallKeyboardFocusHook()
+    {
+        if (s_realGameKeyboardMove != nullptr)
+            return;
+        auto kbSlot = reinterpret_cast<void**>(kGameKeyboardMoveSlot);
+        if (reinterpret_cast<uintptr_t>(*kbSlot) == kGameKeyboardMove)
+        {
+            s_realGameKeyboardMove = reinterpret_cast<VoidThisFn>(*kbSlot);
+            void* kbHook = reinterpret_cast<void*>(&Hook_BotGameKeyboardMove);
+            bool kbOk = WriteMemory(kbSlot, &kbHook, sizeof(kbHook));
+            if (!kbOk)
+                s_realGameKeyboardMove = nullptr;
+            Log("bot: hook sGameKeyboard::move: %s", kbOk ? "ok" : "failed");
+        }
+        else
+        {
+            Log("bot: unexpected sGameKeyboard vtable; unfocused keyboard poll hook skipped");
+        }
+    }
+
     void InstallBotChannel()
     {
         if (!BotEnabled() || s_installed)
@@ -1654,18 +1677,7 @@ namespace biorand
         bool lateOk = WriteMemory(lateSlot, &lateHook, sizeof(lateHook));
         Log("bot: hook sGameTool::move: %s", lateOk ? "ok" : "failed");
 
-        auto kbSlot = reinterpret_cast<void**>(kGameKeyboardMoveSlot);
-        if (reinterpret_cast<uintptr_t>(*kbSlot) == kGameKeyboardMove)
-        {
-            s_realGameKeyboardMove = reinterpret_cast<VoidThisFn>(*kbSlot);
-            void* kbHook = reinterpret_cast<void*>(&Hook_BotGameKeyboardMove);
-            bool kbOk = WriteMemory(kbSlot, &kbHook, sizeof(kbHook));
-            Log("bot: hook sGameKeyboard::move: %s", kbOk ? "ok" : "failed");
-        }
-        else
-        {
-            Log("bot: unexpected sGameKeyboard vtable; unfocused keyboard poll hook skipped");
-        }
+        InstallKeyboardFocusHook();
 
         s_installed = true;
         s_pipeThread = CreateThread(nullptr, 0, PipeServerMain, nullptr, 0, nullptr);
