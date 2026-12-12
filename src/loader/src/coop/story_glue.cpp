@@ -162,6 +162,12 @@ namespace
     bool s_pauseSetByUs;
     bool s_wasSpectating;
     uint32_t s_lastWarpMs;
+    struct PendingReplay
+    {
+        story::TriggerFired m;
+        uint32_t sinceMs;
+    };
+    std::vector<PendingReplay> s_pendingReplays;
     uint16_t s_followRoom = sync::kNoRoom;
     uint32_t s_followSinceMs;
     char s_status[96];
@@ -630,19 +636,36 @@ namespace
             Log("coop: story: the other player's trigger %s T%d (type %d) not replayed: %s", code, h.m.index, h.m.type, w < 6 ? kWhy[w] : "?");
         }
         for (const auto& r : a.replays)
+            s_pendingReplays.push_back({r, now});
+        // Replays run on a playable frame in their room (one that arrives during the door load
+        // waits), straight through 0x57F800: the authority already accepted them.
+        for (size_t i = 0; i < s_pendingReplays.size();)
         {
+            const story::TriggerFired& r = s_pendingReplays[i].m;
+            char code[16];
+            RoomCode(r.room, code);
             auto trig = Global<void>(kTrigger);
-            if (trig == nullptr || !s_playableThisFrame)
+            if (now - s_pendingReplays[i].sinceMs > 5000)
             {
-                char code[16];
-                RoomCode(r.room, code);
-                Log("coop: story: replay of %s T%d dropped (room not playable)", code, r.index);
+                Log("coop: story: replay of %s T%d dropped (the room never became playable here)", code, r.index);
+                s_pendingReplays.erase(s_pendingReplays.begin() + i);
                 continue;
             }
-            s_replaying = true;
-            Hook_TriggerStart(trig, nullptr, r.room, r.index, r.type);
-            s_replaying = false;
-            s_deferSyncInbox = true;
+            if (trig == nullptr || !s_playableThisFrame || s_localRoom != r.room)
+            {
+                i++;
+                continue;
+            }
+            if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, r.room, r.index) == nullptr)
+            {
+                uint32_t res = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, r.room, r.index, r.type);
+                static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto"};
+                Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s%s)", code, r.index, r.type,
+                    kClass[static_cast<int>(r.cls) & 3], res != 0 ? "started" : "not started",
+                    now - s_pendingReplays[i].sinceMs > 50 ? ", after the room load" : "");
+                s_deferSyncInbox = true;
+            }
+            s_pendingReplays.erase(s_pendingReplays.begin() + i);
         }
         for (const auto& p : a.pulls)
         {
@@ -709,12 +732,15 @@ namespace
         const story::EventStart& ev = b.Current();
         if (ev.room != s_localRoom || ev.triggerRoom != s_localRoom || ev.triggerIndex == story::kNoTrigger)
             return;
+        for (const auto& p : s_pendingReplays)
+            if (p.m.room == ev.triggerRoom && p.m.index == ev.triggerIndex)
+                return; // its replay is about to run
         // Not an Action trigger's script on a playing PC: it would open the door or show the
         // message here too.
         s_lateStartSerial = b.Serial();
         auto trig = Global<void>(kTrigger);
-        if (trig == nullptr || s_story->Triggers().RanRecently(ev.triggerRoom, ev.triggerIndex, now) ||
-            reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, ev.triggerRoom, ev.triggerIndex) != nullptr)
+        // Running here already (a replay or our own run is on its way to the op, or held at it).
+        if (trig == nullptr || reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, ev.triggerRoom, ev.triggerIndex) != nullptr)
             return;
         auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, ev.triggerRoom, ev.triggerIndex);
         if (rec == nullptr)
