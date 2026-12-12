@@ -357,8 +357,8 @@ namespace
         bool inWindow = false; // the cursor is in the box window (not the player's bag or a command list)
     };
 
-    // The box window's cursor. Only state 7 moves it, so elsewhere it is where the box window's cursor
-    // was last. Read under a guard of its own: the menu outlives the list today, but a fault here
+    // The box window's cursor. The game moves it in state 7 only (and the loader's
+    // Hook_ExchangeFreeSlots, during a two-slot exchange), so elsewhere it is where it was last. Read under a guard of its own: the menu outlives the list today, but a fault here
     // shouldn't turn the list off.
     Cursor ReadCursor()
     {
@@ -391,17 +391,12 @@ namespace
             s_started = true;
             dirty = true;
         }
-        // The page: the cursor's (a hole's is the next item's) in every state, so it stays put while the
-        // player's bag or a command list has the focus; else the first item's in the box window. The
-        // highlight only while the cursor is in the box window.
         Cursor cursor = ReadCursor();
-        int slot = s_viewTop + (cursor.slot >= 0 ? cursor.slot : 0);
-        int highlight = cursor.inWindow ? biorand::itemboxscreen::HighlightRow(s_rows, slot) : -1;
-        int page = biorand::itemboxscreen::RowOfSlot(s_rows, slot) / kRows;
-        if (highlight != s_highlight || page != s_page)
+        auto view = biorand::itemboxscreen::PageOf(s_rows, s_viewTop, cursor.slot, cursor.inWindow);
+        if (view.highlight != s_highlight || view.page != s_page)
         {
-            s_highlight = highlight;
-            s_page = page;
+            s_highlight = view.highlight;
+            s_page = view.page;
             dirty = true;
         }
         if (dirty)
@@ -461,6 +456,7 @@ namespace
                 {
                     biorand::Log("itembox screen: error: %s did not load", kGuiPath);
                     s_failed = true;
+                    SetShown(false); // Show() may have shown the unit while the file was loading
                     return;
                 }
                 reinterpret_cast<void(__thiscall*)(void*, void*, uint32_t, int)>(kSetGui)(s_unit, gui, kGuiHash, 0);
@@ -475,6 +471,7 @@ namespace
         {
             s_failed = true;
             biorand::Log("itembox screen: error: exception 0x%08lX binding %s", code, kGuiPath);
+            biorand::Guarded([] { SetShown(false); });
         }
     }
 

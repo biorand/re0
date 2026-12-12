@@ -74,6 +74,23 @@ namespace biorand::itemboxscreen
         return onItem ? row : -1;
     }
 
+    struct PageView
+    {
+        int page;      // the list's page (kRows rows each)
+        int highlight; // the highlighted row, or -1
+    };
+
+    // The list's page and highlight for the box window at box slot `top` with its cursor at `cursor`
+    // (0-5, or -1 for none). The page is the cursor's row's in every state, so it stays put while the
+    // player's bag or a command list has the focus; with no cursor, the window's first slot's. The
+    // highlight only while the cursor is in the box window (`inWindow`). With exactly 8, 16, ... items
+    // the empty row (where a deposit goes) is on a page of its own: a full page has no room for it.
+    inline PageView PageOf(const std::vector<Row>& rows, int top, int cursor, bool inWindow)
+    {
+        int slot = top + (cursor >= 0 ? cursor : 0);
+        return {RowOfSlot(rows, slot) / kRows, inWindow && cursor >= 0 ? HighlightRow(rows, slot) : -1};
+    }
+
     // An item's count as the game's bag shows it (0x5DC090), for an item whose count the bag shows (its
     // count colour, 0x4DC9C0, is not 0): 0xFFFF is infinite; the sub-machinegun (11), its ammo (40) and
     // the unused id 12 (two-slot like the sub-machinegun) show a percentage of 300 rounds, rounded up

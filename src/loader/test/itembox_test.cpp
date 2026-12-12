@@ -772,6 +772,36 @@ namespace
         CHECK(list::RemapListKeys(kKeyDown, list::RowsOf(holeLast, 0, nullptr), 2).keys == 0);
     }
 
+    void TestListPage()
+    {
+        // Ten herbs: the box window at slot 6, the cursor on its 4th slot (slot 9, row 9: page 2).
+        auto ten = Herbs(10);
+        auto rows = list::RowsOf(ten, 6, nullptr);
+        auto v = list::PageOf(rows, 6, 3, true);
+        CHECK(v.page == 1 && v.highlight == 9);
+        // The focus elsewhere (the player's bag, a command list): same page, no highlight.
+        v = list::PageOf(rows, 6, 3, false);
+        CHECK(v.page == 1 && v.highlight == -1);
+        // No cursor: the window's first slot's page.
+        v = list::PageOf(rows, 6, -1, true);
+        CHECK(v.page == 0 && v.highlight == -1);
+
+        // Exactly 8 items: the empty row (row 8) is on a page of its own.
+        auto eight = Herbs(8);
+        rows = list::RowsOf(eight, 8, nullptr);
+        v = list::PageOf(rows, 8, 0, true);
+        CHECK(v.page == 1 && v.highlight == 8);
+        v = list::PageOf(rows, 6, 1, true);
+        CHECK(v.page == 0 && v.highlight == 7);
+
+        // A hole: the page is the next item's, with no highlight.
+        auto holes = Herbs(8);
+        holes.insert(holes.end(), {Item{}, Item{}, I(kGreenHerb)});
+        rows = list::RowsOf(holes, 8, nullptr);
+        v = list::PageOf(rows, 8, 0, true);
+        CHECK(v.page == 1 && v.highlight == -1);
+    }
+
     void TestListCounts()
     {
         CHECK(list::CountText(kHandgunAmmo, 30) == "30");
@@ -819,6 +849,7 @@ int main()
     TestListRows();
     TestTurnPage();
     TestListHighlightAndKeys();
+    TestListPage();
     TestListCounts();
 
     if (g_failures != 0)

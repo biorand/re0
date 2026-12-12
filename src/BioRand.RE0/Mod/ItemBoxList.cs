@@ -79,9 +79,8 @@ public static class ItemBoxList
         {
             return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
         }
-        // ArgumentOutOfRangeException: a read past the end of a file shorter than its tables say.
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException
-                                       or ArgumentOutOfRangeException)
+        // ConvertGui checks its offsets and throws InvalidDataException; anything else from it is a bug.
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             throw new RandomizerUserException($"Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')} is not as expected ({ex.Message}). Check its install folder.");
         }
