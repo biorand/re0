@@ -393,6 +393,14 @@ namespace
     uint32_t s_appliedWeapon = 0xFFFFFFFF;
     bool s_parkedByUs;
     float s_parkPos[3];
+    int32_t s_puppetHpWritten = -1;    // the HP DrivePuppet wrote last
+    uint32_t s_puppetGrabPhase;        // the puppet's grab phase (+0x69CC) last frame
+    using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
+    constexpr size_t kUnitCollisionBits = 0x16EC;    // u32: 0x1 not solid (corpses; ours: the puppet)
+    constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
+    constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
+    constexpr size_t kUnitGrabPhase = 0x69CC;        // u32: written by 0x517340
+    constexpr size_t kUnitAttacker = 0x68FC;         // uUnit*: the enemy attacking this player
     constexpr float kParkDepth = 100000.0f;
 
     bool NetPartner()
@@ -555,6 +563,15 @@ namespace
                 s_rejected++;
                 continue;
             }
+            // The puppet is the other character: a state of ours (both PCs on one character)
+            // would drive the partner with the wrong model's motions.
+            if (Opt().character != PlayerCharacter::Keep &&
+                st.character != (Opt().character == PlayerCharacter::Billy ? 1 : 2))
+            {
+                if (s_rejected++ % 300 == 0)
+                    biorand::Log("coop: PlayerState of character %u dropped: the puppet is the other one", st.character);
+                continue;
+            }
             uint32_t now = NowMs();
             if (s_remote.Push(st, now))
             {
@@ -629,10 +646,30 @@ namespace
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
             return;
+        // Not solid while driven: the local player walks through it (enemies still target it).
+        if (!(ReadAt<uint32_t>(unit, kUnitCollisionBits) & 1))
+        {
+            reinterpret_cast<BitsFn>(kSetSolidOff)(unit, 1);
+            biorand::Log("coop: puppet made non-solid");
+        }
+        // Grabs (M5): an enemy this PC runs writes the puppet's grab phase (0x517340) and takes
+        // life with setLife; both go to the remote player's PC.
+        {
+            uint32_t phase = ReadAt<uint32_t>(unit, kUnitGrabPhase);
+            int32_t now = ReadAt<int32_t>(unit, kUnitHealth);
+            int damage = s_puppetHpWritten > 0 && now < s_puppetHpWritten && phase != 0 ? s_puppetHpWritten - now : 0;
+            if (phase != s_puppetGrabPhase || damage > 0)
+            {
+                if (auto enemyUnit = ReadAt<void*>(unit, kUnitAttacker))
+                    biorand::coop::EnemyPuppetGrab(enemyUnit, phase, damage);
+                s_puppetGrabPhase = phase;
+            }
+        }
         // HP: the remote HP, kept above 0 here (only the owner's PC may kill its character).
         int32_t hp = t.hp > 0 ? t.hp : 1;
         if (ReadAt<int32_t>(unit, kUnitHealth) != hp)
             WriteAt<int32_t>(unit, kUnitHealth, hp);
+        s_puppetHpWritten = hp;
         if (s_parkedByUs || t.room != RoomOf(unit))
         {
             // Hidden (or about to be): kept far below the floor.
@@ -705,6 +742,9 @@ namespace
         {
             biorand::Log("coop: partner is now %s", driven ? "the network puppet" : "AI");
             s_driven = driven;
+            s_puppetHpWritten = -1;
+            if (!driven && (ReadAt<uint32_t>(partner, kUnitCollisionBits) & 1))
+                reinterpret_cast<BitsFn>(kSetSolidOn)(partner, 1); // the AI's partner is solid again
             s_appliedMotion1 = 0xFFFF;
             s_appliedWeapon = 0xFFFFFFFF;
         }
@@ -764,6 +804,9 @@ namespace
     uint32_t __fastcall Hook_Damage(void* unit, void* /*edx*/, void* attacker, float* hitPos, uint32_t group,
                                     uint32_t index, uint32_t extra)
     {
+        int routed = biorand::coop::EnemyPlayerDamage(unit, attacker, hitPos, group, index);
+        if (routed >= 0)
+            return static_cast<uint32_t>(routed);
         auto players = Players();
         bool puppet = Opt().partner == PartnerMode::Puppet || (NetPartner() && s_driven);
         if (puppet && Opt().puppetNoDamage && players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit)
@@ -1092,6 +1135,16 @@ namespace biorand::coop
     void PuppetWeaponReset()
     {
         s_appliedWeapon = 0xFFFFFFFF;
+    }
+
+    bool PuppetDriven()
+    {
+        return NetPartner() && s_driven && NetDriven();
+    }
+
+    int RemotePlayerRoom()
+    {
+        return NetDriven() ? s_remote.Latest().room : -1;
     }
 
     void OnRoomTransition(int room, int entry, unsigned flags)

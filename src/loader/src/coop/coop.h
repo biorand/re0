@@ -48,4 +48,23 @@ namespace biorand::coop
     void SyncDesyncTest(int flag);
     // Debug menu: drops a test item at the player's feet through the hooked sItemPut::put.
     void SyncDropTest();
+
+    // The remote player's partner unit is driven by the network now (coop.cpp).
+    bool PuppetDriven();
+    // The room of the remote player's last state, or -1 (no connection / no recent state).
+    int RemotePlayerRoom();
+
+    // Enemies and combat (enemy_glue.cpp, M5). All game thread.
+    void InstallEnemyHooks();
+    // Queues an enemy/combat message (0x1C0..0x1FF); false if `type` isn't one.
+    bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
+    // Playable frames while the shared state is synced; `localRoom` = sync::kNoRoom while loading.
+    void EnemyOnPlayable(uint16_t localRoom);
+    // The sync session ended (disconnect, new connection, a load): puppets become AI again.
+    void EnemyReset(const char* why);
+    // Player damage (+0x88): -1 = not decided here, else the value to return.
+    int EnemyPlayerDamage(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index);
+    // Owner: an enemy changed the puppet's grab phase or took life from it.
+    void EnemyPuppetGrab(void* enemyUnit, uint32_t phase, int damage);
+    const char* EnemyStatus();
 }
