@@ -72,6 +72,7 @@ namespace
     constexpr size_t kSaveMirror = 0x23A7C8;         // file mirror, 20 x 0x1C850
     constexpr size_t kRecordSize = 0x1C850;
     constexpr uintptr_t kCapture = 0x6136D0;         // __thiscall(cSaveManager*, slot), ret 4
+    constexpr uintptr_t kApplyRecord = 0x6127D0;     // __thiscall(cSaveManager*, slot), ret 4: mirror -> game
     constexpr uintptr_t kGameStateRestore = 0x59D530; // __thiscall(sGameState*, bool), ret 4 (title Load Game)
     constexpr uintptr_t kAreaTitleDti = 0xDCC140;
     constexpr uintptr_t kGameState = 0xDCBE9C;
@@ -93,6 +94,11 @@ namespace
     using SetModeFn = void(__thiscall*)(void* gameState, int mode);
     using ChangeAreaFn = void(__thiscall*)(void* area, const void* dti);
     using GameStateFlagFn = void(__thiscall*)(void* gameState, bool flag);
+    using SetWeaponFn = void(__thiscall*)(void* unit, uint32_t item);
+    constexpr uintptr_t kSetWeaponFn = 0x50D870;     // __thiscall(uPlayer*, item), ret 4
+    constexpr size_t kUnitWeapon = 0x6950;           // u32 weapon id (0x4DD580 of the equipped item)
+    using WeaponOfFn = int32_t(__thiscall*)(void* items, int32_t charId, int32_t item);
+    constexpr uintptr_t kWeaponOf = 0x4DD580;        // __thiscall(sItem*, charId, item) -> weapon id or -1
     using SpawnUnitFn = void*(__thiscall*)(void* arrange, void* scene, uint32_t slot, uint32_t extra);
     constexpr uintptr_t kSpawnUnit = 0x410BB0;      // sArrange::spawnUnit(cScene*, slot, *0xDCF2E4), ret 0xC
     constexpr uintptr_t kSpawnExtra = 0xDCF2E4;     // its third argument (as 0x4109F0 passes it)
@@ -399,6 +405,32 @@ namespace
         auto save = SaveObject();
         if (save == nullptr || ReadAt<int32_t>(save, kSaveOp) != 0 || ReadAt<int32_t>(save, kSaveBusy) != 0)
             return false;
+        // The puppet partner wears the remote player's weapon (M1 copies it with setWeapon), which
+        // before the join comes from the guest's own save and needn't be in that character's bag
+        // here. A record with such a partner crashed the guest's load at 0x5120B2 (room init ->
+        // re-equip 0x4DB430 -> setWeapon). So the partner gets its bag's weapon for the capture.
+        if (auto players = Global<uint8_t>(kPlayerManager))
+            if (auto partner = ReadAt<uint8_t*>(players, kPlayerPartner))
+                if (auto items = Global<uint8_t>(kItemManager))
+                {
+                    auto vt = ReadAt<uintptr_t>(partner, 0);
+                    int c = vt == kBillyVtMain || vt == kBillyVtDemo ? 1 : 0;
+                    const uint8_t* bag = items + kBagBase + c * 0x40;
+                    int32_t equipped = ReadAt<int32_t>(bag, 0x3C);
+                    int32_t weapon = 0;
+                    if (equipped >= 0 && equipped < 6)
+                        weapon = reinterpret_cast<WeaponOfFn>(kWeaponOf)(items, ReadAt<int32_t>(bag, 0),
+                                                                         ReadAt<int32_t>(bag, 0x04 + equipped * 8));
+                    if (weapon < 0)
+                        weapon = 0;
+                    uint32_t worn = ReadAt<uint32_t>(partner, kUnitWeapon);
+                    if (worn != static_cast<uint32_t>(weapon))
+                    {
+                        reinterpret_cast<SetWeaponFn>(kSetWeaponFn)(partner, static_cast<uint32_t>(weapon));
+                        biorand::coop::PuppetWeaponReset();
+                        biorand::Log("coop: sync: capture: partner weapon %u -> %d (its bag's) for the record", worn, weapon);
+                    }
+                }
         int slot = Opt().spareSlot;
         BorrowSlot(save, slot);
         s_applyingRemote = true;
@@ -422,8 +454,10 @@ namespace
         BorrowSlot(save, slot);
         std::memcpy(save + kSaveMirror + slot * kRecordSize, record.data(), kRecordSize);
         WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, slot);
-        // As the title's Load Game (0x5ECAFA): restore the +0x60 flag, then mode 1 (0x405460 applies
-        // the slot sSaveManager+0x24 and starts its room).
+        // As the title's Load Game: its load op applies the slot right after the disk read
+        // (0x6127D0); then 0x5ECAFA restores the +0x60 flag and starts mode 1 (0x405460 applies
+        // the slot sSaveManager+0x24 again and starts its room).
+        reinterpret_cast<CaptureFn>(kApplyRecord)(save, slot);
         reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, record[8] != 0);
         reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 1);
         auto vtable = *reinterpret_cast<void* const* const*>(area);
@@ -868,10 +902,48 @@ namespace biorand::coop
         *static_cast<volatile int*>(nullptr) = 1234;
     }
 
+    // First-chance access violations in game code: logs EIP and the return addresses found on the
+    // stack (the game's own crash leaves nothing in the log). A few per run.
+    LONG CALLBACK CrashLogger(EXCEPTION_POINTERS* e)
+    {
+        static volatile LONG s_logged;
+        if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+            return EXCEPTION_CONTINUE_SEARCH;
+        uintptr_t eip = e->ContextRecord->Eip;
+        if (eip < 0x401000 || eip >= 0xC50000 || InterlockedIncrement(&s_logged) > 6)
+            return EXCEPTION_CONTINUE_SEARCH;
+        char list[400];
+        size_t n = 0;
+        list[0] = '\0';
+        auto sp = reinterpret_cast<const uint32_t*>(e->ContextRecord->Esp);
+        int found = 0;
+        for (int i = 0; i < 512 && found < 14 && n + 12 < sizeof(list); i++)
+        {
+            uint32_t v = 0;
+            if (!Guarded([&] { v = sp[i]; }))
+                break;
+            if (v < 0x401005 || v >= 0xC50000)
+                continue;
+            auto call = reinterpret_cast<const uint8_t*>(v);
+            bool isCall = false;
+            Guarded([&] { isCall = call[-5] == 0xE8 || call[-6] == 0xFF || call[-2] == 0xFF || call[-3] == 0xFF; });
+            if (!isCall)
+                continue;
+            n += std::snprintf(list + n, sizeof(list) - n, " %08X", v);
+            found++;
+        }
+        Log("coop: CRASH access violation at 0x%08X (%s 0x%08X) eax=%08X ecx=%08X; stack:%s", static_cast<unsigned>(eip),
+            e->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
+            static_cast<unsigned>(e->ExceptionRecord->ExceptionInformation[1]), static_cast<unsigned>(e->ContextRecord->Eax),
+            static_cast<unsigned>(e->ContextRecord->Ecx), list);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
     void InstallSyncHooks()
     {
         if (!GetConfig().session)
             return;
+        AddVectoredExceptionHandler(1, CrashLogger);
         {
             constexpr uintptr_t kFatalAssert = 0x401F50;
             const uint8_t expected[] = {0x81, 0xEC, 0x80, 0x03, 0x00, 0x00};
