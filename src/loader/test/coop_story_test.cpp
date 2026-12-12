@@ -1104,15 +1104,15 @@ namespace
         SplitPolicy sp(Player::Guest, kBilly);
         sp.FromFlags([](uint16_t) { return false; });
         CHECK(sp.RoleOf(kBilly) == Role::Spectate && sp.EndsAt(kBilly) == SplitId::TrainPartner && sp.Current() == SplitId::PreJoin);
-        sp.FromFlags([](uint16_t f) { return f == 98 || f == 178; });
+        sp.FromFlags([](uint16_t f) { return f == 99 || f == 178; });
         CHECK(sp.RoleOf(kRebecca) == Role::Spectate && sp.RoleOf(kBilly) == Role::Play && sp.EndsAt(kRebecca) == SplitId::CenturionDead);
-        sp.FromFlags([](uint16_t f) { return f == 98 || f == 192; });
+        sp.FromFlags([](uint16_t f) { return f == 99 || f == 192; });
         CHECK(sp.RoleOf(kRebecca) == Role::Spectate && sp.EndsAt(kRebecca) == SplitId::BasementRescue);
-        sp.FromFlags([](uint16_t f) { return f == 98 || f == 217; });
+        sp.FromFlags([](uint16_t f) { return f == 99 || f == 217; });
         CHECK(sp.RoleOf(kBilly) == Role::Spectate && sp.Current() == SplitId::CableCar);
-        sp.FromFlags([](uint16_t f) { return f == 98 || f == 217 || f == 258; });
+        sp.FromFlags([](uint16_t f) { return f == 99 || f == 217 || f == 258; });
         CHECK(sp.RoleOf(kBilly) == Role::Play && sp.RoleOf(kRebecca) == Role::Play);
-        sp.FromFlags([](uint16_t f) { return f == 98 || f == 121; });
+        sp.FromFlags([](uint16_t f) { return f == 99 || f == 121; });
         CHECK(sp.RoleOf(kBilly) == Role::Wait && sp.RoleOf(kRebecca) == Role::Play);
     }
 
