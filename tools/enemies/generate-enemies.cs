@@ -2,18 +2,10 @@
 #:property PublishAot=false
 #:property Nullable=enable
 
-// Generates src/BioRand.RE0/data/enemies.json, the vanilla enemy records of arrange\loctbl0100 (Normal),
-// read from the game's nativePC/arc/arrange/loctbl.arc. The enemy randomizer reads this copy, so it
-// needs no game files.
-//
-// Usage (from the repository root):
-//   dotnet run tools/enemies/generate-enemies.cs -- --game <RE0 install folder> [--out <path>]
-//
-// The game folder is only read.
-
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
+using IntelOrca.Biohazard.Mt.Collision;
 
 string? gamePath = null;
 string? outputPath = null;
