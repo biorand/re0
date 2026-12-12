@@ -24,7 +24,8 @@
 namespace biorand::coop::net
 {
     inline constexpr uint32_t kMagic = 0x4F435242u; // "BRCO" in wire order
-    inline constexpr uint16_t kProtocolVersion = 1;
+    // 2: the header carries the host's connection epoch (0x14); HelloReply assigns it.
+    inline constexpr uint16_t kProtocolVersion = 2;
     inline constexpr uint16_t kDefaultPort = 27350;
 
     // Largest datagram we send. Below the 1280-byte IPv6 minimum MTU less IP/UDP headers, so no
@@ -80,6 +81,7 @@ namespace biorand::coop::net
         Full = 5,         // the host already has a guest
         RoleConflict = 6, // a host connected to a host
         Malformed = 7,
+        StaleSession = 8, // the Hello's session was accepted before: the guest retries with a new one
     };
 
     inline const char* RejectReasonName(RejectReason r)
@@ -94,6 +96,7 @@ namespace biorand::coop::net
         case RejectReason::Full: return "host full";
         case RejectReason::RoleConflict: return "role conflict";
         case RejectReason::Malformed: return "malformed";
+        case RejectReason::StaleSession: return "stale session";
         }
         return "unknown";
     }
@@ -243,7 +246,7 @@ namespace biorand::coop::net
 
     // ---- Packet header ------------------------------------------------------------------------
 
-    // Wire layout (20 bytes):
+    // Wire layout (24 bytes):
     //   0x00 u32 magic          kMagic
     //   0x04 u16 protocol       kProtocolVersion
     //   0x06 u8  kind           PacketKind
@@ -252,6 +255,12 @@ namespace biorand::coop::net
     //   0x0C u16 sequence       this packet's number (Data only; 0 otherwise)
     //   0x0E u16 ack            newest Data packet number received from the peer
     //   0x10 u32 ackBits        bit i set: packet (ack - 1 - i) was received too
+    //   0x14 u32 epoch          chosen by the host for each connection it accepts, never 0; sent
+    //                           in the HelloReply that accepts the guest and in every Data and
+    //                           Disconnect of that connection (0 in Hello and in refusals). A packet
+    //                           whose (session, epoch) is not the current connection's is dropped,
+    //                           so nothing sent on an earlier connection reaches a later one, even
+    //                           if a guest picked the same session id again.
     struct PacketHeader
     {
         uint32_t magic = kMagic;
@@ -262,8 +271,9 @@ namespace biorand::coop::net
         uint16_t sequence = 0;
         uint16_t ack = 0;
         uint32_t ackBits = 0;
+        uint32_t epoch = 0;
     };
-    inline constexpr size_t kPacketHeaderSize = 20;
+    inline constexpr size_t kPacketHeaderSize = 24;
 
     inline void WriteHeader(Writer& w, const PacketHeader& h)
     {
@@ -275,9 +285,12 @@ namespace biorand::coop::net
         w.U16(h.sequence);
         w.U16(h.ack);
         w.U32(h.ackBits);
+        w.U32(h.epoch);
     }
 
-    // Reads any header with our magic; the caller checks protocol and kind.
+    // Reads any header with our magic; the caller checks protocol and kind. A header of another
+    // protocol version may be shorter (version 1 had no epoch): only its first 8 bytes are
+    // meaningful then, and they are enough to refuse it.
     inline bool ReadHeader(Reader& r, PacketHeader& h)
     {
         h.magic = r.U32();
@@ -288,6 +301,12 @@ namespace biorand::coop::net
         h.sequence = r.U16();
         h.ack = r.U16();
         h.ackBits = r.U32();
+        if (h.protocol != kProtocolVersion && r.Remaining() < 4)
+        {
+            h.epoch = 0;
+            return r.Ok() && h.magic == kMagic;
+        }
+        h.epoch = r.U32();
         return r.Ok() && h.magic == kMagic;
     }
 

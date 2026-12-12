@@ -2,6 +2,7 @@
 // connection (reliable.h) over a simulated lossy link, and biorand-coop.ini parsing (config.h).
 
 #include "coop/config.h"
+#include "coop/inbox.h"
 #include "coop/net_format.h"
 #include "coop/reliable.h"
 
@@ -220,6 +221,7 @@ void TestHeaderLayout()
     h.sequence = 0x1122;
     h.ack = 0x3344;
     h.ackBits = 0x55667788;
+    h.epoch = 0x99AABBCC;
     WriteHeader(w, h);
     CHECK(w.Size() == kPacketHeaderSize);
     CHECK(std::memcmp(buf, "BRCO", 4) == 0);
@@ -227,12 +229,22 @@ void TestHeaderLayout()
     CHECK(buf[6] == static_cast<uint8_t>(PacketKind::Data) && buf[7] == 3);
     CHECK(buf[8] == 0xD4 && buf[11] == 0xA1);
     CHECK(buf[12] == 0x22 && buf[14] == 0x44 && buf[16] == 0x88 && buf[19] == 0x55);
+    CHECK(kPacketHeaderSize == 24 && buf[20] == 0xCC && buf[23] == 0x99);
+    CHECK(kProtocolVersion == 2);
 
     Reader r(buf, w.Size());
     PacketHeader g;
     CHECK(ReadHeader(r, g));
     CHECK(g.session == h.session && g.sequence == h.sequence && g.ack == h.ack && g.ackBits == h.ackBits);
-    CHECK(g.kind == PacketKind::Data && g.flags == 3);
+    CHECK(g.kind == PacketKind::Data && g.flags == 3 && g.epoch == h.epoch);
+
+    // A protocol 1 header (20 bytes, no epoch) still reads, so its sender can be told why it is
+    // refused.
+    uint8_t v1[20];
+    std::memcpy(v1, buf, sizeof(v1));
+    v1[4] = 1;
+    Reader r1(v1, sizeof(v1));
+    CHECK(ReadHeader(r1, g) && g.protocol == 1 && g.epoch == 0 && g.session == h.session);
 
     buf[0] = 'X';
     Reader bad(buf, kPacketHeaderSize);
@@ -639,6 +651,223 @@ void TestDuplicatesAndStale()
     CHECK(!c.OnPacket(wrong.data(), wrong.size(), 9));
 }
 
+// Packets of an earlier connection with the same session (the guest picked it again) are not for
+// a later one: the host's epoch differs. Both connections run over 20% loss, and the old one's
+// packets still in flight are fed to the new one, mixed with its own traffic.
+void TestEpochReconnect()
+{
+    ConnectionConfig first;
+    first.epoch = 0x1001;
+    Sim old(11, first);
+    old.loss = 0.2;
+    old.latencyMs = 20;
+    old.jitterMs = 40;
+    for (uint32_t i = 0; i < 40; i++)
+    {
+        auto p = Pattern(100 + i * 50, 1000 + i);
+        p[0] = 1; // generation 1
+        CHECK(old.a.QueueReliable(0x140, p.data(), p.size()));
+        old.a.QueueUnreliable(0x141, p.data(), std::min<size_t>(p.size(), 200));
+        old.b.QueueReliable(0x142, p.data(), p.size());
+        old.Step(3);
+    }
+    // The connection ends with packets of both sides still on the wire.
+    std::vector<Sim::InFlight> stale = old.wire;
+    CHECK(stale.size() > 5);
+
+    // The same session again, but the host's new epoch; the stale packets arrive during its run.
+    ConnectionConfig second;
+    second.epoch = 0x1002;
+    Sim sim(12, second);
+    sim.loss = 0.2;
+    sim.latencyMs = 20;
+    sim.jitterMs = 40;
+    for (auto& f : stale)
+        f.at = sim.now + 30 + (f.at % 50);
+    for (uint32_t i = 0; i < 40; i++)
+    {
+        auto p = Pattern(100 + i * 50, 2000 + i);
+        p[0] = 2; // generation 2
+        CHECK(sim.a.QueueReliable(0x140, p.data(), p.size()));
+        sim.a.QueueUnreliable(0x141, p.data(), std::min<size_t>(p.size(), 200));
+        if (i == 5)
+            for (auto& f : stale)
+                sim.wire.push_back(f);
+        sim.Step(3);
+    }
+    CHECK(sim.RunUntilIdle(30000));
+    int reliable = 0;
+    bool onlyNew = true, inOrder = true;
+    for (const auto& m : sim.gotB)
+    {
+        onlyNew = onlyNew && !m.payload.empty() && m.payload[0] == 2 && m.type != 0x142;
+        if (m.type == 0x140)
+        {
+            auto expect = Pattern(100 + reliable * 50, 2000 + reliable);
+            expect[0] = 2;
+            inOrder = inOrder && m.payload == expect;
+            reliable++;
+        }
+    }
+    for (const auto& m : sim.gotA)
+        onlyNew = onlyNew && m.type != 0x142; // a's peer never sent 0x142 on this connection
+    CHECK(onlyNew);
+    CHECK(inOrder);
+    CHECK(reliable == 40);
+    CHECK(!sim.a.Failed() && !sim.b.Failed());
+
+    // The stale packets are refused outright; with the old epoch they would have been taken.
+    Connection fresh(0x1234, 0, second);
+    Connection sameEpoch(0x1234, 0, first);
+    int refused = 0, taken = 0;
+    for (const auto& f : stale)
+    {
+        refused += fresh.OnPacket(f.data.data(), f.data.size(), 1) ? 0 : 1;
+        taken += sameEpoch.OnPacket(f.data.data(), f.data.size(), 1) ? 1 : 0;
+    }
+    CHECK(refused == static_cast<int>(stale.size()));
+    CHECK(taken > 0);
+    Message m;
+    CHECK(!fresh.Receive(m));
+}
+
+// The send queue is bounded in messages too: empty messages cost no bytes, and past 32768 queued
+// messages the 16-bit message numbers would alias (a late ack of a finished message would ack a
+// queued one that was never sent).
+void TestQueueLimits()
+{
+    ConnectionConfig cfg;
+    Connection c(3, 0, cfg);
+    size_t queued = 0;
+    while (queued < 70000 && c.QueueReliable(0x100, nullptr, 0))
+        queued++;
+    CHECK(queued == cfg.maxQueuedMessages);
+    CHECK(cfg.maxQueuedMessages < 0x8000);
+    CHECK(c.PendingReliable() == cfg.maxQueuedMessages);
+    // Every one of them still arrives, in order, over a lossy link.
+    ConnectionConfig small;
+    small.maxQueuedMessages = 600;
+    Sim sim(5, small);
+    sim.loss = 0.2;
+    sim.latencyMs = 10;
+    int n = 0;
+    while (sim.a.QueueReliable(0x100, &n, sizeof(n)))
+        n++;
+    CHECK(n == 600);
+    CHECK(sim.RunUntilIdle(60000));
+    bool inOrder = sim.gotB.size() == 600;
+    for (size_t i = 0; inOrder && i < sim.gotB.size(); i++)
+    {
+        int v = -1;
+        std::memcpy(&v, sim.gotB[i].payload.data(), sizeof(v));
+        inOrder = v == static_cast<int>(i);
+    }
+    CHECK(inOrder);
+}
+
+Message Msg(uint32_t epoch, bool reliable, uint16_t type, size_t size, uint8_t fill = 0)
+{
+    Message m;
+    m.epoch = epoch;
+    m.reliable = reliable;
+    m.type = type;
+    m.payload.assign(size, fill);
+    return m;
+}
+
+// The received-message queue: bounded, drops unreliable messages first, refuses a connection
+// whose reliable stream would get a hole, and never hands out an earlier connection's messages.
+void TestInbox()
+{
+    Inbox in(8, 1000);
+    for (uint8_t i = 0; i < 4; i++)
+        CHECK(in.Push(Msg(1, true, 0x100, 10, i)) == InboxPush::Queued);
+    for (uint8_t i = 0; i < 4; i++)
+        CHECK(in.Push(Msg(1, false, 0x110, 10, i)) == InboxPush::Queued);
+    CHECK(in.Count() == 8 && in.Bytes() == 80);
+    // Full: a new unreliable message drops the oldest unreliable one.
+    CHECK(in.Push(Msg(1, false, 0x110, 10, 4)) == InboxPush::DroppedUnreliable);
+    // A reliable one too.
+    CHECK(in.Push(Msg(1, true, 0x100, 10, 4)) == InboxPush::DroppedUnreliable);
+    CHECK(in.Stats().droppedUnreliable == 2);
+    Message m;
+    std::vector<uint8_t> reliableOrder, unreliableOrder;
+    while (in.Pop(1, m))
+        (m.reliable ? reliableOrder : unreliableOrder).push_back(m.payload[0]);
+    CHECK((reliableOrder == std::vector<uint8_t>{0, 1, 2, 3, 4}));
+    CHECK((unreliableOrder == std::vector<uint8_t>{2, 3, 4}));
+    CHECK(in.Count() == 0 && in.Bytes() == 0);
+
+    // Only reliable messages queued: a new unreliable one is dropped, a new reliable one overflows.
+    Inbox full(4, 1 << 20);
+    for (int i = 0; i < 4; i++)
+        CHECK(full.Push(Msg(3, true, 0x100, 1)) == InboxPush::Queued);
+    CHECK(full.Push(Msg(3, false, 0x110, 1)) == InboxPush::DroppedUnreliable);
+    CHECK(full.Count() == 4);
+    CHECK(full.Push(Msg(3, true, 0x100, 1)) == InboxPush::Overflow);
+    CHECK(full.Stats().overflows == 1);
+    CHECK(full.Count() == 0); // the broken stream is not handed out
+    CHECK(full.Push(Msg(3, true, 0x100, 1)) == InboxPush::Overflow); // nor anything more of it
+    CHECK(full.Stats().overflows == 1);
+    CHECK(!full.Pop(3, m));
+    // The next connection is fine again.
+    CHECK(full.Push(Msg(4, true, 0x100, 1)) == InboxPush::Queued);
+    CHECK(full.Pop(4, m) && m.epoch == 4);
+
+    // The byte limit: a large reliable message makes room by dropping unreliable ones.
+    Inbox bytes(100, 1000);
+    for (int i = 0; i < 5; i++)
+        bytes.Push(Msg(1, false, 0x110, 150));
+    CHECK(bytes.Push(Msg(1, true, 0x100, 600)) == InboxPush::DroppedUnreliable);
+    CHECK(bytes.Bytes() <= 1000 && bytes.Count() == 3);
+    CHECK(bytes.Push(Msg(1, true, 0x100, 1001)) == InboxPush::Overflow);
+
+    // Epochs: Pop drops earlier connections' messages and leaves later ones queued.
+    Inbox ep;
+    ep.Push(Msg(1, true, 0x100, 1, 1));
+    ep.Push(Msg(1, false, 0x110, 1, 1));
+    ep.Push(Msg(2, true, 0x100, 1, 2));
+    CHECK(ep.Push(Msg(1, true, 0x100, 1, 1)) == InboxPush::Stale); // connection 2 has begun
+    CHECK(!ep.Pop(0, m));
+    CHECK(ep.Count() == 3);
+    CHECK(ep.Pop(2, m) && m.epoch == 2 && m.payload[0] == 2);
+    CHECK(ep.Stats().droppedStale == 3);
+    CHECK(ep.Count() == 0);
+    // When full, an earlier connection's messages go before this one's unreliable ones.
+    Inbox mixed(3, 1000);
+    mixed.Push(Msg(5, false, 0x110, 1, 50));
+    mixed.Push(Msg(5, true, 0x100, 1, 51));
+    mixed.Push(Msg(6, false, 0x110, 1, 60));
+    CHECK(mixed.Push(Msg(6, true, 0x100, 1, 61)) == InboxPush::DroppedUnreliable);
+    CHECK(mixed.Pop(6, m) && m.payload[0] == 60);
+    CHECK(mixed.Pop(6, m) && m.payload[0] == 61);
+    CHECK(!mixed.Pop(6, m));
+    mixed.Clear();
+    CHECK(mixed.Count() == 0 && mixed.Bytes() == 0);
+}
+
+// The game's view of the connection changes only at the end of a frame, and a new connection's
+// messages are handed out from the second frame that sees it.
+void TestGameView()
+{
+    GameView v;
+    CHECK(!v.Connected() && !v.CanReceive() && v.Epoch() == 0);
+    v.EndFrame(true, 1); // frame 1 sees connection 1: its glue resets
+    CHECK(v.Connected() && v.Epoch() == 1 && !v.CanReceive());
+    v.EndFrame(true, 1); // frame 2: messages flow
+    CHECK(v.CanReceive());
+    v.EndFrame(true, 2); // the guest reconnected between two frames (no disconnected frame)
+    CHECK(v.Epoch() == 2 && !v.CanReceive());
+    v.EndFrame(true, 2);
+    CHECK(v.CanReceive());
+    v.EndFrame(false, 2);
+    CHECK(!v.Connected() && !v.CanReceive());
+    v.EndFrame(true, 3);
+    CHECK(!v.CanReceive());
+    v.EndFrame(true, 3);
+    CHECK(v.CanReceive() && v.Epoch() == 3);
+}
+
 // Garbage never crashes and a malformed packet marks the connection failed.
 void TestMalformed()
 {
@@ -749,6 +978,10 @@ int main()
     TestRtt();
     TestTimeout();
     TestDuplicatesAndStale();
+    TestEpochReconnect();
+    TestQueueLimits();
+    TestInbox();
+    TestGameView();
     TestMalformed();
     TestConfig();
     if (g_failures != 0)
