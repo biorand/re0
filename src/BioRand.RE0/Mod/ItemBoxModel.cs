@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using IntelOrca.Biohazard.Mt;
 using IntelOrca.Biohazard.Mt.Arc;
+using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
@@ -345,14 +346,6 @@ public static class ItemBoxModel
                 return path[..i];
         }
         return null;
-    }
-
-    private static byte[] GetData(ArcFile arc, string path, uint type)
-    {
-        var index = arc.IndexOf(path, type);
-        if (index == -1)
-            throw new InvalidDataException($"The archive has no {path} (0x{type:X8}).");
-        return arc.GetFileData(index).ToArray();
     }
 
     private static void CheckMaterialFile(ReadOnlySpan<byte> data, string name)
