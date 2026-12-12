@@ -72,12 +72,12 @@ public static class ItemBoxSheet
     public static readonly (int X, int Y) BezelTarget = (1540, 1350);
 
     /// <summary>
-    /// A patch of RE0's plain frame stone (the header's, above its tab buttons: rows 33-49), for where the
+    /// A patch of RE0's plain frame stone (the header's, above its tab buttons: rows 34-42), for where the
     /// box screen covers RE0's status screen. It is made of bands of those rows from along the header,
     /// every other one upside down so that their shading runs on, and copied 1:1, not stretched.
     /// </summary>
     public static readonly (int X, int Y, int W, int H) StonePatchTarget = (1400, 1560, 100, 100);
-    private const int StoneRowFirst = 33, StoneRows = 17, StoneColumnFirst = 300, StoneColumnStep = 110;
+    private const int StoneRowFirst = 34, StoneRows = 9, StoneColumnFirst = 300, StoneColumnStep = 59; // rows 34-42 are evenly lit
 
     private const uint TexMagic = 0x00584554; // "TEX\0"
     private const byte YCoCgFormat = 0x2B;
@@ -109,6 +109,7 @@ public static class ItemBoxSheet
         var image = status; // opaque (DecodeYCoCg gives alpha 255)
         Copy(item, itemW, (0, 0, itemW, itemH), image, ItemTarget, opaque: false);
         Copy(status, statusW, Title, image, (Title.X, Title.Y), opaque: false);
+        Brighten(image, Title);
         Copy(status, statusW, Gradient, image, (Gradient.X, Gradient.Y), opaque: false);
         if (!re0Background.IsEmpty)
             CopyFrameStrip(re0Background, image);
@@ -154,6 +155,30 @@ public static class ItemBoxSheet
                 image[t + 1] = source[s + 1];
                 image[t + 2] = source[s + 2];
                 image[t + 3] = 255;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stretches a rectangle's brightness (and alpha): RE1HD's title art is mid grey, which drawn as it is looks
+    /// dim and soft.
+    /// </summary>
+    private static void Brighten(byte[] image, (int X, int Y, int W, int H) rect)
+    {
+        // Its 95th percentile brightness (its strokes) to 230; the brightest texels clip.
+        var values = new List<int>(rect.W * rect.H);
+        for (var y = rect.Y; y < rect.Y + rect.H; y++)
+            for (var x = rect.X; x < rect.X + rect.W; x++)
+                values.Add(image[(y * Width + x) * 4 + 3]);
+        values.Sort();
+        var p95 = Math.Max(1, values[values.Count * 95 / 100]);
+        for (var y = rect.Y; y < rect.Y + rect.H; y++)
+        {
+            for (var x = rect.X; x < rect.X + rect.W; x++)
+            {
+                var t = (y * Width + x) * 4;
+                for (var k = 0; k < 4; k++)
+                    image[t + k] = (byte)Math.Min(255, image[t + k] * 230 / p95);
             }
         }
     }
