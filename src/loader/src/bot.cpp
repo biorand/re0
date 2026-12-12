@@ -8,6 +8,7 @@
 // Game addresses verified statically against the Jan 28 2025 Steam build (base 0x400000).
 
 #include "bot_format.h"
+#include "coop/coop.h"
 #include "guard.h"
 #include "hook.h"
 #include "loader.h"
@@ -1092,7 +1093,8 @@ namespace
         uint8_t* app = nullptr;
         uint8_t prevFocused = 0;
         bool forcedFocus = false;
-        if (biorand::BotEnabled() && biorand::BotWantsInput())
+        // Also while co-op presses the skip's Esc (a vote passed while this window is in the background).
+        if ((biorand::BotEnabled() && biorand::BotWantsInput()) || biorand::coop::StoryInjectingInput())
         {
             forcedFocus = biorand::GuardedOr(false, [&]
             {

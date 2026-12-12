@@ -433,6 +433,10 @@ namespace biorand::coop::story
         uint32_t Serial() const { return m_ev.start.serial; }
         const EventStart& Current() const { return m_ev.start; }
         bool Active() const { return m_ev.stage != BarrierStage::Idle; }
+        // This PC plays the current event (it wasn't released without it).
+        bool LocalPlays() const { return m_ev.stage == BarrierStage::Playing && !m_ev.missed; }
+        bool Skipped() const { return m_ev.skipped; }
+        bool Voted(Player p) const { return m_ev.votes[static_cast<int>(p)]; }
 
         // True while the local player must stay paused: an event is waiting to start, or this PC
         // finished and waits for the other one. The glue returns 0 from the op handler while a

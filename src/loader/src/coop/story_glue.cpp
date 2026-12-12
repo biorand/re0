@@ -27,6 +27,7 @@
 #include "../loader.h"
 #include "../log.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -171,6 +172,15 @@ namespace
     uint16_t s_followRoom = sync::kNoRoom;
     uint32_t s_followSinceMs;
     char s_status[96];
+
+    // Skip vote. The input hooks run on the game thread too, but the flags are atomics anyway.
+    constexpr uint8_t kDikEscape = 0x01;
+    constexpr uint32_t kSkipPressMs = 150;      // the injected Esc is held this long
+    std::atomic<bool> s_escFilter{false};       // Esc is a vote now (this PC plays a synced event)
+    std::atomic<bool> s_escVote{false};         // the hooks saw a new Esc press while filtering
+    std::atomic<uint32_t> s_escInjectUntil{0};  // NowMs() until which Esc is held down
+    std::atomic<int> s_escInjectEdges{0};       // buffered input: 2 = press + release due, 1 = release due
+    bool s_escWasDown = false;
 
     // Event ops.
     OpFn s_origDemo, s_origMovie;
@@ -831,6 +841,14 @@ namespace
             static const char* const kPhase[] = {"?", "start", "end", "skip", "cancel"};
             unsigned ph = static_cast<unsigned>(r.phase);
             Log("coop: story: event %u release: %s%s", r.serial, ph < 5 ? kPhase[ph] : "?", r.timedOut ? " (timed out)" : "");
+            if (r.phase == story::ReleasePhase::Skip)
+            {
+                // The vote passed: Esc on this PC too (the game's own skip of the demo / movie).
+                s_escFilter = false;
+                s_escInjectUntil = now + kSkipPressMs;
+                s_escInjectEdges = 2;
+                Log("coop: story: event %u skipped by vote; pressing Esc here", r.serial);
+            }
         }
         for (const auto& v : a.peerVotes)
             Log("coop: story: the other player %s skipping event %u", v.skip ? "votes for" : "withdraws from", v.serial);
@@ -855,6 +873,23 @@ namespace
         a.Clear();
     }
 
+    // Esc during a synced event this PC plays: this player's skip vote (the hooks keep the game
+    // from seeing it). The host's barrier releases the skip once both voted, or the host's vote
+    // alone after skipTimeoutMs.
+    void UpdateSkipVote(uint32_t now)
+    {
+        auto& b = s_story->Barrier();
+        bool filter = b.LocalPlays() && !b.Skipped();
+        bool pressed = s_escVote.exchange(false);
+        if (filter && pressed && !b.Voted(Self()))
+        {
+            b.VoteSkip(true, now, s_out);
+            Log("coop: story: Esc: skip vote for event %u (%s %u)%s", b.Serial(), KindName(b.Current().kind), b.Current().id,
+                b.Voted(sync::Other(Self())) ? "; the other player voted too" : IsHost() ? "; passes alone in 5 s" : "; the host decides");
+        }
+        s_escFilter = filter;
+    }
+
     void UpdateStatus()
     {
         s_status[0] = '\0';
@@ -875,9 +910,16 @@ namespace
                           KindName(b.Current().kind), b.Current().id);
             break;
         case story::BarrierStage::Playing:
-            std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%s%s %u", s_status[0] ? ", " : "",
-                          KindName(b.Current().kind), b.Current().id);
+        {
+            const char* vote = "";
+            if (!b.Skipped() && b.Voted(Self()))
+                vote = ", skip voted";
+            else if (!b.Skipped() && b.Voted(sync::Other(Self())))
+                vote = ", Esc: skip too";
+            std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%s%s %u%s", s_status[0] ? ", " : "",
+                          KindName(b.Current().kind), b.Current().id, vote);
             break;
+        }
         case story::BarrierStage::WaitEnd:
             std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%swaiting for the other player",
                           s_status[0] ? ", " : "");
@@ -1013,10 +1055,13 @@ namespace biorand::coop
                 }
                 s_story->Update(now, s_out, s_apply);
                 ApplyStory(now);
+                UpdateSkipVote(now);
                 Flush();
                 // Keep the player still while an event waits to start or for the other PC to end.
                 SetPause(s_story->Barrier().ShouldHold());
             }
+            else
+                s_escFilter = false;
             RunDirect(NowMs());
             UpdateStatus();
         });
@@ -1024,6 +1069,79 @@ namespace biorand::coop
     }
 
     const char* StoryStatus() { return s_status; }
+
+    bool StoryInjectingInput()
+    {
+        // The press, plus a moment for the buffered release.
+        return static_cast<int32_t>(s_escInjectUntil.load() + 200 - NowMs()) > 0;
+    }
+
+    void StoryFilterKeyboardState(uint32_t size, void* data)
+    {
+        if (size != 256 || data == nullptr)
+            return;
+        auto keys = static_cast<uint8_t*>(data);
+        bool down = (keys[kDikEscape] & 0x80) != 0;
+        if (s_escFilter)
+        {
+            if (down && !s_escWasDown)
+                s_escVote = true;
+            keys[kDikEscape] = 0;
+        }
+        s_escWasDown = down;
+        if (static_cast<int32_t>(s_escInjectUntil.load() - NowMs()) > 0)
+            keys[kDikEscape] = 0x80;
+    }
+
+    void StoryFilterKeyboardData(uint32_t objectSize, void* data, unsigned long* count, uint32_t cap, uint32_t flags)
+    {
+        // DIDEVICEOBJECTDATA: dwOfs, dwData, dwTimeStamp, dwSequence (+ uAppData when 20 bytes).
+        if (count == nullptr || data == nullptr || (objectSize != 16 && objectSize != 20))
+            return;
+        auto bytes = static_cast<uint8_t*>(data);
+        unsigned long n = *count;
+        if (s_escFilter)
+        {
+            unsigned long kept = 0;
+            for (unsigned long i = 0; i < n; i++)
+            {
+                uint8_t* ev = bytes + static_cast<size_t>(i) * objectSize;
+                uint32_t ofs = ReadAt<uint32_t>(ev, 0);
+                if (ofs == kDikEscape)
+                {
+                    if ((ReadAt<uint32_t>(ev, 4) & 0x80) != 0)
+                        s_escVote = true;
+                    continue;
+                }
+                if (kept != i)
+                    std::memmove(bytes + static_cast<size_t>(kept) * objectSize, ev, objectSize);
+                kept++;
+            }
+            n = kept;
+        }
+        // The injected press (then its release once the hold time is over).
+        int edges = s_escInjectEdges.load();
+        if (edges != 0 && !StoryInjectingInput())
+        {
+            // The release is left to the next read (or there's no buffered reader at all).
+            s_escInjectEdges = 0;
+            edges = 0;
+        }
+        bool pressDue = edges == 2;
+        bool releaseDue = edges == 1 && static_cast<int32_t>(s_escInjectUntil.load() - NowMs()) <= 0;
+        if ((pressDue || releaseDue) && n < cap)
+        {
+            uint8_t* ev = bytes + static_cast<size_t>(n) * objectSize;
+            std::memset(ev, 0, objectSize);
+            WriteAt<uint32_t>(ev, 0, kDikEscape);
+            WriteAt<uint32_t>(ev, 4, pressDue ? 0x80u : 0u);
+            WriteAt<uint32_t>(ev, 8, GetTickCount());
+            n++;
+            if ((flags & 1) == 0) // not DIGDD_PEEK
+                s_escInjectEdges = edges - 1;
+        }
+        *count = n;
+    }
 
     bool StorySpectating()
     {

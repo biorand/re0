@@ -90,4 +90,12 @@ namespace biorand::coop
     bool StoryLocalDeath(uint8_t character);
     // A GameOver from the peer: 1 start the game over here, 0 nothing to do, -1 story off.
     int StoryRemoteGameOver(const std::vector<uint8_t>& payload);
+    // Skip vote: the DirectInput keyboard (debugmenu.cpp's GetDeviceState / GetDeviceData hooks)
+    // goes through here. During a synced event Esc is this player's skip vote instead of a skip;
+    // once the vote passes (both players, or the host's alone after 5 s) Esc is pressed on both PCs.
+    void StoryFilterKeyboardState(uint32_t size, void* data);
+    void StoryFilterKeyboardData(uint32_t objectSize, void* data, unsigned long* count, uint32_t cap, uint32_t flags);
+    // The skip's Esc is being pressed: a failing Acquire / Poll / read counts as a success (the
+    // window may be in the background; the other player's vote still skips here).
+    bool StoryInjectingInput();
 }

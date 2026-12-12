@@ -1036,7 +1036,7 @@ namespace
     {
         auto real = reinterpret_cast<AcquirePollFn>(RealFor(self, 3));
         HRESULT hr = real != nullptr ? real(self) : E_FAIL;
-        if (FAILED(hr) && biorand::BotEnabled() && biorand::BotWantsInput())
+        if (FAILED(hr) && ((biorand::BotEnabled() && biorand::BotWantsInput()) || biorand::coop::StoryInjectingInput()))
             return S_OK;
         return hr;
     }
@@ -1045,7 +1045,7 @@ namespace
     {
         auto real = reinterpret_cast<AcquirePollFn>(RealFor(self, 4));
         HRESULT hr = real != nullptr ? real(self) : E_FAIL;
-        if (FAILED(hr) && biorand::BotEnabled() && biorand::BotWantsInput())
+        if (FAILED(hr) && ((biorand::BotEnabled() && biorand::BotWantsInput()) || biorand::coop::StoryInjectingInput()))
             return S_OK;
         return hr;
     }
@@ -1077,12 +1077,21 @@ namespace
         {
             biorand::BotApplyGetDeviceState(size, data, hr);
         }
+        if (data != nullptr && !s_blockInput && FAILED(hr) && size == 256 && biorand::coop::StoryInjectingInput())
+        {
+            // A background window: the skip's Esc still goes in.
+            std::memset(data, 0, size);
+            hr = S_OK;
+        }
+        if (data != nullptr && !s_blockInput && SUCCEEDED(hr))
+            biorand::coop::StoryFilterKeyboardState(size, data);
         return hr;
     }
 
     HRESULT STDMETHODCALLTYPE Hook_GetDeviceData(void* self, DWORD objectSize, void* data, DWORD* count, DWORD flags)
     {
         auto real = reinterpret_cast<GetDeviceDataFn>(RealFor(self, 2));
+        DWORD cap = count != nullptr ? *count : 0;
         HRESULT hr = real != nullptr ? real(self, objectSize, data, count, flags) : E_FAIL;
         if (s_blockInput)
         {
@@ -1093,6 +1102,13 @@ namespace
         {
             biorand::BotApplyGetDeviceData(objectSize, data, count, flags, hr);
         }
+        if (!s_blockInput && FAILED(hr) && count != nullptr && biorand::coop::StoryInjectingInput())
+        {
+            *count = 0;
+            hr = S_OK;
+        }
+        if (!s_blockInput && SUCCEEDED(hr))
+            biorand::coop::StoryFilterKeyboardData(objectSize, data, count, cap, flags);
         return hr;
     }
 
@@ -1126,7 +1142,9 @@ namespace
                 void* data = reinterpret_cast<void*>(&Hook_GetDeviceData);
                 bool ok = biorand::WriteMemory(&vtable[kGetDeviceStateIndex], &state, sizeof(state)) &&
                           biorand::WriteMemory(&vtable[kGetDeviceDataIndex], &data, sizeof(data));
-                if (biorand::BotEnabled())
+                // The bot's input and co-op's skip (StoryInjectingInput) also work in a background
+                // window.
+                if (biorand::BotEnabled() || biorand::coop::Enabled())
                 {
                     void* acquire = reinterpret_cast<void*>(&Hook_Acquire);
                     void* poll = reinterpret_cast<void*>(&Hook_Poll);
