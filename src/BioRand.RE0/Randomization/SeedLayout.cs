@@ -73,7 +73,11 @@ public sealed record SeedLayout(
                 x.Door.Target,
                 changes.TryGetValue((x.Room.Key, x.DoorId), out var target) ? target : x.Door.Target))
             .ToList();
-        var map = DoorRandomizer.BuildSeedMap(vanilla, rooms, startRoom, seedDoors);
+        // Solo (biorand/re0#164): the room where the partner joins.
+        var partnerJoinRoom = root.TryGetProperty("partnerJoin", out var joinJson)
+            ? joinJson.GetProperty("room").GetString()
+            : null;
+        var map = DoorRandomizer.BuildSeedMap(vanilla, rooms, startRoom, seedDoors, partnerJoinRoom);
         return new SeedLayout(map, startRoom, startEntry, placements, targets.ToImmutable());
     }
 

@@ -31,5 +31,5 @@ biorand-re0-*.zip
 Thumbs.db
 desktop.ini
 
-# Loader DLL, built by src/loader/build.ps1 or CI
+# Loader DLL, built by tools/build-loader.sh (Docker/MinGW) or src/loader/build.ps1 (MSVC)
 src/BioRand.RE0/data/dinput8.dll

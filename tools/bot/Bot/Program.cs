@@ -24,7 +24,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
               route      --spoiler <file> [--rooms-dir <dir>] [--json]
               playthrough --spoiler <file> [--from-step <n>] [--out <dir>] [--rooms-dir <dir>] [--pipe <name>] [--trace <file>]
               measure    [--room tr02] [--entry 0] [--out <dir>] [--pipe <name>]
-              benchmark  --report <door-sweep.json> [--label <name>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
+              benchmark  --report <door-sweep.json> [--label <name>] [--commit <sha>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
             """;
 
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -105,10 +105,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     var previous = options.Resume is { } resumePath && File.Exists(resumePath) ? DoorSweepReport.Load(resumePath) : null;
                     if (previous is not null)
                     {
-                        var done = previous.Results.Where(r => r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        var retry = previous.Results.Where(r => r.LostTheGame && !r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        doors = doors.Where(d => !done.Contains(d.Key)).OrderBy(d => retry.Contains(d.Key) ? 0 : 1).ToList();
-                        output.WriteLine($"resuming: {done.Count} doors done in {previous.Summary.Launches} launches");
+                        doors = previous.DoorsToResume(doors);
+                        output.WriteLine($"resuming: {previous.Results.Count(r => r.IsDone)} doors done in {previous.Summary.Launches} launches");
                     }
                     output.WriteLine($"door sweep: {doors.Count} doors in {rooms.Count} rooms");
                     await using var game = await ChannelBotGame.ConnectAsync(options.Pipe, 10000, cancellationToken);
@@ -128,11 +126,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     output.WriteLine($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped{(s.Aborted ? $", aborted: {s.AbortReason}" : "")}");
                     output.WriteLine($"report: {Path.Combine(outDir, "door-sweep.md")}");
                     if (report.NeedsRestart)
-                    {
                         output.WriteLine($"{s.Remaining} doors left: restart the game and run again with --resume");
-                        return ExitRestart;
-                    }
-                    return report.HasFailures ? ExitFailures : ExitOk;
+                    return DoorSweepExitCode(report);
                 }
                 default:
                     error.WriteLine($"unknown command '{args[0]}'");
@@ -140,6 +135,10 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     return ExitUsage;
             }
         }
+
+        // 3 while a door runs on the next launch (verify-seed.ps1 restarts the game), then 1 on failures.
+        internal static int DoorSweepExitCode(DoorSweepReport report) =>
+            report.NeedsRestart ? ExitRestart : report.HasFailures ? ExitFailures : ExitOk;
 
         internal static IReadOnlyList<string> SelectRooms(RoomCatalog catalog, Options options, string? spoilerJson)
         {
@@ -247,7 +246,11 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             var report = DoorSweepReport.Load(options.Report);
             var doorSet = options.Doors.Count == 0 ? null : options.Doors;
             var benchmark = SweepBenchmark.From(report.Results, options.Label ?? Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(options.Report))) ?? "sweep",
-                launches: report.Summary.Launches, doorSet: doorSet) with { Date = DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) };
+                launches: report.Summary.Launches, doorSet: doorSet) with
+                {
+                    Date = DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    Commit = options.Commit ?? SweepBenchmark.GitCommit(AppContext.BaseDirectory),
+                };
             output.Write(SweepBenchmark.TableHeader);
             output.Write(benchmark.ToTableRow());
             if (options.Append is { } path)
@@ -285,6 +288,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
             public string Room { get; private set; } = "tr02";
             public int Entry { get; private set; }
             public string? Report { get; private set; }
+            public string? Commit { get; private set; }
             public string? Label { get; private set; }
             public string? Append { get; private set; }
             public int FromStep { get; private set; }
@@ -331,6 +335,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                             break;
                         case "--report":
                             o.Report = Value();
+                            break;
+                        case "--commit":
+                            o.Commit = Value();
                             break;
                         case "--label":
                             o.Label = Value();

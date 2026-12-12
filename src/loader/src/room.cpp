@@ -16,6 +16,7 @@
 //    against the loaded room's entry count before the player is placed.
 
 #include "bot_format.h"
+#include "guard.h"
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
@@ -27,8 +28,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
-#include <intrin.h>
 #include <vector>
+
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace
 {
@@ -80,13 +84,25 @@ namespace
     constexpr int kRoomPhaseMainPlaying = 2;
     // sItem: Rebecca's bag at +0x20: { i32; { i32 id; i32 count; } items[6]; personal item; equipped index }
     // (see the Item IDs wiki page).
-    constexpr size_t kRebeccaBagSlots = 0x20 + 4;
+    constexpr size_t kRebeccaBag = 0x20;
+    constexpr size_t kRebeccaBagSlots = kRebeccaBag + 4;
+    constexpr uintptr_t kBagAddItem = 0x4DB4C0; // int __thiscall(bag*, id, count), ret 8: slot or -1
     constexpr int kBagSlots = 6;
 
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
     using DoorLoadRequestFn = void(__thiscall*)(void* self, int room, int entry, int doorModel, int doorDir);
     using BgChangeRoomFn = int(__cdecl*)(int room);
+    using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
+
+    bool IsTwoSlotItem(int id)
+    {
+        constexpr int kTwoSlot[] = {5, 6, 7, 8, 9, 11, 12, 23, 104};
+        for (int t : kTwoSlot)
+            if (id == t)
+                return true;
+        return false;
+    }
 
     RoomPhaseUpdateFn s_realRoomPhaseMainUpdate;
 
@@ -104,7 +120,9 @@ namespace
         std::vector<Warp> warpList;
         int warpDelayMs = 1500;
         int warpKey = VK_F9;
-        std::vector<std::pair<int, int>> give; // item id, count
+        std::vector<std::pair<int, int>> give;     // item id, count
+        std::vector<std::pair<int, int>> boxItems; // item id, count
+        bool boxItemsSet = false;
         bool menu = true;
         int menuKey = VK_F5;
         bool spawnLog = true;
@@ -125,21 +143,32 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
-    // Seed start room (biorand\start.ini, written by the door randomizer). A new game starts on
-    // the train in tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin)
-    // brings Billy into the party, and from there to the start room.
+    // Seed start room (mod.ini, written by the door randomizer; start.ini before biorand/re0#147). A new game starts on the train in
+    // tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin) brings Billy
+    // into the party, and from there to the start room. Solo (partner=0, biorand/re0#164): straight to
+    // the start room, and Billy joins the same way, through pl0f, the first time Rebecca reaches
+    // partner_join=<room>:<entry> (the final rooms need both), then back to that room and entry.
     constexpr int kNewGameRoom = 0x07;     // tr07
     constexpr int kPartnerJoinRoom = 0x9C; // pl0f
     constexpr ULONGLONG kStartDelayMs = 1000;
+    constexpr uintptr_t kPlayerManager = 0xDCBF3C; // sPlayer*
+    constexpr size_t kPlayerPartner = 0x3C;        // partner unit, null without one
     enum class StartStep
     {
         Idle,
-        Joining,
+        Joining, // warped to pl0f; then to s_joinTarget
     };
     bool s_startSet;
     Warp s_start;
+    bool s_startPartner = true;
+    bool s_partnerJoinSet;
+    Warp s_partnerJoin;
+    Warp s_joinTarget;
     StartStep s_startStep = StartStep::Idle;
     ULONGLONG s_startPlayableSince;
+    // The room load (s_loadCount) a loader warp (RequestRoomWarp: the start, the debug options, the bot)
+    // caused, so a warp into tr07 is not taken for a new game (biorand/re0#124, #165). -1: none.
+    LONG s_warpLoad = -1;
 
     template <typename T>
     T Read(uintptr_t address)
@@ -290,15 +319,28 @@ namespace
             char* end;
             long id = std::strtol(value, &end, 0);
             long count = *end == ':' ? std::strtol(end + 1, &end, 0) : 1;
-            // Two-slot items need a filler in the next slot; not supported.
-            constexpr long kTwoSlot[] = {5, 6, 7, 8, 9, 11, 12, 23, 104};
-            bool twoSlot = false;
-            for (long t : kTwoSlot)
-                twoSlot |= id == t;
-            if (*end == '\0' && id > 1 && id < 180 && count > 0 && !twoSlot)
+            // Two-slot items go through the game's own bag function, which adds the filler slot.
+            if (*end == '\0' && id > 1 && id < 180 && count > 0)
                 s_debug.give.emplace_back(static_cast<int>(id), static_cast<int>(count));
             else
-                biorand::Log("debug: bad give '%s' (expected <item id>[:<count>], one-slot items only)", value);
+                biorand::Log("debug: bad give '%s' (expected <item id>[:<count>])", value);
+        }
+        else if (_stricmp(key, "box_items") == 0)
+        {
+            // <item id>[:<count>],...: the item box contents (item_box=typewriter only).
+            char* next = nullptr;
+            for (char* tok = strtok_s(value, ",", &next); tok != nullptr; tok = strtok_s(nullptr, ",", &next))
+            {
+                Trim(tok);
+                char* end;
+                long id = std::strtol(tok, &end, 0);
+                long count = *end == ':' ? std::strtol(end + 1, &end, 0) : 1;
+                if (*end == '\0' && id > 1 && id < 180 && count >= 0)
+                    s_debug.boxItems.emplace_back(static_cast<int>(id), static_cast<int>(count));
+                else
+                    biorand::Log("debug: bad box_items entry '%s'", tok);
+            }
+            s_debug.boxItemsSet = true;
         }
         else if (biorand::bot::ParseBotIniOption(key, value, s_debug.bot))
         {
@@ -313,29 +355,81 @@ namespace
         }
     }
 
-    // start.ini at the root of a mod (the last mod that has one): "start=<room>:<entry>" ('#' starts
-    // a comment). Part of a seed, not a debug option, so it is read whether or not
-    // biorand-debug.ini exists.
+    // The seed's start, from the mods' mod.ini files (start.ini before biorand/re0#147):
+    //   start=<room>:<entry>          where a new game starts (door randomizer)
+    //   partner=0|1                   0: Solo, Billy does not join at the start (default 1)
+    //   partner_join=<room>:<entry>   Solo: Billy joins the first time this room is reached
+    // Part of a seed, not a debug option, so it is read whether or not biorand-debug.ini exists.
     void LoadStartConfig()
     {
-        wchar_t path[MAX_PATH * 2];
+        // mod.ini (biorand/re0#147): the start keys all come from the mod that gives start, so two seeds
+        // can't mix. A seed made before #147 has start.ini instead; it is only read when no mod has a
+        // mod.ini at all (an old seed left in mods\ can't change a new one).
+        std::string config;
+        std::string start;
         const wchar_t* modName = nullptr;
-        if (!biorand::FindModFile(L"start.ini", path, &modName))
+        if (biorand::FindModSettingInGroup("start", "start", start, &modName))
+        {
+            biorand::LogW(L"start: start, partner, partner_join from the mod.ini of %s", modName);
+            config = "start=" + start + "\n";
+            for (const char* key : {"partner", "partner_join"})
+            {
+                std::string value;
+                if (biorand::FindModSettingInGroup("start", key, value))
+                    config += std::string(key) + "=" + value + "\n";
+            }
+        }
+        else if (!biorand::AnyModIni())
+        {
+            wchar_t path[MAX_PATH * 2];
+            if (!biorand::FindModFile(L"start.ini", path, &modName))
+                return;
+            biorand::LogW(L"start: start.ini from %s (a seed made before mod.ini)", modName);
+            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE)
+                return;
+            char buffer[4096];
+            DWORD read = 0;
+            BOOL ok = ReadFile(f, buffer, sizeof(buffer), &read, nullptr);
+            CloseHandle(f);
+            if (!ok)
+                return;
+            config.assign(buffer, read);
+        }
+        else
+        {
             return;
-        biorand::LogW(L"start: start.ini from %s", modName);
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE)
-            return;
-        char text[1024];
-        DWORD read = 0;
-        ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
-        CloseHandle(f);
-        text[read] = '\0';
+        }
+        std::vector<char> text(config.begin(), config.end());
+        text.push_back('\0');
 
         char* next = nullptr;
-        for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
+        for (char* line = strtok_s(text.data(), "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
         {
             Trim(line);
+            if (_strnicmp(line, "partner=", 8) == 0)
+            {
+                s_startPartner = atoi(line + 8) != 0;
+                biorand::Log("start: partner=%d", s_startPartner ? 1 : 0);
+                continue;
+            }
+            if (_strnicmp(line, "partner_join=", 13) == 0)
+            {
+                Warp join;
+                char joinCode[16];
+                if (!ParseWarp(line + 13, join) || biorand::WarpRoomProblem(join.room) != nullptr)
+                {
+                    biorand::Log("start: bad partner_join '%s'", line + 13);
+                }
+                else
+                {
+                    s_partnerJoinSet = true;
+                    s_partnerJoin = join;
+                    RoomCode(join.room, joinCode);
+                    biorand::Log("start: the partner joins in %s:%d", joinCode, join.entry);
+                }
+                continue;
+            }
             if (_strnicmp(line, "start=", 6) != 0)
                 continue;
             Warp warp;
@@ -358,15 +452,52 @@ namespace
         }
     }
 
-    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room. Returns true if
-    // it asked for a warp.
+    bool HasPartner()
+    {
+        auto players = Read<uint8_t*>(kPlayerManager);
+        return players != nullptr && *reinterpret_cast<void**>(players + kPlayerPartner) != nullptr;
+    }
+
+    // Warps to pl0f:0 (Billy joins); OnStartRoom then goes on to target.
+    bool JoinThenWarp(const Warp& target)
+    {
+        if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
+        {
+            s_joinTarget = target;
+            s_startStep = StartStep::Joining;
+            return true;
+        }
+        biorand::Log("start: warp to pl0f failed");
+        return false;
+    }
+
+    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room; solo, straight
+    // to the start room. Solo, Rebecca reaching the partner_join room without a partner: through pl0f
+    // and back. Returns true if it asked for a warp.
+    //
+    // tr07 counts as a new game only when it was not loaded by a loader warp (a debug or bot warp into
+    // tr07, #124). A join that never reached pl0f, or that the player left (title, Load Game) before
+    // pl0f was playable, is dropped when another room loads, so the next new game or join starts over
+    // (#165). A warp that fails is tried again after the delay.
     bool OnStartRoom(int room)
     {
         if (!s_startSet)
             return false;
-        bool newGame = room == kNewGameRoom;
+        LONG load = s_loadCount;
+        bool byLoaderWarp = load == s_warpLoad;
+        // Until the warp's room load starts (load == s_warpLoad - 1) the room we left may still be playable.
+        if (s_startStep == StartStep::Joining && load >= s_warpLoad && !(byLoaderWarp && room == kPartnerJoinRoom))
+        {
+            char code[16];
+            RoomCode(room, code);
+            biorand::Log("start: the partner join was left (%s loaded instead of pl0f); starting over", code);
+            s_startStep = StartStep::Idle;
+        }
+        bool newGame = room == kNewGameRoom && !byLoaderWarp && s_startStep == StartStep::Idle;
         bool joined = s_startStep == StartStep::Joining && room == kPartnerJoinRoom;
-        if (!newGame && !joined)
+        bool joinRoom = s_partnerJoinSet && !s_startPartner && s_startStep == StartStep::Idle &&
+                        biorand::BaseRoom(room) == s_partnerJoin.room && !HasPartner();
+        if (!newGame && !joined && !joinRoom)
         {
             s_startPlayableSince = 0;
             return false;
@@ -379,23 +510,28 @@ namespace
         s_startPlayableSince = 0;
 
         char code[16];
-        if (newGame)
+        if (newGame && s_startPartner)
         {
             biorand::Log("start: new game, warping to pl0f:0 to bring Billy into the party");
-            if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
-            {
-                s_startStep = StartStep::Joining;
-                return true;
-            }
-            biorand::Log("start: warp to pl0f failed");
-            s_startSet = false;
-            return false;
+            return JoinThenWarp(s_start);
+        }
+        if (joinRoom)
+        {
+            RoomCode(room, code);
+            biorand::Log("start: solo, %s reached without a partner, warping to pl0f:0 to bring Billy into the party", code);
+            return JoinThenWarp(s_partnerJoin);
         }
 
-        RoomCode(s_start.room, code);
-        biorand::Log("start: warping to %s:%d", code, s_start.entry);
+        const Warp& target = newGame ? s_start : s_joinTarget;
+        RoomCode(target.room, code);
+        biorand::Log(newGame ? "start: new game, solo, warping to %s:%d" : "start: warping to %s:%d", code, target.entry);
+        if (!biorand::RequestRoomWarp(target.room, target.entry))
+        {
+            biorand::Log("start: warp to %s:%d failed; trying again", code, target.entry);
+            return false;
+        }
         s_startStep = StartStep::Idle;
-        return biorand::RequestRoomWarp(s_start.room, s_start.entry);
+        return true;
     }
 
     // key=value lines; '#' and ';' start comments; [sections] are ignored.
@@ -453,6 +589,8 @@ namespace
         }
         for (const auto& g : s_debug.give)
             biorand::Log("debug: give item %d x%d", g.first, g.second);
+        if (s_debug.boxItemsSet)
+            biorand::Log("debug: box_items: %zu items", s_debug.boxItems.size());
         if (s_debug.spawnLog)
             biorand::Log("debug: spawn log %d ms after each room is playable", s_debug.spawnLogDelayMs);
     }
@@ -473,6 +611,15 @@ namespace
         auto slots = reinterpret_cast<int32_t*>(items + kRebeccaBagSlots);
         for (const auto& g : s_debug.give)
         {
+            if (IsTwoSlotItem(g.first))
+            {
+                int slot = reinterpret_cast<BagAddFn>(kBagAddItem)(items + kRebeccaBag, g.first, g.second);
+                if (slot < 0)
+                    biorand::Log("debug: give item %d skipped (no two free slots in a row)", g.first);
+                else
+                    biorand::Log("debug: gave item %d x%d (Rebecca's bag slots %d-%d)", g.first, g.second, slot, slot + 1);
+                continue;
+            }
             int i = 0;
             while (i < kBagSlots && slots[i * 2] != 0)
                 i++;
@@ -567,6 +714,8 @@ namespace
             s_firstRoomDone = true;
             if (!s_debug.give.empty())
                 GiveItems();
+            if (s_debug.boxItemsSet)
+                biorand::ItemBoxDebugFill(s_debug.boxItems);
             if (s_debug.warpSet && RequestWarp(s_debug.warp))
                 return;
         }
@@ -593,12 +742,14 @@ namespace
 
     // Calls one of the bgchange.bct2 lookups: 0x61FE90 (base room -> active variant, reads sFlag) or
     // 0x61FF70 (variant -> base room). Leaves room as is while the table isn't loaded.
-    // No C++ objects with destructors here, so SEH can guard the raw reads and call.
+    // The raw reads and the call run under biorand::Guarded. Keep C++ objects with destructors out of
+    // the guarded lambda: a fault jumps past them without running their destructors.
     bool TryBgChangeLookup(uintptr_t function, bool needsFlags, int room, int& result, unsigned& exceptionCode)
     {
         result = room;
         exceptionCode = 0;
-        __try
+        DWORD code = 0;
+        auto ok = biorand::GuardedResult([&]
         {
             auto bgMgr = *reinterpret_cast<const uint8_t* const*>(kBgChangeManager);
             void* flagMgr = *reinterpret_cast<void* const*>(kFlagManager);
@@ -609,13 +760,14 @@ namespace
                 return true;
             result = reinterpret_cast<BgChangeRoomFn>(function)(room);
             return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        }, &code);
+        if (!ok)
         {
-            exceptionCode = static_cast<unsigned>(GetExceptionCode());
+            exceptionCode = static_cast<unsigned>(code);
             result = room;
             return false;
         }
+        return *ok;
     }
 
     int BgChangeLookup(uintptr_t function, bool needsFlags, int room)
@@ -649,10 +801,11 @@ namespace
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
     // the players are placed. An entry the scene doesn't have ends the game in a bounds check
     // ("array index out of range"), so use entry 0 instead.
-    // No C++ objects here, so SEH can guard the raw reads: a bad read must not end the transition.
+    // The raw reads run under biorand::Guarded (no C++ objects with destructors in the lambda: a fault
+    // skips them), because a bad read must not end the transition.
     void CheckSceneEntry(uintptr_t scene, int* entry)
     {
-        __try
+        bool ok = biorand::Guarded([&]
         {
             int count = *reinterpret_cast<int*>(scene + kSceneEntryCount);
             if (count > 0 && count <= kMaxEntries && (*entry < 0 || *entry >= count))
@@ -663,8 +816,8 @@ namespace
                              *entry, code, count);
                 *entry = 0;
             }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!ok)
         {
             biorand::Log("error: entry check in the room transition faulted; entry left as is");
         }
@@ -673,7 +826,26 @@ namespace
     uintptr_t __fastcall Hook_SceneForRoom(void* self, void* /*edx*/, int room, unsigned flags)
     {
         uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneForRoom)(self, room, flags);
+#ifdef _MSC_VER
         auto ret = static_cast<uintptr_t*>(_AddressOfReturnAddress());
+#else
+        // The slot below the first stack argument. Not __builtin_frame_address(0) + 1: GCC realigns
+        // this frame to 16 bytes (the game calls with 4-byte alignment) and ebp+4 is then a copy of
+        // the return address, away from the arguments.
+        auto ret = reinterpret_cast<uintptr_t*>(&room) - 1;
+        // That needs room to stay in its incoming stack slot, which no ABI promises. If a compiler
+        // change moves it, say so in biorand.log rather than silently switching the check off.
+        if (*ret != reinterpret_cast<uintptr_t>(__builtin_return_address(0)))
+        {
+            static bool s_logged = false;
+            if (!s_logged)
+            {
+                s_logged = true;
+                biorand::Log("error: entry check: the return address is not below the stack arguments; check off");
+            }
+            return scene;
+        }
+#endif
         if (scene == 0 || *ret != kSceneForRoomReturn)
             return scene;
         // Our return address, then the two stack arguments; above them is the caller's frame.
@@ -915,6 +1087,8 @@ namespace biorand
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
         // Pass the canonical room so sRoomControl::changeRoom resolves bgchange as normal.
         reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, room, entry, 0, 0);
+        // The next room load is this warp's: the seed start tells a warp into tr07 from a new game.
+        s_warpLoad = s_loadCount + 1;
         return true;
     }
 

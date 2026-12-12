@@ -17,7 +17,7 @@
 #include "log.h"
 
 #include <objbase.h>
-#include <Xinput.h>
+#include <xinput.h>
 
 #include <cstdarg>
 #include <cstdint>
@@ -91,6 +91,7 @@ namespace
         None,
         Warp,
         Save,
+        OpenItemBox,
         ItemAdd,
         ItemSet,
         ItemRemove,
@@ -433,12 +434,12 @@ namespace
     void RunItemAction(const Pending& p)
     {
         int32_t* slots = BagSlots(p.character);
-        const char* who = kCharacters[p.character];
         if (slots == nullptr)
         {
             SetStatus("No inventory (sItem) yet");
             return;
         }
+        const char* who = kCharacters[p.character];
         if (p.action == Action::ItemAdd)
         {
             int slot = reinterpret_cast<BagAddFn>(kBagAddItem)(Bag(p.character), p.item, p.count);
@@ -519,7 +520,7 @@ namespace
         switch (page)
         {
         case Page::Main:
-            return 5;
+            return 6;
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -663,6 +664,12 @@ namespace
             else if (row == 3)
             {
                 s_page = Page::Inventory;
+            }
+            else if (row == 4)
+            {
+                p.action = Action::OpenItemBox;
+                Queue(p);
+                s_open = false;
             }
             else
             {
@@ -855,7 +862,8 @@ namespace
             b.Row(1, "Save game");
             b.Row(2, "Invincible: %s", invincible ? "ON" : "OFF");
             b.Row(3, "Inventory...");
-            b.Row(4, "Close");
+            b.Row(4, "Open item box");
+            b.Row(5, "Close");
             break;
         }
         case Page::Room:
@@ -1281,7 +1289,7 @@ namespace biorand
             LeaveCriticalSection(&s_lock);
             if (p.action == Action::None)
                 return false;
-            bool phaseChange = p.action == Action::Warp || p.action == Action::Save;
+            bool phaseChange = p.action == Action::Warp || p.action == Action::Save || p.action == Action::OpenItemBox;
             if (phaseChange && !CanRequestWarp())
                 return false;
             EnterCriticalSection(&s_lock);
@@ -1314,6 +1322,17 @@ namespace biorand
                 if (RunSave())
                     return true;
                 break;
+            case Action::OpenItemBox:
+            {
+                const char* reason = "";
+                if (biorand::ItemBoxDebugOpen(&reason))
+                {
+                    SetStatus("Opened the item box");
+                    return true;
+                }
+                SetStatus("Item box not opened: %s", reason);
+                break;
+            }
             default:
                 RunItemAction(p);
                 break;
