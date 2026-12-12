@@ -15,4 +15,12 @@ namespace biorand::coop
     void StartNetwork(const wchar_t* iniPath, const char* exeBuild);
     // The settings read by StartNetwork (defaults before it ran).
     const CoopConfig& GetConfig();
+    // Co-op experiments (coop.cpp), each behind its own biorand-coop.ini key; see the file comment.
+    // LoadConfig runs from DllMain when the file exists.
+    void LoadConfig(const wchar_t* path);
+    bool Enabled();
+    // Needs decrypted game code (deferred init).
+    void InstallGameHooks();
+    // Game thread, every frame while a room is playable (cRoomPhaseMain::update hook).
+    void OnRoomPlayable();
 }

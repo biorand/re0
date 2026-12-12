@@ -223,6 +223,14 @@ void TestIniGatingDefaults()
     CHECK(cfg.botEnabled);
     CHECK(ParseBotIniOption("bot", "No", cfg));
     CHECK(!cfg.botEnabled);
+
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot") == 0);
+    CHECK(ParseBotIniOption("bot_pipe", "biorand-re0-bot-B", cfg));
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot-B") == 0);
+    CHECK(ParseBotIniOption("bot_pipe", "bad\\name", cfg));
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot-B") == 0);
+    CHECK(ParseBotIniOption("bot_pipe", "", cfg));
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot-B") == 0);
 }
 
 int main()

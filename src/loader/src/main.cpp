@@ -192,6 +192,7 @@ namespace biorand
         }
         ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
+        coop::InstallGameHooks();
         LoadAsiFiles();
         InstallItemBox();
         if (s_coopIni[0] != L'\0')
@@ -236,6 +237,7 @@ static void Init(HMODULE self)
     {
         wcscpy_s(s_coopIni, coopIni);
         biorand::coop::InstallInstanceHooks(s_exe);
+        biorand::coop::LoadConfig(coopIni);
     }
 }
 

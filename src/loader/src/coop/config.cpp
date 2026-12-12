@@ -68,8 +68,16 @@ namespace biorand::coop
         for (const auto& w : warnings)
             Log("coop: biorand-coop.ini: %s", w.c_str());
 
+        // A plain [coop] file only enables the multi-instance support and the experiments; the network
+        // needs an explicit role.
+        if (s_config.GetString("role", "").empty())
+        {
+            Log("coop: no role= in biorand-coop.ini; the network is off");
+            return;
+        }
+
         net::Config nc;
-        nc.host = s_config.role == net::Role::Host;
+        nc.host =s_config.role == net::Role::Host;
         net::JoinText(nc.peerHost, sizeof(nc.peerHost), s_config.peer.c_str());
         nc.port = s_config.port;
         nc.localPort = s_config.localPort;

@@ -16,6 +16,7 @@
 //    against the loaded room's entry count before the player is placed.
 
 #include "bot_format.h"
+#include "coop/coop.h"
 #include "guard.h"
 #include "hook.h"
 #include "loader.h"
@@ -337,6 +338,8 @@ namespace
                 biorand::Log("debug: bot=%s", s_debug.bot.botEnabled ? "1" : "0");
             else if (_stricmp(key, "bot_speed") == 0 && s_debug.bot.speedEnabled)
                 biorand::Log("debug: bot_speed=%.2fx", s_debug.bot.initialSpeed);
+            else if (_stricmp(key, "bot_pipe") == 0)
+                biorand::Log("debug: bot_pipe=%s", s_debug.bot.pipeName);
         }
         else
         {
@@ -565,6 +568,8 @@ namespace
             RoomCode(room, code);
             biorand::Log("room=%s", code);
         }
+
+        biorand::coop::OnRoomPlayable();
 
         // The seed's start room (door randomizer), on a new game.
         if (OnStartRoom(room))
@@ -800,6 +805,11 @@ namespace biorand
     float BotInitialSpeed()
     {
         return s_debug.bot.initialSpeed;
+    }
+
+    const char* BotPipeName()
+    {
+        return s_debug.bot.pipeName;
     }
 
     void FormatRoomCode(int room, char (&out)[16])

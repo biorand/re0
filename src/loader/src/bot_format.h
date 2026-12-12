@@ -332,7 +332,27 @@ namespace biorand::bot
         bool botEnabled = false;
         bool speedEnabled = false;
         float initialSpeed = 1.0f;
+        // Pipe name without the \\.\pipe\ prefix (bot_pipe=), so several game instances on one PC
+        // each get their own channel. Default kPipeName's "biorand-re0-bot".
+        char pipeName[64] = "biorand-re0-bot";
     };
+
+    // A pipe name for bot_pipe=: 1-63 characters from [A-Za-z0-9._-].
+    inline bool IsValidPipeName(const char* value)
+    {
+        if (value == nullptr || *value == '\0')
+            return false;
+        size_t n = 0;
+        for (const char* p = value; *p != '\0'; ++p, ++n)
+        {
+            char c = *p;
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                      c == '_' || c == '-';
+            if (!ok || n >= 63)
+                return false;
+        }
+        return true;
+    }
 
     inline bool EqualsIgnoreCase(const char* a, const char* b)
     {
@@ -378,6 +398,17 @@ namespace biorand::bot
             bool b = false;
             if (ParseBoolValue(value, &b))
                 config.botEnabled = b;
+            return true;
+        }
+        if (EqualsIgnoreCase(key, "bot_pipe"))
+        {
+            if (IsValidPipeName(value))
+            {
+                size_t i = 0;
+                for (; value[i] != '\0' && i + 1 < sizeof(config.pipeName); i++)
+                    config.pipeName[i] = value[i];
+                config.pipeName[i] = '\0';
+            }
             return true;
         }
         if (EqualsIgnoreCase(key, "bot_speed"))
