@@ -38,7 +38,7 @@ public sealed class DoorGameDataTests
     private static ArcFile ReadArc(string name) => new(File.ReadAllBytes(Path.Combine(SceneDirectory, name + ".arc")));
 
     private static RandomizerConfiguration DoorConfig(double rooms) =>
-        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}""");
+        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms-percent": {{rooms * 100}}}""");
 
     [GameDataFact]
     public void DoorTable_MatchesScripts()
@@ -302,7 +302,7 @@ public sealed class DoorGameDataTests
             var input = new RandomizerInput
             {
                 Seed = seed,
-                Configuration = RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}"""),
+                Configuration = RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms-percent": {{rooms * 100}}}"""),
             };
             var output = randomizer.Randomize(input, new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
             var generation = randomizer.Generate(input);

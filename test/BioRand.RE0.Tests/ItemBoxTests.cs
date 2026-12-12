@@ -52,14 +52,19 @@ public class ItemBoxTests
         var definition = Re0ConfigurationDefinition.Create(RealMap);
         var page = Assert.Single(definition.Pages, p => p.Label == "General");
         var group = Assert.Single(page.Groups, g => g.Label == "Item Box");
-        Assert.Equal([ItemBoxOptions.ModeKey, ItemBoxOptions.AllowLeaveKey], group.Items.Select(x => x.Id ?? "").ToArray());
+        Assert.Equal([ItemBoxOptions.ModeKey, ItemBoxOptions.ListKey, ItemBoxOptions.AllowLeaveKey], group.Items.Select(x => x.Id ?? "").ToArray());
 
         var mode = group.Items[0];
         Assert.Equal("dropdown", mode.Type);
         Assert.Equal(nameof(ItemBoxMode.None), mode.Default);
         Assert.Equal(Enum.GetNames<ItemBoxMode>(), mode.Options);
 
-        var leave = group.Items[1];
+        var list = group.Items[1];
+        Assert.Equal("switch", list.Type);
+        Assert.Equal(true, list.Default);
+        Assert.Null(group.Warning);
+
+        var leave = group.Items[2];
         Assert.Equal("switch", leave.Type);
         Assert.Equal(false, leave.Default);
     }
@@ -263,6 +268,23 @@ public class ItemBoxTests
             Encoding.ASCII.GetString(files[ItemBoxOptions.SeedIniFileName]));
         foreach (var text in ItemBoxMessages.Texts)
             Assert.Contains($"nativePC/arc/message/msg_{text.Language}.arc", files.Keys);
+    }
+
+    [GameDataFact]
+    public void Mod_ListSwitch_AddsOrLeavesOutTheRe1List()
+    {
+        var listPaths = ItemBoxData.GetListFiles().Select(x => x.ModPath).ToArray();
+        Assert.NotEmpty(listPaths);
+        var on = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter"}""");
+        Assert.All(listPaths, x => Assert.Contains(x, on.Keys));
+        var off = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter", "{{ItemBoxOptions.ListKey}}": false}""");
+        Assert.All(listPaths, x => Assert.DoesNotContain(x, off.Keys));
+
+        // Box mode too: the box model is still there, the list is not.
+        var box = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box", "{{ItemBoxOptions.ListKey}}": false}""");
+        Assert.All(listPaths, x => Assert.DoesNotContain(x, box.Keys));
+        Assert.Contains(ItemBoxData.BoxArcPath, box.Keys);
+        Assert.Contains(ItemBoxOptions.SeedIniFileName, off.Keys);
     }
 
     [GameDataFact]

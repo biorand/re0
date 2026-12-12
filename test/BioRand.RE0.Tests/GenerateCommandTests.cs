@@ -75,7 +75,7 @@ public sealed class GenerateCommandTests : IDisposable
         {
             var rooms = mode == "small" ? 0.0 : 1.0;
             var configPath = Path.Combine(_tempDirectory, $"config-{mode}.json");
-            File.WriteAllText(configPath, $$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}""");
+            File.WriteAllText(configPath, $$"""{"doors/randomize": true, "doors/rooms-percent": {{rooms * 100}}}""");
             var plain = Path.Combine(_tempDirectory, $"plain-{mode}", $"biorand-re0-{seed}.zip");
             var withJson = Path.Combine(_tempDirectory, $"json-{mode}", $"biorand-re0-{seed}.zip");
 
