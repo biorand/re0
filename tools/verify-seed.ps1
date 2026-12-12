@@ -1,3 +1,39 @@
+<#
+.SYNOPSIS
+Checks a seed in game: warps through every room with randomized pickups or enemy edits and compares
+what the game placed with the seed's spoiler data.
+
+.DESCRIPTION
+1. Installs the seed zip into the game folder, optionally with another loader (-Loader), and writes
+   biorand-debug.ini with the room list. The game folder must not have a mod installed already
+   (no dinput8.dll or mods folder).
+2. Boots a new game on Normal (boot-new-game.ps1), warps to the first room and presses F9 for each
+   next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
+   see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
+   a screenshot, restarts the game and goes on with the next room.
+3. Compares the log with the spoiler JSON (generate --spoiler-json). Without one, it regenerates it
+   from the seed and config in config.json (biorand-re0.json in seeds made before biorand/re0#147) in the zip's
+   mod (mods/biorand.zip), and checks that the regenerated
+   loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
+4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
+   uninstalls the seed: dinput8.dll, mods\ (with the loader's cache), biorand-debug.ini and
+   biorand.log are removed again.
+
+Checks per record, addressed as <room>/<index in the room's block of arrange\loctbl0100>:
+ * item location: the record holds the spoiler's item id and amount, and its pickup unit gives that
+   item and amount. An empty location must be record type 0 and have no unit.
+ * enemy edit: the record holds the new type, state and param. A record without a spawn flag must
+   have a live unit; with a flag, the unit can be missing because warps skip the story.
+
+.EXAMPLE
+$env:RE0_GAME_DIR = '<game folder>'
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -OutDir out/verify-1234
+
+.EXAMPLE
+# A beta seed: its zip has the published loader, so use one with the spawn log.
+./src/loader/build.ps1
+./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
+#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Seed,
@@ -56,7 +92,11 @@ if (-not $Spoiler) {
     $candidate = Join-Path (Split-Path $Seed) "$seedName-spoiler.json"
     if (Test-Path -LiteralPath $candidate) { $Spoiler = $candidate }
 }
-$meta = [Text.Encoding]::UTF8.GetString((Read-ModEntry $Seed 'biorand-re0.json')) | ConvertFrom-Json
+# config.json; biorand-re0.json in seeds made before biorand/re0#147.
+$metaBytes = Read-ModEntry $Seed 'config.json'
+if (-not $metaBytes) { $metaBytes = Read-ModEntry $Seed 'biorand-re0.json' }
+if (-not $metaBytes) { throw "The seed's mod has neither config.json nor biorand-re0.json." }
+$meta = [Text.Encoding]::UTF8.GetString($metaBytes) | ConvertFrom-Json
 if (-not $Spoiler) {
     $work = Join-Path $OutDir 'regenerated'
     [void](New-Item -ItemType Directory -Force -Path $work)

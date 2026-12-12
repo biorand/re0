@@ -10,6 +10,7 @@
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
+#include "version.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -206,7 +207,7 @@ static void Init(HMODULE self)
         *slash = L'\0';
 
     biorand::LogOpen(s_gameDir);
-    biorand::Log("BioRand loader (built " __DATE__ " " __TIME__ ")");
+    biorand::Log("BioRand loader " BIORAND_VERSION " (commit " BIORAND_COMMIT ", built " __DATE__ " " __TIME__ ")");
     wchar_t selfPath[MAX_PATH];
     GetModuleFileNameW(self, selfPath, MAX_PATH);
     biorand::LogW(L"loader: %s", selfPath);

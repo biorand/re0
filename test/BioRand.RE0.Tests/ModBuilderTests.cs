@@ -20,7 +20,8 @@ public class ModBuilderTests
     private static RandomizerOutput Randomize(int seed = Seed, string config = "{}") =>
         new Re0Randomizer().Randomize(
             new RandomizerInput { Seed = seed, Configuration = RandomizerConfiguration.FromJson(config) },
-            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
+            // A fixed generation time: the log header has it (biorand/re0#147), and the zips are compared.
+            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, GeneratedAt = DateTimeOffset.UnixEpoch });
 
     private static Dictionary<string, byte[]> ReadZip(byte[] zip) => SeedZip.ReadZip(zip);
 
@@ -96,7 +97,7 @@ public class ModBuilderTests
         // The mod: game files under nativePC/, the seed's files at its root.
         var files = ReadZip(seed[ModBuilder.ModZipPath]);
         Assert.Equal(
-            new[] { "nativePC/arc/arrange/loctbl.arc", "biorand-re0.json", "log.txt" }.Order(StringComparer.Ordinal),
+            new[] { "nativePC/arc/arrange/loctbl.arc", "config.json", "log.txt", "mod.ini" }.Order(StringComparer.Ordinal),
             files.Keys.Order(StringComparer.Ordinal));
         Assert.Equal("nativePC/arc/arrange/loctbl.arc", LocTblZipPath);
         Assert.Contains("seed 35825", Encoding.UTF8.GetString(files[Re0Randomizer.LogFileName]));
@@ -104,16 +105,17 @@ public class ModBuilderTests
     }
 
     [GameDataFact]
-    public void Zip_DoorRandomizer_HasStartIniAndSceneArcsInMod()
+    public void Zip_DoorRandomizer_HasStartInModIniAndSceneArcsInMod()
     {
         var output = Randomize(Seed, "{\"doors/randomize\": true}");
         var seed = ReadZip(output.Assets[0].Data);
         Assert.Equal([ModBuilder.LoaderFileName, ModBuilder.ModZipPath], seed.Keys.Order(StringComparer.Ordinal));
         var files = ReadZip(seed[ModBuilder.ModZipPath]);
-        Assert.Contains("start.ini", files.Keys);
+        Assert.Contains("\nstart=", Encoding.ASCII.GetString(files["mod.ini"]));
+        Assert.DoesNotContain("start.ini", files.Keys);
         Assert.Contains(files.Keys, x => x.StartsWith("nativePC/arc/scene/", StringComparison.Ordinal) && x.EndsWith(".arc", StringComparison.Ordinal));
         Assert.All(files.Keys, x => Assert.True(
-            x.StartsWith("nativePC/", StringComparison.Ordinal) || x is "start.ini" or "patches.dat" or "biorand-re0.json" or "log.txt", x));
+            x.StartsWith("nativePC/", StringComparison.Ordinal) || x is "mod.ini" or "patches.dat" or "config.json" or "log.txt", x));
     }
 
     [GameDataFact]

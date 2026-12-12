@@ -592,6 +592,53 @@ void TestModIndex()
     CHECK(empty.Find(L"patches.dat") == -1);
 }
 
+void TestModIni()
+{
+    auto entries = ParseIni("\xEF\xBB\xBF# comment\r\n[section]\r\nName = BioRand RE0 seed 5\r\n; other\r\n"
+                            "start=sh03:0\nno equals\n=empty key\n  PARTNER\t= 0 \nstart=sh04:1\n");
+    CHECK(entries.size() == 3);
+    const std::string* name = FindIni(entries, "name");
+    CHECK(name != nullptr && *name == "BioRand RE0 seed 5");
+    const std::string* start = FindIni(entries, "start");
+    CHECK(start != nullptr && *start == "sh04:1"); // last value wins
+    const std::string* partner = FindIni(entries, "partner");
+    CHECK(partner != nullptr && *partner == "0");
+    CHECK(FindIni(entries, "description") == nullptr);
+    CHECK(ParseIni("").empty());
+
+    // Settings merge in load order; name and description stay per mod.
+    ModSettings settings;
+    CHECK(settings.Empty());
+    settings.Add(0, ParseIni("name=base\nstart=sh03:0\nitem_box=typewriter\n"));
+    settings.Add(1, ParseIni("name=later\ndescription=d\nitem_box=box\n"));
+    CHECK(settings.Find("name") == nullptr);
+    CHECK(settings.Find("description") == nullptr);
+    const auto* box = settings.Find("item_box");
+    CHECK(box != nullptr && box->value == "box" && box->mod == 1);
+    const auto* s = settings.Find("start");
+    CHECK(s != nullptr && s->value == "sh03:0" && s->mod == 0);
+    CHECK(settings.Find("partner") == nullptr);
+
+    // Groups come from one mod: a Solo seed (mod 0) then a Coop seed (mod 1) gives the Coop start alone.
+    ModSettings seeds;
+    seeds.Add(0, ParseIni("start=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n"));
+    seeds.Add(1, ParseIni("start=sh13:0\nitem_box=typewriter\n"));
+    const std::string* start2 = seeds.FindInGroup("start", "start");
+    CHECK(start2 != nullptr && *start2 == "sh13:0");
+    CHECK(seeds.FindInGroup("start", "partner") == nullptr);
+    CHECK(seeds.FindInGroup("start", "partner_join") == nullptr);
+    CHECK(seeds.Find("partner") != nullptr); // merged view still has it, the group view does not
+    const std::string* box2 = seeds.FindInGroup("item_box", "item_box");
+    CHECK(box2 != nullptr && *box2 == "typewriter");
+    CHECK(seeds.FindInGroup("item_box", "allow_leave") == nullptr);
+    CHECK(seeds.FindInGroup("missing", "start") == nullptr);
+
+    // mod.ini saved as UTF-16 is recognised for the log.
+    CHECK(LooksLikeUtf16(std::string("\xFF\xFEn\0a\0", 6)));
+    CHECK(LooksLikeUtf16(std::string("n\0a\0m\0e\0", 8)));
+    CHECK(!LooksLikeUtf16("name=x\n"));
+}
+
 int main()
 {
     TestCrc32();
@@ -604,6 +651,7 @@ int main()
     TestEntryPaths();
     TestModNames();
     TestModIndex();
+    TestModIni();
 
     if (g_failures == 0)
     {

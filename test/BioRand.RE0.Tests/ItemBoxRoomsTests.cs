@@ -64,7 +64,7 @@ public class ItemBoxRoomsTests
     public void Options_BoxHasLoaderName()
     {
         Assert.Equal("box", ItemBoxOptions.GetLoaderName(ItemBoxMode.Box));
-        Assert.Contains("item_box=box\n", new ItemBoxOptions { Mode = ItemBoxMode.Box }.ToSeedIni());
+        Assert.Contains("item_box=box\n", new ItemBoxOptions { Mode = ItemBoxMode.Box }.ToModIni());
     }
 
     private static ArcFile ReadSceneArc(string name) =>
@@ -265,7 +265,7 @@ public class ItemBoxRoomsTests
             new RandomizerInput { Seed = 132, Configuration = RandomizerConfiguration.FromJson($$"""{"{{ItemBoxOptions.ModeKey}}": "Box"}""") },
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory }).Assets[0].Data);
 
-        var ini = Encoding.ASCII.GetString(files[ItemBoxOptions.SeedIniFileName]);
+        var ini = Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]);
         Assert.Contains("item_box=box\n", ini);
         // The game's obstacle collision keeps the characters out of the box: no keep-out lines for the loader.
         Assert.DoesNotContain(ini.Split('\n'), x => x.StartsWith("box=", StringComparison.Ordinal));

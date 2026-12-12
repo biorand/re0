@@ -5,6 +5,30 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
+/// <summary>
+/// Builds the seed zip, which holds only the <c>dinput8.dll</c> loader and the mod
+/// <c>mods/biorand.zip</c>. Installing a seed replaces <c>mods/biorand.zip</c> as a whole, so no
+/// file of an older seed is left behind.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The mod mirrors the game folder: game files go under <c>nativePC/</c>, and the loader makes the
+/// game read <c>nativePC/&lt;path&gt;</c> from the mod instead of the game folder when the mod has
+/// it, so no original game file is changed. Files for the loader (<c>patches.dat</c>,
+/// <c>mod.ini</c>) and the seed's own files (<c>config.json</c>, <c>log.txt</c>) go at the
+/// mod's root. Paths given to <see cref="AddFile"/> and returned by <see cref="BuildFiles"/> are
+/// relative to the mod's root.
+/// </para>
+/// </remarks>
+/// <remarks>
+/// <para>
+/// Changes to placement tables are given as <see cref="ArrangeEdits"/> (items, and later enemies);
+/// the builder reads the vanilla <c>loctbl.arc</c> from the game folder and writes the edited
+/// copy. Door changes are given as <see cref="DoorChanges"/>; the builder patches the room scripts in
+/// the vanilla scene archives (<c>arc/scene</c>) and writes every changed archive. Other files are
+/// added with <see cref="AddFile"/>.
+/// </para>
+/// </remarks>
 public sealed class ModBuilder
 {
     public const string LoaderFileName = "dinput8.dll";
