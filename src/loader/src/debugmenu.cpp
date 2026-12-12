@@ -1169,6 +1169,8 @@ namespace
         {
             biorand::BotApplyXInputGetState(user, state, result);
         }
+        if (!s_blockInput && state != nullptr && result == ERROR_SUCCESS)
+            biorand::coop::StoryFilterPadButtons(user, &state->Gamepad.wButtons);
         return result;
     }
 

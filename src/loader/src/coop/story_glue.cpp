@@ -180,6 +180,10 @@ namespace
     std::atomic<uint32_t> s_escInjectUntil{0};  // NowMs() until which Esc is held down
     std::atomic<int> s_escInjectEdges{0};       // buffered input: 2 = press + release due, 1 = release due
     bool s_escWasDown = false;
+    // Gamepad (XInput): Start or Back during a synced event is the skip vote too (held back from the
+    // game like Esc); the skip itself is still pressed as Esc on the keyboard.
+    constexpr uint16_t kPadSkipButtons = 0x0010 | 0x0020; // XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK
+    uint16_t s_padWasDown[4];
     int s_skipPressesLeft = 0;                  // the game ignores Esc at times (a demo's fade-in): press again
     uint32_t s_nextSkipPressMs = 0;
 
@@ -1325,6 +1329,20 @@ namespace biorand::coop
         s_escWasDown = down;
         if (static_cast<int32_t>(s_escInjectUntil.load() - NowMs()) > 0)
             keys[kDikEscape] = 0x80;
+    }
+
+    void StoryFilterPadButtons(uint32_t user, uint16_t* buttons)
+    {
+        if (buttons == nullptr || user >= 4)
+            return;
+        uint16_t down = *buttons & kPadSkipButtons;
+        if (s_escFilter)
+        {
+            if ((down & ~s_padWasDown[user]) != 0)
+                s_escVote = true;
+            *buttons = static_cast<uint16_t>(*buttons & ~kPadSkipButtons);
+        }
+        s_padWasDown[user] = down;
     }
 
     void StoryFilterKeyboardData(uint32_t objectSize, void* data, unsigned long* count, uint32_t cap, uint32_t flags)
