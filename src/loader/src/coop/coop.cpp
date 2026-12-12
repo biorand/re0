@@ -1,50 +1,41 @@
-// Co-op spike (issue #139): in-game experiments behind biorand-coop.ini. Nothing here runs unless
-// <game>\biorand-coop.ini exists, and each experiment has its own key, so co-op off (no file) and an
-// empty file ([coop] only, used for several instances on one PC) behave like before.
+// Co-op in game (issue #139), behind biorand-coop.ini (parsed by config.h; the keys are listed
+// there and on the Co-op wiki page). Nothing here runs unless the file exists.
 //
-// Keys (key=value, '#' / ';' comments, [sections] ignored):
-//   character=billy|rebecca   the controlled character on this PC. Applied with sPlayer::swapPlayer once
-//                             a room is playable, and every swapPlayer(1|2) the game makes while loading
-//                             a room or a save is turned into this character.
-//   zap=0                     no zapping: the change-character key and the CharChange/CharChange2 script
-//                             ops do nothing, and the team mode is kept on "stay" (no follow).
-//   partner=puppet            the partner's AI think (cPlayerSubThink, vtable +0x14) does not run; the
-//                             partner is placed every frame by puppet_source.
-//   puppet_source=offset|trail|none
-//                             offset: puppet_offset=<x>,<z> from the local player, in its own frame
-//                             (default 120,0); trail: the local player's position puppet_delay frames
-//                             ago (default 60); none: left where it is.
-//   puppet_motion=copy|index|off
-//                             copy: the puppet plays the local player's packed motion (+0x4A4) from the
-//                             same frame; index: the puppet keeps its own bank and plays the local
-//                             motion index; off (default): motion untouched.
-//   puppet_damage=0           hits on the puppet (uPlayerBase::damage, vtable +0x88) are logged and
-//                             dropped, and its HP is kept at the value it had when the room became
-//                             playable (enemies also subtract HP themselves during grabs).
-//   state_log=<n>             logs the local player's state every n frames (0 = off).
-//   flag_watch=1              a thread polls the game-state flags (sGameState +0x50) every 5 ms and logs
-//                             each change with the room phase, also outside playable rooms.
-//   inventory_pause=0         the inventory (cRoomPhaseSubScreen) runs with pause modes 7 and 8 off.
-//                             cRoomPhaseMain turns 7 and 8 on itself before it requests the sub-screen
-//                             (0x6090D6 ...) and the sub-screen's leave turns them off, so the two
-//                             calls in the sub-screen's enter are turned into "off" calls.
-//   background=1              keeps the game running while its window is not focused (sApp +0x20, the
-//                             flag the main loop checks at 0x755D94), for two instances on one PC.
-//   character_on_load=0       do not rewrite the game's own swapPlayer(1|2) calls while a room or save
-//                             loads; the character is then only applied in the room (tests that swap).
+// With role= (a session), the partner is the other player's character: a network puppet driven by
+// the PlayerState messages of game_format.h.
+//   * Each PC sends its own character ~30 times a second (OnLateFrame -> SendState).
+//   * The partner's AI think (cPlayerSubThink vtable +0x14) is replaced (Hook_SubThink). While a
+//     remote state is there, the hook places the partner at the remote position (interpolated
+//     interp_delay ms behind), plays the remote motion and weapon, and keeps its HP at the remote
+//     HP. Without a connection (or after a disconnect) the hook runs the AI again.
+//   * When the remote player is in another room, the puppet is parked: out of every scene
+//     (vtable +0xD4(NULL)) and hidden (hide reason 8), so nothing updates, draws or targets it.
+//     When the rooms match again it is added to the current scene (sSceneInfo::addChara) at the
+//     remote position. A local door parks it first, so it is never carried along and never keeps
+//     the old room loaded.
+//   * A status line (debugdraw) shows the role, the connection, the RTT and the remote room.
+//
+// Experiments (also usable without a session): character=, zap=0, partner=puppet with
+// puppet_source=offset|trail, puppet_motion=, puppet_damage=0, state_log=, flag_watch=1,
+// inventory_pause=0, background=1, character_on_load=0.
 //
 // Game addresses (Jan 28 2025 build), see the Co-op and Executable wiki pages.
 
 #include "../coop/coop.h"
+#include "../coop/game_format.h"
+#include "../coop/transport.h"
+#include "../debugdraw.h"
 #include "../guard.h"
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -112,40 +103,14 @@ namespace
     constexpr uintptr_t kGameState = 0xDCBE9C;
     constexpr size_t kGameStateFlags = 0x50;
 
-    enum class Character
-    {
-        Keep,
-        Rebecca,
-        Billy,
-    };
+    using biorand::coop::PlayerCharacter;
+    using biorand::coop::PartnerMode;
+    using biorand::coop::PuppetSource;
 
-    enum class PuppetSource
+    const biorand::coop::GameOptions& Opt()
     {
-        None,
-        Offset,
-        Trail,
-    };
-
-    struct Config
-    {
-        bool present = false;
-        Character character = Character::Keep;
-        bool blockZap = false;
-        bool puppet = false;
-        PuppetSource source = PuppetSource::Offset;
-        float offsetX = 120.0f;
-        float offsetZ = 0.0f;
-        int delay = 60;
-        int stateLog = 0;
-        int puppetMotion = 0; // 0 off, 1 copy, 2 index
-        bool puppetNoDamage = false;
-        bool inventoryNoPause = false;
-        bool background = false;
-        bool characterOnLoad = true;
-        bool flagWatch = false;
-    };
-
-    Config s_cfg;
+        return biorand::coop::GetConfig().game;
+    }
 
     using SwapPlayerFn = void(__thiscall*)(void* players, int mode);
     using VoidThisFn = void(__thiscall*)(void* self);
@@ -219,71 +184,6 @@ namespace
         return scene != nullptr ? ReadAt<int>(scene, kSceneRoom) : -1;
     }
 
-    // --- Config -------------------------------------------------------------------------------
-
-    void Trim(char*& s)
-    {
-        while (*s == ' ' || *s == '\t')
-            s++;
-        size_t n = std::strlen(s);
-        while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
-            s[--n] = '\0';
-    }
-
-    void ApplyOption(const char* key, const char* value)
-    {
-        if (_stricmp(key, "character") == 0)
-        {
-            if (_stricmp(value, "billy") == 0)
-                s_cfg.character = Character::Billy;
-            else if (_stricmp(value, "rebecca") == 0)
-                s_cfg.character = Character::Rebecca;
-            else
-                biorand::Log("coop: bad character '%s' (billy or rebecca)", value);
-        }
-        else if (_stricmp(key, "zap") == 0)
-            s_cfg.blockZap = std::atoi(value) == 0;
-        else if (_stricmp(key, "partner") == 0)
-            s_cfg.puppet = _stricmp(value, "puppet") == 0;
-        else if (_stricmp(key, "puppet_source") == 0)
-        {
-            if (_stricmp(value, "offset") == 0)
-                s_cfg.source = PuppetSource::Offset;
-            else if (_stricmp(value, "trail") == 0)
-                s_cfg.source = PuppetSource::Trail;
-            else
-                s_cfg.source = PuppetSource::None;
-        }
-        else if (_stricmp(key, "puppet_offset") == 0)
-        {
-            char* end = nullptr;
-            s_cfg.offsetX = static_cast<float>(std::strtod(value, &end));
-            if (end != nullptr && *end == ',')
-                s_cfg.offsetZ = static_cast<float>(std::strtod(end + 1, nullptr));
-        }
-        else if (_stricmp(key, "puppet_delay") == 0)
-        {
-            int d = std::atoi(value);
-            s_cfg.delay = d < 1 ? 1 : d;
-        }
-        else if (_stricmp(key, "puppet_motion") == 0)
-            s_cfg.puppetMotion = _stricmp(value, "copy") == 0 ? 1 : _stricmp(value, "index") == 0 ? 2 : 0;
-        else if (_stricmp(key, "puppet_damage") == 0)
-            s_cfg.puppetNoDamage = std::atoi(value) == 0;
-        else if (_stricmp(key, "state_log") == 0)
-            s_cfg.stateLog = std::atoi(value);
-        else if (_stricmp(key, "inventory_pause") == 0)
-            s_cfg.inventoryNoPause = std::atoi(value) == 0;
-        else if (_stricmp(key, "background") == 0)
-            s_cfg.background = std::atoi(value) != 0;
-        else if (_stricmp(key, "flag_watch") == 0)
-            s_cfg.flagWatch = std::atoi(value) != 0;
-        else if (_stricmp(key, "character_on_load") == 0)
-            s_cfg.characterOnLoad = std::atoi(value) != 0;
-        else
-            biorand::Log("coop: unknown option '%s'", key);
-    }
-
     // --- Hooks --------------------------------------------------------------------------------
 
     bool PatchCallTo(uintptr_t site, uintptr_t expected, void* hook)
@@ -304,11 +204,11 @@ namespace
 
     int DesiredMode()
     {
-        switch (s_cfg.character)
+        switch (Opt().character)
         {
-        case Character::Rebecca:
+        case PlayerCharacter::Rebecca:
             return 1;
-        case Character::Billy:
+        case PlayerCharacter::Billy:
             return 2;
         default:
             return -1;
@@ -319,12 +219,12 @@ namespace
     {
         uintptr_t from = COOP_RETURN_ADDRESS() - 5;
         int desired = DesiredMode();
-        if (mode == 0 && s_cfg.blockZap)
+        if (mode == 0 && Opt().blockZap)
         {
             biorand::Log("coop: blocked swapPlayer(0) (zap) from 0x%08X", static_cast<unsigned>(from));
             return;
         }
-        if ((mode == 1 || mode == 2) && desired > 0 && mode != desired && s_cfg.characterOnLoad)
+        if ((mode == 1 || mode == 2) && desired > 0 && mode != desired && Opt().characterOnLoad)
         {
             biorand::Log("coop: swapPlayer(%d) from 0x%08X -> swapPlayer(%d) (character=%s)", mode,
                          static_cast<unsigned>(from), desired, desired == 2 ? "billy" : "rebecca");
@@ -335,7 +235,7 @@ namespace
 
     void __fastcall Hook_SetTeamMode(void* players, void* /*edx*/, uint8_t follow)
     {
-        if (s_cfg.blockZap && follow != 0)
+        if (Opt().blockZap && follow != 0)
         {
             biorand::Log("coop: blocked setTeamMode(follow) from 0x%08X",
                          static_cast<unsigned>(COOP_RETURN_ADDRESS() - 5));
@@ -346,7 +246,7 @@ namespace
 
     void __fastcall Hook_RequestChange(void* roomControl, void* /*edx*/, int phase)
     {
-        if (phase == kPhaseChange && s_cfg.blockZap)
+        if (phase == kPhaseChange && Opt().blockZap)
         {
             biorand::Log("coop: blocked room phase 9 (Change) from 0x%08X",
                          static_cast<unsigned>(COOP_RETURN_ADDRESS() - 5));
@@ -357,7 +257,7 @@ namespace
 
     void __fastcall Hook_SubScreenPause(void* gameUnit, void* /*edx*/, int mode, int on)
     {
-        if (s_cfg.inventoryNoPause && (mode == 7 || mode == 8) && on != 0)
+        if (Opt().inventoryNoPause && (mode == 7 || mode == 8) && on != 0)
         {
             biorand::Log("coop: inventory enter: pause mode %d turned off instead of on", mode);
             on = 0;
@@ -397,16 +297,16 @@ namespace
 
     bool PuppetTarget(const uint8_t* local, Sample& out)
     {
-        switch (s_cfg.source)
+        switch (Opt().source)
         {
         case PuppetSource::Offset:
         {
             float yaw = YawOf(local);
             // Facing is (sin yaw, cos yaw); "right" is (cos yaw, -sin yaw).
             float c = std::cos(yaw), s = std::sin(yaw);
-            out.x = ReadAt<float>(local, kUnitPos + 0) + s_cfg.offsetX * c + s_cfg.offsetZ * s;
+            out.x = ReadAt<float>(local, kUnitPos + 0) + Opt().offsetX * c + Opt().offsetZ * s;
             out.y = ReadAt<float>(local, kUnitPos + 4);
-            out.z = ReadAt<float>(local, kUnitPos + 8) - s_cfg.offsetX * s + s_cfg.offsetZ * c;
+            out.z = ReadAt<float>(local, kUnitPos + 8) - Opt().offsetX * s + Opt().offsetZ * c;
             out.yaw = yaw;
             out.room = RoomOf(local);
             out.motion = ReadAt<uint16_t>(local, kUnitMotion);
@@ -415,7 +315,7 @@ namespace
         }
         case PuppetSource::Trail:
         {
-            int delay = s_cfg.delay < kTrailSize ? s_cfg.delay : kTrailSize - 1;
+            int delay = Opt().delay < kTrailSize ? Opt().delay : kTrailSize - 1;
             if (s_trailCount <= delay)
                 return false;
             out = s_trail[(s_trailHead - 1 - delay + 2 * kTrailSize) % kTrailSize];
@@ -427,6 +327,409 @@ namespace
     }
 
     SubThinkFn s_realSubThink;
+
+    // --- Network puppet ---------------------------------------------------------------------------
+
+    namespace game = biorand::coop::game;
+    namespace net = biorand::coop::net;
+
+    // More unit fields (see the Co-op wiki page, "Player unit layout").
+    constexpr size_t kUnitFlags = 0x0C;              // u32: 0x4000 drawn
+    constexpr size_t kUnitMotion1 = 0x5E4;           // u16: layer 1 packed motion
+    constexpr size_t kUnitMotionFrame1 = 0x62C;      // float: layer 1 frame
+    constexpr size_t kUnitMotionLast = 0x4F4;        // float: layer 0 frame count - 1
+    constexpr size_t kUnitMotionSpeed = 0x4FC;       // float: layer 0 speed
+    constexpr size_t kUnitThink = 0x67B8;            // cPlayerThinkBase*: +0x08 state, +0x0C sub state
+    constexpr size_t kUnitCondition = 0x68BC;        // u32
+    constexpr size_t kUnitStatus = 0x68C4;           // u32: 0x1 poison
+    constexpr size_t kUnitWeapon = 0x6950;           // u32: equipped weapon item id
+    constexpr size_t kUnitAimDir = 0x6954;           // u32
+    constexpr size_t kSceneCameraCut = 0x10;
+    constexpr size_t kVtLeave = 0x9C;                // vtable: leave the scene (players: empty)
+    constexpr size_t kVtSetScene = 0xD4;             // vtable: setScene(cScene*) 0x5175F0, also attached units
+    constexpr uintptr_t kSceneInfo = 0xDCBF40;       // sSceneInfo*
+    constexpr uintptr_t kAddChara = 0x619E30;        // __thiscall(sSceneInfo*, cScene*, unit), ret 8
+    constexpr uintptr_t kSetHideReason = 0x6534F0;   // __thiscall(uGameModel*, u32 bit, bool visible), ret 8
+    constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, float interp, float start), ret 0x14
+    constexpr uintptr_t kSetWeapon = 0x50D870;       // __thiscall(unit, u32 item), ret 4
+    constexpr uint32_t kHideSceneChange = 2;         // setCurrentScene's hide reason
+    constexpr uint32_t kHideParked = 8;              // ours: the remote player is in another room
+    constexpr uint32_t kRemoteStaleMs = 5000;        // no state for this long: the AI takes over
+
+    using AddCharaFn = void(__thiscall*)(void* sceneInfo, void* scene, void* unit);
+    using SetHideReasonFn = void(__thiscall*)(void* unit, uint32_t bit, bool visible);
+    using SetSceneFn = void(__thiscall*)(void* unit, void* scene);
+    using SetMotionLayerFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t packed, uint32_t flags, float interp,
+                                               float start);
+    using SetWeaponFn = void(__thiscall*)(void* unit, uint32_t item);
+
+    LARGE_INTEGER s_qpcFreq;
+
+    uint32_t NowMs()
+    {
+        if (s_qpcFreq.QuadPart == 0)
+            QueryPerformanceFrequency(&s_qpcFreq);
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        return static_cast<uint32_t>(now.QuadPart * 1000 / s_qpcFreq.QuadPart);
+    }
+
+    game::StateBuffer s_remote;
+    uint32_t s_remoteConnection;       // net::ConnectionCount() the buffer belongs to
+    uint32_t s_lastRecvMs;
+    bool s_driven;                     // last frame's NetDriven()
+    bool s_playableThisFrame;
+    uint32_t s_lastSendMs;
+    uint32_t s_frameCounter;           // every late frame
+    // Statistics for the periodic log line and the status line.
+    uint32_t s_statSince;
+    uint32_t s_sent, s_received, s_rejected, s_parks, s_unparks, s_motionSets, s_resyncs;
+    float s_sendRate, s_recvRate;
+    uint32_t s_lastStatusFrame;
+    // The puppet's applied state, to set motion and weapon only when they change.
+    uint16_t s_appliedMotion1 = 0xFFFF;
+    uint32_t s_appliedWeapon = 0xFFFFFFFF;
+    bool s_parkedByUs;
+
+    bool NetPartner()
+    {
+        return Opt().partner == PartnerMode::Network;
+    }
+
+    // The partner is the remote player's puppet now: connected, and its states are coming in.
+    bool NetDriven()
+    {
+        return NetPartner() && net::GetState() == net::State::Connected && s_remote.Count() > 0 &&
+               s_remoteConnection == net::ConnectionCount() && NowMs() - s_lastRecvMs < kRemoteStaleMs;
+    }
+
+    void* SceneOf(const void* unit)
+    {
+        return ReadAt<void*>(unit, kUnitScene);
+    }
+
+    void CallVt(void* unit, size_t slot)
+    {
+        auto fn = reinterpret_cast<VoidThisFn>((*static_cast<uintptr_t**>(unit))[slot / 4]);
+        fn(unit);
+    }
+
+    void SetSceneVt(void* unit, void* scene)
+    {
+        auto fn = reinterpret_cast<SetSceneFn>((*static_cast<uintptr_t**>(unit))[kVtSetScene / 4]);
+        fn(unit, scene);
+    }
+
+    // Takes the puppet out of every scene and hides it: nothing updates (0x526B30 returns at once
+    // for a NULL scene), draws or targets it, and the room it was in can be torn down.
+    void Park(void* unit, const char* why)
+    {
+        if (SceneOf(unit) == nullptr && s_parkedByUs)
+            return;
+        char room[16];
+        biorand::FormatRoomCode(RoomOf(unit), room);
+        reinterpret_cast<SetHideReasonFn>(kSetHideReason)(unit, kHideParked, false);
+        if (SceneOf(unit) != nullptr)
+        {
+            CallVt(unit, kVtLeave);
+            SetSceneVt(unit, nullptr);
+        }
+        s_parkedByUs = true;
+        s_parks++;
+        biorand::Log("coop: puppet parked (was in %s): %s", room, why);
+    }
+
+    // Puts the puppet into the local player's scene at pos / yaw and shows it.
+    void Unpark(void* unit, void* scene, const float* pos, float yaw, const char* why)
+    {
+        auto sceneInfo = *reinterpret_cast<void**>(kSceneInfo);
+        if (sceneInfo == nullptr || scene == nullptr)
+            return;
+        reinterpret_cast<AddCharaFn>(kAddChara)(sceneInfo, scene, unit);
+        WriteAt<float>(unit, kUnitPos + 0, pos[0]);
+        WriteAt<float>(unit, kUnitPos + 4, pos[1]);
+        WriteAt<float>(unit, kUnitPos + 8, pos[2]);
+        reinterpret_cast<SetYawFn>(kUnitSetYaw)(unit, yaw);
+        reinterpret_cast<SetHideReasonFn>(kSetHideReason)(unit, kHideSceneChange, true);
+        reinterpret_cast<SetHideReasonFn>(kSetHideReason)(unit, kHideParked, true);
+        s_parkedByUs = false;
+        s_appliedMotion1 = 0xFFFF;
+        s_appliedWeapon = 0xFFFFFFFF;
+        s_unparks++;
+        char room[16];
+        biorand::FormatRoomCode(RoomOf(unit), room);
+        biorand::Log("coop: puppet in %s at (%.1f, %.1f, %.1f) flags 0x%08X: %s", room, pos[0], pos[1], pos[2],
+                     ReadAt<uint32_t>(unit, kUnitFlags), why);
+    }
+
+    void FillState(const uint8_t* unit, game::PlayerState& st)
+    {
+        st.character = static_cast<uint8_t>(CharacterOf(unit));
+        st.frame = s_frameCounter;
+        st.timeMs = NowMs();
+        auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
+        st.room = scene != nullptr ? ReadAt<int32_t>(scene, kSceneRoom) : -1;
+        st.cameraCut = scene != nullptr ? ReadAt<int32_t>(scene, kSceneCameraCut) : -1;
+        for (int i = 0; i < 3; i++)
+            st.pos[i] = ReadAt<float>(unit, kUnitPos + i * 4);
+        st.yaw = YawOf(unit);
+        st.motion0 = ReadAt<uint16_t>(unit, kUnitMotion);
+        st.motion1 = ReadAt<uint16_t>(unit, kUnitMotion1);
+        st.frame0 = ReadAt<float>(unit, kUnitMotionFrame);
+        st.frame1 = ReadAt<float>(unit, kUnitMotionFrame1);
+        st.speed0 = ReadAt<float>(unit, kUnitMotionSpeed);
+        st.weapon = ReadAt<uint32_t>(unit, kUnitWeapon);
+        int32_t hp = ReadAt<int32_t>(unit, kUnitHealth);
+        st.hp = static_cast<int16_t>(hp < -32768 ? -32768 : hp > 32767 ? 32767 : hp);
+        st.maxHp = static_cast<int16_t>(st.character == 2 ? 250 : 150);
+        st.status = ReadAt<uint32_t>(unit, kUnitStatus);
+        st.condition = static_cast<uint8_t>(ReadAt<uint32_t>(unit, kUnitCondition));
+        st.aimDir = static_cast<uint8_t>(ReadAt<uint32_t>(unit, kUnitAimDir));
+        auto think = ReadAt<const uint8_t*>(unit, kUnitThink);
+        if (think != nullptr)
+        {
+            st.thinkState = static_cast<uint8_t>(ReadAt<int32_t>(think, 0x08));
+            st.thinkSub = static_cast<uint8_t>(ReadAt<int32_t>(think, 0x0C));
+        }
+        st.flags = 0;
+        if (s_playableThisFrame)
+            st.flags |= game::kStatePlayable;
+        if (st.thinkState == 1)
+            st.flags |= game::kStateAiming;
+        if (st.thinkState == 2)
+            st.flags |= game::kStateDamage;
+        if (st.thinkState == 3 || hp <= 0)
+            st.flags |= game::kStateDying;
+        if (st.status & 1)
+            st.flags |= game::kStatePoisoned;
+    }
+
+    void SendState()
+    {
+        if (net::GetState() != net::State::Connected)
+            return;
+        uint32_t now = NowMs();
+        uint32_t interval = 1000u / static_cast<uint32_t>(Opt().sendHz);
+        // Frames come every ~16.7 ms: allow 2 ms early so 30 Hz is every second frame.
+        if (now - s_lastSendMs + 2 < interval)
+            return;
+        game::PlayerState st;
+        bool ok = biorand::Guarded([&]
+        {
+            auto players = Players();
+            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            if (local == nullptr || SceneOf(local) == nullptr)
+            {
+                st.room = -2;
+                return;
+            }
+            FillState(local, st);
+        });
+        if (!ok || st.room == -2)
+            return;
+        uint8_t buf[game::kPlayerStateSize];
+        size_t n = game::EncodePlayerState(st, buf, sizeof(buf));
+        if (n != 0 && net::SendUnreliable(game::kMsgPlayerState, buf, n))
+        {
+            s_lastSendMs = now;
+            s_sent++;
+        }
+    }
+
+    void ReceiveMessages()
+    {
+        if (net::GetState() == net::State::Off)
+            return;
+        if (s_remoteConnection != net::ConnectionCount())
+        {
+            s_remote.Reset();
+            s_remoteConnection = net::ConnectionCount();
+            biorand::Log("coop: connection %u: remote state buffer reset", static_cast<unsigned>(s_remoteConnection));
+        }
+        uint16_t type;
+        static std::vector<uint8_t> payload;
+        while (net::Receive(type, payload))
+        {
+            if (type != game::kMsgPlayerState)
+                continue;
+            game::PlayerState st;
+            if (!game::DecodePlayerState(payload.data(), payload.size(), st))
+            {
+                s_rejected++;
+                continue;
+            }
+            uint32_t now = NowMs();
+            if (s_remote.Push(st, now))
+            {
+                s_received++;
+                s_lastRecvMs = now;
+            }
+            else
+                s_rejected++;
+        }
+    }
+
+    const char* CharName(int c)
+    {
+        return c == 2 ? "Billy" : c == 1 ? "Rebecca" : "?";
+    }
+
+    void UpdateStatus()
+    {
+        const auto& cfg = biorand::coop::GetConfig();
+        char line[96];
+        const char* role = cfg.role == net::Role::Host ? "host" : "guest";
+        auto state = net::GetState();
+        if (state == net::State::Connected)
+        {
+            char where[32] = "no data";
+            if (s_remote.Count() > 0)
+            {
+                const auto& st = s_remote.Latest();
+                char room[16];
+                biorand::FormatRoomCode(st.room, room);
+                bool here = false;
+                biorand::Guarded([&]
+                {
+                    auto players = Players();
+                    auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+                    here = local != nullptr && RoomOf(local) == st.room;
+                });
+                std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
+            }
+            std::snprintf(line, sizeof(line), "co-op %s | connected | rtt %.0f ms | %s%s", role, net::RttMs(), where,
+                          NetDriven() ? "" : " | AI");
+        }
+        else
+            std::snprintf(line, sizeof(line), "co-op %s | %s | partner: AI", role, net::StateText());
+        biorand::debugdraw::SetStatus(line);
+    }
+
+    void LogStats(uint32_t now)
+    {
+        float secs = (now - s_statSince) / 1000.0f;
+        s_sendRate = s_sent / secs;
+        s_recvRate = s_received / secs;
+        if (Opt().netLog)
+        {
+            char room[16] = "-";
+            if (s_remote.Count() > 0)
+                biorand::FormatRoomCode(s_remote.Latest().room, room);
+            biorand::Log("coop: net %s rtt %.1f ms lost %u | sent %u (%.1f/s) received %u (%.1f/s) rejected %u | "
+                         "remote %s | driven %d parks %u unparks %u motion sets %u resyncs %u",
+                         net::StateText(), net::RttMs(), static_cast<unsigned>(net::PacketsLost()), s_sent, s_sendRate,
+                         s_received, s_recvRate, s_rejected, room, NetDriven() ? 1 : 0, s_parks, s_unparks,
+                         s_motionSets, s_resyncs);
+        }
+        s_sent = s_received = s_rejected = 0;
+        s_statSince = now;
+    }
+
+    // Drives the partner from the remote state (think hook, the unit is in a scene).
+    void DrivePuppet(uint8_t* unit)
+    {
+        game::PlayerState t;
+        if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
+            return;
+        // HP: the remote HP, kept above 0 here (only the owner's PC may kill its character).
+        int32_t hp = t.hp > 0 ? t.hp : 1;
+        if (ReadAt<int32_t>(unit, kUnitHealth) != hp)
+            WriteAt<int32_t>(unit, kUnitHealth, hp);
+        if (t.room != RoomOf(unit))
+            return; // parked on the next playable frame
+        WriteAt<float>(unit, kUnitPos + 0, t.pos[0]);
+        WriteAt<float>(unit, kUnitPos + 4, t.pos[1]);
+        WriteAt<float>(unit, kUnitPos + 8, t.pos[2]);
+        reinterpret_cast<SetYawFn>(kUnitSetYaw)(unit, t.yaw);
+        if (Opt().puppetMotion != 0 && t.motion0 != 0xFFFF)
+        {
+            uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion);
+            uint16_t want = Opt().puppetMotion == 1 ? t.motion0 : static_cast<uint16_t>((cur & 0xFF00) | (t.motion0 & 0xFF));
+            if (want != cur)
+            {
+                reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, want, 0, 4.0f, t.frame0);
+                s_motionSets++;
+            }
+            else
+            {
+                float length = ReadAt<float>(unit, kUnitMotionLast) + 1.0f;
+                if (game::FrameDistance(ReadAt<float>(unit, kUnitMotionFrame), t.frame0, length) > 8.0f)
+                {
+                    reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, want, 0, 2.0f, t.frame0);
+                    s_resyncs++;
+                }
+            }
+            if (Opt().puppetMotion == 1 && t.motion1 != s_appliedMotion1)
+            {
+                reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, t.motion1, 0, 4.0f, t.frame1);
+                s_appliedMotion1 = t.motion1;
+            }
+        }
+        if (Opt().puppetWeapon && t.weapon != s_appliedWeapon)
+        {
+            if (t.weapon != ReadAt<uint32_t>(unit, kUnitWeapon))
+            {
+                biorand::Log("coop: puppet weapon %u -> %u", ReadAt<uint32_t>(unit, kUnitWeapon), t.weapon);
+                reinterpret_cast<SetWeaponFn>(kSetWeapon)(unit, t.weapon);
+            }
+            s_appliedWeapon = t.weapon;
+        }
+        if (s_frame - s_puppetLogFrame >= 300)
+        {
+            s_puppetLogFrame = s_frame;
+            biorand::Log("coop: puppet at (%.1f, %.1f, %.1f) yaw %.1f motion 0x%04X frame %.1f (remote 0x%04X %.1f) hp %d",
+                         t.pos[0], t.pos[1], t.pos[2], t.yaw * 57.29578f, ReadAt<uint16_t>(unit, kUnitMotion),
+                         ReadAt<float>(unit, kUnitMotionFrame), t.motion0, t.frame0, hp);
+        }
+    }
+
+    // Playable frames: parks the puppet while the remote player is in another room, brings it in
+    // when they are in the same room, and gives a parked partner back when the AI takes over.
+    void ReconcilePuppet(uint8_t* players)
+    {
+        auto local = ReadAt<uint8_t*>(players, kPlayerControlled);
+        auto partner = ReadAt<uint8_t*>(players, kPlayerPartner);
+        if (local == nullptr || partner == nullptr || SceneOf(local) == nullptr)
+            return;
+        bool driven = NetDriven();
+        if (driven != s_driven)
+        {
+            biorand::Log("coop: partner is now %s", driven ? "the network puppet" : "AI");
+            s_driven = driven;
+            s_appliedMotion1 = 0xFFFF;
+            s_appliedWeapon = 0xFFFFFFFF;
+        }
+        if (!driven)
+        {
+            if (s_parkedByUs || SceneOf(partner) == nullptr)
+            {
+                // Back to the AI, next to the local player.
+                float yaw = YawOf(local);
+                float pos[3] = {ReadAt<float>(local, kUnitPos) + 120.0f * std::cos(yaw), ReadAt<float>(local, kUnitPos + 4),
+                                ReadAt<float>(local, kUnitPos + 8) - 120.0f * std::sin(yaw)};
+                Unpark(partner, SceneOf(local), pos, yaw, "the AI takes over");
+            }
+            return;
+        }
+        game::PlayerState t;
+        if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
+            return;
+        bool sameRoom = t.room == RoomOf(local);
+        if (!sameRoom)
+        {
+            if (Opt().park && SceneOf(partner) != nullptr)
+            {
+                char room[16];
+                biorand::FormatRoomCode(t.room, room);
+                char why[48];
+                std::snprintf(why, sizeof(why), "the remote player is in %s", room);
+                Park(partner, why);
+            }
+        }
+        else if (SceneOf(partner) != SceneOf(local))
+            Unpark(partner, SceneOf(local), t.pos, t.yaw, "the remote player is in this room");
+    }
+
 
     // uPlayerBase::damage(attacker, hitPos, group, index, u32), vtable +0x88 of the four player vtables.
     constexpr uintptr_t kDamage = 0x512570;
@@ -440,7 +743,8 @@ namespace
                                     uint32_t index, uint32_t extra)
     {
         auto players = Players();
-        if (s_cfg.puppet && s_cfg.puppetNoDamage && players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit)
+        bool puppet = Opt().partner == PartnerMode::Puppet || (NetPartner() && s_driven);
+        if (puppet && Opt().puppetNoDamage && players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit)
         {
             biorand::Log("coop: puppet hit dropped: attacker %p (vtable 0x%08X) group %u index %u extra %u hp %d",
                          attacker, attacker != nullptr ? *static_cast<uint32_t*>(attacker) : 0u, group, index, extra,
@@ -450,11 +754,23 @@ namespace
         return reinterpret_cast<DamageFn>(kDamage)(unit, attacker, hitPos, group, index, extra);
     }
 
-    // The partner's think. With partner=puppet the AI does not run and the unit is placed instead.
+    // The partner's think. With partner=network (while connected) or partner=puppet the AI does not
+    // run and the unit is placed instead.
     void __fastcall Hook_SubThink(void* think, void* /*edx*/, void* unit)
     {
         auto players = Players();
-        if (!s_cfg.puppet || players == nullptr || ReadAt<void*>(players, kPlayerPartner) != unit)
+        bool partner = players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit;
+        if (partner && NetPartner())
+        {
+            if (!NetDriven())
+            {
+                s_realSubThink(think, unit);
+                return;
+            }
+            biorand::Guarded([&] { DrivePuppet(static_cast<uint8_t*>(unit)); });
+            return;
+        }
+        if (Opt().partner != PartnerMode::Puppet || !partner)
         {
             s_realSubThink(think, unit);
             return;
@@ -467,7 +783,7 @@ namespace
             auto local = ReadAt<uint8_t*>(players, kPlayerControlled);
             if (local == nullptr)
                 return;
-            if (s_cfg.puppetNoDamage)
+            if (Opt().puppetNoDamage)
             {
                 if (s_puppetHpUnit != unit)
                 {
@@ -488,10 +804,10 @@ namespace
             WriteAt<float>(unit, kUnitPos + 4, t.y);
             WriteAt<float>(unit, kUnitPos + 8, t.z);
             reinterpret_cast<SetYawFn>(kUnitSetYaw)(unit, t.yaw);
-            if (s_cfg.puppetMotion != 0 && t.motion != 0xFFFF)
+            if (Opt().puppetMotion != 0 && t.motion != 0xFFFF)
             {
                 uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion);
-                uint16_t want = s_cfg.puppetMotion == 1 ? t.motion
+                uint16_t want = Opt().puppetMotion == 1 ? t.motion
                                                         : static_cast<uint16_t>((cur & 0xFF00) | (t.motion & 0xFF));
                 if (want != cur)
                 {
@@ -598,7 +914,7 @@ namespace
             biorand::Log("coop: game-state flags 0x%08X (bit 14 %s)", flags, (flags & 0x4000) ? "SET" : "clear");
             s_lastGameFlags = flags;
         }
-        if (s_cfg.stateLog <= 0 || s_frame % static_cast<uint32_t>(s_cfg.stateLog) != 0)
+        if (Opt().stateLog <= 0 || s_frame % static_cast<uint32_t>(Opt().stateLog) != 0)
             return;
         auto ctrl = ReadAt<uint8_t*>(players, kPlayerControlled);
         auto partner = ReadAt<uint8_t*>(players, kPlayerPartner);
@@ -624,58 +940,18 @@ namespace
 
 namespace biorand::coop
 {
-    bool Enabled()
-    {
-        return s_cfg.present;
-    }
-
-    void LoadConfig(const wchar_t* path)
-    {
-        s_cfg.present = true;
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE)
-            return;
-        char text[4096];
-        DWORD read = 0;
-        ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
-        CloseHandle(f);
-        text[read] = '\0';
-        char* next = nullptr;
-        for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
-        {
-            Trim(line);
-            if (line[0] == '\0' || line[0] == '#' || line[0] == ';' || line[0] == '[')
-                continue;
-            char* eq = std::strchr(line, '=');
-            if (eq == nullptr)
-                continue;
-            *eq = '\0';
-            char* key = line;
-            char* value = eq + 1;
-            Trim(key);
-            Trim(value);
-            ApplyOption(key, value);
-        }
-        Log("coop: config character=%s zap=%d partner=%s puppet_source=%d offset=%.0f,%.0f delay=%d state_log=%d "
-            "inventory_pause=%d background=%d character_on_load=%d",
-            s_cfg.character == Character::Billy ? "billy" : s_cfg.character == Character::Rebecca ? "rebecca" : "keep",
-            s_cfg.blockZap ? 0 : 1, s_cfg.puppet ? "puppet" : "ai", static_cast<int>(s_cfg.source), s_cfg.offsetX,
-            s_cfg.offsetZ, s_cfg.delay, s_cfg.stateLog, s_cfg.inventoryNoPause ? 0 : 1, s_cfg.background ? 1 : 0,
-            s_cfg.characterOnLoad ? 1 : 0);
-    }
-
     void InstallGameHooks()
     {
-        if (!s_cfg.present)
+        if (!Enabled())
             return;
-        if (s_cfg.character != Character::Keep || s_cfg.blockZap)
+        if (Opt().character != PlayerCharacter::Keep || Opt().blockZap)
         {
             int n = 0;
             for (auto site : kSwapPlayerCallSites)
                 n += PatchCallTo(site, kSwapPlayer, reinterpret_cast<void*>(&Hook_SwapPlayer)) ? 1 : 0;
             Log("coop: swapPlayer call sites hooked: %d/%zu", n, sizeof(kSwapPlayerCallSites) / sizeof(uintptr_t));
         }
-        if (s_cfg.blockZap)
+        if (Opt().blockZap)
         {
             int n = 0;
             for (auto site : kRequestChangeCallSites)
@@ -694,7 +970,7 @@ namespace biorand::coop
                     ok ? "ok" : match ? "write failed" : "unexpected bytes, skipped");
             }
         }
-        if (s_cfg.puppet)
+        if (Opt().partner != PartnerMode::Ai)
         {
             auto slot = reinterpret_cast<void**>(kSubThinkSlot);
             if (reinterpret_cast<uintptr_t>(*slot) == kSubThink)
@@ -705,7 +981,7 @@ namespace biorand::coop
             }
             else
                 Log("coop: unexpected cPlayerSubThink vtable; puppet off");
-            if (s_cfg.puppetNoDamage)
+            if (Opt().puppetNoDamage)
             {
                 int n = 0;
                 for (auto slotAddr : kDamageSlots)
@@ -719,19 +995,19 @@ namespace biorand::coop
                 Log("coop: player damage slots hooked: %d/4", n);
             }
         }
-        if (s_cfg.background)
+        if (Opt().background)
         {
             HANDLE t = CreateThread(nullptr, 0, BackgroundThread, nullptr, 0, nullptr);
             if (t != nullptr)
                 CloseHandle(t);
         }
-        if (s_cfg.flagWatch)
+        if (Opt().flagWatch)
         {
             HANDLE t = CreateThread(nullptr, 0, FlagWatchThread, nullptr, 0, nullptr);
             if (t != nullptr)
                 CloseHandle(t);
         }
-        if (s_cfg.inventoryNoPause)
+        if (Opt().inventoryNoPause)
         {
             int n = 0;
             for (auto site : kSubScreenPauseSites)
@@ -742,7 +1018,7 @@ namespace biorand::coop
 
     void OnRoomPlayable()
     {
-        if (!s_cfg.present)
+        if (!Enabled())
             return;
         Guarded([&]
         {
@@ -751,14 +1027,72 @@ namespace biorand::coop
             if (players == nullptr)
                 return;
             ApplyCharacter(players);
-            if (s_cfg.blockZap && ReadAt<uint8_t>(players, kPlayerTeamMode) != 0)
+            if (Opt().blockZap && ReadAt<uint8_t>(players, kPlayerTeamMode) != 0)
             {
                 Log("coop: team mode was follow; set to stay");
                 WriteAt<uint8_t>(players, kPlayerTeamMode, 0);
             }
             if (auto local = ReadAt<uint8_t*>(players, kPlayerControlled))
                 RecordTrail(local);
+            s_playableThisFrame = true;
+            if (NetPartner())
+                ReconcilePuppet(players);
             LogState(players);
+        });
+    }
+
+    void OnLateFrame()
+    {
+        s_frameCounter++;
+        uint32_t now = NowMs();
+        if (s_statSince == 0)
+            s_statSince = now;
+        if (GetConfig().session)
+        {
+            ReceiveMessages();
+            SendState();
+            if (now - s_statSince >= 5000)
+                LogStats(now);
+            if (Opt().overlay && s_frameCounter - s_lastStatusFrame >= 10)
+            {
+                s_lastStatusFrame = s_frameCounter;
+                UpdateStatus();
+            }
+        }
+        s_playableThisFrame = false;
+    }
+
+    void OnRoomTransition(int room, int entry, unsigned flags)
+    {
+        if (!NetPartner())
+            return;
+        Guarded([&]
+        {
+            auto players = Players();
+            auto partner = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerPartner) : nullptr;
+            char code[16];
+            FormatRoomCode(room, code);
+            Log("coop: door to %s entry %d flags 0x%X; partner %s", code, entry, flags,
+                partner == nullptr ? "none" : SceneOf(partner) == nullptr ? "parked" : "in a scene");
+            // The puppet never goes through a door with the local player: park it, so the
+            // transition neither moves it nor keeps the old room loaded for it. The next playable
+            // frame brings it back if the remote player is in the new room.
+            if (partner != nullptr && NetDriven())
+                Park(partner, "local door");
+        });
+    }
+
+    void OnRoomTransitionDone()
+    {
+        if (!NetPartner())
+            return;
+        Guarded([&]
+        {
+            auto players = Players();
+            auto partner = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerPartner) : nullptr;
+            // Doors with (flags & 3) == 2 move both characters: addChara un-parks the partner.
+            if (partner != nullptr && NetDriven() && SceneOf(partner) != nullptr)
+                Park(partner, "the door moved both characters");
         });
     }
 }

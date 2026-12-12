@@ -10,6 +10,7 @@
 //  * Drawing: debugdraw.cpp. Input to the game is held back while the menu is open by wrapping
 //    the DirectInput device's GetDeviceState/GetDeviceData and XInputGetState.
 
+#include "coop/coop.h"
 #include "debugdraw.h"
 #include "debugnames.h"
 #include "hook.h"
@@ -947,6 +948,8 @@ namespace
     {
         s_realMove(self);
         biorand::debugdraw::TryInstall();
+        if (biorand::coop::Enabled())
+            biorand::coop::OnLateFrame();
         HandleInput();
         if (s_open)
         {
