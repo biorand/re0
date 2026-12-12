@@ -494,8 +494,8 @@ namespace
     // values at the start and before a layout file. Rects are in the sheet texture (ItemBoxSheet: RE1HD's
     // atlas with sub_item at 1920,1920, RE0's frame strip at 1400,1512 and its portrait bezel at
     // 1540,1350); places are in the GUI's 1280x720 units (RE0's inventory background's pixels):
-    //  * RE0's status screen left in view, empty, between the rail and the portrait (its condition,
-    //    iS_condition_L and _R, is hidden with the tabs: menu_hide);
+    //  * RE0's frame stone (ItemBoxSheet's stone patch, shaded) over its status screen, between the
+    //    rail and the portrait (deco4, 7, 8); its condition (iS_condition_L and _R) is faded out too;
     //  * the paper close against RE0's frame, rows 84 pixels as RE1HD's, a gradient shadow at its top
     //    and above the roller (deco15, deco10);
     //  * names at 1.15 with letter spacing 1, counts left-aligned and a little bigger (icon_scale);
@@ -545,6 +545,12 @@ namespace
         "icon_scale=1.15\n"
         "backdrop=212,88,590,474\n"
         "strip=802,196,14,366\n"                  // beside the rail, below RE0's status screen
+        "deco4=2,1400,1560,1500,1660,802,97,116,99,2\n"   // RE0's stone over its status screen
+        "deco4_color=0xFFA1ADB5\n"
+        "deco7=2,866,1430,878,1870,802,97,116,12,3\n"     // its shading, top and bottom
+        "deco7_color=0x90000000\n"
+        "deco8=2,866,1870,878,1430,802,180,116,16,3\n"
+        "deco8_color=0xA0000000\n"
         "deco2=2,1400,1512,1656,1544,214,46,358,40,1\n"
         "deco9=2,1754,1512,2000,1544,708,46,342,40,1\n"
         "deco11=1,1637,1299,1789,1322,583.5,59.5,112,16,8\n"

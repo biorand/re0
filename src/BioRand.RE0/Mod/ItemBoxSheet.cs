@@ -71,6 +71,14 @@ public static class ItemBoxSheet
     public static readonly (int X, int Y, int W, int H) BezelSource = (918, 86, 132, 112);
     public static readonly (int X, int Y) BezelTarget = (1540, 1350);
 
+    /// <summary>
+    /// A patch of RE0's plain frame stone (the header's, above its tab buttons: rows 33-49), for where the
+    /// box screen covers RE0's status screen. It is made of bands of those rows from along the header,
+    /// every other one upside down so that their shading runs on, and copied 1:1, not stretched.
+    /// </summary>
+    public static readonly (int X, int Y, int W, int H) StonePatchTarget = (1400, 1560, 100, 100);
+    private const int StoneRowFirst = 33, StoneRows = 17, StoneColumnFirst = 300, StoneColumnStep = 110;
+
     private const uint TexMagic = 0x00584554; // "TEX\0"
     private const byte YCoCgFormat = 0x2B;
     private const byte Dxt5Format = 0x18;
@@ -127,6 +135,29 @@ public static class ItemBoxSheet
             templateTex,
             re0Arc != null ? GetData(re0Arc, Re0Background, ItemBoxList.TextureType) : default);
 
+    private static void CopyStonePatch(byte[] source, int width, int height, byte[] image)
+    {
+        var (tx, ty, tw, th) = StonePatchTarget;
+        for (var y = 0; y < th; y++)
+        {
+            var band = y / StoneRows;
+            var row = y % StoneRows;
+            var sy = StoneRowFirst + (band % 2 == 0 ? row : StoneRows - 1 - row);
+            var sx = StoneColumnFirst + band * StoneColumnStep;
+            if (sx + tw > width || sy >= height)
+                throw new InvalidDataException($"RE0's inventory background is {width}x{height}, too small.");
+            for (var x = 0; x < tw; x++)
+            {
+                var s = (sy * width + sx + x) * 4;
+                var t = ((ty + y) * Width + tx + x) * 4;
+                image[t] = source[s];
+                image[t + 1] = source[s + 1];
+                image[t + 2] = source[s + 2];
+                image[t + 3] = 255;
+            }
+        }
+    }
+
     /// <summary>RE0's background's frame strip, resampled (bilinear) into <see cref="FrameStripTarget"/>, opaque.</summary>
     private static void CopyFrameStrip(ReadOnlySpan<byte> background, byte[] image)
     {
@@ -143,6 +174,7 @@ public static class ItemBoxSheet
         if (width < BezelSource.X + BezelSource.W || height < BezelSource.Y + BezelSource.H)
             throw new InvalidDataException($"RE0's inventory background is {width}x{height}, too small.");
         Copy(source, width, BezelSource, image, BezelTarget, opaque: true);
+        CopyStonePatch(source, width, height, image);
         var (tx, ty, tw, th) = FrameStripTarget;
         for (var y = 0; y < th; y++)
         {
