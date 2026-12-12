@@ -346,6 +346,9 @@ namespace
     constexpr size_t kUnitAimDir = 0x6954;           // u32
     constexpr size_t kSceneCameraCut = 0x10;
     constexpr uintptr_t kSceneInfo = 0xDCBF40;       // sSceneInfo*
+    constexpr size_t kSceneSlots = 0x2DC70;          // cScene*[4]
+    constexpr size_t kSceneInfoCurrent = 0x20;       // cScene*: the current scene
+    constexpr uintptr_t kTeardownScene = 0x61DDE0;   // __thiscall(sSceneInfo*, cScene*), ret 4
     constexpr uintptr_t kAddChara = 0x619E30;        // __thiscall(sSceneInfo*, cScene*, unit), ret 8
     constexpr uintptr_t kSetHideReason = 0x6534F0;   // __thiscall(uGameModel*, u32 bit, bool visible), ret 8
     constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, float interp, float start), ret 0x14
@@ -355,6 +358,7 @@ namespace
     constexpr uint32_t kRemoteStaleMs = 5000;        // no state for this long: the AI takes over
 
     using AddCharaFn = void(__thiscall*)(void* sceneInfo, void* scene, void* unit);
+    using TeardownSceneFn = void(__thiscall*)(void* sceneInfo, void* scene);
     using SetHideReasonFn = void(__thiscall*)(void* unit, uint32_t bit, bool visible);
     using SetMotionLayerFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t packed, uint32_t flags, float interp,
                                                float start);
@@ -1102,7 +1106,31 @@ namespace biorand::coop
             char a[16], b[16];
             FormatRoomCode(RoomOf(local), a);
             FormatRoomCode(RoomOf(partner), b);
-            Log("coop: after the door: local in %s, partner in %s%s", a, b, s_parkedByUs ? " (hidden)" : "");
+            // Bringing the puppet into the local room from a room it stayed behind in leaves that
+            // room loaded with nobody in it (vanilla never does that: the transition only tears
+            // down the room it leaves, and only when the partner is not in it). Tear such rooms
+            // down here, right after the transition, the way the transition does (0x61E4E5).
+            auto sceneInfo = *reinterpret_cast<uint8_t**>(kSceneInfo);
+            if (sceneInfo != nullptr)
+                for (int i = 0; i < 4; i++)
+                {
+                    auto scene = ReadAt<uint8_t*>(sceneInfo, kSceneSlots + i * 4);
+                    if (scene == nullptr || scene == ReadAt<uint8_t*>(sceneInfo, kSceneInfoCurrent) ||
+                        scene == SceneOf(local) || scene == SceneOf(partner))
+                        continue;
+                    char code[16];
+                    FormatRoomCode(ReadAt<int32_t>(scene, kSceneRoom), code);
+                    Log("coop: tearing down %s (slot %d): no player is in it", code, i);
+                    reinterpret_cast<TeardownSceneFn>(kTeardownScene)(sceneInfo, scene);
+                }
+            // The four scene slots (sSceneInfo +0x2DC70), to see which rooms stay loaded.
+            char slots[4][16] = {"-", "-", "-", "-"};
+            if (sceneInfo != nullptr)
+                for (int i = 0; i < 4; i++)
+                    if (auto scene = ReadAt<uint8_t*>(sceneInfo, kSceneSlots + i * 4))
+                        FormatRoomCode(ReadAt<int32_t>(scene, kSceneRoom), slots[i]);
+            Log("coop: after the door: local in %s, partner in %s%s; scenes %s %s %s %s", a, b,
+                s_parkedByUs ? " (hidden)" : "", slots[0], slots[1], slots[2], slots[3]);
         });
     }
 
