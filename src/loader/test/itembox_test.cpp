@@ -774,7 +774,7 @@ namespace
 
     void TestListPage()
     {
-        // Ten herbs: the box window at slot 6, the cursor on its 4th slot (slot 9, row 9: page 2).
+        // Ten herbs: the box window at slot 6, the cursor on its 4th slot (slot 9, row 9: page 1, from 0).
         auto ten = Herbs(10);
         auto rows = list::RowsOf(ten, 6, nullptr);
         auto v = list::PageOf(rows, 6, 3, true);
