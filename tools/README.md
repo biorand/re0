@@ -189,15 +189,34 @@ table so a scripted walk is safe. It is for automated tests only and is not part
 The item box's files built from Resident Evil HD Remaster are committed in `src/BioRand.RE0/data/itembox/`, at their
 paths in the mod, and embedded in the randomizer. They are the box archive (`nativePC/arc/game/ia/ia7f/ia7f.arc`:
 model, materials, textures and lid motions) and the box list (`other_box.gui` and its two textures). Rebuild them
-after changing `ItemBoxModel` or `ItemBoxList`:
+after changing `ItemBoxModel`, `ItemBoxList` or `ItemBoxSheet`:
 
 ```powershell
 dotnet run tools/itembox-data/build.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder>
 ```
 
-RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/map.arc`, and RE0's
+RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/` `map.arc`, `subscr_eng.arc` and
+`subscr.arc`, and RE0's
 `nativePC/arc/game/na/na02/na02.arc`, are read. With `RE0_GAME_DIR` and `RE1HD_GAME_DIR` set,
 `ItemBoxDataTests.Embedded_MatchesAFreshBuild` fails if the committed files are out of date.
+
+## Item box screen layout (#160)
+
+The item box screen's layout (`Tune` in `src/loader/src/itemboxscreen.cpp`) can be changed while the game runs: with
+`biorand-debug.ini`, the loader reads `<game>\biorand-itembox-layout.ini` again whenever it changes. Boot once, then
+each change is about 2 seconds:
+
+```powershell
+$env:RE0_GAME_DIR = '<game folder>'
+./tools/itembox-layout/session.ps1 -Start -Seed <seed zip with an item box>   # box open, cursor in it
+./tools/itembox-layout/tweak.ps1 -Name try1 -Layout my-layout.ini -Reference <RE1HD shot>
+./tools/itembox-layout/tweak.ps1 -Name try2 -Keys Down, Down                 # scroll, then a shot
+./tools/itembox-layout/session.ps1 -Stop                                     # closes the game, restores the save
+```
+
+The layout file has `key=v1,v2,...` lines (`sheet=248,128,512,380`, `color_rule=0xFF4D63B0`); keys left out keep
+the defaults. Copy the values you settle on into `Tune`. For RE1HD's own screen, `tools/re1hd-helper` (see its
+source) opens the item box with RE1HD's inventory key.
 
 ## Item box model test mod (#132)
 

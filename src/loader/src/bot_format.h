@@ -115,7 +115,9 @@ namespace biorand::bot
         SetHp = 11,             // i0 = charIndex (-1=active,0=Rebecca,1=Billy), i1 = hp
         SetInvincible = 12,     // i0 = enabled (0|1)
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
-        SetSpeedMultiplier = 14 // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
+        SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
+        // 15 is CoopTest on the co-op branches.
+        OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
 #pragma pack(push, 1)
@@ -484,6 +486,8 @@ namespace biorand::bot
             return action.i0 == 0 || action.i0 == 1;
         case DebugActionKind::SetTeamMode:
             return action.i0 == 0 || action.i0 == 1;
+        case DebugActionKind::OpenItemBox:
+            return true;
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;
