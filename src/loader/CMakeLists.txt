@@ -60,17 +60,29 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "The loader must be built as 32-bit (MSVC: -A Win32, MinGW: cmake/mingw-i686.cmake).")
 endif()
 
-# File metadata (src/version.rc, biorand/re0#148). Its version is the git commit, written to version.h at
-# build time by cmake/version.cmake; BIORAND_VERSION overrides it (the Dockerfile's loader stage has no .git).
+# File metadata (src/version.rc.in, biorand/re0#148). Its version is the git commit, written to version.h and
+# version.rc at build time by cmake/version.cmake; BIORAND_VERSION overrides it (the Dockerfile's loader
+# stage has no .git).
 enable_language(RC)
-set(BIORAND_VERSION "" CACHE STRING "Loader version (git commit); empty: git rev-parse HEAD at build time")
+# Not kept in the cache: a build folder configured once with -DBIORAND_VERSION=X goes back to git on the
+# next configure without it.
+set(loader_version_override "${BIORAND_VERSION}")
+unset(BIORAND_VERSION CACHE)
 set(version_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(version_h ${version_dir}/version.h)
+set(version_rc ${version_dir}/version.rc)
 add_custom_target(loader_version
-    COMMAND ${CMAKE_COMMAND} -DOUT=${version_h} -DVERSION=${BIORAND_VERSION}
+    COMMAND ${CMAKE_COMMAND} -DOUT=${version_h} -DRC_IN=${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in
+            -DRC_OUT=${version_rc} -DVERSION=${loader_version_override}
             -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake
-    BYPRODUCTS ${version_h}
+    BYPRODUCTS ${version_h} ${version_rc}
     VERBATIM)
+# The target has to exist before the sources list it, so write it once at configure time too.
+if(NOT EXISTS ${version_rc})
+    execute_process(COMMAND ${CMAKE_COMMAND} -DOUT=${version_h} -DRC_IN=${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in
+                            -DRC_OUT=${version_rc} -DVERSION=${loader_version_override}
+                            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
+endif()
 
 add_library(dinput8 SHARED
     src/main.cpp
@@ -89,12 +101,13 @@ add_library(dinput8 SHARED
     src/bot.cpp
     src/itembox.cpp
     src/itemboxscreen.cpp
-    src/version.rc
+    ${version_rc}
     dinput8.def
 )
 add_dependencies(dinput8 loader_version)
 target_include_directories(dinput8 PRIVATE ${version_dir})
-set_source_files_properties(src/version.rc src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
+set_source_files_properties(${version_rc} PROPERTIES GENERATED TRUE)
+set_source_files_properties(src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})

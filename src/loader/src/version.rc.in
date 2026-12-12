@@ -1,9 +1,10 @@
 // File metadata of dinput8.dll (biorand/re0#148), shown in Explorer's Properties > Details. The DLL is a
 // proxy for the system dinput8.dll, so the description says it is the BioRand loader, not Microsoft's
-// DirectInput. The version is the git commit (version.h, from cmake/version.cmake).
+// DirectInput. Template: cmake/version.cmake writes version.rc from it at build time with @BIORAND_VERSION@
+// filled in (the git commit). A generated .rc, not an #include, so the Visual Studio generator, which
+// ignores OBJECT_DEPENDS and doesn't track .rc includes, still recompiles it when the version changes.
 
 #include <winver.h>
-#include "version.h"
 
 #ifndef VS_VERSION_INFO
 #define VS_VERSION_INFO 1
@@ -24,13 +25,13 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "BioRand Team"
             VALUE "FileDescription", "BioRand Resident Evil 0 loader"
-            VALUE "FileVersion", BIORAND_VERSION
+            VALUE "FileVersion", "@BIORAND_VERSION@"
             VALUE "InternalName", "biorand-re0-loader"
             VALUE "LegalCopyright", "(C) BioRand Team 2026"
             VALUE "OriginalFilename", "dinput8.dll"
             VALUE "ProductName", "BioRand"
-            VALUE "ProductVersion", BIORAND_VERSION
-            VALUE "Comments", "Loads BioRand mods from the mods folder into Resident Evil 0 HD. Not Microsoft DirectInput: it forwards DirectInput8Create to the system dinput8.dll. https://github.com/biorand/re0"
+            VALUE "ProductVersion", "@BIORAND_VERSION@"
+            VALUE "Comments", "Loads BioRand mods from the mods folder into Resident Evil 0 HD. Not Microsoft DirectInput: it forwards its DirectInput exports to the system dinput8.dll. https://github.com/biorand/re0"
         END
     END
     BLOCK "VarFileInfo"
