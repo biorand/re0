@@ -122,13 +122,24 @@ namespace biorand::coop::story
         TriggerClass cls = TriggerClass::RoomAuto;
     };
 
-    // Built-in per-trigger classes (after TriggerConfig::overrides). PartnerOnly: the script only places
-    // or poses the AI partner (subject 0x30000), which in co-op is the other player.
-    //   tr00 T4 (type 11, while flag 121 is set and 113 clear: the brake timer): EventProc 37,
-    //   PlayerEventStart 2, ChPosSet 0x30000 at the panel (by PlayerCheck), HideWeapon 0x30000. It
-    //   restarts every second and moved the other player (the runner) back to the panel.
+    // Built-in per-trigger classes (after TriggerConfig::overrides). GENERATED from the vanilla room
+    // scripts by tools/coop/trigger-audit (`-- <game dir> cpp`); regenerate, don't edit by hand.
+    // PartnerOnly: every op reachable from the trigger is control flow, a read, this PC's camera or
+    // sound, or an op that only changes the AI partner, which in co-op is the other player:
+    //   - a character op (ChPosSet, CharAddY, CorrectPos/2, Disp/HideWeapon, PlayerEquip,
+    //     ResetAccessary, Player_AnimSet/2, Player_Anim_SetSpeed, Player_Reset/2, NeckRotation,
+    //     PlayerDisp, PlayerAnimPause, anim_WaitType) whose subject is 0x30000 (the partner);
+    //   - PlayerEventStart n with n = 0, 2 or 6: 0x56B990 calls think vtable +0x48 (unit, n) on both
+    //     sPlayer units, and only cPlayerSubThink (0x4F4550, the partner AI) acts on 0, 2, 6
+    //     (cPlayerThink 0x4F9A20 only on 1, 4, 8).
+    // EventProc is a native call (jump table 0x5834D8); only id 37 (0x57E860: r0 = the partner plays
+    // motion 0x70) is known to be a read, so any other id counts as an effect. Of the 1483 active
+    // triggers (152 scripts), 1 qualifies. tr00 has no bgchange variant; a qualifying trigger in a
+    // room with variants gets one row per variant room id.
+    //   tr00 T4 (type 11, while flag 121 is set and 113 clear: the brake timer) restarts every second
+    //   and moved the other player (the runner) back to the brake panel.
     inline constexpr TriggerOverride kBuiltInTriggerClasses[] = {
-        {0, 4, TriggerClass::PartnerOnly},
+        {0, 4, TriggerClass::PartnerOnly}, // tr00 T4 (type 11): PlayerEventStart 2, ChPosSet 0x30000 (2 places), HideWeapon 0x30000
     };
 
     struct TriggerConfig
