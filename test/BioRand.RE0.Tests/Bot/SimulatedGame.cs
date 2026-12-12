@@ -123,6 +123,9 @@ internal sealed class SimulatedGame : IBotGame
     public bool CameraRelativeControls { get; set; }
     public Dictionary<string, int> KeyDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<int> Bag { get; } = [];
+
+    /// <summary>Billy's bag; <see cref="Bag"/> is Rebecca's, where pickups and given items go.</summary>
+    public List<int> BillyBag { get; } = [];
     private bool _choice;
     private string? _choiceDoor;
     public List<string> Triggered { get; } = [];
@@ -236,6 +239,8 @@ internal sealed class SimulatedGame : IBotGame
         s.BillyUnit.Controlled = (byte)(Controlled == 1 ? 1 : 0);
         for (int i = 0; i < Math.Min(Bag.Count, BotProtocolConstants.BagSlotCount); i++)
             s.RebeccaBag.SetSlot(i, new BotItemSlot { ItemId = Bag[i], Count = 1 });
+        for (int i = 0; i < Math.Min(BillyBag.Count, BotProtocolConstants.BagSlotCount); i++)
+            s.BillyBag.SetSlot(i, new BotItemSlot { ItemId = BillyBag[i], Count = 1 });
         int count = 0;
         foreach (var p in Pickups.Where(p => !p.Taken && string.Equals(p.Room, _room.Id, StringComparison.OrdinalIgnoreCase)).Take(BotProtocolConstants.MaxPickups))
         {
