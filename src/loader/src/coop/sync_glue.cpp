@@ -17,7 +17,9 @@
 #include "../loader.h"
 #include "../log.h"
 
+#include <cstdarg>
 #include <cstdio>
+#include <intrin.h>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -69,6 +71,8 @@ namespace
     constexpr size_t kSaveMirror = 0x23A7C8;         // file mirror, 20 x 0x1C850
     constexpr size_t kRecordSize = 0x1C850;
     constexpr uintptr_t kCapture = 0x6136D0;         // __thiscall(cSaveManager*, slot), ret 4
+    constexpr uintptr_t kGameStateRestore = 0x59D530; // __thiscall(sGameState*, bool), ret 4 (title Load Game)
+    constexpr uintptr_t kAreaTitleDti = 0xDCC140;
     constexpr uintptr_t kGameState = 0xDCBE9C;
     constexpr uintptr_t kGameStateSetMode = 0xA891F0; // __thiscall(sGameState*, mode), ret 4
     constexpr uintptr_t kArea = 0xE2D8C0;            // sArea*
@@ -87,6 +91,7 @@ namespace
     using CaptureFn = void(__thiscall*)(void* save, int slot);
     using SetModeFn = void(__thiscall*)(void* gameState, int mode);
     using ChangeAreaFn = void(__thiscall*)(void* area, const void* dti);
+    using GameStateFlagFn = void(__thiscall*)(void* gameState, bool flag);
 
     template <class T>
     T ReadAt(const void* base, size_t offset)
@@ -185,6 +190,7 @@ namespace
     {
         Idle,        // no session yet
         WaitSave,    // guest: waiting for the host's save record
+        ToTitle,     // guest: going to the title screen to load the received record there
         Loading,     // guest: loading the received record
         Synced,      // the session runs
     };
@@ -382,6 +388,9 @@ namespace
         BorrowSlot(save, slot);
         std::memcpy(save + kSaveMirror + slot * kRecordSize, record.data(), kRecordSize);
         WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, slot);
+        // As the title's Load Game (0x5ECAFA): restore the +0x60 flag, then mode 1 (0x405460 applies
+        // the slot sSaveManager+0x24 and starts its room).
+        reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, record[8] != 0);
         reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 1);
         auto vtable = *reinterpret_cast<void* const* const*>(area);
         reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaGameStartDti));
@@ -626,6 +635,20 @@ namespace
 
     void StartGuestLoad(const char* why)
     {
+        // A load from the game itself hits a fatalAssert in the room init (tsl/array.h:50 from
+        // 0x618C94, a camera cut >= 20), so the game goes to the title screen first; the load runs
+        // from there like the title's Load Game (SyncOnLateFrame).
+        if (CurrentArea() == Area::Game)
+        {
+            auto area = Global<void>(kArea);
+            if (area == nullptr)
+                return;
+            biorand::Log("coop: sync: going to the title screen to load the host's save record: %s", why);
+            auto vtable = *reinterpret_cast<void* const* const*>(area);
+            reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaTitleDti));
+            s_join = Join::ToTitle;
+            return;
+        }
         biorand::Log("coop: sync: loading the host's save record (%zu bytes): %s", s_pendingRecord.size(), why);
         if (LoadRecord(s_pendingRecord))
         {
@@ -682,8 +705,9 @@ namespace
         switch (s_join)
         {
         case Join::Idle: std::snprintf(s_status, sizeof(s_status), "sync idle"); break;
-        case Join::WaitSave: std::snprintf(s_status, sizeof(s_status), "waiting for the host's game"); break;
-        case Join::Loading: std::snprintf(s_status, sizeof(s_status), "loading the host's game"); break;
+        case Join::WaitSave: std::snprintf(s_status, sizeof(s_status), "waiting for host game"); break;
+        case Join::ToTitle:
+        case Join::Loading: std::snprintf(s_status, sizeof(s_status), "loading host game"); break;
         case Join::Synced:
         {
             const auto& d = s_session->Desync().Stats();
@@ -775,9 +799,36 @@ namespace biorand::coop
         return WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
     }
 
+    // fatalAssert(file, line, fmt, ...) (0x401F50) formats into a stack buffer and writes to NULL;
+    // nothing reaches a log. Log it first, then crash the same way.
+    void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...)
+    {
+        char msg[512];
+        va_list args;
+        va_start(args, fmt);
+        std::vsnprintf(msg, sizeof(msg), fmt != nullptr ? fmt : "", args);
+        va_end(args);
+        Log("coop: GAME ASSERT %s:%d: %s (from 0x%08X)", file != nullptr ? file : "?", line, msg,
+            static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5));
+        *static_cast<volatile int*>(nullptr) = 1234;
+    }
+
     void InstallSyncHooks()
     {
-        if (!GetConfig().session || !Opt().sync)
+        if (!GetConfig().session)
+            return;
+        {
+            constexpr uintptr_t kFatalAssert = 0x401F50;
+            const uint8_t expected[] = {0x81, 0xEC, 0x80, 0x03, 0x00, 0x00};
+            if (std::memcmp(reinterpret_cast<const void*>(kFatalAssert), expected, sizeof(expected)) == 0)
+            {
+                uint8_t jump[5] = {0xE9};
+                int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_FatalAssert) - (kFatalAssert + 5));
+                std::memcpy(jump + 1, &rel, 4);
+                Log("coop: fatalAssert logger: %s", WriteMemory(reinterpret_cast<void*>(kFatalAssert), jump, 5) ? "ok" : "failed");
+            }
+        }
+        if (!Opt().sync)
             return;
         int n = 0;
         for (auto site : kItemPickupSites)
@@ -818,6 +869,8 @@ namespace biorand::coop
             Area area = CurrentArea();
             if (s_join == Join::Loading && area != Area::Game)
                 s_loadSawOtherArea = true;
+            if (s_join == Join::ToTitle && area == Area::Title && !s_pendingRecord.empty())
+                StartGuestLoad("on the title screen");
             if (connected && !IsHost() && Opt().join && (s_join == Join::Idle || s_join == Join::WaitSave))
             {
                 if (s_session == nullptr)
@@ -880,6 +933,8 @@ namespace biorand::coop
             }
             else if (s_session != nullptr && ReceiveRecord(now))
                 StartGuestLoad("joining the host's game");
+            return;
+        case Join::ToTitle:
             return;
         case Join::Loading:
             if (!s_loadSawOtherArea)
