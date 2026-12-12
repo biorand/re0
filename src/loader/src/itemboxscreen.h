@@ -19,8 +19,10 @@ namespace biorand::itemboxscreen
     // Shows the list of the box's slots, whose box window (the view) is at top slot viewTop. view is
     // the window's kViewSlots items, read every frame while shown to take changes the game makes there;
     // cursor, if not null, is the window's cursor (0-5), read every frame to highlight its item and turn
-    // to its page.
-    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor);
+    // to its page; menuState, if not null, the inventory menu's state (+0x294), read with it: the item
+    // is highlighted only while the cursor is in the box window.
+    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor,
+              const volatile int* menuState);
 
     // Hides the list.
     void Hide();

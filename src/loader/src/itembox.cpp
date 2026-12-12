@@ -76,6 +76,7 @@ namespace
     constexpr size_t kMenuExchange = 0x28B;          // i8: 0 = exchanging with the partner allowed
     constexpr size_t kMenuPartnerCursor = 0x2BC;     // i32: cursor in the partner's bag
     constexpr size_t kMenuPartnerShown = 0x2CA;      // u8: the partner's bag is on screen
+    constexpr size_t kMenuState = 0x294;             // i32: what the menu does (7: the partner's bag's cursor)
 
     constexpr int kMoveSound = 0x802;
     constexpr uint32_t kFailSound = 0x805;
@@ -149,6 +150,11 @@ namespace
     // The partner's bag's cursor handler, where it tests the direction keys (ebx: keys pressed, edi:
     // the menu): test ebx,0x10010 (up). With the box list, the keys are remapped first.
     constexpr Site kListKeys = {"partner bag: direction keys", 0x5E3BC5, 6, {0xF7, 0xC3, 0x10, 0x00, 0x01, 0x00}};
+    // After the keys, the same handler asks whether the mouse moved (call 0x5EF9F0: al = [[0xE2E16C]+0x40]
+    // & 1) and, if so, puts the cursor on the box window's slot under it. The list covers that window,
+    // so while it is up the mouse doesn't move the cursor there.
+    constexpr Site kListMouse = {"partner bag: mouse moved", 0x5E3EE5, 5, {0xE8, 0x06, 0xBB, 0x00, 0x00}};
+    constexpr uintptr_t kMouseMoved = 0x5EF9F0; // bool (): no arguments, only eax changes
     constexpr Site kNewGame = {"new game", 0x41240C, 5, {0xE8, 0x9F, 0xEE, 0xFF, 0xFF}};
     constexpr Site kSaveSlot = {"save slot", 0x6136D9, 6, {0x69, 0xFF, 0x50, 0xC8, 0x01, 0x00}};
     constexpr Site kLoadSlot = {"load slot", 0x6127E1, 6, {0x69, 0xF6, 0x50, 0xC8, 0x01, 0x00}};
@@ -222,9 +228,9 @@ namespace
     {
         if (!s_listScreen || !s_open)
             return;
-        const volatile int* cursor =
-            s_menu != nullptr ? &At<int>(s_menu, kMenuPartnerCursor) : nullptr;
-        biorand::itemboxscreen::Show(s_box.Slots(), s_box.Top(), s_box.View().items, cursor);
+        const volatile int* cursor = s_menu != nullptr ? &At<int>(s_menu, kMenuPartnerCursor) : nullptr;
+        const volatile int* state = s_menu != nullptr ? &At<int>(s_menu, kMenuState) : nullptr;
+        biorand::itemboxscreen::Show(s_box.Slots(), s_box.Top(), s_box.View().items, cursor, state);
     }
 
     void DrawBags(void* menu)
@@ -392,6 +398,14 @@ namespace
         if (remapped.pages != 0)
             TurnPage(menu, remapped.pages);
         return remapped.keys;
+    }
+
+    // In place of the mouse test of the partner's bag (kListMouse): no mouse while the list is up.
+    uint32_t __cdecl Hook_ListMouse()
+    {
+        if (s_open && s_listScreen && biorand::itemboxscreen::Available())
+            return 0;
+        return reinterpret_cast<uint8_t(__cdecl*)()>(kMouseMoved)();
     }
 
     // The typewriter showed its message. Returns nonzero if the game should go on (save or box).
@@ -1041,6 +1055,17 @@ namespace
                 e.Jmp(kListKeys.address + kListKeys.length);
             });
             add(kListKeys, t, false);
+
+            // A call: eax = Hook_ListMouse(), ecx and edx kept (the game's function changes only eax).
+            t = Trampoline([](Emitter& e) {
+                e.Push(Ecx);
+                e.Push(Edx);
+                e.Call(Fn(&Hook_ListMouse));
+                e.Pop(Edx);
+                e.Pop(Ecx);
+                e.Ret();
+            });
+            add(kListMouse, t, true);
         }
 
         if (!s_allowLeave)
@@ -1165,6 +1190,7 @@ namespace biorand
             {
                 sites.push_back(&kInventoryUnits);
                 sites.push_back(&kListKeys);
+                sites.push_back(&kListMouse);
             }
             if (s_mode == Mode::Typewriter)
             {

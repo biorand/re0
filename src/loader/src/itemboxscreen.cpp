@@ -72,6 +72,9 @@ namespace
     constexpr uintptr_t kSwapGuiTexture = 0x885D40;    // rTexture* __thiscall(rGUI*, int id, rTexture*)
     constexpr uintptr_t kInventoryManager = 0xDCEBD0;
     constexpr uintptr_t kItemIcon = 0x5D79B0;          // rTexture* __thiscall(inventory manager, item id)
+    // The inventory menu's state (+0x294; the switch at 0x5E1E8E): 7 runs the partner's bag's cursor
+    // (0x5E3B74), i.e. the cursor is in the box window.
+    constexpr int kMenuStateBoxWindow = 7;
     constexpr uintptr_t kCountColor = 0x4DC9C0;        // u32 __stdcall(item id): 0xRRGGBBAA, 0 = the bag shows no count
     constexpr uintptr_t kAddRef = 0x71BE40;            // __thiscall(resource)
     constexpr uintptr_t kRelease = 0x71C1E0;           // __thiscall(resource)
@@ -162,6 +165,7 @@ namespace
         Item view[kViewSlots] = {};                // the box window as it was at Show()
         const volatile Item* liveView = nullptr; // the box window, read every frame
         const volatile int* cursor = nullptr;
+        const volatile int* menuState = nullptr;
         bool changed = false;
         bool restart = false; // shown again: play the start sequence
     };
@@ -176,6 +180,7 @@ namespace
     bool s_hasPending;
     const volatile Item* s_liveView;
     const volatile int* s_cursor;
+    const volatile int* s_menuState;
     std::vector<Row> s_rows;
     int s_page = -1;
     int s_highlight = -1;
@@ -346,13 +351,17 @@ namespace
         return true;
     }
 
-    // The box window's cursor (0-5), or -1. Read under a guard of its own: the menu outlives the list
-    // today, but a fault here shouldn't turn the list off.
+    // The box window's cursor (0-5), or -1 (no cursor, or it is elsewhere: in the player's bag or a
+    // command list). Read under a guard of its own: the menu outlives the list today, but a fault here
+    // shouldn't turn the list off.
     int ReadCursor()
     {
         const volatile int* cursor = s_cursor;
+        const volatile int* state = s_menuState;
         int value = -1;
-        if (cursor != nullptr && !biorand::Guarded([&] { value = *cursor; }))
+        if (cursor != nullptr && !biorand::Guarded([&] {
+                value = state == nullptr || *state == kMenuStateBoxWindow ? *cursor : -1;
+            }))
             value = -1;
         return value >= 0 && value < kViewSlots ? value : -1;
     }
@@ -409,6 +418,7 @@ namespace
                 s_hasPending = false;
                 s_liveView = s_input.liveView;
                 s_cursor = s_input.cursor;
+                s_menuState = s_input.menuState;
                 if (s_input.restart)
                     s_started = false;
                 s_input.changed = false;
@@ -519,7 +529,8 @@ namespace biorand::itemboxscreen
         }
     }
 
-    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor)
+    void Show(const std::vector<Item>& slots, int viewTop, const Item* view, const volatile int* cursor,
+              const volatile int* menuState)
     {
         if (s_failed || s_unit == nullptr)
             return;
@@ -531,6 +542,7 @@ namespace biorand::itemboxscreen
                 s_input.view[i] = view != nullptr ? view[i] : Item{};
             s_input.liveView = view;
             s_input.cursor = cursor;
+            s_input.menuState = menuState;
             s_input.changed = true;
             if (!s_shown)
                 s_input.restart = true;
@@ -543,6 +555,7 @@ namespace biorand::itemboxscreen
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_input.liveView = nullptr;
+            s_input.menuState = nullptr;
             s_input.cursor = nullptr;
             s_input.changed = true;
         }
