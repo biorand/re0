@@ -23,7 +23,10 @@ public sealed class OptionsPageTests
         Assert.Equal(["Item Box", "Doors"], general.Groups.Select(x => x.Label).ToArray());
         var doors = general.Groups[1];
         Assert.Null(doors.Warning);
-        Assert.Equal([DoorRandomizerOptions.RandomizeKey, DoorRandomizerOptions.RoomsKey], doors.Items.Select(x => x.Id ?? "").ToArray());
+        Assert.Equal([DoorRandomizerOptions.RandomizeKey, DoorRandomizerOptions.RoomsKey, DoorRandomizerOptions.ModeKey], doors.Items.Select(x => x.Id ?? "").ToArray());
+        var mode = doors.Items[2];
+        Assert.Equal(("dropdown", (object)"Coop"), (mode.Type, mode.Default!));
+        Assert.Equal(["Coop", "Solo"], mode.Options!);
         Assert.DoesNotContain(doors.Items, x => x.Label!.Contains("xperimental", StringComparison.Ordinal));
         var rooms = doors.Items[1];
         Assert.Equal((0.0, 100.0, 1.0), (rooms.Min, rooms.Max, rooms.Step));

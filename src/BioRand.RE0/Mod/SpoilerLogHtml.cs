@@ -46,6 +46,8 @@ public static class SpoilerLogHtml
         {
             sb.AppendLine("<h2>Rooms</h2>");
             sb.AppendLine($"<p>Start: {E(GetRoomLabel(map, doors.Start.Room))}, entry {doors.Start.Entry}. {doors.Rooms.Length} rooms: {E(string.Join(", ", doors.Rooms))}.</p>");
+            if (doors.Start.PartnerJoin is var (joinRoom, joinEntry))
+                sb.AppendLine($"<p>Mode: Solo. Rebecca plays alone; Billy joins at {E(GetRoomLabel(map, joinRoom))}, entry {joinEntry}.</p>");
 
             sb.AppendLine("<h2>Doors</h2>");
             sb.AppendLine("<p class=\"meta\">Doors that lead somewhere new, and sealed doors (\"It is locked.\"). Every other door is vanilla.</p>");

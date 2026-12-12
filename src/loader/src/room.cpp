@@ -143,21 +143,32 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
-    // Seed start room (biorand\start.ini, written by the door randomizer). A new game starts on
-    // the train in tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin)
-    // brings Billy into the party, and from there to the start room.
+    // Seed start room (start.ini, written by the door randomizer). A new game starts on the train in
+    // tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin) brings Billy
+    // into the party, and from there to the start room. Solo (partner=0, biorand/re0#164): straight to
+    // the start room, and Billy joins the same way, through pl0f, the first time Rebecca reaches
+    // partner_join=<room>:<entry> (the final rooms need both), then back to that room and entry.
     constexpr int kNewGameRoom = 0x07;     // tr07
     constexpr int kPartnerJoinRoom = 0x9C; // pl0f
     constexpr ULONGLONG kStartDelayMs = 1000;
+    constexpr uintptr_t kPlayerManager = 0xDCBF3C; // sPlayer*
+    constexpr size_t kPlayerPartner = 0x3C;        // partner unit, null without one
     enum class StartStep
     {
         Idle,
-        Joining,
+        Joining, // warped to pl0f; then to s_joinTarget
     };
     bool s_startSet;
     Warp s_start;
+    bool s_startPartner = true;
+    bool s_partnerJoinSet;
+    Warp s_partnerJoin;
+    Warp s_joinTarget;
     StartStep s_startStep = StartStep::Idle;
     ULONGLONG s_startPlayableSince;
+    // The room load (s_loadCount) a loader warp (RequestRoomWarp: the start, the debug options, the bot)
+    // caused, so a warp into tr07 is not taken for a new game (biorand/re0#124, #165). -1: none.
+    LONG s_warpLoad = -1;
 
     template <typename T>
     T Read(uintptr_t address)
@@ -344,9 +355,11 @@ namespace
         }
     }
 
-    // start.ini at the root of a mod (the last mod that has one): "start=<room>:<entry>" ('#' starts
-    // a comment). Part of a seed, not a debug option, so it is read whether or not
-    // biorand-debug.ini exists.
+    // start.ini at the root of a mod (the last mod that has one; '#' starts a comment):
+    //   start=<room>:<entry>          where a new game starts (door randomizer)
+    //   partner=0|1                   0: Solo, Billy does not join at the start (default 1)
+    //   partner_join=<room>:<entry>   Solo: Billy joins the first time this room is reached
+    // Part of a seed, not a debug option, so it is read whether or not biorand-debug.ini exists.
     void LoadStartConfig()
     {
         wchar_t path[MAX_PATH * 2];
@@ -367,6 +380,29 @@ namespace
         for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
         {
             Trim(line);
+            if (_strnicmp(line, "partner=", 8) == 0)
+            {
+                s_startPartner = atoi(line + 8) != 0;
+                biorand::Log("start: partner=%d", s_startPartner ? 1 : 0);
+                continue;
+            }
+            if (_strnicmp(line, "partner_join=", 13) == 0)
+            {
+                Warp join;
+                char joinCode[16];
+                if (!ParseWarp(line + 13, join) || biorand::WarpRoomProblem(join.room) != nullptr)
+                {
+                    biorand::Log("start: bad partner_join '%s'", line + 13);
+                }
+                else
+                {
+                    s_partnerJoinSet = true;
+                    s_partnerJoin = join;
+                    RoomCode(join.room, joinCode);
+                    biorand::Log("start: the partner joins in %s:%d", joinCode, join.entry);
+                }
+                continue;
+            }
             if (_strnicmp(line, "start=", 6) != 0)
                 continue;
             Warp warp;
@@ -389,15 +425,52 @@ namespace
         }
     }
 
-    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room. Returns true if
-    // it asked for a warp.
+    bool HasPartner()
+    {
+        auto players = Read<uint8_t*>(kPlayerManager);
+        return players != nullptr && *reinterpret_cast<void**>(players + kPlayerPartner) != nullptr;
+    }
+
+    // Warps to pl0f:0 (Billy joins); OnStartRoom then goes on to target.
+    bool JoinThenWarp(const Warp& target)
+    {
+        if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
+        {
+            s_joinTarget = target;
+            s_startStep = StartStep::Joining;
+            return true;
+        }
+        biorand::Log("start: warp to pl0f failed");
+        return false;
+    }
+
+    // A new game reaching tr07: warp to pl0f:0 (Billy joins), then to the start room; solo, straight
+    // to the start room. Solo, Rebecca reaching the partner_join room without a partner: through pl0f
+    // and back. Returns true if it asked for a warp.
+    //
+    // tr07 counts as a new game only when it was not loaded by a loader warp (a debug or bot warp into
+    // tr07, #124). A join that never reached pl0f, or that the player left (title, Load Game) before
+    // pl0f was playable, is dropped when another room loads, so the next new game or join starts over
+    // (#165). A warp that fails is tried again after the delay.
     bool OnStartRoom(int room)
     {
         if (!s_startSet)
             return false;
-        bool newGame = room == kNewGameRoom;
+        LONG load = s_loadCount;
+        bool byLoaderWarp = load == s_warpLoad;
+        // Until the warp's room load starts (load == s_warpLoad - 1) the room we left may still be playable.
+        if (s_startStep == StartStep::Joining && load >= s_warpLoad && !(byLoaderWarp && room == kPartnerJoinRoom))
+        {
+            char code[16];
+            RoomCode(room, code);
+            biorand::Log("start: the partner join was left (%s loaded instead of pl0f); starting over", code);
+            s_startStep = StartStep::Idle;
+        }
+        bool newGame = room == kNewGameRoom && !byLoaderWarp && s_startStep == StartStep::Idle;
         bool joined = s_startStep == StartStep::Joining && room == kPartnerJoinRoom;
-        if (!newGame && !joined)
+        bool joinRoom = s_partnerJoinSet && !s_startPartner && s_startStep == StartStep::Idle &&
+                        biorand::BaseRoom(room) == s_partnerJoin.room && !HasPartner();
+        if (!newGame && !joined && !joinRoom)
         {
             s_startPlayableSince = 0;
             return false;
@@ -410,23 +483,28 @@ namespace
         s_startPlayableSince = 0;
 
         char code[16];
-        if (newGame)
+        if (newGame && s_startPartner)
         {
             biorand::Log("start: new game, warping to pl0f:0 to bring Billy into the party");
-            if (biorand::RequestRoomWarp(kPartnerJoinRoom, 0))
-            {
-                s_startStep = StartStep::Joining;
-                return true;
-            }
-            biorand::Log("start: warp to pl0f failed");
-            s_startSet = false;
-            return false;
+            return JoinThenWarp(s_start);
+        }
+        if (joinRoom)
+        {
+            RoomCode(room, code);
+            biorand::Log("start: solo, %s reached without a partner, warping to pl0f:0 to bring Billy into the party", code);
+            return JoinThenWarp(s_partnerJoin);
         }
 
-        RoomCode(s_start.room, code);
-        biorand::Log("start: warping to %s:%d", code, s_start.entry);
+        const Warp& target = newGame ? s_start : s_joinTarget;
+        RoomCode(target.room, code);
+        biorand::Log(newGame ? "start: new game, solo, warping to %s:%d" : "start: warping to %s:%d", code, target.entry);
+        if (!biorand::RequestRoomWarp(target.room, target.entry))
+        {
+            biorand::Log("start: warp to %s:%d failed; trying again", code, target.entry);
+            return false;
+        }
         s_startStep = StartStep::Idle;
-        return biorand::RequestRoomWarp(s_start.room, s_start.entry);
+        return true;
     }
 
     // key=value lines; '#' and ';' start comments; [sections] are ignored.
@@ -982,6 +1060,8 @@ namespace biorand
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
         // Pass the canonical room so sRoomControl::changeRoom resolves bgchange as normal.
         reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, room, entry, 0, 0);
+        // The next room load is this warp's: the seed start tells a warp into tr07 from a new game.
+        s_warpLoad = s_loadCount + 1;
         return true;
     }
 

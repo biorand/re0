@@ -80,6 +80,15 @@ public static class Re0ConfigurationDefinition
             Step = 1,
             Default = 100.0
         });
+        group.Items.Add(new GroupItem()
+        {
+            Id = DoorRandomizerOptions.ModeKey,
+            Label = "Mode",
+            Description = "Coop: Rebecca and Billy start together. Solo: Rebecca plays alone and the map only uses rooms she can clear without Billy; he joins for the finale, when she enters the last rooms. Only with Randomize doors on.",
+            Type = "dropdown",
+            Options = DoorRandomizerOptions.ModeOptions,
+            Default = nameof(DoorMode.Coop)
+        });
     }
 
     private static void AddItemOptions(RandomizerConfigurationDefinition result, Map map)
