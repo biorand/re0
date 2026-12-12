@@ -108,7 +108,7 @@ public sealed class RoomViewerGenerator
                 continue;
             }
             var actualSvg = File.ReadAllText(svgPath, Utf8NoBom);
-            if (!string.Equals(actualSvg, expectedSvg, StringComparison.Ordinal))
+            if (!TextCompare.SameText(actualSvg, expectedSvg))
                 mismatches.Add($"Differs: {svgPath}");
         }
 
@@ -120,7 +120,7 @@ public sealed class RoomViewerGenerator
         else
         {
             var actualHtml = File.ReadAllText(htmlPath, Utf8NoBom);
-            if (!string.Equals(actualHtml, bundle.IndexHtml, StringComparison.Ordinal))
+            if (!TextCompare.SameText(actualHtml, bundle.IndexHtml))
                 mismatches.Add($"Differs: {htmlPath}");
         }
 
@@ -263,7 +263,8 @@ public sealed class RoomViewerGenerator
         var json = JsonSerializer.Serialize(rooms, MetadataJsonOptions)
             .Replace("</", "<\\/", StringComparison.Ordinal);
 
-        var html = HtmlTemplate.Replace("__ROOMS_JSON__", json, StringComparison.Ordinal);
+        // The template takes the line endings of this file as checked out; the output always uses LF.
+        var html = HtmlTemplate.ReplaceLineEndings("\n").Replace("__ROOMS_JSON__", json, StringComparison.Ordinal);
         return html.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 

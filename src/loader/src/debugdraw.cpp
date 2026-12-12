@@ -9,6 +9,7 @@
 // atlas rendered with GDI into a texture at first use; everything else is plain quads.
 
 #include "debugdraw.h"
+#include "guard.h"
 #include "hook.h"
 #include "log.h"
 
@@ -350,14 +351,15 @@ namespace
         backBuffer->Release();
     }
 
-    // No C++ objects here, so SEH can guard the drawing: a fault must not take the game down.
+    // The drawing runs under biorand::Guarded, because a fault must not take the game down. Keep C++
+    // objects with destructors out of DrawPanel: a fault jumps past them without running their destructors.
     void DrawGuarded(IDirect3DDevice9* device)
     {
-        __try
+        bool ok = biorand::Guarded([&]
         {
             DrawPanel(device);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        });
+        if (!ok)
         {
             s_fontFailed = true;
         }

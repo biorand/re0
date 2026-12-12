@@ -18,14 +18,14 @@
     <EmbeddedResource Include="..\..\data\map.draft.json" LogicalName="data/map.draft.json" />
   </ItemGroup>
   <!--
-    data/dinput8.dll is the loader from src/loader. It is not in git: CI builds it and embeds it,
-    src/loader/build.ps1 builds it on Windows and tools/fetch-loader.sh downloads the CI build.
+    data/dinput8.dll is the loader from src/loader. It is not in git: the Dockerfile (and so CI) builds
+    it with MinGW, tools/build-loader.sh runs that build locally and src/loader/build.ps1 builds it with MSVC.
     Without it the randomizer still builds, but it fails when it makes a mod.
     Pass -p:RequireLoader=true (as CI does) to fail the build instead.
   -->
   <Target Name="CheckLoaderDll" BeforeTargets="BeforeBuild" Condition="!Exists('$(MSBuildThisFileDirectory)data/dinput8.dll')">
-    <Error Condition="'$(RequireLoader)' == 'true'" Text="data/dinput8.dll (the loader) is missing. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh." />
-    <Warning Condition="'$(RequireLoader)' != 'true'" Text="data/dinput8.dll (the loader) is missing, so this build can not make mods. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh." />
+    <Error Condition="'$(RequireLoader)' == 'true'" Text="data/dinput8.dll (the loader) is missing. Build it with tools/build-loader.sh (Docker) or src/loader/build.ps1 (Windows)." />
+    <Warning Condition="'$(RequireLoader)' != 'true'" Text="data/dinput8.dll (the loader) is missing, so this build can not make mods. Build it with tools/build-loader.sh (Docker) or src/loader/build.ps1 (Windows)." />
   </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="BioRand.RE0.Tests" />
