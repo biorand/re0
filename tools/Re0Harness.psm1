@@ -1007,7 +1007,11 @@ function Get-Re0TitleBootStep {
     .OUTPUTS
     [pscustomobject] @{ Step; Reason }
     #>
-    param([Parameter(Mandatory)]$Snapshot)
+    param(
+        [Parameter(Mandatory)]$Snapshot,
+        # How long the title has been in this state (the caller tracks it); only 0x1F uses it.
+        [int]$StateAgeMs = 0
+    )
     $t = $Snapshot.Title
     $step = { param($s, $r) [pscustomobject]@{ Step = $s; Reason = $r } }
     switch ($Snapshot.GameArea) {
@@ -1039,8 +1043,14 @@ function Get-Re0TitleBootStep {
             if ($state -in 0x13, 0x14, 0x19, 0x1A) { return & $step 'Wait' 'reading the save file' }
             return & $step 'Fail' "save-data dialog (title state 0x$('{0:X}' -f $state)): start the game once by hand"
         }
-        # 0x1F: main menu opening with the "Load successful" dialog (OK only). 0x20 handled above.
-        'MainMenu' { return & $step 'Enter' 'Load successful' }
+        # 0x1F: main menu opening with the "Load successful" dialog (OK only), which waits for the player.
+        # Coming back to the title from a menu passes through 0x1F for one frame with no dialog open, and
+        # an Enter there confirms whatever the cursor is on: press only after 0x1F has lasted 1 s.
+        # 0x20 handled above.
+        'MainMenu' {
+            if ($StateAgeMs -lt 1000) { return & $step 'Wait' 'title state 0x1F is younger than 1 s (a Load successful dialog stays open; a menu return does not)' }
+            return & $step 'Enter' 'Load successful'
+        }
         'Difficulty' { return & $step 'Wait' 'difficulty menu opening' }
         'Unknown' { return & $step 'Wait' "unclassified title state 0x$('{0:X}' -f $state)" }
         default { return & $step 'Fail' "unexpected title screen $($t.Screen) (state 0x$('{0:X}' -f $state))" }

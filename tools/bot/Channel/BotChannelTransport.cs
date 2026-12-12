@@ -205,15 +205,24 @@ internal sealed class BotChannelTransport : IDisposable, IAsyncDisposable
                 $"Unexpected snapshot reply type={header.Type} size={payload.Length}.");
         }
         // Fields are only ever appended: read the prefix this client knows, zero-fill what an older loader
-        // does not send (Title.Screen = None).
+        // does not send (Title.Screen = None). Zero would read as title state 0 (Intro), cursor 0 and
+        // difficulty 0 (Easy), so those three are set to their "unknown" value, -1.
         int size = UnsafeSizeOfSnapshot();
-        if (payload.Length < size)
+        bool padded = payload.Length < size;
+        if (padded)
         {
-            var padded = new byte[size];
-            payload.CopyTo(padded, 0);
-            payload = padded;
+            var copy = new byte[size];
+            payload.CopyTo(copy, 0);
+            payload = copy;
         }
-        return BotMarshal.FromBytes<BotSnapshot>(payload);
+        var snapshot = BotMarshal.FromBytes<BotSnapshot>(payload);
+        if (padded)
+        {
+            snapshot.Title.State = -1;
+            snapshot.Title.Cursor = -1;
+            snapshot.Title.Difficulty = -1;
+        }
+        return snapshot;
     }
 
     private static BotAck ParseAckReply(BotMessageHeader header, byte[] payload)

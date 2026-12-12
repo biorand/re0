@@ -66,7 +66,10 @@ Describe 'Get-Re0TitleBootStep' {
         @{ Name = 'notice closing'; Snap = { New-Snap -Screen Notice -State 0x12 }; Step = 'Wait' }
         @{ Name = 'reading the save file'; Snap = { New-Snap -Screen LoadDialog -State 0x14 }; Step = 'Wait' }
         @{ Name = 'save-data dialog'; Snap = { New-Snap -Screen LoadDialog -State 0x15 }; Step = 'Fail' }
-        @{ Name = 'Load successful'; Snap = { New-Snap -Screen MainMenu -State 0x1F }; Step = 'Enter' }
+        @{ Name = 'Load successful open for 1.5 s'; Snap = { New-Snap -Screen MainMenu -State 0x1F }; Age = 1500; Step = 'Enter' }
+        @{ Name = 'Load successful just seen'; Snap = { New-Snap -Screen MainMenu -State 0x1F }; Age = 0; Step = 'Wait' }
+        @{ Name = '0x1F for one frame (back from a menu)'; Snap = { New-Snap -Screen MainMenu -State 0x1F }; Age = 16; Step = 'Wait' }
+        @{ Name = '0x1F just under 1 s'; Snap = { New-Snap -Screen MainMenu -State 0x1F }; Age = 999; Step = 'Wait' }
         @{ Name = 'main menu'; Snap = { New-Snap -Screen MainMenu -State 0x20 -Cursor 0 }; Step = 'NewGame' }
         @{ Name = 'difficulty opening'; Snap = { New-Snap -Screen Difficulty -State 0x21 }; Step = 'Wait' }
         @{ Name = 'difficulty menu'; Snap = { New-Snap -Screen Difficulty -State 0x22 -Cursor 1 }; Step = 'NewGame' }
@@ -74,7 +77,7 @@ Describe 'Get-Re0TitleBootStep' {
         @{ Name = 'Game Setup'; Snap = { New-Snap -Screen GameSetup -State 0x31 }; Step = 'Fail' }
         @{ Name = 'unclassified'; Snap = { New-Snap -Screen Unknown -State 0x0A }; Step = 'Wait' }
     ) {
-        (Get-Re0TitleBootStep (& $Snap)).Step | Should -Be $Step
+        (Get-Re0TitleBootStep (& $Snap) -StateAgeMs ([int]$Age)).Step | Should -Be $Step
     }
 }
 
@@ -112,6 +115,8 @@ function Reset-FakeGame([hashtable]$Options = @{}) {
         Running = $false; Area = 2; State = -1; Cursor = 1; Phase = 0; Flags = 0; Frame = 100
         Result = 'None'; Present = $true; Pipe = $true; Rejects = 1; FailNewGame = $false
         AfterLoad = $null; MenuDelay = 0; MenuOpening = 0; StaleNext = $false; OldResult = 'None'; DryRun = $false
+        Race = 0; BackIn = 0; Flash1F = 0; BlockAtNewGame = $false
+        Log = [System.Collections.Generic.List[string]]::new()
         Events = [System.Collections.Generic.List[string]]::new()
     }
     foreach ($k in $Options.Keys) { $script:G[$k] = $Options[$k] }
@@ -122,9 +127,12 @@ function Start-Re0 { param([string]$Warp) $script:G.Events.Add("start ini=$((Get
 function Stop-Re0 { $script:G.Events.Add('stop'); $script:G.Running = $false }
 function Save-Re0Screenshot { param($Name, $Scale) "shot-$Name" }
 function Get-Re0RowBrightness { throw 'PIXEL PATH' }
-function Get-Re0Log { param([int]$Tail) @('bot: named pipe ready', 'itembox: new game, box emptied') }
+function Get-Re0Log { param([int]$Tail) @('bot: named pipe ready', 'itembox: new game, box emptied') + @($script:G.Log) }
 function Connect-Re0Bot { param($TimeoutMs) if (-not $script:G.Pipe) { throw 'no pipe' } }
-function Disconnect-Re0Bot { }
+function Disconnect-Re0Bot {
+    $script:G.Events.Add('disconnect')
+    if ($env:FAKE_EVENTS_FILE) { Add-Content -LiteralPath $env:FAKE_EVENTS_FILE 'disconnect' }
+}
 function Get-FakeScreen([int]$s) {
     if ($s -lt 0) { 'None' } elseif ($s -le 5) { 'Intro' } elseif ($s -le 7) { 'PressStart' } elseif ($s -le 0x12) { 'Notice' }
     elseif ($s -le 0x1E) { 'LoadDialog' } elseif ($s -le 0x20) { 'MainMenu' } elseif ($s -le 0x22) { 'Difficulty' } else { 'Unknown' }
@@ -143,6 +151,9 @@ function Get-Re0Snapshot {
     }
     $g.Frame += 10
     if ($g.MenuOpening -gt 0) { if (--$g.MenuOpening -eq 0) { $g.State = 0x20; $g.Cursor = 0 } }
+    if ($g.BackIn -gt 0) { if (--$g.BackIn -eq 0) { $g.State = 0x20; $g.Cursor = 0 } }
+    # Coming back to the title: 0x1F lasts a few snapshots (under 1 s), then the main menu is up on its own.
+    if ($g.Flash1F -gt 0 -and $g.State -eq 0x1F) { if (--$g.Flash1F -eq 0) { $g.State = 0x20; $g.Cursor = 0 } }
     # States the game leaves on its own.
     switch ($g.State) {
         4 { if ($g.Area -eq 3) { $g.State = 5 } }
@@ -150,7 +161,12 @@ function Get-Re0Snapshot {
         0x1A { $g.State = $g.AfterLoad }
     }
     if ($g.Result -eq 'Queued') {
-        if ($g.FailNewGame) { $g.Result = 'Failed' }
+        if ($g.Race -gt 0) {
+            # The title moved 0x20 -> 0x21 between the pipe's check and the game thread, which refused.
+            $g.Race--; $g.Result = 'Failed'; $g.State = 0x21; $g.BackIn = 3
+            $g.Log.Add('bot: action #7 NewGame difficulty=1 flags=0: Failed (title is not at the main menu or difficulty menu)')
+        }
+        elseif ($g.FailNewGame) { $g.Result = 'Failed' }
         elseif ($g.DryRun) { $g.Result = 'DryRunOk' }
         else { $g.Result = 'Started'; $g.Area = 4; $g.Phase = 12; $g.State = -1 }
     }
@@ -190,6 +206,7 @@ function Send-Re0DebugAction {
         return & $ack -4 'nothing to skip'
     }
     if ($Action -eq 'NewGame') {
+        if ($g.BlockAtNewGame) { $global:FakeReady.Set(); Start-Sleep -Seconds 60 }
         if ($g.State -notin 0x20, 0x22) { return & $ack -4 'not at the title main menu' }
         if ($g.Rejects -gt 0) { $g.Rejects--; return & $ack -4 'busy' }
         $g.OldResult = $g.Result; $g.StaleNext = $true
@@ -198,6 +215,8 @@ function Send-Re0DebugAction {
     }
     throw "unexpected action $Action"
 }
+# A separate runspace (the Ctrl-C test) loads this module afresh and takes its game options from the environment.
+if ($env:FAKE_GAME_OPTS) { Reset-FakeGame (ConvertFrom-Json $env:FAKE_GAME_OPTS -AsHashtable) }
 '@
         $script:Fixture = Join-Path $TestDrive 'tools'
         New-Item -ItemType Directory $Fixture | Out-Null
@@ -219,8 +238,11 @@ function Send-Re0DebugAction {
             # Keep the fake game across the script's own Import-Module -Force.
             $state = Get-FakeGame
             Mock -CommandName Import-Module -MockWith { }
+            # Short timeouts: a broken script fails in seconds, not after the real 120 s / 180 s.
+            $bootParams = @{ TitleTimeoutSec = 10; NewGameTimeoutSec = 5; TimeoutSec = 10 }
+            foreach ($k in $BootArgs.Keys) { $bootParams[$k] = $BootArgs[$k] }
             try {
-                & $Boot -ShotDir $TestDrive @BootArgs 6>&1 | ForEach-Object { $script:Out.Add("$_") }
+                & $Boot -ShotDir $TestDrive @bootParams 6>&1 | ForEach-Object { $script:Out.Add("$_") }
             }
             finally { $script:Events = @($state.Events) }
         }
@@ -273,6 +295,53 @@ function Send-Re0DebugAction {
     }
     It 'fails instead of falling back to pixels when the game thread refuses NewGame' {
         { Invoke-Boot -Game @{ AfterLoad = 0x20; FailNewGame = $true } } | Should -Throw '*NewGame failed in the game thread*'
+    }
+    It 'does not press Enter when 0x1F lasts one frame (coming back to the title)' {
+        Invoke-Boot -Game @{ AfterLoad = 0x1F; Rejects = 0; Flash1F = 5 }
+        $Events | Should -Not -Contain 'key Enter@0x1F'
+        $Events | Should -Contain 'NewGame 1 0@0x20'
+    }
+    It 'retries NewGame once when the game thread loses the 0x20 -> 0x21 race' {
+        Invoke-Boot -Game @{ AfterLoad = 0x20; Rejects = 0; Race = 1 }
+        @($Events | Where-Object { $_ -like 'NewGame *' }).Count | Should -Be 2
+        ($Out -join "`n") | Should -BeLike '*NewGame: Started*'
+        ($Out -join "`n") | Should -BeLike '*first room playable*'
+    }
+    It 'fails when the race happens twice' {
+        { Invoke-Boot -Game @{ AfterLoad = 0x20; Rejects = 0; Race = 2 } } | Should -Throw '*NewGame failed in the game thread*'
+        @($Events | Where-Object { $_ -like 'NewGame *' }).Count | Should -Be 2
+    }
+    It 'restores biorand-debug.ini and disconnects when the run is stopped (Ctrl-C)' {
+        # Ctrl-C raises PipelineStoppedException, which a trap does not see but try/finally does. Run the
+        # script in its own runspace, block it in NewGame, and stop it the way Ctrl-C does.
+        $ready = [System.Threading.ManualResetEventSlim]::new($false)
+        $env:FAKE_GAME_OPTS = @{ AfterLoad = 0x20; Rejects = 0; BlockAtNewGame = $true } | ConvertTo-Json
+        $env:FAKE_EVENTS_FILE = Join-Path $TestDrive 'stop-events.txt'
+        $ps = [powershell]::Create()
+        try {
+            $ps.Runspace.SessionStateProxy.SetVariable('FakeReady', $ready)
+            $ps.Runspace.SessionStateProxy.SetVariable('global:FakeReady', $ready)
+            [void]$ps.AddScript({ param($boot, $shots) & $boot -ShotDir $shots -TitleTimeoutSec 10 -NewGameTimeoutSec 5 *>&1 | Out-Null }).
+            AddArgument($Boot).AddArgument($TestDrive)
+            $run = $ps.BeginInvoke()
+            $ready.Wait(30000) | Should -BeTrue
+            Get-Content $Ini -Raw | Should -BeLike '*bot=1*'    # the script set it, the game is "running"
+            $ps.Stop()
+            $ps.EndInvoke($run) 2>$null
+        }
+        catch [System.Management.Automation.MethodInvocationException] { }   # EndInvoke of a stopped pipeline
+        finally {
+            $ps.Dispose()
+            $env:FAKE_GAME_OPTS = $null
+        }
+        Test-Path $Ini | Should -BeFalse
+        Get-Content $env:FAKE_EVENTS_FILE | Should -Contain 'disconnect'
+        $env:FAKE_EVENTS_FILE = $null
+    }
+    It 'times out at the title in seconds, with the last snapshot' {
+        $t = Get-Date
+        { Invoke-Boot -Game @{ AfterLoad = 0x0A } -BootArgs @{ TitleTimeoutSec = 2 } } | Should -Throw '*title main menu*'
+        ((Get-Date) - $t).TotalSeconds | Should -BeLessThan 15
     }
     It '-DryRun stops at the main menu' {
         Invoke-Boot -Game @{ AfterLoad = 0x20; Rejects = 0 } -BootArgs @{ DryRun = $true; Close = $true }

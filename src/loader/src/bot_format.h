@@ -604,6 +604,41 @@ namespace biorand::bot
         return state == kTitleStateMainMenuInput || state == kTitleStateDifficultyInput;
     }
 
+    // Why the pipe thread (or the game thread) refuses a NewGame / LoadSlot at the title.
+    enum class TitleAdmission : uint8_t
+    {
+        Ok = 0,
+        NewGameQueued,  // a NewGame is queued and not yet run
+        AreaChange,     // an area change this channel requested has not shown up in a snapshot yet
+        LoadPending,    // a LoadSlot transition is in progress
+        NotAtMainMenu,  // not at the title, or the title is not waiting at state 0x20 / 0x22
+    };
+
+    // NewGame admission, in this order: queued, area change in flight, load pending, then where the title is.
+    inline TitleAdmission AdmitNewGame(int32_t gameArea, int32_t titleState, bool newGameQueued,
+                                       bool areaChangeInFlight, bool loadPending)
+    {
+        if (newGameQueued)
+            return TitleAdmission::NewGameQueued;
+        if (areaChangeInFlight)
+            return TitleAdmission::AreaChange;
+        if (loadPending)
+            return TitleAdmission::LoadPending;
+        if (gameArea != static_cast<int32_t>(GameArea::Title) || !TitleStateAllowsNewGame(titleState))
+            return TitleAdmission::NotAtMainMenu;
+        return TitleAdmission::Ok;
+    }
+
+    // LoadSlot admission: refused while a NewGame is queued or an area change is in flight.
+    inline TitleAdmission AdmitLoadSlot(bool newGameQueued, bool areaChangeInFlight)
+    {
+        if (newGameQueued)
+            return TitleAdmission::NewGameQueued;
+        if (areaChangeInFlight)
+            return TitleAdmission::AreaChange;
+        return TitleAdmission::Ok;
+    }
+
     // SkipMovie only taps Esc where Esc skips something: the logos, the title movie, a movie phase (12)
     // in game, or an event that sEventDemo marks skippable. Never in a playable room (Esc opens a menu there).
     inline bool CanSkipMovie(GameArea area, int32_t gamePhase, bool eventActive, bool eventSkippable,

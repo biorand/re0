@@ -267,6 +267,34 @@ void TestTitleStateClassification()
     CHECK(allowed == 2);
 }
 
+void TestTitleAdmission()
+{
+    const int32_t title = static_cast<int32_t>(GameArea::Title);
+    const int32_t game = static_cast<int32_t>(GameArea::Game);
+
+    CHECK(AdmitNewGame(title, 0x20, false, false, false) == TitleAdmission::Ok);
+    CHECK(AdmitNewGame(title, 0x22, false, false, false) == TitleAdmission::Ok);
+
+    // Each refusal on its own.
+    CHECK(AdmitNewGame(title, 0x20, true, false, false) == TitleAdmission::NewGameQueued);
+    CHECK(AdmitNewGame(title, 0x20, false, true, false) == TitleAdmission::AreaChange);
+    CHECK(AdmitNewGame(title, 0x20, false, false, true) == TitleAdmission::LoadPending);
+    CHECK(AdmitNewGame(game, 0x20, false, false, false) == TitleAdmission::NotAtMainMenu);
+    CHECK(AdmitNewGame(title, 0x21, false, false, false) == TitleAdmission::NotAtMainMenu);
+    CHECK(AdmitNewGame(title, 0x1F, false, false, false) == TitleAdmission::NotAtMainMenu);
+    CHECK(AdmitNewGame(title, -1, false, false, false) == TitleAdmission::NotAtMainMenu);
+
+    // Precedence: queued, then area change, then load pending, then position.
+    CHECK(AdmitNewGame(game, 0x21, true, true, true) == TitleAdmission::NewGameQueued);
+    CHECK(AdmitNewGame(game, 0x21, false, true, true) == TitleAdmission::AreaChange);
+    CHECK(AdmitNewGame(game, 0x21, false, false, true) == TitleAdmission::LoadPending);
+
+    CHECK(AdmitLoadSlot(false, false) == TitleAdmission::Ok);
+    CHECK(AdmitLoadSlot(true, false) == TitleAdmission::NewGameQueued);
+    CHECK(AdmitLoadSlot(false, true) == TitleAdmission::AreaChange);
+    CHECK(AdmitLoadSlot(true, true) == TitleAdmission::NewGameQueued);
+}
+
 void TestCanSkipMovie()
 {
     // Logos and the title movie.
@@ -348,6 +376,7 @@ int main()
     TestDebugActionValidation();
     TestNewGameAndSkipMovieValidation();
     TestTitleStateClassification();
+    TestTitleAdmission();
     TestCanSkipMovie();
     TestSnapshotFlagHelpers();
     TestIniGatingDefaults();

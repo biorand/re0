@@ -1166,6 +1166,10 @@ namespace
             reinterpret_cast<GameStateSetModeFn>(kGameStateSetModeFn)(gameState, kGameStateModeNewGame);
             auto vtable = *reinterpret_cast<void* const* const*>(sArea);
             reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(sArea, reinterpret_cast<const void*>(kAreaGameStartDti));
+            // Park the title GUI at its "starting" state so a held Enter/Esc or a key press cannot move it
+            // on before the area change lands. The Extras start (code around 0x5ED9CE, where it calls
+            // setFlag60(1)) sets state 0x3A the same way.
+            WriteField<int32_t>(const_cast<uint8_t*>(gui), kTitleGuiState, kTitleStateMaxKnown);
             *reason = "aInGameStart requested";
             return NewGameResult::Started;
         });
@@ -1384,30 +1388,27 @@ namespace
     {
         auto kind = static_cast<DebugActionKind>(a.kind);
         const Snapshot& snap = s_latestSnapshot;
-        if (kind == DebugActionKind::LoadSlot && (s_newGameQueued || AreaChangeInFlightLocked()))
+        if (kind == DebugActionKind::LoadSlot || kind == DebugActionKind::NewGame)
         {
-            std::snprintf(msg, msgSize, s_newGameQueued ? "a NewGame is queued" : "an area change is in progress");
-            return false;
-        }
-        if (kind == DebugActionKind::NewGame)
-        {
-            if (s_newGameQueued)
+            TitleAdmission verdict = kind == DebugActionKind::LoadSlot
+                ? AdmitLoadSlot(s_newGameQueued, AreaChangeInFlightLocked())
+                : AdmitNewGame(snap.gameArea, snap.title.state, s_newGameQueued, AreaChangeInFlightLocked(),
+                               s_pendingLoadTransition);
+            switch (verdict)
             {
-                std::snprintf(msg, msgSize, "a NewGame is already queued");
+            case TitleAdmission::Ok:
+                break;
+            case TitleAdmission::NewGameQueued:
+                std::snprintf(msg, msgSize, kind == DebugActionKind::NewGame ? "a NewGame is already queued"
+                                                                             : "a NewGame is queued");
                 return false;
-            }
-            if (AreaChangeInFlightLocked())
-            {
+            case TitleAdmission::AreaChange:
                 std::snprintf(msg, msgSize, "an area change is in progress");
                 return false;
-            }
-            if (s_pendingLoadTransition)
-            {
+            case TitleAdmission::LoadPending:
                 std::snprintf(msg, msgSize, "a LoadSlot is in progress");
                 return false;
-            }
-            if (snap.gameArea != static_cast<int32_t>(GameArea::Title) || !TitleStateAllowsNewGame(snap.title.state))
-            {
+            case TitleAdmission::NotAtMainMenu:
                 std::snprintf(msg, msgSize, "not at the title main menu (area %d, state %d)",
                               static_cast<int>(snap.gameArea), static_cast<int>(snap.title.state));
                 return false;

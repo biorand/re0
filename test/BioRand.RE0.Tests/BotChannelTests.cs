@@ -121,6 +121,10 @@ public class BotChannelTests
         {
             Assert.Equal(BotTitleScreen.None, read.Title.Screen);
             Assert.Equal(BotNewGameResult.None, read.Title.NewGameResult);
+            // A zero-filled TitleInfo would read as Intro / cursor 0 / Easy.
+            Assert.Equal(-1, read.Title.State);
+            Assert.Equal(-1, read.Title.Cursor);
+            Assert.Equal(-1, read.Title.Difficulty);
         }
         else
         {

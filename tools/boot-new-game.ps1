@@ -50,7 +50,11 @@ param(
     # Pipe path only: at the main menu send NewGame as a dry run, report the result and stop.
     [switch]$DryRun,
     # Pipe path: give up when the first room is not playable after this many seconds.
-    [int]$TimeoutSec = 180
+    [int]$TimeoutSec = 180,
+    # Pipe path: give up when the title has not reached the main menu after this many seconds.
+    [int]$TitleTimeoutSec = 120,
+    # Pipe path: give up when the game does not accept NewGame after this many seconds.
+    [int]$NewGameTimeoutSec = 20
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,14 +76,6 @@ function Restore-DebugIni {
     elseif ((Get-Content -LiteralPath $ini -Raw) -ne $iniBefore) {
         Set-Content -LiteralPath $ini -Value $iniBefore -NoNewline -Encoding ascii
     }
-}
-
-# With -Close, also close the game when a step fails, so the next run can start it again.
-trap {
-    try { Disconnect-Re0Bot } catch { }
-    Restore-DebugIni
-    if ($Close) { Stop-Re0 }
-    break
 }
 
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
@@ -215,12 +211,15 @@ function Invoke-PipeBoot {
     $script:lastTap = [DateTime]::MinValue
     $script:lastTapKey = ''
     $script:lastStep = ''
-    [void](Wait-Re0Snapshot -Name 'the title main menu (title state 0x20 or 0x22)' -TimeoutSec 120 -Until {
+    $script:stateSeen = $null
+    $script:stateSince = Get-Date
+    [void](Wait-Re0Snapshot -Name 'the title main menu (title state 0x20 or 0x22)' -TimeoutSec $TitleTimeoutSec -Until {
         param($s)
         $s.GameArea -eq 3 -and $s.Title.State -in 0x20, 0x22
     } -Every {
         param($s)
-        $next = Get-Re0TitleBootStep $s
+        if ($s.Title.State -ne $script:stateSeen) { $script:stateSeen = $s.Title.State; $script:stateSince = Get-Date }
+        $next = Get-Re0TitleBootStep $s -StateAgeMs ([int]((Get-Date) - $script:stateSince).TotalMilliseconds)
         $key = "$($next.Step): $($next.Reason)"
         if ($key -ne $script:lastStep) { Note "$key ($(Format-Re0Snapshot $s))"; $script:lastStep = $key }
         if ($next.Step -eq 'Fail') { throw "Boot stopped: $($next.Reason)`n  snapshot: $(Format-Re0Snapshot $s)" }
@@ -230,25 +229,38 @@ function Invoke-PipeBoot {
 
     # NewGame. Rejected (-4) means the state moved on between the snapshot and the request: retry.
     $flags = if ($DryRun) { 1 } else { 0 }
-    $deadline = (Get-Date).AddSeconds(20)
-    $ack = $null
-    while ($null -eq $ack) {
-        if ((Get-Date) -gt $deadline) { throw "NewGame was not accepted within 20 s.`n  snapshot: $(Format-Re0Snapshot (Get-Re0Snapshot))" }
-        $a = Send-Re0DebugAction NewGame -I0 $difficultyId -I1 $flags -NoThrow
-        if ($a.Status -ge 0) { $ack = $a }
-        elseif ($a.Status -eq -4) { Note "NewGame rejected: $($a.Message); retrying"; Start-Sleep -Milliseconds 300 }
-        elseif ($a.Status -in -2, -3) { Start-Sleep -Milliseconds 300 }
-        else { throw "NewGame failed (status $($a.Status)): $($a.Message)" }
-    }
-    Note "NewGame $Difficulty$(if ($DryRun) { ' (dry run)' }) queued as action #$($ack.ActionId)"
-    # The latest snapshot can predate the request and still hold an older result: skip two frames.
-    $after = $ack.FrameNumber + 1
-    $done = Wait-Re0Snapshot -Name 'the NewGame result' -TimeoutSec 10 -Until {
-        param($s)
-        $s.FrameNumber -gt $after -and $s.Title.NewGameResult -in 'Started', 'DryRunOk', 'Failed'
-    }
-    if ($done.Title.NewGameResult -eq 'Failed') {
+    # The pipe thread admits NewGame from a snapshot up to a frame old, so the title can move 0x20 -> 0x21
+    # before the game thread runs it, and the game thread then refuses ("title is not at the main menu").
+    # That race gets one retry, once the title is back at 0x20/0x22. Any other refusal throws.
+    $done = $null
+    foreach ($attempt in 1, 2) {
+        $deadline = (Get-Date).AddSeconds($NewGameTimeoutSec)
+        $ack = $null
+        while ($null -eq $ack) {
+            if ((Get-Date) -gt $deadline) { throw "NewGame was not accepted within $NewGameTimeoutSec s.`n  snapshot: $(Format-Re0Snapshot (Get-Re0Snapshot))" }
+            $a = Send-Re0DebugAction NewGame -I0 $difficultyId -I1 $flags -NoThrow
+            if ($a.Status -ge 0) { $ack = $a }
+            elseif ($a.Status -eq -4) { Note "NewGame rejected: $($a.Message); retrying"; Start-Sleep -Milliseconds 300 }
+            elseif ($a.Status -in -2, -3) { Start-Sleep -Milliseconds 300 }
+            else { throw "NewGame failed (status $($a.Status)): $($a.Message)" }
+        }
+        Note "NewGame $Difficulty$(if ($DryRun) { ' (dry run)' }) queued as action #$($ack.ActionId)"
+        # The latest snapshot can predate the request and still hold an older result: skip two frames.
+        $after = $ack.FrameNumber + 1
+        $done = Wait-Re0Snapshot -Name 'the NewGame result' -TimeoutSec $NewGameTimeoutSec -Until {
+            param($s)
+            $s.FrameNumber -gt $after -and $s.Title.NewGameResult -in 'Started', 'DryRunOk', 'Failed'
+        }
+        if ($done.Title.NewGameResult -ne 'Failed') { break }
         $why = @(Get-Re0Log -Tail 20) -match 'NewGame' | Select-Object -Last 1
+        if ($attempt -eq 1 -and "$why" -match 'title is not at the main menu') {
+            Note "NewGame lost a state race ($why); waiting for the main menu and trying once more"
+            [void](Wait-Re0Snapshot -Name 'the title main menu after a refused NewGame' -TimeoutSec $NewGameTimeoutSec -Until {
+                param($s)
+                $s.GameArea -eq 3 -and $s.Title.State -in 0x20, 0x22
+            })
+            continue
+        }
         throw "NewGame failed in the game thread: $why`n  snapshot: $(Format-Re0Snapshot $done)"
     }
     Note "NewGame: $($done.Title.NewGameResult)"
@@ -281,6 +293,9 @@ function Invoke-PipeBoot {
 # --- Main --------------------------------------------------------------------------------------------
 
 if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (biorand-debug.ini is read at launch). Stop-Re0 first.' }
+# try/finally, not trap: Ctrl-C (PipelineStoppedException) skips a trap but runs finally, and the ini
+# must not keep bot=1 / warp= after an interrupted run.
+try {
 if (-not (Get-Re0Process)) {
     if (-not $Pixel) { $iniTouched = $true; [void](Set-Re0DebugOption -Name bot -Value 1) }
     Start-Re0 -Warp $Warp | Out-Null
@@ -292,12 +307,7 @@ if (-not $viaPipe) {
     if ($DryRun) { throw '-DryRun needs the bot channel, which is not available.' }
     Invoke-PixelBoot
 }
-if ($DryRun) {
-    Disconnect-Re0Bot
-    Restore-DebugIni
-    if ($Close) { Stop-Re0 }
-    return
-}
+if ($DryRun) { return }
 $shot = Save-Re0Screenshot 'first-room' -Scale 0.5
 Note "First room: $shot"
 
@@ -319,5 +329,9 @@ if ($Walk) {
     Note "After walking: $(Save-Re0Screenshot 'first-room-walk' -Scale 0.5)"
 }
 
-if ($viaPipe) { Disconnect-Re0Bot }
-if ($Close) { Stop-Re0 }
+}
+finally {
+    try { Disconnect-Re0Bot } catch { }
+    Restore-DebugIni
+    if ($Close) { Stop-Re0 }
+}
