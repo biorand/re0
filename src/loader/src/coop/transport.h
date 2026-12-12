@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -57,6 +58,10 @@ namespace biorand::coop::net
         int steamChannel = 0; // Messages: local and remote channel; P2P: channel (the game sends none)
         // Prefix for log lines, e.g. "coop" -> "coop: net: ...". Tests use "host" / "guest".
         char logTag[16] = "coop";
+        // The game's frames (see GameView in inbox.h): GetState, ConnectionCount, Receive and the
+        // sends use the state adopted by the last EndFrame, and a new connection's messages are
+        // handed out from the second frame that sees it. Off (the tests): the latest state.
+        bool gameFrames = false;
     };
 
     class Transport
@@ -80,8 +85,14 @@ namespace biorand::coop::net
         // type is reserved, or it is too large (reliable: 512 KiB; unreliable: one packet).
         bool SendReliable(uint16_t type, const void* data, size_t size);
         bool SendUnreliable(uint16_t type, const void* data, size_t size);
-        // Game thread: the next received message, or false. Drain it every frame.
+        // Game thread: the next received message of the current connection, or false. Drain it
+        // every frame. Messages of an earlier connection are never returned.
         bool Receive(uint16_t& type, std::vector<uint8_t>& payload);
+        // Game thread, gameFrames: the end of a game frame (adopts the network's state).
+        void EndFrame();
+        // Any thread: ends the current connection (the peer is told; both sides reconnect, which
+        // resyncs the game). For a queue that overflowed and can't drop a reliable message.
+        void ResetConnection(const char* why);
 
         float RttMs() const;
         uint32_t PacketsLost() const;
@@ -107,7 +118,27 @@ namespace biorand::coop::net
     bool SendReliable(uint16_t type, const void* data, size_t size);
     bool SendUnreliable(uint16_t type, const void* data, size_t size);
     bool Receive(uint16_t& type, std::vector<uint8_t>& payload);
+    void EndFrame();
+    void ResetConnection(const char* why);
     float RttMs();
     uint32_t PacketsLost();
     uint32_t ConnectionCount();
+
+    // A game-side queue of received messages (glue): adds one, and when a reliable one first does
+    // not fit (Inbox::Push says Overflow) resets the connection, once. `what` names the queue.
+    inline void QueueBounded(Inbox& inbox, uint16_t type, bool reliable, const std::vector<uint8_t>& payload, const char* what)
+    {
+        Message m;
+        m.type = type;
+        m.reliable = reliable;
+        m.epoch = 1; // a glue queue is cleared on every connection change
+        m.payload = payload;
+        uint32_t overflows = inbox.Stats().overflows;
+        if (inbox.Push(std::move(m)) == InboxPush::Overflow && inbox.Stats().overflows != overflows)
+        {
+            char why[96];
+            std::snprintf(why, sizeof(why), "the %s inbox is full (%zu messages)", what, inbox.Count());
+            ResetConnection(why);
+        }
+    }
 }

@@ -328,14 +328,11 @@ namespace
 
     // --- Session state ------------------------------------------------------------------------
 
-    struct Inbound
-    {
-        uint16_t type;
-        std::vector<uint8_t> payload;
-    };
 
     std::unique_ptr<enemy::EnemySync> s_es;
-    std::deque<Inbound> s_inbox;
+    // Received enemy messages waiting for a playable frame (none come in cutscenes and menus).
+    // Bounded: the oldest unreliable batches go first; past that the connection is dropped.
+    net::Inbox s_inbox{4096, 4 * 1024 * 1024};
     enemy::EnemyOutbox s_out;
     enemy::EnemyApply s_apply;
     uint16_t s_localRoom = enemy::kNoRoom, s_peerRoom = enemy::kNoRoom;
@@ -547,7 +544,7 @@ namespace
         if (s_es != nullptr)
             biorand::Log("coop: enemy: sync reset (%s)", why);
         s_es.reset();
-        s_inbox.clear();
+        s_inbox.Clear();
         s_out.Clear();
         s_apply.Clear();
         s_localRoom = s_peerRoom = enemy::kNoRoom;
@@ -848,7 +845,7 @@ namespace biorand::coop
         if (!enemy::IsEnemyMessage(type))
             return false;
         if (Opt().enemies)
-            s_inbox.push_back(Inbound{type, payload});
+            QueueBounded(s_inbox, type, !enemy::IsBatchMessage(type), payload, "enemy");
         return true;
     }
 
@@ -886,10 +883,9 @@ namespace biorand::coop
                 s_peerRoom = peerRoom;
                 s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
             }
-            while (!s_inbox.empty())
+            net::Message m;
+            while (s_inbox.Pop(1, m))
             {
-                auto m = std::move(s_inbox.front());
-                s_inbox.pop_front();
                 if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
                     Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
             }

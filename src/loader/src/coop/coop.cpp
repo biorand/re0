@@ -1257,6 +1257,9 @@ namespace biorand::coop
                 s_lastStatusFrame = s_frameCounter;
                 UpdateStatus();
             }
+            // The connection state the next frame works with (a new connection's messages come
+            // from the frame after the one whose glue reset for it).
+            net::EndFrame();
         }
         s_playableThisFrame = false;
     }
