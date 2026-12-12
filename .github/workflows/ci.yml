@@ -13,29 +13,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  line-endings:
-    name: Line endings (Windows)
-    runs-on: windows-latest
-    steps:
-      - name: Enable autocrlf
-        run: git config --global core.autocrlf true
-
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Check committed JSON is LF
-        shell: bash
-        run: |
-          test "$(git config core.autocrlf)" = true
-          eol=$(git ls-files --eol -- 'data/*.json' 'src/BioRand.RE0/data/*.json' 'test/BioRand.RE0.Tests/data/*.json')
-          echo "$eol"
-          test -n "$eol"
-          for dir in data/ src/BioRand.RE0/data/ test/BioRand.RE0.Tests/data/; do
-            grep -q "	$dir" <<< "$eol"
-          done
-          ! grep -v 'w/lf' <<< "$eol"
-
   build:
     name: Build and test
     # Everything runs in the Dockerfile, so `docker build --target test .` reproduces CI locally.
@@ -84,9 +61,21 @@ jobs:
     # Windows, so build that too (its _MSC_VER branches) and run the loader tests, guard_test included.
     runs-on: windows-latest
     steps:
+      - name: Enable autocrlf
+        run: git config --global core.autocrlf true
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Check committed JSON is LF in the working tree
+        shell: bash
+        run: |
+          test "$(git config core.autocrlf)" = true
+          eol=$(git ls-files --eol -- '*.json')
+          echo "$eol"
+          test -n "$eol"
+          ! grep -v 'w/lf' <<< "$eol"
 
       - name: Configure
         run: cmake -S src/loader -B build/loader -A Win32

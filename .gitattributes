@@ -11,7 +11,5 @@
 # Item box files built from RE1HD (tools/itembox-data/build.cs), embedded byte for byte.
 src/BioRand.RE0/data/itembox/** binary
 
-# Generated data JSON: checked out as generated (LF), so a regenerated file shows no diff (#117).
-data/**/*.json text eol=lf
-src/BioRand.RE0/data/**/*.json text eol=lf
-test/BioRand.RE0.Tests/data/**/*.json text eol=lf
+# JSON is generated or data: checked out as generated (LF), so a regenerated file shows no diff (#117).
+*.json text eol=lf
