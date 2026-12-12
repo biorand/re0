@@ -54,6 +54,7 @@ loader_test(coop_net_test)
 loader_test(coop_sync_test)
 loader_test(coop_game_test)
 loader_test(coop_link_test)
+loader_test(coop_enemy_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 if(NOT WIN32)

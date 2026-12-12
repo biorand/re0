@@ -1,0 +1,1051 @@
+#pragma once
+
+// Co-op enemies and combat: the sync logic (issue #139, milestone M5). Pure C++: the glue reads
+// enemy units into EnemyState (the collector callback), writes puppet targets back, and calls the
+// game's damage functions for the hits this returns. Nothing here touches game memory.
+//
+// One owner per room runs the AI (RoomOwnership of room_sync.h: the host owns a room both players
+// are in). The owner samples its enemies ~20 Hz and sends them as EnemyRoomBatch (unreliable,
+// split into parts) while the other player is in the room; the other PC plays them back as
+// puppets, 100 ms behind, interpolated. Hits are routed to the owner (EnemyHit) and enemy attacks
+// on the other player to that player's PC (PlayerHit, Grab). When a room changes owner, the old
+// owner sends EnemyHandoff and the new owner takes the units over from it (Takeover).
+//
+// Glue, per frame (wiki Co-op-Network, "Enemy and combat sync (design)"):
+//
+//   EnemySync es({.self = Player::Host, .localCharacter = kRebecca});
+//   es.SetCollector([](uint16_t room, std::vector<EnemyState>& out) { /* read live units */ });
+//   // room changes (both players; the same calls SyncSession gets):
+//   es.SetRoom(Player::Host, room, now, out, apply);
+//   // every frame:
+//   for (msg : received) if (IsEnemyMessage(msg.type)) es.OnMessage(msg.type, data, size, now, apply, out);
+//   es.Update(now, out, apply);
+//   apply: takeovers first (write states, ChooseTakeoverAction -> setAction, clear the puppet
+//          flag), then enemyHits (+0x8C with the shooter's puppet), playerHits (+0x88 on the local
+//          unit), grabs, deaths, shots, rosterChanged (CompareRoster), playerDied, gameOver.
+//   for each enemy unit in the local room, in the routine hook: if (es.IsPuppet(id))
+//          es.Sample(id, now, target) -> Drive: write it; Dying: copy once and run the routine;
+//          Unknown: hold.
+//   send out.reliable with SendReliable, out.unreliable with SendUnreliable.
+
+#include "combat_format.h"
+#include "enemy_format.h"
+#include "room_sync.h"
+#include "sync_format.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
+#include <vector>
+
+namespace biorand::coop::enemy
+{
+    using sync::Player;
+
+    // ---- Hit routing ------------------------------------------------------------------------------
+
+    // Who a unit is, as the damage hooks see it.
+    enum class Actor : uint8_t
+    {
+        LocalPlayer, // this PC's controlled character (or its projectile)
+        Puppet,      // the other player's character on this PC (or its projectile)
+        Other,       // anything else: an enemy, an explosion with no player behind it
+    };
+
+    enum class HitRoute : uint8_t
+    {
+        ApplyLocal,   // let the game apply it
+        SendToOwner,  // drop it here; send EnemyHit to the enemy's room owner
+        SendToTarget, // drop it here; send PlayerHit / Grab to the target player's PC
+        Drop,         // drop it here; nothing to send (the other PC decides it)
+    };
+
+    inline const char* HitRouteName(HitRoute r)
+    {
+        switch (r)
+        {
+        case HitRoute::ApplyLocal:
+            return "apply";
+        case HitRoute::SendToOwner:
+            return "send-to-owner";
+        case HitRoute::SendToTarget:
+            return "send-to-target";
+        case HitRoute::Drop:
+            return "drop";
+        }
+        return "?";
+    }
+
+    // A hit on an enemy at its damage entry (vtable +0x8C), on PC `self`. `owner` runs the enemy's
+    // AI (its room owner). `fromNetwork`: the glue is applying an EnemyHit it received.
+    //   owner here:  local player -> apply; puppet -> drop (the shooter's PC sends EnemyHit, which
+    //                comes back with fromNetwork); other -> apply.
+    //   owner there: local player -> send EnemyHit; puppet -> drop; other -> drop (the owner's
+    //                copy of the same event decides).
+    inline HitRoute RouteEnemyHit(Player self, Player owner, Actor attacker, bool fromNetwork = false)
+    {
+        if (fromNetwork)
+            return HitRoute::ApplyLocal;
+        bool owned = self == owner;
+        switch (attacker)
+        {
+        case Actor::LocalPlayer:
+            return owned ? HitRoute::ApplyLocal : HitRoute::SendToOwner;
+        case Actor::Puppet:
+            return HitRoute::Drop;
+        case Actor::Other:
+            break;
+        }
+        return owned ? HitRoute::ApplyLocal : HitRoute::Drop;
+    }
+
+    // An enemy's attack on a player character (player vtable +0x88 = 0x512570, or a grab phase
+    // write 0x517340), on PC `self`; `owner` runs the attacking enemy's AI.
+    //   owner here:  target local -> apply; target puppet -> send PlayerHit/Grab to its PC.
+    //   owner there: drop either way (the owner's enemy decides; a hit on the local player comes
+    //                as PlayerHit, applied with fromNetwork).
+    inline HitRoute RoutePlayerHit(Player self, Player owner, Actor target, bool fromNetwork = false)
+    {
+        if (fromNetwork)
+            return target == Actor::LocalPlayer ? HitRoute::ApplyLocal : HitRoute::Drop;
+        if (self != owner)
+            return HitRoute::Drop;
+        switch (target)
+        {
+        case Actor::LocalPlayer:
+            return HitRoute::ApplyLocal;
+        case Actor::Puppet:
+            return HitRoute::SendToTarget;
+        case Actor::Other:
+            break;
+        }
+        return HitRoute::ApplyLocal;
+    }
+
+    // ---- Takeover ---------------------------------------------------------------------------------
+
+    // What the new owner does to one enemy it takes over (Co-op "Owner change in a room"), after
+    // writing the state into the unit: setAction (vtable +0xFC, 0x4CC670, ret 0x10) with step 0, so
+    // the sub re-inits from scratch (motion, timers) on this PC.
+    struct TakeoverAction
+    {
+        bool setAction = false; // false: leave the routine as it is (dead, dying, init)
+        uint8_t routine = 0;
+        uint8_t sub = 0;
+        uint32_t arg = 0;
+    };
+
+    inline constexpr uint8_t kTypeCrow = 0x2B;
+
+    inline TakeoverAction ChooseTakeoverAction(const EnemyState& s)
+    {
+        TakeoverAction a;
+        if (s.Dead() || s.routine == 4 || s.routine == 0)
+            return a; // corpse / death plays out; routine 0 (init) runs by itself
+        if (s.routine == 2)
+        {
+            // A reaction in progress: back to the decide state (sub 0 of routine 1). Not for the
+            // crow, whose routine 2 is the fall (it plays out).
+            if (s.type == kTypeCrow)
+                return a;
+            a.setAction = true;
+            a.routine = 1;
+            return a;
+        }
+        a.setAction = true;
+        a.routine = s.routine;
+        a.sub = s.sub;
+        a.arg = s.arg;
+        return a;
+    }
+
+    struct Takeover
+    {
+        uint16_t room = kNoRoom;
+        bool fromHandoff = false;                   // states from the old owner's EnemyHandoff (else our last batch)
+        std::vector<EnemyState> states;             // write each into its unit, then ChooseTakeoverAction
+        std::vector<combat::EnemyHit> unackedHits;  // our hits the old owner never applied: apply them now
+    };
+
+    // ---- Puppets ----------------------------------------------------------------------------------
+
+    enum class PuppetStatus : uint8_t
+    {
+        Unknown, // no state from the owner yet: hold the unit (skip the routine, write nothing)
+        Drive,   // write the sampled state (pos, yaw, motion, speed, life, attr, state, mesh bits)
+        Dying,   // the owner reported its death: the state is the death state; copy it once (the
+                 // `deaths` list), then let the unit's own routines run and stop writing
+    };
+
+    struct PuppetTarget
+    {
+        EnemyNetId id;
+        PuppetStatus status = PuppetStatus::Unknown;
+        EnemyState state;
+    };
+
+    // One of the glue's local enemy units (for CompareRoster).
+    struct LocalEnemy
+    {
+        EnemyNetId id;
+        uint8_t type = 0;
+    };
+
+    struct RosterCheck
+    {
+        bool haveRoster = false;
+        std::vector<SpawnEntry> missingLocally; // the owner has it, this PC doesn't (spawn it or log)
+        std::vector<LocalEnemy> extraLocally;   // this PC has it, the owner doesn't (hide / remove it)
+        std::vector<LocalEnemy> typeMismatch;   // same id, another type (remove it)
+        bool Ok() const { return haveRoster && missingLocally.empty() && extraLocally.empty() && typeMismatch.empty(); }
+    };
+
+    // ---- Results ----------------------------------------------------------------------------------
+
+    struct ShotReplay
+    {
+        combat::ShotFired shot;
+        int count = 1; // events to replay (changeState(1, 5|6, 0) each)
+    };
+
+    // What the glue must do, in this order.
+    struct EnemyApply
+    {
+        std::vector<Takeover> takeovers;              // this PC now runs these units' AI
+        std::vector<uint16_t> becamePuppets;          // this PC no longer runs the AI of this room's units
+        std::vector<combat::EnemyHit> enemyHits;      // owner: +0x8C with the attacker's puppet (fromNetwork)
+        std::vector<combat::PlayerHit> playerHits;    // local unit +0x88, the enemy's puppet as attacker
+        std::vector<combat::GrabEvent> grabs;         // local unit 0x517340(phase), life -= damage
+        std::vector<EnemyState> deaths;               // puppets: copy routine/sub/attr/state/meshBits once
+        std::vector<ShotReplay> shots;                // the other player's puppet fires / reloads
+        std::vector<uint16_t> rosterChanged;          // run CompareRoster
+        std::vector<combat::PlayerDied> playerDied;
+        std::vector<combat::GameOver> gameOver;
+
+        void Clear() { *this = EnemyApply{}; }
+    };
+
+    struct EnemyOutbox
+    {
+        Outbox reliable;
+        Outbox unreliable; // EnemyRoomBatch parts, each <= net::kMaxUnreliableSize
+        void Clear()
+        {
+            reliable.clear();
+            unreliable.clear();
+        }
+    };
+
+    struct EnemySyncConfig
+    {
+        Player self = Player::Host;
+        uint8_t localCharacter = kRebecca;
+        uint32_t sendIntervalMs = 50;   // 20 Hz
+        uint32_t interpDelayMs = 100;   // playback delay behind the owner's clock
+        uint32_t handoffWaitMs = 1000;  // new owner: wait this long for EnemyHandoff, then take over from the last batch
+        uint32_t rosterGraceMs = 500;   // non-owner: a batch's roster version may lead the roster this long
+    };
+
+    struct EnemySyncStats
+    {
+        uint32_t batchesSent = 0;      // samples sent (each 1..8 parts)
+        uint32_t partsSent = 0;
+        uint32_t enemiesDropped = 0;   // past kMaxBatchEnemies
+        uint32_t statesReceived = 0;
+        uint32_t statesStale = 0;      // older than one already received for that enemy
+        uint32_t statesIgnored = 0;    // another room, or this PC owns the room
+        uint32_t rejected = 0;         // malformed messages
+        uint32_t hitsSent = 0;
+        uint32_t hitsApplied = 0;
+        uint32_t hitsDuplicate = 0;
+        uint32_t hitsMisrouted = 0;    // received for a room this PC doesn't own (the sender replays it)
+        uint32_t hitsReplayed = 0;     // our unacked hits returned in a takeover
+        uint32_t playerHitsSent = 0;
+        uint32_t playerHitsApplied = 0;
+        uint32_t playerHitsDuplicate = 0;
+        uint32_t handoffsSent = 0;
+        uint32_t takeovers = 0;
+        uint32_t takeoverTimeouts = 0; // takeovers without EnemyHandoff
+        uint32_t rostersSent = 0;
+        uint32_t spawnRequests = 0;
+        uint32_t deathsSent = 0;
+    };
+
+    // ---- EnemySync --------------------------------------------------------------------------------
+
+    enum class RoomMode : uint8_t
+    {
+        None,            // no local room (loading)
+        Owner,           // this PC runs the AI of the local room's enemies
+        Puppet,          // the other PC does; the units follow its states
+        AwaitingHandoff, // this PC just became the owner while the old owner is still in the room:
+                         // units hold until EnemyHandoff (or handoffWaitMs)
+    };
+
+    class EnemySync
+    {
+    public:
+        // Fills `out` with the live enemy units of `room` (any order; dead ones too). May return
+        // nothing when the room's units are gone (then the last sample is used for a hand-off).
+        using Collector = std::function<void(uint16_t room, std::vector<EnemyState>& out)>;
+
+        explicit EnemySync(const EnemySyncConfig& config = {}) : m_cfg(config) {}
+
+        void SetCollector(Collector c) { m_collect = std::move(c); }
+
+        Player Self() const { return m_cfg.self; }
+        Player Peer() const { return sync::Other(m_cfg.self); }
+        const sync::RoomOwnership& Ownership() const { return m_own; }
+        uint16_t LocalRoom() const { return m_own.RoomOf(m_cfg.self); }
+        uint16_t PeerRoom() const { return m_own.RoomOf(Peer()); }
+        RoomMode Mode() const { return m_mode; }
+        const EnemySyncStats& Stats() const { return m_stats; }
+        bool PeerHere() const { return LocalRoom() != kNoRoom && PeerRoom() == LocalRoom(); }
+
+        // This PC runs the AI of the enemies of `room`.
+        bool RunsAi(uint16_t room) const
+        {
+            if (room == LocalRoom())
+                return m_mode == RoomMode::Owner;
+            return m_own.Owner(room) == m_cfg.self;
+        }
+        Player AiOwner(uint16_t room) const { return RunsAi(room) ? m_cfg.self : Peer(); }
+
+        // The unit must be driven as a puppet (skip its AI routine).
+        bool IsPuppet(const EnemyNetId& id) const
+        {
+            return id.room == LocalRoom() && (m_mode == RoomMode::Puppet || m_mode == RoomMode::AwaitingHandoff);
+        }
+
+        HitRoute RouteEnemyHit(const EnemyNetId& target, Actor attacker, bool fromNetwork = false) const
+        {
+            return enemy::RouteEnemyHit(m_cfg.self, AiOwner(target.room), attacker, fromNetwork);
+        }
+        HitRoute RoutePlayerHit(const EnemyNetId& attacker, Actor target, bool fromNetwork = false) const
+        {
+            return enemy::RoutePlayerHit(m_cfg.self, AiOwner(attacker.room), target, fromNetwork);
+        }
+
+        // ---- Rooms ----
+
+        // Player `p` is now in `room` (kNoRoom while loading). Call for both players, in the order
+        // the changes are learned (the local one at the room change, the peer's from PlayerRoom).
+        void SetRoom(Player p, uint16_t room, uint32_t nowMs, EnemyOutbox& out, EnemyApply& apply)
+        {
+            uint16_t localBefore = LocalRoom();
+            RoomMode modeBefore = m_mode;
+            bool ranAi = modeBefore == RoomMode::Owner;
+            if (m_own.RoomOf(p) == room)
+                return;
+            m_own.SetRoom(p, room);
+            uint16_t local = LocalRoom();
+
+            if (p == m_cfg.self)
+            {
+                // Leaving a room whose AI we ran while the peer stays in it: it takes over.
+                if (ranAi && localBefore != kNoRoom && PeerRoom() == localBefore)
+                    SendHandoff(localBefore, nowMs, out);
+                EnterRoom(local, nowMs, apply);
+                return;
+            }
+
+            // The peer moved.
+            if (local == kNoRoom)
+                return;
+            bool ownNow = m_own.Owner(local) == m_cfg.self;
+            if ((ranAi || modeBefore == RoomMode::AwaitingHandoff) && !ownNow)
+            {
+                // The host walked into the guest's room: the guest hands it over.
+                if (ranAi)
+                    SendHandoff(local, nowMs, out);
+                SetPuppetMode(local, apply);
+            }
+            else if (modeBefore == RoomMode::Puppet && ownNow)
+            {
+                // The owner left our room: take over, from its EnemyHandoff.
+                BeginAwait(local, nowMs, apply);
+            }
+            else if (ranAi && room == local)
+            {
+                // The peer entered our room: it needs the roster and states at once.
+                m_rosterDirty = true;
+                m_forceSend = true;
+            }
+        }
+
+        // The connection is gone (or the peer is no longer playing): every unit here is ours.
+        void OnDisconnect(uint32_t nowMs, EnemyApply& apply)
+        {
+            m_own.SetRoom(Peer(), kNoRoom);
+            if (m_mode == RoomMode::Puppet || m_mode == RoomMode::AwaitingHandoff)
+                TakeOver(LocalRoom(), nullptr, nowMs, apply);
+            m_pendingHandoffs.clear();
+            m_unackedHits.clear();
+            m_lastHitIn = 0;
+            m_lastPlayerHitIn = 0;
+            m_shots.Reset();
+            m_haveOffset = false;
+        }
+
+        // ---- Per frame ----
+
+        void Update(uint32_t nowMs, EnemyOutbox& out, EnemyApply& apply)
+        {
+            if (m_mode == RoomMode::AwaitingHandoff && nowMs - m_awaitSince >= m_cfg.handoffWaitMs)
+            {
+                m_stats.takeoverTimeouts++;
+                TakeOver(LocalRoom(), nullptr, nowMs, apply);
+            }
+            if (m_mode == RoomMode::Puppet && m_rosterWantedSince != 0 && nowMs - m_rosterWantedSince >= m_cfg.rosterGraceMs &&
+                nowMs - m_lastSpawnRequest >= 1000)
+            {
+                Post(out.reliable, EnemyMessage::SpawnRequest, EnemySpawnRequest{LocalRoom()});
+                m_lastSpawnRequest = nowMs;
+                m_stats.spawnRequests++;
+            }
+            if (m_mode != RoomMode::Owner || !PeerHere() || !m_collect)
+                return;
+            if (!m_forceSend && m_sentOnce && nowMs - m_lastSend < m_cfg.sendIntervalMs)
+                return;
+            // Keep the average rate at sendIntervalMs when frames don't divide it (16 ms frames:
+            // 48/64 ms alternately), but never send a burst to catch up.
+            if (m_sentOnce && !m_forceSend && nowMs - m_lastSend < 2 * m_cfg.sendIntervalMs)
+                m_lastSend += m_cfg.sendIntervalMs;
+            else
+                m_lastSend = nowMs;
+            m_forceSend = false;
+            m_sentOnce = true;
+            uint16_t room = LocalRoom();
+            std::vector<EnemyState> states;
+            Collect(room, states);
+            m_lastSample = states;
+            m_lastSampleRoom = room;
+            m_seq++;
+
+            // Roster: membership (id, type) changed, or the peer just came in.
+            std::vector<std::pair<uint32_t, uint8_t>> members;
+            for (const auto& s : states)
+                members.emplace_back(s.id.Key(), s.type);
+            if (m_rosterDirty || members != m_rosterMembers)
+            {
+                m_rosterDirty = false;
+                m_rosterMembers = std::move(members);
+                EnemySpawnInfo info;
+                info.room = room;
+                info.version = ++m_rosterVersion;
+                for (const auto& s : states)
+                    info.entries.push_back(SpawnEntryOf(s));
+                if (info.entries.size() > kMaxBatchEnemies)
+                    info.entries.resize(kMaxBatchEnemies);
+                Post(out.reliable, EnemyMessage::SpawnInfo, info);
+                m_stats.rostersSent++;
+            }
+
+            // Deaths, once per enemy.
+            for (const auto& s : states)
+                if (s.Dead() && m_deathSent.insert(s.id.Key()).second)
+                {
+                    Post(out.reliable, EnemyMessage::Died, EnemyDied{s});
+                    m_stats.deathsSent++;
+                }
+
+            EnemyRoomBatch whole;
+            whole.room = room;
+            whole.rosterVersion = m_rosterVersion;
+            whole.seq = m_seq;
+            whole.timeMs = nowMs;
+            whole.hitAck = m_lastHitIn;
+            whole.states = std::move(states);
+            size_t dropped = 0;
+            for (const auto& part : SplitBatch(whole, &dropped))
+            {
+                Post(out.unreliable, BatchMessageType(part.part), part);
+                m_stats.partsSent++;
+            }
+            m_stats.enemiesDropped += static_cast<uint32_t>(dropped);
+            m_stats.batchesSent++;
+        }
+
+        // A received enemy/combat message. False if malformed (dropped).
+        bool OnMessage(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, EnemyApply& apply, EnemyOutbox& out)
+        {
+            (void)out; // answers (roster, states) go out from Update
+            bool ok = Dispatch(type, data, size, nowMs, apply);
+            if (!ok)
+                m_stats.rejected++;
+            return ok;
+        }
+        bool OnMessage(uint16_t type, const std::vector<uint8_t>& payload, uint32_t nowMs, EnemyApply& apply, EnemyOutbox& out)
+        {
+            return OnMessage(type, payload.data(), payload.size(), nowMs, apply, out);
+        }
+
+        // ---- Puppets ----
+
+        // The state to show for a puppet now: interpolated between the two owner samples around
+        // (now - clock offset - interpDelayMs); past the newest, the newest.
+        PuppetStatus Sample(const EnemyNetId& id, uint32_t nowMs, EnemyState& out) const
+        {
+            auto it = m_remote.find(id.Key());
+            if (it == m_remote.end())
+                return PuppetStatus::Unknown;
+            const Remote& r = it->second;
+            if (r.dying)
+            {
+                out = r.deathState;
+                return PuppetStatus::Dying;
+            }
+            if (r.count == 0)
+                return PuppetStatus::Unknown;
+            uint32_t t = nowMs - static_cast<uint32_t>(m_offset) - m_cfg.interpDelayMs;
+            int i = r.count - 1;
+            while (i > 0 && static_cast<int32_t>(r.At(i).timeMs - t) > 0)
+                i--;
+            const Remote::Entry& a = r.At(i);
+            out = a.state;
+            if (static_cast<int32_t>(a.timeMs - t) > 0 || i == r.count - 1)
+                return PuppetStatus::Drive;
+            const Remote::Entry& b = r.At(i + 1);
+            float f = static_cast<float>(t - a.timeMs) / static_cast<float>(b.timeMs - a.timeMs);
+            for (int k = 0; k < 3; k++)
+                out.pos[k] = a.state.pos[k] + (b.state.pos[k] - a.state.pos[k]) * f;
+            out.yaw = game::LerpAngle(a.state.yaw, b.state.yaw, f);
+            if (a.state.motion0 == b.state.motion0 && b.state.frame0 >= a.state.frame0)
+                out.frame0 = a.state.frame0 + (b.state.frame0 - a.state.frame0) * f;
+            if (a.state.motion1 == b.state.motion1 && b.state.frame1 >= a.state.frame1)
+                out.frame1 = a.state.frame1 + (b.state.frame1 - a.state.frame1) * f;
+            return PuppetStatus::Drive;
+        }
+
+        // Every puppet of the local room the owner has told us about.
+        std::vector<PuppetTarget> Targets(uint32_t nowMs) const
+        {
+            std::vector<PuppetTarget> out;
+            if (m_mode != RoomMode::Puppet && m_mode != RoomMode::AwaitingHandoff)
+                return out;
+            for (const auto& [key, r] : m_remote)
+            {
+                PuppetTarget t;
+                t.id = r.id;
+                t.status = Sample(r.id, nowMs, t.state);
+                out.push_back(t);
+            }
+            return out;
+        }
+
+        // The newest owner state of each puppet (what a takeover would use).
+        std::vector<EnemyState> LastKnown() const
+        {
+            std::vector<EnemyState> out;
+            for (const auto& [key, r] : m_remote)
+                if (r.dying)
+                    out.push_back(r.deathState);
+                else if (r.count > 0)
+                    out.push_back(r.At(r.count - 1).state);
+            return out;
+        }
+
+        // Compares the glue's enemy units of the local room with the owner's roster.
+        RosterCheck CompareRoster(const std::vector<LocalEnemy>& local) const
+        {
+            RosterCheck c;
+            if (!m_haveRoster || m_roster.room != LocalRoom())
+                return c;
+            c.haveRoster = true;
+            std::map<uint32_t, const SpawnEntry*> owner;
+            for (const auto& e : m_roster.entries)
+                owner[e.id.Key()] = &e;
+            std::set<uint32_t> seen;
+            for (const auto& u : local)
+            {
+                auto it = owner.find(u.id.Key());
+                if (it == owner.end())
+                    c.extraLocally.push_back(u);
+                else if (it->second->type != u.type)
+                    c.typeMismatch.push_back(u);
+                seen.insert(u.id.Key());
+            }
+            for (const auto& e : m_roster.entries)
+                if (!seen.count(e.id.Key()))
+                    c.missingLocally.push_back(e);
+            return c;
+        }
+        const EnemySpawnInfo* Roster() const { return m_haveRoster ? &m_roster : nullptr; }
+
+        // ---- Sending combat events ----
+
+        // A local player's hit on an enemy the peer runs (RouteEnemyHit == SendToOwner). Kept until
+        // the owner acks it; a takeover returns it if it never was.
+        void SendEnemyHit(combat::EnemyHit hit, EnemyOutbox& out)
+        {
+            hit.seq = ++m_hitSeq;
+            if (hit.attacker == kNoCharacter)
+                hit.attacker = m_cfg.localCharacter;
+            m_unackedHits.push_back(hit);
+            if (m_unackedHits.size() > kMaxUnackedHits)
+                m_unackedHits.erase(m_unackedHits.begin());
+            combat::Post(out.reliable, combat::CombatMessage::EnemyHit, hit);
+            m_stats.hitsSent++;
+        }
+
+        // An owned enemy's attack on the puppet (RoutePlayerHit == SendToTarget).
+        void SendPlayerHit(combat::PlayerHit hit, EnemyOutbox& out)
+        {
+            hit.seq = ++m_playerHitSeq;
+            combat::Post(out.reliable, combat::CombatMessage::PlayerHit, hit);
+            m_stats.playerHitsSent++;
+        }
+        void SendGrab(combat::GrabEvent g, EnemyOutbox& out)
+        {
+            g.seq = ++m_playerHitSeq;
+            combat::Post(out.reliable, combat::CombatMessage::Grab, g);
+        }
+
+        // The local character entered think (1, 5) / (1, 6).
+        void SendShot(combat::ShotFired s, EnemyOutbox& out)
+        {
+            s.character = m_cfg.localCharacter;
+            s.counter = ++m_shotCounter;
+            combat::Post(out.reliable, combat::CombatMessage::ShotFired, s);
+        }
+        void SendPlayerDied(const combat::PlayerDied& d, EnemyOutbox& out)
+        {
+            combat::Post(out.reliable, combat::CombatMessage::PlayerDied, d);
+        }
+        void SendGameOver(const combat::GameOver& g, EnemyOutbox& out)
+        {
+            combat::Post(out.reliable, combat::CombatMessage::GameOver, g);
+        }
+
+        size_t UnackedHits() const { return m_unackedHits.size(); }
+
+        static constexpr size_t kMaxUnackedHits = 64;
+        static constexpr int kHistory = 8; // states kept per puppet
+
+    private:
+        struct Remote
+        {
+            struct Entry
+            {
+                uint32_t timeMs = 0;
+                EnemyState state;
+            };
+            EnemyNetId id;
+            Entry ring[kHistory];
+            int head = 0;
+            int count = 0;
+            uint32_t lastSeq = 0;
+            bool haveSeq = false;
+            bool dying = false;
+            EnemyState deathState;
+
+            const Entry& At(int i) const { return ring[(head + i) % kHistory]; }
+            void Push(uint32_t timeMs, const EnemyState& s)
+            {
+                if (count > 0 && static_cast<int32_t>(timeMs - At(count - 1).timeMs) <= 0)
+                    return; // same sample time: keep the first
+                if (count == kHistory)
+                {
+                    head = (head + 1) % kHistory;
+                    count--;
+                }
+                ring[(head + count) % kHistory] = Entry{timeMs, s};
+                count++;
+            }
+        };
+
+        struct PendingHandoff
+        {
+            EnemyHandoff handoff;
+            uint32_t arrivedMs = 0;
+        };
+
+        void Collect(uint16_t room, std::vector<EnemyState>& states)
+        {
+            states.clear();
+            if (m_collect)
+                m_collect(room, states);
+            for (auto& s : states)
+                s.id.room = room;
+            std::sort(states.begin(), states.end(), [](const EnemyState& a, const EnemyState& b) { return a.id < b.id; });
+        }
+
+        void SendHandoff(uint16_t room, uint32_t nowMs, EnemyOutbox& out)
+        {
+            EnemyHandoff h;
+            h.room = room;
+            Collect(room, h.states);
+            if (h.states.empty() && m_lastSampleRoom == room)
+                h.states = m_lastSample;
+            if (h.states.size() > kMaxBatchEnemies)
+                h.states.resize(kMaxBatchEnemies);
+            h.seq = m_seq;
+            h.timeMs = nowMs;
+            h.hitAck = m_lastHitIn;
+            Post(out.reliable, EnemyMessage::Handoff, h);
+            m_stats.handoffsSent++;
+        }
+
+        void ClearRoomState()
+        {
+            m_remote.clear();
+            m_haveRoster = false;
+            m_roster = EnemySpawnInfo{};
+            m_rosterWantedSince = 0;
+            m_rosterMembers.clear();
+            m_rosterDirty = false;
+            m_deathSent.clear();
+            m_lastSample.clear();
+            m_lastSampleRoom = kNoRoom;
+            m_sentOnce = false;
+            m_pendingHits.clear();
+        }
+
+        void EnterRoom(uint16_t room, uint32_t nowMs, EnemyApply& apply)
+        {
+            ClearRoomState();
+            if (room == kNoRoom)
+            {
+                m_mode = RoomMode::None;
+                return;
+            }
+            if (m_own.Owner(room) != m_cfg.self)
+            {
+                m_mode = RoomMode::Puppet;
+                return;
+            }
+            if (PeerRoom() == room)
+            {
+                // The host entered the guest's room: the guest's units are the truth.
+                BeginAwait(room, nowMs, apply);
+                return;
+            }
+            m_mode = RoomMode::Owner; // nobody else has live units here
+            m_forceSend = true;
+        }
+
+        void SetPuppetMode(uint16_t room, EnemyApply& apply)
+        {
+            ClearRoomState();
+            m_mode = RoomMode::Puppet;
+            apply.becamePuppets.push_back(room);
+        }
+
+        void BeginAwait(uint16_t room, uint32_t nowMs, EnemyApply& apply)
+        {
+            m_mode = RoomMode::AwaitingHandoff;
+            m_awaitSince = nowMs;
+            auto it = m_pendingHandoffs.find(room);
+            if (it != m_pendingHandoffs.end() && nowMs - it->second.arrivedMs < 5000)
+            {
+                EnemyHandoff h = std::move(it->second.handoff);
+                m_pendingHandoffs.erase(it);
+                TakeOver(room, &h, nowMs, apply);
+            }
+        }
+
+        void TakeOver(uint16_t room, const EnemyHandoff* h, uint32_t nowMs, EnemyApply& apply)
+        {
+            (void)nowMs;
+            Takeover t;
+            t.room = room;
+            t.fromHandoff = h != nullptr;
+            uint32_t ack = m_lastBatchHitAck;
+            if (h != nullptr)
+            {
+                t.states = h->states;
+                ack = h->hitAck;
+            }
+            else
+                t.states = LastKnown();
+            for (const auto& hit : m_unackedHits)
+                if (hit.target.room == room && SeqAfter(hit.seq, ack))
+                    t.unackedHits.push_back(hit);
+            m_stats.hitsReplayed += static_cast<uint32_t>(t.unackedHits.size());
+            m_unackedHits.clear();
+            std::vector<combat::EnemyHit> queued = std::move(m_pendingHits);
+            ClearRoomState();
+            for (const auto& s : t.states)
+                if (s.Dead())
+                    m_deathSent.insert(s.id.Key()); // the peer saw these die
+            m_mode = room == kNoRoom ? RoomMode::None : RoomMode::Owner;
+            m_rosterDirty = PeerHere();
+            m_forceSend = true;
+            m_stats.takeovers++;
+            apply.takeovers.push_back(std::move(t));
+            // Hits the peer sent while we waited: now ours to apply.
+            for (const auto& hit : queued)
+                AcceptHit(hit, apply);
+        }
+
+        static bool SeqAfter(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) > 0; }
+
+        void AcceptHit(const combat::EnemyHit& hit, EnemyApply& apply)
+        {
+            if (!SeqAfter(hit.seq, m_lastHitIn))
+            {
+                m_stats.hitsDuplicate++;
+                return;
+            }
+            m_lastHitIn = hit.seq;
+            m_stats.hitsApplied++;
+            apply.enemyHits.push_back(hit);
+        }
+
+        void UpdateOffset(uint32_t ownerTimeMs, uint32_t nowMs)
+        {
+            int32_t offset = static_cast<int32_t>(nowMs - ownerTimeMs);
+            if (!m_haveOffset || offset < m_offset)
+                m_offset = offset;
+            else if (offset > m_offset)
+                m_offset++;
+            m_haveOffset = true;
+        }
+
+        void PruneAcked(uint32_t ack)
+        {
+            m_unackedHits.erase(std::remove_if(m_unackedHits.begin(), m_unackedHits.end(),
+                                               [&](const combat::EnemyHit& h) { return !SeqAfter(h.seq, ack); }),
+                                m_unackedHits.end());
+        }
+
+        void MarkDying(Remote& r, const EnemyState& s, EnemyApply& apply)
+        {
+            if (r.dying)
+                return;
+            r.dying = true;
+            r.deathState = s;
+            apply.deaths.push_back(s);
+        }
+
+        Remote& RemoteOf(const EnemyNetId& id)
+        {
+            Remote& r = m_remote[id.Key()];
+            r.id = id;
+            return r;
+        }
+
+        bool Dispatch(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, EnemyApply& apply)
+        {
+            if (IsBatchMessage(type))
+            {
+                EnemyRoomBatch b;
+                if (!Decode(data, size, b) || BatchMessageType(b.part) != type)
+                    return false;
+                OnBatch(b, nowMs, apply);
+                return true;
+            }
+            switch (type)
+            {
+            case static_cast<uint16_t>(EnemyMessage::SpawnInfo):
+            {
+                EnemySpawnInfo m;
+                if (!Decode(data, size, m))
+                    return false;
+                if (m.room == LocalRoom() && m_mode != RoomMode::Owner)
+                {
+                    m_roster = std::move(m);
+                    m_haveRoster = true;
+                    m_rosterWantedSince = 0;
+                    apply.rosterChanged.push_back(m_roster.room);
+                    // Units the owner no longer has: forget their states.
+                    std::set<uint32_t> keys;
+                    for (const auto& e : m_roster.entries)
+                        keys.insert(e.id.Key());
+                    for (auto it = m_remote.begin(); it != m_remote.end();)
+                        it = keys.count(it->first) ? std::next(it) : m_remote.erase(it);
+                }
+                return true;
+            }
+            case static_cast<uint16_t>(EnemyMessage::Handoff):
+            {
+                EnemyHandoff m;
+                if (!Decode(data, size, m))
+                    return false;
+                PruneAckedFor(m.room, m.hitAck);
+                if (m.room == LocalRoom() && m_mode == RoomMode::AwaitingHandoff)
+                    TakeOver(m.room, &m, nowMs, apply);
+                else if (m_mode != RoomMode::Owner || m.room != LocalRoom())
+                    m_pendingHandoffs[m.room] = PendingHandoff{std::move(m), nowMs}; // before our SetRoom
+                return true;
+            }
+            case static_cast<uint16_t>(EnemyMessage::Died):
+            {
+                EnemyDied m;
+                if (!Decode(data, size, m))
+                    return false;
+                if (m.state.id.room == LocalRoom() && m_mode != RoomMode::Owner)
+                    MarkDying(RemoteOf(m.state.id), m.state, apply);
+                return true;
+            }
+            case static_cast<uint16_t>(EnemyMessage::SpawnRequest):
+            {
+                EnemySpawnRequest m;
+                if (!Decode(data, size, m))
+                    return false;
+                if (m.room == LocalRoom() && m_mode == RoomMode::Owner)
+                {
+                    m_rosterDirty = true;
+                    m_forceSend = true;
+                }
+                return true;
+            }
+            case static_cast<uint16_t>(combat::CombatMessage::ShotFired):
+            {
+                combat::ShotFired m;
+                if (!combat::Decode(data, size, m))
+                    return false;
+                int n = m_shots.Accept(m.character, m.counter);
+                if (n > 0)
+                    apply.shots.push_back(ShotReplay{m, n});
+                return true;
+            }
+            case static_cast<uint16_t>(combat::CombatMessage::EnemyHit):
+            {
+                combat::EnemyHit m;
+                if (!combat::Decode(data, size, m))
+                    return false;
+                if (m.target.room == LocalRoom() && m_mode == RoomMode::AwaitingHandoff)
+                    m_pendingHits.push_back(m);
+                else if (RunsAi(m.target.room))
+                    AcceptHit(m, apply);
+                else
+                    m_stats.hitsMisrouted++; // the sender replays it when it takes the room over
+                return true;
+            }
+            case static_cast<uint16_t>(combat::CombatMessage::PlayerHit):
+            {
+                combat::PlayerHit m;
+                if (!combat::Decode(data, size, m))
+                    return false;
+                if (!SeqAfter(m.seq, m_lastPlayerHitIn))
+                {
+                    m_stats.playerHitsDuplicate++;
+                    return true;
+                }
+                m_lastPlayerHitIn = m.seq;
+                if (m.target == m_cfg.localCharacter)
+                {
+                    m_stats.playerHitsApplied++;
+                    apply.playerHits.push_back(m);
+                }
+                return true;
+            }
+            case static_cast<uint16_t>(combat::CombatMessage::Grab):
+            {
+                combat::GrabEvent m;
+                if (!combat::Decode(data, size, m))
+                    return false;
+                if (!SeqAfter(m.seq, m_lastPlayerHitIn))
+                    return true;
+                m_lastPlayerHitIn = m.seq;
+                if (m.target == m_cfg.localCharacter)
+                    apply.grabs.push_back(m);
+                return true;
+            }
+            case static_cast<uint16_t>(combat::CombatMessage::PlayerDied):
+            {
+                combat::PlayerDied m;
+                if (!combat::Decode(data, size, m))
+                    return false;
+                apply.playerDied.push_back(m);
+                return true;
+            }
+            case static_cast<uint16_t>(combat::CombatMessage::GameOver):
+            {
+                combat::GameOver m;
+                if (!combat::Decode(data, size, m))
+                    return false;
+                apply.gameOver.push_back(m);
+                return true;
+            }
+            default:
+                return IsEnemyMessage(type); // reserved ids: ignored
+            }
+        }
+
+        void PruneAckedFor(uint16_t room, uint32_t ack)
+        {
+            (void)room;
+            if (SeqAfter(ack, m_lastBatchHitAck))
+                m_lastBatchHitAck = ack;
+            PruneAcked(ack);
+        }
+
+        void OnBatch(const EnemyRoomBatch& b, uint32_t nowMs, EnemyApply& apply)
+        {
+            if (b.room != LocalRoom() || m_mode == RoomMode::Owner || m_mode == RoomMode::None)
+            {
+                m_stats.statesIgnored += static_cast<uint32_t>(b.states.size());
+                return;
+            }
+            PruneAckedFor(b.room, b.hitAck);
+            UpdateOffset(b.timeMs, nowMs);
+            if (!m_haveRoster || m_roster.version != b.rosterVersion)
+            {
+                if (m_rosterWantedSince == 0)
+                    m_rosterWantedSince = nowMs == 0 ? 1 : nowMs;
+            }
+            else
+                m_rosterWantedSince = 0;
+            for (const auto& s : b.states)
+            {
+                m_stats.statesReceived++;
+                Remote& r = RemoteOf(s.id);
+                if (r.haveSeq && !SeqAfter(b.seq, r.lastSeq))
+                {
+                    m_stats.statesStale++;
+                    continue;
+                }
+                r.haveSeq = true;
+                r.lastSeq = b.seq;
+                r.Push(b.timeMs, s);
+                if (s.Dead())
+                    MarkDying(r, s, apply);
+            }
+        }
+
+        EnemySyncConfig m_cfg;
+        Collector m_collect;
+        sync::RoomOwnership m_own;
+        RoomMode m_mode = RoomMode::None;
+        EnemySyncStats m_stats;
+
+        // Owner side.
+        uint32_t m_seq = 0;
+        uint32_t m_lastSend = 0;
+        bool m_sentOnce = false;
+        bool m_forceSend = false;
+        bool m_rosterDirty = false;
+        uint16_t m_rosterVersion = 0;
+        std::vector<std::pair<uint32_t, uint8_t>> m_rosterMembers;
+        std::set<uint32_t> m_deathSent;
+        std::vector<EnemyState> m_lastSample;
+        uint16_t m_lastSampleRoom = kNoRoom;
+        uint32_t m_lastHitIn = 0;                     // newest EnemyHit applied (acked to the peer)
+        std::vector<combat::EnemyHit> m_pendingHits;  // received while awaiting a hand-off
+
+        // Non-owner side.
+        std::map<uint32_t, Remote> m_remote;
+        EnemySpawnInfo m_roster;
+        bool m_haveRoster = false;
+        uint32_t m_rosterWantedSince = 0;
+        uint32_t m_lastSpawnRequest = 0;
+        int32_t m_offset = 0;
+        bool m_haveOffset = false;
+        uint32_t m_awaitSince = 0;
+        std::map<uint16_t, PendingHandoff> m_pendingHandoffs;
+        uint32_t m_lastBatchHitAck = 0;
+
+        // Combat.
+        uint32_t m_hitSeq = 0;
+        std::vector<combat::EnemyHit> m_unackedHits;
+        uint32_t m_playerHitSeq = 0;
+        uint32_t m_lastPlayerHitIn = 0;
+        uint16_t m_shotCounter = 0;
+        combat::ShotCounter m_shots;
+    };
+}
