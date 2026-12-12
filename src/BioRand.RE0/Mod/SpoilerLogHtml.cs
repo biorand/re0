@@ -69,7 +69,10 @@ public static class SpoilerLogHtml
         sb.AppendLine("<p class=\"meta\">Key items in the order the route needs them.</p>");
         if (generation.Keys.RouteOrder.IsEmpty)
         {
-            sb.AppendLine("<p class=\"empty\">No key items.</p>");
+            // Keys off (biorand/re0#161): every key is at its vanilla location, so there is no route.
+            sb.AppendLine(generation.Keys.Placements.IsEmpty
+                ? "<p class=\"empty\">No key items.</p>"
+                : "<p class=\"empty\">Keys are not randomized: every key is at its vanilla location.</p>");
         }
         else
         {
