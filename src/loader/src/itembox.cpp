@@ -149,10 +149,6 @@ namespace
     // The partner's bag's cursor handler, where it tests the direction keys (ebx: keys pressed, edi:
     // the menu): test ebx,0x10010 (up). With the box list, the keys are remapped first.
     constexpr Site kListKeys = {"partner bag: direction keys", 0x5E3BC5, 6, {0xF7, 0xC3, 0x10, 0x00, 0x01, 0x00}};
-    constexpr uint32_t kKeyUp = 0x10010;
-    constexpr uint32_t kKeyDown = 0x40040;
-    constexpr uint32_t kKeyLeft = 0x80080;
-    constexpr uint32_t kKeyRight = 0x20020;
     constexpr Site kNewGame = {"new game", 0x41240C, 5, {0xE8, 0x9F, 0xEE, 0xFF, 0xFF}};
     constexpr Site kSaveSlot = {"save slot", 0x6136D9, 6, {0x69, 0xFF, 0x50, 0xC8, 0x01, 0x00}};
     constexpr Site kLoadSlot = {"load slot", 0x6127E1, 6, {0x69, 0xF6, 0x50, 0xC8, 0x01, 0x00}};
@@ -386,17 +382,16 @@ namespace
     {
         if (!s_open || !s_listScreen || !biorand::itemboxscreen::Available())
             return keys;
-        uint32_t out = keys & ~(kKeyUp | kKeyDown | kKeyLeft | kKeyRight);
-        if (keys & kKeyUp)
-            return out | kKeyLeft;
-        if (keys & kKeyDown)
-            return out | kKeyRight;
-        if (keys & (kKeyLeft | kKeyRight))
-        {
-            Lock lock;
-            TurnPage(menu, (keys & kKeyLeft) ? -1 : 1);
-        }
-        return out;
+        namespace list = biorand::itemboxscreen;
+        if ((keys & (list::kKeyUp | list::kKeyDown | list::kKeyLeft | list::kKeyRight)) == 0)
+            return keys;
+        Lock lock;
+        int cursor = At<int>(menu, kMenuPartnerCursor);
+        auto rows = list::RowsOf(s_box.Slots(), s_box.Top(), s_box.View().items);
+        list::ListKeys remapped = list::RemapListKeys(keys, rows, s_box.Top() + cursor);
+        if (remapped.pages != 0)
+            TurnPage(menu, remapped.pages);
+        return remapped.keys;
     }
 
     // The typewriter showed its message. Returns nonzero if the game should go on (save or box).

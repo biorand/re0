@@ -6,6 +6,11 @@
 #include "itembox_logic.h"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace biorand::itemboxscreen
@@ -53,6 +58,77 @@ namespace biorand::itemboxscreen
                 return static_cast<int>(i);
         }
         return static_cast<int>(rows.size());
+    }
+
+    // The row to highlight for the box window's cursor at box slot `slot`: the item's (either slot of a
+    // two-slot item), rows.size() for the empty slots after the last item (the empty row, where a
+    // deposit goes), -1 for a hole between items (MakeRoomForTwoSlot leaves two; the organize pass
+    // closes them), which has no row.
+    inline int HighlightRow(const std::vector<Row>& rows, int slot)
+    {
+        int row = RowOfSlot(rows, slot);
+        if (row >= static_cast<int>(rows.size()))
+            return row;
+        const Row& r = rows[static_cast<size_t>(row)];
+        bool onItem = r.slot == slot || (r.slot + 1 == slot && biorand::itembox::IsTwoSlot(r.id));
+        return onItem ? row : -1;
+    }
+
+    // An item's count as the game's bag shows it (0x5DC090), for an item whose count the bag shows (its
+    // count colour, 0x4DC9C0, is not 0): 0xFFFF is infinite; the sub-machinegun and its ammo (11, 12, 40)
+    // show a percentage of 300 rounds, rounded up as the game does it, in single precision; others
+    // the number.
+    inline std::string CountText(int id, int count)
+    {
+        if (count == 0xFFFF)
+            return "\xE2\x88\x9E"; // U+221E, UTF-8
+        char text[16];
+        if (id == 11 || id == 12 || id == 40)
+        {
+            float f = static_cast<float>(count) * std::bit_cast<float>(0x3B5A740Eu); // 1/300 (0xCBFB30)
+            f *= 100.0f;                                                                // 0xCBA728
+            int percent = static_cast<int>(static_cast<float>(std::ceil(static_cast<double>(f))));
+            std::snprintf(text, sizeof(text), "%d%%", percent);
+        }
+        else
+        {
+            std::snprintf(text, sizeof(text), "%d", count);
+        }
+        return text;
+    }
+
+    // Count colours: the game's are 0xRRGGBBAA, a message's Color is 0xAABBGGRR.
+    inline uint32_t RgbaToAbgr(uint32_t rgba)
+    {
+        return (rgba & 0xFF) << 24 | ((rgba >> 8) & 0xFF) << 16 | ((rgba >> 16) & 0xFF) << 8 | rgba >> 24;
+    }
+
+    // The direction keys in the box window while the list is up (the partner bag's handler, 0x5E3BC5).
+    inline constexpr uint32_t kKeyUp = 0x10010;
+    inline constexpr uint32_t kKeyDown = 0x40040;
+    inline constexpr uint32_t kKeyLeft = 0x80080;
+    inline constexpr uint32_t kKeyRight = 0x20020;
+
+    struct ListKeys
+    {
+        uint32_t keys; // what the game's handler sees
+        int pages;     // a page turn to do: -1, 0 or 1
+    };
+
+    // The list has one column: up and down go one item, as left and right do in the game's two-column
+    // bag (which scroll the box at its first and last slots), and left and right turn a page. Down
+    // stops at the empty row after the last item (cursor at box slot `slot`): the empty slots after
+    // it are all that row.
+    inline ListKeys RemapListKeys(uint32_t keys, const std::vector<Row>& rows, int slot)
+    {
+        uint32_t out = keys & ~(kKeyUp | kKeyDown | kKeyLeft | kKeyRight);
+        if (keys & kKeyUp)
+            return {out | kKeyLeft, 0};
+        if (keys & kKeyDown)
+            return {RowOfSlot(rows, slot) >= static_cast<int>(rows.size()) ? out : out | kKeyRight, 0};
+        if (keys & (kKeyLeft | kKeyRight))
+            return {out, (keys & kKeyLeft) ? -1 : 1};
+        return {keys, 0};
     }
 
     // Where a page turn puts the box window: its top slot and the cursor in it.

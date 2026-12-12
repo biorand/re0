@@ -26,6 +26,8 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +72,7 @@ namespace
     constexpr uintptr_t kSwapGuiTexture = 0x885D40;    // rTexture* __thiscall(rGUI*, int id, rTexture*)
     constexpr uintptr_t kInventoryManager = 0xDCEBD0;
     constexpr uintptr_t kItemIcon = 0x5D79B0;          // rTexture* __thiscall(inventory manager, item id)
+    constexpr uintptr_t kCountColor = 0x4DC9C0;        // u32 __stdcall(item id): 0xRRGGBBAA, 0 = the bag shows no count
     constexpr uintptr_t kAddRef = 0x71BE40;            // __thiscall(resource)
     constexpr uintptr_t kRelease = 0x71C1E0;           // __thiscall(resource)
 
@@ -146,7 +149,7 @@ namespace
     uintptr_t s_baseMove;
     std::atomic<bool> s_bound;  // the rGUI is bound (on a worker thread)
     bool s_started;             // the start sequence was played
-    bool s_shown;
+    std::atomic<bool> s_shown;
     std::atomic<bool> s_failed; // something went wrong: never try again this session
 
     // What the box shows, set by Show() on the game's main thread and read by the unit's move, which
@@ -208,19 +211,22 @@ namespace
             reinterpret_cast<void(__thiscall*)(void*, void*, int, int)>(kSetObjectMessage)(s_unit, obj, kMessageItemName, id);
     }
 
-    void SetIcon(int row, int id)
+    // Puts the item's icon into the row's texture. Returns false if there is none (the row's texture
+    // still has the last one).
+    bool SetIcon(int row, int id)
     {
         void* gui = At<void*>(s_unit, kUnitGui);
         void* inventory = *reinterpret_cast<void**>(kInventoryManager);
         if (gui == nullptr || inventory == nullptr)
-            return;
+            return false;
         void* tex = reinterpret_cast<void*(__thiscall*)(void*, int)>(kItemIcon)(inventory, id);
         if (tex == nullptr)
-            return;
+            return false;
         reinterpret_cast<void(__thiscall*)(void*)>(kAddRef)(tex);
         void* old = reinterpret_cast<void*(__thiscall*)(void*, int, void*)>(kSwapGuiTexture)(gui, kIconTexture[row], tex);
         if (old != nullptr)
             reinterpret_cast<void(__thiscall*)(void*)>(kRelease)(old);
+        return true;
     }
 
     // The instances' positions as the file has them (once bound, before the first move).
@@ -301,10 +307,13 @@ namespace
             SetColor(name, index == s_highlight ? kColorCursor : InView(r) ? kColorInView : kColorOther);
             if (icon != nullptr)
                 reinterpret_cast<void(__thiscall*)(void*, int)>(kSetTextureIndex)(icon, kIconTexture[i]);
-            SetIcon(i, r.id);
-            SetIconRect(icon, biorand::itembox::IsTwoSlot(r.id) ? kTwoSlotIconRect : kIconRect);
-            std::snprintf(text, sizeof(text), "%d", r.count);
-            SetText(count, r.count > 1 ? text : "");
+            bool hasIcon = SetIcon(i, r.id);
+            SetIconRect(icon, !hasIcon ? kNoIconRect : biorand::itembox::IsTwoSlot(r.id) ? kTwoSlotIconRect : kIconRect);
+            // The count as the bag shows it: in the item's count colour, none where that is 0.
+            uint32_t color = reinterpret_cast<uint32_t(__stdcall*)(int)>(kCountColor)(r.id);
+            SetText(count, color != 0 ? biorand::itemboxscreen::CountText(r.id, r.count).c_str() : "");
+            if (color != 0)
+                SetColor(count, biorand::itemboxscreen::RgbaToAbgr(color));
         }
     }
 
@@ -337,23 +346,15 @@ namespace
         return true;
     }
 
-    // The row under the box window's cursor (rows.size(): the empty slots after the last item), or -1.
-    int CursorRow()
+    // The box window's cursor (0-5), or -1. Read under a guard of its own: the menu outlives the list
+    // today, but a fault here shouldn't turn the list off.
+    int ReadCursor()
     {
-        if (s_cursor == nullptr)
-            return -1;
-        int cursor = *s_cursor;
-        if (cursor < 0 || cursor >= kViewSlots)
-            return -1;
-        return biorand::itemboxscreen::RowOfSlot(s_rows, s_viewTop + cursor);
-    }
-
-    // The page to show: the cursor's, else that of the first item in the box window.
-    int PageOf(int highlight)
-    {
-        if (highlight >= 0)
-            return highlight / kRows;
-        return biorand::itemboxscreen::RowOfSlot(s_rows, s_viewTop) / kRows;
+        const volatile int* cursor = s_cursor;
+        int value = -1;
+        if (cursor != nullptr && !biorand::Guarded([&] { value = *cursor; }))
+            value = -1;
+        return value >= 0 && value < kViewSlots ? value : -1;
     }
 
     void Update(bool changed)
@@ -372,8 +373,11 @@ namespace
             s_started = true;
             dirty = true;
         }
-        int highlight = CursorRow();
-        int page = PageOf(highlight);
+        // The page: the cursor's (a hole's is the next item's), else the first item's in the box window.
+        int cursor = ReadCursor();
+        int slot = s_viewTop + (cursor >= 0 ? cursor : 0);
+        int highlight = cursor >= 0 ? biorand::itemboxscreen::HighlightRow(s_rows, slot) : -1;
+        int page = biorand::itemboxscreen::RowOfSlot(s_rows, slot) / kRows;
         if (highlight != s_highlight || page != s_page)
         {
             s_highlight = highlight;
@@ -484,10 +488,12 @@ namespace
     {
         if (s_unit == nullptr)
             return;
+        // Atomic: the failure path runs on the unit's worker thread.
+        auto flags = reinterpret_cast<volatile long*>(&At<uint32_t>(s_unit, kUnitFlags));
         if (shown)
-            At<uint32_t>(s_unit, kUnitFlags) |= kUnitShown;
+            _InterlockedOr(flags, static_cast<long>(kUnitShown));
         else
-            At<uint32_t>(s_unit, kUnitFlags) &= ~kUnitShown;
+            _InterlockedAnd(flags, ~static_cast<long>(kUnitShown));
         s_shown = shown;
     }
 }

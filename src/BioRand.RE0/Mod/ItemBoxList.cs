@@ -78,7 +78,7 @@ public static class ItemBoxList
         {
             return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
         }
-        catch (InvalidDataException ex)
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             throw new RandomizerUserException($"Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')} is not as expected ({ex.Message}). Check its install folder.");
         }
@@ -88,12 +88,15 @@ public static class ItemBoxList
     /// RE1HD's GUI file as RE0 loads it: RE0's version, and a font table with <see cref="FontPath"/> as
     /// font 0. The path goes after the last section (string offsets are relative to the string section
     /// and may point past its end), then the table, 16-byte aligned; the header gets the table's offset,
-    /// a font count of 1 and the new file size. Throws for other files.
+    /// a font count of 1 and the new file size. Throws for other files, other_box with another header hash included.
     /// </summary>
     public static byte[] ConvertGui(ReadOnlySpan<byte> gui)
     {
         if (gui.Length < HeaderSize || ReadUInt(gui, 0) != GuiMagic || ReadUInt(gui, VersionOffset) != Re1hdGuiVersion)
             throw new InvalidDataException("The box list is not an RE1HD GUI file (version 0x21F13).");
+        // The loader draws this exact file (its object indices and texture ids are fixed).
+        if (ReadUInt(gui, HashOffset) != GuiHash)
+            throw new InvalidDataException($"The box list is not RE1HD's other_box (header hash 0x{ReadUInt(gui, HashOffset):X8}, expected 0x{GuiHash:X8}).");
         if (ReadUInt(gui, FontCountOffset) != 0)
             throw new InvalidDataException("The box list already has fonts.");
         var strings = ReadInt(gui, SectionOffsets + StringSection * 4);
