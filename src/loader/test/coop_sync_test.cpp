@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <random>
 #include <set>
 #include <string>
@@ -50,6 +51,30 @@ namespace
         return n;
     }
 
+    // The test glue's Bag_addItem / Bag_removeItem: the first free grid slot / the first slot
+    // holding the item (emptied at 0).
+    bool TestAddItem(BagData& b, const ItemStack& it)
+    {
+        for (int s = 0; s < kBagGridSlots; s++)
+            if (SlotId(b, s) == 0)
+            {
+                SetSlot(b, s, it.id, it.count);
+                return true;
+            }
+        return false;
+    }
+    bool TestRemoveItem(BagData& b, const ItemStack& it)
+    {
+        for (int s = 0; s < kBagSlots; s++)
+            if (SlotId(b, s) == it.id && SlotCount(b, s) >= it.count)
+            {
+                int32_t left = SlotCount(b, s) - it.count;
+                SetSlot(b, s, left == 0 ? 0 : it.id, left);
+                return true;
+            }
+        return false;
+    }
+
     // One PC: its game state and the session. Apply() is the test's game glue.
     struct Peer
     {
@@ -65,6 +90,10 @@ namespace
         std::vector<uint8_t> saveRecord;
         int undoPickups = 0;
         int rejectedProposals = 0;
+        int retried = 0;
+        int undone = 0;
+        std::vector<ItemStack> floor; // bag undos that didn't fit (the glue drops them)
+        std::deque<net::Message> inbox;
         int bgmRefreshes = 0;
         std::vector<FlagOp> lastFlagOps;
         Outbox out;
@@ -207,6 +236,20 @@ namespace
             if (a.saveRecord)
                 saveRecord = *a.saveRecord;
             rejectedProposals += static_cast<int>(a.rejectedProposals.size());
+            for (const auto& r : a.rejectedProposals)
+            {
+                retried += r.outcome == BagOutcome::Retried ? 1 : 0;
+                undone += r.outcome == BagOutcome::Undone ? 1 : 0;
+            }
+            for (const auto& u : a.bagUndos)
+            {
+                CHECK(u.character == static_cast<uint8_t>(s.Self() == Player::Host ? 0 : 1));
+                for (const auto& it : u.remove)
+                    TestRemoveItem(bags[u.character], it);
+                for (const auto& it : u.add)
+                    if (!TestAddItem(bags[u.character], it))
+                        floor.push_back(it);
+            }
         }
     };
 
@@ -273,10 +316,18 @@ namespace
             {
                 net::Message m;
                 while (C(i).Receive(m))
+                    P(i).inbox.push_back(std::move(m));
+                // As the glue: after a bag undo (the game edits our own bag) the rest waits for
+                // the next diff.
+                while (!P(i).inbox.empty())
                 {
+                    m = std::move(P(i).inbox.front());
+                    P(i).inbox.pop_front();
                     SyncApply apply;
                     CHECK(P(i).s.OnMessage(m.type, m.payload, now, apply, P(i).out));
                     P(i).Apply(apply);
+                    if (!apply.bagUndos.empty())
+                        break;
                 }
                 Flush(i);
                 std::vector<std::vector<uint8_t>> packets;
@@ -615,7 +666,7 @@ void TestBagProposals()
     CHECK(Decode(out[0].payload, fired));
     out.clear();
     // The non-owner holds the owner's state while its proposal is pending (no flicker).
-    CHECK(!other.OnState(fired).has_value());
+    CHECK(!other.OnState(fired, out).has_value());
 
     auto w = owner.OnProposal(p, out);
     CHECK(w.has_value() && w->bag.Word(3) == 0x30 && w->bag.Word(2) == 14);
@@ -623,7 +674,7 @@ void TestBagProposals()
     CHECK(Decode(out[0].payload, answer));
     CHECK(answer.answer == BagAnswer::Accepted && answer.proposal == p.id);
     out.clear();
-    auto applied = other.OnState(answer);
+    auto applied = other.OnState(answer, out);
     CHECK(applied.has_value() && applied->bag == w->bag);
     CHECK(other.PendingProposals() == 0 && other.TakeRejected().empty());
 
@@ -644,11 +695,340 @@ void TestBagProposals()
     BagState no;
     CHECK(Decode(out[0].payload, no));
     CHECK(no.answer == BagAnswer::Rejected);
-    other.OnState(fired2);
-    auto reverted = other.OnState(no);
+    out.clear();
+    other.OnState(fired2, out);
+    auto reverted = other.OnState(no, out);
     CHECK(reverted.has_value() && reverted->bag.Word(2) == 13);
     auto rejected = other.TakeRejected();
     CHECK(rejected.size() == 1 && rejected[0].proposal.id == p2.id);
+    // Not a move (only one bag changed): nothing to retry or undo.
+    CHECK(rejected[0].outcome == BagOutcome::Dropped && other.TakeUndos().empty() && out.empty());
+}
+
+namespace
+{
+    int CountItem(const BagData& bag, int32_t id)
+    {
+        int n = 0;
+        for (int s = 0; s < kBagSlots; s++)
+            n += SlotId(bag, s) == id ? 1 : 0;
+        return n;
+    }
+    int CountItem(const BagData bags[2], int32_t id) { return CountItem(bags[0], id) + CountItem(bags[1], id); }
+
+    // The one BagProposal in `out` (other messages are dropped).
+    BagProposal TakeProposal(Outbox& out)
+    {
+        BagProposal p;
+        int n = 0;
+        for (const auto& m : out)
+            if (m.type == static_cast<uint16_t>(SyncMessage::BagProposal))
+                n += Decode(m.payload, p) ? 1 : 0;
+        CHECK(n == 1);
+        out.clear();
+        return p;
+    }
+    bool HasProposal(const Outbox& out)
+    {
+        for (const auto& m : out)
+            if (m.type == static_cast<uint16_t>(SyncMessage::BagProposal))
+                return true;
+        return false;
+    }
+
+    // One BagSync answer round: `owner` changes its bag with `ownerEdit` (a concurrent local change),
+    // then answers the proposal in `out`; `other` gets the owner's state and the answer.
+    template <class F>
+    BagAnswer Round(BagSync& owner, BagSync& other, Outbox& out, F&& ownerEdit)
+    {
+        BagProposal p = TakeProposal(out);
+        if (p.words.empty())
+            return BagAnswer::None;
+        BagData ob[2] = {owner.Shadow(0), owner.Shadow(1)};
+        ownerEdit(ob[p.character]);
+        Outbox ownerOut;
+        owner.OnLocalFrame(ob, ownerOut);
+        owner.OnProposal(p, ownerOut);
+        BagAnswer answer = BagAnswer::None;
+        for (const auto& m : ownerOut)
+        {
+            BagState st;
+            CHECK(Decode(m.payload, st));
+            if (st.proposal == p.id)
+                answer = st.answer;
+            other.OnState(st, out);
+        }
+        return answer;
+    }
+}
+
+// Moves (the two halves of a give/exchange) and their replay on a changed owner bag.
+void TestBagMoves()
+{
+    // A two-slot item (filler 180 after it) given into Rebecca's slots 0-1 ...
+    BagData ownBefore, ownAfter, otherBefore, otherAfter;
+    SetSlot(ownBefore, 2, 30, 7);
+    SetSlot(ownBefore, 3, kBagFiller, 0);
+    SetSlot(otherAfter, 0, 30, 7);
+    SetSlot(otherAfter, 1, kBagFiller, 0);
+    // ... and ammo onto a stack of hers.
+    SetSlot(ownBefore, 1, 7, 30);
+    SetSlot(otherBefore, 4, 7, 10);
+    SetSlot(otherAfter, 4, 7, 40);
+    // Not a move: her personal slot changed by itself.
+    SetSlot(otherAfter, kBagPersonalSlot, 0x6A, 1);
+    auto moves = MatchMoves(ownBefore, ownAfter, otherBefore, otherAfter);
+    CHECK(moves.size() == 2);
+    BagMove big, ammo;
+    for (const auto& m : moves)
+        (m.id == 30 ? big : ammo) = m;
+    CHECK(big.toPartner && big.id == 30 && big.count == 7 && big.slot == 0 && big.whole && big.twoSlot);
+    CHECK(ammo.toPartner && ammo.id == 7 && ammo.count == 30 && ammo.slot == 4 && !ammo.whole && ammo.stackTo == 40);
+
+    // Her bag meanwhile: slot 0 taken, the stack grew to 12 (30 more would pass 40).
+    BagData now = otherBefore;
+    SetSlot(now, 0, 60, 1);
+    SetSlot(now, 4, 7, 12);
+    BagData b = now;
+    CHECK(PlaceMoves(b, moves));
+    CHECK(SlotId(b, 2) == 30 && SlotCount(b, 2) == 7 && SlotId(b, 3) == kBagFiller); // same column, not 1-2
+    CHECK(SlotId(b, 1) == 7 && SlotCount(b, 1) == 30);                              // a new stack
+    CHECK(SlotId(b, 4) == 7 && SlotCount(b, 4) == 12 && SlotId(b, 0) == 60);
+    CHECK(SlotId(b, kBagPersonalSlot) == 0);
+    // Full: no room for the two-slot item: nothing changes.
+    for (int s = 1; s < kBagGridSlots; s += 2)
+        SetSlot(now, s, 61, 1);
+    b = now;
+    CHECK(!PlaceMoves(b, moves) && b == now);
+
+    // An exchange: Billy's knife (Rebecca's slot 2 <- Billy's slot 1) for her handgun.
+    BagData billyBefore, billyAfter, rebBefore, rebAfter;
+    SetSlot(billyBefore, 1, 50, 1);
+    SetSlot(billyAfter, 1, 51, 15);
+    SetSlot(rebBefore, 2, 51, 15);
+    SetSlot(rebAfter, 2, 50, 1);
+    rebBefore.SetWord(kBagEquippedWord, 2);
+    rebAfter.SetWord(kBagEquippedWord, 0xFFFFFFFFu);
+    moves = MatchMoves(billyBefore, billyAfter, rebBefore, rebAfter);
+    CHECK(moves.size() == 2);
+    // Her gun fired once since: it isn't the gun that was taken any more.
+    now = rebBefore;
+    SetSlot(now, 2, 51, 14);
+    b = now;
+    CHECK(!PlaceMoves(b, moves));
+    // She equipped another slot instead: the exchange still fits.
+    now = rebBefore;
+    now.SetWord(kBagEquippedWord, 0);
+    b = now;
+    CHECK(PlaceMoves(b, moves));
+    CHECK(SlotId(b, 2) == 50 && b.Word(kBagEquippedWord) == 0);
+}
+
+// A rejected give is retried at most kMaxBagRetries times, then undone.
+void TestBagRetryLimit()
+{
+    BagSync owner(net::Character::Rebecca);
+    BagSync other(net::Character::Billy);
+    BagData bags[2];
+    SetSlot(bags[1], 1, 50, 1);
+    owner.Reset(bags);
+    other.Reset(bags);
+
+    BagData give[2] = {bags[0], bags[1]};
+    SetSlot(give[1], 1, 0, 0);
+    SetSlot(give[0], 0, 50, 1);
+    Outbox out;
+    CHECK(other.OnLocalFrame(give, out));
+    // Every time, Rebecca picks something up into the slot the item is aimed at.
+    int32_t junk = 60;
+    for (uint8_t attempt = 0; attempt <= kMaxBagRetries; attempt++)
+    {
+        Outbox copy = out;
+        BagProposal p = TakeProposal(copy);
+        if (p.words.empty())
+            break;
+        int slot = (p.words[0].word - 1) / 2;
+        CHECK(Round(owner, other, out, [&](BagData& b) { SetSlot(b, slot, junk++, 1); }) == BagAnswer::Rejected);
+        auto r = other.TakeRejected();
+        CHECK(r.size() == 1 && r[0].attempts == attempt);
+        if (attempt < kMaxBagRetries)
+        {
+            CHECK(r[0].outcome == BagOutcome::Retried && r[0].retry != 0 && HasProposal(out));
+            CHECK(CountItem(other.Shadow(0), 50) == 1); // optimistic: in her bag again
+        }
+        else
+        {
+            CHECK(r[0].outcome == BagOutcome::Undone && !HasProposal(out));
+            auto u = other.TakeUndos();
+            CHECK(u.size() == 1 && u[0].character == 1 && u[0].remove.empty());
+            CHECK(u[0].add.size() == 1 && u[0].add[0] == (ItemStack{50, 1}));
+            CHECK(CountItem(other.Shadow(0), 50) == 0 && other.Shadow(0) == owner.Shadow(0));
+        }
+    }
+    CHECK(other.PendingProposals() == 0);
+}
+
+// A resync block for the mirrored bag doesn't drop proposals in flight: they are still answered.
+void TestBagResyncHolds()
+{
+    for (int conflict = 0; conflict < 2; conflict++)
+    {
+        BagSync owner(net::Character::Rebecca);
+        BagSync other(net::Character::Billy);
+        BagData bags[2];
+        SetSlot(bags[1], 1, 50, 1);
+        owner.Reset(bags);
+        other.Reset(bags);
+        BagState block = owner.MakeState(0); // sent before the proposal reached the owner
+        BagData give[2] = {bags[0], bags[1]};
+        SetSlot(give[1], 1, 0, 0);
+        SetSlot(give[0], 1, 50, 1);
+        Outbox out;
+        CHECK(other.OnLocalFrame(give, out));
+        CHECK(!other.OnResync(block, out).has_value()); // held
+        CHECK(other.PendingProposals() == 1 && other.TakeRejected().empty() && other.TakeUndos().empty());
+        CHECK(HasProposal(out));
+        BagAnswer a = Round(owner, other, out, [&](BagData& b) { if (conflict) SetSlot(b, 1, 60, 1); });
+        CHECK(a == (conflict ? BagAnswer::Rejected : BagAnswer::Accepted));
+        if (conflict) // retried into another slot
+            CHECK(Round(owner, other, out, [](BagData&) {}) == BagAnswer::Accepted);
+        CHECK(other.PendingProposals() == 0 && other.TakeUndos().empty());
+        CHECK(owner.Shadow(0) == other.Shadow(0) && CountItem(owner.Shadow(0), 50) == 1);
+    }
+}
+
+namespace
+{
+    // Rebecca's bag is the host's, Billy's the guest's. `seed` sets the same bags on both PCs.
+    template <class F>
+    void StartBags(World& w, double loss, F&& seed)
+    {
+        w.loss = loss;
+        w.latencyMs = 20;
+        w.jitterMs = loss > 0 ? 40 : 0;
+        seed(w.host.bags);
+        seed(w.guest.bags);
+        w.Start();
+        w.Run(500);
+        CHECK(w.BagsEqual());
+    }
+
+    void SettleBags(World& w, const char* name)
+    {
+        w.Run(10000);
+        CHECK(w.BagsEqual());
+        CHECK(w.ShadowsMatchMemory());
+        CHECK(w.host.s.Bags().PendingProposals() == 0 && w.guest.s.Bags().PendingProposals() == 0);
+        if (!w.BagsEqual())
+            std::fprintf(stderr, "%s: bags differ\n", name);
+    }
+}
+
+// The guest gives Rebecca an item into the slot she picks something up into at the same time.
+void TestBagGiveVsPickup(double loss)
+{
+    World w(21);
+    StartBags(w, loss, [](BagData* b) { SetSlot(b[1], 1, 50, 1); });
+    SetSlot(w.guest.bags[1], 1, 0, 0);
+    SetSlot(w.guest.bags[0], 1, 50, 1); // give
+    SetSlot(w.host.bags[0], 1, 60, 1);  // her pickup
+    w.Step();
+    SettleBags(w, "give vs pickup");
+    CHECK(CountItem(w.host.bags[0], 50) == 1 && CountItem(w.host.bags[0], 60) == 1); // nothing lost
+    CHECK(CountItem(w.host.bags, 50) == 1);
+    CHECK(w.guest.retried >= 1 && w.guest.undone == 0 && w.guest.floor.empty());
+}
+
+// Rebecca's bag fills up before the give arrives: the item goes back to Billy (or on the floor
+// when his bag filled up too).
+void TestBagOwnerFull(double loss, bool giverFull)
+{
+    World w(22);
+    StartBags(w, loss, [](BagData* b) { SetSlot(b[1], 1, 50, 1); });
+    SetSlot(w.guest.bags[1], 1, 0, 0);
+    SetSlot(w.guest.bags[0], 1, 50, 1);
+    for (int s = 1; s < kBagGridSlots; s++)
+        SetSlot(w.host.bags[0], s, 60 + s, 1);
+    w.Step();
+    if (giverFull)
+    {
+        for (int s = 1; s < kBagGridSlots; s++)
+            SetSlot(w.guest.bags[1], s, 70 + s, 1);
+        w.Step();
+    }
+    SettleBags(w, "owner full");
+    CHECK(w.guest.undone == 1 && w.guest.retried == 0);
+    if (giverFull)
+    {
+        CHECK(CountItem(w.host.bags, 50) == 0);
+        CHECK(w.guest.floor.size() == 1 && w.guest.floor[0] == (ItemStack{50, 1}));
+    }
+    else
+    {
+        CHECK(CountItem(w.host.bags[1], 50) == 1 && CountItem(w.host.bags, 50) == 1);
+        CHECK(w.guest.floor.empty());
+    }
+}
+
+// Billy exchanges his knife (50) for Rebecca's handgun (51, 15 rounds, equipped) while she
+// fires it / uses it up / equips something else.
+void TestBagSwap(double loss, int variant)
+{
+    World w(23 + variant);
+    StartBags(w, loss, [](BagData* b) {
+        SetSlot(b[1], 1, 50, 1);
+        SetSlot(b[0], 2, 51, 15);
+        b[0].SetWord(kBagEquippedWord, 2);
+    });
+    SetSlot(w.guest.bags[1], 1, 51, 15);
+    SetSlot(w.guest.bags[0], 2, 50, 1);
+    w.guest.bags[0].SetWord(kBagEquippedWord, 0xFFFFFFFFu);
+    switch (variant)
+    {
+    case 0: SetSlot(w.host.bags[0], 2, 51, 14); break;                // fired
+    case 1: SetSlot(w.host.bags[0], 2, 0, 0); break;                  // used up / dropped
+    case 2: w.host.bags[0].SetWord(kBagEquippedWord, 0); break;       // equipped her first slot
+    }
+    w.Step();
+    SettleBags(w, "swap");
+    CHECK(CountItem(w.host.bags, 50) == 1); // never duplicated, never lost
+    CHECK(CountItem(w.host.bags, 51) == (variant == 1 ? 0 : 1));
+    if (variant == 2)
+    {
+        CHECK(w.guest.retried >= 1 && w.guest.undone == 0);
+        CHECK(CountItem(w.host.bags[0], 50) == 1 && CountItem(w.host.bags[1], 51) == 1);
+        CHECK(w.host.bags[0].Word(kBagEquippedWord) == 0);
+    }
+    else
+    {
+        CHECK(w.guest.undone == 1);
+        CHECK(CountItem(w.host.bags[1], 50) == 1 && CountItem(w.host.bags[1], 51) == 0);
+        if (variant == 0)
+            CHECK(SlotId(w.host.bags[0], 2) == 51 && SlotCount(w.host.bags[0], 2) == 14);
+    }
+    CHECK(w.guest.floor.empty());
+}
+
+// A bag resync block reaches the guest while its give is in flight: the give still counts
+// (accepted), or is retried (rejected): never lost, never duplicated.
+void TestBagResyncInFlight(double loss, bool conflict)
+{
+    World w(30 + (conflict ? 1 : 0));
+    StartBags(w, loss, [](BagData* b) { SetSlot(b[1], 1, 50, 1); });
+    ResyncRequest q;
+    q.blocks.push_back(BlockId{BlockKind::Bag, 0, 0});
+    w.guest.s.LocalEvent(w.guest.out, [&](RoomSync&, Outbox& o) { Post(o, SyncMessage::ResyncRequest, q); });
+    w.Step();
+    SetSlot(w.guest.bags[1], 1, 0, 0);
+    SetSlot(w.guest.bags[0], 1, 50, 1);
+    if (conflict)
+        SetSlot(w.host.bags[0], 1, 60, 1);
+    w.Step();
+    SettleBags(w, "resync in flight");
+    CHECK(w.guest.s.Stats().blocksReceived >= 1);
+    CHECK(CountItem(w.host.bags, 50) == 1 && CountItem(w.host.bags[0], 50) == 1);
+    CHECK(w.guest.undone == 0 && w.guest.floor.empty());
+    CHECK(w.guest.retried == (conflict ? 1 : 0));
 }
 
 // The ownership table and its hand-offs.
@@ -904,6 +1284,19 @@ int main()
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();
+    TestBagMoves();
+    TestBagRetryLimit();
+    TestBagResyncHolds();
+    for (double loss : {0.0, 0.2})
+    {
+        TestBagGiveVsPickup(loss);
+        TestBagOwnerFull(loss, false);
+        TestBagOwnerFull(loss, true);
+        for (int variant = 0; variant < 3; variant++)
+            TestBagSwap(loss, variant);
+        TestBagResyncInFlight(loss, false);
+        TestBagResyncInFlight(loss, true);
+    }
     TestOwnership();
     TestRooms();
     TestDetectorRules();

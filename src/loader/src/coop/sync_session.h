@@ -54,12 +54,13 @@ namespace biorand::coop::sync
         std::vector<std::pair<uint8_t, int32_t>> hp; // (character, life) to set
         std::optional<std::vector<uint8_t>> saveRecord; // hard resync record received (guest)
         bool saveRequested = false;         // host: capture a save record and call SendSave
-        std::vector<RejectedProposal> rejectedProposals;
+        std::vector<RejectedProposal> rejectedProposals; // for the log (what was done is in outcome)
+        std::vector<BagUndo> bagUndos;      // after `bags`: remove/add in our own bag (addItem; floor if full)
 
         bool Empty() const
         {
             return flags.ops.empty() && bags.empty() && nodes.empty() && rooms.empty() && handoffs.empty() &&
-                   hp.empty() && !saveRecord && !saveRequested && rejectedProposals.empty();
+                   hp.empty() && !saveRecord && !saveRequested && rejectedProposals.empty() && bagUndos.empty();
         }
         void Clear() { *this = SyncApply{}; }
     };
@@ -248,10 +249,9 @@ namespace biorand::coop::sync
                 BagState s;
                 if (!Decode(payload, s))
                     return false;
-                if (auto w = m_bags.OnState(s))
+                if (auto w = m_bags.OnState(s, out))
                     apply.bags.push_back(*w);
-                for (auto& r : m_bags.TakeRejected())
-                    apply.rejectedProposals.push_back(std::move(r));
+                TakeBagReports(apply);
                 return true;
             }
             case SyncMessage::BagProposal:
@@ -315,7 +315,7 @@ namespace biorand::coop::sync
                 if (!Decode(payload, b))
                     return false;
                 m_stats.blocksReceived++;
-                return ApplyBlock(b, apply);
+                return ApplyBlock(b, apply, out);
             }
             }
             return false;
@@ -377,7 +377,15 @@ namespace biorand::coop::sync
             m_stats.blocksSent++;
         }
 
-        bool ApplyBlock(const ResyncBlock& b, SyncApply& apply)
+        void TakeBagReports(SyncApply& apply)
+        {
+            for (auto& r : m_bags.TakeRejected())
+                apply.rejectedProposals.push_back(std::move(r));
+            for (auto& u : m_bags.TakeUndos())
+                apply.bagUndos.push_back(std::move(u));
+        }
+
+        bool ApplyBlock(const ResyncBlock& b, SyncApply& apply, Outbox& out)
         {
             switch (b.block.kind)
             {
@@ -394,8 +402,9 @@ namespace biorand::coop::sync
                 BagState s;
                 if (!Decode(b.payload, s))
                     return false;
-                if (auto w = m_bags.OnResync(s))
+                if (auto w = m_bags.OnResync(s, out))
                     apply.bags.push_back(*w);
+                TakeBagReports(apply);
                 return true;
             }
             case BlockKind::Room:

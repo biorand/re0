@@ -26,6 +26,11 @@
 #include <memory>
 #include <vector>
 
+namespace biorand::coop
+{
+    void* __fastcall Hook_ItemPut(void* self, void* edx, int32_t* item, float* pos, float* rot);
+}
+
 namespace
 {
     namespace sync = biorand::coop::sync;
@@ -43,6 +48,7 @@ namespace
     constexpr size_t kBagBase = 0x20;                // Bag[2] (0x40 each): Rebecca, Billy
     constexpr size_t kBagByte = 0xA0;                // u8 per character
     constexpr uintptr_t kBagRemoveItem = 0x4DB910;   // __thiscall(Bag*, id, count) -> slot or -1, ret 8
+    constexpr uintptr_t kBagAddItem = 0x4DB4C0;      // __thiscall(Bag*, id, count) -> slot, 7 (file), -1 full, ret 8
     constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
     constexpr size_t kArrangeFreeLoc = 0x24FA4;      // free list head (i32 slot, linked through node +0x00)
     constexpr size_t kArrangeFreeFix = 0x24FA8;      // free list head of the slots from 1000
@@ -89,6 +95,7 @@ namespace
     using SetFlagFn = void(__thiscall*)(void* flags, uint32_t id, uint32_t value);
     using ThisFn = void(__thiscall*)(void* self);
     using BagRemoveFn = int(__thiscall*)(void* bag, int id, int count);
+    using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
     using AllocFn = int(__thiscall*)(void* arrange, int room);
     using PickupFn = void(__thiscall*)(void* self, void* unit);
     using PutFn = void*(__thiscall*)(void* self, void* item, float* pos, float* rot);
@@ -246,6 +253,7 @@ namespace
     uint16_t s_lastRoom = sync::kNoRoom;
     bool s_applyingRemote;       // our own calls into hooked game code: not local events
     bool s_resyncWanted;         // guest: F5 "Co-op: resync"
+    bool s_ownBagEdited;         // ApplyAll: the game edited our own bag (undo): diff before more messages
     bool s_dropTestWanted;       // F5 "Co-op: drop test"
     bool s_loadSawOtherArea;
     std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
@@ -569,6 +577,50 @@ namespace
         LogBag("wrote", w.character, w.bag);
     }
 
+    // Our half of a rejected bag action (the owner refused the other half and no retry fits):
+    // with the game's removeItem/addItem on our own bag, so the next diff sends it (our bag: an
+    // owner change, not an echo). What doesn't fit goes on the floor at our feet through the
+    // inventory's drop (sItemPut::put via Hook_ItemPut, so the peer gets the drop too).
+    void UndoBag(const sync::BagUndo& u)
+    {
+        auto items = Global<uint8_t>(kItemManager);
+        if (items == nullptr || u.character > 1)
+            return;
+        const char* who = u.character == 0 ? "Rebecca" : "Billy";
+        void* bag = items + kBagBase + u.character * 0x40;
+        for (const auto& it : u.remove)
+        {
+            int r = reinterpret_cast<BagRemoveFn>(kBagRemoveItem)(bag, it.id, it.count);
+            biorand::Log("coop: sync: bag proposal %u undone: item %d x%d taken back out of %s's bag (slot %d)", u.proposal,
+                         it.id, it.count, who, r);
+        }
+        for (const auto& it : u.add)
+        {
+            int r = reinterpret_cast<BagAddFn>(kBagAddItem)(bag, it.id, it.count);
+            if (r >= 0)
+            {
+                biorand::Log("coop: sync: bag proposal %u undone: item %d x%d put back into %s's bag (slot %d)", u.proposal,
+                             it.id, it.count, who, r);
+                continue;
+            }
+            auto players = Global<uint8_t>(kPlayerManager);
+            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto put = Global<void>(kItemPutManager);
+            if (local == nullptr || put == nullptr)
+            {
+                biorand::Log("coop: sync: bag proposal %u undone: %s's bag is full and there is no player to drop "
+                             "item %d x%d at: ITEM LOST", u.proposal, who, it.id, it.count);
+                continue;
+            }
+            int32_t item[2] = {it.id, it.count};
+            float pos[3] = {ReadAt<float>(local, 0x40), ReadAt<float>(local, 0x44), ReadAt<float>(local, 0x48)};
+            float rot[3] = {0, 0, 0};
+            void* unit = biorand::coop::Hook_ItemPut(put, nullptr, item, pos, rot);
+            biorand::Log("coop: sync: bag proposal %u undone: %s's bag is full: item %d x%d dropped at %.0f %.0f %.0f%s",
+                         u.proposal, who, it.id, it.count, pos[0], pos[1], pos[2], unit != nullptr ? "" : " (put FAILED: item lost)");
+        }
+    }
+
     // In a loaded room a node written from the peer gets its unit now, the way room entry does (0x4109F0).
     void* SpawnIfLoaded(uint16_t room, uint16_t slot)
     {
@@ -663,6 +715,7 @@ namespace
                 s_applyingRemote = true;
                 int r = reinterpret_cast<BagRemoveFn>(kBagRemoveItem)(items + kBagBase + c * 0x40, op.item, op.amount);
                 s_applyingRemote = false;
+                s_ownBagEdited = true;
                 biorand::Log("coop: sync: pickup of item %d x%d in %s refused by the owner: removed from the bag (%d)", op.item,
                              op.amount, code, r);
             }
@@ -761,8 +814,19 @@ namespace
         if (!s_apply.handoffs.empty())
             SendSnapshotsFor(s_apply.handoffs, out);
         for (const auto& rp : s_apply.rejectedProposals)
-            biorand::Log("coop: sync: our change to %s's bag (proposal %u) was rejected by its owner",
-                         rp.proposal.character == 0 ? "Rebecca" : "Billy", rp.proposal.id);
+        {
+            char what[48];
+            if (rp.outcome == sync::BagOutcome::Retried)
+                std::snprintf(what, sizeof(what), "retried as proposal %u", rp.retry);
+            else
+                std::snprintf(what, sizeof(what), "%s", rp.outcome == sync::BagOutcome::Undone ? "our half undone" : "nothing of ours to undo");
+            biorand::Log("coop: sync: our change to %s's bag (proposal %u, attempt %u) was rejected by its owner: %s",
+                         rp.proposal.character == 0 ? "Rebecca" : "Billy", rp.proposal.id, rp.attempts + 1u, what);
+        }
+        for (const auto& u : s_apply.bagUndos)
+            UndoBag(u);
+        if (!s_apply.bagUndos.empty())
+            s_ownBagEdited = true;
         if (s_apply.saveRequested && IsHost())
         {
             std::vector<uint8_t> record;
@@ -787,8 +851,11 @@ namespace
             if (!s_session->OnMessage(m.type, m.payload, now, s_apply, s_out))
                 biorand::Log("coop: sync: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
             bool record = s_apply.saveRecord.has_value();
+            s_ownBagEdited = false;
             ApplyAll(s_out);
-            if (record)
+            // The game just edited our own bag (undo): the shadow is behind it, so the rest waits
+            // for the next diff (an accepted proposal writes our bag whole from the shadow).
+            if (record || s_ownBagEdited)
                 break;
         }
     }
