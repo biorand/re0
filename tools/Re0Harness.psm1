@@ -1194,9 +1194,47 @@ function Send-Re0DebugAction {
     ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
 }
 
+function Send-Re0Hold {
+    <#
+    .SYNOPSIS
+    Holds bot keys for -Ms milliseconds (re-sent every 50 ms with a short TTL, so they are released
+    on time even if the caller stops). Opens a bot session if none is open.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string[]]$Keys, [int]$Ms = 500)
+    if (-not [Re0Harness.BotPipe]::IsConnected) { Connect-Re0Bot }
+    $n = [Math]::Max(1, [int][Math]::Ceiling($Ms / 50))
+    for ($k = 0; $k -lt $n; $k++) { [void](Send-Re0Input -Keys $Keys -TtlFrames 6); Start-Sleep -Milliseconds 50 }
+}
+
+function Send-Re0Fire {
+    <#
+    .SYNOPSIS
+    Aims (Shift, default keyboard) and fires (Space while aiming) -Count times through the bot channel,
+    then lowers the weapon. The aim locks on the nearest enemy. Works on an unfocused instance.
+    #>
+    [CmdletBinding()]
+    param([int]$Count = 1, [int]$AimMs = 700, [int]$BetweenMs = 600)
+    Send-Re0Hold -Keys @('Shift') -Ms $AimMs
+    for ($c = 0; $c -lt $Count; $c++) {
+        Send-Re0Hold -Keys @('Shift', 'Space') -Ms 150
+        Send-Re0Hold -Keys @('Shift') -Ms $BetweenMs
+    }
+}
+
+function Open-Re0Inventory {
+    <#
+    .SYNOPSIS
+    Opens the status/inventory screen (C, default keyboard) through the bot channel; -Close presses Esc.
+    #>
+    [CmdletBinding()]
+    param([switch]$Close)
+    Send-Re0Hold -Keys @($(if ($Close) { 'Esc' } else { 'C' })) -Ms 150
+}
+
 Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0InstanceDir, Get-Re0BotPipeName,
     Use-Re0Instance, Set-Re0WindowPosition, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
     Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
     Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Connect-Re0Bot, Disconnect-Re0Bot,
-    Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction
+    Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction, Send-Re0Hold, Send-Re0Fire, Open-Re0Inventory

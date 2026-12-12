@@ -456,12 +456,37 @@ namespace
                     biorand::Log("coop: sync: capture: puppet made solid again for the record");
                 }
         int slot = Opt().spareSlot;
+        // cSaveManager outside the 20 records and the 20 mirrors (header, the gap between them, the
+        // tail): a capture into the borrowed slot must leave it as it was. Checked on every capture.
+        struct Range
+        {
+            size_t at, size;
+        };
+        constexpr Range kOutside[] = {{0x00, kSaveRecords}, {kSaveRecords + 20 * kRecordSize, kSaveMirror - (kSaveRecords + 20 * kRecordSize)},
+                                      {kSaveMirror + 20 * kRecordSize, 0xB8}};
+        std::vector<uint8_t> before;
+        for (const auto& r : kOutside)
+            before.insert(before.end(), save + r.at, save + r.at + r.size);
         BorrowSlot(save, slot);
         s_applyingRemote = true;
         reinterpret_cast<CaptureFn>(kCapture)(save, slot);
         s_applyingRemote = false;
         record.assign(save + kSaveMirror + slot * kRecordSize, save + kSaveMirror + (slot + 1) * kRecordSize);
         RestoreSlot();
+        {
+            char diffs[160] = "";
+            size_t n = 0, k = 0;
+            int count = 0;
+            for (const auto& r : kOutside)
+                for (size_t i = 0; i < r.size; i++, k++)
+                    if (save[r.at + i] != before[k])
+                    {
+                        if (count++ < 8 && n + 24 < sizeof(diffs))
+                            n += std::snprintf(diffs + n, sizeof(diffs) - n, " +0x%X:%02X>%02X", static_cast<unsigned>(r.at + i), before[k],
+                                               save[r.at + i]);
+                    }
+            biorand::Log("coop: sync: capture: %d byte(s) of cSaveManager outside the records changed%s", count, diffs);
+        }
         return true;
     }
 

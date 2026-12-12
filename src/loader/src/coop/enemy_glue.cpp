@@ -72,6 +72,7 @@ namespace
     constexpr uintptr_t kSetMotion0 = 0x521AC0;      // __thiscall(unit, packed, flag, float interp, float start), ret 0x10
     constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, interp, start), ret 0x14
     constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
+    constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
     constexpr uintptr_t kPlayerDamage = 0x512570;    // uPlayerBase::damage (vtable +0x88)
     constexpr uintptr_t kChangeState = 0x4FB2A0;     // __thiscall(think, state, sub, step), ret 0xC
     constexpr uintptr_t kGrabPhase = 0x517340;       // __thiscall(player, phase), ret 4: +0x69CC = phase
@@ -307,8 +308,11 @@ namespace
         WriteAt<uint32_t>(unit, kUnitMeshBits + 4, s.meshBits[1]);
         WriteAt<uint32_t>(unit, kEnemyRoutine, s.routine);
         WriteAt<uint32_t>(unit, kEnemySub, s.sub);
-        if ((s.flags & 0x2) && !(ReadAt<uint32_t>(unit, kUnitCollision) & 1))
+        bool notSolid = (ReadAt<uint32_t>(unit, kUnitCollision) & 1) != 0;
+        if ((s.flags & 0x2) && !notSolid)
             reinterpret_cast<BitsFn>(kSetSolidOff)(unit, 1);
+        else if (!(s.flags & 0x2) && notSolid)
+            reinterpret_cast<BitsFn>(kSetSolidOn)(unit, 1); // the owner's unit got back up
         float zero[4] = {};
         std::memcpy(unit + kEnemyVelocity, zero, sizeof(zero));
         if (takeover)
@@ -639,6 +643,8 @@ namespace
                 }
                 break;
             case enemy::PuppetStatus::Drive:
+                if (s_dyingCopied.erase(id.Key()) != 0)
+                    biorand::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
                 WriteState(unit, st, false);
                 s_puppetFrames++;
                 skip = 1;
