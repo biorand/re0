@@ -10,14 +10,28 @@ using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0;
 
+/// <summary>
+/// Entry point for the Resident Evil 0 HD randomizer. Shared by the
+/// <c>generate</c> and <c>agent</c> commands.
+/// </summary>
 public sealed class Re0Randomizer
 {
     public const string GameMoniker = "re0";
     public const string TesterTag = "re0:tester";
+    /// <summary>
+    /// The spoiler log, at the root of the mod (<c>mods/biorand.zip</c>).
+    /// </summary>
     public const string LogFileName = "log.txt";
 
+    /// <summary>
+    /// The seed, configuration and version, at the root of the mod.
+    /// </summary>
     public const string MetadataFileName = "biorand-re0.json";
 
+    /// <summary>
+    /// Where a new game starts (door randomizer only), at the root of the mod. The loader reads it;
+    /// see the Loader wiki page.
+    /// </summary>
     public const string StartFileName = "start.ini";
 
     private RandomizerConfigurationDefinition? _configurationDefinition;
@@ -25,6 +39,9 @@ public sealed class Re0Randomizer
 
     public string BuildVersion { get; } = GetBuildVersion();
 
+    /// <summary>
+    /// The game map from <c>data/map.json</c>.
+    /// </summary>
     public Map Map => _map ??= Map.LoadEmbedded();
 
     public RandomizerConfigurationDefinition ConfigurationDefinition =>
@@ -32,6 +49,11 @@ public sealed class Re0Randomizer
 
     public RandomizerConfiguration DefaultConfiguration => ConfigurationDefinition.GetDefault();
 
+    /// <summary>
+    /// Runs the randomizer pipeline without building the mod: key and item placements, and the
+    /// enemy record edits (<see cref="Re0Generation.Enemies"/>) for the mod builder to apply to
+    /// <c>loctbl.arc</c>.
+    /// </summary>
     public Re0Generation Generate(RandomizerInput input) => Generate(input, GetConfiguration(input));
 
     private Re0Generation Generate(RandomizerInput input, RandomizerConfiguration configuration) =>
@@ -68,7 +90,7 @@ public sealed class Re0Randomizer
             new RandomizerOutputAsset(
                 "1-mod",
                 "Mod",
-                "Extract into your Resident Evil 0 HD install folder and overwrite. Play on Normal: items and keys are only randomized there.",
+                "Extract into your Resident Evil 0 HD install folder and overwrite. Play on Normal. On Easy and Hard, only the enemies are randomized: items and keys stay vanilla, and a seed with randomized doors may not be beatable.",
                 GetModFileName(input.Seed),
                 modZip),
             new RandomizerOutputAsset(
@@ -82,11 +104,18 @@ public sealed class Re0Randomizer
             assets,
             "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe) " +
             "and overwrite the existing files, so that dinput8.dll and the mods folder sit next to re0hd.exe. " +
-            "Start a new game on Normal. Enemies are randomized on every difficulty, but items and keys only on Normal. " +
+            "Start a new game on Normal. On Easy and Hard, only the enemies are randomized: items and keys stay vanilla, " +
+            "and a seed with randomized doors may not be beatable. " +
             "If you installed a seed before that had a biorand folder, delete that folder. " +
             "To uninstall, delete dinput8.dll and the mods folder.");
     }
 
+    /// <summary>
+    /// Door randomization rewrites room scripts, which are read from <c>nativePC/arc/scene/*.arc</c>.
+    /// Fails before generating anything when that folder is missing (for example on an agent whose
+    /// data folder only has <c>loctbl.arc</c>). The archives a seed needs are checked again when the
+    /// mod is built.
+    /// </summary>
     private static void CheckDoorGameData(string gamePath, RandomizerConfiguration configuration)
     {
         if (!DoorRandomizerOptions.FromConfiguration(configuration).Enabled)
@@ -176,6 +205,9 @@ public sealed class Re0Randomizer
         return FormatBuildVersion(attribute.InformationalVersion);
     }
 
+    /// <summary>
+    /// Reduces an informational version such as "1.0.0+&lt;40-char sha&gt;" to the short (7 character) git sha.
+    /// </summary>
     internal static string FormatBuildVersion(string informationalVersion)
     {
         var plusIndex = informationalVersion.IndexOf('+');

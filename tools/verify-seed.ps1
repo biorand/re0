@@ -7,7 +7,7 @@ what the game placed with the seed's spoiler data.
 1. Installs the seed zip into the game folder, optionally with another loader (-Loader), and writes
    biorand-debug.ini with the room list. The game folder must not have a mod installed already
    (no dinput8.dll or mods folder).
-2. Boots a new game on -Difficulty (boot-new-game.ps1), warps to the first room and presses F9 for each
+2. Boots a new game on the -Difficulty row (Normal by default) with boot-new-game.ps1, warps to the first room and presses F9 for each
    next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
    see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
    a screenshot, restarts the game and goes on with the next room.
@@ -64,6 +64,8 @@ param(
     # on Normal, so on Easy and Hard only the enemy records are checked.
     [ValidateSet('Easy', 'Normal', 'Hard')][string]$Difficulty = 'Normal'
 )
+# ValidateSet ignores case; spell the name as the report and the table names do.
+$Difficulty = @('Easy', 'Normal', 'Hard') | Where-Object { $_ -eq $Difficulty }
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
@@ -79,6 +81,7 @@ $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 function Write-Step($text) { Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $text" }
 function Get-Warp($room) { "${room}:$(if ($Entries.ContainsKey($room)) { $Entries[$room] } else { 0 })" }
 
+# --- Spoiler ---------------------------------------------------------------------------------------
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Read-ZipEntry($zip, $name) {
@@ -93,6 +96,7 @@ function Read-ZipEntry($zip, $name) {
     finally { $z.Dispose() }
 }
 
+# A file of the mod in a seed zip (mods/biorand.zip holds the seed's files).
 function Read-ModEntry($zip, $name) {
     $mod = Read-ZipEntry $zip 'mods/biorand.zip'
     if (-not $mod) { return $null }
@@ -113,6 +117,7 @@ if (-not $Spoiler) {
 }
 $meta = [Text.Encoding]::UTF8.GetString((Read-ModEntry $Seed 'biorand-re0.json')) | ConvertFrom-Json
 if (-not $Spoiler) {
+    # Regenerate from the seed and config the zip was made with.
     $work = Join-Path $OutDir 'regenerated'
     [void](New-Item -ItemType Directory -Force -Path $work)
     $config = Join-Path $work 'config.json'
@@ -156,7 +161,8 @@ function Read-DifficultyTables([byte[]]$arc) {
                 if ($data[$p] -eq 0x71) { "${k}:$($data[$p + 1]):$([BitConverter]::ToUInt16($data, $p + 6))" }
                 $p += 32
             }
-            # Room index to code, as in RoomIds.cs.
+            # Room index to code: a copy of RoomIds.Stages (src/BioRand.RE0/Mapping/RoomIds.cs). Keep the
+            # two in step.
             $stage = @(@('pl', 141), @('bt', 132), @('ch', 99), @('dm', 86), @('sh', 36), @('tr', 0)) |
                 Where-Object { $id -ge $_[1] } | Select-Object -First 1
             $rooms['{0}{1:x2}' -f $stage[0], ($id - $stage[1])] = @($items) -join ' '
@@ -203,6 +209,7 @@ function Get-MismatchLines($results, $launches) {
     }
 }
 
+# Expected records by "<room>/<index>".
 $expected = [ordered]@{}
 foreach ($i in $spoilerData.items) {
     if ($i.script -or $Difficulty -ne 'Normal') { continue }
@@ -217,13 +224,17 @@ foreach ($e in $spoilerData.enemies) {
         Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
     }
 }
+# Rooms with something randomized: a non-fixed item location or an enemy edit.
 $roomList = @($expected.Values | Where-Object { $_.Kind -eq 'enemy' -or -not $_.Fixed } | ForEach-Object Room |
         Sort-Object -Unique)
 if ($Rooms) { $roomList = @($roomList | Where-Object { $Rooms -contains $_ }) }
 if (-not $roomList) { throw 'No rooms to check.' }
 Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')"
 
+# --- Install ---------------------------------------------------------------------------------------
 
+# Everything the seed puts in the game folder: the zip's top-level entries (dinput8.dll, mods), the
+# debug options and the loader's log. The loader's zip cache is in mods\.cache.
 $zipTop = & {
     $z = [IO.Compression.ZipFile]::OpenRead($Seed)
     try { $z.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } } finally { $z.Dispose() }
@@ -242,10 +253,11 @@ function Uninstall-Seed {
     }
 }
 
+# --- Walk the rooms --------------------------------------------------------------------------------
 
-$sessions = [Collections.Generic.List[object]]::new()
-$events = [Collections.Generic.List[object]]::new()
-$visited = @{}
+$sessions = [Collections.Generic.List[object]]::new()   # one per game launch: its log lines
+$events = [Collections.Generic.List[object]]::new()     # crashes, hangs, odd rooms
+$visited = @{}                                           # room -> spawn lines
 
 function Save-Log($n) {
     $lines = @(Get-Re0Log)
@@ -260,6 +272,7 @@ function Add-Event($room, $kind, $text) {
     Write-Step "  ${kind}: $room - $text"
 }
 
+# Waits for the next "spawn: end" after log line $skip; returns its room, or $null on timeout.
 function Wait-Spawn([int]$skip, [int]$timeoutSec) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     while ((Get-Date) -lt $deadline) {
@@ -274,15 +287,19 @@ function Wait-Spawn([int]$skip, [int]$timeoutSec) {
 $pending = [Collections.Generic.Queue[string]]::new([string[]]$roomList)
 $session = 0
 $retried = @{}
+# A room that hung or crashed after an F9 warp gets one more try as the first room of a new launch.
 function Request-Retry($room) {
     if ($retried.ContainsKey($room)) { return }
     $retried[$room] = $true
     $script:pending = [Collections.Generic.Queue[string]]::new([string[]](@($room) + @($pending)))
     Write-Step "  retrying $room in a new launch"
 }
+# The harness functions and boot-new-game.ps1 read these; restored afterwards.
 $savedEnv = @{ RE0_GAME_DIR = $env:RE0_GAME_DIR; RE0_SHOT_DIR = $env:RE0_SHOT_DIR }
 $env:RE0_GAME_DIR = $GameDir
 $env:RE0_SHOT_DIR = $OutDir
+# Everything from the install on is inside try/finally, so the game folder is restored to vanilla
+# on errors and Ctrl-C too.
 try {
     Write-Step "Installing $Seed"
     [IO.Compression.ZipFile]::ExtractToDirectory($Seed, $GameDir)
@@ -302,6 +319,8 @@ try {
         if (-not (@(Get-Re0Log) -match 'debug: spawn log')) {
             throw 'The loader has no spawn log (debug: spawn log line missing). Pass -Loader with a loader built from this repo.'
         }
+        # The first room's spawn log. The boot script also waits for the room to render; a room can
+        # be playable (and logged) but black, which is reported but not fatal.
         $warpLine = @(Get-Re0Log) | Where-Object { $_ -match "debug: warp to ${current}:" } | Select-Object -First 1
         $got = if ($warpLine) { Wait-Spawn ([array]::IndexOf(@(Get-Re0Log), $warpLine)) $RoomTimeoutSec } else { $null }
         if ($got) {
@@ -321,6 +340,7 @@ try {
             $next = $pending.Peek()
             $skip = @(Get-Re0Log).Count
             $warped = $false
+            # F9 only works while the room is being played; retry a few times, skipping events with Esc.
             for ($try = 0; $try -lt 4 -and -not $warped; $try++) {
                 if ($try -gt 0) { Send-Re0Key Esc; Start-Sleep -Seconds 2 }
                 Send-Re0Key F9
@@ -336,6 +356,7 @@ try {
             if (-not $got) {
                 if (-not (Get-Re0Process)) { Add-Event $current 'crash' 'the game exited after the warp' }
                 else {
+                    # A room script may start an event on entry; try to skip it.
                     Send-Re0Key Esc -Count 2
                     $got = Wait-Spawn $skip 15
                     if (-not $got) { Add-Event $current 'hang' 'room never became playable after the warp' }
@@ -361,14 +382,17 @@ finally {
     }
 }
 
+# A hang or crash is resolved when the room was logged on a retry.
 foreach ($e in $events) { if ($e.Kind -in 'hang', 'crash' -and $visited.ContainsKey($e.Room) -and $retried.ContainsKey($e.Room)) { $e.Resolved = $true } }
 
+# --- Compare ---------------------------------------------------------------------------------------
 
 $recPattern = '^spawn: rec (?<key>\w+/\d+) table=(?<table>\w+) kind=(?<kind>\w+) slot=\d+ type=0x(?<type>[0-9A-F]+) ' +
     'sub=(?<sub>\d+) amount=(?<amount>\d+) state=0x(?<state>[0-9A-F]+) flag=(?<flag>\d+) act=\d+ disp=\d+ pos=\S+ ' +
     'unit=(?<unit>\d)(?: unit_item=(?<uitem>\d+) unit_amount=(?<uamount>\d+))?(?: unit_state=0x(?<ustate>[0-9A-F]+))?$'
-$records = @{}
-$roomOfBlock = @{}
+$records = @{}      # key -> parsed record (last seen)
+$roomOfBlock = @{}  # room -> spawn block seen
+# One entry per game launch: which table it loaded, from its logged item records.
 $launches = @(for ($n = 0; $n -lt $sessions.Count; $n++) {
     $block = $null
     $items = @{}
