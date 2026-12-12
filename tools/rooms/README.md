@@ -72,8 +72,8 @@ Output:
 | File | What |
 |------|------|
 | `games/re0/biorand/map.xml` | `<begin-end>` and the item catalogue |
-| `games/re0/room/<SS-RR>/random.xml` | The logical rooms of one scene (`tr0c` is `01-0c`, `tr0c-west` is `01-0C/WEST`) with doors, flags and items |
-| `re0-graph.json` | Sidecar for what Arklay's schema cannot hold: the key mapping, characters, splits, `bgchange` variants, `character(...)`/`together(...)` requirements, fixed items, `allowedKeys`, door names and reasons |
+| `games/re0/room/<ss-rr>/random.xml` | The logical rooms of one scene (`tr0c` is folder `01-0c`, with keys `01-0C` and `01-0C/WEST`) with doors, flags and items. Door names are written as `name`; a character's rooms carry `player` on `<room>` |
+| `re0-graph.json` | Sidecar for what Arklay's schema cannot hold: the key mapping, characters, splits, `bgchange` variants, `character(...)`/`together(...)` requirements, fixed items, `allowedKeys`, door reasons and `randomize` notes, and dropped requirements |
 
 Rebecca exports as Arklay player `jill` and Billy as `chris`. Positions, cameras, enemies and
 `room.xml` are not exported yet. See the wiki page

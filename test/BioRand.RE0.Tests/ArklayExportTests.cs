@@ -7,6 +7,48 @@ using IntelOrca.Biohazard.BioRand.RE0.Rooms;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
+/// <summary>Skipped where the process cannot create directory symbolic links (Windows without Developer Mode or admin rights).</summary>
+public sealed class SymlinkFactAttribute : FactAttribute
+{
+    public SymlinkFactAttribute()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "biorand-re0-probe-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            Directory.CreateSymbolicLink(Path.Combine(dir, "link"), dir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Skip = "Directory symbolic links cannot be created here.";
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+}
+
+/// <summary>Skipped on case-insensitive filesystems, which cannot hold two spellings of one directory.</summary>
+public sealed class CaseSensitiveFileSystemFactAttribute : FactAttribute
+{
+    public CaseSensitiveFileSystemFactAttribute()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "biorand-re0-probe-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "a"), "");
+            if (File.Exists(Path.Combine(dir, "A")))
+                Skip = "The temp filesystem is case-insensitive.";
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+}
+
 public sealed partial class ArklayExportTests
 {
     private static readonly Map RealMap = Map.LoadEmbedded();
@@ -18,10 +60,10 @@ public sealed partial class ArklayExportTests
         ["begin-end"] = ["start", "end"],
         ["items"] = [],
         ["random"] = [],
-        ["room"] = ["key", "name", "tags"],
-        ["door"] = ["id", "target", "kind", "randomize", "requires", "player"],
+        ["room"] = ["key", "name", "tags", "player"],
+        ["door"] = ["id", "name", "target", "kind", "randomize", "requires"],
         ["flag"] = ["name", "requires"],
-        ["item"] = ["id", "type", "amount", "group", "name", "requires", "optional", "player", "kind", "max", "ammo"],
+        ["item"] = ["id", "type", "amount", "group", "name", "requires", "optional", "kind", "max", "ammo"],
     };
 
     private static readonly Dictionary<string, string[]> AllowedChildren = new()
@@ -156,7 +198,7 @@ public sealed partial class ArklayExportTests
         }
     }
 
-    [Fact]
+    [SymlinkFact]
     public void WriteOutput_DoesNotDeleteThroughDirectoryLinks()
     {
         var bundle = Bundle.Value;
@@ -170,15 +212,7 @@ public sealed partial class ArklayExportTests
             Directory.CreateDirectory(outside);
             var external = Path.Combine(outside, "random.xml");
             File.WriteAllText(external, "<random/>");
-            try
-            {
-                Directory.CreateSymbolicLink(link, outside);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Windows without admin rights or Developer Mode cannot create symbolic links.
-                return;
-            }
+            Directory.CreateSymbolicLink(link, outside);
 
             Assert.Empty(ArklayExporter.CheckOutput(bundle, outDir));
             ArklayExporter.WriteOutput(bundle, outDir);
@@ -213,7 +247,7 @@ public sealed partial class ArklayExportTests
         }
     }
 
-    [Fact]
+    [CaseSensitiveFileSystemFact]
     public void WriteOutput_RemovesCaseOnlyDuplicateRoomDirectory()
     {
         var bundle = Bundle.Value;
@@ -223,9 +257,6 @@ public sealed partial class ArklayExportTests
             ArklayExporter.WriteOutput(bundle, outDir);
             var canonical = Path.Combine(outDir, ArklayExporter.RoomFile("01-0c"));
             var duplicate = Path.Combine(outDir, ArklayExporter.RoomFile("01-0C"));
-            // Case-insensitive filesystems cannot hold both spellings.
-            if (File.Exists(duplicate))
-                return;
             Directory.CreateDirectory(Path.GetDirectoryName(duplicate)!);
             File.Copy(canonical, duplicate);
             Assert.StartsWith("Unexpected", Assert.Single(ArklayExporter.CheckOutput(bundle, outDir)));
@@ -321,6 +352,9 @@ public sealed partial class ArklayExportTests
             exportedRooms++;
             var player = room.Character != null ? ArklayIds.PlayerOf(room.Character) : null;
             Assert.Equal(room.Name, (string?)element.Attribute("name"));
+            // Arklay drops a room for the other player, so the room states the player once for its children.
+            Assert.Equal(player, (string?)element.Attribute("player"));
+            Assert.DoesNotContain(element.Elements(), e => e.Attribute("player") != null);
             Assert.Equal(room.Tags.ToArray(), ((string?)element.Attribute("tags"))?.Split(' ') ?? []);
 
             var doors = element.Elements("door").ToArray();
@@ -332,7 +366,7 @@ public sealed partial class ArklayExportTests
                 Assert.Equal(keys.ToArklay(door.Target), target.Split(':')[0]);
                 Assert.Equal(door.Id, (int?)doors[i].Attribute("id"));
                 Assert.Equal(door.Kind, (string?)doors[i].Attribute("kind"));
-                Assert.Equal(player, (string?)doors[i].Attribute("player"));
+                Assert.Equal(door.Name, (string?)doors[i].Attribute("name"));
                 var vanillaOnly = door.Randomize == false || room.DoorRandoDisabled != null;
                 Assert.Equal(vanillaOnly ? "false" : null, (string?)doors[i].Attribute("randomize"));
                 AssertRequires(keys, door.Requires, doors[i], SidecarDropped(sidecar[key], "doors", "index", i));
@@ -352,7 +386,7 @@ public sealed partial class ArklayExportTests
                 var amount = (int?)items[i].Attribute("amount") ?? SidecarEntry(sidecar[key], "items", "id", item.Id)?.GetProperty("amount").GetInt32();
                 Assert.Equal(item.Count, amount);
                 Assert.Equal(item.Optional ? "true" : null, (string?)items[i].Attribute("optional"));
-                Assert.Equal(player, (string?)items[i].Attribute("player"));
+                Assert.Equal(item.Name, (string?)items[i].Attribute("name"));
                 AssertRequires(keys, item.Requires, items[i], SidecarDropped(sidecar[key], "items", "id", item.Id));
                 var sidecarItem = SidecarEntry(sidecar[key], "items", "id", item.Id);
                 Assert.Equal(item.Fixed, sidecarItem?.TryGetProperty("fixed", out var isFixed) == true && isFixed.GetBoolean());
@@ -410,6 +444,33 @@ public sealed partial class ArklayExportTests
         var doors = RoomElement("01-08").Elements("door").Where(d => ((string)d.Attribute("target")!).StartsWith("01-09", StringComparison.Ordinal));
         Assert.Equal(["01-09:0", "01-09:2"], doors.Select(d => (string)d.Attribute("target")!));
         Assert.Equal("01-0B:1", (string?)RoomElement("01-0C/WEST").Elements("door").Single(d => (int?)d.Attribute("id") == 0).Attribute("target"));
+        // ch06 door 5 ('blocked') leads back into ch06 and has no other self-loop door to pair with, so its target is bare.
+        var selfLoop = RoomElement("04-06").Elements("door").Single(d => (int?)d.Attribute("id") == 5);
+        Assert.Equal("04-06", (string?)selfLoop.Attribute("target"));
+    }
+
+    [Fact]
+    public void Export_NeverPairsADoorWithItself()
+    {
+        Assert.All(Bundle.Value.Files.Where(f => f.Path.StartsWith(ArklayExporter.RoomRoot, StringComparison.Ordinal)),
+            f => Assert.All(XDocument.Parse(f.Content).Root!.Elements("room"), room =>
+                Assert.All(room.Elements("door"), d =>
+                    Assert.NotEqual((string)room.Attribute("key")! + ":" + (string?)d.Attribute("id"), (string?)d.Attribute("target")))));
+    }
+
+    [Fact]
+    public void Export_PairsTwoSelfLoopDoorsWithEachOther()
+    {
+        var map = Map.LoadEmbedded();
+        var room = map.Rooms["ch06"];
+        var first = room.Doors.Single(d => d.Id == 5);
+        var second = new MapDoor { Id = 9, Target = room.Key, Kind = "blocked" };
+        room.Doors = [.. room.Doors, second];
+        var bundle = ArklayExporter.Generate(map, RoomsDirectory());
+        var doors = XDocument.Parse(bundle.GetFile(ArklayExporter.RoomFile("04-06"))).Root!.Elements("room")
+            .Single(r => (string)r.Attribute("key")! == "04-06").Elements("door").ToArray();
+        Assert.Equal("04-06:" + second.Id, (string?)doors.Single(d => (int?)d.Attribute("id") == first.Id).Attribute("target"));
+        Assert.Equal("04-06:" + first.Id, (string?)doors.Single(d => (int?)d.Attribute("id") == second.Id).Attribute("target"));
     }
 
     [Fact]

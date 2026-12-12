@@ -183,10 +183,10 @@ public sealed class ArklayExporter
                 .Attr("id", RequireByte(id, $"item {id}"))
                 .Attr("name", item.Name)
                 .Attr("kind", item.Kind)
-                .Attr("max", item.Max)
+                .Attr("max", RequireUInt16(item.Max, $"item {id} max"))
                 .Attr("ammo", item.Ammo is { Length: > 0 } ammo ? string.Join(' ', ammo) : null)
                 .Attr("group", item.Group != 0 ? item.Group : null)
-                .Attr("amount", item.Amount));
+                .Attr("amount", item.Amount is int catalogueAmount ? RequireByte(catalogueAmount, $"item {id} amount") : null));
         }
         return new ArklayXmlElement("map")
             .Add(new ArklayXmlElement("begin-end")
@@ -202,7 +202,8 @@ public sealed class ArklayExporter
         var element = new ArklayXmlElement("room")
             .Attr("key", key)
             .Attr("name", room.Name)
-            .Attr("tags", room.Tags.Length > 0 ? string.Join(' ', room.Tags) : null);
+            .Attr("tags", room.Tags.Length > 0 ? string.Join(' ', room.Tags) : null)
+            .Attr("player", player);
 
         var sidecarDoors = new List<SidecarDoor>();
         for (var i = 0; i < room.Doors.Length; i++)
@@ -212,13 +213,13 @@ public sealed class ArklayExporter
             var randomize = door.Randomize == false || room.DoorRandoDisabled != null ? "false" : null;
             element.Add(new ArklayXmlElement("door")
                 .Attr("id", door.Id is int id ? RequireByte(id, $"door {i} of '{room.Key}'") : null)
+                .Attr("name", door.Name)
                 .Attr("target", ResolveTarget(room, door))
                 .Attr("kind", door.Kind)
                 .Attr("randomize", randomize)
-                .Attr("requires", JoinOrNull(kept))
-                .Attr("player", player));
-            if (dropped != null || door.Name != null || door.Reason != null || door.Randomize != null)
-                sidecarDoors.Add(new SidecarDoor(i, door.Id, door.Name, door.Randomize, door.Reason, dropped));
+                .Attr("requires", JoinOrNull(kept)));
+            if (dropped != null || door.Reason != null || door.Randomize != null)
+                sidecarDoors.Add(new SidecarDoor(i, door.Id, door.Randomize, door.Reason, dropped));
         }
 
         var sidecarFlags = new List<SidecarFlag>();
@@ -241,10 +242,9 @@ public sealed class ArklayExporter
                 .Attr("type", item.Item is int type ? RequireByte(type, $"item {item.Id} of '{room.Key}'") : null)
                 .Attr("amount", item.Count is <= 255 ? item.Count : null)
                 .Attr("group", item.Group != 0 ? item.Group : null)
-                .Attr("name", item.Name ?? (item.Item is int vanilla ? _map.GetItem(vanilla)?.Name : null))
+                .Attr("name", item.Name)
                 .Attr("requires", JoinOrNull(kept))
-                .Attr("optional", item.Optional ? "true" : null)
-                .Attr("player", player));
+                .Attr("optional", item.Optional ? "true" : null));
             var wideAmount = item.Count is > 255 ? item.Count : null;
             if (dropped != null || item.Fixed || item.AllowedKeys != null || wideAmount != null)
                 sidecarItems.Add(new SidecarItem(item.Id, wideAmount, item.Fixed ? true : null, item.AllowedKeys, dropped));
@@ -272,7 +272,16 @@ public sealed class ArklayExporter
         var reverse = target.Doors.Where(d => d.Target == room.Key).ToList();
         if (forward.Count != reverse.Count)
             return targetKey;
-        var far = reverse[forward.IndexOf(door)];
+        var index = forward.IndexOf(door);
+        if (target == room)
+        {
+            // A door that leads back into its own room pairs with a neighbouring door of that room, never with itself.
+            var partner = index ^ 1;
+            if (partner >= reverse.Count)
+                return targetKey;
+            index = partner;
+        }
+        var far = reverse[index];
         return far.Id is int farId ? $"{targetKey}:{farId.ToString(CultureInfo.InvariantCulture)}" : targetKey;
     }
 
@@ -365,6 +374,9 @@ public sealed class ArklayExporter
     private static int RequireByte(int value, string context) =>
         value is >= 0 and <= 255 ? value : throw new InvalidDataException($"{context}: {value} does not fit in a byte.");
 
+    private static int RequireUInt16(int value, string context) =>
+        value is >= 0 and <= ushort.MaxValue ? value : throw new InvalidDataException($"{context}: {value} does not fit in 16 bits.");
+
     private static string? JoinOrNull(string[] atoms) => atoms.Length > 0 ? string.Join(' ', atoms) : null;
 
     private static T[]? NullIfEmpty<T>(List<T> list) => list.Count > 0 ? list.ToArray() : null;
@@ -403,7 +415,7 @@ internal sealed record SidecarRoom(
     SidecarItem[]? Items,
     SidecarFlag[]? Flags);
 
-internal sealed record SidecarDoor(int Index, int? Id, string? Name, bool? Randomize, string? Reason, string[]? Dropped);
+internal sealed record SidecarDoor(int Index, int? Id, bool? Randomize, string? Reason, string[]? Dropped);
 
 internal sealed record SidecarItem(int Id, int? Amount, bool? Fixed, int[]? AllowedKeys, string[]? Dropped);
 
