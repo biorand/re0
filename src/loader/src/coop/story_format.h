@@ -82,6 +82,9 @@ namespace biorand::coop::story
                         // runs on the PC of the player it is about
         RoomAuto = 3,   // every other automatic trigger (flags, timers, enemies, objects, partner,
                         // either character): runs on the room owner's PC
+        PartnerOnly = 4, // its effects are only on the AI partner (placement, pose, weapon: tr00 T4
+                         // keeps the partner at the brake panel): with a network partner (the other
+                         // player) it runs on neither PC; never sent
     };
 
     // A trigger started on the sender's PC (0x57F800 went ahead). The receiver replays it with

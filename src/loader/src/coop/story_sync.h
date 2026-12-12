@@ -122,6 +122,15 @@ namespace biorand::coop::story
         TriggerClass cls = TriggerClass::RoomAuto;
     };
 
+    // Built-in per-trigger classes (after TriggerConfig::overrides). PartnerOnly: the script only places
+    // or poses the AI partner (subject 0x30000), which in co-op is the other player.
+    //   tr00 T4 (type 11, while flag 121 is set and 113 clear: the brake timer): EventProc 37,
+    //   PlayerEventStart 2, ChPosSet 0x30000 at the panel (by PlayerCheck), HideWeapon 0x30000. It
+    //   restarts every second and moved the other player (the runner) back to the panel.
+    inline constexpr TriggerOverride kBuiltInTriggerClasses[] = {
+        {0, 4, TriggerClass::PartnerOnly},
+    };
+
     struct TriggerConfig
     {
         Player self = Player::Host;
@@ -166,6 +175,9 @@ namespace biorand::coop::story
             for (const TriggerOverride& o : m_cfg.overrides)
                 if (o.room == room && o.index == index)
                     return o.cls;
+            for (const TriggerOverride& o : kBuiltInTriggerClasses)
+                if (o.room == room && o.index == index)
+                    return o.cls;
             return ClassifyTrigger(type, subject);
         }
 
@@ -182,6 +194,11 @@ namespace biorand::coop::story
             TriggerClass cls = Classify(room, index, type, subject);
             if (cls == TriggerClass::Local)
                 return TriggerDecision::RunLocal;
+            if (cls == TriggerClass::PartnerOnly)
+            {
+                m_stats.suppressed++;
+                return TriggerDecision::Suppress;
+            }
             if (m_passive)
             {
                 m_stats.suppressed++;
@@ -199,11 +216,13 @@ namespace biorand::coop::story
                 return TriggerDecision::Suppress;
             }
             // An automatic trigger whose condition stays true restarts every frame once its script
-            // ends (camera-cut zones, type 6; enemy checks, type 25): the peer hears of it once per
-            // dedupe window, not every frame.
+            // ends (camera-cut zones, type 6; enemy checks, type 25; tr00 T3 after the brake split):
+            // the peer hears of it once per streak. Each restart within the dedupe window renews the
+            // record, so it is sent again only after the condition was false for a whole window.
             if (cls != TriggerClass::Action && Recent(room, index, Source::Local))
             {
                 m_stats.repeats++;
+                Renew(room, index, Source::Local, nowMs);
                 return TriggerDecision::RunLocal;
             }
             Remember(room, index, Source::Local, nowMs);
@@ -304,6 +323,12 @@ namespace biorand::coop::story
             return std::any_of(m_recent.begin(), m_recent.end(), [&](const Record& r) { return r.room == room && r.index == index && r.source == s; });
         }
         void Remember(uint16_t room, uint8_t index, Source s, uint32_t nowMs) { m_recent.push_back({room, index, s, nowMs}); }
+        void Renew(uint16_t room, uint8_t index, Source s, uint32_t nowMs)
+        {
+            for (Record& r : m_recent)
+                if (r.room == room && r.index == index && r.source == s)
+                    r.timeMs = nowMs;
+        }
 
         TriggerConfig m_cfg;
         bool m_connected = false;
