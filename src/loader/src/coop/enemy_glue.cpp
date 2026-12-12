@@ -420,6 +420,7 @@ namespace
         WriteAt<uint32_t>(info, 0x08, h.extra1);
         WriteAt<uint32_t>(info, 0x0C, h.extra2);
         WriteAt<void*>(info, 0x10, attacker);
+        WriteAt<uint8_t>(info, 0x14, h.source == combat::HitSource::Melee ? 1 : 0); // as 0x528F50 builds it
         float pos[4] = {ReadAt<float>(unit, kUnitPos) + h.hitPos[0], ReadAt<float>(unit, kUnitPos + 4) + h.hitPos[1],
                         ReadAt<float>(unit, kUnitPos + 8) + h.hitPos[2], 0.0f};
         int32_t before = ReadAt<int32_t>(unit, kUnitLife);
@@ -668,7 +669,9 @@ namespace
 
     uint32_t __fastcall Hook_EnemyDamage(uint8_t* unit, void* /*edx*/, uint8_t* attacker, float* hitPos, uint8_t* info)
     {
-        if (s_es == nullptr || s_fromNetwork || info == nullptr || ReadAt<uint8_t>(info, 0x14) != 0)
+        // HitInfo +0x14 is set by 0x528F50 (a +0x88 hit such as the knife, 0x52EF90) and the enemy
+        // still takes it, so it's routed like any other hit (and sent as source Melee).
+        if (s_es == nullptr || s_fromNetwork || info == nullptr)
             return CallEnemyDamage(unit, attacker, hitPos, info);
         enemy::HitRoute route = enemy::HitRoute::ApplyLocal;
         biorand::Guarded([&]
@@ -686,7 +689,9 @@ namespace
             }
             combat::EnemyHit h;
             h.attacker = LocalChar();
-            h.source = attacker == LocalUnit() ? combat::HitSource::Shot : combat::HitSource::Projectile;
+            h.source = ReadAt<uint8_t>(info, 0x14) != 0 ? combat::HitSource::Melee
+                       : attacker == LocalUnit()          ? combat::HitSource::Shot
+                                                          : combat::HitSource::Projectile;
             h.target = id;
             h.level = ReadAt<int32_t>(info, 0x00);
             h.weapon = ReadAt<uint32_t>(info, 0x04);
