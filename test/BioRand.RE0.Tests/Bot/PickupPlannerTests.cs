@@ -114,6 +114,22 @@ public sealed class PickupPlannerTests
         Assert.Null(PathPlanner.FindPathAcrossLevels(grid, 0, new Cell(0, 0), 1, new HashSet<Cell> { new(9, 0) }));
     }
 
+    /// <summary>A player on the balcony (level 1, y 200) above a ground goal cell has not arrived; on the ground, or on the balcony's own goal, they have.</summary>
+    [Fact]
+    public void Arrival_NeedsTheGoalsFloorLevel()
+    {
+        var grid = new WalkGrid(TwoLevels(level1MinY: 200, level1MaxY: 200));
+        var cell = new Cell(5, 0);
+        var at = grid.CenterOf(cell);
+        var ground = new NavGoal(0, new HashSet<Cell> { cell }, new HashSet<Cell>(), "ground");
+        var balcony = new NavGoal(1, new HashSet<Cell> { cell }, new HashSet<Cell>(), "balcony");
+
+        Assert.True(DoorSweeper.IsAtGoal(ground, grid, at, 0));
+        Assert.False(DoorSweeper.IsAtGoal(ground, grid, at, 200));
+        Assert.True(DoorSweeper.IsAtGoal(balcony, grid, at, 200));
+        Assert.False(DoorSweeper.IsAtGoal(balcony, grid, at, 0));
+    }
+
     private static RoomFloor TwoLevels(float level1MinY, float level1MaxY) => new()
     {
         CellSize = 25,
