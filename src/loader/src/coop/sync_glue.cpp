@@ -228,11 +228,6 @@ namespace
 
     // --- Session state ------------------------------------------------------------------------
 
-    struct Inbound
-    {
-        uint16_t type;
-        std::vector<uint8_t> payload;
-    };
 
     enum class Join
     {
@@ -247,7 +242,9 @@ namespace
     std::unique_ptr<sync::ArrangeView> s_view;
     uint32_t s_connection;
     Join s_join = Join::Idle;
-    std::deque<Inbound> s_inbox;
+    // Sync messages (all reliable) waiting for the session. Bounded: past the limit the ordered
+    // stream would have a hole, so the connection is dropped and the reconnect resyncs.
+    net::Inbox s_inbox;
     sync::SyncApply s_apply;
     sync::Outbox s_out;
     uint16_t s_lastRoom = sync::kNoRoom;
@@ -276,7 +273,7 @@ namespace
             biorand::Log("coop: sync: session reset (%s)", why);
         s_session.reset();
         s_join = Join::Idle;
-        s_inbox.clear();
+        s_inbox.Clear();
         s_apply.Clear();
         s_out.clear();
         s_lastRoom = sync::kNoRoom;
@@ -844,10 +841,9 @@ namespace
     // Feeds queued messages to the session, stopping after a save record (the rest waits for the load).
     void ProcessInbox(uint64_t now)
     {
-        while (!s_inbox.empty())
+        net::Message m;
+        while (s_inbox.Pop(1, m))
         {
-            auto m = std::move(s_inbox.front());
-            s_inbox.pop_front();
             if (!s_session->OnMessage(m.type, m.payload, now, s_apply, s_out))
                 biorand::Log("coop: sync: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
             bool record = s_apply.saveRecord.has_value();
@@ -892,10 +888,9 @@ namespace
     // rest waits); everything before it is about a game we are about to replace.
     bool ReceiveRecord(uint64_t now)
     {
-        while (!s_inbox.empty() && s_pendingRecord.empty())
+        net::Message m;
+        while (s_pendingRecord.empty() && s_inbox.Pop(1, m))
         {
-            auto m = std::move(s_inbox.front());
-            s_inbox.pop_front();
             s_session->OnMessage(m.type, m.payload, now, s_apply, s_out);
             if (s_apply.saveRecord)
                 s_pendingRecord = std::move(*s_apply.saveRecord);
@@ -1138,7 +1133,7 @@ namespace biorand::coop
         if (!sync::IsSyncMessage(type))
             return false;
         if (Opt().sync)
-            s_inbox.push_back(Inbound{type, payload});
+            QueueBounded(s_inbox, type, true, payload, "sync");
         return true;
     }
 
@@ -1156,7 +1151,7 @@ namespace biorand::coop
                     ResetSession(connected ? "new connection" : "disconnected");
                 s_connection = connected ? net::ConnectionCount() : 0;
                 if (!connected)
-                    s_inbox.clear();
+                    s_inbox.Clear();
             }
             Area area = CurrentArea();
             // Shared death: our room phase went to 14 by itself (our player died).

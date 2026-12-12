@@ -25,6 +25,7 @@ namespace biorand::coop::net
         constexpr uint64_t kResolveRetryMs = 5000;
         constexpr DWORD kTickMs = 5;
         constexpr size_t kMaxOutboxBytes = 16 * 1024 * 1024;
+        constexpr size_t kMaxOutboxMessages = 65536; // an empty message costs no bytes
 
         // Milliseconds from the performance counter: GetTickCount64 moves in 15.6 ms steps, too
         // coarse for RTT on a LAN.
@@ -254,6 +255,7 @@ namespace biorand::coop::net
         {
             uint16_t type;
             bool reliable;
+            uint32_t epoch; // the connection it was sent on (as its sender saw it)
             std::vector<uint8_t> data;
         };
 
@@ -268,7 +270,10 @@ namespace biorand::coop::net
         CRITICAL_SECTION lock;
         std::deque<Outgoing> outbox;
         size_t outboxBytes = 0;
-        std::deque<Message> inbox;
+        Inbox inbox;
+        uint32_t inboxEpoch = 0;      // the endpoint's connection count at the last Publish
+        uint32_t loggedOverflow = 0;  // the connection whose inbox overflow was logged
+        bool resetWanted = false;     // network thread: the inbox overflowed, end the connection
         std::string peerName;
         std::string rejectText;
         std::atomic<int> state{static_cast<int>(State::Off)};
@@ -276,6 +281,14 @@ namespace biorand::coop::net
         std::atomic<uint32_t> lost{0};
         std::atomic<uint32_t> connections{0};
         std::atomic<uint16_t> boundPort{0};
+        // State and connection count together, so EndFrame never pairs one connection's state with
+        // another's count.
+        std::atomic<uint64_t> snapshot{0};
+        static uint64_t Snapshot(State s, uint32_t count) { return static_cast<uint64_t>(count) << 8 | static_cast<uint8_t>(s); }
+        // Game thread only (gameFrames).
+        GameView view;
+        State viewState = State::Off;
+        uint32_t staleSends = 0;
 
         Impl() { InitializeCriticalSection(&lock); }
         ~Impl() { DeleteCriticalSection(&lock); }
@@ -314,8 +327,19 @@ namespace biorand::coop::net
                 outbox.clear();
                 outboxBytes = 0;
             }
+            inboxEpoch = count;
             while (ep.Receive(msg))
-                inbox.push_back(std::move(msg));
+            {
+                uint32_t epoch = msg.epoch;
+                if (inbox.Push(std::move(msg)) == InboxPush::Overflow && loggedOverflow != epoch)
+                {
+                    loggedOverflow = epoch;
+                    resetWanted = true;
+                    Log("game inbox full (%zu messages, %zu bytes): the game is not taking messages; dropping "
+                        "connection #%u to resync",
+                        inbox.Count(), inbox.Bytes(), static_cast<unsigned>(epoch));
+                }
+            }
             if (newConnection)
                 peerName = ep.PeerName();
             rejectText = ep.RejectText();
@@ -329,20 +353,28 @@ namespace biorand::coop::net
             rtt.store(ep.RttMs());
             lost.store(ep.PacketsLost());
             state.store(static_cast<int>(ep.GetState()));
+            snapshot.store(Snapshot(ep.GetState(), count));
         }
 
-        // Moves the game thread's messages into the connection.
+        // Moves the game thread's messages into the connection: only those sent on it (a message
+        // the game queued for an earlier connection is about a game state the peer no longer has).
         void Flush()
         {
             std::deque<Outgoing> pending;
             EnterCriticalSection(&lock);
             pending.swap(outbox);
             outboxBytes = 0;
+            bool reset = resetWanted;
+            resetWanted = false;
             LeaveCriticalSection(&lock);
+            if (reset)
+                endpoint->Reset("the game inbox overflowed", NowMs());
             if (!endpoint->Connected())
                 return;
             for (auto& o : pending)
-                if (!endpoint->Queue(o.type, o.reliable, o.data.data(), o.data.size()))
+                if (o.epoch != endpoint->ConnectionCount())
+                    continue;
+                else if (!endpoint->Queue(o.type, o.reliable, o.data.data(), o.data.size()))
                     Log("send queue full: dropped a %s message of type 0x%X (%zu bytes)",
                         o.reliable ? "reliable" : "unreliable", static_cast<unsigned>(o.type), o.data.size());
         }
@@ -361,18 +393,23 @@ namespace biorand::coop::net
             endpoint->Close();
         }
 
+        // The state the game thread works with: the view adopted at the last EndFrame
+        // (gameFrames), else the latest.
+        State CallerState() const { return config.gameFrames ? viewState : GetState(); }
+        uint32_t CallerConnection() const { return config.gameFrames ? view.Epoch() : connections.load(); }
+
         bool Queue(uint16_t type, bool reliable, const void* data, size_t size)
         {
-            if (type < kFirstGameMessage || GetState() != State::Connected)
+            if (type < kFirstGameMessage || CallerState() != State::Connected)
                 return false;
             if (size > (reliable ? kMaxReliableSize : kMaxUnreliableSize) || (size != 0 && data == nullptr))
                 return false;
             auto p = static_cast<const uint8_t*>(data);
             EnterCriticalSection(&lock);
-            bool ok = outboxBytes + size <= kMaxOutboxBytes;
+            bool ok = outboxBytes + size <= kMaxOutboxBytes && outbox.size() < kMaxOutboxMessages;
             if (ok)
             {
-                outbox.push_back(Outgoing{type, reliable, std::vector<uint8_t>(p, p + size)});
+                outbox.push_back(Outgoing{type, reliable, CallerConnection(), std::vector<uint8_t>(p, p + size)});
                 outboxBytes += size;
             }
             LeaveCriticalSection(&lock);
@@ -398,7 +435,12 @@ namespace biorand::coop::net
         m.config.playerName[sizeof(m.config.playerName) - 1] = '\0';
         m.config.logTag[sizeof(m.config.logTag) - 1] = '\0';
         m.config.bindAddress[sizeof(m.config.bindAddress) - 1] = '\0';
-        m.inbox.clear();
+        m.inbox.Clear();
+        m.inboxEpoch = 0;
+        m.loggedOverflow = 0;
+        m.resetWanted = false;
+        m.view = GameView{};
+        m.viewState = State::Off;
         m.outbox.clear();
         m.outboxBytes = 0;
         m.peerName.clear();
@@ -450,6 +492,8 @@ namespace biorand::coop::net
         // The first state is set here, not on the thread, so it is right as soon as Start returns.
         m.endpoint->Start(NowMs());
         m.state.store(static_cast<int>(m.endpoint->GetState()));
+        m.viewState = m.endpoint->GetState();
+        m.snapshot.store(Impl::Snapshot(m.viewState, 0));
         m.stop.store(false);
         m.thread = CreateThread(nullptr, 0, &Impl::ThreadMain, &m, 0, nullptr);
         if (m.thread == nullptr)
@@ -478,11 +522,12 @@ namespace biorand::coop::net
         m.endpoint.reset();
         m.link.reset();
         m.state.store(static_cast<int>(State::Off));
+        m.snapshot.store(Impl::Snapshot(State::Off, m.connections.load()));
     }
 
     State Transport::GetState() const
     {
-        return m_impl->GetState();
+        return m_impl->CallerState();
     }
 
     bool Transport::SendReliable(uint16_t type, const void* data, size_t size)
@@ -498,16 +543,39 @@ namespace biorand::coop::net
     bool Transport::Receive(uint16_t& type, std::vector<uint8_t>& payload)
     {
         Impl& m = *m_impl;
+        if (m.config.gameFrames && !m.view.CanReceive())
+            return false;
+        Message msg;
         EnterCriticalSection(&m.lock);
-        bool have = !m.inbox.empty();
+        bool have = m.inbox.Pop(m.config.gameFrames ? m.view.Epoch() : m.inboxEpoch, msg);
+        LeaveCriticalSection(&m.lock);
         if (have)
         {
-            type = m.inbox.front().type;
-            payload = std::move(m.inbox.front().payload);
-            m.inbox.pop_front();
+            type = msg.type;
+            payload = std::move(msg.payload);
         }
-        LeaveCriticalSection(&m.lock);
         return have;
+    }
+
+    void Transport::ResetConnection(const char* why)
+    {
+        Impl& m = *m_impl;
+        m.Log("resetting the connection: %s", why);
+        EnterCriticalSection(&m.lock);
+        m.resetWanted = true;
+        LeaveCriticalSection(&m.lock);
+        if (m.wake != nullptr)
+            SetEvent(m.wake);
+    }
+
+    void Transport::EndFrame()
+    {
+        Impl& m = *m_impl;
+        uint64_t snap = m.snapshot.load();
+        auto state = static_cast<State>(snap & 0xFF);
+        auto count = static_cast<uint32_t>(snap >> 8);
+        m.view.EndFrame(state == State::Connected, count);
+        m.viewState = state;
     }
 
     float Transport::RttMs() const
@@ -522,7 +590,7 @@ namespace biorand::coop::net
 
     uint32_t Transport::ConnectionCount() const
     {
-        return m_impl->connections.load();
+        return m_impl->CallerConnection();
     }
 
     std::string Transport::PeerName() const
@@ -566,6 +634,8 @@ namespace biorand::coop::net
     bool SendReliable(uint16_t type, const void* data, size_t size) { return Game().SendReliable(type, data, size); }
     bool SendUnreliable(uint16_t type, const void* data, size_t size) { return Game().SendUnreliable(type, data, size); }
     bool Receive(uint16_t& type, std::vector<uint8_t>& payload) { return Game().Receive(type, payload); }
+    void EndFrame() { Game().EndFrame(); }
+    void ResetConnection(const char* why) { Game().ResetConnection(why); }
     float RttMs() { return Game().RttMs(); }
     uint32_t PacketsLost() { return Game().PacketsLost(); }
     uint32_t ConnectionCount() { return Game().ConnectionCount(); }

@@ -244,6 +244,7 @@ void TestTimeout(uint16_t port)
         PacketHeader rh;
         rh.kind = PacketKind::HelloReply;
         rh.session = h.session;
+        rh.epoch = 0x5EED; // an accepting reply assigns the connection's epoch (protocol 2)
         WriteHeader(w, rh);
         HelloReply reply;
         reply.accepted = true;
@@ -257,6 +258,64 @@ void TestTimeout(uint16_t port)
     CHECK(WaitFor([&] { return guest.GetState() == State::TimedOut; }, 4000));
     guest.Stop();
     closesocket(fake);
+}
+
+// gameFrames: the game sees the connection change only at the end of a frame, gets the new
+// connection's messages from the frame after, and never gets messages of an earlier connection;
+// a message it queued for an earlier connection is not sent on a later one.
+void TestGameFrames(uint16_t port)
+{
+    Transport host, guest;
+    Config gc = MakeConfig(false, port, "guest");
+    gc.gameFrames = true;
+    CHECK(host.Start(MakeConfig(true, port, "host")));
+    CHECK(guest.Start(gc));
+    CHECK(WaitFor([&] { return host.GetState() == State::Connected; }, 3000));
+    Sleep(100);
+    CHECK(guest.GetState() != State::Connected); // no frame has ended yet
+    uint8_t one = 1;
+    CHECK(!guest.SendReliable(0x100, &one, 1));
+    CHECK(host.SendReliable(0x100, &one, 1));
+    Sleep(200);
+    guest.EndFrame(); // frame 1 sees connection 1 (its glue resets)
+    CHECK(guest.GetState() == State::Connected && guest.ConnectionCount() == 1);
+    uint16_t type = 0;
+    std::vector<uint8_t> payload;
+    CHECK(!guest.Receive(type, payload));
+    guest.EndFrame(); // frame 2 takes the messages
+    CHECK(guest.Receive(type, payload) && type == 0x100 && payload.size() == 1);
+
+    // The host drops the guest and the guest reconnects: a message the host sent on connection 1
+    // and the guest's own message queued in a frame of connection 1 stay with connection 1.
+    uint8_t two = 2;
+    CHECK(host.SendReliable(0x101, &two, 1));
+    Sleep(100);
+    host.ResetConnection("test");
+    CHECK(WaitFor([&] { return host.GetState() == State::Connected && host.ConnectionCount() == 2; }, 6000));
+    CHECK(guest.SendReliable(0x102, &two, 1)); // this frame still works on connection 1
+    Sleep(200);
+    bool sawOld = false;
+    while (guest.Receive(type, payload))
+        sawOld = true; // 0x101 (connection 1) may still be handed out in connection 1's frames
+    CHECK(WaitFor([&] {
+        guest.EndFrame();
+        return guest.GetState() == State::Connected && guest.ConnectionCount() == 2;
+    }, 3000));
+    CHECK(!guest.Receive(type, payload));
+    uint8_t three = 3;
+    CHECK(host.SendReliable(0x103, &three, 1));
+    Sleep(200);
+    guest.EndFrame();
+    std::vector<uint16_t> types;
+    while (guest.Receive(type, payload))
+        types.push_back(type);
+    CHECK(types.size() == 1 && types[0] == 0x103);
+    Sleep(100);
+    while (host.Receive(type, payload))
+        CHECK(type != 0x102);
+    (void)sawOld;
+    guest.Stop();
+    host.Stop();
 }
 
 // A mismatched guest is refused, with the reason on the guest's side.
@@ -343,6 +402,7 @@ int main()
     TestExchange(FreePort());
     TestTimeout(FreePort());
     TestRejected(FreePort());
+    TestGameFrames(FreePort());
 
     WSACleanup();
     biorand::LogClose();

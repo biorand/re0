@@ -111,6 +111,7 @@ namespace biorand::coop
                       : s_config.steamApi == "p2p"    ? net::SteamApi::P2P
                                                       : net::SteamApi::Auto;
         nc.steamChannel = s_config.steamChannel;
+        nc.gameFrames = true;
         if (s_config.steam)
             Log("coop: role=%s transport=steam peer_steamid=%llu steam_api=%s steam_channel=%d name=%s",
                 nc.host ? "host" : "guest", static_cast<unsigned long long>(nc.peerSteamId), s_config.steamApi.c_str(),
