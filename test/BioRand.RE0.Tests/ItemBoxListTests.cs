@@ -126,13 +126,32 @@ public sealed class ItemBoxListTests
     }
 
     [GameDataFact]
-    public void AddItemBox_TypewriterWithoutRe1hd_HasNoList()
+    public void AddItemBox_AddsTheEmbeddedListInBothModes()
+    {
+        foreach (var mode in new[] { ItemBoxMode.Typewriter, ItemBoxMode.Box })
+        {
+            var mod = new ModBuilder(GameData.RequiredDirectory);
+            Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = mode }, GameData.RequiredDirectory);
+            using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
+            foreach (var (path, data) in ItemBoxData.GetListFiles())
+            {
+                var entry = Assert.Single(archive.Entries, x => x.FullName == path);
+                using var stream = entry.Open();
+                using var ms = new MemoryStream();
+                stream.CopyTo(ms);
+                Assert.Equal(data, ms.ToArray());
+            }
+        }
+    }
+
+    [GameDataFact]
+    public void AddItemBox_None_AddsNothing()
     {
         var mod = new ModBuilder(GameData.RequiredDirectory);
-        Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = ItemBoxMode.Typewriter }, GameData.RequiredDirectory, re1hdGamePath: null);
+        Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = ItemBoxMode.None }, GameData.RequiredDirectory);
         using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
         Assert.DoesNotContain(archive.Entries, x => x.FullName.StartsWith("nativePC/id/", StringComparison.Ordinal));
-        Assert.Contains(archive.Entries, x => x.FullName.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
+        Assert.DoesNotContain(archive.Entries, x => x.FullName == ItemBoxData.BoxArcPath);
     }
 
     [Re1hdFact]
@@ -151,19 +170,6 @@ public sealed class ItemBoxListTests
         Assert.Equal(ItemBoxList.GuiHash, ReadUInt(gui, ItemBoxList.HashOffset));
         foreach (var (texture, data) in ItemBoxList.TexturePaths.Zip(files.Skip(1).Select(x => x.Data)))
             Assert.Equal(arc.GetFileData(arc.IndexOf(texture, ItemBoxList.TextureType)).ToArray(), data);
-    }
-
-    [Re1hdFact]
-    public void AddItemBox_WithRe1hd_AddsTheListInBothModes()
-    {
-        foreach (var mode in new[] { ItemBoxMode.Typewriter, ItemBoxMode.Box })
-        {
-            var mod = new ModBuilder(GameData.RequiredDirectory);
-            Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = mode }, GameData.RequiredDirectory, Re1hdGameData.RequiredDirectory);
-            var zip = mod.BuildModZip();
-            using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(zip));
-            Assert.Contains(archive.Entries, x => x.FullName == "nativePC/id/e_rom/common/gui/sub/other_box.gui");
-        }
     }
 
     private static uint ReadUInt(byte[] data, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(offset));

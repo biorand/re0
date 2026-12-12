@@ -16,12 +16,11 @@ public static class Re0ConfigurationDefinition
     public const int DefaultStackMax = 15;
 
     /// <param name="map">The game map.</param>
-    /// <param name="offerBox">Whether the item box offers <see cref="ItemBoxMode.Box"/>; see <see cref="Re0Randomizer.OfferBox"/>.</param>
-    public static RandomizerConfigurationDefinition Create(Map map, bool offerBox = true)
+    public static RandomizerConfigurationDefinition Create(Map map)
     {
         var result = new RandomizerConfigurationDefinition();
         var general = result.CreatePage("General");
-        AddItemBoxOptions(general, offerBox);
+        AddItemBoxOptions(general);
         AddItemOptions(result, map);
         AddEnemyOptions(result);
         AddHealthOptions(result);
@@ -29,21 +28,17 @@ public static class Re0ConfigurationDefinition
         return result;
     }
 
-    private static void AddItemBoxOptions(RandomizerConfigurationDefinition.Page page, bool offerBox)
+    private static void AddItemBoxOptions(RandomizerConfigurationDefinition.Page page)
     {
         var group = page.CreateGroup("Item Box");
-        group.Warning = offerBox
-            ? "Typewriter: every typewriter also opens an item box, with or without an ink ribbon. Box: an item box stands in every typewriter room and opens when examined. Both characters share one box; it is saved with each save slot, in the same format as the re0box mod."
-            : "Typewriter: every typewriter also opens an item box, with or without an ink ribbon. Both characters share one box; it is saved with each save slot, in the same format as the re0box mod.";
+        group.Warning = "Typewriter: every typewriter also opens an item box, with or without an ink ribbon. Box: an item box stands in every typewriter room and opens when examined. Both characters share one box; it is saved with each save slot, in the same format as the re0box mod.";
         group.Items.Add(new GroupItem()
         {
             Id = ItemBoxOptions.ModeKey,
             Label = "Item box",
-            Description = offerBox
-                ? "None keeps the vanilla game. Typewriter opens a shared item box from any typewriter. Box places the item box from Resident Evil HD Remaster in every typewriter room (only when you generate the seed yourself, with your own copy of that game)."
-                : "None keeps the vanilla game. Typewriter opens a shared item box from any typewriter.",
+            Description = "None keeps the vanilla game. Typewriter opens a shared item box from any typewriter. Box places the item box from Resident Evil HD Remaster in every typewriter room.",
             Type = "dropdown",
-            Options = offerBox ? ItemBoxOptions.ModeOptions : [.. ItemBoxOptions.ModeOptions.Where(x => x != nameof(ItemBoxMode.Box))],
+            Options = ItemBoxOptions.ModeOptions,
             Default = nameof(ItemBoxMode.None)
         });
         group.Items.Add(new GroupItem()
