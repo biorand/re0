@@ -523,7 +523,9 @@ namespace
 
     void RunDirect(uint32_t now)
     {
-        if (!s_direct.active)
+        // Like a script thread: only while the room phase is Main (the handler requests the demo or
+        // movie phase and finishes after it, the way a held script resumes).
+        if (!s_direct.active || !s_playableThisFrame)
             return;
         OpFn f = s_direct.kind == story::EventKind::Demo ? s_origDemo : s_origMovie;
         f(s_direct.thread);
