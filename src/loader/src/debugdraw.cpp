@@ -50,6 +50,9 @@ namespace
     LONG s_lockInit;
     Line s_lines[kMaxLines];
     int s_lineCount;
+    // The one-line status (co-op), drawn at the bottom left, apart from the panel.
+    char s_status[kMaxColumns + 1];
+    volatile LONG s_hasStatus;
 
     IDirect3DTexture9* s_font;
     bool s_fontManaged;
@@ -64,7 +67,7 @@ namespace
         float u, v;
     };
     constexpr DWORD kFvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
-    Vertex s_vertices[(kMaxLines * (kMaxColumns + 1) + 2) * 6];
+    Vertex s_vertices[(kMaxLines * (kMaxColumns + 1) + 2 + kMaxColumns + 2) * 6];
 
     void InitLock()
     {
@@ -263,11 +266,13 @@ namespace
     {
         Line lines[kMaxLines];
         int count;
+        char status[kMaxColumns + 1];
         EnterCriticalSection(&s_lock);
         count = s_lineCount;
         std::memcpy(lines, s_lines, sizeof(Line) * count);
+        std::memcpy(status, s_status, sizeof(status));
         LeaveCriticalSection(&s_lock);
-        if (count == 0)
+        if (count == 0 && status[0] == '\0')
             return;
 
         if (s_font == nullptr && !s_fontFailed && !CreateFontTexture(device))
@@ -315,7 +320,27 @@ namespace
         float height = count * lineHeight + 2 * pad;
 
         int n = 0;
-        n = AddQuad(n, x0, y0, x0 + width, y0 + height, 0xD0101018, kSolidChar);
+        if (count > 0)
+            n = AddQuad(n, x0, y0, x0 + width, y0 + height, 0xD0101018, kSolidChar);
+        // The status line: smaller, at the bottom left.
+        if (status[0] != '\0')
+        {
+            float ss = scale * 0.75f;
+            float sAdvance = s_advance * ss;
+            float sHeight = (s_glyphHeight + 4) * ss;
+            float sx = 8 * scale, sy = desc.Height - sHeight - 8 * scale - 4 * ss;
+            n = AddQuad(n, sx, sy, sx + std::strlen(status) * sAdvance + 8 * ss, sy + sHeight + 4 * ss, 0xB0101018,
+                        kSolidChar);
+            float x = sx + 4 * ss;
+            float top = sy + 2 * ss + (sHeight - kCellH * ss) / 2 + 2 * ss;
+            for (const char* p = status; *p != '\0'; p++, x += sAdvance)
+            {
+                int ch = static_cast<unsigned char>(*p);
+                if (ch <= kFirstChar || ch >= kSolidChar)
+                    continue;
+                n = AddQuad(n, x, top, x + kCellW * ss, top + kCellH * ss, 0xFF8CE68C, ch);
+            }
+        }
         for (int i = 0; i < count; i++)
         {
             float y = y0 + pad + i * lineHeight;
@@ -368,7 +393,7 @@ namespace
     HRESULT STDMETHODCALLTYPE Hook_Present(IDirect3DDevice9* device, const RECT* src, const RECT* dst, HWND window,
                                            const RGNDATA* dirty)
     {
-        if (s_lineCount > 0)
+        if (s_lineCount > 0 || s_hasStatus != 0)
             DrawGuarded(device);
         return s_realPresent(device, src, dst, window, dirty);
     }
@@ -397,6 +422,21 @@ namespace biorand::debugdraw
         for (int i = 0; i < count; i++)
             s_lines[i].text[kMaxColumns] = '\0';
         s_lineCount = count;
+        LeaveCriticalSection(&s_lock);
+    }
+
+    void SetStatus(const char* text)
+    {
+        InitLock();
+        EnterCriticalSection(&s_lock);
+        size_t n = 0;
+        while (text != nullptr && n < kMaxColumns && text[n] != '\0')
+        {
+            s_status[n] = text[n];
+            n++;
+        }
+        s_status[n] = '\0';
+        InterlockedExchange(&s_hasStatus, n != 0 ? 1 : 0);
         LeaveCriticalSection(&s_lock);
     }
 

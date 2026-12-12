@@ -196,7 +196,7 @@ namespace biorand
         LoadAsiFiles();
         InstallItemBox();
         if (s_coopIni[0] != L'\0')
-            coop::StartNetwork(s_coopIni, s_build);
+            coop::StartNetwork(s_build);
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }

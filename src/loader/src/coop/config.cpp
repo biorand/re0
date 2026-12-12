@@ -13,6 +13,7 @@
 namespace
 {
     biorand::coop::CoopConfig s_config;
+    bool s_loaded;
 
     std::string ReadTextFile(const wchar_t* path)
     {
@@ -61,23 +62,41 @@ namespace biorand::coop
         return s_config;
     }
 
-    void StartNetwork(const wchar_t* iniPath, const char* exeBuild)
+    void LoadConfig(const wchar_t* iniPath)
     {
         std::vector<std::string> warnings;
         s_config = ParseCoopIni(ReadTextFile(iniPath), &warnings);
+        s_loaded = true;
         for (const auto& w : warnings)
             Log("coop: biorand-coop.ini: %s", w.c_str());
+        const GameOptions& g = s_config.game;
+        auto character = g.character == PlayerCharacter::Billy ? "billy" : g.character == PlayerCharacter::Rebecca ? "rebecca" : "keep";
+        auto partner = g.partner == PartnerMode::Network ? "network" : g.partner == PartnerMode::Puppet ? "puppet" : "ai";
+        Log("coop: config %s character=%s zap=%d partner=%s puppet_motion=%d puppet_damage=%d puppet_weapon=%d park=%d "
+            "interp_delay=%d send_hz=%d inventory_pause=%d background=%d character_on_load=%d state_log=%d overlay=%d",
+            s_config.session ? (s_config.role == net::Role::Host ? "session host" : "session guest") : "no session",
+            character, g.blockZap ? 0 : 1, partner, g.puppetMotion, g.puppetNoDamage ? 0 : 1, g.puppetWeapon ? 1 : 0,
+            g.park ? 1 : 0, g.interpDelayMs, g.sendHz, g.inventoryNoPause ? 0 : 1, g.background ? 1 : 0,
+            g.characterOnLoad ? 1 : 0, g.stateLog, g.overlay ? 1 : 0);
+    }
 
+    bool Enabled()
+    {
+        return s_loaded;
+    }
+
+    void StartNetwork(const char* exeBuild)
+    {
         // A plain [coop] file only enables the multi-instance support and the experiments; the network
         // needs an explicit role.
-        if (s_config.GetString("role", "").empty())
+        if (!s_config.session)
         {
             Log("coop: no role= in biorand-coop.ini; the network is off");
             return;
         }
 
         net::Config nc;
-        nc.host =s_config.role == net::Role::Host;
+        nc.host = s_config.role == net::Role::Host;
         net::JoinText(nc.peerHost, sizeof(nc.peerHost), s_config.peer.c_str());
         nc.port = s_config.port;
         nc.localPort = s_config.localPort;

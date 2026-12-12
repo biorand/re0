@@ -32,7 +32,10 @@ param(
     [switch]$Walk,
     # <room>:<entry>, e.g. tr05:0. Writes biorand-debug.ini so the loader warps there from the first
     # room, waits for the room, and deletes biorand-debug.ini again.
-    [string]$Warp
+    [string]$Warp,
+    # Load save slot N (1-based) through Load Game -> slot -> Continue instead of starting a new
+    # game. Only reads the save; the list cursor is expected on slot 1 (checked on the screenshot).
+    [int]$LoadSlot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +111,26 @@ while ($true) {
     }
 }
 Step 'main-menu'
+if ($LoadSlot -gt 0) {
+    Select-Re0MenuRow $MainRows 0 -MinGap 60
+    Send-Re0Key Enter
+    # The list ignores keys while it opens, and needs ~600 ms between presses.
+    Start-Sleep -Seconds 7
+    Step 'load-list'
+    if ($LoadSlot -gt 1) { Send-Re0Key Down -Count ($LoadSlot - 1) -DelayMs 600 }
+    Start-Sleep -Seconds 1
+    Step "load-slot$LoadSlot"
+    Send-Re0Key Enter
+    # "Loading content" (the save is read), then Continue / Restart / Back with Continue selected.
+    Start-Sleep -Seconds 8
+    Step 'load-continue'
+    Send-Re0Key Enter   # Continue (the first row)
+    $room = Wait-Re0Room -TimeoutSec 60
+    Start-Sleep -Seconds 2
+    Write-Host "Loaded slot $LoadSlot`: $room $(Save-Re0Screenshot "load-slot$LoadSlot-room" -Scale 0.5)"
+    if ($Close) { Stop-Re0 }
+    return
+}
 Select-Re0MenuRow $MainRows 1 -MinGap 60
 Send-Re0Key Enter
 

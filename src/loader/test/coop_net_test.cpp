@@ -689,7 +689,7 @@ void TestConfig()
                             "name=Ted\r\n"
                             "bind=0.0.0.0\r\n"
                             "character=billy\r\n"
-                            "send_rate=0x1E\r\n",
+                            "send_hz=0x1E\r\n",
                             &warnings);
     CHECK(warnings.empty());
     CHECK(cfg.role == Role::Guest);
@@ -699,7 +699,8 @@ void TestConfig()
     CHECK(cfg.name == "Ted");
     CHECK(cfg.bindAddress == "0.0.0.0");
     CHECK(cfg.GetString("CHARACTER") == "billy");
-    CHECK(cfg.GetInt("send_rate", 0) == 30);
+    CHECK(cfg.GetInt("send_hz", 0) == 30);
+    CHECK(cfg.game.sendHz == 30);
     CHECK(cfg.GetInt("missing", 7) == 7);
     CHECK(cfg.GetString("missing", "x") == "x");
 

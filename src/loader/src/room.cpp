@@ -695,7 +695,13 @@ namespace
     {
         if (biorand::BotEnabled())
             biorand::BotOnRoomTransition(room, entry);
-        return reinterpret_cast<RoomTransitionFn>(kRoomTransition)(self, room, entry, flags);
+        bool coop = biorand::coop::Enabled();
+        if (coop)
+            biorand::coop::OnRoomTransition(room, entry, flags);
+        uintptr_t result = reinterpret_cast<RoomTransitionFn>(kRoomTransition)(self, room, entry, flags);
+        if (coop)
+            biorand::coop::OnRoomTransitionDone();
+        return result;
     }
 
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
@@ -1022,12 +1028,13 @@ namespace biorand
         else
             Log("debug: menu off (menu=0)");
 
-        if (BotEnabled())
+        if (BotEnabled() || biorand::coop::Enabled())
         {
             if (PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
-                Log("bot: hook room transition entry capture (0x%08X): ok",
+                Log("hook room transition (0x%08X, bot entry capture, co-op): ok",
                     static_cast<unsigned>(kRoomTransitionCallSite));
-            InstallBotChannel();
         }
+        if (BotEnabled())
+            InstallBotChannel();
     }
 }
