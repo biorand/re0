@@ -1,0 +1,1208 @@
+// Co-op enemies and combat (enemy_format.h, combat_format.h, enemy_sync.h): wire formats, batch
+// splitting, interpolation, hit routing, and two simulated peers (host and guest), each with its
+// own copy of a room's enemies, exchanging messages through two net::Connection objects over a
+// simulated lossy, reordering link.
+
+#include "coop/combat_format.h"
+#include "coop/enemy_format.h"
+#include "coop/enemy_sync.h"
+#include "coop/net_format.h"
+#include "coop/reliable.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <random>
+#include <vector>
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool cond, const char* expr, int line)
+    {
+        if (!cond)
+        {
+            std::fprintf(stderr, "FAIL (line %d): %s\n", line, expr);
+            ++g_failures;
+        }
+    }
+}
+
+#define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
+
+using namespace biorand::coop;
+using namespace biorand::coop::enemy;
+using sync::Player;
+
+namespace
+{
+    EnemyState MakeState(uint16_t room, uint16_t slot, uint8_t type = 0x10)
+    {
+        EnemyState s;
+        s.id = EnemyNetId::Arranged(room, slot);
+        s.type = type;
+        s.routine = 1;
+        s.sub = 1;
+        s.pos[0] = 100.0f * slot;
+        s.pos[1] = 0;
+        s.pos[2] = -50.0f;
+        s.yaw = 0.5f;
+        s.motion0 = 0x0201;
+        s.frame0 = 3;
+        s.speed = 1;
+        s.hp = 100;
+        s.variant = static_cast<uint8_t>(slot % 3);
+        s.attr[0] = 0x2000;
+        s.meshBits[0] = 0x3C;
+        return s;
+    }
+
+    template <class T>
+    T RoundTrip(const T& m)
+    {
+        T back{};
+        auto bytes = Encode(m);
+        CHECK(bytes.size() == EncodedSize(m));
+        CHECK(Decode(bytes, back));
+        if (!bytes.empty())
+        {
+            T bad{};
+            CHECK(!Decode(bytes.data(), bytes.size() - 1, bad));
+        }
+        auto longer = bytes;
+        longer.push_back(0);
+        T bad2{};
+        CHECK(!Decode(longer, bad2));
+        return back;
+    }
+
+    template <class T>
+    T CombatRoundTrip(const T& m)
+    {
+        T back{};
+        auto bytes = combat::Encode(m);
+        CHECK(bytes.size() == combat::EncodedSize(m));
+        CHECK(combat::Decode(bytes, back));
+        T bad{};
+        CHECK(!combat::Decode(bytes.data(), bytes.size() - 1, bad));
+        auto longer = bytes;
+        longer.push_back(0);
+        CHECK(!combat::Decode(longer, bad));
+        return back;
+    }
+}
+
+// ---- Formats ------------------------------------------------------------------------------------
+
+void TestFormat()
+{
+    CHECK(kStatesPerPart == 14);
+    CHECK(kBatchHeaderSize + kStatesPerPart * kEnemyStateSize <= net::kMaxUnreliableSize);
+    CHECK(IsEnemyMessage(0x1C0) && IsEnemyMessage(0x1FF) && !IsEnemyMessage(0x1BF) && !IsEnemyMessage(0x200));
+    CHECK(IsBatchMessage(0x1C7) && !IsBatchMessage(0x1C8));
+
+    // EnemyState inside a batch, every field.
+    EnemyRoomBatch b;
+    b.room = 42;
+    b.rosterVersion = 7;
+    b.seq = 0xDEADBEEF;
+    b.timeMs = 123456;
+    b.hitAck = 99;
+    EnemyState s = MakeState(42, 17, 0x2A);
+    s.id = EnemyNetId::Child(42, 300, 0x45, 3);
+    s.flags = kEnemyHidden | kEnemyNoCollision;
+    s.routine = 3;
+    s.sub = 9;
+    s.motion1 = 0x0305;
+    s.frame1 = 7.5f;
+    s.speed = 0;
+    s.hp = -1;
+    s.target = kBilly;
+    s.attr[1] = 1;
+    s.attr[2] = 2;
+    s.attr[3] = 0x80000000u;
+    s.state = 0x8 | 0x40000 | 0x80000 | 0x1000000 | 0x2000000 | 0x800000;
+    s.meshBits[1] = 0x80000001u;
+    s.arg = 0x12345678;
+    s.pose = 0x85;
+    s.lastAttacker = kRebecca;
+    s.lastWeapon = 0x1B;
+    b.states = {s, MakeState(42, 5)};
+    CHECK(EncodedSize(b) == 20 + 2 * 80);
+    EnemyRoomBatch back = RoundTrip(b);
+    CHECK(back.room == 42 && back.rosterVersion == 7 && back.seq == 0xDEADBEEF && back.timeMs == 123456 && back.hitAck == 99);
+    CHECK(back.states.size() == 2);
+    EnemyState expect = s;
+    expect.state = 0x8 | 0x800000; // the no-copy bits are masked on the wire
+    CHECK(back.states[0] == expect);
+    CHECK(back.states[0].id.IsChild() && back.states[0].id.childType == 0x45 && back.states[0].id.childIndex == 3);
+    CHECK(back.states[0].Dead());
+    CHECK(back.states[1] == MakeState(42, 5));
+
+    // Bounds: count past a part, bad part numbers, NaN, bad slot, routine > 4, version.
+    {
+        auto bytes = Encode(b);
+        EnemyRoomBatch bad;
+        auto v = bytes;
+        v[0] = 2; // version
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        v[1] = 1; // part 1 of 1
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        v[2] = 9; // 9 parts
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        v[3] = 3; // count says 3, 2 present
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        v[4] = 0xFF;
+        v[5] = 0xFF; // kNoRoom
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        uint32_t nan = 0x7FC00000u;
+        std::memcpy(v.data() + 20 + 0x08, &nan, 4); // pos.x of state 0
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        v[20 + 0] = 0xE8;
+        v[20 + 1] = 0x04; // slot 0x4E8 (past the table)
+        CHECK(!Decode(v, bad));
+        v = bytes;
+        v[20 + 6] = 5; // routine 5
+        CHECK(!Decode(v, bad));
+    }
+
+    EnemySpawnInfo info;
+    info.room = 9;
+    info.version = 3;
+    info.entries = {SpawnEntryOf(MakeState(9, 1)), SpawnEntryOf(s)};
+    info.entries[1].id.room = 9;
+    EnemySpawnInfo info2 = RoundTrip(info);
+    CHECK(info2.room == 9 && info2.version == 3 && info2.entries == info.entries);
+    CHECK(info2.entries[1].dead && !info2.entries[0].dead);
+
+    EnemyHandoff h;
+    h.room = 4;
+    h.seq = 5;
+    h.timeMs = 6;
+    h.hitAck = 7;
+    h.states = {MakeState(4, 1), MakeState(4, 2)};
+    EnemyHandoff h2 = RoundTrip(h);
+    CHECK(h2.room == 4 && h2.seq == 5 && h2.timeMs == 6 && h2.hitAck == 7 && h2.states == h.states);
+
+    EnemyDied d{MakeState(4, 3)};
+    CHECK(RoundTrip(d).state == d.state);
+    CHECK(RoundTrip(EnemySpawnRequest{12}).room == 12);
+
+    // Combat.
+    combat::ShotFired shot;
+    shot.character = kBilly;
+    shot.kind = combat::ShotKind::Reload;
+    shot.aimDir = 2;
+    shot.counter = 65535;
+    shot.room = 3;
+    shot.weapon = 5;
+    shot.aimAngle = -0.25f;
+    shot.pos[0] = 1;
+    shot.pos[1] = 2;
+    shot.pos[2] = 3;
+    shot.yaw = 3.1f;
+    shot.timeMs = 77;
+    auto shot2 = CombatRoundTrip(shot);
+    CHECK(shot2.character == kBilly && shot2.kind == combat::ShotKind::Reload && shot2.aimDir == 2 && shot2.counter == 65535 &&
+          shot2.room == 3 && shot2.weapon == 5 && shot2.aimAngle == -0.25f && shot2.pos[2] == 3 && shot2.yaw == 3.1f && shot2.timeMs == 77);
+    CHECK(combat::Encode(shot).size() == 36);
+
+    combat::EnemyHit hit;
+    hit.seq = 9;
+    hit.attacker = kRebecca;
+    hit.source = combat::HitSource::Projectile;
+    hit.target = EnemyNetId::Child(8, 700, 0x41, 2);
+    hit.level = 3;
+    hit.weapon = 0x1B;
+    hit.extra1 = 11;
+    hit.extra2 = 12;
+    hit.hitPart = 4;
+    hit.hitPos[1] = 150;
+    hit.attackerPos[0] = -5;
+    hit.attackerYaw = 1;
+    auto hit2 = CombatRoundTrip(hit);
+    CHECK(hit2.seq == 9 && hit2.attacker == kRebecca && hit2.source == combat::HitSource::Projectile && hit2.target == hit.target &&
+          hit2.target.room == 8 && hit2.level == 3 && hit2.weapon == 0x1B && hit2.extra1 == 11 && hit2.extra2 == 12 && hit2.hitPart == 4 &&
+          hit2.hitPos[1] == 150 && hit2.attackerPos[0] == -5 && hit2.attackerYaw == 1);
+    CHECK(combat::Encode(hit).size() == 60);
+    {
+        combat::EnemyHit zero = hit;
+        zero.seq = 0;
+        combat::EnemyHit bad;
+        CHECK(!combat::Decode(combat::Encode(zero), bad));
+    }
+
+    combat::PlayerHit ph;
+    ph.seq = 1;
+    ph.target = kBilly;
+    ph.enemyType = 0x10;
+    ph.enemy = EnemyNetId::Arranged(8, 12);
+    ph.hitPos[3] = 1;
+    ph.group = 2;
+    ph.index = 3;
+    ph.enemyPos[2] = 4;
+    ph.enemyYaw = 5;
+    auto ph2 = CombatRoundTrip(ph);
+    CHECK(ph2.seq == 1 && ph2.target == kBilly && ph2.enemyType == 0x10 && ph2.enemy == ph.enemy && ph2.enemy.room == 8 &&
+          ph2.hitPos[3] == 1 && ph2.group == 2 && ph2.index == 3 && ph2.enemyPos[2] == 4 && ph2.enemyYaw == 5);
+    CHECK(combat::Encode(ph).size() == 56);
+
+    combat::GrabEvent g;
+    g.seq = 2;
+    g.target = kRebecca;
+    g.enemyType = 0x40;
+    g.enemy = EnemyNetId::Arranged(8, 13);
+    g.phase = 3;
+    g.damage = -4;
+    auto g2 = CombatRoundTrip(g);
+    CHECK(g2.seq == 2 && g2.target == kRebecca && g2.enemyType == 0x40 && g2.enemy == g.enemy && g2.phase == 3 && g2.damage == -4);
+
+    combat::PlayerDied pd;
+    pd.character = kRebecca;
+    pd.cause = combat::DeathCause::Enemy;
+    pd.killer = EnemyNetId::Arranged(8, 13);
+    pd.frame = 1000;
+    auto pd2 = CombatRoundTrip(pd);
+    CHECK(pd2.character == kRebecca && pd2.cause == combat::DeathCause::Enemy && pd2.killer == pd.killer && pd2.frame == 1000);
+
+    combat::GameOver go;
+    go.reason = combat::GameOverReason::Retry;
+    go.character = kBilly;
+    go.frame = 5;
+    auto go2 = CombatRoundTrip(go);
+    CHECK(go2.reason == combat::GameOverReason::Retry && go2.character == kBilly && go2.frame == 5);
+
+    // Shot counter: once each, repeats dropped, wrap, a burst capped.
+    combat::ShotCounter sc;
+    CHECK(sc.Accept(kBilly, 100) == 1);
+    CHECK(sc.Accept(kBilly, 100) == 0);
+    CHECK(sc.Accept(kBilly, 99) == 0);
+    CHECK(sc.Accept(kBilly, 101) == 1);
+    CHECK(sc.Accept(kBilly, 103) == 2);
+    CHECK(sc.Accept(kBilly, 200) == combat::ShotCounter::kMaxReplay);
+    CHECK(sc.Accept(kRebecca, 5) == 1); // independent per character
+    combat::ShotCounter wrap;
+    CHECK(wrap.Accept(kBilly, 65534) == 1);
+    CHECK(wrap.Accept(kBilly, 65535) == 1);
+    CHECK(wrap.Accept(kBilly, 0) == 1);
+    wrap.Reset();
+    CHECK(wrap.Accept(kBilly, 0) == 1); // after a reconnect the first one counts
+}
+
+void TestBatchSplit()
+{
+    for (size_t n : {size_t(0), size_t(1), size_t(13), size_t(14), size_t(15), size_t(28), size_t(29), size_t(40), size_t(112), size_t(130)})
+    {
+        EnemyRoomBatch whole;
+        whole.room = 5;
+        whole.seq = 77;
+        whole.timeMs = 1000;
+        for (size_t i = 0; i < n; i++)
+            whole.states.push_back(MakeState(5, static_cast<uint16_t>(i)));
+        size_t dropped = 99;
+        auto parts = SplitBatch(whole, &dropped);
+        size_t kept = std::min(n, kMaxBatchEnemies);
+        CHECK(dropped == n - kept);
+        size_t expectParts = kept == 0 ? 1 : (kept + 13) / 14;
+        CHECK(parts.size() == expectParts);
+        std::vector<EnemyState> joined;
+        for (size_t p = 0; p < parts.size(); p++)
+        {
+            CHECK(parts[p].part == p && parts[p].partCount == parts.size() && parts[p].seq == 77 && parts[p].room == 5);
+            auto bytes = Encode(parts[p]);
+            CHECK(bytes.size() <= net::kMaxUnreliableSize);
+            EnemyRoomBatch back;
+            CHECK(Decode(bytes, back));
+            joined.insert(joined.end(), back.states.begin(), back.states.end());
+            CHECK(BatchMessageType(parts[p].part) == 0x1C0 + p);
+        }
+        CHECK(joined.size() == kept);
+        for (size_t i = 0; i < joined.size(); i++)
+            CHECK(joined[i] == whole.states[i]);
+    }
+    // A real connection accepts every part as one unreliable message.
+    net::Connection c(1, 0);
+    EnemyRoomBatch whole;
+    whole.room = 1;
+    for (uint16_t i = 0; i < 112; i++)
+        whole.states.push_back(MakeState(1, i));
+    for (const auto& p : SplitBatch(whole))
+    {
+        auto bytes = Encode(p);
+        CHECK(c.QueueUnreliable(BatchMessageType(p.part), bytes.data(), bytes.size()));
+    }
+}
+
+// ---- Routing -------------------------------------------------------------------------------------
+
+void TestRouting()
+{
+    // The table, every combination: self (host/guest) x room owner (self/other) x who.
+    for (Player self : {Player::Host, Player::Guest})
+    {
+        Player other = sync::Other(self);
+        // Enemy hit at +0x8C.
+        CHECK(RouteEnemyHit(self, self, Actor::LocalPlayer) == HitRoute::ApplyLocal);
+        CHECK(RouteEnemyHit(self, self, Actor::Puppet) == HitRoute::Drop);
+        CHECK(RouteEnemyHit(self, self, Actor::Other) == HitRoute::ApplyLocal);
+        CHECK(RouteEnemyHit(self, other, Actor::LocalPlayer) == HitRoute::SendToOwner);
+        CHECK(RouteEnemyHit(self, other, Actor::Puppet) == HitRoute::Drop);
+        CHECK(RouteEnemyHit(self, other, Actor::Other) == HitRoute::Drop);
+        // The owner applying a received EnemyHit (attacker = its puppet of the shooter).
+        CHECK(RouteEnemyHit(self, self, Actor::Puppet, true) == HitRoute::ApplyLocal);
+        // Enemy attack on a player at +0x88.
+        CHECK(RoutePlayerHit(self, self, Actor::LocalPlayer) == HitRoute::ApplyLocal);
+        CHECK(RoutePlayerHit(self, self, Actor::Puppet) == HitRoute::SendToTarget);
+        CHECK(RoutePlayerHit(self, other, Actor::LocalPlayer) == HitRoute::Drop);
+        CHECK(RoutePlayerHit(self, other, Actor::Puppet) == HitRoute::Drop);
+        // The target applying a received PlayerHit (attacker = its puppet of the enemy).
+        CHECK(RoutePlayerHit(self, other, Actor::LocalPlayer, true) == HitRoute::ApplyLocal);
+        CHECK(RoutePlayerHit(self, other, Actor::Puppet, true) == HitRoute::Drop);
+    }
+
+    // Through EnemySync, with the ownership table: (host room, guest room) -> who runs the AI.
+    struct Case
+    {
+        uint16_t hostRoom, guestRoom, enemyRoom;
+        Player aiOwner;
+    };
+    const Case cases[] = {
+        {10, 10, 10, Player::Host},  // both in the room: host
+        {10, 20, 10, Player::Host},  // host alone
+        {10, 20, 20, Player::Guest}, // guest alone
+        {10, 20, 30, Player::Host},  // nobody
+    };
+    for (const auto& c : cases)
+    {
+        for (Player self : {Player::Host, Player::Guest})
+        {
+            EnemySyncConfig cfg;
+            cfg.self = self;
+            EnemySync es(cfg);
+            EnemyOutbox out;
+            EnemyApply apply;
+            es.SetRoom(Player::Host, c.hostRoom, 1000, out, apply);
+            es.SetRoom(Player::Guest, c.guestRoom, 1000, out, apply);
+            // A host that walks into the guest's room waits for the hand-off: skip that state.
+            if (es.Mode() == RoomMode::AwaitingHandoff)
+                es.Update(5000, out, apply);
+            EnemyNetId id = EnemyNetId::Arranged(c.enemyRoom, 1);
+            CHECK(es.AiOwner(c.enemyRoom) == c.aiOwner);
+            bool mine = c.aiOwner == self;
+            CHECK(es.RouteEnemyHit(id, Actor::LocalPlayer) == (mine ? HitRoute::ApplyLocal : HitRoute::SendToOwner));
+            CHECK(es.RouteEnemyHit(id, Actor::Puppet) == HitRoute::Drop);
+            CHECK(es.RoutePlayerHit(id, Actor::Puppet) == (mine ? HitRoute::SendToTarget : HitRoute::Drop));
+            CHECK(es.RoutePlayerHit(id, Actor::LocalPlayer) == (mine ? HitRoute::ApplyLocal : HitRoute::Drop));
+            uint16_t local = self == Player::Host ? c.hostRoom : c.guestRoom;
+            if (c.enemyRoom == local)
+                CHECK(es.IsPuppet(id) == !mine);
+        }
+    }
+}
+
+void TestTakeoverAction()
+{
+    EnemyState s = MakeState(1, 1);
+    s.routine = 1;
+    s.sub = 7;
+    s.arg = 3;
+    auto a = ChooseTakeoverAction(s);
+    CHECK(a.setAction && a.routine == 1 && a.sub == 7 && a.arg == 3);
+    s.routine = 3;
+    a = ChooseTakeoverAction(s);
+    CHECK(a.setAction && a.routine == 3 && a.sub == 7);
+    s.routine = 2;
+    a = ChooseTakeoverAction(s);
+    CHECK(a.setAction && a.routine == 1 && a.sub == 0 && a.arg == 0);
+    s.type = kTypeCrow;
+    CHECK(!ChooseTakeoverAction(s).setAction);
+    s.type = 0x10;
+    s.routine = 4;
+    CHECK(!ChooseTakeoverAction(s).setAction);
+    s.routine = 0;
+    CHECK(!ChooseTakeoverAction(s).setAction);
+    s.routine = 1;
+    s.hp = 0;
+    CHECK(!ChooseTakeoverAction(s).setAction);
+    s.hp = 10;
+    s.state = kStateDead;
+    CHECK(!ChooseTakeoverAction(s).setAction);
+}
+
+// ---- Interpolation ----------------------------------------------------------------------------
+
+void TestInterpolation()
+{
+    EnemySyncConfig cfg;
+    cfg.self = Player::Guest;
+    cfg.interpDelayMs = 100;
+    EnemySync es(cfg);
+    EnemyOutbox out;
+    EnemyApply apply;
+    es.SetRoom(Player::Host, 7, 0, out, apply);
+    es.SetRoom(Player::Guest, 7, 0, out, apply);
+    CHECK(es.Mode() == RoomMode::Puppet);
+    EnemyNetId id = EnemyNetId::Arranged(7, 3);
+    EnemyState got;
+    CHECK(es.Sample(id, 0, got) == PuppetStatus::Unknown);
+
+    auto feed = [&](uint32_t seq, uint32_t ownerTime, uint32_t arrival, float x, float yaw, uint16_t motion, float frame) {
+        EnemyRoomBatch b;
+        b.room = 7;
+        b.seq = seq;
+        b.timeMs = ownerTime;
+        EnemyState s = MakeState(7, 3);
+        s.pos[0] = x;
+        s.yaw = yaw;
+        s.motion0 = motion;
+        s.frame0 = frame;
+        b.states = {s};
+        auto bytes = Encode(b);
+        CHECK(es.OnMessage(BatchMessageType(0), bytes, arrival, apply, out));
+    };
+    // Owner clock = local clock - 5000 + 20 ms latency.
+    const float pi = 3.14159265f;
+    feed(1, 10000, 15020, 0, pi - 0.1f, 0x0201, 0);
+    feed(2, 10050, 15070, 50, -pi + 0.1f, 0x0201, 3);
+    feed(3, 10100, 15120, 100, -pi + 0.3f, 0x0202, 0);
+    // Offset = 5020. At local 15145, target owner time 15145 - 5020 - 100 = 10025: halfway 1..2.
+    CHECK(es.Sample(id, 15145, got) == PuppetStatus::Drive);
+    CHECK(std::fabs(got.pos[0] - 25) < 1e-3f);
+    // Yaw the short way round across +-pi: halfway between pi-0.1 and -pi+0.1 is +-pi.
+    CHECK(std::fabs(std::fabs(got.yaw) - pi) < 1e-3f);
+    CHECK(std::fabs(got.frame0 - 1.5f) < 1e-4f);
+    // Between 2 and 3: another motion, so the frame isn't interpolated (holds 2's).
+    CHECK(es.Sample(id, 15195, got) == PuppetStatus::Drive);
+    CHECK(std::fabs(got.pos[0] - 75) < 1e-3f);
+    CHECK(got.frame0 == 3 && got.motion0 == 0x0201);
+    // Past the newest: hold the newest. Before the oldest: hold the oldest.
+    CHECK(es.Sample(id, 20000, got) == PuppetStatus::Drive && got.pos[0] == 100);
+    CHECK(es.Sample(id, 15000, got) == PuppetStatus::Drive && got.pos[0] == 0);
+    // A late or repeated sample is stale and changes nothing.
+    feed(2, 10050, 15200, 999, 0, 0x0201, 0);
+    feed(3, 10100, 15200, 999, 0, 0x0201, 0);
+    CHECK(es.Stats().statesStale == 2);
+    CHECK(es.Sample(id, 20000, got) == PuppetStatus::Drive && got.pos[0] == 100);
+    // Jitter only adds delay: a later arrival doesn't move the offset back.
+    feed(4, 10150, 15400, 150, 0, 0x0202, 1);
+    CHECK(es.Sample(id, 15245, got) == PuppetStatus::Drive && got.pos[0] > 115 && got.pos[0] < 130);
+    // Another room's batch is ignored.
+    EnemyRoomBatch other;
+    other.room = 8;
+    other.seq = 9;
+    other.states = {MakeState(8, 4)};
+    CHECK(es.OnMessage(BatchMessageType(0), Encode(other), 15500, apply, out));
+    CHECK(es.Stats().statesIgnored == 1);
+    // A part sent under another part's id is malformed.
+    CHECK(!es.OnMessage(BatchMessageType(1), Encode(other), 15500, apply, out));
+    // Death in a batch: Dying, reported once.
+    EnemyRoomBatch dead;
+    dead.room = 7;
+    dead.seq = 10;
+    dead.timeMs = 10200;
+    EnemyState ds = MakeState(7, 3);
+    ds.hp = 0;
+    ds.routine = 2;
+    dead.states = {ds};
+    apply.Clear();
+    es.OnMessage(BatchMessageType(0), Encode(dead), 15600, apply, out);
+    es.OnMessage(static_cast<uint16_t>(EnemyMessage::Died), Encode(EnemyDied{ds}), 15610, apply, out);
+    CHECK(apply.deaths.size() == 1);
+    CHECK(es.Sample(id, 15700, got) == PuppetStatus::Dying && got.hp == 0 && got.routine == 2);
+}
+
+// ---- Two peers over a lossy link -------------------------------------------------------------
+
+namespace
+{
+    // One PC's "game": the enemy units of its current room, and its player.
+    struct Peer
+    {
+        struct Unit
+        {
+            EnemyState s;
+            float vel[3] = {};
+            int hitsTaken = 0;
+        };
+
+        EnemySync es;
+        uint16_t room = kNoRoom;
+        std::map<uint32_t, Unit> units;
+        int16_t playerHp = 100;
+        int playerHitsTaken = 0;
+        int shotsReplayed = 0;
+        int deathsSeen = 0;
+        int takeovers = 0;
+        int takeoversFromHandoff = 0;
+        int becamePuppet = 0;
+        int rosterChanges = 0;
+        std::vector<Takeover> lastTakeovers;
+        EnemyOutbox out;
+
+        static EnemySyncConfig Config(Player p)
+        {
+            EnemySyncConfig c;
+            c.self = p;
+            c.localCharacter = p == Player::Host ? kRebecca : kBilly;
+            return c;
+        }
+
+        explicit Peer(Player p) : es(Config(p))
+        {
+            es.SetCollector([this](uint16_t r, std::vector<EnemyState>& states) {
+                if (r != room)
+                    return;
+                for (auto& [k, u] : units)
+                    states.push_back(u.s);
+            });
+        }
+
+        // Builds the room's units the way spawnUnit would: same slots and types on both PCs, but
+        // HP, variant and pose rolled locally (`roll` differs per PC).
+        void SpawnRoom(uint16_t r, int count, int roll)
+        {
+            units.clear();
+            for (int i = 0; i < count; i++)
+            {
+                Unit u;
+                u.s = MakeState(r, static_cast<uint16_t>(200 + i));
+                u.s.hp = static_cast<int16_t>(60 + (roll * 7 + i) % 40);
+                u.s.variant = static_cast<uint8_t>((roll + i) % 3);
+                u.vel[0] = 0.1f * static_cast<float>(i + 1); // units per ms
+                u.vel[2] = -0.05f * static_cast<float>(i);
+                units[u.s.id.Key()] = u;
+            }
+        }
+
+        void Apply(EnemyApply& a)
+        {
+            for (auto& t : a.takeovers)
+            {
+                takeovers++;
+                if (t.fromHandoff)
+                    takeoversFromHandoff++;
+                for (const auto& s : t.states)
+                {
+                    Unit& u = units[s.id.Key()];
+                    u.s = s;
+                    (void)ChooseTakeoverAction(s);
+                }
+                for (const auto& h : t.unackedHits)
+                    ApplyEnemyHit(h);
+                lastTakeovers.push_back(t);
+            }
+            becamePuppet += static_cast<int>(a.becamePuppets.size());
+            for (const auto& h : a.enemyHits)
+                ApplyEnemyHit(h);
+            for (const auto& h : a.playerHits)
+            {
+                playerHp = static_cast<int16_t>(playerHp - 5);
+                playerHitsTaken++;
+                (void)h;
+            }
+            for (const auto& g : a.grabs)
+                playerHp = static_cast<int16_t>(playerHp - g.damage);
+            deathsSeen += static_cast<int>(a.deaths.size());
+            for (const auto& sh : a.shots)
+                shotsReplayed += sh.count;
+            rosterChanges += static_cast<int>(a.rosterChanged.size());
+            a.Clear();
+        }
+
+        void ApplyEnemyHit(const combat::EnemyHit& h)
+        {
+            auto it = units.find(h.target.Key());
+            if (it == units.end())
+                return;
+            CHECK(es.RouteEnemyHit(h.target, Actor::Puppet, true) == HitRoute::ApplyLocal);
+            Unit& u = it->second;
+            u.hitsTaken++;
+            u.s.hp = static_cast<int16_t>(u.s.hp - 10);
+            if (u.s.hp <= 0)
+                u.s.state |= kStateDead;
+        }
+
+        // The local player shoots enemy `key`: what the +0x8C hook does.
+        void Shoot(uint32_t key)
+        {
+            Unit& u = units[key];
+            switch (es.RouteEnemyHit(u.s.id, Actor::LocalPlayer))
+            {
+            case HitRoute::ApplyLocal:
+            {
+                combat::EnemyHit h;
+                h.target = u.s.id;
+                ApplyEnemyHit(h);
+                break;
+            }
+            case HitRoute::SendToOwner:
+            {
+                combat::EnemyHit h;
+                h.target = u.s.id;
+                h.level = 1;
+                h.weapon = 3;
+                es.SendEnemyHit(h, out);
+                break;
+            }
+            default:
+                CHECK(false);
+            }
+        }
+
+        void Frame(uint32_t now, uint32_t dt)
+        {
+            for (auto& [k, u] : units)
+            {
+                if (!es.IsPuppet(u.s.id))
+                {
+                    if (u.s.Dead())
+                        continue;
+                    for (int i = 0; i < 3; i++)
+                        u.s.pos[i] += u.vel[i] * static_cast<float>(dt); // "AI"
+                    continue;
+                }
+                EnemyState t;
+                if (es.Sample(u.s.id, now, t) == PuppetStatus::Drive)
+                {
+                    uint8_t type = u.s.type; // the glue writes the state, not the unit's class
+                    u.s = t;
+                    u.s.type = type;
+                }
+            }
+            EnemyApply a;
+            es.Update(now, out, a);
+            Apply(a);
+        }
+
+        void SetRoom(Player p, uint16_t r, uint32_t now)
+        {
+            EnemyApply a;
+            es.SetRoom(p, r, now, out, a);
+            Apply(a);
+        }
+    };
+
+    struct World
+    {
+        struct InFlight
+        {
+            uint64_t at;
+            int to;
+            std::vector<uint8_t> data;
+        };
+
+        Peer host{Player::Host};
+        Peer guest{Player::Guest};
+        net::Connection a;
+        net::Connection b;
+        std::mt19937 rng;
+        double loss = 0;
+        uint32_t latencyMs = 10;
+        uint32_t jitterMs = 0;
+        uint64_t now = 1000;
+        std::vector<InFlight> wire;
+
+        explicit World(uint32_t seed) : a(0x55, 1000), b(0x55, 1000), rng(seed) {}
+
+        Peer& P(int i) { return i == 0 ? host : guest; }
+        net::Connection& C(int i) { return i == 0 ? a : b; }
+        uint32_t Now() const { return static_cast<uint32_t>(now); }
+        double Uniform() { return std::uniform_real_distribution<double>(0, 1)(rng); }
+
+        void Flush(int i)
+        {
+            for (auto& m : P(i).out.reliable)
+                CHECK(C(i).QueueReliable(m.type, m.payload.data(), m.payload.size()));
+            for (auto& m : P(i).out.unreliable)
+                CHECK(C(i).QueueUnreliable(m.type, m.payload.data(), m.payload.size()));
+            P(i).out.Clear();
+        }
+
+        // Both players change room "at once": each PC learns its own change now and the other's
+        // through the network (here: after `delayMs`).
+        void Move(Player p, uint16_t r, uint32_t delayMs = 30)
+        {
+            Peer& self = p == Player::Host ? host : guest;
+            Peer& other = p == Player::Host ? guest : host;
+            self.SetRoom(p, r, Now());
+            self.room = r;
+            Flush(p == Player::Host ? 0 : 1);
+            Run(delayMs);
+            other.SetRoom(p, r, Now());
+            Flush(p == Player::Host ? 1 : 0);
+        }
+
+        void Step(uint32_t ms = 16)
+        {
+            now += ms;
+            for (int i = 0; i < 2; i++)
+            {
+                P(i).Frame(Now(), ms);
+                Flush(i);
+            }
+            std::vector<InFlight> due, later;
+            for (auto& f : wire)
+                (f.at <= now ? due : later).push_back(std::move(f));
+            wire = std::move(later);
+            std::stable_sort(due.begin(), due.end(), [](const InFlight& x, const InFlight& y) { return x.at < y.at; });
+            for (auto& f : due)
+                C(f.to).OnPacket(f.data.data(), f.data.size(), now);
+            for (int i = 0; i < 2; i++)
+            {
+                net::Message m;
+                while (C(i).Receive(m))
+                {
+                    EnemyApply apply;
+                    CHECK(P(i).es.OnMessage(m.type, m.payload, Now(), apply, P(i).out));
+                    P(i).Apply(apply);
+                }
+                Flush(i);
+                std::vector<std::vector<uint8_t>> packets;
+                C(i).Update(now, packets);
+                for (auto& p : packets)
+                {
+                    if (Uniform() < loss)
+                        continue;
+                    uint64_t at = now + latencyMs + (jitterMs ? rng() % (jitterMs + 1) : 0);
+                    wire.push_back(InFlight{at, 1 - i, std::move(p)});
+                }
+            }
+        }
+
+        void Run(uint32_t ms)
+        {
+            for (uint32_t t = 0; t < ms; t += 16)
+                Step();
+        }
+    };
+
+    // How far the guest's puppets are from the host's units, as the owner time their positions
+    // stand for (the units move in straight lines): every puppet must be on its unit's line, at a
+    // time within [lo, hi] ms behind now.
+    bool PuppetsFollow(World& w, float& worstLagMs, float& bestLagMs)
+    {
+        worstLagMs = 0;
+        bestLagMs = std::numeric_limits<float>::max();
+        for (auto& [k, hu] : w.host.units)
+        {
+            auto it = w.guest.units.find(k);
+            if (it == w.guest.units.end())
+                return false;
+            const EnemyState& g = it->second.s;
+            const EnemyState& h = hu.s;
+            float vx = hu.vel[0];
+            float lagMs = (h.pos[0] - g.pos[0]) / vx; // the host's unit is `lag` ms ahead
+            float expectZ = h.pos[2] - hu.vel[2] * lagMs;
+            if (std::fabs(expectZ - g.pos[2]) > 0.05f + std::fabs(hu.vel[2]) * 1.0f)
+                return false;
+            worstLagMs = std::max(worstLagMs, lagMs);
+            bestLagMs = std::min(bestLagMs, lagMs);
+        }
+        return true;
+    }
+}
+
+void TestSharedRoom(double loss, uint32_t jitter, uint32_t seed, const char* name)
+{
+    World w(seed);
+    w.loss = loss;
+    w.jitterMs = jitter;
+    w.host.SpawnRoom(10, 30, 1); // 30 enemies: 3 parts
+    w.guest.SpawnRoom(10, 30, 2);
+    w.Move(Player::Host, 10);
+    w.Move(Player::Guest, 10);
+    CHECK(w.host.es.Mode() == RoomMode::Owner);
+    CHECK(w.guest.es.Mode() == RoomMode::Puppet);
+    w.Run(1500);
+
+    // The guest got the roster and matches it.
+    CHECK(w.guest.rosterChanges >= 1);
+    std::vector<LocalEnemy> local;
+    for (auto& [k, u] : w.guest.units)
+        local.push_back(LocalEnemy{u.s.id, u.s.type});
+    CHECK(w.guest.es.CompareRoster(local).Ok());
+    // HP and variant come from the owner, not the guest's own rolls.
+    for (auto& [k, u] : w.host.units)
+    {
+        CHECK(w.guest.units[k].s.hp == u.s.hp);
+        CHECK(w.guest.units[k].s.variant == u.s.variant);
+    }
+    float worst = 0, best = 0;
+    CHECK(PuppetsFollow(w, worst, best));
+    // 100 ms playback delay + latency (+ jitter, + one 50 ms interval when samples were lost).
+    CHECK(best >= 100 + 10 - 17);
+    CHECK(worst <= 100 + 10 + static_cast<float>(jitter) + (loss > 0 ? 120 : 20));
+    CHECK(w.host.es.Stats().partsSent >= 3 * w.host.es.Stats().batchesSent - 3);
+    CHECK(w.host.es.Stats().batchesSent >= 25 && w.host.es.Stats().batchesSent <= 34); // ~20 Hz
+    if (g_failures)
+        std::fprintf(stderr, "  (%s: lag %.1f..%.1f ms)\n", name, best, worst);
+
+    // Guest shoots: hits go to the host, are applied exactly once, and come back as HP.
+    uint32_t k0 = EnemyNetId::Arranged(10, 200).Key();
+    uint32_t k1 = EnemyNetId::Arranged(10, 201).Key();
+    int16_t hp0 = w.host.units[k0].s.hp;
+    for (int i = 0; i < 3; i++)
+    {
+        w.guest.Shoot(k0);
+        w.Step();
+    }
+    w.guest.Shoot(k1);
+    w.Run(1500);
+    CHECK(w.host.units[k0].hitsTaken == 3);
+    CHECK(w.host.units[k1].hitsTaken == 1);
+    CHECK(w.guest.units[k0].hitsTaken == 0); // dropped locally
+    CHECK(w.host.units[k0].s.hp == hp0 - 30);
+    CHECK(w.guest.units[k0].s.hp == hp0 - 30);
+    CHECK(w.guest.es.UnackedHits() == 0);
+    CHECK(w.host.es.Stats().hitsApplied == 4 && w.host.es.Stats().hitsDuplicate == 0);
+
+    // Host shoots: applied at once, locally.
+    w.host.Shoot(k1);
+    CHECK(w.host.units[k1].hitsTaken == 2);
+
+    // An enemy attacks the guest's puppet on the host: forwarded, applied once on the guest.
+    EnemyNetId attacker = w.host.units[k0].s.id;
+    CHECK(w.host.es.RoutePlayerHit(attacker, Actor::Puppet) == HitRoute::SendToTarget);
+    combat::PlayerHit ph;
+    ph.target = kBilly;
+    ph.enemy = attacker;
+    w.host.es.SendPlayerHit(ph, w.host.out);
+    combat::GrabEvent g;
+    g.target = kBilly;
+    g.enemy = attacker;
+    g.phase = 3;
+    g.damage = 7;
+    w.host.es.SendGrab(g, w.host.out);
+    w.Run(1000);
+    CHECK(w.guest.playerHitsTaken == 1);
+    CHECK(w.guest.playerHp == 100 - 5 - 7);
+    CHECK(w.host.playerHp == 100);
+
+    // Shots: cosmetic replay, once each.
+    combat::ShotFired s;
+    s.room = 10;
+    for (int i = 0; i < 5; i++)
+        w.guest.es.SendShot(s, w.guest.out);
+    w.Run(1000);
+    CHECK(w.host.shotsReplayed == 5);
+
+    // Kill an enemy on the host: the guest gets the death once, then the puppet is Dying.
+    for (int i = 0; i < 20 && !w.host.units[k1].s.Dead(); i++)
+        w.host.Shoot(k1);
+    CHECK(w.host.units[k1].s.Dead());
+    w.Run(1000);
+    CHECK(w.guest.deathsSeen == 1);
+    EnemyState t;
+    CHECK(w.guest.es.Sample(w.guest.units[k1].s.id, w.Now(), t) == PuppetStatus::Dying);
+    CHECK(w.host.es.Stats().deathsSent == 1);
+}
+
+// Spawn mismatch: the owner has a unit the guest lacks, the guest has one the owner lacks, and one
+// slot has another type. Also: a child the owner creates later shows up in a new roster.
+void TestSpawnMismatch()
+{
+    World w(3);
+    w.host.SpawnRoom(10, 4, 1);
+    w.guest.SpawnRoom(10, 4, 2);
+    w.guest.units.erase(EnemyNetId::Arranged(10, 201).Key());            // missing on the guest
+    EnemyState extra = MakeState(10, 250);                                 // extra on the guest
+    w.guest.units[extra.id.Key()].s = extra;
+    w.guest.units[EnemyNetId::Arranged(10, 202).Key()].s.type = 0x2C;     // another type
+    w.Move(Player::Host, 10);
+    w.Move(Player::Guest, 10);
+    w.Run(500);
+    std::vector<LocalEnemy> local;
+    for (auto& [k, u] : w.guest.units)
+        local.push_back(LocalEnemy{u.s.id, u.s.type});
+    RosterCheck c = w.guest.es.CompareRoster(local);
+    CHECK(c.haveRoster);
+    CHECK(c.missingLocally.size() == 1 && c.missingLocally[0].id.slot == 201);
+    CHECK(c.extraLocally.size() == 1 && c.extraLocally[0].id.slot == 250);
+    CHECK(c.typeMismatch.size() == 1 && c.typeMismatch[0].id.slot == 202);
+
+    // The owner's Marcus makes a child: a new roster.
+    int before = w.guest.rosterChanges;
+    Peer::Unit child;
+    child.s = MakeState(10, 0);
+    child.s.id = EnemyNetId::Child(10, 200, 0x45, 1);
+    child.s.type = 0x45;
+    child.vel[0] = 0.01f;
+    w.host.units[child.s.id.Key()] = child;
+    w.Run(500);
+    CHECK(w.guest.rosterChanges == before + 1);
+    RosterCheck c2 = w.guest.es.CompareRoster(local);
+    CHECK(c2.missingLocally.size() == 2);
+    EnemyState t;
+    CHECK(w.guest.es.Sample(child.s.id, w.Now(), t) == PuppetStatus::Drive && t.type == 0x45);
+
+    // Not in the room or no roster: nothing to compare.
+    EnemySync lone;
+    CHECK(!lone.CompareRoster(local).haveRoster);
+}
+
+// The host leaves the shared room mid-fight: the guest takes over from the host's EnemyHandoff,
+// including a hit the host never applied.
+void TestHandoffHostLeaves(double loss, uint32_t seed)
+{
+    World w(seed);
+    w.loss = loss;
+    w.jitterMs = loss > 0 ? 20 : 0;
+    w.host.SpawnRoom(10, 5, 1);
+    w.guest.SpawnRoom(10, 5, 2);
+    w.Move(Player::Host, 10);
+    w.Move(Player::Guest, 10);
+    w.Run(1000);
+    uint32_t k = EnemyNetId::Arranged(10, 203).Key();
+    int16_t hp = w.host.units[k].s.hp;
+
+    // The guest fires, and in the same frame the host walks out (it never sees the hit as owner).
+    w.guest.Shoot(k);
+    w.Flush(1);
+    w.host.SetRoom(Player::Host, 20, w.Now());
+    w.host.room = 20;
+    auto hostLast = w.host.units; // the units as the host left them
+    w.host.units.clear();
+    w.host.SpawnRoom(20, 2, 1);
+    w.Flush(0);
+    w.Run(200);
+    w.guest.SetRoom(Player::Host, 20, w.Now()); // PlayerRoom arrived
+    w.Run(1500);
+
+    CHECK(w.host.es.Mode() == RoomMode::Owner); // alone in room 20
+    CHECK(w.guest.es.Mode() == RoomMode::Owner);
+    CHECK(w.guest.takeovers == 1);
+    CHECK(w.guest.takeoversFromHandoff == 1);
+    CHECK(w.host.es.Stats().handoffsSent == 1);
+    // The hit is applied exactly once, on whichever PC owned the enemy when it arrived.
+    int applied = w.host.es.Stats().hitsApplied + static_cast<int>(w.guest.es.Stats().hitsReplayed);
+    CHECK(applied == 1);
+    CHECK(w.guest.units[k].s.hp == hp - 10);
+    CHECK(w.guest.es.UnackedHits() == 0);
+    // The guest's units continued from the host's final states (positions within one frame).
+    for (auto& [key, u] : hostLast)
+    {
+        CHECK(w.guest.units.count(key) == 1);
+        CHECK(w.guest.units[key].s.pos[0] > u.s.pos[0]); // moving on under the guest's AI
+    }
+    // Takeover actions from the handed-over states.
+    CHECK(!w.guest.lastTakeovers.empty() && w.guest.lastTakeovers[0].states.size() == 5);
+    // The host doesn't send batches for room 20 (the guest isn't there).
+    uint32_t sent = w.host.es.Stats().batchesSent;
+    w.Run(500);
+    CHECK(w.host.es.Stats().batchesSent == sent);
+}
+
+// The guest is alone in its room (owner); the host walks in: the host waits for the guest's
+// EnemyHandoff, takes over, and the guest's units become puppets.
+void TestHandoffHostEnters(double loss, uint32_t seed)
+{
+    World w(seed);
+    w.loss = loss;
+    w.host.SpawnRoom(5, 1, 1);
+    w.Move(Player::Host, 5);
+    w.guest.SpawnRoom(30, 6, 2);
+    w.Move(Player::Guest, 30);
+    CHECK(w.guest.es.Mode() == RoomMode::Owner);
+    w.Run(1000); // the guest's AI moves its units
+    // Host enters room 30; its units are fresh spawns with its own rolls.
+    w.host.SpawnRoom(30, 6, 1);
+    w.host.SetRoom(Player::Host, 30, w.Now());
+    w.host.room = 30;
+    CHECK(w.host.es.Mode() == RoomMode::AwaitingHandoff);
+    uint32_t k = EnemyNetId::Arranged(30, 202).Key();
+    float hostPosBefore = w.host.units[k].s.pos[0];
+    w.Flush(0);
+    w.Run(100);
+    CHECK(w.host.units[k].s.pos[0] == hostPosBefore); // held while waiting
+    w.guest.SetRoom(Player::Host, 30, w.Now());
+    CHECK(w.guest.es.Mode() == RoomMode::Puppet);
+    CHECK(w.guest.becamePuppet == 1);
+    w.Run(1500);
+    CHECK(w.host.es.Mode() == RoomMode::Owner);
+    CHECK(w.host.takeovers == 1);
+    CHECK(w.host.takeoversFromHandoff == (loss == 0 ? 1 : w.host.takeoversFromHandoff));
+    for (auto& [key, u] : w.host.units)
+    {
+        CHECK(u.s.hp == w.guest.units[key].s.hp);         // the guest's rolls won
+        CHECK(u.s.variant == w.guest.units[key].s.variant);
+    }
+    float worst = 0, best = 0;
+    CHECK(PuppetsFollow(w, worst, best));
+}
+
+// The new owner never gets EnemyHandoff (it was lost with the connection): it takes over from the
+// last batch after handoffWaitMs; and a disconnect makes every puppet ours at once.
+void TestHandoffTimeoutAndDisconnect()
+{
+    EnemySyncConfig cfg;
+    cfg.self = Player::Guest;
+    EnemySync es(cfg);
+    EnemyOutbox out;
+    EnemyApply apply;
+    es.SetRoom(Player::Host, 10, 0, out, apply);
+    es.SetRoom(Player::Guest, 10, 0, out, apply);
+    EnemyRoomBatch b;
+    b.room = 10;
+    b.seq = 1;
+    b.timeMs = 100;
+    b.hitAck = 0;
+    b.states = {MakeState(10, 1), MakeState(10, 2)};
+    es.OnMessage(BatchMessageType(0), Encode(b), 120, apply, out);
+    combat::EnemyHit hit;
+    hit.target = EnemyNetId::Arranged(10, 1);
+    es.SendEnemyHit(hit, out);
+    es.SendEnemyHit(hit, out);
+    b.seq = 2;
+    b.timeMs = 150;
+    b.hitAck = 1; // the first hit was applied
+    es.OnMessage(BatchMessageType(0), Encode(b), 170, apply, out);
+    CHECK(es.UnackedHits() == 1);
+    es.SetRoom(Player::Host, 11, 200, out, apply);
+    CHECK(es.Mode() == RoomMode::AwaitingHandoff);
+    es.Update(1100, out, apply);
+    CHECK(apply.takeovers.empty());
+    es.Update(1200, out, apply);
+    CHECK(apply.takeovers.size() == 1);
+    CHECK(!apply.takeovers[0].fromHandoff && apply.takeovers[0].states.size() == 2);
+    CHECK(apply.takeovers[0].unackedHits.size() == 1 && apply.takeovers[0].unackedHits[0].seq == 2);
+    CHECK(es.Mode() == RoomMode::Owner && es.Stats().takeoverTimeouts == 1);
+
+    // The EnemyHandoff came before our own SetRoom saw the owner leave: kept, used at once.
+    EnemySync es2(cfg);
+    apply.Clear();
+    es2.SetRoom(Player::Host, 10, 0, out, apply);
+    es2.SetRoom(Player::Guest, 10, 0, out, apply);
+    EnemyHandoff h;
+    h.room = 10;
+    h.states = {MakeState(10, 7)};
+    es2.OnMessage(static_cast<uint16_t>(EnemyMessage::Handoff), Encode(h), 100, apply, out);
+    CHECK(es2.Mode() == RoomMode::Puppet && apply.takeovers.empty());
+    es2.SetRoom(Player::Host, 11, 120, out, apply);
+    CHECK(es2.Mode() == RoomMode::Owner && apply.takeovers.size() == 1 && apply.takeovers[0].fromHandoff);
+
+    // Disconnect: the puppets of the local room are ours.
+    EnemySync es3(cfg);
+    apply.Clear();
+    es3.SetRoom(Player::Host, 10, 0, out, apply);
+    es3.SetRoom(Player::Guest, 10, 0, out, apply);
+    es3.OnMessage(BatchMessageType(0), Encode(b), 170, apply, out);
+    es3.OnDisconnect(300, apply);
+    CHECK(es3.Mode() == RoomMode::Owner && apply.takeovers.size() == 1 && apply.takeovers[0].states.size() == 2);
+    CHECK(es3.PeerRoom() == kNoRoom);
+}
+
+// Owner-side dedupe: the same EnemyHit seq twice, PlayerHit repeats, and a hit for a room this PC
+// doesn't run.
+void TestDedupe()
+{
+    EnemySyncConfig cfg;
+    cfg.self = Player::Host;
+    EnemySync es(cfg);
+    EnemyOutbox out;
+    EnemyApply apply;
+    es.SetRoom(Player::Host, 10, 0, out, apply);
+    es.SetRoom(Player::Guest, 10, 0, out, apply);
+    combat::EnemyHit hit;
+    hit.seq = 1;
+    hit.attacker = kBilly;
+    hit.target = EnemyNetId::Arranged(10, 1);
+    auto bytes = combat::Encode(hit);
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::EnemyHit), bytes, 10, apply, out);
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::EnemyHit), bytes, 11, apply, out);
+    CHECK(apply.enemyHits.size() == 1 && es.Stats().hitsDuplicate == 1);
+    hit.seq = 2;
+    hit.target = EnemyNetId::Arranged(20, 1); // the guest's room, not ours
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::EnemyHit), combat::Encode(hit), 12, apply, out);
+    CHECK(apply.enemyHits.size() == 2);
+    CHECK(es.Stats().hitsMisrouted == 0); // room 20: nobody's in it, so the host runs it
+    CHECK(es.AiOwner(20) == Player::Host);
+
+    combat::PlayerHit ph;
+    ph.seq = 5;
+    ph.target = kRebecca;
+    auto pb = combat::Encode(ph);
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::PlayerHit), pb, 13, apply, out);
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::PlayerHit), pb, 14, apply, out);
+    CHECK(apply.playerHits.size() == 1 && es.Stats().playerHitsDuplicate == 1);
+    ph.seq = 6;
+    ph.target = kBilly; // not our character
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::PlayerHit), combat::Encode(ph), 15, apply, out);
+    CHECK(apply.playerHits.size() == 1);
+
+    combat::PlayerDied pd;
+    pd.character = kBilly;
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::PlayerDied), combat::Encode(pd), 16, apply, out);
+    combat::GameOver go;
+    es.OnMessage(static_cast<uint16_t>(combat::CombatMessage::GameOver), combat::Encode(go), 16, apply, out);
+    CHECK(apply.playerDied.size() == 1 && apply.gameOver.size() == 1);
+
+    // The guest's PC doesn't run room 10: a hit sent there is misrouted (the sender replays it).
+    EnemySyncConfig gc;
+    gc.self = Player::Guest;
+    EnemySync g(gc);
+    g.SetRoom(Player::Host, 10, 0, out, apply);
+    g.SetRoom(Player::Guest, 10, 0, out, apply);
+    apply.Clear();
+    hit.seq = 3;
+    hit.target = EnemyNetId::Arranged(10, 1);
+    g.OnMessage(static_cast<uint16_t>(combat::CombatMessage::EnemyHit), combat::Encode(hit), 20, apply, out);
+    CHECK(apply.enemyHits.empty() && g.Stats().hitsMisrouted == 1);
+}
+
+void TestMalformed()
+{
+    EnemySync es;
+    EnemyOutbox out;
+    EnemyApply apply;
+    std::mt19937 rng(5);
+    for (int i = 0; i < 3000; i++)
+    {
+        uint16_t type = static_cast<uint16_t>(0x1C0 + rng() % 0x40);
+        std::vector<uint8_t> data(rng() % 200);
+        for (auto& b : data)
+            b = static_cast<uint8_t>(rng());
+        es.OnMessage(type, data, static_cast<uint32_t>(i), apply, out);
+    }
+    // Empty payloads of the known messages are refused; reserved ids are ignored.
+    for (uint16_t type : {uint16_t(0x1C0), uint16_t(0x1C8), uint16_t(0x1C9), uint16_t(0x1CA), uint16_t(0x1CB), uint16_t(0x1D0),
+                          uint16_t(0x1D1), uint16_t(0x1D2), uint16_t(0x1D3), uint16_t(0x1D4), uint16_t(0x1D5)})
+        CHECK(!es.OnMessage(type, nullptr, 0, 0, apply, out));
+    CHECK(es.OnMessage(0x1E0, nullptr, 0, 0, apply, out));
+    CHECK(!es.OnMessage(0x100, nullptr, 0, 0, apply, out));
+}
+
+int main()
+{
+    TestFormat();
+    TestBatchSplit();
+    TestRouting();
+    TestTakeoverAction();
+    TestInterpolation();
+    TestSharedRoom(0.0, 0, 1, "clean");
+    TestSharedRoom(0.2, 30, 2, "lossy");
+    TestSpawnMismatch();
+    TestHandoffHostLeaves(0.0, 4);
+    TestHandoffHostLeaves(0.2, 5);
+    TestHandoffHostEnters(0.0, 6);
+    TestHandoffHostEnters(0.2, 7);
+    TestHandoffTimeoutAndDisconnect();
+    TestDedupe();
+    TestMalformed();
+    if (g_failures != 0)
+    {
+        std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("coop_enemy_test: all tests passed\n");
+    return 0;
+}

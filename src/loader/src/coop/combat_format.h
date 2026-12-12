@@ -1,0 +1,449 @@
+#pragma once
+
+// Co-op combat: wire format (issue #139, milestone M5). Pure C++, ids 0x1D0..0x1DF (inside the
+// enemy range 0x1C0..0x1FF of enemy_format.h). All reliable. Offsets are wire offsets; the wiki
+// page Co-op-Network ("Enemy and combat sync (design)") documents the same layout and Co-op
+// ("Puppet weapons (static)", "Enemies (static)") the game calls (Jan 28 2025 build).
+
+#include "enemy_format.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace biorand::coop::combat
+{
+    using enemy::EnemyNetId;
+    using enemy::ReadF32;
+    using enemy::ReadNetId;
+    using enemy::WriteF32;
+    using enemy::WriteNetId;
+    using net::Reader;
+    using net::Writer;
+
+    enum class CombatMessage : uint16_t
+    {
+        ShotFired = 0x1D0, // shooter -> other PC: cosmetic replay on its puppet
+        EnemyHit = 0x1D1,  // a player's hit on an enemy -> the enemy's room owner
+        PlayerHit = 0x1D2, // room owner -> the PC of the player an enemy hit
+        Grab = 0x1D3,      // room owner -> the PC of the grabbed player
+        PlayerDied = 0x1D4,
+        GameOver = 0x1D5,
+        // 0x1D6..0x1DF reserved.
+    };
+
+    // ---- ShotFired (0x1D0) ------------------------------------------------------------------------
+
+    enum class ShotKind : uint8_t
+    {
+        Fire = 1,   // think (1, 5): the weapon state machine fires (any category; melee swings too)
+        Reload = 2, // think (1, 6)
+    };
+
+    // A shot or reload of the sender's own character. The receiver plays it on its puppet with
+    // changeState 0x4FB2A0(think, 1, 5 | 6, 0) and drops the puppet's hits (Co-op, "Puppet weapons
+    // (static)"). `counter` is +1 per event of the character, so the receiver replays exactly the
+    // events it hasn't seen (ShotCounter).
+    //
+    // Wire layout (36 bytes):
+    //   0x00 u8   character     1 Rebecca, 2 Billy
+    //   0x01 u8   kind          ShotKind
+    //   0x02 u8   aimDir        +0x6954 (0 level, 1 up, 2 down)
+    //   0x03 u8   reserved
+    //   0x04 u16  counter       +1 per ShotFired of this character
+    //   0x06 u16  room
+    //   0x08 u32  weapon        +0x6950
+    //   0x0C f32  aimAngle      vertical aim angle 0x50F750 (radians)
+    //   0x10 f32  pos[3]        shooter +0x40
+    //   0x1C f32  yaw
+    //   0x20 u32  timeMs        shooter's clock
+    struct ShotFired
+    {
+        uint8_t character = 0;
+        ShotKind kind = ShotKind::Fire;
+        uint8_t aimDir = 0;
+        uint16_t counter = 0;
+        uint16_t room = enemy::kNoRoom;
+        uint32_t weapon = 0;
+        float aimAngle = 0;
+        float pos[3] = {};
+        float yaw = 0;
+        uint32_t timeMs = 0;
+    };
+    inline size_t EncodedSize(const ShotFired&) { return 36; }
+    inline void Write(Writer& w, const ShotFired& m)
+    {
+        w.U8(m.character);
+        w.U8(static_cast<uint8_t>(m.kind));
+        w.U8(m.aimDir);
+        w.U8(0);
+        w.U16(m.counter);
+        w.U16(m.room);
+        w.U32(m.weapon);
+        WriteF32(w, m.aimAngle);
+        for (float p : m.pos)
+            WriteF32(w, p);
+        WriteF32(w, m.yaw);
+        w.U32(m.timeMs);
+    }
+    inline bool Read(Reader& r, ShotFired& m)
+    {
+        m.character = r.U8();
+        uint8_t kind = r.U8();
+        m.kind = static_cast<ShotKind>(kind);
+        m.aimDir = r.U8();
+        r.U8();
+        m.counter = r.U16();
+        m.room = r.U16();
+        m.weapon = r.U32();
+        m.aimAngle = ReadF32(r);
+        for (float& p : m.pos)
+            p = ReadF32(r);
+        m.yaw = ReadF32(r);
+        m.timeMs = r.U32();
+        const float f[] = {m.aimAngle, m.pos[0], m.pos[1], m.pos[2], m.yaw};
+        return r.Ok() && (kind == 1 || kind == 2) && m.aimDir <= 2 && (m.character == enemy::kRebecca || m.character == enemy::kBilly) &&
+               enemy::Finite(f, 5);
+    }
+
+    // ---- EnemyHit (0x1D1) -------------------------------------------------------------------------
+
+    enum class HitSource : uint8_t
+    {
+        Shot = 0,       // hit-scan 0x52F520 / 0x52FD10 / 0x530A50 -> sWeapon::hit 0x5313B0
+        Melee = 1,      // knife 0x52EF90 (calls the target's +0x88)
+        Projectile = 2, // a chara 0x72 unit; the shooter from getShooter 0x533900 (+0x67B4)
+        Other = 3,
+    };
+
+    // A player's hit on an enemy, caught at the enemy's damage entry (vtable +0x8C) on a PC that
+    // doesn't own the enemy's room: dropped there and sent to the owner, which rebuilds the
+    // 0x18-byte HitInfo with attacker = its puppet of the shooter and calls +0x8C. Damage, crits
+    // (RNG), reactions and death then happen on the owner only.
+    //
+    // Wire layout (60 bytes):
+    //   0x00 u32  seq           sender's hit sequence (+1 per EnemyHit, from 1); the owner acks
+    //                           it in EnemyRoomBatch/EnemyHandoff::hitAck and drops repeats
+    //   0x04 u8   attacker      character (1 Rebecca, 2 Billy)
+    //   0x05 u8   source        HitSource
+    //   0x06 u16  room
+    //   0x08 u16  slot          target net id
+    //   0x0A u8   childType
+    //   0x0B u8   childIndex
+    //   0x0C i32  level         HitInfo +0x00 (0..3 distance band)
+    //   0x10 u32  weapon        HitInfo +0x04
+    //   0x14 u32  extra1        HitInfo +0x08 (weapon 0x1B only)
+    //   0x18 u32  extra2        HitInfo +0x0C
+    //   0x1C u16  hitPart       part the shooter's PC computed (zombie +0x6A8C), informational
+    //   0x1E u16  reserved
+    //   0x20 f32  hitPos[3]     hit position minus the enemy's pos on the shooter's PC
+    //   0x2C f32  attackerPos[3]
+    //   0x38 f32  attackerYaw
+    struct EnemyHit
+    {
+        uint32_t seq = 0;
+        uint8_t attacker = 0;
+        HitSource source = HitSource::Shot;
+        EnemyNetId target;
+        int32_t level = 0;
+        uint32_t weapon = 0;
+        uint32_t extra1 = 0;
+        uint32_t extra2 = 0;
+        uint16_t hitPart = 0;
+        float hitPos[3] = {};
+        float attackerPos[3] = {};
+        float attackerYaw = 0;
+    };
+    inline size_t EncodedSize(const EnemyHit&) { return 60; }
+    inline void Write(Writer& w, const EnemyHit& m)
+    {
+        w.U32(m.seq);
+        w.U8(m.attacker);
+        w.U8(static_cast<uint8_t>(m.source));
+        w.U16(m.target.room);
+        WriteNetId(w, m.target);
+        w.U32(static_cast<uint32_t>(m.level));
+        w.U32(m.weapon);
+        w.U32(m.extra1);
+        w.U32(m.extra2);
+        w.U16(m.hitPart);
+        w.U16(0);
+        for (float p : m.hitPos)
+            WriteF32(w, p);
+        for (float p : m.attackerPos)
+            WriteF32(w, p);
+        WriteF32(w, m.attackerYaw);
+    }
+    inline bool Read(Reader& r, EnemyHit& m)
+    {
+        m.seq = r.U32();
+        m.attacker = r.U8();
+        uint8_t source = r.U8();
+        m.source = static_cast<HitSource>(source);
+        uint16_t room = r.U16();
+        ReadNetId(r, m.target, room);
+        m.level = static_cast<int32_t>(r.U32());
+        m.weapon = r.U32();
+        m.extra1 = r.U32();
+        m.extra2 = r.U32();
+        m.hitPart = r.U16();
+        r.U16();
+        for (float& p : m.hitPos)
+            p = ReadF32(r);
+        for (float& p : m.attackerPos)
+            p = ReadF32(r);
+        m.attackerYaw = ReadF32(r);
+        const float f[] = {m.hitPos[0], m.hitPos[1], m.hitPos[2], m.attackerPos[0], m.attackerPos[1], m.attackerPos[2], m.attackerYaw};
+        return r.Ok() && m.seq != 0 && source <= 3 && room != enemy::kNoRoom && m.target.Valid() && enemy::Finite(f, 7);
+    }
+
+    // ---- PlayerHit (0x1D2) ------------------------------------------------------------------------
+
+    // An enemy's attack on the other player's character, caught on the room owner at the puppet's
+    // vtable +0x88 (uPlayerBase::damage 0x512570, `u32 __thiscall(player, uUnit* attacker,
+    // vec4* hitPos, u32 group, u32 index, uUnit* attacker2)`) and dropped there. The target's PC
+    // calls +0x88 on its own unit with its puppet of the enemy as attacker.
+    //
+    // Wire layout (56 bytes):
+    //   0x00 u32  seq           sender's sequence (+1 per PlayerHit/Grab, from 1)
+    //   0x04 u8   target        character hit (1 Rebecca, 2 Billy)
+    //   0x05 u8   enemyType     chara type of the attacker
+    //   0x06 u16  room
+    //   0x08 u16  slot, u8 childType, u8 childIndex   attacker's net id
+    //   0x0C f32  hitPos[4]     the vec4 passed to 0x512570
+    //   0x1C u32  group         0x512570 arg 3
+    //   0x20 u32  index         0x512570 arg 4
+    //   0x24 f32  enemyPos[3]   attacker's pos on the owner
+    //   0x30 f32  enemyYaw
+    //   0x34 u32  reserved
+    struct PlayerHit
+    {
+        uint32_t seq = 0;
+        uint8_t target = 0;
+        uint8_t enemyType = 0;
+        EnemyNetId enemy;
+        float hitPos[4] = {};
+        uint32_t group = 0;
+        uint32_t index = 0;
+        float enemyPos[3] = {};
+        float enemyYaw = 0;
+    };
+    inline size_t EncodedSize(const PlayerHit&) { return 56; }
+    inline void Write(Writer& w, const PlayerHit& m)
+    {
+        w.U32(m.seq);
+        w.U8(m.target);
+        w.U8(m.enemyType);
+        w.U16(m.enemy.room);
+        WriteNetId(w, m.enemy);
+        for (float p : m.hitPos)
+            WriteF32(w, p);
+        w.U32(m.group);
+        w.U32(m.index);
+        for (float p : m.enemyPos)
+            WriteF32(w, p);
+        WriteF32(w, m.enemyYaw);
+        w.U32(0);
+    }
+    inline bool Read(Reader& r, PlayerHit& m)
+    {
+        m.seq = r.U32();
+        m.target = r.U8();
+        m.enemyType = r.U8();
+        uint16_t room = r.U16();
+        ReadNetId(r, m.enemy, room);
+        for (float& p : m.hitPos)
+            p = ReadF32(r);
+        m.group = r.U32();
+        m.index = r.U32();
+        for (float& p : m.enemyPos)
+            p = ReadF32(r);
+        m.enemyYaw = ReadF32(r);
+        r.U32();
+        const float f[] = {m.hitPos[0], m.hitPos[1], m.hitPos[2], m.hitPos[3], m.enemyPos[0], m.enemyPos[1], m.enemyPos[2], m.enemyYaw};
+        return r.Ok() && m.seq != 0 && (m.target == enemy::kRebecca || m.target == enemy::kBilly) && enemy::Finite(f, 8);
+    }
+
+    // ---- Grab (0x1D3) -----------------------------------------------------------------------------
+
+    // The owner's enemy wrote grabPhase (0x517340, `__thiscall(player, u32)`) on the puppet, or
+    // took life from it with setLife during a grab: the target's PC does the same to its own unit
+    // (Co-op "Enemy → player", option (a): one owner per enemy). Same sequence as PlayerHit.
+    //
+    // Wire layout (20 bytes):
+    //   0x00 u32 seq
+    //   0x04 u8  target         character
+    //   0x05 u8  enemyType
+    //   0x06 u16 room
+    //   0x08 u16 slot, u8 childType, u8 childIndex
+    //   0x0C u32 phase          the 0x517340 argument
+    //   0x10 i16 damage         life to take (0 for a phase change only)
+    //   0x12 u16 reserved
+    struct GrabEvent
+    {
+        uint32_t seq = 0;
+        uint8_t target = 0;
+        uint8_t enemyType = 0;
+        EnemyNetId enemy;
+        uint32_t phase = 0;
+        int16_t damage = 0;
+    };
+    inline size_t EncodedSize(const GrabEvent&) { return 20; }
+    inline void Write(Writer& w, const GrabEvent& m)
+    {
+        w.U32(m.seq);
+        w.U8(m.target);
+        w.U8(m.enemyType);
+        w.U16(m.enemy.room);
+        WriteNetId(w, m.enemy);
+        w.U32(m.phase);
+        w.U16(static_cast<uint16_t>(m.damage));
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, GrabEvent& m)
+    {
+        m.seq = r.U32();
+        m.target = r.U8();
+        m.enemyType = r.U8();
+        uint16_t room = r.U16();
+        ReadNetId(r, m.enemy, room);
+        m.phase = r.U32();
+        m.damage = static_cast<int16_t>(r.U16());
+        r.U16();
+        return r.Ok() && m.seq != 0 && (m.target == enemy::kRebecca || m.target == enemy::kBilly);
+    }
+
+    // ---- PlayerDied (0x1D4), GameOver (0x1D5) -----------------------------------------------------
+
+    enum class DeathCause : uint8_t
+    {
+        Unknown = 0,
+        Enemy = 1,
+        Poison = 2,
+        Other = 3,
+    };
+
+    // The sender's own character died (only the controlling PC may kill its character).
+    // Wire layout (12 bytes): 0x00 u8 character, 0x01 u8 cause (DeathCause), 0x02 u16 room,
+    // 0x04 u16 slot + u8 childType + u8 childIndex of the killer (slot 0xFFFF: none),
+    // 0x08 u32 frame.
+    struct PlayerDied
+    {
+        uint8_t character = 0;
+        DeathCause cause = DeathCause::Unknown;
+        EnemyNetId killer; // room = the room the character died in
+        uint32_t frame = 0;
+    };
+    inline size_t EncodedSize(const PlayerDied&) { return 12; }
+    inline void Write(Writer& w, const PlayerDied& m)
+    {
+        w.U8(m.character);
+        w.U8(static_cast<uint8_t>(m.cause));
+        w.U16(m.killer.room);
+        WriteNetId(w, m.killer);
+        w.U32(m.frame);
+    }
+    inline bool Read(Reader& r, PlayerDied& m)
+    {
+        m.character = r.U8();
+        uint8_t cause = r.U8();
+        m.cause = static_cast<DeathCause>(cause);
+        uint16_t room = r.U16();
+        ReadNetId(r, m.killer, room);
+        m.frame = r.U32();
+        return r.Ok() && cause <= 3 && (m.character == enemy::kRebecca || m.character == enemy::kBilly);
+    }
+
+    enum class GameOverReason : uint8_t
+    {
+        PlayerDied = 1, // a character died: both PCs show the game over
+        Retry = 2,      // the sender chose retry / continue on the game over screen
+        Quit = 3,       // the sender quit to the title
+    };
+
+    // Wire layout (8 bytes): 0x00 u8 reason, 0x01 u8 character (who died, 0 none), 0x02 u16
+    // reserved, 0x04 u32 frame.
+    struct GameOver
+    {
+        GameOverReason reason = GameOverReason::PlayerDied;
+        uint8_t character = 0;
+        uint32_t frame = 0;
+    };
+    inline size_t EncodedSize(const GameOver&) { return 8; }
+    inline void Write(Writer& w, const GameOver& m)
+    {
+        w.U8(static_cast<uint8_t>(m.reason));
+        w.U8(m.character);
+        w.U16(0);
+        w.U32(m.frame);
+    }
+    inline bool Read(Reader& r, GameOver& m)
+    {
+        uint8_t reason = r.U8();
+        m.reason = static_cast<GameOverReason>(reason);
+        m.character = r.U8();
+        r.U16();
+        m.frame = r.U32();
+        return r.Ok() && reason >= 1 && reason <= 3 && m.character <= enemy::kBilly;
+    }
+
+    // ---- Encode / decode --------------------------------------------------------------------------
+
+    template <class T>
+    std::vector<uint8_t> Encode(const T& m)
+    {
+        std::vector<uint8_t> out(EncodedSize(m));
+        Writer w(out.data(), out.size());
+        Write(w, m);
+        out.resize(w.Size());
+        return out;
+    }
+    template <class T>
+    bool Decode(const uint8_t* data, size_t size, T& m)
+    {
+        Reader r(data, size);
+        return Read(r, m) && r.Ok() && r.Remaining() == 0;
+    }
+    template <class T>
+    bool Decode(const std::vector<uint8_t>& data, T& m)
+    {
+        return Decode(data.data(), data.size(), m);
+    }
+    template <class T>
+    void Post(sync::Outbox& out, CombatMessage type, const T& m)
+    {
+        out.push_back(sync::OutMessage{static_cast<uint16_t>(type), Encode(m)});
+    }
+
+    // ---- Shot counter -----------------------------------------------------------------------------
+
+    // Receiver side of ShotFired: how many new events a message stands for. The channel is
+    // reliable and ordered, so this is normally 1; after a reconnect (counters restart) the first
+    // message counts once. Repeats count 0.
+    class ShotCounter
+    {
+    public:
+        int Accept(uint8_t character, uint16_t counter)
+        {
+            int c = character == enemy::kBilly ? 1 : 0;
+            if (!m_have[c])
+            {
+                m_have[c] = true;
+                m_last[c] = counter;
+                return 1;
+            }
+            uint16_t delta = static_cast<uint16_t>(counter - m_last[c]);
+            if (delta == 0 || delta >= 0x8000)
+                return 0;
+            m_last[c] = counter;
+            return delta > kMaxReplay ? kMaxReplay : delta;
+        }
+        void Reset() { m_have[0] = m_have[1] = false; }
+
+        static constexpr int kMaxReplay = 4; // never replay a burst of more than this at once
+
+    private:
+        bool m_have[2] = {};
+        uint16_t m_last[2] = {};
+    };
+}
