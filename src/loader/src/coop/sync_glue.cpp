@@ -250,6 +250,7 @@ namespace
     int32_t s_slotBackupIndex = -1;
     bool s_slotBorrowed;
     // Statistics.
+    uint32_t s_roomDiffLogs;
     uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
     uint32_t s_lastLogMs;
     char s_status[64] = "";
@@ -643,6 +644,26 @@ namespace
             biorand::Log("coop: sync: room %s (%zu nodes, reason %u) is loaded here: %d picked-up item(s) removed, rest skipped",
                          code, r.nodes.size(), static_cast<unsigned>(r.reason), removed);
             return;
+        }
+        if (r.reason == sync::RoomNodesReason::Resync && s_roomDiffLogs < 4)
+        {
+            // Which node bytes differed (diagnostics for the hash mismatches right after a join).
+            s_roomDiffLogs++;
+            char list[200];
+            size_t n = 0;
+            list[0] = '\0';
+            for (const auto& e : r.nodes)
+            {
+                const uint8_t* local = view->NodePtr(e.slot);
+                for (size_t o = 0; o < sync::kNodeSize && n + 24 < sizeof(list); o++)
+                    if (o >= 4 && local[o] != e.node.bytes[o])
+                    {
+                        n += std::snprintf(list + n, sizeof(list) - n, " %u+%02zX:%02X>%02X", e.slot, o, local[o], e.node.bytes[o]);
+                        break;
+                    }
+            }
+            biorand::Log("coop: sync: room %s resync: %zu nodes here, %zu from the peer; first differing byte per node:%s",
+                         code, view->Slots(r.room).size(), r.nodes.size(), list);
         }
         view->ApplyRoom(r, GameFreeList());
         s_roomsApplied++;
