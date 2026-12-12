@@ -41,7 +41,8 @@ namespace biorand::coop::story
         PullRequest = 0x205,    // host -> guest: warp into the event's room (sDoorLoad::request)
         EventRelease = 0x206,   // host -> guest: start / end / skip / cancel, applied together
         SplitDirective = 0x207, // host -> guest: a story split's co-op action and the new roles
-        // 0x208..0x23F reserved.
+        ChoiceResult = 0x208,   // host -> guest: the answer to a script choice (mes with a choice)
+        // 0x209..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;
@@ -535,6 +536,39 @@ namespace biorand::coop::story
         m.endsAt = static_cast<SplitId>(endsAt);
         return r.Ok() && m.seq != 0 && ValidSplit(split) && ValidOp(op) && ValidRoomOrNone(m.room) && ValidAction(action) &&
                ValidRole(rebecca) && ValidRole(billy) && (phase == 1 || phase == 2) && ValidSplit(endsAt);
+    }
+
+    // ---- ChoiceResult (0x208) ----------------------------------------------------------------------
+
+    // The host's answer to a script choice (a `mes` whose answer the script switches on: tr00 T3 "Who
+    // will stay behind?"). The guest's copy of the script waits at the same op and takes this answer.
+    //
+    // Wire layout (8 bytes):
+    //   0x00 u16  room
+    //   0x02 u8   trigger
+    //   0x03 u8   reserved (0)
+    //   0x04 i32  answer        the op's result (thread +0x30): the chosen row, 1-based; 0 cancelled
+    struct ChoiceResult
+    {
+        uint16_t room = kNoRoom;
+        uint8_t trigger = kNoTrigger;
+        int32_t answer = 0;
+    };
+    inline size_t EncodedSize(const ChoiceResult&) { return 8; }
+    inline void Write(Writer& w, const ChoiceResult& m)
+    {
+        w.U16(m.room);
+        w.U8(m.trigger);
+        w.U8(0);
+        w.U32(static_cast<uint32_t>(m.answer));
+    }
+    inline bool Read(Reader& r, ChoiceResult& m)
+    {
+        m.room = r.U16();
+        m.trigger = r.U8();
+        r.U8();
+        m.answer = static_cast<int32_t>(r.U32());
+        return r.Ok() && ValidRoom(m.room) && m.trigger != kNoTrigger && m.answer >= 0 && m.answer < 16;
     }
 
     // ---- Encode / decode --------------------------------------------------------------------------

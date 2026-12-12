@@ -1305,8 +1305,75 @@ namespace
     }
 }
 
+namespace
+{
+    void TestChoices()
+    {
+        ChoiceResult m{0, 3, 2};
+        auto bytes = Encode(m);
+        CHECK(bytes.size() == 8);
+        ChoiceResult d;
+        CHECK(Decode(bytes, d) && d.room == 0 && d.trigger == 3 && d.answer == 2);
+        ChoiceResult bad{0, kNoTrigger, 1};
+        CHECK(!Decode(Encode(bad), d));
+        ChoiceResult badAnswer{0, 3, -1};
+        CHECK(!Decode(Encode(badAnswer), d));
+
+        ChoiceAuthority host(Player::Host), guest(Player::Guest);
+        CHECK(host.Decides() && guest.Decides()); // not connected: each PC decides
+        host.SetConnected(true);
+        guest.SetConnected(true);
+        CHECK(host.Decides() && !guest.Decides());
+        Outbox out;
+        host.OnLocalAnswer(0, 3, 2, out);
+        CHECK(out.size() == 1 && out[0].type == static_cast<uint16_t>(StoryMessage::ChoiceResult));
+        guest.OnLocalAnswer(0, 3, 1, out); // the guest never sends
+        CHECK(out.size() == 1);
+        int32_t a = -1;
+        CHECK(!guest.TakeAnswer(0, 3, 100, a));
+        CHECK(Decode(out[0].payload, d));
+        guest.OnRemote(d, 100);
+        CHECK(!guest.TakeAnswer(0, 4, 200, a));
+        CHECK(guest.TakeAnswer(0, 3, 200, a) && a == 2);
+        CHECK(!guest.TakeAnswer(0, 3, 300, a)); // taken once
+        // Two answers in order (a cancelled choice asks again).
+        guest.OnRemote(ChoiceResult{0, 3, 0}, 400);
+        guest.OnRemote(ChoiceResult{0, 3, 1}, 410);
+        CHECK(guest.TakeAnswer(0, 3, 500, a) && a == 0);
+        CHECK(guest.TakeAnswer(0, 3, 500, a) && a == 1);
+        // Old answers expire; the queue is bounded.
+        guest.OnRemote(ChoiceResult{0, 3, 1}, 1000);
+        CHECK(!guest.TakeAnswer(0, 3, 1000 + ChoiceAuthority::kAnswerTtlMs + 1, a));
+        for (int i = 0; i < 40; i++)
+            guest.OnRemote(ChoiceResult{0, 3, 1}, 2000);
+        CHECK(guest.Pending() == ChoiceAuthority::kMaxAnswers);
+        // The host ignores answers; a disconnect drops them.
+        host.OnRemote(ChoiceResult{0, 3, 1}, 2000);
+        CHECK(host.Pending() == 0);
+        guest.SetConnected(false);
+        CHECK(guest.Pending() == 0 && guest.Decides());
+
+        // Through StorySync.
+        StoryConfig hc, gc;
+        hc.self = Player::Host;
+        gc.self = Player::Guest;
+        gc.localCharacter = kBilly;
+        StorySync hs(hc), gs(gc);
+        StoryApply apply;
+        Outbox o2;
+        hs.SetConnected(true, o2, apply);
+        gs.SetConnected(true, o2, apply);
+        Outbox o3;
+        hs.Choices().OnLocalAnswer(10, 4, 2, o3);
+        CHECK(o3.size() == 1);
+        gs.OnMessage(o3[0].type, o3[0].payload.data(), o3[0].payload.size(), 50, o2, apply);
+        CHECK(gs.Choices().TakeAnswer(10, 4, 60, a) && a == 2);
+    }
+}
+
 int main()
 {
+    TestChoices();
     TestTriggersPassive();
     TestTriggersNoActionReplay();
     TestFormats();

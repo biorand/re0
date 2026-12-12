@@ -1539,12 +1539,83 @@ namespace biorand::coop::story
         uint32_t rejected = 0;
     };
 
+    // Script choices (a `mes` with a choice): one PC decides. The host's player answers; the guest's
+    // copy of the script waits at the op until the host's answer arrives and takes it, so both PCs
+    // branch the same way (tr00 T3: Flag 109, who stays behind). Disconnected, each PC decides.
+    class ChoiceAuthority
+    {
+    public:
+        explicit ChoiceAuthority(Player self = Player::Host) : m_self(self) {}
+
+        void SetConnected(bool c)
+        {
+            m_connected = c;
+            if (!c)
+                m_answers.clear();
+        }
+        bool Connected() const { return m_connected; }
+        // This PC shows the choice and its player answers.
+        bool Decides() const { return m_self == Player::Host || !m_connected; }
+
+        // The deciding PC's player answered: the other PC takes the same answer.
+        void OnLocalAnswer(uint16_t room, uint8_t trigger, int32_t answer, Outbox& out) const
+        {
+            if (m_connected && m_self == Player::Host)
+                Post(out, StoryMessage::ChoiceResult, ChoiceResult{room, trigger, answer});
+        }
+
+        void OnRemote(const ChoiceResult& m, uint32_t nowMs)
+        {
+            if (m_self == Player::Host || !m_connected)
+                return;
+            Expire(nowMs);
+            if (m_answers.size() >= kMaxAnswers)
+                m_answers.erase(m_answers.begin());
+            m_answers.push_back({m, nowMs});
+        }
+
+        // The guest's script is at the choice of (room, trigger): the host's answer, if it came
+        // (oldest first; each answer is taken once).
+        bool TakeAnswer(uint16_t room, uint8_t trigger, uint32_t nowMs, int32_t& answer)
+        {
+            Expire(nowMs);
+            for (size_t i = 0; i < m_answers.size(); i++)
+                if (m_answers[i].m.room == room && m_answers[i].m.trigger == trigger)
+                {
+                    answer = m_answers[i].m.answer;
+                    m_answers.erase(m_answers.begin() + static_cast<std::ptrdiff_t>(i));
+                    return true;
+                }
+            return false;
+        }
+
+        size_t Pending() const { return m_answers.size(); }
+
+        static constexpr uint32_t kAnswerTtlMs = 120000;
+        static constexpr size_t kMaxAnswers = 16;
+
+    private:
+        struct Answer
+        {
+            ChoiceResult m;
+            uint32_t ms;
+        };
+        void Expire(uint32_t nowMs)
+        {
+            std::erase_if(m_answers, [nowMs](const Answer& a) { return nowMs - a.ms > kAnswerTtlMs; });
+        }
+
+        Player m_self;
+        bool m_connected = false;
+        std::vector<Answer> m_answers;
+    };
+
     class StorySync
     {
     public:
         explicit StorySync(StoryConfig config)
             : m_cfg(config), m_triggers(MakeTriggerConfig(config)), m_barrier(MakeBarrierConfig(config)),
-              m_splits(config.self, config.localCharacter), m_gameOver(config.self, config.localCharacter)
+              m_splits(config.self, config.localCharacter), m_gameOver(config.self, config.localCharacter), m_choices(config.self)
         {
         }
         StorySync(const StorySync&) = delete;
@@ -1554,6 +1625,7 @@ namespace biorand::coop::story
         EventBarrier& Barrier() { return m_barrier; }
         SplitPolicy& Splits() { return m_splits; }
         GameOverPolicy& GameOver() { return m_gameOver; }
+        ChoiceAuthority& Choices() { return m_choices; }
         Player Self() const { return m_cfg.self; }
 
         // On connect (host: sends the split state) and on disconnect (frees every hold).
@@ -1564,6 +1636,7 @@ namespace biorand::coop::story
             m_barrier.SetConnected(connected, apply);
             m_splits.SetConnected(connected);
             m_gameOver.SetConnected(connected);
+            m_choices.SetConnected(connected);
             if (!connected && was)
                 m_splits.OnDisconnect();
             if (connected && !was && m_cfg.self == Player::Host)
@@ -1615,6 +1688,17 @@ namespace biorand::coop::story
                     return;
                 }
                 break; // event pulls: the barrier checks the serial
+            }
+            case StoryMessage::ChoiceResult:
+            {
+                ChoiceResult m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                m_choices.OnRemote(m, nowMs);
+                return;
             }
             case StoryMessage::SplitDirective:
             {
@@ -1668,6 +1752,7 @@ namespace biorand::coop::story
         EventBarrier m_barrier;
         SplitPolicy m_splits;
         GameOverPolicy m_gameOver;
+        ChoiceAuthority m_choices;
         StoryStats m_stats;
     };
 }
