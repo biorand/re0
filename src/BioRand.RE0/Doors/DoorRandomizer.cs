@@ -54,12 +54,17 @@ public sealed record DoorChange(
 /// <summary>
 /// Where a seed starts: the loader warps a new game to this room and entry.
 /// </summary>
-/// <param name="Solo">
-/// Rebecca alone (biorand/re0#164): the loader does not bring Billy into the party at the start, only when she reaches
-/// <paramref name="PartnerJoin"/>, the entrance of the end piece (room and entry).
+/// <param name="PartnerJoin">
+/// Solo (biorand/re0#164): Rebecca alone; the loader does not bring Billy into the party at the start, only when she
+/// reaches this room and entry, the entrance of the end piece. Null in Coop.
 /// </param>
-public sealed record DoorStart(string Room, int Entry, bool Solo = false, (string Room, int Entry)? PartnerJoin = null)
+public sealed record DoorStart(string Room, int Entry, (string Room, int Entry)? PartnerJoin = null)
 {
+    /// <summary>
+    /// Solo: Rebecca alone until <see cref="PartnerJoin"/>.
+    /// </summary>
+    public bool Solo => PartnerJoin is not null;
+
     public override string ToString() => $"{Room}:{Entry}";
 }
 
@@ -509,7 +514,7 @@ public sealed class DoorRandomizer
 
             return new DoorRandomizerResult(
                 result,
-                new DoorStart(segment.StartRoom!, 0, partnerJoin is not null, partnerJoin),
+                new DoorStart(segment.StartRoom!, 0, partnerJoin),
                 [.. changes.OrderBy(x => x.Room, StringComparer.Ordinal).ThenBy(x => x.DoorId)],
                 [.. usedRooms.Order(StringComparer.Ordinal)],
                 [.. _connections.Select(x => (x.Item1.Slot.Key, x.Item2.Slot.Key))]);

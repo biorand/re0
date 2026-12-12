@@ -9,8 +9,9 @@ public enum DoorMode
     Coop,
 
     /// <summary>
-    /// Rebecca alone: the loader does not bring Billy into the party, and the seed only uses rooms without a
-    /// <c>character(billy)</c> requirement.
+    /// Rebecca alone until the end piece: the loader does not bring Billy into the party at the start, only when she
+    /// enters the end piece (its rooms need both). Every other room of the seed has no <c>character(billy)</c>
+    /// requirement.
     /// </summary>
     Solo,
 }

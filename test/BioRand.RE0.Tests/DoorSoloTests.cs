@@ -60,6 +60,18 @@ public sealed class DoorSoloTests
             var file = Encoding.ASCII.GetString(Re0Randomizer.CreateStartFile(doors.Start));
             Assert.Contains($"start={doors.Start.Room}:0\npartner=0\npartner_join={room}:{entry}\n", file);
             Assert.Contains("Mode: Solo", generation.SpoilerLog);
+
+            // Completable with Rebecca alone until Billy joins (the checker models his absence).
+            var (completed, log) = PlaythroughChecker.Run(generation.Map, generation.Keys.Placements);
+            Assert.True(completed, $"seed {seed}: {log}");
+
+            if (seed == 0)
+            {
+                Assert.Contains("Mode: Solo", IntelOrca.Biohazard.BioRand.RE0.Mod.SpoilerLogHtml.Create(RealMap, seed, generation, "test"));
+                var json = System.Text.Json.Nodes.JsonNode.Parse(IntelOrca.Biohazard.BioRand.RE0.Mod.SpoilerJson.CreateBytes(RealMap, seed, generation, "test", []))!;
+                Assert.Equal(room, (string)json["partnerJoin"]!["room"]!);
+                Assert.Equal(entry, (int)json["partnerJoin"]!["entry"]!);
+            }
         }
     }
 
@@ -70,5 +82,7 @@ public sealed class DoorSoloTests
         Assert.False(generation.DoorResult!.Start.Solo);
         Assert.DoesNotContain("partner", Encoding.ASCII.GetString(Re0Randomizer.CreateStartFile(generation.DoorResult.Start)));
         Assert.DoesNotContain("Mode: Solo", generation.SpoilerLog);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(IntelOrca.Biohazard.BioRand.RE0.Mod.SpoilerJson.CreateBytes(RealMap, 3, generation, "test", []))!;
+        Assert.Null(json["partnerJoin"]);
     }
 }

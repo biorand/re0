@@ -84,7 +84,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = DoorRandomizerOptions.ModeKey,
             Label = "Mode",
-            Description = "Co-op: Rebecca and Billy start together. Solo: Rebecca plays alone, Billy never joins, and the map only uses rooms she can clear without him. Only with Randomize doors on.",
+            Description = "Coop: Rebecca and Billy start together. Solo: Rebecca plays alone and the map only uses rooms she can clear without Billy; he joins for the finale, when she enters the last rooms. Only with Randomize doors on.",
             Type = "dropdown",
             Options = DoorRandomizerOptions.ModeOptions,
             Default = nameof(DoorMode.Coop)
