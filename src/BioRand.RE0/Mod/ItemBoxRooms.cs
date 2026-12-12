@@ -16,11 +16,14 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// </summary>
 public sealed record ItemBoxPlacement(string Room, Vector3 Position, bool Turned)
 {
-    /// <summary>Half the box's length (model X) at <see cref="ItemBoxModel.DefaultScale"/>: 140 / 2 / 2.</summary>
-    public const float HalfLength = 35;
+    /// <summary>Half the box's length (model X) at <see cref="ItemBoxModel.DefaultScale"/>: 35.</summary>
+    public const float HalfLength = ItemBoxModel.FullLength / 2 * ItemBoxModel.DefaultScale;
 
-    /// <summary>Half the box's depth (model Z, -50..41 at full size), rounded up: 25.</summary>
-    public const float HalfDepth = 25;
+    /// <summary>
+    /// How far the box reaches along model Z at <see cref="ItemBoxModel.DefaultScale"/>, on its longer side
+    /// (-50..41 at full size): 25.
+    /// </summary>
+    public const float HalfDepth = ItemBoxModel.FullDepthExtent * ItemBoxModel.DefaultScale;
 
     public float Yaw => Turned ? MathF.PI / 2 : 0;
 

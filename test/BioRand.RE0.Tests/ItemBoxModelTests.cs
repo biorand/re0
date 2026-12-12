@@ -40,7 +40,7 @@ public sealed class ItemBoxModelTests
 
     private static byte[] MakeMotionList(ushort version, params uint[] offsets)
     {
-        var data = new byte[0x10 + offsets.Length * 4 + 0x40];
+        var data = new byte[0x10 + offsets.Length * 4 + 0x100];
         "LMT\0"u8.CopyTo(data);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4), version);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6), (ushort)offsets.Length);
@@ -61,6 +61,13 @@ public sealed class ItemBoxModelTests
         Assert.Equal(0x10u, BinaryPrimitives.ReadUInt32LittleEndian(result.AsSpan(12)));
         Assert.Equal(lmt.AsSpan(0, 8).ToArray(), result.AsSpan(0, 8).ToArray());
         Assert.Equal(lmt.AsSpan(0x10).ToArray(), result.AsSpan(0x10).ToArray());
+    }
+
+    [Fact]
+    public void BuildMotion_RejectsMotionsOutOfRange()
+    {
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMotion(MakeMotionList(0x43, 0x10, 0x1000)));
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMotion(MakeMotionList(0x43, 0x4, 0x50)));
     }
 
     [Fact]
@@ -114,6 +121,95 @@ public sealed class ItemBoxModelTests
     {
         var names = MakeMaterialFile([@"a_00_BM"], [1], new byte[12]);
         Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(new byte[0x40], names, "b"));
+    }
+
+    [Fact]
+    public void BuildMaterial_RejectsTablesOutOfRange()
+    {
+        var template = MakeMaterialFile([@"a_00_BM"], [1], new byte[12]);
+        var names = MakeMaterialFile([@"b_00_BM"], [2], new byte[12]);
+        BinaryPrimitives.WriteInt32LittleEndian(names.AsSpan(8), 1000); // more materials than the file has
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, "b"));
+
+        names = MakeMaterialFile([@"b_00_BM"], [2], new byte[12]);
+        BinaryPrimitives.WriteInt32LittleEndian(template.AsSpan(0x0C), 1000); // more textures than the file has
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, "b"));
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.GetTexturePaths(template));
+    }
+
+    [Fact]
+    public void Footprint_FollowsTheModelsSizeAndScale()
+    {
+        Assert.Equal(35f, ItemBoxPlacement.HalfLength);
+        Assert.Equal(25f, ItemBoxPlacement.HalfDepth);
+        Assert.Equal(ItemBoxModel.FullLength / 2 * ItemBoxModel.DefaultScale, ItemBoxPlacement.HalfLength);
+    }
+
+    private static readonly string[] BoxTextures = ["_00_NM", "_00_BM", "_00_MM"];
+
+    /// <summary>A stand-in for RE1HD's room archive: the box's model, materials, textures and motions.</summary>
+    private static ArcFile MakeRoomArc(bool withMotion = true)
+    {
+        var builder = new ArcFile.Builder();
+        builder.Add(ItemBoxModel.Re1hdModel, ItemBoxModel.ModelType, Enumerable.Range(0, 0x40).Select(x => (byte)x).ToArray());
+        builder.Add(ItemBoxModel.Re1hdModel, ItemBoxModel.MaterialType,
+            MakeMaterialFile([ItemBoxModel.Re1hdModel + "_00_BM"], [0x8C968010, 0x32F0EE00], new byte[12]));
+        foreach (var suffix in BoxTextures)
+            builder.Add(ItemBoxModel.Re1hdModel + suffix, ItemBoxModel.TextureType, Encoding.ASCII.GetBytes(suffix));
+        if (withMotion)
+            builder.Add(ItemBoxModel.Re1hdMotion, ItemBoxModel.MotionType, MakeMotionList(0x43, 0x10, 0x50));
+        return builder.ToArcFile();
+    }
+
+    /// <summary>A stand-in for RE0's crate archive: its material file.</summary>
+    private static ArcFile MakeTemplateArc(params string[] textures)
+    {
+        var builder = new ArcFile.Builder();
+        builder.Add(ItemBoxModel.Re0TemplateModel, ItemBoxModel.MaterialType,
+            MakeMaterialFile(textures, [0xD8218DEB], Enumerable.Range(0, 0x34).Select(x => (byte)x).ToArray()));
+        return builder.ToArcFile();
+    }
+
+    [Fact]
+    public void BuildArc_FromStandIns_HasTheBoxsFilesUnderTheObstaclesNames()
+    {
+        var room = MakeRoomArc();
+        var template = MakeTemplateArc(
+            ItemBoxModel.Re0TemplateModel + "_00_NM", ItemBoxModel.Re0TemplateModel + "_00_BM", @"model\textures\BH_boing_fs_BM",
+            ItemBoxModel.Re0TemplateModel + "_00_MM");
+
+        var arc = new ArcFile(ItemBoxModel.BuildArc(template, room, scale: 1));
+
+        Assert.Equal(
+            room.GetFileData(room.IndexOf(ItemBoxModel.Re1hdModel, ItemBoxModel.ModelType)).ToArray(),
+            arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.ModelType)).ToArray());
+        var material = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.MaterialType)).ToArray();
+        Assert.Equal([0x8C968010u, 0x32F0EE00u], ItemBoxModel.GetMaterialNameHashes(material));
+        foreach (var suffix in BoxTextures)
+        {
+            var index = arc.IndexOf(ItemBoxModel.Re1hdModel + suffix, ItemBoxModel.TextureType);
+            Assert.True(index >= 0, suffix);
+            Assert.Equal(Encoding.ASCII.GetBytes(suffix), arc.GetFileData(index).ToArray());
+        }
+        // RE0's shared texture stays RE0's: not in the archive.
+        Assert.Equal(-1, arc.IndexOf(@"model\textures\BH_boing_fs_BM", ItemBoxModel.TextureType));
+        var motion = arc.GetFileData(arc.IndexOf(ItemBoxModel.MotionPath, ItemBoxModel.MotionType)).ToArray();
+        Assert.Equal(ItemBoxModel.BuildMotion(MakeMotionList(0x43, 0x10, 0x50)), motion);
+    }
+
+    [Fact]
+    public void BuildArc_WithoutTheCratesTextures_Fails()
+    {
+        // No <model>_00_ texture in the crate's material: nothing would be the box's.
+        var template = MakeTemplateArc(@"model\textures\BH_boing_fs_BM");
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildArc(template, MakeRoomArc(), scale: 1));
+    }
+
+    [Fact]
+    public void BuildArc_FromAnIncompleteRoomArchive_Fails()
+    {
+        var template = MakeTemplateArc(ItemBoxModel.Re0TemplateModel + "_00_BM");
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildArc(template, MakeRoomArc(withMotion: false), scale: 1));
     }
 
     [Re1hdFact]

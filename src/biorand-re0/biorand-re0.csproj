@@ -11,6 +11,9 @@
     <PackageReference Include="Spectre.Console.Cli" Version="0.53.1" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="BioRand.RE0.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\BioRand.RE0\BioRand.RE0.csproj" />
   </ItemGroup>
 </Project>

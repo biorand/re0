@@ -202,6 +202,59 @@ public sealed class DoorGameDataTests
     }
 
     [GameDataFact]
+    public void ModBuilder_DoorsAndItemBoxes_PatchTheSameScriptsTogether()
+    {
+        var generation = Re0Generator.Generate(RealMap, DoorConfig(1.0), 7);
+        var doorsOnly = DoorScriptPatcher.BuildSceneArcs(GameData.RequiredDirectory, generation.Doors, Table);
+        var mod = new ModBuilder(GameData.RequiredDirectory);
+        mod.DoorChanges.AddRange(generation.Doors);
+        mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
+        var arcs = mod.BuildSceneArcs();
+
+        // The seed changes doors in some of the box rooms: those scripts get both changes.
+        var boxArcs = ItemBoxRooms.Placements.SelectMany(p => ItemBoxRooms.GetSceneArcs(p, Table).Select(name => (p.Room, name))).ToArray();
+        Assert.Contains(boxArcs, x => doorsOnly.ContainsKey(x.name));
+        Assert.Equal(doorsOnly.Keys.Union(boxArcs.Select(x => x.name)).Order(StringComparer.Ordinal), arcs.Keys);
+
+        // Arcs without a box are the door patcher's.
+        foreach (var (name, data) in doorsOnly.Where(x => !boxArcs.Any(b => b.name == x.Key)))
+            Assert.Equal(data, arcs[name]);
+
+        foreach (var (room, name) in boxArcs)
+        {
+            // The box is added to the script the doors were patched in (or the vanilla one): its code
+            // and triggers are kept, and the box's trigger follows them.
+            var before = EventScriptSceneArc.ReadScript(doorsOnly.TryGetValue(name, out var d) ? new ArcFile(d) : ReadArc(name), room);
+            var after = EventScriptSceneArc.ReadScript(new ArcFile(arcs[name]), room);
+            // (Branch and trigger offsets move with the longer trigger table: compare what they point at.)
+            var (beforeCode, beforeTriggers) = Shape(before);
+            var (afterCode, afterTriggers) = Shape(after);
+            Assert.Equal(beforeCode, afterCode.Take(beforeCode.Length));
+            Assert.Equal(beforeTriggers, afterTriggers.Take(beforeTriggers.Length));
+            Assert.Equal(before.Triggers.Count + 1, after.Triggers.Count);
+            Assert.Equal(ItemBoxRooms.ExamineZoneCondition, after.Triggers[^1].ConditionType);
+            Assert.Contains(after.Instructions.Skip(before.Instructions.Count), x => x.Opcode == EventScriptOpcode.save_point);
+        }
+    }
+
+    /// <summary>
+    /// A script's instructions (bytes, or opcode and target index for branches) and triggers (condition,
+    /// params and target index), independent of where the code is.
+    /// </summary>
+    private static (string[] Code, string[] Triggers) Shape(EventScriptFile script)
+    {
+        var builder = script.ToBuilder();
+        var index = builder.Instructions.Select((x, i) => (x, i)).ToDictionary(x => x.x, x => x.i);
+        var code = builder.Instructions
+            .Select(x => x.HasBranchTarget ? $"{x.Opcode} -> {(x.BranchTarget is { } t ? index[t] : -1)}" : Convert.ToHexString(x.Data))
+            .ToArray();
+        var triggers = builder.Triggers
+            .Select(x => $"{x.ConditionType} {x.Param1} {x.Param2} -> {(x.Target is { } t ? index[t] : -1)}")
+            .ToArray();
+        return (code, triggers);
+    }
+
+    [GameDataFact]
     public void Randomize_WritesSceneArcsIntoTheMod()
     {
         var randomizer = new Re0Randomizer();
