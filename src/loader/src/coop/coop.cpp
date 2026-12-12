@@ -206,9 +206,10 @@ namespace
     int DesiredMode()
     {
         // M6: while this player spectates, the controlled unit is the other player's character (a
-        // new game has no Billy until tr0f T4): keep whatever the game picks.
+        // new game has no Billy until tr0f T4, so it already is; after a mid-game split such as the
+        // ch03 cable car both units exist, and ApplyCharacter swaps to it).
         if (biorand::coop::StorySpectating())
-            return -1;
+            return Opt().character == PlayerCharacter::Billy ? 1 : Opt().character == PlayerCharacter::Rebecca ? 2 : -1;
         switch (Opt().character)
         {
         case PlayerCharacter::Rebecca:
@@ -1059,6 +1060,43 @@ namespace
 
     bool s_swapLogged;
     uint32_t s_lastGameFlags = 0xFFFFFFFF;
+    uint8_t* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
+
+    // A spectator's own character (the partner unit after the swap) is out of play: hidden and kept
+    // below the floor, so neither the AI nor an enemy moves it. When the player plays again it is
+    // the controlled unit again (ApplyCharacter) and is put next to the character it watched.
+    void UpdateSpectatorOwnUnit(uint8_t* players, bool spectating)
+    {
+        auto ctrl = ReadAt<uint8_t*>(players, kPlayerControlled);
+        auto partner = ReadAt<uint8_t*>(players, kPlayerPartner);
+        int own = Opt().character == PlayerCharacter::Billy ? 2 : 1;
+        if (spectating)
+        {
+            if (partner == nullptr || CharacterOf(partner) != own || ctrl == nullptr)
+                return;
+            if (s_spectateParked != partner)
+            {
+                Park(partner, "this player spectates");
+                s_spectateParked = partner;
+            }
+            WriteAt<float>(partner, kUnitPos + 0, s_parkPos[0]);
+            WriteAt<float>(partner, kUnitPos + 4, s_parkPos[1]);
+            WriteAt<float>(partner, kUnitPos + 8, s_parkPos[2]);
+            return;
+        }
+        if (s_spectateParked == nullptr)
+            return;
+        if (ctrl == s_spectateParked && partner != nullptr && SceneOf(partner) != nullptr)
+        {
+            float yaw = YawOf(partner);
+            float pos[3] = {ReadAt<float>(partner, kUnitPos) + 120.0f * std::cos(yaw), ReadAt<float>(partner, kUnitPos + 4),
+                            ReadAt<float>(partner, kUnitPos + 8) - 120.0f * std::sin(yaw)};
+            Unpark(ctrl, SceneOf(partner), pos, yaw, "this player plays again");
+        }
+        else
+            s_parkedByUs = false;
+        s_spectateParked = nullptr;
+    }
 
     // Makes the configured character the controlled one, the way CharChange2 does within one scene.
     void ApplyCharacter(uint8_t* players)
@@ -1218,6 +1256,7 @@ namespace biorand::coop
             if (players == nullptr)
                 return;
             ApplyCharacter(players);
+            UpdateSpectatorOwnUnit(players, spectating);
             if (Opt().blockZap && ReadAt<uint8_t>(players, kPlayerTeamMode) != 0)
             {
                 Log("coop: team mode was follow; set to stay");
