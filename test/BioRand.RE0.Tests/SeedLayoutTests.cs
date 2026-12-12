@@ -14,8 +14,9 @@ public sealed class SeedLayoutTests
 {
     private static readonly Map RealMap = Map.LoadEmbedded();
 
+    /// <summary>A config with door randomization on; <paramref name="rooms"/> is a fraction, the option a percentage (biorand/re0#161).</summary>
     internal static RandomizerConfiguration DoorConfig(double rooms) =>
-        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}""");
+        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"{{DoorRandomizerOptions.RandomizeKey}}": true, "{{DoorRandomizerOptions.RoomsKey}}": {{(rooms * 100).ToString(System.Globalization.CultureInfo.InvariantCulture)}}}""");
 
     internal static string Spoiler(int seed, double rooms)
     {
