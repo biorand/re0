@@ -1,0 +1,1603 @@
+#pragma once
+
+// Co-op story sync (issue #139, milestone M6, Plan tasks 31-36). Pure C++: the glue hooks the
+// trigger start, the event ops and the split ops, asks these classes what to do and does it. Nothing
+// here touches game memory, so the tests run anywhere. Wire format: story_format.h. Design: wiki
+// Co-op-Network "Story sync (design)"; splits: Billy-and-Rebecca-Splits "Co-op policy".
+//
+//   TriggerAuthority  which PC runs a room trigger (0x57F800 hook); replays the peer's triggers once
+//   EventBarrier      Demo_Start / PlayMovie: hold both PCs, pull the other player, release together,
+//                     skip vote, end barrier, timeouts, disconnect (host coordinates)
+//   SplitPolicy       data table: story split op -> co-op action; roles (play / spectate / wait)
+//   GameOverPolicy    either player dying ends the game on both PCs
+//   StorySync         the four together, one OnMessage for the glue
+//
+// Glue (see the wiki for addresses):
+//   0x57F800 hook (only when 0x57F840 says the trigger isn't running):
+//       switch (story.Triggers().OnLocalTrigger(room, i, type, subject, now, out))
+//       { RunLocal / RunAndBroadcast: original; Suppress: return 0 }
+//   Demo_Start 0x571890 / PlayMovie 0x56E180 entry, while the thread's step (+0x38) is 0:
+//       switch (story.Barrier().OnLocalOp(op, now, out)) { Hold: return 0; Run: original;
+//                                                          SkipOp: return 1 (already shown) }
+//   end of a held event (the op returned done, or a direct playback ended):
+//       if (story.Barrier().OnLocalEnd(now, out)) keep the player paused this frame
+//   CharChange / CharChange2 / TraceOff / TraceOn / SubMove / SubDelete / SubPause / SubContinue /
+//   SubAreaCheck / TraceCheck / TimeAttack / GameOver handlers:
+//       SplitOutcome o = story.Splits().OnLocalOp(room, trigger, op, flags, out); act on o
+//   local character died (0x5ADCA0 for the local unit): story.GameOver().OnLocalDeath(...)
+//   every frame: story.Update(now, out, apply); act on apply.
+
+#include "combat_format.h"
+#include "story_format.h"
+#include "sync_format.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <vector>
+
+namespace biorand::coop::story
+{
+    using sync::Other;
+    using sync::Outbox;
+
+    // Characters as in enemy_format.h / PlayerState: 1 Rebecca, 2 Billy.
+    inline constexpr uint8_t kRebecca = 1;
+    inline constexpr uint8_t kBilly = 2;
+
+    // Room owner, as RoomOwnership (room_sync.h): the host owns a room both players are in and every
+    // room nobody is in; the guest owns a room only it is in.
+    inline Player RoomOwner(const uint16_t rooms[2], uint16_t room)
+    {
+        if (room == rooms[1] && room != rooms[0])
+            return Player::Guest;
+        return Player::Host;
+    }
+
+    // ---- Trigger authority (Plan task 31) ---------------------------------------------------------
+
+    inline constexpr uint32_t kSubjectAnyChara = 0x10000;
+    inline constexpr uint32_t kSubjectControlled = 0x20000;
+    inline constexpr uint32_t kSubjectPartner = 0x30000;
+
+    // Condition type -> class, for the 45 types of 0xD97368 (Room-Script-Format section 5). Data,
+    // so it can be revised; per-trigger exceptions go in TriggerConfig::overrides.
+    //   Action: 1 action in zone, 2 examine, 8 use item in zone, 30 hookshot, 31 door.
+    //   Local:  12 room setup / continuous, 18 room load init, 35 camera cut, 36 post-door init.
+    //           Each PC must run these for its own copy of the room, or a player who walks into a
+    //           room the other is already in would get it unset.
+    //   PlayerAuto: 6 entered by entry (the entering player); 4/5 with subject "controlled".
+    //   RoomAuto: everything else (flags 11, enemies 25, objects 26/27/34/40, either character 14/15,
+    //           partner-subject zones, pickups 10/17, ticks 37, unknown types).
+    inline TriggerClass ClassifyTrigger(uint8_t type, uint32_t subject)
+    {
+        switch (type)
+        {
+        case 1:
+        case 2:
+        case 8:
+        case 30:
+        case 31:
+            return TriggerClass::Action;
+        case 12:
+        case 18:
+        case 35:
+        case 36:
+            return TriggerClass::Local;
+        case 6:
+            return TriggerClass::PlayerAuto;
+        case 4:
+        case 5:
+            return (subject & 0xFFFF0000u) == kSubjectControlled ? TriggerClass::PlayerAuto : TriggerClass::RoomAuto;
+        default:
+            return TriggerClass::RoomAuto;
+        }
+    }
+
+    enum class TriggerDecision : uint8_t
+    {
+        RunLocal,        // run, tell nobody (Local class, a replay, or not connected)
+        RunAndBroadcast, // run; TriggerFired was queued
+        Suppress,        // return 0 from 0x57F800: the room owner (or the peer's replay) runs it
+    };
+
+    enum class RemoteTriggerResult : uint8_t
+    {
+        Replay,          // call 0x57F800(room, index, type) through the hook now
+        Duplicate,       // seq already seen
+        NotInRoom,       // this PC's player isn't in that room (its effects arrive by state sync)
+        AlreadyRan,      // this PC ran the same trigger within the dedupe window
+        Disconnected,
+    };
+
+    struct TriggerOverride
+    {
+        uint16_t room = kNoRoom;
+        uint8_t index = kNoTrigger;
+        TriggerClass cls = TriggerClass::RoomAuto;
+    };
+
+    struct TriggerConfig
+    {
+        Player self = Player::Host;
+        uint32_t dedupeWindowMs = 1000; // the same (room, index) from both PCs within this: one run
+        std::vector<TriggerOverride> overrides;
+    };
+
+    struct TriggerStats
+    {
+        uint32_t broadcast = 0;
+        uint32_t suppressed = 0;
+        uint32_t replayed = 0;
+        uint32_t ignored = 0;
+    };
+
+    class TriggerAuthority
+    {
+    public:
+        explicit TriggerAuthority(TriggerConfig config = {}) : m_cfg(std::move(config)) {}
+
+        Player Self() const { return m_cfg.self; }
+        void SetConnected(bool connected)
+        {
+            if (m_connected && !connected)
+                OnDisconnect();
+            m_connected = connected;
+        }
+        bool Connected() const { return m_connected; }
+        void SetRoom(Player p, uint16_t room) { m_rooms[static_cast<int>(p)] = room; }
+        uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
+        Player Owner(uint16_t room) const { return RoomOwner(m_rooms, room); }
+
+        TriggerClass Classify(uint16_t room, uint8_t index, uint8_t type, uint32_t subject) const
+        {
+            for (const TriggerOverride& o : m_cfg.overrides)
+                if (o.room == room && o.index == index)
+                    return o.cls;
+            return ClassifyTrigger(type, subject);
+        }
+
+        // 0x57F800 hook, for a trigger that isn't running yet.
+        TriggerDecision OnLocalTrigger(uint16_t room, uint8_t index, uint8_t type, uint32_t subject, uint32_t nowMs, Outbox& out)
+        {
+            if (m_armed && m_armedRoom == room && m_armedIndex == index)
+            {
+                m_armed = false;
+                return TriggerDecision::RunLocal; // the replay we asked the glue for
+            }
+            if (!m_connected)
+                return TriggerDecision::RunLocal;
+            TriggerClass cls = Classify(room, index, type, subject);
+            if (cls == TriggerClass::Local)
+                return TriggerDecision::RunLocal;
+            Prune(nowMs);
+            if (Recent(room, index, Source::Remote))
+            {
+                m_stats.suppressed++;
+                return TriggerDecision::Suppress; // the peer's run of it is being replayed here
+            }
+            if (cls == TriggerClass::RoomAuto && Owner(room) != m_cfg.self)
+            {
+                m_stats.suppressed++;
+                return TriggerDecision::Suppress;
+            }
+            Remember(room, index, Source::Local, nowMs);
+            TriggerFired m;
+            m.seq = ++m_sendSeq;
+            m.room = room;
+            m.index = index;
+            m.type = type;
+            m.who = m_cfg.self;
+            m.cls = cls;
+            m.subject = subject;
+            Post(out, StoryMessage::TriggerFired, m);
+            m_stats.broadcast++;
+            return TriggerDecision::RunAndBroadcast;
+        }
+
+        // A TriggerFired from the peer. On Replay the glue calls 0x57F800(room, index, type) through
+        // the hook (which then answers RunLocal once) and applies the rest of this frame's received
+        // messages next frame, so the replayed script starts before the flag changes the peer's run
+        // made (they follow on the ordered channel) and takes the same branches.
+        RemoteTriggerResult OnRemoteTrigger(const TriggerFired& m, uint32_t nowMs)
+        {
+            if (!m_connected)
+                return Ignore(RemoteTriggerResult::Disconnected);
+            if (m_haveRecv && static_cast<int32_t>(m.seq - m_recvSeq) <= 0)
+                return Ignore(RemoteTriggerResult::Duplicate);
+            m_haveRecv = true;
+            m_recvSeq = m.seq;
+            if (RoomOf(m_cfg.self) != m.room)
+                return Ignore(RemoteTriggerResult::NotInRoom);
+            Prune(nowMs);
+            if (Recent(m.room, m.index, Source::Local))
+                return Ignore(RemoteTriggerResult::AlreadyRan);
+            Remember(m.room, m.index, Source::Remote, nowMs);
+            m_armed = true;
+            m_armedAge = 0;
+            m_armedRoom = m.room;
+            m_armedIndex = m.index;
+            m_stats.replayed++;
+            return RemoteTriggerResult::Replay;
+        }
+
+        // True if this PC ran or replayed (room, index) within the dedupe window: its script may
+        // still reach an event the peer announced.
+        bool RanRecently(uint16_t room, uint8_t index, uint32_t nowMs)
+        {
+            Prune(nowMs);
+            return Recent(room, index, Source::Local) || Recent(room, index, Source::Remote);
+        }
+
+        // Every frame: an armed replay the glue didn't run through the hook (in the frame it was
+        // returned, after this Update) expires at the next one.
+        void Update(uint32_t nowMs)
+        {
+            if (m_armed && ++m_armedAge > 1)
+                m_armed = false;
+            Prune(nowMs);
+        }
+
+        void OnDisconnect()
+        {
+            m_recent.clear();
+            m_armed = false;
+            m_haveRecv = false;
+            m_recvSeq = 0;
+            m_sendSeq = 0;
+        }
+
+        const TriggerStats& Stats() const { return m_stats; }
+
+    private:
+        enum class Source : uint8_t
+        {
+            Local,
+            Remote,
+        };
+        struct Record
+        {
+            uint16_t room;
+            uint8_t index;
+            Source source;
+            uint32_t timeMs;
+        };
+
+        RemoteTriggerResult Ignore(RemoteTriggerResult r)
+        {
+            m_stats.ignored++;
+            return r;
+        }
+        void Prune(uint32_t nowMs)
+        {
+            std::erase_if(m_recent, [&](const Record& r) { return nowMs - r.timeMs >= m_cfg.dedupeWindowMs; });
+        }
+        bool Recent(uint16_t room, uint8_t index, Source s) const
+        {
+            return std::any_of(m_recent.begin(), m_recent.end(), [&](const Record& r) { return r.room == room && r.index == index && r.source == s; });
+        }
+        void Remember(uint16_t room, uint8_t index, Source s, uint32_t nowMs) { m_recent.push_back({room, index, s, nowMs}); }
+
+        TriggerConfig m_cfg;
+        bool m_connected = false;
+        uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
+        std::vector<Record> m_recent;
+        bool m_armed = false;
+        uint32_t m_armedAge = 0;
+        uint16_t m_armedRoom = kNoRoom;
+        uint8_t m_armedIndex = kNoTrigger;
+        uint32_t m_sendSeq = 0;
+        uint32_t m_recvSeq = 0;
+        bool m_haveRecv = false;
+        TriggerStats m_stats;
+    };
+
+    // ---- Event barrier (Plan task 32) -------------------------------------------------------------
+
+    // Per kind: hold at the start, pull the other player in, wait for both at the end.
+    struct KindPolicy
+    {
+        bool hold = false;
+        bool pull = false;
+        bool endBarrier = false;
+    };
+    inline KindPolicy PolicyOf(EventKind k)
+    {
+        switch (k)
+        {
+        case EventKind::Demo:
+        case EventKind::Movie:
+            return {true, true, true};
+        case EventKind::AfterDemo:
+            return {true, false, false}; // a sync point: both wait, released together, no end phase
+        case EventKind::EventExec:
+        default:
+            return {}; // forks a script thread; replayed triggers already run it on both PCs
+        }
+    }
+
+    // An event op reached by a local script.
+    struct LocalOp
+    {
+        EventKind kind = EventKind::Demo;
+        uint32_t id = 0;
+        uint16_t room = kNoRoom;
+        uint32_t scriptPos = 0;
+        uint16_t triggerRoom = kNoRoom; // the trigger whose script this is, if the glue knows it
+        uint8_t triggerIndex = kNoTrigger;
+        float pos[3] = {}; // the local player's position (a pulled player arrives here)
+        float yaw = 0;
+    };
+
+    enum class OpDecision : uint8_t
+    {
+        Run,    // call the original op
+        Hold,   // return 0: the op runs again next frame
+        SkipOp, // return 1 without the original: this PC already showed the event (direct playback)
+    };
+
+    struct BarrierConfig
+    {
+        Player self = Player::Host;
+        uint32_t startTimeoutMs = 30000; // host: start without a guest that isn't ready by then
+        uint32_t endTimeoutMs = 15000;   // host: continue without a guest that hasn't finished
+        uint32_t skipTimeoutMs = 5000;   // host: a skip the host voted for passes after this (0: both must vote)
+        uint32_t directGraceMs = 500;    // in the room, no local script at the op: ready to play directly
+        uint32_t scriptGraceMs = 5000;   // ... when this PC ran / replayed the event's trigger
+        uint32_t playedMemoryMs = 10000; // the same event's op reached again within this: SkipOp
+        // Did this PC run or replay this trigger lately (its script may still reach the op)?
+        std::function<bool(uint16_t room, uint8_t index)> ranTrigger;
+    };
+
+    enum class BarrierStage : uint8_t
+    {
+        Idle,
+        WaitStart, // event known, waiting for both PCs to be ready
+        Playing,   // released
+        WaitEnd,   // this PC finished, waiting for the release of the end
+    };
+
+    struct BarrierStats
+    {
+        uint32_t events = 0;
+        uint32_t startTimeouts = 0;
+        uint32_t endTimeouts = 0;
+        uint32_t skips = 0;
+        uint32_t pulls = 0;
+        uint32_t directPlays = 0;
+        uint32_t cancels = 0;
+    };
+
+    // What the glue does with a barrier's output, in StoryApply.
+    struct BarrierApply
+    {
+        std::vector<PullRequest> pulls;     // warp the local player into pull.room (sDoorLoad::request)
+        std::vector<EventStart> playDirect; // released, and no local script is at the op: play it
+        std::vector<EventRelease> releases; // what happened to the current event (held ops follow
+                                            // OnLocalOp / OnLocalEnd; Skip: skip the demo / movie;
+                                            // Cancel: free everything)
+        std::vector<SkipVote> peerVotes;    // the other player voted (UI)
+    };
+
+    class EventBarrier
+    {
+    public:
+        explicit EventBarrier(BarrierConfig config = {}) : m_cfg(std::move(config)) {}
+
+        Player Self() const { return m_cfg.self; }
+        bool IsHost() const { return m_cfg.self == Player::Host; }
+        void SetConnected(bool connected, BarrierApply& apply)
+        {
+            if (m_connected && !connected)
+                OnDisconnect(apply);
+            m_connected = connected;
+        }
+        bool Connected() const { return m_connected; }
+        void SetRoom(Player p, uint16_t room, uint32_t nowMs)
+        {
+            int i = static_cast<int>(p);
+            if (m_rooms[i] != room)
+                m_roomSinceMs[i] = nowMs;
+            m_rooms[i] = room;
+        }
+        uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
+
+        BarrierStage Stage() const { return m_ev.stage; }
+        uint32_t Serial() const { return m_ev.start.serial; }
+        const EventStart& Current() const { return m_ev.start; }
+        bool Active() const { return m_ev.stage != BarrierStage::Idle; }
+
+        // True while the local player must stay paused: an event is waiting to start, or this PC
+        // finished and waits for the other one. The glue returns 0 from the op handler while a
+        // local script is held (OnLocalOp / OnLocalEnd say so too).
+        bool ShouldHold() const
+        {
+            return m_ev.stage == BarrierStage::WaitStart || m_ev.stage == BarrierStage::WaitEnd || m_localPending.has;
+        }
+
+        // Demo_Start / PlayMovie (and AfterDemo sync points) entry, while the thread's step is 0.
+        // Called every frame while held.
+        OpDecision OnLocalOp(const LocalOp& op, uint32_t nowMs, Outbox& out)
+        {
+            KindPolicy pol = PolicyOf(op.kind);
+            if (!m_connected || !pol.hold)
+                return OpDecision::Run;
+            if (m_ev.stage != BarrierStage::Idle && SameKey(m_ev.start, op))
+            {
+                switch (m_ev.stage)
+                {
+                case BarrierStage::WaitStart:
+                    if (!m_ev.localScript)
+                    {
+                        m_ev.localScript = true;
+                        if (m_ev.localReady && m_ev.localMode == ReadyMode::Direct)
+                            m_ev.localMode = ReadyMode::Script; // not released yet: the script plays it
+                    }
+                    MarkLocalReady(ReadyMode::Script, out);
+                    return OpDecision::Hold;
+                case BarrierStage::Playing:
+                    if (m_ev.localMode == ReadyMode::Script && !m_ev.localRan && !m_ev.missed)
+                    {
+                        m_ev.localRan = true;
+                        return OpDecision::Run;
+                    }
+                    return OpDecision::SkipOp;
+                default:
+                    return OpDecision::SkipOp;
+                }
+            }
+            if (WasPlayed(op, nowMs))
+                return OpDecision::SkipOp;
+            if (m_ev.stage != BarrierStage::Idle)
+            {
+                // Another event is on: hold, and come back when it's over.
+                NoteLocalPending(op, out);
+                return OpDecision::Hold;
+            }
+            if (IsHost())
+            {
+                m_localPending = {};
+                EventStart ev = MakeStart(op, Player::Host, ++m_proposalSeq);
+                BeginEvent(ev, true, nowMs, out);
+                return m_ev.stage == BarrierStage::Idle ? OpDecision::Run : OpDecision::Hold;
+            }
+            NoteLocalPending(op, out);
+            return OpDecision::Hold;
+        }
+
+        // The current event ended on this PC (the held op finished, or a direct playback ended).
+        // Returns true while the local player must wait for the other PC (end barrier).
+        bool OnLocalEnd(uint32_t nowMs, Outbox& out)
+        {
+            if (m_ev.stage == BarrierStage::Playing)
+            {
+                m_ev.stage = BarrierStage::WaitEnd;
+                m_ev.localDoneMs = nowMs;
+                m_ev.localDone = true;
+                if (!PolicyOf(m_ev.start.kind).endBarrier)
+                {
+                    Finish(nowMs);
+                    return false;
+                }
+                if (!IsHost())
+                    Post(out, StoryMessage::EventDone, EventDone{m_ev.start.serial, Player::Guest, m_ev.skipped});
+            }
+            return m_ev.stage == BarrierStage::WaitEnd;
+        }
+
+        // The local player asks to skip (or withdraws).
+        void VoteSkip(bool skip, uint32_t nowMs, Outbox& out)
+        {
+            if (m_ev.stage != BarrierStage::Playing && m_ev.stage != BarrierStage::WaitStart)
+                return;
+            int i = static_cast<int>(m_cfg.self);
+            m_ev.votes[i] = skip;
+            if (skip)
+                m_ev.voteMs[i] = nowMs;
+            Post(out, StoryMessage::SkipVote, SkipVote{m_ev.start.serial, m_cfg.self, skip});
+        }
+
+        // Every frame.
+        void Update(uint32_t nowMs, Outbox& out, BarrierApply& apply)
+        {
+            if (!m_connected)
+                return;
+            if (m_ev.stage == BarrierStage::WaitStart)
+                UpdateReady(nowMs, out);
+            if (!IsHost())
+                return;
+            switch (m_ev.stage)
+            {
+            case BarrierStage::WaitStart:
+            {
+                bool guestOk = m_ev.peerReady || PeerExcused();
+                bool timedOut = !guestOk && nowMs - m_ev.createdMs >= m_cfg.startTimeoutMs;
+                if (m_ev.localReady && (guestOk || timedOut))
+                {
+                    if (timedOut)
+                        m_stats.startTimeouts++;
+                    Release(ReleasePhase::Start, timedOut, nowMs, out, apply);
+                }
+                break;
+            }
+            case BarrierStage::Playing:
+            case BarrierStage::WaitEnd:
+            {
+                if (!m_ev.skipped && m_ev.stage == BarrierStage::Playing)
+                {
+                    bool both = m_ev.votes[0] && m_ev.votes[1];
+                    bool hostDecides = m_cfg.skipTimeoutMs != 0 && m_ev.votes[0] && nowMs - m_ev.voteMs[0] >= m_cfg.skipTimeoutMs;
+                    if (both || hostDecides)
+                    {
+                        m_stats.skips++;
+                        Release(ReleasePhase::Skip, false, nowMs, out, apply);
+                        break;
+                    }
+                }
+                if (m_ev.stage == BarrierStage::WaitEnd)
+                {
+                    bool guestOk = m_ev.peerDone || m_ev.peerMissed || PeerExcused();
+                    bool timedOut = !guestOk && nowMs - m_ev.localDoneMs >= m_cfg.endTimeoutMs;
+                    if (guestOk || timedOut)
+                    {
+                        if (timedOut)
+                            m_stats.endTimeouts++;
+                        Release(ReleasePhase::End, timedOut, nowMs, out, apply);
+                    }
+                }
+                break;
+            }
+            default:
+                if (m_pendingProposal.has)
+                {
+                    EventStart ev = m_pendingProposal.start;
+                    m_pendingProposal = {};
+                    BeginEvent(ev, false, nowMs, out);
+                }
+                break;
+            }
+        }
+
+        // Messages (story ids EventStart..EventRelease).
+        void OnMessage(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, Outbox& out, BarrierApply& apply)
+        {
+            if (!m_connected)
+                return;
+            switch (static_cast<StoryMessage>(type))
+            {
+            case StoryMessage::EventStart:
+            {
+                EventStart m;
+                if (!Decode(data, size, m))
+                    return;
+                if (IsHost())
+                {
+                    if (m.serial != 0 || m.proposer != Player::Guest)
+                        return;
+                    if (m_ev.stage != BarrierStage::Idle)
+                    {
+                        if (SameKey(m_ev.start, m))
+                        {
+                            // Both scripts reached the same op: the guest's proposal is this event.
+                            if (m_ev.start.proposer == Player::Host)
+                                m_ev.peerProposal = m.proposal;
+                            return;
+                        }
+                        m_pendingProposal = {true, m};
+                        return;
+                    }
+                    BeginEvent(m, false, nowMs, out);
+                }
+                else
+                {
+                    if (m.serial == 0 || (m_ev.stage != BarrierStage::Idle && m.serial == m_ev.start.serial))
+                        return;
+                    if (m_ev.stage != BarrierStage::Idle)
+                        Cancel(apply); // superseded (the host never sends a new event before ending one)
+                    m_ev = {};
+                    m_ev.stage = BarrierStage::WaitStart;
+                    m_ev.start = m;
+                    m_ev.createdMs = nowMs;
+                    m_stats.events++;
+                    bool mine = m_localPending.has && SameKey(m_localPending.start, m);
+                    if (mine)
+                    {
+                        m_ev.localScript = true;
+                        m_localPending = {};
+                    }
+                    m_ev.expectScript = mine || ExpectScript(m);
+                    if (m_ev.localScript)
+                        MarkLocalReady(ReadyMode::Script, out);
+                }
+                break;
+            }
+            case StoryMessage::EventReady:
+            {
+                EventReady m;
+                if (!IsHost() || !Decode(data, size, m) || m.serial != m_ev.start.serial || m_ev.stage == BarrierStage::Idle)
+                    return;
+                m_ev.peerReady = true;
+                break;
+            }
+            case StoryMessage::EventDone:
+            {
+                EventDone m;
+                if (!IsHost() || !Decode(data, size, m) || m.serial != m_ev.start.serial || m_ev.stage == BarrierStage::Idle)
+                    return;
+                m_ev.peerDone = true;
+                break;
+            }
+            case StoryMessage::SkipVote:
+            {
+                SkipVote m;
+                if (!Decode(data, size, m) || m.serial != m_ev.start.serial || m_ev.stage == BarrierStage::Idle || m.who == m_cfg.self)
+                    return;
+                int i = static_cast<int>(m.who);
+                m_ev.votes[i] = m.skip;
+                if (m.skip)
+                    m_ev.voteMs[i] = nowMs;
+                apply.peerVotes.push_back(m);
+                break;
+            }
+            case StoryMessage::PullRequest:
+            {
+                PullRequest m;
+                if (IsHost() || !Decode(data, size, m))
+                    return;
+                if (m_ev.stage == BarrierStage::Idle || m.serial != m_ev.start.serial)
+                    return; // a pull for an event that is already over
+                m_stats.pulls++;
+                apply.pulls.push_back(m);
+                break;
+            }
+            case StoryMessage::EventRelease:
+            {
+                EventRelease m;
+                if (IsHost() || !Decode(data, size, m) || m.serial != m_ev.start.serial || m_ev.stage == BarrierStage::Idle)
+                    return;
+                ApplyRelease(m, nowMs, out, apply);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+
+        // Connection lost: free every hold, as single-player.
+        void OnDisconnect(BarrierApply& apply)
+        {
+            if (m_ev.stage != BarrierStage::Idle || m_localPending.has)
+                Cancel(apply);
+            m_ev = {};
+            m_localPending = {};
+            m_pendingProposal = {};
+            m_played.clear();
+            m_serialSeq = 0;
+            m_proposalSeq = 0;
+        }
+
+        const BarrierStats& Stats() const { return m_stats; }
+
+    private:
+        struct Event
+        {
+            BarrierStage stage = BarrierStage::Idle;
+            EventStart start;
+            uint32_t createdMs = 0;
+            bool localScript = false; // a local script is held at the op
+            bool expectScript = false;
+            bool localReady = false;
+            ReadyMode localMode = ReadyMode::Script;
+            bool localRan = false; // the held op was let run
+            bool localDone = false;
+            uint32_t localDoneMs = 0;
+            bool peerReady = false; // host only
+            bool peerDone = false;  // host only
+            bool peerMissed = false;
+            bool missed = false; // released before this PC was ready: it doesn't play the event
+            bool selfExcused = false;
+            bool skipped = false;
+            bool votes[2] = {};
+            uint32_t voteMs[2] = {};
+            uint32_t peerProposal = 0;
+        };
+        struct Pending
+        {
+            bool has = false;
+            EventStart start;
+        };
+        struct Played
+        {
+            EventKind kind;
+            uint32_t id;
+            uint16_t room;
+            uint32_t scriptPos;
+            uint32_t timeMs;
+        };
+
+        template <class A, class B>
+        static bool SameKey(const A& a, const B& b)
+        {
+            return a.kind == b.kind && a.id == b.id && a.room == b.room && a.scriptPos == b.scriptPos;
+        }
+
+        EventStart MakeStart(const LocalOp& op, Player proposer, uint32_t proposal) const
+        {
+            EventStart ev;
+            ev.proposal = proposal;
+            ev.kind = op.kind;
+            ev.proposer = proposer;
+            ev.room = op.room;
+            ev.id = op.id;
+            ev.scriptPos = op.scriptPos;
+            ev.triggerRoom = op.triggerRoom;
+            ev.triggerIndex = op.triggerIndex;
+            for (int i = 0; i < 3; i++)
+                ev.pos[i] = op.pos[i];
+            ev.yaw = op.yaw;
+            return ev;
+        }
+
+        bool ExpectScript(const EventStart& ev) const
+        {
+            return ev.triggerRoom != kNoRoom && m_cfg.ranTrigger && m_cfg.ranTrigger(ev.triggerRoom, ev.triggerIndex);
+        }
+
+        void NoteLocalPending(const LocalOp& op, Outbox& out)
+        {
+            if (m_localPending.has && SameKey(m_localPending.start, op))
+                return;
+            m_localPending = {true, MakeStart(op, m_cfg.self, ++m_proposalSeq)};
+            if (!IsHost())
+                Post(out, StoryMessage::EventStart, m_localPending.start);
+        }
+
+        // Host: the other player is excused when it doesn't need to be there (no pull for this
+        // kind and it is elsewhere) or its own script is held at another event in another room.
+        bool PeerExcused() const
+        {
+            Player peer = Other(m_cfg.self);
+            bool elsewhere = RoomOf(peer) != m_ev.start.room;
+            if (elsewhere && !PolicyOf(m_ev.start.kind).pull)
+                return true;
+            return elsewhere && m_pendingProposal.has && m_pendingProposal.start.room != m_ev.start.room;
+        }
+        bool SelfExcused() const
+        {
+            return RoomOf(m_cfg.self) != m_ev.start.room &&
+                   (!PolicyOf(m_ev.start.kind).pull || (m_localPending.has && m_localPending.start.room != m_ev.start.room));
+        }
+
+        // Host: create the event (host's own op, or a guest proposal) and announce it.
+        void BeginEvent(EventStart ev, bool hostScript, uint32_t nowMs, Outbox& out)
+        {
+            ev.serial = ++m_serialSeq;
+            m_ev = {};
+            m_ev.stage = BarrierStage::WaitStart;
+            m_ev.start = ev;
+            m_ev.createdMs = nowMs;
+            m_ev.localScript = hostScript;
+            m_ev.expectScript = hostScript || ExpectScript(ev);
+            m_stats.events++;
+            if (hostScript)
+                m_localPending = {};
+            Post(out, StoryMessage::EventStart, ev);
+            KindPolicy pol = PolicyOf(ev.kind);
+            if (pol.pull && RoomOf(Player::Guest) != ev.room && !PeerExcused())
+            {
+                m_stats.pulls++;
+                Post(out, StoryMessage::PullRequest, PullFor(ev));
+            }
+            if (pol.pull && RoomOf(Player::Host) != ev.room && !SelfExcused())
+            {
+                m_stats.pulls++;
+                m_selfPulls.push_back(PullFor(ev));
+            }
+            if (hostScript)
+                MarkLocalReady(ReadyMode::Script, out);
+        }
+
+        static PullRequest PullFor(const EventStart& ev)
+        {
+            PullRequest p;
+            p.serial = ev.serial;
+            p.room = ev.room;
+            p.reason = PullReason::Event;
+            for (int i = 0; i < 3; i++)
+                p.pos[i] = ev.pos[i];
+            p.yaw = ev.yaw;
+            return p;
+        }
+
+        void MarkLocalReady(ReadyMode mode, Outbox& out)
+        {
+            if (m_ev.localReady)
+                return;
+            m_ev.localReady = true;
+            m_ev.localMode = mode;
+            if (!IsHost())
+                Post(out, StoryMessage::EventReady, EventReady{m_ev.start.serial, Player::Guest, mode, RoomOf(m_cfg.self)});
+        }
+
+        void UpdateReady(uint32_t nowMs, Outbox& out)
+        {
+            if (m_ev.localReady)
+                return;
+            if (m_ev.localScript)
+            {
+                MarkLocalReady(ReadyMode::Script, out);
+                return;
+            }
+            if (SelfExcused() && IsHost())
+            {
+                // The host's own script is held at another event elsewhere: it sits this one out
+                // rather than block its release.
+                m_ev.selfExcused = true;
+                MarkLocalReady(ReadyMode::Direct, out);
+                return;
+            }
+            int i = static_cast<int>(m_cfg.self);
+            if (RoomOf(m_cfg.self) != m_ev.start.room)
+                return;
+            uint32_t since = std::max(m_roomSinceMs[i], m_ev.createdMs);
+            uint32_t grace = m_ev.expectScript ? m_cfg.scriptGraceMs : m_cfg.directGraceMs;
+            if (nowMs - since >= grace)
+                MarkLocalReady(ReadyMode::Direct, out);
+        }
+
+        // Host: release a phase on both PCs.
+        void Release(ReleasePhase phase, bool timedOut, uint32_t nowMs, Outbox& out, BarrierApply& apply)
+        {
+            EventRelease r{m_ev.start.serial, phase, timedOut};
+            if (phase == ReleasePhase::Start && timedOut)
+                m_ev.peerMissed = true;
+            Post(out, StoryMessage::EventRelease, r);
+            ApplyRelease(r, nowMs, out, apply);
+        }
+
+        // Both PCs: what a release means locally.
+        void ApplyRelease(const EventRelease& r, uint32_t nowMs, Outbox& out, BarrierApply& apply)
+        {
+            switch (r.phase)
+            {
+            case ReleasePhase::Start:
+                if (m_ev.stage != BarrierStage::WaitStart)
+                    return;
+                m_ev.stage = BarrierStage::Playing;
+                if (!m_ev.localReady || m_ev.selfExcused)
+                {
+                    // Released without this PC (start timeout, or excused): it doesn't play it.
+                    m_ev.missed = true;
+                    apply.releases.push_back(r);
+                    Remember(m_ev.start, nowMs);
+                    if (!IsHost())
+                        Post(out, StoryMessage::EventDone, EventDone{m_ev.start.serial, Player::Guest, true});
+                    m_ev.stage = BarrierStage::WaitEnd;
+                    m_ev.localDone = true;
+                    m_ev.localDoneMs = nowMs;
+                    return;
+                }
+                apply.releases.push_back(r);
+                if (m_ev.localMode == ReadyMode::Direct)
+                {
+                    m_stats.directPlays++;
+                    apply.playDirect.push_back(m_ev.start);
+                    Remember(m_ev.start, nowMs); // the local script reaching the op later: SkipOp
+                }
+                break;
+            case ReleasePhase::Skip:
+                if (m_ev.stage != BarrierStage::Playing)
+                    return;
+                m_ev.skipped = true;
+                apply.releases.push_back(r);
+                break;
+            case ReleasePhase::End:
+                apply.releases.push_back(r);
+                Finish(nowMs);
+                break;
+            case ReleasePhase::Cancel:
+                apply.releases.push_back(r);
+                Remember(m_ev.start, nowMs);
+                m_ev = {};
+                break;
+            }
+        }
+
+        void Finish(uint32_t nowMs)
+        {
+            Remember(m_ev.start, nowMs);
+            m_ev = {};
+        }
+
+        void Cancel(BarrierApply& apply)
+        {
+            m_stats.cancels++;
+            apply.releases.push_back(EventRelease{m_ev.start.serial, ReleasePhase::Cancel, false});
+        }
+
+        void Remember(const EventStart& ev, uint32_t nowMs)
+        {
+            m_played.push_back({ev.kind, ev.id, ev.room, ev.scriptPos, nowMs});
+            if (m_played.size() > 16)
+                m_played.erase(m_played.begin());
+        }
+        bool WasPlayed(const LocalOp& op, uint32_t nowMs)
+        {
+            std::erase_if(m_played, [&](const Played& p) { return nowMs - p.timeMs >= m_cfg.playedMemoryMs; });
+            return std::any_of(m_played.begin(), m_played.end(), [&](const Played& p) { return SameKey(p, op); });
+        }
+
+    public:
+        // Host: pulls of the host's own player (the event's room is elsewhere). Taken once.
+        std::vector<PullRequest> TakeSelfPulls()
+        {
+            std::vector<PullRequest> v;
+            v.swap(m_selfPulls);
+            return v;
+        }
+
+    private:
+        BarrierConfig m_cfg;
+        bool m_connected = false;
+        uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
+        uint32_t m_roomSinceMs[2] = {};
+        Event m_ev;
+        Pending m_localPending;    // a local op waiting (guest: proposed; host: busy)
+        Pending m_pendingProposal; // host: a guest proposal waiting for the current event to end
+        std::vector<Played> m_played;
+        std::vector<PullRequest> m_selfPulls;
+        uint32_t m_serialSeq = 0;
+        uint32_t m_proposalSeq = 0;
+        BarrierStats m_stats;
+    };
+
+    // ---- Split policy (Plan tasks 33-35) ----------------------------------------------------------
+
+    // One row of the co-op split table: when `op` runs in `room` (trigger `trigger`, kNoTrigger: any)
+    // the glue does `action` instead, and the characters' roles become `rebecca` / `billy`. If
+    // `roleFlag` is set (not 0xFFFF) and that story flag is 1, the two roles are swapped (the train
+    // brake: Flag 109 says who stays). `forced`: the character a CharChange2 forces (the script's
+    // character-specific part runs on that character's PC only; the other PC ends the script).
+    struct SplitRule
+    {
+        SplitId split = SplitId::None;
+        SplitOp op = SplitOp::None;
+        uint16_t room = kNoRoom; // kNoRoom: any room (generic fallback)
+        uint8_t trigger = kNoTrigger;
+        CoopAction action = CoopAction::RunAsIs;
+        uint8_t forced = 0; // 0 none, kRebecca, kBilly
+        Role rebecca = Role::Unchanged;
+        Role billy = Role::Unchanged;
+        uint16_t roleFlag = 0xFFFF;
+        SplitId endsAt = SplitId::None;
+        const char* what = "";
+    };
+
+    // Room indices (Room-IDs).
+    namespace rooms
+    {
+        inline constexpr uint16_t tr00 = 0, tr01 = 1, tr02 = 2, tr06 = 6, tr07 = 7, tr0a = 10, tr0e = 14, tr0f = 15, tr11 = 17;
+        inline constexpr uint16_t sh0b = 47, sh0e = 50, sh1a = 62, sh1d = 65, sh1e = 66;
+        inline constexpr uint16_t dm02 = 88, dm05 = 91, dm0a = 96, dm0b = 97;
+        inline constexpr uint16_t ch00 = 99, ch01 = 100, ch03 = 102, ch0d = 112;
+        inline constexpr uint16_t bt02 = 134;
+        inline constexpr uint16_t pl01 = 142, pl0b = 152, pl0c = 153, pl0f = 156, pl13 = 160, pl14 = 161, pl17 = 164, pl18 = 165, pl20 = 173;
+    }
+
+    // The table, from Billy-and-Rebecca-Splits (Normal campaign). Specific rows first; the generic
+    // rows (room kNoRoom) at the end are the fallback for every other room.
+    inline std::span<const SplitRule> SplitTable()
+    {
+        using enum SplitId;
+        using O = SplitOp;
+        using A = CoopAction;
+        using R = Role;
+        namespace r = rooms;
+        static const SplitRule table[] = {
+            // #1 Start: solo Rebecca. Billy isn't a partner until tr0f T4 (Flag 48 = 0, Flag 64 = 0).
+            {PreJoin, O::Start, kNoRoom, kNoTrigger, A::SpectateBegin, 0, R::Play, R::Spectate, 0xFFFF, TrainPartner,
+             "New game: the Billy player spectates Rebecca until Billy joins in tr0f T4"},
+            // #2 tr0f T4: PlayMovie 3/4, SubMove [0], TraceOn, Demo_Start 26.
+            {TrainPartner, O::SubMove, r::tr0f, 4, A::PullOther, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Billy joins: his player's character is put next to Rebecca in tr0f"},
+            {TrainPartner, O::TraceOn, r::tr0f, 4, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None,
+             "Billy joins: the Billy player takes control of Billy (Flag 48 = 1)"},
+            // #3 tr00 T3: who stays is chosen (Flag 109), CharChange2, TraceOff, TimeAttack 3:30.
+            {TrainBrake, O::CharChange2, r::tr00, 3, A::KeepOwn, 0, R::Play, R::Wait, 109, None,
+             "Each keeps their own character: the runner (Flag 109 = 0: Rebecca) goes to tr0a, the other waits at the brake"},
+            {TrainBrake, O::TraceOff, r::tr00, 3, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to leave behind"},
+            {TrainBrake, O::TimeAttack, r::tr00, 3, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "3:30 brake timer: host-owned (TODO)"},
+            {TrainBrake, O::CharChange2, r::tr0a, 4, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
+             "Card used (Flag 113): the waiting player is free; tr00 T2 runs on its own PC"},
+            {TrainBrake, O::CharChange2, r::tr0a, 5, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
+             "Card used (Flag 113): the waiting player is free; tr00 T2 runs on its own PC"},
+            // #4 tr00 T2: TimeAttackEnd, SubMove [0], TraceOn, PlayMovie 7 -> sh1e.
+            {TrainCrash, O::TimeAttackEnd, r::tr00, 2, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Stop the brake timer"},
+            {TrainCrash, O::SubMove, r::tr00, 2, A::PullOther, 0, R::Play, R::Play, 0xFFFF, None,
+             "Both players into tr00 before the crash movie"},
+            {TrainCrash, O::TraceOn, r::tr00, 2, A::Skip, 0, R::Play, R::Play, 0xFFFF, None, "Rejoined"},
+            // #5 sh1d T8 (Billy's winch, TraceOff) -> T15 (Rebecca takes the Facility Key: Demo_Start 51, CharChange2 to Billy).
+            {Centurion, O::TraceOff, r::sh1d, 8, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Billy at the winch, Rebecca into the cage: both players walk there themselves"},
+            {Centurion, O::CharChange2, r::sh1d, 15, A::KeepOwn, kBilly, R::Spectate, R::Play, 0xFFFF, CenturionDead,
+             "Rebecca is caged: her player spectates Billy's Centurion fight until T9"},
+            // #6 sh1d T9: Centurion dead, Demo_Start 52, TraceOn.
+            {CenturionDead, O::TraceOn, r::sh1d, 9, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None, "Rebecca is free again"},
+            // #7 dm0b T5 (SubAreaCheck, CharChange2 to Rebecca, TraceOff, door -> dm02); dm02 T5 (panel, fall, CharChange2 to Billy, timer 5:00).
+            {BasementTrapdoor, O::SubAreaCheck, r::dm0b, 5, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Both players at the vent"},
+            {BasementTrapdoor, O::CharChange2, r::dm0b, 5, A::KeepOwn, kRebecca, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Only Rebecca enters the vent: the door runs on the Rebecca PC; on the Billy PC the script ends here"},
+            {BasementTrapdoor, O::TraceOff, r::dm0b, 5, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to leave behind"},
+            {BasementTrapdoor, O::TraceOff, r::dm02, 5, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner"},
+            {BasementTrapdoor, O::CharChange2, r::dm02, 5, A::KeepOwn, kBilly, R::Spectate, R::Play, 0xFFFF, BasementRescue,
+             "Rebecca falls into dm05: her player spectates Billy's 5:00 run until dm05 T5"},
+            // #8 dm05 T5: Billy rescues Rebecca. TimeAttackEnd, demos, movies, TraceOn.
+            {BasementRescue, O::TimeAttackEnd, r::dm05, 5, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Stop the 5:00 timer"},
+            {BasementRescue, O::TraceOn, r::dm05, 5, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None, "Rebecca is rescued"},
+            // #9 ch03 T2: cable car (Flag 216 + SubAreaCheck). Demo_Start 90, PlayMovie 21, CharChange2 to Rebecca, SubDelete (Billy).
+            {CableCar, O::SubAreaCheck, r::ch03, 2, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Both players on the cable car"},
+            {CableCar, O::CharChange2, r::ch03, 2, A::KeepOwn, kRebecca, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Rebecca goes on; on the Billy PC the script ends here"},
+            {CableCar, O::SubDelete, r::ch03, 2, A::SpectateBegin, 0, R::Play, R::Spectate, 0xFFFF, PlantReunion,
+             "Billy is gone (with his bag) until pl0f T4: the Billy player spectates Rebecca from ch03 through bt00..bt04 and pl00..pl0f"},
+            // #10 pl0f T4: PlayMovie 31, TraceOn.
+            {PlantReunion, O::TraceOn, r::pl0f, 4, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None,
+             "Billy is back: the Billy PC (already in pl0f, following Rebecca) puts him back in play next to her"},
+            // #11 pl18 T2 (gated by pl20 T4): TimeAttack 5:00, CharChange2 to Billy. AI Rebecca turns 4 valves.
+            {QueenLeech2, O::SubAreaCheck, r::pl20, 4, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Both players to the lift"},
+            {QueenLeech2, O::TraceOn, r::pl20, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to call"},
+            {QueenLeech2, O::TimeAttack, r::pl18, 2, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "5:00 timer: host-owned (TODO)"},
+            {QueenLeech2, O::CharChange2, r::pl18, 2, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
+             "Each keeps their own character: Billy fights, the Rebecca player turns the 4 valves (the AI's job in single-player)"},
+            // Section 4: puzzle TraceOffs. Two players walk where they like: no AI partner to leave.
+            {PuzzleTraceOff, O::TraceOff, r::tr06, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Hookshot to tr0e"},
+            {PuzzleTraceOff, O::TraceOff, r::tr0e, 2, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Floor drop"},
+            {PuzzleTraceOff, O::TraceOff, r::tr11, 3, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Power cable drop"},
+            {PuzzleTraceOff, O::TraceOff, r::sh0e, 10, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "3F lift: the operator stays"},
+            {PuzzleTraceOff, O::TraceOff, r::sh1a, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Battery alcove (T6/T7/T12/T13)"},
+            {PuzzleTraceOff, O::TraceOff, r::dm0a, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Zones (T6/T8/T15/T16)"},
+            {PuzzleTraceOff, O::TraceOff, r::ch00, 2, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Gate while Flag 213 = 0"},
+            {PuzzleTraceOff, O::TraceOff, r::ch01, 2, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Hookshot to ch02"},
+            {PuzzleTraceOff, O::TraceOff, r::ch0d, 2, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Hookshot to ch0b"},
+            {PuzzleTraceOff, O::TraceOff, r::ch03, 3, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Hookshot to ch05"},
+            {PuzzleTraceOff, O::TraceOff, r::bt02, 6, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "1-person lift"},
+            {PuzzleTraceOff, O::TraceOff, r::pl01, 7, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Platform lift"},
+            {PuzzleTraceOff, O::TraceOff, r::pl0b, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Lift (T3), Rebecca-only gondola (T4)"},
+            {PuzzleTraceOff, O::TraceOff, r::pl13, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Platform lift"},
+            // Section 5: gates that need both characters: SubAreaCheck / TraceCheck against real players.
+            {CoopGate, O::SubAreaCheck, r::tr02, 1, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split"},
+            {CoopGate, O::TraceCheck, r::tr02, 1, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split"},
+            {CoopGate, O::TraceOn, r::tr01, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "tr01 T1 calls the partner"},
+            // Generic fallbacks (any room).
+            {None, O::CharChange, kNoRoom, kNoTrigger, A::KeepOwn, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Each keeps their own character"},
+            {None, O::CharChange2, kNoRoom, kNoTrigger, A::KeepOwn, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Each keeps their own character"},
+            {None, O::TraceOff, kNoRoom, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to leave behind"},
+            {None, O::TraceOn, kNoRoom, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to call"},
+            {None, O::SubPause, kNoRoom, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "The partner is a player: not paused"},
+            {None, O::SubContinue, kNoRoom, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "The partner is a player"},
+            {None, O::SubMove, kNoRoom, kNoTrigger, A::PullOther, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Put the partner here: pull the other player into this room"},
+            {None, O::SubDelete, kNoRoom, kNoTrigger, A::SpectateBegin, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Only in ch03: see CableCar"},
+            {None, O::SubAreaCheck, kNoRoom, kNoTrigger, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Partner here = the other player is in this room"},
+            {None, O::TraceCheck, kNoRoom, kNoTrigger, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Partner following = the other player is in this room"},
+            {None, O::TimeAttack, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Host-owned timer (TODO)"},
+            {None, O::TimeAttackEnd, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Host-owned timer (TODO)"},
+            {None, O::GameOver, kNoRoom, kNoTrigger, A::EndBoth, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Game over for both"},
+        };
+        return table;
+    }
+
+    // The row for an op: (room, trigger) first, then (room, any trigger), then the generic row.
+    inline const SplitRule* FindSplitRule(uint16_t room, uint8_t trigger, SplitOp op)
+    {
+        const SplitRule* anyTrigger = nullptr;
+        const SplitRule* generic = nullptr;
+        for (const SplitRule& r : SplitTable())
+        {
+            if (r.op != op)
+                continue;
+            if (r.room == room && r.room != kNoRoom && r.trigger == trigger)
+                return &r;
+            if (r.room == room && r.room != kNoRoom && r.trigger == kNoTrigger && !anyTrigger)
+                anyTrigger = &r;
+            if (r.room == kNoRoom && !generic)
+                generic = &r;
+        }
+        return anyTrigger ? anyTrigger : generic;
+    }
+
+    inline int CharacterIndex(uint8_t character) { return character == kBilly ? 1 : 0; }
+    inline uint8_t OtherCharacter(uint8_t character) { return character == kBilly ? kRebecca : kBilly; }
+
+    // What the glue does at a split op.
+    struct SplitOutcome
+    {
+        const SplitRule* rule = nullptr;
+        CoopAction action = CoopAction::RunAsIs;
+        bool runOriginal = true; // call the op's original handler (else return "done" without it)
+        bool endScript = false;  // the op forces the other character: end this script thread here
+        int result = -1;         // SubAreaCheck / TraceCheck: the value the op returns (0 / 1)
+        bool pulled = false;     // a PullRequest (reason Split) was queued for the other player
+        bool rolesChanged = false;
+    };
+
+    // Story flags the split state is derived from after a load (Billy-and-Rebecca-Splits section 3).
+    namespace flags
+    {
+        inline constexpr uint16_t kPartnerJoined = 98;  // tr0f T4
+        inline constexpr uint16_t kBrakeStarted = 121;  // tr00 T3
+        inline constexpr uint16_t kBrakeRunner = 109;   // 0: Rebecca runs, 1: Billy runs
+        inline constexpr uint16_t kCardUsed = 113;      // tr0a T4/T5
+        inline constexpr uint16_t kTrainCrashed = 108;  // tr00 T2
+        inline constexpr uint16_t kCaged = 178;         // sh1d T15
+        inline constexpr uint16_t kCenturionDead = 177; // sh1d T9
+        inline constexpr uint16_t kTrapdoor = 192;      // dm02 T5
+        inline constexpr uint16_t kRescued = 197;       // dm05 T5
+        inline constexpr uint16_t kCableCar = 217;      // ch03 T2
+        inline constexpr uint16_t kReunion = 258;       // pl0f T4
+    }
+
+    // Roles of both characters across the story splits. Both PCs compute the same rows from the
+    // same ops; whichever PC runs an op sends a SplitDirective with the new roles (absolute, so a
+    // repeat is harmless), and the host sends its state on connect.
+    class SplitPolicy
+    {
+    public:
+        SplitPolicy(Player self = Player::Host, uint8_t localCharacter = kRebecca) : m_self(self), m_local(localCharacter) {}
+
+        Player Self() const { return m_self; }
+        uint8_t LocalCharacter() const { return m_local; }
+        void SetConnected(bool c) { m_connected = c; }
+        void SetRoom(Player p, uint16_t room) { m_rooms[static_cast<int>(p)] = room; }
+        uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
+
+        Role RoleOf(uint8_t character) const { return m_roles[CharacterIndex(character)]; }
+        SplitId EndsAt(uint8_t character) const { return m_endsAt[CharacterIndex(character)]; }
+        SplitId Current() const { return m_split; }
+        bool LocalSpectating() const { return RoleOf(m_local) == Role::Spectate; }
+
+        // A split op ran in a local script. `getFlag` reads a story flag (for roleFlag rows).
+        // `pos`/`yaw`: the local player's (where a pulled player is put).
+        SplitOutcome OnLocalOp(uint16_t room, uint8_t trigger, SplitOp op, const std::function<bool(uint16_t)>& getFlag, const float pos[3],
+                               float yaw, Outbox& out)
+        {
+            SplitOutcome o;
+            o.rule = FindSplitRule(room, trigger, op);
+            if (!m_connected || !o.rule)
+                return o; // single-player: the op as is
+            const SplitRule& r = *o.rule;
+            o.action = r.action;
+            switch (r.action)
+            {
+            case CoopAction::RunAsIs:
+            case CoopAction::HostTimer: // TODO: host-owned TimeAttack; for now each PC runs its own
+            case CoopAction::EndBoth:   // and the glue calls GameOverPolicy::OnLocalGameOverOp
+                o.runOriginal = true;
+                break;
+            case CoopAction::KeepOwn:
+            case CoopAction::Skip:
+                o.runOriginal = false;
+                o.endScript = r.forced != 0 && r.forced != m_local;
+                break;
+            case CoopAction::SpectateBegin:
+            {
+                // SubDelete removes the partner: on the PC that keeps playing that is the puppet of
+                // the spectator, so the op runs there. On the spectator's own PC it must not run (it
+                // would delete the other player's puppet): the glue hides its character instead.
+                uint8_t spectator = r.billy == Role::Spectate ? kBilly : kRebecca;
+                o.runOriginal = spectator != m_local;
+                break;
+            }
+            case CoopAction::SpectateEnd:
+                o.runOriginal = false;
+                break;
+            case CoopAction::PullOther:
+            {
+                o.runOriginal = false; // the partner is the other player's own character
+                Player peer = Other(m_self);
+                if (RoomOf(peer) != room && RoomOf(m_self) == room)
+                {
+                    PullRequest p;
+                    p.room = room;
+                    p.reason = PullReason::Split;
+                    for (int i = 0; i < 3; i++)
+                        p.pos[i] = pos[i];
+                    p.yaw = yaw;
+                    Post(out, StoryMessage::PullRequest, p);
+                    o.pulled = true;
+                }
+                break;
+            }
+            case CoopAction::BothPresent:
+                o.runOriginal = false;
+                o.result = BothIn(room) ? 1 : 0;
+                break;
+            }
+            if (r.rebecca != Role::Unchanged || r.billy != Role::Unchanged)
+            {
+                Role rb = r.rebecca, bl = r.billy;
+                if (r.roleFlag != 0xFFFF && getFlag && getFlag(r.roleFlag))
+                    std::swap(rb, bl);
+                o.rolesChanged = SetRoles(r.split, rb, bl, r.endsAt);
+                if (o.rolesChanged)
+                    SendDirective(r, rb, bl, DirectivePhase::Apply, room, trigger, out);
+            }
+            return o;
+        }
+
+        // SubAreaCheck against real players.
+        bool BothIn(uint16_t room) const { return room != kNoRoom && RoomOf(Player::Host) == room && RoomOf(Player::Guest) == room; }
+
+        // The peer's directive. Returns true if the glue must look at the roles (they changed, or
+        // it is the host's state on connect).
+        bool OnDirective(const SplitDirective& d)
+        {
+            if (m_haveRecv && static_cast<int32_t>(d.seq - m_recvSeq) <= 0)
+                return false;
+            m_haveRecv = true;
+            m_recvSeq = d.seq;
+            bool changed = SetRoles(d.split, d.rebecca, d.billy, d.endsAt);
+            return changed || d.phase == DirectivePhase::State;
+        }
+
+        // After a load or a hard resync: roles from the story flags.
+        void FromFlags(const std::function<bool(uint16_t)>& getFlag)
+        {
+            using namespace flags;
+            m_roles[0] = m_roles[1] = Role::Play;
+            m_endsAt[0] = m_endsAt[1] = SplitId::None;
+            m_split = SplitId::None;
+            if (!getFlag(kPartnerJoined))
+                SetRoles(SplitId::PreJoin, Role::Play, Role::Spectate, SplitId::TrainPartner);
+            else if (getFlag(kBrakeStarted) && !getFlag(kCardUsed) && !getFlag(kTrainCrashed))
+            {
+                bool billyRuns = getFlag(kBrakeRunner);
+                SetRoles(SplitId::TrainBrake, billyRuns ? Role::Wait : Role::Play, billyRuns ? Role::Play : Role::Wait, SplitId::None);
+            }
+            else if (getFlag(kCaged) && !getFlag(kCenturionDead))
+                SetRoles(SplitId::Centurion, Role::Spectate, Role::Play, SplitId::CenturionDead);
+            else if (getFlag(kTrapdoor) && !getFlag(kRescued))
+                SetRoles(SplitId::BasementTrapdoor, Role::Spectate, Role::Play, SplitId::BasementRescue);
+            else if (getFlag(kCableCar) && !getFlag(kReunion))
+                SetRoles(SplitId::CableCar, Role::Play, Role::Spectate, SplitId::PlantReunion);
+        }
+
+        // Host, on connect / after a load: the current roles.
+        void SendState(Outbox& out)
+        {
+            SplitRule r;
+            r.split = m_split;
+            r.op = SplitOp::Start;
+            SendDirective(r, m_roles[0], m_roles[1], DirectivePhase::State, kNoRoom, kNoTrigger, out);
+        }
+
+        // A spectator's PC follows the other player: the room to warp to, or kNoRoom.
+        uint16_t SpectatorWarp() const
+        {
+            if (!m_connected || !LocalSpectating())
+                return kNoRoom;
+            uint16_t other = RoomOf(Other(m_self));
+            return other != kNoRoom && other != RoomOf(m_self) ? other : kNoRoom;
+        }
+
+        void OnDisconnect()
+        {
+            m_haveRecv = false;
+            m_recvSeq = 0;
+            m_sendSeq = 0;
+        }
+
+    private:
+        bool SetRoles(SplitId split, Role rebecca, Role billy, SplitId endsAt)
+        {
+            Role next[2] = {rebecca == Role::Unchanged ? m_roles[0] : rebecca, billy == Role::Unchanged ? m_roles[1] : billy};
+            bool changed = next[0] != m_roles[0] || next[1] != m_roles[1];
+            for (int i = 0; i < 2; i++)
+            {
+                m_roles[i] = next[i];
+                m_endsAt[i] = next[i] == Role::Play ? SplitId::None : endsAt;
+            }
+            if (changed)
+                m_split = split;
+            return changed;
+        }
+
+        void SendDirective(const SplitRule& r, Role rebecca, Role billy, DirectivePhase phase, uint16_t room, uint8_t trigger, Outbox& out)
+        {
+            SplitDirective d;
+            d.seq = ++m_sendSeq;
+            d.split = r.split;
+            d.op = r.op;
+            d.room = room;
+            d.trigger = trigger;
+            d.action = r.action;
+            d.rebecca = rebecca;
+            d.billy = billy;
+            d.phase = phase;
+            d.endsAt = r.endsAt;
+            Post(out, StoryMessage::SplitDirective, d);
+        }
+
+        Player m_self;
+        uint8_t m_local;
+        bool m_connected = false;
+        uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
+        Role m_roles[2] = {Role::Play, Role::Play};
+        SplitId m_endsAt[2] = {SplitId::None, SplitId::None};
+        SplitId m_split = SplitId::None;
+        uint32_t m_sendSeq = 0;
+        uint32_t m_recvSeq = 0;
+        bool m_haveRecv = false;
+    };
+
+    // ---- Game over (Plan task 36) -----------------------------------------------------------------
+
+    // Either player dying ends the game for both. Uses combat_format.h's PlayerDied / GameOver
+    // (ids 0x1D4 / 0x1D5, parsed by EnemySync into EnemyApply::playerDied / gameOver).
+    // TODO: TimeAttack timers (brake 3:30, basement 5:00, pl18 5:00) are to be host-owned: the host's
+    // timer runs, the guest's is display-only, and the host's timer reaching 0 is a game over here.
+    enum class GameOverAction : uint8_t
+    {
+        None,
+        StartGameOver, // start the local game over (requestPhase 0xE / 0x5ADCA0 on the local unit)
+        Retry,         // the host chose retry: load the host's save (hard resync), then Reset()
+        Quit,          // the host quit to the title
+        PeerChoice,    // the guest chose retry / quit: show it; the host decides
+    };
+
+    class GameOverPolicy
+    {
+    public:
+        GameOverPolicy(Player self = Player::Host, uint8_t localCharacter = kRebecca) : m_self(self), m_local(localCharacter) {}
+
+        bool Over() const { return m_over; }
+        uint8_t WhoDied() const { return m_who; }
+        void SetConnected(bool c) { m_connected = c; }
+
+        // The local character died (0x5ADCA0 reached for the local unit; blocked for puppets).
+        void OnLocalDeath(combat::DeathCause cause, const enemy::EnemyNetId& killer, uint32_t frame, sync::Outbox& out)
+        {
+            if (m_over)
+                return;
+            m_over = true;
+            m_who = m_local;
+            if (!m_connected)
+                return;
+            combat::PlayerDied d;
+            d.character = m_local;
+            d.cause = cause;
+            d.killer = killer;
+            d.frame = frame;
+            combat::Post(out, combat::CombatMessage::PlayerDied, d);
+            combat::Post(out, combat::CombatMessage::GameOver, combat::GameOver{combat::GameOverReason::PlayerDied, m_local, frame});
+        }
+
+        // The GameOver script op ran here (Alone timer in the basement, other scripted deaths).
+        void OnLocalGameOverOp(uint32_t frame, sync::Outbox& out)
+        {
+            if (m_over)
+                return;
+            m_over = true;
+            m_who = 0;
+            if (m_connected)
+                combat::Post(out, combat::CombatMessage::GameOver, combat::GameOver{combat::GameOverReason::PlayerDied, 0, frame});
+        }
+
+        GameOverAction OnRemoteDied(const combat::PlayerDied& d)
+        {
+            if (m_over)
+                return GameOverAction::None;
+            m_over = true;
+            m_who = d.character;
+            return GameOverAction::StartGameOver;
+        }
+
+        GameOverAction OnRemoteGameOver(const combat::GameOver& g)
+        {
+            switch (g.reason)
+            {
+            case combat::GameOverReason::PlayerDied:
+                if (m_over)
+                    return GameOverAction::None;
+                m_over = true;
+                m_who = g.character;
+                return GameOverAction::StartGameOver;
+            case combat::GameOverReason::Retry:
+            case combat::GameOverReason::Quit:
+                if (m_self == Player::Host)
+                    return GameOverAction::PeerChoice;
+                return g.reason == combat::GameOverReason::Retry ? GameOverAction::Retry : GameOverAction::Quit;
+            }
+            return GameOverAction::None;
+        }
+
+        // The local player chose retry / quit on the game over screen. The host's choice is final
+        // (returned for the glue to do); the guest's is a request.
+        GameOverAction Choose(bool retry, uint32_t frame, sync::Outbox& out)
+        {
+            if (m_connected)
+                combat::Post(out, combat::CombatMessage::GameOver,
+                             combat::GameOver{retry ? combat::GameOverReason::Retry : combat::GameOverReason::Quit, 0, frame});
+            if (m_self == Player::Host || !m_connected)
+                return retry ? GameOverAction::Retry : GameOverAction::Quit;
+            return GameOverAction::None;
+        }
+
+        // After the retry load.
+        void Reset()
+        {
+            m_over = false;
+            m_who = 0;
+        }
+
+    private:
+        Player m_self;
+        uint8_t m_local;
+        bool m_connected = false;
+        bool m_over = false;
+        uint8_t m_who = 0;
+    };
+
+    // ---- StorySync: the four together -------------------------------------------------------------
+
+    struct StoryConfig
+    {
+        Player self = Player::Host;
+        uint8_t localCharacter = kRebecca;
+        TriggerConfig triggers;
+        BarrierConfig barrier; // self / ranTrigger are filled in by StorySync
+    };
+
+    struct StoryApply : BarrierApply
+    {
+        std::vector<TriggerFired> replays;          // 0x57F800(room, index, type) through the hook,
+                                                    // then apply the rest of the received messages next frame
+        std::vector<SplitDirective> directives;     // roles changed by the peer
+        uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
+
+        void Clear() { *this = StoryApply{}; }
+    };
+
+    struct StoryStats
+    {
+        uint32_t received = 0;
+        uint32_t rejected = 0;
+    };
+
+    class StorySync
+    {
+    public:
+        explicit StorySync(StoryConfig config)
+            : m_cfg(config), m_triggers(MakeTriggerConfig(config)), m_barrier(MakeBarrierConfig(config)),
+              m_splits(config.self, config.localCharacter), m_gameOver(config.self, config.localCharacter)
+        {
+        }
+        StorySync(const StorySync&) = delete;
+        StorySync& operator=(const StorySync&) = delete;
+
+        TriggerAuthority& Triggers() { return m_triggers; }
+        EventBarrier& Barrier() { return m_barrier; }
+        SplitPolicy& Splits() { return m_splits; }
+        GameOverPolicy& GameOver() { return m_gameOver; }
+        Player Self() const { return m_cfg.self; }
+
+        // On connect (host: sends the split state) and on disconnect (frees every hold).
+        void SetConnected(bool connected, Outbox& out, StoryApply& apply)
+        {
+            bool was = m_triggers.Connected();
+            m_triggers.SetConnected(connected);
+            m_barrier.SetConnected(connected, apply);
+            m_splits.SetConnected(connected);
+            m_gameOver.SetConnected(connected);
+            if (!connected && was)
+                m_splits.OnDisconnect();
+            if (connected && !was && m_cfg.self == Player::Host)
+                m_splits.SendState(out);
+        }
+
+        // Both players' rooms, in the order they're learned (as SyncSession::OnLocalRoom / PlayerRoom).
+        void SetRoom(Player p, uint16_t room, uint32_t nowMs)
+        {
+            m_triggers.SetRoom(p, room);
+            m_barrier.SetRoom(p, room, nowMs);
+            m_splits.SetRoom(p, room);
+        }
+
+        void OnMessage(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, Outbox& out, StoryApply& apply)
+        {
+            if (!IsStoryMessage(type))
+                return;
+            m_stats.received++;
+            m_nowMs = nowMs;
+            switch (static_cast<StoryMessage>(type))
+            {
+            case StoryMessage::TriggerFired:
+            {
+                TriggerFired m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                if (m_triggers.OnRemoteTrigger(m, nowMs) == RemoteTriggerResult::Replay)
+                    apply.replays.push_back(m);
+                return;
+            }
+            case StoryMessage::PullRequest:
+            {
+                PullRequest m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                if (m.reason == PullReason::Split)
+                {
+                    if (m_triggers.Connected())
+                        apply.pulls.push_back(m);
+                    return;
+                }
+                break; // event pulls: the barrier checks the serial
+            }
+            case StoryMessage::SplitDirective:
+            {
+                SplitDirective m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                if (m_triggers.Connected() && m_splits.OnDirective(m))
+                    apply.directives.push_back(m);
+                return;
+            }
+            default:
+                break;
+            }
+            m_barrier.OnMessage(type, data, size, nowMs, out, apply);
+        }
+
+        // Every frame, after OnMessage.
+        void Update(uint32_t nowMs, Outbox& out, StoryApply& apply)
+        {
+            m_nowMs = nowMs;
+            m_triggers.Update(nowMs);
+            m_barrier.Update(nowMs, out, apply);
+            for (const PullRequest& p : m_barrier.TakeSelfPulls())
+                apply.pulls.push_back(p);
+            apply.spectatorWarp = m_splits.SpectatorWarp();
+        }
+
+        const StoryStats& Stats() const { return m_stats; }
+
+    private:
+        static TriggerConfig MakeTriggerConfig(const StoryConfig& c)
+        {
+            TriggerConfig t = c.triggers;
+            t.self = c.self;
+            return t;
+        }
+        BarrierConfig MakeBarrierConfig(const StoryConfig& c)
+        {
+            BarrierConfig b = c.barrier;
+            b.self = c.self;
+            b.ranTrigger = [this](uint16_t room, uint8_t index) { return m_triggers.RanRecently(room, index, m_nowMs); };
+            return b;
+        }
+
+        StoryConfig m_cfg;
+        uint32_t m_nowMs = 0;
+        TriggerAuthority m_triggers;
+        EventBarrier m_barrier;
+        SplitPolicy m_splits;
+        GameOverPolicy m_gameOver;
+        StoryStats m_stats;
+    };
+}
