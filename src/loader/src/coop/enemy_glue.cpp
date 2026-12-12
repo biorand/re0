@@ -60,6 +60,13 @@ namespace
     constexpr size_t kEnemyAttr = 0x6840;            // u32[4]
     constexpr size_t kEnemyLastAttacker = 0x6860, kEnemyLastWeapon = 0x6864;
     constexpr size_t kEnemyState = 0x6A0C;
+    // Marcus's leech form (type 0x43): the visible body is a child unit (type 0x44, made in the
+    // start 0x4B05B0). Its motions are set by the parent's routines only (e.g. 0x4A0ABD: motion 0x24
+    // on the body while the parent keeps its own), and the update 0x4B0C40 just advances them. A
+    // puppet skips the routines, so the body stood in its bind pose. The parent never uses layer 1
+    // (it clears it with 0x521B00(1, 0xFFFF)), so the body's layer 0 travels in motion1 / frame1.
+    constexpr int kMarcusType = 0x43;
+    constexpr size_t kMarcusBody = 0x6B0C;           // uUnit* (type 0x44)
     constexpr size_t kZombieVariant = 0x6AB0, kZombieTarget = 0x6B80;
     constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900)
     constexpr size_t kSceneRoom = 0x0C;
@@ -257,6 +264,12 @@ namespace
         s.motion1 = ReadAt<uint16_t>(unit, kUnitMotion1);
         s.frame0 = Finite(ReadAt<float>(unit, kUnitFrame0));
         s.frame1 = Finite(ReadAt<float>(unit, kUnitFrame1));
+        if (type == kMarcusType)
+        {
+            auto body = ReadAt<const uint8_t*>(unit, kMarcusBody);
+            s.motion1 = body != nullptr ? ReadAt<uint16_t>(body, kUnitMotion0) : 0xFFFF;
+            s.frame1 = body != nullptr ? Finite(ReadAt<float>(body, kUnitFrame0)) : 0.0f;
+        }
         s.speed = Finite(ReadAt<float>(unit, kUnitSpeed));
         int32_t hp = ReadAt<int32_t>(unit, kUnitLife);
         s.hp = static_cast<int16_t>(hp < -32768 ? -32768 : hp > 32767 ? 32767 : hp);
@@ -278,28 +291,38 @@ namespace
         s.lastWeapon = static_cast<uint16_t>(ReadAt<uint32_t>(unit, kEnemyLastWeapon));
     }
 
+    // Plays the owner's layer-0 motion on a unit: a new motion blends in, the same one is only
+    // corrected when its frame is more than 8 frames off.
+    void PlayLayer0(uint8_t* unit, uint16_t motion, float frame)
+    {
+        if (motion == 0xFFFF)
+            return;
+        if (ReadAt<uint16_t>(unit, kUnitMotion0) != motion)
+        {
+            reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, motion, 0, 4.0f, frame);
+            return;
+        }
+        float length = ReadAt<float>(unit, kUnitLast0) + 1.0f;
+        float d = std::fabs(ReadAt<float>(unit, kUnitFrame0) - frame);
+        if (length > 1.0f && d > length * 0.5f)
+            d = length - d; // the shorter way round a looping motion
+        if (d > 8.0f)
+            reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, motion, 0, 2.0f, frame);
+    }
+
     // Writes an owner state into a unit. `takeover`: also the fields only a takeover needs.
     void WriteState(uint8_t* unit, const EnemyState& s, bool takeover)
     {
         for (int i = 0; i < 3; i++)
             WriteAt<float>(unit, kUnitPos + i * 4, s.pos[i]);
         reinterpret_cast<SetYawFn>(kSetYaw)(unit, s.yaw);
-        if (s.motion0 != 0xFFFF)
+        PlayLayer0(unit, s.motion0, s.frame0);
+        if (s.type == kMarcusType)
         {
-            uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion0);
-            if (cur != s.motion0)
-                reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, s.motion0, 0, 4.0f, s.frame0);
-            else
-            {
-                float length = ReadAt<float>(unit, kUnitLast0) + 1.0f;
-                float d = std::fabs(ReadAt<float>(unit, kUnitFrame0) - s.frame0);
-                if (length > 1.0f && d > length * 0.5f)
-                    d = length - d; // the shorter way round a looping motion
-                if (d > 8.0f)
-                    reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, s.motion0, 0, 2.0f, s.frame0);
-            }
+            if (auto body = ReadAt<uint8_t*>(unit, kMarcusBody))
+                PlayLayer0(body, s.motion1, s.frame1);
         }
-        if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1)
+        else if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1)
             reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, s.motion1, 0, 4.0f, s.frame1);
         WriteAt<int32_t>(unit, kUnitLife, s.hp);
         // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
