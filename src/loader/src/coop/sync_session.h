@@ -1,0 +1,457 @@
+#pragma once
+
+// Co-op shared state sync, one object per connection: flags, bags, rooms and desync detection
+// behind one API for the game glue. Pure (byte buffers in, ops out).
+//
+// Game glue, every frame on the game thread (in this order):
+//   1. GameFrame g = {flags bitset, both bags, both HPs, current room};
+//      session.OnLocalFrame(g, nowMs, out)      diff + send local changes, StateHashes every 2 s
+//   2. for each received message with IsSyncMessage(type):
+//      session.OnMessage(type, payload, nowMs, apply, out)
+//      then apply `apply` to the game (flags via setFlag/raw, bags, node ops, rooms, ...)
+//      before the next OnLocalFrame, so the next diff doesn't see them as local changes.
+//   3. send every OutMessage in `out` with net::SendReliable, in order.
+// On a room change (after the old room was stored into sArrange): session.OnLocalRoom(room, out)
+// and handle the returned hand-offs (SendRoomSnapshot for those with snapshot && from == Self()).
+// On pickup/drop/node edits of the local game: session.LocalEvent(out, [&](RoomSync& r, Outbox& o) {...}).
+// On connect: session.Start(g, out). After a load or hard resync: session.Rebase(g).
+
+#include "bag_sync.h"
+#include "flag_sync.h"
+#include "room_sync.h"
+#include "state_hash.h"
+#include "sync_format.h"
+
+#include <map>
+#include <optional>
+#include <vector>
+
+namespace biorand::coop::sync
+{
+    struct GameFrame
+    {
+        const uint8_t* flags = nullptr; // 0x11C bytes
+        BagData bags[2];                // Rebecca, Billy
+        int32_t hp[2] = {};             // Rebecca, Billy
+    };
+
+    struct SyncConfig
+    {
+        Player self = Player::Host;
+        net::Character local = net::Character::Rebecca; // the character this PC controls
+        DesyncConfig desync;
+        EnemyFlagInRoom enemyFlagInRoom; // see FlagSync
+    };
+
+    // What the glue must apply after OnMessage (accumulates over several calls; Clear() it).
+    struct SyncApply
+    {
+        FlagApply flags;
+        std::vector<BagWrite> bags;
+        std::vector<NodeOp> nodes;
+        std::vector<RoomNodes> rooms;       // ArrangeView::ApplyRoom (rebuild the room if we are in it)
+        std::vector<Handoff> handoffs;      // from the peer's room changes (snapshot && from == Self(): send ours)
+        std::vector<std::pair<uint8_t, int32_t>> hp; // (character, life) to set
+        std::optional<std::vector<uint8_t>> saveRecord; // hard resync record received (guest)
+        bool saveRequested = false;         // host: capture a save record and call SendSave
+        std::vector<RejectedProposal> rejectedProposals;
+
+        bool Empty() const
+        {
+            return flags.ops.empty() && bags.empty() && nodes.empty() && rooms.empty() && handoffs.empty() &&
+                   hp.empty() && !saveRecord && !saveRequested && rejectedProposals.empty();
+        }
+        void Clear() { *this = SyncApply{}; }
+    };
+
+    struct SyncStats
+    {
+        uint32_t sent = 0;     // sync messages sent (StateHashes excluded)
+        uint32_t received = 0; // sync messages received (StateHashes excluded)
+        uint32_t malformed = 0;
+        uint32_t blocksSent = 0;
+        uint32_t blocksReceived = 0;
+        uint32_t requestsSent = 0;
+    };
+
+    class SyncSession
+    {
+    public:
+        explicit SyncSession(const SyncConfig& config)
+            : m_config(config), m_flags(config.self), m_bags(config.local), m_rooms(config.self), m_desync(config.desync)
+        {
+        }
+
+        Player Self() const { return m_config.self; }
+        FlagSync& Flags() { return m_flags; }
+        const FlagSync& Flags() const { return m_flags; }
+        BagSync& Bags() { return m_bags; }
+        const BagSync& Bags() const { return m_bags; }
+        RoomSync& Rooms() { return m_rooms; }
+        const RoomSync& Rooms() const { return m_rooms; }
+        const DesyncDetector& Desync() const { return m_desync; }
+        const SyncStats& Stats() const { return m_stats; }
+
+        // The game's sArrange (or a test buffer). Needed for room hashes, snapshots and claims.
+        void SetArrange(ArrangeView* view) { m_view = view; }
+
+        // Connected: adopt the current state; the host sends its flags; both send their bag.
+        void Start(const GameFrame& g, Outbox& out)
+        {
+            Rebase(g);
+            size_t before = out.size();
+            if (Self() == Player::Host)
+                Post(out, SyncMessage::FlagFull, m_flags.MakeFull());
+            m_bags.SendOwned(out);
+            Count(out, before);
+        }
+
+        // Adopts the game's state as seen without sending (after a load / hard resync).
+        void Rebase(const GameFrame& g)
+        {
+            m_flags.Reset(g.flags);
+            m_bags.Reset(g.bags);
+            m_hp[0] = g.hp[0];
+            m_hp[1] = g.hp[1];
+        }
+
+        void OnLocalFrame(const GameFrame& g, uint64_t nowMs, Outbox& out)
+        {
+            size_t before = out.size();
+            m_flags.OnLocalFrame(g.flags, out);
+            m_bags.OnLocalFrame(g.bags, out);
+            m_hp[0] = g.hp[0];
+            m_hp[1] = g.hp[1];
+            Count(out, before);
+            if (m_desync.Due(nowMs))
+            {
+                auto h = Local();
+                StateHashes s;
+                s.sentCount = h.sentCount;
+                s.recvCount = h.recvCount;
+                s.flags = h.flags;
+                s.bag[0] = h.bag[0];
+                s.bag[1] = h.bag[1];
+                s.hp[0] = h.hp[0];
+                s.hp[1] = h.hp[1];
+                s.rooms = std::move(h.rooms);
+                Post(out, SyncMessage::StateHashes, s);
+            }
+        }
+
+        std::vector<Handoff> OnLocalRoom(uint16_t room, Outbox& out)
+        {
+            size_t before = out.size();
+            auto h = m_rooms.OnLocalRoom(room, out);
+            Count(out, before);
+            return h;
+        }
+
+        void SendRoomSnapshot(uint16_t room, Outbox& out, RoomNodesReason reason = RoomNodesReason::Handoff)
+        {
+            if (m_view == nullptr)
+                return;
+            size_t before = out.size();
+            m_rooms.SendSnapshot(*m_view, room, reason, out);
+            Count(out, before);
+        }
+
+        // Host: a captured save record for a hard resync (after saveRequested, or on join).
+        void SendSave(const uint8_t* record, size_t size, Outbox& out)
+        {
+            ResyncBlock b;
+            b.block = BlockId{BlockKind::Save, 0, 0};
+            b.payload.assign(record, record + size);
+            PostCounted(out, SyncMessage::ResyncBlock, b);
+            m_stats.blocksSent++;
+        }
+
+        // Local node events: session.LocalEvent(out, [&](RoomSync& r, Outbox& o) { r.OnLocalPickup(..., o); });
+        // (wrapped so they are counted for the quiescence rule).
+        template <class F>
+        void LocalEvent(Outbox& out, F&& f)
+        {
+            size_t before = out.size();
+            f(m_rooms, out);
+            Count(out, before);
+        }
+
+        // One received sync message. Returns false if it wasn't one or was malformed.
+        bool OnMessage(uint16_t type, const std::vector<uint8_t>& payload, uint64_t nowMs, SyncApply& apply, Outbox& out)
+        {
+            if (!IsSyncMessage(type))
+                return false;
+            auto kind = static_cast<SyncMessage>(type);
+            if (kind != SyncMessage::StateHashes)
+                m_stats.received++;
+            size_t before = out.size();
+            bool ok = Dispatch(kind, payload, nowMs, apply, out);
+            Count(out, before);
+            if (!ok)
+                m_stats.malformed++;
+            return ok;
+        }
+
+        // Which PC is authoritative for a block.
+        Player Authority(const BlockId& b) const
+        {
+            switch (b.kind)
+            {
+            case BlockKind::Bag:
+            case BlockKind::Hp:
+                return b.index == static_cast<uint8_t>(m_config.local) ? Self() : Other(Self());
+            case BlockKind::Room:
+                return m_rooms.Ownership().Owner(b.room);
+            default:
+                return Player::Host;
+            }
+        }
+
+        LocalHashes Local() const
+        {
+            LocalHashes h;
+            h.sentCount = m_stats.sent;
+            h.recvCount = m_stats.received;
+            h.flags = m_flags.Hash();
+            h.bag[0] = m_bags.Hash(0);
+            h.bag[1] = m_bags.Hash(1);
+            h.hp[0] = m_hp[0];
+            h.hp[1] = m_hp[1];
+            if (m_view != nullptr && m_view->Valid())
+                h.rooms = m_view->RoomHashes(m_rooms.Ownership().RoomOf(Player::Host), m_rooms.Ownership().RoomOf(Player::Guest));
+            return h;
+        }
+
+    private:
+        bool Dispatch(SyncMessage kind, const std::vector<uint8_t>& payload, uint64_t nowMs, SyncApply& apply, Outbox& out)
+        {
+            switch (kind)
+            {
+            case SyncMessage::FlagDelta:
+            {
+                FlagDelta d;
+                if (!Decode(payload, d))
+                    return false;
+                Merge(apply.flags, m_flags.OnDelta(d, m_config.enemyFlagInRoom));
+                return true;
+            }
+            case SyncMessage::FlagFull:
+            {
+                FlagFull f;
+                if (!Decode(payload, f))
+                    return false;
+                Merge(apply.flags, m_flags.OnFull(f, m_config.enemyFlagInRoom));
+                return true;
+            }
+            case SyncMessage::BagState:
+            {
+                BagState s;
+                if (!Decode(payload, s))
+                    return false;
+                if (auto w = m_bags.OnState(s))
+                    apply.bags.push_back(*w);
+                for (auto& r : m_bags.TakeRejected())
+                    apply.rejectedProposals.push_back(std::move(r));
+                return true;
+            }
+            case SyncMessage::BagProposal:
+            {
+                BagProposal p;
+                if (!Decode(payload, p))
+                    return false;
+                if (auto w = m_bags.OnProposal(p, out))
+                    apply.bags.push_back(*w);
+                return true;
+            }
+            case SyncMessage::RoomNodes:
+            {
+                RoomNodes r;
+                if (!Decode(payload, r))
+                    return false;
+                apply.rooms.push_back(std::move(r));
+                return true;
+            }
+            case SyncMessage::NodeEvent:
+            {
+                NodeEvent e;
+                if (!Decode(payload, e))
+                    return false;
+                static const ArrangeView kNone(nullptr, 0);
+                for (auto& op : m_rooms.OnNodeEvent(e, m_view ? *m_view : kNone, out))
+                    apply.nodes.push_back(op);
+                return true;
+            }
+            case SyncMessage::PlayerRoom:
+            {
+                PlayerRoom p;
+                if (!Decode(payload, p))
+                    return false;
+                for (auto& h : m_rooms.OnPlayerRoom(p))
+                    apply.handoffs.push_back(h);
+                return true;
+            }
+            case SyncMessage::StateHashes:
+            {
+                StateHashes s;
+                if (!Decode(payload, s))
+                    return false;
+                auto blocks = m_desync.OnHashes(s, Local(), nowMs);
+                Resync(blocks, nowMs, apply, out);
+                return true;
+            }
+            case SyncMessage::ResyncRequest:
+            {
+                ResyncRequest q;
+                if (!Decode(payload, q))
+                    return false;
+                for (const auto& b : q.blocks)
+                    if (Authority(b) == Self())
+                        SendBlock(b, nowMs, apply, out);
+                return true;
+            }
+            case SyncMessage::ResyncBlock:
+            {
+                ResyncBlock b;
+                if (!Decode(payload, b))
+                    return false;
+                m_stats.blocksReceived++;
+                return ApplyBlock(b, apply);
+            }
+            }
+            return false;
+        }
+
+        void Resync(const std::vector<BlockId>& blocks, uint64_t nowMs, SyncApply& apply, Outbox& out)
+        {
+            ResyncRequest q;
+            for (const auto& b : blocks)
+            {
+                if (Authority(b) == Self())
+                    SendBlock(b, nowMs, apply, out);
+                else
+                    q.blocks.push_back(b);
+            }
+            if (!q.blocks.empty())
+            {
+                Post(out, SyncMessage::ResyncRequest, q);
+                m_stats.requestsSent++;
+            }
+        }
+
+        // Both PCs see the same mismatch, so the authority usually gets a request for a block it
+        // has just sent on its own: a block is sent at most once per cooldown.
+        void SendBlock(const BlockId& id, uint64_t nowMs, SyncApply& apply, Outbox& out)
+        {
+            uint32_t key = (static_cast<uint32_t>(id.kind) << 24) | (static_cast<uint32_t>(id.index) << 16) | id.room;
+            auto last = m_blockSent.find(key);
+            if (last != m_blockSent.end() && nowMs - last->second < m_config.desync.cooldownMs)
+                return;
+            m_blockSent[key] = nowMs;
+            ResyncBlock b;
+            b.block = id;
+            switch (id.kind)
+            {
+            case BlockKind::Flags:
+                b.payload = Encode(m_flags.MakeFull());
+                break;
+            case BlockKind::Bag:
+                b.payload = Encode(m_bags.MakeState(id.index));
+                break;
+            case BlockKind::Room:
+                if (m_view == nullptr || !m_view->Valid())
+                    return;
+                b.payload = Encode(m_view->Snapshot(id.room, RoomNodesReason::Resync));
+                break;
+            case BlockKind::Hp:
+            {
+                b.payload.assign(4, 0);
+                net::Writer hw(b.payload.data(), 4);
+                hw.U32(static_cast<uint32_t>(m_hp[id.index & 1]));
+                break;
+            }
+            case BlockKind::Save:
+                apply.saveRequested = true; // the glue captures and calls SendSave
+                return;
+            }
+            Post(out, SyncMessage::ResyncBlock, b);
+            m_stats.blocksSent++;
+        }
+
+        bool ApplyBlock(const ResyncBlock& b, SyncApply& apply)
+        {
+            switch (b.block.kind)
+            {
+            case BlockKind::Flags:
+            {
+                FlagFull f;
+                if (!Decode(b.payload, f))
+                    return false;
+                Merge(apply.flags, m_flags.OnFull(f, m_config.enemyFlagInRoom));
+                return true;
+            }
+            case BlockKind::Bag:
+            {
+                BagState s;
+                if (!Decode(b.payload, s))
+                    return false;
+                if (auto w = m_bags.OnResync(s))
+                    apply.bags.push_back(*w);
+                return true;
+            }
+            case BlockKind::Room:
+            {
+                RoomNodes r;
+                if (!Decode(b.payload, r))
+                    return false;
+                apply.rooms.push_back(std::move(r));
+                return true;
+            }
+            case BlockKind::Hp:
+            {
+                if (b.payload.size() != 4)
+                    return false;
+                net::Reader r(b.payload.data(), 4);
+                int32_t hp = static_cast<int32_t>(r.U32());
+                m_hp[b.block.index & 1] = hp;
+                apply.hp.emplace_back(static_cast<uint8_t>(b.block.index & 1), hp);
+                return true;
+            }
+            case BlockKind::Save:
+                apply.saveRecord = b.payload;
+                return true;
+            }
+            return false;
+        }
+
+        static void Merge(FlagApply& into, FlagApply&& from)
+        {
+            into.ops.insert(into.ops.end(), from.ops.begin(), from.ops.end());
+            into.bgmRefresh = into.bgmRefresh || from.bgmRefresh;
+        }
+
+        template <class T>
+        void PostCounted(Outbox& out, SyncMessage type, const T& m)
+        {
+            Post(out, type, m);
+            m_stats.sent++;
+        }
+
+        // Counts messages appended since `before` (StateHashes excluded).
+        void Count(const Outbox& out, size_t before)
+        {
+            for (size_t i = before; i < out.size(); i++)
+                if (out[i].type != static_cast<uint16_t>(SyncMessage::StateHashes))
+                    m_stats.sent++;
+        }
+
+        SyncConfig m_config;
+        FlagSync m_flags;
+        BagSync m_bags;
+        RoomSync m_rooms;
+        DesyncDetector m_desync;
+        ArrangeView* m_view = nullptr;
+        int32_t m_hp[2] = {};
+        std::map<uint32_t, uint64_t> m_blockSent; // block key -> last ResyncBlock time
+        SyncStats m_stats;
+    };
+}

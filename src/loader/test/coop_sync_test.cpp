@@ -1,0 +1,902 @@
+// Co-op shared state sync (sync_format.h, flag_sync.h, bag_sync.h, room_sync.h, state_hash.h,
+// sync_session.h): two simulated peers, a host and a guest, each with its own copy of the game
+// state (flag bitset, bags, an sArrange buffer), exchanging messages through two reliable
+// connections (reliable.h) over a simulated lossy link.
+
+#include "coop/net_format.h"
+#include "coop/reliable.h"
+#include "coop/sync_session.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool cond, const char* expr, int line)
+    {
+        if (!cond)
+        {
+            std::fprintf(stderr, "FAIL (line %d): %s\n", line, expr);
+            ++g_failures;
+        }
+    }
+}
+
+#define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
+
+using namespace biorand::coop;
+using namespace biorand::coop::sync;
+
+namespace
+{
+    constexpr uint16_t kRecordType = 0x71;
+
+    Node MakeNode(uint16_t room, int32_t type, int32_t id, int32_t amount)
+    {
+        Node n;
+        StoreI32(n.bytes.data() + 0x00, -1);
+        StoreI32(n.bytes.data() + 0x04, room);
+        StoreI32(n.bytes.data() + 0x08, room); // record room
+        StoreI32(n.bytes.data() + 0x0C, type);
+        StoreI32(n.bytes.data() + 0x10, id);
+        StoreI32(n.bytes.data() + 0x20, amount);
+        return n;
+    }
+
+    // One PC: its game state and the session. Apply() is the test's game glue.
+    struct Peer
+    {
+        SyncSession s;
+        std::vector<uint8_t> flags = std::vector<uint8_t>(kFlagBytes);
+        BagData bags[2];
+        int32_t hp[2] = {100, 100};
+        std::vector<uint8_t> arrange = std::vector<uint8_t>(kArrangeSize);
+        ArrangeView view{arrange.data(), arrange.size()};
+        std::set<uint16_t> freeDynamic;
+        FreeList freeList;
+        uint16_t room = kNoRoom;
+        std::vector<uint8_t> saveRecord;
+        int undoPickups = 0;
+        int rejectedProposals = 0;
+        int bgmRefreshes = 0;
+        std::vector<FlagOp> lastFlagOps;
+        Outbox out;
+
+        static SyncConfig Config(Player p)
+        {
+            SyncConfig c;
+            c.self = p;
+            c.local = p == Player::Host ? net::Character::Rebecca : net::Character::Billy;
+            c.enemyFlagInRoom = [](uint16_t id) { return id == 0x320; };
+            return c;
+        }
+
+        explicit Peer(Player p) : s(Config(p))
+        {
+            freeList.take = [this](uint16_t slot) { freeDynamic.erase(slot); };
+            freeList.release = [this](uint16_t slot) {
+                if (slot >= kDefaultFirstDynamicSlot)
+                    freeDynamic.insert(slot);
+            };
+            InitArrange();
+            for (int c = 0; c < 2; c++)
+            {
+                uint8_t bag[kBagBytes] = {};
+                StoreI32(bag, c == 0 ? 1 : 5);
+                StoreI32(bag + 4, 4);
+                StoreI32(bag + 8, 15);
+                bags[c] = BagData::From(bag, 0);
+            }
+            s.SetArrange(&view);
+        }
+
+        // 20 rooms with 5 loctbl pickups each; every dynamic node free.
+        void InitArrange()
+        {
+            std::fill(arrange.begin(), arrange.end(), uint8_t{0});
+            for (uint16_t r = 0; r < kRoomCount; r++)
+                view.SetHead(r, -1);
+            for (uint16_t slot = 0; slot < kArrangeNodes; slot++)
+            {
+                StoreI32(view.NodePtr(slot) + 0, -1);
+                StoreI32(view.NodePtr(slot) + 4, -1);
+            }
+            freeDynamic.clear();
+            for (uint16_t slot = kDefaultFirstDynamicSlot; slot < kArrangeNodes; slot++)
+                freeDynamic.insert(slot);
+            for (uint16_t r = 0; r < 20; r++)
+                for (uint16_t i = 0; i < 5; i++)
+                    view.WriteNode(r, static_cast<uint16_t>(r * 5 + i), MakeNode(r, kRecordType, 10 + i, i + 1), freeList);
+        }
+
+        GameFrame Frame() const
+        {
+            GameFrame g;
+            g.flags = flags.data();
+            g.bags[0] = bags[0];
+            g.bags[1] = bags[1];
+            g.hp[0] = hp[0];
+            g.hp[1] = hp[1];
+            return g;
+        }
+
+        uint16_t AllocateDynamic()
+        {
+            uint16_t slot = *freeDynamic.begin();
+            return slot;
+        }
+
+        void MoveTo(uint16_t newRoom)
+        {
+            room = newRoom;
+            for (const auto& h : s.OnLocalRoom(newRoom, out))
+                if (h.snapshot && h.from == s.Self())
+                    s.SendRoomSnapshot(h.room, out);
+        }
+
+        // The game picked up (room, slot) locally.
+        void Pickup(uint16_t r, uint16_t slot)
+        {
+            view.RemovePickup(r, slot, freeList);
+            s.LocalEvent(out, [&](RoomSync& rs, Outbox& o) { rs.OnLocalPickup(r, slot, 10, 1, o); });
+        }
+
+        // The game dropped an item locally (allocating from its own free list).
+        uint16_t Drop(uint16_t r, int32_t id)
+        {
+            uint16_t slot = AllocateDynamic();
+            Node n = MakeNode(r, kRecordType, id, 1);
+            view.WriteNode(r, slot, n, freeList);
+            s.LocalEvent(out, [&](RoomSync& rs, Outbox& o) { rs.OnLocalDrop(r, slot, n, id, 1, o); });
+            return slot;
+        }
+
+        void Apply(SyncApply& a)
+        {
+            lastFlagOps = a.flags.ops;
+            for (const auto& op : a.flags.ops)
+                SetBit(flags.data(), op.id, op.value != 0);
+            if (a.flags.bgmRefresh)
+                bgmRefreshes++;
+            for (const auto& w : a.bags)
+                bags[w.character] = w.bag;
+            for (const auto& op : a.nodes)
+            {
+                switch (op.kind)
+                {
+                case NodeOpKind::RemovePickup:
+                    view.RemovePickup(op.room, op.slot, freeList);
+                    break;
+                case NodeOpKind::WriteNode:
+                    view.WriteNode(op.room, op.slot, op.node, freeList);
+                    break;
+                case NodeOpKind::FreeNode:
+                    view.FreeNode(op.room, op.slot, freeList);
+                    break;
+                case NodeOpKind::AllocateForPeer:
+                {
+                    uint16_t slot = AllocateDynamic();
+                    view.WriteNode(op.room, slot, op.node, freeList);
+                    s.LocalEvent(out, [&](RoomSync& rs, Outbox& o) { rs.ConfirmPeerDrop(op.room, slot, op.fromSlot, op.node, o); });
+                    break;
+                }
+                case NodeOpKind::MoveNode:
+                    if (op.freeFrom)
+                        view.FreeNode(op.room, op.fromSlot, freeList);
+                    view.WriteNode(op.room, op.slot, op.node, freeList);
+                    break;
+                case NodeOpKind::UndoPickup:
+                    undoPickups++;
+                    break;
+                }
+            }
+            for (const auto& r : a.rooms)
+                view.ApplyRoom(r, freeList);
+            for (const auto& h : a.handoffs)
+                if (h.snapshot && h.from == s.Self())
+                    s.SendRoomSnapshot(h.room, out);
+            for (const auto& [c, life] : a.hp)
+                hp[c] = life;
+            if (a.saveRecord)
+                saveRecord = *a.saveRecord;
+            rejectedProposals += static_cast<int>(a.rejectedProposals.size());
+        }
+    };
+
+    // Host and guest joined by two reliable connections over a lossy, reordering link.
+    struct World
+    {
+        struct InFlight
+        {
+            uint64_t at;
+            int to;
+            std::vector<uint8_t> data;
+        };
+
+        Peer host{Player::Host};
+        Peer guest{Player::Guest};
+        net::Connection a;
+        net::Connection b;
+        std::mt19937 rng;
+        double loss = 0;
+        uint32_t latencyMs = 1;
+        uint32_t jitterMs = 0;
+        uint64_t now = 1000;
+        std::vector<InFlight> wire;
+        bool frames = true; // call OnLocalFrame every step
+
+        explicit World(uint32_t seed) : a(0x55, 1000), b(0x55, 1000), rng(seed) {}
+
+        Peer& P(int i) { return i == 0 ? host : guest; }
+        net::Connection& C(int i) { return i == 0 ? a : b; }
+
+        double Uniform() { return std::uniform_real_distribution<double>(0, 1)(rng); }
+
+        void Start()
+        {
+            host.s.Start(host.Frame(), host.out);
+            guest.s.Start(guest.Frame(), guest.out);
+        }
+
+        void Flush(int i)
+        {
+            for (auto& m : P(i).out)
+                CHECK(C(i).QueueReliable(m.type, m.payload.data(), m.payload.size()));
+            P(i).out.clear();
+        }
+
+        // One 16 ms game frame on both PCs.
+        void Step(uint32_t ms = 16)
+        {
+            now += ms;
+            for (int i = 0; i < 2; i++)
+            {
+                if (frames)
+                    P(i).s.OnLocalFrame(P(i).Frame(), now, P(i).out);
+                Flush(i);
+            }
+            std::vector<InFlight> due, later;
+            for (auto& f : wire)
+                (f.at <= now ? due : later).push_back(std::move(f));
+            wire = std::move(later);
+            std::stable_sort(due.begin(), due.end(), [](const InFlight& x, const InFlight& y) { return x.at < y.at; });
+            for (auto& f : due)
+                C(f.to).OnPacket(f.data.data(), f.data.size(), now);
+            for (int i = 0; i < 2; i++)
+            {
+                net::Message m;
+                while (C(i).Receive(m))
+                {
+                    SyncApply apply;
+                    CHECK(P(i).s.OnMessage(m.type, m.payload, now, apply, P(i).out));
+                    P(i).Apply(apply);
+                }
+                Flush(i);
+                std::vector<std::vector<uint8_t>> packets;
+                C(i).Update(now, packets);
+                for (auto& p : packets)
+                {
+                    if (Uniform() < loss)
+                        continue;
+                    uint64_t at = now + latencyMs + (jitterMs ? rng() % (jitterMs + 1) : 0);
+                    wire.push_back(InFlight{at, 1 - i, std::move(p)});
+                }
+            }
+        }
+
+        void Run(uint32_t ms)
+        {
+            for (uint32_t t = 0; t < ms; t += 16)
+                Step();
+        }
+
+        bool FlagsEqual() const { return host.flags == guest.flags; }
+        bool BagsEqual() const { return host.bags[0] == guest.bags[0] && host.bags[1] == guest.bags[1]; }
+        bool RoomsEqual() const
+        {
+            for (uint16_t r = 0; r < kRoomCount; r++)
+                if (host.view.HashOf(r) != guest.view.HashOf(r))
+                    return false;
+            return host.freeDynamic == guest.freeDynamic;
+        }
+        bool ShadowsMatchMemory() const
+        {
+            for (const Peer* p : {&host, &guest})
+            {
+                if (std::memcmp(p->s.Flags().Shadow(), p->flags.data(), kFlagBytes) != 0)
+                    return false;
+                for (uint8_t c = 0; c < 2; c++)
+                    if (!(p->s.Bags().Shadow(c) == p->bags[c]))
+                        return false;
+            }
+            return true;
+        }
+    };
+
+    template <class T>
+    T RoundTrip(const T& m)
+    {
+        T back;
+        auto bytes = Encode(m);
+        CHECK(bytes.size() == EncodedSize(m));
+        CHECK(Decode(bytes, back));
+        // Truncated and padded payloads are refused.
+        if (!bytes.empty())
+        {
+            T bad;
+            CHECK(!Decode(bytes.data(), bytes.size() - 1, bad));
+        }
+        auto longer = bytes;
+        longer.push_back(0);
+        T bad2;
+        CHECK(!Decode(longer, bad2));
+        return back;
+    }
+}
+
+void TestFormat()
+{
+    FlagDelta d;
+    d.seq = 7;
+    d.ack = 3;
+    d.changes = {{0, 1}, {0x8DF, 0}, {0x320, 1}};
+    auto d2 = RoundTrip(d);
+    CHECK(d2.seq == 7 && d2.ack == 3 && d2.changes == d.changes);
+    CHECK(Encode(d).size() == 0x0C + 3 * 4);
+
+    FlagFull f;
+    f.seq = 9;
+    f.bits[3] = 0x81;
+    f.hash = HashFlags(f.bits.data());
+    auto f2 = RoundTrip(f);
+    CHECK(f2.bits == f.bits && f2.hash == f.hash && f2.seq == 9);
+    CHECK(Encode(f).size() == 0x12C);
+
+    BagState s;
+    s.character = 1;
+    s.answer = BagAnswer::Rejected;
+    s.version = 42;
+    s.proposal = 5;
+    s.bag.SetWord(3, 0xDEADBEEF);
+    auto s2 = RoundTrip(s);
+    CHECK(s2.character == 1 && s2.answer == BagAnswer::Rejected && s2.version == 42 && s2.proposal == 5 && s2.bag == s.bag);
+    CHECK(Encode(s).size() == 0x50);
+
+    BagProposal p;
+    p.character = 0;
+    p.id = 2;
+    p.baseVersion = 1;
+    p.words = {{1, 4, 0}, {16, 0, 1}};
+    auto p2 = RoundTrip(p);
+    CHECK(p2.words == p.words && p2.id == 2);
+
+    RoomNodes r;
+    r.room = 174;
+    r.reason = RoomNodesReason::Resync;
+    r.nodes = {{3, MakeNode(174, 0x71, 1, 2)}, {1000, MakeNode(174, 0x71, 2, 3)}};
+    auto r2 = RoundTrip(r);
+    CHECK(r2.room == 174 && r2.reason == RoomNodesReason::Resync && r2.nodes == r.nodes);
+    CHECK(Encode(r).size() == 8 + 2 * 0x60);
+
+    NodeEvent e;
+    e.room = 12;
+    e.slot = 1003;
+    e.kind = NodeEventKind::Drop;
+    e.tempSlot = 1001;
+    e.item = -1;
+    e.amount = 30;
+    e.node = MakeNode(12, 0x71, 5, 30);
+    auto e2 = RoundTrip(e);
+    CHECK(e2.room == 12 && e2.slot == 1003 && e2.kind == NodeEventKind::Drop && e2.tempSlot == 1001 && e2.item == -1 &&
+          e2.amount == 30 && e2.node == e.node);
+    CHECK(Encode(e).size() == 0x6C);
+
+    PlayerRoom pr{33, 4};
+    auto pr2 = RoundTrip(pr);
+    CHECK(pr2.room == 33 && pr2.seq == 4);
+
+    StateHashes h;
+    h.sentCount = 10;
+    h.recvCount = 11;
+    h.flags = 0x1122334455667788ull;
+    h.bag[1] = 5;
+    h.hp[0] = -3;
+    h.rooms = {{1, 2}, {170, 3}};
+    auto h2 = RoundTrip(h);
+    CHECK(h2.flags == h.flags && h2.bag[1] == 5 && h2.hp[0] == -3 && h2.rooms == h.rooms && h2.recvCount == 11);
+
+    ResyncRequest q;
+    q.blocks = {{BlockKind::Room, 0, 44}, {BlockKind::Bag, 1, 0}};
+    auto q2 = RoundTrip(q);
+    CHECK(q2.blocks == q.blocks);
+
+    ResyncBlock big;
+    big.block = BlockId{BlockKind::Save, 0, 0};
+    big.payload.resize(kSaveRecordSize);
+    for (size_t i = 0; i < big.payload.size(); i++)
+        big.payload[i] = static_cast<uint8_t>(i * 31 + 7);
+    auto big2 = RoundTrip(big);
+    CHECK(big2.payload == big.payload && big2.block == big.block);
+    CHECK(Encode(big).size() <= net::kMaxReliableSize);
+
+    // Out-of-range values are refused.
+    FlagDelta badFlag;
+    badFlag.changes = {{kFlagCount, 1}};
+    FlagDelta tmp;
+    CHECK(!Decode(Encode(badFlag), tmp));
+    NodeEvent badRoom = e;
+    badRoom.room = kRoomCount;
+    NodeEvent tmpE;
+    CHECK(!Decode(Encode(badRoom), tmpE));
+
+    CHECK(IsSyncMessage(0x180) && IsSyncMessage(0x1BF) && !IsSyncMessage(0x17F) && !IsSyncMessage(0x1C0));
+    CHECK(FlagGroupOf(0x2C7) == FlagGroup::Story && FlagGroupOf(0x2C8) == FlagGroup::Map &&
+          FlagGroupOf(0x2D2) == FlagGroup::File && FlagGroupOf(0x312) == FlagGroup::Enemy &&
+          FlagGroupOf(0x411) == FlagGroup::Enemy && FlagGroupOf(0x412) == FlagGroup::Effect &&
+          FlagGroupOf(0x612) == FlagGroup::Act && FlagGroupOf(0x712) == FlagGroup::Display &&
+          FlagGroupOf(0x812) == FlagGroup::Bgm && FlagGroupOf(0x8DF) == FlagGroup::Bgm &&
+          FlagGroupOf(0x300) == FlagGroup::Unknown);
+}
+
+// Remote flag changes are applied with the right method and never come back as local changes.
+void TestFlagsNoEcho()
+{
+    World w(1);
+    w.Start();
+    w.Run(200);
+    CHECK(w.FlagsEqual());
+
+    SetBit(w.host.flags.data(), 5, true);
+    SetBit(w.host.flags.data(), 0x820, true); // BGM
+    SetBit(w.host.flags.data(), 0x320, true); // enemy, "in the guest's room"
+    SetBit(w.host.flags.data(), 0x330, true); // enemy, elsewhere
+    uint32_t guestSeqBefore = w.guest.s.Flags().SentSeq();
+    w.Run(200);
+    CHECK(w.FlagsEqual());
+    CHECK(w.guest.bgmRefreshes == 1);
+    CHECK(w.guest.s.Flags().SentSeq() == guestSeqBefore); // nothing echoed
+    CHECK(w.host.s.Flags().ReceivedSeq() == guestSeqBefore);
+
+    // The methods the guest was told to use.
+    {
+        FlagSync guest(Player::Guest);
+        std::vector<uint8_t> zero(kFlagBytes);
+        guest.Reset(zero.data());
+        FlagDelta d;
+        d.seq = 1;
+        d.changes = {{5, 1}, {0x320, 1}, {0x330, 1}, {0x820, 1}, {0x712, 1}};
+        auto a = guest.OnDelta(d, [](uint16_t id) { return id == 0x320; });
+        CHECK(a.ops.size() == 5 && a.bgmRefresh);
+        CHECK(a.ops[0].method == FlagApplyMethod::SetFlag);
+        CHECK(a.ops[1].method == FlagApplyMethod::SetFlag);
+        CHECK(a.ops[2].method == FlagApplyMethod::Raw);
+        CHECK(a.ops[3].method == FlagApplyMethod::SetFlagBgm);
+        CHECK(a.ops[4].method == FlagApplyMethod::SetFlag);
+        // Applied: the next diff sees nothing.
+        std::vector<uint8_t> mem(zero);
+        for (const auto& op : a.ops)
+            SetBit(mem.data(), op.id, op.value != 0);
+        Outbox out;
+        CHECK(guest.OnLocalFrame(mem.data(), out).empty() && out.empty());
+        // The same delta again changes nothing.
+        CHECK(guest.OnDelta(d, {}).ops.empty());
+    }
+
+    // Guest -> host: the host applies and only acks (an empty delta), no echo of the change.
+    SetBit(w.guest.flags.data(), 77, true);
+    uint32_t hostSeq = w.host.s.Flags().SentSeq();
+    w.Run(300);
+    CHECK(w.FlagsEqual());
+    CHECK(w.host.s.Flags().SentSeq() == hostSeq);
+    CHECK(w.guest.s.Flags().PendingCount() == 0);
+    CHECK(w.ShadowsMatchMemory());
+}
+
+// Concurrent changes to the same flag end in the host's order.
+void TestFlagConflict()
+{
+    // Host and guest set flag 10 to different values in the same frame: the host receives the
+    // guest's change after its own, so the guest's value wins on both.
+    {
+        World w(2);
+        w.latencyMs = 30;
+        w.Start();
+        w.Run(200);
+        SetBit(w.host.flags.data(), 10, true);
+        SetBit(w.guest.flags.data(), 10, true);
+        w.Step();
+        SetBit(w.guest.flags.data(), 10, false);
+        w.Run(500);
+        CHECK(w.FlagsEqual());
+        CHECK(!GetBit(w.host.flags.data(), 10));
+    }
+    // The host changes a flag after it applied the guest's change: the host's value wins.
+    {
+        World w(3);
+        w.latencyMs = 30;
+        w.Start();
+        w.Run(200);
+        SetBit(w.guest.flags.data(), 11, true);
+        w.Run(48); // the guest's delta reaches the host
+        CHECK(GetBit(w.host.flags.data(), 11));
+        SetBit(w.host.flags.data(), 11, false);
+        w.Run(500);
+        CHECK(w.FlagsEqual());
+        CHECK(!GetBit(w.guest.flags.data(), 11));
+    }
+}
+
+// Random flag and bag edits on both PCs over a lossy link converge, with no false desync.
+void TestRandomConvergence(uint32_t seed, double loss, const char* name)
+{
+    World w(seed);
+    w.loss = loss;
+    w.latencyMs = 20;
+    w.jitterMs = 40;
+    w.Start();
+    std::mt19937 rng(seed * 7 + 1);
+    auto pick = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+    for (int frame = 0; frame < 2500; frame++)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            Peer& p = w.P(i);
+            // A few flags, often the same small set on both sides (conflicts).
+            if (pick(4) == 0)
+                for (uint32_t k = pick(4); k > 0; k--)
+                {
+                    auto id = static_cast<uint16_t>(pick(3) == 0 ? pick(16) : pick(kFlagCount));
+                    SetBit(p.flags.data(), id, pick(2) != 0);
+                }
+            uint8_t own = static_cast<uint8_t>(i);
+            if (pick(10) == 0) // own bag: ammo, items
+                p.bags[own].SetWord(1 + pick(16), pick(200));
+            if (pick(60) == 0) // the partner's bag: an exchange
+                p.bags[1 - own].SetWord(1 + pick(12), pick(200));
+        }
+        w.Step();
+    }
+    w.Run(6000);
+    CHECK(w.FlagsEqual());
+    CHECK(w.BagsEqual());
+    CHECK(w.ShadowsMatchMemory());
+    CHECK(w.guest.s.Flags().PendingCount() == 0);
+    CHECK(w.host.s.Bags().PendingProposals() == 0 && w.guest.s.Bags().PendingProposals() == 0);
+    CHECK(w.host.s.Desync().Stats().resyncs == 0);
+    CHECK(w.guest.s.Desync().Stats().resyncs == 0);
+    CHECK(w.host.s.Desync().Stats().compared > 0 && w.guest.s.Desync().Stats().compared > 0);
+    if (!w.FlagsEqual() || !w.BagsEqual())
+        std::fprintf(stderr, "%s: did not converge\n", name);
+    std::printf("%s: host compared %u skipped %u, guest compared %u skipped %u, rejected proposals %d/%d\n", name,
+                w.host.s.Desync().Stats().compared, w.host.s.Desync().Stats().skippedBusy,
+                w.guest.s.Desync().Stats().compared, w.guest.s.Desync().Stats().skippedBusy,
+                w.host.rejectedProposals, w.guest.rejectedProposals);
+}
+
+// Bag proposals: accepted when the owner's words still match, rejected (and reported) otherwise.
+void TestBagProposals()
+{
+    BagSync owner(net::Character::Rebecca); // owns bag 0
+    BagSync other(net::Character::Billy);
+    BagData bags[2];
+    bags[0].SetWord(1, 4);
+    bags[0].SetWord(2, 15);
+    owner.Reset(bags);
+    other.Reset(bags);
+
+    // The guest gives Rebecca an item in slot 2.
+    BagData guestBags[2] = {bags[0], bags[1]};
+    guestBags[0].SetWord(3, 0x30);
+    guestBags[0].SetWord(4, 1);
+    Outbox out;
+    CHECK(other.OnLocalFrame(guestBags, out));
+    CHECK(out.size() == 1 && out[0].type == static_cast<uint16_t>(SyncMessage::BagProposal));
+    BagProposal p;
+    CHECK(Decode(out[0].payload, p));
+    CHECK(p.words.size() == 2);
+    out.clear();
+
+    // Meanwhile Rebecca fires (word 2): no conflict with the proposal's words.
+    BagData hostBags[2] = {bags[0], bags[1]};
+    hostBags[0].SetWord(2, 14);
+    CHECK(owner.OnLocalFrame(hostBags, out));
+    BagState fired;
+    CHECK(Decode(out[0].payload, fired));
+    out.clear();
+    // The non-owner holds the owner's state while its proposal is pending (no flicker).
+    CHECK(!other.OnState(fired).has_value());
+
+    auto w = owner.OnProposal(p, out);
+    CHECK(w.has_value() && w->bag.Word(3) == 0x30 && w->bag.Word(2) == 14);
+    BagState answer;
+    CHECK(Decode(out[0].payload, answer));
+    CHECK(answer.answer == BagAnswer::Accepted && answer.proposal == p.id);
+    out.clear();
+    auto applied = other.OnState(answer);
+    CHECK(applied.has_value() && applied->bag == w->bag);
+    CHECK(other.PendingProposals() == 0 && other.TakeRejected().empty());
+
+    // A proposal based on a stale word is rejected and reported.
+    BagData stale[2] = {other.Shadow(0), other.Shadow(1)};
+    stale[0].SetWord(2, 99); // the guest thinks it changed ammo 14 -> 99
+    CHECK(other.OnLocalFrame(stale, out));
+    BagProposal p2;
+    CHECK(Decode(out[0].payload, p2));
+    out.clear();
+    hostBags[0] = owner.Shadow(0);
+    hostBags[0].SetWord(2, 13); // but Rebecca fired again first
+    owner.OnLocalFrame(hostBags, out);
+    BagState fired2;
+    CHECK(Decode(out[0].payload, fired2));
+    out.clear();
+    CHECK(!owner.OnProposal(p2, out).has_value());
+    BagState no;
+    CHECK(Decode(out[0].payload, no));
+    CHECK(no.answer == BagAnswer::Rejected);
+    other.OnState(fired2);
+    auto reverted = other.OnState(no);
+    CHECK(reverted.has_value() && reverted->bag.Word(2) == 13);
+    auto rejected = other.TakeRejected();
+    CHECK(rejected.size() == 1 && rejected[0].proposal.id == p2.id);
+}
+
+// The ownership table and its hand-offs.
+void TestOwnership()
+{
+    RoomOwnership o;
+    CHECK(o.Owner(5) == Player::Host);
+    auto h = o.SetRoom(Player::Host, 5);
+    CHECK(h.empty()); // nobody's room -> the host's room: the host owns it before and after
+
+    h = o.SetRoom(Player::Guest, 7);
+    CHECK(o.Owner(7) == Player::Guest && o.Owner(5) == Player::Host);
+    CHECK(h.size() == 1 && h[0].room == 7 && h[0].from == Player::Host && h[0].to == Player::Guest && h[0].snapshot);
+
+    h = o.SetRoom(Player::Guest, 5); // the guest joins the host
+    CHECK(o.Owner(5) == Player::Host && o.Owner(7) == Player::Host);
+    CHECK(h.size() == 1 && h[0].room == 7 && h[0].from == Player::Guest && h[0].to == Player::Host && h[0].snapshot);
+
+    h = o.SetRoom(Player::Host, 9); // the host leaves the shared room
+    CHECK(o.Owner(5) == Player::Guest && o.Owner(9) == Player::Host);
+    CHECK(h.size() == 1 && h[0].room == 5 && h[0].from == Player::Host && h[0].to == Player::Guest);
+
+    h = o.SetRoom(Player::Host, 10); // the host leaves a room nobody else is in: still the host's, but snapshot
+    CHECK(h.size() == 1 && h[0].room == 9 && h[0].from == Player::Host && h[0].to == Player::Host && h[0].snapshot);
+
+    h = o.SetRoom(Player::Host, 5); // the host enters the guest's room and takes it over
+    CHECK(o.Owner(5) == Player::Host);
+    bool found = false;
+    for (const auto& x : h)
+        if (x.room == 5)
+            found = x.from == Player::Guest && x.to == Player::Host && x.snapshot;
+    CHECK(found);
+
+    h = o.SetRoom(Player::Guest, 5); // no change
+    CHECK(h.empty());
+    h = o.SetRoom(Player::Guest, kNoRoom); // the guest leaves the shared room (not the owner)
+    CHECK(h.empty());
+    CHECK(o.Owner(5) == Player::Host);
+}
+
+// Room events and hand-offs between the two PCs.
+void TestRooms()
+{
+    World w(4);
+    w.latencyMs = 25;
+    w.Start();
+    w.host.MoveTo(1);
+    w.guest.MoveTo(3);
+    w.Run(300);
+    CHECK(w.host.s.Rooms().Owns(1) && w.guest.s.Rooms().Owns(3));
+    CHECK(w.RoomsEqual());
+
+    // The guest owns room 3: its pickup and drop are facts on the host.
+    w.guest.Pickup(3, 15);
+    uint16_t slot = w.guest.Drop(3, 0x40);
+    CHECK(slot == 1000);
+    w.Run(300);
+    CHECK(w.RoomsEqual());
+    CHECK(!w.host.view.HasItem(3, 15) && w.host.view.HasItem(3, 1000));
+
+    // The guest leaves room 3 (hand-off snapshot to the host) and joins the host in room 1.
+    w.guest.MoveTo(1);
+    w.Run(300);
+    CHECK(w.host.s.Rooms().Owns(1) && w.guest.s.Rooms().Ownership().Owner(1) == Player::Host);
+    CHECK(w.RoomsEqual());
+
+    // Both pick up the same item in the same frame: the host (owner) wins, the guest undoes.
+    w.host.Pickup(1, 6);
+    w.guest.Pickup(1, 6);
+    // The guest also picks up another item alone: accepted.
+    w.guest.Pickup(1, 7);
+    w.Run(300);
+    CHECK(w.RoomsEqual());
+    CHECK(w.guest.undoPickups == 1 && w.host.undoPickups == 0);
+    CHECK(!w.host.view.HasItem(1, 7));
+
+    // Both drop in the same frame in the host's room: both allocate slot 1001 locally; the host
+    // answers the guest's request with another slot and the guest moves its node there.
+    uint16_t hs = w.host.Drop(1, 0x50);
+    uint16_t gs = w.guest.Drop(1, 0x51);
+    CHECK(hs == gs);
+    CHECK(w.guest.s.Rooms().PendingDrops() == 1);
+    w.Run(400);
+    CHECK(w.RoomsEqual());
+    CHECK(w.guest.s.Rooms().PendingDrops() == 0);
+    auto slots = w.host.view.Slots(1);
+    int ids50 = 0, ids51 = 0;
+    for (auto s : slots)
+    {
+        int32_t id = LoadI32(w.host.view.NodePtr(s) + 0x10);
+        ids50 += id == 0x50;
+        ids51 += id == 0x51;
+    }
+    CHECK(ids50 == 1 && ids51 == 1);
+
+    // A lone guest drop in the shared room (no clash): moved or kept, still converges.
+    w.guest.Drop(1, 0x52);
+    w.Run(300);
+    CHECK(w.RoomsEqual());
+
+    // The host leaves: room 1 passes to the guest with a snapshot.
+    w.host.MoveTo(2);
+    w.Run(300);
+    CHECK(w.guest.s.Rooms().Owns(1) && w.host.s.Rooms().Ownership().Owner(1) == Player::Guest);
+    CHECK(w.RoomsEqual());
+    CHECK(w.host.s.Desync().Stats().resyncs == 0 && w.guest.s.Desync().Stats().resyncs == 0);
+}
+
+// Desyncs injected behind the sync layer's back are detected and healed by resending the block.
+void TestDesyncHeal()
+{
+    World w(5);
+    w.loss = 0.1;
+    w.latencyMs = 20;
+    w.jitterMs = 20;
+    w.Start();
+    w.host.MoveTo(1);
+    w.guest.MoveTo(1);
+    w.Run(1000);
+    CHECK(w.FlagsEqual() && w.BagsEqual() && w.RoomsEqual());
+
+    // 1. A flag the guest changed without the diff seeing it (e.g. a load): guest memory and
+    //    shadow both differ from the host. The host is the authority: it resends the flags.
+    SetBit(w.guest.flags.data(), 123, true);
+    w.guest.s.Rebase(w.guest.Frame());
+    // 2. The host's mirror of Billy's bag (owned by the guest) is wrong: the host requests it.
+    w.host.bags[1].SetWord(5, 77);
+    w.host.s.Rebase(w.host.Frame());
+    // 3. The guest's copy of room 9 (nobody's there, the host owns it) is wrong.
+    w.guest.view.RemovePickup(9, 46, w.guest.freeList);
+    CHECK(!w.FlagsEqual() && !w.BagsEqual() && !w.RoomsEqual());
+
+    w.Run(12000);
+    CHECK(w.FlagsEqual());
+    CHECK(w.BagsEqual());
+    CHECK(w.RoomsEqual());
+    CHECK(!GetBit(w.guest.flags.data(), 123));
+    CHECK(w.host.bags[1].Word(5) != 77);
+    CHECK(w.guest.view.HasItem(9, 46));
+    CHECK(w.ShadowsMatchMemory());
+    const auto& hs = w.host.s.Desync().Stats();
+    const auto& gs = w.guest.s.Desync().Stats();
+    CHECK(hs.resyncs + gs.resyncs >= 3);
+    CHECK(w.host.s.Stats().requestsSent >= 1); // for Billy's bag
+    std::printf("desync: host resyncs %u (sent %u blocks, %u requests), guest resyncs %u (sent %u blocks, %u requests)\n",
+                hs.resyncs, w.host.s.Stats().blocksSent, w.host.s.Stats().requestsSent, gs.resyncs,
+                w.guest.s.Stats().blocksSent, w.guest.s.Stats().requestsSent);
+
+    // Healed: no more resyncs once both match.
+    uint32_t before = hs.resyncs + gs.resyncs;
+    w.Run(8000);
+    CHECK(w.host.s.Desync().Stats().resyncs + w.guest.s.Desync().Stats().resyncs == before);
+}
+
+// A mismatch must be confirmed twice before it is resynced, and is skipped while busy.
+void TestDetectorRules()
+{
+    DesyncDetector d;
+    CHECK(d.Due(0));
+    CHECK(!d.Due(1999));
+    CHECK(d.Due(2000));
+
+    StateHashes remote;
+    LocalHashes local;
+    remote.flags = 1;
+    local.flags = 2;
+    remote.recvCount = 5;
+    local.sentCount = 6; // the peer hasn't seen our last message yet
+    CHECK(d.OnHashes(remote, local, 0).empty());
+    CHECK(d.Stats().skippedBusy == 1);
+    local.sentCount = 5;
+    CHECK(d.OnHashes(remote, local, 2000).empty()); // first sighting
+    auto r = d.OnHashes(remote, local, 4000);       // confirmed
+    CHECK(r.size() == 1 && r[0].kind == BlockKind::Flags);
+    CHECK(d.OnHashes(remote, local, 6000).empty()); // streak restarted
+    // A match resets the streak.
+    remote.flags = local.flags;
+    CHECK(d.OnHashes(remote, local, 8000).empty());
+    remote.flags = 9;
+    CHECK(d.OnHashes(remote, local, 10000).empty());
+
+    // A room missing on one side counts as empty there.
+    StateHashes rr;
+    LocalHashes ll;
+    rr.rooms = {{4, EmptyRoomHash(4)}, {6, 123}};
+    auto diff = DiffHashes(rr, ll, EmptyRoomHash);
+    CHECK(diff.size() == 1 && diff[0].kind == BlockKind::Room && diff[0].room == 6);
+}
+
+// A whole save record (hard resync) crosses the lossy link in one reliable message.
+void TestLargeResyncBlock()
+{
+    World w(6);
+    w.loss = 0.2;
+    w.latencyMs = 20;
+    w.jitterMs = 30;
+    w.Start();
+    std::vector<uint8_t> record(kSaveRecordSize);
+    for (size_t i = 0; i < record.size(); i++)
+        record[i] = static_cast<uint8_t>((i * 2654435761u) >> 13);
+    w.host.s.SendSave(record.data(), record.size(), w.host.out);
+    w.Run(15000);
+    CHECK(w.guest.saveRecord == record);
+    CHECK(w.guest.s.Stats().blocksReceived == 1);
+
+    // Asking for a Save block makes the authority's glue capture one.
+    SyncApply apply;
+    Outbox out;
+    ResyncRequest q;
+    q.blocks = {BlockId{BlockKind::Save, 0, 0}};
+    CHECK(w.host.s.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncRequest), Encode(q), w.now, apply, out));
+    CHECK(apply.saveRequested);
+}
+
+// Malformed payloads are refused without touching state.
+void TestMalformed()
+{
+    SyncSession s(Peer::Config(Player::Guest));
+    SyncApply apply;
+    Outbox out;
+    CHECK(!s.OnMessage(0x100, {}, 0, apply, out));
+    CHECK(!s.OnMessage(static_cast<uint16_t>(SyncMessage::FlagDelta), {1, 2, 3}, 0, apply, out));
+    CHECK(!s.OnMessage(0x1A0, {}, 0, apply, out)); // reserved id
+    CHECK(s.Stats().malformed == 2);
+    CHECK(apply.Empty() && out.empty());
+    // A FlagFull with a wrong hash is ignored.
+    FlagFull f;
+    f.bits[0] = 1;
+    f.hash = 0;
+    CHECK(s.OnMessage(static_cast<uint16_t>(SyncMessage::FlagFull), Encode(f), 0, apply, out));
+    CHECK(apply.flags.ops.empty());
+}
+
+int main()
+{
+    TestFormat();
+    TestFlagsNoEcho();
+    TestFlagConflict();
+    TestBagProposals();
+    TestOwnership();
+    TestRooms();
+    TestDetectorRules();
+    TestRandomConvergence(11, 0.0, "random clean");
+    TestRandomConvergence(12, 0.2, "random lossy");
+    TestDesyncHeal();
+    TestLargeResyncBlock();
+    TestMalformed();
+    if (g_failures != 0)
+    {
+        std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("coop_sync_test: all tests passed\n");
+    return 0;
+}
