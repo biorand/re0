@@ -162,7 +162,11 @@ public sealed class ItemBoxModelTests
     {
         var template = MakeMaterialFile([@"a_00_BM"], [1], new byte[12]);
         var names = MakeMaterialFile([@"b_00_BM"], [2], new byte[12]);
+        // "a_00_BM" renamed: the base, then "_00_BM". The path field is 64 bytes with its terminating 0.
         Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, new string('b', 62)));
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, new string('b', 58))); // 64 bytes
+        var fits = ItemBoxModel.BuildMaterial(template, names, new string('b', 57));                                   // 63 bytes
+        Assert.Equal(new string('b', 57) + "_00_BM", ItemBoxModel.GetTexturePaths(fits)[0]);
     }
 
     [Fact]
@@ -281,6 +285,8 @@ public sealed class ItemBoxModelTests
                 kind == 0 ? Encoding.ASCII.GetBytes("not an archive") : room);
             var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxModel.BuildArc(re0, re1));
             Assert.Contains("nativePC/arc/room/st01/r100.arc", ex.Message);
+            if (kind == 2)
+                Assert.Contains(@"The archive has no model\ido\ido012\ido012", ex.Message); // what was wrong
         }
         finally
         {

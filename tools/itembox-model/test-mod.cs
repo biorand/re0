@@ -24,7 +24,20 @@ using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
 
-string? Arg(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
+// Every option takes a value; an unknown option, one without a value or one given twice is an error.
+string[] known = ["--re0", "--re1hd", "--room", "--pos", "--yaw", "--param5", "--scale", "--out"];
+var options = new Dictionary<string, string>();
+for (var i = 0; i < args.Length; i++)
+{
+    var name = args[i];
+    if (!known.Contains(name))
+        return Fail($"Unknown argument {name}.");
+    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+        return Fail($"{name} needs a value.");
+    if (!options.TryAdd(name, args[++i]))
+        return Fail($"{name} is given more than once.");
+}
+string? Arg(string name) => options.GetValueOrDefault(name);
 var re0 = Arg("--re0");
 var re1 = Arg("--re1hd");
 var room = Arg("--room");
