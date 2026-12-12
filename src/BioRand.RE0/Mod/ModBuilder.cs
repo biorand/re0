@@ -33,12 +33,25 @@ public sealed class ModBuilder
 {
     public const string LoaderFileName = "dinput8.dll";
 
+    /// <summary>
+    /// Path of the mod in the seed zip. The loader loads every zip and folder in <c>mods/</c>.
+    /// </summary>
     public const string ModZipPath = "mods/biorand.zip";
 
+    /// <summary>
+    /// Folder of the game files in the mod, mirroring the game's <c>nativePC</c> folder.
+    /// </summary>
     public const string NativeDirectory = "nativePC";
 
+    /// <summary>
+    /// The loader's debug options (warp, give, bot) for automated tests, read only from
+    /// <c>&lt;game&gt;/biorand-debug.ini</c>. Never part of a seed.
+    /// </summary>
     public const string DebugIniFileName = "biorand-debug.ini";
 
+    /// <summary>
+    /// Timestamp of every zip entry, so the same input gives the same zip.
+    /// </summary>
     private static readonly DateTimeOffset EntryTime = new(2025, 1, 28, 0, 0, 0, TimeSpan.Zero);
 
     private readonly string _gamePath;
@@ -50,12 +63,24 @@ public sealed class ModBuilder
         _gamePath = gamePath;
     }
 
+    /// <summary>
+    /// Record edits to apply to the placement tables in <c>loctbl.arc</c>.
+    /// </summary>
     public List<ArrangeEdit> ArrangeEdits { get; } = [];
 
+    /// <summary>
+    /// Records to append to room blocks of the placement tables, applied after <see cref="ArrangeEdits"/>.
+    /// </summary>
     public List<ArrangeAddition> ArrangeAdditions { get; } = [];
 
+    /// <summary>
+    /// Doors whose target changed (door randomizer).
+    /// </summary>
     public List<DoorChange> DoorChanges { get; } = [];
 
+    /// <summary>
+    /// Static memory patches to write to <c>patches.dat</c> for the loader to apply.
+    /// </summary>
     public List<MemoryPatch> MemoryPatches { get; } = [];
 
     /// <summary>
@@ -77,6 +102,11 @@ public sealed class ModBuilder
         return this;
     }
 
+    /// <summary>
+    /// True if the file name of <paramref name="path"/> is <see cref="DebugIniFileName"/> on Windows:
+    /// either slash, any case, and trailing dots or spaces (which Windows drops from names). The
+    /// loader never reads it from a mod; this keeps it out of seeds altogether.
+    /// </summary>
     public static bool IsDebugIni(string path)
     {
         var name = path.Split('/', '\\')
@@ -88,10 +118,19 @@ public sealed class ModBuilder
     public static string GetNativePath(string gamePath, string path) =>
         Path.Combine(gamePath, "nativePC", path.Replace('\\', Path.DirectorySeparatorChar));
 
+    /// <summary>
+    /// Path in the mod of a <c>nativePC</c> file, e.g. <c>nativePC/arc/arrange/loctbl.arc</c>.
+    /// </summary>
     public static string GetModPath(string path) => $"{NativeDirectory}/{path.Replace('\\', '/')}";
 
+    /// <summary>
+    /// The vanilla <c>loctbl.arc</c> from the game folder.
+    /// </summary>
     public ArcFile VanillaLocTbl => _vanillaLocTbl ??= ReadVanillaLocTbl();
 
+    /// <summary>
+    /// Reads a vanilla placement table (see <see cref="LocTbl"/>), e.g. to find the records to edit.
+    /// </summary>
     public ArrangeFile ReadVanillaTable(string table)
     {
         var path = LocTbl.WithExtension(table);
@@ -108,6 +147,10 @@ public sealed class ModBuilder
         return new ArcFile(File.ReadAllBytes(vanillaPath));
     }
 
+    /// <summary>
+    /// Applies <see cref="ArrangeEdits"/>, then <see cref="ArrangeAdditions"/>, to the vanilla
+    /// <c>loctbl.arc</c>. Tables without edits or additions keep their original compressed data.
+    /// </summary>
     public byte[] BuildLocTbl()
     {
         var arc = VanillaLocTbl;
@@ -190,8 +233,15 @@ public sealed class ModBuilder
         return files;
     }
 
+    /// <summary>
+    /// The mod, <c>mods/biorand.zip</c>: the files of <see cref="BuildFiles"/>.
+    /// </summary>
     public byte[] BuildModZip() => CreateZip(BuildFiles().Select(x => (x.Key, x.Value, CompressionLevel.Optimal)));
 
+    /// <summary>
+    /// The seed zip: <c>dinput8.dll</c> and <c>mods/biorand.zip</c>. The mod is stored as is (it is
+    /// already compressed).
+    /// </summary>
     public byte[] BuildZip() => CreateZip([
         (LoaderFileName, LoaderDll.GetBytes(), CompressionLevel.Optimal),
         (ModZipPath, BuildModZip(), CompressionLevel.NoCompression),

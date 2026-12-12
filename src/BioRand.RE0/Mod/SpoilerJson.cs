@@ -7,10 +7,22 @@ using IntelOrca.Biohazard.Mt.Arrange;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
+/// <summary>
+/// A machine-readable spoiler log for automated checks: every item location, every enemy edit
+/// (addressed the way the game addresses them: room code and record index in that room's block of
+/// <c>arrange\loctbl0100</c>; the loader's debug spawn log uses the same addresses), and every
+/// door change (room code, door index, vanilla and new target room and entry or sealed, and vanilla
+/// <c>.bes2</c> opcode offsets). With door randomization, rooms left out of the seed are not listed,
+/// and <c>start</c> is the room and entry the loader warps a new game to. With Enemy Count on,
+/// <c>enemyCount</c> lists the records it removes and adds.
+/// </summary>
 public static class SpoilerJson
 {
     public const int FormatVersion = 1;
 
+    /// <param name="removedEnemyRooms">
+    /// Rooms whose enemies the test-only option took out; their enemy edits are not in the mod.
+    /// </param>
     public static string Create(Map map, int seed, Re0Generation generation, string version, IReadOnlyCollection<string>? removedEnemyRooms = null)
     {
         removedEnemyRooms ??= [];
@@ -18,6 +30,7 @@ public static class SpoilerJson
         var items = new JsonArray();
         foreach (var room in map.Rooms.Values)
         {
+            // Rooms left out of the seed by the door randomizer keep their vanilla items.
             if (generation.Map.GetRoom(room.Key) == null)
                 continue;
             foreach (var location in room.Items.OrderBy(x => x.Id))
@@ -30,6 +43,7 @@ public static class SpoilerJson
                     ["location"] = locationId,
                     ["room"] = room.GameId,
                     ["index"] = location.Id,
+                    // Script pickups (id >= 100) are not records in the table.
                     ["script"] = location.Id >= 100,
                     ["fixed"] = location.Fixed,
                     ["key"] = placement?.IsKey ?? false,
@@ -89,6 +103,7 @@ public static class SpoilerJson
             ["doors"] = doors,
             ["removedEnemyRooms"] = new JsonArray([.. removedEnemyRooms.Select(x => JsonValue.Create(x))]),
         };
+        // Only with door randomization on, so the file is unchanged otherwise.
         if (generation.DoorResult is { } doorResult)
         {
             json["start"] = new JsonObject { ["room"] = doorResult.Start.Room, ["entry"] = doorResult.Start.Entry };
@@ -97,8 +112,10 @@ public static class SpoilerJson
                 json["partnerJoin"] = new JsonObject { ["room"] = joinRoom, ["entry"] = joinEntry };
             json["rooms"] = new JsonArray([.. doorResult.Rooms.Select(x => JsonValue.Create(x))]);
         }
+        // Only with Enemy Count on, so the file is unchanged otherwise.
         if (!generation.EnemyCount.IsEmpty)
             json["enemyCount"] = CreateEnemyCount(generation.EnemyCount, removedEnemyRooms);
+        // Only with custom enemy or boss HP on, so the file is unchanged otherwise.
         if (generation.Health is { IsEmpty: false } health)
         {
             var healthEntries = new JsonArray();
@@ -133,6 +150,9 @@ public static class SpoilerJson
         return json.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
+    /// <summary>
+    /// The records Enemy Count removes from and adds to the Normal table, addressed like the enemy edits.
+    /// </summary>
     private static JsonObject CreateEnemyCount(EnemyCountResult count, IReadOnlyCollection<string> removedEnemyRooms)
     {
         var removed = new JsonArray();

@@ -14,34 +14,75 @@ public sealed class Re0Generation(
     string spoilerLog,
     DoorRandomizerResult? doors = null,
     EnemyHealthResult? health = null,
-    EnemyCountResult? enemyCount = null)
+    EnemyCountResult? enemyCount = null,
+    ImmutableArray<EnemyEdit>? typeEdits = null)
 {
+    /// <summary>
+    /// The map the keys were placed on: the input map, or a copy with the new door targets when
+    /// doors are randomized.
+    /// </summary>
     public Map Map => map;
 
+    /// <summary>
+    /// The door randomizer's result, or null when doors are not randomized.
+    /// </summary>
     public DoorRandomizerResult? DoorResult => doors;
 
+    /// <summary>
+    /// Doors whose target changed (empty when doors are not randomized).
+    /// </summary>
     public ImmutableArray<DoorChange> Doors => doors?.Changes ?? [];
 
     public KeyRandomizerResult Keys => keys;
 
+    /// <summary>
+    /// In-place changes to the enemy records of <c>arrange\loctbl0100</c> (Normal; Easy and Hard
+    /// have the same records at the same indices). Records that Enemy Count removes are left out.
+    /// </summary>
     public ImmutableArray<EnemyEdit> Enemies => enemies;
 
+    /// <summary>
+    /// <see cref="Enemies"/> plus the type edits of the records Enemy Count removes. Removals only
+    /// apply to the Normal table, so any other table still needs those edits.
+    /// </summary>
+    public ImmutableArray<EnemyEdit> TypeEdits => typeEdits ?? enemies;
+
+    /// <summary>
+    /// Non-key placements.
+    /// </summary>
     public ImmutableArray<ItemPlacement> Items => items;
 
+    /// <summary>
+    /// All placements (keys and items) by location.
+    /// </summary>
     public ImmutableArray<ItemPlacement> Placements { get; } =
         [.. keys.Placements.Concat(items).OrderBy(x => x.Location, StringComparer.Ordinal)];
 
+    /// <summary>
+    /// Custom <c>Enemy_Life_tbl</c> HP rolls, or null when both custom health switches are off.
+    /// </summary>
     public EnemyHealthResult? Health => health;
 
+    /// <summary>
+    /// Enemy records Enemy Count removes from and adds to the Normal table; empty when it is off.
+    /// </summary>
     public EnemyCountResult EnemyCount => enemyCount ?? EnemyCountResult.Empty;
 
     public string SpoilerLog => spoilerLog;
 }
 
+/// <summary>
+/// The randomizer pipeline: doors (when enabled), then keys, then items, then enemies. Writing
+/// placements and enemy edits into game files is a later stage.
+/// </summary>
 public static class Re0Generator
 {
+    /// <summary>
+    /// Door layouts tried before giving up, when the key randomizer can not route one.
+    /// </summary>
     public const int MaxDoorLayouts = 20;
 
+    /// <param name="excludedRooms">Rooms (codes) Enemy Count leaves alone, e.g. rooms whose enemies a test removes.</param>
     public static Re0Generation Generate(
         Map map,
         RandomizerConfiguration config,
@@ -73,6 +114,7 @@ public static class Re0Generator
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
         enemyTable ??= EnemyTable.LoadEmbedded();
         var typeEdits = new EnemyRandomizer().Randomize(enemyTable, map, config, CreateRng(seed, "enemy"));
+        // The enemy-count stage is drawn only when the switch is on, so other seeds are unchanged.
         var enemyCount = EnemyCountOptions.FromConfiguration(config).Enabled
             ? new EnemyCountRandomizer().Randomize(enemyTable, spawnTable ?? EnemySpawnTable.LoadEmbedded(), typeEdits, map, config, CreateRng(seed, "enemy-count"))
             : EnemyCountResult.Empty;
@@ -86,9 +128,13 @@ public static class Re0Generator
         var enemies = enemyCount.WithoutRemoved(typeEdits);
         var health = new EnemyHealthRandomizer().Randomize(config, CreateRng(seed, "health-enemy"), CreateRng(seed, "health-boss"));
         var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, enemyCount, doors, health);
-        return new Re0Generation(map, keys, items, enemies, log, doors, health, enemyCount);
+        return new Re0Generation(map, keys, items, enemies, log, doors, health, enemyCount, typeEdits);
     }
 
+    /// <summary>
+    /// Builds a door layout, then places the keys on its map. A layout the key randomizer can not
+    /// route is replaced by the next one.
+    /// </summary>
     internal static (DoorRandomizerResult Doors, KeyRandomizerResult Keys) RandomizeDoorsAndKeys(Map map, DoorRandomizerOptions options, int seed)
     {
         var doorRng = CreateRng(seed, "door");
@@ -110,6 +156,11 @@ public static class Re0Generator
         throw new RandomizerUserException($"Door randomizer: no door layout could be routed. {lastError?.Message}");
     }
 
+    /// <summary>
+    /// Creates an RNG for a randomizer stage, so that stages do not affect each other.
+    /// Uses a stable hash (FNV-1a) rather than <see cref="string.GetHashCode()"/>,
+    /// which differs per process.
+    /// </summary>
     public static Rng CreateRng(int seed, string stage)
     {
         var hash = 2166136261u;
@@ -135,6 +186,7 @@ public static class Re0Generator
         var logger = new RandomizerLogger();
         logger.LogLine($"BioRand RE0, seed {seed}");
 
+        // Only with door randomization on, so the log is unchanged otherwise.
         if (doors != null)
         {
             logger.LogHeader("Doors");
@@ -185,6 +237,7 @@ public static class Re0Generator
             logger.Pop();
         }
 
+        // Only with Enemy Count on, so the log is unchanged otherwise.
         if (!enemyCount.IsEmpty)
         {
             logger.LogHeader("Enemy Count");
@@ -203,6 +256,7 @@ public static class Re0Generator
             }
         }
 
+        // Only with custom enemy or boss HP on, so the log is unchanged otherwise.
         if (health is { IsEmpty: false })
         {
             logger.LogHeader("Health");
@@ -242,6 +296,9 @@ public static class Re0Generator
         return room?.Name is string name ? $"{gameId} ({name})" : gameId;
     }
 
+    /// <summary>
+    /// E.g. "door 2 (was sh04 (1F East Corridor)) -> sh13 (2F Trophy Room), entry 0".
+    /// </summary>
     internal static string DescribeDoor(Map map, DoorChange change) => change.NewTarget is string target
         ? $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> {GetRoomLabel(map, target)}, entry {change.NewTargetEntry}"
         : $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> sealed";
