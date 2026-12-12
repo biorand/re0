@@ -154,11 +154,10 @@ public static class ItemBoxModel
         {
             return BuildArc(new ArcFile(File.ReadAllBytes(re0)), new ArcFile(File.ReadAllBytes(re1)), scale);
         }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException
-                                       or ArgumentOutOfRangeException)
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             // An incomplete or different archive (another version of either game), or one that can't be read.
-            // (ArgumentOutOfRangeException: a read past the end of a file shorter than its tables say.)
+            // The builders check their offsets and throw InvalidDataException; anything else from them is a bug.
             throw new RandomizerUserException(
                 $"The item box model could not be built from Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')} " +
                 $"and the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}: {ex.Message}");
