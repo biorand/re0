@@ -940,6 +940,116 @@ namespace
         return fns[i];
     }
 
+    // --- Script choices -------------------------------------------------------------------------------------
+    // mes (0x31), mesSel (0x32) and mesSE (0x34) show a message. When it closes, the handler writes the
+    // chosen row to thread +0x30 (0x5780B0: 1-based, 0 when there is no choice) and the script switches on
+    // it: `mes ...; jmp L; ... L: RegRes rN` (tr00 T3 "Who will stay behind?" sets Flag 109 from it). One
+    // PC decides (ChoiceAuthority, the host): its player answers and the answer is sent; the guest's copy
+    // of the script waits at the op (nothing shown) and takes the host's answer.
+    struct ChoiceOpDef
+    {
+        uint16_t opcode;
+        uintptr_t handler;
+        const char* name;
+    };
+    constexpr ChoiceOpDef kChoiceOps[] = {{0x31, 0x5780B0, "mes"}, {0x32, 0x578320, "mesSel"}, {0x34, 0x5787B0, "mesSE"}};
+    constexpr size_t kChoiceOpCount = sizeof(kChoiceOps) / sizeof(kChoiceOps[0]);
+    constexpr unsigned kOpJmp = 0x04, kOpRegRes = 0x1B;
+    constexpr uint32_t kChoiceWaitMaxMs = 120000; // then the guest shows the choice itself
+    OpFn s_origChoice[kChoiceOpCount];
+    const uint8_t* s_choiceWaitThread;
+    uint32_t s_choiceWaitSinceMs;
+    bool s_choiceWaiting; // for the status line
+
+    unsigned OpAt(const uint8_t* script, int32_t pc) { return (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1]; }
+
+    // The message op at the thread's pc is a choice: the next op reads the result (RegRes), directly or
+    // through a jmp.
+    bool IsChoice(const uint8_t* t)
+    {
+        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        unsigned op = OpAt(script, pc);
+        if (op >= kOpCount)
+            return false;
+        int32_t next = pc + 2 + reinterpret_cast<ArgSizeFn>(kOpArgSize)(*reinterpret_cast<const char* const*>(kOpTable + op * 12 + 4));
+        unsigned nextOp = OpAt(script, next);
+        if (nextOp == kOpRegRes)
+            return true;
+        if (nextOp != kOpJmp)
+            return false;
+        int32_t be = (static_cast<int32_t>(script[next + 2]) << 8) | script[next + 3];
+        int32_t le = (static_cast<int32_t>(script[next + 3]) << 8) | script[next + 2];
+        return OpAt(script, be) == kOpRegRes || OpAt(script, le) == kOpRegRes;
+    }
+
+    int ChoiceOp(size_t i, uint8_t* t)
+    {
+        OpFn orig = s_origChoice[i];
+        uint16_t room;
+        uint8_t trig;
+        if (t == nullptr || !Active() || !ThreadTrigger(t, room, trig) || room == sync::kNoRoom || trig == story::kNoTrigger)
+            return orig(t);
+        bool choice = false;
+        biorand::Guarded([&] { choice = IsChoice(t); });
+        if (!choice)
+            return orig(t);
+        auto& choices = s_story->Choices();
+        char code[16];
+        RoomCode(room, code);
+        bool waitedOut = s_choiceWaitThread == t && NowMs() - s_choiceWaitSinceMs > kChoiceWaitMaxMs;
+        if (choices.Decides() || waitedOut || ReadAt<int32_t>(t, kThreadStep) != 0)
+        {
+            if (waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
+                Log("coop: story: choice in %s T%d: no answer from the host after %u s; this player answers", code, trig, kChoiceWaitMaxMs / 1000);
+            int r = orig(t);
+            if (r == 1)
+            {
+                s_choiceWaitThread = nullptr;
+                s_choiceWaiting = false;
+                int32_t answer = static_cast<int32_t>(ReadAt<float>(t, kThreadResult));
+                if (choices.Connected() && choices.Decides())
+                {
+                    choices.OnLocalAnswer(room, trig, answer, s_out);
+                    Flush();
+                    Log("coop: story: %s choice in %s T%d answered here: %d; sent to the other player", kChoiceOps[i].name, code, trig, answer);
+                }
+            }
+            return r;
+        }
+        int32_t answer = 0;
+        if (choices.TakeAnswer(room, trig, NowMs(), answer))
+        {
+            WriteAt<float>(t, kThreadResult, static_cast<float>(answer));
+            AdvanceOp(t);
+            Log("coop: story: %s choice in %s T%d: the host answered %d (waited %u ms)", kChoiceOps[i].name, code, trig, answer,
+                s_choiceWaitThread == t ? NowMs() - s_choiceWaitSinceMs : 0u);
+            s_choiceWaitThread = nullptr;
+            s_choiceWaiting = false;
+            return 1;
+        }
+        if (s_choiceWaitThread != t)
+        {
+            s_choiceWaitThread = t;
+            s_choiceWaitSinceMs = NowMs();
+            Log("coop: story: %s choice in %s T%d: waiting for the host's answer", kChoiceOps[i].name, code, trig);
+        }
+        s_choiceWaiting = true;
+        return 0;
+    }
+
+    template <size_t I>
+    int __cdecl Hook_ChoiceOp(uint8_t* t)
+    {
+        return ChoiceOp(I, t);
+    }
+    template <size_t... I>
+    OpFn MakeChoiceHook(size_t i, std::index_sequence<I...>)
+    {
+        OpFn fns[] = {&Hook_ChoiceOp<I>...};
+        return fns[i];
+    }
+
     // --- Roles ----------------------------------------------------------------------------------------------
 
     void OnRolesChanged(const char* why)
@@ -1191,6 +1301,9 @@ namespace
         default:
             break;
         }
+        if (s_choiceWaiting)
+            std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sthe host chooses", s_status[0] ? ", " : "");
+        s_choiceWaiting = false;
     }
 }
 
@@ -1246,8 +1359,14 @@ namespace biorand::coop
             s_origItem[i] = reinterpret_cast<OpFn>(current);
             it += WriteMemory(slot(kItemOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
-        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck %d", n, e, s, kSplitOpCount, it,
-            kItemOpCount, pc);
+        int ch = 0;
+        for (size_t i = 0; i < kChoiceOpCount; i++)
+        {
+            void* hook = reinterpret_cast<void*>(MakeChoiceHook(i, std::make_index_sequence<kChoiceOpCount>{}));
+            ch += hookOp(kChoiceOps[i].opcode, kChoiceOps[i].handler, hook, s_origChoice[i]);
+        }
+        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck %d, choice ops %d/%zu", n, e, s,
+            kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
