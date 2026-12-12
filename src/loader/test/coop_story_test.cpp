@@ -1226,6 +1226,15 @@ namespace
         link.Run(100);
         CHECK(guest.replays.size() == 1 && guest.replayRuns == 1);
         CHECK(guest.out.empty());
+        // An automatic trigger that restarts every frame is sent once per window.
+        size_t sent = host.out.size();
+        link.Run(1100);
+        CHECK(host.story.Triggers().OnLocalTrigger(7, 5, 6, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        for (int f = 0; f < 30; f++)
+            CHECK(host.story.Triggers().OnLocalTrigger(7, 5, 6, 0, link.now + f, host.out) == TriggerDecision::RunLocal);
+        CHECK(host.out.size() == sent + 1);
+        link.Run(1100);
+        CHECK(host.story.Triggers().OnLocalTrigger(7, 5, 6, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
         // Back in play: its own triggers again.
         guest.story.Triggers().SetPassive(false);
         link.Run(1100);

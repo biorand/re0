@@ -131,6 +131,7 @@ namespace biorand::coop::story
         uint32_t suppressed = 0;
         uint32_t replayed = 0;
         uint32_t ignored = 0;
+        uint32_t repeats = 0; // automatic re-runs within the dedupe window (run, not sent)
     };
 
     class TriggerAuthority
@@ -191,6 +192,14 @@ namespace biorand::coop::story
             {
                 m_stats.suppressed++;
                 return TriggerDecision::Suppress;
+            }
+            // An automatic trigger whose condition stays true restarts every frame once its script
+            // ends (camera-cut zones, type 6; enemy checks, type 25): the peer hears of it once per
+            // dedupe window, not every frame.
+            if (cls != TriggerClass::Action && Recent(room, index, Source::Local))
+            {
+                m_stats.repeats++;
+                return TriggerDecision::RunLocal;
             }
             Remember(room, index, Source::Local, nowMs);
             TriggerFired m;
@@ -1289,6 +1298,7 @@ namespace biorand::coop::story
             SplitRule r;
             r.split = m_split;
             r.op = SplitOp::Start;
+            r.endsAt = m_endsAt[0] != SplitId::None ? m_endsAt[0] : m_endsAt[1];
             SendDirective(r, m_roles[0], m_roles[1], DirectivePhase::State, kNoRoom, kNoTrigger, out);
         }
 
