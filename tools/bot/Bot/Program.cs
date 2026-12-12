@@ -88,10 +88,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     var previous = options.Resume is { } resumePath && File.Exists(resumePath) ? DoorSweepReport.Load(resumePath) : null;
                     if (previous is not null)
                     {
-                        var done = previous.Results.Where(r => r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        var retry = previous.Results.Where(r => r.LostTheGame && !r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        doors = doors.Where(d => !done.Contains(d.Key)).OrderBy(d => retry.Contains(d.Key) ? 0 : 1).ToList();
-                        output.WriteLine($"resuming: {done.Count} doors done in {previous.Summary.Launches} launches");
+                        doors = previous.DoorsToResume(doors);
+                        output.WriteLine($"resuming: {previous.Results.Count(r => r.IsDone)} doors done in {previous.Summary.Launches} launches");
                     }
                     output.WriteLine($"door sweep: {doors.Count} doors in {rooms.Count} rooms");
                     await using var game = await ChannelBotGame.ConnectAsync(options.Pipe, 10000, cancellationToken);
@@ -111,11 +109,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     output.WriteLine($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped{(s.Aborted ? $", aborted: {s.AbortReason}" : "")}");
                     output.WriteLine($"report: {Path.Combine(outDir, "door-sweep.md")}");
                     if (report.NeedsRestart)
-                    {
                         output.WriteLine($"{s.Remaining} doors left: restart the game and run again with --resume");
-                        return ExitRestart;
-                    }
-                    return report.HasFailures ? ExitFailures : ExitOk;
+                    return DoorSweepExitCode(report);
                 }
                 default:
                     error.WriteLine($"unknown command '{args[0]}'");
@@ -123,6 +118,10 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
                     return ExitUsage;
             }
         }
+
+        // 3 while a door runs on the next launch (verify-seed.ps1 restarts the game), then 1 on failures.
+        internal static int DoorSweepExitCode(DoorSweepReport report) =>
+            report.NeedsRestart ? ExitRestart : report.HasFailures ? ExitFailures : ExitOk;
 
         internal static IReadOnlyList<string> SelectRooms(RoomCatalog catalog, Options options, string? spoilerJson)
         {

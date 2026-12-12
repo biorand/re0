@@ -60,6 +60,17 @@ internal sealed class SimulatedGame : IBotGame
     public Dictionary<string, int> WalkEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public bool RearmWalkEvents { get; set; }
     public HashSet<string> WalkStalls { get; } = new(StringComparer.OrdinalIgnoreCase);
+    // Frames until a walk stall ends and the room is playable again; null: it never ends.
+    public int? WalkStallFrames { get; set; }
+    private int _stallFramesLeft;
+    // Doors whose press freezes the game: no frame arrives after it.
+    public HashSet<string> FreezeDoors { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private bool _gameFrozen;
+    // The next forward frames move off the facing by WallSlideDeg, as along a wall the character walks into.
+    public int WallSlideFrames { get; set; }
+    public float WallSlideDeg { get; set; } = 50f;
+    // A plain message that reads this MessagePhase from open to close, instead of 0 then 4.
+    public int? PlainMessagePhase { get; set; }
     public Dictionary<string, (int EventFrames, int DoorFrames)> DoorDuringEventRoom { get; } = new(StringComparer.OrdinalIgnoreCase);
     private int _framesUntilEventDoor;
     private int _eventDoorFrames;
@@ -151,7 +162,7 @@ internal sealed class SimulatedGame : IBotGame
         s.Ui.MovieActive = (byte)(_movieFrames > 0 ? 1 : 0);
         s.Ui.MessageVisible = 1;
         s.Ui.RequestChoice = 1;
-        s.Ui.MessagePhase = _message ? (_messageFrames <= MessageInputDelayFrames ? 0 : 4) : _eventFrames > 0 ? EventMessagePhase : 7;
+        s.Ui.MessagePhase = _message ? PlainMessagePhase ?? (_messageFrames <= MessageInputDelayFrames ? 0 : 4) : _eventFrames > 0 ? EventMessagePhase : 7;
         s.Ui.ChoiceType = -1;
         s.Ui.ChoiceCount = (byte)StaleChoiceCount;
         s.Ui.MessageGroup = 0x41000000;
@@ -195,6 +206,8 @@ internal sealed class SimulatedGame : IBotGame
     public void Tick()
     {
         _frame++;
+        if (_stalled && _stallFramesLeft > 0 && --_stallFramesLeft == 0)
+            _stalled = false;
         if (_softlocked || _stalled)
             return;
         if (_transitionFrames > 0)
@@ -328,6 +341,7 @@ internal sealed class SimulatedGame : IBotGame
             if (WalkStalls.Remove(_room.Id))
             {
                 _stalled = true;
+                _stallFramesLeft = WalkStallFrames ?? 0;
                 return;
             }
             if (WalkEvents.TryGetValue(_room.Id, out var walkFrames))
@@ -355,7 +369,13 @@ internal sealed class SimulatedGame : IBotGame
         {
             RunFrames += running ? 1 : 0;
             float speed = curving ? model.CurveSpeed(running) : running ? model.RunSpeed : model.WalkSpeed;
-            Move(CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw), speed);
+            var direction = CameraRelativeControls ? new Vector2(0, 1) : TankSteering.Forward(_yaw);
+            if (WallSlideFrames > 0)
+            {
+                WallSlideFrames--;
+                direction = TankSteering.Forward(_yaw + TankSteering.ToRad(WallSlideDeg));
+            }
+            Move(direction, speed);
         }
         if ((keys & BotKeys.Back) != 0)
             Move(-TankSteering.Forward(_yaw), model.BackSpeed);
@@ -455,6 +475,11 @@ internal sealed class SimulatedGame : IBotGame
         if (CrashDoors.Contains(key))
         {
             _crashed = true;
+            return;
+        }
+        if (FreezeDoors.Contains(key))
+        {
+            _gameFrozen = true;
             return;
         }
         if (EventDoors.Remove(key))
@@ -595,7 +620,7 @@ internal sealed class SimulatedGame : IBotGame
 
     public BotSnapshot? WaitFrame(uint afterFrame)
     {
-        if (afterFrame > _frame + 100_000)
+        if (afterFrame > _frame + 100_000 || _gameFrozen)
             return null;
         while (_frame <= afterFrame)
             Tick();

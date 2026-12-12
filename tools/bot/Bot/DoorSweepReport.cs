@@ -31,14 +31,28 @@ public sealed class DoorSweepReport
         return new DoorSweepReport(merged, next.Summary.AbortReason, launch);
     }
 
-    public bool NeedsRestart => Summary.Aborted && Summary.Remaining > 0;
+    // The doors a --resume launch runs: every door not done, retries of doors that lost the game first.
+    public List<ExpectedDoor> DoorsToResume(IEnumerable<ExpectedDoor> doors)
+    {
+        var done = Results.Where(r => r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var retry = Results.Where(r => r.LostTheGame && !r.IsDone).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return doors.Where(d => !done.Contains(d.Key)).OrderBy(d => retry.Contains(d.Key) ? 0 : 1).ToList();
+    }
+
+    // Any door that runs on the next launch needs one, whether or not this launch was aborted: a softlock
+    // the game recovered from leaves the sweep running, and its door still gets its second attempt.
+    public bool NeedsRestart => Summary.Remaining > 0;
 
     private static DoorSweepResult Retried(DoorSweepResult before, DoorSweepResult redo)
     {
+        // Not reached in this launch either: keep the earlier result (and its attempt count) pending.
+        if (redo.NotRun)
+            return before;
         if (before.LostTheGame)
         {
             redo.Attempts = before.Attempts + 1;
-            redo.Detail = $"{redo.Detail}; attempt {redo.Attempts} after {(before.Crashed ? "a crash" : "a softlock")}";
+            string cause = before.Crashed ? "a crash" : before.Stuck ? "a stuck message" : "a softlock";
+            redo.Detail = $"{redo.Detail}; attempt {redo.Attempts} after {cause}";
         }
         return redo;
     }
@@ -76,9 +90,11 @@ public sealed class DoorSweepReport
         md.Append("## Door sweep\n\n");
         md.Append($"{s.Doors} doors: {s.Pass} passed, {s.Failures} failed, {s.Warnings} warnings, {s.Skipped} skipped, {s.Launches} game launch{(s.Launches == 1 ? "" : "es")}.");
         if (s.Aborted)
-            md.Append($" **Aborted**: {s.AbortReason}{(s.Remaining > 0 ? $" ({s.Remaining} doors left)" : "")}.");
+            md.Append($" **Aborted**: {s.AbortReason}.");
+        if (s.Remaining > 0)
+            md.Append($" {s.Remaining} door{(s.Remaining == 1 ? "" : "s")} left for the next launch.");
         if (s.Crashes.Count > 0)
-            md.Append($" The game closed at: {string.Join(", ", s.Crashes.Select(k => $"`{k}`"))}.");
+            md.Append($" The game closed or froze at: {string.Join(", ", s.Crashes.Select(k => $"`{k}`"))}.");
         if (s.LostControlAfter.Count > 0)
             md.Append($" The game needed a restart after: {string.Join(", ", s.LostControlAfter.Select(k => $"`{k}`"))}.");
         md.Append("\n\n");

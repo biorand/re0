@@ -33,6 +33,12 @@ public class SweepAbortedException(string message) : Exception(message);
 
 public sealed class RestartNeededException(string message) : SweepAbortedException(message);
 
+// No frame within WaitTimeoutMs: the game froze or closed. Recorded like a crash, so the door gets a second attempt.
+public sealed class GameFrozenException(string message) : SweepAbortedException(message);
+
+// The control-type check failed (CheckControlsAsync): the door is not run, and the launch ends.
+public sealed class ControlTypeException(string message) : SweepAbortedException(message);
+
 public sealed class DoorStuckException(string message) : Exception(message);
 
 public sealed class DoorSweeper
@@ -101,12 +107,19 @@ public sealed class DoorSweeper
             {
                 result = await SweepDoorAsync(door, cancellationToken).ConfigureAwait(false);
             }
-            catch (RestartNeededException ex)
+            catch (SweepAbortedException ex) when (ex is RestartNeededException or ControlTypeException)
             {
                 result = NewResult(door);
                 result.Outcome = DoorOutcome.Skipped;
                 result.Detail = DoorSweepResult.NotRunDetail;
                 abortReason = ex.Message;
+            }
+            catch (GameFrozenException ex)
+            {
+                result = NewResult(door);
+                result.Outcome = DoorOutcome.Error;
+                result.Detail = $"{DoorSweepResult.FrozenDetail} ({ex.Message})";
+                abortReason = $"{ex.Message} at {door.Key}";
             }
             catch (SweepAbortedException ex)
             {
@@ -134,7 +147,7 @@ public sealed class DoorSweeper
                     if (await WaitPlayableAsync(_ => true, WaitLimit.Fixed(_options.PlayableTimeoutFrames), cancellationToken).ConfigureAwait(false) is null)
                         abortReason = $"the game stayed unplayable after {result.Key}";
                 }
-                catch (Exception ex) when (IsChannelFailure(ex))
+                catch (Exception ex) when (IsChannelFailure(ex) || ex is GameFrozenException)
                 {
                     abortReason = $"bot channel failed after {result.Key}: {ex.Message}";
                 }
@@ -158,6 +171,7 @@ public sealed class DoorSweeper
         var clock = System.Diagnostics.Stopwatch.StartNew();
         _current = result;
         _pausedMessagePresses = 0;
+        _unreadyMessageFrames = 0;
         try
         {
             await SweepDoorCoreAsync(expected, result, ct).ConfigureAwait(false);
@@ -810,10 +824,19 @@ public sealed class DoorSweeper
         return DoorResponse.None;
     }
 
+    // Walking forward must move along the facing (tank controls). A wall can deflect one sample: the character
+    // slides along it (live, seed 12401 tr05/0: dot 0.79), so the check fails only on two low readings, each
+    // taken after turning about 180° (away from the wall that deflected the one before), or on one reading
+    // against the facing.
     private async Task CheckControlsAsync(CancellationToken ct)
     {
-        for (int attempt = 0; attempt < 2; attempt++)
+        const int Samples = 3;
+        const int TurnAroundFrames = 70;
+        var low = new List<float>();
+        for (int sample = 0; sample < Samples; sample++)
         {
+            if (sample > 0)
+                await StepAsync(BotKeys.TurnLeft, TurnAroundFrames, ct).ConfigureAwait(false);
             var unit = _last.ControlledUnit();
             var before = new Vector2(unit.PosX, unit.PosZ);
             var forward = TankSteering.Forward(unit.Yaw);
@@ -821,20 +844,26 @@ public sealed class DoorSweeper
             await NextAsync(6, ct).ConfigureAwait(false);
             var after = new Vector2(_last.ControlledUnit().PosX, _last.ControlledUnit().PosZ);
             var moved = after - before;
-            if (moved.Length() >= 4f)
+            if (moved.Length() < 4f)
+                continue;
+            float dot = Vector2.Dot(Vector2.Normalize(moved), forward);
+            if (dot >= 0.8f)
             {
-                float dot = Vector2.Dot(Vector2.Normalize(moved), forward);
-                if (dot < 0.8f)
-                {
-                    throw new SweepAbortedException(
-                        $"walking forward moved the character off its facing (dot {dot:0.00}): set Control Type to Original (tank controls)");
-                }
-                Log($"controls ok (moved {moved.Length():0.0} along the facing, dot {dot:0.00})");
+                Log($"controls ok (moved {moved.Length():0.0} along the facing, dot {dot:0.00}{(low.Count > 0 ? $"; earlier sample {low[0]:0.00}, a wall" : "")})");
                 return;
             }
-            await StepAsync(BotKeys.TurnLeft, 80, ct).ConfigureAwait(false);
+            low.Add(dot);
+            // A wall slide follows the facing's projection on the wall (dot >= 0); moving against the facing
+            // is never a wall. Camera-relative controls give that on one of two opposite headings.
+            if (low.Count >= 2 || dot < 0)
+            {
+                throw new ControlTypeException(
+                    $"walking forward moved the character off its facing ({(dot < 0 ? "against it" : "on two headings")}, dot {string.Join(", ", low.Select(d => d.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)))}): set Control Type to Original (tank controls)");
+            }
         }
-        Log("controls check inconclusive: the character did not move");
+        Log(low.Count > 0
+            ? $"controls check inconclusive: one low reading (dot {low[0]:0.00}), the other samples did not move"
+            : "controls check inconclusive: the character did not move");
     }
 
     private async Task<BotSnapshot?> WarpAsync(RoomMap room, int entry, CancellationToken ct)
@@ -1024,7 +1053,7 @@ public sealed class DoorSweeper
         uint before = _last.FrameNumber;
         uint after = before + (uint)Math.Max(frames, 1) - 1;
         var s = await _game.WaitFrameAsync(after, _options.WaitTimeoutMs, ct).ConfigureAwait(false);
-        _last = s ?? throw new SweepAbortedException($"no game frame within {_options.WaitTimeoutMs} ms (game frozen or closed)");
+        _last = s ?? throw new GameFrozenException($"no game frame within {_options.WaitTimeoutMs} ms");
         Account(_last, (int)(_last.FrameNumber - before));
         _unreadyMessageFrames = _last.IsUiPaused() && !_last.IsPausedPageWaiting()
             ? _unreadyMessageFrames + (int)(_last.FrameNumber - before)
