@@ -229,8 +229,9 @@ namespace
         // w 0 fits it into preview's box like the others.
         float preview2[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         // The inventory menu's instances to hide while the box screen is up (-1: none), and how: 0 the
-        // instance's visibility, 1 its ColorScale (alpha 0).
-        float menuHide[9] = {62.0f, 63.0f, 64.0f, 65.0f, 66.0f, -1.0f, -1.0f, -1.0f, 0.0f};
+        // instance's visibility, 1 its ColorScale (alpha 0, back to 1 after; the game keeps showing and
+        // hiding them as it does). 2 and 3 are the condition display (iS_condition_L and _R).
+        float menuHide[9] = {2.0f, 3.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f};
         // And objects of one of its instances: the instance, then up to 7 objects (-1: none). The tab
         // buttons are objects 2-6 of i_main_window (main_partner_off ... main_exit_off).
         float menuChild[8] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, -1.0f, -1.0f};                     // a two-slot item's: from the sheet's left and the icon's bottom
@@ -493,7 +494,8 @@ namespace
     // values at the start and before a layout file. Rects are in the sheet texture (ItemBoxSheet: RE1HD's
     // atlas with sub_item at 1920,1920, RE0's frame strip at 1400,1512 and its portrait bezel at
     // 1540,1350); places are in the GUI's 1280x720 units (RE0's inventory background's pixels):
-    //  * RE0's status screen (its condition) left in view between the rail and the portrait (no strip);
+    //  * RE0's status screen left in view, empty, between the rail and the portrait (its condition,
+    //    iS_condition_L and _R, is hidden with the tabs: menu_hide);
     //  * the paper close against RE0's frame, rows 84 pixels as RE1HD's, a gradient shadow at its top
     //    and above the roller (deco15, deco10);
     //  * names at 1.15 with letter spacing 1, counts left-aligned and a little bigger (icon_scale);
@@ -541,8 +543,8 @@ namespace
         "deco15_color=0x80000000\n"
         "sheet=214,92,548,416\n"
         "icon_scale=1.15\n"
-        "backdrop=212,88,604,474\n"
-        "strip=0,0,0,0\n"
+        "backdrop=212,88,590,474\n"
+        "strip=802,196,14,366\n"                  // beside the rail, below RE0's status screen
         "deco2=2,1400,1512,1656,1544,214,46,358,40,1\n"
         "deco9=2,1754,1512,2000,1544,708,46,342,40,1\n"
         "deco11=1,1637,1299,1789,1322,583.5,59.5,112,16,8\n"
