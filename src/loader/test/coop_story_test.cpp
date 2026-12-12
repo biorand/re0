@@ -389,8 +389,9 @@ namespace
     {
         for (int t : {1, 2, 8, 30, 31})
             CHECK(ClassifyTrigger(static_cast<uint8_t>(t), 0) == TriggerClass::Action);
-        for (int t : {12, 18, 35, 36})
+        for (int t : {18, 35, 36})
             CHECK(ClassifyTrigger(static_cast<uint8_t>(t), 0) == TriggerClass::Local);
+        CHECK(ClassifyTrigger(12, 0) == TriggerClass::RoomAuto); // an enemy record is dead: shared
         CHECK(ClassifyTrigger(6, 0) == TriggerClass::PlayerAuto);
         CHECK(ClassifyTrigger(4, kSubjectControlled) == TriggerClass::PlayerAuto);
         CHECK(ClassifyTrigger(5, kSubjectControlled | 3) == TriggerClass::PlayerAuto);
