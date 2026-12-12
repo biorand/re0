@@ -46,6 +46,8 @@ public static class SpoilerLogHtml
         {
             sb.AppendLine("<h2>Rooms</h2>");
             sb.AppendLine($"<p>Start: {E(GetRoomLabel(map, doors.Start.Room))}, entry {doors.Start.Entry}. {doors.Rooms.Length} rooms: {E(string.Join(", ", doors.Rooms))}.</p>");
+            if (doors.Start.PartnerJoin is var (joinRoom, joinEntry))
+                sb.AppendLine($"<p>Mode: Solo. Rebecca plays alone; Billy joins at {E(GetRoomLabel(map, joinRoom))}, entry {joinEntry}.</p>");
 
             sb.AppendLine("<h2>Doors</h2>");
             sb.AppendLine("<p class=\"meta\">Doors that lead somewhere new, and sealed doors (\"It is locked.\"). Every other door is vanilla.</p>");
@@ -69,7 +71,10 @@ public static class SpoilerLogHtml
         sb.AppendLine("<p class=\"meta\">Key items in the order the route needs them.</p>");
         if (generation.Keys.RouteOrder.IsEmpty)
         {
-            sb.AppendLine("<p class=\"empty\">No key items.</p>");
+            // Keys off (biorand/re0#161): every key is at its vanilla location, so there is no route.
+            sb.AppendLine(generation.Keys.Placements.IsEmpty
+                ? "<p class=\"empty\">No key items.</p>"
+                : "<p class=\"empty\">Keys are not randomized: every key is at its vanilla location.</p>");
         }
         else
         {

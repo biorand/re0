@@ -44,7 +44,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = ItemBoxOptions.ListKey,
             Label = "RE1 list view",
-            Description = "Show the box as the scrolling list from Resident Evil HD Remaster. Off opens the box in the game's own partner bag window, six slots at a time.",
+            Description = "Show the box as the scrolling list from Resident Evil HD Remaster. Off opens the box in the game's own partner bag window, six slots at a time. Only with an item box.",
             Type = "switch",
             Default = true
         });
@@ -84,7 +84,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = DoorRandomizerOptions.ModeKey,
             Label = "Mode",
-            Description = "Co-op: Rebecca and Billy start together. Solo: Rebecca plays alone, Billy never joins, and the map only uses rooms she can clear without him. Only with Randomize doors on.",
+            Description = "Coop: Rebecca and Billy start together. Solo: Rebecca plays alone and the map only uses rooms she can clear without Billy; he joins for the finale, when she enters the last rooms. Only with Randomize doors on.",
             Type = "dropdown",
             Options = DoorRandomizerOptions.ModeOptions,
             Default = nameof(DoorMode.Coop)
@@ -118,7 +118,7 @@ public static class Re0ConfigurationDefinition
         {
             Id = ItemRandomizerOptions.RandomizeItemsKey,
             Label = "Randomize items",
-            Description = "Place new weapons, ammo, health and ink ribbons. Off keeps the game's items; with Randomize keys on, the items keys took the place of move to where those keys were.",
+            Description = "Place new weapons, ammo, health and ink ribbons. Off keeps the game's items; with Randomize keys on, the items keys took the place of move to where those keys were. Off, the Weapons, Stack and Item Distribution settings are not used.",
             Type = "switch",
             Default = true
         });

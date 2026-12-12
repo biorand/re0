@@ -8,7 +8,9 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 /// Fills every location that has no key item: fixed locations keep their vanilla item,
 /// then one of each enabled weapon group,
 /// then ammo, health and ink ribbons by the configured distribution. Ported from
-/// BioRand classic.
+/// BioRand classic. With <see cref="ItemRandomizerOptions.RandomizeItems"/> off (biorand/re0#161) every location
+/// without a key keeps its vanilla item instead, and the items keys displaced move to the spots keys left
+/// (<see cref="KeepVanilla"/>).
 /// </summary>
 /// <remarks>
 /// Config keys:
@@ -115,8 +117,9 @@ public sealed class ItemRandomizer
 
     /// <summary>
     /// Item randomization off (biorand/re0#161): every location without a key keeps its vanilla item. With keys
-    /// randomized, the vanilla items that keys took the place of move to the locations those keys left, at random;
-    /// any left over are dropped, and any location still free is empty.
+    /// randomized, the vanilla items that keys took the place of move to the locations those keys left, at random,
+    /// normal locations first and optional ones (<see cref="MapItemLocation.Optional"/>) last, as the main path fills
+    /// them; any left over are dropped, and any location still free is empty.
     /// </summary>
     private static ImmutableArray<ItemPlacement> KeepVanilla(Map map, Rng rng, IEnumerable<ItemPlacement> assigned)
     {
@@ -145,9 +148,10 @@ public sealed class ItemRandomizer
         }
 
         var moved = displaced.Shuffle(rng).ToArray();
-        for (var i = 0; i < vacated.Count; i++)
+        var spots = vacated.Where(x => !x.Location.Optional).Concat(vacated.Where(x => x.Location.Optional)).ToArray();
+        for (var i = 0; i < spots.Length; i++)
         {
-            var (room, location) = vacated[i];
+            var (room, location) = spots[i];
             result.Add(i < moved.Length
                 ? Create(room, location, moved[i].Item, moved[i].Count)
                 : Create(room, location, 0, 0));

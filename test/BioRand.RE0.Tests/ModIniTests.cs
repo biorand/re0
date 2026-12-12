@@ -21,7 +21,7 @@ public sealed class ModIniTests
             plain);
 
         var all = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(5, "abc1234",
-            new DoorStart("sh03", 0, Solo: true, PartnerJoin: ("pl21", 1)),
+            new DoorStart("sh03", 0, PartnerJoin: ("pl21", 1)),
             new ItemBoxOptions { Mode = ItemBoxMode.Box, AllowLeave = true }));
         Assert.EndsWith("\nstart=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n", all);
     }
