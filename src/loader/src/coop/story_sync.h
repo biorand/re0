@@ -64,11 +64,13 @@ namespace biorand::coop::story
     // Condition type -> class, for the 45 types of 0xD97368 (Room-Script-Format section 5). Data,
     // so it can be revised; per-trigger exceptions go in TriggerConfig::overrides.
     //   Action: 1 action in zone, 2 examine, 8 use item in zone, 30 hookshot, 31 door.
-    //   Local:  12 room setup / continuous, 18 room load init, 35 camera cut, 36 post-door init.
+    //   Local:  18 room load init, 35 camera cut, 36 post-door init.
     //           Each PC must run these for its own copy of the room, or a player who walks into a
     //           room the other is already in would get it unset.
-    //   PlayerAuto: 6 entered by entry (the entering player); 4/5 with subject "controlled".
-    //   RoomAuto: everything else (flags 11, enemies 25, objects 26/27/34/40, either character 14/15,
+    //   PlayerAuto: 6 camera cut p1 active (0x564620: the controlling player's camera); 4/5 with
+    //           subject "controlled".
+    //   RoomAuto: everything else (12 the room's p1-th enemy is dead (0x564D00; tr0f T05: Marcus
+    //           dead -> Billy joins), flags 11, enemies 25, objects 26/27/34/40, either character 14/15,
     //           partner-subject zones, pickups 10/17, ticks 37, unknown types).
     inline TriggerClass ClassifyTrigger(uint8_t type, uint32_t subject)
     {
@@ -80,7 +82,6 @@ namespace biorand::coop::story
         case 30:
         case 31:
             return TriggerClass::Action;
-        case 12:
         case 18:
         case 35:
         case 36:
