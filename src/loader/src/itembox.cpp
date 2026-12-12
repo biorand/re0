@@ -1197,10 +1197,6 @@ namespace biorand
             {
                 sites.push_back(&kInventoryUnits);
                 sites.push_back(&kListKeys);
-                // Not required: without it, a click in the box window still acts on the window under the list.
-                s_listMouse = CheckSite(kListMouse, true);
-                if (!s_listMouse)
-                    Log("itembox: note: clicks in the box window are not turned off under the box list");
             }
             if (s_mode == Mode::Typewriter)
             {
@@ -1237,6 +1233,14 @@ namespace biorand
                 "no item box or save hooks installed");
             noBox();
             return;
+        }
+        // Not required, and checked only once the box will be installed: without it, a click in the box
+        // window still acts on the window under the list.
+        if (s_mode != Mode::None && s_listScreen)
+        {
+            s_listMouse = CheckSite(kListMouse, true);
+            if (!s_listMouse)
+                Log("itembox: note: clicks in the box window are not turned off under the box list");
         }
 
         if (!s_arena.Init(0x2000))
