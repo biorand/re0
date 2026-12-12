@@ -592,6 +592,34 @@ void TestModIndex()
     CHECK(empty.Find(L"patches.dat") == -1);
 }
 
+void TestModIni()
+{
+    auto entries = ParseIni("\xEF\xBB\xBF# comment\r\n[section]\r\nName = BioRand RE0 seed 5\r\n; other\r\n"
+                            "start=sh03:0\nno equals\n=empty key\n  PARTNER\t= 0 \nstart=sh04:1\n");
+    CHECK(entries.size() == 3);
+    const std::string* name = FindIni(entries, "name");
+    CHECK(name != nullptr && *name == "BioRand RE0 seed 5");
+    const std::string* start = FindIni(entries, "start");
+    CHECK(start != nullptr && *start == "sh04:1"); // last value wins
+    const std::string* partner = FindIni(entries, "partner");
+    CHECK(partner != nullptr && *partner == "0");
+    CHECK(FindIni(entries, "description") == nullptr);
+    CHECK(ParseIni("").empty());
+
+    // Settings merge in load order; name and description stay per mod.
+    ModSettings settings;
+    CHECK(settings.Empty());
+    settings.Add(0, ParseIni("name=base\nstart=sh03:0\nitem_box=typewriter\n"));
+    settings.Add(1, ParseIni("name=later\ndescription=d\nitem_box=box\n"));
+    CHECK(settings.Find("name") == nullptr);
+    CHECK(settings.Find("description") == nullptr);
+    const auto* box = settings.Find("item_box");
+    CHECK(box != nullptr && box->value == "box" && box->mod == 1);
+    const auto* s = settings.Find("start");
+    CHECK(s != nullptr && s->value == "sh03:0" && s->mod == 0);
+    CHECK(settings.Find("partner") == nullptr);
+}
+
 int main()
 {
     TestCrc32();
@@ -604,6 +632,7 @@ int main()
     TestEntryPaths();
     TestModNames();
     TestModIndex();
+    TestModIni();
 
     if (g_failures == 0)
     {

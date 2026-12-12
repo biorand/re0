@@ -1,7 +1,8 @@
 // Item box (biorand/re0#129, #132): a box shared by both characters, opened from any typewriter or
 // from item boxes placed in the typewriter rooms.
 //
-// Seed options, from seed.ini at the root of a mod (the last mod that has one):
+// Seed options, from the mods' mod.ini files (each key from the last mod that has it; seed.ini before
+// biorand/re0#147):
 //   item_box=none|typewriter|box   (default none)
 //   allow_leave=0|1                (default 0: the inventory's Leave option is off while there is a box)
 //
@@ -1086,24 +1087,43 @@ namespace
         }
     }
 
-    // seed.ini at the root of a mod: item_box=, allow_leave=.
+    // item_box=, allow_leave= from the mods' mod.ini files (biorand/re0#147: each key from the last mod
+    // whose mod.ini has it), or from seed.ini in a seed made before mod.ini.
     void LoadSettings()
     {
         wchar_t path[MAX_PATH * 2];
-        const wchar_t* modName = nullptr;
-        if (!biorand::FindModFile(L"seed.ini", path, &modName))
-            return;
-        biorand::LogW(L"itembox: seed.ini from %s", modName);
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE)
-            return;
-        char text[8192];
-        DWORD read = 0;
-        ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
-        CloseHandle(f);
-        text[read] = '\0';
+        std::string text;
+        struct Key
+        {
+            const char* name;
+            const wchar_t* wide; // for the log
+        };
+        for (const Key& k : {Key{"item_box", L"item_box"}, Key{"allow_leave", L"allow_leave"}})
+        {
+            std::string value;
+            const wchar_t* modName = nullptr;
+            if (!biorand::FindModSetting(k.name, value, &modName))
+                continue;
+            biorand::LogW(L"itembox: %s from the mod.ini of %s", k.wide, modName);
+            text += std::string(k.name) + "=" + value + "\n";
+        }
+        if (text.empty())
+        {
+            const wchar_t* modName = nullptr;
+            if (!biorand::FindModFile(L"seed.ini", path, &modName))
+                return;
+            biorand::LogW(L"itembox: seed.ini from %s (a seed made before mod.ini)", modName);
+            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE)
+                return;
+            char buffer[8192];
+            DWORD read = 0;
+            ReadFile(f, buffer, sizeof(buffer) - 1, &read, nullptr);
+            CloseHandle(f);
+            text.assign(buffer, read);
+        }
 
-        ib::Settings settings = ib::ParseSettings(std::string_view(text, read));
+        ib::Settings settings = ib::ParseSettings(text);
         for (const std::string& error : settings.errors)
             biorand::Log("itembox: %s", error.c_str());
         s_mode = settings.mode;

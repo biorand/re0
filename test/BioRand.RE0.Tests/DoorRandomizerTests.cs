@@ -226,9 +226,9 @@ public sealed class DoorRandomizerTests
     }
 
     [Fact]
-    public void StartFile_NamesTheStartRoom()
+    public void ModIni_NamesTheStartRoom()
     {
-        var text = System.Text.Encoding.ASCII.GetString(Re0Randomizer.CreateStartFile(new DoorStart("sh16", 0)));
+        var text = System.Text.Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(1, "abc1234", new DoorStart("sh16", 0), new ItemBoxOptions()));
         Assert.Contains("start=sh16:0\n", text);
     }
 

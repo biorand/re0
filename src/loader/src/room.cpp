@@ -143,7 +143,7 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
-    // Seed start room (start.ini, written by the door randomizer). A new game starts on the train in
+    // Seed start room (mod.ini, written by the door randomizer; start.ini before biorand/re0#147). A new game starts on the train in
     // tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin) brings Billy
     // into the party, and from there to the start room. Solo (partner=0, biorand/re0#164): straight to
     // the start room, and Billy joins the same way, through pl0f, the first time Rebecca reaches
@@ -352,24 +352,48 @@ namespace
         }
     }
 
-    // start.ini at the root of a mod (the last mod that has one): "start=<room>:<entry>" ('#' starts
-    // a comment). Part of a seed, not a debug option, so it is read whether or not
-    // biorand-debug.ini exists.
+    // The seed's start: start=<room>:<entry>, partner=0|1, partner_join=<room>:<entry>, from the mods'
+    // mod.ini files (start.ini before biorand/re0#147). Part of a seed, not a debug option, so it is read
+    // whether or not biorand-debug.ini exists.
     void LoadStartConfig()
     {
-        wchar_t path[MAX_PATH * 2];
-        const wchar_t* modName = nullptr;
-        if (!biorand::FindModFile(L"start.ini", path, &modName))
-            return;
-        biorand::LogW(L"start: start.ini from %s", modName);
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE)
-            return;
+        // mod.ini (biorand/re0#147): each key from the last mod whose mod.ini has it. A seed made before
+        // #147 has start.ini instead; it is still read when no mod.ini sets start.
         char text[1024];
-        DWORD read = 0;
-        ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
-        CloseHandle(f);
-        text[read] = '\0';
+        text[0] = '\0';
+        size_t length = 0;
+        struct Key
+        {
+            const char* name;
+            const wchar_t* wide; // for the log
+        };
+        for (const Key& k : {Key{"start", L"start"}, Key{"partner", L"partner"}, Key{"partner_join", L"partner_join"}})
+        {
+            const char* key = k.name;
+            std::string value;
+            const wchar_t* modName = nullptr;
+            if (!biorand::FindModSetting(key, value, &modName))
+                continue;
+            biorand::LogW(L"start: %s from the mod.ini of %s", k.wide, modName);
+            int n = snprintf(text + length, sizeof(text) - length, "%s=%s\n", key, value.c_str());
+            if (n > 0 && length + static_cast<size_t>(n) < sizeof(text))
+                length += static_cast<size_t>(n);
+        }
+        if (length == 0)
+        {
+            wchar_t path[MAX_PATH * 2];
+            const wchar_t* modName = nullptr;
+            if (!biorand::FindModFile(L"start.ini", path, &modName))
+                return;
+            biorand::LogW(L"start: start.ini from %s (a seed made before mod.ini)", modName);
+            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE)
+                return;
+            DWORD read = 0;
+            ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
+            CloseHandle(f);
+            text[read] = '\0';
+        }
 
         char* next = nullptr;
         for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))

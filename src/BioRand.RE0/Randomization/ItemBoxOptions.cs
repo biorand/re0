@@ -21,18 +21,14 @@ public enum ItemBoxMode
 }
 
 /// <summary>
-/// The item box settings. The loader reads them from <see cref="SeedIniFileName"/> in the mod.
+/// The item box settings. The loader reads them from the mod's <c>mod.ini</c> (<see cref="Re0Randomizer.ModIniFileName"/>;
+/// <c>seed.ini</c> before biorand/re0#147).
 /// </summary>
 public sealed class ItemBoxOptions
 {
     public const string ModeKey = "itembox/mode";
     public const string AllowLeaveKey = "itembox/allow-leave";
     public const string ListKey = "itembox/list";
-
-    /// <summary>
-    /// Loader settings of the seed, at the root of the mod. See the Item Box and Loader wiki pages.
-    /// </summary>
-    public const string SeedIniFileName = "seed.ini";
 
     public static readonly string[] ModeOptions = [.. Enum.GetNames<ItemBoxMode>()];
 
@@ -66,7 +62,7 @@ public sealed class ItemBoxOptions
     }
 
     /// <summary>
-    /// The loader's name for a mode in <see cref="SeedIniFileName"/>.
+    /// The loader's name for a mode in <c>mod.ini</c>.
     /// </summary>
     public static string GetLoaderName(ItemBoxMode mode) => mode switch
     {
@@ -77,12 +73,11 @@ public sealed class ItemBoxOptions
     };
 
     /// <summary>
-    /// The <see cref="SeedIniFileName"/> lines for these settings.
+    /// The <c>mod.ini</c> lines for these settings.
     /// </summary>
-    public string ToSeedIni()
+    public string ToModIni()
     {
         var sb = new StringBuilder();
-        sb.Append("# BioRand: loader settings of this seed\n");
         sb.Append($"item_box={GetLoaderName(Mode)}\n");
         sb.Append($"allow_leave={(AllowLeave ? 1 : 0)}\n");
         return sb.ToString();
