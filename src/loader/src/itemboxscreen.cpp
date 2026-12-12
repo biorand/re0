@@ -358,8 +358,9 @@ namespace
     };
 
     // The box window's cursor. The game moves it in state 7 only (and the loader's
-    // Hook_ExchangeFreeSlots, during a two-slot exchange), so elsewhere it is where it was last. Read under a guard of its own: the menu outlives the list today, but a fault here
-    // shouldn't turn the list off.
+    // Hook_ExchangeFreeSlots, during a two-slot exchange), so elsewhere it is where it was last.
+    // Read under a guard of its own: the menu outlives the list today, but a fault here shouldn't
+    // turn the list off.
     Cursor ReadCursor()
     {
         const volatile int* cursor = s_cursor;
