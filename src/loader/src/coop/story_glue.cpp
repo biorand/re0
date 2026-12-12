@@ -181,6 +181,8 @@ namespace
     std::atomic<uint32_t> s_escInjectUntil{0};  // NowMs() until which Esc is held down
     std::atomic<int> s_escInjectEdges{0};       // buffered input: 2 = press + release due, 1 = release due
     bool s_escWasDown = false;
+    int s_skipPressesLeft = 0;                  // the game ignores Esc at times (a demo's fade-in): press again
+    uint32_t s_nextSkipPressMs = 0;
 
     // Event ops.
     OpFn s_origDemo, s_origMovie;
@@ -847,6 +849,8 @@ namespace
                 s_escFilter = false;
                 s_escInjectUntil = now + kSkipPressMs;
                 s_escInjectEdges = 2;
+                s_skipPressesLeft = 8;
+                s_nextSkipPressMs = now + 1000;
                 Log("coop: story: event %u skipped by vote; pressing Esc here", r.serial);
             }
         }
@@ -881,6 +885,17 @@ namespace
         auto& b = s_story->Barrier();
         bool filter = b.LocalPlays() && !b.Skipped();
         bool pressed = s_escVote.exchange(false);
+        // Skipped, but still playing here a second later: the press came too early; press again.
+        if (!b.LocalPlays() || !b.Skipped())
+            s_skipPressesLeft = 0;
+        else if (s_skipPressesLeft > 0 && static_cast<int32_t>(now - s_nextSkipPressMs) >= 0)
+        {
+            s_skipPressesLeft--;
+            s_nextSkipPressMs = now + 1000;
+            s_escInjectUntil = now + kSkipPressMs;
+            s_escInjectEdges = 2;
+            Log("coop: story: event %u still playing here after the skip; pressing Esc again", b.Serial());
+        }
         if (filter && pressed && !b.Voted(Self()))
         {
             b.VoteSkip(true, now, s_out);
