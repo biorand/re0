@@ -50,6 +50,7 @@ namespace
     constexpr size_t kUnitMeshBits = 0x110;          // u32[2]
     constexpr size_t kUnitMotion0 = 0x4A4, kUnitFrame0 = 0x4EC, kUnitLast0 = 0x4F4;
     constexpr size_t kUnitMotion1 = 0x5E4, kUnitFrame1 = 0x62C;
+    constexpr size_t kUnitMotionBank = 0xEF4;        // rMotionList*[16]
     constexpr size_t kUnitArrangeSlot = 0xFF0, kUnitScene = 0xFF4;
     constexpr size_t kUnitSpeed = 0x1004;
     constexpr size_t kUnitLife = 0x1030;
@@ -82,6 +83,7 @@ namespace
     // Functions.
     constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float), ret 4
     constexpr uintptr_t kSetMotion0 = 0x521AC0;      // __thiscall(unit, packed, flag, float interp, float start), ret 0x10
+    constexpr uintptr_t kSetMotionBank = 0x73EED0;   // __thiscall(unit, rMotionList*, bank), ret 8: releases the old, takes a reference
     constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, interp, start), ret 0x14
     constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
     constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
@@ -125,6 +127,7 @@ namespace
     using SetMotionLayerFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t packed, uint32_t flags, float interp,
                                                float start);
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
+    using SetMotionBankFn = void(__thiscall*)(void* unit, void* motionList, uint32_t bank);
     using SetActionFn = void(__thiscall*)(void* unit, uint32_t routine, uint32_t sub, uint32_t step, uint32_t arg);
     using EnemyDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, void* info);
     using PlayerDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index,
@@ -325,7 +328,23 @@ namespace
         if (s.type == kMarcusType)
         {
             if (auto body = ReadAt<uint8_t*>(unit, kMarcusBody))
+            {
+                // The body has no motion banks of its own on the puppet's PC (on the owner it has the
+                // parent's), so every setMotion on it was refused (0x653560 -> 0x73E650). Give it
+                // the parent's, through the game's setter (it takes a reference). Not enough yet:
+                // on that PC the body and the pieces have no model either (+0xF0 null), and
+                // 0x73EC00 refuses a motion without one (M6e). So it's behind leech_sync too.
+                for (uint32_t bank = 0; Opt().leechSync && bank < 16; bank++)
+                {
+                    void* res = ReadAt<void*>(unit, kUnitMotionBank + bank * 4);
+                    if (res != nullptr && ReadAt<void*>(body, kUnitMotionBank + bank * 4) == nullptr)
+                    {
+                        reinterpret_cast<SetMotionBankFn>(kSetMotionBank)(body, res, bank);
+                        biorand::Log("coop: enemy: marcus slot %u: body gets the parent's motion bank %u", s.id.slot, bank);
+                    }
+                }
                 PlayLayer0(body, s.motion1, s.frame1);
+            }
         }
         else if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1)
             reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, s.motion1, 0, 4.0f, s.frame1);
