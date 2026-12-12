@@ -832,6 +832,22 @@ void TestDetectorRules()
     rr.rooms = {{4, EmptyRoomHash(4)}, {6, 123}};
     auto diff = DiffHashes(rr, ll, EmptyRoomHash);
     CHECK(diff.size() == 1 && diff[0].kind == BlockKind::Room && diff[0].room == 6);
+
+    // Record +0x44..+0x4F (node +0x4C..+0x57) isn't hashed; every other node byte is.
+    RoomNodes a;
+    a.room = 3;
+    a.nodes.resize(1);
+    a.nodes[0].slot = 1000;
+    RoomNodes b = a;
+    for (size_t i = kNodeUnhashedBegin; i < kNodeUnhashedEnd; i++)
+        b.nodes[0].node.bytes[i] = 0x5A;
+    CHECK(HashRoom(a) == HashRoom(b));
+    b = a;
+    b.nodes[0].node.bytes[kNodeUnhashedEnd] = 1;
+    CHECK(HashRoom(a) != HashRoom(b));
+    b = a;
+    b.nodes[0].node.bytes[kNodeUnhashedBegin - 1] = 1;
+    CHECK(HashRoom(a) != HashRoom(b));
 }
 
 // A whole save record (hard resync) crosses the lossy link in one reliable message.

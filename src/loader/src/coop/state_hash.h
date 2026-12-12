@@ -38,6 +38,12 @@ namespace biorand::coop::sync
     inline uint64_t HashFlags(const uint8_t* bits) { return StateHash(BlockKind::Flags, bits, kFlagBytes); }
     inline uint64_t HashBag(const BagData& bag) { return StateHash(BlockKind::Bag, bag.bytes.data(), kBagDataBytes); }
 
+    // Node bytes left out of the room hash: record +0x44..+0x4F (node +0x4C..+0x57), a unit matrix
+    // row written when a room is stored. The save record doesn't restore it, so right after a join
+    // the locfix nodes of ~37 rooms differed only there (in game, Jan 28 2025).
+    inline constexpr size_t kNodeUnhashedBegin = 0x4C;
+    inline constexpr size_t kNodeUnhashedEnd = 0x58;
+
     // A room's state: its (slot, node) list in list order. An empty room hashes to a constant.
     inline uint64_t HashRoom(const RoomNodes& r)
     {
@@ -49,7 +55,8 @@ namespace biorand::coop::sync
         {
             uint8_t s[2] = {static_cast<uint8_t>(e.slot), static_cast<uint8_t>(e.slot >> 8)};
             h = net::Fnv1a64(s, 2, h);
-            h = net::Fnv1a64(e.node.bytes.data(), kNodeSize, h);
+            h = net::Fnv1a64(e.node.bytes.data(), kNodeUnhashedBegin, h);
+            h = net::Fnv1a64(e.node.bytes.data() + kNodeUnhashedEnd, kNodeSize - kNodeUnhashedEnd, h);
         }
         return h;
     }
