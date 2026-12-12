@@ -22,6 +22,7 @@
 #include "itemboxscreen.h"
 
 #include "guard.h"
+#include "loader.h"
 #include "log.h"
 
 #include <windows.h>
@@ -115,28 +116,37 @@ namespace
     // instance of the a_panel animation, whose objects (kGetChild takes the index in the animation)
     // are a_panel, bg, txt_page, txt_item_name01-08, then icon_itemNN and txt_item_numNN in turn.
     // An instance draws over the ones after it in the table; within one, Priority orders the objects.
-    constexpr int kListInstance = 1;  // i_panel01: the lines and the cursor band
-    constexpr int kFrameInstance = 3; // i_panel02, under it: the backdrop, the sheet, the title and the arrows
-    constexpr int kHiddenInstances[] = {2, 4, 5, 6}; // i_cursor_l, i_panel03, i_cursor_r, i_panel04
+    // Three instances, top to bottom: the names and the band (scaled, Tune::scale), the icons, counts,
+    // title and arrows, and the frame (the backdrop, the sheet, the roller and the rail).
+    // (i_panel03 draws over i_panel02, which draws under i_panel01.)
+    constexpr int kNameInstance = 1;  // i_panel01
+    constexpr int kIconInstance = 4;  // i_panel03
+    constexpr int kFrameInstance = 3; // i_panel02
+    constexpr int kShownInstances[] = {kNameInstance, kIconInstance, kFrameInstance};
+    constexpr int kHiddenInstances[] = {2, 5, 6}; // i_cursor_l, i_cursor_r, i_panel04
     constexpr int kBgObject = 1;        // the parent of the texts and icons
     constexpr int kBgShadowObject = 27;
     constexpr int kPageObject = 2;
     constexpr int kNameObjects[8] = {3, 4, 5, 6, 7, 8, 9, 10};
     constexpr int kIconObjects[8] = {11, 13, 15, 17, 19, 21, 23, 25};
     constexpr int kCountObjects[8] = {12, 14, 16, 18, 20, 22, 24, 26};
-    // i_panel01: the first five icons draw the lines' items, the next two the band's rules.
-    constexpr int kRuleTopIcon = 5;
-    constexpr int kRuleBottomIcon = 6;
-    // i_panel02: its icons draw the backdrop, the sheet, the title and the arrows; everything else is hidden.
+    // i_panel01: names 1-5; icons 1 and 2 draw the band's rules.
+    constexpr int kRuleTopIcon = 0;
+    constexpr int kRuleBottomIcon = 1;
+    // i_panel03: icons 1-5 (with their counts) the lines' items; 6 the title, 7 and 8 the arrows.
+    constexpr int kTitleIcon = 5;
+    constexpr int kArrowUpIcon = 6;
+    constexpr int kArrowDownIcon = 7;
+    // i_panel02: icons 1-5.
     constexpr int kBackdropIcon = 0;
-    constexpr int kSheetIcon = 1;
-    constexpr int kTitleIcon = 2;
-    constexpr int kArrowUpIcon = 3;
-    constexpr int kArrowDownIcon = 4;
-    constexpr int kBackdropStripIcon = 5; // the backdrop beside the sheet, over the command list, to the bag
+    constexpr int kBackdropStripIcon = 1; // beside the sheet, over the command list, to the bag
+    constexpr int kSheetIcon = 2;
+    constexpr int kRollerIcon = 3;
+    constexpr int kRailIcon = 4;
+    constexpr int kFrameIcons = 5;
     // Texture ids the list's icons are drawn with: icon01..icon05 (SetIcon swaps the item's icon in).
     constexpr int kIconTexture[kVisibleLines] = {7, 6, 5, 4, 3};
-    // Texture 1 (map_00_ID_HQ in the file) is the generator's 1024x512 sheet texture, built from
+    // Texture 1 (map_00_ID_HQ in the file) is the generator's 1024x1024 sheet texture, built from
     // RE1HD's sub screen atlas (sub_status_00_ID_HQ) and sub_item_00_ID_HQ: ItemBoxSheet.Build.
     constexpr int kSheetTexture = 1;
     // mTextureRect: left, top, right, bottom, in the texture's pixels.
@@ -147,40 +157,55 @@ namespace
     constexpr float kTitleRect[4] = {769.0f, 131.0f, 921.0f, 154.0f};
     constexpr float kArrowUpRect[4] = {864.0f, 4.0f, 896.0f, 30.0f};
     constexpr float kArrowDownRect[4] = {864.0f, 34.0f, 896.0f, 62.0f};
+    constexpr float kRollerRect[4] = {0.0f, 528.0f, 772.0f, 608.0f};
+    constexpr float kRailRect[4] = {768.0f, 176.0f, 842.0f, 702.0f};
     constexpr int kSequenceStart = 1;
 
     // The layout, in the GUI's 1280x720 units (origin top left; 1.25 pixels a unit in a 1600x900
     // window), as RE1HD's. RE1HD draws the sheet 535x397 (its ITEMBOX_TOP, CENTER and BOTTOM areas are
-    // x 186-721, y 64-460, the band 229-295): rows 66 units high. Here the sheet is 500x441, rows 73
-    // high, so that it fits between the tabs and the message bar and ends clear of the bag. It goes over
-    // the inventory's left side (the status window, the box window, the partner's panel and the command
-    // list), on a black backdrop as RE1HD's frame, with RE1HD's title above it.
-    constexpr float kBackdrop[4] = {250.0f, 92.0f, 514.0f, 524.0f};
-    constexpr float kBackdropStrip[4] = {760.0f, 192.0f, 55.0f, 424.0f};
-    constexpr float kSheetX = 256.0f, kSheetY = 136.0f, kSheetW = 500.0f, kSheetH = 441.0f;
-    constexpr float kLineTop = kSheetY + 46.0f * kSheetH / 509.0f; // the first ruled line
-    constexpr float kLineHeight = 84.0f * kSheetH / 509.0f;
-    constexpr float kColumnX = kSheetX + 142.0f * kSheetW / 718.0f; // the icon column's right edge
-    constexpr float kTitle[4] = {kSheetX + (kSheetW - 155.0f) / 2.0f, 102.0f, 155.0f, 26.0f};
-    constexpr float kRuleX = kSheetX + 12.0f, kRuleW = kSheetW - 44.0f, kRuleH = 5.0f;
-    constexpr float kArrowX = kSheetX + kSheetW - 50.0f;
+    // x 186-721, y 64-460, the band 229-295): rows 66 units high. The sheet goes over the inventory's
+    // left side (the status window, the box window, the partner's panel and the command list), between
+    // the tabs and the message bar, on a black backdrop as RE1HD's frame, with RE1HD's title above it.
+    // A debug run can change any of it while the game runs (biorand-itembox-layout.ini, LoadTune).
+    struct Tune
+    {
+        float backdrop[4] = {231.0f, 90.0f, 585.0f, 472.0f}; // x, y, w, h
+        float strip[4] = {760.0f, 90.0f, 134.0f, 107.0f};    // over the rest of the status window
+        float sheet[4] = {248.0f, 128.0f, 512.0f, 380.0f};
+        float roller[4] = {240.0f, 506.0f, 540.0f, 50.0f};
+        float rail[4] = {762.0f, 128.0f, 40.0f, 380.0f};
+        float title[3] = {102.0f, 155.0f, 26.0f};            // y, w, h; centred over the sheet
+        float rule[3] = {10.0f, 20.0f, 4.0f};                // the band's rules: left and right insets, height
+        float arrowUp[4] = {50.0f, 10.0f, 28.0f, 23.0f};     // from the sheet's right and top, w, h
+        float arrowDown[4] = {50.0f, 36.0f, 28.0f, 25.0f};   // from the sheet's right and bottom, w, h
+        // The file's font size draws names two thirds as high as RE1HD's. Setting a message's FontSize
+        // (0x893C10) breaks the GUI's drawing, so the list's instance is scaled instead, and its
+        // objects' places and sizes divided by the scale.
+        float scale[1] = {1.45f};
+        float name[2] = {8.0f, 24.0f};                       // from the icon column's line, from the sheet's right
+        // RE0's item icons are 100x80 (200x80 for a two-slot item).
+        float icon[2] = {71.0f, 57.0f};
+        float icon2[2] = {100.0f, 40.0f};
+        // The icons' mTextureRect (left, top, right, bottom) in the swapped-in item icon. A 100x80 icon
+        // maps with its own size, a 200x80 one with the file's texture entry (128x128): (0, 0, 128, 51.2)
+        // is all of it (200x80 cut the stock and the magazine off, and repeated the barrel).
+        float iconRect[4] = {0.0f, 0.0f, 100.0f, 80.0f};
+        float icon2Rect[4] = {0.0f, 0.0f, 128.0f, 51.2f};
+        // From the sheet's left and the icon's bottom, w, h. The text is centred in it: a narrow box
+        // keeps short counts at the icon's bottom left and long ones ("100%") on the sheet.
+        float count[4] = {0.0f, 22.0f, 56.0f, 22.0f};
+        // Colours (0xAABBGGRR): the names as RE1HD's, its red cursor rules (176, 99, 77 on its screen),
+        // and the sheet as RE1HD draws it, browner than the texture: (0.95, 0.81, 0.78).
+        uint32_t colorName = 0xFFD8E8E8;
+        uint32_t colorRule = 0xFF4D63B0;
+        uint32_t colorSheet = 0xFFC8D0F2;
+    };
+    Tune s_tune;
 
-    // RE0's item icons are 100x80 (200x80 for a two-slot item): drawn 71x57 (92x37) in the column.
-    constexpr float kIconRect[4] = {0.0f, 0.0f, 100.0f, 80.0f};
-    constexpr float kTwoSlotIconRect[4] = {0.0f, 0.0f, 200.0f, 80.0f};
+    // The sheet texture's rules: the first at y 46, 84 apart; the icon column's line at x 142.
+    constexpr float kSheetFirstLine = 46.0f, kSheetLineStep = 84.0f, kSheetColumn = 142.0f;
+
     constexpr float kNoIconRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    constexpr float kIconSize[2] = {71.0f, 57.0f};
-    constexpr float kTwoSlotIconSize[2] = {92.0f, 37.0f};
-    // The file's font size draws names two thirds as high as RE1HD's. Setting a message's FontSize
-    // (0x893C10) breaks the GUI's drawing, so the list's instance is scaled instead, and its objects'
-    // places and sizes divided by the scale.
-    constexpr float kListScale = 1.45f;
-
-    // Colours (0xAABBGGRR): the names as RE1HD's, its red cursor rules (176, 99, 77 on its screen).
-    constexpr uint32_t kColorName = 0xFFD8E8E8;
-    constexpr uint32_t kColorRule = 0xFF4D63B0;
-    // RE1HD draws the sheet browner than the texture: (0.95, 0.81, 0.78), measured on its screen.
-    constexpr uint32_t kColorSheet = 0xFFC8D0F2;
 
     // Draw order within an instance (Priority, lower first).
     constexpr int kPriorityBackdrop = 1, kPrioritySheet = 2, kPriorityTitle = 3, kPriorityText = 8, kPriorityTop = 9;
@@ -234,6 +259,7 @@ namespace
     bool s_band;
     bool s_more[2];                  // arrows: more items above / below
     bool s_twoSlot[kVisibleLines];   // a line's item is two-slot (its icon is wider)
+    bool s_hasIcon[kVisibleLines];   // a line shows an icon
 
     template <typename T>
     T& At(void* base, size_t offset)
@@ -391,30 +417,132 @@ namespace
         SetObjectPriority(obj, priority);
     }
 
-    float LineY(int line)
+    float SheetX() { return s_tune.sheet[0]; }
+    float SheetY() { return s_tune.sheet[1]; }
+    float SheetW() { return s_tune.sheet[2]; }
+    float SheetH() { return s_tune.sheet[3]; }
+    float LineHeight() { return kSheetLineStep * SheetH() / kSheetRect[3]; }
+    float ColumnX() { return SheetX() + kSheetColumn * SheetW() / kSheetRect[2]; }
+    float LineY(int line) { return SheetY() + kSheetFirstLine * SheetH() / kSheetRect[3] + LineHeight() * static_cast<float>(line); }
+
+    // --- Live layout (debug) --------------------------------------------------------------------------
+    // With biorand-debug.ini, <game>\biorand-itembox-layout.ini sets Tune's values while the game runs:
+    // key=v1,v2,... lines (the keys below; colours as 0xAABBGGRR), read again when the file changes.
+
+    struct TuneField
     {
-        return kLineTop + kLineHeight * static_cast<float>(line);
+        const char* key;
+        float* values;
+        int count;
+    };
+
+    struct TuneColor
+    {
+        const char* key;
+        uint32_t* value;
+    };
+
+    bool s_tuneChanged;     // the names' colour changed: the lines are written again
+    FILETIME s_tuneTime;
+    int s_tuneFrames;
+
+    void ApplyTuneLine(char* line)
+    {
+        const TuneField fields[] = {
+            {"backdrop", s_tune.backdrop, 4}, {"strip", s_tune.strip, 4}, {"sheet", s_tune.sheet, 4},
+            {"roller", s_tune.roller, 4}, {"rail", s_tune.rail, 4},
+            {"title", s_tune.title, 3}, {"rule", s_tune.rule, 3}, {"arrow_up", s_tune.arrowUp, 4},
+            {"arrow_down", s_tune.arrowDown, 4}, {"scale", s_tune.scale, 1}, {"name", s_tune.name, 2},
+            {"icon", s_tune.icon, 2}, {"icon2", s_tune.icon2, 2}, {"count", s_tune.count, 4},
+            {"icon_rect", s_tune.iconRect, 4}, {"icon2_rect", s_tune.icon2Rect, 4},
+        };
+        const TuneColor colors[] = {
+            {"color_name", &s_tune.colorName}, {"color_rule", &s_tune.colorRule}, {"color_sheet", &s_tune.colorSheet},
+        };
+        char* eq = std::strchr(line, '=');
+        if (eq == nullptr)
+            return;
+        *eq = '\0';
+        const char* key = line;
+        const char* value = eq + 1;
+        for (const auto& f : fields)
+        {
+            if (std::strcmp(key, f.key) != 0)
+                continue;
+            for (int i = 0; i < f.count && *value != '\0'; i++)
+            {
+                char* end = nullptr;
+                float v = std::strtof(value, &end);
+                if (end == value)
+                    break;
+                f.values[i] = v;
+                value = *end == ',' ? end + 1 : end;
+            }
+            return;
+        }
+        for (const auto& c : colors)
+        {
+            if (std::strcmp(key, c.key) == 0)
+            {
+                *c.value = static_cast<uint32_t>(std::strtoul(value, nullptr, 0));
+                s_tuneChanged = true;
+                return;
+            }
+        }
+        biorand::Log("itembox screen: layout: unknown key '%s'", key);
+    }
+
+    // Every 10 frames: when the file's time changed, start from the defaults and apply it.
+    void LoadTune()
+    {
+        if (!biorand::DebugEnabled() || ++s_tuneFrames < 10)
+            return;
+        s_tuneFrames = 0;
+        wchar_t path[MAX_PATH * 2];
+        if (!biorand::FormatPath(path, L"%s\\biorand-itembox-layout.ini", biorand::GameDir()))
+            return;
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesExW(path, GetFileExInfoStandard, &info))
+            return;
+        if (CompareFileTime(&info.ftLastWriteTime, &s_tuneTime) == 0)
+            return;
+        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE)
+            return;
+        char text[8192];
+        DWORD read = 0;
+        ReadFile(f, text, sizeof(text) - 1, &read, nullptr);
+        CloseHandle(f);
+        text[read] = '\0';
+        s_tuneTime = info.ftLastWriteTime;
+        s_tune = Tune{};
+        s_tuneChanged = true;
+        char* next = nullptr;
+        int lines = 0;
+        for (char* line = strtok_s(text, "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
+        {
+            if (line[0] == '\0' || line[0] == '#' || line[0] == ';')
+                continue;
+            ApplyTuneLine(line);
+            lines++;
+        }
+        biorand::Log("itembox screen: layout from biorand-itembox-layout.ini (%d lines)", lines);
     }
 
     // Everything but the lines' contents, every frame: the sequences animate the objects.
     void Layout()
     {
+        const Tune& t = s_tune;
         for (int index : kHiddenInstances)
             SetInstanceVisible(index, false);
-        SetInstanceVisible(kListInstance, true);
-        SetInstanceVisible(kFrameInstance, true);
-        SetInstancePos(kListInstance, 0.0f, 0.0f);
-        SetInstancePos(kFrameInstance, 0.0f, 0.0f);
-        SetInstanceColor(kListInstance);
-        SetInstanceColor(kFrameInstance);
-        SetInstanceScale(kListInstance, kListScale);
-        SetInstanceScale(kFrameInstance, 1.0f);
-        constexpr float k = kListScale;
-
-        void* list = GetInstance(kListInstance);
-        void* frame = GetInstance(kFrameInstance);
-        for (void* inst : {list, frame})
+        const float k = t.scale[0] > 0.1f ? t.scale[0] : 1.0f;
+        for (int index : kShownInstances)
         {
+            SetInstanceVisible(index, true);
+            SetInstancePos(index, 0.0f, 0.0f);
+            SetInstanceColor(index);
+            SetInstanceScale(index, index == kNameInstance ? k : 1.0f);
+            void* inst = GetInstance(index);
             // bg is the parent of the texts and icons: it stays, transparent, at the instance's origin.
             void* bg = GetChild(inst, kBgObject);
             SetObjectPos(bg, 0.0f, 0.0f);
@@ -422,93 +550,114 @@ namespace
             SetObjectVisible(GetChild(inst, kBgShadowObject), false);
             SetObjectVisible(GetChild(inst, kPageObject), false);
         }
+        void* names = GetInstance(kNameInstance);
+        void* icons = GetInstance(kIconInstance);
+        void* frame = GetInstance(kFrameInstance);
+
+        // Names (scaled) and the band's rules.
+        const float lineHeight = LineHeight(), columnX = ColumnX();
         for (int i = 0; i < 8; i++)
         {
-            void* name = GetChild(list, kNameObjects[i]);
-            void* icon = GetChild(list, kIconObjects[i]);
-            void* count = GetChild(list, kCountObjects[i]);
-            if (i < kVisibleLines)
+            void* name = GetChild(names, kNameObjects[i]);
+            SetObjectVisible(GetChild(names, kCountObjects[i]), false);
+            if (i >= kVisibleLines)
             {
-                float top = LineY(i);
-                SetObjectVisible(name, true);
-                SetObjectPos(name, (kColumnX + 18.0f) / k, top / k);
-                SetMessageSize(name, (kSheetX + kSheetW - kColumnX - 50.0f) / k, kLineHeight / k);
-                SetObjectPriority(name, kPriorityText);
-                // A count is the icon's child, placed from the icon's top left; its text is centred in
-                // its box: the box is put so that the text sits at the icon's bottom left.
-                SetObjectVisible(count, true);
-                SetObjectPos(count, -24.0f / k, (kIconSize[1] - 30.0f) / k);
-                SetMessageSize(count, 90.0f / k, 30.0f / k);
-                SetObjectPriority(count, kPriorityTop);
-                SetObjectVisible(icon, true);
-                SetObjectPriority(icon, kPriorityText);
+                SetObjectVisible(name, false);
                 continue;
             }
-            SetObjectVisible(name, false);
-            SetObjectVisible(count, false);
+            SetObjectVisible(name, true);
+            SetObjectPos(name, (columnX + t.name[0]) / k, LineY(i) / k);
+            SetMessageSize(name, (SheetX() + SheetW() - columnX - t.name[1]) / k, lineHeight / k);
+            SetObjectPriority(name, kPriorityText);
         }
-        float bandTop = LineY(kCursorLine), bandBottom = LineY(kCursorLine + 1);
-        const float ruleTop[4] = {kRuleX, bandTop - kRuleH / 2.0f, kRuleW, kRuleH};
-        const float ruleBottom[4] = {kRuleX, bandBottom - kRuleH / 2.0f, kRuleW, kRuleH};
-        for (auto [index, pos] : {std::pair{kRuleTopIcon, ruleTop}, std::pair{kRuleBottomIcon, ruleBottom}})
-        {
-            void* rule = GetChild(list, kIconObjects[index]);
-            Sprite(rule, kRuleRect, pos, kPriorityTop, k);
-            SetVertexColor(rule, kColorRule);
-            SetObjectVisible(rule, s_band);
-        }
-
-        SetObjectVisible(GetChild(list, kIconObjects[7]), false);
-
+        const float ruleX = SheetX() + t.rule[0], ruleW = SheetW() - t.rule[0] - t.rule[1], ruleH = t.rule[2];
+        const float ruleTop[4] = {ruleX, LineY(kCursorLine) - ruleH / 2.0f, ruleW, ruleH};
+        const float ruleBottom[4] = {ruleX, LineY(kCursorLine + 1) - ruleH / 2.0f, ruleW, ruleH};
         for (int i = 0; i < 8; i++)
         {
-            SetObjectVisible(GetChild(frame, kNameObjects[i]), false);
-            SetObjectVisible(GetChild(frame, kCountObjects[i]), false);
-            if (i > kBackdropStripIcon)
-                SetObjectVisible(GetChild(frame, kIconObjects[i]), false);
+            void* icon = GetChild(names, kIconObjects[i]);
+            if (i != kRuleTopIcon && i != kRuleBottomIcon)
+            {
+                SetObjectVisible(icon, false);
+                continue;
+            }
+            Sprite(icon, kRuleRect, i == kRuleTopIcon ? ruleTop : ruleBottom, kPriorityTop, k);
+            SetVertexColor(icon, t.colorRule);
+            SetObjectVisible(icon, s_band);
         }
-        void* backdrop = GetChild(frame, kIconObjects[kBackdropIcon]);
-        Sprite(backdrop, kWhiteRect, kBackdrop, kPriorityBackdrop);
-        SetVertexColor(backdrop, 0xFF000000);
-        void* strip = GetChild(frame, kIconObjects[kBackdropStripIcon]);
-        Sprite(strip, kWhiteRect, kBackdropStrip, kPriorityBackdrop);
-        SetVertexColor(strip, 0xFF000000);
-        const float sheet[4] = {kSheetX, kSheetY, kSheetW, kSheetH};
-        void* sheetObj = GetChild(frame, kIconObjects[kSheetIcon]);
-        Sprite(sheetObj, kSheetRect, sheet, kPrioritySheet);
-        SetVertexColor(sheetObj, kColorSheet);
-        Sprite(GetChild(frame, kIconObjects[kTitleIcon]), kTitleRect, kTitle, kPriorityTitle);
-        const float up[4] = {kArrowX, kSheetY + 10.0f, 28.0f, 23.0f};
-        const float down[4] = {kArrowX, kSheetY + kSheetH - 36.0f, 28.0f, 25.0f};
-        void* arrowUp = GetChild(frame, kIconObjects[kArrowUpIcon]);
-        void* arrowDown = GetChild(frame, kIconObjects[kArrowDownIcon]);
+
+        // The lines' icons and counts (their size and place depend on the item), the title, the arrows.
+        for (int i = 0; i < 8; i++)
+        {
+            SetObjectVisible(GetChild(icons, kNameObjects[i]), false);
+            void* icon = GetChild(icons, kIconObjects[i]);
+            void* count = GetChild(icons, kCountObjects[i]);
+            if (i >= kVisibleLines)
+            {
+                SetObjectVisible(count, false);
+                continue;
+            }
+            const float* size = s_twoSlot[i] ? t.icon2 : t.icon;
+            SetObjectVisible(icon, true);
+            SetObjectPriority(icon, kPriorityText);
+            const float iconX = SheetX() + (columnX - SheetX() - size[0]) / 2.0f;
+            SetObjectPos(icon, iconX, LineY(i) + (lineHeight - size[1]) / 2.0f);
+            SetTextureSize(icon, size[0], size[1]);
+            SetIconRect(icon, !s_hasIcon[i] ? kNoIconRect : s_twoSlot[i] ? t.icon2Rect : t.iconRect);
+            // A count is the icon's child: its place is from the icon's top left.
+            SetObjectVisible(count, true);
+            SetObjectPos(count, SheetX() + t.count[0] - iconX, size[1] - t.count[1]);
+            SetMessageSize(count, t.count[2], t.count[3]);
+            SetObjectPriority(count, kPriorityTop);
+        }
+        const float title[4] = {SheetX() + (SheetW() - t.title[1]) / 2.0f, t.title[0], t.title[1], t.title[2]};
+        Sprite(GetChild(icons, kIconObjects[kTitleIcon]), kTitleRect, title, kPriorityTitle);
+        const float up[4] = {SheetX() + SheetW() - t.arrowUp[0], SheetY() + t.arrowUp[1], t.arrowUp[2], t.arrowUp[3]};
+        const float down[4] = {SheetX() + SheetW() - t.arrowDown[0], SheetY() + SheetH() - t.arrowDown[1], t.arrowDown[2], t.arrowDown[3]};
+        void* arrowUp = GetChild(icons, kIconObjects[kArrowUpIcon]);
+        void* arrowDown = GetChild(icons, kIconObjects[kArrowDownIcon]);
         Sprite(arrowUp, kArrowUpRect, up, kPriorityTop);
         Sprite(arrowDown, kArrowDownRect, down, kPriorityTop);
         SetObjectVisible(arrowUp, s_more[0]);
         SetObjectVisible(arrowDown, s_more[1]);
+        for (int i : {kTitleIcon, kArrowUpIcon, kArrowDownIcon})
+            SetObjectVisible(GetChild(icons, kCountObjects[i]), false);
 
-        // The lines' icons: their size and place depend on the item.
-        for (int i = 0; i < kVisibleLines; i++)
+        // The frame.
+        for (int i = 0; i < 8; i++)
         {
-            void* icon = GetChild(list, kIconObjects[i]);
-            const float* size = s_twoSlot[i] ? kTwoSlotIconSize : kIconSize;
-            SetObjectPos(icon, (kSheetX + (kColumnX - kSheetX - size[0]) / 2.0f) / k, (LineY(i) + (kLineHeight - size[1]) / 2.0f) / k);
-            SetTextureSize(icon, size[0] / k, size[1] / k);
+            SetObjectVisible(GetChild(frame, kNameObjects[i]), false);
+            SetObjectVisible(GetChild(frame, kCountObjects[i]), false);
+            if (i >= kFrameIcons)
+                SetObjectVisible(GetChild(frame, kIconObjects[i]), false);
         }
+        void* backdrop = GetChild(frame, kIconObjects[kBackdropIcon]);
+        Sprite(backdrop, kWhiteRect, t.backdrop, kPriorityBackdrop);
+        SetVertexColor(backdrop, 0xFF000000);
+        void* strip = GetChild(frame, kIconObjects[kBackdropStripIcon]);
+        Sprite(strip, kWhiteRect, t.strip, kPriorityBackdrop);
+        SetVertexColor(strip, 0xFF000000);
+        void* sheetObj = GetChild(frame, kIconObjects[kSheetIcon]);
+        Sprite(sheetObj, kSheetRect, t.sheet, kPrioritySheet);
+        SetVertexColor(sheetObj, t.colorSheet);
+        Sprite(GetChild(frame, kIconObjects[kRollerIcon]), kRollerRect, t.roller, kPriorityTitle);
+        Sprite(GetChild(frame, kIconObjects[kRailIcon]), kRailRect, t.rail, kPriorityTitle);
     }
 
     void WriteLines()
     {
-        void* list = GetInstance(kListInstance);
+        void* names = GetInstance(kNameInstance);
+        void* icons = GetInstance(kIconInstance);
         int count = static_cast<int>(s_rows.size());
         int first = count, last = -1;
         for (int i = 0; i < kVisibleLines; i++)
         {
             int index = s_lines[i];
-            void* name = GetChild(list, kNameObjects[i]);
-            void* icon = GetChild(list, kIconObjects[i]);
-            void* countText = GetChild(list, kCountObjects[i]);
+            void* name = GetChild(names, kNameObjects[i]);
+            void* icon = GetChild(icons, kIconObjects[i]);
+            void* countText = GetChild(icons, kCountObjects[i]);
             s_twoSlot[i] = false;
+            s_hasIcon[i] = false;
             if (index < 0)
             {
                 SetText(name, "");
@@ -520,11 +669,11 @@ namespace
             last = std::max(last, index);
             const Row& r = s_rows[static_cast<size_t>(index)];
             SetItemName(name, r.id);
-            SetColor(name, kColorName);
+            SetColor(name, s_tune.colorName);
             SetTextureIndex(icon, kIconTexture[i]);
-            bool hasIcon = SetIcon(i, r.id);
+            s_hasIcon[i] = SetIcon(i, r.id);
             s_twoSlot[i] = biorand::itembox::IsTwoSlot(r.id);
-            SetIconRect(icon, !hasIcon ? kNoIconRect : s_twoSlot[i] ? kTwoSlotIconRect : kIconRect);
+            SetIconRect(icon, !s_hasIcon[i] ? kNoIconRect : s_twoSlot[i] ? s_tune.icon2Rect : s_tune.iconRect);
             // The count as the bag shows it: in the item's count colour, none where that is 0.
             uint32_t color = reinterpret_cast<uint32_t(__stdcall*)(int)>(kCountColor)(r.id);
             SetText(countText, color != 0 ? biorand::itemboxscreen::CountText(r.id, r.count).c_str() : "");
@@ -604,6 +753,12 @@ namespace
             if (seq != nullptr)
                 set(s_unit, seq, true);
             s_started = true;
+            dirty = true;
+        }
+        LoadTune();
+        if (s_tuneChanged)
+        {
+            s_tuneChanged = false;
             dirty = true;
         }
         Cursor cursor = ReadCursor();

@@ -70,6 +70,8 @@ public sealed class ItemBoxSheetTests
         AssertPixel(image, 800, 103, 255, 255);  // its rule
         AssertPixel(image, 800, 140, 200, 200);  // the title: alpha is its brightness
         AssertPixel(image, 1000, 400, 0, 0);     // nothing
+        AssertPixel(image, 100, 560, 100, 255);  // the roller (from the atlas's grey): opaque
+        AssertPixel(image, 800, 400, 100, 255);  // the rail
     }
 
     [Fact]
@@ -103,9 +105,9 @@ public sealed class ItemBoxSheetTests
         ItemBoxSheet.SetGuiTextureSize(gui);
 
         var entry = Table + 0x40;
-        Assert.Equal(512u << 16 | 1024, ReadUInt(gui, entry + 12));
+        Assert.Equal(1024u << 16 | 1024, ReadUInt(gui, entry + 12));
         Assert.Equal(1.0f / 1024, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 32)));
-        Assert.Equal(1.0f / 512, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 36)));
+        Assert.Equal(1.0f / 1024, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 36)));
         for (var i = 0; i < gui.Length; i++)
         {
             if (i < entry || i >= entry + 0x40)

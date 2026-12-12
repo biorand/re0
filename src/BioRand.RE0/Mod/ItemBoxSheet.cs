@@ -6,15 +6,16 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
 /// The texture the item box screen draws its sheet with (biorand/re0#160): RE1HD's box sheet, the
-/// "Item box" title, and its cursor rules and arrows, in one 1024x512 plain DXT5 texture. It replaces
+/// "Item box" title, its cursor rules and arrows, and the roller and rail of its frame, in one 1024x1024
+/// plain DXT5 texture. It replaces
 /// the map texture <c>other_box</c> draws as texture 1 (<see cref="ItemBoxList.TexturePaths"/>).
 /// </summary>
 /// <remarks>
 /// RE1HD's art is YCoCg DXT5 (format 0x2B: luminance in alpha, Co in green, Cg in red, a scale in blue),
 /// which RE0's GUI shader draws with the luminance as alpha: dark areas come out transparent. So the art
-/// is decoded and encoded again as plain DXT5 (format 0x18, RE0's item icons' format). The sheet is opaque;
-/// the rules, arrows and title take their alpha from their brightness, as the loader draws them over the
-/// sheet. The loader's rectangles (<c>src/loader/src/itemboxscreen.cpp</c>, kSheetRect and the rest) are
+/// is decoded and encoded again as plain DXT5 (format 0x18, RE0's item icons' format). The sheet and the
+/// frame's pieces are opaque; the rules, arrows and title take their alpha from their brightness, as the
+/// loader draws them over the sheet. The loader's rectangles (<c>src/loader/src/itemboxscreen.cpp</c>, kSheetRect and the rest) are
 /// this layout's.
 /// </remarks>
 public static class ItemBoxSheet
@@ -32,7 +33,7 @@ public static class ItemBoxSheet
     public const string ItemTexture = @"id\e_rom\common\tex\common\sub\sub_item_00_ID_HQ";
 
     public const int Width = 1024;
-    public const int Height = 512;
+    public const int Height = 1024;
 
     /// <summary>The GUI file's id for the texture (its map texture's), which <see cref="SetGuiTextureSize"/> resizes.</summary>
     public const uint GuiTextureId = 1;
@@ -40,9 +41,13 @@ public static class ItemBoxSheet
     // Where each piece comes from (x, y, width, height in its texture) and goes (x, y here).
     private static readonly (int X, int Y, int W, int H) SheetSource = (144, 1344, 720, 512);
     private static readonly (int X, int Y, int W, int H) TitleSource = (1636, 1296, 160, 32);
+    private static readonly (int X, int Y, int W, int H) RollerSource = (28, 928, 772, 80);  // under the sheet
+    private static readonly (int X, int Y, int W, int H) RailSource = (50, 1452, 74, 526);   // beside it
     private static readonly (int X, int Y) SheetTarget = (0, 0);
     private static readonly (int X, int Y) ItemTarget = (768, 0);
     private static readonly (int X, int Y) TitleTarget = (768, 128);
+    private static readonly (int X, int Y) RollerTarget = (0, 528);
+    private static readonly (int X, int Y) RailTarget = (768, 176);
 
     private const uint TexMagic = 0x00584554; // "TEX\0"
     private const byte YCoCgFormat = 0x2B;
@@ -66,7 +71,7 @@ public static class ItemBoxSheet
     {
         var (status, statusW, statusH) = DecodeYCoCg(statusTex, "the status atlas");
         var (item, itemW, itemH) = DecodeYCoCg(itemTex, "sub_item");
-        if (statusW < Math.Max(SheetSource.X + SheetSource.W, TitleSource.X + TitleSource.W) || statusH < SheetSource.Y + SheetSource.H)
+        if (statusW < Math.Max(SheetSource.X + SheetSource.W, TitleSource.X + TitleSource.W) || statusH < RailSource.Y + RailSource.H)
             throw new InvalidDataException($"RE1HD's status atlas is {statusW}x{statusH}, too small for the item box sheet.");
         if (itemW != 128 || itemH != 128)
             throw new InvalidDataException($"RE1HD's sub_item is {itemW}x{itemH}, not 128x128.");
@@ -74,6 +79,8 @@ public static class ItemBoxSheet
         Copy(status, statusW, SheetSource, image, SheetTarget, opaque: true);
         Copy(item, itemW, (0, 0, itemW, itemH), image, ItemTarget, opaque: false);
         Copy(status, statusW, TitleSource, image, TitleTarget, opaque: false);
+        Copy(status, statusW, RollerSource, image, RollerTarget, opaque: true);
+        Copy(status, statusW, RailSource, image, RailTarget, opaque: true);
 
         CheckTex(templateTex, "the map texture");
         var result = new byte[TexHeaderSize + Width * Height];
