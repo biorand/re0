@@ -60,6 +60,18 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "The loader must be built as 32-bit (MSVC: -A Win32, MinGW: cmake/mingw-i686.cmake).")
 endif()
 
+# File metadata (src/version.rc, biorand/re0#148). Its version is the git commit, written to version.h at
+# build time by cmake/version.cmake; BIORAND_VERSION overrides it (the Dockerfile's loader stage has no .git).
+enable_language(RC)
+set(BIORAND_VERSION "" CACHE STRING "Loader version (git commit); empty: git rev-parse HEAD at build time")
+set(version_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(version_h ${version_dir}/version.h)
+add_custom_target(loader_version
+    COMMAND ${CMAKE_COMMAND} -DOUT=${version_h} -DVERSION=${BIORAND_VERSION}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake
+    BYPRODUCTS ${version_h}
+    VERBATIM)
+
 add_library(dinput8 SHARED
     src/main.cpp
     src/proxy.cpp
@@ -77,8 +89,12 @@ add_library(dinput8 SHARED
     src/bot.cpp
     src/itembox.cpp
     src/itemboxscreen.cpp
+    src/version.rc
     dinput8.def
 )
+add_dependencies(dinput8 loader_version)
+target_include_directories(dinput8 PRIVATE ${version_dir})
+set_source_files_properties(src/version.rc src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})

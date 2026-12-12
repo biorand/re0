@@ -5,6 +5,9 @@
 #   docker build --target test .                                    also runs the loader (native and Wine) and .NET tests (CI)
 #   docker build --target loader-dll -o src/BioRand.RE0/data .      just the loader, for local builds
 #
+# Pass --build-arg BIORAND_VERSION=$(git rev-parse HEAD) to stamp the loader with its commit (CI and
+# tools/build-loader.sh do); without it the loader's version is "unknown".
+#
 # The mod zip embeds the loader (src/loader), a 32-bit Windows DLL. The loader stage builds it with
 # MinGW from the same checkout, so the image always has the loader of the commit it was built from.
 
@@ -13,12 +16,15 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake ninja-build g++ g++-mingw-w64-i686-posix \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /w
+# The loader's version (biorand/re0#148): this stage has no .git, so CI passes the commit.
+ARG BIORAND_VERSION=
 COPY src/loader src/loader
 # The format tests are portable C++, so they run natively.
 RUN cmake -S src/loader -B build/test -G Ninja \
     && cmake --build build/test \
     && ctest --test-dir build/test --output-on-failure
 RUN cmake -S src/loader -B build/loader -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.cmake \
+        -DBIORAND_VERSION="$BIORAND_VERSION" \
     && cmake --build build/loader \
     && test "$(head -c 2 build/loader/dinput8.dll)" = MZ
 

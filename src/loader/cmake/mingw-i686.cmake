@@ -6,6 +6,9 @@ set(CMAKE_SYSTEM_PROCESSOR x86)
 # GCC only: clang's i686-mingw target does not handle the loader's SEH guard (src/guard.cpp).
 find_program(MINGW_CXX NAMES i686-w64-mingw32-g++-posix i686-w64-mingw32-g++ REQUIRED)
 set(CMAKE_CXX_COMPILER ${MINGW_CXX})
+# The version resource (src/version.rc).
+find_program(MINGW_RC NAMES i686-w64-mingw32-windres REQUIRED)
+set(CMAKE_RC_COMPILER ${MINGW_RC})
 
 set(CMAKE_FIND_ROOT_PATH /usr/i686-w64-mingw32)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

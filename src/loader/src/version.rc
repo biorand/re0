@@ -1,0 +1,40 @@
+// File metadata of dinput8.dll (biorand/re0#148), shown in Explorer's Properties > Details. The DLL is a
+// proxy for the system dinput8.dll, so the description says it is the BioRand loader, not Microsoft's
+// DirectInput. The version is the git commit (version.h, from cmake/version.cmake).
+
+#include <winver.h>
+#include "version.h"
+
+#ifndef VS_VERSION_INFO
+#define VS_VERSION_INFO 1
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1, 0, 0, 0
+PRODUCTVERSION 1, 0, 0, 0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "BioRand Team"
+            VALUE "FileDescription", "BioRand Resident Evil 0 loader"
+            VALUE "FileVersion", BIORAND_VERSION
+            VALUE "InternalName", "biorand-re0-loader"
+            VALUE "LegalCopyright", "(C) BioRand Team 2026"
+            VALUE "OriginalFilename", "dinput8.dll"
+            VALUE "ProductName", "BioRand"
+            VALUE "ProductVersion", BIORAND_VERSION
+            VALUE "Comments", "Loads BioRand mods from the mods folder into Resident Evil 0 HD. Not Microsoft DirectInput: it forwards DirectInput8Create to the system dinput8.dll. https://github.com/biorand/re0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
