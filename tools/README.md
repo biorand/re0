@@ -83,9 +83,12 @@ presses F and checks the room and entry she arrives in against the spoiler's doo
 unchanged doors). The rooms are the ones with door changes, else the checked rooms; `-DoorSweepRooms` picks them and
 `-DoorSweepOnly` skips the item and enemy walk. Results go to `door-sweep/door-sweep.{json,md}` and into
 `report.md` and `report.json`; a broken door makes the exit code 1. The launch sets `bot=1` and Control Type
-Original (`boot-new-game.ps1 -TankControls`). When a door leaves the game without control (a story event that
-the warps broke), the bot stops and the script restarts the game and resumes with the doors not yet run, up to
-`-DoorSweepLaunches` launches (6). See [Bot](https://github.com/biorand/re0/wiki/Bot).
+Original (`boot-new-game.ps1 -TankControls`). The bot is built once (`dotnet build -c Release`) before the seed
+is installed. With a seed start room (`start=` in `mod.ini`, or `start.ini` in older seeds), each launch waits for
+the loader's `start: ... warping to` line and the `room=` line after it before the bot starts. When a door leaves
+the game without control, softlocks, freezes or closes the game, the door gets a second attempt: the bot exits with
+3 and the script restarts the game and resumes with the doors left, up to `-DoorSweepLaunches` launches (6).
+Doors still left at the end make the exit code 1. See [Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ```powershell
 ./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweep

@@ -68,10 +68,45 @@ public class VerifySeedRoomsTests
         Assert.Contains("No rooms to check", error);
     }
 
+    [PowerShellFact]
+    public void SeedStart_ComesFromModIniElseFromStartIni()
+    {
+        // mod.ini (biorand/re0#147) wins; start.ini is read only in a seed without mod.ini, as the loader does.
+        Assert.Equal("sh1a:0", RunScript("Resolve-SeedStart -ModIni \"# BioRand`nname=x`nstart=sh1a:0`npartner=0`n\" -StartIni 'start=tr05:0'"));
+        Assert.Equal("", RunScript("Resolve-SeedStart -ModIni \"name=x`nitem_box=1`n\" -StartIni 'start=tr05:0'"));
+        Assert.Equal("pl0a:2", RunScript("Resolve-SeedStart -ModIni $null -StartIni \"start=pl0a:2`r`n\""));
+        Assert.Equal("", RunScript("Resolve-SeedStart -ModIni $null -StartIni $null"));
+    }
+
+    [PowerShellFact]
+    public void SeedStartWarpPattern_MatchesOnlyTheLastWarpOfTheStart()
+    {
+        Assert.Equal("sh1a", RunScript("if ('start: warping to sh1a:0' -match $SeedStartWarpPattern) { $Matches[1] }"));
+        Assert.Equal("ch01", RunScript("if ('start: new game, solo, warping to ch01:3' -match $SeedStartWarpPattern) { $Matches[1] }"));
+        Assert.Equal("", RunScript("if ('start: new game, warping to pl0f:0 to bring Billy into the party' -match $SeedStartWarpPattern) { $Matches[1] }"));
+        Assert.Equal("", RunScript("if ('start: warp to sh1a:0 failed; trying again' -match $SeedStartWarpPattern) { $Matches[1] }"));
+    }
+
     private static string[] Strings(JsonElement json, string name) =>
         [.. json.GetProperty(name).EnumerateArray().Select(x => x.GetString()!)];
 
     private static (int Code, JsonElement Json, string Error) Resolve(string arguments)
+    {
+        var (code, output, error) = Run($"Resolve-VerifySeedRooms {arguments} | ConvertTo-Json -Compress");
+        JsonElement json = default;
+        if (code == 0)
+            json = JsonDocument.Parse(output).RootElement.Clone();
+        return (code, json, error);
+    }
+
+    private static string RunScript(string command)
+    {
+        var (code, output, error) = Run(command);
+        Assert.True(code == 0, error);
+        return output.Trim();
+    }
+
+    private static (int Code, string Output, string Error) Run(string command)
     {
         string script = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(DoorSweepTests.RoomsDirectory()))!, "tools", "VerifySeedRooms.ps1");
         var info = new ProcessStartInfo(PowerShellFactAttribute.Executable!)
@@ -83,14 +118,11 @@ public class VerifySeedRoomsTests
         info.ArgumentList.Add("-NoProfile");
         info.ArgumentList.Add("-NonInteractive");
         info.ArgumentList.Add("-Command");
-        info.ArgumentList.Add($"$ErrorActionPreference = 'Stop'; . '{script}'; Resolve-VerifySeedRooms {arguments} | ConvertTo-Json -Compress");
+        info.ArgumentList.Add($"$ErrorActionPreference = 'Stop'; . '{script}'; {command}");
         using var process = Process.Start(info)!;
         var error = process.StandardError.ReadToEndAsync();
         string output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
-        JsonElement json = default;
-        if (process.ExitCode == 0)
-            json = JsonDocument.Parse(output).RootElement.Clone();
-        return (process.ExitCode, json, error.Result);
+        return (process.ExitCode, output, error.Result);
     }
 }
