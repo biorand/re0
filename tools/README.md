@@ -24,11 +24,32 @@ Without the Steam client, set `RE0_LAUNCHER` to an exe that starts the game inst
 `steamclient_loader_x86.exe`). Setup, Defender, DirectX 9 runtime and first-start notes:
 [Workflow § Without the Steam client](https://github.com/biorand/re0/wiki/Workflow#without-the-steam-client-windows).
 
+### How the boot recognises a screen
+
+`boot-new-game.ps1` sends a key only on a screen that `BootScreens.ps1` recognises in two frames in a row, and waits
+for the screen to change after each key. Luma measured on 1280x720 captures (0-255, regions in `BootScreens.ps1`):
+
+| Screen | Feature | Measured | Other screens at most |
+|---|---|---|---|
+| Save-icon notice | frame line at 20 % height, OK glyph | 171, 219 | 64 on a dark screen |
+| Loading / Load successful | frame lines at 36 % and 62 %; OK glyph tells them apart | 171, 161; OK 24 / 219 | 64 on a dark screen |
+| Main menu, difficulty | the selected row starts further left than the others | 199 in its row, 11 in the others | - |
+| Title | copyright line, nothing below it | 174, 0 | room 152 below it |
+| Game Setup | divider lines at 35 % and 52 % | 122, 122 | 51, 101 (movie) |
+| Load Game (wrong screen) | header, Back prompt, dark gap | 227, 193, 7 | - |
+
+The brightness of the logo area is not used: the white "Load successful" text gives 224 there. An unknown screen gets
+one `Enter` after 10 s (`unknown screen, pressed Enter`); a screen that lasts 30 s fails the boot with a screenshot. The
+Load Game screen is left with `Esc`, twice at most. A failed boot throws `boot: <step>: <reason>`. The last line counts
+keyboard or mouse input that did not come from the script and how often the game lost the focus.
+
 ## Warping to a room
 
 With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
 that room the way a door does, so a test can start anywhere. It writes `<game>\biorand-debug.ini`, waits for the
-loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `biorand-debug.ini` again.
+loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `biorand-debug.ini` again. In a seed with a start
+room, the loader first warps through `pl0f` (the `mp05` movie, about 50 s) to the start room; the script waits for that
+warp to land and only then for `debug: warp to <room>`.
 
 ```powershell
 ./tools/boot-new-game.ps1 -Warp tr05:0 -Close
@@ -61,7 +82,9 @@ The cursor position on each page is kept while the game runs, so drive it from a
 
 Checks a seed in game, room by room: it installs the zip, warps through every room with randomized pickups or
 enemy edits (F9 and `warp_list`), and compares the loader's `spawn:` log with the spoiler data. Crashes and rooms
-that never become playable are reported with a screenshot, and the game is restarted for the remaining rooms.
+that never become playable are reported with a screenshot, and the game is restarted for the remaining rooms. Two
+launches in a row that fail the same way (the same boot step, or the same kind of failure) abort the run with exit
+code 2 and the name of the failure, in the room checks and in the door sweep.
 Afterwards the seed is uninstalled again. See
 [Workflow](https://github.com/biorand/re0/wiki/Workflow#verifying-a-seed-in-game-toolsverify-seedps1).
 

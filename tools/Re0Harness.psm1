@@ -70,7 +70,35 @@ namespace Re0Harness
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+        const uint OwnInputSettleMs = 250;
+        static uint ownInputTick;
+
+        public static int FocusLosses { get; private set; }
+        public static int OutsideInputs { get; private set; }
+
         static Native() { SetProcessDPIAware(); }
+
+        public static void ResetInterference()
+        {
+            FocusLosses = 0;
+            OutsideInputs = 0;
+            MarkOwnInput();
+        }
+
+        static void MarkOwnInput() { ownInputTick = unchecked((uint)Environment.TickCount); }
+
+        public static void NoteOutsideInput()
+        {
+            var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            GetLastInputInfo(ref info);
+            if (unchecked((int)(info.dwTime - ownInputTick)) <= (int)OwnInputSettleMs) return;
+            OutsideInputs++;
+            ownInputTick = info.dwTime;
+        }
 
         public static bool IsForeground(IntPtr hWnd) { return GetForegroundWindow() == hWnd; }
 
@@ -80,6 +108,8 @@ namespace Re0Harness
         {
             if (IsIconic(hWnd)) ShowWindow(hWnd, 9 /* SW_RESTORE */);
             if (GetForegroundWindow() == hWnd) return true;
+            NoteOutsideInput();
+            FocusLosses++;
             uint pid;
             uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
             uint me = GetCurrentThreadId();
@@ -89,6 +119,7 @@ namespace Re0Harness
             BringWindowToTop(hWnd);
             SetForegroundWindow(hWnd);
             if (attached) AttachThreadInput(me, fg, false);
+            MarkOwnInput();
             Sleep(50);
             return GetForegroundWindow() == hWnd;
         }
@@ -104,12 +135,15 @@ namespace Re0Harness
         // Sends hardware scan codes, which DirectInput reads (it ignores WM_KEYDOWN).
         public static void KeyDown(ushort scan, bool extended)
         {
+            NoteOutsideInput();
             SendInput(1, new[] { Key(scan, extended, false) }, Marshal.SizeOf(typeof(INPUT)));
+            MarkOwnInput();
         }
 
         public static void KeyUp(ushort scan, bool extended)
         {
             SendInput(1, new[] { Key(scan, extended, true) }, Marshal.SizeOf(typeof(INPUT)));
+            MarkOwnInput();
         }
 
         public static RECT GetClientScreenRect(IntPtr hWnd)
@@ -173,6 +207,26 @@ namespace Re0Harness
                     n++;
                 }
             return n == 0 ? 0 : sum / n;
+        }
+
+        public static double LineLuma(Bitmap bmp, double fx0, double fy0, double fx1, double fy1)
+        {
+            int x0 = (int)(fx0 * bmp.Width), y0 = (int)(fy0 * bmp.Height);
+            int x1 = Math.Min(bmp.Width, (int)(fx1 * bmp.Width)), y1 = Math.Min(bmp.Height, (int)(fy1 * bmp.Height));
+            int step = Math.Max(1, bmp.Width / 600);
+            double best = 0;
+            for (int y = y0; y < y1; y++)
+            {
+                double sum = 0; int n = 0;
+                for (int x = x0; x < x1; x += step)
+                {
+                    var c = bmp.GetPixel(x, y);
+                    sum += 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+                    n++;
+                }
+                if (n > 0 && sum / n > best) best = sum / n;
+            }
+            return best;
         }
     }
 }
@@ -358,6 +412,48 @@ function Send-Re0Key {
     }
 }
 
+function Get-Re0Frame {
+    for ($i = 0; $i -lt 10; $i++) {
+        Set-Re0Focus
+        $h = Get-Re0Window
+        $bmp = [Re0Harness.Native]::Capture($h)
+        if ([Re0Harness.Native]::IsForeground($h)) {
+            [Re0Harness.Native]::NoteOutsideInput()
+            return $bmp
+        }
+        $bmp.Dispose()
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'The game window does not stay in the foreground, so it cannot be captured.'
+}
+
+function Measure-Re0Regions {
+    param([Parameter(Mandatory)][System.Drawing.Bitmap]$Bitmap, [Parameter(Mandatory)][Collections.IDictionary]$Regions)
+    $luma = @{}
+    foreach ($name in $Regions.Keys) {
+        $kind, $x0, $y0, $x1, $y1 = $Regions[$name]
+        $luma[$name] = switch ($kind) {
+            'Max' { [Re0Harness.Native]::MaxLuma($Bitmap, $x0, $y0, $x1, $y1) }
+            'Mean' { [Re0Harness.Native]::MeanLuma($Bitmap, $x0, $y0, $x1, $y1) }
+            'Line' { [Re0Harness.Native]::LineLuma($Bitmap, $x0, $y0, $x1, $y1) }
+            default { throw "Unknown region kind '$kind'." }
+        }
+    }
+    $luma
+}
+
+function Get-Re0RegionLuma {
+    param([Parameter(Mandatory)][Collections.IDictionary]$Regions)
+    $bmp = Get-Re0Frame
+    try { Measure-Re0Regions $bmp $Regions } finally { $bmp.Dispose() }
+}
+
+function Reset-Re0Interference { [Re0Harness.Native]::ResetInterference() }
+
+function Get-Re0Interference {
+    [pscustomobject]@{ FocusLosses = [Re0Harness.Native]::FocusLosses; OutsideInputs = [Re0Harness.Native]::OutsideInputs }
+}
+
 function Get-Re0ShotDir {
     param([string]$OutDir)
     if (-not $OutDir) { $OutDir = $env:RE0_SHOT_DIR }
@@ -383,7 +479,7 @@ function Save-Re0Screenshot {
     if (-not $Name) { $Name = Get-Date -Format 'yyyyMMdd-HHmmss-fff' }
     Set-Re0Focus
     Start-Sleep -Milliseconds 100
-    $bmp = [Re0Harness.Native]::Capture((Get-Re0Window))
+    $bmp = Get-Re0Frame
     try {
         if ($Scale -ne 1) {
             $w = [Math]::Max(1, [int]($bmp.Width * $Scale)); $h = [Math]::Max(1, [int]($bmp.Height * $Scale))
@@ -406,8 +502,7 @@ function Get-Re0Brightness {
     Optional x0, y0, x1, y1 as fractions (0-1) of the client area, e.g. 0.44, 0.76, 0.56, 0.81.
     #>
     param([double[]]$Region = @(0, 0, 1, 1))
-    Set-Re0Focus
-    $bmp = [Re0Harness.Native]::Capture((Get-Re0Window))
+    $bmp = Get-Re0Frame
     try { [Re0Harness.Native]::MeanLuma($bmp, $Region[0], $Region[1], $Region[2], $Region[3]) } finally { $bmp.Dispose() }
 }
 
@@ -419,12 +514,10 @@ function Get-Re0RowBrightness {
     per-region maximum (menu highlights in this game pulse, so one frame is not enough).
     #>
     param([Parameter(Mandatory)][object[]]$Rows, [int]$Samples = 1)
-    Set-Re0Focus
-    $h = Get-Re0Window
     $best = New-Object double[] $Rows.Count
     for ($s = 0; $s -lt $Samples; $s++) {
         if ($s -gt 0) { Start-Sleep -Milliseconds 100 }
-        $bmp = [Re0Harness.Native]::Capture($h)
+        $bmp = Get-Re0Frame
         try {
             for ($i = 0; $i -lt $Rows.Count; $i++) {
                 $r = $Rows[$i]
@@ -1092,6 +1185,7 @@ function Send-Re0DebugAction {
 
 Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
+    Measure-Re0Regions, Get-Re0RegionLuma, Reset-Re0Interference, Get-Re0Interference,
     Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
     Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Connect-Re0Bot, Disconnect-Re0Bot,
     Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction

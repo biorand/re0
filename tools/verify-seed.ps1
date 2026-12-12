@@ -10,11 +10,12 @@ what the game placed with the seed's spoiler data.
 2. Boots a new game on Normal (boot-new-game.ps1), warps to the first room and presses F9 for each
    next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
    see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
-   a screenshot, restarts the game and goes on with the next room.
+   a screenshot, restarts the game and goes on with the next room. Two launches in a row that fail the
+   same way abort the run: the report is written with what was checked and the exit code is 2.
    With -DoorSweep (or -DoorSweepOnly), the door sweep bot (tools/bot, see the Bot wiki page) then
    runs in new launches with tank controls (boot-new-game.ps1 -TankControls, bot=1 in
    biorand-debug.ini). When the seed has a start room (start= in its mod.ini, or start.ini in seeds
-   made before biorand/re0#147), the bot starts only after the loader's start warp has landed. While
+   made before biorand/re0#147), the first warp and the bot start only after the loader's start warp has landed. While
    the bot exits with 3 (doors left for another launch) and makes progress, the script restarts the
    game and runs it again with --resume, up to -DoorSweepLaunches launches.
 3. Compares the log with the spoiler JSON (generate --spoiler-json). Without one, it regenerates it
@@ -179,8 +180,13 @@ $sweepExit = $null
 
 # --- Door sweep bot --------------------------------------------------------------------------------
 
+$modIni = Read-ModEntry $Seed 'mod.ini'
+$startIni = Read-ModEntry $Seed 'start.ini'
+$seedStart = Resolve-SeedStart -ModIni $(if ($modIni) { [Text.Encoding]::UTF8.GetString($modIni) }) `
+    -StartIni $(if ($startIni) { [Text.Encoding]::UTF8.GetString($startIni) })
+if ($seedStart) { Write-Step "The seed starts in ${seedStart}: each launch waits for the loader's start warp" }
+
 $botDll = $null
-$seedStart = $null
 if ($sweep) {
     # Built once, before anything is installed: a build error stops here with the compiler output,
     # and every launch runs the same build.
@@ -192,11 +198,6 @@ if ($sweep) {
     }
     $botDll = Join-Path $repo 'tools/bot/Bot/bin/Release/net10.0/BioRand.RE0.Bot.dll'
     if (-not (Test-Path -LiteralPath $botDll)) { throw "The bot build did not produce $botDll." }
-    $modIni = Read-ModEntry $Seed 'mod.ini'
-    $startIni = Read-ModEntry $Seed 'start.ini'
-    $seedStart = Resolve-SeedStart -ModIni $(if ($modIni) { [Text.Encoding]::UTF8.GetString($modIni) }) `
-        -StartIni $(if ($startIni) { [Text.Encoding]::UTF8.GetString($startIni) })
-    if ($seedStart) { Write-Step "The seed starts in ${seedStart}: the bot waits for the loader's start warp" }
 }
 
 # --- Install ---------------------------------------------------------------------------------------
@@ -255,6 +256,15 @@ function Wait-Spawn([int]$skip, [int]$timeoutSec) {
 $pending = [Collections.Generic.Queue[string]]::new([string[]]$roomList)
 $session = 0
 $retried = @{}
+$launchResults = [Collections.Generic.List[string]]::new()
+$aborted = $null
+function Test-LaunchLoop {
+    $repeated = Find-RepeatedFailure $launchResults
+    if (-not $repeated) { return $false }
+    $script:aborted = "two launches in a row failed the same way: $repeated"
+    Write-Step "ABORTED, not launching again: $aborted"
+    $true
+}
 # A room that hung or crashed after an F9 warp gets one more try as the first room of a new launch.
 function Request-Retry($room) {
     if ($retried.ContainsKey($room)) { return }
@@ -274,6 +284,7 @@ try {
     if ($Loader) { Copy-Item -LiteralPath $Loader -Destination (Join-Path $GameDir 'dinput8.dll') -Force }
 
     while ($pending.Count -gt 0) {
+        if (Test-LaunchLoop) { break }
         $session++
         $first = $pending.Peek()
         $rest = @($pending | Select-Object -Skip 1)
@@ -282,29 +293,39 @@ try {
         Add-Content -LiteralPath (Get-Re0DebugIniPath) -Value 'spawn_log=1' -Encoding ascii
         $current = $pending.Dequeue()
         $bootError = $null
-        try { & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -Warp (Get-Warp $first) | Out-Null }
+        try { & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -Warp (Get-Warp $first) -SeedStart $seedStart | Out-Null }
         catch { $bootError = $_ }
-        if (-not (@(Get-Re0Log) -match 'debug: spawn log')) {
+        $log = @(Get-Re0Log)
+        $startLanding = if ($seedStart) { Find-SeedStartLanding $log $seedStart } else { $null }
+        $landing = if ($startLanding -and $startLanding.Landed -lt 0) { $null }
+        else { Find-WarpLanding $log $current $(if ($startLanding) { $startLanding.Landed } else { 0 }) }
+        $warped = $landing -and $landing.Warped -ge 0
+        if ((-not $bootError -or $warped) -and -not ($log -match 'debug: spawn log')) {
             throw 'The loader has no spawn log (debug: spawn log line missing). Pass -Loader with a loader built from this repo.'
         }
-        # The first room's spawn log. The boot script also waits for the room to render; a room can
-        # be playable (and logged) but black, which is reported but not fatal.
-        $warpLine = @(Get-Re0Log) | Where-Object { $_ -match "debug: warp to ${current}:" } | Select-Object -First 1
-        $got = if ($warpLine) { Wait-Spawn ([array]::IndexOf(@(Get-Re0Log), $warpLine)) $RoomTimeoutSec } else { $null }
+        $got = if ($warped) { Wait-Spawn $landing.Warped $RoomTimeoutSec } else { $null }
         if ($got) {
             $visited[$current] = $got
             if ($bootError) { Add-Event $current 'black' "logged, but the screen stayed dark: $bootError" }
         }
         else {
-            $kind = if (Get-Re0Process) { 'hang' } else { 'crash' }
-            Add-Event $current $kind "first warp of a launch failed: $(if ($bootError) { $bootError } else { 'no spawn log' })"
+            $failure = Resolve-LaunchFailure "$bootError"
+            $kind = if ($bootError -and -not $warped) { 'harness' } elseif (Get-Re0Process) { 'hang' } else { 'crash' }
+            Add-Event $current $kind "$failure`: $(if ($bootError) { $bootError } else { 'no spawn log' })"
+            $launchResults.Add($failure)
             Save-Log $session
             Stop-Re0
+            if ($kind -eq 'harness') { Request-Retry $current }
             continue
         }
 
+        $ended = ''
         while ($pending.Count -gt 0) {
-            if (-not (Get-Re0Process)) { Add-Event $current 'crash' 'the game exited after the room was logged'; break }
+            if (-not (Get-Re0Process)) {
+                $ended = 'the game exited after the room was logged'
+                Add-Event $current 'crash' $ended
+                break
+            }
             $next = $pending.Peek()
             $skip = @(Get-Re0Log).Count
             $warped = $false
@@ -318,29 +339,40 @@ try {
                     if (-not $warped) { Start-Sleep -Milliseconds 300 }
                 }
             }
-            if (-not $warped) { Add-Event $current 'stuck' "F9 did not warp to $next (room not playable?)"; break }
+            if (-not $warped) {
+                $ended = 'F9 did not warp'
+                Add-Event $current 'stuck' "$ended to $next (room not playable?)"
+                break
+            }
             $current = $pending.Dequeue()
             $got = Wait-Spawn $skip $RoomTimeoutSec
             if (-not $got) {
-                if (-not (Get-Re0Process)) { Add-Event $current 'crash' 'the game exited after the warp' }
+                if (-not (Get-Re0Process)) {
+                    $ended = 'the game exited after the warp'
+                    Add-Event $current 'crash' $ended
+                }
                 else {
                     # A room script may start an event on entry; try to skip it.
                     Send-Re0Key Esc -Count 2
                     $got = Wait-Spawn $skip 15
-                    if (-not $got) { Add-Event $current 'hang' 'room never became playable after the warp' }
+                    if (-not $got) {
+                        $ended = 'room never became playable after the warp'
+                        Add-Event $current 'hang' $ended
+                    }
                 }
                 if (-not $got) { Request-Retry $current; break }
             }
             $visited[$current] = $got
             Write-Verbose "$current -> $got"
         }
+        $launchResults.Add($ended)
         Save-Log $session
         Stop-Re0
     }
 
     # --- Door sweep --------------------------------------------------------------------------------
 
-    if ($sweep) {
+    if ($sweep -and -not $aborted) {
         [void](New-Item -ItemType Directory -Force -Path $sweepDir)
         Remove-Item -LiteralPath $sweepJson -ErrorAction SilentlyContinue
         # Progress between launches: fewer doors left, or fewer never run (a door run for the first time
@@ -348,32 +380,24 @@ try {
         $left = [int]::MaxValue
         $notRun = [int]::MaxValue
         for ($launch = 1; $launch -le $DoorSweepLaunches; $launch++) {
+            if (Test-LaunchLoop) { break }
             $session++
             Write-Step "Launch $session`: door sweep ($launch)"
             [void](Set-Re0Debug -Bot)
-            $bootError = $null
-            try { & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -TankControls | Out-Null }
-            catch { $bootError = $_ }
-            if (-not (Get-Re0Process)) {
-                Add-Event 'door-sweep' 'crash' "the game did not start for the door sweep: $bootError"
-                break
+            $failure = $null
+            try {
+                & (Join-Path $PSScriptRoot 'boot-new-game.ps1') -TankControls | Out-Null
+                if ($seedStart) { Write-Step "  start warp landed in $((Wait-SeedStartLanding $seedStart).Room)" }
             }
-            if ($bootError) { Write-Step "  boot: $bootError" }
-            if ($seedStart) {
-                # The loader warps a new game from tr07 to the seed's start room (through pl0f:0 unless Solo).
-                # A bot started before that warp lands has it move the character mid-door (#141).
-                try {
-                    $line = Wait-Re0Log $SeedStartWarpPattern -TimeoutSec 90
-                    $target = ([regex]::Match($line, $SeedStartWarpPattern)).Groups[1].Value
-                    $landed = Wait-Re0Room $target -Skip ([array]::IndexOf(@(Get-Re0Log), $line)) -TimeoutSec 60
-                    Write-Step "  start warp landed in $landed"
-                }
-                catch {
-                    Add-Event 'door-sweep' 'hang' "the seed's start warp to $seedStart did not land: $_"
-                    Save-Log $session
-                    Stop-Re0
-                    break
-                }
+            catch {
+                $failure = if ("$_" -match 'boot: ') { Resolve-LaunchFailure "$_" } else { "the seed's start warp did not land" }
+                Add-Event 'door-sweep' $(if (Get-Re0Process) { 'harness' } else { 'crash' }) "$failure`: $_"
+            }
+            $launchResults.Add("$failure")
+            if ($failure) {
+                Save-Log $session
+                Stop-Re0
+                continue
             }
             $botArgs = @('door-sweep', '--rooms', ($sweepRooms -join ','), '--rooms-dir', (Join-Path $repo 'data/rooms'),
                 '--out', $sweepDir, '--resume', $sweepJson)
@@ -408,7 +432,7 @@ finally {
 }
 
 # A hang or crash is resolved when the room was logged on a retry.
-foreach ($e in $events) { if ($e.Kind -in 'hang', 'crash' -and $visited.ContainsKey($e.Room) -and $retried.ContainsKey($e.Room)) { $e.Resolved = $true } }
+foreach ($e in $events) { if ($e.Kind -in 'hang', 'crash', 'harness' -and $visited.ContainsKey($e.Room) -and $retried.ContainsKey($e.Room)) { $e.Resolved = $true } }
 
 # --- Compare ---------------------------------------------------------------------------------------
 
@@ -495,6 +519,7 @@ $summary = [ordered]@{
     emptyChecked = @($results | Where-Object { $_.Expected -eq '(empty)' -and $_.Status -eq 'ok' }).Count
     enemiesSpawned = @($results | Where-Object { $_.Kind -eq 'enemy' -and $_.Notes -like 'enemy spawned*' }).Count
     events = @($events | Where-Object { -not $_.Resolved }).Count
+    aborted = $aborted
     doorsSwept = if ($doorReport) { $doorReport.summary.doors } else { 0 }
     doorsPassed = if ($doorReport) { $doorReport.summary.pass } else { 0 }
     # Broken doors, plus one for a sweep that ended aborted.
@@ -511,6 +536,7 @@ $md.Add('')
 $md.Add("Version $($summary.version). $($summary.roomsReached)/$($summary.rooms) rooms reached in $($summary.launches) launch(es). " +
     "$($summary.checked) records: $($summary.ok) ok, $($summary.gated) gated by a story flag, $($summary.mismatch) mismatched, $($summary.missing) missing. " +
     "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned).")
+if ($aborted) { $md.Add(''); $md.Add("**Aborted**: $aborted.") }
 if ($events) {
     $md.Add(''); $md.Add('## Crashes, hangs and stuck rooms'); $md.Add('')
     foreach ($e in $events) {
@@ -535,4 +561,8 @@ $md | Set-Content -LiteralPath (Join-Path $OutDir 'report.md') -Encoding utf8
 
 Write-Step "Report: $(Join-Path $OutDir 'report.md')"
 [pscustomobject]$summary
+if ($aborted) {
+    Write-Step "ABORTED: $aborted"
+    exit 2
+}
 if ($summary.mismatch -or $summary.missing -or $summary.events -or $summary.doorFailures -or $summary.doorsLeft) { exit 1 }

@@ -22,6 +22,15 @@ public sealed class PowerShellFactAttribute : FactAttribute
     }
 }
 
+public sealed class PowerShellTheoryAttribute : TheoryAttribute
+{
+    public PowerShellTheoryAttribute()
+    {
+        if (PowerShellFactAttribute.Executable is null)
+            Skip = "PowerShell (pwsh) is not on PATH.";
+    }
+}
+
 public class VerifySeedRoomsTests
 {
     [PowerShellFact]
@@ -78,14 +87,86 @@ public class VerifySeedRoomsTests
         Assert.Equal("", RunScript("Resolve-SeedStart -ModIni $null -StartIni $null"));
     }
 
+    private const string CoopStartLog = """
+        [     1.140  1744] debug: warp=bt01:0 (room 133) after 1500 ms in the first room
+        [     1.140  1744] debug: warp_list sh1a:0 (key 0x78)
+        [     1.140  1744] start: a new game starts in sh1a:0
+        [    99.812  1744] room=tr07
+        [   100.812  1744] start: new game, warping to pl0f:0 to bring Billy into the party
+        [   100.812  1744] debug: warp to pl0f:0
+        [   102.094  1744] room=pl0f
+        [   140.000  1744] start: warping to sh1a:0
+        [   140.000  1744] debug: warp to sh1a:0
+        [   141.000  1744] room=sh1a
+        [   142.500  1744] debug: warp to bt01:0
+        [   143.500  1744] room=bt01
+        """;
+
     [PowerShellFact]
-    public void SeedStartWarpPattern_MatchesOnlyTheLastWarpOfTheStart()
+    public void RequestedWarp_IsMatchedAfterTheStartWarpLanded()
     {
-        Assert.Equal("sh1a", RunScript("if ('start: warping to sh1a:0' -match $SeedStartWarpPattern) { $Matches[1] }"));
-        Assert.Equal("ch01", RunScript("if ('start: new game, solo, warping to ch01:3' -match $SeedStartWarpPattern) { $Matches[1] }"));
-        Assert.Equal("", RunScript("if ('start: new game, warping to pl0f:0 to bring Billy into the party' -match $SeedStartWarpPattern) { $Matches[1] }"));
-        Assert.Equal("", RunScript("if ('start: warp to sh1a:0 failed; trying again' -match $SeedStartWarpPattern) { $Matches[1] }"));
+        Assert.Equal("8 9 sh1a", Landing(CoopStartLog, "Find-SeedStartLanding $log 'sh1a:0'"));
+        Assert.Equal("10 11 bt01", Landing(CoopStartLog, "Find-WarpLanding $log 'bt01' 9"));
+        Assert.Equal("sh1a:0", RunWithLog(CoopStartLog, "Find-LoggedSeedStart $log"));
     }
+
+    [PowerShellFact]
+    public void RequestedWarp_IsNotTheStartSequencesOwnWarp()
+    {
+        string joining = string.Join('\n', CoopStartLog.Split('\n').Take(7));
+        Assert.Equal("-1 -1", Landing(joining, "Find-SeedStartLanding $log 'sh1a:0'"));
+        Assert.Equal("-1 -1", Landing(joining, "Find-WarpLanding $log 'bt01' 0"));
+
+        string started = string.Join('\n', CoopStartLog.Split('\n').Take(10));
+        Assert.Equal("-1 -1", Landing(started, "Find-WarpLanding $log 'sh1a' 9"));
+
+        string warping = string.Join('\n', CoopStartLog.Split('\n').Take(11));
+        Assert.Equal("10 -1", Landing(warping, "Find-WarpLanding $log 'bt01' 9"));
+    }
+
+    [PowerShellFact]
+    public void RequestedWarp_WithoutASeedStartOrIntoARoomVariant()
+    {
+        const string log = "room=tr07\ndebug: warp to pl01:2 (variant pl21)\nroom=pl21";
+        Assert.Equal("1 2 pl21", Landing(log, "Find-WarpLanding $log 'pl01' 0"));
+        Assert.Equal("", RunWithLog(log, "Find-LoggedSeedStart $log"));
+    }
+
+    [PowerShellFact]
+    public void SeedStartLanding_MatchesOnlyTheLastWarpOfTheStart()
+    {
+        Assert.Equal("1 2 ch01", Landing("start: new game, solo, warping to ch01:3\ndebug: warp to ch01:3\nroom=ch01", "Find-SeedStartLanding $log 'ch01:3'"));
+        Assert.Equal("-1 -1", Landing("start: new game, warping to pl0f:0 to bring Billy into the party\ndebug: warp to pl0f:0\nroom=pl0f", "Find-SeedStartLanding $log 'pl0f:0'"));
+        Assert.Equal("-1 -1", Landing("start: warp to sh1a:0 failed; trying again\nroom=sh1a", "Find-SeedStartLanding $log 'sh1a:0'"));
+    }
+
+    [PowerShellTheory]
+    [InlineData("", "")]
+    [InlineData("'stuck'", "")]
+    [InlineData("'stuck','stuck'", "stuck")]
+    [InlineData("'','stuck','stuck'", "stuck")]
+    [InlineData("'stuck','','stuck'", "")]
+    [InlineData("'stuck','crash'", "")]
+    [InlineData("'stuck','stuck',''", "")]
+    [InlineData("'',''", "")]
+    public void RepeatedFailure_IsTheSameFailureInTheLastTwoLaunches(string launches, string expected)
+    {
+        Assert.Equal(expected, RunScript($"Find-RepeatedFailure @({launches})"));
+    }
+
+    [PowerShellFact]
+    public void LaunchFailure_IsNamedByTheBootStepNotByItsDetails()
+    {
+        Assert.Equal("boot step 'load-ok' failed", RunScript("Resolve-LaunchFailure 'boot: load-ok: the load-ok screen lasted longer than 30 s (a.png)'"));
+        Assert.Equal("boot step 'start-warp' failed", RunScript("Resolve-LaunchFailure 'boot: start-warp: not logged within 90 s'"));
+        Assert.Equal("first warp of a launch failed", RunScript("Resolve-LaunchFailure ''"));
+    }
+
+    private static string RunWithLog(string log, string command) =>
+        RunScript($"$log = @'\n{log}\n'@ -split \"`r?`n\"; {command}");
+
+    private static string Landing(string log, string command) =>
+        RunWithLog(log, $"$found = {command}; \"$($found.Warped) $($found.Landed) $($found.Room)\"");
 
     private static string[] Strings(JsonElement json, string name) =>
         [.. json.GetProperty(name).EnumerateArray().Select(x => x.GetString()!)];
@@ -106,9 +187,14 @@ public class VerifySeedRoomsTests
         return output.Trim();
     }
 
-    private static (int Code, string Output, string Error) Run(string command)
+    private static (int Code, string Output, string Error) Run(string command) => PowerShellTool.Run("VerifySeedRooms.ps1", command);
+}
+
+public static class PowerShellTool
+{
+    public static (int Code, string Output, string Error) Run(string tool, string command)
     {
-        string script = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(DoorSweepTests.RoomsDirectory()))!, "tools", "VerifySeedRooms.ps1");
+        string script = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(DoorSweepTests.RoomsDirectory()))!, "tools", tool);
         var info = new ProcessStartInfo(PowerShellFactAttribute.Executable!)
         {
             RedirectStandardOutput = true,
