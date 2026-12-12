@@ -85,6 +85,26 @@ public sealed class SeedLayoutTests
         });
     }
 
+    /// <summary>
+    /// Solo (biorand/re0#164): the spoiler's partnerJoin puts Billy's join in the end piece's entrance
+    /// room, as the generator's map does.
+    /// </summary>
+    [Fact]
+    public void FromSpoiler_Solo_MatchesGeneratorMap()
+    {
+        var config = DoorConfig(0.5) + RandomizerConfiguration.FromJson("""{"doors/mode": "Solo"}""");
+        SeedParallel.For(10, i =>
+        {
+            var seed = 3000 + i * 41;
+            var generation = Re0Generator.Generate(RealMap, config, seed);
+            var join = generation.DoorResult!.Start.PartnerJoin!.Value.Room;
+            var fromSpoiler = SeedLayout.FromSpoiler(SpoilerJson.Create(RealMap, seed, generation, "test"), RealMap);
+            Assert.Equal(join, fromSpoiler.Map.Characters["billy"].Join);
+            Assert.Equal(generation.DoorResult.Start.Room, fromSpoiler.Map.Characters["rebecca"].Join);
+            Assert.True(generation.Map.ToJson() == fromSpoiler.Map.ToJson(), $"seed {seed}: rebuilt map differs");
+        });
+    }
+
     private static IEnumerable<string> Entered(PlaythroughResult result) =>
         result.Events.Where(x => x.Kind is PlaythroughEventKind.Enter or PlaythroughEventKind.NoReturn).Select(x => $"{x.Kind} {x.Room}");
 
