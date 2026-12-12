@@ -87,6 +87,20 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
     }
 
     [Fact]
+    public async Task FromStep_WithoutTheKeys_SaysTheBagIsNotRestored()
+    {
+        var plan = s_plan.Value;
+        int from = plan.Steps.FindIndex(s => s.Kind == RouteStepKind.UseKey);
+        var step = plan.Steps[from];
+        var game = SeedGame(plan, step.Room, step.FromEntry!.Value);
+
+        var report = await Runner(game, plan, from).RunAsync(_out);
+
+        Assert.Equal(StepOutcome.Error, report.Results[0].Outcome);
+        Assert.Equal($"item 102, 127 is not in a bag (--from-step {from} does not restore the bag: take the route's earlier pickups first)", report.Results[0].Detail);
+    }
+
+    [Fact]
     public async Task FromStep_InTheWrongRoom_IsAnError()
     {
         var plan = s_plan.Value;
@@ -193,6 +207,28 @@ public sealed class PlaythroughRunnerTests(ITestOutputHelper output) : IDisposab
         Assert.Equal(StepOutcome.Pass, report.Results[0].Outcome);
         Assert.True(game.CinematicFramesPlayed >= 1500);
         Assert.True(report.Completed, report.Summary);
+    }
+
+    /// <summary>
+    /// The route has Rebecca carry the keys for pl17's door; in the game they are in Billy's bag, so the
+    /// door would not open for her. The step stops instead of walking up to the door.
+    /// </summary>
+    [Fact]
+    public async Task KeyInThePartnersBag_IsAnError()
+    {
+        var plan = s_plan.Value;
+        int from = plan.Steps.FindIndex(s => s.Kind == RouteStepKind.UseKey);
+        var step = plan.Steps[from];
+        var game = SeedGame(plan, step.Room, step.FromEntry!.Value);
+        game.Bag.AddRange([96, 99]);
+        game.BillyBag.AddRange(step.Needs);
+
+        var report = await Runner(game, plan, from).RunAsync(_out);
+
+        Assert.Equal(from, report.StoppedAt);
+        Assert.Equal(StepOutcome.Error, report.Results[0].Outcome);
+        Assert.Equal("item 102, 127 is in the partner's bag, not rebecca's", report.Results[0].Detail);
+        Assert.Equal(step.Room, game.Room.Id);
     }
 
     [Fact]

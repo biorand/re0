@@ -23,6 +23,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Bot
               plan       [--rooms a,b | --all] [--rooms-dir <dir>]
               route      --spoiler <file> [--rooms-dir <dir>] [--json]
               playthrough --spoiler <file> [--from-step <n>] [--out <dir>] [--rooms-dir <dir>] [--pipe <name>] [--trace <file>]
+                         (--from-step does not restore the bag: the keys picked up before step n must be in it)
               measure    [--room tr02] [--entry 0] [--out <dir>] [--pipe <name>]
               benchmark  --report <door-sweep.json> [--label <name>] [--commit <sha>] [--doors tr05/0,...] [--append <benchmarks.jsonl>]
             """;

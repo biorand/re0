@@ -14,8 +14,9 @@ public sealed class SeedLayoutTests
 {
     private static readonly Map RealMap = Map.LoadEmbedded();
 
+    /// <summary>A config with door randomization on; <paramref name="rooms"/> is a fraction, the option a percentage (biorand/re0#161).</summary>
     internal static RandomizerConfiguration DoorConfig(double rooms) =>
-        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}""");
+        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson($$"""{"{{DoorRandomizerOptions.RandomizeKey}}": true, "{{DoorRandomizerOptions.RoomsKey}}": {{(rooms * 100).ToString(System.Globalization.CultureInfo.InvariantCulture)}}}""");
 
     internal static string Spoiler(int seed, double rooms)
     {
@@ -82,6 +83,26 @@ public sealed class SeedLayoutTests
             Assert.Subset(PickedUp(spoilerRun).ToHashSet(), seedPickups);
             Assert.All(PickedUp(spoilerRun).Where(x => !seedPickups.Contains(x)), x =>
                 Assert.True(IsFixed(generation.Map, x), $"seed {seed}: {x} is picked up from the spoiler only"));
+        });
+    }
+
+    /// <summary>
+    /// Solo (biorand/re0#164): the spoiler's partnerJoin puts Billy's join in the end piece's entrance
+    /// room, as the generator's map does.
+    /// </summary>
+    [Fact]
+    public void FromSpoiler_Solo_MatchesGeneratorMap()
+    {
+        var config = DoorConfig(0.5) + RandomizerConfiguration.FromJson("""{"doors/mode": "Solo"}""");
+        SeedParallel.For(10, i =>
+        {
+            var seed = 3000 + i * 41;
+            var generation = Re0Generator.Generate(RealMap, config, seed);
+            var join = generation.DoorResult!.Start.PartnerJoin!.Value.Room;
+            var fromSpoiler = SeedLayout.FromSpoiler(SpoilerJson.Create(RealMap, seed, generation, "test"), RealMap);
+            Assert.Equal(join, fromSpoiler.Map.Characters["billy"].Join);
+            Assert.Equal(generation.DoorResult.Start.Room, fromSpoiler.Map.Characters["rebecca"].Join);
+            Assert.True(generation.Map.ToJson() == fromSpoiler.Map.ToJson(), $"seed {seed}: rebuilt map differs");
         });
     }
 

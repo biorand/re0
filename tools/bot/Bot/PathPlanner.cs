@@ -193,19 +193,21 @@ public static class PathPlanner
     }
 
     /// <summary>Whether a player standing at <paramref name="from"/> can walk to the goal.</summary>
-    public static bool CanReach(WalkGrid grid, Vector3 from, NavGoal goal)
+    public static bool CanReach(WalkGrid grid, Vector3 from, NavGoal goal) =>
+        FindRoute(grid, grid.NearestLevel(from.Y), new Vector2(from.X, from.Z), goal) is not null;
+
+    /// <summary>
+    /// The cells from a player at <paramref name="from"/> on <paramref name="level"/> to the goal: on that
+    /// level when it is the goal's level and a path there exists, otherwise by stairs and ramps. A player on
+    /// a balcony above goal cells is not snapped down onto them.
+    /// </summary>
+    public static IReadOnlyList<LevelCell>? FindRoute(WalkGrid grid, int level, Vector2 from, NavGoal goal)
     {
-        var xz = new Vector2(from.X, from.Z);
-        if (grid.NearestWalkable(goal.Level, xz, DoorPlanner.EntrySnapDistance) is Cell same
-            && grid.NearestLevel(from.Y) == goal.Level
-            && FindPath(grid, goal.Level, same, goal.Goals, goal.Avoid) is not null)
-        {
-            return true;
-        }
-        int level = grid.NearestLevel(from.Y);
-        return level >= 0
-            && grid.NearestWalkable(level, xz, DoorPlanner.EntrySnapDistance) is Cell start
-            && FindPathAcrossLevels(grid, level, start, goal.Level, goal.Goals, goal.Avoid) is not null;
+        if (level < 0 || grid.NearestWalkable(level, from, DoorPlanner.EntrySnapDistance) is not Cell start)
+            return null;
+        if (level == goal.Level && FindPath(grid, level, start, goal.Goals, goal.Avoid) is { } path)
+            return [.. path.Select(c => new LevelCell(level, c))];
+        return FindPathAcrossLevels(grid, level, start, goal.Level, goal.Goals, goal.Avoid);
     }
 
     public static IReadOnlyList<Vector2> Smooth(WalkGrid grid, int level, Vector2 start, IReadOnlyList<Cell> path, IReadOnlySet<Cell>? avoid = null)

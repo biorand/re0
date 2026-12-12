@@ -126,13 +126,20 @@ public sealed class PlaythroughRunner(IBotGame game, RoomCatalog catalog, RouteP
         {
             result.Outcome = StepOutcome.Error;
             result.Detail = $"item {string.Join(", ", missing)} is not in a bag";
+            if (step.Index == _options.FromStep && step.Index > 0)
+                result.Detail += $" (--from-step {step.Index} does not restore the bag: take the route's earlier pickups first)";
             return;
         }
-        // The route does not track who carries a key; note it for the trace when only the partner does.
+        // The route plans who carries each key (a SwitchPartner step before a key the partner carries);
+        // the controlled character uses it, so a key in the other bag means the route and the game differ.
         var controlled = sweeper.Last.ControlledChar == 1 ? sweeper.Last.BillyBag : sweeper.Last.RebeccaBag;
         var partnerOnly = step.Needs.Where(item => !Holds(controlled, item)).ToList();
         if (partnerOnly.Count > 0)
-            result.Detail = $"item {string.Join(", ", partnerOnly)} is in the partner's bag";
+        {
+            result.Outcome = StepOutcome.Error;
+            result.Detail = $"item {string.Join(", ", partnerOnly)} is in the partner's bag, not {(sweeper.Last.ControlledChar == 1 ? "billy" : "rebecca")}'s";
+            return;
+        }
         var room = catalog.Get(step.Room);
         switch (step.Kind)
         {

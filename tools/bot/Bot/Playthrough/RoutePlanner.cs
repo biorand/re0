@@ -37,7 +37,9 @@ public sealed class RoutePlan
 /// <summary>
 /// Turns a <see cref="PlaythroughChecker"/> run into steps the bot can walk. Rooms are entered in the
 /// checker's order, each through the door the checker used. Between them the bot walks the shortest way
-/// over doors already opened. A key is picked up as soon as the bot stands in its room and can take it.
+/// over doors already opened. A key is picked up as soon as the bot stands in its room and can take it,
+/// into the bag of the character the bot controls; a door's key is used by the character carrying it
+/// (a SwitchPartner step first when that is the partner, who is in the room with the bot).
 /// </summary>
 public sealed class RoutePlanner
 {
@@ -49,7 +51,8 @@ public sealed class RoutePlanner
     private readonly Dictionary<string, List<ExpectedDoor>> _doorsByRoom;
     private readonly Dictionary<(string From, string To), Edge> _edges = [];
     private readonly HashSet<(string, string)> _opened = [];
-    private readonly Dictionary<int, int> _held = [];
+    /// <summary>Keys each character carries: item id to count.</summary>
+    private readonly Dictionary<string, Dictionary<int, int>> _bags = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = [];
     private readonly HashSet<string> _entered = [];
     private readonly HashSet<string> _everEntered = [];
@@ -106,8 +109,10 @@ public sealed class RoutePlanner
                 case PlaythroughEventKind.PickUp:
                     if (_pending.Contains(e) && !_picked.Contains(e.Location!))
                     {
+                        // Walking into the room picks up what can be taken there (PickUpHere).
                         MoveTo(e.Room);
-                        PickUp(e);
+                        if (!_picked.Contains(e.Location!))
+                            PickUp(e);
                     }
                     break;
                 case PlaythroughEventKind.Flag:
@@ -192,15 +197,18 @@ public sealed class RoutePlanner
         _entry = entry;
     }
 
-    /// <summary>Plain doors without requirements between the new room and rooms already entered.</summary>
+    /// <summary>
+    /// Doors without requirements between the new room and rooms already entered: plain doors both ways,
+    /// and unlock or unblock doors from the side that opens them (<see cref="Traverse"/> adds the way back).
+    /// </summary>
     private void ConnectOpenDoors(string room)
     {
         foreach (var door in _map.GetRoom(room)?.Doors ?? [])
         {
-            if (door.Kind == null && door.Requires.Length == 0 && _entered.Contains(door.Target) && door.Target != room)
+            if (IsWalkableFromHere(door) && door.Requires.Length == 0 && _entered.Contains(door.Target) && door.Target != room)
             {
                 AddEdge(room, door.Target, door.Id, []);
-                if (!_map.GetRoom(door.Target)!.Doors.Any(d => d.Target == room))
+                if (door.Kind == null && !_map.GetRoom(door.Target)!.Doors.Any(d => d.Target == room))
                     AddEdge(door.Target, room, null, []);
             }
         }
@@ -210,10 +218,27 @@ public sealed class RoutePlanner
                 continue;
             foreach (var door in _map.GetRoom(other)?.Doors ?? [])
             {
-                if (door.Target == room && door.Kind == null && door.Requires.Length == 0)
+                if (door.Target == room && IsWalkableFromHere(door) && door.Requires.Length == 0)
                     AddEdge(other, room, door.Id, []);
             }
         }
+    }
+
+    private static bool IsWalkableFromHere(MapDoor door) => door.Kind is null or DoorKinds.Unlock or DoorKinds.Unblock;
+
+    private static bool OpensBothWays(MapDoor door) => door.Kind is DoorKinds.Unlock or DoorKinds.Unblock;
+
+    /// <summary>
+    /// After the bot goes through an unlock or unblock door, the door is open from both sides: the way
+    /// back goes through the other side's locked or blocked door, with no requirements.
+    /// </summary>
+    private void AddWayBack(Edge edge)
+    {
+        var from = _map.GetRoom(edge.From);
+        if (from is null || !from.Doors.Any(d => d.Target == edge.To && OpensBothWays(d)))
+            return;
+        var back = _map.GetRoom(edge.To)?.Doors.FirstOrDefault(d => d.Target == edge.From);
+        AddEdge(edge.To, edge.From, back?.Id, []);
     }
 
     private void AddEdge(string from, string to, int? doorId, MapRequirement[] requirements)
@@ -312,7 +337,7 @@ public sealed class RoutePlanner
             var r = g.Key;
             var ok = r.Kind switch
             {
-                MapRequirementKind.Item => _held.GetValueOrDefault(r.ItemId) >= g.Count(),
+                MapRequirementKind.Item => _bags.Values.Sum(b => b.GetValueOrDefault(r.ItemId)) >= g.Count(),
                 MapRequirementKind.Flag => _flags.Contains(r.Value),
                 MapRequirementKind.Room => _everEntered.Contains(r.Value),
                 MapRequirementKind.Character => _map.Characters.TryGetValue(r.Value, out var c) && (c.Join is null || _everEntered.Contains(c.Join)),
@@ -336,6 +361,23 @@ public sealed class RoutePlanner
         var items = edge.Requirements.Where(r => r.Kind == MapRequirementKind.Item).Select(r => r.ItemId).ToList();
         bool useKey = items.Count > 0 && !_opened.Contains(pair);
         var used = useKey ? items.Where(IsConsumable).ToList() : [];
+        string? carrierProblem = null;
+        if (useKey)
+        {
+            // The key is used by whoever is controlled: switch to the partner when only they carry it.
+            var other = Partner(_character);
+            if (!Carries(_character, items) && doorCharacter is not ("rebecca" or "billy") && Carries(other, items))
+            {
+                Add(new RouteStep { Kind = RouteStepKind.SwitchPartner, Room = Code(edge.From), FromEntry = _entry, Character = other });
+                _character = other;
+            }
+            if (!Carries(_character, items))
+            {
+                carrierProblem = doorCharacter is "rebecca" or "billy"
+                    ? $"the door is {_character}'s and item {string.Join(", ", items.Where(i => !Carries(_character, [i])))} is in {other}'s bag; the bot does not trade items"
+                    : $"items {string.Join(", ", items)} are split between rebecca's and billy's bags; the bot does not trade items";
+            }
+        }
         Add(new RouteStep
         {
             Kind = kind == RouteStepKind.NoReturn ? kind : useKey ? RouteStepKind.UseKey : RouteStepKind.Walk,
@@ -347,14 +389,16 @@ public sealed class RoutePlanner
             Needs = useKey ? items : [],
             BagRemove = used,
             Character = doorCharacter is "rebecca" or "billy" or "both" ? doorCharacter : null,
-            Unplannable = edge.Problem,
+            Unplannable = edge.Problem ?? carrierProblem,
         });
         if (useKey)
         {
             foreach (var item in used)
-                _held[item] = _held.GetValueOrDefault(item) - 1;
+                Use(item);
             _opened.Add(pair);
         }
+        if (kind != RouteStepKind.NoReturn)
+            AddWayBack(edge);
         _current = edge.To;
         _entry = edge.Door?.TargetEntry;
         PickUpHere();
@@ -372,7 +416,9 @@ public sealed class RoutePlanner
     private void PickUp(PlaythroughEvent e)
     {
         _picked.Add(e.Location!);
-        _held[e.ItemId] = _held.GetValueOrDefault(e.ItemId) + Math.Max(1, e.Count);
+        // A pickup goes into the bag of whoever is controlled.
+        var bag = Bag(_character);
+        bag[e.ItemId] = bag.GetValueOrDefault(e.ItemId) + Math.Max(1, e.Count);
         Add(new RouteStep
         {
             Kind = RouteStepKind.Pickup,
@@ -391,7 +437,7 @@ public sealed class RoutePlanner
         var items = e.Requirements.Where(r => r.Kind == MapRequirementKind.Item).Select(r => r.ItemId).ToList();
         var used = items.Where(IsConsumable).ToList();
         foreach (var item in used)
-            _held[item] = _held.GetValueOrDefault(item) - 1;
+            Use(item);
         Add(new RouteStep
         {
             Kind = RouteStepKind.Puzzle,
@@ -438,6 +484,25 @@ public sealed class RoutePlanner
     {
         var room = _map.GetRoom(e.Room);
         return room?.Items.FirstOrDefault(x => x.Id == e.LocationId)?.Fixed == true;
+    }
+
+    private Dictionary<int, int> Bag(string character)
+    {
+        if (!_bags.TryGetValue(character, out var bag))
+            _bags[character] = bag = [];
+        return bag;
+    }
+
+    private static string Partner(string character) => character == "billy" ? "rebecca" : "billy";
+
+    private bool Carries(string character, IEnumerable<int> items) =>
+        items.GroupBy(x => x).All(g => Bag(character).GetValueOrDefault(g.Key) >= g.Count());
+
+    /// <summary>Takes one of the item from the controlled character's bag, or the partner's when they do not carry it.</summary>
+    private void Use(int item)
+    {
+        var bag = Bag(_character).GetValueOrDefault(item) > 0 ? Bag(_character) : Bag(Partner(_character));
+        bag[item] = bag.GetValueOrDefault(item) - 1;
     }
 
     private bool IsConsumable(int item) => _map.GetItem(item)?.Kind == "key/consumable";

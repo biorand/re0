@@ -37,8 +37,10 @@ public sealed class WatchdogLimits
 
 /// <summary>
 /// Stops a step that loops. Progress is a game state the step has not been in before: another room or
-/// entry, a 25-unit cell or 30° heading the player has not stood in, a bag change, or a message page
-/// accepted. Frames of events, cutscenes and door loads do not count as frames without progress
+/// entry, a 25-unit cell or 30° heading the player has not stood in, or a bag change. Progress resets
+/// the no-progress timer and the press counts. An accepted message page resets only the timer, so an
+/// action whose message comes back each time still reaches <see cref="WatchdogLimits.MaxActionPresses"/>.
+/// Frames of events, cutscenes and door loads do not count as frames without progress
 /// (<see cref="BotSnapshotExtensions.IsCinematic"/>, <see cref="BotSnapshotExtensions.IsTransitioning"/>).
 /// </summary>
 public sealed class StepWatchdog
@@ -99,9 +101,16 @@ public sealed class StepWatchdog
             PausedFrames += frames;
             return;
         }
-        if (_seen.Add(Fingerprint(s)) || pageAccepted)
+        if (_seen.Add(Fingerprint(s)))
         {
             Progress();
+            return;
+        }
+        if (pageAccepted)
+        {
+            // A locked door's message or a take prompt that comes back is answered every time: that
+            // keeps the step alive but is not progress for the action that opened it.
+            IdleFrames = 0;
             return;
         }
         IdleFrames += frames;

@@ -135,6 +135,31 @@ public sealed class StepWatchdogTests
         }
     }
 
+    /// <summary>
+    /// A locked door or a take prompt that comes back: each press opens a message the bot accepts, and
+    /// nothing else changes. Accepting the page keeps the step alive but does not reset the press count.
+    /// </summary>
+    [Fact]
+    public void ActionPressesThatOpenAMessage_StillHitTheCap()
+    {
+        var dog = new StepWatchdog(clock: () => TimeSpan.Zero);
+        uint f = 0;
+        dog.Observe(Frame(f++));
+        var ex = Abort(() =>
+        {
+            for (int cycle = 0; cycle < 50; cycle++)
+            {
+                dog.ActionPress("door 1");
+                for (int i = 0; i < 10; i++)
+                    dog.Observe(Frame(f++, message: true, messagePhase: 2));
+                for (int i = 0; i < 10; i++)
+                    dog.Observe(Frame(f++));
+            }
+        });
+        Assert.Equal(StepOutcome.Stuck, ex.Outcome);
+        Assert.Equal("door 1 pressed 4 times without progress", ex.Message);
+    }
+
     [Fact]
     public void Death_IsAnError()
     {
