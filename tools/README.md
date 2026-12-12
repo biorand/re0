@@ -9,6 +9,7 @@ $env:RE0_SHOT_DIR = '<where screenshots go>'
 
 # Boot to a new game on Normal and capture the first room, then close the game.
 ./tools/boot-new-game.ps1 -Walk -Close
+# -TankControls picks Control Type Original in Game Setup (needed by the bot).
 
 # Or drive the game step by step.
 Import-Module ./tools/Re0Harness.psm1
@@ -73,6 +74,50 @@ dotnet run --project src/biorand-re0 -- generate --seed 1234 -i $env:RE0_GAME_DI
 ./src/loader/build.ps1
 ./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
 ```
+
+### Door sweep (Bot v0)
+
+`-DoorSweep` adds a launch in which `tools/bot/Bot` walks through doors with the loader's bot channel: for each door
+it warps to a room entry, steers Rebecca to the door's trigger zone over the room's walk grid (`data/rooms/`),
+presses F and checks the room and entry she arrives in against the spoiler's door changes (vanilla targets for
+unchanged doors). The rooms are the ones with door changes, else the checked rooms; `-DoorSweepRooms` picks them and
+`-DoorSweepOnly` skips the item and enemy walk. Results go to `door-sweep/door-sweep.{json,md}` and into
+`report.md` and `report.json`; a broken door makes the exit code 1. The launch sets `bot=1` and Control Type
+Original (`boot-new-game.ps1 -TankControls`). When a door leaves the game without control (a story event that
+the warps broke), the bot stops and the script restarts the game and resumes with the doors not yet run, up to
+`-DoorSweepLaunches` launches (6). See [Bot](https://github.com/biorand/re0/wiki/Bot).
+
+```powershell
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweep
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweepOnly -DoorSweepRooms tr05,tr07
+```
+
+## bot
+
+`tools/bot/Channel` is the client of the loader's bot pipe ([Bot Channel](https://github.com/biorand/re0/wiki/Bot-Channel)).
+`tools/bot/Bot` is Bot v0, a door sweeper on top of it. It needs a running game with `bot=1` in
+`biorand-debug.ini` and Control Type Original; `plan` needs neither and prints how each door would be reached.
+
+```powershell
+Set-Re0Debug -Bot; ./tools/boot-new-game.ps1 -TankControls
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr05,tr07 --out out/door-sweep
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --doors tr05/0 --spoiler out/biorand-re0-1234-spoiler.json
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr00,tr01 --out out/door-sweep --resume out/door-sweep/door-sweep.json --trace out/door-sweep/trace.txt
+dotnet run --project tools/bot/Bot -c Release -- plan --all
+dotnet run --project tools/bot/Bot -c Release -- measure --room tr02 --entry 0 --out out/movement
+dotnet run --project tools/bot/Bot -c Release -- benchmark --report out/door-sweep/door-sweep.json --label after --append tools/bot/benchmarks.jsonl
+```
+
+Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep; 3 means the game needs a
+restart and `--resume` with the same report continues with the doors not yet run. `--trace` logs every key press and
+snapshot. `measure` drives walk, run, turn and quick-turn trials and writes the measured rates to `movement.md`.
+`benchmark` turns a report into success rate, frames per door (mean and p95), frames in navigation, cinematics,
+menus/messages and door animations, stuck count, path length against the grid path and wall clock.
+
+The bot plays at normal game speed: it never uses `SetSpeedMultiplier`. `tools/bot/benchmarks.jsonl` keeps the live
+and simulated benchmark history; `SweepBenchmarkTests` fails when the simulated train-room sweep gets slower or less
+successful than its last `simulated` line, so append a new line when a change makes it faster.
+See [Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ## run-beta-agent.ps1
 
