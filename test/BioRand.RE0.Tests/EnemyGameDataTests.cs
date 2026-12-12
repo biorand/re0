@@ -6,6 +6,10 @@ using IntelOrca.Biohazard.Mt.Collision;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
+/// <summary>
+/// A fact that needs a Resident Evil 0 HD installation. Set the RE0_GAME_DIR environment variable to the
+/// game directory (the one containing nativePC) to run it. The game files are only read.
+/// </summary>
 public sealed class Re0FactAttribute : FactAttribute
 {
     public const string EnvironmentVariable = "RE0_GAME_DIR";
@@ -36,6 +40,10 @@ public class EnemyGameDataTests
         return RoomCollision.FromSceneArc(new ArcFile(File.ReadAllBytes(path)), room);
     }
 
+    /// <summary>
+    /// data/enemies.json is up to date with loctbl0100 and scene collision clearance, and Easy and Hard
+    /// have the same enemy records at the same entry indices (so the Normal edits apply to them too).
+    /// </summary>
     [Re0Fact]
     public void EmbeddedTable_MatchesGame()
     {
@@ -56,13 +64,17 @@ public class EnemyGameDataTests
                 Assert.True((a.Position - b.Position).Length() < 0.1f, $"{path} {b}: position differs");
                 Assert.True(a.Clearance.HasValue && b.Clearance.HasValue, $"{path} {b}: missing clearance");
                 if (path == LocTbl.Normal)
-                    Assert.Equal(a.Clearance, b.Clearance);
+                    Assert.True(a.Clearance == b.Clearance, $"{path} {b}: clearance differs ({a.Clearance} vs {b.Clearance})");
                 else
                     Assert.True(MathF.Abs(a.Clearance.Value - b.Clearance.Value) < 0.1f, $"{path} {b}: clearance differs ({a.Clearance} vs {b.Clearance})");
             }
         }
     }
 
+    /// <summary>
+    /// Checks <c>&lt;room&gt;a.sbc</c> wide-enemy clearances against #82 tight spots, #60 in-game open rooms,
+    /// and all vanilla Hunter / Plague Crawler spawns.
+    /// </summary>
     [Re0Fact]
     public void WideClearance_MatchesGameCollision()
     {
@@ -103,6 +115,10 @@ public class EnemyGameDataTests
         Assert.All(vanillaWide, r => Assert.True(EnemyTypes.HasWideClearance(r), $"{r}: vanilla wide clearance {r.Clearance} < {EnemyTypes.WideClearance}"));
     }
 
+    /// <summary>
+    /// Applies the edits of several seeds to the campaign tables with ArrangeFile, rebuilds loctbl.arc
+    /// in memory, reads it back and checks that only the edited fields changed.
+    /// </summary>
     [Re0Fact]
     public void Edits_RoundTripThroughLocTbl()
     {
@@ -111,6 +127,7 @@ public class EnemyGameDataTests
         var config = Re0ConfigurationDefinition.Create(map).GetDefault();
         config[EnemyRandomizerOptions.DifficultyKey] = nameof(EnemyDifficulty.Medium);
 
+        // A rebuild without edits is byte identical.
         foreach (var path in LocTbl.Campaign)
         {
             var table = ReadTable(arc, path);
@@ -145,6 +162,11 @@ public class EnemyGameDataTests
         }
     }
 
+    /// <summary>
+    /// Verifies across seeds 0..19 with the default config (families always mix) that script-coupled
+    /// enemy records in loctbl0100 (including dm0a Hunters 0x2F and pl14 Plague Crawlers 0x2C) stay
+    /// byte-identical.
+    /// </summary>
     [Re0Fact]
     public void ScriptCoupledRecords_UnchangedInGameLocTbl()
     {

@@ -9,6 +9,11 @@ using IntelOrca.Biohazard.Mt.Collision;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
+/// <summary>
+/// One vanilla enemy record of a <c>.loc2</c> table. <see cref="EntryIndex"/> is the index within the
+/// room record (all entity types counted), so edits keep every record in place.
+/// Field meanings are on the Enemy Spawn Format wiki page.
+/// </summary>
 public sealed record EnemyRecord(
     string Room,
     int EntryIndex,
@@ -26,6 +31,11 @@ public sealed record EnemyRecord(
     public override string ToString() => $"{Room}/{EntryIndex} {EnemyTypes.GetName(Type)}";
 }
 
+/// <summary>
+/// The vanilla enemy records of a <c>.loc2</c> table, by room. The randomizer reads the embedded copy
+/// of <c>arrange\loctbl0100</c> (Normal), <c>data/enemies.json</c>, so it needs no game files.
+/// Easy and Hard hold the same enemy records at the same entry indices.
+/// </summary>
 public sealed class EnemyTable
 {
     private static EnemyTable? _embedded;
@@ -111,6 +121,9 @@ public sealed class EnemyTable
             : e.GetByte();
     }
 
+    /// <summary>
+    /// One record per line, so diffs of the generated file stay readable.
+    /// </summary>
     public string ToJson(string source)
     {
         var sb = new StringBuilder();
@@ -137,6 +150,7 @@ public sealed class EnemyTable
         sb.Append("  }\n}\n");
         return sb.ToString();
 
+        // Positions are only used to tell floor spawns from raised ones.
         static string Format(float f)
         {
             var value = Math.Round(f, 1);

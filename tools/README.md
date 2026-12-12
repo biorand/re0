@@ -95,9 +95,6 @@ room's `scene\scr\<room>a.sbc` with `IntelOrca.Biohazard.Mt.Collision.RoomCollis
 (biohazard-utils) at the game's exact float position. `pos` is rounded to 0.1 for readability, so measuring at the
 rounded `pos` can give a different value (pl09/29: 57.5 at z = 864.99994, 58 at z = 865).
 
-The library rounds the radius to 0.1 in `double`, the former BioRand.RE0 reader in `float`. The vanilla table is
-byte-identical, but custom geometry can differ by 0.1 (walls at x = ±57.35: 57.3, formerly 57.4).
-
 ```sh
 dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install folder>
 ```
