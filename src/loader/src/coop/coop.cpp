@@ -595,7 +595,7 @@ namespace
                 std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
             }
             const char* sync = biorand::coop::SyncStatus();
-            std::snprintf(line, sizeof(line), "co-op %s | connected | rtt %.0f ms | %s%s%s%s", role, net::RttMs(), where,
+            std::snprintf(line, sizeof(line), "co-op %s | %.0fms | %s%s%s%s", role, net::RttMs(), where,
                           NetDriven() ? "" : " | AI", sync[0] ? " | " : "", sync);
         }
         else
