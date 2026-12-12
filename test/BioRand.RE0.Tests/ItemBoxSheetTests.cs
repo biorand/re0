@@ -56,7 +56,10 @@ public sealed class ItemBoxSheetTests
         var template = Tex(64, 32, 0x2B, new byte[64 * 32]);
         template[4] = 0x9D; // kept
 
-        var result = ItemBoxSheet.Build(status, item, template);
+        // RE0's inventory background: plain DXT5, grey 150.
+        var background = Tex(1280, 720, 0x18, Dxt5.Encode(Enumerable.Repeat(new byte[] { 150, 150, 150, 255 }, 1280 * 720).SelectMany(x => x).ToArray(), 1280, 720));
+
+        var result = ItemBoxSheet.Build(status, item, template, background);
 
         Assert.Equal(0x14 + ItemBoxSheet.Width * ItemBoxSheet.Height, result.Length);
         Assert.Equal(template.AsSpan(0, 8).ToArray(), result.AsSpan(0, 8).ToArray());
@@ -64,14 +67,14 @@ public sealed class ItemBoxSheetTests
         Assert.Equal(0x18, result[13]);
         Assert.Equal(0x14u, ReadUInt(result, 16));
         var image = Dxt5.Decode(result.AsSpan(0x14), ItemBoxSheet.Width, ItemBoxSheet.Height);
-        AssertPixel(image, 10, 10, 100, 255);    // the sheet: opaque
+        AssertPixel(image, 10, 10, 100, 255);        // the atlas: opaque
         AssertPixel(image, 719, 511, 100, 255);
-        AssertPixel(image, 800, 50, 0, 0);       // sub_item's black: transparent
-        AssertPixel(image, 800, 103, 255, 255);  // its rule
-        AssertPixel(image, 800, 140, 200, 200);  // the title: alpha is its brightness
-        AssertPixel(image, 1000, 400, 0, 0);     // nothing
-        AssertPixel(image, 100, 560, 100, 255);  // the roller (from the atlas's grey): opaque
-        AssertPixel(image, 800, 400, 100, 255);  // the rail
+        AssertPixel(image, 1920 + 32, 1920 + 50, 0, 0);       // sub_item's black: transparent
+        AssertPixel(image, 1920 + 32, 1920 + 103, 255, 255);  // its rule
+        AssertPixel(image, 1700, 1310, 230, 230);    // the title: alpha is its brightness, stretched (its 95th percentile to 230)
+        AssertPixel(image, 1000, 1600, 100, 100);    // the gradient's area too
+        AssertPixel(image, 1500, 1520, 150, 255);    // RE0's frame strip: opaque
+        AssertPixel(image, 1600, 1400, 150, 255);    // RE0's portrait bezel
     }
 
     [Fact]
@@ -105,9 +108,9 @@ public sealed class ItemBoxSheetTests
         ItemBoxSheet.SetGuiTextureSize(gui);
 
         var entry = Table + 0x40;
-        Assert.Equal(1024u << 16 | 1024, ReadUInt(gui, entry + 12));
-        Assert.Equal(1.0f / 1024, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 32)));
-        Assert.Equal(1.0f / 1024, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 36)));
+        Assert.Equal((uint)ItemBoxSheet.Height << 16 | (uint)ItemBoxSheet.Width, ReadUInt(gui, entry + 12));
+        Assert.Equal(1.0f / ItemBoxSheet.Width, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 32)));
+        Assert.Equal(1.0f / ItemBoxSheet.Height, BinaryPrimitives.ReadSingleLittleEndian(gui.AsSpan(entry + 36)));
         for (var i = 0; i < gui.Length; i++)
         {
             if (i < entry || i >= entry + 0x40)

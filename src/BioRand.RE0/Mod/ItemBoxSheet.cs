@@ -5,18 +5,19 @@ using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
-/// The texture the item box screen draws its sheet with (biorand/re0#160): RE1HD's box sheet, the
-/// "Item box" title, its cursor rules and arrows, and the roller and rail of its frame, in one 1024x1024
-/// plain DXT5 texture. It replaces
-/// the map texture <c>other_box</c> draws as texture 1 (<see cref="ItemBoxList.TexturePaths"/>).
+/// The texture the item box screen draws itself with (biorand/re0#160, #172): RE1HD's whole sub screen atlas,
+/// with RE1HD's <c>sub_item</c> (the list's cursor rules and arrows) in a black corner of it, as one 2048x2048
+/// plain DXT5 texture. It replaces the map texture <c>other_box</c> draws as texture 1
+/// (<see cref="ItemBoxList.TexturePaths"/>). The loader draws the sheet, the title and the frame's pieces
+/// (the roller, the rail, the title bar, ...) from it by rectangle, so its look can change without a new
+/// texture (Tune in <c>src/loader/src/itemboxscreen.cpp</c>).
 /// </summary>
 /// <remarks>
 /// RE1HD's art is YCoCg DXT5 (format 0x2B: luminance in alpha, Co in green, Cg in red, a scale in blue),
 /// which RE0's GUI shader draws with the luminance as alpha: dark areas come out transparent. So the art
-/// is decoded and encoded again as plain DXT5 (format 0x18, RE0's item icons' format). The sheet and the
-/// frame's pieces are opaque; the rules, arrows and title take their alpha from their brightness, as the
-/// loader draws them over the sheet. The loader's rectangles (<c>src/loader/src/itemboxscreen.cpp</c>, kSheetRect and the rest) are
-/// this layout's.
+/// is decoded and encoded again as plain DXT5 (format 0x18, RE0's item icons' format). The atlas is opaque;
+/// <c>sub_item</c>, the title and the gradient take their alpha from their brightness, as the loader draws them
+/// over other art.
 /// </remarks>
 public static class ItemBoxSheet
 {
@@ -32,22 +33,51 @@ public static class ItemBoxSheet
     /// <summary>The list's rules and arrows (128x128), which RE1HD's <c>sub_item</c> GUI draws.</summary>
     public const string ItemTexture = @"id\e_rom\common\tex\common\sub\sub_item_00_ID_HQ";
 
-    public const int Width = 1024;
-    public const int Height = 1024;
+    public const int Width = 2048;
+    public const int Height = 2048;
 
     /// <summary>The GUI file's id for the texture (its map texture's), which <see cref="SetGuiTextureSize"/> resizes.</summary>
     public const uint GuiTextureId = 1;
 
-    // Where each piece comes from (x, y, width, height in its texture) and goes (x, y here).
-    private static readonly (int X, int Y, int W, int H) SheetSource = (144, 1344, 720, 512);
-    private static readonly (int X, int Y, int W, int H) TitleSource = (1636, 1296, 160, 32);
-    private static readonly (int X, int Y, int W, int H) RollerSource = (28, 928, 772, 80);  // under the sheet
-    private static readonly (int X, int Y, int W, int H) RailSource = (50, 1452, 74, 526);   // beside it
-    private static readonly (int X, int Y) SheetTarget = (0, 0);
-    private static readonly (int X, int Y) ItemTarget = (768, 0);
-    private static readonly (int X, int Y) TitleTarget = (768, 128);
-    private static readonly (int X, int Y) RollerTarget = (0, 528);
-    private static readonly (int X, int Y) RailTarget = (768, 176);
+    /// <summary>Where <c>sub_item</c> (128x128) goes: a black corner of the atlas.</summary>
+    public static readonly (int X, int Y) ItemTarget = (1920, 1920);
+
+    /// <summary>The "Item box" title in the atlas: it takes its alpha from its brightness, so it can sit on any bar.</summary>
+    public static readonly (int X, int Y, int W, int H) Title = (1636, 1296, 160, 32);
+
+    /// <summary>
+    /// The atlas's white-to-black gradient: it also takes its alpha from its brightness, so a slice of it,
+    /// tinted black, is a soft shadow (above the roller, under the title strip).
+    /// </summary>
+    public static readonly (int X, int Y, int W, int H) Gradient = (860, 1404, 520, 472);
+
+    /// <summary>RE0's inventory background (1280x720, plain DXT5), in <see cref="Re0Arc"/>.</summary>
+    public const string Re0Background = @"ui\20_sub\tex\sub_bg00_ID";
+
+    /// <summary>RE0's archive with <see cref="Re0Background"/>, relative to <c>nativePC\arc</c>.</summary>
+    public const string Re0Arc = @"ui\sub_menu_eng.arc";
+
+    /// <summary>
+    /// A plain strip of RE0's frame metal (above the inventory's tab buttons), which the box screen
+    /// draws over the tab buttons, and where it goes here (a black area of the atlas).
+    /// </summary>
+    public static readonly (int X, int Y, int W, int H) FrameStripSource = (215, 31, 835, 16);
+    public static readonly (int X, int Y, int W, int H) FrameStripTarget = (1400, 1512, 600, 32);
+
+    /// <summary>
+    /// RE0's portrait bezel (a stone frame around a dark screen), which frames the box screen's item
+    /// preview, copied as it is to a black area of the atlas.
+    /// </summary>
+    public static readonly (int X, int Y, int W, int H) BezelSource = (918, 86, 132, 112);
+    public static readonly (int X, int Y) BezelTarget = (1540, 1350);
+
+    /// <summary>
+    /// A patch of RE0's plain frame stone (the header's, above its tab buttons: rows 34-42), for where the
+    /// box screen covers RE0's status screen. It is made of bands of those rows from along the header,
+    /// every other one upside down so that their shading runs on, and copied 1:1, not stretched.
+    /// </summary>
+    public static readonly (int X, int Y, int W, int H) StonePatchTarget = (1400, 1560, 100, 100);
+    private const int StoneRowFirst = 34, StoneRows = 9, StoneColumnFirst = 300, StoneColumnStep = 59; // rows 34-42 are evenly lit
 
     private const uint TexMagic = 0x00584554; // "TEX\0"
     private const byte YCoCgFormat = 0x2B;
@@ -67,20 +97,22 @@ public static class ItemBoxSheet
     /// <paramref name="itemTex"/> (<see cref="ItemTexture"/>), and <paramref name="templateTex"/>, the
     /// texture it replaces, whose header it keeps (with its size and format changed).
     /// </summary>
-    public static byte[] Build(ReadOnlySpan<byte> statusTex, ReadOnlySpan<byte> itemTex, ReadOnlySpan<byte> templateTex)
+    public static byte[] Build(ReadOnlySpan<byte> statusTex, ReadOnlySpan<byte> itemTex, ReadOnlySpan<byte> templateTex,
+        ReadOnlySpan<byte> re0Background = default)
     {
         var (status, statusW, statusH) = DecodeYCoCg(statusTex, "the status atlas");
         var (item, itemW, itemH) = DecodeYCoCg(itemTex, "sub_item");
-        if (statusW < Math.Max(SheetSource.X + SheetSource.W, TitleSource.X + TitleSource.W) || statusH < RailSource.Y + RailSource.H)
-            throw new InvalidDataException($"RE1HD's status atlas is {statusW}x{statusH}, too small for the item box sheet.");
+        if (statusW != Width || statusH != Height)
+            throw new InvalidDataException($"RE1HD's status atlas is {statusW}x{statusH}, not {Width}x{Height}.");
         if (itemW != 128 || itemH != 128)
             throw new InvalidDataException($"RE1HD's sub_item is {itemW}x{itemH}, not 128x128.");
-        var image = new byte[Width * Height * 4];
-        Copy(status, statusW, SheetSource, image, SheetTarget, opaque: true);
+        var image = status; // opaque (DecodeYCoCg gives alpha 255)
         Copy(item, itemW, (0, 0, itemW, itemH), image, ItemTarget, opaque: false);
-        Copy(status, statusW, TitleSource, image, TitleTarget, opaque: false);
-        Copy(status, statusW, RollerSource, image, RollerTarget, opaque: true);
-        Copy(status, statusW, RailSource, image, RailTarget, opaque: true);
+        Copy(status, statusW, Title, image, (Title.X, Title.Y), opaque: false);
+        Brighten(image, Title);
+        Copy(status, statusW, Gradient, image, (Gradient.X, Gradient.Y), opaque: false);
+        if (!re0Background.IsEmpty)
+            CopyFrameStrip(re0Background, image);
 
         CheckTex(templateTex, "the map texture");
         var result = new byte[TexHeaderSize + Width * Height];
@@ -93,12 +125,106 @@ public static class ItemBoxSheet
         return result;
     }
 
-    /// <summary>The texture from RE1HD's two sub screen archives and the template from its map archive.</summary>
-    public static byte[] Build(ArcFile statusArc, ArcFile itemArc, ReadOnlySpan<byte> templateTex) =>
+    /// <summary>
+    /// The texture from RE1HD's two sub screen archives, the template from its map archive and, if given,
+    /// RE0's inventory archive (<see cref="Re0Arc"/>) for the frame strip.
+    /// </summary>
+    public static byte[] Build(ArcFile statusArc, ArcFile itemArc, ReadOnlySpan<byte> templateTex, ArcFile? re0Arc = null) =>
         Build(
             GetData(statusArc, StatusTexture, ItemBoxList.TextureType),
             GetData(itemArc, ItemTexture, ItemBoxList.TextureType),
-            templateTex);
+            templateTex,
+            re0Arc != null ? GetData(re0Arc, Re0Background, ItemBoxList.TextureType) : default);
+
+    private static void CopyStonePatch(byte[] source, int width, int height, byte[] image)
+    {
+        var (tx, ty, tw, th) = StonePatchTarget;
+        for (var y = 0; y < th; y++)
+        {
+            var band = y / StoneRows;
+            var row = y % StoneRows;
+            var sy = StoneRowFirst + (band % 2 == 0 ? row : StoneRows - 1 - row);
+            var sx = StoneColumnFirst + band * StoneColumnStep;
+            if (sx + tw > width || sy >= height)
+                throw new InvalidDataException($"RE0's inventory background is {width}x{height}, too small.");
+            for (var x = 0; x < tw; x++)
+            {
+                var s = (sy * width + sx + x) * 4;
+                var t = ((ty + y) * Width + tx + x) * 4;
+                image[t] = source[s];
+                image[t + 1] = source[s + 1];
+                image[t + 2] = source[s + 2];
+                image[t + 3] = 255;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stretches a rectangle's brightness (and alpha): RE1HD's title art is mid grey, which drawn as it is looks
+    /// dim and soft.
+    /// </summary>
+    private static void Brighten(byte[] image, (int X, int Y, int W, int H) rect)
+    {
+        // Its 95th percentile brightness (its strokes) to 230; the brightest texels clip.
+        var values = new List<int>(rect.W * rect.H);
+        for (var y = rect.Y; y < rect.Y + rect.H; y++)
+            for (var x = rect.X; x < rect.X + rect.W; x++)
+                values.Add(image[(y * Width + x) * 4 + 3]);
+        values.Sort();
+        var p95 = Math.Max(1, values[values.Count * 95 / 100]);
+        for (var y = rect.Y; y < rect.Y + rect.H; y++)
+        {
+            for (var x = rect.X; x < rect.X + rect.W; x++)
+            {
+                var t = (y * Width + x) * 4;
+                for (var k = 0; k < 4; k++)
+                    image[t + k] = (byte)Math.Min(255, image[t + k] * 230 / p95);
+            }
+        }
+    }
+
+    /// <summary>RE0's background's frame strip, resampled (bilinear) into <see cref="FrameStripTarget"/>, opaque.</summary>
+    private static void CopyFrameStrip(ReadOnlySpan<byte> background, byte[] image)
+    {
+        var (width, height) = CheckTex(background, "RE0's inventory background");
+        if (background[TexFormatOffset] != Dxt5Format)
+            throw new InvalidDataException($"RE0's inventory background is not DXT5 (format 0x{background[TexFormatOffset]:X2}).");
+        var (sx, sy, sw, sh) = FrameStripSource;
+        if (width < sx + sw || height < sy + sh)
+            throw new InvalidDataException($"RE0's inventory background is {width}x{height}, too small.");
+        var offset = (int)ReadUInt(background, TexDataOffset);
+        if (offset < TexHeaderSize || background.Length - offset < width * height)
+            throw new InvalidDataException("RE0's inventory background is shorter than its size.");
+        var source = Dxt5.Decode(background[offset..], width, height);
+        if (width < BezelSource.X + BezelSource.W || height < BezelSource.Y + BezelSource.H)
+            throw new InvalidDataException($"RE0's inventory background is {width}x{height}, too small.");
+        Copy(source, width, BezelSource, image, BezelTarget, opaque: true);
+        CopyStonePatch(source, width, height, image);
+        var (tx, ty, tw, th) = FrameStripTarget;
+        for (var y = 0; y < th; y++)
+        {
+            var fy = sy + (y + 0.5f) * sh / th - 0.5f;
+            var y0 = Math.Clamp((int)MathF.Floor(fy), 0, height - 1);
+            var y1 = Math.Min(y0 + 1, height - 1);
+            var wy = Math.Clamp(fy - y0, 0f, 1f);
+            for (var x = 0; x < tw; x++)
+            {
+                var fx = sx + (x + 0.5f) * sw / tw - 0.5f;
+                var x0 = Math.Clamp((int)MathF.Floor(fx), 0, width - 1);
+                var x1 = Math.Min(x0 + 1, width - 1);
+                var wx = Math.Clamp(fx - x0, 0f, 1f);
+                var t = ((ty + y) * Width + tx + x) * 4;
+                for (var k = 0; k < 3; k++)
+                {
+                    float Sample(int px, int py) => source[(py * width + px) * 4 + k];
+                    var top = Sample(x0, y0) * (1 - wx) + Sample(x1, y0) * wx;
+                    var bottom = Sample(x0, y1) * (1 - wx) + Sample(x1, y1) * wx;
+                    image[t + k] = (byte)Math.Clamp((int)(top * (1 - wy) + bottom * wy + 0.5f), 0, 255);
+                }
+                image[t + 3] = 255;
+            }
+        }
+    }
 
     /// <summary>
     /// Gives <paramref name="gui"/>'s texture <see cref="GuiTextureId"/> this texture's size (the GUI file
