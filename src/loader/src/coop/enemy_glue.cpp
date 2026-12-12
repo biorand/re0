@@ -67,6 +67,11 @@ namespace
     // (it clears it with 0x521B00(1, 0xFFFF)), so the body's layer 0 travels in motion1 / frame1.
     constexpr int kMarcusType = 0x43;
     constexpr size_t kMarcusBody = 0x6B0C;           // uUnit* (type 0x44)
+    // Its 18 leech pieces (0x45) are placed by 0x4A8CC0 (in the update, after the routine) from a
+    // per-piece state machine whose states only routine code sets (LeechPieces in enemy_format.h).
+    constexpr size_t kMarcusPieceState = 0x6F90;     // u32[18]
+    constexpr size_t kMarcusPieceFlags = 0x6AB8;     // u32[18]
+    constexpr size_t kMarcusPieceMatrix = 0x6B10;    // float[4][4] x 18
     constexpr size_t kZombieVariant = 0x6AB0, kZombieTarget = 0x6B80;
     constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900)
     constexpr size_t kSceneRoom = 0x0C;
@@ -351,6 +356,37 @@ namespace
         }
     }
 
+    // Owner: the piece states, flags and matrices of a leech-form Marcus.
+    void ReadLeechPieces(const uint8_t* unit, enemy::LeechPieces& m)
+    {
+        m.pieces.resize(enemy::kLeechPieces);
+        for (size_t i = 0; i < enemy::kLeechPieces; i++)
+        {
+            auto& p = m.pieces[i];
+            p.state = ReadAt<uint32_t>(unit, kMarcusPieceState + i * 4);
+            p.flags = ReadAt<uint32_t>(unit, kMarcusPieceFlags + i * 4);
+            for (size_t row = 0; row < 4; row++)
+                for (size_t k = 0; k < 3; k++)
+                    p.m[row * 3 + k] = ReadAt<float>(unit, kMarcusPieceMatrix + i * 0x40 + row * 0x10 + k * 4);
+        }
+    }
+
+    // Puppet: writes them before its update, so 0x4A8CC0 goes on from the owner's piece states and
+    // places, and 0x4AE760 copies the matrices into the pieces. Exact places may still differ (per-
+    // piece timers), but the pieces leave the root.
+    void WriteLeechPieces(uint8_t* unit, const enemy::LeechPieces& m)
+    {
+        for (size_t i = 0; i < m.pieces.size() && i < enemy::kLeechPieces; i++)
+        {
+            const auto& p = m.pieces[i];
+            WriteAt<uint32_t>(unit, kMarcusPieceState + i * 4, p.state);
+            WriteAt<uint32_t>(unit, kMarcusPieceFlags + i * 4, p.flags);
+            for (size_t row = 0; row < 4; row++)
+                for (size_t k = 0; k < 3; k++)
+                    WriteAt<float>(unit, kMarcusPieceMatrix + i * 0x40 + row * 0x10 + k * 4, p.m[row * 3 + k]);
+        }
+    }
+
     // --- Session state ------------------------------------------------------------------------
 
 
@@ -362,6 +398,14 @@ namespace
     enemy::EnemyApply s_apply;
     uint16_t s_localRoom = enemy::kNoRoom, s_peerRoom = enemy::kNoRoom;
     std::set<uint32_t> s_dyingCopied;     // puppets whose death state was copied (their routines run now)
+    // The newest LeechPieces per Marcus slot, with this PC's clock when it came.
+    struct ReceivedPieces
+    {
+        enemy::LeechPieces m;
+        uint32_t timeMs = 0;
+    };
+    std::map<uint16_t, ReceivedPieces> s_leech;
+    uint32_t s_leechLastSendMs, s_leechSent, s_leechReceived, s_leechApplied;
     bool s_fromNetwork;                   // applying a received hit: the damage hooks let it through
     uint8_t s_lastThinkState = 0xFF, s_lastThinkSub = 0xFF;
     uint32_t s_lastThinkStep;
@@ -574,6 +618,7 @@ namespace
         s_apply.Clear();
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
+        s_leech.clear();
         s_lastThinkState = s_lastThinkSub = 0xFF;
         s_status[0] = '\0';
     }
@@ -640,6 +685,27 @@ namespace
         std::snprintf(s_status, sizeof(s_status), "AI:%s %d", ModeName(s_es->Mode()), n);
     }
 
+    // Owner: the leech pieces of each living leech-form Marcus in our room, while the peer is there
+    // too, at the batch rate (~30 Hz).
+    void SendLeechPieces(uint32_t now)
+    {
+        if (!Opt().leechSync || s_localRoom == enemy::kNoRoom || s_peerRoom != s_localRoom ||
+            s_es->Mode() != enemy::RoomMode::Owner || now - s_leechLastSendMs < 33)
+            return;
+        s_leechLastSendMs = now;
+        ForEachEnemy(s_localRoom, [&](uint8_t* unit, const EnemyNetId& id, int type)
+        {
+            if (type != kMarcusType || id.IsChild() || ReadAt<int32_t>(unit, kUnitLife) <= 0)
+                return;
+            enemy::LeechPieces m;
+            m.room = s_localRoom;
+            m.slot = id.slot;
+            ReadLeechPieces(unit, m);
+            enemy::Post(s_out.unreliable, enemy::EnemyMessage::LeechPieces, m);
+            s_leechSent++;
+        });
+    }
+
     // --- Hooks ----------------------------------------------------------------------------------
 
     // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
@@ -651,7 +717,8 @@ namespace
         biorand::Guarded([&]
         {
             EnemyNetId id;
-            if (!EnemyIdOf(unit, id) || !s_es->IsPuppet(id))
+            int type = 0;
+            if (!EnemyIdOf(unit, id, &type) || !s_es->IsPuppet(id))
                 return;
             EnemyState st;
             switch (s_es->Sample(id, NowMs(), st))
@@ -671,6 +738,15 @@ namespace
                 if (s_dyingCopied.erase(id.Key()) != 0)
                     biorand::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
                 WriteState(unit, st, false);
+                if (type == kMarcusType && !id.IsChild())
+                {
+                    auto it = s_leech.find(id.slot);
+                    if (it != s_leech.end() && it->second.m.room == id.room && NowMs() - it->second.timeMs < 1000)
+                    {
+                        WriteLeechPieces(unit, it->second.m);
+                        s_leechApplied++;
+                    }
+                }
                 s_puppetFrames++;
                 skip = 1;
                 break;
@@ -870,7 +946,8 @@ namespace biorand::coop
         if (!enemy::IsEnemyMessage(type))
             return false;
         if (Opt().enemies)
-            QueueBounded(s_inbox, type, !enemy::IsBatchMessage(type), payload, "enemy");
+            QueueBounded(s_inbox, type, !enemy::IsBatchMessage(type) && type != static_cast<uint16_t>(enemy::EnemyMessage::LeechPieces),
+                         payload, "enemy");
         return true;
     }
 
@@ -911,11 +988,24 @@ namespace biorand::coop
             net::Message m;
             while (s_inbox.Pop(1, m))
             {
+                if (m.type == static_cast<uint16_t>(enemy::EnemyMessage::LeechPieces))
+                {
+                    enemy::LeechPieces lp;
+                    if (!enemy::Decode(m.payload, lp))
+                        Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+                    else if (Opt().leechSync)
+                    {
+                        s_leech[lp.slot] = ReceivedPieces{std::move(lp), now};
+                        s_leechReceived++;
+                    }
+                    continue;
+                }
                 if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
                     Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
             }
             s_es->Update(now, s_out, s_apply);
             ApplyAll();
+            SendLeechPieces(now);
             PollShots();
             Flush();
             UpdateStatus();
@@ -929,6 +1019,8 @@ namespace biorand::coop
                     ModeName(s_es->Mode()), st.batchesSent, st.statesReceived, st.statesStale, s_puppetFrames, s_holdFrames,
                     s_dyingCopies, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
                     s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent);
+                if (s_leechSent + s_leechReceived != 0)
+                    Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
             }
         });
     }

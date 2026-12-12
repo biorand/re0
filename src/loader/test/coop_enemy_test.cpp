@@ -1202,6 +1202,75 @@ void TestMalformed()
     CHECK(!es.OnMessage(0x100, nullptr, 0, 0, apply, out));
 }
 
+void TestLeechPieces()
+{
+    LeechPieces m;
+    m.room = 0x103;
+    m.slot = 42;
+    for (int i = 0; i < 18; i++)
+    {
+        LeechPiece p;
+        p.state = static_cast<uint32_t>(i % 8);
+        p.flags = 0x201u + static_cast<uint32_t>(i);
+        for (int k = 0; k < 12; k++)
+            p.m[k] = static_cast<float>(i * 100 + k) * 0.5f;
+        m.pieces.push_back(p);
+    }
+    auto bytes = Encode(m);
+    CHECK(bytes.size() == 8 + 18 * kLeechPieceSize);
+    CHECK(bytes.size() <= net::kMaxUnreliableSize);
+    LeechPieces back = RoundTrip(m);
+    CHECK(back.room == m.room && back.slot == m.slot && back.pieces == m.pieces);
+
+    // One piece is fine; none, or more than 18, is refused (the count is read before the pieces).
+    LeechPieces one{5, 7, {m.pieces[3]}};
+    CHECK(RoundTrip(one).pieces.size() == 1);
+    LeechPieces bad;
+    auto none = Encode(LeechPieces{5, 7, {}});
+    CHECK(!Decode(none, bad));
+    LeechPieces many = m;
+    many.pieces.push_back(m.pieces[0]);
+    CHECK(!Decode(Encode(many), bad));
+    auto big = bytes;
+    big[4] = 0xFF; // claims 255 pieces, carries 18
+    CHECK(!Decode(big, bad));
+    big[4] = 19;
+    CHECK(!Decode(big, bad));
+    // A bad room or slot, an out-of-range state or a non-finite float is refused.
+    LeechPieces noRoom = m;
+    noRoom.room = kNoRoom;
+    CHECK(!Decode(Encode(noRoom), bad));
+    LeechPieces badSlot = m;
+    badSlot.slot = kArrangeSlots;
+    CHECK(!Decode(Encode(badSlot), bad));
+    LeechPieces badState = m;
+    badState.pieces[17].state = kLeechPieceMaxState + 1;
+    CHECK(!Decode(Encode(badState), bad));
+    LeechPieces nan = m;
+    nan.pieces[9].m[11] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!Decode(Encode(nan), bad));
+    nan.pieces[9].m[11] = std::numeric_limits<float>::infinity();
+    CHECK(!Decode(Encode(nan), bad));
+    // Every truncation is refused, and random bytes never crash.
+    for (size_t n = 0; n < bytes.size(); n++)
+        CHECK(!Decode(bytes.data(), n, bad));
+    std::mt19937 rng(9);
+    for (int i = 0; i < 2000; i++)
+    {
+        std::vector<uint8_t> data(rng() % 1200);
+        for (auto& b : data)
+            b = static_cast<uint8_t>(rng());
+        LeechPieces r;
+        if (Decode(data, r))
+            CHECK(!r.pieces.empty() && r.pieces.size() <= kLeechPieces);
+    }
+    // EnemySync leaves 0x1CC to the glue (an enemy id it ignores).
+    EnemySync es;
+    EnemyOutbox out;
+    EnemyApply apply;
+    CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::LeechPieces), bytes, 0, apply, out));
+}
+
 int main()
 {
     TestFormat();
@@ -1219,6 +1288,7 @@ int main()
     TestHandoffTimeoutAndDisconnect();
     TestDedupe();
     TestMalformed();
+    TestLeechPieces();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

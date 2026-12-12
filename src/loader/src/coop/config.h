@@ -86,6 +86,7 @@ namespace biorand::coop
         bool sharedDeath = false;               // shared_death=0: one player's death doesn't end the other's game
         bool enemies = false;                   // enemies=0: each PC runs its own enemies (no M5 enemy sync)
         bool story = false;                     // story=0: no story sync (triggers, cutscene barrier, splits, spectating)
+        bool leechSync = true;                  // leech_sync=0: no LeechPieces (0x1CC) for the leech-form Marcus
     };
 
     struct CoopConfig
@@ -348,6 +349,8 @@ namespace biorand::coop
                 g.enemies = flag(v);
             else if (key == "story")
                 g.story = flag(v);
+            else if (key == "leech_sync")
+                g.leechSync = flag(v);
             else if (key == "resync_slot")
                 g.spareSlot = number(key, v, 20, 1, 20) - 1;
             else
