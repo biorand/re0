@@ -92,6 +92,17 @@ namespace
     using SetModeFn = void(__thiscall*)(void* gameState, int mode);
     using ChangeAreaFn = void(__thiscall*)(void* area, const void* dti);
     using GameStateFlagFn = void(__thiscall*)(void* gameState, bool flag);
+    using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
+
+    // Shared death (M6 groundwork): GameEvent 0x101 {u8 version 1; u8 kind (1 game over); u16 0;
+    // i32 room}, reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
+    // the other PC then starts its game over the way the player's death does.
+    constexpr uint16_t kMsgGameEvent = 0x101;
+    constexpr uint8_t kGameEventGameOver = 1;
+    constexpr uintptr_t kRoomControl = 0xDCBEB4;      // sRoomControl*: +0xCC current phase
+    constexpr int kPhaseDead = 14;
+    constexpr uintptr_t kGameOverManager = 0xDCE11C;  // ecx of startGameOver (player think 0x5037C9)
+    constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // __thiscall(mgr, uPlayer*, cause), ret 8
 
     template <class T>
     T ReadAt(const void* base, size_t offset)
@@ -215,6 +226,8 @@ namespace
     uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
     uint32_t s_lastLogMs;
     char s_status[64] = "";
+    bool s_remoteGameOver;       // the peer's player died: start our game over
+    bool s_gameOverSent;         // our game over was sent (or came from the peer)
 
     void ResetSession(const char* why)
     {
@@ -742,10 +755,10 @@ namespace biorand::coop
             {
                 room = RoomOfUnit(unit);
                 slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
-                if (auto put = ReadAt<const uint8_t*>(unit, 0x67A0))
+                if (auto put = ReadAt<const uint8_t*>(unit, 0x67A0)) // sItemPut slot: +4 id, +8 amount
                 {
-                    item = ReadAt<int32_t>(put, 0);
-                    amount = ReadAt<int32_t>(put, 4);
+                    item = ReadAt<int32_t>(put, 4);
+                    amount = ReadAt<int32_t>(put, 8);
                 }
             });
         reinterpret_cast<PickupFn>(kItemPickup)(self, unit);
@@ -841,6 +854,19 @@ namespace biorand::coop
 
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
     {
+        if (type == kMsgGameEvent)
+        {
+            if (payload.size() >= 8 && payload[0] == 1 && payload[1] == kGameEventGameOver && Opt().sharedDeath)
+            {
+                int32_t room;
+                std::memcpy(&room, payload.data() + 4, 4);
+                char code[16];
+                FormatRoomCode(room, code);
+                Log("coop: the other player died (in %s): game over here too", code);
+                s_remoteGameOver = true;
+            }
+            return true;
+        }
         if (!sync::IsSyncMessage(type))
             return false;
         if (Opt().sync)
@@ -867,6 +893,26 @@ namespace biorand::coop
                     s_inbox.clear();
             }
             Area area = CurrentArea();
+            // Shared death: our room phase went to 14 by itself (our player died).
+            if (Opt().sharedDeath)
+            {
+                auto rc = Global<uint8_t>(kRoomControl);
+                int phase = area == Area::Game && rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1;
+                if (phase != kPhaseDead)
+                {
+                    if (area != Area::Game)
+                        s_gameOverSent = false;
+                }
+                else if (!s_gameOverSent && connected)
+                {
+                    s_gameOverSent = true;
+                    uint8_t m[8] = {1, kGameEventGameOver, 0, 0};
+                    int32_t room = LocalRoom() == sync::kNoRoom ? -1 : LocalRoom();
+                    std::memcpy(m + 4, &room, 4);
+                    bool ok = net::SendReliable(kMsgGameEvent, m, sizeof(m));
+                    Log("coop: our player died: game over sent to the other player (%s)", ok ? "ok" : "send failed");
+                }
+            }
             if (s_join == Join::Loading && area != Area::Game)
                 s_loadSawOtherArea = true;
             if (s_join == Join::ToTitle && area == Area::Title && !s_pendingRecord.empty())
@@ -891,6 +937,19 @@ namespace biorand::coop
     // Playable frames: the sync step.
     void SyncOnPlayable()
     {
+        if (s_remoteGameOver)
+        {
+            s_remoteGameOver = false;
+            auto players = Global<uint8_t>(kPlayerManager);
+            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto mgr = Global<void>(kGameOverManager);
+            if (local != nullptr && mgr != nullptr && !s_gameOverSent)
+            {
+                s_gameOverSent = true; // don't send it back
+                reinterpret_cast<StartGameOverFn>(kStartGameOver)(mgr, local, 0);
+                Log("coop: game over started (the other player died)");
+            }
+        }
         if (!Opt().sync || net::GetState() != net::State::Connected || s_connection != net::ConnectionCount())
             return;
         uint64_t now = NowMs64();
