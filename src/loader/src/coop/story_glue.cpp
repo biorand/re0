@@ -539,6 +539,92 @@ namespace
         Flush();
     }
 
+    // --- Replayed scripts: item ops ---------------------------------------------------------------------
+    // A replay is this PC's copy of the other player's run. Ops that change a bag or the floor
+    // (shared state) only count on the PC that ran the trigger: the copy skips them, and the result
+    // arrives by the state sync. Without this tr0f T6's "item_get 32, 30" gave the ammo twice.
+    struct ReplayThread
+    {
+        uint8_t* thread;
+        uint16_t room;
+        uint8_t index;
+    };
+    std::vector<ReplayThread> s_replayThreads;
+
+    void NoteReplayThread(uint8_t* t, uint16_t room, uint8_t index)
+    {
+        if (t == nullptr)
+            return;
+        for (auto& r : s_replayThreads)
+            if (r.thread == t)
+            {
+                r.room = room;
+                r.index = index;
+                return;
+            }
+        s_replayThreads.push_back({t, room, index});
+    }
+
+    bool IsReplayThread(uint8_t* t)
+    {
+        for (size_t i = 0; i < s_replayThreads.size(); i++)
+        {
+            ReplayThread& r = s_replayThreads[i];
+            if (r.thread != t)
+                continue;
+            uint16_t room;
+            uint8_t index;
+            // The slot was reused by another trigger (or freed): no longer our replay.
+            if (t[0] == 0 || !ThreadTrigger(t, room, index) || room != r.room || index != r.index)
+            {
+                s_replayThreads.erase(s_replayThreads.begin() + i);
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    struct ItemOpDef
+    {
+        int opcode;
+        const char* name;
+    };
+    constexpr ItemOpDef kItemOps[] = {{0x3C, "item_get"}, {0x3F, "item_sub"}, {0x79, "Sub_GetItem"}, {0xBF, "ItemPut"}};
+    constexpr size_t kItemOpCount = sizeof(kItemOps) / sizeof(kItemOps[0]);
+    OpFn s_origItem[kItemOpCount];
+
+    int ItemOp(size_t i, uint8_t* t)
+    {
+        if (t != nullptr && IsReplayThread(t))
+        {
+            uint16_t room;
+            uint8_t index;
+            ThreadTrigger(t, room, index);
+            char code[16];
+            RoomCode(room, code);
+            uint32_t a = 0, b = 0;
+            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            Log("coop: story: %s %u, %d in the replay of %s T%d skipped here (the other player's run gives it)", kItemOps[i].name, a & 0xFFFF,
+                static_cast<int16_t>(b & 0xFFFF), code, index);
+            AdvanceOp(t);
+            return 1;
+        }
+        return s_origItem[i](t);
+    }
+
+    template <size_t I>
+    int __cdecl Hook_ItemOp(uint8_t* t)
+    {
+        return ItemOp(I, t);
+    }
+    template <size_t... I>
+    OpFn MakeItemHook(size_t i, std::index_sequence<I...>)
+    {
+        OpFn fns[] = {&Hook_ItemOp<I>...};
+        return fns[i];
+    }
+
     // --- Split ops ---------------------------------------------------------------------------------------
 
     void OnRolesChanged(const char* why);
@@ -711,6 +797,7 @@ namespace
             if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, r.room, r.index) == nullptr)
             {
                 uint32_t res = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, r.room, r.index, r.type);
+                NoteReplayThread(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(res)), r.room, r.index);
                 static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto"};
                 Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s%s)", code, r.index, r.type,
                     kClass[static_cast<int>(r.cls) & 3], res != 0 ? "started" : "not started",
@@ -844,7 +931,16 @@ namespace biorand::coop
             s_origSplit[i] = reinterpret_cast<OpFn>(current);
             s += WriteMemory(slot(kSplitOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
-        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu", n, e, s, kSplitOpCount);
+        int it = 0;
+        for (size_t i = 0; i < kItemOpCount; i++)
+        {
+            void* current = *slot(kItemOps[i].opcode);
+            void* hook = reinterpret_cast<void*>(MakeItemHook(i, std::make_index_sequence<kItemOpCount>{}));
+            s_origItem[i] = reinterpret_cast<OpFn>(current);
+            it += WriteMemory(slot(kItemOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
+        }
+        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu", n, e, s, kSplitOpCount, it,
+            kItemOpCount);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
