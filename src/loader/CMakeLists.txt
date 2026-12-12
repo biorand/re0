@@ -87,6 +87,7 @@ add_library(dinput8 SHARED
     src/coop/transport.cpp
     src/coop/steam_link.cpp
     src/coop/coop.cpp
+    src/coop/sync_glue.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

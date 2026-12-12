@@ -76,6 +76,8 @@ namespace
     using RequestPhaseFn = void(__thiscall*)(void* roomControl, int phase);
 
     const char* const kCharacters[] = {"Rebecca", "Billy"};
+    // Co-op desync test: a flag no setter or script is known to use (gap 0x2CF..0x2D1).
+    constexpr int kDesyncTestFlag = 0x2D0;
 
     // --- State ----------------------------------------------------------------------------------
 
@@ -520,7 +522,7 @@ namespace
         switch (page)
         {
         case Page::Main:
-            return 5;
+            return biorand::coop::GetConfig().session ? 7 : 5;
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -664,6 +666,17 @@ namespace
             else if (row == 3)
             {
                 s_page = Page::Inventory;
+            }
+            else if (row == 4 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::SyncRequestResync();
+                SetStatus("Co-op: asked the host for its game");
+                s_open = false;
+            }
+            else if (row == 5 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::SyncDesyncTest(kDesyncTestFlag);
+                SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
             }
             else
             {
@@ -856,7 +869,14 @@ namespace
             b.Row(1, "Save game");
             b.Row(2, "Invincible: %s", invincible ? "ON" : "OFF");
             b.Row(3, "Inventory...");
-            b.Row(4, "Close");
+            if (biorand::coop::GetConfig().session)
+            {
+                b.Row(4, "Co-op: resync from the host");
+                b.Row(5, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag);
+                b.Row(6, "Close");
+            }
+            else
+                b.Row(4, "Close");
             break;
         }
         case Page::Room:

@@ -4,6 +4,9 @@
 
 #include "config.h"
 
+#include <cstdint>
+#include <vector>
+
 namespace biorand::coop
 {
     // Multi-instance support (instance.cpp): installed from DllMain when co-op is on.
@@ -29,4 +32,16 @@ namespace biorand::coop
     // Game thread, around sSceneInfo::transition (0x61E2C0) from changeRoom: a door or a warp.
     void OnRoomTransition(int room, int entry, unsigned flags);
     void OnRoomTransitionDone();
+
+    // Shared world state (sync_glue.cpp, M2). All game thread.
+    void InstallSyncHooks();
+    // Queues a sync message (0x180..0x1BF); false if `type` isn't one.
+    bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
+    void SyncOnLateFrame();
+    void SyncOnPlayable();
+    const char* SyncStatus();
+    bool SyncActive();
+    // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
+    void SyncRequestResync();
+    void SyncDesyncTest(int flag);
 }

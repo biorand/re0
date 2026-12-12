@@ -545,7 +545,10 @@ namespace
         while (net::Receive(type, payload))
         {
             if (type != game::kMsgPlayerState)
+            {
+                biorand::coop::SyncQueueMessage(type, payload);
                 continue;
+            }
             game::PlayerState st;
             if (!game::DecodePlayerState(payload.data(), payload.size(), st))
             {
@@ -571,7 +574,7 @@ namespace
     void UpdateStatus()
     {
         const auto& cfg = biorand::coop::GetConfig();
-        char line[96];
+        char line[160];
         const char* role = cfg.role == net::Role::Host ? "host" : "guest";
         auto state = net::GetState();
         if (state == net::State::Connected)
@@ -591,8 +594,9 @@ namespace
                 });
                 std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
             }
-            std::snprintf(line, sizeof(line), "co-op %s | connected | rtt %.0f ms | %s%s", role, net::RttMs(), where,
-                          NetDriven() ? "" : " | AI");
+            const char* sync = biorand::coop::SyncStatus();
+            std::snprintf(line, sizeof(line), "co-op %s | connected | rtt %.0f ms | %s%s%s%s", role, net::RttMs(), where,
+                          NetDriven() ? "" : " | AI", sync[0] ? " | " : "", sync);
         }
         else
             std::snprintf(line, sizeof(line), "co-op %s | %s | partner: AI", role, net::StateText());
@@ -1032,6 +1036,7 @@ namespace biorand::coop
                 n += PatchCallTo(site, kSetPauseMode, reinterpret_cast<void*>(&Hook_SubScreenPause)) ? 1 : 0;
             Log("coop: inventory pause call sites hooked: %d/2", n);
         }
+        InstallSyncHooks();
     }
 
     void OnRoomPlayable()
@@ -1057,6 +1062,8 @@ namespace biorand::coop
                 ReconcilePuppet(players);
             LogState(players);
         });
+        if (GetConfig().session)
+            SyncOnPlayable();
     }
 
     void OnLateFrame()
@@ -1069,6 +1076,7 @@ namespace biorand::coop
         {
             net::SteamGameThreadTick(); // transport=steam: registers steam_api.dll callbacks on this thread
             ReceiveMessages();
+            SyncOnLateFrame();
             SendState();
             if (now - s_statSince >= 5000)
                 LogStats(now);
@@ -1118,6 +1126,25 @@ namespace biorand::coop
             // down the room it leaves, and only when the partner is not in it). Tear such rooms
             // down here, right after the transition, the way the transition does (0x61E4E5).
             auto sceneInfo = *reinterpret_cast<uint8_t**>(kSceneInfo);
+            // With shared state, a room the remote player owns must not stay loaded here (its live
+            // units would never be stored, and the owner's hand-off couldn't be applied). If the
+            // remote player isn't in the new room, the puppet moves into it hidden, so the room it
+            // stayed behind in is torn down like any other.
+            game::PlayerState t;
+            if (sceneInfo != nullptr && NetDriven() && SceneOf(partner) != SceneOf(local) &&
+                s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t) && t.room != RoomOf(local))
+            {
+                if (!s_parkedByUs)
+                    Park(partner, "the local player went through a door");
+                reinterpret_cast<AddCharaFn>(kAddChara)(sceneInfo, SceneOf(local), partner);
+                s_parkPos[0] = ReadAt<float>(local, kUnitPos + 0);
+                s_parkPos[1] = ReadAt<float>(local, kUnitPos + 4) - kParkDepth;
+                s_parkPos[2] = ReadAt<float>(local, kUnitPos + 8);
+                WriteAt<float>(partner, kUnitPos + 0, s_parkPos[0]);
+                WriteAt<float>(partner, kUnitPos + 4, s_parkPos[1]);
+                WriteAt<float>(partner, kUnitPos + 8, s_parkPos[2]);
+                Log("coop: hidden puppet moved into %s with the local player", a);
+            }
             if (sceneInfo != nullptr)
                 for (int i = 0; i < 4; i++)
                 {
