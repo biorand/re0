@@ -1,3 +1,4 @@
+#include "itembox_list.h"
 #include "itembox_logic.h"
 #include "x86emit.h"
 
@@ -7,6 +8,17 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+#define ITEMBOX_TEST_RUNS_X86 1
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 using namespace biorand::itembox;
 
@@ -550,6 +562,269 @@ namespace
         o.PushImm(1);
         CHECK(o.Overflowed());
     }
+
+    // The box list (itembox_list.h).
+    namespace list = biorand::itemboxscreen;
+
+    std::vector<int> RowSlots(const std::vector<list::Row>& rows)
+    {
+        std::vector<int> slots;
+        for (const list::Row& r : rows)
+            slots.push_back(r.slot);
+        return slots;
+    }
+
+    // count one-slot items (green herbs) at slots 0..count-1.
+    std::vector<Item> Herbs(int count)
+    {
+        return std::vector<Item>(static_cast<size_t>(count), I(kGreenHerb));
+    }
+
+    bool Turn(const std::vector<Item>& slots, int top, int cursor, int pages, int expectTop, int expectCursor)
+    {
+        list::PageTurn t{-1, -1};
+        return list::TurnPage(list::RowsOf(slots, top, nullptr), top, cursor, pages, t) && t.top == expectTop &&
+               t.cursor == expectCursor;
+    }
+
+    bool Stays(const std::vector<Item>& slots, int top, int cursor, int pages)
+    {
+        list::PageTurn t{-1, -1};
+        return !list::TurnPage(list::RowsOf(slots, top, nullptr), top, cursor, pages, t);
+    }
+
+    void TestListRows()
+    {
+        // Fillers and empty slots are no rows; a row is the item's first slot.
+        std::vector<Item> slots = {I(kShotgun), F(), I(kHandgunAmmo, 30), Item{}, I(kFirstAid)};
+        auto rows = list::RowsOf(slots, 0, nullptr);
+        CHECK((RowSlots(rows) == std::vector<int>{0, 2, 4}));
+        CHECK(rows[1].id == kHandgunAmmo && rows[1].count == 30);
+
+        // The view laid over its slots, past the end of the box too.
+        Item view[kViewSlots] = {I(kInkRibbon, 2), Item{}, Item{}, I(kHookshot), F(), Item{}};
+        rows = list::RowsOf(slots, 2, view);
+        CHECK((RowSlots(rows) == std::vector<int>{0, 2, 5}));
+        CHECK(rows[1].id == kInkRibbon && rows[2].id == kHookshot);
+        // An untidy view: the hookshot at an odd slot (5) still takes its filler's slot (6).
+        CHECK(list::HighlightRow(rows, 5) == 2);
+        CHECK(list::HighlightRow(rows, 6) == 2);
+        CHECK(list::HighlightRow(rows, 7) == 3); // the empty row
+        CHECK(list::RowsOf({}, 0, nullptr).empty());
+
+        // RowOfSlot: either slot of a two-slot item, a hole (the next item), after the last (the empty row).
+        rows = list::RowsOf(slots, 0, nullptr);
+        CHECK(list::RowOfSlot(rows, 0) == 0);
+        CHECK(list::RowOfSlot(rows, 1) == 0);
+        CHECK(list::RowOfSlot(rows, 3) == 2);
+        CHECK(list::RowOfSlot(rows, 5) == 3);
+        CHECK(list::RowOfSlot(rows, 12) == 3);
+    }
+
+    void TestTurnPage()
+    {
+        // An empty box: nowhere to go.
+        CHECK(Stays({}, 0, 0, 1));
+        CHECK(Stays({}, 0, 0, -1));
+
+        // Ten items: a page down, then to the empty row after the last (the view can't go past the last
+        // item's row), then no further; back up a page and to the first item.
+        auto ten = Herbs(10);
+        CHECK(Turn(ten, 0, 0, 1, 8, 0));
+        CHECK(Turn(ten, 8, 0, 1, 8, 2));
+        CHECK(Stays(ten, 8, 2, 1));
+        CHECK(Turn(ten, 8, 2, -1, 2, 0));
+        CHECK(Turn(ten, 0, 3, -1, 0, 0));
+        CHECK(Stays(ten, 0, 0, -1));
+
+        // A two-slot item last: the empty row is after its filler.
+        auto twoSlotLast = Herbs(8);
+        twoSlotLast.push_back(I(kShotgun));
+        twoSlotLast.push_back(F());
+        CHECK(Turn(twoSlotLast, 0, 0, 1, 8, 0));
+        CHECK(Turn(twoSlotLast, 8, 0, 1, 8, 2));
+        // The cursor on the filler is on the item.
+        CHECK(Turn(twoSlotLast, 8, 1, 1, 8, 2));
+        CHECK(Turn(twoSlotLast, 8, 1, -1, 0, 0));
+
+        // The last item at an odd slot: the empty row is the next slot, in the same view row.
+        auto nine = Herbs(9);
+        CHECK(Turn(nine, 0, 0, 1, 8, 0));
+        CHECK(Turn(nine, 8, 0, 1, 8, 1));
+
+        // A two-slot item as the target: the view's top is its (even) slot.
+        auto twoSlotTarget = Herbs(8);
+        twoSlotTarget.insert(twoSlotTarget.end(), {I(kHookshot), F(), I(kGreenHerb), I(kGreenHerb)});
+        CHECK(Turn(twoSlotTarget, 0, 0, 1, 8, 0));
+
+        // Holes (MakeRoomForTwoSlot left two empty slots): the cursor on a hole counts as the next item.
+        auto holes = Herbs(4);
+        holes.insert(holes.end(), {Item{}, Item{}});
+        for (int i = 0; i < 10; i++)
+            holes.push_back(I(kGreenHerb));
+        CHECK(Turn(holes, 4, 0, 1, 14, 0)); // row 4 (slot 6) + 8 = row 12, slot 14
+        CHECK(Turn(holes, 4, 0, -1, 0, 0));
+    }
+
+    // The Box mode fallback thunk (EmitBoxSavePointMask): its bytes, and on 32-bit Windows a run of it
+    // with the game's stack (the save point at [esp+0xB] on entry) that returns bl after the jmp back.
+    void TestBoxSavePointMask()
+    {
+        using namespace biorand::x86;
+        uint8_t buf[32] = {};
+        const uint32_t at = 0x10000000;
+        Emitter e(buf, sizeof(buf), at);
+        EmitBoxSavePointMask(e, 0x57AE07);
+        CHECK(!e.Overflowed());
+        const uint32_t rel = 0x57AE07u - (at + 13);
+        CHECK(Same(buf, {0x53, 0x8A, 0x5C, 0x24, 0x0F, 0x80, 0xE3, 0x7F, 0xE9, static_cast<uint8_t>(rel),
+                         static_cast<uint8_t>(rel >> 8), static_cast<uint8_t>(rel >> 16), static_cast<uint8_t>(rel >> 24)}));
+        CHECK(e.Size() == 13);
+
+#ifdef ITEMBOX_TEST_RUNS_X86
+        auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        CHECK(code != nullptr);
+        if (code == nullptr)
+            return;
+        const auto base = reinterpret_cast<uintptr_t>(code);
+        // int __cdecl run(int savePoint): lay out the stack as the game has it, enter the thunk.
+        Emitter run(code, 0x20, base);
+        const uint8_t enter[] = {
+            0x8B, 0x44, 0x24, 0x04, // mov eax, [esp+4]
+            0x53,                   // push ebx
+            0x83, 0xEC, 0x10,       // sub esp, 0x10
+            0x88, 0x44, 0x24, 0x0B, // mov [esp+0xB], al
+        };
+        run.Bytes(enter, sizeof(enter));
+        run.Jmp(base + 0x20);
+        // The thunk, then "the game" at the jmp back: return bl, undo the thunk's push and the frame.
+        Emitter thunk(code + 0x20, 0x20, base + 0x20);
+        EmitBoxSavePointMask(thunk, base + 0x40);
+        const uint8_t back[] = {
+            0x0F, 0xB6, 0xC3, // movzx eax, bl
+            0x5B,             // pop ebx (the thunk's push)
+            0x83, 0xC4, 0x10, // add esp, 0x10
+            0x5B,             // pop ebx
+            0xC3,             // ret
+        };
+        std::memcpy(code + 0x40, back, sizeof(back));
+        CHECK(!run.Overflowed() && !thunk.Overflowed());
+        FlushInstructionCache(GetCurrentProcess(), code, 0x100);
+
+        using Run = int(__cdecl*)(int);
+        auto fn = reinterpret_cast<Run>(code);
+        CHECK(fn(0x85) == 0x05);  // a box's save point: the room's typewriter id
+        CHECK(fn(0x05) == 0x05);  // a typewriter's: unchanged
+        CHECK(fn(0xFF) == 0x7F);
+        CHECK(fn(0x100) == 0x00); // the byte only
+        VirtualFree(code, 0, MEM_RELEASE);
+#endif
+    }
+
+    void TestListHighlightAndKeys()
+    {
+        // Herbs at 0-3, a hole at 4-5 (MakeRoomForTwoSlot), a shotgun at 6-7, then nothing.
+        auto slots = Herbs(4);
+        slots.insert(slots.end(), {Item{}, Item{}, I(kShotgun), F()});
+        auto rows = list::RowsOf(slots, 0, nullptr);
+        CHECK(list::HighlightRow(rows, 2) == 2);
+        CHECK(list::HighlightRow(rows, 4) == -1); // a hole: no row (the page is the next item's)
+        CHECK(list::HighlightRow(rows, 5) == -1);
+        CHECK(list::RowOfSlot(rows, 4) == 4);
+        CHECK(list::HighlightRow(rows, 6) == 4);
+        CHECK(list::HighlightRow(rows, 7) == 4); // the shotgun's filler
+        CHECK(list::HighlightRow(rows, 8) == 5); // the empty row
+        CHECK(list::HighlightRow(rows, 11) == 5);
+
+        // Keys: up / down become the game's left / right, left / right turn a page, other bits stay.
+        using list::kKeyDown;
+        using list::kKeyLeft;
+        using list::kKeyRight;
+        using list::kKeyUp;
+        const uint32_t other = 0x100;
+        auto k = list::RemapListKeys(kKeyUp | other, rows, 2);
+        CHECK(k.keys == (kKeyLeft | other) && k.pages == 0);
+        k = list::RemapListKeys(kKeyDown | other, rows, 2);
+        CHECK(k.keys == (kKeyRight | other) && k.pages == 0);
+        k = list::RemapListKeys(kKeyLeft | other, rows, 2);
+        CHECK(k.keys == other && k.pages == -1);
+        k = list::RemapListKeys(kKeyRight, rows, 2);
+        CHECK(k.keys == 0 && k.pages == 1);
+        CHECK(list::RemapListKeys(other, rows, 2).keys == other);
+        // Down stops at the empty row: from the shotgun it goes there, from there nowhere.
+        CHECK(list::RemapListKeys(kKeyDown, rows, 6).keys == kKeyRight);
+        k = list::RemapListKeys(kKeyDown, rows, 8);
+        CHECK(k.keys == 0 && k.pages == 0);
+        CHECK(list::RemapListKeys(kKeyUp, rows, 8).keys == kKeyLeft);
+        // An empty box: the cursor is on the empty row.
+        CHECK(list::RemapListKeys(kKeyDown, {}, 0).keys == 0);
+
+        // A hole before the first item: no highlight, the page is the first item's, Down goes on.
+        std::vector<Item> holeFirst = {Item{}, Item{}, I(kGreenHerb), I(kGreenHerb)};
+        auto holeRows = list::RowsOf(holeFirst, 0, nullptr);
+        CHECK(list::HighlightRow(holeRows, 0) == -1);
+        CHECK(list::RowOfSlot(holeRows, 1) == 0);
+        CHECK(list::RemapListKeys(kKeyDown, holeRows, 0).keys == kKeyRight);
+        // Down from the hole in the middle goes on; from a hole after the last item (the empty row) not.
+        CHECK(list::RemapListKeys(kKeyDown, rows, 4).keys == kKeyRight);
+        auto holeLast = Herbs(2);
+        holeLast.insert(holeLast.end(), {Item{}, Item{}});
+        CHECK(list::RemapListKeys(kKeyDown, list::RowsOf(holeLast, 0, nullptr), 2).keys == 0);
+    }
+
+    void TestListPage()
+    {
+        // Ten herbs: the box window at slot 6, the cursor on its 4th slot (slot 9, row 9: page 1, from 0).
+        auto ten = Herbs(10);
+        auto rows = list::RowsOf(ten, 6, nullptr);
+        auto v = list::PageOf(rows, 6, 3, true);
+        CHECK(v.page == 1 && v.highlight == 9);
+        // The focus elsewhere (the player's bag, a command list): same page, no highlight.
+        v = list::PageOf(rows, 6, 3, false);
+        CHECK(v.page == 1 && v.highlight == -1);
+        // No cursor: the window's first slot's page.
+        v = list::PageOf(rows, 6, -1, true);
+        CHECK(v.page == 0 && v.highlight == -1);
+
+        // Exactly 8 items: the empty row (row 8) is on a page of its own.
+        auto eight = Herbs(8);
+        rows = list::RowsOf(eight, 8, nullptr);
+        v = list::PageOf(rows, 8, 0, true);
+        CHECK(v.page == 1 && v.highlight == 8);
+        v = list::PageOf(rows, 6, 1, true);
+        CHECK(v.page == 0 && v.highlight == 7);
+
+        // A hole: the page is the next item's, with no highlight.
+        auto holes = Herbs(8);
+        holes.insert(holes.end(), {Item{}, Item{}, I(kGreenHerb)});
+        rows = list::RowsOf(holes, 8, nullptr);
+        v = list::PageOf(rows, 8, 0, true);
+        CHECK(v.page == 1 && v.highlight == -1);
+    }
+
+    void TestListCounts()
+    {
+        CHECK(list::CountText(kHandgunAmmo, 30) == "30");
+        CHECK(list::CountText(3, 0) == "0"); // an empty handgun
+        CHECK(list::CountText(kInkRibbon, 1) == "1");
+        CHECK(list::CountText(3, 0xFFFF) == "\xE2\x88\x9E");
+        CHECK(list::CountText(40, 0xFFFF) == "\xE2\x88\x9E"); // infinite comes before the percentage
+        // Sub-machinegun (11) and machinegun ammo (40): percent of 300, rounded up in single precision.
+        CHECK(list::CountText(40, 300) == "100%");
+        CHECK(list::CountText(11, 0) == "0%");
+        CHECK(list::CountText(11, 1) == "1%");
+        CHECK(list::CountText(40, 3) == "1%");
+        CHECK(list::CountText(40, 150) == "50%");
+        CHECK(list::CountText(40, 100) == "34%"); // 100 * (float)(1/300) * 100 is a little over 33.33
+        CHECK(list::CountText(12, 300) == "100%"); // unused, but the game counts it in percent too
+        // Single precision makes some whole percentages a little over, so the bag rounds them up: pinned
+        // here, so a "fix" of the rounding doesn't drift from what the bag shows.
+        CHECK(list::CountText(40, 39) == "14%");
+        CHECK(list::CountText(11, 45) == "16%");
+        // 0xRRGGBBAA (the game's count colours) to a message's 0xAABBGGRR.
+        CHECK(list::RgbaToAbgr(0x87BC7AFF) == 0xFF7ABC87u);
+        CHECK(list::RgbaToAbgr(0) == 0u);
+    }
 }
 
 int main()
@@ -565,11 +840,17 @@ int main()
     TestSaveFormat();
     TestLoadedBoxIsOrganized();
     TestEmitter();
+    TestBoxSavePointMask();
     TestSettings();
     TestIsSaveFile();
     TestSaveDecisions();
     TestDropInvalidItems();
     TestScrollAndCloseSyncFirst();
+    TestListRows();
+    TestTurnPage();
+    TestListHighlightAndKeys();
+    TestListPage();
+    TestListCounts();
 
     if (g_failures != 0)
     {

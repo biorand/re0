@@ -390,7 +390,7 @@ public class ModBuilderTests
     public void SpoilerJson_DoorsMatchDoorChanges(int seed, double rooms)
     {
         var map = Mapping.Map.LoadEmbedded();
-        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms": {{rooms}}}""");
+        var config = TestMaps.DefaultConfig(map) + RandomizerConfiguration.FromJson($$"""{"doors/randomize": true, "doors/rooms-percent": {{rooms * 100}}}""");
         var generation = Re0Generator.Generate(map, config, seed);
         Assert.NotEmpty(generation.Doors);
 

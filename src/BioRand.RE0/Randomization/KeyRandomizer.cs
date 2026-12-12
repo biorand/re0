@@ -26,6 +26,20 @@ public sealed class KeyRandomizer
 {
     public const int DeadEndLimit = 1000;
 
+    /// <summary>
+    /// Every key at its vanilla location, for seeds with key randomization off (biorand/re0#161). There is no
+    /// route order.
+    /// </summary>
+    public static KeyRandomizerResult Vanilla(Map map)
+    {
+        var placements = map.AllItemLocations
+            .Where(x => x.Location.Item is int item && map.GetItem(item)?.IsKey == true)
+            .Select(x => new ItemPlacement(x.Location.GetLocationId(x.Room), x.Room.Key, x.Location.Id, x.Location.Item!.Value, x.Location.Count ?? 1, IsKey: true))
+            .OrderBy(x => x.Location, StringComparer.Ordinal)
+            .ToImmutableArray();
+        return new KeyRandomizerResult(placements, []);
+    }
+
     public KeyRandomizerResult Randomize(Map map, Rng rng)
     {
         if (map.Rooms.Count == 0)

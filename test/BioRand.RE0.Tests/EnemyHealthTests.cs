@@ -141,7 +141,7 @@ public class EnemyHealthTests
     [Fact]
     public void CustomHealth_DoesNotChangeDoorsKeysItemsOrEnemyPlacements()
     {
-        var baseConfig = Config("""{"doors/randomize": true, "doors/rooms": 0.5}""");
+        var baseConfig = Config("""{"doors/randomize": true, "doors/rooms-percent": 50}""");
         var healthConfig = baseConfig + RandomizerConfiguration.FromJson("""
         {
             "health/enemy/random": true,

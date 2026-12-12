@@ -75,14 +75,21 @@ public static class Re0Generator
         KeyRandomizerResult keys;
         var vanillaMap = map;
         var doorOptions = DoorRandomizerOptions.FromConfiguration(config);
+        var itemOptions = ItemRandomizerOptions.FromConfiguration(config);
         if (doorOptions.Enabled)
         {
+            if (!itemOptions.RandomizeKeys)
+                throw new RandomizerUserException("Randomize doors needs Randomize keys: the keys are placed for the new map.");
             (doors, keys) = RandomizeDoorsAndKeys(map, doorOptions, seed);
             map = doors.Map;
         }
-        else
+        else if (itemOptions.RandomizeKeys)
         {
             keys = new KeyRandomizer().Randomize(map, CreateRng(seed, "key"));
+        }
+        else
+        {
+            keys = KeyRandomizer.Vanilla(map);
         }
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
         var enemies = new EnemyRandomizer().Randomize(enemyTable ?? EnemyTable.LoadEmbedded(), map, config, CreateRng(seed, "enemy"));
@@ -150,6 +157,8 @@ public static class Re0Generator
         {
             logger.LogHeader("Doors");
             logger.LogLine($"Start: {GetRoomLabel(vanillaMap, doors.Start.Room)}, entry {doors.Start.Entry}");
+            if (doors.Start.Solo)
+                logger.LogLine($"Mode: Solo (Rebecca alone; Billy joins at {GetRoomLabel(vanillaMap, doors.Start.PartnerJoin!.Value.Room)}, entry {doors.Start.PartnerJoin.Value.Entry})");
             logger.LogLine($"Rooms: {string.Join(", ", doors.Rooms)}");
             foreach (var room in doors.Changes.GroupBy(x => x.Room))
             {
@@ -162,7 +171,7 @@ public static class Re0Generator
 
         logger.LogHeader("Key Items (route order)");
         if (keys.RouteOrder.IsEmpty)
-            logger.LogLine("(none)");
+            logger.LogLine(keys.Placements.IsEmpty ? "(none)" : "(not randomized)");
         foreach (var placement in keys.RouteOrder)
             logger.LogLine(Describe(map, placement));
 

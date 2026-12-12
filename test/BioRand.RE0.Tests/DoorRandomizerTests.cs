@@ -41,7 +41,7 @@ public sealed class DoorRandomizerTests
         var items = new ItemRandomizer().Randomize(RealMap, config, Re0Generator.CreateRng(seed, "item"), keys.Placements);
         var enemies = new EnemyRandomizer().Randomize(EnemyTable.LoadEmbedded(), RealMap, config, Re0Generator.CreateRng(seed, "enemy"));
 
-        foreach (var generation in new[] { Re0Generator.Generate(RealMap, config, seed), Re0Generator.Generate(RealMap, Config("""{"doors/randomize": false, "doors/rooms": 1}"""), seed) })
+        foreach (var generation in new[] { Re0Generator.Generate(RealMap, config, seed), Re0Generator.Generate(RealMap, Config("""{"doors/randomize": false, "doors/rooms-percent": 100}"""), seed) })
         {
             Assert.Null(generation.DoorResult);
             Assert.Empty(generation.Doors);
@@ -196,7 +196,7 @@ public sealed class DoorRandomizerTests
     [Fact]
     public void Generate_Enabled_IsDeterministicAndLogged()
     {
-        var config = Config("""{"doors/randomize": true, "doors/rooms": 0.5}""");
+        var config = Config("""{"doors/randomize": true, "doors/rooms-percent": 50}""");
         var a = Re0Generator.Generate(RealMap, config, 99);
         var b = Re0Generator.Generate(RealMap, config, 99);
         Assert.NotEmpty(a.Doors);
@@ -255,8 +255,8 @@ public sealed class DoorRandomizerTests
     {
         var config = TestMaps.DefaultConfig(RealMap);
         Assert.False(config.GetValueOrDefault(DoorRandomizerOptions.RandomizeKey, true));
-        Assert.Equal(1.0, config.GetValueOrDefault(DoorRandomizerOptions.RoomsKey, -1.0));
-        var options = DoorRandomizerOptions.FromConfiguration(Config("""{"doors/randomize": true, "doors/rooms": 0.25}"""));
+        Assert.Equal(100.0, config.GetValueOrDefault(DoorRandomizerOptions.RoomsKey, -1.0));
+        var options = DoorRandomizerOptions.FromConfiguration(Config("""{"doors/randomize": true, "doors/rooms-percent": 25}"""));
         Assert.True(options.Enabled);
         Assert.Equal(0.25, options.RoomFraction);
     }

@@ -7,3 +7,6 @@
 # Test fixtures: compared byte for byte.
 *.zip binary
 *.deflate binary
+
+# Item box files built from RE1HD (tools/itembox-data/build.cs), embedded byte for byte.
+src/BioRand.RE0/data/itembox/** binary
