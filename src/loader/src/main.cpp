@@ -11,6 +11,7 @@
 #include "loader.h"
 #include "log.h"
 #include "version.h"
+#include "coop/coop.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -224,6 +225,12 @@ static void Init(HMODULE self)
 
     if (s_enabled)
         biorand::InstallFileHooks(s_exe);
+
+    // Co-op (biorand-coop.ini): allow several game processes on one PC.
+    wchar_t coopIni[MAX_PATH * 2];
+    if (s_enabled && biorand::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
+        GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES)
+        biorand::coop::InstallInstanceHooks(s_exe);
 }
 
 // extern "C": MinGW otherwise links its own empty DllMain instead.

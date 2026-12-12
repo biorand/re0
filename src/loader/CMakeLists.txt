@@ -102,6 +102,7 @@ add_library(dinput8 SHARED
     src/itembox.cpp
     src/itemboxscreen.cpp
     ${version_rc}
+    src/coop/instance.cpp
     dinput8.def
 )
 add_dependencies(dinput8 loader_version)
