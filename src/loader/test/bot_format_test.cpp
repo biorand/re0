@@ -169,6 +169,11 @@ void TestDebugActionValidation()
     CHECK(!ValidateDebugAction(act, true));
 
     act = {};
+    act.kind = static_cast<uint32_t>(DebugActionKind::OpenItemBox);
+    CHECK(act.kind == 15);
+    CHECK(ValidateDebugAction(act, false));
+
+    act = {};
     act.kind = 9999;
     CHECK(!ValidateDebugAction(act, true));
 }

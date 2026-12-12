@@ -98,24 +98,54 @@ public sealed class ItemBoxListTests
         }
     }
 
-    [Theory]
-    [InlineData(0)]   // not an ARC (InvalidDataException)
-    [InlineData(1)]   // an ARC of another version (NotSupportedException)
-    [InlineData(2)]   // an ARC without the list's files
-    public void BuildFiles_WithABrokenMapArc_IsAUserError(int kind)
+    [Fact]
+    public void BuildFiles_WithoutTheSubScreenArcs_IsAUserErrorNamingThem()
     {
         var dir = Directory.CreateTempSubdirectory("biorand-re0-re1hd-");
         try
         {
-            var path = ModBuilder.GetNativePath(dir.FullName, Path.Combine("arc", ItemBoxList.Re1hdArc));
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            foreach (var missing in ItemBoxList.Re1hdArcs.Skip(1))
+            {
+                foreach (var arc in ItemBoxList.Re1hdArcs)
+                {
+                    var path = ModBuilder.GetNativePath(dir.FullName, Path.Combine("arc", arc));
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    if (arc == missing)
+                        File.Delete(path);
+                    else
+                        File.WriteAllBytes(path, new ArcFile.Builder().ToArcFile().Data.ToArray());
+                }
+                var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
+                Assert.Contains(missing.Replace('\\', '/') + ", which is missing", ex.Message);
+            }
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]   // not an ARC (InvalidDataException)
+    [InlineData(1)]   // an ARC of another version (NotSupportedException)
+    [InlineData(2)]   // an ARC without the list's files
+    public void BuildFiles_WithBrokenArcs_IsAUserError(int kind)
+    {
+        var dir = Directory.CreateTempSubdirectory("biorand-re0-re1hd-");
+        try
+        {
             var data = kind switch
             {
                 0 => new byte[64],
                 1 => [(byte)'A', (byte)'R', (byte)'C', 0, 8, 0, 0, 0, .. new byte[56]],
                 _ => new ArcFile.Builder().ToArcFile().Data.ToArray(),
             };
-            File.WriteAllBytes(path, data);
+            foreach (var arc in ItemBoxList.Re1hdArcs)
+            {
+                var path = ModBuilder.GetNativePath(dir.FullName, Path.Combine("arc", arc));
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, data);
+            }
             var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
             Assert.Contains("not as expected", ex.Message);
         }
@@ -157,9 +187,10 @@ public sealed class ItemBoxListTests
     [Re1hdFact]
     public void BuildFiles_FromRe1hd_TheGuiAndItsTextures()
     {
-        var path = ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxList.Re1hdArc));
-        var arc = new ArcFile(File.ReadAllBytes(path));
-        var files = ItemBoxList.BuildFiles(arc);
+        var arcs = ItemBoxList.Re1hdArcs
+            .Select(x => new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", x)))))
+            .ToArray();
+        var files = ItemBoxList.BuildFiles(arcs[0], arcs[1], arcs[2]);
 
         Assert.Equal(
             [ItemBoxList.GuiPath + ".gui", .. ItemBoxList.TexturePaths.Select(x => x + ".tex")],
@@ -168,8 +199,13 @@ public sealed class ItemBoxListTests
         Assert.Equal(ItemBoxList.Re0GuiVersion, ReadUInt(gui, 4));
         Assert.Equal(1u, ReadUInt(gui, 0x74));
         Assert.Equal(ItemBoxList.GuiHash, ReadUInt(gui, ItemBoxList.HashOffset));
-        foreach (var (texture, data) in ItemBoxList.TexturePaths.Zip(files.Skip(1).Select(x => x.Data)))
-            Assert.Equal(arc.GetFileData(arc.IndexOf(texture, ItemBoxList.TextureType)).ToArray(), data);
+        // Texture 1 is the sheet: 1024x512 plain DXT5, at the map texture's path.
+        var sheet = files[1].Data;
+        Assert.Equal((uint)ItemBoxSheet.Width << 6 | (uint)ItemBoxSheet.Height << 19 | 1, ReadUInt(sheet, 8));
+        Assert.Equal(0x18, sheet[13]);
+        Assert.Equal(0x14 + ItemBoxSheet.Width * ItemBoxSheet.Height, sheet.Length);
+        var dummy = arcs[0].GetFileData(arcs[0].IndexOf(ItemBoxList.TexturePaths[1], ItemBoxList.TextureType)).ToArray();
+        Assert.Equal(dummy, files[2].Data);
     }
 
     private static uint ReadUInt(byte[] data, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(offset));

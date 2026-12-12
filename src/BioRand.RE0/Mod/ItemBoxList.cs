@@ -17,7 +17,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// the loader turns the list on when the mod has <see cref="GuiPath"/>. The GUI file needs two changes:
 /// RE0 checks the version (RE1HD's is 0x21F13, RE0's 0x22013), and RE1HD's file has no font table
 /// (bhd.exe gives its messages their fonts), so RE0's font is added as font 0, the font the file's
-/// messages use.
+/// messages use. The loader lays the file's objects out as RE1HD's item box screen (biorand/re0#160),
+/// drawn with <see cref="ItemBoxSheet"/>'s texture in place of the map texture.
 /// </remarks>
 public static class ItemBoxList
 {
@@ -26,7 +27,10 @@ public static class ItemBoxList
 
     public const string GuiPath = @"id\e_rom\common\gui\sub\other_box";
 
-    /// <summary>The list's textures: the panel (in a map texture) and a placeholder for the icons.</summary>
+    /// <summary>
+    /// The list's textures: the map texture (texture 1, replaced by <see cref="ItemBoxSheet"/>'s) and a
+    /// placeholder for the icons.
+    /// </summary>
     public static readonly string[] TexturePaths =
     [
         @"id\e_rom\common\tex\jpn\sub\map\map_00_ID_HQ",
@@ -55,36 +59,59 @@ public static class ItemBoxList
     private const int StringSection = 24;
     private const int HeaderSize = SectionOffsets + 32 * 4;
 
+    /// <summary>RE1HD's archives the list's files come from, relative to <c>nativePC\arc</c>.</summary>
+    public static readonly string[] Re1hdArcs = [Re1hdArc, ItemBoxSheet.StatusArc, ItemBoxSheet.ItemArc];
+
     /// <summary>
-    /// The list's files from RE1HD's <see cref="Re1hdArc"/>, as (path relative to <c>nativePC</c>, data):
-    /// the converted GUI file (<see cref="ConvertGui"/>) and its textures.
+    /// The list's files from RE1HD's <see cref="Re1hdArc"/>, <see cref="ItemBoxSheet.StatusArc"/> and
+    /// <see cref="ItemBoxSheet.ItemArc"/>, as (path relative to <c>nativePC</c>, data): the converted GUI
+    /// file (<see cref="ConvertGui"/>, with <see cref="ItemBoxSheet.SetGuiTextureSize"/>), the sheet
+    /// texture in place of the map texture, and the icons' placeholder.
     /// </summary>
-    public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(ArcFile re1hdArc)
+    public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(ArcFile mapArc, ArcFile statusArc, ArcFile itemArc)
     {
-        var files = new List<(string, byte[])>
-        {
-            (GuiPath + ".gui", ConvertGui(GetData(re1hdArc, GuiPath, GuiType))),
-        };
-        foreach (var texture in TexturePaths)
-            files.Add((texture + ".tex", GetData(re1hdArc, texture, TextureType)));
-        return files;
+        var gui = ConvertGui(GetData(mapArc, GuiPath, GuiType));
+        ItemBoxSheet.SetGuiTextureSize(gui);
+        var map = GetData(mapArc, TexturePaths[0], TextureType);
+        return
+        [
+            (GuiPath + ".gui", gui),
+            (TexturePaths[0] + ".tex", ItemBoxSheet.Build(statusArc, itemArc, map)),
+            (TexturePaths[1] + ".tex", GetData(mapArc, TexturePaths[1], TextureType)),
+        ];
     }
 
     public static IReadOnlyList<(string Path, byte[] Data)> BuildFiles(string re1hdGamePath)
     {
-        var path = ModBuilder.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdArc));
-        if (!File.Exists(path))
-            throw new RandomizerUserException($"The item box list needs Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')}, which is missing.");
+        var arcs = new ArcFile[Re1hdArcs.Length];
+        for (var i = 0; i < arcs.Length; i++)
+        {
+            var name = Re1hdArcs[i].Replace('\\', '/');
+            var path = ModBuilder.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdArcs[i]));
+            if (!File.Exists(path))
+                throw new RandomizerUserException($"The item box list needs Resident Evil HD Remaster's nativePC/arc/{name}, which is missing.");
+            try
+            {
+                arcs[i] = new ArcFile(File.ReadAllBytes(path));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+            {
+                throw NotAsExpected(name, ex);
+            }
+        }
         try
         {
-            return BuildFiles(new ArcFile(File.ReadAllBytes(path)));
+            return BuildFiles(arcs[0], arcs[1], arcs[2]);
         }
-        // ConvertGui checks its offsets and throws InvalidDataException; anything else from it is a bug.
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
+        // The conversions check their offsets and throw InvalidDataException; anything else from them is a bug.
+        catch (InvalidDataException ex)
         {
-            throw new RandomizerUserException($"Resident Evil HD Remaster's nativePC/arc/{Re1hdArc.Replace('\\', '/')} is not as expected ({ex.Message}). Check its install folder.");
+            throw NotAsExpected("id/e_rom/subscr", ex);
         }
     }
+
+    private static RandomizerUserException NotAsExpected(string name, Exception ex) =>
+        new($"Resident Evil HD Remaster's nativePC/arc/{name} is not as expected ({ex.Message}). Check its install folder.");
 
     /// <summary>
     /// RE1HD's GUI file as RE0 loads it: RE0's version, and a font table with <see cref="FontPath"/> as

@@ -80,11 +80,20 @@ namespace
     constexpr uintptr_t kRelease = 0x71C1E0;           // __thiscall(resource)
 
     constexpr uintptr_t kGuiDti = 0xE2E8DC;            // rGUI
+    constexpr uintptr_t kSetObjectX = 0x8942E0;        // void __thiscall(cGUIObj*, float): "PosX", +0x80
+    constexpr uintptr_t kSetObjectY = 0x894310;        // void __thiscall(cGUIObj*, float): "PosY", +0x84
+    constexpr uintptr_t kSetObjectPriority = 0x894370; // void __thiscall(cGUIObj*, int): "Priority", u16 +0x60
+    constexpr uintptr_t kSetObjectVisible = 0x895190;  // void __thiscall(cGUIObj*, bool): "Visible"
+    constexpr uintptr_t kSetMessageSize = 0x8949B0;    // void __thiscall(cGUIObjMessage*, const float[2]): "Size", +0xD0
+    // cGUIObjTexture virtuals (its properties: 0x88FFC0, 0x88DB30, 0x88EBC0, 0x88FDC0).
+    constexpr int kSlotVertexColor = 22;               // void (const uint32_t*): "VertexColor", the four corners +0xB0-0xBC
+    constexpr int kSlotTextureSize = 25;               // void (const float[2]): "Size", +0xC0
     constexpr uintptr_t kSetInstanceX = 0x880610;      // void __thiscall(cGUIInst*, float): "PosX", +0xA0
     constexpr uintptr_t kSetInstanceY = 0x880640;      // void __thiscall(cGUIInst*, float): "PosY", +0xA4
     constexpr uintptr_t kSetInstanceVisible = 0x5F0030; // void __thiscall(unit, cGUIInst*, bool) (instances only)
-    constexpr size_t kInstanceX = 0xA0;
-    constexpr size_t kInstanceY = 0xA4;
+    constexpr uintptr_t kSetInstanceColor = 0x880240;  // void __thiscall(cGUIInst*, const float[4]): "ColorScale", +0x90
+    constexpr uintptr_t kSetInstanceSclX = 0x880A20;   // void __thiscall(cGUIInst*, float): "SclX"
+    constexpr uintptr_t kSetInstanceSclY = 0x880A50;   // void __thiscall(cGUIInst*, float): "SclY"
 
     constexpr size_t kUnitFlags = 0x0C;
     constexpr uint32_t kUnitShown = 0xC00;             // moves and draws
@@ -99,43 +108,82 @@ namespace
     // other_box (RE1HD). Its header hash, given when binding it.
     constexpr const char* kGuiPath = "id\\e_rom\\common\\gui\\sub\\other_box";
     constexpr uint32_t kGuiHash = 0x5407BA04;
-    using biorand::itemboxscreen::kRows;
+    using biorand::itemboxscreen::kCursorLine;
+    using biorand::itemboxscreen::kVisibleLines;
     // The unit's instances (kGetInstance takes the index in the file's instance table): i_black,
     // i_panel01, i_cursor_l, i_panel02, i_panel03, i_cursor_r, i_panel04, Null. Each i_panel is an
     // instance of the a_panel animation, whose objects (kGetChild takes the index in the animation)
     // are a_panel, bg, txt_page, txt_item_name01-08, then icon_itemNN and txt_item_numNN in turn.
-    constexpr int kPanelInstance = 1;
+    // An instance draws over the ones after it in the table; within one, Priority orders the objects.
+    constexpr int kListInstance = 1;  // i_panel01: the lines and the cursor band
+    constexpr int kFrameInstance = 3; // i_panel02, under it: the backdrop, the sheet, the title and the arrows
+    constexpr int kHiddenInstances[] = {2, 4, 5, 6}; // i_cursor_l, i_panel03, i_cursor_r, i_panel04
+    constexpr int kBgObject = 1;        // the parent of the texts and icons
+    constexpr int kBgShadowObject = 27;
     constexpr int kPageObject = 2;
-    constexpr int kNameObject[kRows] = {3, 4, 5, 6, 7, 8, 9, 10};
-    constexpr int kIconObject[kRows] = {11, 13, 15, 17, 19, 21, 23, 25};
-    constexpr int kCountObject[kRows] = {12, 14, 16, 18, 20, 22, 24, 26};
-    // Texture ids the icons are drawn with: icon01..icon08.
-    constexpr int kIconTexture[kRows] = {7, 6, 5, 4, 3, 12, 11, 10};
+    constexpr int kNameObjects[8] = {3, 4, 5, 6, 7, 8, 9, 10};
+    constexpr int kIconObjects[8] = {11, 13, 15, 17, 19, 21, 23, 25};
+    constexpr int kCountObjects[8] = {12, 14, 16, 18, 20, 22, 24, 26};
+    // i_panel01: the first five icons draw the lines' items, the next two the band's rules.
+    constexpr int kRuleTopIcon = 5;
+    constexpr int kRuleBottomIcon = 6;
+    // i_panel02: its icons draw the backdrop, the sheet, the title and the arrows; everything else is hidden.
+    constexpr int kBackdropIcon = 0;
+    constexpr int kSheetIcon = 1;
+    constexpr int kTitleIcon = 2;
+    constexpr int kArrowUpIcon = 3;
+    constexpr int kArrowDownIcon = 4;
+    constexpr int kBackdropStripIcon = 5; // the backdrop beside the sheet, over the command list, to the bag
+    // Texture ids the list's icons are drawn with: icon01..icon05 (SetIcon swaps the item's icon in).
+    constexpr int kIconTexture[kVisibleLines] = {7, 6, 5, 4, 3};
+    // Texture 1 (map_00_ID_HQ in the file) is the generator's 1024x512 sheet texture, built from
+    // RE1HD's sub screen atlas (sub_status_00_ID_HQ) and sub_item_00_ID_HQ: ItemBoxSheet.Build.
+    constexpr int kSheetTexture = 1;
+    // mTextureRect: left, top, right, bottom, in the texture's pixels.
+    constexpr float kSheetRect[4] = {0.0f, 0.0f, 718.0f, 509.0f};
+    // Black texels draw transparent: the backdrop is white texels (sub_item's), tinted black.
+    constexpr float kWhiteRect[4] = {772.0f, 4.0f, 788.0f, 20.0f};
+    constexpr float kRuleRect[4] = {768.0f, 101.0f, 896.0f, 107.0f};
+    constexpr float kTitleRect[4] = {769.0f, 131.0f, 921.0f, 154.0f};
+    constexpr float kArrowUpRect[4] = {864.0f, 4.0f, 896.0f, 30.0f};
+    constexpr float kArrowDownRect[4] = {864.0f, 34.0f, 896.0f, 62.0f};
     constexpr int kSequenceStart = 1;
 
-    // RE0's item icons are 100x80 (200x80 for a two-slot item); the file's icon objects use 128x104
-    // pixels of RE1HD's icon textures. A zero rect draws nothing: the icon of an empty row.
+    // The layout, in the GUI's 1280x720 units (origin top left; 1.25 pixels a unit in a 1600x900
+    // window), as RE1HD's. RE1HD draws the sheet 535x397 (its ITEMBOX_TOP, CENTER and BOTTOM areas are
+    // x 186-721, y 64-460, the band 229-295): rows 66 units high. Here the sheet is 500x441, rows 73
+    // high, so that it fits between the tabs and the message bar and ends clear of the bag. It goes over
+    // the inventory's left side (the status window, the box window, the partner's panel and the command
+    // list), on a black backdrop as RE1HD's frame, with RE1HD's title above it.
+    constexpr float kBackdrop[4] = {250.0f, 92.0f, 514.0f, 524.0f};
+    constexpr float kBackdropStrip[4] = {760.0f, 192.0f, 55.0f, 424.0f};
+    constexpr float kSheetX = 256.0f, kSheetY = 136.0f, kSheetW = 500.0f, kSheetH = 441.0f;
+    constexpr float kLineTop = kSheetY + 46.0f * kSheetH / 509.0f; // the first ruled line
+    constexpr float kLineHeight = 84.0f * kSheetH / 509.0f;
+    constexpr float kColumnX = kSheetX + 142.0f * kSheetW / 718.0f; // the icon column's right edge
+    constexpr float kTitle[4] = {kSheetX + (kSheetW - 155.0f) / 2.0f, 102.0f, 155.0f, 26.0f};
+    constexpr float kRuleX = kSheetX + 12.0f, kRuleW = kSheetW - 44.0f, kRuleH = 5.0f;
+    constexpr float kArrowX = kSheetX + kSheetW - 50.0f;
+
+    // RE0's item icons are 100x80 (200x80 for a two-slot item): drawn 71x57 (92x37) in the column.
     constexpr float kIconRect[4] = {0.0f, 0.0f, 100.0f, 80.0f};
     constexpr float kTwoSlotIconRect[4] = {0.0f, 0.0f, 200.0f, 80.0f};
     constexpr float kNoIconRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    constexpr float kIconSize[2] = {71.0f, 57.0f};
+    constexpr float kTwoSlotIconSize[2] = {92.0f, 37.0f};
+    // The file's font size draws names two thirds as high as RE1HD's. Setting a message's FontSize
+    // (0x893C10) breaks the GUI's drawing, so the list's instance is scaled instead, and its objects'
+    // places and sizes divided by the scale.
+    constexpr float kListScale = 1.45f;
 
-    // Name colours (0xAABBGGRR): the item under the cursor, items in the inventory's box window, the
-    // others.
-    constexpr uint32_t kColorCursor = 0xFF5AD2FF;
-    constexpr uint32_t kColorInView = 0xFFFFFFFF;
-    constexpr uint32_t kColorOther = 0xFF9A9A9A;
+    // Colours (0xAABBGGRR): the names as RE1HD's, its red cursor rules (176, 99, 77 on its screen).
+    constexpr uint32_t kColorName = 0xFFD8E8E8;
+    constexpr uint32_t kColorRule = 0xFF4D63B0;
+    // RE1HD draws the sheet browner than the texture: (0.95, 0.81, 0.78), measured on its screen.
+    constexpr uint32_t kColorSheet = 0xFFC8D0F2;
 
-    // The list's instances and how far they move left. The file centres the panel on the 1280x720
-    // screen (PosX 640); the inventory's box window is on the left, so the panel goes over it and leaves
-    // the player's bag on the right in view. The sequences animate the panel's position, so it is set
-    // again every frame.
-    constexpr int kMovedInstances[] = {1, 2, 3, 4, 5, 6}; // i_panel01, i_cursor_l, i_panel02-03, i_cursor_r, i_panel04
-    constexpr float kShiftX = -182.0f;
-    constexpr float kShiftY = -16.0f; // clear of the inventory's message bar
-    float s_baseX[std::size(kMovedInstances)];
-    float s_baseY[std::size(kMovedInstances)];
-    constexpr int kArrowLeft = 2;  // i_cursor_l: shown when there is a page before
-    constexpr int kArrowRight = 5; // i_cursor_r: shown when there is a page after
+    // Draw order within an instance (Priority, lower first).
+    constexpr int kPriorityBackdrop = 1, kPrioritySheet = 2, kPriorityTitle = 3, kPriorityText = 8, kPriorityTop = 9;
 
     struct Request
     {
@@ -182,8 +230,10 @@ namespace
     const volatile int* s_cursor;
     const volatile int* s_menuState;
     std::vector<Row> s_rows;
-    int s_page = -1;
-    int s_highlight = -1;
+    int s_lines[kVisibleLines] = {-2, -2, -2, -2, -2};
+    bool s_band;
+    bool s_more[2];                  // arrows: more items above / below
+    bool s_twoSlot[kVisibleLines];   // a line's item is two-slot (its icon is wider)
 
     template <typename T>
     T& At(void* base, size_t offset)
@@ -234,27 +284,81 @@ namespace
         return true;
     }
 
-    // The instances' positions as the file has them (once bound, before the first move).
-    void ReadPositions()
+    void SetObjectPos(void* obj, float x, float y)
     {
-        for (size_t i = 0; i < std::size(kMovedInstances); i++)
-        {
-            void* inst = GetInstance(kMovedInstances[i]);
-            s_baseX[i] = inst != nullptr ? At<float>(inst, kInstanceX) : 0.0f;
-            s_baseY[i] = inst != nullptr ? At<float>(inst, kInstanceY) : 0.0f;
-        }
+        if (obj == nullptr)
+            return;
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetObjectX)(obj, x);
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetObjectY)(obj, y);
     }
 
-    void MoveInstances()
+    void SetObjectVisible(void* obj, bool visible)
     {
-        for (size_t i = 0; i < std::size(kMovedInstances); i++)
-        {
-            void* inst = GetInstance(kMovedInstances[i]);
-            if (inst == nullptr)
-                continue;
-            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetInstanceX)(inst, s_baseX[i] + kShiftX);
-            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetInstanceY)(inst, s_baseY[i] + kShiftY);
-        }
+        if (obj != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, bool)>(kSetObjectVisible)(obj, visible);
+    }
+
+    void SetObjectPriority(void* obj, int priority)
+    {
+        if (obj != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetObjectPriority)(obj, priority);
+    }
+
+    void SetTextureSize(void* obj, float w, float h)
+    {
+        const float size[2] = {w, h};
+        if (obj == nullptr)
+            return;
+        auto vtable = *reinterpret_cast<void***>(obj);
+        reinterpret_cast<void(__thiscall*)(void*, const float*)>(vtable[kSlotTextureSize])(obj, size);
+    }
+
+    void SetMessageSize(void* obj, float w, float h)
+    {
+        const float size[2] = {w, h};
+        if (obj != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetMessageSize)(obj, size);
+    }
+
+    void SetVertexColor(void* obj, uint32_t color)
+    {
+        if (obj == nullptr)
+            return;
+        auto vtable = *reinterpret_cast<void***>(obj);
+        reinterpret_cast<void(__thiscall*)(void*, const uint32_t*)>(vtable[kSlotVertexColor])(obj, &color);
+    }
+
+    void SetTextureIndex(void* obj, int id)
+    {
+        if (obj != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetTextureIndex)(obj, id);
+    }
+
+    // The page-turn panels (i_panel02-04) are dimmed in the file: the instances draw at full colour.
+    void SetInstanceColor(int index)
+    {
+        static const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        void* inst = GetInstance(index);
+        if (inst != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetInstanceColor)(inst, white);
+    }
+
+    void SetInstanceScale(int index, float scale)
+    {
+        void* inst = GetInstance(index);
+        if (inst == nullptr)
+            return;
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetInstanceSclX)(inst, scale);
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetInstanceSclY)(inst, scale);
+    }
+
+    void SetInstancePos(int index, float x, float y)
+    {
+        void* inst = GetInstance(index);
+        if (inst == nullptr)
+            return;
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetInstanceX)(inst, x);
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetInstanceY)(inst, y);
     }
 
     void SetIconRect(void* icon, const float* rect)
@@ -276,50 +380,160 @@ namespace
             reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstanceVisible)(s_unit, inst, visible);
     }
 
-    bool InView(const Row& r)
+    // A texture object drawing `rect` of the sheet texture at `pos` (x, y, w, h).
+    void Sprite(void* obj, const float* rect, const float* pos, int priority, float scale = 1.0f)
     {
-        return r.slot >= s_viewTop && r.slot < s_viewTop + kViewSlots;
+        SetObjectVisible(obj, true);
+        SetTextureIndex(obj, kSheetTexture);
+        SetIconRect(obj, rect);
+        SetObjectPos(obj, pos[0] / scale, pos[1] / scale);
+        SetTextureSize(obj, pos[2] / scale, pos[3] / scale);
+        SetObjectPriority(obj, priority);
     }
 
-    void WriteRows()
+    float LineY(int line)
     {
-        void* panel = GetInstance(kPanelInstance);
-        char text[32];
-        int pages = std::max((static_cast<int>(s_rows.size()) + kRows - 1) / kRows, s_page + 1);
-        std::snprintf(text, sizeof(text), "PAGE %d / %d", s_page + 1, pages);
-        SetText(GetChild(panel, kPageObject), text);
-        SetInstanceVisible(kArrowLeft, s_page > 0);
-        SetInstanceVisible(kArrowRight, s_page + 1 < pages);
-        for (int i = 0; i < kRows; i++)
+        return kLineTop + kLineHeight * static_cast<float>(line);
+    }
+
+    // Everything but the lines' contents, every frame: the sequences animate the objects.
+    void Layout()
+    {
+        for (int index : kHiddenInstances)
+            SetInstanceVisible(index, false);
+        SetInstanceVisible(kListInstance, true);
+        SetInstanceVisible(kFrameInstance, true);
+        SetInstancePos(kListInstance, 0.0f, 0.0f);
+        SetInstancePos(kFrameInstance, 0.0f, 0.0f);
+        SetInstanceColor(kListInstance);
+        SetInstanceColor(kFrameInstance);
+        SetInstanceScale(kListInstance, kListScale);
+        SetInstanceScale(kFrameInstance, 1.0f);
+        constexpr float k = kListScale;
+
+        void* list = GetInstance(kListInstance);
+        void* frame = GetInstance(kFrameInstance);
+        for (void* inst : {list, frame})
         {
-            int index = s_page * kRows + i;
-            void* name = GetChild(panel, kNameObject[i]);
-            void* icon = GetChild(panel, kIconObject[i]);
-            void* count = GetChild(panel, kCountObject[i]);
-            if (index >= static_cast<int>(s_rows.size()))
+            // bg is the parent of the texts and icons: it stays, transparent, at the instance's origin.
+            void* bg = GetChild(inst, kBgObject);
+            SetObjectPos(bg, 0.0f, 0.0f);
+            SetVertexColor(bg, 0x00000000);
+            SetObjectVisible(GetChild(inst, kBgShadowObject), false);
+            SetObjectVisible(GetChild(inst, kPageObject), false);
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            void* name = GetChild(list, kNameObjects[i]);
+            void* icon = GetChild(list, kIconObjects[i]);
+            void* count = GetChild(list, kCountObjects[i]);
+            if (i < kVisibleLines)
             {
-                // The cursor on an empty slot (after the last item): a deposit goes here.
-                bool empty = index == s_highlight;
-                SetText(name, empty ? "- - -" : "");
-                if (empty)
-                    SetColor(name, kColorCursor);
-                SetText(count, "");
+                float top = LineY(i);
+                SetObjectVisible(name, true);
+                SetObjectPos(name, (kColumnX + 18.0f) / k, top / k);
+                SetMessageSize(name, (kSheetX + kSheetW - kColumnX - 50.0f) / k, kLineHeight / k);
+                SetObjectPriority(name, kPriorityText);
+                // A count is the icon's child, placed from the icon's top left; its text is centred in
+                // its box: the box is put so that the text sits at the icon's bottom left.
+                SetObjectVisible(count, true);
+                SetObjectPos(count, -24.0f / k, (kIconSize[1] - 30.0f) / k);
+                SetMessageSize(count, 90.0f / k, 30.0f / k);
+                SetObjectPriority(count, kPriorityTop);
+                SetObjectVisible(icon, true);
+                SetObjectPriority(icon, kPriorityText);
+                continue;
+            }
+            SetObjectVisible(name, false);
+            SetObjectVisible(count, false);
+        }
+        float bandTop = LineY(kCursorLine), bandBottom = LineY(kCursorLine + 1);
+        const float ruleTop[4] = {kRuleX, bandTop - kRuleH / 2.0f, kRuleW, kRuleH};
+        const float ruleBottom[4] = {kRuleX, bandBottom - kRuleH / 2.0f, kRuleW, kRuleH};
+        for (auto [index, pos] : {std::pair{kRuleTopIcon, ruleTop}, std::pair{kRuleBottomIcon, ruleBottom}})
+        {
+            void* rule = GetChild(list, kIconObjects[index]);
+            Sprite(rule, kRuleRect, pos, kPriorityTop, k);
+            SetVertexColor(rule, kColorRule);
+            SetObjectVisible(rule, s_band);
+        }
+
+        SetObjectVisible(GetChild(list, kIconObjects[7]), false);
+
+        for (int i = 0; i < 8; i++)
+        {
+            SetObjectVisible(GetChild(frame, kNameObjects[i]), false);
+            SetObjectVisible(GetChild(frame, kCountObjects[i]), false);
+            if (i > kBackdropStripIcon)
+                SetObjectVisible(GetChild(frame, kIconObjects[i]), false);
+        }
+        void* backdrop = GetChild(frame, kIconObjects[kBackdropIcon]);
+        Sprite(backdrop, kWhiteRect, kBackdrop, kPriorityBackdrop);
+        SetVertexColor(backdrop, 0xFF000000);
+        void* strip = GetChild(frame, kIconObjects[kBackdropStripIcon]);
+        Sprite(strip, kWhiteRect, kBackdropStrip, kPriorityBackdrop);
+        SetVertexColor(strip, 0xFF000000);
+        const float sheet[4] = {kSheetX, kSheetY, kSheetW, kSheetH};
+        void* sheetObj = GetChild(frame, kIconObjects[kSheetIcon]);
+        Sprite(sheetObj, kSheetRect, sheet, kPrioritySheet);
+        SetVertexColor(sheetObj, kColorSheet);
+        Sprite(GetChild(frame, kIconObjects[kTitleIcon]), kTitleRect, kTitle, kPriorityTitle);
+        const float up[4] = {kArrowX, kSheetY + 10.0f, 28.0f, 23.0f};
+        const float down[4] = {kArrowX, kSheetY + kSheetH - 36.0f, 28.0f, 25.0f};
+        void* arrowUp = GetChild(frame, kIconObjects[kArrowUpIcon]);
+        void* arrowDown = GetChild(frame, kIconObjects[kArrowDownIcon]);
+        Sprite(arrowUp, kArrowUpRect, up, kPriorityTop);
+        Sprite(arrowDown, kArrowDownRect, down, kPriorityTop);
+        SetObjectVisible(arrowUp, s_more[0]);
+        SetObjectVisible(arrowDown, s_more[1]);
+
+        // The lines' icons: their size and place depend on the item.
+        for (int i = 0; i < kVisibleLines; i++)
+        {
+            void* icon = GetChild(list, kIconObjects[i]);
+            const float* size = s_twoSlot[i] ? kTwoSlotIconSize : kIconSize;
+            SetObjectPos(icon, (kSheetX + (kColumnX - kSheetX - size[0]) / 2.0f) / k, (LineY(i) + (kLineHeight - size[1]) / 2.0f) / k);
+            SetTextureSize(icon, size[0] / k, size[1] / k);
+        }
+    }
+
+    void WriteLines()
+    {
+        void* list = GetInstance(kListInstance);
+        int count = static_cast<int>(s_rows.size());
+        int first = count, last = -1;
+        for (int i = 0; i < kVisibleLines; i++)
+        {
+            int index = s_lines[i];
+            void* name = GetChild(list, kNameObjects[i]);
+            void* icon = GetChild(list, kIconObjects[i]);
+            void* countText = GetChild(list, kCountObjects[i]);
+            s_twoSlot[i] = false;
+            if (index < 0)
+            {
+                SetText(name, "");
+                SetText(countText, "");
                 SetIconRect(icon, kNoIconRect);
                 continue;
             }
+            first = std::min(first, index);
+            last = std::max(last, index);
             const Row& r = s_rows[static_cast<size_t>(index)];
             SetItemName(name, r.id);
-            SetColor(name, index == s_highlight ? kColorCursor : InView(r) ? kColorInView : kColorOther);
-            if (icon != nullptr)
-                reinterpret_cast<void(__thiscall*)(void*, int)>(kSetTextureIndex)(icon, kIconTexture[i]);
+            SetColor(name, kColorName);
+            SetTextureIndex(icon, kIconTexture[i]);
             bool hasIcon = SetIcon(i, r.id);
-            SetIconRect(icon, !hasIcon ? kNoIconRect : biorand::itembox::IsTwoSlot(r.id) ? kTwoSlotIconRect : kIconRect);
+            s_twoSlot[i] = biorand::itembox::IsTwoSlot(r.id);
+            SetIconRect(icon, !hasIcon ? kNoIconRect : s_twoSlot[i] ? kTwoSlotIconRect : kIconRect);
             // The count as the bag shows it: in the item's count colour, none where that is 0.
             uint32_t color = reinterpret_cast<uint32_t(__stdcall*)(int)>(kCountColor)(r.id);
-            SetText(count, color != 0 ? biorand::itemboxscreen::CountText(r.id, r.count).c_str() : "");
+            SetText(countText, color != 0 ? biorand::itemboxscreen::CountText(r.id, r.count).c_str() : "");
             if (color != 0)
-                SetColor(count, biorand::itemboxscreen::RgbaToAbgr(color));
+                SetColor(countText, biorand::itemboxscreen::RgbaToAbgr(color));
         }
+        // The arrows: more items above the first line or below the last one.
+        s_more[0] = last >= 0 ? first > 0 : count > 0 && s_lines[0] < 0 && s_lines[kVisibleLines - 1] < 0;
+        s_more[1] = last >= 0 && last + 1 < count;
     }
 
     // Takes a change the game made in the box window into the rows once it has held for two frames
@@ -393,16 +607,16 @@ namespace
             dirty = true;
         }
         Cursor cursor = ReadCursor();
-        auto view = biorand::itemboxscreen::PageOf(s_rows, s_viewTop, cursor.slot, cursor.inWindow);
-        if (view.highlight != s_highlight || view.page != s_page)
+        auto view = biorand::itemboxscreen::ListOf(s_rows, s_viewTop, cursor.slot, cursor.inWindow);
+        if (!std::equal(view.lines, view.lines + kVisibleLines, s_lines) || view.band != s_band)
         {
-            s_highlight = view.highlight;
-            s_page = view.page;
+            std::copy(view.lines, view.lines + kVisibleLines, s_lines);
+            s_band = view.band;
             dirty = true;
         }
         if (dirty)
-            WriteRows();
-        MoveInstances();
+            WriteLines();
+        Layout();
     }
 
     // --- Vtable slots -------------------------------------------------------------------------------
@@ -463,7 +677,6 @@ namespace
                 reinterpret_cast<void(__thiscall*)(void*, void*, uint32_t, int)>(kSetGui)(s_unit, gui, kGuiHash, 0);
                 // As uGUICommonBG_Black does (0x5A0B43).
                 reinterpret_cast<void(__thiscall*)(void*, bool)>(s_vtable[kSlotOpen])(s_unit, true);
-                ReadPositions();
                 s_bound = true;
                 biorand::Log("itembox screen: %s loaded", kGuiPath);
             },

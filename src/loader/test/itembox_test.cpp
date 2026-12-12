@@ -772,34 +772,51 @@ namespace
         CHECK(list::RemapListKeys(kKeyDown, list::RowsOf(holeLast, 0, nullptr), 2).keys == 0);
     }
 
-    void TestListPage()
+    bool Lines(const list::ListView& v, std::initializer_list<int> expected)
     {
-        // Ten herbs: the box window at slot 6, the cursor on its 4th slot (slot 9, row 9: page 1, from 0).
+        int i = 0;
+        for (int e : expected)
+            if (v.lines[i++] != e)
+                return false;
+        return true;
+    }
+
+    void TestListOf()
+    {
+        // Ten herbs: the box window at slot 6, the cursor on its 4th slot (slot 9, row 9): rows 7 and 8
+        // above it, nothing below.
         auto ten = Herbs(10);
         auto rows = list::RowsOf(ten, 6, nullptr);
-        auto v = list::PageOf(rows, 6, 3, true);
-        CHECK(v.page == 1 && v.highlight == 9);
-        // The focus elsewhere (the player's bag, a command list): same page, no highlight.
-        v = list::PageOf(rows, 6, 3, false);
-        CHECK(v.page == 1 && v.highlight == -1);
-        // No cursor: the window's first slot's page.
-        v = list::PageOf(rows, 6, -1, true);
-        CHECK(v.page == 0 && v.highlight == -1);
+        auto v = list::ListOf(rows, 6, 3, true);
+        CHECK(Lines(v, {7, 8, 9, -1, -1}) && v.band);
+        // The focus elsewhere (the player's bag, a command list): the same lines, no band.
+        v = list::ListOf(rows, 6, 3, false);
+        CHECK(Lines(v, {7, 8, 9, -1, -1}) && !v.band);
+        // No cursor: the window's first slot.
+        v = list::ListOf(rows, 6, -1, true);
+        CHECK(Lines(v, {4, 5, 6, 7, 8}) && !v.band);
+        // The first item: blank lines above it.
+        v = list::ListOf(rows, 0, 0, true);
+        CHECK(Lines(v, {-1, -1, 0, 1, 2}));
 
-        // Exactly 8 items: the empty row (row 8) is on a page of its own.
-        auto eight = Herbs(8);
-        rows = list::RowsOf(eight, 8, nullptr);
-        v = list::PageOf(rows, 8, 0, true);
-        CHECK(v.page == 1 && v.highlight == 8);
-        v = list::PageOf(rows, 6, 1, true);
-        CHECK(v.page == 0 && v.highlight == 7);
+        // The empty slot after the last item: a blank middle line under the last two items.
+        v = list::ListOf(rows, 10, 0, true);
+        CHECK(Lines(v, {8, 9, -1, -1, -1}) && v.band);
+        CHECK(Lines(list::ListOf({}, 0, 0, true), {-1, -1, -1, -1, -1}));
 
-        // A hole: the page is the next item's, with no highlight.
-        auto holes = Herbs(8);
-        holes.insert(holes.end(), {Item{}, Item{}, I(kGreenHerb)});
-        rows = list::RowsOf(holes, 8, nullptr);
-        v = list::PageOf(rows, 8, 0, true);
-        CHECK(v.page == 1 && v.highlight == -1);
+        // A hole before the next item: a blank middle line, the item under it.
+        auto holes = Herbs(4);
+        holes.insert(holes.end(), {Item{}, Item{}, I(kGreenHerb), I(kGreenHerb)});
+        rows = list::RowsOf(holes, 4, nullptr);
+        v = list::ListOf(rows, 4, 0, true);
+        CHECK(Lines(v, {2, 3, -1, 4, 5}));
+
+        // A two-slot item: either of its slots shows it on the middle line.
+        auto twoSlot = Herbs(2);
+        twoSlot.insert(twoSlot.end(), {I(kShotgun), F(), I(kGreenHerb)});
+        rows = list::RowsOf(twoSlot, 2, nullptr);
+        CHECK(Lines(list::ListOf(rows, 2, 0, true), {0, 1, 2, 3, -1}));
+        CHECK(Lines(list::ListOf(rows, 2, 1, true), {0, 1, 2, 3, -1}));
     }
 
     void TestListCounts()
@@ -849,7 +866,7 @@ int main()
     TestListRows();
     TestTurnPage();
     TestListHighlightAndKeys();
-    TestListPage();
+    TestListOf();
     TestListCounts();
 
     if (g_failures != 0)

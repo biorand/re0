@@ -65,6 +65,7 @@ namespace
     constexpr uintptr_t kPlaySound = 0x5EECC0;          // int __cdecl(int id)
     constexpr uintptr_t kPrepareInventory = 0x5D7550;   // bool __thiscall(*(0xDCEBD0))
     constexpr uintptr_t kInventoryManager = 0xDCEBD0;
+    constexpr uintptr_t kRoomControl = 0xDCBEB4;        // sRoomControl*
     constexpr uintptr_t kRequestPhase = 0x610E00;       // void __thiscall(sRoomControl*, phase), ret 4
     constexpr uintptr_t kCountFreeSlots = 0x4DB480;     // int __thiscall(Bag*)
     constexpr uintptr_t kPlayMenuAnimation = 0x5DC170;  // void __thiscall(menu*, int), ret 4
@@ -1286,6 +1287,38 @@ namespace biorand
     bool ItemBoxEnabled()
     {
         return s_installed && s_mode != Mode::None;
+    }
+
+    bool ItemBoxDebugOpen(const char** reason)
+    {
+        *reason = "";
+        if (!ItemBoxEnabled())
+        {
+            *reason = "this seed has no item box";
+            return false;
+        }
+        void* roomControl = *reinterpret_cast<void**>(kRoomControl);
+        void* inventory = *reinterpret_cast<void**>(kInventoryManager);
+        if (roomControl == nullptr || inventory == nullptr)
+        {
+            *reason = "no room or inventory yet";
+            return false;
+        }
+        if (s_open)
+        {
+            *reason = "the item box is already open";
+            return false;
+        }
+        // What the typewriter's Yes does (Hook_TypewriterOpenBox), then its request for the inventory phase.
+        reinterpret_cast<bool(__thiscall*)(void*)>(kPrepareInventory)(inventory);
+        {
+            Lock lock;
+            s_box.Open();
+            s_open = 1;
+            LogBox("opened (debug)");
+        }
+        reinterpret_cast<void(__thiscall*)(void*, int)>(kRequestPhase)(roomControl, kInventoryPhase);
+        return true;
     }
 
     void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items)

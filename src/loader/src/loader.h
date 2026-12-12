@@ -126,6 +126,9 @@ namespace biorand
     bool ItemBoxEnabled();
     // Debug only (biorand-debug.ini box_items=): replaces the box contents. Game thread only.
     void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items);
+    // Debug only (debug menu, bot): opens the item box screen from anywhere, as a typewriter does. Game
+    // thread, room playable. On false, *reason says why (no item box in this seed, already open, ...).
+    bool ItemBoxDebugOpen(const char** reason);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.
