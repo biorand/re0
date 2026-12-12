@@ -435,6 +435,10 @@ void TestFormat()
     badRoom.room = kRoomCount;
     NodeEvent tmpE;
     CHECK(!Decode(Encode(badRoom), tmpE));
+    // A temp slot outside sArrange would make the receiver free a node past the array.
+    NodeEvent badTemp = e;
+    badTemp.tempSlot = static_cast<uint16_t>(kMaxRoomNodes);
+    CHECK(!Decode(Encode(badTemp), tmpE));
 
     CHECK(IsSyncMessage(0x180) && IsSyncMessage(0x1BF) && !IsSyncMessage(0x17F) && !IsSyncMessage(0x1C0));
     CHECK(FlagGroupOf(0x2C7) == FlagGroup::Story && FlagGroupOf(0x2C8) == FlagGroup::Map &&

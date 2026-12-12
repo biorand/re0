@@ -250,6 +250,7 @@ namespace
     std::vector<uint8_t> s_slotBackup;
     int32_t s_slotBackupIndex = -1;
     bool s_slotBorrowed;
+    bool s_guestLoadPending;     // LoadRecord ran; the borrowed slot goes back once the game area returns
     // Statistics.
     uint32_t s_roomDiffLogs;
     uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
@@ -270,6 +271,7 @@ namespace
         s_lastRoom = sync::kNoRoom;
         s_resyncWanted = false;
         s_pendingRecord.clear();
+        s_remoteGameOver = false;
     }
 
     sync::ArrangeView* View()
@@ -379,6 +381,13 @@ namespace
 
     void BorrowSlot(uint8_t* save, int slot)
     {
+        // Borrowed already (a second join record arrived before the first load finished): keep the
+        // first backup, which holds the user's real slot.
+        if (s_slotBorrowed)
+        {
+            biorand::Log("coop: sync: save slot %d is still borrowed; keeping the first backup", slot + 1);
+            return;
+        }
         s_slotBackup.resize(2 * kRecordSize);
         std::memcpy(s_slotBackup.data(), save + kSaveRecords + slot * kRecordSize, kRecordSize);
         std::memcpy(s_slotBackup.data() + kRecordSize, save + kSaveMirror + slot * kRecordSize, kRecordSize);
@@ -459,6 +468,8 @@ namespace
         // As the title's Load Game: its load op applies the slot right after the disk read
         // (0x6127D0); then 0x5ECAFA restores the +0x60 flag and starts mode 1 (0x405460 applies
         // the slot sSaveManager+0x24 again and starts its room).
+        s_guestLoadPending = true;
+        s_loadSawOtherArea = false;
         reinterpret_cast<CaptureFn>(kApplyRecord)(save, slot);
         reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, record[8] != 0);
         reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 1);
@@ -996,7 +1007,10 @@ namespace biorand::coop
             if (combat::Decode(payload, m) && m.reason == combat::GameOverReason::PlayerDied && Opt().sharedDeath)
             {
                 Log("coop: the other player (%s) died: game over here too", m.character == 2 ? "Billy" : "Rebecca");
-                s_remoteGameOver = true;
+                // Only while we are in a game: a game over that arrives on the title screen or while
+                // loading must not end the next game.
+                if (CurrentArea() == Area::Game)
+                    s_remoteGameOver = true;
             }
             return true;
         }
@@ -1019,8 +1033,6 @@ namespace biorand::coop
             {
                 if (s_session != nullptr || s_join != Join::Idle)
                     ResetSession(connected ? "new connection" : "disconnected");
-                if (s_slotBorrowed && CurrentArea() == Area::Game)
-                    RestoreSlot();
                 s_connection = connected ? net::ConnectionCount() : 0;
                 if (!connected)
                     s_inbox.clear();
@@ -1034,7 +1046,10 @@ namespace biorand::coop
                 if (phase != kPhaseDead)
                 {
                     if (area != Area::Game)
+                    {
                         s_gameOverSent = false;
+                        s_remoteGameOver = false;
+                    }
                 }
                 else if (!s_gameOverSent && connected)
                 {
@@ -1048,8 +1063,16 @@ namespace biorand::coop
                     Log("coop: our player died: game over sent to the other player (%s)", ok ? "ok" : "send failed");
                 }
             }
-            if (s_join == Join::Loading && area != Area::Game)
+            // The borrowed slot goes back as soon as the guest's load has left and re-entered the
+            // game area, whatever happened to the connection or the session meanwhile (a reset
+            // must not leave the host's record in the save mirror, which the next save writes).
+            if (s_guestLoadPending && area != Area::Game)
                 s_loadSawOtherArea = true;
+            if (s_slotBorrowed && area == Area::Game && (!s_guestLoadPending || s_loadSawOtherArea))
+            {
+                RestoreSlot();
+                s_guestLoadPending = false;
+            }
             if (s_join == Join::ToTitle && area == Area::Title && !s_pendingRecord.empty())
                 StartGuestLoad("on the title screen");
             if (connected && !IsHost() && Opt().join && (s_join == Join::Idle || s_join == Join::WaitSave))
@@ -1134,6 +1157,7 @@ namespace biorand::coop
             if (!s_loadSawOtherArea)
                 return;
             RestoreSlot();
+            s_guestLoadPending = false;
             StartSession(g, "the host's game is loaded");
             Send(s_out);
             break;

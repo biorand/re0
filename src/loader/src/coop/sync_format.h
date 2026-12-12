@@ -426,7 +426,8 @@ namespace biorand::coop::sync
         m.item = static_cast<int32_t>(r.U32());
         m.amount = static_cast<int32_t>(r.U32());
         const uint8_t* p = r.Skip(kNodeSize);
-        if (p == nullptr || m.room >= kRoomCount || m.slot >= kMaxRoomNodes)
+        if (p == nullptr || m.room >= kRoomCount || m.slot >= kMaxRoomNodes ||
+            (m.tempSlot != kNoSlot && m.tempSlot >= kMaxRoomNodes))
             return false;
         auto k = static_cast<uint8_t>(m.kind);
         if (k < 1 || k > 6)
