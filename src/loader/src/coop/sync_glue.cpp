@@ -10,6 +10,7 @@
 // Game addresses (Jan 28 2025 build), see the Co-op wiki page "M2: shared state".
 
 #include "../coop/coop.h"
+#include "../coop/combat_format.h"
 #include "../coop/sync_session.h"
 #include "../coop/transport.h"
 #include "../guard.h"
@@ -29,6 +30,8 @@ namespace
 {
     namespace sync = biorand::coop::sync;
     namespace net = biorand::coop::net;
+    namespace combat = biorand::coop::combat;
+    using biorand::coop::PlayerCharacter;
 
     constexpr uintptr_t kFlagManager = 0xDCC014;     // sFlag*
     constexpr size_t kFlagBits = 0x20;               // u32[0x47]
@@ -105,11 +108,9 @@ namespace
     constexpr uintptr_t kItemPutManager = 0xDCE0A8; // sItemPut*
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
 
-    // Shared death (M6 groundwork): GameEvent 0x101 {u8 version 1; u8 kind (1 game over); u16 0;
-    // i32 room}, reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
+    // Shared death (M6 groundwork): combat_format.h GameOver 0x1D5 (reason PlayerDied, the
+    // character), reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
     // the other PC then starts its game over the way the player's death does.
-    constexpr uint16_t kMsgGameEvent = 0x101;
-    constexpr uint8_t kGameEventGameOver = 1;
     constexpr uintptr_t kRoomControl = 0xDCBEB4;      // sRoomControl*: +0xCC current phase
     constexpr int kPhaseDead = 14;
     constexpr uintptr_t kGameOverManager = 0xDCE11C;  // ecx of startGameOver (player think 0x5037C9)
@@ -989,15 +990,12 @@ namespace biorand::coop
 
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
     {
-        if (type == kMsgGameEvent)
+        if (type == static_cast<uint16_t>(combat::CombatMessage::GameOver))
         {
-            if (payload.size() >= 8 && payload[0] == 1 && payload[1] == kGameEventGameOver && Opt().sharedDeath)
+            combat::GameOver m;
+            if (combat::Decode(payload, m) && m.reason == combat::GameOverReason::PlayerDied && Opt().sharedDeath)
             {
-                int32_t room;
-                std::memcpy(&room, payload.data() + 4, 4);
-                char code[16];
-                FormatRoomCode(room, code);
-                Log("coop: the other player died (in %s): game over here too", code);
+                Log("coop: the other player (%s) died: game over here too", m.character == 2 ? "Billy" : "Rebecca");
                 s_remoteGameOver = true;
             }
             return true;
@@ -1041,10 +1039,12 @@ namespace biorand::coop
                 else if (!s_gameOverSent && connected)
                 {
                     s_gameOverSent = true;
-                    uint8_t m[8] = {1, kGameEventGameOver, 0, 0};
-                    int32_t room = LocalRoom() == sync::kNoRoom ? -1 : LocalRoom();
-                    std::memcpy(m + 4, &room, 4);
-                    bool ok = net::SendReliable(kMsgGameEvent, m, sizeof(m));
+                    combat::GameOver m;
+                    m.reason = combat::GameOverReason::PlayerDied;
+                    m.character = Opt().character == PlayerCharacter::Billy ? 2 : 1;
+                    m.frame = static_cast<uint32_t>(NowMs64());
+                    auto bytes = combat::Encode(m);
+                    bool ok = net::SendReliable(static_cast<uint16_t>(combat::CombatMessage::GameOver), bytes.data(), bytes.size());
                     Log("coop: our player died: game over sent to the other player (%s)", ok ? "ok" : "send failed");
                 }
             }
