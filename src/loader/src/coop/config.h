@@ -11,8 +11,14 @@
 //                        firewall prompt; 0.0.0.0 for LAN / internet play
 //   name=Ted             player name shown to the other player
 //
-// Other keys in [coop] are kept as they are for the game side (e.g. character=), read with
-// GetString / GetInt. Keys and section names are case-insensitive; ';' and '#' start comments.
+// With role= set, a co-op session needs nothing else: the host plays Rebecca and the guest Billy,
+// zapping is off, the partner is the other player's network puppet, hits on it are dropped and the
+// game keeps running unfocused. Every one of those can still be overridden with its own key (the
+// in-game experiment keys of GameOptions below). Without role= the network is off and only the
+// keys present do anything (a bare [coop] file only allows several instances on one PC).
+//
+// Keys and section names are case-insensitive; ';' and '#' start comments. The last value of a
+// key wins. All keys are listed on the Co-op wiki page.
 
 #include "net_format.h"
 
@@ -25,6 +31,52 @@
 
 namespace biorand::coop
 {
+    enum class PlayerCharacter
+    {
+        Keep,
+        Rebecca,
+        Billy,
+    };
+
+    enum class PartnerMode
+    {
+        Ai,      // the game's partner AI (vanilla)
+        Puppet,  // experiment: AI think off, placed from the local player by puppet_source
+        Network, // the other player's character, from its PlayerState messages
+    };
+
+    enum class PuppetSource
+    {
+        None,
+        Offset,
+        Trail,
+    };
+
+    // The in-game side of biorand-coop.ini (coop.cpp).
+    struct GameOptions
+    {
+        PlayerCharacter character = PlayerCharacter::Keep;  // character=billy|rebecca
+        bool characterOnLoad = true;            // character_on_load=0
+        bool blockZap = false;                  // zap=0
+        PartnerMode partner = PartnerMode::Ai;  // partner=ai|puppet|network
+        PuppetSource source = PuppetSource::Offset; // puppet_source=offset|trail|none
+        float offsetX = 120.0f;                 // puppet_offset=<x>,<z>
+        float offsetZ = 0.0f;
+        int delay = 60;                         // puppet_delay=<frames>
+        int puppetMotion = 0;                   // puppet_motion=off|copy|index (0, 1, 2)
+        bool puppetNoDamage = false;            // puppet_damage=0
+        bool puppetWeapon = true;               // puppet_weapon=0: don't copy the remote weapon
+        bool park = true;                       // park=0: leave the puppet in place when the remote is elsewhere
+        int interpDelayMs = 100;                // interp_delay=<ms>
+        int sendHz = 30;                        // send_hz=<n>
+        int stateLog = 0;                       // state_log=<frames>
+        bool flagWatch = false;                 // flag_watch=1
+        bool inventoryNoPause = false;          // inventory_pause=0
+        bool background = false;                // background=1
+        bool overlay = true;                    // overlay=0: no co-op status line
+        bool netLog = true;                     // net_log=0: no periodic send/receive/RTT line
+    };
+
     struct CoopConfig
     {
         net::Role role = net::Role::Host;
@@ -33,6 +85,9 @@ namespace biorand::coop
         uint16_t localPort = 0;
         std::string bindAddress = "127.0.0.1";
         std::string name = "Player";
+        // role= is set: a network session (the network starts, and the session defaults apply).
+        bool session = false;
+        GameOptions game;
         // Every key=value of [coop], keys lowercased, in file order.
         std::vector<std::pair<std::string, std::string>> values;
 
@@ -146,6 +201,100 @@ namespace biorand::coop
             cfg.bindAddress = *bind;
         if (auto name = cfg.Find("name"); name && !name->empty())
             cfg.name = name->substr(0, 31);
+
+        // Game options: the session defaults first, then every key in file order.
+        GameOptions& g = cfg.game;
+        cfg.session = !cfg.GetString("role", "").empty();
+        if (cfg.session)
+        {
+            g.character = cfg.role == net::Role::Host ? PlayerCharacter::Rebecca : PlayerCharacter::Billy;
+            g.blockZap = true;
+            g.partner = PartnerMode::Network;
+            g.puppetMotion = 1;
+            g.puppetNoDamage = true;
+            g.background = true;
+        }
+        auto flag = [](const std::string& v) { return !(v == "0" || v == "off" || v == "false" || v == "no"); };
+        auto number = [&](const std::string& key, const std::string& v, int def, int lo, int hi) {
+            char* end = nullptr;
+            long n = std::strtol(v.c_str(), &end, 0);
+            if (v.empty() || end == nullptr || *end != '\0' || n < lo || n > hi)
+            {
+                warn(key + "=" + v + " is not a number from " + std::to_string(lo) + " to " + std::to_string(hi) +
+                     "; using " + std::to_string(def));
+                return def;
+            }
+            return static_cast<int>(n);
+        };
+        for (const auto& [key, raw] : cfg.values)
+        {
+            std::string v = CoopConfig::Lower(raw);
+            if (key == "role" || key == "peer" || key == "port" || key == "local_port" || key == "bind" || key == "name")
+                continue;
+            if (key == "character")
+            {
+                if (v == "billy")
+                    g.character = PlayerCharacter::Billy;
+                else if (v == "rebecca")
+                    g.character = PlayerCharacter::Rebecca;
+                else if (v == "keep" || v == "any")
+                    g.character = PlayerCharacter::Keep;
+                else
+                    warn("character=" + raw + " is not billy or rebecca");
+            }
+            else if (key == "character_on_load")
+                g.characterOnLoad = flag(v);
+            else if (key == "zap")
+                g.blockZap = !flag(v);
+            else if (key == "partner")
+            {
+                if (v == "puppet")
+                    g.partner = PartnerMode::Puppet;
+                else if (v == "network" || v == "net")
+                    g.partner = PartnerMode::Network;
+                else if (v == "ai")
+                    g.partner = PartnerMode::Ai;
+                else
+                    warn("partner=" + raw + " is not ai, puppet or network");
+            }
+            else if (key == "puppet_source")
+                g.source = v == "offset" ? PuppetSource::Offset : v == "trail" ? PuppetSource::Trail : PuppetSource::None;
+            else if (key == "puppet_offset")
+            {
+                char* end = nullptr;
+                g.offsetX = static_cast<float>(std::strtod(v.c_str(), &end));
+                if (end != nullptr && *end == ',')
+                    g.offsetZ = static_cast<float>(std::strtod(end + 1, nullptr));
+            }
+            else if (key == "puppet_delay")
+                g.delay = number(key, v, 60, 1, 511);
+            else if (key == "puppet_motion")
+                g.puppetMotion = v == "copy" ? 1 : v == "index" ? 2 : 0;
+            else if (key == "puppet_damage")
+                g.puppetNoDamage = !flag(v);
+            else if (key == "puppet_weapon")
+                g.puppetWeapon = flag(v);
+            else if (key == "park")
+                g.park = flag(v);
+            else if (key == "interp_delay")
+                g.interpDelayMs = number(key, v, 100, 0, 1000);
+            else if (key == "send_hz")
+                g.sendHz = number(key, v, 30, 1, 60);
+            else if (key == "state_log")
+                g.stateLog = number(key, v, 0, 0, 100000);
+            else if (key == "flag_watch")
+                g.flagWatch = flag(v);
+            else if (key == "inventory_pause")
+                g.inventoryNoPause = !flag(v);
+            else if (key == "background")
+                g.background = flag(v);
+            else if (key == "overlay")
+                g.overlay = flag(v);
+            else if (key == "net_log")
+                g.netLog = flag(v);
+            else
+                warn("unknown key " + key);
+        }
         return cfg;
     }
 }
