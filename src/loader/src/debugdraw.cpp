@@ -50,8 +50,10 @@ namespace
     LONG s_lockInit;
     Line s_lines[kMaxLines];
     int s_lineCount;
-    // The one-line status (co-op), drawn at the bottom left, apart from the panel.
-    char s_status[kMaxColumns + 1];
+    // The one-line status (co-op), drawn at the bottom left, apart from the panel. Wider than a menu
+    // line: the co-op line (story state, the other player, sync, enemies) was cut at 64 columns.
+    constexpr int kStatusColumns = 112;
+    char s_status[kStatusColumns + 1];
     volatile LONG s_hasStatus;
 
     IDirect3DTexture9* s_font;
@@ -67,7 +69,7 @@ namespace
         float u, v;
     };
     constexpr DWORD kFvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
-    Vertex s_vertices[(kMaxLines * (kMaxColumns + 1) + 2 + kMaxColumns + 2) * 6];
+    Vertex s_vertices[(kMaxLines * (kMaxColumns + 1) + 2 + kStatusColumns + 2) * 6];
 
     void InitLock()
     {
@@ -266,7 +268,7 @@ namespace
     {
         Line lines[kMaxLines];
         int count;
-        char status[kMaxColumns + 1];
+        char status[kStatusColumns + 1];
         EnterCriticalSection(&s_lock);
         count = s_lineCount;
         std::memcpy(lines, s_lines, sizeof(Line) * count);
@@ -430,7 +432,7 @@ namespace biorand::debugdraw
         InitLock();
         EnterCriticalSection(&s_lock);
         size_t n = 0;
-        while (text != nullptr && n < kMaxColumns && text[n] != '\0')
+        while (text != nullptr && n < kStatusColumns && text[n] != '\0')
         {
             s_status[n] = text[n];
             n++;
