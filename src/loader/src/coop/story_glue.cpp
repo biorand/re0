@@ -199,8 +199,22 @@ namespace
     };
     std::vector<EndHold> s_endHolds;
     // Log once per hold.
-    uint8_t* s_loggedHoldThread;
-    int32_t s_loggedHoldPc = -1;
+    // Log once per hold; one entry per script thread (two scripts can be held at once: ch03 T2 at
+    // Movie 21 and T6 at Demo 82).
+    struct HoldLog
+    {
+        uint8_t* thread;
+        int32_t pc;
+        uint32_t sinceMs;
+    };
+    HoldLog s_holdLogs[8];
+    HoldLog* FindHoldLog(uint8_t* t)
+    {
+        for (auto& h : s_holdLogs)
+            if (h.thread == t)
+                return &h;
+        return nullptr;
+    }
     uint32_t s_holdSinceMs;
 
     // Split ops: opcode -> SplitOp, original handler.
@@ -496,10 +510,14 @@ namespace
             RoomCode(op.triggerRoom, trig);
             if (d == story::OpDecision::Hold)
             {
-                if (s_loggedHoldThread != t || s_loggedHoldPc != pc)
+                HoldLog* h = FindHoldLog(t);
+                if (h == nullptr || h->pc != pc)
                 {
-                    s_loggedHoldThread = t;
-                    s_loggedHoldPc = pc;
+                    if (h == nullptr)
+                        h = FindHoldLog(nullptr);
+                    if (h == nullptr)
+                        h = &s_holdLogs[0];
+                    *h = {t, pc, now};
                     s_holdSinceMs = now;
                     Log("coop: story: %s %u in %s (script %s T%d @0x%X) held: waiting for the other player (serial %u)", KindName(kind), op.id,
                         code, trig, op.triggerIndex == story::kNoTrigger ? -1 : op.triggerIndex, pc, s_story->Barrier().Serial());
@@ -512,10 +530,11 @@ namespace
                 AdvanceOp(t);
                 return 1;
             }
+            HoldLog* h = FindHoldLog(t);
             Log("coop: story: %s %u in %s @0x%X runs (serial %u, held %u ms)", KindName(kind), op.id, code, pc, s_story->Barrier().Serial(),
-                s_loggedHoldThread == t && s_loggedHoldPc == pc ? now - s_holdSinceMs : 0u);
-            s_loggedHoldThread = nullptr;
-            s_loggedHoldPc = -1;
+                h != nullptr && h->pc == pc ? now - h->sinceMs : 0u);
+            if (h != nullptr)
+                *h = {nullptr, -1, 0};
             if (s_story->Barrier().Stage() != story::BarrierStage::Idle)
             {
                 s_eventThread = t;
