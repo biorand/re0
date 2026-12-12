@@ -23,6 +23,9 @@ public sealed class ItemRandomizer
         Rng rng,
         IEnumerable<ItemPlacement> assigned)
     {
+        if (!ItemRandomizerOptions.FromConfiguration(config).RandomizeItems)
+            return KeepVanilla(map, rng, assigned);
+
         var result = new List<ItemPlacement>();
         var assignedLocations = assigned.Select(x => x.Location).ToHashSet();
 
@@ -107,6 +110,48 @@ public sealed class ItemRandomizer
         while (slots.DequeueAny() is (MapRoom room, MapItemLocation location))
             result.Add(Create(room, location, 0, 0));
 
+        return [.. result.OrderBy(x => x.Location, StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// Item randomization off (biorand/re0#161): every location without a key keeps its vanilla item. With keys
+    /// randomized, the vanilla items that keys took the place of move to the locations those keys left, at random;
+    /// any left over are dropped, and any location still free is empty.
+    /// </summary>
+    private static ImmutableArray<ItemPlacement> KeepVanilla(Map map, Rng rng, IEnumerable<ItemPlacement> assigned)
+    {
+        var keyLocations = assigned.Select(x => x.Location).ToHashSet();
+        var result = new List<ItemPlacement>();
+        var displaced = new List<(int Item, int Count)>();
+        var vacated = new List<(MapRoom Room, MapItemLocation Location)>();
+        var locations = map.AllItemLocations.OrderBy(x => x.Location.GetLocationId(x.Room), StringComparer.Ordinal);
+        foreach (var (room, location) in locations)
+        {
+            var vanillaKey = location.Item is int vanilla && map.GetItem(vanilla)?.IsKey == true;
+            if (keyLocations.Contains(location.GetLocationId(room)))
+            {
+                if (!vanillaKey && location.Item is int item and not 0)
+                    displaced.Add((item, location.Count ?? 1));
+            }
+            else if (vanillaKey && !location.Fixed)
+            {
+                vacated.Add((room, location));
+            }
+            else
+            {
+                var item = location.Item ?? 0;
+                result.Add(Create(room, location, item, item == 0 ? 0 : location.Count ?? 1, vanillaKey));
+            }
+        }
+
+        var moved = displaced.Shuffle(rng).ToArray();
+        for (var i = 0; i < vacated.Count; i++)
+        {
+            var (room, location) = vacated[i];
+            result.Add(i < moved.Length
+                ? Create(room, location, moved[i].Item, moved[i].Count)
+                : Create(room, location, 0, 0));
+        }
         return [.. result.OrderBy(x => x.Location, StringComparer.Ordinal)];
     }
 

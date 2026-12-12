@@ -21,17 +21,16 @@ public static class Re0ConfigurationDefinition
         var result = new RandomizerConfigurationDefinition();
         var general = result.CreatePage("General");
         AddItemBoxOptions(general);
+        AddDoorOptions(general);
         AddItemOptions(result, map);
         AddEnemyOptions(result);
         AddHealthOptions(result);
-        AddDoorOptions(result);
         return result;
     }
 
     private static void AddItemBoxOptions(RandomizerConfigurationDefinition.Page page)
     {
         var group = page.CreateGroup("Item Box");
-        group.Warning = "Typewriter: every typewriter also opens an item box, with or without an ink ribbon. Box: an item box stands in every typewriter room and opens when examined. Both characters share one box; it is saved with each save slot, in the same format as the re0box mod.";
         group.Items.Add(new GroupItem()
         {
             Id = ItemBoxOptions.ModeKey,
@@ -43,6 +42,14 @@ public static class Re0ConfigurationDefinition
         });
         group.Items.Add(new GroupItem()
         {
+            Id = ItemBoxOptions.ListKey,
+            Label = "RE1 list view",
+            Description = "Show the box as the scrolling list from Resident Evil HD Remaster. Off opens the box in the game's own partner bag window, six slots at a time.",
+            Type = "switch",
+            Default = true
+        });
+        group.Items.Add(new GroupItem()
+        {
             Id = ItemBoxOptions.AllowLeaveKey,
             Label = "Allow leaving items",
             Description = "Keep the inventory's Leave option, which drops an item on the floor, while there is an item box. Off by default, as in re0box.",
@@ -51,29 +58,27 @@ public static class Re0ConfigurationDefinition
         });
     }
 
-    private static void AddDoorOptions(RandomizerConfigurationDefinition result)
+    private static void AddDoorOptions(RandomizerConfigurationDefinition.Page page)
     {
-        var page = result.CreatePage("Doors");
-        var group = page.CreateGroup("General");
-        group.Warning = "Experimental. The seed starts in a random room with Rebecca and Billy together and ends in the final arena; only a few rooms are used so far.";
+        var group = page.CreateGroup("Doors");
         group.Items.Add(new GroupItem()
         {
             Id = DoorRandomizerOptions.RandomizeKey,
-            Label = "Randomize doors (experimental)",
-            Description = "Build a new map from a start room to the final arena, connecting rooms through random doors. Doors that lead nowhere are locked. Keys are placed for the new map.",
+            Label = "Randomize doors",
+            Description = "Build a new map from a start room to the final arena, connecting rooms through random doors. The seed starts in a random room with Rebecca and Billy together. Doors that lead nowhere are locked. Keys are placed for the new map, so this needs Randomize keys.",
             Type = "switch",
             Default = false
         });
         group.Items.Add(new GroupItem()
         {
             Id = DoorRandomizerOptions.RoomsKey,
-            Label = "Rooms",
-            Description = "How many rooms are in the map, as a fraction of the rooms available. 0 is the smallest map: the start, the end and four hub rooms. 1 uses as many rooms as the doors can connect.",
+            Label = "Rooms (%)",
+            Description = "How many rooms are in the map, as a percentage of the rooms available. 0% is the smallest map: the start, the end and four hub rooms. 100% uses as many rooms as the doors can connect.",
             Type = "range",
             Min = 0,
-            Max = 1,
-            Step = 0.01,
-            Default = 1.0
+            Max = 100,
+            Step = 1,
+            Default = 100.0
         });
     }
 
@@ -91,10 +96,26 @@ public static class Re0ConfigurationDefinition
             return;
 
         var page = result.CreatePage("Items");
+        var general = page.CreateGroup("General");
+        general.Items.Add(new GroupItem()
+        {
+            Id = ItemRandomizerOptions.RandomizeKeysKey,
+            Label = "Randomize keys",
+            Description = "Place the key items at new locations, on a route that keeps the seed beatable. Off keeps every key where the game puts it.",
+            Type = "switch",
+            Default = true
+        });
+        general.Items.Add(new GroupItem()
+        {
+            Id = ItemRandomizerOptions.RandomizeItemsKey,
+            Label = "Randomize items",
+            Description = "Place new weapons, ammo, health and ink ribbons. Off keeps the game's items; with Randomize keys on, the items keys took the place of move to where those keys were.",
+            Type = "switch",
+            Default = true
+        });
         if (weapons.Length != 0)
         {
             var group = page.CreateGroup("Weapons");
-            group.Warning = "At most one weapon of each kind is placed.";
             foreach (var item in weapons)
             {
                 group.Items.Add(new GroupItem()

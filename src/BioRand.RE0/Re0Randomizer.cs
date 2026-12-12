@@ -132,8 +132,9 @@ public sealed class Re0Randomizer
     /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader. With
     /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
     /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
-    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, RE1HD's box list over the inventory's box
-    /// window (<see cref="ItemBoxList"/>, biorand/re0#133). The RE1HD files are embedded
+    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, unless <see cref="ItemBoxOptions.List"/> is off
+    /// (biorand/re0#161), RE1HD's box list over the inventory's box window (<see cref="ItemBoxList"/>,
+    /// biorand/re0#133). The RE1HD files are embedded
     /// (<see cref="ItemBoxData"/>, biorand/re0#158). Nothing with the item box set to None.
     /// </summary>
     internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
@@ -151,8 +152,11 @@ public sealed class Re0Randomizer
             foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
                 mod.AddFile(ModBuilder.GetModPath(path), data);
         }
-        foreach (var (path, data) in ItemBoxData.GetListFiles())
-            mod.AddFile(path, data);
+        if (itemBox.List)
+        {
+            foreach (var (path, data) in ItemBoxData.GetListFiles())
+                mod.AddFile(path, data);
+        }
         mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(seedIni));
     }
 
