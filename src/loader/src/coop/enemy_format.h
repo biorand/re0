@@ -46,7 +46,8 @@ namespace biorand::coop::enemy
         Handoff = 0x1C9,      // reliable: the old owner's last states when a room changes owner
         Died = 0x1CA,         // reliable: an owned enemy died
         SpawnRequest = 0x1CB, // reliable: the non-owner asks for the roster again
-        // 0x1CC..0x1CF reserved.
+        LeechPieces = 0x1CC,  // unreliable: the leech pieces of an owned leech-form Marcus (0x43)
+        // 0x1CD..0x1CF reserved.
         // 0x1D0..0x1DF: combat_format.h.
         // 0x1E0..0x1FF reserved.
     };
@@ -537,6 +538,79 @@ namespace biorand::coop::enemy
         m.room = r.U16();
         r.U16();
         return r.Ok() && m.room != kNoRoom;
+    }
+
+    // ---- LeechPieces (0x1CC, unreliable) ---------------------------------------------------------
+
+    // Marcus's leech form (type 0x43) is drawn as 18 leech pieces (0x45 children). Their places come
+    // from a per-piece state machine in the parent (0x4A8CC0, run by the update after the routine):
+    // states at +0x6F90 + i*4, flags at +0x6AB8 + i*4, matrices at +0x6B10 + i*0x40, which 0x4AE760
+    // copies into the pieces. The states are set by routine code, which a puppet skips, so the owner
+    // sends them. Sent at the batch rate for each owned 0x43 while the peer is in its room.
+    //
+    // Wire layout (8 + 56n bytes):
+    //   0x00 u16  room
+    //   0x02 u16  slot          the Marcus's arrange slot (EnemyNetId, not a child)
+    //   0x04 u8   count         n (1..18)
+    //   0x05 u8   reserved
+    //   0x06 u16  reserved
+    //   0x08 n × { u32 state (+0x6F90), u32 flags (+0x6AB8), f32 m[12] (+0x6B10: rows 0..3, x y z) }
+    inline constexpr size_t kLeechPieces = 18;
+    inline constexpr size_t kLeechPieceSize = 56;
+    inline constexpr uint32_t kLeechPieceMaxState = 31; // 0x4A8CC0 switches on 0..7; above is bad input
+    static_assert(8 + kLeechPieces * kLeechPieceSize <= net::kMaxUnreliableSize);
+
+    struct LeechPiece
+    {
+        uint32_t state = 0;
+        uint32_t flags = 0;
+        float m[12] = {};
+        bool operator==(const LeechPiece&) const = default;
+    };
+    struct LeechPieces
+    {
+        uint16_t room = kNoRoom;
+        uint16_t slot = kNoSlot;
+        std::vector<LeechPiece> pieces;
+    };
+    inline size_t EncodedSize(const LeechPieces& m) { return 8 + m.pieces.size() * kLeechPieceSize; }
+    inline void Write(Writer& w, const LeechPieces& m)
+    {
+        w.U16(m.room);
+        w.U16(m.slot);
+        w.U8(static_cast<uint8_t>(m.pieces.size()));
+        w.U8(0);
+        w.U16(0);
+        for (const auto& p : m.pieces)
+        {
+            w.U32(p.state);
+            w.U32(p.flags);
+            for (float f : p.m)
+                WriteF32(w, f);
+        }
+    }
+    // False if short, the count is 0 or over 18, a state is out of range or a float is not finite.
+    inline bool Read(Reader& r, LeechPieces& m)
+    {
+        m.room = r.U16();
+        m.slot = r.U16();
+        uint8_t n = r.U8();
+        r.U8();
+        r.U16();
+        if (!r.Ok() || m.room == kNoRoom || m.slot >= kArrangeSlots || n == 0 || n > kLeechPieces ||
+            r.Remaining() < n * kLeechPieceSize)
+            return false;
+        m.pieces.resize(n);
+        for (auto& p : m.pieces)
+        {
+            p.state = r.U32();
+            p.flags = r.U32();
+            for (float& f : p.m)
+                f = ReadF32(r);
+            if (!r.Ok() || p.state > kLeechPieceMaxState || !Finite(p.m, std::size(p.m)))
+                return false;
+        }
+        return r.Ok();
     }
 
     // ---- Encode / decode --------------------------------------------------------------------------
