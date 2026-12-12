@@ -492,6 +492,52 @@ namespace biorand::bot
         }
     }
 
+    // Why an action cannot run in the current area, or nullptr if it can.
+    // LoadSlot is limited to the title screen, where the game's own Load Game runs, and to one load at a time.
+    // loadInProgress: a LoadSlot is queued, or its load has not finished.
+    inline const char* DebugActionRefusal(const DebugAction& action, GameArea area, bool loadInProgress = false)
+    {
+        if (static_cast<DebugActionKind>(action.kind) != DebugActionKind::LoadSlot)
+            return nullptr;
+        if (area != GameArea::Title)
+            return "LoadSlot is only allowed on the title screen";
+        if (loadInProgress)
+            return "a LoadSlot is already in progress";
+        return nullptr;
+    }
+
+    inline constexpr uint8_t kSavePointClearSave = 0x0C; // slot record +0x04
+    inline constexpr int32_t kGameStartModeLoad = 1;     // aInGameStart: 0 new game, 1 load, 2 new game from a clear save
+
+    enum class LoadResult
+    {
+        Continue,
+        SlotNotLoaded,
+        ClearSave,
+        LeftTitle,
+    };
+
+    struct LoadCompletion
+    {
+        LoadResult result;
+        int32_t startMode; // sGameState start mode to set before changing to aInGameStart
+        uint8_t flag60;    // value for sGameState+0x60
+    };
+
+    // What to do once the save manager finished a load without error. currentSlot is sSaveManager+0x24;
+    // savePoint and recordFlag60 are bytes +0x04 and +0x08 of the requested slot's record; area is the current area.
+    inline LoadCompletion DecideLoadCompletion(int32_t requestedSlot, int32_t currentSlot, uint8_t savePoint,
+                                               uint8_t recordFlag60, GameArea area)
+    {
+        if (area != GameArea::Title)
+            return {LoadResult::LeftTitle, 0, 0};
+        if (currentSlot != requestedSlot)
+            return {LoadResult::SlotNotLoaded, 0, 0};
+        if (savePoint == kSavePointClearSave)
+            return {LoadResult::ClearSave, 0, 0};
+        return {LoadResult::Continue, kGameStartModeLoad, static_cast<uint8_t>(recordFlag60 != 0 ? 1 : 0)};
+    }
+
     inline bool GetSnapshotFlag(const Snapshot& snapshot, size_t flagId)
     {
         if (flagId >= kMaxFlagCount)
