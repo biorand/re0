@@ -302,6 +302,10 @@ namespace
         if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1)
             reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, s.motion1, 0, 4.0f, s.frame1);
         WriteAt<int32_t>(unit, kUnitLife, s.hp);
+        // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
+        // so the room node saved when this PC leaves matches the owner's (tr08 node 45 was 2 vs 1).
+        if (IsZombieType(s.type))
+            WriteAt<uint8_t>(unit, kZombieVariant, s.variant);
         for (int i = 0; i < 4; i++)
             WriteAt<uint32_t>(unit, kEnemyAttr + i * 4, s.attr[i]);
         uint32_t st = ReadAt<uint32_t>(unit, kEnemyState);
@@ -321,8 +325,6 @@ namespace
         {
             WriteAt<uint32_t>(unit, kEnemyArg, s.arg);
             WriteAt<uint32_t>(unit, kEnemyPose, s.pose);
-            if (IsZombieType(s.type))
-                WriteAt<uint8_t>(unit, kZombieVariant, s.variant);
         }
     }
 
