@@ -124,6 +124,7 @@ public enum BotDebugActionKind : uint
     SetInvincible = 12,
     SetTeamMode = 13,
     SetSpeedMultiplier = 14,
+    CoopTest = 15, // i0 = 1: drop the other player's story trigger replays for i1 ms (co-op test)
 }
 
 [Flags]
