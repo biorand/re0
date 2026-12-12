@@ -24,7 +24,20 @@ using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
 
-string? Arg(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
+// Every option takes a value; an unknown option, one without a value or one given twice is an error.
+string[] known = ["--re0", "--re1hd", "--room", "--pos", "--yaw", "--param5", "--scale", "--out"];
+var options = new Dictionary<string, string>();
+for (var i = 0; i < args.Length; i++)
+{
+    var name = args[i];
+    if (!known.Contains(name))
+        return Fail($"Unknown argument {name}.");
+    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+        return Fail($"{name} needs a value.");
+    if (!options.TryAdd(name, args[++i]))
+        return Fail($"{name} is given more than once.");
+}
+string? Arg(string name) => options.GetValueOrDefault(name);
 var re0 = Arg("--re0");
 var re1 = Arg("--re1hd");
 var room = Arg("--room");
@@ -35,21 +48,40 @@ if (re0 is null || re1 is null || room is null || pos is null || output is null)
     Console.Error.WriteLine("Usage: dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder> --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] [--scale <factor>] --out <mod.zip>");
     return 1;
 }
-var p = pos.Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
-if (p.Length != 3)
+bool Float(string text, out float value) =>
+    float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
+int Fail(string message)
 {
-    Console.Error.WriteLine($"--pos needs three numbers, x,y,z (got {pos}).");
+    Console.Error.WriteLine(message);
     return 1;
 }
-var yaw = float.Parse(Arg("--yaw") ?? "0", CultureInfo.InvariantCulture);
+
+var posParts = pos.Split(',');
+var p = new float[posParts.Length];
+if (posParts.Length != 3 || !posParts.Select((x, i) => Float(x.Trim(), out p[i])).All(ok => ok))
+    return Fail($"--pos needs three numbers, x,y,z (got {pos}).");
+var yaw = 0f;
+if (Arg("--yaw") is { } yawArg && !Float(yawArg, out yaw))
+    return Fail($"--yaw needs a number of radians (got {yawArg}).");
 // 00: collision from the game's obstacle table, as Box mode (needs a Box-mode loader); 08: no collision.
 var param5Arg = Arg("--param5") ?? "00";
-if (param5Arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-    param5Arg = param5Arg[2..];
-var param5 = byte.Parse(param5Arg, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-
-var scale = Arg("--scale") is { } scaleArg ? float.Parse(scaleArg, CultureInfo.InvariantCulture) : ItemBoxModel.DefaultScale;
-var naArc = ItemBoxModel.BuildArc(re0, re1, scale);
+var param5Hex = param5Arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? param5Arg[2..] : param5Arg;
+if (!byte.TryParse(param5Hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var param5))
+    return Fail($"--param5 needs a byte in hex, 00 to FF (got {param5Arg}).");
+var scale = ItemBoxModel.DefaultScale;
+if (Arg("--scale") is { } scaleArg && (!Float(scaleArg, out scale) || scale <= 0))
+    return Fail($"--scale needs a positive number (got {scaleArg}).");
+if (!ushort.TryParse(room, NumberStyles.None, CultureInfo.InvariantCulture, out var roomId))
+    return Fail($"--room needs a room id, 0 to 65535 (got {room}).");
+byte[] naArc;
+try
+{
+    naArc = ItemBoxModel.BuildArc(re0, re1, scale);
+}
+catch (IntelOrca.Biohazard.BioRand.RandomizerUserException ex)
+{
+    return Fail(ex.Message);
+}
 
 var locPath = ModBuilder.GetNativePath(re0, LocTbl.ArcPath);
 var loc = new ArcFile(File.ReadAllBytes(locPath));
@@ -63,7 +95,7 @@ var record = new ArrangeBuilderEntry
     Position = new Vector3(p[0], p[1], p[2]),
     Rotation = new Vector3(0, yaw, 0),
 };
-locfix.GetOrAddRoom(ushort.Parse(room, CultureInfo.InvariantCulture)).Entries.Add(record);
+locfix.GetOrAddRoom(roomId).Entries.Add(record);
 var locBuilder = loc.ToBuilder();
 locBuilder.Replace(index, locfix.ToArrangeFile().Data.ToArray());
 
