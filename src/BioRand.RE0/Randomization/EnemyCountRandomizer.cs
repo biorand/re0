@@ -11,7 +11,7 @@ public sealed class EnemyCountOptions
     public const string EnabledKey = "enemies/count/enabled";
     public const string MinKey = "enemies/count/min";
     public const string MaxKey = "enemies/count/max";
-    public const string EmptyRoomsKey = "enemies/count/empty-rooms";
+    public const string EmptyRoomsPercentKey = "enemies/count/empty-rooms-percent";
 
     public const int MaxPerRoom = 16;
     public const int MaxAddedPerRoom = 16;
@@ -21,12 +21,16 @@ public sealed class EnemyCountOptions
 
     public const int DefaultMin = 0;
     public const int DefaultMax = 6;
-    public const double DefaultEmptyRooms = 0.25;
+    public const int DefaultEmptyRoomsPercent = 25;
 
     public bool Enabled { get; init; }
     public int Min { get; init; } = DefaultMin;
     public int Max { get; init; } = DefaultMax;
-    public double EmptyRooms { get; init; } = DefaultEmptyRooms;
+    /// <summary>
+    /// Share (0 to 1) of the vanilla empty rooms that are given enemies, from
+    /// <see cref="EmptyRoomsPercentKey"/> (0 to 100).
+    /// </summary>
+    public double EmptyRooms { get; init; } = DefaultEmptyRoomsPercent / 100.0;
 
     public static EnemyCountOptions FromConfiguration(RandomizerConfiguration config)
     {
@@ -37,7 +41,7 @@ public sealed class EnemyCountOptions
             Enabled = config.GetValueOrDefault(EnabledKey, false),
             Min = Math.Min(min, max),
             Max = Math.Max(min, max),
-            EmptyRooms = Math.Clamp(config.GetValueOrDefault(EmptyRoomsKey, DefaultEmptyRooms), 0, 1),
+            EmptyRooms = Math.Clamp(Math.Round(config.GetValueOrDefault(EmptyRoomsPercentKey, (double)DefaultEmptyRoomsPercent)), 0, 100) / 100.0,
         };
     }
 }
@@ -214,8 +218,8 @@ public sealed class EnemyCountRandomizer
         if (count == 0)
             return [];
 
-        var roomId = (ushort)spawnRoom.RoomId;
-        var allowed = family.Types.Where(t => !ArrangeEnemyInfo.HasScriptCheck(roomId, t)).ToArray();
+        // No script check to avoid: CanAddTo already skips every room that has one.
+        var allowed = family.Types.ToArray();
         var roomTypes = records.Select(x => x.Type).Where(allowed.Contains).Distinct().ToArray();
         var types = roomTypes.Length != 0 ? roomTypes : [.. allowed.Shuffle(rng).Take(MaxNewTypesPerRoom)];
         if (types.Length == 0)

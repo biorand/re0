@@ -6,6 +6,11 @@ using GroupItemCategory = IntelOrca.Biohazard.BioRand.RandomizerConfigurationDef
 
 namespace IntelOrca.Biohazard.BioRand.RE0;
 
+/// <summary>
+/// Builds the user-facing configuration options. Item options are generated from
+/// the item definitions in the map, as in BioRand classic. Enemy options come from
+/// <see cref="EnemyTypes"/>.
+/// </summary>
 public static class Re0ConfigurationDefinition
 {
     public const int DefaultStackMax = 15;
@@ -239,6 +244,7 @@ public static class Re0ConfigurationDefinition
         group.Warning = "Relative number of randomized rooms given each kind of enemy. A room given zombies swaps between zombie models. Rooms only get enemies that fit them.";
         foreach (var family in EnemyTypes.PlaceableFamilies)
         {
+            // No Lurker slider: every water room keeps its vanilla Lurker, so the randomizer never places one (#80).
             if (family == EnemyTypes.Lurker)
                 continue;
             group.Items.Add(new GroupItem()
@@ -260,12 +266,13 @@ public static class Re0ConfigurationDefinition
     private static void AddEnemyCountOptions(RandomizerConfigurationDefinition.Page page)
     {
         var group = page.CreateGroup("Enemy Count");
-        group.Warning = $"Experimental. Rooms get between Min and Max enemies: extra ones are added on open floor away from doors, others are taken out. Never more than {EnemyCountOptions.MaxAddedPerRoom} added to one room. Bosses, scripted enemies, enemies tied to events, save rooms and rooms with a script that counts enemies are left alone, so some rooms keep more than Max. Start a new game for each seed: a save from another seed can put added enemies back in the wrong place.";
         group.Items.Add(new GroupItem()
         {
             Id = EnemyCountOptions.EnabledKey,
-            Label = "Randomize enemy count (experimental)",
-            Description = "Change how many enemies each room has. Added enemies are of the room's kind of enemy (or a random kind in a room that had none), so each room still uses one enemy sound bank.",
+            Label = "Randomize enemy count",
+            Description = "Change how many enemies each room has. Normal only. Added enemies are of the room's kind of enemy (or a random kind in a room that had none). " +
+                "Bosses, scripted enemies, save rooms and rooms with a script that counts enemies are left alone, so some rooms keep more than Max. " +
+                "Start a new game for each seed: a save from another seed can put added enemies in the wrong place.",
             Type = "switch",
             Default = false
         });
@@ -293,14 +300,14 @@ public static class Re0ConfigurationDefinition
         });
         group.Items.Add(new GroupItem()
         {
-            Id = EnemyCountOptions.EmptyRoomsKey,
-            Label = "Rooms without enemies",
-            Description = "Fraction of the rooms without enemies in the original game that are given some.",
+            Id = EnemyCountOptions.EmptyRoomsPercentKey,
+            Label = "Rooms without enemies (%)",
+            Description = "Percentage of the rooms without enemies in the original game that are given some.",
             Type = "range",
             Min = 0,
-            Max = 1,
-            Step = 0.01,
-            Default = EnemyCountOptions.DefaultEmptyRooms
+            Max = 100,
+            Step = 1,
+            Default = EnemyCountOptions.DefaultEmptyRoomsPercent
         });
     }
 
