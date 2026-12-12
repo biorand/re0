@@ -162,6 +162,8 @@ namespace
     bool s_pauseSetByUs;
     bool s_wasSpectating;
     uint32_t s_lastWarpMs;
+    uint16_t s_followRoom = sync::kNoRoom;
+    uint32_t s_followSinceMs;
     char s_status[96];
 
     // Event ops.
@@ -411,6 +413,10 @@ namespace
             op.room = s_localRoom;
             op.scriptPos = static_cast<uint32_t>(pc);
             ThreadTrigger(t, op.triggerRoom, op.triggerIndex);
+            // The event belongs to the script's room (a thread can outlive a room change by a frame
+            // or two); both PCs must build the same key.
+            if (op.triggerRoom != sync::kNoRoom)
+                op.room = op.triggerRoom;
             if (auto local = LocalUnit())
             {
                 for (int i = 0; i < 3; i++)
@@ -599,7 +605,11 @@ namespace
     void UpdateRooms()
     {
         s_localRoom = BaseRoomOfUnit(LocalUnit());
-        int peer = biorand::coop::SyncPlayerRoom(false);
+        // The other player's room from its latest PlayerState (fresher than the shared state's
+        // PlayerRoom, which follows the room hand-off), else the shared state's.
+        int peer = biorand::coop::RemotePlayerRoom();
+        if (peer < 0)
+            peer = biorand::coop::SyncPlayerRoom(false);
         s_peerRoom = peer >= 0 && peer < sync::kRoomCount ? static_cast<uint16_t>(biorand::BaseRoom(peer)) : sync::kNoRoom;
         if (s_peerRoom >= sync::kRoomCount)
             s_peerRoom = sync::kNoRoom;
@@ -668,11 +678,19 @@ namespace
             Log("coop: story: the other player %s skipping event %u", v.skip ? "votes for" : "withdraws from", v.serial);
         if (!a.directives.empty())
             OnRolesChanged("the other player's directive");
-        if (a.spectatorWarp != sync::kNoRoom && now - s_lastWarpMs >= 3000 && s_playableThisFrame && biorand::CanRequestWarp())
+        // Spectating: follow the other player once its room has been stable for a moment (a door it
+        // just went through may still be loading there) and no event is on (events pull).
+        if (a.spectatorWarp != s_followRoom)
+        {
+            s_followRoom = a.spectatorWarp;
+            s_followSinceMs = now;
+        }
+        if (s_followRoom != sync::kNoRoom && now - s_followSinceMs >= 1000 && now - s_lastWarpMs >= 3000 && s_playableThisFrame &&
+            !s_story->Barrier().Active() && biorand::CanRequestWarp())
         {
             char code[16];
-            RoomCode(a.spectatorWarp, code);
-            bool ok = biorand::RequestRoomWarp(a.spectatorWarp, 0);
+            RoomCode(s_followRoom, code);
+            bool ok = biorand::RequestRoomWarp(s_followRoom, 0);
             Log("coop: story: spectating: following the other player into %s (%s)", code, ok ? "warp requested" : "warp refused");
             s_lastWarpMs = now;
         }
