@@ -126,8 +126,8 @@ public sealed class PlaythroughRunner(IBotGame game, RoomCatalog catalog, RouteP
         {
             result.Outcome = StepOutcome.Error;
             result.Detail = $"item {string.Join(", ", missing)} is not in a bag";
-            if (step.Index == _options.FromStep && step.Index > 0)
-                result.Detail += $" (--from-step {step.Index} does not restore the bag: take the route's earlier pickups first)";
+            if (_options.FromStep > 0 && step.Index >= _options.FromStep)
+                result.Detail += $" (--from-step {_options.FromStep} does not restore the bag: take the route's earlier pickups first)";
             return;
         }
         // The route plans who carries each key (a SwitchPartner step before a key the partner carries);
