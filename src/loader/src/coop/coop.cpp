@@ -19,6 +19,8 @@
 //                             same frame; index: the puppet keeps its own bank and plays the local
 //                             motion index; off (default): motion untouched.
 //   state_log=<n>             logs the local player's state every n frames (0 = off).
+//   flag_watch=1              a thread polls the game-state flags (sGameState +0x50) every 5 ms and logs
+//                             each change with the room phase, also outside playable rooms.
 //   inventory_pause=0         the inventory (cRoomPhaseSubScreen) runs with pause modes 7 and 8 off.
 //                             cRoomPhaseMain turns 7 and 8 on itself before it requests the sub-screen
 //                             (0x6090D6 ...) and the sub-screen's leave turns them off, so the two
@@ -136,6 +138,7 @@ namespace
         bool inventoryNoPause = false;
         bool background = false;
         bool characterOnLoad = true;
+        bool flagWatch = false;
     };
 
     Config s_cfg;
@@ -267,6 +270,8 @@ namespace
             s_cfg.inventoryNoPause = std::atoi(value) == 0;
         else if (_stricmp(key, "background") == 0)
             s_cfg.background = std::atoi(value) != 0;
+        else if (_stricmp(key, "flag_watch") == 0)
+            s_cfg.flagWatch = std::atoi(value) != 0;
         else if (_stricmp(key, "character_on_load") == 0)
             s_cfg.characterOnLoad = std::atoi(value) != 0;
         else
@@ -488,6 +493,32 @@ namespace
         }
     }
 
+    // Read-only poll of the game-state flags (sGameState +0x50) and the room phase (sRoomControl +0xCC).
+    DWORD WINAPI FlagWatchThread(LPVOID)
+    {
+        uint32_t last = 0xFFFFFFFF;
+        for (;;)
+        {
+            uint32_t flags = 0, phase = 0xFFFFFFFF;
+            bool ok = biorand::Guarded([&]
+            {
+                auto gs = *reinterpret_cast<uint8_t**>(kGameState);
+                if (gs != nullptr)
+                    flags = ReadAt<uint32_t>(gs, kGameStateFlags);
+                auto rc = *reinterpret_cast<uint8_t**>(0xDCBEB4);
+                if (rc != nullptr)
+                    phase = ReadAt<uint32_t>(rc, 0xCC);
+            });
+            if (ok && flags != last)
+            {
+                biorand::Log("coop: flag_watch 0x%08X (bit 14 %s, bit 1 %s) room phase %d", flags,
+                             (flags & 0x4000) ? "SET" : "clear", (flags & 0x2) ? "set" : "clear", static_cast<int>(phase));
+                last = flags;
+            }
+            Sleep(5);
+        }
+    }
+
     // --- Per frame ----------------------------------------------------------------------------
 
     bool s_swapLogged;
@@ -636,6 +667,12 @@ namespace biorand::coop
         if (s_cfg.background)
         {
             HANDLE t = CreateThread(nullptr, 0, BackgroundThread, nullptr, 0, nullptr);
+            if (t != nullptr)
+                CloseHandle(t);
+        }
+        if (s_cfg.flagWatch)
+        {
+            HANDLE t = CreateThread(nullptr, 0, FlagWatchThread, nullptr, 0, nullptr);
             if (t != nullptr)
                 CloseHandle(t);
         }
