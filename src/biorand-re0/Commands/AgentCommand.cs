@@ -89,7 +89,7 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         return game?.Id;
     }
 
-    private sealed class RandomizerAgentHandler(Re0Randomizer randomizer, Re0RandomizerOptions options) : IRandomizerAgentHandler
+    internal sealed class RandomizerAgentHandler(Re0Randomizer randomizer, Re0RandomizerOptions options) : IRandomizerAgentHandler
     {
         public string BuildVersion => randomizer.BuildVersion;
         public RandomizerConfigurationDefinition ConfigurationDefinition => randomizer.ConfigurationDefinition;

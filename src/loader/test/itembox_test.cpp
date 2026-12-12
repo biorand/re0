@@ -9,6 +9,13 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+#define ITEMBOX_TEST_RUNS_X86 1
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 using namespace biorand::itembox;
 
 namespace
@@ -650,6 +657,61 @@ namespace
         CHECK(Turn(holes, 4, 0, 1, 14, 0)); // row 4 (slot 6) + 8 = row 12, slot 14
         CHECK(Turn(holes, 4, 0, -1, 0, 0));
     }
+
+    // The Box mode fallback thunk (EmitBoxSavePointMask): its bytes, and on 32-bit Windows a run of it
+    // with the game's stack (the save point at [esp+0xB] on entry) that returns bl after the jmp back.
+    void TestBoxSavePointMask()
+    {
+        using namespace biorand::x86;
+        uint8_t buf[32] = {};
+        const uint32_t at = 0x10000000;
+        Emitter e(buf, sizeof(buf), at);
+        EmitBoxSavePointMask(e, 0x57AE07);
+        CHECK(!e.Overflowed());
+        const uint32_t rel = 0x57AE07u - (at + 13);
+        CHECK(Same(buf, {0x53, 0x8A, 0x5C, 0x24, 0x0F, 0x80, 0xE3, 0x7F, 0xE9, static_cast<uint8_t>(rel),
+                         static_cast<uint8_t>(rel >> 8), static_cast<uint8_t>(rel >> 16), static_cast<uint8_t>(rel >> 24)}));
+        CHECK(e.Size() == 13);
+
+#ifdef ITEMBOX_TEST_RUNS_X86
+        auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        CHECK(code != nullptr);
+        if (code == nullptr)
+            return;
+        const auto base = reinterpret_cast<uintptr_t>(code);
+        // int __cdecl run(int savePoint): lay out the stack as the game has it, enter the thunk.
+        Emitter run(code, 0x20, base);
+        const uint8_t enter[] = {
+            0x8B, 0x44, 0x24, 0x04, // mov eax, [esp+4]
+            0x53,                   // push ebx
+            0x83, 0xEC, 0x10,       // sub esp, 0x10
+            0x88, 0x44, 0x24, 0x0B, // mov [esp+0xB], al
+        };
+        run.Bytes(enter, sizeof(enter));
+        run.Jmp(base + 0x20);
+        // The thunk, then "the game" at the jmp back: return bl, undo the thunk's push and the frame.
+        Emitter thunk(code + 0x20, 0x20, base + 0x20);
+        EmitBoxSavePointMask(thunk, base + 0x40);
+        const uint8_t back[] = {
+            0x0F, 0xB6, 0xC3, // movzx eax, bl
+            0x5B,             // pop ebx (the thunk's push)
+            0x83, 0xC4, 0x10, // add esp, 0x10
+            0x5B,             // pop ebx
+            0xC3,             // ret
+        };
+        std::memcpy(code + 0x40, back, sizeof(back));
+        CHECK(!run.Overflowed() && !thunk.Overflowed());
+        FlushInstructionCache(GetCurrentProcess(), code, 0x100);
+
+        using Run = int(__cdecl*)(int);
+        auto fn = reinterpret_cast<Run>(code);
+        CHECK(fn(0x85) == 0x05);  // a box's save point: the room's typewriter id
+        CHECK(fn(0x05) == 0x05);  // a typewriter's: unchanged
+        CHECK(fn(0xFF) == 0x7F);
+        CHECK(fn(0x100) == 0x00); // the byte only
+        VirtualFree(code, 0, MEM_RELEASE);
+#endif
+    }
 }
 
 int main()
@@ -665,6 +727,7 @@ int main()
     TestSaveFormat();
     TestLoadedBoxIsOrganized();
     TestEmitter();
+    TestBoxSavePointMask();
     TestSettings();
     TestIsSaveFile();
     TestSaveDecisions();

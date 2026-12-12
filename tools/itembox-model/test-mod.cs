@@ -7,6 +7,8 @@
 //   dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <RE1HD folder>
 //       --room <room id> --pos <x>,<y>,<z> [--yaw <radians>] [--param5 <hex>] [--scale <factor>] --out <mod.zip>
 //
+// --param5 takes hex with or without 0x. The --out folder is created if it is missing.
+//
 // --scale defaults to ItemBoxModel.DefaultScale (0.5).
 //
 // The zip holds nativePC/arc/game/ia/ia7f/ia7f.arc (ItemBoxModel.BuildArc: model, materials, textures
@@ -34,9 +36,17 @@ if (re0 is null || re1 is null || room is null || pos is null || output is null)
     return 1;
 }
 var p = pos.Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+if (p.Length != 3)
+{
+    Console.Error.WriteLine($"--pos needs three numbers, x,y,z (got {pos}).");
+    return 1;
+}
 var yaw = float.Parse(Arg("--yaw") ?? "0", CultureInfo.InvariantCulture);
 // 00: collision from the game's obstacle table, as Box mode (needs a Box-mode loader); 08: no collision.
-var param5 = byte.Parse(Arg("--param5") ?? "00", NumberStyles.HexNumber);
+var param5Arg = Arg("--param5") ?? "00";
+if (param5Arg.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+    param5Arg = param5Arg[2..];
+var param5 = byte.Parse(param5Arg, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
 var scale = Arg("--scale") is { } scaleArg ? float.Parse(scaleArg, CultureInfo.InvariantCulture) : ItemBoxModel.DefaultScale;
 var naArc = ItemBoxModel.BuildArc(re0, re1, scale);
@@ -57,6 +67,7 @@ locfix.GetOrAddRoom(ushort.Parse(room, CultureInfo.InvariantCulture)).Entries.Ad
 var locBuilder = loc.ToBuilder();
 locBuilder.Replace(index, locfix.ToArrangeFile().Data.ToArray());
 
+Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
 File.Delete(output);
 using (var zip = ZipFile.Open(output, ZipArchiveMode.Create))
 {

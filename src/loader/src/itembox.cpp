@@ -118,6 +118,14 @@ namespace
     // The typewriter's Yes path reads the save point: push ebx; mov bl,[esp+0xF]. Only patched by the Box
     // mode fallback (InstallBoxSavePointFallback); re0box doesn't touch it.
     constexpr Site kYesSavePoint = {"box: Yes save point", 0x57AE02, 5, {0x53, 0x8A, 0x5C, 0x24, 0x0F}};
+    static_assert(kYesSavePoint.length == sizeof(ib::kYesSavePointCode) &&
+                      [] {
+                          for (size_t i = 0; i < sizeof(ib::kYesSavePointCode); i++)
+                              if (kYesSavePoint.expect[i] != ib::kYesSavePointCode[i])
+                                  return false;
+                          return true;
+                      }(),
+                  "the fallback thunk replays the bytes it replaces");
     // Box: the obstacle collision table of the obstacle setup at 0x4E6CB0, used when the record's
     // flags (+0x67A0) have no bit of 0xF set: cmp dword [0xD88EB8],-1 and mov edi,0xD88EB8. Both are
     // pointed at a copy of the table with an entry for the box.
@@ -1096,10 +1104,7 @@ namespace
         if (code == nullptr)
             return false;
         Emitter e(code, 64, reinterpret_cast<uintptr_t>(code));
-        e.Bytes(kYesSavePoint.expect, kYesSavePoint.length); // push ebx; mov bl, [esp+0xF]
-        const uint8_t mask[] = {0x80, 0xE3, 0x7F};            // and bl, 0x7F
-        e.Bytes(mask, sizeof(mask));
-        e.Jmp(kYesSavePoint.address + kYesSavePoint.length);
+        ib::EmitBoxSavePointMask(e, kYesSavePoint.address + kYesSavePoint.length);
         if (e.Overflowed())
         {
             VirtualFree(code, 0, MEM_RELEASE);
