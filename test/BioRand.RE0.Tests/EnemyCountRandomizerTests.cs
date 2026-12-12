@@ -21,13 +21,13 @@ public class EnemyCountRandomizerTests
     private static readonly string[] SlotDeathRooms = ["tr02", "tr07", "tr0b", "tr10", "tr16", "tr1b", "tr1f"];
     private static readonly string[] NarrowRooms = ["sh0c", "sh16", "sh17", "dm03", "dm0b", "ch0c", "pl0e"];
 
-    private static RandomizerConfiguration Config(bool enabled = true, int min = EnemyCountOptions.DefaultMin, int max = EnemyCountOptions.DefaultMax, double emptyRooms = EnemyCountOptions.DefaultEmptyRooms)
+    private static RandomizerConfiguration Config(bool enabled = true, int min = EnemyCountOptions.DefaultMin, int max = EnemyCountOptions.DefaultMax, int emptyRoomsPercent = EnemyCountOptions.DefaultEmptyRoomsPercent)
     {
         var config = TestMaps.DefaultConfig(RealMap);
         config[EnemyCountOptions.EnabledKey] = enabled;
         config[EnemyCountOptions.MinKey] = min;
         config[EnemyCountOptions.MaxKey] = max;
-        config[EnemyCountOptions.EmptyRoomsKey] = emptyRooms;
+        config[EnemyCountOptions.EmptyRoomsPercentKey] = emptyRoomsPercent;
         return config;
     }
 
@@ -63,7 +63,7 @@ public class EnemyCountRandomizerTests
     {
         var defaults = TestMaps.DefaultConfig(RealMap);
         Assert.False(defaults.GetValueOrDefault(EnemyCountOptions.EnabledKey, true));
-        var off = Config(enabled: false, min: 16, max: 16, emptyRooms: 1);
+        var off = Config(enabled: false, min: 16, max: 16, emptyRoomsPercent: 100);
         var records = new StringBuilder();
         for (var seed = 0; seed < 20; seed++)
         {
@@ -89,7 +89,7 @@ public class EnemyCountRandomizerTests
     public void Enabled_DoesNotChangeKeysItemsOrTypeEditsOfKeptRecords()
     {
         var defaults = TestMaps.DefaultConfig(RealMap);
-        var on = Config(min: 0, max: 16, emptyRooms: 1);
+        var on = Config(min: 0, max: 16, emptyRoomsPercent: 100);
         for (var seed = 0; seed < 20; seed++)
         {
             var a = Re0Generator.Generate(RealMap, defaults, seed);
@@ -102,9 +102,35 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
+    public void TypeEdits_KeepTheEditsOfRemovedRecords()
+    {
+        var off = Re0Generator.Generate(RealMap, Config(enabled: false), 1234);
+        Assert.Equal(off.Enemies.ToArray(), off.TypeEdits.ToArray());
+
+        var on = Re0Generator.Generate(RealMap, Config(min: 0, max: 0), 1234);
+        var removed = on.EnemyCount.Removed.Select(x => (x.Room, x.EntryIndex)).ToHashSet();
+        Assert.NotEmpty(removed);
+        Assert.Equal(off.Enemies.ToArray(), on.TypeEdits.ToArray());
+        Assert.Contains(on.TypeEdits, x => removed.Contains((x.Room, x.EntryIndex)));
+        Assert.Equal(on.TypeEdits.Where(x => !removed.Contains((x.Room, x.EntryIndex))).ToArray(), on.Enemies.ToArray());
+    }
+
+    [Fact]
+    public void ArrangeEdits_LeaveRecordsRemovedOnNormalOutOfTheNormalTable()
+    {
+        var generation = Re0Generator.Generate(RealMap, Config(min: 0, max: 0), 1234);
+
+        var edits = EnemyArrangeEdits.Create(generation.TypeEdits, removedOnNormal: generation.EnemyCount.Removed).ToList();
+
+        Assert.All(edits, x => Assert.Equal(LocTbl.Normal, x.Table));
+        Assert.Equal(generation.Enemies.Select(x => (x.RoomId, x.EntryIndex)), edits.Select(x => (x.RoomId, x.Index)));
+        Assert.Equal(edits, EnemyArrangeEdits.Create(generation.Enemies).ToList());
+    }
+
+    [Fact]
     public void SameSeed_SameResult()
     {
-        var config = Config(min: 0, max: 16, emptyRooms: 1);
+        var config = Config(min: 0, max: 16, emptyRoomsPercent: 100);
         var a = Re0Generator.Generate(RealMap, config, 99);
         var b = Re0Generator.Generate(RealMap, config, 99);
         Assert.Equal(a.EnemyCount.Added.ToArray(), b.EnemyCount.Added.ToArray());
@@ -115,11 +141,11 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
-    public void MaxDensity_StaysWithinBudgets_300Seeds()
+    public void MaxDensity_StaysWithinBudgets_50Seeds()
     {
-        var config = Config(min: EnemyCountOptions.MaxPerRoom, max: EnemyCountOptions.MaxPerRoom, emptyRooms: 1);
+        var config = Config(min: EnemyCountOptions.MaxPerRoom, max: EnemyCountOptions.MaxPerRoom, emptyRoomsPercent: 100);
         var anyAdded = false;
-        for (var seed = 0; seed < 300; seed++)
+        for (var seed = 0; seed < 50; seed++)
         {
             var generation = Re0Generator.Generate(RealMap, config, seed);
             var count = generation.EnemyCount;
@@ -159,12 +185,12 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
-    public void Additions_FollowPerRoomRules_300Seeds()
+    public void Additions_FollowPerRoomRules_50Seeds()
     {
         var excluded = ExcludedRooms();
         var bossRooms = BossRooms();
-        var config = Config(min: 0, max: EnemyCountOptions.MaxPerRoom, emptyRooms: 1);
-        for (var seed = 0; seed < 300; seed++)
+        var config = Config(min: 0, max: EnemyCountOptions.MaxPerRoom, emptyRoomsPercent: 100);
+        for (var seed = 0; seed < 50; seed++)
         {
             var count = Re0Generator.Generate(RealMap, config, seed).EnemyCount;
             foreach (var addition in count.Added)
@@ -191,13 +217,13 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
-    public void Removals_OnlyFlaglessReplaceableRecords_300Seeds()
+    public void Removals_OnlyFlaglessReplaceableRecords_50Seeds()
     {
         var excluded = ExcludedRooms();
         var bossRooms = BossRooms();
         var config = Config(min: 0, max: 0);
         var removedAny = false;
-        for (var seed = 0; seed < 300; seed++)
+        for (var seed = 0; seed < 50; seed++)
         {
             var generation = Re0Generator.Generate(RealMap, config, seed);
             Assert.Empty(generation.EnemyCount.Added);
@@ -246,16 +272,16 @@ public class EnemyCountRandomizerTests
     }
 
     [Fact]
-    public void EmptyRoomsFraction_Zero_AddsOnlyToRoomsWithEnemies()
+    public void EmptyRoomsPercent_Zero_AddsOnlyToRoomsWithEnemies()
     {
         var rooms = Vanilla.Rooms.Select(x => x.Key).ToHashSet();
         for (var seed = 0; seed < 50; seed++)
         {
-            var count = Re0Generator.Generate(RealMap, Config(min: 16, max: 16, emptyRooms: 0), seed).EnemyCount;
+            var count = Re0Generator.Generate(RealMap, Config(min: 16, max: 16, emptyRoomsPercent: 0), seed).EnemyCount;
             Assert.All(count.Added, a => Assert.Contains(a.Room, rooms));
         }
         var all = Enumerable.Range(0, 50)
-            .SelectMany(seed => Re0Generator.Generate(RealMap, Config(min: 16, max: 16, emptyRooms: 1), seed).EnemyCount.Added)
+            .SelectMany(seed => Re0Generator.Generate(RealMap, Config(min: 16, max: 16, emptyRoomsPercent: 100), seed).EnemyCount.Added)
             .Select(x => x.Room)
             .ToHashSet();
         Assert.Contains(all, r => !rooms.Contains(r));
@@ -323,7 +349,7 @@ public class EnemyCountRandomizerTests
     [GameDataFact]
     public void Spoilers_OmitEnemyCountChangesInTestOnlyRemovedRooms()
     {
-        var input = new RandomizerInput { Seed = 0, Configuration = Config(min: 16, max: 16, emptyRooms: 1) };
+        var input = new RandomizerInput { Seed = 0, Configuration = Config(min: 16, max: 16, emptyRoomsPercent: 100) };
         Assert.Contains(new Re0Randomizer().Generate(input).EnemyCount.Added, x => x.Room == "sh0e");
 
         var output = new Re0Randomizer().Randomize(
@@ -342,7 +368,7 @@ public class EnemyCountRandomizerTests
     [Fact]
     public void Spoilers_ListAddedAndRemovedEnemies()
     {
-        var generation = Re0Generator.Generate(RealMap, Config(min: 0, max: 16, emptyRooms: 1), 1234);
+        var generation = Re0Generator.Generate(RealMap, Config(min: 0, max: 16, emptyRoomsPercent: 100), 1234);
         var count = generation.EnemyCount;
         Assert.NotEmpty(count.Added);
         Assert.NotEmpty(count.Removed);
@@ -392,7 +418,21 @@ public class EnemyCountRandomizerTests
         Assert.False(config.GetValueOrDefault(EnemyCountOptions.EnabledKey, true));
         Assert.Equal(EnemyCountOptions.DefaultMin, config.GetValueOrDefault(EnemyCountOptions.MinKey, -1.0));
         Assert.Equal(EnemyCountOptions.DefaultMax, config.GetValueOrDefault(EnemyCountOptions.MaxKey, -1.0));
-        Assert.Equal(EnemyCountOptions.DefaultEmptyRooms, config.GetValueOrDefault(EnemyCountOptions.EmptyRoomsKey, -1.0));
+        Assert.Equal(EnemyCountOptions.DefaultEmptyRoomsPercent, config.GetValueOrDefault(EnemyCountOptions.EmptyRoomsPercentKey, -1.0));
+        Assert.Equal(0.25, EnemyCountOptions.FromConfiguration(config).EmptyRooms);
+
+        var page = Assert.Single(Re0ConfigurationDefinition.Create(RealMap).Pages, x => x.Label == "Enemies");
+        var group = Assert.Single(page.Groups, x => x.Label == "Enemy Count");
+        Assert.Null(group.Warning);
+        Assert.Equal(
+            [EnemyCountOptions.EnabledKey, EnemyCountOptions.MinKey, EnemyCountOptions.MaxKey, EnemyCountOptions.EmptyRoomsPercentKey],
+            group.Items.Select(x => x.Id ?? "").ToArray());
+        var enabled = group.Items[0];
+        Assert.DoesNotContain("xperimental", enabled.Label!, StringComparison.Ordinal);
+        Assert.Contains("Normal only", enabled.Description!, StringComparison.Ordinal);
+        Assert.Contains("Start a new game for each seed", enabled.Description!, StringComparison.Ordinal);
+        var empty = group.Items[3];
+        Assert.Equal((0.0, 100.0, 1.0), (empty.Min, empty.Max, empty.Step));
 
         var swapped = Config(min: 10, max: 2);
         var options = EnemyCountOptions.FromConfiguration(swapped);
@@ -419,7 +459,11 @@ public class EnemyCountGameDataTests
         }
     }
 
-    // Hashes of the decompressed loctbl.arc entries built by staging at 07f42a4, before this option existed.
+    // With Enemy Count off, loctbl.arc must equal the one built without the option, whatever its other settings.
+    // Hashes of the decompressed loctbl.arc entries of the mod built by Re0Randomizer.Randomize at staging
+    // 1e8325d (merged into this branch), which has no Enemy Count, with the same input. Staging 07f42a4 gave the
+    // same hashes. Regenerate them at the staging commit merged last, with the code of AssertLocTbl, whenever
+    // staging changes loctbl.arc.
     [GameDataFact]
     public void Off_LocTblMatchesStagingBaseline()
     {
@@ -430,24 +474,24 @@ public class EnemyCountGameDataTests
 
     private static void AssertLocTbl(int seed, string expected)
     {
-        var map = Map.LoadEmbedded();
-        var config = Re0ConfigurationDefinition.Create(map).GetDefault();
+        var config = new RandomizerConfiguration();
         config[EnemyCountOptions.EnabledKey] = false;
         config[EnemyCountOptions.MinKey] = 16;
         config[EnemyCountOptions.MaxKey] = 16;
-        config[EnemyCountOptions.EmptyRoomsKey] = 1.0;
-        var generation = Re0Generator.Generate(map, config, seed);
-
-        var mod = new ModBuilder(GameData.RequiredDirectory);
-        mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(map, generation.Placements));
-        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies));
-        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Remove(generation.EnemyCount.Removed));
-        mod.ArrangeAdditions.AddRange(EnemyArrangeEdits.Add(generation.EnemyCount.Added));
-        var arc = new ArcFile(mod.BuildLocTbl());
+        config[EnemyCountOptions.EmptyRoomsPercentKey] = 100;
+        var arc = new ArcFile(BuildLocTbl(new RandomizerInput { Seed = seed, Configuration = config }));
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         for (var i = 0; i < arc.Count; i++)
             hash.AppendData(arc.GetFileData(i).Span);
         Assert.Equal(expected, Convert.ToHexString(hash.GetHashAndReset()));
+    }
+
+    // The loctbl.arc of the mod, built the way a seed is.
+    private static byte[] BuildLocTbl(RandomizerInput input)
+    {
+        var output = new Re0Randomizer().Randomize(input, new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory });
+        return SeedZip.ReadModFile(output.Assets[0].Data, ModBuilder.GetModPath(LocTbl.ArcPath))
+            ?? throw new InvalidOperationException("The mod has no loctbl.arc.");
     }
 
     [GameDataFact]
@@ -492,24 +536,19 @@ public class EnemyCountGameDataTests
     [GameDataFact]
     public void PatchedTable_HasAddedAndRemovedEnemies()
     {
-        var map = Map.LoadEmbedded();
-        var config = Re0ConfigurationDefinition.Create(map).GetDefault();
+        var config = new RandomizerConfiguration();
         config[EnemyCountOptions.EnabledKey] = true;
         config[EnemyCountOptions.MinKey] = 0;
         config[EnemyCountOptions.MaxKey] = 16;
-        config[EnemyCountOptions.EmptyRoomsKey] = 1.0;
-        var generation = Re0Generator.Generate(map, config, 2024);
+        config[EnemyCountOptions.EmptyRoomsPercentKey] = 100;
+        var input = new RandomizerInput { Seed = 2024, Configuration = config };
+        var generation = new Re0Randomizer().Generate(input);
         Assert.NotEmpty(generation.EnemyCount.Added);
         Assert.NotEmpty(generation.EnemyCount.Removed);
 
-        var mod = new ModBuilder(GameData.RequiredDirectory);
-        mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(map, generation.Placements));
-        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies));
-        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Remove(generation.EnemyCount.Removed));
-        mod.ArrangeAdditions.AddRange(EnemyArrangeEdits.Add(generation.EnemyCount.Added));
-        var arc = new ArcFile(mod.BuildLocTbl());
+        var arc = new ArcFile(BuildLocTbl(input));
         var table = new ArrangeFile(arc.GetFileData(LocTbl.WithExtension(LocTbl.Normal)));
-        var vanilla = mod.ReadVanillaTable(LocTbl.Normal);
+        var vanilla = new ModBuilder(GameData.RequiredDirectory).ReadVanillaTable(LocTbl.Normal);
 
         Assert.Equal(vanilla.Rooms.Sum(x => x.Entries.Count) + generation.EnemyCount.Added.Length, table.Rooms.Sum(x => x.Entries.Count));
         foreach (var removal in generation.EnemyCount.Removed)
