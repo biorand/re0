@@ -117,7 +117,52 @@ namespace biorand::bot
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
         SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
         // 15 is CoopTest on the co-op branches.
-        OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
+        OpenItemBox = 16,        // no arguments: opens the item box screen (a seed with an item box)
+        NewGame = 17,            // i0 = difficulty (0=Easy,1=Normal,2=Hard), i1 = NewGameFlags; title main menu or difficulty menu only
+        SkipMovie = 18           // no arguments: taps Esc once while a movie, a skippable event, the logos or the title movie play
+    };
+
+    // DebugAction.i1 for NewGame.
+    enum NewGameFlags : uint32_t
+    {
+        kNewGameDryRun = 1u << 0, // run every check on the game thread, log, but do not start the game
+    };
+    inline constexpr uint32_t kNewGameKnownFlags = kNewGameDryRun;
+    inline constexpr int32_t kMaxDifficulty = 2;
+
+    // Which title screen uGUITitle state (+0x27C) belongs to (Jan 28 2025 state graph, wiki Bot-Channel).
+    enum class TitleScreen : int32_t
+    {
+        None = 0,       // not in the title area, or no title GUI
+        Unknown = 1,    // title GUI present, state not classified
+        Intro = 2,      // 0x00..0x05: loading and the title movie
+        PressStart = 3, // 0x06..0x07: Start Game / Quit
+        Notice = 4,     // 0x08..0x12: after Start Game, the save notice
+        LoadDialog = 5, // 0x13..0x1E: reading the save file and its result dialogs
+        MainMenu = 6,   // 0x1F (opening, "Load successful" dialog) and 0x20 (input)
+        Difficulty = 7, // 0x21 (opening) and 0x22 (input)
+        GameSetup = 8,  // 0x2E..0x31
+        LoadGame = 9,   // 0x23..0x25
+        Options = 10,   // 0x26..0x28
+        Extras = 11,    // 0x29..0x2A, 0x32..0x37
+        Exit = 12,      // 0x2B..0x2C
+        Starting = 13,  // 0x38..0x3A: the Extras entry that starts a game
+    };
+
+    // uGUITitle states the NewGame action may commit from: the main menu and the difficulty menu waiting for input.
+    inline constexpr int32_t kTitleStateMainMenuInput = 0x20;
+    inline constexpr int32_t kTitleStateDifficultyInput = 0x22;
+    inline constexpr int32_t kTitleStatePressStartInput = 0x07;
+    inline constexpr int32_t kTitleStateMaxKnown = 0x3A;
+
+    // Last NewGame outcome, reported in TitleInfo.newGameResult.
+    enum class NewGameResult : uint8_t
+    {
+        None = 0,
+        Queued = 1,
+        Started = 2,   // sGameState set up and aInGameStart requested
+        DryRunOk = 3,  // every check passed, nothing changed
+        Failed = 4,    // the game-thread check failed (see the loader log)
     };
 
 #pragma pack(push, 1)
@@ -275,6 +320,16 @@ namespace biorand::bot
         float posZ;
     };
 
+    struct TitleInfo
+    {
+        int32_t screen;        // TitleScreen
+        int32_t state;         // uGUITitle+0x27C, -1 without a title GUI
+        int32_t cursor;        // PressStart: 0 = Start Game, 1 = Quit; MainMenu: +0x288; Difficulty: +0x2A0; else -1
+        int32_t difficulty;    // sGameState+0x34 (0 = Easy, 1 = Normal, 2 = Hard), -1 without sGameState
+        uint8_t newGameResult; // NewGameResult of the last NewGame action since launch; never reset
+        uint8_t reserved[3];
+    };
+
     struct Snapshot
     {
         uint32_t version;
@@ -304,8 +359,13 @@ namespace biorand::bot
         uint32_t flagWords[kFlagWordCount];
         CharaUnit charas[kMaxCharaUnits];
         PickupItem pickups[kMaxPickups];
+        TitleInfo title; // appended for #171; loaders before it send the first kLegacySnapshotSize bytes only
     };
 #pragma pack(pop)
+
+    // Snapshot size before TitleInfo was appended. Clients accept any payload of at least this size and
+    // treat a missing TitleInfo as TitleScreen::None.
+    inline constexpr size_t kLegacySnapshotSize = 3564;
 
     static_assert(sizeof(MessageHeader) == 16, "MessageHeader size mismatch");
     static_assert(sizeof(SnapshotRequest) == 8, "SnapshotRequest size mismatch");
@@ -318,7 +378,9 @@ namespace biorand::bot
     static_assert(sizeof(UiState) == 64, "UiState size mismatch");
     static_assert(sizeof(CharaUnit) == 36, "CharaUnit size mismatch");
     static_assert(sizeof(PickupItem) == 36, "PickupItem size mismatch");
-    static_assert(sizeof(Snapshot) == 3564, "Snapshot size mismatch");
+    static_assert(sizeof(TitleInfo) == 20, "TitleInfo size mismatch");
+    static_assert(sizeof(Snapshot) == 3584, "Snapshot size mismatch");
+    static_assert(offsetof(Snapshot, title) == kLegacySnapshotSize, "Snapshot.title offset mismatch");
 
     static_assert(offsetof(Snapshot, baseRoomId) == 76, "Snapshot.baseRoomId offset mismatch");
     static_assert(offsetof(Snapshot, sceneCode) == 80, "Snapshot.sceneCode offset mismatch");
@@ -487,10 +549,76 @@ namespace biorand::bot
         case DebugActionKind::SetTeamMode:
             return action.i0 == 0 || action.i0 == 1;
         case DebugActionKind::OpenItemBox:
+        case DebugActionKind::SkipMovie:
             return true;
+        case DebugActionKind::NewGame:
+            return action.i0 >= 0 && action.i0 <= kMaxDifficulty &&
+                   (static_cast<uint32_t>(action.i1) & ~kNewGameKnownFlags) == 0;
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;
+        default:
+            return false;
+        }
+    }
+
+    inline TitleScreen ClassifyTitleState(int32_t state)
+    {
+        if (state < 0 || state > kTitleStateMaxKnown)
+            return TitleScreen::Unknown;
+        if (state <= 0x05)
+            return TitleScreen::Intro;
+        if (state <= 0x07)
+            return TitleScreen::PressStart;
+        if (state == 0x0A)
+            return TitleScreen::Unknown; // no writer found; its handler returns to 0x06
+        if (state <= 0x12)
+            return TitleScreen::Notice;
+        if (state <= 0x1E)
+            return TitleScreen::LoadDialog;
+        if (state <= 0x20)
+            return TitleScreen::MainMenu;
+        if (state <= 0x22)
+            return TitleScreen::Difficulty;
+        if (state <= 0x25)
+            return TitleScreen::LoadGame;
+        if (state <= 0x28)
+            return TitleScreen::Options;
+        if (state <= 0x2A)
+            return TitleScreen::Extras;
+        if (state <= 0x2C)
+            return TitleScreen::Exit;
+        if (state == 0x2D)
+            return TitleScreen::Unknown; // no writer found; its handler returns to 0x1F
+        if (state <= 0x31)
+            return TitleScreen::GameSetup;
+        if (state <= 0x37)
+            return TitleScreen::Extras;
+        return TitleScreen::Starting;
+    }
+
+    // NewGame commits only where the title itself waits for menu input after the save file was read
+    // (states 0x13..0x1E): starting earlier would leave the save manager's slots unread.
+    inline bool TitleStateAllowsNewGame(int32_t state)
+    {
+        return state == kTitleStateMainMenuInput || state == kTitleStateDifficultyInput;
+    }
+
+    // SkipMovie only taps Esc where Esc skips something: the logos, the title movie, a movie phase (12)
+    // in game, or an event that sEventDemo marks skippable. Never in a playable room (Esc opens a menu there).
+    inline bool CanSkipMovie(GameArea area, int32_t gamePhase, bool eventActive, bool eventSkippable,
+                             TitleScreen titleScreen)
+    {
+        constexpr int32_t kMoviePhase = 12;
+        switch (area)
+        {
+        case GameArea::Logo:
+            return true;
+        case GameArea::Title:
+            return titleScreen == TitleScreen::Intro;
+        case GameArea::InGameStart:
+        case GameArea::Game:
+            return gamePhase == kMoviePhase || (eventActive && eventSkippable);
         default:
             return false;
         }

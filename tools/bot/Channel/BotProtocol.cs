@@ -26,6 +26,12 @@ public static class BotProtocolConstants
     public const int MaxSaveSlot = 19;
     public const float MinSpeedMultiplier = 0.25f;
     public const float MaxSpeedMultiplier = 8.0f;
+
+    /// <summary>Snapshot size before <see cref="BotSnapshot.Title"/> was appended (#171). Shorter loaders' snapshots are zero-padded.</summary>
+    public const int LegacySnapshotSize = 3564;
+    /// <summary>uGUITitle states where NewGame is accepted: main menu and difficulty menu input.</summary>
+    public const int TitleStateMainMenuInput = 0x20;
+    public const int TitleStateDifficultyInput = 0x22;
 }
 
 public enum BotMessageType : ushort
@@ -126,6 +132,53 @@ public enum BotDebugActionKind : uint
     SetSpeedMultiplier = 14,
     // 15 is CoopTest on the co-op branches.
     OpenItemBox = 16,
+    /// <summary>I0 = difficulty (0 Easy, 1 Normal, 2 Hard), I1 = <see cref="BotNewGameFlags"/>. Title main menu or difficulty menu only.</summary>
+    NewGame = 17,
+    /// <summary>No arguments. Taps Esc once while the logos, the title movie, a movie or a skippable event play.</summary>
+    SkipMovie = 18,
+}
+
+[Flags]
+public enum BotNewGameFlags : int
+{
+    None = 0,
+    /// <summary>Run every check on the game thread and log, but do not start the game.</summary>
+    DryRun = 1 << 0,
+}
+
+public enum BotDifficulty : int
+{
+    Easy = 0,
+    Normal = 1,
+    Hard = 2,
+}
+
+/// <summary>Title screen of the uGUITitle state (+0x27C); see the wiki Bot-Channel page for the state table.</summary>
+public enum BotTitleScreen : int
+{
+    None = 0,
+    Unknown = 1,
+    Intro = 2,
+    PressStart = 3,
+    Notice = 4,
+    LoadDialog = 5,
+    MainMenu = 6,
+    Difficulty = 7,
+    GameSetup = 8,
+    LoadGame = 9,
+    Options = 10,
+    Extras = 11,
+    Exit = 12,
+    Starting = 13,
+}
+
+public enum BotNewGameResult : byte
+{
+    None = 0,
+    Queued = 1,
+    Started = 2,
+    DryRunOk = 3,
+    Failed = 4,
 }
 
 [Flags]
@@ -379,6 +432,22 @@ public struct BotPickupItem
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct BotTitleInfo
+{
+    public BotTitleScreen Screen;
+    /// <summary>uGUITitle state, -1 without a title GUI.</summary>
+    public int State;
+    /// <summary>PressStart: 0 Start Game, 1 Quit; MainMenu: 0 New Game .. 4 Exit; Difficulty: 0 Easy .. 2 Hard; else -1.</summary>
+    public int Cursor;
+    /// <summary>sGameState+0x34, -1 without sGameState.</summary>
+    public int Difficulty;
+    public BotNewGameResult NewGameResult;
+    public byte Reserved0;
+    public byte Reserved1;
+    public byte Reserved2;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
 public unsafe struct BotSnapshot
 {
     public uint Version;
@@ -410,6 +479,8 @@ public unsafe struct BotSnapshot
     public fixed uint FlagWords[BotProtocolConstants.FlagWordCount];
     public fixed byte CharasRaw[BotProtocolConstants.MaxCharaUnits * 36];
     public fixed byte PickupsRaw[BotProtocolConstants.MaxPickups * 36];
+    /// <summary>Zero (Screen = None) from loaders before #171.</summary>
+    public BotTitleInfo Title;
 
     public readonly string GetSceneCode()
     {

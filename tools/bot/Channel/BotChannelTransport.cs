@@ -198,11 +198,20 @@ internal sealed class BotChannelTransport : IDisposable, IAsyncDisposable
             var err = ParseAckReply(header, payload);
             throw new BotChannelException(err.Status, err.GetMessage());
         }
-        if (header.Type != BotMessageType.SnapshotReply || payload.Length != UnsafeSizeOfSnapshot())
+        if (header.Type != BotMessageType.SnapshotReply || payload.Length < BotProtocolConstants.LegacySnapshotSize)
         {
             throw new BotChannelException(
                 BotStatus.InvalidRequest,
                 $"Unexpected snapshot reply type={header.Type} size={payload.Length}.");
+        }
+        // Fields are only ever appended: read the prefix this client knows, zero-fill what an older loader
+        // does not send (Title.Screen = None).
+        int size = UnsafeSizeOfSnapshot();
+        if (payload.Length < size)
+        {
+            var padded = new byte[size];
+            payload.CopyTo(padded, 0);
+            payload = padded;
         }
         return BotMarshal.FromBytes<BotSnapshot>(payload);
     }
