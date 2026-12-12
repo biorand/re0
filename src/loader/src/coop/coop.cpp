@@ -345,8 +345,6 @@ namespace
     constexpr size_t kUnitWeapon = 0x6950;           // u32: equipped weapon item id
     constexpr size_t kUnitAimDir = 0x6954;           // u32
     constexpr size_t kSceneCameraCut = 0x10;
-    constexpr size_t kVtLeave = 0x9C;                // vtable: leave the scene (players: empty)
-    constexpr size_t kVtSetScene = 0xD4;             // vtable: setScene(cScene*) 0x5175F0, also attached units
     constexpr uintptr_t kSceneInfo = 0xDCBF40;       // sSceneInfo*
     constexpr uintptr_t kAddChara = 0x619E30;        // __thiscall(sSceneInfo*, cScene*, unit), ret 8
     constexpr uintptr_t kSetHideReason = 0x6534F0;   // __thiscall(uGameModel*, u32 bit, bool visible), ret 8
@@ -358,7 +356,6 @@ namespace
 
     using AddCharaFn = void(__thiscall*)(void* sceneInfo, void* scene, void* unit);
     using SetHideReasonFn = void(__thiscall*)(void* unit, uint32_t bit, bool visible);
-    using SetSceneFn = void(__thiscall*)(void* unit, void* scene);
     using SetMotionLayerFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t packed, uint32_t flags, float interp,
                                                float start);
     using SetWeaponFn = void(__thiscall*)(void* unit, uint32_t item);
@@ -390,6 +387,8 @@ namespace
     uint16_t s_appliedMotion1 = 0xFFFF;
     uint32_t s_appliedWeapon = 0xFFFFFFFF;
     bool s_parkedByUs;
+    float s_parkPos[3];
+    constexpr float kParkDepth = 100000.0f;
 
     bool NetPartner()
     {
@@ -408,44 +407,34 @@ namespace
         return ReadAt<void*>(unit, kUnitScene);
     }
 
-    void CallVt(void* unit, size_t slot)
+    // Hides the puppet while the remote player is in another room. It keeps its scene: a NULL
+    // scene crashes the enemies, which compare getScene(player)->room for both players without a
+    // NULL check (e.g. the zombie update at 0x421BFE). In the current room it is also moved far
+    // below the floor every frame (DrivePuppet), so no enemy finds it near; in a room this PC no
+    // longer shows (the partner stayed behind at a door, as in vanilla) it just stays there.
+    void Park(uint8_t* unit, const char* why)
     {
-        auto fn = reinterpret_cast<VoidThisFn>((*static_cast<uintptr_t**>(unit))[slot / 4]);
-        fn(unit);
-    }
-
-    void SetSceneVt(void* unit, void* scene)
-    {
-        auto fn = reinterpret_cast<SetSceneFn>((*static_cast<uintptr_t**>(unit))[kVtSetScene / 4]);
-        fn(unit, scene);
-    }
-
-    // Takes the puppet out of every scene and hides it: nothing updates (0x526B30 returns at once
-    // for a NULL scene), draws or targets it, and the room it was in can be torn down.
-    void Park(void* unit, const char* why)
-    {
-        if (SceneOf(unit) == nullptr && s_parkedByUs)
+        if (s_parkedByUs)
             return;
         char room[16];
         biorand::FormatRoomCode(RoomOf(unit), room);
         reinterpret_cast<SetHideReasonFn>(kSetHideReason)(unit, kHideParked, false);
-        if (SceneOf(unit) != nullptr)
-        {
-            CallVt(unit, kVtLeave);
-            SetSceneVt(unit, nullptr);
-        }
+        s_parkPos[0] = ReadAt<float>(unit, kUnitPos + 0);
+        s_parkPos[1] = ReadAt<float>(unit, kUnitPos + 4) - kParkDepth;
+        s_parkPos[2] = ReadAt<float>(unit, kUnitPos + 8);
         s_parkedByUs = true;
         s_parks++;
-        biorand::Log("coop: puppet parked (was in %s): %s", room, why);
+        biorand::Log("coop: puppet parked in %s (hidden, flags 0x%08X): %s", room, ReadAt<uint32_t>(unit, kUnitFlags), why);
     }
 
     // Puts the puppet into the local player's scene at pos / yaw and shows it.
-    void Unpark(void* unit, void* scene, const float* pos, float yaw, const char* why)
+    void Unpark(uint8_t* unit, void* scene, const float* pos, float yaw, const char* why)
     {
         auto sceneInfo = *reinterpret_cast<void**>(kSceneInfo);
         if (sceneInfo == nullptr || scene == nullptr)
             return;
-        reinterpret_cast<AddCharaFn>(kAddChara)(sceneInfo, scene, unit);
+        if (SceneOf(unit) != scene)
+            reinterpret_cast<AddCharaFn>(kAddChara)(sceneInfo, scene, unit);
         WriteAt<float>(unit, kUnitPos + 0, pos[0]);
         WriteAt<float>(unit, kUnitPos + 4, pos[1]);
         WriteAt<float>(unit, kUnitPos + 8, pos[2]);
@@ -458,7 +447,7 @@ namespace
         s_unparks++;
         char room[16];
         biorand::FormatRoomCode(RoomOf(unit), room);
-        biorand::Log("coop: puppet in %s at (%.1f, %.1f, %.1f) flags 0x%08X: %s", room, pos[0], pos[1], pos[2],
+        biorand::Log("coop: puppet shown in %s at (%.1f, %.1f, %.1f) flags 0x%08X: %s", room, pos[0], pos[1], pos[2],
                      ReadAt<uint32_t>(unit, kUnitFlags), why);
     }
 
@@ -635,8 +624,17 @@ namespace
         int32_t hp = t.hp > 0 ? t.hp : 1;
         if (ReadAt<int32_t>(unit, kUnitHealth) != hp)
             WriteAt<int32_t>(unit, kUnitHealth, hp);
-        if (t.room != RoomOf(unit))
-            return; // parked on the next playable frame
+        if (s_parkedByUs || t.room != RoomOf(unit))
+        {
+            // Hidden (or about to be): kept far below the floor.
+            if (s_parkedByUs && SceneOf(unit) != nullptr)
+            {
+                WriteAt<float>(unit, kUnitPos + 0, s_parkPos[0]);
+                WriteAt<float>(unit, kUnitPos + 4, s_parkPos[1]);
+                WriteAt<float>(unit, kUnitPos + 8, s_parkPos[2]);
+            }
+            return;
+        }
         WriteAt<float>(unit, kUnitPos + 0, t.pos[0]);
         WriteAt<float>(unit, kUnitPos + 4, t.pos[1]);
         WriteAt<float>(unit, kUnitPos + 8, t.pos[2]);
@@ -701,23 +699,33 @@ namespace
         }
         if (!driven)
         {
-            if (s_parkedByUs || SceneOf(partner) == nullptr)
+            if (s_parkedByUs)
             {
-                // Back to the AI, next to the local player.
-                float yaw = YawOf(local);
-                float pos[3] = {ReadAt<float>(local, kUnitPos) + 120.0f * std::cos(yaw), ReadAt<float>(local, kUnitPos + 4),
-                                ReadAt<float>(local, kUnitPos + 8) - 120.0f * std::sin(yaw)};
-                Unpark(partner, SceneOf(local), pos, yaw, "the AI takes over");
+                if (SceneOf(partner) == SceneOf(local))
+                {
+                    // Back to the AI, next to the local player.
+                    float yaw = YawOf(local);
+                    float pos[3] = {ReadAt<float>(local, kUnitPos) + 120.0f * std::cos(yaw),
+                                    ReadAt<float>(local, kUnitPos + 4),
+                                    ReadAt<float>(local, kUnitPos + 8) - 120.0f * std::sin(yaw)};
+                    Unpark(partner, SceneOf(local), pos, yaw, "the AI takes over");
+                }
+                else
+                {
+                    // In another loaded room: the vanilla "stayed behind" partner.
+                    reinterpret_cast<SetHideReasonFn>(kSetHideReason)(partner, kHideParked, true);
+                    s_parkedByUs = false;
+                    biorand::Log("coop: puppet unhidden in its own room: the AI takes over");
+                }
             }
             return;
         }
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
             return;
-        bool sameRoom = t.room == RoomOf(local);
-        if (!sameRoom)
+        if (t.room != RoomOf(local))
         {
-            if (Opt().park && SceneOf(partner) != nullptr)
+            if (Opt().park && !s_parkedByUs)
             {
                 char room[16];
                 biorand::FormatRoomCode(t.room, room);
@@ -726,7 +734,7 @@ namespace
                 Park(partner, why);
             }
         }
-        else if (SceneOf(partner) != SceneOf(local))
+        else if (s_parkedByUs || SceneOf(partner) != SceneOf(local))
             Unpark(partner, SceneOf(local), t.pos, t.yaw, "the remote player is in this room");
     }
 
@@ -1074,11 +1082,9 @@ namespace biorand::coop
             FormatRoomCode(room, code);
             Log("coop: door to %s entry %d flags 0x%X; partner %s", code, entry, flags,
                 partner == nullptr ? "none" : SceneOf(partner) == nullptr ? "parked" : "in a scene");
-            // The puppet never goes through a door with the local player: park it, so the
-            // transition neither moves it nor keeps the old room loaded for it. The next playable
-            // frame brings it back if the remote player is in the new room.
-            if (partner != nullptr && NetDriven())
-                Park(partner, "local door");
+            // Nothing to do here: with (flags & 3) == 1 the partner stays in its room (that room
+            // stays loaded, as in vanilla when the partner stays behind); with 2 it comes along,
+            // and the next playable frame hides it again if the remote player is elsewhere.
         });
     }
 
@@ -1090,9 +1096,14 @@ namespace biorand::coop
         {
             auto players = Players();
             auto partner = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerPartner) : nullptr;
-            // Doors with (flags & 3) == 2 move both characters: addChara un-parks the partner.
-            if (partner != nullptr && NetDriven() && SceneOf(partner) != nullptr)
-                Park(partner, "the door moved both characters");
+            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            if (partner == nullptr || local == nullptr)
+                return;
+            char a[16], b[16];
+            FormatRoomCode(RoomOf(local), a);
+            FormatRoomCode(RoomOf(partner), b);
+            Log("coop: after the door: local in %s, partner in %s%s", a, b, s_parkedByUs ? " (hidden)" : "");
         });
     }
+
 }
