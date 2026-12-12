@@ -50,6 +50,7 @@ namespace
     constexpr uintptr_t kItemPut = 0x4DE500;         // __thiscall(sItemPut*, Item*, float* pos, float* rot) -> uItem*, ret 0xC
     constexpr uintptr_t kItemPutSites[] = {0x5E4B84, 0x581B53};
     constexpr uintptr_t kItemVtable = 0xCC7CE0;      // uItem
+    constexpr int32_t kDropTestItem = 38;             // F5 drop test (what B picked up in sh02)
     constexpr size_t kUnitArrangeSlot = 0xFF0;       // i32
     constexpr size_t kUnitScene = 0xFF4;             // cScene*
     constexpr size_t kUnitHealth = 0x1030;
@@ -92,6 +93,10 @@ namespace
     using SetModeFn = void(__thiscall*)(void* gameState, int mode);
     using ChangeAreaFn = void(__thiscall*)(void* area, const void* dti);
     using GameStateFlagFn = void(__thiscall*)(void* gameState, bool flag);
+    using SpawnUnitFn = void*(__thiscall*)(void* arrange, void* scene, uint32_t slot, uint32_t extra);
+    constexpr uintptr_t kSpawnUnit = 0x410BB0;      // sArrange::spawnUnit(cScene*, slot, *0xDCF2E4), ret 0xC
+    constexpr uintptr_t kSpawnExtra = 0xDCF2E4;     // its third argument (as 0x4109F0 passes it)
+    constexpr uintptr_t kItemPutManager = 0xDCE0A8; // sItemPut*
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
 
     // Shared death (M6 groundwork): GameEvent 0x101 {u8 version 1; u8 kind (1 game over); u16 0;
@@ -158,6 +163,21 @@ namespace
         return scene != nullptr ? ReadAt<int32_t>(scene, kSceneRoom) : -1;
     }
 
+    // The loaded scene of `room` (in-use bit +0x04 set), or null.
+    uint8_t* LoadedScene(int room)
+    {
+        auto si = Global<uint8_t>(kSceneInfo);
+        if (si == nullptr)
+            return nullptr;
+        for (int i = 0; i < 4; i++)
+        {
+            auto scene = ReadAt<uint8_t*>(si, kSceneSlots + i * 4);
+            if (scene != nullptr && (ReadAt<uint32_t>(scene, 4) & 1) != 0 && ReadAt<int32_t>(scene, kSceneRoom) == room)
+                return scene;
+        }
+        return nullptr;
+    }
+
     bool RoomLoaded(int room)
     {
         auto si = Global<uint8_t>(kSceneInfo);
@@ -216,6 +236,7 @@ namespace
     uint16_t s_lastRoom = sync::kNoRoom;
     bool s_applyingRemote;       // our own calls into hooked game code: not local events
     bool s_resyncWanted;         // guest: F5 "Co-op: resync"
+    bool s_dropTestWanted;       // F5 "Co-op: drop test"
     bool s_loadSawOtherArea;
     std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
     // Borrowed slot (guest load / host capture), restored afterwards.
@@ -463,6 +484,23 @@ namespace
         LogBag("wrote", w.character, w.bag);
     }
 
+    // In a loaded room a node written from the peer gets its unit now, the way room entry does (0x4109F0).
+    void* SpawnIfLoaded(uint16_t room, uint16_t slot)
+    {
+        auto scene = LoadedScene(room);
+        if (scene == nullptr || FindItemUnit(room, slot) != nullptr)
+            return nullptr;
+        s_applyingRemote = true;
+        auto unit = static_cast<uint8_t*>(reinterpret_cast<SpawnUnitFn>(kSpawnUnit)(
+            Global<void>(kArrange), scene, slot, *reinterpret_cast<uint32_t*>(kSpawnExtra)));
+        s_applyingRemote = false;
+        // Records are scene-relative (saveRoomOnExit subtracts scene +0x20); the unit is in world space.
+        if (unit != nullptr)
+            for (int i = 0; i < 3; i++)
+                WriteAt<float>(unit, 0x40 + i * 4, ReadAt<float>(unit, 0x40 + i * 4) + ReadAt<float>(scene, 0x20 + i * 4));
+        return unit;
+    }
+
     void ApplyNode(const sync::NodeOp& op, sync::Outbox& out)
     {
         auto view = View();
@@ -490,10 +528,13 @@ namespace
             }
             break;
         case sync::NodeOpKind::WriteNode:
+        {
             view->WriteNode(op.room, op.slot, op.node, free);
-            biorand::Log("coop: sync: node %s slot %u written%s", code, op.slot,
-                         RoomLoaded(op.room) ? " (room loaded here: shows on the next entry)" : "");
+            void* unit = SpawnIfLoaded(op.room, op.slot);
+            biorand::Log("coop: sync: node %s slot %u written (item %d x%d)%s", code, op.slot, op.item, op.amount,
+                         unit != nullptr ? ", unit spawned in the loaded room" : "");
             break;
+        }
         case sync::NodeOpKind::FreeNode:
             if (auto unit = FindItemUnit(op.room, op.slot))
             {
@@ -514,6 +555,7 @@ namespace
                 break;
             }
             view->WriteNode(op.room, static_cast<uint16_t>(slot), op.node, free);
+            SpawnIfLoaded(op.room, static_cast<uint16_t>(slot));
             s_session->LocalEvent(out, [&](sync::RoomSync& r, sync::Outbox& o)
                                   { r.ConfirmPeerDrop(op.room, static_cast<uint16_t>(slot), op.fromSlot, op.node, o); });
             biorand::Log("coop: sync: peer drop in %s: slot %u (peer's %u)", code, slot, op.fromSlot);
@@ -1014,6 +1056,21 @@ namespace biorand::coop
             s_lastRoom = room;
             SendSnapshotsFor(s_session->OnLocalRoom(room, s_out), s_out);
         }
+        if (s_dropTestWanted)
+        {
+            s_dropTestWanted = false;
+            auto players = Global<uint8_t>(kPlayerManager);
+            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto put = Global<void>(kItemPutManager);
+            if (local != nullptr && put != nullptr)
+            {
+                // What the inventory's drop does (0x5E4B84): sItemPut::put through the same hook.
+                int32_t item[2] = {kDropTestItem, 1};
+                float pos[3] = {ReadAt<float>(local, 0x40), ReadAt<float>(local, 0x44), ReadAt<float>(local, 0x48)};
+                float rot[3] = {0, 0, 0};
+                Hook_ItemPut(put, nullptr, item, pos, rot);
+            }
+        }
         if (s_resyncWanted)
         {
             s_resyncWanted = false;
@@ -1046,6 +1103,8 @@ namespace biorand::coop
     const char* SyncStatus() { return s_status; }
 
     bool SyncActive() { return s_session != nullptr && s_join == Join::Synced; }
+
+    void SyncDropTest() { s_dropTestWanted = true; }
 
     void SyncRequestResync()
     {
