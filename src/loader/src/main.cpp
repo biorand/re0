@@ -10,8 +10,8 @@
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
-#include "version.h"
 #include "coop/coop.h"
+#include "version.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -193,6 +193,7 @@ namespace biorand
         }
         ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
+        coop::InstallGameHooks();
         LoadAsiFiles();
         InstallItemBox();
         if (s_coopIni[0] != L'\0')
@@ -237,6 +238,7 @@ static void Init(HMODULE self)
     {
         wcscpy_s(s_coopIni, coopIni);
         biorand::coop::InstallInstanceHooks(s_exe);
+        biorand::coop::LoadConfig(coopIni);
     }
 }
 

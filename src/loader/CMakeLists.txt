@@ -101,11 +101,12 @@ add_library(dinput8 SHARED
     src/spawn.cpp
     src/bot.cpp
     src/itembox.cpp
-    src/itemboxscreen.cpp
-    ${version_rc}
     src/coop/instance.cpp
     src/coop/config.cpp
     src/coop/transport.cpp
+    src/coop/coop.cpp
+    src/itemboxscreen.cpp
+    ${version_rc}
     dinput8.def
 )
 add_dependencies(dinput8 loader_version)

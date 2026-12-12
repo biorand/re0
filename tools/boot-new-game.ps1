@@ -22,6 +22,9 @@ $env:RE0_GAME_DIR = '<game folder>'
 [CmdletBinding()]
 param(
     [string]$GameDir,
+    # Co-op: instance folder <RE0_COOP_ROOT>\<Instance> (A, B, ...), started directly next to other
+    # instances (needs biorand-coop.ini there). See Use-Re0Instance in Re0Harness.psm1.
+    [string]$Instance,
     [string]$ShotDir,
     # Close the game when done.
     [switch]$Close,
@@ -35,6 +38,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
 if ($GameDir) { $env:RE0_GAME_DIR = $GameDir }
+if ($Instance) { Use-Re0Instance -Instance $Instance }
 if ($ShotDir) { $env:RE0_SHOT_DIR = $ShotDir }
 [void](Get-Re0GameDir)
 
@@ -55,7 +59,8 @@ trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (biorand-debug.ini is read at launch). Stop-Re0 first.' }
 $started = $false
 if (-not (Get-Re0Process)) {
-    Start-Re0 -Warp $Warp | Out-Null
+    if ($Instance) { Start-Re0 -Instance $Instance -Warp $Warp | Out-Null }
+    else { Start-Re0 -Warp $Warp | Out-Null }
     $started = $true
 }
 Step 'launched'
