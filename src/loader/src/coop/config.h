@@ -80,6 +80,9 @@ namespace biorand::coop
         bool background = false;                // background=1
         bool overlay = true;                    // overlay=0: no co-op status line
         bool netLog = true;                     // net_log=0: no periodic send/receive/RTT line
+        bool sync = false;                      // sync=0: no shared world state (flags, bags, rooms)
+        bool join = false;                      // join=0: the guest keeps its own game on connect
+        int spareSlot = 19;                     // resync_slot=<1..20>: the save slot borrowed in memory
     };
 
     struct CoopConfig
@@ -247,6 +250,8 @@ namespace biorand::coop
             g.puppetMotion = 1;
             g.puppetNoDamage = true;
             g.background = true;
+            g.sync = true;
+            g.join = true;
         }
         auto flag = [](const std::string& v) { return !(v == "0" || v == "off" || v == "false" || v == "no"); };
         auto number = [&](const std::string& key, const std::string& v, int def, int lo, int hi) {
@@ -327,6 +332,12 @@ namespace biorand::coop
                 g.overlay = flag(v);
             else if (key == "net_log")
                 g.netLog = flag(v);
+            else if (key == "sync")
+                g.sync = flag(v);
+            else if (key == "join")
+                g.join = flag(v);
+            else if (key == "resync_slot")
+                g.spareSlot = number(key, v, 20, 1, 20) - 1;
             else
                 warn("unknown key " + key);
         }

@@ -1,0 +1,960 @@
+// Co-op M2 (issue #139): shared world state in game. Drives sync::SyncSession (sync_session.h)
+// from the game: flags, bags, floor items (pickups/drops), room node lists with ownership
+// hand-offs, desync detection, and the join snapshot / hard resync (the host's save record loaded
+// on the guest). Only with role= and sync on (the session default). Log prefix "coop: sync".
+//
+// Threading: everything runs on the game thread. Sync messages are queued by OnLateFrame (every
+// frame) and applied only on playable frames (cRoomPhaseMain::update), where the local diff also
+// runs, so remote ops are always applied before the next diff (no echo).
+//
+// Game addresses (Jan 28 2025 build), see the Co-op wiki page "M2: shared state".
+
+#include "../coop/coop.h"
+#include "../coop/sync_session.h"
+#include "../coop/transport.h"
+#include "../guard.h"
+#include "../hook.h"
+#include "../loader.h"
+#include "../log.h"
+
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <vector>
+
+namespace
+{
+    namespace sync = biorand::coop::sync;
+    namespace net = biorand::coop::net;
+
+    constexpr uintptr_t kFlagManager = 0xDCC014;     // sFlag*
+    constexpr size_t kFlagBits = 0x20;               // u32[0x47]
+    constexpr uintptr_t kSetFlag = 0x59BD50;         // __thiscall(sFlag*, u32 id, u32 val), ret 8 (side effects)
+    constexpr uintptr_t kSetFlagRaw = 0x59CD20;      // __thiscall(sFlag*, u16 id, u32 val), ret 8 (bit only)
+    constexpr uintptr_t kBgmManager = 0xDD20A0;      // ecx of the BGM refresh (SetBGMFlag op 0x577E5C)
+    constexpr uintptr_t kBgmRefresh = 0x643490;      // __thiscall(bgm*)
+    constexpr uintptr_t kItemManager = 0xDCBF44;     // sItem*
+    constexpr size_t kBagBase = 0x20;                // Bag[2] (0x40 each): Rebecca, Billy
+    constexpr size_t kBagByte = 0xA0;                // u8 per character
+    constexpr uintptr_t kBagRemoveItem = 0x4DB910;   // __thiscall(Bag*, id, count) -> slot or -1, ret 8
+    constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
+    constexpr size_t kArrangeFreeLoc = 0x24FA4;      // free list head (i32 slot, linked through node +0x00)
+    constexpr size_t kArrangeFreeFix = 0x24FA8;      // free list head of the slots from 1000
+    constexpr size_t kArrangeLoctblCount = 0x24FAC;  // first dynamic slot (0x410130)
+    constexpr uintptr_t kArrangeAlloc = 0x40FB10;    // __thiscall(sArrange*, room) -> slot or -1, ret 4
+    constexpr uintptr_t kItemPickup = 0x4DE730;      // __thiscall(?, uItem*), ret 4: takes the item off the floor
+    constexpr uintptr_t kItemPickupSites[] = {0x5D85C6, 0x5D8CB0, 0x5E67A0, 0x5E69B8};
+    constexpr uintptr_t kItemPut = 0x4DE500;         // __thiscall(sItemPut*, Item*, float* pos, float* rot) -> uItem*, ret 0xC
+    constexpr uintptr_t kItemPutSites[] = {0x5E4B84, 0x581B53};
+    constexpr uintptr_t kItemVtable = 0xCC7CE0;      // uItem
+    constexpr size_t kUnitArrangeSlot = 0xFF0;       // i32
+    constexpr size_t kUnitScene = 0xFF4;             // cScene*
+    constexpr size_t kUnitHealth = 0x1030;
+    constexpr size_t kSceneRoom = 0x0C;
+    constexpr uintptr_t kGameChara = 0xDCC0D0;       // sGameChara*: units at +0x2C, stride 0x10, 90 entries
+    constexpr uintptr_t kSceneInfo = 0xDCBF40;       // sSceneInfo*
+    constexpr size_t kSceneSlots = 0x2DC70;          // cScene*[4]
+    constexpr uintptr_t kStoreScenes = 0x61D460;     // __thiscall(sSceneInfo*, 1): live units -> sArrange (as a save does)
+    constexpr uintptr_t kPlayerManager = 0xDCBF3C;
+    constexpr size_t kPlayerControlled = 0x2C;
+    constexpr size_t kPlayerPartner = 0x3C;
+    constexpr uintptr_t kBillyVtMain = 0xCCF5A0, kBillyVtDemo = 0xCCFA50;
+    // Save records.
+    constexpr uintptr_t kSaveManager = 0xDCC018;     // sSaveManager*
+    constexpr size_t kSaveManagerObj = 0x20;         // cSaveManager*
+    constexpr size_t kSaveManagerSlot = 0x24;        // i32 slot applySlot (0x613C90) loads
+    constexpr size_t kSaveOp = 0x04, kSaveBusy = 0x08;
+    constexpr size_t kSaveRecords = 0xC8;            // 20 x 0x1C850
+    constexpr size_t kSaveMirror = 0x23A7C8;         // file mirror, 20 x 0x1C850
+    constexpr size_t kRecordSize = 0x1C850;
+    constexpr uintptr_t kCapture = 0x6136D0;         // __thiscall(cSaveManager*, slot), ret 4
+    constexpr uintptr_t kGameState = 0xDCBE9C;
+    constexpr uintptr_t kGameStateSetMode = 0xA891F0; // __thiscall(sGameState*, mode), ret 4
+    constexpr uintptr_t kArea = 0xE2D8C0;            // sArea*
+    constexpr size_t kAreaCount = 0x3824, kAreaArray = 0x382C;
+    constexpr size_t kAreaChangeAreaSlot = 0x28 / 4;
+    constexpr uintptr_t kAreaGameStartDti = 0xDCBFE4;
+    constexpr uintptr_t kAreaVtTitle = 0xCB5DA0, kAreaVtInGameStart = 0xCB5A68, kAreaVtGame = 0xCB5968;
+
+    using SetFlagFn = void(__thiscall*)(void* flags, uint32_t id, uint32_t value);
+    using ThisFn = void(__thiscall*)(void* self);
+    using BagRemoveFn = int(__thiscall*)(void* bag, int id, int count);
+    using AllocFn = int(__thiscall*)(void* arrange, int room);
+    using PickupFn = void(__thiscall*)(void* self, void* unit);
+    using PutFn = void*(__thiscall*)(void* self, void* item, float* pos, float* rot);
+    using StoreScenesFn = void(__thiscall*)(void* sceneInfo, uint32_t all);
+    using CaptureFn = void(__thiscall*)(void* save, int slot);
+    using SetModeFn = void(__thiscall*)(void* gameState, int mode);
+    using ChangeAreaFn = void(__thiscall*)(void* area, const void* dti);
+
+    template <class T>
+    T ReadAt(const void* base, size_t offset)
+    {
+        T v;
+        std::memcpy(&v, static_cast<const uint8_t*>(base) + offset, sizeof(T));
+        return v;
+    }
+    template <class T>
+    void WriteAt(void* base, size_t offset, T v)
+    {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(T));
+    }
+    template <class T>
+    T* Global(uintptr_t address)
+    {
+        return *reinterpret_cast<T**>(address);
+    }
+
+    const biorand::coop::GameOptions& Opt() { return biorand::coop::GetConfig().game; }
+    bool IsHost() { return biorand::coop::GetConfig().role == net::Role::Host; }
+
+    uint64_t NowMs64() { return GetTickCount64(); }
+
+    enum class Area { Other, Title, InGameStart, Game };
+    Area CurrentArea()
+    {
+        auto area = Global<uint8_t>(kArea);
+        if (area == nullptr)
+            return Area::Other;
+        uint32_t count = ReadAt<uint32_t>(area, kAreaCount);
+        if (count == 0 || count > 8)
+            return Area::Other;
+        for (int i = static_cast<int>(count) - 1; i >= 0; i--)
+        {
+            auto a = ReadAt<const uint8_t*>(area, kAreaArray + i * 4);
+            if (a == nullptr)
+                continue;
+            switch (ReadAt<uintptr_t>(a, 0))
+            {
+            case kAreaVtTitle: return Area::Title;
+            case kAreaVtInGameStart: return Area::InGameStart;
+            case kAreaVtGame: return Area::Game;
+            default: break;
+            }
+        }
+        return Area::Other;
+    }
+
+    int RoomOfUnit(const uint8_t* unit)
+    {
+        auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
+        return scene != nullptr ? ReadAt<int32_t>(scene, kSceneRoom) : -1;
+    }
+
+    bool RoomLoaded(int room)
+    {
+        auto si = Global<uint8_t>(kSceneInfo);
+        if (si == nullptr)
+            return false;
+        for (int i = 0; i < 4; i++)
+        {
+            auto scene = ReadAt<const uint8_t*>(si, kSceneSlots + i * 4);
+            if (scene != nullptr && (ReadAt<uint32_t>(scene, 4) & 1) != 0 && ReadAt<int32_t>(scene, kSceneRoom) == room)
+                return true;
+        }
+        return false;
+    }
+
+    // A loaded uItem of `room` whose node is `slot`.
+    uint8_t* FindItemUnit(int room, int slot)
+    {
+        auto gc = Global<uint8_t>(kGameChara);
+        if (gc == nullptr)
+            return nullptr;
+        for (int i = 0; i < 0x5A; i++)
+        {
+            auto unit = ReadAt<uint8_t*>(gc, 0x2C + i * 0x10);
+            if (unit == nullptr || ReadAt<uintptr_t>(unit, 0) != kItemVtable)
+                continue;
+            if (ReadAt<int32_t>(unit, kUnitArrangeSlot) == slot && RoomOfUnit(unit) == room)
+                return unit;
+        }
+        return nullptr;
+    }
+
+    // --- Session state ------------------------------------------------------------------------
+
+    struct Inbound
+    {
+        uint16_t type;
+        std::vector<uint8_t> payload;
+    };
+
+    enum class Join
+    {
+        Idle,        // no session yet
+        WaitSave,    // guest: waiting for the host's save record
+        Loading,     // guest: loading the received record
+        Synced,      // the session runs
+    };
+
+    std::unique_ptr<sync::SyncSession> s_session;
+    std::unique_ptr<sync::ArrangeView> s_view;
+    uint32_t s_connection;
+    Join s_join = Join::Idle;
+    std::deque<Inbound> s_inbox;
+    sync::SyncApply s_apply;
+    sync::Outbox s_out;
+    uint16_t s_lastRoom = sync::kNoRoom;
+    bool s_applyingRemote;       // our own calls into hooked game code: not local events
+    bool s_resyncWanted;         // guest: F5 "Co-op: resync"
+    bool s_loadSawOtherArea;
+    std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
+    // Borrowed slot (guest load / host capture), restored afterwards.
+    std::vector<uint8_t> s_slotBackup;
+    int32_t s_slotBackupIndex = -1;
+    bool s_slotBorrowed;
+    // Statistics.
+    uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
+    uint32_t s_lastLogMs;
+    char s_status[64] = "";
+
+    void ResetSession(const char* why)
+    {
+        if (s_session != nullptr || s_join != Join::Idle)
+            biorand::Log("coop: sync: session reset (%s)", why);
+        s_session.reset();
+        s_join = Join::Idle;
+        s_inbox.clear();
+        s_apply.Clear();
+        s_out.clear();
+        s_lastRoom = sync::kNoRoom;
+        s_resyncWanted = false;
+        s_pendingRecord.clear();
+    }
+
+    sync::ArrangeView* View()
+    {
+        auto arrange = Global<uint8_t>(kArrange);
+        if (arrange == nullptr)
+            return nullptr;
+        auto first = static_cast<uint16_t>(ReadAt<int32_t>(arrange, kArrangeLoctblCount));
+        if (s_view == nullptr || s_view->NodePtr(0) != arrange + sync::kArrangeNodeBase || s_view->FirstDynamicSlot() != first)
+            s_view = std::make_unique<sync::ArrangeView>(arrange, sync::kArrangeSize, first);
+        return s_view.get();
+    }
+
+    // The game's free lists, linked through node +0x00. Slots below 1000 on +0x24FA4, others on +0x24FA8.
+    sync::FreeList GameFreeList()
+    {
+        sync::FreeList f;
+        f.take = [](uint16_t slot)
+        {
+            auto a = Global<uint8_t>(kArrange);
+            size_t head = slot < 1000 ? kArrangeFreeLoc : kArrangeFreeFix;
+            int32_t prev = -1, s = ReadAt<int32_t>(a, head);
+            for (int guard = 0; s >= 0 && s < sync::kArrangeNodes && guard < sync::kArrangeNodes; guard++)
+            {
+                int32_t next = ReadAt<int32_t>(a, sync::kArrangeNodeBase + s * sync::kNodeSize);
+                if (s == slot)
+                {
+                    if (prev < 0)
+                        WriteAt<int32_t>(a, head, next);
+                    else
+                        WriteAt<int32_t>(a, sync::kArrangeNodeBase + prev * sync::kNodeSize, next);
+                    return;
+                }
+                prev = s;
+                s = next;
+            }
+            biorand::Log("coop: sync: slot %u was not on its free list", slot);
+        };
+        f.release = [](uint16_t slot)
+        {
+            auto a = Global<uint8_t>(kArrange);
+            size_t head = slot < 1000 ? kArrangeFreeLoc : kArrangeFreeFix;
+            WriteAt<int32_t>(a, sync::kArrangeNodeBase + slot * sync::kNodeSize, ReadAt<int32_t>(a, head));
+            WriteAt<int32_t>(a, head, slot);
+        };
+        return f;
+    }
+
+    bool ReadFrame(sync::GameFrame& g)
+    {
+        auto flags = Global<uint8_t>(kFlagManager);
+        auto items = Global<uint8_t>(kItemManager);
+        if (flags == nullptr || items == nullptr)
+            return false;
+        g.flags = flags + kFlagBits;
+        for (int c = 0; c < 2; c++)
+            g.bags[c] = sync::BagData::From(items + kBagBase + c * 0x40, items[kBagByte + c]);
+        // HP isn't compared: the puppet's HP is the remote HP shown with a delay, so it would
+        // always differ for a moment. PlayerState carries HP.
+        g.hp[0] = g.hp[1] = 0;
+        return true;
+    }
+
+    uint16_t LocalRoom()
+    {
+        auto players = Global<uint8_t>(kPlayerManager);
+        auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+        int room = local != nullptr ? RoomOfUnit(local) : -1;
+        return room >= 0 && room < sync::kRoomCount ? static_cast<uint16_t>(room) : sync::kNoRoom;
+    }
+
+    sync::SyncConfig MakeConfig()
+    {
+        sync::SyncConfig c;
+        c.self = IsHost() ? sync::Player::Host : sync::Player::Guest;
+        c.local = Opt().character == biorand::coop::PlayerCharacter::Billy ? net::Character::Billy : net::Character::Rebecca;
+        // Enemy flag n gates the records of a room whose flagA (record +0x0C) is n - 0x312.
+        c.enemyFlagInRoom = [](uint16_t flag)
+        {
+            auto view = View();
+            uint16_t room = LocalRoom();
+            if (view == nullptr || room == sync::kNoRoom)
+                return false;
+            for (auto s : view->Slots(room))
+                if (ReadAt<int32_t>(view->NodePtr(s), 0x08 + 0x0C) == flag - 0x312)
+                    return true;
+            return false;
+        };
+        return c;
+    }
+
+    void Send(sync::Outbox& out)
+    {
+        for (auto& m : out)
+            if (!net::SendReliable(m.type, m.payload.data(), m.payload.size()))
+                biorand::Log("coop: sync: send 0x%03X (%zu bytes) failed", m.type, m.payload.size());
+        out.clear();
+    }
+
+    // --- Save record capture / load (hard resync) -------------------------------------------------
+
+    uint8_t* SaveObject()
+    {
+        auto mgr = Global<uint8_t>(kSaveManager);
+        return mgr != nullptr ? ReadAt<uint8_t*>(mgr, kSaveManagerObj) : nullptr;
+    }
+
+    void BorrowSlot(uint8_t* save, int slot)
+    {
+        s_slotBackup.resize(2 * kRecordSize);
+        std::memcpy(s_slotBackup.data(), save + kSaveRecords + slot * kRecordSize, kRecordSize);
+        std::memcpy(s_slotBackup.data() + kRecordSize, save + kSaveMirror + slot * kRecordSize, kRecordSize);
+        s_slotBackupIndex = ReadAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot);
+        s_slotBorrowed = true;
+    }
+
+    void RestoreSlot()
+    {
+        if (!s_slotBorrowed)
+            return;
+        auto save = SaveObject();
+        if (save == nullptr)
+            return;
+        int slot = Opt().spareSlot;
+        std::memcpy(save + kSaveRecords + slot * kRecordSize, s_slotBackup.data(), kRecordSize);
+        std::memcpy(save + kSaveMirror + slot * kRecordSize, s_slotBackup.data() + kRecordSize, kRecordSize);
+        WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, s_slotBackupIndex);
+        s_slotBorrowed = false;
+        biorand::Log("coop: sync: borrowed save slot %d restored (current slot %d)", slot + 1, s_slotBackupIndex);
+    }
+
+    // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once).
+    bool CaptureRecord(std::vector<uint8_t>& record)
+    {
+        auto save = SaveObject();
+        if (save == nullptr || ReadAt<int32_t>(save, kSaveOp) != 0 || ReadAt<int32_t>(save, kSaveBusy) != 0)
+            return false;
+        int slot = Opt().spareSlot;
+        BorrowSlot(save, slot);
+        s_applyingRemote = true;
+        reinterpret_cast<CaptureFn>(kCapture)(save, slot);
+        s_applyingRemote = false;
+        record.assign(save + kSaveMirror + slot * kRecordSize, save + kSaveMirror + (slot + 1) * kRecordSize);
+        RestoreSlot();
+        return true;
+    }
+
+    // Guest: loads a record the way the title screen does (aInGameStart mode 1 -> applySlot).
+    bool LoadRecord(const std::vector<uint8_t>& record)
+    {
+        auto save = SaveObject();
+        auto gameState = Global<void>(kGameState);
+        auto area = Global<void>(kArea);
+        if (save == nullptr || gameState == nullptr || area == nullptr || record.size() != kRecordSize ||
+            ReadAt<int32_t>(save, kSaveOp) != 0 || ReadAt<int32_t>(save, kSaveBusy) != 0)
+            return false;
+        int slot = Opt().spareSlot;
+        BorrowSlot(save, slot);
+        std::memcpy(save + kSaveMirror + slot * kRecordSize, record.data(), kRecordSize);
+        WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, slot);
+        reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 1);
+        auto vtable = *reinterpret_cast<void* const* const*>(area);
+        reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaGameStartDti));
+        return true;
+    }
+
+    // --- Apply ----------------------------------------------------------------------------------
+
+    void ApplyFlags(const sync::FlagApply& f)
+    {
+        auto flags = Global<void>(kFlagManager);
+        if (flags == nullptr)
+            return;
+        for (const auto& op : f.ops)
+        {
+            if (op.method == sync::FlagApplyMethod::Raw)
+                reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, op.id, op.value);
+            else
+                reinterpret_cast<SetFlagFn>(kSetFlag)(flags, op.id, op.value);
+            s_flagOpsApplied++;
+        }
+        if (!f.ops.empty())
+        {
+            char list[160];
+            size_t n = 0;
+            list[0] = '\0';
+            for (size_t i = 0; i < f.ops.size() && n + 16 < sizeof(list); i++)
+                n += std::snprintf(list + n, sizeof(list) - n, "%s0x%03X=%u%s", i ? " " : "", f.ops[i].id, f.ops[i].value,
+                                   f.ops[i].method == sync::FlagApplyMethod::Raw ? "(raw)" : "");
+            biorand::Log("coop: sync: applied %zu remote flag(s): %s%s", f.ops.size(), list, f.bgmRefresh ? " + BGM refresh" : "");
+        }
+        if (f.bgmRefresh)
+            if (auto bgm = Global<void>(kBgmManager))
+                reinterpret_cast<ThisFn>(kBgmRefresh)(bgm);
+    }
+
+    void LogBag(const char* what, uint8_t c, const sync::BagData& b)
+    {
+        char list[128];
+        size_t n = 0;
+        list[0] = '\0';
+        for (int s = 0; s < 7; s++)
+            n += std::snprintf(list + n, sizeof(list) - n, "%s%d:%dx%d", s ? " " : "", s + 1, static_cast<int>(b.Word(1 + s * 2)),
+                               static_cast<int>(b.Word(2 + s * 2)));
+        biorand::Log("coop: sync: %s %s's bag: %s equipped %d", what, c == 0 ? "Rebecca" : "Billy", list,
+                     static_cast<int>(b.Word(15)));
+    }
+
+    void ApplyBag(const sync::BagWrite& w)
+    {
+        auto items = Global<uint8_t>(kItemManager);
+        if (items == nullptr || w.character > 1)
+            return;
+        std::memcpy(items + kBagBase + w.character * 0x40, w.bag.bytes.data(), 0x40);
+        items[kBagByte + w.character] = static_cast<uint8_t>(w.bag.Word(16));
+        s_bagWrites++;
+        LogBag("wrote", w.character, w.bag);
+    }
+
+    void ApplyNode(const sync::NodeOp& op, sync::Outbox& out)
+    {
+        auto view = View();
+        if (view == nullptr)
+            return;
+        auto free = GameFreeList();
+        char code[16];
+        biorand::FormatRoomCode(op.room, code);
+        s_nodeOps++;
+        switch (op.kind)
+        {
+        case sync::NodeOpKind::RemovePickup:
+            if (auto unit = FindItemUnit(op.room, op.slot))
+            {
+                s_applyingRemote = true;
+                reinterpret_cast<PickupFn>(kItemPickup)(nullptr, unit);
+                s_applyingRemote = false;
+                biorand::Log("coop: sync: remote pickup %s slot %u (item %d x%d): item taken off the floor here", code, op.slot,
+                             op.item, op.amount);
+            }
+            else
+            {
+                view->RemovePickup(op.room, op.slot, free);
+                biorand::Log("coop: sync: remote pickup %s slot %u (item %d x%d): node updated", code, op.slot, op.item, op.amount);
+            }
+            break;
+        case sync::NodeOpKind::WriteNode:
+            view->WriteNode(op.room, op.slot, op.node, free);
+            biorand::Log("coop: sync: node %s slot %u written%s", code, op.slot,
+                         RoomLoaded(op.room) ? " (room loaded here: shows on the next entry)" : "");
+            break;
+        case sync::NodeOpKind::FreeNode:
+            if (auto unit = FindItemUnit(op.room, op.slot))
+            {
+                s_applyingRemote = true;
+                reinterpret_cast<PickupFn>(kItemPickup)(nullptr, unit);
+                s_applyingRemote = false;
+            }
+            else
+                view->FreeNode(op.room, op.slot, free);
+            biorand::Log("coop: sync: node %s slot %u freed", code, op.slot);
+            break;
+        case sync::NodeOpKind::AllocateForPeer:
+        {
+            int slot = reinterpret_cast<AllocFn>(kArrangeAlloc)(Global<void>(kArrange), op.room);
+            if (slot < 0)
+            {
+                biorand::Log("coop: sync: no free node for the peer's drop in %s", code);
+                break;
+            }
+            view->WriteNode(op.room, static_cast<uint16_t>(slot), op.node, free);
+            s_session->LocalEvent(out, [&](sync::RoomSync& r, sync::Outbox& o)
+                                  { r.ConfirmPeerDrop(op.room, static_cast<uint16_t>(slot), op.fromSlot, op.node, o); });
+            biorand::Log("coop: sync: peer drop in %s: slot %u (peer's %u)", code, slot, op.fromSlot);
+            break;
+        }
+        case sync::NodeOpKind::MoveNode:
+            view->WriteNode(op.room, op.slot, op.node, free);
+            if (op.freeFrom)
+                view->FreeNode(op.room, op.fromSlot, free);
+            if (auto unit = FindItemUnit(op.room, op.fromSlot))
+                WriteAt<int32_t>(unit, kUnitArrangeSlot, op.slot);
+            biorand::Log("coop: sync: our drop in %s moved from slot %u to %u", code, op.fromSlot, op.slot);
+            break;
+        case sync::NodeOpKind::UndoPickup:
+        {
+            auto items = Global<uint8_t>(kItemManager);
+            uint8_t c = Opt().character == biorand::coop::PlayerCharacter::Billy ? 1 : 0;
+            if (items != nullptr)
+            {
+                s_applyingRemote = true;
+                int r = reinterpret_cast<BagRemoveFn>(kBagRemoveItem)(items + kBagBase + c * 0x40, op.item, op.amount);
+                s_applyingRemote = false;
+                biorand::Log("coop: sync: pickup of item %d x%d in %s refused by the owner: removed from the bag (%d)", op.item,
+                             op.amount, code, r);
+            }
+            break;
+        }
+        }
+    }
+
+    void ApplyRoomNodes(const sync::RoomNodes& r)
+    {
+        auto view = View();
+        if (view == nullptr)
+            return;
+        char code[16];
+        biorand::FormatRoomCode(r.room, code);
+        if (RoomLoaded(r.room))
+        {
+            // Live units are newer than the nodes here; only take picked-up items off the floor.
+            int removed = 0;
+            for (const auto& e : r.nodes)
+                if (e.slot < view->FirstDynamicSlot() && sync::LoadI32(e.node.bytes.data() + sync::kNodeRecordType) == 0)
+                    if (auto unit = FindItemUnit(r.room, e.slot))
+                    {
+                        s_applyingRemote = true;
+                        reinterpret_cast<PickupFn>(kItemPickup)(nullptr, unit);
+                        s_applyingRemote = false;
+                        removed++;
+                    }
+            biorand::Log("coop: sync: room %s (%zu nodes, reason %u) is loaded here: %d picked-up item(s) removed, rest skipped",
+                         code, r.nodes.size(), static_cast<unsigned>(r.reason), removed);
+            return;
+        }
+        view->ApplyRoom(r, GameFreeList());
+        s_roomsApplied++;
+        biorand::Log("coop: sync: room %s applied (%zu nodes, reason %u)", code, r.nodes.size(), static_cast<unsigned>(r.reason));
+    }
+
+    // Stores the live units of every loaded scene into sArrange (what a save does first).
+    void StoreLiveRooms()
+    {
+        if (auto si = Global<void>(kSceneInfo))
+            reinterpret_cast<StoreScenesFn>(kStoreScenes)(si, 1);
+    }
+
+    void SendSnapshotsFor(const std::vector<sync::Handoff>& handoffs, sync::Outbox& out)
+    {
+        bool stored = false;
+        for (const auto& h : handoffs)
+        {
+            char code[16];
+            biorand::FormatRoomCode(h.room, code);
+            biorand::Log("coop: sync: room %s owner %s -> %s%s", code, h.from == sync::Player::Host ? "host" : "guest",
+                         h.to == sync::Player::Host ? "host" : "guest", h.snapshot && h.from == s_session->Self() ? ": sending it" : "");
+            if (!h.snapshot || h.from != s_session->Self())
+                continue;
+            if (!stored && RoomLoaded(h.room))
+            {
+                StoreLiveRooms();
+                stored = true;
+            }
+            s_session->SendRoomSnapshot(h.room, out);
+            s_snapshotsSent++;
+        }
+    }
+
+    // Applies s_apply. Returns false when a save record must be loaded first.
+    void ApplyAll(sync::Outbox& out)
+    {
+        ApplyFlags(s_apply.flags);
+        for (const auto& b : s_apply.bags)
+            ApplyBag(b);
+        for (const auto& r : s_apply.rooms)
+            ApplyRoomNodes(r);
+        for (const auto& n : s_apply.nodes)
+            ApplyNode(n, out);
+        if (!s_apply.handoffs.empty())
+            SendSnapshotsFor(s_apply.handoffs, out);
+        for (const auto& rp : s_apply.rejectedProposals)
+            biorand::Log("coop: sync: our change to %s's bag (proposal %u) was rejected by its owner",
+                         rp.proposal.character == 0 ? "Rebecca" : "Billy", rp.proposal.id);
+        if (s_apply.saveRequested && IsHost())
+        {
+            std::vector<uint8_t> record;
+            if (CaptureRecord(record))
+            {
+                s_session->SendSave(record.data(), record.size(), out);
+                biorand::Log("coop: sync: save record captured and sent (%zu bytes) for a hard resync", record.size());
+            }
+        }
+        if (s_apply.saveRecord)
+            s_pendingRecord = std::move(*s_apply.saveRecord);
+        s_apply.Clear();
+    }
+
+    // Feeds queued messages to the session, stopping after a save record (the rest waits for the load).
+    void ProcessInbox(uint64_t now)
+    {
+        while (!s_inbox.empty())
+        {
+            auto m = std::move(s_inbox.front());
+            s_inbox.pop_front();
+            if (!s_session->OnMessage(m.type, m.payload, now, s_apply, s_out))
+                biorand::Log("coop: sync: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+            bool record = s_apply.saveRecord.has_value();
+            ApplyAll(s_out);
+            if (record)
+                break;
+        }
+    }
+
+    void StartGuestLoad(const char* why)
+    {
+        biorand::Log("coop: sync: loading the host's save record (%zu bytes): %s", s_pendingRecord.size(), why);
+        if (LoadRecord(s_pendingRecord))
+        {
+            s_join = Join::Loading;
+            s_loadSawOtherArea = false;
+        }
+        else
+            biorand::Log("coop: sync: the save manager is busy; retrying");
+        if (s_join == Join::Loading)
+            s_pendingRecord.clear();
+    }
+
+    // Guest before the load: feeds the inbox to the session until the host's save record (the
+    // rest waits); everything before it is about a game we are about to replace.
+    bool ReceiveRecord(uint64_t now)
+    {
+        while (!s_inbox.empty() && s_pendingRecord.empty())
+        {
+            auto m = std::move(s_inbox.front());
+            s_inbox.pop_front();
+            s_session->OnMessage(m.type, m.payload, now, s_apply, s_out);
+            if (s_apply.saveRecord)
+                s_pendingRecord = std::move(*s_apply.saveRecord);
+            s_apply.Clear();
+        }
+        Send(s_out);
+        return !s_pendingRecord.empty();
+    }
+
+    void StartSession(const sync::GameFrame& g, const char* why)
+    {
+        if (s_session == nullptr)
+            s_session = std::make_unique<sync::SyncSession>(MakeConfig());
+        s_session->SetArrange(View());
+        s_session->Start(g, s_out);
+        s_join = Join::Synced;
+        s_lastRoom = sync::kNoRoom;
+        LogBag("start: own", Opt().character == biorand::coop::PlayerCharacter::Billy ? 1 : 0,
+               g.bags[Opt().character == biorand::coop::PlayerCharacter::Billy ? 1 : 0]);
+        biorand::Log("coop: sync: session started as %s (%s); flags hash %016llX", IsHost() ? "host" : "guest", why,
+                     static_cast<unsigned long long>(sync::HashFlags(g.flags)));
+    }
+
+    uint32_t s_seenMismatches;
+    uint64_t s_lastMismatchMs;
+
+    void UpdateStatusText()
+    {
+        if (!Opt().sync)
+        {
+            s_status[0] = '\0';
+            return;
+        }
+        switch (s_join)
+        {
+        case Join::Idle: std::snprintf(s_status, sizeof(s_status), "sync idle"); break;
+        case Join::WaitSave: std::snprintf(s_status, sizeof(s_status), "waiting for the host's game"); break;
+        case Join::Loading: std::snprintf(s_status, sizeof(s_status), "loading the host's game"); break;
+        case Join::Synced:
+        {
+            const auto& d = s_session->Desync().Stats();
+            uint64_t now = NowMs64();
+            if (d.mismatches != s_seenMismatches)
+            {
+                s_seenMismatches = d.mismatches;
+                s_lastMismatchMs = now;
+            }
+            bool recent = s_lastMismatchMs != 0 && now - s_lastMismatchMs < 4500;
+            if (recent)
+                std::snprintf(s_status, sizeof(s_status), "desync %u", d.resyncs);
+            else if (d.resyncs != 0)
+                std::snprintf(s_status, sizeof(s_status), "sync ok (%u fixed)", d.resyncs);
+            else
+                std::snprintf(s_status, sizeof(s_status), "sync ok");
+            break;
+        }
+        }
+    }
+}
+
+namespace biorand::coop
+{
+    // Pickup / drop call sites: local node events.
+    void __fastcall Hook_ItemPickup(void* self, void* /*edx*/, uint8_t* unit)
+    {
+        int room = -1, slot = -1, item = 0, amount = 0;
+        bool active = !s_applyingRemote && s_session != nullptr && s_join == Join::Synced && unit != nullptr;
+        if (active)
+            Guarded([&]
+            {
+                room = RoomOfUnit(unit);
+                slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
+                if (auto put = ReadAt<const uint8_t*>(unit, 0x67A0))
+                {
+                    item = ReadAt<int32_t>(put, 0);
+                    amount = ReadAt<int32_t>(put, 4);
+                }
+            });
+        reinterpret_cast<PickupFn>(kItemPickup)(self, unit);
+        if (!active || room < 0 || room >= sync::kRoomCount || slot < 0)
+            return;
+        char code[16];
+        FormatRoomCode(room, code);
+        Log("coop: sync: local pickup %s slot %d (item %d x%d)", code, slot, item, amount);
+        s_session->LocalEvent(s_out, [&](sync::RoomSync& r, sync::Outbox& o)
+                              { r.OnLocalPickup(static_cast<uint16_t>(room), static_cast<uint16_t>(slot), item, amount, o); });
+        Send(s_out);
+    }
+
+    void* __fastcall Hook_ItemPut(void* self, void* /*edx*/, int32_t* item, float* pos, float* rot)
+    {
+        auto unit = static_cast<uint8_t*>(reinterpret_cast<PutFn>(kItemPut)(self, item, pos, rot));
+        if (s_applyingRemote || s_session == nullptr || s_join != Join::Synced || unit == nullptr)
+            return unit;
+        Guarded([&]
+        {
+            int room = RoomOfUnit(unit);
+            int slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
+            auto view = View();
+            if (view == nullptr || room < 0 || room >= sync::kRoomCount || slot < 0 || slot >= sync::kArrangeNodes)
+                return;
+            sync::Node node;
+            std::memcpy(node.bytes.data(), view->NodePtr(static_cast<uint16_t>(slot)), sync::kNodeSize);
+            char code[16];
+            FormatRoomCode(room, code);
+            Log("coop: sync: local drop %s slot %d (item %d x%d)", code, slot, item[0], item[1]);
+            s_session->LocalEvent(s_out, [&](sync::RoomSync& r, sync::Outbox& o)
+                                  { r.OnLocalDrop(static_cast<uint16_t>(room), static_cast<uint16_t>(slot), node, item[0], item[1], o); });
+            Send(s_out);
+        });
+        return unit;
+    }
+
+    bool PatchCall(uintptr_t site, uintptr_t expected, void* hook)
+    {
+        auto p = reinterpret_cast<const uint8_t*>(site);
+        int32_t rel;
+        std::memcpy(&rel, p + 1, sizeof(rel));
+        if (p[0] != 0xE8 || site + 5 + rel != expected)
+        {
+            Log("coop: unexpected code at 0x%08X; not patched", static_cast<unsigned>(site));
+            return false;
+        }
+        uint8_t code[5] = {0xE8};
+        int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hook) - (site + 5));
+        std::memcpy(code + 1, &newRel, sizeof(newRel));
+        return WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
+    }
+
+    void InstallSyncHooks()
+    {
+        if (!GetConfig().session || !Opt().sync)
+            return;
+        int n = 0;
+        for (auto site : kItemPickupSites)
+            n += PatchCall(site, kItemPickup, reinterpret_cast<void*>(&Hook_ItemPickup)) ? 1 : 0;
+        int m = 0;
+        for (auto site : kItemPutSites)
+            m += PatchCall(site, kItemPut, reinterpret_cast<void*>(&Hook_ItemPut)) ? 1 : 0;
+        Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
+    }
+
+    bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
+    {
+        if (!sync::IsSyncMessage(type))
+            return false;
+        if (Opt().sync)
+            s_inbox.push_back(Inbound{type, payload});
+        return true;
+    }
+
+    // Every frame (late): connection changes, the guest's load from the title screen, status.
+    void SyncOnLateFrame()
+    {
+        if (!Opt().sync)
+            return;
+        Guarded([&]
+        {
+            bool connected = net::GetState() == net::State::Connected;
+            if (!connected || s_connection != net::ConnectionCount())
+            {
+                if (s_session != nullptr || s_join != Join::Idle)
+                    ResetSession(connected ? "new connection" : "disconnected");
+                if (s_slotBorrowed && CurrentArea() == Area::Game)
+                    RestoreSlot();
+                s_connection = connected ? net::ConnectionCount() : 0;
+                if (!connected)
+                    s_inbox.clear();
+            }
+            Area area = CurrentArea();
+            if (s_join == Join::Loading && area != Area::Game)
+                s_loadSawOtherArea = true;
+            if (connected && !IsHost() && Opt().join && (s_join == Join::Idle || s_join == Join::WaitSave))
+            {
+                if (s_session == nullptr)
+                {
+                    s_session = std::make_unique<sync::SyncSession>(MakeConfig());
+                    s_session->SetArrange(View());
+                    biorand::Log("coop: sync: connected; waiting for the host's game");
+                }
+                s_join = Join::WaitSave;
+                // The guest at the title screen starts the game from the host's record.
+                if (area == Area::Title && ReceiveRecord(NowMs64()))
+                    StartGuestLoad("from the title screen");
+            }
+            UpdateStatusText();
+        });
+    }
+
+    // Playable frames: the sync step.
+    void SyncOnPlayable()
+    {
+        if (!Opt().sync || net::GetState() != net::State::Connected || s_connection != net::ConnectionCount())
+            return;
+        uint64_t now = NowMs64();
+        sync::GameFrame g;
+        if (!ReadFrame(g))
+            return;
+        switch (s_join)
+        {
+        case Join::Idle:
+        case Join::WaitSave:
+            if (IsHost())
+            {
+                std::vector<uint8_t> record;
+                StartSession(g, "connected");
+                if (Opt().join)
+                {
+                    if (!CaptureRecord(record))
+                    {
+                        biorand::Log("coop: sync: save manager busy; join snapshot later");
+                        s_session.reset();
+                        s_join = Join::Idle;
+                        s_out.clear();
+                        return;
+                    }
+                    // The record goes first: the guest replaces its game with it, then takes the
+                    // FlagFull and BagState that Start queued.
+                    sync::Outbox first;
+                    s_session->SendSave(record.data(), record.size(), first);
+                    for (auto& m : s_out)
+                        first.push_back(std::move(m));
+                    s_out = std::move(first);
+                    biorand::Log("coop: sync: join snapshot captured (%zu bytes) and sent", record.size());
+                }
+                Send(s_out);
+            }
+            else if (!Opt().join)
+            {
+                StartSession(g, "connected, join snapshot off");
+                Send(s_out);
+            }
+            else if (s_session != nullptr && ReceiveRecord(now))
+                StartGuestLoad("joining the host's game");
+            return;
+        case Join::Loading:
+            if (!s_loadSawOtherArea)
+                return;
+            RestoreSlot();
+            StartSession(g, "the host's game is loaded");
+            Send(s_out);
+            break;
+        case Join::Synced:
+            break;
+        }
+
+        s_session->SetArrange(View());
+        s_session->OnLocalFrame(g, now, s_out);
+        uint16_t room = LocalRoom();
+        if (room != s_lastRoom && room != sync::kNoRoom)
+        {
+            s_lastRoom = room;
+            SendSnapshotsFor(s_session->OnLocalRoom(room, s_out), s_out);
+        }
+        if (s_resyncWanted)
+        {
+            s_resyncWanted = false;
+            sync::ResyncRequest q;
+            q.blocks.push_back(sync::BlockId{sync::BlockKind::Save, 0, 0});
+            s_session->LocalEvent(s_out, [&](sync::RoomSync&, sync::Outbox& o) { sync::Post(o, sync::SyncMessage::ResyncRequest, q); });
+            biorand::Log("coop: sync: asked the host for a hard resync");
+        }
+        ProcessInbox(now);
+        Send(s_out);
+        if (!s_pendingRecord.empty() && !IsHost())
+            StartGuestLoad("hard resync");
+
+        uint32_t now32 = static_cast<uint32_t>(now);
+        if (now32 - s_lastLogMs >= 5000 && Opt().netLog)
+        {
+            s_lastLogMs = now32;
+            const auto& st = s_session->Stats();
+            biorand::Log("coop: sync: sent %u received %u | flags applied %u bags %u nodes %u rooms %u snapshots %u | "
+                         "blocks sent %u received %u requests %u | mismatches %u | flags %016llX",
+                         st.sent, st.received, s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent,
+                         st.blocksSent, st.blocksReceived, st.requestsSent, s_session->Desync().Stats().mismatches,
+                         static_cast<unsigned long long>(s_session->Flags().Hash()));
+        }
+    }
+
+    // After a local door: the room left was stored by its teardown.
+    void SyncOnRoomChanged() {}
+
+    const char* SyncStatus() { return s_status; }
+
+    bool SyncActive() { return s_session != nullptr && s_join == Join::Synced; }
+
+    void SyncRequestResync()
+    {
+        if (IsHost())
+        {
+            Log("coop: sync: resync is the guest's menu item");
+            return;
+        }
+        s_resyncWanted = true;
+    }
+
+    // Debug: flips a flag with a raw write that the diff doesn't see (the shadow is updated too),
+    // so only this PC has it: a desync that the hash exchange must find and heal.
+    void SyncDesyncTest(int flag)
+    {
+        auto flags = Global<uint8_t>(kFlagManager);
+        if (flags == nullptr || s_session == nullptr)
+            return;
+        bool value = !sync::GetBit(flags + kFlagBits, static_cast<uint16_t>(flag));
+        reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, static_cast<uint32_t>(flag), value ? 1 : 0);
+        sync::GameFrame g;
+        if (ReadFrame(g))
+            s_session->Rebase(g);
+        Log("coop: sync: desync test: flag 0x%03X set to %d on this PC only (not sent)", flag, value ? 1 : 0);
+    }
+}

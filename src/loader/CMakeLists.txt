@@ -111,6 +111,7 @@ add_library(dinput8 SHARED
     src/coop/transport.cpp
     src/coop/steam_link.cpp
     src/coop/coop.cpp
+    src/coop/sync_glue.cpp
     src/itemboxscreen.cpp
     ${version_rc}
     dinput8.def
