@@ -147,13 +147,22 @@ public sealed class ItemBoxModelTests
         Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, "b"));
     }
 
-    [Fact]
-    public void BuildMaterial_RejectsAHugeResult()
+    [Theory]
+    [InlineData(300)]   // about 19 MB: more than a material file needs
+    [InlineData(40000)] // 40000 x 64 KiB is past 2^31: the size must not wrap around
+    public void BuildMaterial_RejectsAHugeResult(int materials)
     {
-        // A command list that fits in the file, for more materials than a material file needs.
         var template = MakeMaterialFile([@"a_00_BM"], [1], new byte[0x10000]);
-        var names = MakeMaterialFile([@"b_00_BM"], Enumerable.Range(0, 300).Select(x => (uint)x).ToArray(), new byte[12]);
+        var names = MakeMaterialFile([@"b_00_BM"], Enumerable.Range(0, materials).Select(x => (uint)x).ToArray(), new byte[12]);
         Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, "b"));
+    }
+
+    [Fact]
+    public void BuildMaterial_RejectsATexturePathTooLongOnceRenamed()
+    {
+        var template = MakeMaterialFile([@"a_00_BM"], [1], new byte[12]);
+        var names = MakeMaterialFile([@"b_00_BM"], [2], new byte[12]);
+        Assert.Throws<InvalidDataException>(() => ItemBoxModel.BuildMaterial(template, names, new string('b', 62)));
     }
 
     [Fact]
@@ -272,6 +281,28 @@ public sealed class ItemBoxModelTests
                 kind == 0 ? Encoding.ASCII.GetBytes("not an archive") : room);
             var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxModel.BuildArc(re0, re1));
             Assert.Contains("nativePC/arc/room/st01/r100.arc", ex.Message);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildArc_FromFolders_WithAnArchiveThatCantBeRead_IsAUserError()
+    {
+        var dir = Directory.CreateTempSubdirectory("biorand-itembox-");
+        try
+        {
+            var re0 = MakeGameFolder(Path.Combine(dir.FullName, "re0"), ItemBoxModel.Re0TemplateArc,
+                MakeTemplateArc(ItemBoxModel.Re0TemplateModel + "_00_BM").Data.ToArray());
+            var re1 = MakeGameFolder(Path.Combine(dir.FullName, "re1hd"), ItemBoxModel.Re1hdRoomArc, MakeRoomArc().Data.ToArray());
+            // Held open without sharing (another program has it): reading it fails with an IOException.
+            using (File.Open(ModBuilder.GetNativePath(re1, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc)), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxModel.BuildArc(re0, re1));
+                Assert.Contains("nativePC/arc/room/st01/r100.arc", ex.Message);
+            }
         }
         finally
         {

@@ -60,7 +60,15 @@ if (Arg("--scale") is { } scaleArg && (!Float(scaleArg, out scale) || scale <= 0
     return Fail($"--scale needs a positive number (got {scaleArg}).");
 if (!ushort.TryParse(room, NumberStyles.None, CultureInfo.InvariantCulture, out var roomId))
     return Fail($"--room needs a room id, 0 to 65535 (got {room}).");
-var naArc = ItemBoxModel.BuildArc(re0, re1, scale);
+byte[] naArc;
+try
+{
+    naArc = ItemBoxModel.BuildArc(re0, re1, scale);
+}
+catch (IntelOrca.Biohazard.BioRand.RandomizerUserException ex)
+{
+    return Fail(ex.Message);
+}
 
 var locPath = ModBuilder.GetNativePath(re0, LocTbl.ArcPath);
 var loc = new ArcFile(File.ReadAllBytes(locPath));
