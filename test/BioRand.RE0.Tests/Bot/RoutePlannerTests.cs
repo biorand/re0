@@ -45,16 +45,21 @@ public sealed class RoutePlannerTests(ITestOutputHelper output)
         Assert.Equal("Walk sh13/0 -> ch0e:0", plan.Steps[0].Describe());
         Assert.Equal(0, plan.Steps[0].FromEntry);
 
-        // Every step starts where the step before it ends.
-        for (int i = 1; i < plan.Steps.Count; i++)
-        {
-            var previous = plan.Steps[i - 1];
-            var expectedRoom = previous.Kind == RouteStepKind.Pickup ? previous.Room : previous.Target;
-            Assert.Equal(expectedRoom, plan.Steps[i].Room);
-        }
+        AssertChain(plan);
         // Each pickup comes before the key is needed.
         int keyStep = plan.Steps.IndexOf(useKey);
         Assert.All(useKey.Needs, item => Assert.Contains(plan.Steps.Take(keyStep), s => s.Kind == RouteStepKind.Pickup && s.ItemId == item));
+    }
+
+    /// <summary>Every step starts where the step before it ends. Pickups and partner switches stay in their room (no Target).</summary>
+    private static void AssertChain(RoutePlan plan)
+    {
+        for (int i = 1; i < plan.Steps.Count; i++)
+        {
+            var previous = plan.Steps[i - 1];
+            var expectedRoom = previous.Kind is RouteStepKind.Pickup or RouteStepKind.SwitchPartner ? previous.Room : previous.Target;
+            Assert.Equal(expectedRoom, plan.Steps[i].Room);
+        }
     }
 
     [Fact]
@@ -147,6 +152,41 @@ public sealed class RoutePlannerTests(ITestOutputHelper output)
             plan.Steps.Select(s => s.Kind.ToString()));
         Assert.Equal(["billy", "rebecca", "billy"], plan.Steps.Where(s => s.Kind == RouteStepKind.SwitchPartner).Select(s => s.Character));
         Assert.Null(plan.Steps[^1].Unplannable);
+        Assert.All(plan.Steps.Where(s => s.Kind == RouteStepKind.SwitchPartner), s => Assert.Null(s.Target));
+        AssertChain(plan);
+    }
+
+    /// <summary>
+    /// Billy joins in sh08 but his door is in the start room, sh1c: SwitchCharacter fails before he has
+    /// joined, so the door is unplannable and the route has no switch to him.
+    /// </summary>
+    [Fact]
+    public void CharacterDoor_BeforeThePartnerJoins_IsUnplannable()
+    {
+        var map = Map.FromJson("""
+            {
+              "items": { "57": { "name": "Key", "kind": "key/reusable" } },
+              "characters": { "rebecca": { "join": "sh1c" }, "billy": { "join": "sh08" } },
+              "rooms": {
+                "sh1c": { "name": "sh1c", "tags": ["begin"], "doors": [
+                  { "target": "sh08", "id": 0, "requires": ["item(57)"] },
+                  { "target": "sh0b", "id": 1 } ] },
+                "sh0b": { "name": "sh0b", "doors": [{ "target": "sh1c", "id": 3 }],
+                  "items": [{ "id": 0, "item": 57 }] },
+                "sh08": { "name": "sh08", "tags": ["end"], "doors": [{ "target": "sh1c", "id": 1, "requires": ["item(57)"] }] }
+              }
+            }
+            """);
+        var layout = new SeedLayout(map, "sh1c", 0, [new ItemPlacement("sh0b/0", "sh0b", 0, 57, 1, true)], []);
+        var catalog = CatalogWithDoorCharacters(("sh1c", 1, "billy"));
+
+        var plan = RoutePlanner.Build(layout, catalog);
+        foreach (var step in plan.Steps)
+            output.WriteLine(step.ToString());
+
+        Assert.DoesNotContain(plan.Steps, s => s.Kind == RouteStepKind.SwitchPartner);
+        var door = plan.Steps.First(s => s.Room == "sh1c" && s.Door == 1);
+        Assert.Contains("billy has not joined yet", door.Unplannable);
     }
 
     /// <summary>The same, but the door to sh08 is Rebecca's: she can not use the key in Billy's bag.</summary>
