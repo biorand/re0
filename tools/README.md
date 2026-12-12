@@ -119,7 +119,7 @@ dotnet run tools/enemies/generate-enemies.cs -- --game <Resident Evil 0 install 
 
 `tools/enemies/generate-spawns.cs` writes `src/BioRand.RE0/data/enemy-spawns.json`: per room, the number of records
 in the room's `loctbl0100` and `locfix00` blocks and up to 24 floor points where the enemy count option
-(`enemies/count/*`, #102) may add enemies. It reads `data/rooms/<room>.json` and the scene archives. A point is the
+(`enemies/count/*`, #102) may add enemies. Save, safe and item box rooms never get enemies, so they have no entry. It reads `data/rooms/<room>.json` and the scene archives. A point is the
 center of a walk-grid cell on the room's main floor level (within 50 cm of height 0, no stairs) with at least 60 cm
 of `<room>a.sbc` clearance in the room and each of its variant scenes, at least 250 cm from every entry point,
 150 cm from save points and item boxes, 100 cm from vanilla enemies, 75 cm from pickups and objects, outside door

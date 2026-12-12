@@ -43,12 +43,20 @@ var arc = new ArcFile(File.ReadAllBytes(arcPath));
 var normal = new ArrangeFile(arc.GetFileData(LocTbl.WithExtension(LocTbl.Normal)));
 var obstacles = new ArrangeFile(arc.GetFileData(LocTbl.WithExtension(LocTbl.Obstacles)));
 
+// Save, safe and item box rooms never get enemies (EnemyCountRandomizer.IsEligible), so they get no points.
+var noEnemyRooms = Map.LoadEmbedded().Rooms.Values
+    .Where(x => x.HasTag(MapTags.Save) || x.HasTag(MapTags.Safe) || x.HasTag(MapTags.Box))
+    .Select(x => x.GameId)
+    .ToHashSet();
+
 var rooms = new List<EnemySpawnRoom>();
 foreach (var block in normal.Rooms.OrderBy(x => x.RoomId))
 {
     if (block.RoomId >= RoomIds.GameplayRoomCount)
         continue;
     var code = RoomIds.GetCode(block.RoomId);
+    if (noEnemyRooms.Contains(code))
+        continue;
     var roomJsonPath = Path.Combine(roomsPath, $"{code}.json");
     if (!File.Exists(roomJsonPath))
         continue;
