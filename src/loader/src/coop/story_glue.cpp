@@ -305,6 +305,36 @@ namespace
         return true;
     }
 
+    // Event op number per trigger thread run (EventStart.ordinal): reset when 0x57F800 starts the
+    // thread, counted when the thread reaches an event op at a new pc.
+    struct ThreadOrdinal
+    {
+        uint8_t* thread;
+        int32_t lastPc;
+        uint8_t count;
+    };
+    ThreadOrdinal s_ordinals[8];
+
+    ThreadOrdinal* OrdinalOf(uint8_t* t)
+    {
+        auto trig = Global<uint8_t>(kTrigger);
+        if (trig == nullptr || t < trig + 0x114 || t >= trig + 0x114 + 8 * 0x88)
+            return nullptr;
+        ThreadOrdinal& o = s_ordinals[(t - (trig + 0x114)) / 0x88];
+        if (o.thread != t)
+            o = {t, -1, 0};
+        return &o;
+    }
+
+    void ResetOrdinal(uint32_t thread, uint8_t count = 0)
+    {
+        if (auto o = OrdinalOf(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(thread))))
+        {
+            o->lastPc = -1;
+            o->count = count;
+        }
+    }
+
     // --- Trigger start (0x57F800) ----------------------------------------------------------------------
 
     struct SuppressLog
@@ -319,7 +349,11 @@ namespace
     {
         auto orig = reinterpret_cast<TriggerStartFn>(kTriggerStart);
         if (!Active() || room < 0 || room >= sync::kRoomCount || index < 0 || index >= 0xFF || type < 0 || type >= story::kTriggerTypeCount)
-            return orig(trig, room, index, type);
+        {
+            uint32_t r = orig(trig, room, index, type);
+            ResetOrdinal(r);
+            return r;
+        }
         // Already running: the original does nothing (0x57F840), and it is no new start.
         if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, room, index) != nullptr)
             return orig(trig, room, index, type);
@@ -355,6 +389,7 @@ namespace
             return 0;
         }
         uint32_t r = orig(trig, room, index, type);
+        ResetOrdinal(r);
         if (d == story::TriggerDecision::RunAndBroadcast)
             Log("coop: story: trigger %s T%d (type %d, %s, subject 0x%X) runs here; sent to the other player", code, index, type, clsName,
                 subject);
@@ -430,6 +465,15 @@ namespace
             op.room = s_localRoom;
             op.scriptPos = static_cast<uint32_t>(pc);
             ThreadTrigger(t, op.triggerRoom, op.triggerIndex);
+            if (auto o = OrdinalOf(t))
+            {
+                if (o->lastPc != pc && o->count < 0xFF)
+                {
+                    o->count++;
+                    o->lastPc = pc;
+                }
+                op.ordinal = o->count;
+            }
             // The event belongs to the script's room (a thread can outlive a room change by a frame
             // or two); both PCs must build the same key.
             if (op.triggerRoom != sync::kNoRoom)
@@ -503,6 +547,7 @@ namespace
     // arguments, as 0x57CCC0 reads them), every frame until it advances its pc, like a script would.
     struct DirectPlay
     {
+        alignas(4) uint8_t thread[0x88] = {};
         bool active = false;
         story::EventKind kind = story::EventKind::Demo;
         uint32_t id = 0;
@@ -510,7 +555,7 @@ namespace
         uint16_t triggerRoom = sync::kNoRoom; // the script the event op is in (EventStart)
         uint8_t triggerIndex = story::kNoTrigger;
         uint32_t scriptPos = 0;
-        alignas(4) uint8_t thread[0x88] = {};
+        uint8_t ordinal = 0;
         uint8_t script[8] = {};
     };
     DirectPlay s_direct;
@@ -524,6 +569,7 @@ namespace
         s_direct.triggerRoom = e.triggerRoom;
         s_direct.triggerIndex = e.triggerIndex;
         s_direct.scriptPos = e.scriptPos;
+        s_direct.ordinal = e.ordinal;
         uint8_t op = e.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
         uint8_t script[] = {0x00, op, static_cast<uint8_t>(e.id >> 8), static_cast<uint8_t>(e.id), 0x00, 0x00, 0x00, 0x00};
         std::memcpy(s_direct.script, script, sizeof(script));
@@ -584,6 +630,8 @@ namespace
             return;
         }
         NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
+        if (auto o = OrdinalOf(t))
+            *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
         WriteAt<int32_t>(t, kThreadPc, pos);
         AdvanceOp(t);
         int32_t next = ReadAt<int32_t>(t, kThreadPc);
@@ -977,6 +1025,7 @@ namespace
             if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, r.room, r.index) == nullptr)
             {
                 uint32_t res = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, r.room, r.index, r.type);
+                ResetOrdinal(res);
                 NoteReplayThread(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(res)), r.room, r.index);
                 static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto"};
                 Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s%s)", code, r.index, r.type,

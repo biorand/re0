@@ -353,6 +353,7 @@ namespace biorand::coop::story
         uint32_t scriptPos = 0;
         uint16_t triggerRoom = kNoRoom; // the trigger whose script this is, if the glue knows it
         uint8_t triggerIndex = kNoTrigger;
+        uint8_t ordinal = 0;               // the event op's number in its trigger's run (1 = first; 0 unknown)
         float pos[3] = {}; // the local player's position (a pulled player arrives here)
         float yaw = 0;
     };
@@ -744,13 +745,24 @@ namespace biorand::coop::story
             uint32_t id;
             uint16_t room;
             uint32_t scriptPos;
+            uint16_t triggerRoom;
+            uint8_t triggerIndex;
+            uint8_t ordinal;
             uint32_t timeMs;
         };
 
+        // The same event on both PCs: the same op (id and script position), or, in a trigger's
+        // script, the same trigger and the same event op number in its run. A script that branches
+        // by character (PlayerCheck) reaches another op on each PC; each PC plays its own.
         template <class A, class B>
         static bool SameKey(const A& a, const B& b)
         {
-            return a.kind == b.kind && a.id == b.id && a.room == b.room && a.scriptPos == b.scriptPos;
+            if (a.kind != b.kind || a.room != b.room)
+                return false;
+            if (a.ordinal != 0 && b.ordinal != 0 && a.triggerIndex != kNoTrigger && a.triggerRoom == b.triggerRoom &&
+                a.triggerIndex == b.triggerIndex)
+                return a.ordinal == b.ordinal;
+            return a.id == b.id && a.scriptPos == b.scriptPos;
         }
 
         EventStart MakeStart(const LocalOp& op, Player proposer, uint32_t proposal) const
@@ -764,6 +776,7 @@ namespace biorand::coop::story
             ev.scriptPos = op.scriptPos;
             ev.triggerRoom = op.triggerRoom;
             ev.triggerIndex = op.triggerIndex;
+            ev.ordinal = op.ordinal;
             for (int i = 0; i < 3; i++)
                 ev.pos[i] = op.pos[i];
             ev.yaw = op.yaw;
@@ -949,7 +962,7 @@ namespace biorand::coop::story
 
         void Remember(const EventStart& ev, uint32_t nowMs)
         {
-            m_played.push_back({ev.kind, ev.id, ev.room, ev.scriptPos, nowMs});
+            m_played.push_back({ev.kind, ev.id, ev.room, ev.scriptPos, ev.triggerRoom, ev.triggerIndex, ev.ordinal, nowMs});
             if (m_played.size() > 16)
                 m_played.erase(m_played.begin());
         }
