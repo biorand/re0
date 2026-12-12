@@ -508,6 +508,9 @@ namespace
         story::EventKind kind = story::EventKind::Demo;
         uint32_t id = 0;
         uint32_t startMs = 0;
+        uint16_t triggerRoom = sync::kNoRoom; // the script the event op is in (EventStart)
+        uint8_t triggerIndex = story::kNoTrigger;
+        uint32_t scriptPos = 0;
         alignas(4) uint8_t thread[0x88] = {};
         uint8_t script[8] = {};
     };
@@ -519,6 +522,9 @@ namespace
         s_direct.kind = e.kind;
         s_direct.id = e.id;
         s_direct.startMs = now;
+        s_direct.triggerRoom = e.triggerRoom;
+        s_direct.triggerIndex = e.triggerIndex;
+        s_direct.scriptPos = e.scriptPos;
         uint8_t op = e.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
         uint8_t script[] = {0x00, op, static_cast<uint8_t>(e.id >> 8), static_cast<uint8_t>(e.id), 0x00, 0x00, 0x00, 0x00};
         std::memcpy(s_direct.script, script, sizeof(script));
@@ -531,6 +537,65 @@ namespace
         char code[16];
         RoomCode(e.room, code);
         Log("coop: story: %s %u in %s plays here directly (no script at the op on this PC)", KindName(e.kind), e.id, code);
+    }
+
+    // After a direct playback: the rest of the event's script (what follows the op) still has to
+    // run here. tr08 T11 equips Billy (PlayerEquip), places the players and sets flags after
+    // Demo_Start 2; without them a PC warped into tr08 during the demo asserted later at
+    // ResourcePtr.h:181 (0x50DFFB). The trigger's thread is started on this PC's room script and
+    // put at the op; it waits there for the end barrier (the step marker, as a held script does)
+    // and then goes on past the op. It is a replay: its item ops are skipped.
+    void NoteReplayThread(uint8_t* t, uint16_t room, uint8_t index);
+
+    void StartDirectTail(bool hold)
+    {
+        char code[16];
+        RoomCode(s_direct.triggerRoom, code);
+        auto trig = Global<void>(kTrigger);
+        if (trig == nullptr || s_direct.triggerRoom == sync::kNoRoom || s_direct.triggerIndex == story::kNoTrigger)
+            return;
+        if (s_direct.triggerRoom != s_localRoom)
+        {
+            Log("coop: story: rest of %s T%d not run here: this player is in another room now", code, s_direct.triggerIndex);
+            return;
+        }
+        if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, s_direct.triggerRoom, s_direct.triggerIndex) != nullptr)
+        {
+            Log("coop: story: rest of %s T%d not run here: the trigger is already running", code, s_direct.triggerIndex);
+            return;
+        }
+        int type = 0;
+        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, s_direct.triggerRoom, s_direct.triggerIndex))
+            type = ReadAt<int32_t>(rec, 0);
+        auto t = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(
+            reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, s_direct.triggerRoom, s_direct.triggerIndex, type)));
+        if (t == nullptr)
+        {
+            Log("coop: story: rest of %s T%d not run here: no free script thread", code, s_direct.triggerIndex);
+            return;
+        }
+        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        int32_t pos = static_cast<int32_t>(s_direct.scriptPos);
+        uint8_t want = s_direct.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
+        if (script == nullptr || script[pos] != 0x00 || script[pos + 1] != want)
+        {
+            WriteAt<uint8_t>(t, 0, 0); // not the op we played: free the thread again
+            Log("coop: story: rest of %s T%d not run here: no %s op at 0x%X in this PC's script", code, s_direct.triggerIndex,
+                KindName(s_direct.kind), pos);
+            return;
+        }
+        NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
+        WriteAt<int32_t>(t, kThreadPc, pos);
+        AdvanceOp(t);
+        int32_t next = ReadAt<int32_t>(t, kThreadPc);
+        if (hold)
+        {
+            WriteAt<int32_t>(t, kThreadPc, pos);
+            WriteAt<int32_t>(t, kThreadStep, kStepEndHold);
+            s_endHolds.push_back({t, pos, next});
+        }
+        Log("coop: story: rest of %s T%d runs here from 0x%X (after the directly played %s %u)%s", code, s_direct.triggerIndex, next,
+            KindName(s_direct.kind), s_direct.id, hold ? ", after the end barrier" : "");
     }
 
     void RunDirect(uint32_t now)
@@ -548,6 +613,7 @@ namespace
         s_holdSinceMs = now;
         Log("coop: story: direct %s %u finished after %u ms%s", KindName(s_direct.kind), s_direct.id, now - s_direct.startMs,
             hold ? "; waiting for the other player (end barrier)" : "");
+        StartDirectTail(hold);
         Flush();
     }
 
