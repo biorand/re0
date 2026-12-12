@@ -444,9 +444,16 @@ namespace biorand::coop::sync
                 if (e.tempSlot != kNoSlot)
                 {
                     auto it = m_tempSlots.find(Key(e.room, e.tempSlot));
-                    bool clobbered = it != m_tempSlots.end() && it->second;
-                    if (it != m_tempSlots.end())
-                        m_tempSlots.erase(it);
+                    // Only an answer to one of our own pending requests may move or free one of
+                    // our nodes; a late or duplicate answer is written to its slot and nothing else.
+                    if (it == m_tempSlots.end())
+                    {
+                        op.kind = NodeOpKind::WriteNode;
+                        ops.push_back(op);
+                        break;
+                    }
+                    bool clobbered = it->second;
+                    m_tempSlots.erase(it);
                     op.kind = e.tempSlot == e.slot && !clobbered ? NodeOpKind::WriteNode : NodeOpKind::MoveNode;
                     op.fromSlot = e.tempSlot;
                     op.freeFrom = !clobbered && e.tempSlot != e.slot;

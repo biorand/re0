@@ -1154,7 +1154,8 @@ namespace biorand::coop
                 for (int i = 0; i < 4; i++)
                 {
                     auto scene = ReadAt<uint8_t*>(sceneInfo, kSceneSlots + i * 4);
-                    if (scene == nullptr || scene == ReadAt<uint8_t*>(sceneInfo, kSceneInfoCurrent) ||
+                    if (scene == nullptr || (ReadAt<uint32_t>(scene, 4) & 1) == 0 ||
+                        scene == ReadAt<uint8_t*>(sceneInfo, kSceneInfoCurrent) ||
                         scene == SceneOf(local) || scene == SceneOf(partner))
                         continue;
                     char code[16];

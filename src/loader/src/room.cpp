@@ -1023,8 +1023,14 @@ namespace biorand
         // biorand-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
         if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
             Log("debug: entry check in the room transition: ok");
-        if (s_debug.menu)
+        // Co-op runs its per-frame network step from the menu's sGameTool::move hook, so the menu
+        // stays installed in a co-op session even with menu=0.
+        if (s_debug.menu || biorand::coop::Enabled())
+        {
+            if (!s_debug.menu)
+                Log("debug: menu=0 ignored: co-op needs the menu's late-frame hook");
             InstallDebugMenu(s_debug.menuKey);
+        }
         else
             Log("debug: menu off (menu=0)");
 
