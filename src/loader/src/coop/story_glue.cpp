@@ -724,7 +724,7 @@ namespace
     // fired, e.g. pulled in, or following as a spectator): start the trigger here, so this PC's copy
     // of the script reaches the same op and holds there (instead of a direct playback).
     uint32_t s_lateStartSerial;
-    void StartMissedTrigger(uint32_t now)
+    void StartMissedTrigger()
     {
         auto& b = s_story->Barrier();
         if (b.Stage() != story::BarrierStage::WaitStart || b.Serial() == s_lateStartSerial || !s_playableThisFrame)
@@ -909,7 +909,7 @@ namespace biorand::coop
                 }
                 s_story->Update(now, s_out, s_apply);
                 ApplyStory(now);
-                StartMissedTrigger(now);
+                StartMissedTrigger();
                 Flush();
                 // Keep the player still while an event waits to start or for the other PC to end.
                 SetPause(s_story->Barrier().ShouldHold());
