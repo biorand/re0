@@ -41,6 +41,25 @@ public sealed class PickupPlannerTests
         Assert.Null(PickupPlanner.CheckReachable(plan, grid, room.GetEntry(0)));
     }
 
+    /// <summary>
+    /// Items the floor stops short of (sh1a/1 at 82.7, sh01/5 at 87): the take prompt's reach is not
+    /// measured, so every goal cell is within 5 units of the nearest one and the bot presses as close as the floor allows.
+    /// </summary>
+    [Theory]
+    [InlineData("sh1a", 1, 82.7f)]
+    [InlineData("sh01", 5, 87f)]
+    public void FarItem_PressesFromTheNearestBand(string roomId, int location, float expectedGap)
+    {
+        var room = Catalog.Get(roomId)!;
+        var grid = new WalkGrid(room.Floor);
+        var plan = PickupPlanner.Plan(room, location, grid);
+
+        Assert.True(plan.IsPlayable, plan.Problem);
+        Assert.InRange(plan.Gap, expectedGap - 1, expectedGap + 1);
+        Assert.All(plan.Goals, c => Assert.InRange(Distance(grid, c, plan.Item), plan.Gap, plan.Gap + PickupPlanner.FarBand + 0.01f));
+        Assert.Contains(plan.Goals, c => Math.Abs(Distance(grid, c, plan.Item) - plan.Gap) < 0.01f);
+    }
+
     [Fact]
     public void LivePosition_MovesTheGoals()
     {

@@ -37,6 +37,9 @@ public static class PickupPlanner
     /// <summary>Cells up to this far from the item are goals when the item is on open floor.</summary>
     public const float NearDistance = 45f;
 
+    /// <summary>When the nearest floor cell is farther than <see cref="NearDistance"/>, goals are the cells within this much of it.</summary>
+    public const float FarBand = 5f;
+
     private static readonly RoomDoor s_noDoor = new() { DoorId = -1 };
 
     /// <param name="livePosition">The item's position from the game (local coordinates), when it is known.</param>
@@ -66,7 +69,9 @@ public static class PickupPlanner
             float nearest = cells.Min(c => c.Distance);
             if (nearest > MaxGap)
                 return Failed(room, locationId, $"the item is {nearest:0} units from the nearest {(walked ? "cell a walk from the door entries reaches" : "walkable cell")}") with { Item = item, Level = level, Gap = nearest };
-            float limit = Math.Max(NearDistance, nearest + grid.CellSize * 0.75f);
+            // An item the floor stops short of (on a table, behind a counter) is taken from as close as the
+            // floor allows: the take prompt's reach is not measured, so only the nearest band is a goal.
+            float limit = nearest > NearDistance ? nearest + FarBand : Math.Max(NearDistance, nearest + grid.CellSize * 0.75f);
             var goals = cells.Where(c => c.Distance <= limit).Select(c => c.Cell).ToHashSet();
             var avoid = DoorPlanner.FindWalkInCells(room, s_noDoor, grid, level);
             goals.ExceptWith(avoid);
