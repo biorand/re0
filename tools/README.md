@@ -19,6 +19,10 @@ Get-Re0Log -Tail 20
 Stop-Re0
 ```
 
+Without the Steam client, set `RE0_LAUNCHER` to an exe that starts the game instead (for example gbe_fork's
+`steamclient_loader_x86.exe`). Setup, Defender, DirectX 9 runtime and first-start notes:
+[Workflow § Without the Steam client](https://github.com/biorand/re0/wiki/Workflow#without-the-steam-client-windows).
+
 ## Warping to a room
 
 With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
@@ -80,6 +84,10 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
+The agent offers every item box mode. The files built from Resident Evil HD Remaster (the Box model, the
+box list) are embedded in the randomizer (`src/BioRand.RE0/data/itembox/`, biorand/re0#158), so neither the
+agent nor `biorand-re0 generate` needs RE1HD. See [Item box data](#item-box-data-158) to rebuild them.
+
 ## map
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
@@ -109,21 +117,38 @@ dotnet run --project tools/rooms -- --game <Resident Evil 0 install folder>
 dotnet run --project tools/rooms -- render
 ```
 
-## fetch-loader.sh
+## build-loader.sh
 
 The generator embeds the `dinput8.dll` loader from `src/BioRand.RE0/data/dinput8.dll`, which is not in git.
-On Windows, `src/loader/build.ps1` builds it. Elsewhere (Linux, macOS), download the build CI publishes from
-`staging` as the rolling [`loader` release](https://github.com/biorand/re0/releases/tag/loader). It is public,
-so no GitHub login is needed, and the DLL is checked against the `dinput8.dll.sha256` next to it:
+The Dockerfile's `loader` stage builds it with MinGW (Debian's `g++-mingw-w64-i686`) and runs its format tests;
+this script runs that stage and copies the DLL out (needs Docker):
 
 ```sh
-tools/fetch-loader.sh
+tools/build-loader.sh
 ```
 
-The Docker image runs the same script before `dotnet publish -p:RequireLoader=true`.
+Without Docker, install MinGW-w64 and CMake (Debian/Ubuntu: `g++-mingw-w64-i686-posix cmake ninja-build`) and
+build it directly:
+
+```sh
+cmake -S src/loader -B build/loader -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.cmake
+cmake --build build/loader
+cp build/loader/dinput8.dll src/BioRand.RE0/data/
+```
+
+With Wine installed (32-bit, e.g. Debian's `wine32:i386`), `ctest --test-dir build/loader` also runs the tests
+under Wine, including `guard_test`. `docker build --target test .` does that too.
+
+On Windows, `src/loader/build.ps1` builds it with MSVC instead; CI builds that path as well (build only). The image
+and CI's MinGW build use the same checkout as the generator, so a deployed image always has the loader of its own
+commit.
+
+The DLL carries file metadata (Properties > Details) with its git commit as the version (#148). `build-loader.sh`
+passes the commit to the Docker build (`--build-arg BIORAND_VERSION=...`); the MSVC and plain CMake builds read it
+with `git` at build time.
 
 Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
-CI builds the loader first and passes `-p:RequireLoader=true`, so a CI build without it fails.
+The image passes `-p:RequireLoader=true`, so an image build without it fails.
 
 ## re0-wine.sh (Linux)
 
@@ -142,7 +167,7 @@ tools/re0-wine.sh --kill          # stop the game
 tools/re0-wine.sh --headless --seed out/biorand-re0-27003.zip   # install a seed (and its loader), then start
 ```
 
-Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (fetched with `fetch-loader.sh` if missing).
+Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (built with `build-loader.sh` if missing).
 An installed seed (`<work>/game/mods`, or `<work>/game/biorand` for seeds made before #109) stays until the next
 `--seed` or `--no-seed`. The loader log is `<work>/game/biorand.log`, and debug options go in
 `<work>/game/biorand-debug.ini`. `<work>` is `~/.local/share/biorand-re0-wine` unless `RE0_WINE_DIR` is set.
@@ -158,3 +183,31 @@ dotnet run --project src/biorand-re0 -- generate -s 27003 -i <game folder> -o ou
 
 `--test-only-remove-enemies <room>` (hidden, repeatable) takes every enemy record of a room out of the Normal
 table so a scripted walk is safe. It is for automated tests only and is not part of the seed configuration.
+
+## Item box data (#158)
+
+The item box's files built from Resident Evil HD Remaster are committed in `src/BioRand.RE0/data/itembox/`, at their
+paths in the mod, and embedded in the randomizer. They are the box archive (`nativePC/arc/game/ia/ia7f/ia7f.arc`:
+model, materials, textures and lid motions) and the box list (`other_box.gui` and its two textures). Rebuild them
+after changing `ItemBoxModel` or `ItemBoxList`:
+
+```powershell
+dotnet run tools/itembox-data/build.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder>
+```
+
+RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/map.arc`, and RE0's
+`nativePC/arc/game/na/na02/na02.arc`, are read. With `RE0_GAME_DIR` and `RE1HD_GAME_DIR` set,
+`ItemBoxDataTests.Embedded_MatchesAFreshBuild` fails if the committed files are out of date.
+
+## Item box model test mod (#132)
+
+```sh
+dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder> \
+    --room 4 --pos 200,0,120 --out out/box-test.zip
+```
+
+Makes a mod with the RE1HD item box model (`nativePC/arc/game/ia/ia7f/ia7f.arc`) and one more `locfix00` obstacle
+record that places it in a room (room id, room-local position, optional `--yaw` in radians). Put it in the game
+folder as `mods\biorand.zip` with the loader and start a new game (for example `boot-new-game.ps1 -Warp tr04:0`).
+`--param5` defaults to `00`: the box gets its collision from the game's obstacle table, which only a loader in
+`item_box=box` mode extends (`08` turns collision off). Both game folders are only read. Details: [Item Box Model](https://github.com/biorand/re0/wiki/Item-Box-Model).

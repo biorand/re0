@@ -17,6 +17,7 @@
 // All reads are checked against the known sizes and done under SEH, so an unexpected game state
 // is logged as an error instead of crashing the game.
 
+#include "guard.h"
 #include "loader.h"
 #include "log.h"
 
@@ -129,13 +130,14 @@ namespace
             snap.listRooms[snap.listRoomCount++] = room;
     }
 
-    // Fills s_snapshot. No C++ objects with destructors, so it can use SEH. Returns false if the
-    // game structures are missing or a read faulted.
+    // Fills s_snapshot under biorand::Guarded (no C++ objects with destructors in the guarded code: a
+    // fault skips them). Returns false if the game structures are missing or a read faulted.
     bool TakeSnapshot(int room, char* error, size_t errorSize)
     {
         Snapshot& snap = s_snapshot;
         std::memset(&snap, 0, sizeof(snap));
-        __try
+        DWORD code = 0;
+        auto result = biorand::GuardedResult([&]
         {
             auto arrange = *reinterpret_cast<const uint8_t* const*>(kArrange);
             auto chara = *reinterpret_cast<const uint8_t* const*>(kGameChara);
@@ -229,12 +231,13 @@ namespace
                     snap.otherUnits++;
             }
             return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        }, &code);
+        if (!result)
         {
-            sprintf_s(error, errorSize, "read fault 0x%08X", static_cast<unsigned>(GetExceptionCode()));
+            sprintf_s(error, errorSize, "read fault 0x%08X", static_cast<unsigned>(code));
             return false;
         }
+        return *result;
     }
 
     const char* Kind(uint32_t type)

@@ -17,7 +17,7 @@
 #include "log.h"
 
 #include <objbase.h>
-#include <Xinput.h>
+#include <xinput.h>
 
 #include <cstdarg>
 #include <cstdint>
@@ -433,12 +433,12 @@ namespace
     void RunItemAction(const Pending& p)
     {
         int32_t* slots = BagSlots(p.character);
-        const char* who = kCharacters[p.character];
         if (slots == nullptr)
         {
             SetStatus("No inventory (sItem) yet");
             return;
         }
+        const char* who = kCharacters[p.character];
         if (p.action == Action::ItemAdd)
         {
             int slot = reinterpret_cast<BagAddFn>(kBagAddItem)(Bag(p.character), p.item, p.count);

@@ -14,6 +14,7 @@
 # Configuration (parameters override environment variables):
 #   RE0_GAME_DIR   game install folder (contains re0hd.exe)
 #   RE0_SHOT_DIR   where screenshots go (default: ./shots)
+#   RE0_LAUNCHER   optional exe that starts the game instead of steam:// (no Steam client)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -220,7 +221,8 @@ function Get-Re0Window {
 function Start-Re0 {
     <#
     .SYNOPSIS
-    Launches the game through Steam and waits for its window. Refuses to start a second instance.
+    Launches the game through Steam (or $env:RE0_LAUNCHER) and waits for its window. Refuses to
+    start a second instance.
 
     .PARAMETER Warp
     <room>:<entry> (e.g. tr05:0). Writes <game>\biorand-debug.ini first, so the loader warps there
@@ -238,7 +240,12 @@ function Start-Re0 {
         }
         else { [void](Set-Re0Debug -Warp $Warp) }
     }
-    Start-Process "steam://rungameid/$script:SteamAppId"
+    # RE0_LAUNCHER: an exe that starts the game without the Steam client, e.g. gbe_fork's
+    # steamclient_loader_x86.exe (wiki: Workflow, "Without the Steam client"). Default: Steam.
+    if ($env:RE0_LAUNCHER) {
+        Start-Process -FilePath $env:RE0_LAUNCHER -WorkingDirectory (Split-Path -Parent $env:RE0_LAUNCHER)
+    }
+    else { Start-Process "steam://rungameid/$script:SteamAppId" }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
@@ -267,7 +274,8 @@ function Set-Re0Debug {
 
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
-    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room. -Bot enables the
+    -Give <item id>[:<count>] puts items in Rebecca's bag in the first room (two-slot items too).
+    -BoxItems <item id>[:<count>],... fills the item box in the first room (seeds with a box). -Bot enables the
     named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
     Needs the loader (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
     #>
@@ -276,6 +284,7 @@ function Set-Re0Debug {
         [string]$Warp,
         [string[]]$WarpList,
         [string[]]$Give,
+        [string[]]$BoxItems,
         [int]$WarpDelayMs = 0,
         [switch]$Bot,
         [string]$BotSpeed,
@@ -285,6 +294,7 @@ function Set-Re0Debug {
     if ($Warp) { $lines += "warp=$Warp" }
     if ($WarpList) { $lines += "warp_list=$($WarpList -join ',')" }
     foreach ($g in $Give) { $lines += "give=$g" }
+    if ($BoxItems) { $lines += "box_items=$($BoxItems -join ',')" }
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }

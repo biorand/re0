@@ -2,8 +2,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
 /// The <c>dinput8.dll</c> loader (<c>src/loader</c>), embedded from <c>data/dinput8.dll</c>.
-/// The DLL is not in git: CI builds it and embeds it, <c>src/loader/build.ps1</c> builds it on
-/// Windows, and <c>tools/fetch-loader.sh</c> downloads the latest CI build.
+/// The DLL is not in git: the Dockerfile (and so CI) builds it with MinGW, <c>tools/build-loader.sh</c>
+/// runs that build locally, and <c>src/loader/build.ps1</c> builds it with MSVC on Windows.
 /// </summary>
 public static class LoaderDll
 {
@@ -17,7 +17,7 @@ public static class LoaderDll
         {
             throw new InvalidOperationException(
                 "This build of the randomizer does not contain the loader (dinput8.dll), so it can not make a mod. " +
-                "Build it with src/loader/build.ps1 (Windows) or download the CI build with tools/fetch-loader.sh, " +
+                "Build it with tools/build-loader.sh (Docker) or src/loader/build.ps1 (Windows), " +
                 "then rebuild.");
         }
         return EmbeddedData.GetBytes(EmbeddedPath);

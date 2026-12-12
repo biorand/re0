@@ -39,7 +39,7 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         if (!File.Exists(ModBuilder.GetNativePath(settings.InputPath, LocTbl.ArcPath)))
             return ValidationResult.Error($"Game file not found: nativePC/{LocTbl.ArcPath.Replace('\\', '/')}. Check the game directory (-i).");
         if (!LoaderDll.IsAvailable)
-            return ValidationResult.Error("This build does not contain the loader (dinput8.dll), so it can not make mods. Build it with src/loader/build.ps1 or download it with tools/fetch-loader.sh, then rebuild.");
+            return ValidationResult.Error("This build does not contain the loader (dinput8.dll), so it can not make mods. Build it with tools/build-loader.sh (Docker) or src/loader/build.ps1 (Windows), then rebuild.");
         return base.Validate(context, settings);
     }
 
@@ -47,11 +47,12 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
     {
         var gameId = await GetGameIdAsync(settings.Host, Re0Randomizer.GameMoniker)
             ?? throw new Exception($"{Re0Randomizer.GameMoniker} game moniker not found.");
-        var handler = new RandomizerAgentHandler(new Re0Randomizer(), new Re0RandomizerOptions
+        var options = new Re0RandomizerOptions
         {
             GameInputPath = settings.InputPath,
-            Beta = settings.Beta
-        });
+            Beta = settings.Beta,
+        };
+        var handler = new RandomizerAgentHandler(new Re0Randomizer(), options);
         using var agent = new RandomizerAgent(settings.Host, settings.ApiKey!, gameId, handler);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -83,7 +84,7 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         return game?.Id;
     }
 
-    private sealed class RandomizerAgentHandler(Re0Randomizer randomizer, Re0RandomizerOptions options) : IRandomizerAgentHandler
+    internal sealed class RandomizerAgentHandler(Re0Randomizer randomizer, Re0RandomizerOptions options) : IRandomizerAgentHandler
     {
         public string BuildVersion => randomizer.BuildVersion;
         public RandomizerConfigurationDefinition ConfigurationDefinition => randomizer.ConfigurationDefinition;

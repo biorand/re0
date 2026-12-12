@@ -103,7 +103,7 @@ internal static class Program
                     Console.Error.WriteLine(m);
                 return 1;
             }
-            Console.WriteLine($"Verified {bundle.Rooms.Count} rooms in {outputDir} (byte-identical).");
+            Console.WriteLine($"Verified {bundle.Rooms.Count} rooms in {outputDir} (identical, line endings aside).");
             return 0;
         }
 
@@ -177,7 +177,7 @@ internal static class Program
                     Console.Error.WriteLine(m);
                 return 1;
             }
-            Console.WriteLine($"Verified {bundle.RoomCount} room SVGs and index.html in {outputDir} (byte-identical).");
+            Console.WriteLine($"Verified {bundle.RoomCount} room SVGs and index.html in {outputDir} (identical, line endings aside).");
             return 0;
         }
 
