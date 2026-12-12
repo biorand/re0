@@ -1,3 +1,4 @@
+#include "itembox_list.h"
 #include "itembox_logic.h"
 #include "x86emit.h"
 
@@ -550,6 +551,105 @@ namespace
         o.PushImm(1);
         CHECK(o.Overflowed());
     }
+
+    // The box list (itembox_list.h).
+    namespace list = biorand::itemboxscreen;
+
+    std::vector<int> RowSlots(const std::vector<list::Row>& rows)
+    {
+        std::vector<int> slots;
+        for (const list::Row& r : rows)
+            slots.push_back(r.slot);
+        return slots;
+    }
+
+    // count one-slot items (green herbs) at slots 0..count-1.
+    std::vector<Item> Herbs(int count)
+    {
+        return std::vector<Item>(static_cast<size_t>(count), I(kGreenHerb));
+    }
+
+    bool Turn(const std::vector<Item>& slots, int top, int cursor, int pages, int expectTop, int expectCursor)
+    {
+        list::PageTurn t{-1, -1};
+        return list::TurnPage(list::RowsOf(slots, top, nullptr), top, cursor, pages, t) && t.top == expectTop &&
+               t.cursor == expectCursor;
+    }
+
+    bool Stays(const std::vector<Item>& slots, int top, int cursor, int pages)
+    {
+        list::PageTurn t{-1, -1};
+        return !list::TurnPage(list::RowsOf(slots, top, nullptr), top, cursor, pages, t);
+    }
+
+    void TestListRows()
+    {
+        // Fillers and empty slots are no rows; a row is the item's first slot.
+        std::vector<Item> slots = {I(kShotgun), F(), I(kHandgunAmmo, 30), Item{}, I(kFirstAid)};
+        auto rows = list::RowsOf(slots, 0, nullptr);
+        CHECK((RowSlots(rows) == std::vector<int>{0, 2, 4}));
+        CHECK(rows[1].id == kHandgunAmmo && rows[1].count == 30);
+
+        // The view laid over its slots, past the end of the box too.
+        Item view[kViewSlots] = {I(kInkRibbon, 2), Item{}, Item{}, I(kHookshot), F(), Item{}};
+        rows = list::RowsOf(slots, 2, view);
+        CHECK((RowSlots(rows) == std::vector<int>{0, 2, 5}));
+        CHECK(rows[1].id == kInkRibbon && rows[2].id == kHookshot);
+        CHECK(list::RowsOf({}, 0, nullptr).empty());
+
+        // RowOfSlot: either slot of a two-slot item, a hole (the next item), after the last (the empty row).
+        rows = list::RowsOf(slots, 0, nullptr);
+        CHECK(list::RowOfSlot(rows, 0) == 0);
+        CHECK(list::RowOfSlot(rows, 1) == 0);
+        CHECK(list::RowOfSlot(rows, 3) == 2);
+        CHECK(list::RowOfSlot(rows, 5) == 3);
+        CHECK(list::RowOfSlot(rows, 12) == 3);
+    }
+
+    void TestTurnPage()
+    {
+        // An empty box: nowhere to go.
+        CHECK(Stays({}, 0, 0, 1));
+        CHECK(Stays({}, 0, 0, -1));
+
+        // Ten items: a page down, then to the empty row after the last (the view can't go past the last
+        // item's row), then no further; back up a page and to the first item.
+        auto ten = Herbs(10);
+        CHECK(Turn(ten, 0, 0, 1, 8, 0));
+        CHECK(Turn(ten, 8, 0, 1, 8, 2));
+        CHECK(Stays(ten, 8, 2, 1));
+        CHECK(Turn(ten, 8, 2, -1, 2, 0));
+        CHECK(Turn(ten, 0, 3, -1, 0, 0));
+        CHECK(Stays(ten, 0, 0, -1));
+
+        // A two-slot item last: the empty row is after its filler.
+        auto twoSlotLast = Herbs(8);
+        twoSlotLast.push_back(I(kShotgun));
+        twoSlotLast.push_back(F());
+        CHECK(Turn(twoSlotLast, 0, 0, 1, 8, 0));
+        CHECK(Turn(twoSlotLast, 8, 0, 1, 8, 2));
+        // The cursor on the filler is on the item.
+        CHECK(Turn(twoSlotLast, 8, 1, 1, 8, 2));
+        CHECK(Turn(twoSlotLast, 8, 1, -1, 0, 0));
+
+        // The last item at an odd slot: the empty row is the next slot, in the same view row.
+        auto nine = Herbs(9);
+        CHECK(Turn(nine, 0, 0, 1, 8, 0));
+        CHECK(Turn(nine, 8, 0, 1, 8, 1));
+
+        // A two-slot item as the target: the view's top is its (even) slot.
+        auto twoSlotTarget = Herbs(8);
+        twoSlotTarget.insert(twoSlotTarget.end(), {I(kHookshot), F(), I(kGreenHerb), I(kGreenHerb)});
+        CHECK(Turn(twoSlotTarget, 0, 0, 1, 8, 0));
+
+        // Holes (MakeRoomForTwoSlot left two empty slots): the cursor on a hole counts as the next item.
+        auto holes = Herbs(4);
+        holes.insert(holes.end(), {Item{}, Item{}});
+        for (int i = 0; i < 10; i++)
+            holes.push_back(I(kGreenHerb));
+        CHECK(Turn(holes, 4, 0, 1, 14, 0)); // row 4 (slot 6) + 8 = row 12, slot 14
+        CHECK(Turn(holes, 4, 0, -1, 0, 0));
+    }
 }
 
 int main()
@@ -570,6 +670,8 @@ int main()
     TestSaveDecisions();
     TestDropInvalidItems();
     TestScrollAndCloseSyncFirst();
+    TestListRows();
+    TestTurnPage();
 
     if (g_failures != 0)
     {
