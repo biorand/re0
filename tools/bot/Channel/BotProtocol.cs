@@ -124,6 +124,8 @@ public enum BotDebugActionKind : uint
     SetInvincible = 12,
     SetTeamMode = 13,
     SetSpeedMultiplier = 14,
+    // 15 is CoopTest on the co-op branches.
+    OpenItemBox = 16,
 }
 
 [Flags]
@@ -285,6 +287,16 @@ public unsafe struct BotBagState
         fixed (byte* p = SlotsRaw)
         {
             return Unsafe.ReadUnaligned<BotItemSlot>(p + index * sizeof(BotItemSlot));
+        }
+    }
+
+    public void SetSlot(int index, in BotItemSlot value)
+    {
+        if ((uint)index >= BotProtocolConstants.BagSlotCount)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (byte* p = SlotsRaw)
+        {
+            Unsafe.WriteUnaligned(p + index * sizeof(BotItemSlot), value);
         }
     }
 }

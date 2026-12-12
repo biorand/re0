@@ -132,6 +132,8 @@ dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr00,tr01 --
 dotnet run --project tools/bot/Bot -c Release -- plan --all
 dotnet run --project tools/bot/Bot -c Release -- measure --room tr02 --entry 0 --out out/movement
 dotnet run --project tools/bot/Bot -c Release -- benchmark --report out/door-sweep/door-sweep.json --label after --append tools/bot/benchmarks.jsonl
+dotnet run --project tools/bot/Bot -c Release -- route --spoiler out/biorand-re0-1234-spoiler.json
+dotnet run --project tools/bot/Bot -c Release -- playthrough --spoiler out/biorand-re0-1234-spoiler.json --out out/playthrough [--from-step 7]
 ```
 
 Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep; 3 means the game needs a
@@ -139,6 +141,11 @@ restart and `--resume` with the same report continues with the doors not yet run
 snapshot. `measure` drives walk, run, turn and quick-turn trials and writes the measured rates to `movement.md`.
 `benchmark` turns a report into success rate, frames per door (mean and p95), frames in navigation, cinematics,
 menus/messages and door animations, stuck count, path length against the grid path and wall clock.
+
+`route` prints a seed's playthrough steps (door walks, key pickups, key uses) without the game. `playthrough` plays
+them from the start room after the seed's start sequence, without warps, and writes `playthrough.{json,md}`. It stops
+at the first step that does not pass (exit 1 wrong target or unreachable, 4 stuck, 5 error), writes
+`playthrough-dump-NNN.json` and prints the `--from-step` to resume with.
 
 The bot plays at normal game speed: it never uses `SetSpeedMultiplier`. `tools/bot/benchmarks.jsonl` keeps the live
 and simulated benchmark history; `SweepBenchmarkTests` fails when the simulated train-room sweep gets slower or less
@@ -260,15 +267,34 @@ table so a scripted walk is safe. It is for automated tests only and is not part
 The item box's files built from Resident Evil HD Remaster are committed in `src/BioRand.RE0/data/itembox/`, at their
 paths in the mod, and embedded in the randomizer. They are the box archive (`nativePC/arc/game/ia/ia7f/ia7f.arc`:
 model, materials, textures and lid motions) and the box list (`other_box.gui` and its two textures). Rebuild them
-after changing `ItemBoxModel` or `ItemBoxList`:
+after changing `ItemBoxModel`, `ItemBoxList` or `ItemBoxSheet`:
 
 ```powershell
 dotnet run tools/itembox-data/build.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder>
 ```
 
-RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/map.arc`, and RE0's
+RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/` `map.arc`, `subscr_eng.arc` and
+`subscr.arc`, and RE0's
 `nativePC/arc/game/na/na02/na02.arc`, are read. With `RE0_GAME_DIR` and `RE1HD_GAME_DIR` set,
 `ItemBoxDataTests.Embedded_MatchesAFreshBuild` fails if the committed files are out of date.
+
+## Item box screen layout (#160)
+
+The item box screen's layout (`Tune` in `src/loader/src/itemboxscreen.cpp`) can be changed while the game runs: with
+`biorand-debug.ini`, the loader reads `<game>\biorand-itembox-layout.ini` again whenever it changes. Boot once, then
+each change is about 2 seconds:
+
+```powershell
+$env:RE0_GAME_DIR = '<game folder>'
+./tools/itembox-layout/session.ps1 -Start -Seed <seed zip with an item box>   # box open, cursor in it
+./tools/itembox-layout/tweak.ps1 -Name try1 -Layout my-layout.ini -Reference <RE1HD shot>
+./tools/itembox-layout/tweak.ps1 -Name try2 -Keys Down, Down                 # scroll, then a shot
+./tools/itembox-layout/session.ps1 -Stop                                     # closes the game, restores the save
+```
+
+The layout file has `key=v1,v2,...` lines (`sheet=248,128,512,380`, `color_rule=0xFF4D63B0`); keys left out keep
+the defaults. Copy the values you settle on into `Tune`. For RE1HD's own screen, `tools/re1hd-helper` (see its
+source) opens the item box with RE1HD's inventory key.
 
 ## Item box model test mod (#132)
 

@@ -961,6 +961,17 @@ namespace
             case DebugActionKind::SetSpeedMultiplier:
                 return true; // Applied under lock by caller when BotSpeedEnabled() is true.
 
+            case DebugActionKind::OpenItemBox:
+            {
+                if (!inRoomPlayable)
+                    return false;
+                const char* reason = "";
+                bool ok = biorand::ItemBoxDebugOpen(&reason);
+                if (!ok)
+                    biorand::Log("bot: item box not opened: %s", reason);
+                return ok;
+            }
+
             default:
                 return false;
             }

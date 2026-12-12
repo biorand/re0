@@ -16,6 +16,8 @@ public sealed class RoomMap
     [JsonPropertyName("zones")] public List<RoomZone> Zones { get; set; } = [];
     [JsonPropertyName("cameraZones")] public List<RoomZone> CameraZones { get; set; } = [];
     [JsonPropertyName("doors")] public List<RoomDoor> Doors { get; set; } = [];
+    [JsonPropertyName("pickups")] public List<RoomPickup> Pickups { get; set; } = [];
+    [JsonPropertyName("scriptPickups")] public List<RoomScriptPickup> ScriptPickups { get; set; } = [];
 
     public string CanonicalId => Base ?? Id;
 
@@ -112,6 +114,35 @@ public sealed class RoomDoor
     [JsonPropertyName("bindings")] public List<RoomDoorBinding> Bindings { get; set; } = [];
 
     public bool HasRequirements => Keys.Count > 0 || ItemsChecked.Count > 0 || FlagsRead.Count > 0;
+}
+
+/// <summary>
+/// An item record of the room's table (<c>arrange\loctbl0100</c>): <see cref="Id"/> is the map location index.
+/// <see cref="Item"/> is the vanilla item; a seed may place another one there.
+/// </summary>
+public sealed class RoomPickup
+{
+    [JsonPropertyName("id")] public int Id { get; set; }
+    [JsonPropertyName("item")] public int Item { get; set; }
+    [JsonPropertyName("pos")] public float[] Pos { get; set; } = [0, 0, 0];
+    [JsonPropertyName("spawnFlag")] public int SpawnFlag { get; set; }
+    [JsonPropertyName("mapLocation")] public string MapLocation { get; set; } = "";
+    [JsonPropertyName("floorLevel")] public int? FloorLevel { get; set; }
+    [JsonPropertyName("snapDistance")] public float? SnapDistance { get; set; }
+
+    public Vector3 Position => new(Pos[0], Pos[1], Pos[2]);
+}
+
+/// <summary>
+/// An item a room script gives (map location index 100 and up), taken at a trigger zone.
+/// </summary>
+public sealed class RoomScriptPickup
+{
+    [JsonPropertyName("trigger")] public int Trigger { get; set; }
+    [JsonPropertyName("mapLocationId")] public int MapLocationId { get; set; }
+    [JsonPropertyName("zoneLayer")] public string? ZoneLayer { get; set; }
+    [JsonPropertyName("zone")] public int? Zone { get; set; }
+    [JsonPropertyName("item")] public int Item { get; set; }
 }
 
 public sealed class RoomDoorBinding

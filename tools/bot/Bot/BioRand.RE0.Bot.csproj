@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Channel\BioRand.RE0.BotChannel.csproj" />
+    <ProjectReference Include="..\..\..\src\BioRand.RE0\BioRand.RE0.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="BioRand.RE0.Tests" />

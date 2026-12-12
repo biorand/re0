@@ -41,7 +41,7 @@ public sealed class ControlTypeException(string message) : SweepAbortedException
 
 public sealed class DoorStuckException(string message) : Exception(message);
 
-public sealed class DoorSweeper
+public sealed partial class DoorSweeper
 {
     private const int StuckWindowFrames = 60;
     private const float StuckDistance = 6f;
@@ -231,7 +231,6 @@ public sealed class DoorSweeper
             }
         }
 
-        var grid = new WalkGrid(scene.Floor);
         if (scene.GetEntry(entryIndex) is { Pos: not null } spawnEntry)
         {
             var local = scene.ToLocal(arrived.Value.ControlledUnit().StagePosition());
@@ -247,8 +246,17 @@ public sealed class DoorSweeper
         }
 
         await GiveDoorItemsAsync(plan.Door, result, ct).ConfigureAwait(false);
+        await WalkThroughDoorAsync(expected, plan, scene, result, ct).ConfigureAwait(false);
+    }
 
-        var nav = await NavigateAsync(plan, grid, scene, result, ct).ConfigureAwait(false);
+    /// <summary>
+    /// Walks from where the player stands in <paramref name="scene"/> to the door, goes through it and
+    /// checks where it leads.
+    /// </summary>
+    private async Task WalkThroughDoorAsync(ExpectedDoor expected, DoorPlan plan, RoomMap scene, DoorSweepResult result, CancellationToken ct)
+    {
+        var grid = new WalkGrid(scene.Floor);
+        var nav = await NavigateAsync(plan.ToNavGoal(), grid, scene, result, ct).ConfigureAwait(false);
         if (nav == NavResult.Stuck)
         {
             result.Outcome = DoorOutcome.Softlock;
@@ -459,7 +467,19 @@ public sealed class DoorSweeper
         Stuck,
     }
 
-    private async Task<NavResult> NavigateAsync(DoorPlan plan, WalkGrid grid, RoomMap scene, DoorSweepResult result, CancellationToken ct)
+    /// <summary>
+    /// Whether the player stands on a goal cell of the goal's floor level: a player on a balcony above a
+    /// ground goal cell has the same XZ but is not there.
+    /// </summary>
+    internal static bool IsAtGoal(NavGoal goal, WalkGrid grid, Vector2 position, float y)
+    {
+        var cell = grid.CellOf(position);
+        return goal.Goals.Contains(cell)
+            && Vector2.Distance(position, grid.CenterOf(cell)) <= grid.CellSize * 0.6f
+            && (grid.LevelCount == 0 || grid.NearestLevel(y) == goal.Level);
+    }
+
+    private async Task<NavResult> NavigateAsync(NavGoal goal, WalkGrid grid, RoomMap scene, DoorSweepResult result, CancellationToken ct)
     {
         int budget = _options.NavigateFrameBudget;
         uint start = _last.FrameNumber;
@@ -511,14 +531,13 @@ public sealed class DoorSweeper
             }
 
             var position = LocalXZ(scene);
-            var cell = grid.CellOf(position);
-            if (plan.Goals.Contains(cell) && Vector2.Distance(position, grid.CenterOf(cell)) <= grid.CellSize * 0.6f)
+            if (IsAtGoal(goal, grid, position, scene.ToLocal(_last.ControlledUnit().StagePosition()).Y))
                 return NavResult.Arrived;
 
             if (waypoints is null)
             {
-                var key = new RouteKey(scene.Id, result.FromEntry ?? -1, $"door{plan.Door.DoorId}");
-                var route = _options.Routes.Plan(new RouteRequest(key, scene, grid, plan, position));
+                var key = new RouteKey(scene.Id, result.FromEntry ?? -1, goal.Name);
+                var route = _options.Routes.Plan(new RouteRequest(key, scene, grid, goal, position, scene.ToLocal(_last.ControlledUnit().StagePosition()).Y));
                 if (route is null)
                 {
                     result.Detail = AppendDetail(result.Detail, $"no path from ({position.X:0},{position.Y:0})");
@@ -646,6 +665,7 @@ public sealed class DoorSweeper
                 return DoorResponse.Transition;
             _skipsAtDoorPress = result.SkipPresses;
             _pressedEventMessage = false;
+            Watchdog?.ActionPress($"door {plan.Door.DoorId}");
             await TapAsync(BotKeys.Interact, ct).ConfigureAwait(false);
             var response = await AfterInteractAsync(scene.RoomId, result, ct).ConfigureAwait(false);
             if (response is DoorResponse.Transition or DoorResponse.Stuck)
@@ -1064,6 +1084,7 @@ public sealed class DoorSweeper
         var s = await _game.WaitFrameAsync(after, _options.WaitTimeoutMs, ct).ConfigureAwait(false);
         _last = s ?? throw new GameFrozenException($"no game frame within {_options.WaitTimeoutMs} ms");
         Account(_last, (int)(_last.FrameNumber - before));
+        Watchdog?.Observe(_last);
         _unreadyMessageFrames = _last.IsUiPaused() && !_last.IsPausedPageWaiting()
             ? _unreadyMessageFrames + (int)(_last.FrameNumber - before)
             : 0;

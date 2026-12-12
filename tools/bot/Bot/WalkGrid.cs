@@ -31,6 +31,13 @@ public sealed class WalkGrid
 
     public float LevelY(int level) => _levelY[level];
 
+    /// <summary>
+    /// Whether the height ranges of two levels overlap or touch, so a ramp or stairs can join them.
+    /// A balcony over a floor has a range of its own and does not join the floor below it.
+    /// </summary>
+    public bool LevelsJoin(int a, int b, float tolerance = 5) =>
+        _levelMinY[a] <= _levelMaxY[b] + tolerance && _levelMinY[b] <= _levelMaxY[a] + tolerance;
+
     public bool InBounds(Cell c) => c.X >= 0 && c.Z >= 0 && c.X < Width && c.Z < Depth;
 
     public bool IsWalkable(int level, Cell c) =>
