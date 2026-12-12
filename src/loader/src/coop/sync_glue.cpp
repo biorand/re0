@@ -1027,8 +1027,36 @@ namespace biorand::coop
         return WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
     }
 
+    // The return addresses into game code found on the stack from sp up (call sites, newest first).
+    size_t FormatGameStack(const uint32_t* sp, char* list, size_t size)
+    {
+        size_t n = 0;
+        list[0] = '\0';
+        int found = 0;
+        for (int i = 0; i < 512 && found < 14 && n + 12 < size; i++)
+        {
+            uint32_t v = 0;
+            if (!Guarded([&] { v = sp[i]; }))
+                break;
+            if (v < 0x401005 || v >= 0xC50000)
+                continue;
+            auto call = reinterpret_cast<const uint8_t*>(v);
+            bool isCall = false;
+            Guarded([&] { isCall = call[-5] == 0xE8 || call[-6] == 0xFF || call[-2] == 0xFF || call[-3] == 0xFF; });
+            if (!isCall)
+                continue;
+            n += std::snprintf(list + n, size - n, " %08X", v);
+            found++;
+        }
+        return n;
+    }
+
     // fatalAssert(file, line, fmt, ...) (0x401F50) formats into a stack buffer and writes to NULL;
-    // nothing reaches a log. Log it first, then crash the same way.
+    // nothing reaches a log. Log it first (with the game's call stack and both player units and
+    // their thinks: cPlayerThink.cpp:1022 is a think whose owner has another think), then crash
+    // the same way.
+    uint32_t s_assertEsi; // ESI at the fatalAssert call: the asserting object in cPlayerThink's checks (0x4FADD0)
+
     void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...)
     {
         char msg[512];
@@ -1036,9 +1064,43 @@ namespace biorand::coop
         va_start(args, fmt);
         std::vsnprintf(msg, sizeof(msg), fmt != nullptr ? fmt : "", args);
         va_end(args);
-        Log("coop: GAME ASSERT %s:%d: %s (from 0x%08X)", file != nullptr ? file : "?", line, msg,
-            static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5));
+        char stack[400];
+        FormatGameStack(static_cast<const uint32_t*>(_AddressOfReturnAddress()), stack, sizeof(stack));
+        Log("coop: GAME ASSERT %s:%d: %s (from 0x%08X); stack:%s", file != nullptr ? file : "?", line, msg,
+            static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5), stack);
+        Guarded([&]
+        {
+            auto obj = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(s_assertEsi));
+            auto owner = ReadAt<uint8_t*>(obj, 4);
+            Log("coop:   esi %p (vt %08X, +4 %p: vt %08X think %p scene %p)", obj, ReadAt<uint32_t>(obj, 0), owner,
+                owner != nullptr ? ReadAt<uint32_t>(owner, 0) : 0, owner != nullptr ? ReadAt<void*>(owner, 0x67B8) : nullptr,
+                owner != nullptr ? ReadAt<void*>(owner, kUnitScene) : nullptr);
+        });
+        Guarded([&]
+        {
+            auto players = *reinterpret_cast<uint8_t**>(kPlayerManager);
+            if (players == nullptr)
+                return;
+            for (size_t slot : {kPlayerControlled, kPlayerPartner})
+            {
+                auto unit = ReadAt<uint8_t*>(players, slot);
+                auto think = unit != nullptr ? ReadAt<uint8_t*>(unit, 0x67B8) : nullptr;
+                auto owner = think != nullptr ? ReadAt<uint8_t*>(think, 4) : nullptr;
+                Log("coop:   sPlayer+0x%02X unit %p vt %08X think %p (vt %08X, owner %p, state %d)", static_cast<unsigned>(slot), unit,
+                    unit != nullptr ? ReadAt<uint32_t>(unit, 0) : 0, think, think != nullptr ? ReadAt<uint32_t>(think, 0) : 0, owner,
+                    think != nullptr ? ReadAt<int32_t>(think, 8) : -1);
+            }
+        });
         *static_cast<volatile int*>(nullptr) = 1234;
+    }
+
+    // fatalAssert's entry jumps here: keeps ESI, then the logger.
+    __declspec(naked) void Hook_FatalAssertEntry()
+    {
+        __asm {
+            mov s_assertEsi, esi
+            jmp Hook_FatalAssert
+        }
     }
 
     // First-chance access violations in game code: logs EIP and the return addresses found on the
@@ -1052,25 +1114,7 @@ namespace biorand::coop
         if (eip < 0x401000 || eip >= 0xC50000 || InterlockedIncrement(&s_logged) > 6)
             return EXCEPTION_CONTINUE_SEARCH;
         char list[400];
-        size_t n = 0;
-        list[0] = '\0';
-        auto sp = reinterpret_cast<const uint32_t*>(e->ContextRecord->Esp);
-        int found = 0;
-        for (int i = 0; i < 512 && found < 14 && n + 12 < sizeof(list); i++)
-        {
-            uint32_t v = 0;
-            if (!Guarded([&] { v = sp[i]; }))
-                break;
-            if (v < 0x401005 || v >= 0xC50000)
-                continue;
-            auto call = reinterpret_cast<const uint8_t*>(v);
-            bool isCall = false;
-            Guarded([&] { isCall = call[-5] == 0xE8 || call[-6] == 0xFF || call[-2] == 0xFF || call[-3] == 0xFF; });
-            if (!isCall)
-                continue;
-            n += std::snprintf(list + n, sizeof(list) - n, " %08X", v);
-            found++;
-        }
+        FormatGameStack(reinterpret_cast<const uint32_t*>(e->ContextRecord->Esp), list, sizeof(list));
         Log("coop: CRASH access violation at 0x%08X (%s 0x%08X) eax=%08X ecx=%08X; stack:%s", static_cast<unsigned>(eip),
             e->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
             static_cast<unsigned>(e->ExceptionRecord->ExceptionInformation[1]), static_cast<unsigned>(e->ContextRecord->Eax),
@@ -1089,7 +1133,7 @@ namespace biorand::coop
             if (std::memcmp(reinterpret_cast<const void*>(kFatalAssert), expected, sizeof(expected)) == 0)
             {
                 uint8_t jump[5] = {0xE9};
-                int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_FatalAssert) - (kFatalAssert + 5));
+                int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_FatalAssertEntry) - (kFatalAssert + 5));
                 std::memcpy(jump + 1, &rel, 4);
                 Log("coop: fatalAssert logger: %s", WriteMemory(reinterpret_cast<void*>(kFatalAssert), jump, 5) ? "ok" : "failed");
             }

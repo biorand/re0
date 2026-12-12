@@ -1071,6 +1071,46 @@ namespace
     bool s_swapLogged;
     uint32_t s_lastGameFlags = 0xFFFFFFFF;
 
+    // SubDelete (0x56FDD0, the ch03 cable car): saves the partner's arrange node, takes the unit out of
+    // its scene, moves its arrange node to pl0f (a type-5 node with id 0xFF there: 0x40FFC0 finds it,
+    // and SetEnemyFlag 95 in pl0f T4 respawns the partner from it), clears the old node's type and
+    // deletes the unit. The PC that keeps playing runs it in the script; the spectator's PC runs it
+    // here on its own character (the partner after the swap), so both PCs have the same arrange and
+    // the respawn is the only unit of that character. If the shared state already moved the node
+    // (no free pl0f node), only the unit is taken out and deleted.
+    constexpr uintptr_t kOpSubDelete = 0x56FDD0;     // int __cdecl(thread*): thread NULL runs it outside a script
+    constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
+    constexpr uintptr_t kArrangeFindNode = 0x40FFC0; // __thiscall(sArrange*, room, u8 type, u8 id) -> slot or -1
+    constexpr uintptr_t kRemoveChara = 0x61B100;     // __thiscall(sSceneInfo*, unit)
+    constexpr uintptr_t kGameChara = 0xDCC0D0;       // sGameChara*
+    constexpr uintptr_t kDeleteUnit = 0x51F460;      // __thiscall(sGameChara*, unit)
+    void DeleteOwnCharacter(uint8_t* unit)
+    {
+        auto arrange = *reinterpret_cast<void**>(kArrange);
+        using FindNodeFn = int(__thiscall*)(void*, uint32_t, uint8_t, uint8_t);
+        int node = arrange != nullptr ? reinterpret_cast<FindNodeFn>(kArrangeFindNode)(arrange, 0x9C, 5, 0xFF) : -1;
+        char room[16];
+        biorand::FormatRoomCode(RoomOf(unit), room);
+        if (node >= 0)
+        {
+            biorand::Log("coop: story: %s is deleted here as in single-player (SubDelete; in %s, respawn node %d)",
+                         CharacterOf(unit) == 2 ? "Billy" : "Rebecca", room, node);
+            reinterpret_cast<int(__cdecl*)(void*)>(kOpSubDelete)(nullptr);
+        }
+        else
+        {
+            biorand::Log("coop: story: %s is deleted here as in single-player (in %s; the arrange came by shared state)",
+                         CharacterOf(unit) == 2 ? "Billy" : "Rebecca", room);
+            reinterpret_cast<void(__thiscall*)(void*, void*)>(kRemoveChara)(*reinterpret_cast<void**>(kSceneInfo), unit);
+            reinterpret_cast<void(__thiscall*)(void*, void*)>(kDeleteUnit)(*reinterpret_cast<void**>(kGameChara), unit);
+        }
+        auto players = Players();
+        biorand::Log("coop: story: after the delete: controlled %p, partner %p", ReadAt<void*>(players, kPlayerControlled),
+                     ReadAt<void*>(players, kPlayerPartner));
+        s_parkedByUs = false;
+        s_spectateParked = nullptr;
+    }
+
     // A spectator's own character (the partner unit after the swap) is out of play: hidden and kept
     // below the floor, so neither the AI nor an enemy moves it. When the player plays again it is
     // the controlled unit again (ApplyCharacter) and is put next to the character it watched.
@@ -1084,6 +1124,11 @@ namespace
         {
             if (partner == nullptr || CharacterOf(partner) != own || ctrl == nullptr)
                 return false;
+            if (biorand::coop::StorySpectatorDeleted())
+            {
+                DeleteOwnCharacter(partner);
+                return false;
+            }
             if (s_spectateParked != partner)
             {
                 Park(partner, "this player spectates");
@@ -1117,6 +1162,30 @@ namespace
         return false;
     }
 
+    // Diagnostics: each player unit's think must name the unit as its owner (cPlayerThink.cpp:1022
+    // asserts otherwise). Logs the first frame that breaks it, and when it heals.
+    bool s_thinksBad;
+    void CheckThinks(uint8_t* players, const char* when)
+    {
+        bool bad = false;
+        char line[256];
+        size_t n = 0;
+        line[0] = '\0';
+        for (size_t slot : {kPlayerControlled, kPlayerPartner})
+        {
+            auto unit = ReadAt<uint8_t*>(players, slot);
+            auto think = unit != nullptr ? ReadAt<uint8_t*>(unit, kUnitThink) : nullptr;
+            auto owner = think != nullptr ? ReadAt<uint8_t*>(think, 4) : nullptr;
+            if (unit != nullptr && think != nullptr && owner != unit)
+                bad = true;
+            n += std::snprintf(line + n, sizeof(line) - n, " %s %p think %p owner %p state %d;", slot == kPlayerControlled ? "ctrl" : "partner",
+                               unit, think, owner, think != nullptr ? ReadAt<int32_t>(think, 8) : -1);
+        }
+        if (bad != s_thinksBad || (when != nullptr && when[0] != '\0'))
+            biorand::Log("coop: thinks %s%s%s:%s", bad ? "INCONSISTENT" : "ok", when != nullptr && when[0] ? " " : "", when != nullptr ? when : "", line);
+        s_thinksBad = bad;
+    }
+
     // Makes the configured character the controlled one, the way CharChange2 does within one scene.
     void ApplyCharacter(uint8_t* players)
     {
@@ -1138,6 +1207,7 @@ namespace
                                                             reinterpret_cast<float*>(ctrl + kUnitPos));
         biorand::Log("coop: controlled is now %s (unit %p), partner %p", CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
                      ctrl, partner);
+        CheckThinks(players, "after the swap");
     }
 
     void LogState(uint8_t* players)
@@ -1280,6 +1350,7 @@ namespace biorand::coop
                 ApplyCharacter(players);
             if (spectating)
                 UpdateSpectatorOwnUnit(players, true);
+            CheckThinks(players, nullptr);
             if (Opt().blockZap && ReadAt<uint8_t>(players, kPlayerTeamMode) != 0)
             {
                 Log("coop: team mode was follow; set to stay");

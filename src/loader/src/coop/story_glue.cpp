@@ -1443,6 +1443,13 @@ namespace biorand::coop
         return spectate;
     }
 
+    bool StorySpectatorDeleted()
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session || s_story == nullptr)
+            return false;
+        return s_story->Splits().LocalDeletedBySplit();
+    }
+
     bool StoryDeferSyncInbox()
     {
         // Also while a replay waits for its room to become playable: the flags its run set on the

@@ -84,6 +84,9 @@ namespace biorand::coop
     // This PC's character is out of play: its player watches the other one (the controlled unit is
     // the other player's character, driven from its PlayerState; input is ignored).
     bool StorySpectating();
+    // This PC spectates a split that deleted its character in single-player (SubDelete): the
+    // character is deleted here too, and the split's end respawns it.
+    bool StorySpectatorDeleted();
     // True once after a replayed trigger: the shared-state inbox waits a frame.
     bool StoryDeferSyncInbox();
     // Our player died: true if the story's GameOverPolicy sent it.

@@ -1209,6 +1209,19 @@ namespace biorand::coop::story
         SplitId EndsAt(uint8_t character) const { return m_endsAt[CharacterIndex(character)]; }
         SplitId Current() const { return m_split; }
         bool LocalSpectating() const { return RoleOf(m_local) == Role::Spectate; }
+        // This player spectates a split that began with SubDelete (#9, the ch03 cable car): in
+        // single-player the game deleted this character there, and the split's end respawns it from
+        // the room's arrange (pl0f T4 SetEnemyFlag 95). The spectator's PC deletes its own character
+        // too, or the respawn makes a second unit (cPlayerThink.cpp:1022).
+        bool LocalDeletedBySplit() const
+        {
+            if (!LocalSpectating() || m_split == SplitId::None)
+                return false;
+            for (const SplitRule& r : SplitTable())
+                if (r.split == m_split && r.op == SplitOp::SubDelete && r.action == CoopAction::SpectateBegin)
+                    return true;
+            return false;
+        }
 
         // A split op ran in a local script. `getFlag` reads a story flag (for roleFlag rows).
         // `pos`/`yaw`: the local player's (where a pulled player is put).
