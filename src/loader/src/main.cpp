@@ -27,6 +27,7 @@ namespace
     wchar_t s_gameDir[MAX_PATH];
     HMODULE s_exe;
     bool s_enabled;
+    wchar_t s_coopIni[MAX_PATH * 2]; // set when biorand-coop.ini exists (co-op on)
     char s_build[64] = "unknown";
     CRITICAL_SECTION s_deferredLock;
     bool s_deferredStarted;
@@ -193,6 +194,8 @@ namespace biorand
         InstallRoomHooks();
         LoadAsiFiles();
         InstallItemBox();
+        if (s_coopIni[0] != L'\0')
+            coop::StartNetwork(s_coopIni, s_build);
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }
@@ -225,11 +228,15 @@ static void Init(HMODULE self)
     if (s_enabled)
         biorand::InstallFileHooks(s_exe);
 
-    // Co-op (biorand-coop.ini): allow several game processes on one PC.
+    // Co-op (biorand-coop.ini): allow several game processes on one PC; the network starts in the
+    // deferred init.
     wchar_t coopIni[MAX_PATH * 2];
     if (s_enabled && biorand::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
         GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES)
+    {
+        wcscpy_s(s_coopIni, coopIni);
         biorand::coop::InstallInstanceHooks(s_exe);
+    }
 }
 
 // extern "C": MinGW otherwise links its own empty DllMain instead.

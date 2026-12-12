@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <utility>
 #include <vector>
@@ -50,6 +51,9 @@ namespace biorand
     void InitMods();
     // True if any mod has a file.
     bool HaveModFiles();
+    // Fingerprint of the loaded mods (names, zip CRCs, folder file names and sizes), for the co-op
+    // handshake. Computed on first call, after InitMods.
+    uint64_t ModsHash();
     // Full path of rel in the last mod (in load order) that has it. modName (optional) receives
     // the mod's file or folder name.
     bool FindModFile(const wchar_t* rel, wchar_t (&out)[MAX_PATH * 2], const wchar_t** modName = nullptr);

@@ -50,6 +50,7 @@ loader_test(scene_format_test)
 loader_test(bot_format_test)
 loader_test(mod_format_test)
 loader_test(itembox_test)
+loader_test(coop_net_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 if(NOT WIN32)
@@ -77,12 +78,14 @@ add_library(dinput8 SHARED
     src/bot.cpp
     src/itembox.cpp
     src/coop/instance.cpp
+    src/coop/config.cpp
+    src/coop/transport.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
-target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32)
+target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 ws2_32)
 
 if(MINGW)
     # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
@@ -93,3 +96,8 @@ endif()
 
 # The SEH guard (src/guard.cpp). Windows only: run it with Wine on Linux.
 loader_test(guard_test src/guard.cpp)
+
+# The co-op UDP transport: a host and a guest in one process on 127.0.0.1.
+loader_test(coop_transport_test src/coop/transport.cpp src/log.cpp)
+target_compile_definitions(coop_transport_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(coop_transport_test PRIVATE ws2_32)

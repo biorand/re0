@@ -17,6 +17,7 @@
 
 #include <cstdio>
 #include <cwchar>
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,9 @@ namespace
         std::wstring name; // file or folder name, e.g. biorand.zip
         std::wstring root; // folder the files are read from, with a trailing backslash
         bool zip;
+        uint64_t zipSize = 0;
+        uint32_t zipFingerprint = 0; // CRC of the central directory, which has every entry's CRC
+        std::vector<std::wstring> files;
     };
 
     std::wstring s_modsDir; // <game>\mods\ (trailing backslash)
@@ -252,7 +256,7 @@ namespace
     }
 
     // Makes sure <mods>\.cache\<stem>\ holds the contents of the zip. Returns false if it can't.
-    bool PrepareZipCache(const std::wstring& name, std::wstring& root)
+    bool PrepareZipCache(const std::wstring& name, std::wstring& root, uint64_t& zipSize, uint32_t& fingerprint)
     {
         std::wstring zipPath = s_modsDir + name;
         std::wstring cacheDir = s_modsDir + L".cache\\" + biorand::mods::ZipCacheName(name);
@@ -270,7 +274,8 @@ namespace
             biorand::LogW(L"mods: error: %s: %hs", name.c_str(), error);
             return false;
         }
-        uint32_t fingerprint = 0;
+        zipSize = zip.size;
+        fingerprint = 0;
         if (!biorand::mods::ZipFingerprint(zip.data, zip.size, fingerprint))
         {
             biorand::LogW(L"mods: error: %s: %hs", name.c_str(), biorand::mods::ZipErrorString(biorand::mods::ZipError::NoEndRecord));
@@ -412,7 +417,7 @@ namespace biorand
             for (const auto& zip : zipNames)
                 isZip = isZip || zip == name;
             Mod mod{name, s_modsDir + name + L"\\", isZip};
-            if (isZip && !PrepareZipCache(name, mod.root))
+            if (isZip && !PrepareZipCache(name, mod.root, mod.zipSize, mod.zipFingerprint))
                 continue;
             ModFiles list{name, {}};
             ListFiles(mod.root, L"", isZip, list.files);
@@ -420,6 +425,7 @@ namespace biorand
                 LogW(L"mods: warning: %s has too many files; only the first %zu are used", name.c_str(), kMaxModFiles);
             LogW(L"mods: %zu. %s (%s, %zu files)", s_mods.size() + 1, name.c_str(), isZip ? L"zip" : L"folder",
                  list.files.size());
+            mod.files = list.files;
             s_mods.push_back(std::move(mod));
             lists.push_back(std::move(list));
         }
@@ -447,6 +453,52 @@ namespace biorand
             }
         }
         Log("mods: %zu mods, %zu files", s_mods.size(), s_index.Size());
+    }
+
+    uint64_t ModsHash()
+    {
+        // Two players must load the same mods for co-op. A zip is identified by its size and the CRC
+        // of its central directory (which holds the CRC of every file); a folder by its file names
+        // and sizes. Computed on first use: only co-op needs it.
+        static uint64_t s_hash;
+        static bool s_done;
+        if (s_done)
+            return s_hash;
+        s_done = true;
+        uint64_t h = 0xCBF29CE484222325ull;
+        auto mix = [&h](const void* data, size_t size) {
+            auto p = static_cast<const uint8_t*>(data);
+            for (size_t i = 0; i < size; i++)
+                h = (h ^ p[i]) * 0x100000001B3ull;
+        };
+        auto mixName = [&mix](const std::wstring& name) {
+            std::wstring lower = name;
+            for (auto& c : lower)
+                c = static_cast<wchar_t>(towlower(c));
+            mix(lower.c_str(), (lower.size() + 1) * sizeof(wchar_t));
+        };
+        for (const auto& mod : s_mods)
+        {
+            mixName(mod.name);
+            uint8_t zip = mod.zip ? 1 : 0;
+            mix(&zip, 1);
+            if (mod.zip)
+            {
+                mix(&mod.zipSize, sizeof(mod.zipSize));
+                mix(&mod.zipFingerprint, sizeof(mod.zipFingerprint));
+                continue;
+            }
+            for (const auto& file : mod.files)
+            {
+                mixName(file);
+                WIN32_FILE_ATTRIBUTE_DATA info{};
+                GetFileAttributesExW((mod.root + file).c_str(), GetFileExInfoStandard, &info);
+                mix(&info.nFileSizeLow, sizeof(info.nFileSizeLow));
+                mix(&info.nFileSizeHigh, sizeof(info.nFileSizeHigh));
+            }
+        }
+        s_hash = h;
+        return h;
     }
 
     bool HaveModFiles()
