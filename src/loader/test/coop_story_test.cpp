@@ -1206,10 +1206,36 @@ namespace
         guest.story.OnMessage(0x205, b.data(), b.size(), link.now, guest.out, guest.apply);
         CHECK(guest.apply.pulls.empty());
     }
+    // A spectating PC fires nothing itself (its controlled unit is a copy of the other player's
+    // character), but runs Local triggers and replays the other player's.
+    void TestTriggersPassive()
+    {
+        Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        Link link{host, guest};
+        link.Connect();
+        link.SetRoom(host, 7);
+        link.SetRoom(guest, 7);
+        guest.story.Triggers().SetPassive(true);
+        CHECK(guest.story.Triggers().OnLocalTrigger(7, 2, 6, 0, link.now, guest.out) == TriggerDecision::Suppress);
+        CHECK(guest.story.Triggers().OnLocalTrigger(7, 3, 4, kSubjectControlled, link.now, guest.out) == TriggerDecision::Suppress);
+        CHECK(guest.story.Triggers().OnLocalTrigger(7, 4, 1, 0, link.now, guest.out) == TriggerDecision::Suppress);
+        CHECK(guest.story.Triggers().OnLocalTrigger(7, 0, 18, 0, link.now, guest.out) == TriggerDecision::RunLocal);
+        CHECK(guest.out.empty());
+        // The host's run of the same zone trigger is replayed once on the spectator.
+        CHECK(host.story.Triggers().OnLocalTrigger(7, 2, 6, 0, link.now, host.out) == TriggerDecision::RunAndBroadcast);
+        link.Run(100);
+        CHECK(guest.replays.size() == 1 && guest.replayRuns == 1);
+        CHECK(guest.out.empty());
+        // Back in play: its own triggers again.
+        guest.story.Triggers().SetPassive(false);
+        link.Run(1100);
+        CHECK(guest.story.Triggers().OnLocalTrigger(7, 4, 1, 0, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
+    }
 }
 
 int main()
 {
+    TestTriggersPassive();
     TestFormats();
     TestClassify();
     TestTriggers();

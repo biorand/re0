@@ -69,4 +69,25 @@ namespace biorand::coop
     const char* EnemyStatus();
     // A door or warp starts (sends the room's hand-off while its units are still loaded).
     void EnemyOnLocalLeave();
+    // The room of this player (self) or the other one as the shared state knows it (scene +0x0C),
+    // or -1.
+    int SyncPlayerRoom(bool self);
+
+    // Story (story_glue.cpp, M6): trigger authority, the cutscene barrier, story splits,
+    // spectating, game over. All game thread.
+    void InstallStoryHooks();
+    // Queues a story message (0x200..0x23F); false if `type` isn't one.
+    bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
+    void StoryOnPlayable();
+    void StoryOnLateFrame();
+    const char* StoryStatus();
+    // This PC's character is out of play: its player watches the other one (the controlled unit is
+    // the other player's character, driven from its PlayerState; input is ignored).
+    bool StorySpectating();
+    // True once after a replayed trigger: the shared-state inbox waits a frame.
+    bool StoryDeferSyncInbox();
+    // Our player died: true if the story's GameOverPolicy sent it.
+    bool StoryLocalDeath(uint8_t character);
+    // A GameOver from the peer: 1 start the game over here, 0 nothing to do, -1 story off.
+    int StoryRemoteGameOver(const std::vector<uint8_t>& payload);
 }

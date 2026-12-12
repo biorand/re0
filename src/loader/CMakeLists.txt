@@ -89,6 +89,7 @@ add_library(dinput8 SHARED
     src/coop/coop.cpp
     src/coop/sync_glue.cpp
     src/coop/enemy_glue.cpp
+    src/coop/story_glue.cpp
     dinput8.def
 )
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

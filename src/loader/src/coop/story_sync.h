@@ -149,6 +149,11 @@ namespace biorand::coop::story
         void SetRoom(Player p, uint16_t room) { m_rooms[static_cast<int>(p)] = room; }
         uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
         Player Owner(uint16_t room) const { return RoomOwner(m_rooms, room); }
+        // Passive (this PC's player spectates): only Local triggers and replays of the peer's run
+        // here. The spectator's controlled unit is a copy of the other player's character, so its
+        // zone and "controlled" conditions would fire the other player's triggers a second time.
+        void SetPassive(bool passive) { m_passive = passive; }
+        bool Passive() const { return m_passive; }
 
         TriggerClass Classify(uint16_t room, uint8_t index, uint8_t type, uint32_t subject) const
         {
@@ -171,6 +176,11 @@ namespace biorand::coop::story
             TriggerClass cls = Classify(room, index, type, subject);
             if (cls == TriggerClass::Local)
                 return TriggerDecision::RunLocal;
+            if (m_passive)
+            {
+                m_stats.suppressed++;
+                return TriggerDecision::Suppress;
+            }
             Prune(nowMs);
             if (Recent(room, index, Source::Remote))
             {
@@ -281,6 +291,7 @@ namespace biorand::coop::story
 
         TriggerConfig m_cfg;
         bool m_connected = false;
+        bool m_passive = false;
         uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
         std::vector<Record> m_recent;
         bool m_armed = false;

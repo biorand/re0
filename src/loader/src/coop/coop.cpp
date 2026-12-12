@@ -205,6 +205,10 @@ namespace
 
     int DesiredMode()
     {
+        // M6: while this player spectates, the controlled unit is the other player's character (a
+        // new game has no Billy until tr0f T4): keep whatever the game picks.
+        if (biorand::coop::StorySpectating())
+            return -1;
         switch (Opt().character)
         {
         case PlayerCharacter::Rebecca:
@@ -409,10 +413,18 @@ namespace
     }
 
     // The partner is the remote player's puppet now: connected, and its states are coming in.
+    // Remote states are coming in (connected, recent).
+    bool NetAlive()
+    {
+        return net::GetState() == net::State::Connected && s_remote.Count() > 0 && s_remoteConnection == net::ConnectionCount() &&
+               NowMs() - s_lastRecvMs < kRemoteStaleMs;
+    }
+
+    // The partner is the remote player's puppet now: connected, its states are coming in, and the
+    // remote player plays (a spectating player's state is a copy of our own character).
     bool NetDriven()
     {
-        return NetPartner() && net::GetState() == net::State::Connected && s_remote.Count() > 0 &&
-               s_remoteConnection == net::ConnectionCount() && NowMs() - s_lastRecvMs < kRemoteStaleMs;
+        return NetPartner() && NetAlive() && !(s_remote.Latest().flags & game::kStateSpectating) && !biorand::coop::StorySpectating();
     }
 
     void* SceneOf(const void* unit)
@@ -493,6 +505,11 @@ namespace
     void FillState(const uint8_t* unit, game::PlayerState& st)
     {
         st.character = static_cast<uint8_t>(CharacterOf(unit));
+        // M6: a spectator's controlled unit is the other player's character; the state still says
+        // who we are (the peer drops states of its own character) and that we spectate.
+        bool spectating = biorand::coop::StorySpectating();
+        if (spectating)
+            st.character = static_cast<uint8_t>(Opt().character == PlayerCharacter::Billy ? 2 : 1);
         st.frame = s_frameCounter;
         st.timeMs = NowMs();
         auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
@@ -530,6 +547,8 @@ namespace
             st.flags |= game::kStateDying;
         if (st.status & 1)
             st.flags |= game::kStatePoisoned;
+        if (spectating)
+            st.flags |= game::kStateSpectating;
     }
 
     void SendState()
@@ -638,8 +657,10 @@ namespace
                 std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
             }
             const char* sync = biorand::coop::SyncStatus();
-            std::snprintf(line, sizeof(line), "co-op %s | %.0fms | %s%s%s%s", role, net::RttMs(), where,
-                          NetDriven() ? "" : " | AI", sync[0] ? " | " : "", sync);
+            const char* story = biorand::coop::StoryStatus();
+            bool spectating = biorand::coop::StorySpectating() || (s_remote.Count() > 0 && (s_remote.Latest().flags & game::kStateSpectating));
+            std::snprintf(line, sizeof(line), "co-op %s | %.0fms | %s%s%s%s%s%s", role, net::RttMs(), where,
+                          NetDriven() || spectating ? "" : " | AI", sync[0] ? " | " : "", sync, story[0] ? " | " : "", story);
         }
         else
             std::snprintf(line, sizeof(line), "co-op %s | %s | partner: AI", role, net::StateText());
@@ -851,7 +872,7 @@ namespace
     {
         auto players = Players();
         bool partner = players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit;
-        if (partner && NetPartner())
+        if (partner && NetPartner() && !biorand::coop::StorySpectating())
         {
             if (!NetDriven())
             {
@@ -914,6 +935,71 @@ namespace
                              t.yaw * 57.29578f, ReadAt<uint16_t>(unit, kUnitMotion));
             }
         });
+    }
+
+    // M6 spectating: this player's character is out of play (a new game before Billy joins), and
+    // the controlled unit here is the other player's character. Its think's per-frame state
+    // function (cPlayerThink vtable +0x14, which reads the pad) is skipped and the unit is placed
+    // from the other player's states instead, as the partner puppet is (DrivePuppet).
+    constexpr uintptr_t kThinkSlot = 0xCCBBE8 + 0x14;
+    constexpr uintptr_t kThink = 0x5077E0;           // __thiscall(cPlayerThink*, uPlayer*), ret 4
+    using ThinkFn = void(__thiscall*)(void* think, void* unit);
+    uint16_t s_specMotion1 = 0xFFFF;
+    uint32_t s_specWeapon = 0xFFFFFFFF;
+    uint32_t s_specLogFrame;
+
+    void DriveSpectated(uint8_t* unit)
+    {
+        game::PlayerState t;
+        if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t) || t.room != RoomOf(unit))
+            return; // the other player is elsewhere: the story glue warps us after it
+        int32_t hp = t.hp > 0 ? t.hp : 1;
+        if (ReadAt<int32_t>(unit, kUnitHealth) != hp)
+            WriteAt<int32_t>(unit, kUnitHealth, hp);
+        WriteAt<float>(unit, kUnitPos + 0, t.pos[0]);
+        WriteAt<float>(unit, kUnitPos + 4, t.pos[1]);
+        WriteAt<float>(unit, kUnitPos + 8, t.pos[2]);
+        reinterpret_cast<SetYawFn>(kUnitSetYaw)(unit, t.yaw);
+        if (t.motion0 != 0xFFFF)
+        {
+            uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion);
+            if (t.motion0 != cur)
+                reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, t.motion0, 0, 4.0f, t.frame0);
+            else
+            {
+                float length = ReadAt<float>(unit, kUnitMotionLast) + 1.0f;
+                if (game::FrameDistance(ReadAt<float>(unit, kUnitMotionFrame), t.frame0, length) > 8.0f)
+                    reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, t.motion0, 0, 2.0f, t.frame0);
+            }
+            if (t.motion1 != s_specMotion1)
+            {
+                reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, t.motion1, 0, 4.0f, t.frame1);
+                s_specMotion1 = t.motion1;
+            }
+        }
+        if (t.weapon != s_specWeapon)
+        {
+            if (t.weapon != ReadAt<uint32_t>(unit, kUnitWeapon))
+                reinterpret_cast<SetWeaponFn>(kSetWeapon)(unit, t.weapon);
+            s_specWeapon = t.weapon;
+        }
+        if (s_frame - s_specLogFrame >= 300)
+        {
+            s_specLogFrame = s_frame;
+            biorand::Log("coop: story: spectating: %s at (%.1f, %.1f, %.1f) motion 0x%04X hp %d", CharName(t.character), t.pos[0],
+                         t.pos[1], t.pos[2], t.motion0, hp);
+        }
+    }
+
+    void __fastcall Hook_ControlledThink(void* think, void* /*edx*/, void* unit)
+    {
+        auto players = Players();
+        if (biorand::coop::StorySpectating() && players != nullptr && ReadAt<void*>(players, kPlayerControlled) == unit && NetAlive())
+        {
+            biorand::Guarded([&] { DriveSpectated(static_cast<uint8_t*>(unit)); });
+            return;
+        }
+        reinterpret_cast<ThinkFn>(kThink)(think, unit);
     }
 
     // sApp: the main loop skips frames while +0x20 is 0 and the window is not focused.
@@ -1086,6 +1172,17 @@ namespace biorand::coop
                 Log("coop: player damage slots hooked: %d/4", n);
             }
         }
+        if (Opt().partner == PartnerMode::Network && Opt().story)
+        {
+            auto slot = reinterpret_cast<void**>(kThinkSlot);
+            if (reinterpret_cast<uintptr_t>(*slot) == kThink)
+            {
+                void* hook = reinterpret_cast<void*>(&Hook_ControlledThink);
+                Log("coop: cPlayerThink think hook (spectating): %s", WriteMemory(slot, &hook, sizeof(hook)) ? "ok" : "failed");
+            }
+            else
+                Log("coop: unexpected cPlayerThink vtable; spectating off");
+        }
         if (Opt().background)
         {
             HANDLE t = CreateThread(nullptr, 0, BackgroundThread, nullptr, 0, nullptr);
@@ -1112,6 +1209,7 @@ namespace biorand::coop
     {
         if (!Enabled())
             return;
+        bool spectating = StorySpectating();
         Guarded([&]
         {
             s_frame++;
@@ -1127,12 +1225,15 @@ namespace biorand::coop
             if (auto local = ReadAt<uint8_t*>(players, kPlayerControlled))
                 RecordTrail(local);
             s_playableThisFrame = true;
-            if (NetPartner())
+            if (NetPartner() && !spectating)
                 ReconcilePuppet(players);
             LogState(players);
         });
         if (GetConfig().session)
+        {
             SyncOnPlayable();
+            StoryOnPlayable();
+        }
     }
 
     void OnLateFrame()
@@ -1146,6 +1247,7 @@ namespace biorand::coop
             net::SteamGameThreadTick(); // transport=steam: registers steam_api.dll callbacks on this thread
             ReceiveMessages();
             SyncOnLateFrame();
+            StoryOnLateFrame();
             SendState();
             if (now - s_statSince >= 5000)
                 LogStats(now);
@@ -1170,7 +1272,7 @@ namespace biorand::coop
 
     int RemotePlayerRoom()
     {
-        return NetDriven() ? s_remote.Latest().room : -1;
+        return NetAlive() ? s_remote.Latest().room : -1;
     }
 
     void OnRoomTransition(int room, int entry, unsigned flags)

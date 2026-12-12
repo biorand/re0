@@ -1109,6 +1109,7 @@ namespace biorand::coop
             m += PatchCall(site, kItemPut, reinterpret_cast<void*>(&Hook_ItemPut)) ? 1 : 0;
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
         InstallEnemyHooks();
+        InstallStoryHooks();
     }
 
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -1116,6 +1117,10 @@ namespace biorand::coop
         if (type == static_cast<uint16_t>(combat::CombatMessage::GameOver))
         {
             combat::GameOver m;
+            // M6: with story sync on, GameOverPolicy decides (one game over per death, host's choice).
+            int story = Opt().sharedDeath ? StoryRemoteGameOver(payload) : -1;
+            if (story == 0)
+                return true;
             if (combat::Decode(payload, m) && m.reason == combat::GameOverReason::PlayerDied && Opt().sharedDeath)
             {
                 Log("coop: the other player (%s) died: game over here too", m.character == 2 ? "Billy" : "Rebecca");
@@ -1127,6 +1132,8 @@ namespace biorand::coop
             return true;
         }
         if (EnemyQueueMessage(type, payload))
+            return true;
+        if (StoryQueueMessage(type, payload))
             return true;
         if (!sync::IsSyncMessage(type))
             return false;
@@ -1165,6 +1172,8 @@ namespace biorand::coop
                         s_remoteGameOver = false;
                     }
                 }
+                else if (!s_gameOverSent && connected && StoryLocalDeath(Opt().character == PlayerCharacter::Billy ? 2 : 1))
+                    s_gameOverSent = true; // M6: GameOverPolicy sent PlayerDied + GameOver
                 else if (!s_gameOverSent && connected)
                 {
                     s_gameOverSent = true;
@@ -1310,7 +1319,10 @@ namespace biorand::coop
             s_session->LocalEvent(s_out, [&](sync::RoomSync&, sync::Outbox& o) { sync::Post(o, sync::SyncMessage::ResyncRequest, q); });
             biorand::Log("coop: sync: asked the host for a hard resync");
         }
-        ProcessInbox(now);
+        // M6: a replayed trigger's script must start before the flag changes the peer's run made
+        // (they follow TriggerFired on the ordered channel): the inbox waits one frame after a replay.
+        if (!StoryDeferSyncInbox())
+            ProcessInbox(now);
         Send(s_out);
         if (!s_pendingRecord.empty() && !IsHost())
             StartGuestLoad("hard resync");
@@ -1336,6 +1348,15 @@ namespace biorand::coop
     const char* SyncStatus() { return s_status; }
 
     bool SyncActive() { return s_session != nullptr && s_join == Join::Synced; }
+
+    int SyncPlayerRoom(bool self)
+    {
+        if (!SyncActive())
+            return -1;
+        auto p = self ? s_session->Self() : sync::Other(s_session->Self());
+        uint16_t room = s_session->Rooms().Ownership().RoomOf(p);
+        return room == sync::kNoRoom ? -1 : room;
+    }
 
     void SyncDropTest() { s_dropTestWanted = true; }
 
