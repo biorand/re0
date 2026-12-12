@@ -84,6 +84,10 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
+The agent offers every item box mode. The files built from Resident Evil HD Remaster (the Box model, the
+box list) are embedded in the randomizer (`src/BioRand.RE0/data/itembox/`, biorand/re0#158), so neither the
+agent nor `biorand-re0 generate` needs RE1HD. See [Item box data](#item-box-data-158) to rebuild them.
+
 ## map
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the
@@ -175,3 +179,31 @@ dotnet run --project src/biorand-re0 -- generate -s 27003 -i <game folder> -o ou
 
 `--test-only-remove-enemies <room>` (hidden, repeatable) takes every enemy record of a room out of the Normal
 table so a scripted walk is safe. It is for automated tests only and is not part of the seed configuration.
+
+## Item box data (#158)
+
+The item box's files built from Resident Evil HD Remaster are committed in `src/BioRand.RE0/data/itembox/`, at their
+paths in the mod, and embedded in the randomizer. They are the box archive (`nativePC/arc/game/ia/ia7f/ia7f.arc`:
+model, materials, textures and lid motions) and the box list (`other_box.gui` and its two textures). Rebuild them
+after changing `ItemBoxModel` or `ItemBoxList`:
+
+```powershell
+dotnet run tools/itembox-data/build.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder>
+```
+
+RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/map.arc`, and RE0's
+`nativePC/arc/game/na/na02/na02.arc`, are read. With `RE0_GAME_DIR` and `RE1HD_GAME_DIR` set,
+`ItemBoxDataTests.Embedded_MatchesAFreshBuild` fails if the committed files are out of date.
+
+## Item box model test mod (#132)
+
+```sh
+dotnet run tools/itembox-model/test-mod.cs -- --re0 <RE0 folder> --re1hd <Resident Evil HD Remaster folder> \
+    --room 4 --pos 200,0,120 --out out/box-test.zip
+```
+
+Makes a mod with the RE1HD item box model (`nativePC/arc/game/ia/ia7f/ia7f.arc`) and one more `locfix00` obstacle
+record that places it in a room (room id, room-local position, optional `--yaw` in radians). Put it in the game
+folder as `mods\biorand.zip` with the loader and start a new game (for example `boot-new-game.ps1 -Warp tr04:0`).
+`--param5` defaults to `00`: the box gets its collision from the game's obstacle table, which only a loader in
+`item_box=box` mode extends (`08` turns collision off). Both game folders are only read. Details: [Item Box Model](https://github.com/biorand/re0/wiki/Item-Box-Model).

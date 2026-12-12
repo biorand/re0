@@ -82,6 +82,7 @@ public sealed class Re0Randomizer
         mod.DoorChanges.AddRange(generation.Doors);
         if (generation.DoorResult is { } doors)
             mod.AddFile(StartFileName, CreateStartFile(doors.Start));
+        AddItemBox(mod, ItemBoxOptions.FromConfiguration(configuration), options.GameInputPath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -125,6 +126,34 @@ public sealed class Re0Randomizer
                 $"Door randomization needs the game's scene archives (nativePC/{DoorScriptPatcher.SceneArcDirectory}/*.arc), " +
                 "which are missing from the game directory. Turn off door randomization or add them.");
         }
+    }
+
+    /// <summary>
+    /// The item box (biorand/re0#129): <see cref="ItemBoxOptions.SeedIniFileName"/> for the loader. With
+    /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
+    /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
+    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, RE1HD's box list over the inventory's box
+    /// window (<see cref="ItemBoxList"/>, biorand/re0#133). The RE1HD files are embedded
+    /// (<see cref="ItemBoxData"/>, biorand/re0#158). Nothing with the item box set to None.
+    /// </summary>
+    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
+    {
+        if (!itemBox.Enabled)
+            return;
+        var seedIni = itemBox.ToSeedIni();
+        if (itemBox.Mode == ItemBoxMode.Box)
+        {
+            mod.AddFile(ItemBoxData.BoxArcPath, ItemBoxData.GetBoxArc());
+            mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
+        }
+        else
+        {
+            foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
+                mod.AddFile(ModBuilder.GetModPath(path), data);
+        }
+        foreach (var (path, data) in ItemBoxData.GetListFiles())
+            mod.AddFile(path, data);
+        mod.AddFile(ItemBoxOptions.SeedIniFileName, Encoding.ASCII.GetBytes(seedIni));
     }
 
     /// <summary>

@@ -47,11 +47,12 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
     {
         var gameId = await GetGameIdAsync(settings.Host, Re0Randomizer.GameMoniker)
             ?? throw new Exception($"{Re0Randomizer.GameMoniker} game moniker not found.");
-        var handler = new RandomizerAgentHandler(new Re0Randomizer(), new Re0RandomizerOptions
+        var options = new Re0RandomizerOptions
         {
             GameInputPath = settings.InputPath,
-            Beta = settings.Beta
-        });
+            Beta = settings.Beta,
+        };
+        var handler = new RandomizerAgentHandler(new Re0Randomizer(), options);
         using var agent = new RandomizerAgent(settings.Host, settings.ApiKey!, gameId, handler);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -83,7 +84,7 @@ internal sealed class AgentCommand : AsyncCommand<AgentCommand.Settings>
         return game?.Id;
     }
 
-    private sealed class RandomizerAgentHandler(Re0Randomizer randomizer, Re0RandomizerOptions options) : IRandomizerAgentHandler
+    internal sealed class RandomizerAgentHandler(Re0Randomizer randomizer, Re0RandomizerOptions options) : IRandomizerAgentHandler
     {
         public string BuildVersion => randomizer.BuildVersion;
         public RandomizerConfigurationDefinition ConfigurationDefinition => randomizer.ConfigurationDefinition;

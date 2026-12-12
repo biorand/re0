@@ -15,15 +15,40 @@ public static class Re0ConfigurationDefinition
 {
     public const int DefaultStackMax = 15;
 
+    /// <param name="map">The game map.</param>
     public static RandomizerConfigurationDefinition Create(Map map)
     {
         var result = new RandomizerConfigurationDefinition();
-        result.CreatePage("General");
+        var general = result.CreatePage("General");
+        AddItemBoxOptions(general);
         AddItemOptions(result, map);
         AddEnemyOptions(result);
         AddHealthOptions(result);
         AddDoorOptions(result);
         return result;
+    }
+
+    private static void AddItemBoxOptions(RandomizerConfigurationDefinition.Page page)
+    {
+        var group = page.CreateGroup("Item Box");
+        group.Warning = "Typewriter: every typewriter also opens an item box, with or without an ink ribbon. Box: an item box stands in every typewriter room and opens when examined. Both characters share one box; it is saved with each save slot, in the same format as the re0box mod.";
+        group.Items.Add(new GroupItem()
+        {
+            Id = ItemBoxOptions.ModeKey,
+            Label = "Item box",
+            Description = "None keeps the vanilla game. Typewriter opens a shared item box from any typewriter. Box places the item box from Resident Evil HD Remaster in every typewriter room.",
+            Type = "dropdown",
+            Options = ItemBoxOptions.ModeOptions,
+            Default = nameof(ItemBoxMode.None)
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = ItemBoxOptions.AllowLeaveKey,
+            Label = "Allow leaving items",
+            Description = "Keep the inventory's Leave option, which drops an item on the floor, while there is an item box. Off by default, as in re0box.",
+            Type = "switch",
+            Default = false
+        });
     }
 
     private static void AddDoorOptions(RandomizerConfigurationDefinition result)
