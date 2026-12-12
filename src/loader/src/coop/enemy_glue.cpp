@@ -485,6 +485,9 @@ namespace
                 auto unit = FindEnemy(t.room, s.id.slot);
                 if (unit == nullptr)
                     continue;
+                biorand::Log("coop: enemy: take over slot %u: (%.0f, %.0f) -> (%.0f, %.0f) routine %u/%u hp %d", s.id.slot,
+                             ReadAt<float>(unit, kUnitPos), ReadAt<float>(unit, kUnitPos + 8), s.pos[0], s.pos[2], s.routine, s.sub,
+                             s.hp);
                 WriteState(unit, s, true);
                 auto a = enemy::ChooseTakeoverAction(s);
                 if (a.setAction)
@@ -931,7 +934,17 @@ namespace biorand::coop
             s_es->SendPlayerHit(h, s_out);
             Flush();
             s_playerHitsSent++;
-            Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u): sent to its PC", id.slot, type, group, index);
+            // The hit also runs on the puppet, so the enemy's attack goes on as in the game (a grab
+            // only proceeds when +0x88 accepts it); the puppet keeps the remote HP. The grab phases
+            // and the life the enemy takes during the grab go out from DrivePuppet (EnemyPuppetGrab).
+            int32_t hp = ReadAt<int32_t>(u, kUnitLife);
+            s_fromNetwork = true;
+            result = static_cast<int>(reinterpret_cast<PlayerDamageFn>(kPlayerDamage)(
+                u, attacker, hitPos, group, index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(attacker))));
+            s_fromNetwork = false;
+            WriteAt<int32_t>(u, kUnitLife, hp);
+            Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u, puppet result %d): sent to its PC", id.slot,
+                type, group, index, result);
         });
         return result;
     }
@@ -956,6 +969,24 @@ namespace biorand::coop
             s_es->SendGrab(g, s_out);
             Flush();
             Log("coop: enemy: slot %u grab phase %u damage %d on the remote player: sent", id.slot, phase, damage);
+        });
+    }
+
+    // A door or warp starts: we leave the local room now. If we ran its AI with the other player
+    // in it, the hand-off goes out at once (its units are still loaded), not at the first playable
+    // frame of the next room, which can be after the new owner's 1 s wait.
+    void EnemyOnLocalLeave()
+    {
+        if (s_es == nullptr || s_localRoom == enemy::kNoRoom)
+            return;
+        Guarded([&]
+        {
+            uint32_t now = NowMs();
+            s_localRoom = enemy::kNoRoom;
+            s_dyingCopied.clear();
+            s_es->SetRoom(s_es->Self(), enemy::kNoRoom, now, s_out, s_apply);
+            ApplyAll();
+            Flush();
         });
     }
 

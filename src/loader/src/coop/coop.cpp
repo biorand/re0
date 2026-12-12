@@ -446,8 +446,22 @@ namespace
         auto sceneInfo = *reinterpret_cast<void**>(kSceneInfo);
         if (sceneInfo == nullptr || scene == nullptr)
             return;
-        if (SceneOf(unit) != scene)
+        auto oldScene = static_cast<uint8_t*>(SceneOf(unit));
+        if (oldScene != scene)
+        {
             reinterpret_cast<AddCharaFn>(kAddChara)(sceneInfo, scene, unit);
+            // The room the puppet stayed behind in is now empty here (e.g. after a warp into the
+            // room the remote player is already in): tear it down like the transition does, or it
+            // stays loaded, its units are never stored and the room hash keeps differing.
+            auto si = static_cast<uint8_t*>(sceneInfo);
+            if (oldScene != nullptr && (ReadAt<uint32_t>(oldScene, 4) & 1) != 0 && oldScene != ReadAt<uint8_t*>(si, kSceneInfoCurrent))
+            {
+                char old[16];
+                biorand::FormatRoomCode(ReadAt<int32_t>(oldScene, kSceneRoom), old);
+                biorand::Log("coop: tearing down %s: the puppet left it and no player is in it", old);
+                reinterpret_cast<TeardownSceneFn>(kTeardownScene)(sceneInfo, oldScene);
+            }
+        }
         WriteAt<float>(unit, kUnitPos + 0, pos[0]);
         WriteAt<float>(unit, kUnitPos + 4, pos[1]);
         WriteAt<float>(unit, kUnitPos + 8, pos[2]);
@@ -1149,6 +1163,8 @@ namespace biorand::coop
 
     void OnRoomTransition(int room, int entry, unsigned flags)
     {
+        if (GetConfig().session)
+            EnemyOnLocalLeave();
         if (!NetPartner())
             return;
         Guarded([&]
