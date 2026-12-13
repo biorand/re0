@@ -2098,8 +2098,9 @@ namespace
                 s_timerLog.lastMs = now;
                 float est = 0.0f;
                 bool haveEst = tm.Estimate(now, est);
-                Log("coop: story: timer %s here, the host's %s (%u states, %u corrections, offset %s%.3f s, slewed %.2f s, latency %.1f ms)%s",
-                    TimerText(ticks, a), TimerText(tm.Expected(now), b), tm.GetStats().received, tm.GetStats().snaps, haveEst ? "" : "~",
+                Log("coop: story: timer %s here, the host's %s (%u states, %u late, %u corrections, offset %s%.3f s, slewed %.2f s, latency %.1f ms)%s",
+                    TimerText(ticks, a), TimerText(tm.Expected(now), b), tm.GetStats().received, tm.GetStats().lateStates,
+                    tm.GetStats().snaps, haveEst ? "" : "~",
                     est / story::kTimerTicksPerSecond, tm.GetStats().slewTicks / story::kTimerTicksPerSecond, net::RttMs() / 2.0f,
                     s_timerSwallowed ? "; ran out here, swallowed" : "");
                 s_timerSwallowed = false;

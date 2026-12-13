@@ -595,13 +595,16 @@ namespace biorand::coop::story
         kTimerFlagMask = 0x07,
     };
 
-    // Wire layout (16 bytes):
+    // Wire layout (20 bytes; protocol 5 added hostMs):
     //   0x00 u32  seq          1, 2, ... (a state older than the last one is dropped)
     //   0x04 u32  ackOp        the last TimerOp seq the host applied (0 = none)
     //   0x08 f32  ticks        remaining; < 0 when stopped
     //   0x0C u8   flags        TimerFlags
     //   0x0D u8   mode         +0x64
     //   0x0E u16  reserved (0)
+    //   0x10 u32  hostMs       the host's clock when it read `ticks` (M13: the guest ages the state
+    //                          by it, not by its arrival; a reliable state held behind a resend
+    //                          arrives late)
     struct TimerState
     {
         uint32_t seq = 0;
@@ -609,12 +612,13 @@ namespace biorand::coop::story
         float ticks = -1.0f;
         uint8_t flags = 0;
         uint8_t mode = 0;
+        uint32_t hostMs = 0;
 
         bool Running() const { return (flags & kTimerRunning) != 0; }
         bool Ticking() const { return (flags & kTimerTicking) != 0; }
         bool Expired() const { return (flags & kTimerExpired) != 0; }
     };
-    inline size_t EncodedSize(const TimerState&) { return 16; }
+    inline size_t EncodedSize(const TimerState&) { return 20; }
     inline void Write(Writer& w, const TimerState& m)
     {
         w.U32(m.seq);
@@ -623,6 +627,7 @@ namespace biorand::coop::story
         w.U8(m.flags);
         w.U8(m.mode);
         w.U16(0);
+        w.U32(m.hostMs);
     }
     inline bool Read(Reader& r, TimerState& m)
     {
@@ -632,6 +637,7 @@ namespace biorand::coop::story
         m.flags = r.U8();
         m.mode = r.U8();
         r.U16();
+        m.hostMs = r.U32();
         if (!r.Ok() || m.seq == 0 || (m.flags & ~kTimerFlagMask) != 0 || !std::isfinite(m.ticks) || m.ticks > kTimerMaxTicks)
             return false;
         // Running exactly when the ticks say so; a stopped timer doesn't tick.

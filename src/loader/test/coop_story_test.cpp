@@ -1577,13 +1577,15 @@ namespace
         s.ticks = 6123.5f;
         s.flags = kTimerRunning | kTimerTicking;
         s.mode = 1;
+        s.hostMs = 0xDEADBEEF;
         TimerState sb;
-        CHECK(RoundTrip(s, sb, 16));
+        CHECK(RoundTrip(s, sb, 20));
         CHECK(sb.seq == 5 && sb.ackOp == 2 && sb.ticks == 6123.5f && sb.Running() && sb.Ticking() && !sb.Expired() && sb.mode == 1);
+        CHECK(sb.hostMs == 0xDEADBEEF);
         TimerState stopped;
         stopped.seq = 1;
         stopped.flags = kTimerExpired;
-        CHECK(RoundTrip(stopped, sb, 16) && !sb.Running() && sb.Expired() && sb.ticks < 0);
+        CHECK(RoundTrip(stopped, sb, 20) && !sb.Running() && sb.Expired() && sb.ticks < 0);
         TimerState bad = s;
         bad.seq = 0;
         CHECK(Rejects(bad));
@@ -1655,6 +1657,9 @@ namespace
         uint32_t guestRanOut = 0, hostRanOut = 0;
         uint32_t jitter = 0; // extra delay, 0..jitter ms, per message (still in order)
         uint32_t rng = 12345;
+        // Reliable-channel head-of-line blocking: every holdEvery-th message to the guest is resent
+        // holdMs later, and the ones after it wait behind it (delivery stays in order).
+        uint32_t holdEvery = 0, holdMs = 0, sentToGuest = 0, heldUntil = 0;
         struct InFlight
         {
             uint32_t at;
@@ -1686,7 +1691,15 @@ namespace
             {
                 rng = rng * 1103515245u + 12345u;
                 uint32_t extra = jitter != 0 ? (rng >> 16) % (jitter + 1) : 0;
-                wire.push_back({now + latency + extra, toGuest, m});
+                uint32_t at = now + latency + extra;
+                if (toGuest && holdEvery != 0)
+                {
+                    if (++sentToGuest % holdEvery == 0)
+                        heldUntil = at + holdMs;
+                    if (static_cast<int32_t>(heldUntil - at) > 0)
+                        at = heldUntil;
+                }
+                wire.push_back({at, toGuest, m});
             }
             out.clear();
         }
@@ -1751,6 +1764,24 @@ namespace
 
     void TestTimerSync()
     {
+        {
+            // M13: 200 ms each way and a reliable channel at 10% loss: one state in ten is resent
+            // ~450 ms later and the next ones wait behind it. Aged by their arrival those states
+            // looked up to 15 ticks fresh and snapped the guest (9 snaps in 30 s in game); aged by
+            // the host's clock, nothing snaps and the gap stays small.
+            TimerSim s;
+            s.latency = 200;
+            s.jitter = 20;
+            s.holdEvery = 10;
+            s.holdMs = 450;
+            s.guest.SetLatencyMs(s.latency + 10);
+            s.h = 6300.0f;
+            s.Run(3000);
+            uint32_t snaps = s.guest.GetStats().snaps;
+            CHECK(s.RunMaxDiff(30000) < 0.1f);
+            CHECK(s.guest.GetStats().snaps == snaps);
+            CHECK(s.guest.GetStats().lateStates > 10);
+        }
         {
             // M12: the guest's own TimeAttack replay started 4 ticks (0.13 s) after the host's, inside
             // the snap band (M11 kept that offset for the whole timer). The slew takes it to ~0 with

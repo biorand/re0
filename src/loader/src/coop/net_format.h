@@ -27,7 +27,7 @@ namespace biorand::coop::net
     // 2: the header carries the host's connection epoch (0x14); HelloReply assigns it.
     // 3: LeechPieces (0x1CC) for the leech-form Marcus.
     // 4: TimerState (0x209) and TimerOp (0x20A): the host's TimeAttack timer.
-    inline constexpr uint16_t kProtocolVersion = 4;
+    inline constexpr uint16_t kProtocolVersion = 5; // 5: TimerState.hostMs (M13)
     inline constexpr uint16_t kDefaultPort = 27350;
 
     // Largest datagram we send. Below the 1280-byte IPv6 minimum MTU less IP/UDP headers, so no

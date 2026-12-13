@@ -1427,6 +1427,10 @@ void TestDyingPuppet()
     // Still falling on either PC, or the owner's still moving: leave it.
     CHECK(CheckDyingPuppet(owner, false, -1, 4, 3, here) == DyingFix::None);
     CHECK(CheckDyingPuppet(owner, true, -1, 2, 2, here) == DyingFix::None);
+    // Still in another routine (the copy came before the owner's death routine): after 1.5 s at rest.
+    CHECK(CheckDyingPuppet(owner, true, -7, 1, 5, here, 1000) == DyingFix::None);
+    CHECK(CheckDyingPuppet(owner, true, -7, 1, 5, here, 1500) == DyingFix::Recopy);
+    CHECK(CheckDyingPuppet(owner, false, -7, 1, 5, here, 5000) == DyingFix::None);
     // Close enough.
     float near[3] = {3561, 0, 4050};
     CHECK(CheckDyingPuppet(owner, true, -1, 4, 3, near) == DyingFix::None);

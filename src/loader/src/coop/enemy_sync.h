@@ -182,27 +182,35 @@ namespace biorand::coop::enemy
 
     // A puppet whose death was copied runs its own routines, which must not leave the owner's
     // death (M13, in game at 400 ms / 10% loss): a zombie's death routine rolled a "get back up"
-    // on the puppet (routine 1, life 10) while the owner's lay dead (routine 4 sub 3), and two
-    // corpses came to rest 87 and 260 units from the owner's. Checked every frame after the copy.
+    // on the puppet (routine 1, life 10) while the owner's lay dead (routine 4 sub 3); a death
+    // copied before the owner's routine changed (routine 1 sub 5, life -7) kept the puppet standing
+    // in routine 1 (the owner's went to routine 4 from a hit the puppet never takes); and corpses
+    // came to rest 87 and 260 units from the owner's. Checked every frame after the copy.
     enum class DyingFix : uint8_t
     {
         None,
-        Recopy,       // alive here only: write the owner's newest (dead) state again, routine step 0
+        Recopy,       // write the owner's newest (dead) state again, routine step 0
         SnapPosition, // the same death sub-state as the owner's, which is at rest elsewhere: move it
     };
 
     inline constexpr float kCorpseSnapDistance = 24.0f;
+    inline constexpr uint32_t kDyingRoutineMismatchMs = 1500;
 
-    // `owner`: the owner's newest state; `ownerAtRest`: its last two samples have the same position.
+    // `owner`: the owner's newest state; `ownerAtRest`: its last two samples have the same position;
+    // `routineMismatchMs`: for how long the local routine has differed from the owner's newest.
     inline DyingFix CheckDyingPuppet(const EnemyState& owner, bool ownerAtRest, int32_t localHp, uint32_t localRoutine,
-                                     uint32_t localSub, const float localPos[3])
+                                     uint32_t localSub, const float localPos[3], uint32_t routineMismatchMs = 0)
     {
         if (!owner.Dead())
             return DyingFix::None; // the owner's got back up: Sample drives the puppet again
         if (localHp > 0)
             return DyingFix::Recopy;
-        if (!ownerAtRest || localRoutine != owner.routine || localSub != owner.sub)
+        if (!ownerAtRest)
             return DyingFix::None; // still playing the death out
+        if (localRoutine != owner.routine)
+            return routineMismatchMs >= kDyingRoutineMismatchMs ? DyingFix::Recopy : DyingFix::None;
+        if (localSub != owner.sub)
+            return DyingFix::None;
         float dx = localPos[0] - owner.pos[0], dy = localPos[1] - owner.pos[1], dz = localPos[2] - owner.pos[2];
         return dx * dx + dy * dy + dz * dz > kCorpseSnapDistance * kCorpseSnapDistance ? DyingFix::SnapPosition : DyingFix::None;
     }

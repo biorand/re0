@@ -572,6 +572,7 @@ namespace
     uint32_t s_lastLogMs;
     // Statistics.
     uint32_t s_dyingRecopies, s_corpseSnaps; // M13: dying puppets pulled back to the owner's death
+    std::map<uint32_t, uint32_t> s_dyingMismatchSince; // dying puppet -> since when its routine differs from the owner's
     uint32_t s_puppetFrames, s_holdFrames, s_dyingCopies, s_hitsDropped, s_hitsToOwner, s_hitsApplied,
         s_playerHitsSent, s_playerHitsApplied, s_shotsSent, s_shotsPlayed, s_ammoBlocked;
 
@@ -778,6 +779,7 @@ namespace
         s_apply.Clear();
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
+        s_dyingMismatchSince.clear();
         s_leech.clear();
         s_boss.clear();
         s_qlOwner.clear();
@@ -1216,7 +1218,10 @@ namespace
                 break;
             case enemy::PuppetStatus::Drive:
                 if (s_dyingCopied.erase(id.Key()) != 0)
+                {
+                    s_dyingMismatchSince.erase(id.Key());
                     biorand::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
+                }
                 if (type == kMarcusType && !id.IsChild())
                     MarcusDiagLog(unit, id.slot, true);
                 WriteState(unit, st, false);
@@ -1255,17 +1260,26 @@ namespace
                         break;
                     float pos[3] = {ReadAt<float>(unit, kUnitPos), ReadAt<float>(unit, kUnitPos + 4), ReadAt<float>(unit, kUnitPos + 8)};
                     int32_t hp = ReadAt<int32_t>(unit, kUnitLife);
-                    switch (enemy::CheckDyingPuppet(newest, atRest, hp, ReadAt<uint32_t>(unit, kEnemyRoutine),
-                                                    ReadAt<uint32_t>(unit, kEnemySub), pos))
+                    uint32_t routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
+                    uint32_t mismatchMs = 0;
+                    if (routine != newest.routine && newest.Dead())
+                    {
+                        auto since = s_dyingMismatchSince.emplace(id.Key(), NowMs()).first;
+                        mismatchMs = NowMs() - since->second;
+                    }
+                    else
+                        s_dyingMismatchSince.erase(id.Key());
+                    switch (enemy::CheckDyingPuppet(newest, atRest, hp, routine, ReadAt<uint32_t>(unit, kEnemySub), pos, mismatchMs))
                     {
                     case enemy::DyingFix::Recopy:
                         if (s_dyingRecopies++ < 50)
-                            biorand::Log("coop: enemy: puppet slot %u got back up here only (routine %u sub %u hp %d); the "
-                                         "owner's is dead (routine %u sub %u hp %d): its death state again",
-                                         id.slot, ReadAt<uint32_t>(unit, kEnemyRoutine), ReadAt<uint32_t>(unit, kEnemySub), hp,
-                                         newest.routine, newest.sub, newest.hp);
+                            biorand::Log("coop: enemy: puppet slot %u %s here (routine %u sub %u hp %d); the owner's is dead "
+                                         "(routine %u sub %u hp %d): its death state again",
+                                         id.slot, hp > 0 ? "got back up" : "is still in another routine", routine,
+                                         ReadAt<uint32_t>(unit, kEnemySub), hp, newest.routine, newest.sub, newest.hp);
                         WriteState(unit, newest, false);
                         WriteAt<uint32_t>(unit, kEnemyStep, 0);
+                        s_dyingMismatchSince.erase(id.Key());
                         break;
                     case enemy::DyingFix::SnapPosition:
                         if (s_corpseSnaps++ < 50)
@@ -1594,6 +1608,7 @@ namespace biorand::coop
             {
                 s_localRoom = localRoom;
                 s_dyingCopied.clear();
+        s_dyingMismatchSince.clear();
                 s_bindFailed.clear();
                 s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
             }
@@ -1780,6 +1795,7 @@ namespace biorand::coop
             uint32_t now = NowMs();
             s_localRoom = enemy::kNoRoom;
             s_dyingCopied.clear();
+        s_dyingMismatchSince.clear();
             s_es->SetRoom(s_es->Self(), enemy::kNoRoom, now, s_out, s_apply);
             ApplyAll();
             Flush();

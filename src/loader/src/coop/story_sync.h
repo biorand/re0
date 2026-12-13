@@ -1785,6 +1785,12 @@ namespace biorand::coop::story
         static constexpr float kSlewDeadTicks = 0.3f;   // 10 ms: closer than this is left alone
         static constexpr uint32_t kSlewWindowMs = 1200; // the offset estimate: the smallest sample of the last ~6 states
         static constexpr uint8_t kMaxSamples = 8;
+        // M13: the least-delayed state of the last kDelayWindowMs sets the guest's view of the
+        // host's clock; a state that arrived later than that (held behind a resend on the reliable
+        // channel, 10% loss: ~0.5 s) is aged by the extra delay too. Up to kMaxExcessMs.
+        static constexpr uint32_t kDelayWindowMs = 8000;
+        static constexpr uint32_t kMaxExcessMs = 2000;
+        static constexpr uint8_t kDelaySamples = 16;
 
         // The timer counted down by `step` ticks in a menu phase (no cond 18 this frame), down to
         // `floor`. The host's stops at kMenuFloorTicks, where the glue closes the inventory or map
@@ -1815,6 +1821,9 @@ namespace biorand::coop::story
             m_replayGrace = false;
             m_newState = false;
             m_haveStepMs = false;
+            m_delayCount = 0;
+            m_delayNext = 0;
+            m_stateExcessMs = 0;
             ClearSamples();
         }
         bool Connected() const { return m_connected; }
@@ -1838,6 +1847,7 @@ namespace biorand::coop::story
                 TimerState s;
                 s.seq = ++m_sendSeq;
                 s.ackOp = m_ackOp;
+                s.hostMs = nowMs;
                 s.ticks = running ? ticks : -1.0f;
                 s.mode = mode;
                 s.flags = static_cast<uint8_t>((running ? kTimerRunning : 0) |
@@ -1909,6 +1919,24 @@ namespace biorand::coop::story
             m_state = s;
             m_stateMs = nowMs;
             m_haveState = true;
+            // How much later than the least-delayed recent state this one came.
+            m_delays[m_delayNext] = {nowMs, static_cast<int32_t>(nowMs - s.hostMs)};
+            m_delayNext = static_cast<uint8_t>((m_delayNext + 1) % kDelaySamples);
+            if (m_delayCount < kDelaySamples)
+                m_delayCount++;
+            m_stateExcessMs = 0;
+            bool any = false;
+            int32_t least = 0;
+            for (uint8_t i = 0; i < m_delayCount; i++)
+                if (nowMs - m_delays[i].ms <= kDelayWindowMs && (!any || m_delays[i].delay - least < 0))
+                {
+                    least = m_delays[i].delay;
+                    any = true;
+                }
+            int32_t excess = static_cast<int32_t>(nowMs - s.hostMs) - least;
+            m_stateExcessMs = excess <= 0 ? 0 : excess > static_cast<int32_t>(kMaxExcessMs) ? kMaxExcessMs : static_cast<uint32_t>(excess);
+            if (m_stateExcessMs >= 50)
+                m_stats.lateStates++;
             m_stats.received++;
             m_newState = true;
             if (s.ackOp >= m_opSeq)
@@ -2010,7 +2038,7 @@ namespace biorand::coop::story
                 uint32_t since = nowMs - m_stateMs;
                 if (since > kMaxExtrapolateMs)
                     since = kMaxExtrapolateMs;
-                v -= static_cast<float>(since + m_latencyMs) * kTimerTicksPerSecond / 1000.0f;
+                v -= static_cast<float>(since + m_stateExcessMs + m_latencyMs) * kTimerTicksPerSecond / 1000.0f;
             }
             return v < kFloorTicks ? kFloorTicks : v;
         }
@@ -2026,6 +2054,7 @@ namespace biorand::coop::story
             uint32_t received = 0;
             uint32_t snaps = 0;
             float slewTicks = 0; // the guest's slew corrections, in total
+            uint32_t lateStates = 0; // states 50 ms or more later than the least-delayed recent one (aged by it)
         };
         const Stats& GetStats() const { return m_stats; }
 
@@ -2049,6 +2078,15 @@ namespace biorand::coop::story
         bool m_haveState = false;
         uint32_t m_stateSeq = 0;
         uint32_t m_stateMs = 0;
+        uint32_t m_stateExcessMs = 0;
+        struct Delay
+        {
+            uint32_t ms;
+            int32_t delay; // arrival - hostMs (includes the clock offset)
+        };
+        Delay m_delays[kDelaySamples] = {};
+        uint8_t m_delayCount = 0;
+        uint8_t m_delayNext = 0;
         TimerState m_state;
         uint32_t m_opSeq = 0;
         uint32_t m_opMs = 0;
