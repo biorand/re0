@@ -70,6 +70,7 @@ namespace
     bool IsHost() { return biorand::coop::GetConfig().role == net::Role::Host; }
     sync::Player Self() { return IsHost() ? sync::Player::Host : sync::Player::Guest; }
     uint8_t LocalChar() { return Opt().character == biorand::coop::PlayerCharacter::Billy ? story::kBilly : story::kRebecca; }
+    uint8_t PeerChar() { return LocalChar() == story::kBilly ? story::kRebecca : story::kBilly; }
     const char* CharName(uint8_t c) { return c == story::kBilly ? "Billy" : "Rebecca"; }
 
     LARGE_INTEGER s_qpcFreq;
@@ -904,7 +905,7 @@ namespace
     // and then goes on past the op. It is a replay: its item ops are skipped.
     void NoteReplayThread(uint8_t* t, uint16_t room, uint8_t index);
     void NoteTailParamSlots(uint8_t* t, uint16_t room, uint8_t index, uint32_t slots);
-    void NoteTailRunner(uint8_t* t, uint16_t room, uint8_t index, uint8_t runner);
+    void NoteTailRunner(uint8_t* t, uint16_t room, uint8_t index, uint8_t runner, bool tail = true);
 
     void StartDirectTail(bool hold)
     {
@@ -1225,8 +1226,27 @@ namespace
     constexpr uint16_t kEventProcFall = 44, kEventProcMap = 31;
     OpFn s_origEventProc, s_origEventProcWait;
 
+    bool IsReplayThread(uint8_t* t);
     int EventProcOp(uint8_t* t, OpFn orig, const char* name)
     {
+        // M15: the map (EventProcWait 31) in a spectator's copy of the other player's run: not opened
+        // (a spectator's Esc is held back, so it couldn't close it).
+        if (t != nullptr && Active() && s_story->Splits().LocalSpectating() && ReadAt<int32_t>(t, kThreadStep) == 0 && IsReplayThread(t))
+        {
+            uint32_t a = 0, b = 0;
+            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            if ((a & 0xFFFF) == kEventProcMap)
+            {
+                uint16_t room;
+                uint8_t index;
+                ThreadTrigger(t, room, index);
+                char code[16];
+                RoomCode(room, code);
+                Log("coop: story: %s %u in the copy of %s T%d skipped here: the map is the other player's; this player spectates", name, kEventProcMap, code, index);
+                AdvanceOp(t);
+                return 1;
+            }
+        }
         if (t != nullptr && Active() && s_story->Splits().RoleOf(story::kRebecca) == story::Role::Spectate)
         {
             uint32_t a = 0, b = 0;
@@ -1667,6 +1687,18 @@ namespace
 
     int __cdecl Hook_SavePoint(uint8_t* t)
     {
+        // M15: the other player's typewriter or item box (in a copy of its run) isn't opened here.
+        if (t != nullptr && Active() && ReadAt<int32_t>(t, kThreadStep) == 0 && IsReplayThread(t))
+        {
+            uint16_t room;
+            uint8_t index;
+            ThreadTrigger(t, room, index);
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: save_point in the copy of %s T%d not opened here: the other player's", code, index);
+            AdvanceOp(t);
+            return 1;
+        }
         if (t != nullptr && Active() && !IsHost() && ReadAt<int32_t>(t, kThreadStep) == 0)
         {
             uint32_t a = 0, b = 0;
@@ -1716,10 +1748,16 @@ namespace
         {0xAE, 0x56D510, "PlayerAddChild"}, {0xD1, 0x5700B0, "CorrectPos"},      {0xE7, 0x572120, "PlayerAnimPause"},
         {0x10A, 0x574020, "DispWeapon"},    {0x10B, 0x574100, "HideWeapon"},     {0x114, 0x5747E0, "CorrectPos2"},
         {0x119, 0x574C80, "MemoryWeapon"},  {0x11A, 0x574D10, "CompWeapon"},
+        // M15: on the controlled character too (U4 subject first): sh06 T10 (zone) damages it, tr11 T3
+        // climbs it onto the roof after the cable (a tail on the PC that didn't use the cable).
+        {0xF6, 0x5731A0, "PlayerDamage"},   {0x99, 0x56B6E0, "PlayerClimb"},
     };
     constexpr size_t kSubjectOpCount = sizeof(kSubjectOps) / sizeof(kSubjectOps[0]);
     OpFn s_origSubject[kSubjectOpCount];
 
+    // M15: a replay of the other player's PlayerAuto trigger (its zone or camera cut: sh06 T10's
+    // PlayerDamage 0x20000, pl11 T11's PlayerClimb_Pos, the zone doors) is the other player's too:
+    // its 0x20000 is the runner's character, so it is swapped the same way (tail = false).
     struct TailRunner
     {
         uint8_t* thread;
@@ -1727,13 +1765,14 @@ namespace
         uint8_t index;
         uint8_t runner; // story::kRebecca / kBilly: the character whose player ran the trigger
         int32_t lastLogPc;
+        bool tail;      // the rest of a directly played event's trigger (else a PlayerAuto replay)
     };
     std::vector<TailRunner> s_tailRunners;
 
-    void NoteTailRunner(uint8_t* t, uint16_t room, uint8_t index, uint8_t runner)
+    void NoteTailRunner(uint8_t* t, uint16_t room, uint8_t index, uint8_t runner, bool tail)
     {
         std::erase_if(s_tailRunners, [t](const TailRunner& r) { return r.thread == t || !LiveThreadMark(r.thread, r.room, r.index); });
-        s_tailRunners.push_back({t, room, index, runner, -1});
+        s_tailRunners.push_back({t, room, index, runner, -1, tail});
     }
 
     void ForgetTail(uint8_t* t)
@@ -1802,8 +1841,8 @@ namespace
         if (kSubjectOps[i].opcode == static_cast<int>(kOpPlayerEventStart))
         {
             if (log)
-                Log("coop: story: PlayerEventStart %d in the rest of %s T%d skipped here: it poses %s, the other player's character", static_cast<int32_t>(ReadBE32(script + pc + 2)),
-                    code, tr->index, CharName(scriptChar));
+                Log("coop: story: PlayerEventStart %d in the %s of %s T%d skipped here: it poses %s, the other player's character", static_cast<int32_t>(ReadBE32(script + pc + 2)),
+                    tr->tail ? "rest" : "replay", code, tr->index, CharName(scriptChar));
             AdvanceOp(t);
             return 1;
         }
@@ -1813,8 +1852,8 @@ namespace
             return orig(t);
         uint32_t swapped = subject == kSubjectControlledBE ? kSubjectPartnerBE : kSubjectControlledBE;
         if (log)
-            Log("coop: story: %s 0x%X in the rest of %s T%d acts on 0x%X here (the script's controlled character is %s, the other player's)",
-                kSubjectOps[i].name, subject, code, tr->index, swapped, CharName(scriptChar));
+            Log("coop: story: %s 0x%X in the %s of %s T%d acts on 0x%X here (the script's controlled character is %s, the other player's)",
+                kSubjectOps[i].name, subject, tr->tail ? "rest" : "replay", code, tr->index, swapped, CharName(scriptChar));
         // The op reads its subject from the script (0x57CCC0): put the other one there for the call.
         if (!biorand::Guarded([&] { WriteBE32(arg, swapped); }))
             return orig(t);
@@ -2302,6 +2341,8 @@ namespace
         }
         uint16_t room = s_localRoom;
         story::SplitOutcome o = s_story->Splits().OnLocalOp(room, trig, def.op, GetFlag, pos, yaw, s_out);
+        if (o.pulled)
+            s_story->Barrier().NotePulled(sync::Other(Self()), room, NowMs()); // its events here wait for the pulled player
         Flush();
         char code[16];
         RoomCode(room, code);
@@ -2390,6 +2431,213 @@ namespace
         return fns[i];
     }
 
+    // --- M15: the other player's run on this PC ------------------------------------------------------------
+    // A replay (or the rest of a directly played event's trigger) is this PC's copy of the other player's
+    // run. What that run shows its player, or does to its player's character, isn't this player's:
+    //   * a message waits for this player's key: on a spectator it isn't shown (a choice waits for the
+    //     other player's answer, see ChoiceOp);
+    //   * Sub (0x73, 0x568980: requestPhase 5, the item-get / select screen) is the runner's: not opened
+    //     here (tr02 T6, the key by the body, opened the pickup screen on the spectating guest);
+    //   * Sub_GetResult (0x78, 0x568E30: +0x30 = 0x5D74E0, what the screen gave) and UpCutProc (0x58,
+    //     0x57B3C0: a close-up puzzle's result, +0x30 = -1 until it is done) are answered by the runner's
+    //     PC (ChoiceResult, as a choice), so the copy takes the same branch;
+    //   * a door (0x38 door, 0x39 door_camera, 0xCD door_no_fade_out) in a replay of the other player's
+    //     zone trigger takes the controlled character through: tr0f T1 / tr08 T4 (the stairs, type 4
+    //     on 0x20000) walked this player through after Billy joined ("it forced both of us");
+    //   * a typewriter or the item box (save_point) isn't opened.
+    bool PassiveHere() { return Active() && s_story->Splits().LocalSpectating(); }
+    bool IsTailThread(uint8_t* t)
+    {
+        TailRunner* tr = TailRunnerOf(t);
+        return tr != nullptr && tr->tail;
+    }
+
+    struct ShownLog
+    {
+        const uint8_t* thread;
+        int32_t pc;
+    };
+    ShownLog s_lastShownLog;
+
+    int SkipShown(uint8_t* t, uint16_t room, uint8_t trig, const char* op, const char* what)
+    {
+        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        if (s_lastShownLog.thread != t || s_lastShownLog.pc != pc)
+        {
+            s_lastShownLog = {t, pc};
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: %s at 0x%X in the copy of %s T%d not shown here: %s of the other player's run (this player %s)", op, pc, code,
+                trig == story::kNoTrigger ? -1 : trig, what, PassiveHere() ? "spectates" : "didn't run it");
+        }
+        WriteAt<float>(t, kThreadResult, 0.0f);
+        AdvanceOp(t);
+        return 1;
+    }
+
+    struct PlainOpDef
+    {
+        int opcode;
+        uintptr_t handler;
+        const char* name;
+    };
+    constexpr PlainOpDef kDoorOps[] = {{0x38, 0x579010, "door"}, {0x39, 0x5790D0, "door_camera"}, {0xCD, 0x56FD10, "door_no_fade_out"}};
+    constexpr size_t kDoorOpCount = sizeof(kDoorOps) / sizeof(kDoorOps[0]);
+    OpFn s_origDoor[kDoorOpCount];
+
+    int DoorOp(size_t i, uint8_t* t)
+    {
+        OpFn orig = s_origDoor[i];
+        uint16_t room;
+        uint8_t trig;
+        if (t == nullptr || !Active() || ReadAt<int32_t>(t, kThreadStep) != 0 || !IsReplayThread(t) || IsTailThread(t) || !ThreadTrigger(t, room, trig))
+            return orig(t);
+        // A spectator's controlled unit is the other player's character: it goes through with it.
+        int local = UnitChar(LocalUnit());
+        if (local < 0 || local == PeerChar())
+            return orig(t);
+        char code[16];
+        RoomCode(room, code);
+        Log("coop: story: %s in the replay of %s T%d skipped here: it takes %s through, the other player's character (script ends)", kDoorOps[i].name,
+            code, trig, CharName(PeerChar()));
+        ResumeAfterEnd(t, code, trig);
+        WriteAt<uint8_t>(t, 0, 0);
+        return 0;
+    }
+    template <size_t I>
+    int __cdecl Hook_DoorOp(uint8_t* t)
+    {
+        return DoorOp(I, t);
+    }
+    template <size_t... I>
+    OpFn MakeDoorHook(size_t i, std::index_sequence<I...>)
+    {
+        OpFn fns[] = {&Hook_DoorOp<I>...};
+        return fns[i];
+    }
+
+    OpFn s_origSub;
+    int __cdecl Hook_Sub(uint8_t* t)
+    {
+        uint16_t room;
+        uint8_t trig;
+        if (t != nullptr && Active() && ReadAt<int32_t>(t, kThreadStep) == 0 && IsReplayThread(t) && ThreadTrigger(t, room, trig))
+            return SkipShown(t, room, trig, "Sub", "the item screen");
+        return s_origSub(t);
+    }
+
+    // Ops whose result (+0x30) the runner's PC sends and a copy takes.
+    constexpr PlainOpDef kResultOps[] = {{0x78, 0x568E30, "Sub_GetResult"}, {0x58, 0x57B3C0, "UpCutProc"}};
+    constexpr size_t kResultOpCount = sizeof(kResultOps) / sizeof(kResultOps[0]);
+    OpFn s_origResult[kResultOpCount];
+    const uint8_t* s_resultWaitThread;
+    uint32_t s_resultWaitSinceMs;
+    constexpr uint32_t kResultWaitMaxMs = 120000;
+
+    int ResultOp(size_t i, uint8_t* t)
+    {
+        OpFn orig = s_origResult[i];
+        uint16_t room;
+        uint8_t trig;
+        if (t == nullptr || !Active() || !ThreadTrigger(t, room, trig) || room == sync::kNoRoom || trig == story::kNoTrigger)
+            return orig(t);
+        auto& choices = s_story->Choices();
+        char code[16];
+        RoomCode(room, code);
+        if (!IsReplayThread(t))
+        {
+            int r = orig(t);
+            if (r == 1 && choices.Connected())
+            {
+                int32_t answer = static_cast<int32_t>(ReadAt<float>(t, kThreadResult));
+                choices.OnLocalAnswer(room, trig, answer, s_out);
+                Flush();
+                Log("coop: story: %s in %s T%d: %d here; sent to the other player", kResultOps[i].name, code, trig, answer);
+            }
+            return r;
+        }
+        if (ReadAt<int32_t>(t, kThreadStep) != 0)
+            return orig(t); // already running here (shouldn't happen in a copy)
+        int32_t answer = 0;
+        uint32_t now = NowMs();
+        if (choices.TakeAnswer(room, trig, now, answer))
+        {
+            WriteAt<float>(t, kThreadResult, static_cast<float>(answer));
+            AdvanceOp(t);
+            Log("coop: story: %s in the copy of %s T%d: the other player's run gave %d (waited %u ms)", kResultOps[i].name, code, trig, answer,
+                s_resultWaitThread == t ? now - s_resultWaitSinceMs : 0u);
+            s_resultWaitThread = nullptr;
+            return 1;
+        }
+        if (s_resultWaitThread != t)
+        {
+            s_resultWaitThread = t;
+            s_resultWaitSinceMs = now;
+            Log("coop: story: %s in the copy of %s T%d: waiting for the other player's result", kResultOps[i].name, code, trig);
+            return 0;
+        }
+        if (now - s_resultWaitSinceMs > kResultWaitMaxMs)
+        {
+            s_resultWaitThread = nullptr;
+            // Sub_GetResult reads this PC's screen state (nothing shown); UpCutProc would open the puzzle.
+            if (kResultOps[i].opcode == 0x78 && !PassiveHere())
+                return orig(t);
+            Log("coop: story: %s in the copy of %s T%d: no result from the other player after %u s; 0 taken", kResultOps[i].name, code, trig,
+                kResultWaitMaxMs / 1000);
+            WriteAt<float>(t, kThreadResult, 0.0f);
+            AdvanceOp(t);
+            return 1;
+        }
+        return 0;
+    }
+    template <size_t I>
+    int __cdecl Hook_ResultOp(uint8_t* t)
+    {
+        return ResultOp(I, t);
+    }
+    template <size_t... I>
+    OpFn MakeResultHook(size_t i, std::index_sequence<I...>)
+    {
+        OpFn fns[] = {&Hook_ResultOp<I>...};
+        return fns[i];
+    }
+
+    // M15 (bug 4a): an event waits for this PC (it is in the event's room, or the event needs it there)
+    // while its player is in the inventory, the map or the pause menu: a replayed script can't reach the
+    // op, a direct playback waits for a playable frame, and a pull's warp can't start. The menu is closed
+    // (Esc, as the player would, once a second) so the event starts with both.
+    constexpr uintptr_t kGameUnitMgr = 0xE2D434;   // sGameUnit*: +0x33D8D0 pause-mode mask
+    constexpr size_t kGameUnitPauseMask = 0x33D8D0;
+    constexpr uint32_t kPauseModeMenu = 1u << 3;  // sGamePause (0x601610), the pause menu
+    uint32_t s_eventMenuCloseMs;
+    uint32_t s_eventMenuSerial;
+
+    void UpdateEventMenuClose(uint32_t now)
+    {
+        auto& b = s_story->Barrier();
+        if (!b.AwaitsLocal())
+        {
+            s_eventMenuCloseMs = 0;
+            return;
+        }
+        auto rc = Global<uint8_t>(kRoomControl);
+        int phase = rc != nullptr ? ReadAt<int32_t>(rc, kRoomControlPhase) : -1;
+        auto gu = Global<uint8_t>(kGameUnitMgr);
+        bool pauseMenu = gu != nullptr && (ReadAt<uint32_t>(gu, kGameUnitPauseMask) & kPauseModeMenu) != 0;
+        const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;
+        if (what == nullptr || (s_eventMenuCloseMs != 0 && now - s_eventMenuCloseMs < 1000))
+            return;
+        if (s_eventMenuSerial != b.Serial())
+        {
+            s_eventMenuSerial = b.Serial();
+            Log("coop: story: %s %u waits for this player, who is in the %s: closing it (Esc)", KindName(b.Current().kind), b.Current().id, what);
+        }
+        s_eventMenuCloseMs = now == 0 ? 1 : now;
+        s_escInjectUntil = now + kSkipPressMs;
+        s_escInjectEdges = 2;
+        s_escInjectArmed = true;
+    }
+
     // --- Script choices -------------------------------------------------------------------------------------
     // mes (0x31), mesSel (0x32) and mesSE (0x34) show a message. When it closes, the handler writes the
     // chosen row to thread +0x30 (0x5780B0: 1-based, 0 when there is no choice) and the script switches on
@@ -2402,7 +2650,10 @@ namespace
         uintptr_t handler;
         const char* name;
     };
-    constexpr ChoiceOpDef kChoiceOps[] = {{0x31, 0x5780B0, "mes"}, {0x32, 0x578320, "mesSel"}, {0x34, 0x5787B0, "mesSE"}};
+    // M15: mes_common (0x33, "Use the key?" in door scripts), mes_commonSE (0x35) and mes_blend (0xD5) show a
+    // message the same way (requestPhase 2, the result at +0x30 when it closes).
+    constexpr ChoiceOpDef kChoiceOps[] = {{0x31, 0x5780B0, "mes"},          {0x32, 0x578320, "mesSel"},       {0x34, 0x5787B0, "mesSE"},
+                                          {0x33, 0x578580, "mes_common"},   {0x35, 0x578B20, "mes_commonSE"}, {0xD5, 0x570800, "mes_blend"}};
     constexpr size_t kChoiceOpCount = sizeof(kChoiceOps) / sizeof(kChoiceOps[0]);
     constexpr unsigned kOpRegRes = 0x1B;
     constexpr uint32_t kChoiceWaitMaxMs = 120000; // then the guest shows the choice itself
@@ -2440,21 +2691,41 @@ namespace
             return orig(t);
         bool choice = false;
         biorand::Guarded([&] { choice = IsChoice(t); });
+        bool replay = IsReplayThread(t);
+        // M15: a spectator's copy of the other player's script shows no message: the window waits for
+        // this player's key, and a spectator has nothing to answer (the host's examine text stayed
+        // open on the spectating guest after the host closed it). A choice still waits for the
+        // other player's answer below (nothing shown), so the copy takes the same branch.
+        bool passiveCopy = replay && PassiveHere();
         if (!choice)
+        {
+            if (passiveCopy && ReadAt<int32_t>(t, kThreadStep) == 0)
+                return SkipShown(t, room, trig, kChoiceOps[i].name, "a message");
             return orig(t);
+        }
         auto& choices = s_story->Choices();
         char code[16];
         RoomCode(room, code);
         bool waitedOut = s_choiceWaitThread == t && NowMs() - s_choiceWaitSinceMs > kChoiceWaitMaxMs;
-        bool replay = IsReplayThread(t);
+        if (passiveCopy && waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
+        {
+            // Never shown on a spectator: no answer came (the other player's run took another branch).
+            Log("coop: story: %s choice in %s T%d: no answer from the other player after %u s; not shown here (this player spectates), 0 taken",
+                kChoiceOps[i].name, code, trig, kChoiceWaitMaxMs / 1000);
+            s_choiceWaitThread = nullptr;
+            s_choiceWaiting = false;
+            WriteAt<float>(t, kThreadResult, 0.0f);
+            AdvanceOp(t);
+            return 1;
+        }
         bool automatic = false;
         if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(Global<void>(kTrigger), room, trig))
         {
             story::TriggerClass cls = s_story->Triggers().Classify(room, trig, static_cast<uint8_t>(ReadAt<int32_t>(rec, 0)), ReadAt<uint32_t>(rec, 0x0C));
             automatic = cls == story::TriggerClass::PlayerAuto || cls == story::TriggerClass::RoomAuto;
         }
-        bool decides = choices.Decides(replay, automatic, s_story->Triggers().Owner(room));
-        if (decides || waitedOut || ReadAt<int32_t>(t, kThreadStep) != 0)
+        bool decides = choices.Decides(replay, automatic, s_story->Triggers().Owner(room)) && !passiveCopy;
+        if (decides || (waitedOut && !passiveCopy) || ReadAt<int32_t>(t, kThreadStep) != 0)
         {
             if (waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
                 Log("coop: story: choice in %s T%d: no answer from the other player after %u s; this player answers", code, trig,
@@ -2653,7 +2924,13 @@ namespace
             {
                 uint32_t res = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, r.room, r.index, r.type);
                 ResetOrdinal(res);
-                NoteReplayThread(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(res)), r.room, r.index);
+                auto rt = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(res));
+                NoteReplayThread(rt, r.room, r.index);
+                if (rt != nullptr && r.cls == story::TriggerClass::PlayerAuto)
+                {
+                    ForgetSwapped(rt);
+                    NoteTailRunner(rt, r.room, r.index, PeerChar(), false);
+                }
                 static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto"};
                 Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s%s)", code, r.index, r.type,
                     kClass[static_cast<int>(r.cls) & 3], res != 0 ? "started" : "not started",
@@ -2893,6 +3170,18 @@ namespace biorand::coop
             void* hook = reinterpret_cast<void*>(MakeChoiceHook(i, std::make_index_sequence<kChoiceOpCount>{}));
             ch += hookOp(kChoiceOps[i].opcode, kChoiceOps[i].handler, hook, s_origChoice[i]);
         }
+        int m15 = 0;
+        for (size_t i = 0; i < kDoorOpCount; i++)
+        {
+            void* hook = reinterpret_cast<void*>(MakeDoorHook(i, std::make_index_sequence<kDoorOpCount>{}));
+            m15 += hookOp(kDoorOps[i].opcode, kDoorOps[i].handler, hook, s_origDoor[i]);
+        }
+        for (size_t i = 0; i < kResultOpCount; i++)
+        {
+            void* hook = reinterpret_cast<void*>(MakeResultHook(i, std::make_index_sequence<kResultOpCount>{}));
+            m15 += hookOp(kResultOps[i].opcode, kResultOps[i].handler, hook, s_origResult[i]);
+        }
+        m15 += hookOp(0x73, 0x568980, reinterpret_cast<void*>(&Hook_Sub), s_origSub);
         int tc = 0;
         auto hookCond = [&](int type, uintptr_t expected, void* hook, CondFn& orig) {
             auto entry = reinterpret_cast<void**>(kCondTable + type * 4);
@@ -2920,8 +3209,9 @@ namespace biorand::coop
                     static_cast<unsigned>(kCondTimerFn));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
-            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3, save_point %d, valve turner %d",
-            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep, sv, vp);
+            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3, save_point %d, valve turner %d, "
+            "door + result + Sub ops %d/%zu",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep, sv, vp, m15, kDoorOpCount + kResultOpCount + 1);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -2997,6 +3287,7 @@ namespace biorand::coop
                 UpdateTimer(now);
                 ApplyStory(now);
                 UpdateSkipVote(now);
+                UpdateEventMenuClose(now);
                 Flush();
                 // Keep the player still while an event waits to start or for the other PC to end.
                 SetPause(s_story->Barrier().ShouldHold());

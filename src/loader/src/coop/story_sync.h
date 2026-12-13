@@ -161,9 +161,13 @@ namespace biorand::coop::story
         NotInRoom,       // this PC's player isn't in that room (its effects arrive by state sync)
         AlreadyRan,      // this PC ran the same trigger within the dedupe window
         Disconnected,
-        ActionNotReplayed, // an Action trigger (door, examine, item use) of a playing peer: its effects
-                           // come by state sync; replaying it would walk this player through the door
-                           // or show the message here too (TriggerConfig::replayActions)
+        ActionNotReplayed, // an Action trigger (door, examine, item use): its effects come by state
+                           // sync; replaying it would walk this player through the door or show the
+                           // message, the item screen or the typewriter here too
+                           // (TriggerConfig::replayActions). M15: a spectator doesn't replay them either
+                           // (it got the host's examine text and pickup prompt, and only its own key
+                           // closed them); it follows through doors by the spectator warp, and an event
+                           // in the trigger plays here directly, then the rest of its script.
     };
 
     struct TriggerOverride
@@ -332,7 +336,7 @@ namespace biorand::coop::story
     {
         Player self = Player::Host;
         uint32_t dedupeWindowMs = 1000; // the same (room, index) from both PCs within this: one run
-        bool replayActions = true;       // false: Action triggers are replayed only on a passive PC
+        bool replayActions = true;       // false: Action triggers are never replayed (M15: not on a passive PC either)
         std::vector<TriggerOverride> overrides;
     };
 
@@ -455,7 +459,7 @@ namespace biorand::coop::story
             m_recvSeq = m.seq;
             if (RoomOf(m_cfg.self) != m.room)
                 return Ignore(RemoteTriggerResult::NotInRoom);
-            if (m.cls == TriggerClass::Action && !m_cfg.replayActions && !m_passive)
+            if (m.cls == TriggerClass::Action && !m_cfg.replayActions)
                 return Ignore(RemoteTriggerResult::ActionNotReplayed);
             Prune(nowMs);
             if (Recent(m.room, m.index, Source::Local))
@@ -599,6 +603,7 @@ namespace biorand::coop::story
         uint32_t startTimeoutMs = 30000; // host: start without a guest that isn't ready by then
         uint32_t endTimeoutMs = 15000;   // host: continue without a guest that hasn't finished
         uint32_t skipTimeoutMs = 5000;   // host: a skip the host voted for passes after this (0: both must vote)
+        uint32_t pullMemoryMs = 15000;   // a split pull (SubMove) into a room makes its events wait for that player this long
         uint32_t directGraceMs = 500;    // in the room, no local script at the op: ready to play directly
         uint32_t scriptGraceMs = 5000;   // ... when this PC ran / replayed the event's trigger
         uint32_t playedMemoryMs = 10000; // the same event's op reached again within this: SkipOp
@@ -658,6 +663,24 @@ namespace biorand::coop::story
             m_rooms[i] = room;
         }
         uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
+        // M15: a player in another room is pulled into an event's room (and waited for) only when the
+        // event needs them there: they spectate (a spectator follows the other player anyway), or a
+        // split op just pulled them into that room (SubMove: the script puts both characters there).
+        // A playing player elsewhere is excused: the event plays without them, and they stay where
+        // they are (tr11 T3's Movie 10 pulled a player from tr22 onto the cable's spot on the roof).
+        void SetSpectating(Player p, bool spectating) { m_spectating[static_cast<int>(p)] = spectating; }
+        bool Spectating(Player p) const { return m_spectating[static_cast<int>(p)]; }
+        void NotePulled(Player p, uint16_t room, uint32_t nowMs)
+        {
+            m_pulled[static_cast<int>(p)] = {room, nowMs, true};
+        }
+        // The current event waits for this PC, which is in its room (or must come there) and isn't
+        // ready: the glue closes this player's inventory, map or pause menu for it.
+        bool AwaitsLocal() const
+        {
+            return m_ev.stage == BarrierStage::WaitStart && !m_ev.localReady && !m_ev.selfExcused &&
+                   (RoomOf(m_cfg.self) == m_ev.start.room || NeedsIn(m_cfg.self, m_ev.start));
+        }
 
         BarrierStage Stage() const { return m_ev.stage; }
         uint32_t Serial() const { return m_ev.start.serial; }
@@ -671,15 +694,24 @@ namespace biorand::coop::story
         // True while the local player must stay paused: an event is waiting to start, or this PC
         // finished and waits for the other one. The glue returns 0 from the op handler while a
         // local script is held (OnLocalOp / OnLocalEnd say so too).
+        // M15: not for an event this PC sits out (elsewhere and not needed there, or released without
+        // it): that player plays on in its own room.
         bool ShouldHold() const
         {
-            return m_ev.stage == BarrierStage::WaitStart || m_ev.stage == BarrierStage::WaitEnd || m_localPending.has;
+            if (m_localPending.has)
+                return true;
+            if (m_ev.stage == BarrierStage::WaitStart)
+                return !(RoomOf(m_cfg.self) != m_ev.start.room && !m_ev.localScript && !NeedsIn(m_cfg.self, m_ev.start));
+            if (m_ev.stage == BarrierStage::WaitEnd)
+                return !m_ev.missed;
+            return false;
         }
 
         // Demo_Start / PlayMovie (and AfterDemo sync points) entry, while the thread's step is 0.
         // Called every frame while held.
         OpDecision OnLocalOp(const LocalOp& op, uint32_t nowMs, Outbox& out)
         {
+            m_nowMs = nowMs;
             KindPolicy pol = PolicyOf(op.kind);
             if (!m_connected || !pol.hold)
                 return OpDecision::Run;
@@ -761,6 +793,7 @@ namespace biorand::coop::story
         // Every frame.
         void Update(uint32_t nowMs, Outbox& out, BarrierApply& apply)
         {
+            m_nowMs = nowMs;
             if (!m_connected)
                 return;
             if (m_ev.stage == BarrierStage::WaitStart)
@@ -822,6 +855,7 @@ namespace biorand::coop::story
         // Messages (story ids EventStart..EventRelease).
         void OnMessage(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, Outbox& out, BarrierApply& apply)
         {
+            m_nowMs = nowMs;
             if (!m_connected)
                 return;
             switch (static_cast<StoryMessage>(type))
@@ -933,6 +967,7 @@ namespace biorand::coop::story
             m_localPending = {};
             m_pendingProposal = {};
             m_played.clear();
+            m_pulled[0] = m_pulled[1] = {};
             m_serialSeq = 0;
             m_proposalSeq = 0;
         }
@@ -1025,20 +1060,33 @@ namespace biorand::coop::story
                 Post(out, StoryMessage::EventStart, m_localPending.start);
         }
 
-        // Host: the other player is excused when it doesn't need to be there (no pull for this
-        // kind and it is elsewhere) or its own script is held at another event in another room.
+        // An event of `ev`'s kind wants `p` in its room (see SetSpectating): the kind pulls, and p
+        // spectates or was just pulled there by a split op.
+        bool NeedsIn(Player p, const EventStart& ev) const
+        {
+            if (!PolicyOf(ev.kind).pull)
+                return false;
+            int i = static_cast<int>(p);
+            if (m_spectating[i])
+                return true;
+            const PulledInto& q = m_pulled[i];
+            return q.valid && q.room == ev.room && m_nowMs - q.ms < m_cfg.pullMemoryMs;
+        }
+
+        // Host: the other player is excused when it doesn't need to be there (elsewhere, and the
+        // event doesn't need it: NeedsIn) or its own script is held at another event in another room.
         bool PeerExcused() const
         {
             Player peer = Other(m_cfg.self);
             bool elsewhere = RoomOf(peer) != m_ev.start.room;
-            if (elsewhere && !PolicyOf(m_ev.start.kind).pull)
+            if (elsewhere && !NeedsIn(peer, m_ev.start))
                 return true;
             return elsewhere && m_pendingProposal.has && m_pendingProposal.start.room != m_ev.start.room;
         }
         bool SelfExcused() const
         {
             return RoomOf(m_cfg.self) != m_ev.start.room &&
-                   (!PolicyOf(m_ev.start.kind).pull || (m_localPending.has && m_localPending.start.room != m_ev.start.room));
+                   (!NeedsIn(m_cfg.self, m_ev.start) || (m_localPending.has && m_localPending.start.room != m_ev.start.room));
         }
 
         // Host: create the event (host's own op, or a guest proposal) and announce it.
@@ -1210,8 +1258,17 @@ namespace biorand::coop::story
         }
 
     private:
+        struct PulledInto
+        {
+            uint16_t room = kNoRoom;
+            uint32_t ms = 0;
+            bool valid = false;
+        };
         BarrierConfig m_cfg;
         bool m_connected = false;
+        uint32_t m_nowMs = 0;
+        bool m_spectating[2] = {};
+        PulledInto m_pulled[2];
         uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
         uint32_t m_roomSinceMs[2] = {};
         Event m_ev;
@@ -2349,7 +2406,10 @@ namespace biorand::coop::story
                 if (m.reason == PullReason::Split)
                 {
                     if (m_triggers.Connected())
+                    {
                         apply.pulls.push_back(m);
+                        m_barrier.NotePulled(m_cfg.self, m.room, nowMs); // its events there wait for this player
+                    }
                     return;
                 }
                 break; // event pulls: the barrier checks the serial
@@ -2411,6 +2471,8 @@ namespace biorand::coop::story
         {
             m_nowMs = nowMs;
             m_triggers.Update(nowMs);
+            m_barrier.SetSpectating(m_cfg.self, m_splits.LocalSpectating());
+            m_barrier.SetSpectating(Other(m_cfg.self), m_splits.RoleOf(OtherCharacter(m_splits.LocalCharacter())) == Role::Spectate);
             m_barrier.Update(nowMs, out, apply);
             for (const PullRequest& p : m_barrier.TakeSelfPulls())
                 apply.pulls.push_back(p);

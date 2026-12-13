@@ -685,6 +685,16 @@ namespace
             }
         }
 
+        // Both PCs take roles in which `character` spectates (from the story flags, as after a load):
+        // Billy before the join (flag 99 clear), Rebecca caged in sh1d (flags 99 and 178).
+        void Spectating(uint8_t character)
+        {
+            auto flags = [character](uint16_t id) { return character == kRebecca && (id == flags::kPartnerJoined || id == flags::kCaged); };
+            host.story.Splits().FromFlags(flags);
+            guest.story.Splits().FromFlags(flags);
+            Run(16); // StorySync::Update hands the roles to the barrier
+        }
+
         bool Released(Peer& p, ReleasePhase phase) const
         {
             return std::any_of(p.releases.begin(), p.releases.end(), [&](const EventRelease& r) { return r.phase == phase; });
@@ -778,9 +788,10 @@ namespace
 
     void TestBarrierPull()
     {
-        // The guest is elsewhere: the host's demo pulls it in, waits for it to load, then the guest
-        // plays the demo directly (no script there).
+        // The guest spectates elsewhere: the host's demo pulls it in, waits for it to load, then the
+        // guest plays the demo directly (no script there).
         Scene s;
+        s.Spectating(kBilly);
         s.link.SetRoom(s.host, 0);
         s.link.SetRoom(s.guest, 10);
         s.hs.Start(s.host, Demo(0, 7));
@@ -801,10 +812,110 @@ namespace
         CHECK(s.guest.story.Barrier().OnLocalOp(Demo(0, 7), s.link.now, s.guest.out) == OpDecision::SkipOp);
     }
 
+    // M15: a playing player in another room isn't pulled into an event (tr11 T3's Movie 10 pulled the
+    // guest from tr22 onto the host's spot on the roof, and the host waited while the guest was in
+    // its pause menu). The event plays on the PC in its room at once; the other one isn't held.
+    void TestBarrierPlayingElsewhere()
+    {
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 17);
+            s.link.SetRoom(s.guest, 34);
+            LocalOp movie = Demo(17, 10);
+            movie.kind = EventKind::Movie;
+            s.hs.Start(s.host, movie);
+            s.Run(100);
+            CHECK(s.hs.playing);
+            CHECK(s.guest.pulls.empty() && s.host.pulls.empty());
+            CHECK(s.host.story.Barrier().Stats().pulls == 0 && s.host.story.Barrier().Stats().startTimeouts == 0);
+            CHECK(!s.guest.story.Barrier().ShouldHold());
+            CHECK(s.guest.directs.empty() && s.gd.plays == 0);
+            s.Run(4000);
+            CHECK(s.hs.done);
+            CHECK(!s.host.story.Barrier().ShouldHold() && !s.guest.story.Barrier().ShouldHold());
+            CHECK(s.guest.room == 34); // stayed where it was
+            CHECK(s.host.story.Barrier().Stats().endTimeouts == 0);
+        }
+        // The guest's own event while the host plays elsewhere: the host isn't pulled either.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 50);
+            s.link.SetRoom(s.guest, 156);
+            s.gs.Start(s.guest, Demo(156, 31));
+            s.Run(300);
+            CHECK(s.gs.playing && s.host.pulls.empty() && s.host.directs.empty());
+            s.Run(4000);
+            CHECK(s.gs.done && s.host.room == 50);
+        }
+        // A split op (SubMove) just pulled the other player into the room: the event waits for it.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 0);
+            s.link.SetRoom(s.guest, 10);
+            s.host.story.Barrier().NotePulled(Player::Guest, 0, s.link.now);
+            s.hs.Start(s.host, Demo(0, 2));
+            s.Run(200);
+            CHECK(!s.hs.playing && s.host.story.Barrier().ShouldHold());
+            CHECK(s.guest.pulls.size() == 1 && s.guest.pulls[0].reason == PullReason::Event);
+            s.Run(2500);
+            CHECK(s.guest.room == 0 && s.hs.playing && s.gd.plays == 1);
+            s.Run(5000);
+            CHECK(s.hs.done);
+        }
+        // ... but not a pull into another room, nor one from long ago.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 0);
+            s.link.SetRoom(s.guest, 10);
+            s.host.story.Barrier().NotePulled(Player::Guest, 3, s.link.now);
+            s.hs.Start(s.host, Demo(0, 2));
+            s.Run(100);
+            CHECK(s.hs.playing && s.guest.pulls.empty());
+        }
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 0);
+            s.link.SetRoom(s.guest, 10);
+            s.host.story.Barrier().NotePulled(Player::Guest, 0, s.link.now);
+            s.Run(16000);
+            s.hs.Start(s.host, Demo(0, 2));
+            s.Run(100);
+            CHECK(s.hs.playing && s.guest.pulls.empty());
+        }
+        // A split pull that arrives as a message counts on the PC it pulls (here the host).
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 50);
+            s.link.SetRoom(s.guest, 0);
+            float pos[3] = {1, 2, 3};
+            SplitOutcome o = s.guest.story.Splits().OnLocalOp(0, 2, SplitOp::SubMove, nullptr, pos, 0, s.guest.out);
+            CHECK(o.pulled);
+            s.link.Flush();
+            s.Run(100);
+            CHECK(s.host.pulls.size() == 1 && s.host.pulls[0].reason == PullReason::Split);
+            s.gs.Start(s.guest, Demo(0, 4));
+            s.Run(200);
+            CHECK(!s.gs.playing); // the host is on its way
+            s.Run(3000);
+            CHECK(s.host.room == 0 && s.gs.playing);
+        }
+        // AwaitsLocal: the guest is in the event's room but not ready (in a menu, its replay can't run).
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 15);
+            s.link.SetRoom(s.guest, 15);
+            s.hs.Start(s.host, Demo(15, 26));
+            s.Run(100);
+            CHECK(s.guest.story.Barrier().AwaitsLocal() || s.guest.story.Barrier().Stage() != BarrierStage::WaitStart);
+            CHECK(!s.host.story.Barrier().AwaitsLocal());
+        }
+    }
+
     void TestBarrierGuestProposal()
     {
-        // The guest's script reaches a movie; the host is elsewhere and pulls itself in.
+        // The guest's script reaches a movie; the host spectates elsewhere and pulls itself in.
         Scene s;
+        s.Spectating(kRebecca);
         s.link.SetRoom(s.host, 50);
         s.link.SetRoom(s.guest, 156);
         LocalOp movie = Demo(156, 31);
@@ -906,6 +1017,7 @@ namespace
         // startTimeoutMs; the guest, when it is finally there, doesn't play it.
         {
             Scene s;
+            s.Spectating(kBilly);
             s.link.loadMs = 60000;
             s.link.SetRoom(s.host, 0);
             s.link.SetRoom(s.guest, 10);
@@ -944,6 +1056,7 @@ namespace
     void TestBarrierDisconnect()
     {
         Scene s;
+        s.Spectating(kBilly);
         s.link.SetRoom(s.host, 0);
         s.link.SetRoom(s.guest, 10);
         s.hs.Start(s.host, Demo(0, 7));
@@ -1260,13 +1373,27 @@ namespace
             g.OnMessage(m.type, m.payload.data(), m.payload.size(), 10, go, ga);
         CHECK(ga.replays.size() == 1 && ga.replays[0].index == 2);
         ga.Clear();
-        // Passive: the door is replayed too (the spectator follows through it).
+        // Passive (M15): a spectator doesn't replay the host's actions either: the host's examine
+        // text and pickup screen (tr02 T6) opened there and waited for the spectator's key. It
+        // follows through doors by the spectator warp; an event in the action plays directly.
         g.Triggers().SetPassive(true);
         ho.clear();
         CHECK(h.Triggers().OnLocalTrigger(7, 3, 31, 0, 2000, ho) == TriggerDecision::RunAndBroadcast);
+        CHECK(h.Triggers().OnLocalTrigger(7, 6, 2, 0, 2000, ho) == TriggerDecision::RunAndBroadcast);
+        CHECK(h.Triggers().OnLocalTrigger(7, 8, 8, 0x4B, 2000, ho) == TriggerDecision::RunAndBroadcast);
         for (auto& m : ho)
             g.OnMessage(m.type, m.payload.data(), m.payload.size(), 2010, go, ga);
-        CHECK(ga.replays.size() == 1 && ga.replays[0].index == 3);
+        CHECK(ga.replays.empty());
+        CHECK(ga.heard.size() == 3);
+        for (const auto& h2 : ga.heard)
+            CHECK(h2.result == RemoteTriggerResult::ActionNotReplayed);
+        // Its automatic triggers still are (an event in them plays from the script).
+        ga.Clear();
+        ho.clear();
+        CHECK(h.Triggers().OnLocalTrigger(7, 9, 25, 0, 4000, ho) == TriggerDecision::RunAndBroadcast);
+        for (auto& m : ho)
+            g.OnMessage(m.type, m.payload.data(), m.payload.size(), 4010, go, ga);
+        CHECK(ga.replays.size() == 1 && ga.replays[0].index == 9);
     }
 
     // A spectating PC fires nothing itself (its controlled unit is a copy of the other player's
@@ -2114,6 +2241,7 @@ int main()
     TestBarrierCrossingProposals();
     TestBarrierCharacterBranches();
     TestBarrierPull();
+    TestBarrierPlayingElsewhere();
     TestBarrierGuestProposal();
     TestBarrierSkip();
     TestBarrierTimeouts();
