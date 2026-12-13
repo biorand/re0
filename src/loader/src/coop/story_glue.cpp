@@ -1324,7 +1324,14 @@ namespace
         RoomCode(room, code);
         bool waitedOut = s_choiceWaitThread == t && NowMs() - s_choiceWaitSinceMs > kChoiceWaitMaxMs;
         bool replay = IsReplayThread(t);
-        if (choices.Decides(replay) || waitedOut || ReadAt<int32_t>(t, kThreadStep) != 0)
+        bool automatic = false;
+        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(Global<void>(kTrigger), room, trig))
+        {
+            story::TriggerClass cls = s_story->Triggers().Classify(room, trig, static_cast<uint8_t>(ReadAt<int32_t>(rec, 0)), ReadAt<uint32_t>(rec, 0x0C));
+            automatic = cls == story::TriggerClass::PlayerAuto || cls == story::TriggerClass::RoomAuto;
+        }
+        bool decides = choices.Decides(replay, automatic, s_story->Triggers().Owner(room));
+        if (decides || waitedOut || ReadAt<int32_t>(t, kThreadStep) != 0)
         {
             if (waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
                 Log("coop: story: choice in %s T%d: no answer from the other player after %u s; this player answers", code, trig,
@@ -1335,7 +1342,7 @@ namespace
                 s_choiceWaitThread = nullptr;
                 s_choiceWaiting = false;
                 int32_t answer = static_cast<int32_t>(ReadAt<float>(t, kThreadResult));
-                if (choices.Connected() && !replay)
+                if (choices.Connected() && decides)
                 {
                     choices.OnLocalAnswer(room, trig, answer, s_out);
                     Flush();

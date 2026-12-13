@@ -1321,11 +1321,20 @@ namespace
 
         ChoiceAuthority host(Player::Host), guest(Player::Guest);
         CHECK(host.Decides(true) && guest.Decides(true)); // not connected: each PC decides
+        CHECK(guest.Decides(true, true, Player::Host));
         host.SetConnected(true);
         guest.SetConnected(true);
         // The PC that ran the trigger decides; a replay waits (either role).
         CHECK(host.Decides(false) && guest.Decides(false));
         CHECK(!host.Decides(true) && !guest.Decides(true));
+        // An automatic trigger (tr00 T3, type 6) can run on both PCs as their own: the room owner
+        // decides, replay or not; the other PC waits even for its own run.
+        CHECK(host.Decides(false, true, Player::Host) && host.Decides(true, true, Player::Host));
+        CHECK(!guest.Decides(false, true, Player::Host) && !guest.Decides(true, true, Player::Host));
+        // A room only the guest is in: the guest decides its own automatic trigger.
+        CHECK(guest.Decides(false, true, Player::Guest) && !host.Decides(true, true, Player::Guest));
+        // Actions and Local triggers: the PC that ran it, as above.
+        CHECK(guest.Decides(false, false, Player::Host) && !host.Decides(true, false, Player::Guest));
         Outbox out;
         host.OnLocalAnswer(0, 3, 2, out);
         CHECK(out.size() == 1 && out[0].type == static_cast<uint16_t>(StoryMessage::ChoiceResult));

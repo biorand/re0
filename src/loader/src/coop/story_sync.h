@@ -1978,7 +1978,9 @@ namespace biorand::coop::story
     // and the answer is sent; the other PC's replay of that run waits at the op until the answer
     // arrives and takes it, so both PCs branch the same way (tr00 T3: Flag 109, who stays behind).
     // A script that isn't a replay (an action, a Local trigger, a trigger the other PC didn't
-    // replay) is answered where it runs. Disconnected, each PC decides.
+    // replay) is answered where it runs, except in an automatic trigger (PlayerAuto / RoomAuto),
+    // which both PCs can run as their own: there the room's owner answers (M8). Disconnected, each
+    // PC decides.
     // Answers are matched by (room, trigger); the other PC's next start of that trigger
     // (TriggerFired, which comes before its answer on the ordered channel) drops older answers, so
     // an answer from a run this PC never replayed can't answer a later one.
@@ -1997,6 +1999,18 @@ namespace biorand::coop::story
         // This PC shows the choice and its player answers (replay: the script is this PC's copy of
         // the other player's run).
         bool Decides(bool replay) const { return !m_connected || !replay; }
+        // The same for a trigger of a class. An automatic trigger (PlayerAuto / RoomAuto) can run on
+        // both PCs as their own run: tr00 T3 (type 6) started on both in the same frame after both
+        // players warped in, neither copy was a replay, and both players got "Who will stay behind?"
+        // (M8). Its choice belongs to the room's owner (the host when both are in the room; the
+        // guest in a room only it is in, where the host has no copy). An action or a Local trigger is
+        // answered by the PC that ran it.
+        bool Decides(bool replay, bool automatic, Player roomOwner) const
+        {
+            if (!m_connected)
+                return true;
+            return automatic ? roomOwner == m_self : !replay;
+        }
 
         // This PC's player answered a choice in a script it ran: a replay of it on the other PC
         // takes the same answer.
