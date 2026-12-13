@@ -1759,8 +1759,10 @@ namespace biorand::coop::story
     //
     // Menus: cond 18 runs in cRoomPhaseMain's update, which waits while this PC's player is in the
     // inventory, the map or a message. In single-player the whole game waits there; in co-op the world
-    // goes on (Co-op "Pausing"). So the host's glue counts the timer down itself in those phases
-    // (CountInMenu), and a host's menu doesn't stop the timer for both.
+    // goes on (Co-op "Pausing"). So the glue counts the timer down itself in those phases
+    // (CountInMenu): a host's menu doesn't stop the timer for both, the host's inventory or map is
+    // closed when it runs out there (M9), and the guest's timer keeps up in a menu instead of being
+    // snapped to the host's several times a second.
     struct TimerWrite
     {
         bool write = false;
@@ -1780,14 +1782,16 @@ namespace biorand::coop::story
         static constexpr uint32_t kReplayGraceMs = 1000;
         static constexpr float kMenuFloorTicks = 0.01f; // counted in a menu: runs out at the next cond 18
 
-        // Host: the timer counted down by `step` ticks in a menu phase (no cond 18 this frame). It
-        // doesn't run out there; the room's cond-18 trigger fires as soon as the menu closes.
-        static float CountInMenu(float ticks, float step)
+        // The timer counted down by `step` ticks in a menu phase (no cond 18 this frame), down to
+        // `floor`. The host's stops at kMenuFloorTicks, where the glue closes the inventory or map
+        // (the room's cond-18 trigger runs only once it's closed); the guest's at kFloorTicks (it
+        // never runs out) and keeps up with the host's, so it isn't snapped back while in a menu.
+        static float CountInMenu(float ticks, float step, float floor = kMenuFloorTicks)
         {
-            if (ticks < 0.0f || !(step > 0.0f) || !std::isfinite(step) || ticks <= kMenuFloorTicks)
+            if (ticks < 0.0f || !(step > 0.0f) || !std::isfinite(step) || ticks <= floor)
                 return ticks;
             float t = ticks - step;
-            return t > kMenuFloorTicks ? t : kMenuFloorTicks;
+            return t > floor ? t : floor;
         }
 
         explicit TimerSync(Player self = Player::Host) : m_self(self) {}

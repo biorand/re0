@@ -1459,6 +1459,8 @@ namespace
     constexpr int kMenuPhases[] = {2, 5, 11};
     constexpr uintptr_t kMain = 0xE2D904;        // sMain*: +0x38 f32 fps, +0x68 f32 delta (frames)
 
+    uint32_t s_menuCloseMs; // the host's timer ran out in a menu: when Esc was last pressed (0: not)
+
     bool TimerFollows() { return Active() && s_story->Timer().Follows(); }
 
     bool ReadTimer(float& ticks, uint8_t& mode)
@@ -1597,11 +1599,13 @@ namespace
         }
         s_apply.timerOps.clear();
         bool running = ticks >= 0.0f;
-        // The host's player in a menu: the timer goes on (cond 18 didn't run this frame).
+        // This player in a menu: the timer goes on (cond 18 didn't run this frame). The host's runs
+        // out there; the guest's stays at the floor (only the host's ends the game) and goes on
+        // counting so it doesn't fall behind the host's and get snapped back several times a second.
         bool condRan = s_timerCondRan;
         s_timerCondRan = false;
         bool menuCounted = false;
-        if (IsHost() && running && !condRan)
+        if (running && !condRan && (IsHost() || tm.Follows()))
         {
             auto rc = Global<uint8_t>(kRoomControl);
             auto main = Global<uint8_t>(kMain);
@@ -1613,15 +1617,37 @@ namespace
             float dt = main != nullptr ? ReadAt<float>(main, 0x68) : 0.0f;
             if (menu && fps > 1.0f)
             {
-                float t = story::TimerSync::CountInMenu(ticks, story::kTimerTicksPerSecond / fps * dt);
+                float step = story::kTimerTicksPerSecond / fps * dt;
+                float t = IsHost() ? story::TimerSync::CountInMenu(ticks, step)
+                                   : story::TimerSync::CountInMenu(ticks, step, story::TimerSync::kFloorTicks);
                 if (t != ticks)
                 {
                     WriteTimer(t, mode);
                     ticks = t;
                     menuCounted = true;
                 }
+                // The host's timer ran out in a menu. In single-player the timer stands still in
+                // menus (cond 18 runs only in cRoomPhaseMain), so it can't run out there; in co-op the
+                // other player's world goes on. The room's cond-18 trigger (T0: GameOver, after
+                // dm02's Demo 63 or pl18's Movie 39) runs only once the menu is closed, so the
+                // inventory and the map are closed here with Esc, as the player would (once a second
+                // until they are). Starting the game over inside the inventory instead (startGameOver
+                // 0x5ADCA0, which the GameOver op calls) crashed its screen (0x522AF0 from 0x4DC917). A
+                // message (phase 2) belongs to a script and closes with the player's key.
+                if (IsHost() && t <= story::TimerSync::kMenuFloorTicks && (phase == 5 || phase == 11) && now - s_menuCloseMs >= 1000)
+                {
+                    if (s_menuCloseMs == 0)
+                        Log("coop: story: timer: ran out while this player is in the %s: closing it (Esc) so the room's game over runs",
+                            phase == 5 ? "inventory" : "map");
+                    s_menuCloseMs = now == 0 ? 1 : now;
+                    s_escInjectUntil = now + kSkipPressMs;
+                    s_escInjectEdges = 2;
+                    s_escInjectArmed = true;
+                }
             }
         }
+        if (!running)
+            s_menuCloseMs = 0;
         static bool s_wasMenuCounted;
         if (menuCounted && !s_wasMenuCounted)
             Log("coop: story: timer: this player is in a menu; the timer goes on here (%s)", TimerText(ticks, a));

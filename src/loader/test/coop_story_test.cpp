@@ -1920,6 +1920,39 @@ namespace
             CHECK(TimerSync::CountInMenu(100.0f, -1.0f) == 100.0f);
             CHECK(TimerSync::CountInMenu(100.0f, std::numeric_limits<float>::quiet_NaN()) == 100.0f);
             CHECK(TimerSync::CountInMenu(100.0f, std::numeric_limits<float>::infinity()) == 100.0f);
+            // The guest's menu: counted down to kFloorTicks (it never runs out), so the host's state
+            // finds it within kSnapTicks and doesn't snap it.
+            CHECK(TimerSync::CountInMenu(100.0f, 0.5f, TimerSync::kFloorTicks) == 99.5f);
+            CHECK(TimerSync::CountInMenu(3.2f, 0.5f, TimerSync::kFloorTicks) == TimerSync::kFloorTicks);
+            CHECK(TimerSync::CountInMenu(TimerSync::kFloorTicks, 0.5f, TimerSync::kFloorTicks) == TimerSync::kFloorTicks);
+            {
+                TimerSync h(Player::Host), g(Player::Guest);
+                h.SetConnected(true);
+                g.SetConnected(true);
+                float hostTicks = 9000.0f, guestTicks = 9000.0f;
+                uint32_t snaps = 0;
+                for (uint32_t ms = 0; ms <= 5000; ms += 33)
+                {
+                    Outbox o;
+                    h.HostStep(ms, hostTicks, 0, o);
+                    for (auto& m : o)
+                    {
+                        TimerState st;
+                        if (m.type == 0x209 && Decode(m.payload, st))
+                            g.OnState(st, ms);
+                    }
+                    // The guest is in a menu the whole time: no cond 18, the glue counts.
+                    guestTicks = TimerSync::CountInMenu(guestTicks, 1.0f, TimerSync::kFloorTicks);
+                    TimerWrite w = g.GuestStep(ms, guestTicks, 0);
+                    if (w.write)
+                    {
+                        guestTicks = w.ticks;
+                        snaps++;
+                    }
+                    hostTicks -= 1.0f;
+                }
+                CHECK(snaps <= 1); // at most the first state
+            }
         }
         {
             // A guest that connects with its own timer running (the host's is stopped) stops it.
