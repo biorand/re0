@@ -209,6 +209,7 @@ namespace biorand::coop::enemy
 
     inline constexpr float kCorpseSnapDistance = 24.0f;
     inline constexpr uint32_t kDyingRoutineMismatchMs = 1500;
+    inline constexpr uint32_t kEnemyRoutineLive = 1; // +0x67A4: the AI's own routine (moves, attacks)
 
     // `owner`: the owner's newest state; `ownerAtRest`: its last two samples have the same position;
     // `routineMismatchMs`: for how long the local routine has differed from the owner's newest;
@@ -225,6 +226,11 @@ namespace biorand::coop::enemy
             return DyingFix::Recopy;
         if (!ownerAtRest)
             return DyingFix::None; // still playing the death out
+        // M14: back in the live AI routine (1) with no life left, while the owner's has left it: at
+        // once. After tr06's Movie 8 a guest zombie came back from the event in routine 1 sub 13 (a
+        // lunge) at -1 HP and lunged for the 1.5 s below before it lay down again.
+        if (localRoutine == kEnemyRoutineLive && owner.routine != kEnemyRoutineLive)
+            return DyingFix::Recopy;
         if (localRoutine != owner.routine)
             return routineMismatchMs >= kDyingRoutineMismatchMs ? DyingFix::Recopy : DyingFix::None;
         if (motionMismatchMs >= kDyingRoutineMismatchMs)

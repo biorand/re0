@@ -576,6 +576,7 @@ namespace
     std::map<uint32_t, uint32_t> s_dyingMismatchSince; // dying puppet -> since when its routine differs from the owner's
     std::map<uint32_t, uint32_t> s_motionMismatchSince; // M14: dying puppet -> since when its motion differs from the owner's
     std::set<uint32_t> s_corpseDriven;                  // M14: corpses driven from the owner's state (DyingFix::Settle)
+    std::map<uint32_t, uint32_t> s_dyingCopiedAt;       // M14: dying puppet -> when its death was copied
     uint32_t s_corpsesSettled;
     std::set<uint32_t> s_corpseSnapped;               // corpses moved to the owner's once
     uint32_t s_puppetFrames, s_holdFrames, s_dyingCopies, s_hitsDropped, s_hitsToOwner, s_hitsApplied,
@@ -787,6 +788,7 @@ namespace
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
+        s_dyingCopiedAt.clear();
         s_corpseSnapped.clear();
         s_leech.clear();
         s_boss.clear();
@@ -1230,6 +1232,7 @@ namespace
                     s_dyingMismatchSince.erase(id.Key());
                     s_motionMismatchSince.erase(id.Key());
                     s_corpseDriven.erase(id.Key());
+                    s_dyingCopiedAt.erase(id.Key());
                     biorand::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
                 }
                 if (type == kMarcusType && !id.IsChild())
@@ -1256,10 +1259,18 @@ namespace
                 // Copy the death state once, then the unit's own death routines play it out.
                 if (s_dyingCopied.insert(id.Key()).second)
                 {
-                    WriteState(unit, st, false);
+                    // M14: the owner's newest state if it has moved on from the death message's (a
+                    // death copied in tr06 T9's event stayed in routine 2 sub 3 through Movie 8, and
+                    // the zombie only fell 1.5 s after it, by the Recopy below, lunging first).
+                    EnemyState copy = st, newest;
+                    if (s_es->Newest(id, newest) && newest.Dead() && newest.routine != st.routine)
+                        copy = newest;
+                    WriteState(unit, copy, false);
                     WriteAt<uint32_t>(unit, kEnemyStep, 0);
+                    s_dyingCopiedAt[id.Key()] = NowMs();
                     s_dyingCopies++;
-                    biorand::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d)", id.slot, st.routine, st.sub, st.hp);
+                    biorand::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d%s)", id.slot, copy.routine, copy.sub, copy.hp,
+                                 &copy != &st && copy.routine != st.routine ? ", the owner's newest" : "");
                 }
                 else if (!id.IsChild() && type != kMarcusType)
                 {
@@ -1280,7 +1291,10 @@ namespace
                     uint32_t mismatchMs = 0;
                     if (routine != newest.routine && newest.Dead())
                     {
-                        auto since = s_dyingMismatchSince.emplace(id.Key(), NowMs()).first;
+                        // M14: counted from the copy at the latest: the routines don't run in a movie
+                        // (tr06's Movie 8 came 10 s after a copy; the zombie fell 1.5 s after it ended).
+                        auto copied = s_dyingCopiedAt.find(id.Key());
+                        auto since = s_dyingMismatchSince.emplace(id.Key(), copied != s_dyingCopiedAt.end() ? copied->second : NowMs()).first;
                         mismatchMs = NowMs() - since->second;
                     }
                     else
@@ -1316,6 +1330,14 @@ namespace
                         WriteState(unit, newest, false);
                         WriteAt<uint32_t>(unit, kEnemyStep, 0);
                         s_dyingMismatchSince.erase(id.Key());
+                        // M14: the owner's corpse rests already: keep this one on its state (its own
+                        // death routine from step 0 would play the fall again).
+                        if (atRest)
+                        {
+                            s_corpseDriven.insert(id.Key());
+                            s_motionMismatchSince.erase(id.Key());
+                            skip = 1;
+                        }
                         break;
                     case enemy::DyingFix::SnapPosition:
                         // Once per corpse: in game one kept drifting 60-90 units from the owner's
@@ -1699,6 +1721,7 @@ namespace biorand::coop
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
+        s_dyingCopiedAt.clear();
         s_corpseSnapped.clear();
                 s_bindFailed.clear();
                 s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
@@ -1920,6 +1943,7 @@ namespace biorand::coop
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
+        s_dyingCopiedAt.clear();
         s_corpseSnapped.clear();
             s_es->SetRoom(s_es->Self(), enemy::kNoRoom, now, s_out, s_apply);
             ApplyAll();

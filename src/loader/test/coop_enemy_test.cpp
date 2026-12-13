@@ -1460,9 +1460,16 @@ void TestDyingPuppet()
     CHECK(CheckDyingPuppet(owner, false, -1, 4, 3, here) == DyingFix::None);
     CHECK(CheckDyingPuppet(owner, true, -1, 2, 2, here) == DyingFix::None);
     // Still in another routine (the copy came before the owner's death routine): after 1.5 s at rest.
-    CHECK(CheckDyingPuppet(owner, true, -7, 1, 5, here, 1000) == DyingFix::None);
-    CHECK(CheckDyingPuppet(owner, true, -7, 1, 5, here, 1500) == DyingFix::Recopy);
-    CHECK(CheckDyingPuppet(owner, false, -7, 1, 5, here, 5000) == DyingFix::None);
+    CHECK(CheckDyingPuppet(owner, true, -7, 2, 5, here, 1000) == DyingFix::None);
+    CHECK(CheckDyingPuppet(owner, true, -7, 2, 5, here, 1500) == DyingFix::Recopy);
+    CHECK(CheckDyingPuppet(owner, false, -7, 2, 5, here, 5000) == DyingFix::None);
+    // M14: in the live routine (1) at no life while the owner's left it: at once (a lunge after
+    // tr06's Movie 8); while the owner's is still in routine 1 too (copied early), wait for it.
+    CHECK(CheckDyingPuppet(owner, true, -1, 1, 13, here) == DyingFix::Recopy);
+    EnemyState early = owner;
+    early.routine = 1;
+    early.sub = 5;
+    CHECK(CheckDyingPuppet(early, true, -7, 1, 5, here, 0) != DyingFix::Recopy);
     // Close enough.
     float near[3] = {3561, 0, 4050};
     CHECK(CheckDyingPuppet(owner, true, -1, 4, 3, near) == DyingFix::None);
