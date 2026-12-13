@@ -573,6 +573,7 @@ namespace
     // Statistics.
     uint32_t s_dyingRecopies, s_corpseSnaps; // M13: dying puppets pulled back to the owner's death
     std::map<uint32_t, uint32_t> s_dyingMismatchSince; // dying puppet -> since when its routine differs from the owner's
+    std::set<uint32_t> s_corpseSnapped;               // corpses moved to the owner's once
     uint32_t s_puppetFrames, s_holdFrames, s_dyingCopies, s_hitsDropped, s_hitsToOwner, s_hitsApplied,
         s_playerHitsSent, s_playerHitsApplied, s_shotsSent, s_shotsPlayed, s_ammoBlocked;
 
@@ -780,6 +781,7 @@ namespace
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
         s_dyingMismatchSince.clear();
+        s_corpseSnapped.clear();
         s_leech.clear();
         s_boss.clear();
         s_qlOwner.clear();
@@ -1282,6 +1284,10 @@ namespace
                         s_dyingMismatchSince.erase(id.Key());
                         break;
                     case enemy::DyingFix::SnapPosition:
+                        // Once per corpse: in game one kept drifting 60-90 units from the owner's
+                        // after each move (32 moves in 10 s), which only shows as a jumping corpse.
+                        if (!s_corpseSnapped.insert(id.Key()).second)
+                            break;
                         if (s_corpseSnaps++ < 50)
                             biorand::Log("coop: enemy: puppet slot %u's corpse rests at %.0f %.0f %.0f, the owner's at %.0f %.0f %.0f: "
                                          "moved there",
@@ -1609,6 +1615,7 @@ namespace biorand::coop
                 s_localRoom = localRoom;
                 s_dyingCopied.clear();
         s_dyingMismatchSince.clear();
+        s_corpseSnapped.clear();
                 s_bindFailed.clear();
                 s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
             }
@@ -1796,6 +1803,7 @@ namespace biorand::coop
             s_localRoom = enemy::kNoRoom;
             s_dyingCopied.clear();
         s_dyingMismatchSince.clear();
+        s_corpseSnapped.clear();
             s_es->SetRoom(s_es->Self(), enemy::kNoRoom, now, s_out, s_apply);
             ApplyAll();
             Flush();
