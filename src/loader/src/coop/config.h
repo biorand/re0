@@ -16,6 +16,12 @@
 //   steam_api=auto       steam: auto | messages (ISteamNetworkingMessages002) | p2p (ISteamNetworking005)
 //   steam_channel=0      steam: channel number (both players must use the same)
 //
+//   [debug]              testing only (impair.h): a bad network on what THIS game sends. Off
+//   net_delay=75         unless set; the same values on both games give a symmetric link (round
+//   net_jitter=25        trip = 2 x net_delay). Delay and jitter in ms, loss in percent (0.01
+//   net_loss=2           steps), net_reorder=1 lets jitter reorder datagrams (default: in order).
+//   net_reorder=0
+//
 // With role= set, a co-op session needs nothing else: the host plays Rebecca and the guest Billy,
 // zapping is off, the partner is the other player's network puppet, hits on it are dropped and the
 // game keeps running unfocused. Every one of those can still be overridden with its own key (the
@@ -25,6 +31,7 @@
 // Keys and section names are case-insensitive; ';' and '#' start comments. The last value of a
 // key wins. All keys are listed on the Co-op wiki page.
 
+#include "impair.h"
 #include "net_format.h"
 
 #include <cstdint>
@@ -104,8 +111,12 @@ namespace biorand::coop
         // role= is set: a network session (the network starts, and the session defaults apply).
         bool session = false;
         GameOptions game;
+        // [debug] net_*: the simulated bad network (all zero = none).
+        net::Impairment impair;
         // Every key=value of [coop], keys lowercased, in file order.
         std::vector<std::pair<std::string, std::string>> values;
+        // Every key=value of [debug].
+        std::vector<std::pair<std::string, std::string>> debugValues;
 
         const std::string* Find(std::string_view key) const
         {
@@ -161,6 +172,7 @@ namespace biorand::coop
         if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF")
             text.remove_prefix(3);
         bool inCoop = false;
+        bool inDebug = false;
         while (!text.empty())
         {
             size_t eol = text.find('\n');
@@ -171,11 +183,12 @@ namespace biorand::coop
             if (line.front() == '[')
             {
                 size_t close = line.find(']');
-                inCoop = close != std::string_view::npos &&
-                         CoopConfig::Lower(TrimIni(line.substr(1, close - 1))) == "coop";
+                std::string section = close != std::string_view::npos ? CoopConfig::Lower(TrimIni(line.substr(1, close - 1))) : "";
+                inCoop = section == "coop";
+                inDebug = section == "debug";
                 continue;
             }
-            if (!inCoop)
+            if (!inCoop && !inDebug)
                 continue;
             size_t eq = line.find('=');
             if (eq == std::string_view::npos)
@@ -192,7 +205,7 @@ namespace biorand::coop
                     value = TrimIni(value.substr(0, i));
                     break;
                 }
-            cfg.values.emplace_back(key, std::string(value));
+            (inCoop ? cfg.values : cfg.debugValues).emplace_back(key, std::string(value));
         }
 
         std::string role = CoopConfig::Lower(cfg.GetString("role", "host"));
@@ -356,6 +369,32 @@ namespace biorand::coop
                 g.spareSlot = number(key, v, 20, 1, 20) - 1;
             else
                 warn("unknown key " + key);
+        }
+
+        // [debug]: the simulated network. A percentage with up to two decimals, e.g. 2 or 0.5.
+        auto percent = [&](const std::string& key, const std::string& v) -> uint32_t {
+            char* end = nullptr;
+            double d = std::strtod(v.c_str(), &end);
+            if (v.empty() || end == nullptr || *end != '\0' || !(d >= 0.0 && d <= 100.0))
+            {
+                warn("[debug] " + key + "=" + v + " is not a percentage from 0 to 100; using 0");
+                return 0;
+            }
+            return static_cast<uint32_t>(d * 100.0 + 0.5);
+        };
+        for (const auto& [key, raw] : cfg.debugValues)
+        {
+            std::string v = CoopConfig::Lower(raw);
+            if (key == "net_delay")
+                cfg.impair.delayMs = static_cast<uint32_t>(number("[debug] " + key, v, 0, 0, 5000));
+            else if (key == "net_jitter")
+                cfg.impair.jitterMs = static_cast<uint32_t>(number("[debug] " + key, v, 0, 0, 5000));
+            else if (key == "net_loss")
+                cfg.impair.lossPermyriad = percent(key, v);
+            else if (key == "net_reorder")
+                cfg.impair.reorder = flag(v);
+            else
+                warn("unknown [debug] key " + key);
         }
         return cfg;
     }

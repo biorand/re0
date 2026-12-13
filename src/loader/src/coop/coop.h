@@ -42,6 +42,10 @@ namespace biorand::coop
     void SyncOnLateFrame();
     void SyncOnPlayable();
     const char* SyncStatus();
+    // Queue and container sizes for the once-a-minute health line (coop.cpp).
+    void SyncHealth(char* out, size_t size);
+    void EnemyHealth(char* out, size_t size);
+    void StoryHealth(char* out, size_t size);
     bool SyncActive();
     // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
     void SyncRequestResync();
@@ -112,4 +116,13 @@ namespace biorand::coop
     // Test (bot CoopTest 1): the other player's trigger replays are dropped for `ms`, so this PC
     // has no script copy at the next event and plays it directly.
     void StoryTestDropReplays(uint32_t ms);
+
+    // Debug network tests (config.cpp; bot CoopTest 2-4, the F5 menu): change the simulated bad
+    // network (impair.h), cut the link both ways for `ms` (a timeout after 10 s, as if a cable was
+    // pulled; the link comes back after `ms`), or end the connection now (both games reconnect).
+    void NetDebugImpair(uint32_t delayMs, uint32_t jitterMs, uint32_t lossPermyriad, bool reorder);
+    void NetDebugCut(uint32_t ms);
+    void NetDebugReset();
+    // The simulated network for the status line ("" when none).
+    const char* NetDebugText();
 }

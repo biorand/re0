@@ -12,6 +12,7 @@
 // single instance behind the free functions at the bottom.
 
 #include "endpoint.h"
+#include "impair.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -62,6 +63,17 @@ namespace biorand::coop::net
         // sends use the state adopted by the last EndFrame, and a new connection's messages are
         // handed out from the second frame that sees it. Off (the tests): the latest state.
         bool gameFrames = false;
+        // Debug: a bad network on purpose (impair.h; biorand-coop.ini [debug]). Zero = none.
+        Impairment impair{};
+    };
+
+    // Queue sizes and counters for the long-run log (any thread).
+    struct TransportStats
+    {
+        size_t inboxCount = 0, inboxPeak = 0;   // network -> game thread
+        size_t outboxCount = 0, outboxPeak = 0; // game thread -> network
+        InboxStats inbox{};
+        ImpairmentStats impair{};
     };
 
     class Transport
@@ -104,6 +116,14 @@ namespace biorand::coop::net
         // The local UDP port actually bound (useful with port 0); 0 for Steam.
         uint16_t BoundPort() const;
 
+        // Debug (impair.h): change the simulated network at any time, cut the link both ways for
+        // `ms` (the connection times out after timeoutMs, as if a cable was pulled), and read the
+        // impairment's counters (copied from the network thread every tick).
+        void SetImpairment(const Impairment& s);
+        Impairment GetImpairment() const;
+        void Blackhole(uint32_t ms);
+        TransportStats GetStats() const;
+
         struct Impl;
 
     private:
@@ -123,6 +143,10 @@ namespace biorand::coop::net
     float RttMs();
     uint32_t PacketsLost();
     uint32_t ConnectionCount();
+    void SetImpairment(const Impairment& s);
+    Impairment GetImpairment();
+    void Blackhole(uint32_t ms);
+    TransportStats GetStats();
 
     // A game-side queue of received messages (glue): adds one, and when a reliable one first does
     // not fit (Inbox::Push says Overflow) resets the connection, once. `what` names the queue.

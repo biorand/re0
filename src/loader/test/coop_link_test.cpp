@@ -3,6 +3,7 @@
 // The UDP link is covered by coop_transport_test, the Steam link by tools/coop_steam_probe.
 
 #include "coop/endpoint.h"
+#include "coop/impair.h"
 #include "coop/link.h"
 #include "coop/net_format.h"
 
@@ -622,6 +623,204 @@ namespace
         CHECK(!host.endpoint.Receive(m));
         CHECK(std::string(StateName(State::TimedOut)) == "timed out");
     }
+
+    // ImpairedLink (impair.h, the debug [debug] net_* keys) on its own: delay, order, loss, cut.
+    void TestImpairedLink()
+    {
+        MemoryNetwork net(31);
+        net.delayMs = 0;
+        MemoryLink a(net, kHostAddr, kGuestAddr), b(net, kGuestAddr, kHostAddr);
+        ImpairmentControl control;
+        ImpairedLink ia(a, control, 77);
+        uint8_t buf[kMaxPacketSize];
+        LinkAddress from;
+        size_t size = 0;
+        auto tick = [&](uint64_t now) {
+            ia.Update(now);
+            b.Update(now);
+            a.Update(now);
+        };
+
+        // Nothing set: straight through.
+        tick(0);
+        uint8_t one = 1;
+        ia.Send(kGuestAddr, &one, 1);
+        CHECK(b.Receive(from, buf, sizeof(buf), size) && size == 1 && buf[0] == 1);
+
+        // 100 ms delay.
+        Impairment s;
+        s.delayMs = 100;
+        control.Set(s);
+        uint8_t two = 2;
+        ia.Send(kGuestAddr, &two, 1);
+        tick(99);
+        CHECK(!b.Receive(from, buf, sizeof(buf), size));
+        tick(100);
+        CHECK(b.Receive(from, buf, sizeof(buf), size) && buf[0] == 2);
+
+        // Jitter keeps the order unless reorder is set; the delay stays within delay +- jitter.
+        s.delayMs = 50;
+        s.jitterMs = 40;
+        control.Set(s);
+        uint64_t now = 200;
+        uint32_t next = 0, got = 0;
+        bool inOrder = true;
+        for (uint32_t i = 0; i < 1000; i++, now++)
+        {
+            tick(now);
+            ia.Send(kGuestAddr, reinterpret_cast<const uint8_t*>(&i), sizeof(i));
+            while (b.Receive(from, buf, sizeof(buf), size))
+            {
+                uint32_t v;
+                std::memcpy(&v, buf, sizeof(v));
+                inOrder = inOrder && v == next;
+                next = v + 1;
+                got++;
+            }
+        }
+        for (int k = 0; k < 200; k++, now++)
+        {
+            tick(now);
+            while (b.Receive(from, buf, sizeof(buf), size))
+            {
+                uint32_t v;
+                std::memcpy(&v, buf, sizeof(v));
+                inOrder = inOrder && v == next;
+                next = v + 1;
+                got++;
+            }
+        }
+        CHECK(inOrder && got == 1000);
+        CHECK(ia.Stats().queued == 0 && ia.Stats().queuedPeak >= 10 && ia.Stats().queuedPeak <= 95);
+
+        // Reorder on: some datagrams overtake others.
+        s.reorder = true;
+        control.Set(s);
+        next = 0;
+        got = 0;
+        uint32_t overtaken = 0;
+        for (uint32_t i = 0; i < 1300; i++, now++)
+        {
+            tick(now);
+            if (i < 1000)
+                ia.Send(kGuestAddr, reinterpret_cast<const uint8_t*>(&i), sizeof(i));
+            while (b.Receive(from, buf, sizeof(buf), size))
+            {
+                uint32_t v;
+                std::memcpy(&v, buf, sizeof(v));
+                overtaken += v < next ? 1 : 0;
+                next = std::max(next, v + 1);
+                got++;
+            }
+        }
+        CHECK(got == 1000 && overtaken > 100);
+
+        // 10% loss: about a tenth of 20000 datagrams.
+        s = Impairment{};
+        s.lossPermyriad = 1000;
+        control.Set(s);
+        got = 0;
+        for (uint32_t i = 0; i < 20000; i++)
+        {
+            ia.Send(kGuestAddr, &one, 1);
+            while (b.Receive(from, buf, sizeof(buf), size))
+                got++;
+        }
+        CHECK(got > 17600 && got < 18400);
+        CHECK(ia.Stats().dropped == 20000 - got);
+
+        // A cut drops both ways until it ends; then everything flows again.
+        control.Set(Impairment{});
+        control.Blackhole(500);
+        tick(now);
+        CHECK(ia.Cutting());
+        ia.Send(kGuestAddr, &one, 1);
+        CHECK(!b.Receive(from, buf, sizeof(buf), size));
+        b.Send(kHostAddr, &two, 1);
+        tick(now + 1);
+        CHECK(!ia.Receive(from, buf, sizeof(buf), size));
+        tick(now + 500);
+        CHECK(!ia.Cutting());
+        ia.Send(kGuestAddr, &one, 1);
+        CHECK(b.Receive(from, buf, sizeof(buf), size) && buf[0] == 1);
+        b.Send(kHostAddr, &two, 1);
+        CHECK(ia.Receive(from, buf, sizeof(buf), size) && buf[0] == 2);
+        CHECK(ia.Stats().cut == 2);
+
+        char text[48];
+        Impairment f;
+        f.delayMs = 75;
+        f.jitterMs = 25;
+        f.lossPermyriad = 200;
+        FormatImpairment(f, text, sizeof(text));
+        CHECK(std::string(text) == "75+-25ms 2.00%");
+        FormatImpairment(Impairment{}, text, sizeof(text));
+        CHECK(text[0] == '\0');
+    }
+
+    // Two endpoints, each sending through an ImpairedLink (200 ms +- 50, 10% loss each way, so a
+    // round trip of about 400 ms): the reliable stream arrives whole and in order. Then the guest's
+    // link is cut past the timeout: both sides time out, and reconnect once the cut ends.
+    void TestEndpointsOverImpairedLinks()
+    {
+        MemoryNetwork net(41);
+        net.delayMs = 0;
+        MemoryLink hl(net, kHostAddr), gl(net, kGuestAddr, kHostAddr);
+        ImpairmentControl hc, gc;
+        Impairment s;
+        s.delayMs = 200;
+        s.jitterMs = 50;
+        s.lossPermyriad = 1000;
+        hc.Set(s);
+        gc.Set(s);
+        ImpairedLink hi(hl, hc, 5), gi(gl, gc, 6);
+        std::vector<std::string> log;
+        auto logFn = [&](const char* line) { log.emplace_back(line); };
+        uint32_t sessions = 100;
+        Endpoint host(hi, MakeConfig(true, "Host"), logFn, [&] { return sessions++; });
+        Endpoint guest(gi, MakeConfig(false, "Guest"), logFn, [&] { return sessions++; });
+        uint64_t now = 0;
+        host.Start(now);
+        guest.Start(now);
+        auto run = [&](uint64_t ms, auto done) {
+            for (uint64_t end = now + ms; now < end; now += 5)
+            {
+                host.Poll(now);
+                guest.Poll(now);
+                if (done())
+                    return true;
+            }
+            return false;
+        };
+        CHECK(run(10000, [&] { return host.GetState() == State::Connected && guest.GetState() == State::Connected; }));
+        for (uint32_t i = 0; i < 300; i++)
+        {
+            auto p = Pattern(100 + i * 7, i);
+            CHECK(guest.Queue(0x150, true, p.data(), p.size()));
+        }
+        uint32_t got = 0;
+        bool ok = true;
+        CHECK(run(60000, [&] {
+            Message m;
+            while (host.Receive(m))
+            {
+                ok = ok && m.type == 0x150 && m.payload == Pattern(100 + got * 7, got);
+                got++;
+            }
+            return got == 300;
+        }));
+        CHECK(ok && got == 300);
+        run(3000, [] { return false; });
+        CHECK(guest.RttMs() > 300.0f && guest.RttMs() < 600.0f);
+
+        // A cut of 3 s against the 2 s timeout.
+        gc.Blackhole(3000);
+        CHECK(run(2600, [&] { return host.GetState() == State::TimedOut || host.GetState() == State::Listening; }));
+        CHECK(run(10000, [&] {
+            return host.GetState() == State::Connected && guest.GetState() == State::Connected && host.ConnectionCount() == 2;
+        }));
+        CHECK(guest.ConnectionCount() == 2);
+    }
 }
 
 int main()
@@ -636,6 +835,8 @@ int main()
     TestReconnectWithPacketsInFlight();
     TestStaleHelloIgnored();
     TestStaleSessionRetry();
+    TestImpairedLink();
+    TestEndpointsOverImpairedLinks();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

@@ -116,7 +116,9 @@ namespace biorand::bot
         SetInvincible = 12,     // i0 = enabled (0|1)
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
         SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
-        CoopTest = 15,           // i0 = test (1 = story: drop the other player's trigger replays for i1 ms), i1 = argument
+        CoopTest = 15,           // i0 = test: 1 story: drop the other player's trigger replays for i1 ms; 2 net: simulate
+                                 // i1 ms delay +- i2 ms jitter, i3/100 % loss (flags&1 reorder); 3 net: cut the link
+                                 // both ways for i1 ms; 4 net: end the connection now
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
@@ -523,7 +525,19 @@ namespace biorand::bot
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;
         case DebugActionKind::CoopTest:
-            return action.i0 == 1 && action.i1 >= 0 && action.i1 <= 60000;
+            switch (action.i0)
+            {
+            case 1: // story: drop replays for i1 ms
+            case 3: // net: cut the link for i1 ms (0 ends a cut)
+                return action.i1 >= 0 && action.i1 <= 600000;
+            case 2: // net: delay, jitter (ms), loss (1/100 %)
+                return action.i1 >= 0 && action.i1 <= 5000 && action.i2 >= 0 && action.i2 <= 5000 && action.i3 >= 0 &&
+                       action.i3 <= 10000;
+            case 4: // net: end the connection
+                return true;
+            default:
+                return false;
+            }
         default:
             return false;
         }

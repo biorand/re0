@@ -31,6 +31,8 @@
 #include "../loader.h"
 #include "../log.h"
 
+#include <psapi.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -393,6 +395,11 @@ namespace
     uint32_t s_sent, s_received, s_rejected, s_parks, s_unparks, s_motionSets, s_resyncs;
     float s_sendRate, s_recvRate;
     uint32_t s_lastStatusFrame;
+    // The health line (once a minute): frame time and queue sizes, for long sessions.
+    uint64_t s_frameLastQpc;
+    double s_frameSumMs, s_frameMaxMs;
+    uint32_t s_frames, s_frameHitches;
+    uint32_t s_healthSince;
     // The puppet's applied state, to set motion and weapon only when they change.
     uint16_t s_appliedMotion1 = 0xFFFF;
     uint32_t s_appliedWeapon = 0xFFFFFFFF;
@@ -671,7 +678,9 @@ namespace
             const char* story = biorand::coop::StoryStatus();
             bool spectating = biorand::coop::StorySpectating() || (s_remote.Count() > 0 && (s_remote.Latest().flags & game::kStateSpectating));
             // The overlay shows 64 columns: the story state (spectating, holding for an event) first.
-            std::snprintf(line, sizeof(line), "co-op %s | %.0fms | %s%s%s%s%s%s", role, net::RttMs(), story, story[0] ? " | " : "", where,
+            // A simulated bad network (impair.h) marks the round trip with '*'.
+            std::snprintf(line, sizeof(line), "co-op %s | %.0fms%s | %s%s%s%s%s%s", role, net::RttMs(), biorand::coop::NetDebugText()[0] ? "*" : "",
+                          story, story[0] ? " | " : "", where,
                           NetDriven() || spectating ? "" : " | AI", sync[0] ? " | " : "", sync);
         }
         else
@@ -697,6 +706,53 @@ namespace
         }
         s_sent = s_received = s_rejected = 0;
         s_statSince = now;
+    }
+
+    // Once a minute: frame time, the process's memory and every co-op queue, so a long session shows
+    // leaks, growing queues and hitches.
+    void FrameTick(uint32_t now)
+    {
+        LARGE_INTEGER c{};
+        QueryPerformanceCounter(&c);
+        uint64_t qpc = static_cast<uint64_t>(c.QuadPart);
+        if (s_frameLastQpc != 0)
+        {
+            double ms = static_cast<double>(qpc - s_frameLastQpc) * 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+            s_frameSumMs += ms;
+            s_frameMaxMs = ms > s_frameMaxMs ? ms : s_frameMaxMs;
+            s_frames++;
+            if (ms > 50.0)
+                s_frameHitches++;
+        }
+        s_frameLastQpc = qpc;
+        if (s_healthSince == 0)
+            s_healthSince = now;
+        if (now - s_healthSince < 60000)
+            return;
+        s_healthSince = now;
+        PROCESS_MEMORY_COUNTERS_EX mem{};
+        mem.cb = sizeof(mem);
+        K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem));
+        DWORD handles = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &handles);
+        auto t = net::GetStats();
+        char sync[96], enemy[160], story[160], sim[48];
+        biorand::coop::SyncHealth(sync, sizeof(sync));
+        biorand::coop::EnemyHealth(enemy, sizeof(enemy));
+        biorand::coop::StoryHealth(story, sizeof(story));
+        net::FormatImpairment(net::GetImpairment(), sim, sizeof(sim));
+        biorand::Log("coop: health: frames %u avg %.1f ms max %.0f ms >50ms %u | private %zu MB handles %lu | "
+                     "net in %zu (peak %zu, drops %u/%u/%u) out %zu (peak %zu) | %s | %s | %s%s%s "
+                     "(sent %llu lost %llu cut %llu queued %zu peak %zu)",
+                     s_frames, s_frames ? s_frameSumMs / s_frames : 0.0, s_frameMaxMs, s_frameHitches,
+                     static_cast<size_t>(mem.PrivateUsage >> 20), static_cast<unsigned long>(handles), t.inboxCount,
+                     t.inboxPeak, static_cast<unsigned>(t.inbox.droppedStale), static_cast<unsigned>(t.inbox.droppedUnreliable),
+                     static_cast<unsigned>(t.inbox.overflows), t.outboxCount, t.outboxPeak, sync, enemy, story,
+                     sim[0] ? " | sim " : " | sim off", sim, static_cast<unsigned long long>(t.impair.sent),
+                     static_cast<unsigned long long>(t.impair.dropped), static_cast<unsigned long long>(t.impair.cut),
+                     t.impair.queued, t.impair.queuedPeak);
+        s_frameSumMs = s_frameMaxMs = 0.0;
+        s_frames = s_frameHitches = 0;
     }
 
     // Drives the partner from the remote state (think hook, the unit is in a scene).
@@ -1420,6 +1476,7 @@ namespace biorand::coop
             SendState();
             if (now - s_statSince >= 5000)
                 LogStats(now);
+            FrameTick(now);
             if (Opt().overlay && s_frameCounter - s_lastStatusFrame >= 10)
             {
                 s_lastStatusFrame = s_frameCounter;

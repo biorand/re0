@@ -963,7 +963,22 @@ namespace
                 return true; // Applied under lock by caller when BotSpeedEnabled() is true.
 
             case DebugActionKind::CoopTest:
-                biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
+                switch (a.i0)
+                {
+                case 2:
+                    biorand::coop::NetDebugImpair(static_cast<uint32_t>(a.i1), static_cast<uint32_t>(a.i2),
+                                                  static_cast<uint32_t>(a.i3), (a.flags & 1) != 0);
+                    break;
+                case 3:
+                    biorand::coop::NetDebugCut(static_cast<uint32_t>(a.i1));
+                    break;
+                case 4:
+                    biorand::coop::NetDebugReset();
+                    break;
+                default:
+                    biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
+                    break;
+                }
                 return true;
             case DebugActionKind::OpenItemBox:
             {

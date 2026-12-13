@@ -8,6 +8,7 @@
 #include "../log.h"
 #include "steam_link.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -261,6 +262,8 @@ namespace biorand::coop::net
 
         Config config{};
         std::unique_ptr<IDatagramLink> link;
+        ImpairmentControl impairControl;
+        std::unique_ptr<ImpairedLink> impaired; // wraps link; what the endpoint uses
         std::unique_ptr<Endpoint> endpoint;
         HANDLE thread = nullptr;
         HANDLE wake = nullptr; // set by the game thread (new messages) and Stop
@@ -276,6 +279,9 @@ namespace biorand::coop::net
         bool resetWanted = false;     // network thread: the inbox overflowed, end the connection
         std::string peerName;
         std::string rejectText;
+        size_t inboxPeak = 0;
+        size_t outboxPeak = 0;
+        ImpairmentStats impairStats{};
         std::atomic<int> state{static_cast<int>(State::Off)};
         std::atomic<float> rtt{0.0f};
         std::atomic<uint32_t> lost{0};
@@ -343,6 +349,8 @@ namespace biorand::coop::net
             if (newConnection)
                 peerName = ep.PeerName();
             rejectText = ep.RejectText();
+            inboxPeak = std::max(inboxPeak, inbox.Count());
+            impairStats = impaired->Stats();
             LeaveCriticalSection(&lock);
             if (newConnection)
             {
@@ -391,6 +399,7 @@ namespace biorand::coop::net
                 Publish();
             }
             endpoint->Close();
+            impaired->FlushAll();
         }
 
         // The state the game thread works with: the view adopted at the last EndFrame
@@ -411,6 +420,7 @@ namespace biorand::coop::net
             {
                 outbox.push_back(Outgoing{type, reliable, CallerConnection(), std::vector<uint8_t>(p, p + size)});
                 outboxBytes += size;
+                outboxPeak = std::max(outboxPeak, outbox.size());
             }
             LeaveCriticalSection(&lock);
             if (ok)
@@ -445,6 +455,9 @@ namespace biorand::coop::net
         m.outboxBytes = 0;
         m.peerName.clear();
         m.rejectText.clear();
+        m.inboxPeak = 0;
+        m.outboxPeak = 0;
+        m.impairStats = ImpairmentStats{};
         m.connections.store(0);
         m.rtt.store(0.0f);
         m.lost.store(0);
@@ -473,6 +486,15 @@ namespace biorand::coop::net
             m.link = std::move(udp);
         }
 
+        m.impairControl.Set(config.impair);
+        m.impaired = std::make_unique<ImpairedLink>(*m.link, m.impairControl, NewSession());
+        if (config.impair.Active())
+        {
+            char text[64];
+            FormatImpairment(config.impair, text, sizeof(text));
+            m.Log("DEBUG: simulating a bad network on what this game sends: %s", text);
+        }
+
         EndpointConfig ec;
         ec.host = config.host;
         ec.timeoutMs = config.timeoutMs;
@@ -480,7 +502,7 @@ namespace biorand::coop::net
         JoinText(ec.hello.loaderVersion, sizeof(ec.hello.loaderVersion), config.loaderVersion);
         JoinText(ec.hello.playerName, sizeof(ec.hello.playerName), m.config.playerName);
         ec.hello.modsHash = config.modsHash;
-        m.endpoint = std::make_unique<Endpoint>(*m.link, ec, log, &NewSession);
+        m.endpoint = std::make_unique<Endpoint>(*m.impaired, ec, log, &NewSession);
 
         m.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (m.wake == nullptr)
@@ -520,6 +542,7 @@ namespace biorand::coop::net
             CloseHandle(m.wake);
         m.wake = nullptr;
         m.endpoint.reset();
+        m.impaired.reset();
         m.link.reset();
         m.state.store(static_cast<int>(State::Off));
         m.snapshot.store(Impl::Snapshot(State::Off, m.connections.load()));
@@ -614,6 +637,51 @@ namespace biorand::coop::net
         return m_impl->boundPort.load();
     }
 
+    void Transport::SetImpairment(const Impairment& s)
+    {
+        Impl& m = *m_impl;
+        Impairment old = m.impairControl.Get();
+        m.impairControl.Set(s);
+        if (!(old == s))
+        {
+            char text[64];
+            FormatImpairment(m.impairControl.Get(), text, sizeof(text));
+            m.Log("DEBUG: simulated network now %s", text[0] != '\0' ? text : "off");
+        }
+    }
+
+    Impairment Transport::GetImpairment() const
+    {
+        return m_impl->impairControl.Get();
+    }
+
+    void Transport::Blackhole(uint32_t ms)
+    {
+        Impl& m = *m_impl;
+        if (ms != 0)
+            m.Log("DEBUG: cutting the link both ways for %u ms", static_cast<unsigned>(ms));
+        else
+            m.Log("DEBUG: link cut ended");
+        m.impairControl.Blackhole(ms);
+        if (m.wake != nullptr)
+            SetEvent(m.wake);
+    }
+
+    TransportStats Transport::GetStats() const
+    {
+        Impl& m = *m_impl;
+        TransportStats t;
+        EnterCriticalSection(&m.lock);
+        t.inboxCount = m.inbox.Count();
+        t.inboxPeak = m.inboxPeak;
+        t.outboxCount = m.outbox.size();
+        t.outboxPeak = m.outboxPeak;
+        t.inbox = m.inbox.Stats();
+        t.impair = m.impairStats;
+        LeaveCriticalSection(&m.lock);
+        return t;
+    }
+
     // ---- The game's instance ------------------------------------------------------------------
 
     namespace
@@ -639,4 +707,8 @@ namespace biorand::coop::net
     float RttMs() { return Game().RttMs(); }
     uint32_t PacketsLost() { return Game().PacketsLost(); }
     uint32_t ConnectionCount() { return Game().ConnectionCount(); }
+    void SetImpairment(const Impairment& s) { Game().SetImpairment(s); }
+    Impairment GetImpairment() { return Game().GetImpairment(); }
+    void Blackhole(uint32_t ms) { Game().Blackhole(ms); }
+    TransportStats GetStats() { return Game().GetStats(); }
 }

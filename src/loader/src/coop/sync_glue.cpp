@@ -1678,6 +1678,13 @@ namespace biorand::coop
 
     const char* SyncStatus() { return s_status; }
 
+    void SyncHealth(char* out, size_t size)
+    {
+        std::snprintf(out, size, "sync inbox %zu (overflows %u) spawns %zu record %zu",
+                      s_inbox.Count(), static_cast<unsigned>(s_inbox.Stats().overflows), s_pendingSpawns.size(),
+                      s_pendingRecord.size());
+    }
+
     bool SyncActive() { return s_session != nullptr && s_join == Join::Synced; }
 
     int SyncPlayerRoom(bool self)

@@ -1752,4 +1752,12 @@ namespace biorand::coop
     }
 
     const char* EnemyStatus() { return s_status; }
+
+    void EnemyHealth(char* out, size_t size)
+    {
+        std::snprintf(out, size, "enemy inbox %zu (drops %u/%u) dying %zu leech %zu boss %zu ql %zu/%zu bindFailed %zu",
+                      s_inbox.Count(), static_cast<unsigned>(s_inbox.Stats().droppedUnreliable),
+                      static_cast<unsigned>(s_inbox.Stats().overflows), s_dyingCopied.size(), s_leech.size(), s_boss.size(),
+                      s_qlOwner.size(), s_qlPuppet.size(), s_bindFailed.size());
+    }
 }

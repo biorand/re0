@@ -523,7 +523,7 @@ namespace
         switch (page)
         {
         case Page::Main:
-            return biorand::coop::GetConfig().session ? 9 : 6;
+            return biorand::coop::GetConfig().session ? 10 : 6;
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -689,6 +689,12 @@ namespace
             {
                 biorand::coop::SyncDropTest();
                 SetStatus("Co-op: drop test queued");
+            }
+            else if (row == 8 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::NetDebugCut(15000);
+                SetStatus("Co-op: network cut for 15 s (the connection times out after 10 s)");
+                s_open = false;
             }
             else
             {
@@ -887,7 +893,8 @@ namespace
                 b.Row(5, "Co-op: resync from the host");
                 b.Row(6, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag);
                 b.Row(7, "Co-op: drop test item here");
-                b.Row(8, "Close");
+                b.Row(8, "Co-op: cut the network for 15 s");
+                b.Row(9, "Close");
             }
             else
                 b.Row(5, "Close");

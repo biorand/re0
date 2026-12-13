@@ -80,6 +80,39 @@ namespace biorand::coop
             g.characterOnLoad ? 1 : 0, g.stateLog, g.overlay ? 1 : 0);
     }
 
+    void NetDebugImpair(uint32_t delayMs, uint32_t jitterMs, uint32_t lossPermyriad, bool reorder)
+    {
+        if (!s_config.session)
+            return;
+        net::Impairment s;
+        s.delayMs = delayMs;
+        s.jitterMs = jitterMs;
+        s.lossPermyriad = lossPermyriad;
+        s.reorder = reorder;
+        net::SetImpairment(s);
+    }
+
+    void NetDebugCut(uint32_t ms)
+    {
+        if (s_config.session)
+            net::Blackhole(ms);
+    }
+
+    void NetDebugReset()
+    {
+        if (s_config.session)
+            net::ResetConnection("debug: connection drop test");
+    }
+
+    const char* NetDebugText()
+    {
+        static char s_text[48];
+        if (!s_config.session)
+            return "";
+        net::FormatImpairment(net::GetImpairment(), s_text, sizeof(s_text));
+        return s_text;
+    }
+
     bool Enabled()
     {
         return s_loaded;
@@ -112,6 +145,7 @@ namespace biorand::coop
                                                       : net::SteamApi::Auto;
         nc.steamChannel = s_config.steamChannel;
         nc.gameFrames = true;
+        nc.impair = s_config.impair;
         if (s_config.steam)
             Log("coop: role=%s transport=steam peer_steamid=%llu steam_api=%s steam_channel=%d name=%s",
                 nc.host ? "host" : "guest", static_cast<unsigned long long>(nc.peerSteamId), s_config.steamApi.c_str(),

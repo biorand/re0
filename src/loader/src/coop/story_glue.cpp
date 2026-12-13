@@ -2980,6 +2980,14 @@ namespace biorand::coop
 
     const char* StoryStatus() { return s_status; }
 
+    void StoryHealth(char* out, size_t size)
+    {
+        std::snprintf(out, size, "story inbox %zu (overflows %u) replays %zu holds %zu threads %zu/%zu/%zu/%zu suppress %zu",
+                      s_inbox.Count(), static_cast<unsigned>(s_inbox.Stats().overflows), s_pendingReplays.size(),
+                      s_endHolds.size(), s_replayThreads.size(), s_tailParamSlots.size(), s_swappedThreads.size(),
+                      s_tailRunners.size(), s_suppressLogs.size());
+    }
+
     void StoryTestDropReplays(uint32_t ms) { s_dropReplaysMs = ms == 0 ? 1 : ms; }
 
     void StoryNoteOnlyHostSaves()

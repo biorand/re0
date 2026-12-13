@@ -962,6 +962,19 @@ void TestConfig()
     auto badSteam = ParseCoopIni("[coop]\ntransport=tcp\npeer_steamid=ted\nsteam_api=sockets\nsteam_channel=-1\n", &warnings);
     CHECK(!badSteam.steam && badSteam.peerSteamId == 0 && badSteam.steamApi == "auto" && badSteam.steamChannel == 0);
     CHECK(warnings.size() == 4);
+
+    // [debug]: the simulated network, off unless set; [coop] keys are not read from it.
+    CHECK(!cfg.impair.Active() && !defaults.impair.Active());
+    warnings.clear();
+    auto sim = ParseCoopIni("[coop]\nrole=host\n[Debug]\nnet_delay=75\nnet_jitter=25 ; +-\nnet_loss=2.5\nnet_reorder=1\nrole=guest\n",
+                            &warnings);
+    CHECK(sim.role == Role::Host);
+    CHECK(sim.impair.delayMs == 75 && sim.impair.jitterMs == 25 && sim.impair.lossPermyriad == 250 && sim.impair.reorder);
+    CHECK(warnings.size() == 1); // role is not a [debug] key
+    warnings.clear();
+    auto badSim = ParseCoopIni("[debug]\nnet_delay=-1\nnet_loss=101\nnet_jitter=x\n", &warnings);
+    CHECK(!badSim.impair.Active());
+    CHECK(warnings.size() == 3);
 }
 
 int main()
