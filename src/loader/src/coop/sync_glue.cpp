@@ -1272,10 +1272,83 @@ namespace biorand::coop
         return reinterpret_cast<ScriptOpFn>(kOpSetEnemyFlag)(t);
     }
 
+    // --- Only the host writes the save file (M9 policy; M11: the clear save and every other write) ------
+    // cSaveManager (*0xDCC018 + 0x20) runs one op at a time from its dispatch 0x6133D0: op 1 0x612AD0
+    // (a new, empty file: all 20 slots blank), op 2 0x612C40, ops 3/4 0x613080 (opSave: a slot, a copy,
+    // the whole file 0x15 for the options, 0x18 all slots) and op 5/6 (load). Ops 1 to 4 write the
+    // whole save file (0x8B3280 / 0x8B3170) from this PC's mirror at +0x23A7C8. A guest that joined from
+    // the title screen never read the file, so its mirror shows every slot as "No Data" (seen after the
+    // ending, M11); a write from there would replace the shared save with blanks. On one PC both
+    // instances share the Steam account's data0.bin. opSave itself only writes while the save header's
+    // owner (+0xA0/+0xA4) is this Steam user (0x612600), else result 5 and no write. On the guest the
+    // three dispatch calls refuse every write op the same way: result (+0x0C) 5, step (+0x08) 0, so the
+    // op ends next frame and the screen shows its own failure.
+    constexpr uintptr_t kSaveOpCreate = 0x612AD0, kSaveOp2 = 0x612C40, kSaveOpSave = 0x613080;
+    constexpr uintptr_t kSaveOpCreateSite = 0x6133E0, kSaveOp2Site = 0x6133E8, kSaveOpSaveSite = 0x6133F0;
+    constexpr size_t kSaveMgrOp = 0x04, kSaveMgrStep = 0x08, kSaveMgrResult = 0x0C, kSaveMgrSlot = 0x10;
+    constexpr int32_t kSaveResultRefused = 5; // as opSave's owner check (0x612600)
+    using SaveOpFn = void(__fastcall*)(uint8_t* mgr);
+
+    bool GuestNoSave() { return GetConfig().session && !IsHost(); }
+
+    void RefusedSaveOp(uint8_t* mgr, uintptr_t orig)
+    {
+        if (!GuestNoSave() || ReadAt<int32_t>(mgr, kSaveMgrStep) != 1)
+        {
+            reinterpret_cast<SaveOpFn>(orig)(mgr);
+            return;
+        }
+        Log("coop: sync: save op %d (slot %d) refused: only the host writes the save file in co-op", ReadAt<int32_t>(mgr, kSaveMgrOp),
+            ReadAt<int32_t>(mgr, kSaveMgrSlot));
+        WriteAt<int32_t>(mgr, kSaveMgrResult, kSaveResultRefused);
+        WriteAt<int32_t>(mgr, kSaveMgrStep, 0);
+        StoryNoteOnlyHostSaves();
+    }
+    void __fastcall Hook_SaveOpCreate(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOpCreate); }
+    void __fastcall Hook_SaveOp2(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOp2); }
+    void __fastcall Hook_SaveOpSave(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOpSave); }
+
+    // The results after the staff roll are room phase 17 (requested at the staff roll's end). Its
+    // update 0x5CF4C0 (__fastcall, called only from 0x60B7C6; returns 1 when done) runs four screens:
+    // +0x08 the results, +0x0C the mode unlocks, +0x10 the weapon unlocks, +0x14 the clear save (ctor
+    // 0x5D0360, vtable 0xCE0500: the Save Game list straight away; Esc asks "Return to title screen
+    // without saving?"). Step +0x18: 2, 3 or 4 start the save screen (0x5D0BA0: screen +0x264 = 1)
+    // and go to 5, which waits for it; 6 ends the phase (then the title), saved or not. On the guest
+    // the save screen is never started: the start flag is cleared in the same call and the step goes
+    // to 6, as "without saving: Yes". (aResult, vtable 0xCB5C54, has the same four screens but isn't
+    // the campaign's: its update 0x4079C0 didn't run after the ending.)
+    constexpr uintptr_t kResultPhaseUpdate = 0x5CF4C0, kResultPhaseUpdateSite = 0x60B7C6;
+    constexpr size_t kResultSaveScreen = 0x14, kResultStep = 0x18, kScreenStart = 0x264;
+    constexpr int32_t kResultWaitSave = 5, kResultDone = 6;
+    uint8_t __fastcall Hook_ResultPhaseUpdate(uint8_t* phase)
+    {
+        int32_t before = ReadAt<int32_t>(phase, kResultStep);
+        uint8_t done = reinterpret_cast<uint8_t(__fastcall*)(uint8_t*)>(kResultPhaseUpdate)(phase);
+        if (!GuestNoSave() || before == kResultWaitSave || ReadAt<int32_t>(phase, kResultStep) != kResultWaitSave)
+            return done;
+        if (auto screen = ReadAt<uint8_t*>(phase, kResultSaveScreen))
+            WriteAt<uint8_t>(screen, kScreenStart, 0);
+        WriteAt<int32_t>(phase, kResultStep, kResultDone);
+        Log("coop: sync: the clear save after the ending is skipped here: only the host saves in co-op");
+        StoryNoteOnlyHostSaves();
+        return done;
+    }
+
+    void InstallSaveGuard()
+    {
+        int n = 0;
+        n += PatchCall(kSaveOpCreateSite, kSaveOpCreate, reinterpret_cast<void*>(&Hook_SaveOpCreate)) ? 1 : 0;
+        n += PatchCall(kSaveOp2Site, kSaveOp2, reinterpret_cast<void*>(&Hook_SaveOp2)) ? 1 : 0;
+        n += PatchCall(kSaveOpSaveSite, kSaveOpSave, reinterpret_cast<void*>(&Hook_SaveOpSave)) ? 1 : 0;
+        int r = PatchCall(kResultPhaseUpdateSite, kResultPhaseUpdate, reinterpret_cast<void*>(&Hook_ResultPhaseUpdate)) ? 1 : 0;
+        Log("coop: save guard (%s): write ops %d/3, clear save after the ending %d/1", IsHost() ? "host: saves as usual" : "guest: never writes", n, r);
+    }
+
     void InstallSyncHooks()
     {
         if (!GetConfig().session)
             return;
+        InstallSaveGuard();
         AddVectoredExceptionHandler(1, CrashLogger);
         {
             constexpr uintptr_t kFatalAssert = 0x401F50;

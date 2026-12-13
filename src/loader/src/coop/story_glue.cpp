@@ -2979,6 +2979,12 @@ namespace biorand::coop
 
     void StoryTestDropReplays(uint32_t ms) { s_dropReplaysMs = ms == 0 ? 1 : ms; }
 
+    void StoryNoteOnlyHostSaves()
+    {
+        uint32_t until = NowMs() + kSaveNoteMs;
+        s_saveNoteUntil = until == 0 ? 1 : until;
+    }
+
     bool StoryInjectingInput()
     {
         if (!s_escInjectArmed.load())

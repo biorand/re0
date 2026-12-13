@@ -1070,6 +1070,8 @@ namespace
 
     bool s_swapLogged;
     uint32_t s_lastGameFlags = 0xFFFFFFFF;
+    void* s_deletedWatch;          // the unit DeleteOwnCharacter deleted, until sPlayer's partner slot lets go of it
+    uint32_t s_deletedWatchFrames;
 
     // SubDelete (0x56FDD0, the ch03 cable car): saves the partner's arrange node, takes the unit out of
     // its scene, moves its arrange node to pl0f (a type-5 node with id 0xFF there: 0x40FFC0 finds it,
@@ -1109,6 +1111,31 @@ namespace
                      ReadAt<void*>(players, kPlayerPartner));
         s_parkedByUs = false;
         s_spectateParked = nullptr;
+        s_deletedWatch = unit;
+        s_deletedWatchFrames = 0;
+    }
+
+    // sPlayer's two character slots (+0x20 / +0x30, unit at +0x2C / +0x3C) are tracked references
+    // (vtable 0xCBD01C, registered through 0x771C80 / 0x771C40 by swapSlots 0x4EB980): the delete
+    // above only requests the unit's end (vtable +0x3C), and the slot keeps the unit until the unit
+    // is really gone. Logged so the gap is known (M11: the dangling-pointer question of M6c).
+    void WatchDeletedPartner()
+    {
+        if (s_deletedWatch == nullptr)
+            return;
+        auto players = Players();
+        void* partner = players != nullptr ? ReadAt<void*>(players, kPlayerPartner) : nullptr;
+        s_deletedWatchFrames++;
+        if (partner != s_deletedWatch)
+        {
+            biorand::Log("coop: story: the deleted unit left sPlayer's partner slot after %u frame(s) (partner now %p)", s_deletedWatchFrames, partner);
+            s_deletedWatch = nullptr;
+        }
+        else if (s_deletedWatchFrames == 600)
+        {
+            biorand::Log("coop: story: sPlayer's partner slot still holds the deleted unit %p after 600 frames", partner);
+            s_deletedWatch = nullptr;
+        }
     }
 
     // A spectator's own character (the partner unit after the swap) is out of play: hidden and kept
@@ -1382,6 +1409,7 @@ namespace biorand::coop
             ReceiveMessages();
             SyncOnLateFrame();
             StoryOnLateFrame();
+            WatchDeletedPartner();
             SendState();
             if (now - s_statSince >= 5000)
                 LogStats(now);
