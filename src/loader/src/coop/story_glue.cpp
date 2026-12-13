@@ -375,10 +375,10 @@ namespace
         return false;
     }
 
-    // Returns the pc of the gosub whose frame was pushed, or -1. `sub`: its subroutine's start.
-    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos, int32_t& sub)
+    // The gosub between `entry` and `pos` whose subroutine reaches `pos` in a straight run, or -1.
+    // `sub`: that subroutine's start.
+    int32_t FindCallerGosub(const uint8_t* script, int32_t entry, int32_t pos, int32_t& sub)
     {
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
         if (script == nullptr || entry < 0 || entry >= pos)
             return -1;
         int32_t site = -1, best = -1;
@@ -403,10 +403,77 @@ namespace
             }
             pc += size;
         }
+        sub = best;
+        return site;
+    }
+
+    // The other ops of that skipped run (M8, tr00 T2 before Demo 19/20, on the PC that didn't open the
+    // panel): FlagSet 54/108, SetEffectFlag 0/1 and SetBGMFlag 40 are flags and come by the flag sync
+    // (the BGM refresh with them), but only on a playable frame, after the demo; PlayerPause ends
+    // with the demo anyway (EventPhaseOut clears game-state bits 0x2 / 0x4000); UpCutEndDoff and
+    // sewait close and sound the panel, which only the other PC has open. The audio and the effects
+    // must change when the event starts, as on the other PC, so these run here when the direct
+    // playback starts: BgSePause (game-state bit 0x800; the script's BgSeContinue 1 after the door
+    // clears it here too), SetBGMFlag (+ BGM refresh 0x643490) and SetEffectFlag. Absolute writes of
+    // the values the other PC wrote, so they can't conflict with the flag sync.
+    constexpr unsigned kPreEventOps[] = {0xF2 /* BgSePause */, 0x2D /* SetBGMFlag */, 0x2B /* SetEffectFlag */};
+    constexpr unsigned kOpParamFlagMB = 0x1F, kOpFlagParamMB = 0x20;
+
+    // Runs kPreEventOps of the straight run [from, pos) on thread `t` (each handler reads its
+    // arguments at the thread's pc). Returns how many ran. Leaves the thread's pc wherever.
+    int RunPreEventOps(uint8_t* t, const uint8_t* script, int32_t from, int32_t pos)
+    {
+        int n = 0;
+        for (int32_t pc = from, k = 0; pc < pos && k < 4096; k++)
+        {
+            int32_t size = OpSize(script, pc);
+            if (size <= 0)
+                break;
+            unsigned op = OpAt(script, pc);
+            for (unsigned want : kPreEventOps)
+                if (op == want)
+                {
+                    WriteAt<int32_t>(t, kThreadPc, pc);
+                    WriteAt<int32_t>(t, kThreadStep, 0);
+                    reinterpret_cast<OpFn>(*reinterpret_cast<void**>(kOpTable + op * 12))(t);
+                    n++;
+                }
+            pc += size;
+        }
+        return n;
+    }
+
+    // FlagParamMB n (0x20, 0x5772F0) saves flags into the script manager's param slot n (+0x34 +
+    // n*2); ParamFlagMB n (0x1F, 0x577220) writes them back. tr00 T2 saves flags 354/355 before the
+    // up-cut and puts them back after it. A tail that skipped the save would write back a slot this PC
+    // never filled: those ParamFlagMB are skipped (the other PC's write comes by the flag sync).
+    // Returns the bit mask of the slots saved in [from, pos).
+    uint32_t SkippedParamSlots(const uint8_t* script, int32_t from, int32_t pos)
+    {
+        uint32_t mask = 0;
+        for (int32_t pc = from, k = 0; pc < pos && k < 4096; k++)
+        {
+            int32_t size = OpSize(script, pc);
+            if (size <= 0)
+                break;
+            if (OpAt(script, pc) == kOpFlagParamMB && size >= 4)
+            {
+                unsigned slot = (static_cast<unsigned>(script[pc + 2]) << 8) | script[pc + 3];
+                if (slot < 32)
+                    mask |= 1u << slot;
+            }
+            pc += size;
+        }
+        return mask;
+    }
+
+    // Returns the pc of the gosub whose frame was pushed, or -1. `sub`: its subroutine's start.
+    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos, int32_t& sub)
+    {
+        int32_t site = FindCallerGosub(ReadAt<const uint8_t*>(t, kThreadScript), entry, pos, sub);
         int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
         if (site < 0 || depth < 0 || depth >= kMaxCallDepth)
             return -1;
-        sub = best;
         WriteAt<int32_t>(t, kThreadCallPc + depth * 4, site);
         depth++;
         WriteAt<int32_t>(t, kThreadCallDepth, depth);
@@ -701,6 +768,41 @@ namespace
     };
     DirectPlay s_direct;
 
+    // Before a direct playback: kPreEventOps of the other PC's skipped run, on a short-lived copy of
+    // the trigger's thread (started and freed again, as StartDirectTail does with a mismatch).
+    void RunPreEventOpsHere(const story::EventStart& e)
+    {
+        auto trig = Global<void>(kTrigger);
+        if (trig == nullptr || e.triggerRoom == sync::kNoRoom || e.triggerIndex == story::kNoTrigger || e.triggerRoom != s_localRoom ||
+            reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, e.triggerRoom, e.triggerIndex) != nullptr)
+            return;
+        int type = 0;
+        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, e.triggerRoom, e.triggerIndex))
+            type = ReadAt<int32_t>(rec, 0);
+        auto t = reinterpret_cast<uint8_t*>(
+            static_cast<uintptr_t>(reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, e.triggerRoom, e.triggerIndex, type)));
+        if (t == nullptr)
+            return;
+        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        int32_t entry = ReadAt<int32_t>(t, kThreadPc), pos = static_cast<int32_t>(e.scriptPos), sub = -1;
+        uint8_t want = e.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
+        int n = 0;
+        if (script != nullptr && script[pos] == 0x00 && script[pos + 1] == want)
+        {
+            int32_t from = FindCallerGosub(script, entry, pos, sub) >= 0 ? sub : entry;
+            n = RunPreEventOps(t, script, from, pos);
+        }
+        WriteAt<uint8_t>(t, 0, 0); // free the thread again
+        if (n > 0)
+        {
+            char code[16];
+            RoomCode(e.triggerRoom, code);
+            Log("coop: story: before the direct %s %u: %d of the other PC's ops before it ran here too (BGM, background SE, effect flags) "
+                "from %s T%d",
+                KindName(e.kind), e.id, n, code, e.triggerIndex);
+        }
+    }
+
     void StartDirect(const story::EventStart& e, uint32_t now)
     {
         s_direct = DirectPlay{};
@@ -723,6 +825,7 @@ namespace
         char code[16];
         RoomCode(e.room, code);
         Log("coop: story: %s %u in %s plays here directly (no script at the op on this PC)", KindName(e.kind), e.id, code);
+        RunPreEventOpsHere(e);
     }
 
     // After a direct playback: the rest of the event's script (what follows the op) still has to
@@ -732,6 +835,7 @@ namespace
     // put at the op; it waits there for the end barrier (the step marker, as a held script does)
     // and then goes on past the op. It is a replay: its item ops are skipped.
     void NoteReplayThread(uint8_t* t, uint16_t room, uint8_t index);
+    void NoteTailParamSlots(uint8_t* t, uint16_t room, uint8_t index, uint32_t slots);
 
     void StartDirectTail(bool hold)
     {
@@ -774,6 +878,8 @@ namespace
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
         int32_t entry = ReadAt<int32_t>(t, kThreadPc), sub = -1;
+        if (uint32_t slots = SkippedParamSlots(script, entry, pos))
+            NoteTailParamSlots(t, s_direct.triggerRoom, s_direct.triggerIndex, slots);
         int32_t caller = PushCallerFrame(t, entry, pos, sub);
         if (caller >= 0)
             Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X", code,
@@ -889,6 +995,59 @@ namespace
             return 1;
         }
         return s_origItem[i](t);
+    }
+
+    // ParamFlagMB in a tail whose FlagParamMB of that slot was skipped (SkippedParamSlots).
+    struct TailParamSlots
+    {
+        uint8_t* thread;
+        uint16_t room;
+        uint8_t index;
+        uint32_t slots;
+    };
+    std::vector<TailParamSlots> s_tailParamSlots;
+    OpFn s_origParamFlagMB;
+
+    bool LiveThreadMark(uint8_t* t, uint16_t room, uint8_t index);
+
+    void NoteTailParamSlots(uint8_t* t, uint16_t room, uint8_t index, uint32_t slots)
+    {
+        std::erase_if(s_tailParamSlots, [t](const TailParamSlots& s) { return s.thread == t || !LiveThreadMark(s.thread, s.room, s.index); });
+        s_tailParamSlots.push_back({t, room, index, slots});
+    }
+
+    int __cdecl Hook_ParamFlagMB(uint8_t* t)
+    {
+        if (t != nullptr && !s_tailParamSlots.empty())
+        {
+            auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+            int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+            unsigned slot = script != nullptr ? (static_cast<unsigned>(script[pc + 2]) << 8) | script[pc + 3] : 32;
+            for (size_t i = 0; i < s_tailParamSlots.size(); i++)
+            {
+                TailParamSlots& m = s_tailParamSlots[i];
+                if (m.thread != t)
+                    continue;
+                if (!LiveThreadMark(t, m.room, m.index))
+                {
+                    s_tailParamSlots.erase(s_tailParamSlots.begin() + static_cast<std::ptrdiff_t>(i));
+                    break;
+                }
+                if (slot < 32 && (m.slots & (1u << slot)) != 0)
+                {
+                    unsigned flag = (static_cast<unsigned>(script[pc + 4]) << 8) | script[pc + 5];
+                    char code[16];
+                    RoomCode(m.room, code);
+                    Log("coop: story: ParamFlagMB %u, %u in the rest of %s T%d skipped here: its FlagParamMB ran on the other PC only "
+                        "(the flags come by sync)",
+                        slot, flag, code, m.index);
+                    AdvanceOp(t);
+                    return 1;
+                }
+                break;
+            }
+        }
+        return s_origParamFlagMB(t);
     }
 
     template <size_t I>
@@ -1694,6 +1853,7 @@ namespace biorand::coop
             s += WriteMemory(slot(kSplitOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
         int pc = hookOp(0x81, 0x569C30, reinterpret_cast<void*>(&Hook_PlayerCheck), s_origPlayerCheck);
+        pc += hookOp(kOpParamFlagMB, 0x577220, reinterpret_cast<void*>(&Hook_ParamFlagMB), s_origParamFlagMB);
         int it = 0;
         for (size_t i = 0; i < kItemOpCount; i++)
         {
@@ -1721,7 +1881,7 @@ namespace biorand::coop
                 Log("coop: story: condition 18 is 0x%08X, not 0x%08X; not hooked", static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
                     static_cast<unsigned>(kCondTimerFn));
         }
-        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck %d, choice ops %d/%zu, "
+        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
             "timer condition %d",
             n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, tc);
     }
