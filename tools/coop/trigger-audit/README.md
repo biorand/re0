@@ -2,8 +2,13 @@
 
 Static audit of the room-script triggers for co-op (issue #139, M6c). It reads every
 `nativePC/event/*.bes2` of a vanilla install (read only), walks each active trigger's reachable ops
-and prints which triggers only touch the AI partner. Those get the co-op trigger class `PartnerOnly`
-(they run on neither PC while connected, because the partner is the other player).
+and sorts the triggers into co-op classes:
+
+* `PartnerOnly`: they only touch the AI partner (a character op on `0x30000`, `PlayerEventStart 0/2/6`,
+  `EventProc 33/34/35`). While connected they run on neither PC, because the partner is the other player.
+* `Local`: every PC runs its own copy. Two kinds: triggers that only touch this PC's presentation
+  (`EventProc 19` thunder, `scene_disp_on`, `EventProc 39`), and partner-zone triggers that only set
+  a room local flag, which isn't synced.
 
 ```sh
 dotnet run --project tools/coop/trigger-audit -- "<Resident Evil 0 install folder>" audit  # one line per trigger
