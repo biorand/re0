@@ -601,6 +601,13 @@ namespace
     };
     std::vector<SuppressLog> s_suppressLogs;
 
+    // A new start of a trigger in a thread slot is this PC's own run until the glue notes it as a copy
+    // (a replay notes it after the call, a tail starts without the hook). The slot keeps its record
+    // otherwise: the same trigger started again in the same slot by this PC (tr0f T1, the stairs,
+    // restarts every frame while its zone holds) still counted as the other player's replay, and its
+    // door was skipped (M15).
+    void ForgetCopy(uint32_t thread);
+
     uint32_t __fastcall Hook_TriggerStart(void* trig, void* /*edx*/, int room, int index, int type)
     {
         auto orig = reinterpret_cast<TriggerStartFn>(kTriggerStart);
@@ -608,6 +615,7 @@ namespace
         {
             uint32_t r = orig(trig, room, index, type);
             ResetOrdinal(r);
+            ForgetCopy(r);
             return r;
         }
         // Already running: the original does nothing (0x57F840), and it is no new start.
@@ -655,6 +663,7 @@ namespace
         }
         uint32_t r = orig(trig, room, index, type);
         ResetOrdinal(r);
+        ForgetCopy(r);
         if (d == story::TriggerDecision::RunAndBroadcast)
             Log("coop: story: trigger %s T%d (type %d, %s, subject 0x%X) runs here; sent to the other player", code, index, type, clsName,
                 subject);
@@ -1020,6 +1029,16 @@ namespace
                 return;
             }
         s_replayThreads.push_back({t, room, index});
+    }
+
+    void ForgetTail(uint8_t* t);
+    void ForgetCopy(uint32_t thread)
+    {
+        auto t = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(thread));
+        if (t == nullptr)
+            return;
+        std::erase_if(s_replayThreads, [t](const ReplayThread& r) { return r.thread == t; });
+        ForgetTail(t);
     }
 
     bool IsReplayThread(uint8_t* t)
