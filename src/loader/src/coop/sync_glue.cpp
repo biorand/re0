@@ -30,6 +30,7 @@
 namespace biorand::coop
 {
     void* __fastcall Hook_ItemPut(void* self, void* edx, int32_t* item, float* pos, float* rot);
+    void __fastcall Hook_TitleUpdate(uint8_t* title);
 }
 
 namespace
@@ -277,6 +278,21 @@ namespace
     bool s_followInit;
     Area s_lastArea = Area::Other;
     bool s_recordAsked;          // guest: asked the host for its save record since the last reset
+    // Guest: the host's NewGame waits for an idle title menu (the attract demo's movie must end first:
+    // starting the opening over it crashed in the movie player, 0xC443CA from 0x8AA129).
+    struct PendingFollow
+    {
+        bool active = false;
+        sync::NewGame m;
+        uint64_t sinceMs = 0, lastEscMs = 0;
+    };
+    PendingFollow s_pendingFollow;
+    // The title screen object (vtable 0xCE2A08): its update (+0x20, 0x5EBAD0) is hooked to know it.
+    // +0x27C its state: below 7 the logos and the attract demo (3, 5), 7 "Start Game", 0x20 the main
+    // menu, 0x22 the difficulty.
+    constexpr uintptr_t kTitleUpdateSlot = 0xCE2A28, kTitleUpdate = 0x5EBAD0;
+    constexpr int32_t kTitleStart = 7, kTitleMainMenu = 0x20;
+    uint8_t* s_titleObject;
 
     sync::NewGameFollow& Follow()
     {
@@ -340,6 +356,7 @@ namespace
         s_pendingRecord.clear();
         s_remoteGameOver = false;
         s_recordAsked = false;
+        s_pendingFollow.active = false;
         DropPendingSpawns();
         biorand::coop::EnemyReset(why);
     }
@@ -1468,6 +1485,12 @@ namespace biorand::coop
         for (auto site : kItemPutSites)
             m += PatchCall(site, kItemPut, reinterpret_cast<void*>(&Hook_ItemPut)) ? 1 : 0;
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
+        {
+            auto slot = reinterpret_cast<uintptr_t*>(kTitleUpdateSlot);
+            void* hook = reinterpret_cast<void*>(&Hook_TitleUpdate);
+            bool ok = *slot == kTitleUpdate && WriteMemory(slot, &hook, sizeof(hook));
+            Log("coop: sync: title screen update hooked (the new-game follow): %s", ok ? "ok" : "FAILED");
+        }
         int g = 0;
         for (auto site : kStartGameOverSites)
             g += PatchCall(site, kStartGameOver, reinterpret_cast<void*>(&Hook_StartGameOver)) ? 1 : 0;
@@ -1499,21 +1522,22 @@ namespace biorand::coop
             Area area = CurrentArea();
             bool canStart = Opt().join && area == Area::Title && (s_join == Join::Idle || s_join == Join::WaitSave) &&
                             !s_guestLoadPending && !s_slotBorrowed;
-            if (Follow().OnNewGame(m, canStart, out) && StartFollowedNewGame(m.difficulty))
+            if (canStart)
             {
-                // Everything before the host's NewGame belongs to the game before (the channel is ordered).
-                s_session.reset();
-                s_join = Join::Idle;
-                s_inbox.Clear();
-                s_pendingRecord.clear();
-                s_recordAsked = false;
-                s_openingVote.Reset(m.serial);
-                Log("coop: sync: the host started a new game (%u, difficulty %u): starting it here too, so the opening plays on both",
+                // Started from the late frame once the title shows a menu (PumpFollow).
+                s_pendingFollow.active = true;
+                s_pendingFollow.m = m;
+                s_pendingFollow.sinceMs = NowMs64();
+                s_pendingFollow.lastEscMs = 0;
+                Log("coop: sync: the host started a new game (%u, difficulty %u): starting it here too once the title shows a menu",
                     m.serial, m.difficulty);
             }
             else
+            {
+                Follow().OnNewGame(m, false, out);
                 Log("coop: sync: the host started a new game (%u), but this game can't follow it (%s): the host's save record will join it",
                     m.serial, area != Area::Title ? "not on the title screen" : "a load is running");
+            }
             break;
         }
         case sync::SyncMessage::NewGameAck:
@@ -1539,6 +1563,58 @@ namespace biorand::coop
         default: break;
         }
         Send(out);
+    }
+
+    // Guest: a NewGame that waits for the title's menu (see PendingFollow).
+    void PumpFollow(Area area)
+    {
+        if (!s_pendingFollow.active)
+            return;
+        sync::Outbox out;
+        auto& p = s_pendingFollow;
+        uint64_t now = NowMs64();
+        int32_t state = area == Area::Title && s_titleObject != nullptr ? ReadAt<int32_t>(s_titleObject, kTitleState) : -1;
+        if (area != Area::Title || now - p.sinceMs > 20000 || s_join == Join::Loading || s_join == Join::ToTitle)
+        {
+            p.active = false;
+            Follow().OnNewGame(p.m, false, out);
+            Send(out);
+            Log("coop: sync: new game %u not followed (%s, title state 0x%X): the host's save record will join it", p.m.serial,
+                area != Area::Title ? "the title screen closed" : "no menu on the title screen in 20 s", state);
+            return;
+        }
+        if (state == kTitleStart || state == kTitleMainMenu)
+        {
+            p.active = false;
+            if (!Follow().OnNewGame(p.m, true, out) || !StartFollowedNewGame(p.m.difficulty))
+            {
+                Send(out);
+                return;
+            }
+            Send(out);
+            // Everything before the host's NewGame belongs to the game before (the channel is ordered).
+            s_session.reset();
+            s_join = Join::Idle;
+            s_inbox.Clear();
+            s_pendingRecord.clear();
+            s_recordAsked = false;
+            s_openingVote.Reset(p.m.serial);
+            Log("coop: sync: new game %u started here as on the host (difficulty %u, from title state 0x%X, %llu ms): the opening plays on both",
+                p.m.serial, p.m.difficulty, state, static_cast<unsigned long long>(now - p.sinceMs));
+            return;
+        }
+        // Before "Start Game" (the logos, the attract demo: states below 7) Esc goes on to it.
+        if (state >= 0 && state < kTitleStart && now - p.lastEscMs > 800)
+        {
+            p.lastEscMs = now;
+            StoryPressEsc("the host started a new game: ending the title's attract demo");
+        }
+    }
+
+    void __fastcall Hook_TitleUpdate(uint8_t* title)
+    {
+        s_titleObject = title;
+        reinterpret_cast<TitleFn>(kTitleUpdate)(title);
     }
 
     bool SyncInOpening() { return Opt().sync && s_followInit && Follow().InOpening() && s_join != Join::Synced; }
@@ -1648,6 +1724,10 @@ namespace biorand::coop
                 }
                 s_lastArea = area;
             }
+            if (area != Area::Title)
+                s_titleObject = nullptr;
+            if (!IsHost())
+                PumpFollow(area);
             if (SyncInOpening())
             {
                 sync::Outbox out;

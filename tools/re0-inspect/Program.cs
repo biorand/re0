@@ -591,7 +591,8 @@ internal static class Program
     }
 
     // The title screen object (vtable 0xCE2A08, update +0x20 = 0x5EBAD0: a switch on its state +0x27C;
-    // the menus' cursor is +0x2A0, e.g. state 0x22 is the difficulty pick, cursor 0 Easy, 1 Normal, 2 Hard).
+    // the main menu's cursor is +0x288 (state 0x20: 0 Load Game, 1 New Game, 2 Options, 3 Extras), the
+    // difficulty pick's +0x2A0 (state 0x22: 0 Easy, 1 Normal, 2 Hard; confirmed -> state 0x2E, Game Setup).
     // Found by a heap scan, cached per process in %TEMP%.
     const uint TitleVtable = 0xCE2A08;
     static uint TitleObject(Game g)
@@ -611,7 +612,7 @@ internal static class Program
         if (name != "title") return $"title: not on the title ({name})";
         uint obj = TitleObject(g);
         if (obj == 0) return "title: no title object found";
-        return $"title state 0x{g.I32(obj + 0x27C):X} cursor {g.I32(obj + 0x2A0)} difficulty {g.I32Or(g.P(0xDCBE9C) + 0x34, -1)} mode {g.I32Or(g.P(0xDCBE9C) + 0x74, -1)} (object 0x{obj:X8})";
+        return $"title state 0x{g.I32(obj + 0x27C):X} menu {g.I32(obj + 0x288)} cursor {g.I32(obj + 0x2A0)} difficulty {g.I32Or(g.P(0xDCBE9C) + 0x34, -1)} mode {g.I32Or(g.P(0xDCBE9C) + 0x74, -1)} (object 0x{obj:X8})";
     }
 
     static IEnumerable<string> Players(Game g)
