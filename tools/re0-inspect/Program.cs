@@ -374,10 +374,11 @@ internal static class Program
                 return 0;
             }
             var cmd = new List<string>();
-            foreach (var a in rest.Append(";"))
+            // An argument with spaces is split too, so "phase ; event" in one argument is two commands.
+            foreach (var a in rest.SelectMany(a => a.Contains(' ') ? Split(a) : [a]).Append(";"))
             {
                 if (a == ";") { if (cmd.Count > 0) RunSafe(g, ex, cmd, timeout); cmd = []; }
-                else cmd.AddRange(a.Contains(' ') && cmd.Count == 0 ? Split(a) : [a]);
+                else cmd.Add(a);
             }
             return 0;
         }
