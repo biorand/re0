@@ -2,10 +2,18 @@
 // install, walks each active trigger's reachable code (branches, gosub, EventExec forks, wait_movie /
 // wait_cancel skip targets) and sorts its ops into:
 //   neutral       control flow, registers, flag/item/character reads, waits
-//   presentation  this PC's camera, fades, letterbox and sound
+//   presentation  this PC's camera, fades, letterbox, sound and scene display
 //   partner       an op that only changes the AI partner (see PartnerOp)
+//   derived       sets this PC's copy of room objects from synced story flags (EventProc 39)
+//   localflag     SetLocalFlag: the room's local flags (*0xDCBEBC + 0x58), one PC's, never synced
 //   effect        anything else (flags, items, doors, events, the controlled character, objects, ...)
-// A trigger is PartnerOnly when it has at least one partner op, no effect op (presentation is allowed).
+// A local flag that the trigger reads itself, only sets to 1, and no trigger with other code touches
+// is a once-per-room-load guard ("if !lf[n] { lf[n] = 1; ... }"); its write doesn't count.
+// Verdicts (no effect op in any of them):
+//   PartnerOnly   partner ops, and nothing else but guards / presentation: runs on neither PC
+//   Local         (a) presentation / derived ops only, or (b) a partner-subject zone trigger (types
+//                 4/5, subject 0x30000) whose only other writes are local flags: every PC runs its own
+//   partner+localflag, localflag, neutral, effect, effect+partner: keep the condition type's class
 // The op semantics are from the Jan 28 2025 re0hd.exe; see the wiki, Co-op "M6c trigger audit".
 //
 //   dotnet run --project tools/coop/trigger-audit -- <game dir> audit   one line per trigger
@@ -23,33 +31,64 @@ foreach (var path in Directory.GetFiles(Path.Combine(game, "nativePC", "event"),
 {
     var stem = Path.GetFileNameWithoutExtension(path);
     var file = new EventScriptFile(path);
+    var walks = new Dictionary<int, List<EventScriptInstruction>>();
+    for (int t = 0; t < file.Triggers.Count; t++)
+        if (!file.Triggers[t].IsDisabled)
+            walks[t] = Walk(file, (int)file.Triggers[t].CodeOffset);
     for (int t = 0; t < file.Triggers.Count; t++)
     {
         var trig = file.Triggers[t];
         if (trig.IsDisabled)
             continue;
-        var ops = Walk(file, (int)trig.CodeOffset);
+        var ops = walks[t];
         var cats = ops.Select(Categorize).ToList();
         var effects = ops.Where((_, k) => cats[k] == Cat.Effect).Select(o => o.Info.Name).Distinct().ToList();
+        // Local flags written that aren't guards. A guard: read by the trigger, only ever set to 1 by
+        // it, and touched by no trigger with other code (bt04 T11/T12 run the same code).
+        var written = ops.Where(o => o.Opcode == O.SetLocalFlag).Select(LocalFlagOf).ToHashSet();
+        var read = ops.Where(o => o.Opcode == O.GetLocalFlag).Select(LocalFlagOf).ToHashSet();
+        var cleared = ops.Where(o => o.Opcode == O.SetLocalFlag && Convert.ToInt32(o.GetOperandValue(1)) != 1).Select(LocalFlagOf).ToHashSet();
+        var others = walks.Where(kv => file.Triggers[kv.Key].CodeOffset != trig.CodeOffset).SelectMany(kv => kv.Value)
+            .Where(o => o.Opcode is O.SetLocalFlag or O.GetLocalFlag).Select(LocalFlagOf).ToHashSet();
+        var localFlags = written.Where(n => !read.Contains(n) || cleared.Contains(n) || others.Contains(n)).OrderBy(n => n).ToList();
+        bool partnerZone = trig.ConditionType is 4 or 5 && (trig.Param2 & 0xFFFF0000u) == 0x30000;
         var verdict = effects.Count > 0
             ? (cats.Contains(Cat.Partner) ? "effect+partner" : "effect")
-            : cats.Contains(Cat.Partner) ? "PartnerOnly"
-            : cats.Contains(Cat.Presentation) ? "presentation" : "neutral";
+            : cats.Contains(Cat.Partner) ? (localFlags.Count > 0 ? "partner+localflag" : "PartnerOnly")
+            : localFlags.Count > 0 ? (partnerZone ? "Local:partner-zone" : "localflag")
+            : cats.Contains(Cat.Presentation) || cats.Contains(Cat.Derived) ? "Local:presentation"
+            : "neutral";
         counts[verdict] = counts.GetValueOrDefault(verdict) + 1;
+        var lf = localFlags.Count > 0 ? $"\tlocal=[{string.Join(",", localFlags)}]" : "";
         switch (mode)
         {
         case "audit":
-            Console.WriteLine($"{verdict}\t{stem}\tT{t}\ttype={trig.ConditionType}\tp1=0x{trig.Param1:X}\tp2=0x{trig.Param2:X}\tops={ops.Count}\teffects=[{string.Join(",", effects)}]");
+            Console.WriteLine($"{verdict}\t{stem}\tT{t}\ttype={trig.ConditionType}\tp1=0x{trig.Param1:X}\tp2=0x{trig.Param2:X}\tops={ops.Count}\teffects=[{string.Join(",", effects)}]{lf}");
             break;
         case "dump":
-            Console.WriteLine($"{verdict} {stem} T{t} type={trig.ConditionType} p1=0x{trig.Param1:X} p2=0x{trig.Param2:X}");
+            Console.WriteLine($"{verdict} {stem} T{t} type={trig.ConditionType} p1=0x{trig.Param1:X} p2=0x{trig.Param2:X}{lf.Replace('\t', ' ')}");
             for (int k = 0; k < ops.Count; k++)
                 Console.WriteLine($"    {ops[k].Offset:X4} {cats[k],-12} {Fmt(ops[k])}");
             break;
         case "cpp":
-            if (verdict == "PartnerOnly" && RoomId(stem) is int room)
-                foreach (var id in new[] { room }.Concat(variants.GetValueOrDefault(room) ?? []))
-                    rows.Add($"        {{{id}, {t}, TriggerClass::PartnerOnly}}, // {stem} T{t} (type {trig.ConditionType}): {string.Join(", ", ops.Where((_, k) => cats[k] == Cat.Partner).Select(Fmt).Distinct())}");
+            if (RoomId(stem) is not int room)
+                break;
+            string? cls = null, why = null;
+            if (verdict == "PartnerOnly")
+            {
+                cls = "PartnerOnly";
+                why = string.Join(", ", ops.Where((_, k) => cats[k] == Cat.Partner).Select(Short).Distinct());
+            }
+            else if (verdict.StartsWith("Local:") && trig.ConditionType is not (18 or 35 or 36)) // those are Local already
+            {
+                cls = "Local";
+                why = verdict == "Local:partner-zone"
+                    ? $"partner in zone {trig.Param1}: SetLocalFlag {string.Join("/", localFlags)}"
+                    : string.Join(", ", ops.Where((_, k) => cats[k] is Cat.Presentation or Cat.Derived).Select(Short).Distinct());
+            }
+            if (cls != null)
+                foreach (var id in new[] { room }.Concat(variants.GetValueOrDefault(room) ?? []).Distinct())
+                    rows.Add($"        {{{id}, {t}, TriggerClass::{cls}}}, // {stem} T{t} (type {trig.ConditionType}): {why}");
             break;
         }
     }
@@ -106,9 +145,42 @@ static Cat Categorize(EventScriptInstruction i)
     case O.ChunkCheck: case O.DeathCheck: case O.SetDeltaTimer: case O.CheckDeltaTimer: case O.EventProcWait:
         return Cat.Neutral;
     case O.EventProc:
-        // 0x56ACE0 -> 0x583260: jump table 0x5834D8 by id. Only ids read here are neutral:
-        // 37 = 0x57E860, r0 = 1.0 if the partner (0x96CD30) plays motion 0x70 (0x50E0A0), else 0.
-        return i.GetUInt16(0) == 37 ? Cat.Neutral : Cat.Effect;
+        // 0x56ACE0 -> 0x583260: jump table 0x5834D8 by id (wiki Co-op "EventProc handlers").
+        switch (i.GetUInt16(0))
+        {
+        case 37:
+            // 0x57E860: r0 = 1.0 if the partner (0x96CD30) plays motion 0x70 (0x50E0A0), else 0.
+            return Cat.Neutral;
+        case 19:
+            // 0x585640: once per period of the script manager's timer (+0x2C): SE 0xA2B and 0xA08,
+            // and 0x50CA20 on the controlled unit, a short blinking effect (thunder and lightning).
+            return Cat.Presentation;
+        case 33:
+        case 34:
+        case 35:
+            // 0x582310 / 0x583F90 / 0x582870: if the partner was left in room 65 (sh1d) / 10 (tr0a) /
+            // 164 (pl17) with flags (0xB9 set, 0xB2 clear / 0x6F / 0x11D or 0x11E) and doesn't play
+            // motion 0x73 / 0x71 / 0x78: swapPlayer(0), PlayerEventStart 4 / 1 / 8 (cPlayerThink: that
+            // motion, think state 15), swapPlayer(0): poses the partner. 34 also sets tr0a's objects
+            // 0x28/0x29 to the end of motion 2. In co-op zap=0 blocks swapPlayer(0) at their call
+            // sites, so they would pose this PC's own player.
+            return Cat.Partner;
+        case 39:
+            // 0x57EDA0: rotates the current room's objects 0x92 / 0x93 (type 0x70) by the 4-bit story
+            // flags 0x1A8 / 0x1AC (0x57EC70). Absolute, from synced flags.
+            return Cat.Derived;
+        default:
+            return Cat.Effect;
+        }
+    case O.scene_disp_on:
+    case O.scene_disp_off:
+        // 0x56FC90 / 0x56FBD0: clear / set game-state bit 0x40 (sGameState+0x50, this PC's). Read by
+        // the scene render (0x63B620), a drawn object (0x654D70), BGM (0x646E30), the menu key
+        // (0x5BF1D0), cRoomPhaseMain vtable+8 (0x608A70) and the type-37 tick countdown (0x566F70).
+        return Cat.Presentation;
+    case O.SetLocalFlag:
+        // 0x577F50: bit n of *0xDCBEBC + 0x58 (cleared on room unload; not in sFlag, not synced).
+        return Cat.LocalFlag;
     case O.CamChange: case O.CamChange2: case O.CamChangeNS: case O.CamChangeArea: case O.CamChkTypeReset:
     case O.cinein: case O.cinein2: case O.cineout: case O.cineout2: case O.cineinW: case O.cineoutW:
     case O.FadeIn: case O.FadeIn_Wait: case O.FadeOut: case O.FadeOut_Wait: case O.FadeColor:
@@ -131,6 +203,15 @@ static Cat Categorize(EventScriptInstruction i)
     default:
         return Cat.Effect;
     }
+}
+
+// The op and its first operand (the subject of a character op, the id of EventProc).
+static string Short(EventScriptInstruction i)
+{
+    if (i.OperandCount == 0)
+        return i.Info.Name;
+    var v = i.GetOperandValue(0);
+    return $"{i.Info.Name} {(v is uint u ? $"0x{u:X}" : v)}";
 }
 
 static string Fmt(EventScriptInstruction i)
@@ -165,4 +246,6 @@ static List<EventScriptInstruction> Walk(EventScriptFile file, int start)
     return seen.Values.ToList();
 }
 
-enum Cat { Neutral, Presentation, Partner, Effect }
+static int LocalFlagOf(EventScriptInstruction i) => Convert.ToInt32(i.GetOperandValue(0));
+
+enum Cat { Neutral, Presentation, Partner, Derived, LocalFlag, Effect }

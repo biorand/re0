@@ -76,15 +76,18 @@ namespace biorand::coop::story
     // How a trigger is shared (TriggerAuthority, story_sync.h).
     enum class TriggerClass : uint8_t
     {
-        Local = 0,      // room setup / camera (types 18, 35, 36): every PC runs its own, never sent
+        Local = 0,      // room setup / camera (types 18, 35, 36), and the built-in rows for this PC's
+                        // display, sound and room local flags (story_sync.h): every PC runs its own,
+                        // never sent
         Action = 1,     // button / item / door (types 1, 2, 8, 30, 31): runs on the presser's PC
         PlayerAuto = 2, // automatic, about "the controlled character" (types 4/5 with 0x20000, 6):
                         // runs on the PC of the player it is about
         RoomAuto = 3,   // every other automatic trigger (flags, timers, enemies, objects, partner,
                         // either character): runs on the room owner's PC
         PartnerOnly = 4, // its effects are only on the AI partner (placement, pose, weapon: tr00 T4
-                         // keeps the partner at the brake panel): with a network partner (the other
-                         // player) it runs on neither PC; never sent
+                         // keeps the partner at the brake panel; EventProc 33/34/35 pose a partner
+                         // left behind): with a network partner (the other player) it runs on
+                         // neither PC; never sent
     };
 
     // A trigger started on the sender's PC (0x57F800 went ahead). The receiver replays it with

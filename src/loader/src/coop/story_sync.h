@@ -123,23 +123,158 @@ namespace biorand::coop::story
     };
 
     // Built-in per-trigger classes (after TriggerConfig::overrides). GENERATED from the vanilla room
-    // scripts by tools/coop/trigger-audit (`-- <game dir> cpp`); regenerate, don't edit by hand.
-    // PartnerOnly: every op reachable from the trigger is control flow, a read, this PC's camera or
-    // sound, or an op that only changes the AI partner, which in co-op is the other player:
+    // scripts by tools/coop/trigger-audit (`-- <game dir> cpp`); regenerate, don't edit by hand. Of
+    // the 1483 active triggers (152 scripts), 12 are PartnerOnly and 109 Local (main game: 12 and 66;
+    // the Leech Hunter scripts aren't loaded by the main game). A trigger in a room with bgchange
+    // variants gets one row per room id. Handler addresses: wiki Co-op "M6c trigger audit".
+    // PartnerOnly: every op reachable from the trigger is control flow, a read, this PC's camera,
+    // sound or display, a once-per-room-load local-flag guard, or an op that only changes the AI
+    // partner, which in co-op is the other player:
     //   - a character op (ChPosSet, CharAddY, CorrectPos/2, Disp/HideWeapon, PlayerEquip,
     //     ResetAccessary, Player_AnimSet/2, Player_Anim_SetSpeed, Player_Reset/2, NeckRotation,
     //     PlayerDisp, PlayerAnimPause, anim_WaitType) whose subject is 0x30000 (the partner);
     //   - PlayerEventStart n with n = 0, 2 or 6: 0x56B990 calls think vtable +0x48 (unit, n) on both
     //     sPlayer units, and only cPlayerSubThink (0x4F4550, the partner AI) acts on 0, 2, 6
-    //     (cPlayerThink 0x4F9A20 only on 1, 4, 8).
-    // EventProc is a native call (jump table 0x5834D8); only id 37 (0x57E860: r0 = the partner plays
-    // motion 0x70) is known to be a read, so any other id counts as an effect. Of the 1483 active
-    // triggers (152 scripts), 1 qualifies. tr00 has no bgchange variant; a qualifying trigger in a
-    // room with variants gets one row per variant room id.
-    //   tr00 T4 (type 11, while flag 121 is set and 113 clear: the brake timer) restarts every second
-    //   and moved the other player (the runner) back to the brake panel.
+    //     (cPlayerThink 0x4F9A20 only on 1, 4, 8);
+    //   - EventProc 33 / 34 / 35 (0x582310 / 0x583F90 / 0x582870): if the partner was left in sh1d /
+    //     tr0a / pl17 with the puzzle's flags, swapPlayer(0), PlayerEventStart 4 / 1 / 8, swapPlayer(0)
+    //     poses it (motion 0x73 / 0x71 / 0x78, think state 15; 34 also poses tr0a's objects 0x28/0x29
+    //     with it). zap=0 blocks those swapPlayer(0) calls, so in co-op they would pose this PC's own
+    //     player. tr00 T4 restarted every second and moved the other player back to the brake panel.
+    // Local (every PC runs its own, never sent):
+    //   - partner-subject zone triggers (types 4/5, 0x30000) that only set a room local flag
+    //     (*0xDCBEBC + 0x58, not synced): "the other player stands on the lift / at the spot", read by
+    //     the presser's Action trigger, so each PC needs its own copy;
+    //   - presentation only: EventProc 19 (0x585640, the sh/dm T3 thunder: two SEs and a blink on the
+    //     controlled unit), scene_disp_on (0x56FC90: clears this PC's game-state bit 0x40; type 41 is
+    //     "this PC's scene changed", so the PC that came through the door must run it);
+    //   - EventProc 39 (0x57EDA0, sh0e T28): sets the room's objects 0x92/0x93 from synced flags.
+    // EventProc 37 (0x57E860) is a read; any other EventProc id counts as an effect.
     inline constexpr TriggerOverride kBuiltInTriggerClasses[] = {
-        {0, 4, TriggerClass::PartnerOnly}, // tr00 T4 (type 11): PlayerEventStart 2, ChPosSet 0x30000 (2 places), HideWeapon 0x30000
+        {134, 16, TriggerClass::Local}, // bt02 T16 (type 4): partner in zone 5: SetLocalFlag 0
+        {140, 16, TriggerClass::Local}, // bt02 T16 (type 4): partner in zone 5: SetLocalFlag 0
+        {139, 16, TriggerClass::Local}, // bt02 T16 (type 4): partner in zone 5: SetLocalFlag 0
+        {138, 16, TriggerClass::Local}, // bt02 T16 (type 4): partner in zone 5: SetLocalFlag 0
+        {134, 17, TriggerClass::Local}, // bt02 T17 (type 5): partner in zone 5: SetLocalFlag 0
+        {140, 17, TriggerClass::Local}, // bt02 T17 (type 5): partner in zone 5: SetLocalFlag 0
+        {139, 17, TriggerClass::Local}, // bt02 T17 (type 5): partner in zone 5: SetLocalFlag 0
+        {138, 17, TriggerClass::Local}, // bt02 T17 (type 5): partner in zone 5: SetLocalFlag 0
+        {134, 18, TriggerClass::Local}, // bt02 T18 (type 4): partner in zone 6: SetLocalFlag 1
+        {140, 18, TriggerClass::Local}, // bt02 T18 (type 4): partner in zone 6: SetLocalFlag 1
+        {139, 18, TriggerClass::Local}, // bt02 T18 (type 4): partner in zone 6: SetLocalFlag 1
+        {138, 18, TriggerClass::Local}, // bt02 T18 (type 4): partner in zone 6: SetLocalFlag 1
+        {134, 19, TriggerClass::Local}, // bt02 T19 (type 5): partner in zone 6: SetLocalFlag 1
+        {140, 19, TriggerClass::Local}, // bt02 T19 (type 5): partner in zone 6: SetLocalFlag 1
+        {139, 19, TriggerClass::Local}, // bt02 T19 (type 5): partner in zone 6: SetLocalFlag 1
+        {138, 19, TriggerClass::Local}, // bt02 T19 (type 5): partner in zone 6: SetLocalFlag 1
+        {136, 11, TriggerClass::PartnerOnly}, // bt04 T11 (type 6): EventProc 35
+        {136, 12, TriggerClass::PartnerOnly}, // bt04 T12 (type 6): EventProc 35
+        {101, 3, TriggerClass::Local}, // ch02 T3 (type 41): scene_disp_on
+        {104, 19, TriggerClass::PartnerOnly}, // ch05 T19 (type 6): EventProc 35
+        {124, 19, TriggerClass::PartnerOnly}, // ch05 T19 (type 6): EventProc 35
+        {123, 19, TriggerClass::PartnerOnly}, // ch05 T19 (type 6): EventProc 35
+        {122, 19, TriggerClass::PartnerOnly}, // ch05 T19 (type 6): EventProc 35
+        {110, 12, TriggerClass::Local}, // ch0b T12 (type 41): scene_disp_on
+        {126, 12, TriggerClass::Local}, // ch0b T12 (type 41): scene_disp_on
+        {112, 10, TriggerClass::PartnerOnly}, // ch0d T10 (type 6): EventProc 35
+        {114, 4, TriggerClass::PartnerOnly}, // ch0f T4 (type 6): EventProc 35
+        {86, 3, TriggerClass::Local}, // dm00 T3 (type 11): EventProc 19
+        {87, 3, TriggerClass::Local}, // dm01 T3 (type 11): EventProc 19
+        {88, 3, TriggerClass::Local}, // dm02 T3 (type 11): EventProc 19
+        {98, 3, TriggerClass::Local}, // dm02 T3 (type 11): EventProc 19
+        {89, 3, TriggerClass::Local}, // dm03 T3 (type 11): EventProc 19
+        {89, 7, TriggerClass::PartnerOnly}, // dm03 T7 (type 6): EventProc 33, EventProc 35
+        {90, 3, TriggerClass::Local}, // dm04 T3 (type 11): EventProc 19
+        {91, 3, TriggerClass::Local}, // dm05 T3 (type 11): EventProc 19
+        {92, 3, TriggerClass::Local}, // dm06 T3 (type 11): EventProc 19
+        {93, 3, TriggerClass::Local}, // dm07 T3 (type 11): EventProc 19
+        {94, 3, TriggerClass::Local}, // dm08 T3 (type 11): EventProc 19
+        {95, 3, TriggerClass::Local}, // dm09 T3 (type 11): EventProc 19
+        {96, 3, TriggerClass::Local}, // dm0a T3 (type 11): EventProc 19
+        {97, 3, TriggerClass::Local}, // dm0b T3 (type 11): EventProc 19
+        {142, 8, TriggerClass::Local}, // pl01 T8 (type 4): partner in zone 5: SetLocalFlag 0
+        {167, 8, TriggerClass::Local}, // pl01 T8 (type 4): partner in zone 5: SetLocalFlag 0
+        {142, 9, TriggerClass::Local}, // pl01 T9 (type 5): partner in zone 5: SetLocalFlag 0
+        {167, 9, TriggerClass::Local}, // pl01 T9 (type 5): partner in zone 5: SetLocalFlag 0
+        {142, 10, TriggerClass::Local}, // pl01 T10 (type 4): partner in zone 6: SetLocalFlag 1
+        {167, 10, TriggerClass::Local}, // pl01 T10 (type 4): partner in zone 6: SetLocalFlag 1
+        {142, 11, TriggerClass::Local}, // pl01 T11 (type 5): partner in zone 6: SetLocalFlag 1
+        {167, 11, TriggerClass::Local}, // pl01 T11 (type 5): partner in zone 6: SetLocalFlag 1
+        {142, 17, TriggerClass::PartnerOnly}, // pl01 T17 (type 35): EventProc 35
+        {167, 17, TriggerClass::PartnerOnly}, // pl01 T17 (type 35): EventProc 35
+        {148, 10, TriggerClass::PartnerOnly}, // pl07 T10 (type 6): EventProc 35
+        {152, 9, TriggerClass::Local}, // pl0b T9 (type 4): partner in zone 1: SetLocalFlag 0
+        {152, 10, TriggerClass::Local}, // pl0b T10 (type 5): partner in zone 1: SetLocalFlag 0
+        {152, 11, TriggerClass::Local}, // pl0b T11 (type 4): partner in zone 4: SetLocalFlag 1
+        {152, 12, TriggerClass::Local}, // pl0b T12 (type 5): partner in zone 4: SetLocalFlag 1
+        {153, 6, TriggerClass::Local}, // pl0c T6 (type 4): partner in zone 4: SetLocalFlag 0
+        {153, 7, TriggerClass::Local}, // pl0c T7 (type 5): partner in zone 4: SetLocalFlag 0
+        {153, 10, TriggerClass::Local}, // pl0c T10 (type 41): scene_disp_on
+        {155, 4, TriggerClass::Local}, // pl0e T4 (type 41): scene_disp_on
+        {160, 12, TriggerClass::Local}, // pl13 T12 (type 4): partner in zone 3: SetLocalFlag 0
+        {160, 13, TriggerClass::Local}, // pl13 T13 (type 5): partner in zone 3: SetLocalFlag 0
+        {160, 14, TriggerClass::Local}, // pl13 T14 (type 4): partner in zone 6: SetLocalFlag 1
+        {160, 15, TriggerClass::Local}, // pl13 T15 (type 5): partner in zone 6: SetLocalFlag 1
+        {36, 3, TriggerClass::Local}, // sh00 T3 (type 11): EventProc 19
+        {77, 3, TriggerClass::Local}, // sh00 T3 (type 11): EventProc 19
+        {46, 3, TriggerClass::Local}, // sh00 T3 (type 11): EventProc 19
+        {36, 28, TriggerClass::PartnerOnly}, // sh00 T28 (type 6): EventProc 33, EventProc 35
+        {77, 28, TriggerClass::PartnerOnly}, // sh00 T28 (type 6): EventProc 33, EventProc 35
+        {46, 28, TriggerClass::PartnerOnly}, // sh00 T28 (type 6): EventProc 33, EventProc 35
+        {37, 3, TriggerClass::Local}, // sh01 T3 (type 11): EventProc 19
+        {38, 3, TriggerClass::Local}, // sh02 T3 (type 11): EventProc 19
+        {39, 3, TriggerClass::Local}, // sh03 T3 (type 11): EventProc 19
+        {40, 3, TriggerClass::Local}, // sh04 T3 (type 11): EventProc 19
+        {41, 3, TriggerClass::Local}, // sh05 T3 (type 11): EventProc 19
+        {42, 3, TriggerClass::Local}, // sh06 T3 (type 11): EventProc 19
+        {43, 3, TriggerClass::Local}, // sh07 T3 (type 11): EventProc 19
+        {68, 3, TriggerClass::Local}, // sh07 T3 (type 11): EventProc 19
+        {44, 3, TriggerClass::Local}, // sh08 T3 (type 11): EventProc 19
+        {45, 3, TriggerClass::Local}, // sh09 T3 (type 11): EventProc 19
+        {47, 3, TriggerClass::Local}, // sh0b T3 (type 11): EventProc 19
+        {72, 3, TriggerClass::Local}, // sh0b T3 (type 11): EventProc 19
+        {71, 3, TriggerClass::Local}, // sh0b T3 (type 11): EventProc 19
+        {70, 3, TriggerClass::Local}, // sh0b T3 (type 11): EventProc 19
+        {47, 26, TriggerClass::PartnerOnly}, // sh0b T26 (type 6): EventProc 33, EventProc 35
+        {72, 26, TriggerClass::PartnerOnly}, // sh0b T26 (type 6): EventProc 33, EventProc 35
+        {71, 26, TriggerClass::PartnerOnly}, // sh0b T26 (type 6): EventProc 33, EventProc 35
+        {70, 26, TriggerClass::PartnerOnly}, // sh0b T26 (type 6): EventProc 33, EventProc 35
+        {48, 3, TriggerClass::Local}, // sh0c T3 (type 11): EventProc 19
+        {49, 3, TriggerClass::Local}, // sh0d T3 (type 11): EventProc 19
+        {50, 3, TriggerClass::Local}, // sh0e T3 (type 11): EventProc 19
+        {85, 3, TriggerClass::Local}, // sh0e T3 (type 11): EventProc 19
+        {84, 3, TriggerClass::Local}, // sh0e T3 (type 11): EventProc 19
+        {82, 3, TriggerClass::Local}, // sh0e T3 (type 11): EventProc 19
+        {50, 28, TriggerClass::Local}, // sh0e T28 (type 11): EventProc 39
+        {85, 28, TriggerClass::Local}, // sh0e T28 (type 11): EventProc 39
+        {84, 28, TriggerClass::Local}, // sh0e T28 (type 11): EventProc 39
+        {82, 28, TriggerClass::Local}, // sh0e T28 (type 11): EventProc 39
+        {51, 3, TriggerClass::Local}, // sh0f T3 (type 11): EventProc 19
+        {73, 3, TriggerClass::Local}, // sh0f T3 (type 11): EventProc 19
+        {52, 3, TriggerClass::Local}, // sh10 T3 (type 11): EventProc 19
+        {53, 3, TriggerClass::Local}, // sh11 T3 (type 11): EventProc 19
+        {54, 3, TriggerClass::Local}, // sh12 T3 (type 11): EventProc 19
+        {55, 3, TriggerClass::Local}, // sh13 T3 (type 11): EventProc 19
+        {74, 3, TriggerClass::Local}, // sh13 T3 (type 11): EventProc 19
+        {56, 3, TriggerClass::Local}, // sh14 T3 (type 11): EventProc 19
+        {57, 3, TriggerClass::Local}, // sh15 T3 (type 11): EventProc 19
+        {58, 3, TriggerClass::Local}, // sh16 T3 (type 11): EventProc 19
+        {59, 3, TriggerClass::Local}, // sh17 T3 (type 11): EventProc 19
+        {60, 3, TriggerClass::Local}, // sh18 T3 (type 11): EventProc 19
+        {61, 3, TriggerClass::Local}, // sh19 T3 (type 11): EventProc 19
+        {62, 3, TriggerClass::Local}, // sh1a T3 (type 11): EventProc 19
+        {63, 3, TriggerClass::Local}, // sh1b T3 (type 11): EventProc 19
+        {64, 3, TriggerClass::Local}, // sh1c T3 (type 11): EventProc 19
+        {75, 3, TriggerClass::Local}, // sh1c T3 (type 11): EventProc 19
+        {65, 3, TriggerClass::Local}, // sh1d T3 (type 11): EventProc 19
+        {83, 3, TriggerClass::Local}, // sh1d T3 (type 11): EventProc 19
+        {78, 3, TriggerClass::Local}, // sh1d T3 (type 11): EventProc 19
+        {66, 3, TriggerClass::Local}, // sh1e T3 (type 11): EventProc 19
+        {76, 3, TriggerClass::Local}, // sh1e T3 (type 11): EventProc 19
+        {67, 3, TriggerClass::Local}, // sh1f T3 (type 11): EventProc 19
+        {0, 4, TriggerClass::PartnerOnly}, // tr00 T4 (type 11): PlayerEventStart 2, ChPosSet 0x30000, HideWeapon 0x30000
+        {4, 4, TriggerClass::PartnerOnly}, // tr04 T4 (type 6): EventProc 34
+        {28, 4, TriggerClass::PartnerOnly}, // tr04 T4 (type 6): EventProc 34
     };
 
     struct TriggerConfig
