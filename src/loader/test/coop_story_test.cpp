@@ -1320,16 +1320,26 @@ namespace
         CHECK(!Decode(Encode(badAnswer), d));
 
         ChoiceAuthority host(Player::Host), guest(Player::Guest);
-        CHECK(host.Decides() && guest.Decides()); // not connected: each PC decides
+        CHECK(host.Decides(true) && guest.Decides(true)); // not connected: each PC decides
         host.SetConnected(true);
         guest.SetConnected(true);
-        CHECK(host.Decides() && !guest.Decides());
+        // The PC that ran the trigger decides; a replay waits (either role).
+        CHECK(host.Decides(false) && guest.Decides(false));
+        CHECK(!host.Decides(true) && !guest.Decides(true));
         Outbox out;
         host.OnLocalAnswer(0, 3, 2, out);
         CHECK(out.size() == 1 && out[0].type == static_cast<uint16_t>(StoryMessage::ChoiceResult));
-        guest.OnLocalAnswer(0, 3, 1, out); // the guest never sends
-        CHECK(out.size() == 1);
         int32_t a = -1;
+        {
+            // The guest's own run is answered on the guest and sent; the host's replay takes it.
+            Outbox gout;
+            guest.OnLocalAnswer(7, 1, 1, gout);
+            CHECK(gout.size() == 1);
+            ChoiceResult gd;
+            CHECK(Decode(gout[0].payload, gd));
+            host.OnRemote(gd, 50);
+            CHECK(host.TakeAnswer(7, 1, 60, a) && a == 1);
+        }
         CHECK(!guest.TakeAnswer(0, 3, 100, a));
         CHECK(Decode(out[0].payload, d));
         guest.OnRemote(d, 100);
@@ -1347,11 +1357,19 @@ namespace
         for (int i = 0; i < 40; i++)
             guest.OnRemote(ChoiceResult{0, 3, 1}, 2000);
         CHECK(guest.Pending() == ChoiceAuthority::kMaxAnswers);
-        // The host ignores answers; a disconnect drops them.
-        host.OnRemote(ChoiceResult{0, 3, 1}, 2000);
-        CHECK(host.Pending() == 0);
+        // A new start of the trigger on the other PC drops its older answers (a run this PC never replayed).
+        guest.OnRemoteTrigger(0, 3);
+        CHECK(guest.Pending() == 0);
+        guest.OnRemote(ChoiceResult{0, 3, 1}, 2000);
+        guest.OnRemote(ChoiceResult{0, 4, 1}, 2000);
+        guest.OnRemoteTrigger(0, 3);
+        CHECK(guest.Pending() == 1 && guest.TakeAnswer(0, 4, 2001, a));
+        // A disconnect drops answers; disconnected, answers aren't stored.
+        guest.OnRemote(ChoiceResult{0, 3, 1}, 2000);
         guest.SetConnected(false);
-        CHECK(guest.Pending() == 0 && guest.Decides());
+        CHECK(guest.Pending() == 0 && guest.Decides(true));
+        guest.OnRemote(ChoiceResult{0, 3, 1}, 2000);
+        CHECK(guest.Pending() == 0);
 
         // Through StorySync.
         StoryConfig hc, gc;
@@ -1368,6 +1386,18 @@ namespace
         CHECK(o3.size() == 1);
         gs.OnMessage(o3[0].type, o3[0].payload.data(), o3[0].payload.size(), 50, o2, apply);
         CHECK(gs.Choices().TakeAnswer(10, 4, 60, a) && a == 2);
+        // A stale answer, then the host starts the trigger again: the stale one is dropped.
+        gs.OnMessage(o3[0].type, o3[0].payload.data(), o3[0].payload.size(), 70, o2, apply);
+        CHECK(gs.Choices().Pending() == 1);
+        TriggerFired tf{};
+        tf.seq = 1;
+        tf.room = 10;
+        tf.index = 4;
+        tf.type = 0;
+        tf.cls = TriggerClass::RoomAuto;
+        auto tb = Encode(tf);
+        gs.OnMessage(static_cast<uint16_t>(StoryMessage::TriggerFired), tb.data(), tb.size(), 80, o2, apply);
+        CHECK(gs.Choices().Pending() == 0);
     }
 }
 

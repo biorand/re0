@@ -566,6 +566,13 @@ namespace
             {
                 if (s_endHolds[i].thread != t)
                     continue;
+                if (s_endHolds[i].opPc != ReadAt<int32_t>(t, kThreadPc))
+                {
+                    // Left by a thread that died held (game over, room change); its slot runs another script now.
+                    s_endHolds.erase(s_endHolds.begin() + static_cast<std::ptrdiff_t>(i));
+                    i--;
+                    continue;
+                }
                 if (Active() && s_story->Barrier().Stage() == story::BarrierStage::WaitEnd)
                     return 0;
                 WriteAt<int32_t>(t, kThreadPc, s_endHolds[i].nextPc);
@@ -1105,17 +1112,19 @@ namespace
         char code[16];
         RoomCode(room, code);
         bool waitedOut = s_choiceWaitThread == t && NowMs() - s_choiceWaitSinceMs > kChoiceWaitMaxMs;
-        if (choices.Decides() || waitedOut || ReadAt<int32_t>(t, kThreadStep) != 0)
+        bool replay = IsReplayThread(t);
+        if (choices.Decides(replay) || waitedOut || ReadAt<int32_t>(t, kThreadStep) != 0)
         {
             if (waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
-                Log("coop: story: choice in %s T%d: no answer from the host after %u s; this player answers", code, trig, kChoiceWaitMaxMs / 1000);
+                Log("coop: story: choice in %s T%d: no answer from the other player after %u s; this player answers", code, trig,
+                    kChoiceWaitMaxMs / 1000);
             int r = orig(t);
             if (r == 1)
             {
                 s_choiceWaitThread = nullptr;
                 s_choiceWaiting = false;
                 int32_t answer = static_cast<int32_t>(ReadAt<float>(t, kThreadResult));
-                if (choices.Connected() && choices.Decides())
+                if (choices.Connected() && !replay)
                 {
                     choices.OnLocalAnswer(room, trig, answer, s_out);
                     Flush();
@@ -1129,7 +1138,7 @@ namespace
         {
             WriteAt<float>(t, kThreadResult, static_cast<float>(answer));
             AdvanceOp(t);
-            Log("coop: story: %s choice in %s T%d: the host answered %d (waited %u ms)", kChoiceOps[i].name, code, trig, answer,
+            Log("coop: story: %s choice in %s T%d: the other player answered %d (waited %u ms)", kChoiceOps[i].name, code, trig, answer,
                 s_choiceWaitThread == t ? NowMs() - s_choiceWaitSinceMs : 0u);
             s_choiceWaitThread = nullptr;
             s_choiceWaiting = false;
@@ -1139,7 +1148,7 @@ namespace
         {
             s_choiceWaitThread = t;
             s_choiceWaitSinceMs = NowMs();
-            Log("coop: story: %s choice in %s T%d: waiting for the host's answer", kChoiceOps[i].name, code, trig);
+            Log("coop: story: %s choice in %s T%d: waiting for the other player's answer", kChoiceOps[i].name, code, trig);
         }
         s_choiceWaiting = true;
         return 0;
@@ -1182,6 +1191,10 @@ namespace
         s_story->SetConnected(false, out, apply);
         s_story.reset();
         s_eventThread = nullptr;
+        s_endHolds.clear();
+        s_pendingReplays.clear();
+        s_choiceWaitThread = nullptr;
+        s_choiceWaiting = false;
         SetPause(false);
         Log("coop: story: off (%s)", why);
     }
@@ -1414,7 +1427,7 @@ namespace
             break;
         }
         if (s_choiceWaiting)
-            std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sthe host chooses", s_status[0] ? ", " : "");
+            std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sthe other player chooses", s_status[0] ? ", " : "");
         s_choiceWaiting = false;
     }
 }
