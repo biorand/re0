@@ -86,7 +86,7 @@ namespace biorand::coop
         bool sharedDeath = false;               // shared_death=0: one player's death doesn't end the other's game
         bool enemies = false;                   // enemies=0: each PC runs its own enemies (no M5 enemy sync)
         bool story = false;                     // story=0: no story sync (triggers, cutscene barrier, splits, spectating)
-        bool leechSync = false;                 // leech_sync=1: LeechPieces (0x1CC) and body motion banks for the leech-form Marcus (M6e, not visible yet)
+        bool leechSync = false;                 // leech_sync=0: no LeechPieces (0x1CC) for the leech-form Marcus (M6e, M7)
     };
 
     struct CoopConfig
@@ -259,6 +259,7 @@ namespace biorand::coop
             g.sharedDeath = true;
             g.enemies = true;
             g.story = true;
+            g.leechSync = true;
         }
         auto flag = [](const std::string& v) { return !(v == "0" || v == "off" || v == "false" || v == "no"); };
         auto number = [&](const std::string& key, const std::string& v, int def, int lo, int hi) {

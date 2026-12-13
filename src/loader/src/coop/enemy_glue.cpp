@@ -50,7 +50,6 @@ namespace
     constexpr size_t kUnitMeshBits = 0x110;          // u32[2]
     constexpr size_t kUnitMotion0 = 0x4A4, kUnitFrame0 = 0x4EC, kUnitLast0 = 0x4F4;
     constexpr size_t kUnitMotion1 = 0x5E4, kUnitFrame1 = 0x62C;
-    constexpr size_t kUnitMotionBank = 0xEF4;        // rMotionList*[16]
     constexpr size_t kUnitArrangeSlot = 0xFF0, kUnitScene = 0xFF4;
     constexpr size_t kUnitSpeed = 0x1004;
     constexpr size_t kUnitLife = 0x1030;
@@ -73,6 +72,21 @@ namespace
     constexpr size_t kMarcusPieceState = 0x6F90;     // u32[18]
     constexpr size_t kMarcusPieceFlags = 0x6AB8;     // u32[18]
     constexpr size_t kMarcusPieceMatrix = 0x6B10;    // float[4][4] x 18
+    // Its children: the body, piece 0, pieces 1..17 (stride 0x10) and one 0x41 leech.
+    constexpr size_t kMarcusPiece0 = 0x728C, kMarcusPieces = 0x729C, kMarcusLeech = 0x73AC;
+    constexpr int kMarcusBodyType = 0x44, kMarcusPieceType = 0x45, kMarcusLeechType = 0x41;
+    // A chara's model and motion banks come from its chara resource: sGameChara::create (0x51FA40)
+    // binds it through 0x51F570, which calls unit vtable +0xB0 (0x5291A0) with the resource. That
+    // takes the resource's model (+0x630) and motion lists only once they are loaded (+0x50 bit 0),
+    // and nothing binds them again later. The resources are in sGameChara: a map (+0x5C0, key
+    // (type, id) -> resource at node +0x18) and the dependency vector (+0x5C8..+0x5CC) that holds
+    // Marcus's children (0x41/0x44/0x45 are dependencies of the 0x43 resource).
+    constexpr size_t kUnitModel = 0xF0;              // rModel*
+    constexpr size_t kUnitResourceId = 0xFE8;        // the id passed to sGameChara::create (0x529110)
+    constexpr size_t kGameCharaResMap = 0x5C0, kGameCharaResDeps = 0x5C8;
+    constexpr size_t kResourceId = 0x1AE0, kResourceModel = 0x630, kResourceLoaded = 0x50;
+    constexpr size_t kVtResourceType = 0x18;         // __thiscall(res) -> chara type
+    constexpr size_t kVtApplyResource = 0xB0;        // __thiscall(unit, res): model (vtable +0x54) and motion banks
     constexpr size_t kZombieVariant = 0x6AB0, kZombieTarget = 0x6B80;
     constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900)
     constexpr size_t kSceneRoom = 0x0C;
@@ -83,7 +97,6 @@ namespace
     // Functions.
     constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float), ret 4
     constexpr uintptr_t kSetMotion0 = 0x521AC0;      // __thiscall(unit, packed, flag, float interp, float start), ret 0x10
-    constexpr uintptr_t kSetMotionBank = 0x73EED0;   // __thiscall(unit, rMotionList*, bank), ret 8: releases the old, takes a reference
     constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, interp, start), ret 0x14
     constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
     constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
@@ -127,7 +140,8 @@ namespace
     using SetMotionLayerFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t packed, uint32_t flags, float interp,
                                                float start);
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
-    using SetMotionBankFn = void(__thiscall*)(void* unit, void* motionList, uint32_t bank);
+    using ResourceTypeFn = int(__thiscall*)(void* res);
+    using ApplyResourceFn = void(__thiscall*)(void* unit, void* res);
     using SetActionFn = void(__thiscall*)(void* unit, uint32_t routine, uint32_t sub, uint32_t step, uint32_t arg);
     using EnemyDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, void* info);
     using PlayerDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index,
@@ -231,6 +245,83 @@ namespace
         }
     }
 
+    // The loaded chara resource of (type, id), as 0x51F570 finds it: the map entry's, else the
+    // dependency whose type and id match. Null while it isn't there or its model isn't loaded.
+    void* FindCharaResource(int type, uint32_t id)
+    {
+        auto gc = Global<uint8_t>(kGameChara);
+        if (gc == nullptr)
+            return nullptr;
+        void* res = nullptr;
+        auto head = ReadAt<const uint8_t*>(gc, kGameCharaResMap);
+        auto node = head != nullptr ? ReadAt<const uint8_t*>(head, 4) : nullptr; // the root
+        for (int depth = 0; node != nullptr && node != head && node[0xD] == 0 && depth < 64; depth++)
+        {
+            int32_t k0 = ReadAt<int32_t>(node, 0x10);
+            uint32_t k1 = ReadAt<uint32_t>(node, 0x14);
+            if (k0 == type && k1 == id)
+            {
+                res = ReadAt<void*>(node, 0x18);
+                break;
+            }
+            bool less = k0 < type || (k0 == type && k1 < id);
+            node = ReadAt<const uint8_t*>(node, less ? 8 : 0);
+        }
+        if (res == nullptr)
+        {
+            auto it = ReadAt<void* const*>(gc, kGameCharaResDeps);
+            auto end = ReadAt<void* const*>(gc, kGameCharaResDeps + 4);
+            for (size_t n = 0; it != nullptr && it != end && n < 256; ++it, n++)
+            {
+                void* r = *it;
+                if (r == nullptr || ReadAt<uint32_t>(r, kResourceId) != id)
+                    continue;
+                auto vt = ReadAt<const uintptr_t*>(r, 0);
+                if (reinterpret_cast<ResourceTypeFn>(vt[kVtResourceType / 4])(r) == type)
+                {
+                    res = r;
+                    break;
+                }
+            }
+        }
+        if (res == nullptr)
+            return nullptr;
+        auto model = ReadAt<const uint8_t*>(res, kResourceModel);
+        return model != nullptr && (ReadAt<uint32_t>(model, kResourceLoaded) & 1) != 0 ? res : nullptr;
+    }
+
+    // Leech-form Marcus: a child made before its resource was loaded has no model (+0xF0) and no
+    // motion banks, so it's never drawn and refuses every motion. That happened on the non-owner
+    // (M6e: the body and all 18 pieces, while the 0x44/0x45 resources were loaded). Bind the
+    // resource the way sGameChara::create does (vtable +0xB0) once it's loaded.
+    uint32_t s_childBinds;
+    std::set<const void*> s_bindFailed; // children the bind didn't give a model: not tried again
+    void BindMarcusChildren(uint8_t* unit, uint16_t slot)
+    {
+        auto bind = [&](size_t offset, int type, int index)
+        {
+            auto child = ReadAt<uint8_t*>(unit, offset);
+            if (child == nullptr || ReadAt<void*>(child, kUnitModel) != nullptr || s_bindFailed.count(child) != 0)
+                return;
+            void* res = FindCharaResource(type, ReadAt<uint32_t>(child, kUnitResourceId));
+            if (res == nullptr)
+                return;
+            auto vt = ReadAt<const uintptr_t*>(child, 0);
+            reinterpret_cast<ApplyResourceFn>(vt[kVtApplyResource / 4])(child, res);
+            s_childBinds++;
+            bool ok = ReadAt<void*>(child, kUnitModel) != nullptr;
+            if (!ok)
+                s_bindFailed.insert(child);
+            biorand::Log("coop: enemy: marcus slot %u: child 0x%02X #%d had no model; bound its resource (model %s)", slot, type,
+                         index, ok ? "set" : "still null");
+        };
+        bind(kMarcusBody, kMarcusBodyType, 0);
+        bind(kMarcusPiece0, kMarcusPieceType, 0);
+        for (int i = 0; i < 17; i++)
+            bind(kMarcusPieces + i * 0x10, kMarcusPieceType, i + 1);
+        bind(kMarcusLeech, kMarcusLeechType, 0);
+    }
+
     uint8_t* FindEnemy(uint16_t room, uint16_t slot)
     {
         uint8_t* found = nullptr;
@@ -329,20 +420,8 @@ namespace
         {
             if (auto body = ReadAt<uint8_t*>(unit, kMarcusBody))
             {
-                // The body has no motion banks of its own on the puppet's PC (on the owner it has the
-                // parent's), so every setMotion on it was refused (0x653560 -> 0x73E650). Give it
-                // the parent's, through the game's setter (it takes a reference). Not enough yet:
-                // on that PC the body and the pieces have no model either (+0xF0 null), and
-                // 0x73EC00 refuses a motion without one (M6e). So it's behind leech_sync too.
-                for (uint32_t bank = 0; Opt().leechSync && bank < 16; bank++)
-                {
-                    void* res = ReadAt<void*>(unit, kUnitMotionBank + bank * 4);
-                    if (res != nullptr && ReadAt<void*>(body, kUnitMotionBank + bank * 4) == nullptr)
-                    {
-                        reinterpret_cast<SetMotionBankFn>(kSetMotionBank)(body, res, bank);
-                        biorand::Log("coop: enemy: marcus slot %u: body gets the parent's motion bank %u", s.id.slot, bank);
-                    }
-                }
+                // Without its model and motion banks (BindMarcusChildren) the body refuses every
+                // motion (0x653560 -> 0x73E650, 0x73EC00).
                 PlayLayer0(body, s.motion1, s.frame1);
             }
         }
@@ -638,6 +717,7 @@ namespace
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
         s_leech.clear();
+        s_bindFailed.clear();
         s_lastThinkState = s_lastThinkSub = 0xFF;
         s_status[0] = '\0';
     }
@@ -995,6 +1075,7 @@ namespace biorand::coop
             {
                 s_localRoom = localRoom;
                 s_dyingCopied.clear();
+                s_bindFailed.clear();
                 s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
             }
             int peer = RemotePlayerRoom();
@@ -1024,6 +1105,12 @@ namespace biorand::coop
             }
             s_es->Update(now, s_out, s_apply);
             ApplyAll();
+            if (s_localRoom != enemy::kNoRoom)
+                ForEachEnemy(s_localRoom, [](uint8_t* unit, const EnemyNetId& id, int type)
+                {
+                    if (type == kMarcusType)
+                        BindMarcusChildren(unit, id.slot);
+                });
             SendLeechPieces(now);
             PollShots();
             Flush();

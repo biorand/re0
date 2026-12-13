@@ -187,6 +187,7 @@ namespace
         CHECK(none.game.character == PlayerCharacter::Keep);
         CHECK(none.game.partner == PartnerMode::Ai);
         CHECK(!none.game.blockZap && !none.game.background && !none.game.puppetNoDamage);
+        CHECK(!none.game.enemies && !none.game.story && !none.game.leechSync);
 
         auto host = ParseCoopIni("[coop]\nrole=host\n");
         CHECK(host.session);
@@ -195,6 +196,8 @@ namespace
         CHECK(host.game.blockZap && host.game.background && host.game.puppetNoDamage);
         CHECK(host.game.puppetMotion == 1);
         CHECK(host.game.sendHz == 30 && host.game.interpDelayMs == 100 && host.game.park);
+        CHECK(host.game.enemies && host.game.story && host.game.leechSync);
+        CHECK(!ParseCoopIni("[coop]\nrole=host\nleech_sync=0\n").game.leechSync);
 
         auto guest = ParseCoopIni("[coop]\nrole=guest\npeer=127.0.0.1\n");
         CHECK(guest.session && guest.role == net::Role::Guest);
