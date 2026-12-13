@@ -2972,7 +2972,14 @@ namespace biorand::coop
                 SetPause(s_story->Barrier().ShouldHold());
             }
             else
-                s_escFilter = false;
+            {
+                // M14: a followed new game's opening (no story session yet): Esc is a skip vote there.
+                bool opening = biorand::coop::SyncInOpening();
+                bool pressed = s_escVote.exchange(false);
+                if (opening && pressed)
+                    biorand::coop::SyncOpeningEsc(NowMs());
+                s_escFilter = opening;
+            }
             RunDirect(NowMs());
             UpdateStatus();
         });
@@ -2980,6 +2987,31 @@ namespace biorand::coop
     }
 
     const char* StoryStatus() { return s_status; }
+
+    void StoryDebugFill(int& on, int& spectating, int& stage, int& kind, int& id)
+    {
+        on = s_story != nullptr ? 1 : 0;
+        spectating = stage = kind = id = 0;
+        if (s_story == nullptr)
+            return;
+        spectating = s_story->Splits().LocalSpectating() ? 1 : 0;
+        auto& b = s_story->Barrier();
+        stage = static_cast<int>(b.Stage());
+        if (b.Stage() != story::BarrierStage::Idle)
+        {
+            kind = static_cast<int>(b.Current().kind);
+            id = static_cast<int>(b.Current().id);
+        }
+    }
+
+    void StoryPressEsc(const char* why)
+    {
+        uint32_t now = NowMs();
+        s_escInjectUntil = now + kSkipPressMs;
+        s_escInjectEdges = 2;
+        s_escInjectArmed = true;
+        Log("coop: story: %s; pressing Esc here", why);
+    }
 
     void StoryHealth(char* out, size_t size)
     {

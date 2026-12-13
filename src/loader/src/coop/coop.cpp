@@ -22,6 +22,7 @@
 // Game addresses (Jan 28 2025 build), see the Co-op and Executable wiki pages.
 
 #include "../coop/coop.h"
+#include "../coop/debug_state.h"
 #include "../coop/game_format.h"
 #include "../coop/steam_link.h"
 #include "../coop/transport.h"
@@ -42,6 +43,9 @@
 
 #ifdef _MSC_VER
 #include <intrin.h>
+
+// Exported by name (dinput8.def) for tools/re0-inspect: see debug_state.h.
+extern "C" biorand::coop::DebugStateData BiorandDebugState = {{'B', 'R', 'D', 'B', 'G', '0', '1', '\0'}, biorand::coop::kDebugStateVersion};
 #define COOP_RETURN_ADDRESS() reinterpret_cast<uintptr_t>(_ReturnAddress())
 #else
 #define COOP_RETURN_ADDRESS() reinterpret_cast<uintptr_t>(__builtin_return_address(0))
@@ -651,7 +655,7 @@ namespace
         return c == 2 ? "Billy" : c == 1 ? "Rebecca" : "?";
     }
 
-    void UpdateStatus()
+    void UpdateStatus(bool overlay)
     {
         const auto& cfg = biorand::coop::GetConfig();
         char line[160];
@@ -685,7 +689,29 @@ namespace
         }
         else
             std::snprintf(line, sizeof(line), "co-op %s | %s | partner: AI", role, net::StateText());
-        biorand::debugdraw::SetStatus(line);
+        std::memcpy(BiorandDebugState.status, line, sizeof(BiorandDebugState.status));
+        BiorandDebugState.status[sizeof(BiorandDebugState.status) - 1] = '\0';
+        if (overlay)
+            biorand::debugdraw::SetStatus(line);
+    }
+
+    // BiorandDebugState (debug_state.h), every frame; the status line every 10 frames (UpdateStatus).
+    void UpdateDebugState()
+    {
+        auto& d = BiorandDebugState;
+        d.frame = s_frameCounter;
+        d.netState = static_cast<int32_t>(net::GetState());
+        d.connections = net::ConnectionCount();
+        d.rttMs = net::RttMs();
+        d.joinState = biorand::coop::SyncJoinState();
+        d.newGame = biorand::coop::SyncNewGameState();
+        int on = 0, spectating = 0, stage = 0, kind = 0, id = 0;
+        biorand::coop::StoryDebugFill(on, spectating, stage, kind, id);
+        d.storyOn = on;
+        d.spectating = spectating;
+        d.barrierStage = stage;
+        d.eventKind = kind;
+        d.eventId = id;
     }
 
     void LogStats(uint32_t now)
@@ -1477,10 +1503,11 @@ namespace biorand::coop
             if (now - s_statSince >= 5000)
                 LogStats(now);
             FrameTick(now);
-            if (Opt().overlay && s_frameCounter - s_lastStatusFrame >= 10)
+            UpdateDebugState();
+            if (s_frameCounter - s_lastStatusFrame >= 10)
             {
                 s_lastStatusFrame = s_frameCounter;
-                UpdateStatus();
+                UpdateStatus(Opt().overlay);
             }
             // The connection state the next frame works with (a new connection's messages come
             // from the frame after the one whose glue reset for it).
@@ -1488,6 +1515,8 @@ namespace biorand::coop
         }
         s_playableThisFrame = false;
     }
+
+    DebugStateData& DebugState() { return BiorandDebugState; }
 
     void PuppetWeaponReset()
     {

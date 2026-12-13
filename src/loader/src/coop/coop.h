@@ -49,6 +49,13 @@ namespace biorand::coop
     void EnemyHealth(char* out, size_t size);
     void StoryHealth(char* out, size_t size);
     bool SyncActive();
+    // For BiorandDebugState (debug_state.h): the join state (sync_glue Join) and the new-game follow state.
+    int SyncJoinState();
+    int SyncNewGameState();
+    // M14: a followed new game's opening plays here (newgame_sync.h): Esc is a skip vote (story_glue.cpp
+    // filters it and reports it here).
+    bool SyncInOpening();
+    void SyncOpeningEsc(uint32_t now);
     // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
     void SyncRequestResync();
     void SyncDesyncTest(int flag);
@@ -89,6 +96,10 @@ namespace biorand::coop
     void StoryOnPlayable();
     void StoryOnLateFrame();
     const char* StoryStatus();
+    // For BiorandDebugState: story on, spectating, the barrier's stage and event.
+    void StoryDebugFill(int& on, int& spectating, int& stage, int& kind, int& id);
+    // Presses Esc here as a passed skip vote does (also in a background window).
+    void StoryPressEsc(const char* why);
     // This PC's character is out of play: its player watches the other one (the controlled unit is
     // the other player's character, driven from its PlayerState; input is ignored).
     bool StorySpectating();

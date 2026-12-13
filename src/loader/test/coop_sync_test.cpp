@@ -5,6 +5,7 @@
 
 #include "coop/net_format.h"
 #include "coop/reliable.h"
+#include "coop/newgame_sync.h"
 #include "coop/sync_session.h"
 
 #include <algorithm>
@@ -1278,6 +1279,118 @@ void TestMalformed()
     CHECK(apply.flags.ops.empty());
 }
 
+// M14: one game after another, the guest following the host's New Game, the opening's skip vote.
+template <class T>
+bool TakeOne(Outbox& out, SyncMessage type, T& m)
+{
+    for (size_t i = 0; i < out.size(); i++)
+        if (out[i].type == static_cast<uint16_t>(type))
+        {
+            bool ok = Decode(out[i].payload, m);
+            out.erase(out.begin() + static_cast<std::ptrdiff_t>(i));
+            return ok;
+        }
+    return false;
+}
+
+void TestBetweenGames()
+{
+    CHECK(BetweenGames(true, true, false));
+    CHECK(!BetweenGames(true, true, true));   // the guest's own join load passes through the title
+    CHECK(!BetweenGames(true, false, false)); // nothing running (or already reset)
+    CHECK(!BetweenGames(false, true, false)); // still in the game (game over screen, a door)
+}
+
+void TestNewGameFollow()
+{
+    NewGameFollow host(Player::Host), guest(Player::Guest);
+    Outbox h, g;
+    // The guest on its title follows: both start without a save record.
+    host.OnHostNewGame(2, h);
+    CHECK(host.Stage() == FollowStage::Offered && host.InOpening());
+    NewGame ng;
+    CHECK(TakeOne(h, SyncMessage::NewGame, ng) && ng.serial == 1 && ng.difficulty == 2);
+    CHECK(guest.OnNewGame(ng, true, g));
+    CHECK(guest.InOpening());
+    NewGameAck ack;
+    CHECK(TakeOne(g, SyncMessage::NewGameAck, ack) && ack.serial == 1 && ack.following == 1);
+    host.OnAck(ack);
+    CHECK(host.Stage() == FollowStage::Following);
+    CHECK(host.HostStartsWithoutRecord() && host.Stage() == FollowStage::Started && !host.InOpening());
+    CHECK(guest.GuestStartsWithoutRecord() && !guest.GuestStartsWithoutRecord());
+
+    // A guest that can't follow (in a game): the host sends its record.
+    host.Reset();
+    guest.Reset();
+    host.OnHostNewGame(1, h);
+    CHECK(TakeOne(h, SyncMessage::NewGame, ng) && ng.serial == 2);
+    CHECK(!guest.OnNewGame(ng, false, g));
+    CHECK(TakeOne(g, SyncMessage::NewGameAck, ack) && ack.following == 0);
+    host.OnAck(ack);
+    CHECK(host.Stage() == FollowStage::Refused);
+    CHECK(!host.HostStartsWithoutRecord());
+    CHECK(!guest.GuestStartsWithoutRecord());
+
+    // No answer by the first playable frame counts as a refusal; a late or stale answer changes nothing.
+    host.OnHostNewGame(1, h);
+    CHECK(TakeOne(h, SyncMessage::NewGame, ng) && ng.serial == 3);
+    CHECK(!host.HostStartsWithoutRecord());
+    host.OnAck(NewGameAck{3, 1});
+    CHECK(host.Stage() == FollowStage::None);
+    host.OnHostNewGame(1, h);
+    host.OnAck(NewGameAck{3, 1}); // the answer to the game before
+    CHECK(host.Stage() == FollowStage::Offered);
+    host.OnAck(NewGameAck{4, 1});
+    CHECK(host.Stage() == FollowStage::Following);
+    // Back on the title before the first playable frame: nothing carries over to a loaded game.
+    host.Reset();
+    CHECK(!host.HostStartsWithoutRecord());
+    // A host never follows.
+    h.clear();
+    CHECK(!host.OnNewGame(ng, true, h) && h.empty());
+}
+
+void TestOpeningSkipVote()
+{
+    OpeningSkipVote host(Player::Host), guest(Player::Guest);
+    host.Reset(7);
+    guest.Reset(7);
+    Outbox h, g;
+    OpeningSkip k;
+    // Both vote (the guest first): the host decides at its own vote and both press Esc.
+    CHECK(guest.OnLocalVote(1000, g) == OpeningSkipAction::None);
+    CHECK(TakeOne(g, SyncMessage::OpeningSkip, k) && k.kind == OpeningSkipKind::Vote && k.round == 0);
+    CHECK(host.OnRemote(k, h) == OpeningSkipAction::None && host.Voted(Player::Guest));
+    CHECK(host.OnLocalVote(1200, h) == OpeningSkipAction::PressEsc);
+    CHECK(TakeOne(h, SyncMessage::OpeningSkip, k) && k.kind == OpeningSkipKind::Skip && k.round == 0);
+    CHECK(guest.OnRemote(k, g) == OpeningSkipAction::PressEsc);
+    CHECK(host.Round() == 1 && guest.Round() == 1 && !host.Voted(Player::Host) && !guest.Voted(Player::Guest));
+    // Round 1: the host alone, then 5 s.
+    CHECK(host.OnLocalVote(5000, h) == OpeningSkipAction::None);
+    CHECK(TakeOne(h, SyncMessage::OpeningSkip, k) && k.kind == OpeningSkipKind::Vote && k.round == 1);
+    CHECK(guest.OnRemote(k, g) == OpeningSkipAction::None && guest.Voted(Player::Host));
+    CHECK(host.Update(9999, h) == OpeningSkipAction::None);
+    CHECK(host.OnLocalVote(6000, h) == OpeningSkipAction::None && h.empty()); // a second press isn't a second vote
+    CHECK(host.Update(10000, h) == OpeningSkipAction::PressEsc);
+    CHECK(TakeOne(h, SyncMessage::OpeningSkip, k) && k.kind == OpeningSkipKind::Skip && k.round == 1);
+    CHECK(guest.OnRemote(k, g) == OpeningSkipAction::PressEsc && guest.Round() == 2);
+    // The guest alone never skips; a stale round or another opening's serial is ignored.
+    CHECK(guest.OnLocalVote(20000, g) == OpeningSkipAction::None);
+    CHECK(TakeOne(g, SyncMessage::OpeningSkip, k));
+    CHECK(guest.OnRemote(OpeningSkip{7, OpeningSkipKind::Skip, 1}, g) == OpeningSkipAction::None);
+    CHECK(guest.OnRemote(OpeningSkip{8, OpeningSkipKind::Skip, 2}, g) == OpeningSkipAction::None);
+    CHECK(host.OnRemote(OpeningSkip{7, OpeningSkipKind::Skip, 2}, h) == OpeningSkipAction::None); // only the host decides
+    // Encoding round trips; bad values are malformed.
+    NewGame ng;
+    CHECK(Decode(Encode(NewGame{9, 2}), ng) && ng.serial == 9 && ng.difficulty == 2);
+    std::vector<uint8_t> bad = Encode(NewGame{9, 2});
+    bad[4] = 3;
+    CHECK(!Decode(bad, ng));
+    bad = Encode(OpeningSkip{1, OpeningSkipKind::Skip, 0});
+    bad[4] = 2;
+    CHECK(!Decode(bad, k));
+}
+
 int main()
 {
     TestFormat();
@@ -1305,6 +1418,9 @@ int main()
     TestDesyncHeal();
     TestLargeResyncBlock();
     TestMalformed();
+    TestBetweenGames();
+    TestNewGameFollow();
+    TestOpeningSkipVote();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

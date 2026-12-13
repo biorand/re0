@@ -91,7 +91,10 @@ namespace biorand::coop::sync
         StateHashes = 0x187,
         ResyncRequest = 0x188,
         ResyncBlock = 0x189,
-        // 0x18A..0x1BF reserved for state sync.
+        NewGame = 0x18A,     // host -> guest: the host started a new game from its title screen (M14)
+        NewGameAck = 0x18B,  // guest -> host: the guest started the same new game (or can't)
+        OpeningSkip = 0x18C, // either way: a skip vote in the new game's opening, or the host's "skip now"
+        // 0x18D..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;
@@ -627,6 +630,83 @@ namespace biorand::coop::sync
     }
 
     // ---- Encode / decode ------------------------------------------------------------------------
+
+    // ---- NewGame (0x18A), NewGameAck (0x18B), OpeningSkip (0x18C) -------------------------------------
+    // M14: the guest follows the host's New Game from its own title screen, so both play the opening
+    // together and the shared state starts from two fresh games (no save record, no reload).
+    //   NewGame:     0x00 u32 serial (+1 per new game on the host)  0x04 u8 difficulty (sGameState +0x34)  0x05 u8[3] 0
+    //   NewGameAck:  0x00 u32 serial  0x04 u8 following (1 = started it, 0 = can't: the host sends its save record)  0x05 u8[3] 0
+    //   OpeningSkip: 0x00 u32 serial  0x04 u8 kind (0 = this player's vote, 1 = skip now: from the host)  0x05 u8 round  0x06 u8[2] 0
+    struct NewGame
+    {
+        uint32_t serial = 0;
+        uint8_t difficulty = 1;
+    };
+    struct NewGameAck
+    {
+        uint32_t serial = 0;
+        uint8_t following = 0;
+    };
+    enum class OpeningSkipKind : uint8_t
+    {
+        Vote = 0,
+        Skip = 1,
+    };
+    struct OpeningSkip
+    {
+        uint32_t serial = 0;
+        OpeningSkipKind kind = OpeningSkipKind::Vote;
+        uint8_t round = 0;
+    };
+    inline size_t EncodedSize(const NewGame&) { return 8; }
+    inline size_t EncodedSize(const NewGameAck&) { return 8; }
+    inline size_t EncodedSize(const OpeningSkip&) { return 8; }
+    inline void Write(Writer& w, const NewGame& m)
+    {
+        w.U32(m.serial);
+        w.U8(m.difficulty);
+        w.U8(0);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, NewGame& m)
+    {
+        m.serial = r.U32();
+        m.difficulty = r.U8();
+        r.U8();
+        r.U16();
+        return r.Ok() && m.difficulty <= 2;
+    }
+    inline void Write(Writer& w, const NewGameAck& m)
+    {
+        w.U32(m.serial);
+        w.U8(m.following);
+        w.U8(0);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, NewGameAck& m)
+    {
+        m.serial = r.U32();
+        m.following = r.U8();
+        r.U8();
+        r.U16();
+        return r.Ok() && m.following <= 1;
+    }
+    inline void Write(Writer& w, const OpeningSkip& m)
+    {
+        w.U32(m.serial);
+        w.U8(static_cast<uint8_t>(m.kind));
+        w.U8(m.round);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, OpeningSkip& m)
+    {
+        m.serial = r.U32();
+        uint8_t kind = r.U8();
+        m.kind = static_cast<OpeningSkipKind>(kind);
+        m.round = r.U8();
+        r.U16();
+        return r.Ok() && kind <= 1;
+    }
 
     template <class T>
     std::vector<uint8_t> Encode(const T& m)

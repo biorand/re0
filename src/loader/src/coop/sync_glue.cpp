@@ -11,6 +11,7 @@
 
 #include "../coop/coop.h"
 #include "../coop/combat_format.h"
+#include "../coop/newgame_sync.h"
 #include "../coop/sync_session.h"
 #include "../coop/transport.h"
 #include "../guard.h"
@@ -87,6 +88,8 @@ namespace
     constexpr uintptr_t kAreaTitleDti = 0xDCC140;
     constexpr uintptr_t kGameState = 0xDCBE9C;
     constexpr uintptr_t kGameStateSetMode = 0xA891F0; // __thiscall(sGameState*, mode), ret 4
+    constexpr size_t kGameStateDifficulty = 0x34;     // i32 0 Easy, 1 Normal, 2 Hard (title state 0x22, 0x5EC810)
+    constexpr size_t kGameStateMode = 0x74;           // i32 the start mode aInGameStart runs (0x81BED0): 0 new game, 1 load
     constexpr uintptr_t kArea = 0xE2D8C0;            // sArea*
     constexpr size_t kAreaCount = 0x3824, kAreaArray = 0x382C;
     constexpr size_t kAreaChangeAreaSlot = 0x28 / 4;
@@ -268,6 +271,24 @@ namespace
     char s_status[112] = "";
     bool s_remoteGameOver;       // the peer's player died: start our game over
     bool s_gameOverSent;         // our game over was sent (or came from the peer)
+    // M14 (newgame_sync.h): the guest follows the host's New Game; the opening's skip vote.
+    sync::NewGameFollow s_follow;
+    sync::OpeningSkipVote s_openingVote;
+    bool s_followInit;
+    Area s_lastArea = Area::Other;
+    bool s_recordAsked;          // guest: asked the host for its save record since the last reset
+
+    sync::NewGameFollow& Follow()
+    {
+        if (!s_followInit)
+        {
+            sync::Player self = IsHost() ? sync::Player::Host : sync::Player::Guest;
+            s_follow = sync::NewGameFollow(self);
+            s_openingVote = sync::OpeningSkipVote(self);
+            s_followInit = true;
+        }
+        return s_follow;
+    }
 
     // Enemy flags waiting for their resources (ApplyFlags).
     struct PendingSpawn
@@ -318,6 +339,7 @@ namespace
         s_resyncWanted = false;
         s_pendingRecord.clear();
         s_remoteGameOver = false;
+        s_recordAsked = false;
         DropPendingSpawns();
         biorand::coop::EnemyReset(why);
     }
@@ -563,6 +585,24 @@ namespace
         reinterpret_cast<CaptureFn>(kApplyRecord)(save, slot);
         reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, record[8] != 0);
         reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 1);
+        auto vtable = *reinterpret_cast<void* const* const*>(area);
+        reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaGameStartDti));
+        return true;
+    }
+
+    // Guest: the host's New Game, started the way the title's New Game does (0x5ED170 after the Game
+    // Setup screen): the difficulty (title state 0x22 writes sGameState +0x34), 0x59D530(false),
+    // setMode(0), changeArea(aInGameStart). aInGameStart's mode 0 (0x4057A0) then sets up the new game
+    // and the opening plays.
+    bool StartFollowedNewGame(uint8_t difficulty)
+    {
+        auto gameState = Global<uint8_t>(kGameState);
+        auto area = Global<void>(kArea);
+        if (gameState == nullptr || area == nullptr)
+            return false;
+        WriteAt<int32_t>(gameState, kGameStateDifficulty, difficulty);
+        reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, false);
+        reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 0);
         auto vtable = *reinterpret_cast<void* const* const*>(area);
         reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaGameStartDti));
         return true;
@@ -1033,8 +1073,19 @@ namespace
         }
         switch (s_join)
         {
-        case Join::Idle: std::snprintf(s_status, sizeof(s_status), "sync idle"); break;
-        case Join::WaitSave: std::snprintf(s_status, sizeof(s_status), "waiting for host game"); break;
+        case Join::Idle:
+        case Join::WaitSave:
+            if (s_followInit && Follow().InOpening())
+            {
+                bool me = s_openingVote.Voted(IsHost() ? sync::Player::Host : sync::Player::Guest);
+                bool peer = s_openingVote.Voted(IsHost() ? sync::Player::Guest : sync::Player::Host);
+                std::snprintf(s_status, sizeof(s_status), "opening together%s", me ? ", skip voted" : peer ? ", Esc: skip too" : ", Esc: skip vote");
+            }
+            else if (s_join == Join::Idle)
+                std::snprintf(s_status, sizeof(s_status), "sync idle");
+            else
+                std::snprintf(s_status, sizeof(s_status), "waiting for host game");
+            break;
         case Join::ToTitle:
         case Join::Loading: std::snprintf(s_status, sizeof(s_status), "loading host game"); break;
         case Join::Synced:
@@ -1435,6 +1486,77 @@ namespace biorand::coop
         InstallStoryHooks();
     }
 
+    void OnFollowMessage(uint16_t type, const std::vector<uint8_t>& payload)
+    {
+        sync::Outbox out;
+        switch (static_cast<sync::SyncMessage>(type))
+        {
+        case sync::SyncMessage::NewGame:
+        {
+            sync::NewGame m;
+            if (IsHost() || !sync::Decode(payload, m))
+                break;
+            Area area = CurrentArea();
+            bool canStart = Opt().join && area == Area::Title && (s_join == Join::Idle || s_join == Join::WaitSave) &&
+                            !s_guestLoadPending && !s_slotBorrowed;
+            if (Follow().OnNewGame(m, canStart, out) && StartFollowedNewGame(m.difficulty))
+            {
+                // Everything before the host's NewGame belongs to the game before (the channel is ordered).
+                s_session.reset();
+                s_join = Join::Idle;
+                s_inbox.Clear();
+                s_pendingRecord.clear();
+                s_recordAsked = false;
+                s_openingVote.Reset(m.serial);
+                Log("coop: sync: the host started a new game (%u, difficulty %u): starting it here too, so the opening plays on both",
+                    m.serial, m.difficulty);
+            }
+            else
+                Log("coop: sync: the host started a new game (%u), but this game can't follow it (%s): the host's save record will join it",
+                    m.serial, area != Area::Title ? "not on the title screen" : "a load is running");
+            break;
+        }
+        case sync::SyncMessage::NewGameAck:
+        {
+            sync::NewGameAck a;
+            if (!IsHost() || !sync::Decode(payload, a))
+                break;
+            Follow().OnAck(a);
+            Log("coop: sync: the guest %s new game %u", a.following ? "follows" : "can't follow", a.serial);
+            break;
+        }
+        case sync::SyncMessage::OpeningSkip:
+        {
+            sync::OpeningSkip k;
+            if (!sync::Decode(payload, k))
+                break;
+            if (s_openingVote.OnRemote(k, out) == sync::OpeningSkipAction::PressEsc)
+                StoryPressEsc(k.kind == sync::OpeningSkipKind::Skip ? "the opening skipped by vote (the host's decision)" : "the opening skipped by vote");
+            else if (k.kind == sync::OpeningSkipKind::Vote)
+                Log("coop: sync: the other player votes for skipping the opening");
+            break;
+        }
+        default: break;
+        }
+        Send(out);
+    }
+
+    bool SyncInOpening() { return Opt().sync && s_followInit && Follow().InOpening() && s_join != Join::Synced; }
+
+    void SyncOpeningEsc(uint32_t /*storyNow*/)
+    {
+        sync::Outbox out;
+        auto action = s_openingVote.OnLocalVote(static_cast<uint32_t>(NowMs64()), out);
+        Send(out);
+        if (action == sync::OpeningSkipAction::PressEsc)
+            StoryPressEsc("the opening skipped by vote (both players)");
+        else
+            Log("coop: sync: Esc: skip vote for the opening%s", IsHost() ? (s_openingVote.Voted(sync::Player::Guest) ? "" : "; passes alone in 5 s") : "; the host decides");
+    }
+
+    int SyncJoinState() { return static_cast<int>(s_join); }
+    int SyncNewGameState() { return s_followInit ? static_cast<int>(Follow().Stage()) : 0; }
+
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
     {
         if (type == static_cast<uint16_t>(combat::CombatMessage::GameOver))
@@ -1460,6 +1582,15 @@ namespace biorand::coop
             return true;
         if (!sync::IsSyncMessage(type))
             return false;
+        // M14: the new-game follow and the opening's skip vote are handled as they come, outside the
+        // session (which doesn't run yet). This is the game thread (OnLateFrame's receive).
+        if (type == static_cast<uint16_t>(sync::SyncMessage::NewGame) || type == static_cast<uint16_t>(sync::SyncMessage::NewGameAck) ||
+            type == static_cast<uint16_t>(sync::SyncMessage::OpeningSkip))
+        {
+            if (Opt().sync)
+                Guarded([&] { OnFollowMessage(type, payload); });
+            return true;
+        }
         if (Opt().sync)
             QueueBounded(s_inbox, type, true, payload, "sync");
         return true;
@@ -1482,6 +1613,48 @@ namespace biorand::coop
                     s_inbox.Clear();
             }
             Area area = CurrentArea();
+            // M14, between games: back on the title screen the game this session synced is over (game
+            // over, quit, the ending). The next game joins again (newgame_sync.h). Before M14 the
+            // session ran on, and the guest never joined the next game (the host sent no record).
+            if (sync::BetweenGames(area == Area::Title, s_join == Join::Synced, s_guestLoadPending))
+            {
+                ResetSession("back on the title screen: that game is over");
+                Follow().Reset();
+            }
+            else if (area == Area::Title && Follow().Stage() == sync::FollowStage::Started)
+                Follow().Reset();
+            if (area != s_lastArea)
+            {
+                // Host: a New Game starts (aInGameStart, mode 0): offer it to the guest. A load (mode 1)
+                // joins by the save record, as before.
+                auto gameState = Global<uint8_t>(kGameState);
+                if (IsHost() && area == Area::InGameStart && gameState != nullptr)
+                {
+                    int32_t mode = ReadAt<int32_t>(gameState, kGameStateMode);
+                    // Messages from the game before are void (the guest's answer to this one comes after).
+                    s_inbox.Clear();
+                    if (s_session != nullptr || s_join != Join::Idle)
+                        ResetSession("a new game starts");
+                    Follow().Reset();
+                    if (mode == 0 && connected && Opt().join)
+                    {
+                        sync::Outbox out;
+                        uint8_t difficulty = static_cast<uint8_t>(ReadAt<int32_t>(gameState, kGameStateDifficulty));
+                        Follow().OnHostNewGame(difficulty > 2 ? 1 : difficulty, out);
+                        s_openingVote.Reset(Follow().Serial());
+                        Send(out);
+                        Log("coop: sync: new game %u (difficulty %u) started here: offered to the guest", Follow().Serial(), difficulty);
+                    }
+                }
+                s_lastArea = area;
+            }
+            if (SyncInOpening())
+            {
+                sync::Outbox out;
+                if (s_openingVote.Update(static_cast<uint32_t>(NowMs64()), out) == sync::OpeningSkipAction::PressEsc)
+                    StoryPressEsc("the host's skip vote for the opening passed alone after 5 s");
+                Send(out);
+            }
             if (area == Area::Game)
                 PumpSpawns();
             else if (!s_pendingSpawns.empty() || s_spawnOwnsLoad)
@@ -1529,7 +1702,8 @@ namespace biorand::coop
             }
             if (s_join == Join::ToTitle && area == Area::Title && !s_pendingRecord.empty())
                 StartGuestLoad("on the title screen");
-            if (connected && !IsHost() && Opt().join && (s_join == Join::Idle || s_join == Join::WaitSave))
+            if (connected && !IsHost() && Opt().join && (s_join == Join::Idle || s_join == Join::WaitSave) &&
+                Follow().Stage() != sync::FollowStage::Following)
             {
                 if (s_session == nullptr)
                 {
@@ -1538,6 +1712,19 @@ namespace biorand::coop
                     biorand::Log("coop: sync: connected; waiting for the host's game");
                 }
                 s_join = Join::WaitSave;
+                // M14: a guest back on its title while the host plays on (it quit, or it connected
+                // late) asks for the record once; a host on its title too ignores it (its next game
+                // starts by NewGame or sends the record anyway).
+                if (area == Area::Title && !s_recordAsked && biorand::coop::RemotePlayerRoom() >= 0)
+                {
+                    s_recordAsked = true;
+                    sync::ResyncRequest q;
+                    q.blocks.push_back(sync::BlockId{sync::BlockKind::Save, 0, 0});
+                    sync::Outbox out;
+                    sync::Post(out, sync::SyncMessage::ResyncRequest, q);
+                    Send(out);
+                    biorand::Log("coop: sync: on the title screen: asked the host for its game (it sends it if it plays)");
+                }
                 // The guest at the title screen starts the game from the host's record.
                 if (area == Area::Title && ReceiveRecord(NowMs64()))
                     StartGuestLoad("from the title screen");
@@ -1575,8 +1762,11 @@ namespace biorand::coop
             if (IsHost())
             {
                 std::vector<uint8_t> record;
-                StartSession(g, "connected");
-                if (Opt().join)
+                bool followed = Follow().HostStartsWithoutRecord();
+                StartSession(g, followed ? "the guest followed this new game" : "connected");
+                if (followed)
+                    biorand::Log("coop: sync: the guest played the same opening: no save record (both games are fresh)");
+                else if (Opt().join)
                 {
                     if (!CaptureRecord(record))
                     {
@@ -1600,6 +1790,11 @@ namespace biorand::coop
             else if (!Opt().join)
             {
                 StartSession(g, "connected, join snapshot off");
+                Send(s_out);
+            }
+            else if (Follow().GuestStartsWithoutRecord())
+            {
+                StartSession(g, "followed the host's new game");
                 Send(s_out);
             }
             else if (s_session != nullptr && ReceiveRecord(now))

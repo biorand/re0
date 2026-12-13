@@ -1,0 +1,89 @@
+# re0-inspect symbols (Jan 28 2025 re0hd.exe, base 0x400000, no ASLR).
+# name = expression [type]     type: u8 u16 i16 i32 u32 f32 ptr (default: an address, printed as hex)
+# [x] reads the u32 at x. Names can use other names. Sources: src/loader/src (bot.cpp, coop/*.cpp) and
+# the wiki's Executable.md.
+
+# Managers (globals hold a pointer to the object).
+sFlag = [0xDCC014]
+sItem = [0xDCBF44]
+sPlayer = [0xDCBF3C]
+sArrange = [0xDCC010]
+sGameChara = [0xDCC0D0]
+sRoomControl = [0xDCBEB4]
+sTrigger = [0xDCBEBC]
+sSaveManager = [0xDCC018]
+cSaveManager = [sSaveManager+0x20]
+sGameState = [0xDCBE9C]
+sSceneInfo = [0xDCBF40]
+sArea = [0xE2D8C0]
+sApp = [0xE2D82C]
+sMain = [0xE2D904]
+sEventDemo = [0xDCBE98]
+sGUIMessage = [0xE2DAA4]
+sSubMenu = [0xDCEBD0]
+sFade = [0xDCBEA4]
+sDoorLoad = [0xDCBEB8]
+sItemPut = [0xDCE0A8]
+
+# Flags: u32[0x47] bit set (flag n = bit n%32 of word n/32).
+flags = sFlag+0x20
+flags.loadstate = sFlag+0x13C i32
+
+# Players (unit fields: +0x40 pos, +0x50 quat, +0x4A4 motion u16, +0x4EC frame, +0xFF4 scene, +0x1030 hp,
+# +0x67B8 think (+0x08 state), +0x6950 weapon, +0x6A00 held, +0x16EC collision, +0x68C4 flags).
+player = [sPlayer+0x2C]
+partner = [sPlayer+0x3C]
+team = sPlayer+0x40 u8
+player.hp = player+0x1030 i32
+player.x = player+0x40 f32
+player.y = player+0x44 f32
+player.z = player+0x48 f32
+player.motion = player+0x4A4 u16
+player.room = [player+0xFF4]+0x0C i32
+player.think = [player+0x67B8]+0x08 i32
+player.weapon = player+0x6950 u32
+player.held = player+0x6A00 ptr
+partner.hp = partner+0x1030 i32
+partner.room = [partner+0xFF4]+0x0C i32
+partner.motion = partner+0x4A4 u16
+
+# Room control: +0xCC phase (1 main, 4 door load, 5 sub-screen, 9 change, 10 event demo, 11 map,
+# 12 movie, 13 event, 14 dead), +0xD0 pending, +0x114 loaded room.
+room.phase = sRoomControl+0xCC i32
+room.pending = sRoomControl+0xD0 i32
+room.loaded = sRoomControl+0x114 i32
+scene = [sSceneInfo+0x20]
+scene.room = scene+0x0C i32
+scene.base = scene+0x08 i32
+scene.cut = scene+0x10 i32
+
+# Game state: +0x50 flags (0x2 player pause, 0x100/0x200 loading/zap), +0x54 event skip.
+state.flags = sGameState+0x50 u32
+state.skip = sGameState+0x54 u32
+eventdemo.flags = sEventDemo+0x38 u32
+app.bg = sApp+0x20 u8
+app.focused = sApp+0x2551 u8
+main.paused = sMain+0x64 u8
+main.speed = sMain+0x74 f32
+
+# Message box and sub-menu.
+msg = [sGUIMessage+0x3B0]
+msg.choicetype = msg+0x278 i32
+msg.request = msg+0x27C u8
+msg.phase = msg+0x284 i32
+msg.choices = msg+0x298 i32
+msg.cursor = msg+0x2A0 i32
+msg.visible = msg+0x2AC u8
+submenu.mode = sSubMenu+0x2C i32
+fade.color = [sFade+0x20]+0x274 u32
+fade.done = [sFade+0x20]+0x280 u8
+
+# Saves: cSaveManager +0x04 op, +0x08 step, +0x0C result, +0x10 slot; sSaveManager +0x24 slot, +0x28 save point.
+save.op = cSaveManager+0x04 i32
+save.step = cSaveManager+0x08 i32
+save.result = cSaveManager+0x0C i32
+save.slot = sSaveManager+0x24 i32
+save.point = sSaveManager+0x28 u8
+
+# Areas: sArea +0x3824 depth, +0x382C cArea*[8].
+area.depth = sArea+0x3824 u32
