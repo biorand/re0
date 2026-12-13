@@ -150,7 +150,9 @@ namespace biorand::coop::menu
     class MenuPause
     {
     public:
-        static constexpr uint32_t kCloseRetryMs = 500;
+        // The inventory ignores an Esc while it is still in its main mode (sub-menu mode 6) for a moment;
+        // the exit then fades out for ~1 s (modes 7 -> 0xB -> 0xC -> 0xD). Seen in game: 2-4 presses.
+        static constexpr uint32_t kCloseRetryMs = 300;
 
         explicit MenuPause(Policy policy = Policy::Coop) : m_policy(policy) {}
 

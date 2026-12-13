@@ -344,7 +344,7 @@ namespace
                 CHECK(t == 0 || !sa.pauseChanged);
             }
         }
-        // Death in a running inventory: paused, Esc now and every 500 ms until it is closed; then it is over.
+        // Death in a running inventory: paused, Esc now and every kCloseRetryMs until it is closed; then it is over.
         {
             MenuPause m;
             m.Update(MenuFrame(Kind::SubScreen, true, 30), 0);
@@ -352,9 +352,9 @@ namespace
             CHECK(s.live && !s.interrupted && !s.pressEsc);
             s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 2, 1), 33);
             CHECK(s.interrupted && s.pause && s.pauseChanged && !s.live && s.pressEsc && m.Latched() == Interrupt::Death);
-            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 300);
+            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 200);
             CHECK(!s.interrupted && s.pause && !s.pressEsc && !s.pauseChanged);
-            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 533);
+            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 33 + MenuPause::kCloseRetryMs);
             CHECK(s.pause && s.pressEsc && m.ClosePresses() == 2);
             s = m.Update(MenuFrame(Kind::None, true, 0, 3, 0), 600);
             CHECK(s.closed && m.Latched() == Interrupt::None);

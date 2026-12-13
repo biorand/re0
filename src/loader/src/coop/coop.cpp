@@ -97,7 +97,9 @@ namespace
     constexpr uintptr_t kRoomControl = 0xDCBEB4;
     constexpr size_t kRoomPhase = 0xCC, kRoomPhaseStack = 0xD4, kRoomPhaseDepth = 0xF4;
     constexpr size_t kUnitThinkPtr = 0x67B8;         // cPlayerThinkBase*: +0x08 state, +0x0C sub
-    constexpr uintptr_t kSubMenu = 0xDCEBD0;         // sSubMenu*: +0x2C mode (13 closed, 8 map, 9 pause)
+    // sSubMenu*: +0x2C mode (update 0x5D8040): 6 the inventory, 7 after a command (fade), 8 its map, 9 its
+    // second command's screen, 0xB/0xC exit, 13 closed (0x5D7E70 tests 13).
+    constexpr uintptr_t kSubMenu = 0xDCEBD0;
     constexpr size_t kSubMenuMode = 0x2C;
 
     // Units
