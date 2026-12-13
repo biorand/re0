@@ -342,43 +342,40 @@ namespace
     // the subroutine's own `ret` at 0x511: a straight walk missed the frame, and the guest's tail
     // of it ran dm02 T0 (Alone, Demo 63, GameOver) at the `ret` after the fall.
     constexpr unsigned kOpJmp = 0x04, kOpJe = 0x06, kOpJl = 0x07, kOpJg = 0x08, kOpLoop = 0x09, kOpLoopReg = 0x0A;
+    // The walk reads the script at jump targets it decoded itself, and a wrong guess (FindCallerGosub
+    // tries both byte orders) can jump anywhere below 0x10000, past the end of the buffer: a fault
+    // counts as "doesn't reach" here instead of ending the caller part-way through a tail start.
     bool ReachesWithoutReturn(const uint8_t* script, int32_t from, int32_t pos)
     {
         std::vector<int32_t> todo{from};
         std::vector<int32_t> seen;
-        for (int n = 0; !todo.empty() && n < 4096; n++)
+        bool reaches = false;
+        biorand::Guarded([&]
         {
-            int32_t pc = todo.back();
-            todo.pop_back();
-            if (pc == pos)
-                return true;
-            if (pc < 0 || pc >= 0x10000 || std::find(seen.begin(), seen.end(), pc) != seen.end())
-                continue;
-            seen.push_back(pc);
-            unsigned op = OpAt(script, pc);
-            int32_t size = OpSize(script, pc);
-            if (op == kOpRet || op == kOpExit || size <= 0)
-                continue;
-            int32_t target = (static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3];
-            switch (op)
+            for (int n = 0; !todo.empty() && n < 4096; n++)
             {
-            case kOpJmp:
-                todo.push_back(target);
-                break;
-            case kOpJe:
-            case kOpJl:
-            case kOpJg:
-            case kOpLoop:
-            case kOpLoopReg:
-                todo.push_back(target);
-                todo.push_back(pc + size);
-                break;
-            default:
-                todo.push_back(pc + size);
-                break;
+                int32_t pc = todo.back();
+                todo.pop_back();
+                if (pc == pos)
+                {
+                    reaches = true;
+                    return;
+                }
+                if (pc < 0 || pc >= 0x10000 || std::find(seen.begin(), seen.end(), pc) != seen.end())
+                    continue;
+                seen.push_back(pc);
+                unsigned op = OpAt(script, pc);
+                int32_t size = OpSize(script, pc);
+                if (op == kOpRet || op == kOpExit || size <= 0)
+                    continue;
+                bool jump = op == kOpJmp || op == kOpJe || op == kOpJl || op == kOpJg || op == kOpLoop || op == kOpLoopReg;
+                if (jump && size >= 4)
+                    todo.push_back((static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3]);
+                if (op != kOpJmp)
+                    todo.push_back(pc + size);
             }
-        }
-        return false;
+        });
+        return reaches;
     }
 
     // The tail skips the ops before the event op, which ran only on the other PC. Their flags come
@@ -575,9 +572,13 @@ namespace
     }
 
     void ForgetSwapped(uint8_t* t);
+    void ForgetTail(uint8_t* t);
 
     void ResetOrdinal(uint32_t thread, uint8_t count = 0)
     {
+        // Nor does a tail this slot ran before (the slot check only compares room and index, and an
+        // auto trigger restarts in the same slot).
+        ForgetTail(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(thread)));
         // A new run of a trigger in this slot: a character change the last run skipped no longer
         // counts (M8: dm05 T10 restarts every frame; its skipped CharChangeNC turned every later
         // run's PlayerCheck around).
@@ -1337,6 +1338,14 @@ namespace
         s_tailRunners.push_back({t, room, index, runner, -1});
     }
 
+    void ForgetTail(uint8_t* t)
+    {
+        if (t == nullptr)
+            return;
+        std::erase_if(s_tailRunners, [t](const TailRunner& r) { return r.thread == t; });
+        std::erase_if(s_tailParamSlots, [t](const TailParamSlots& s) { return s.thread == t; });
+    }
+
     TailRunner* TailRunnerOf(uint8_t* t)
     {
         for (size_t i = 0; i < s_tailRunners.size(); i++)
@@ -1760,6 +1769,7 @@ namespace
     constexpr uintptr_t kCheckBgChangeFn = 0x569270; // cdecl(thread or null) -> 1 when the variant is in place
     bool s_bgChangePending;
     uint32_t s_bgChangeSinceMs;
+    int s_bgChangeRoom = -1; // the room it is for: a player who left it drops it
 
     void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig)
     {
@@ -1840,6 +1850,7 @@ namespace
         {
             s_bgChangePending = true;
             s_bgChangeSinceMs = NowMs();
+            s_bgChangeRoom = BaseRoomOfUnit(LocalUnit());
         }
         if (ran > 0 || bgChange)
             Log("coop: story: %s T%d ends here; from the rest of it ran here: %s%s%s", roomCode, trig == story::kNoTrigger ? -1 : trig, names,
@@ -1851,8 +1862,15 @@ namespace
     {
         if (!s_bgChangePending)
             return;
-        int r = 1;
-        biorand::Guarded([&] { r = reinterpret_cast<OpFn>(kCheckBgChangeFn)(nullptr); });
+        if (BaseRoomOfUnit(LocalUnit()) != s_bgChangeRoom)
+        {
+            s_bgChangePending = false;
+            Log("coop: story: CheckBgChange dropped: this player left the room");
+            return;
+        }
+        int r = 0;
+        if (now - s_bgChangeSinceMs <= 10000)
+            biorand::Guarded([&] { r = reinterpret_cast<OpFn>(kCheckBgChangeFn)(nullptr); });
         if (r != 0 || now - s_bgChangeSinceMs > 10000)
         {
             s_bgChangePending = false;
@@ -2123,6 +2141,11 @@ namespace
         s_pendingReplays.clear();
         s_choiceWaitThread = nullptr;
         s_choiceWaiting = false;
+        s_tailRunners.clear();
+        s_tailParamSlots.clear();
+        s_bgChangePending = false;
+        s_menuCloseMs = 0;
+        s_saveNoteUntil = 0;
         SetPause(false);
         Log("coop: story: off (%s)", why);
     }

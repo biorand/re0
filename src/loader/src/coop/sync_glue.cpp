@@ -348,7 +348,15 @@ namespace
         auto items = Global<uint8_t>(kItemManager);
         if (flags == nullptr || items == nullptr)
             return false;
-        g.flags = flags + kFlagBits;
+        // While an enemy flag waits for its resources (PumpSpawns), the session's shadow already
+        // holds the new value but the game doesn't yet: the frame shows the waiting value, or
+        // OnLocalFrame would send the old one back to the other player as a local change (and
+        // the new one again once the spawn completes, which can spawn the enemy twice there).
+        static uint8_t s_frameFlags[sync::kFlagBytes];
+        std::memcpy(s_frameFlags, flags + kFlagBits, sizeof(s_frameFlags));
+        for (const auto& p : s_pendingSpawns)
+            sync::SetBit(s_frameFlags, p.id, p.value != 0);
+        g.flags = s_frameFlags;
         for (int c = 0; c < 2; c++)
             g.bags[c] = sync::BagData::From(items + kBagBase + c * 0x40, items[kBagByte + c]);
         // HP isn't compared: the puppet's HP is the remote HP shown with a delay, so it would
@@ -913,6 +921,7 @@ namespace
 
     void StartGuestLoad(const char* why)
     {
+        s_pendingSpawns.clear();
         // A load from the game itself hits a fatalAssert in the room init (tsl/array.h:50 from
         // 0x618C94, a camera cut >= 20), so the game goes to the title screen first; the load runs
         // from there like the title's Load Game (SyncOnLateFrame).
@@ -957,6 +966,7 @@ namespace
 
     void StartSession(const sync::GameFrame& g, const char* why)
     {
+        s_pendingSpawns.clear();
         if (s_session == nullptr)
             s_session = std::make_unique<sync::SyncSession>(MakeConfig());
         s_session->SetArrange(View());
@@ -1285,6 +1295,12 @@ namespace biorand::coop
             Area area = CurrentArea();
             if (area == Area::Game)
                 PumpSpawns();
+            else if (!s_pendingSpawns.empty())
+            {
+                // A spawn that waited belongs to the game that just ended (game over, title, load).
+                biorand::Log("coop: sync: dropping %zu waiting enemy flag(s): the game area ended", s_pendingSpawns.size());
+                s_pendingSpawns.clear();
+            }
             // Shared death: our room phase went to 14 by itself (our player died).
             if (Opt().sharedDeath)
             {
