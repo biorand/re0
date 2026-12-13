@@ -1901,6 +1901,12 @@ namespace
 
     // --- Roles ----------------------------------------------------------------------------------------------
 
+    bool PeerSpectating()
+    {
+        auto& sp = s_story->Splits();
+        return sp.RoleOf(LocalChar() == story::kBilly ? story::kRebecca : story::kBilly) == story::Role::Spectate;
+    }
+
     void OnRolesChanged(const char* why)
     {
         LogRoles(why);
@@ -1911,6 +1917,7 @@ namespace
             Log("coop: story: %s is out of play: spectating", CharName(LocalChar()));
         s_wasSpectating = spectating;
         s_story->Triggers().SetPassive(spectating);
+        s_story->Triggers().SetPeerPassive(PeerSpectating());
     }
 
     // --- Session ------------------------------------------------------------------------------------------
@@ -1945,6 +1952,7 @@ namespace
         s_story->Splits().FromFlags(GetFlag);
         s_wasSpectating = s_story->Splits().LocalSpectating();
         s_story->Triggers().SetPassive(s_wasSpectating);
+        s_story->Triggers().SetPeerPassive(PeerSpectating());
         s_story->SetRoom(Self(), s_localRoom, NowMs());
         s_story->SetRoom(sync::Other(Self()), s_peerRoom, NowMs());
         s_story->SetConnected(true, s_out, s_apply);

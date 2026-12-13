@@ -355,6 +355,11 @@ namespace biorand::coop::story
         // zone and "controlled" conditions would fire the other player's triggers a second time.
         void SetPassive(bool passive) { m_passive = passive; }
         bool Passive() const { return m_passive; }
+        // The other player spectates: its PC runs no RoomAuto trigger (above), so the rooms it
+        // owns have theirs run here (sh1d T9, the Centurion dying in sh2a during split 5: the host
+        // spectated and owned the room, and neither PC ran it).
+        void SetPeerPassive(bool passive) { m_peerPassive = passive; }
+        bool PeerPassive() const { return m_peerPassive; }
 
         TriggerClass Classify(uint16_t room, uint8_t index, uint8_t type, uint32_t subject) const
         {
@@ -396,7 +401,7 @@ namespace biorand::coop::story
                 m_stats.suppressed++;
                 return TriggerDecision::Suppress; // the peer's run of it is being replayed here
             }
-            if (cls == TriggerClass::RoomAuto && Owner(room) != m_cfg.self)
+            if (cls == TriggerClass::RoomAuto && Owner(room) != m_cfg.self && !m_peerPassive)
             {
                 m_stats.suppressed++;
                 return TriggerDecision::Suppress;
@@ -519,6 +524,7 @@ namespace biorand::coop::story
         TriggerConfig m_cfg;
         bool m_connected = false;
         bool m_passive = false;
+        bool m_peerPassive = false;
         uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
         std::vector<Record> m_recent;
         bool m_armed = false;

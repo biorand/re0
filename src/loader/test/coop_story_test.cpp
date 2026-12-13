@@ -1303,6 +1303,24 @@ namespace
         link.Run(1100);
         CHECK(guest.story.Triggers().OnLocalTrigger(7, 4, 1, 0, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
     }
+
+    // The room's owner spectates (sh1d T9 in split 5: the host owned sh2a and spectated): the
+    // playing player runs the room's automatic triggers.
+    void TestTriggersRoomAutoOwnerSpectates()
+    {
+        Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        Link link{host, guest};
+        link.Connect();
+        link.SetRoom(host, 78);
+        link.SetRoom(guest, 78);
+        CHECK(guest.story.Triggers().OnLocalTrigger(78, 9, 39, 0, link.now, guest.out) == TriggerDecision::Suppress);
+        host.story.Triggers().SetPassive(true);
+        guest.story.Triggers().SetPeerPassive(true);
+        CHECK(host.story.Triggers().OnLocalTrigger(78, 9, 39, 0, link.now, host.out) == TriggerDecision::Suppress);
+        CHECK(guest.story.Triggers().OnLocalTrigger(78, 9, 39, 0, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
+        link.Run(100);
+        CHECK(host.replays.size() == 1 && host.replays[0].index == 9);
+    }
 }
 
 namespace
@@ -1973,6 +1991,7 @@ int main()
     TestBuiltInTriggerDecisions();
     TestChoices();
     TestTriggersPassive();
+    TestTriggersRoomAutoOwnerSpectates();
     TestTriggersNoActionReplay();
     TestFormats();
     TestClassify();

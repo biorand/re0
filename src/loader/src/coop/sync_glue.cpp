@@ -42,6 +42,7 @@ namespace
     constexpr size_t kFlagBits = 0x20;               // u32[0x47]
     constexpr uintptr_t kSetFlag = 0x59BD50;         // __thiscall(sFlag*, u32 id, u32 val), ret 8 (side effects)
     constexpr uintptr_t kSetFlagRaw = 0x59CD20;      // __thiscall(sFlag*, u16 id, u32 val), ret 8 (bit only)
+    constexpr uintptr_t kSetEnemyFlag = 0x59C320;    // __thiscall(sFlag*, u32 id, u32 val) -> bool done, ret 8 (loads first)
     constexpr uintptr_t kBgmManager = 0xDD20A0;      // ecx of the BGM refresh (SetBGMFlag op 0x577E5C)
     constexpr uintptr_t kBgmRefresh = 0x643490;      // __thiscall(bgm*)
     constexpr uintptr_t kItemManager = 0xDCBF44;     // sItem*
@@ -93,6 +94,7 @@ namespace
     constexpr uintptr_t kAreaVtTitle = 0xCB5DA0, kAreaVtInGameStart = 0xCB5A68, kAreaVtGame = 0xCB5968;
 
     using SetFlagFn = void(__thiscall*)(void* flags, uint32_t id, uint32_t value);
+    using SetEnemyFlagFn = uint32_t(__thiscall*)(void* flags, uint32_t id, uint32_t value);
     using ThisFn = void(__thiscall*)(void* self);
     using BagRemoveFn = int(__thiscall*)(void* bag, int id, int count);
     using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
@@ -267,6 +269,16 @@ namespace
     bool s_remoteGameOver;       // the peer's player died: start our game over
     bool s_gameOverSent;         // our game over was sent (or came from the peer)
 
+    // Enemy flags waiting for their resources (ApplyFlags).
+    struct PendingSpawn
+    {
+        uint16_t id = 0;
+        uint8_t value = 0;
+        uint16_t room = 0;
+        uint64_t startMs = 0;
+    };
+    std::vector<PendingSpawn> s_pendingSpawns;
+
     void ResetSession(const char* why)
     {
         if (s_session != nullptr || s_join != Join::Idle)
@@ -280,6 +292,7 @@ namespace
         s_resyncWanted = false;
         s_pendingRecord.clear();
         s_remoteGameOver = false;
+        s_pendingSpawns.clear();
         biorand::coop::EnemyReset(why);
     }
 
@@ -523,6 +536,37 @@ namespace
 
     // --- Apply ----------------------------------------------------------------------------------
 
+    // An enemy flag set in this room spawns its records the way the script's SetEnemyFlag (op
+    // 0x27, 0x577970) does: through 0x59C320, which first loads the chara resources the records
+    // need (0x59C680 asks; sFlag +0x13C is its state) and returns 1 only once it has set the flag
+    // and spawned them, so it runs again on later frames. setFlag (0x59BD50) spawns at once: sh1d
+    // T15 sets enemy flag 111 right after Demo 51, and the guest's Centurion came without its
+    // model or motions (motion 0xFFFF, child scene null) and stayed invisible.
+    bool IsEnemyFlag(uint16_t id) { return id >= 0x312 && id < 0x412; }
+
+    void PumpSpawns()
+    {
+        auto flags = Global<void>(kFlagManager);
+        if (flags == nullptr || s_pendingSpawns.empty())
+            return;
+        auto& p = s_pendingSpawns.front();
+        uint64_t now = NowMs64();
+        if (LocalRoom() != p.room || now - p.startMs > 30000)
+        {
+            reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, p.id, p.value);
+            biorand::Log("coop: sync: enemy flag 0x%03X=%u: %s; set raw", p.id, p.value,
+                         LocalRoom() != p.room ? "this player left the room before its resources loaded" : "its resources didn't load in 30 s");
+            s_pendingSpawns.erase(s_pendingSpawns.begin());
+            return;
+        }
+        if (reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, p.id, p.value) & 0xFF)
+        {
+            biorand::Log("coop: sync: enemy flag 0x%03X=%u set after loading its resources (%llu ms)", p.id, p.value,
+                         static_cast<unsigned long long>(now - p.startMs));
+            s_pendingSpawns.erase(s_pendingSpawns.begin());
+        }
+    }
+
     void ApplyFlags(const sync::FlagApply& f)
     {
         auto flags = Global<void>(kFlagManager);
@@ -530,8 +574,19 @@ namespace
             return;
         for (const auto& op : f.ops)
         {
+            // A later value of a flag whose spawn waits replaces it.
+            std::erase_if(s_pendingSpawns, [&](const PendingSpawn& p) { return p.id == op.id; });
             if (op.method == sync::FlagApplyMethod::Raw)
                 reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, op.id, op.value);
+            else if (IsEnemyFlag(op.id) && op.value != 0)
+            {
+                bool idle = s_pendingSpawns.empty();
+                if (!idle || !(reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, op.id, op.value) & 0xFF))
+                {
+                    s_pendingSpawns.push_back({op.id, op.value, LocalRoom(), NowMs64()});
+                    biorand::Log("coop: sync: enemy flag 0x%03X=%u waits for its resources to load", op.id, op.value);
+                }
+            }
             else
                 reinterpret_cast<SetFlagFn>(kSetFlag)(flags, op.id, op.value);
             s_flagOpsApplied++;
@@ -1228,6 +1283,8 @@ namespace biorand::coop
                     s_inbox.Clear();
             }
             Area area = CurrentArea();
+            if (area == Area::Game)
+                PumpSpawns();
             // Shared death: our room phase went to 14 by itself (our player died).
             if (Opt().sharedDeath)
             {
