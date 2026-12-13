@@ -1308,31 +1308,12 @@ namespace biorand::coop
     void __fastcall Hook_SaveOp2(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOp2); }
     void __fastcall Hook_SaveOpSave(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOpSave); }
 
-    // The results after the staff roll are room phase 17 (requested at the staff roll's end). Its
-    // update 0x5CF4C0 (__fastcall, called only from 0x60B7C6; returns 1 when done) runs four screens:
-    // +0x08 the results, +0x0C the mode unlocks, +0x10 the weapon unlocks, +0x14 the clear save (ctor
-    // 0x5D0360, vtable 0xCE0500: the Save Game list straight away; Esc asks "Return to title screen
-    // without saving?"). Step +0x18: 2, 3 or 4 start the save screen (0x5D0BA0: screen +0x264 = 1)
-    // and go to 5, which waits for it; 6 ends the phase (then the title), saved or not. On the guest
-    // the save screen is never started: the start flag is cleared in the same call and the step goes
-    // to 6, as "without saving: Yes". (aResult, vtable 0xCB5C54, has the same four screens but isn't
-    // the campaign's: its update 0x4079C0 didn't run after the ending.)
-    constexpr uintptr_t kResultPhaseUpdate = 0x5CF4C0, kResultPhaseUpdateSite = 0x60B7C6;
-    constexpr size_t kResultSaveScreen = 0x14, kResultStep = 0x18, kScreenStart = 0x264;
-    constexpr int32_t kResultWaitSave = 5, kResultDone = 6;
-    uint8_t __fastcall Hook_ResultPhaseUpdate(uint8_t* phase)
-    {
-        int32_t before = ReadAt<int32_t>(phase, kResultStep);
-        uint8_t done = reinterpret_cast<uint8_t(__fastcall*)(uint8_t*)>(kResultPhaseUpdate)(phase);
-        if (!GuestNoSave() || before == kResultWaitSave || ReadAt<int32_t>(phase, kResultStep) != kResultWaitSave)
-            return done;
-        if (auto screen = ReadAt<uint8_t*>(phase, kResultSaveScreen))
-            WriteAt<uint8_t>(screen, kScreenStart, 0);
-        WriteAt<int32_t>(phase, kResultStep, kResultDone);
-        Log("coop: sync: the clear save after the ending is skipped here: only the host saves in co-op");
-        StoryNoteOnlyHostSaves();
-        return done;
-    }
+    // After the ending (M11): the staff roll is room phase 16 and the results phase 17 (update 0x5CF4C0,
+    // called only from 0x60B7C6; screens +0x08 results, +0x0C/+0x10 unlocks, +0x14, step +0x18). When it
+    // returns 1 its caller bumps a game-state counter (0x59CEC0) and pops the phase (0x60A330): the Save
+    // Game list is the phase under it, room phase 6, so skipping phase 17's last screen doesn't skip the
+    // list (tried). On the guest the list opens; a slot fails ("Failed to save game." from the refused
+    // op above) and Esc, "Return to title screen without saving?" Yes goes to the title.
 
     void InstallSaveGuard()
     {
@@ -1340,8 +1321,7 @@ namespace biorand::coop
         n += PatchCall(kSaveOpCreateSite, kSaveOpCreate, reinterpret_cast<void*>(&Hook_SaveOpCreate)) ? 1 : 0;
         n += PatchCall(kSaveOp2Site, kSaveOp2, reinterpret_cast<void*>(&Hook_SaveOp2)) ? 1 : 0;
         n += PatchCall(kSaveOpSaveSite, kSaveOpSave, reinterpret_cast<void*>(&Hook_SaveOpSave)) ? 1 : 0;
-        int r = PatchCall(kResultPhaseUpdateSite, kResultPhaseUpdate, reinterpret_cast<void*>(&Hook_ResultPhaseUpdate)) ? 1 : 0;
-        Log("coop: save guard (%s): write ops %d/3, clear save after the ending %d/1", IsHost() ? "host: saves as usual" : "guest: never writes", n, r);
+        Log("coop: save guard (%s): write ops %d/3", IsHost() ? "host: saves as usual" : "guest: never writes", n);
     }
 
     void InstallSyncHooks()
