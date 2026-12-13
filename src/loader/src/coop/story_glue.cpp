@@ -544,8 +544,14 @@ namespace
         return &o;
     }
 
+    void ForgetSwapped(uint8_t* t);
+
     void ResetOrdinal(uint32_t thread, uint8_t count = 0)
     {
+        // A new run of a trigger in this slot: a character change the last run skipped no longer
+        // counts (M8: dm05 T10 restarts every frame; its skipped CharChangeNC turned every later
+        // run's PlayerCheck around).
+        ForgetSwapped(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(thread)));
         if (auto o = OrdinalOf(reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(thread))))
         {
             o->lastPc = -1;
@@ -899,6 +905,7 @@ namespace
             return;
         }
         NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
+        ForgetSwapped(t);
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
         int32_t entry = ReadAt<int32_t>(t, kThreadPc), sub = -1;
@@ -1125,6 +1132,12 @@ namespace
                 return;
             }
         s_swappedThreads.push_back({t, room, index});
+    }
+
+    void ForgetSwapped(uint8_t* t)
+    {
+        if (t != nullptr)
+            std::erase_if(s_swappedThreads, [t](const SwappedThread& s) { return s.thread == t; });
     }
 
     bool IsSwapped(uint8_t* t)
@@ -1462,12 +1475,12 @@ namespace
             AdvanceOp(t);
             return 1;
         }
-        // The guest's own TimeAttack / TimeAttackEnd runs here at once and goes to the host, whose
-        // timer is the real one. A replay is the host's run: its op already ran there.
+        // A TimeAttack / TimeAttackEnd on the guest runs here at once and goes to the host, whose
+        // timer is the real one. A replay too: its run can branch away from the host's by
+        // PlayerCheck (dm05 T5 exits on the Rebecca PC and stops the timer on the Billy PC); the host
+        // applies a start or a stop it already made as the op does, which changes nothing.
         bool timerOp = def.op == story::SplitOp::TimeAttack || def.op == story::SplitOp::TimeAttackEnd;
-        if (timerOp && TimerFollows() && IsReplayThread(t))
-            s_story->Timer().OnLocalReplayOp(nowMs);
-        if (timerOp && TimerFollows() && !IsReplayThread(t))
+        if (timerOp && TimerFollows())
         {
             int32_t n = 0, k = 0;
             if (def.op == story::SplitOp::TimeAttack)
@@ -1479,8 +1492,8 @@ namespace
                                        static_cast<uint8_t>(k), nowMs, s_out);
             Flush();
             char tt[24];
-            Log("coop: story: timer: %s in %s T%d ran here (%s); sent to the host", def.name, code, trig == story::kNoTrigger ? -1 : trig,
-                def.op == story::SplitOp::TimeAttack ? TimerText(static_cast<float>(n), tt) : "stop");
+            Log("coop: story: timer: %s in %s T%d ran here (%s%s); sent to the host", def.name, code, trig == story::kNoTrigger ? -1 : trig,
+                def.op == story::SplitOp::TimeAttack ? TimerText(static_cast<float>(n), tt) : "stop", IsReplayThread(t) ? ", a replay" : "");
             return r;
         }
         return orig(t);

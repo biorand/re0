@@ -1731,12 +1731,14 @@ namespace biorand::coop::story
     // host's value (moved on by the time since that state, while the host's counts down) whenever it
     // is more than kSnapTicks off, and it never runs out (kept at kFloorTicks; the glue swallows its
     // cond 18 and the panel's game over). So only the host's timeout ends the game, and the death
-    // reaches the guest through GameOverPolicy. The guest's own script still runs TimeAttack and
-    // TimeAttackEnd here at once (a replay of the host's run doesn't count) and sends them as a
-    // TimerOp; the host applies it as the op would and acks it in its next state. The guest doesn't
-    // follow a state older than its last op (ackOp), so a stop isn't undone by a state in flight. A
-    // replayed op (the host's run, a moment later here) isn't undone by the host's state from before
-    // it for kReplayGraceMs either.
+    // reaches the guest through GameOverPolicy. The guest's scripts (its own runs and its replays,
+    // which can branch away from the host's run by PlayerCheck) still run TimeAttack and
+    // TimeAttackEnd here at once and send them as a TimerOp; the host applies it as the op would (a
+    // start of a running timer or a stop of a stopped one changes nothing) and acks it in its next
+    // state. The guest doesn't
+    // follow a state older than its last op (ackOp), so a stop isn't undone by a state in flight. The
+    // timer ops a direct playback's tail skipped and ran here anyway (EndSkippedTimer: the host's
+    // run made them) aren't undone by the host's state from before them for kReplayGraceMs.
     //
     // Menus: cond 18 runs in cRoomPhaseMain's update, which waits while this PC's player is in the
     // inventory, the map or a message. In single-player the whole game waits there; in co-op the world
