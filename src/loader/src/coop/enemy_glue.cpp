@@ -947,6 +947,34 @@ namespace
         return reinterpret_cast<BagReloadFn>(kBagReload)(bag);
     }
 
+    // The Centurion's (0x3A) update (0x487CE0) calls 0x4861C0 at 0x487F8E, which reads its motion
+    // event table 0xD809B8[motion] (20 entries; motion 1 and 2 have events). A puppet's layer-0
+    // motion (+0x4A4) can be outside it (0xFFFF until a motion plays: the motion setter behind
+    // 0x521AC0 refuses one while the unit has no model, M6e), and the update reads the table there:
+    // the Billy PC crashed there at the Centurion's spawn after sh1d T15 (M9, read 0x3E318000 at
+    // 0x4862DD). The owner always plays a motion from its routines. Outside the table nothing is read.
+    constexpr uintptr_t kCenturionEvents = 0x4861C0, kCenturionEventsCall = 0x487F8E;
+    constexpr uint16_t kCenturionMotionCount = 20;
+    using UnitFastFn = void(__fastcall*)(void* unit);
+    uint32_t s_centurionGuardLogMs;
+
+    void __fastcall Hook_CenturionEvents(uint8_t* unit)
+    {
+        uint16_t motion = unit != nullptr ? ReadAt<uint16_t>(unit, kUnitMotion0) : 0xFFFF;
+        if (motion >= kCenturionMotionCount)
+        {
+            uint32_t now = NowMs();
+            if (now - s_centurionGuardLogMs >= 5000)
+            {
+                s_centurionGuardLogMs = now;
+                biorand::Log("coop: enemy: Centurion 0x%08X has motion 0x%04X, outside its event table: its motion events skipped this frame",
+                    static_cast<unsigned>(reinterpret_cast<uintptr_t>(unit)), motion);
+            }
+            return;
+        }
+        reinterpret_cast<UnitFastFn>(kCenturionEvents)(unit);
+    }
+
     // Executable memory for the routine thunk trampolines.
     uint8_t* s_arena;
     size_t s_arenaUsed;
@@ -1034,10 +1062,25 @@ namespace biorand::coop
             void* hook = reinterpret_cast<void*>(&Hook_EnemyDamage);
             slots += WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
         }
+        int centurion = 0;
+        {
+            auto p = reinterpret_cast<const uint8_t*>(kCenturionEventsCall);
+            int32_t rel;
+            std::memcpy(&rel, p + 1, 4);
+            if (p[0] == 0xE8 && kCenturionEventsCall + 5 + rel == kCenturionEvents)
+            {
+                uint8_t code[5] = {0xE8};
+                int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_CenturionEvents) - (kCenturionEventsCall + 5));
+                std::memcpy(code + 1, &newRel, 4);
+                centurion = WriteMemory(reinterpret_cast<void*>(kCenturionEventsCall), code, 5) ? 1 : 0;
+            }
+            else
+                Log("coop: enemy: unexpected code at 0x%08X; the Centurion's motion events not guarded", static_cast<unsigned>(kCenturionEventsCall));
+        }
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
-        Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d", thunks, slots,
-            total, ammo, reload);
+        Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1",
+            thunks, slots, total, ammo, reload, centurion);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
