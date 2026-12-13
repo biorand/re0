@@ -1781,6 +1781,15 @@ namespace
             CHECK(s.RunMaxDiff(30000) < 0.1f);
             CHECK(s.guest.GetStats().snaps == snaps);
             CHECK(s.guest.GetStats().lateStates > 10);
+            // Stalls of 1.5 s (resend backoff): seen in game as 19 snaps in 30 s and gaps up to 1 s,
+            // the guess frozen at kMaxExtrapolateMs. The guest counts on by itself meanwhile.
+            s.holdEvery = 25;
+            s.holdMs = 1500;
+            s.Run(3000);
+            snaps = s.guest.GetStats().snaps;
+            CHECK(s.RunMaxDiff(30000) < 0.1f);
+            CHECK(s.guest.GetStats().snaps == snaps);
+            CHECK(s.guest.GetStats().staleFrames > 100);
         }
         {
             // M12: the guest's own TimeAttack replay started 4 ticks (0.13 s) after the host's, inside

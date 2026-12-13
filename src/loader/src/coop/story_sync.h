@@ -1791,6 +1791,10 @@ namespace biorand::coop::story
         static constexpr uint32_t kDelayWindowMs = 8000;
         static constexpr uint32_t kMaxExcessMs = 2000;
         static constexpr uint8_t kDelaySamples = 16;
+        // M13: no state for this long while the host's ticks (the reliable stream stalls for 1-2 s
+        // behind resends at 10% loss): the guest's own countdown runs on; no snap or slew toward a
+        // guess that stopped at kMaxExtrapolateMs.
+        static constexpr uint32_t kStaleStateMs = 600;
 
         // The timer counted down by `step` ticks in a menu phase (no cond 18 this frame), down to
         // `floor`. The host's stops at kMenuFloorTicks, where the glue closes the inventory or map
@@ -1976,6 +1980,14 @@ namespace biorand::coop::story
                 return w;
             }
             float expect = Expected(nowMs);
+            if (running && mode == m_state.mode && m_state.Ticking() && nowMs - m_stateMs > kStaleStateMs)
+            {
+                // Nothing heard for a while: keep counting here (cond 18 does), only the floor.
+                m_stats.staleFrames++;
+                if (ticks < kFloorTicks)
+                    w = {true, kFloorTicks, mode};
+                return w;
+            }
             if (!running || mode != m_state.mode || std::fabs(ticks - expect) > kSnapTicks)
             {
                 w = {true, expect, m_state.mode};
@@ -2055,6 +2067,7 @@ namespace biorand::coop::story
             uint32_t snaps = 0;
             float slewTicks = 0; // the guest's slew corrections, in total
             uint32_t lateStates = 0; // states 50 ms or more later than the least-delayed recent one (aged by it)
+            uint32_t staleFrames = 0; // frames counted here alone: no state for kStaleStateMs
         };
         const Stats& GetStats() const { return m_stats; }
 
