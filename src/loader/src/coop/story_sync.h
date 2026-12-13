@@ -61,6 +61,46 @@ namespace biorand::coop::story
     inline constexpr uint32_t kSubjectControlled = 0x20000;
     inline constexpr uint32_t kSubjectPartner = 0x30000;
 
+    // ---- Partner zones that set a story flag (M8) ---------------------------------------------------
+    //
+    // pl0d T7/T8 (flag 269, read by the examine pl0d T6) and sh0e T12/T13 (flag 147, read by the
+    // examine sh0e T10, Billy's lift crank) are a type 4 / type 5 pair on the partner (0x30000): "the
+    // partner stands in zone p1". The flag is synced, so one PC writes it, the room owner (RoomAuto),
+    // and there the partner is the other player: the flag said whether the NON-owner's character is in
+    // the zone. The guest examining with the host on the lift got "The lift looks usable." (flag 147 =
+    // 0, M8 in game). The examiner needs "my partner is in the zone"; the examine's own zone is apart
+    // from the pair's, so the examiner itself isn't in it, and "either character is in the zone" is the
+    // same thing for whichever player examines. On the owner these four conditions are evaluated for
+    // both characters (cond 4 0x564200 and cond 5 0x564410 are pure reads of the record's subject,
+    // +0x0C): type 4 is true while either is inside, type 5 while the controlled one is in the room
+    // outside the zone and the partner isn't inside. Rows per room id (bgchange variants: sh0e 50 /
+    // sh2e 82 / sh30 84 / sh31 85, pl0d 154 / pl1b 168).
+    struct ZoneTrigger
+    {
+        uint16_t room;
+        uint8_t index;
+    };
+    inline constexpr ZoneTrigger kEitherCharacterZones[] = {
+        {154, 7}, {154, 8}, {168, 7}, {168, 8},                     // pl0d / pl1b T7 / T8: flag 269
+        {50, 12}, {50, 13}, {82, 12}, {82, 13}, {84, 12}, {84, 13}, // sh0e / sh2e / sh30 T12 / T13: flag 147
+        {85, 12}, {85, 13},                                         // sh31
+    };
+    inline bool EitherCharacterZone(uint16_t room, uint8_t index)
+    {
+        for (const ZoneTrigger& z : kEitherCharacterZones)
+            if (z.room == room && z.index == index)
+                return true;
+        return false;
+    }
+    // type 4: partner or controlled inside; type 5: the controlled one outside (cond 5 with the
+    // controlled subject: in this room, not in the zone) and the partner not inside.
+    inline bool EitherCharacterCondition(uint8_t type, bool partnerInside, bool controlledInside, bool controlledOutside)
+    {
+        if (type == 4)
+            return partnerInside || controlledInside;
+        return controlledOutside && !partnerInside;
+    }
+
     // Condition type -> class, for the 45 types of 0xD97368 (Room-Script-Format section 5). Data,
     // so it can be revised; per-trigger exceptions go in TriggerConfig::overrides.
     //   Action: 1 action in zone, 2 examine, 8 use item in zone, 30 hookshot, 31 door.

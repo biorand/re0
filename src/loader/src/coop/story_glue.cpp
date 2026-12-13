@@ -467,19 +467,43 @@ namespace
         return mask;
     }
 
-    // Returns the pc of the gosub whose frame was pushed, or -1. `sub`: its subroutine's start.
-    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos, int32_t& sub)
+    // Pushes the frames of every gosub on the way from the trigger's entry to `pos`, outermost first
+    // (M8: sh0e T10 plays Demo 31 two levels down, gosub 0x429 -> L_0479, gosub 0x493 -> L_04CA; with
+    // only the inner frame the second ret popped below the stack and the tail ran T0: Alone, Demo 63,
+    // GameOver). Returns the innermost gosub's pc, or -1. `sub`: the innermost subroutine's start;
+    // `frames`: how many were pushed.
+    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos, int32_t& sub, int& frames)
     {
-        int32_t site = FindCallerGosub(ReadAt<const uint8_t*>(t, kThreadScript), entry, pos, sub);
+        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        int32_t chain[kMaxCallDepth];
+        int n = 0;
+        int32_t target = pos, innerSub = -1;
+        while (n < kMaxCallDepth)
+        {
+            int32_t s2 = -1;
+            int32_t site = FindCallerGosub(script, entry, target, s2);
+            if (site < 0)
+                break;
+            if (n == 0)
+                innerSub = s2;
+            chain[n++] = site;
+            target = site; // that gosub may itself be inside a subroutine
+        }
+        frames = 0;
         int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
-        if (site < 0 || depth < 0 || depth >= kMaxCallDepth)
+        if (n == 0 || depth < 0 || depth + n > kMaxCallDepth)
             return -1;
-        WriteAt<int32_t>(t, kThreadCallPc + depth * 4, site);
-        depth++;
-        WriteAt<int32_t>(t, kThreadCallDepth, depth);
-        WriteAt<int32_t>(t, kThreadCallA + depth * 4, 0);
-        WriteAt<uint16_t>(t, kThreadCallB + depth * 2, 0xFFFF);
-        return site;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            WriteAt<int32_t>(t, kThreadCallPc + depth * 4, chain[i]);
+            depth++;
+            WriteAt<int32_t>(t, kThreadCallDepth, depth);
+            WriteAt<int32_t>(t, kThreadCallA + depth * 4, 0);
+            WriteAt<uint16_t>(t, kThreadCallB + depth * 2, 0xFFFF);
+        }
+        frames = n;
+        sub = innerSub;
+        return chain[0];
     }
 
     // The trigger a script thread runs, if it is one of the 8 trigger threads.
@@ -880,10 +904,11 @@ namespace
         int32_t entry = ReadAt<int32_t>(t, kThreadPc), sub = -1;
         if (uint32_t slots = SkippedParamSlots(script, entry, pos))
             NoteTailParamSlots(t, s_direct.triggerRoom, s_direct.triggerIndex, slots);
-        int32_t caller = PushCallerFrame(t, entry, pos, sub);
+        int frames = 0;
+        int32_t caller = PushCallerFrame(t, entry, pos, sub, frames);
         if (caller >= 0)
-            Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X", code,
-                s_direct.triggerIndex, caller);
+            Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X (%d frame%s)", code,
+                s_direct.triggerIndex, caller, frames, frames == 1 ? "" : "s");
         if (EndSkippedTimer(script, caller >= 0 ? sub : entry, pos))
         {
             if (TimerFollows())
@@ -1210,6 +1235,53 @@ namespace
         }
         return r & 0xFFFFFF00u;
     }
+
+    // --- Partner zones that set a story flag (M8, story::kEitherCharacterZones) ------------------------
+    // Cond 4 (0x564200, "subject inside b-zone p1") and cond 5 (0x564410, "subject in this room,
+    // outside it"), cdecl(room, record) -> al, read the subject at record +0x0C. For the listed
+    // triggers both characters are tested (the subject swapped for the call, then put back).
+    constexpr uintptr_t kCondZoneInFn = 0x564200, kCondZoneOutFn = 0x564410;
+    constexpr size_t kRecordSubject = 0x0C;
+    CondFn s_origCondIn, s_origCondOut;
+    uint32_t s_eitherZoneLogMs;
+
+    uint32_t EitherZoneCond(uint8_t type, int room, void* record)
+    {
+        CondFn orig = type == 4 ? s_origCondIn : s_origCondOut;
+        uint32_t r = orig(room, record);
+        auto rec = static_cast<uint8_t*>(record);
+        auto trig = Global<void>(kTrigger);
+        if (!Active() || s_origCondIn == nullptr || s_origCondOut == nullptr || rec == nullptr || trig == nullptr || room < 0 || room >= sync::kRoomCount ||
+            ReadAt<uint32_t>(rec, kRecordSubject) != story::kSubjectPartner)
+            return r;
+        uint8_t index = story::kNoTrigger;
+        for (const auto& z : story::kEitherCharacterZones)
+            if (z.room == room && reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, room, z.index) == rec)
+                index = z.index;
+        if (index == story::kNoTrigger)
+            return r;
+        bool partnerIn = (s_origCondIn(room, record) & 0xFF) != 0;
+        WriteAt<uint32_t>(rec, kRecordSubject, story::kSubjectControlled);
+        bool controlledIn = (s_origCondIn(room, record) & 0xFF) != 0;
+        bool controlledOut = type == 5 && (s_origCondOut(room, record) & 0xFF) != 0;
+        WriteAt<uint32_t>(rec, kRecordSubject, story::kSubjectPartner);
+        bool v = story::EitherCharacterCondition(type, partnerIn, controlledIn, controlledOut);
+        if (v != ((r & 0xFF) != 0))
+        {
+            uint32_t now = NowMs();
+            if (now - s_eitherZoneLogMs >= 5000)
+            {
+                s_eitherZoneLogMs = now;
+                char code[16];
+                RoomCode(room, code);
+                Log("coop: story: %s T%d (type %u on the partner): %s for either character (this player %s, the other %s)", code, index, type,
+                    v ? "true" : "false", controlledIn ? "inside" : "outside", partnerIn ? "inside" : "outside");
+            }
+        }
+        return (r & 0xFFFFFF00u) | (v ? 1u : 0u);
+    }
+    uint32_t __cdecl Hook_CondZoneIn(int room, void* record) { return EitherZoneCond(4, room, record); }
+    uint32_t __cdecl Hook_CondZoneOut(int room, void* record) { return EitherZoneCond(5, room, record); }
 
     struct TimerLog
     {
@@ -1869,6 +1941,19 @@ namespace biorand::coop
             ch += hookOp(kChoiceOps[i].opcode, kChoiceOps[i].handler, hook, s_origChoice[i]);
         }
         int tc = 0;
+        auto hookCond = [&](int type, uintptr_t expected, void* hook, CondFn& orig) {
+            auto entry = reinterpret_cast<void**>(kCondTable + type * 4);
+            if (reinterpret_cast<uintptr_t>(*entry) != expected)
+            {
+                Log("coop: story: condition %d is 0x%08X, not 0x%08X; not hooked", type, static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
+                    static_cast<unsigned>(expected));
+                return 0;
+            }
+            orig = reinterpret_cast<CondFn>(*entry);
+            return WriteMemory(entry, &hook, sizeof(hook)) ? 1 : 0;
+        };
+        int zc = hookCond(4, kCondZoneInFn, reinterpret_cast<void*>(&Hook_CondZoneIn), s_origCondIn);
+        zc += hookCond(5, kCondZoneOutFn, reinterpret_cast<void*>(&Hook_CondZoneOut), s_origCondOut);
         {
             auto entry = reinterpret_cast<void**>(kCondTable + kCondTimer * 4);
             if (reinterpret_cast<uintptr_t>(*entry) == kCondTimerFn)
@@ -1882,8 +1967,8 @@ namespace biorand::coop
                     static_cast<unsigned>(kCondTimerFn));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
-            "timer condition %d",
-            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, tc);
+            "timer condition %d, zone conditions %d/2",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, tc, zc);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)

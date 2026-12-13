@@ -1935,8 +1935,39 @@ namespace
     }
 }
 
+namespace
+{
+    // pl0d T7/T8 and sh0e T12/T13 (M8): evaluated for either character on the room's owner.
+    void TestEitherCharacterZones()
+    {
+        CHECK(EitherCharacterZone(50, 12) && EitherCharacterZone(50, 13) && EitherCharacterZone(154, 7) && EitherCharacterZone(154, 8));
+        CHECK(EitherCharacterZone(85, 12) && EitherCharacterZone(168, 8));
+        CHECK(!EitherCharacterZone(50, 10) && !EitherCharacterZone(154, 6) && !EitherCharacterZone(134, 16)); // bt02 T16: Local
+        // Every row is a type 4/5 partner trigger the audit left RoomAuto (the owner writes the flag).
+        TriggerAuthority t;
+        for (const ZoneTrigger& z : kEitherCharacterZones)
+            CHECK(t.Classify(z.room, z.index, z.index % 2 == (z.room == 50 || z.room >= 82 && z.room <= 85 ? 0 : 1) ? 4 : 5, kSubjectPartner) ==
+                  TriggerClass::RoomAuto);
+        // Type 4 (FlagSet n, 1): either player inside.
+        CHECK(EitherCharacterCondition(4, true, false, false));
+        CHECK(EitherCharacterCondition(4, false, true, false)); // the host on the lift, the guest examines
+        CHECK(!EitherCharacterCondition(4, false, false, true));
+        // Type 5 (FlagSet n, 0): this player in the room outside, and the other not inside.
+        CHECK(EitherCharacterCondition(5, false, false, true));
+        CHECK(!EitherCharacterCondition(5, true, false, true));
+        CHECK(!EitherCharacterCondition(5, false, true, false));
+        // So the pair never says both at once.
+        for (int m = 0; m < 4; m++)
+        {
+            bool p = (m & 1) != 0, c = (m & 2) != 0;
+            CHECK(!(EitherCharacterCondition(4, p, c, !c) && EitherCharacterCondition(5, p, c, !c)));
+        }
+    }
+}
+
 int main()
 {
+    TestEitherCharacterZones();
     TestTriggerStreakAndPartnerOnly();
     TestBuiltInTriggerClasses();
     TestBuiltInTriggerDecisions();
