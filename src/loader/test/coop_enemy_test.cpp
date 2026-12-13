@@ -1407,8 +1407,70 @@ void TestDelayedLatest()
     CHECK(!es.OwnerNow(1000, on) && es.PlaybackDelayMs() == EnemySyncConfig{}.interpDelayMs);
 }
 
+// M13: a puppet that dies runs its own routines after the copy; CheckDyingPuppet keeps it on the
+// owner's death (a local "get back up", a corpse at rest elsewhere), and Newest gives the owner's
+// newest state with whether it is at rest.
+void TestDyingPuppet()
+{
+    EnemyState owner = MakeState(7, 3);
+    owner.hp = -1;
+    owner.routine = 4;
+    owner.sub = 3;
+    owner.pos[0] = 3561;
+    owner.pos[2] = 4065;
+    float here[3] = {3561, 0, 3805};
+    // Alive here only: copy the death again.
+    CHECK(CheckDyingPuppet(owner, true, 10, 1, 10, here) == DyingFix::Recopy);
+    CHECK(CheckDyingPuppet(owner, false, 10, 1, 10, here) == DyingFix::Recopy);
+    // The same death sub-state, the owner's at rest 260 away: move the corpse.
+    CHECK(CheckDyingPuppet(owner, true, -1, 4, 3, here) == DyingFix::SnapPosition);
+    // Still falling on either PC, or the owner's still moving: leave it.
+    CHECK(CheckDyingPuppet(owner, false, -1, 4, 3, here) == DyingFix::None);
+    CHECK(CheckDyingPuppet(owner, true, -1, 2, 2, here) == DyingFix::None);
+    // Close enough.
+    float near[3] = {3561, 0, 4050};
+    CHECK(CheckDyingPuppet(owner, true, -1, 4, 3, near) == DyingFix::None);
+    // The owner's got back up: Sample drives it again, nothing to fix here.
+    EnemyState up = owner;
+    up.hp = 10;
+    up.routine = 1;
+    CHECK(CheckDyingPuppet(up, true, 10, 1, 10, here) == DyingFix::None);
+
+    EnemySyncConfig cfg;
+    cfg.self = Player::Guest;
+    EnemySync es(cfg);
+    EnemyOutbox out;
+    EnemyApply apply;
+    es.SetRoom(Player::Host, 7, 0, out, apply);
+    es.SetRoom(Player::Guest, 7, 0, out, apply);
+    EnemyNetId id = EnemyNetId::Arranged(7, 3);
+    EnemyState got;
+    bool rest = true;
+    CHECK(!es.Newest(id, got, &rest));
+    // Only a Died message: its state, not at rest (one sample).
+    CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::Died), Encode(EnemyDied{owner}), 100, apply, out));
+    CHECK(es.Newest(id, got, &rest) && got.hp == -1 && !rest);
+    auto feed = [&](uint32_t seq, uint32_t t, float z) {
+        EnemyRoomBatch b;
+        b.room = 7;
+        b.seq = seq;
+        b.timeMs = t;
+        EnemyState s = owner;
+        s.pos[2] = z;
+        b.states = {s};
+        CHECK(es.OnMessage(BatchMessageType(0), Encode(b), t + 20, apply, out));
+    };
+    feed(1, 1000, 4000);
+    feed(2, 1033, 4065);
+    CHECK(es.Newest(id, got, &rest) && got.pos[2] == 4065 && !rest);
+    feed(3, 1066, 4065);
+    CHECK(es.Newest(id, got, &rest) && got.pos[2] == 4065 && rest);
+    CHECK(es.Sample(id, 2000, got) == PuppetStatus::Dying);
+}
+
 int main()
 {
+    TestDyingPuppet();
     TestDelayedLatest();
     TestFormat();
     TestBossState();

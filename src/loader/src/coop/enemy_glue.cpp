@@ -571,6 +571,7 @@ namespace
     char s_status[48] = "";
     uint32_t s_lastLogMs;
     // Statistics.
+    uint32_t s_dyingRecopies, s_corpseSnaps; // M13: dying puppets pulled back to the owner's death
     uint32_t s_puppetFrames, s_holdFrames, s_dyingCopies, s_hitsDropped, s_hitsToOwner, s_hitsApplied,
         s_playerHitsSent, s_playerHitsApplied, s_shotsSent, s_shotsPlayed, s_ammoBlocked;
 
@@ -1245,6 +1246,40 @@ namespace
                     s_dyingCopies++;
                     biorand::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d)", id.slot, st.routine, st.sub, st.hp);
                 }
+                else if (!id.IsChild() && type != kMarcusType)
+                {
+                    // Its own routines play the death out; they must end where the owner's did.
+                    EnemyState newest;
+                    bool atRest = false;
+                    if (!s_es->Newest(id, newest, &atRest))
+                        break;
+                    float pos[3] = {ReadAt<float>(unit, kUnitPos), ReadAt<float>(unit, kUnitPos + 4), ReadAt<float>(unit, kUnitPos + 8)};
+                    int32_t hp = ReadAt<int32_t>(unit, kUnitLife);
+                    switch (enemy::CheckDyingPuppet(newest, atRest, hp, ReadAt<uint32_t>(unit, kEnemyRoutine),
+                                                    ReadAt<uint32_t>(unit, kEnemySub), pos))
+                    {
+                    case enemy::DyingFix::Recopy:
+                        if (s_dyingRecopies++ < 50)
+                            biorand::Log("coop: enemy: puppet slot %u got back up here only (routine %u sub %u hp %d); the "
+                                         "owner's is dead (routine %u sub %u hp %d): its death state again",
+                                         id.slot, ReadAt<uint32_t>(unit, kEnemyRoutine), ReadAt<uint32_t>(unit, kEnemySub), hp,
+                                         newest.routine, newest.sub, newest.hp);
+                        WriteState(unit, newest, false);
+                        WriteAt<uint32_t>(unit, kEnemyStep, 0);
+                        break;
+                    case enemy::DyingFix::SnapPosition:
+                        if (s_corpseSnaps++ < 50)
+                            biorand::Log("coop: enemy: puppet slot %u's corpse rests at %.0f %.0f %.0f, the owner's at %.0f %.0f %.0f: "
+                                         "moved there",
+                                         id.slot, pos[0], pos[1], pos[2], newest.pos[0], newest.pos[1], newest.pos[2]);
+                        for (int i = 0; i < 3; i++)
+                            WriteAt<float>(unit, kUnitPos + i * 4, newest.pos[i]);
+                        reinterpret_cast<SetYawFn>(kSetYaw)(unit, newest.yaw);
+                        break;
+                    case enemy::DyingFix::None:
+                        break;
+                    }
+                }
                 break;
             }
         });
@@ -1629,11 +1664,11 @@ namespace biorand::coop
             {
                 s_lastLogMs = now;
                 const auto& st = s_es->Stats();
-                Log("coop: enemy: AI %s | batches sent %u received %u stale %u | puppet frames %u hold %u dying %u | "
+                Log("coop: enemy: AI %s | batches sent %u received %u stale %u | puppet frames %u hold %u dying %u (again %u, corpses moved %u) | "
                     "hits to owner %u applied %u dropped %u | player hits sent %u applied %u | shots sent %u played %u ammo blocked %u | "
                     "takeovers %u (timeouts %u) hand-offs %u",
                     ModeName(s_es->Mode()), st.batchesSent, st.statesReceived, st.statesStale, s_puppetFrames, s_holdFrames,
-                    s_dyingCopies, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
+                    s_dyingCopies, s_dyingRecopies, s_corpseSnaps, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
                     s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent);
                 if (s_leechSent + s_leechReceived != 0)
                     Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);

@@ -180,6 +180,33 @@ namespace biorand::coop::enemy
                  // `deaths` list), then let the unit's own routines run and stop writing
     };
 
+    // A puppet whose death was copied runs its own routines, which must not leave the owner's
+    // death (M13, in game at 400 ms / 10% loss): a zombie's death routine rolled a "get back up"
+    // on the puppet (routine 1, life 10) while the owner's lay dead (routine 4 sub 3), and two
+    // corpses came to rest 87 and 260 units from the owner's. Checked every frame after the copy.
+    enum class DyingFix : uint8_t
+    {
+        None,
+        Recopy,       // alive here only: write the owner's newest (dead) state again, routine step 0
+        SnapPosition, // the same death sub-state as the owner's, which is at rest elsewhere: move it
+    };
+
+    inline constexpr float kCorpseSnapDistance = 24.0f;
+
+    // `owner`: the owner's newest state; `ownerAtRest`: its last two samples have the same position.
+    inline DyingFix CheckDyingPuppet(const EnemyState& owner, bool ownerAtRest, int32_t localHp, uint32_t localRoutine,
+                                     uint32_t localSub, const float localPos[3])
+    {
+        if (!owner.Dead())
+            return DyingFix::None; // the owner's got back up: Sample drives the puppet again
+        if (localHp > 0)
+            return DyingFix::Recopy;
+        if (!ownerAtRest || localRoutine != owner.routine || localSub != owner.sub)
+            return DyingFix::None; // still playing the death out
+        float dx = localPos[0] - owner.pos[0], dy = localPos[1] - owner.pos[1], dz = localPos[2] - owner.pos[2];
+        return dx * dx + dy * dy + dz * dz > kCorpseSnapDistance * kCorpseSnapDistance ? DyingFix::SnapPosition : DyingFix::None;
+    }
+
     struct PuppetTarget
     {
         EnemyNetId id;
@@ -634,6 +661,33 @@ namespace biorand::coop::enemy
             if (a.state.motion1 == b.state.motion1 && b.state.frame1 >= a.state.frame1)
                 out.frame1 = a.state.frame1 + (b.state.frame1 - a.state.frame1) * f;
             return PuppetStatus::Drive;
+        }
+
+        // The owner's newest state of a puppet (also while dying), and whether its last two samples
+        // have the same position (a corpse at rest). False when none was received.
+        bool Newest(const EnemyNetId& id, EnemyState& out, bool* atRest = nullptr) const
+        {
+            auto it = m_remote.find(id.Key());
+            if (it == m_remote.end())
+                return false;
+            const Remote& r = it->second;
+            if (atRest != nullptr)
+                *atRest = false;
+            if (r.count == 0)
+            {
+                if (!r.dying)
+                    return false;
+                out = r.deathState;
+                return true;
+            }
+            out = r.At(r.count - 1).state;
+            if (atRest != nullptr && r.count >= 2)
+            {
+                const EnemyState& prev = r.At(r.count - 2).state;
+                float dx = out.pos[0] - prev.pos[0], dy = out.pos[1] - prev.pos[1], dz = out.pos[2] - prev.pos[2];
+                *atRest = dx * dx + dy * dy + dz * dz < 0.25f;
+            }
+            return true;
         }
 
         // Every puppet of the local room the owner has told us about.
