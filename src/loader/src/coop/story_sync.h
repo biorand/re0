@@ -1781,6 +1781,10 @@ namespace biorand::coop::story
         static constexpr float kExpiryTicks = 30.0f; // a stop from at most 1 s left counts as running out
         static constexpr uint32_t kReplayGraceMs = 1000;
         static constexpr float kMenuFloorTicks = 0.01f; // counted in a menu: runs out at the next cond 18
+        static constexpr float kSlewRate = 0.25f;       // inside the snap band: up to 0.25 s corrected a second
+        static constexpr float kSlewDeadTicks = 0.3f;   // 10 ms: closer than this is left alone
+        static constexpr uint32_t kSlewWindowMs = 1200; // the offset estimate: the smallest sample of the last ~6 states
+        static constexpr uint8_t kMaxSamples = 8;
 
         // The timer counted down by `step` ticks in a menu phase (no cond 18 this frame), down to
         // `floor`. The host's stops at kMenuFloorTicks, where the glue closes the inventory or map
@@ -1809,6 +1813,9 @@ namespace biorand::coop::story
             m_opSeq = 0;
             m_opAcked = true;
             m_replayGrace = false;
+            m_newState = false;
+            m_haveStepMs = false;
+            ClearSamples();
         }
         bool Connected() const { return m_connected; }
         // The guest's timer shows the host's and must not run out by itself.
@@ -1903,6 +1910,7 @@ namespace biorand::coop::story
             m_stateMs = nowMs;
             m_haveState = true;
             m_stats.received++;
+            m_newState = true;
             if (s.ackOp >= m_opSeq)
                 m_opAcked = true;
         }
@@ -1914,6 +1922,9 @@ namespace biorand::coop::story
             if (!Follows())
                 return w;
             bool running = ticks >= 0.0f;
+            uint32_t dt = m_haveStepMs ? nowMs - m_lastStepMs : 0;
+            m_lastStepMs = nowMs;
+            m_haveStepMs = true;
             bool waitAck = !m_opAcked && nowMs - m_opMs < kAckWaitMs;
             if (m_replayGrace && nowMs - m_replayOpMs >= kReplayGraceMs)
                 m_replayGrace = false;
@@ -1923,10 +1934,12 @@ namespace biorand::coop::story
                 // must not run out here.
                 if (running && ticks < kFloorTicks)
                     w = {true, kFloorTicks, mode};
+                ClearSamples();
                 return w;
             }
             if (!m_state.Running())
             {
+                ClearSamples();
                 if (running)
                 {
                     w = {true, -1.0f, mode};
@@ -1939,10 +1952,51 @@ namespace biorand::coop::story
             {
                 w = {true, expect, m_state.mode};
                 m_stats.snaps++;
+                ClearSamples();
+                m_newState = false;
+                return w;
             }
-            else if (ticks < kFloorTicks)
-                w = {true, kFloorTicks, mode};
+            // Inside the snap band: slew. Each new state gives a sample of how far the host's timer
+            // is from this one; the smallest of the last kSlewWindowMs is the estimate (a state that
+            // waited longer before this PC read it makes the host's look higher, never lower). The
+            // timer is moved toward it by at most kSlewRate of the frame's time, and only past
+            // kSlewDeadTicks, so the two converge without a jump. The guest's offset stayed at a
+            // steady 0.13 s in M11 (the start of its own TimeAttack replay), inside the band.
+            if (!m_state.Ticking())
+                ClearSamples(); // the host's timer stands still (a load, a held event): only the snap
+            else if (m_newState)
+                AddSample(nowMs, expect - ticks);
+            m_newState = false;
+            float est;
+            float out = ticks;
+            if (Estimate(nowMs, est) && std::fabs(est) > kSlewDeadTicks && dt > 0)
+            {
+                float maxStep = static_cast<float>(dt < 100 ? dt : 100) * kTimerTicksPerSecond / 1000.0f * kSlewRate;
+                float c = est > maxStep ? maxStep : est < -maxStep ? -maxStep : est;
+                out = ticks + c;
+                for (uint8_t i = 0; i < m_sampleCount; i++)
+                    m_samples[i].err -= c;
+                m_stats.slewTicks += std::fabs(c);
+            }
+            if (out < kFloorTicks)
+                out = kFloorTicks;
+            if (out != ticks)
+                w = {true, out, mode};
             return w;
+        }
+
+        // Guest: the estimated offset of the host's timer from this one (ticks; + the host's shows
+        // more), false without a sample.
+        bool Estimate(uint32_t nowMs, float& est) const
+        {
+            bool any = false;
+            for (uint8_t i = 0; i < m_sampleCount; i++)
+                if (nowMs - m_samples[i].ms <= kSlewWindowMs && (!any || m_samples[i].err < est))
+                {
+                    est = m_samples[i].err;
+                    any = true;
+                }
+            return any;
         }
 
         // Guest: the host's timer now, as far as this PC knows (-1 stopped or not heard).
@@ -1971,6 +2025,7 @@ namespace biorand::coop::story
             uint32_t sent = 0;
             uint32_t received = 0;
             uint32_t snaps = 0;
+            float slewTicks = 0; // the guest's slew corrections, in total
         };
         const Stats& GetStats() const { return m_stats; }
 
@@ -2000,6 +2055,29 @@ namespace biorand::coop::story
         bool m_opAcked = true;
         uint32_t m_replayOpMs = 0;
         bool m_replayGrace = false;
+        bool m_newState = false;
+        bool m_haveStepMs = false;
+        uint32_t m_lastStepMs = 0;
+        struct Sample
+        {
+            uint32_t ms;
+            float err;
+        };
+        Sample m_samples[kMaxSamples] = {};
+        uint8_t m_sampleCount = 0;
+        uint8_t m_sampleNext = 0;
+        void ClearSamples()
+        {
+            m_sampleCount = 0;
+            m_sampleNext = 0;
+        }
+        void AddSample(uint32_t ms, float err)
+        {
+            m_samples[m_sampleNext] = {ms, err};
+            m_sampleNext = static_cast<uint8_t>((m_sampleNext + 1) % kMaxSamples);
+            if (m_sampleCount < kMaxSamples)
+                m_sampleCount++;
+        }
         Stats m_stats;
     };
 

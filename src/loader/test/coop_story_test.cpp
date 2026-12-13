@@ -1653,6 +1653,8 @@ namespace
         uint32_t now = 1000;
         uint32_t latency = 40;
         uint32_t guestRanOut = 0, hostRanOut = 0;
+        uint32_t jitter = 0; // extra delay, 0..jitter ms, per message (still in order)
+        uint32_t rng = 12345;
         struct InFlight
         {
             uint32_t at;
@@ -1681,7 +1683,11 @@ namespace
         void Send(Outbox& out, bool toGuest)
         {
             for (auto& m : out)
-                wire.push_back({now + latency, toGuest, m});
+            {
+                rng = rng * 1103515245u + 12345u;
+                uint32_t extra = jitter != 0 ? (rng >> 16) % (jitter + 1) : 0;
+                wire.push_back({now + latency + extra, toGuest, m});
+            }
             out.clear();
         }
         void Frame()
@@ -1745,6 +1751,38 @@ namespace
 
     void TestTimerSync()
     {
+        {
+            // M12: the guest's own TimeAttack replay started 4 ticks (0.13 s) after the host's, inside
+            // the snap band (M11 kept that offset for the whole timer). The slew takes it to ~0 with
+            // no snap, and holds it there with jittery delivery.
+            TimerSim s;
+            s.latency = 20;
+            s.jitter = 30;
+            s.guest.SetLatencyMs(s.latency);
+            s.h = 6300.0f;
+            s.Run(200);
+            s.g = s.h + 4.0f; // the replay's own start, later: shows more
+            uint32_t snaps = s.guest.GetStats().snaps;
+            s.Run(3000);
+            float d = (s.g - s.h) / kTimerTicksPerSecond;
+            CHECK(std::fabs(d) < 0.03f);
+            CHECK(s.guest.GetStats().snaps == snaps);
+            CHECK(s.RunMaxDiff(10000) < 0.05f);
+            CHECK(s.guest.GetStats().snaps == snaps);
+            // The other way (the guest ahead), and the guest in a menu (counting there itself).
+            s.g = s.h - 3.0f;
+            s.Run(3000);
+            CHECK(std::fabs(s.g - s.h) / kTimerTicksPerSecond < 0.03f);
+            CHECK(s.guest.GetStats().snaps == snaps);
+            // The host's timer stands still (a load there): no slew toward a moving guess; the snap
+            // still puts the guest back.
+            s.hostTicks = false;
+            s.Run(1500);
+            CHECK(std::fabs(s.g - s.h) <= TimerSync::kSnapTicks + 1.0f);
+            s.hostTicks = true;
+            s.Run(3000);
+            CHECK(std::fabs(s.g - s.h) / kTimerTicksPerSecond < 0.03f);
+        }
         {
             // The host's script starts the brake timer (TimeAttack 6300, 0).
             TimerSim s;
@@ -1945,13 +1983,13 @@ namespace
                     guestTicks = TimerSync::CountInMenu(guestTicks, 1.0f, TimerSync::kFloorTicks);
                     TimerWrite w = g.GuestStep(ms, guestTicks, 0);
                     if (w.write)
-                    {
-                        guestTicks = w.ticks;
-                        snaps++;
-                    }
+                        guestTicks = w.ticks; // a snap, or (M12) a slew step inside the band
                     hostTicks -= 1.0f;
                 }
+                snaps = g.GetStats().snaps;
                 CHECK(snaps <= 1); // at most the first state
+                // The slew keeps it within its dead band of the host's (hostTicks has gone one step on).
+                CHECK(std::fabs(guestTicks - (hostTicks + 1.0f)) < 0.5f);
             }
         }
         {
