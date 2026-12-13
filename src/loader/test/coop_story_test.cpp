@@ -1320,6 +1320,9 @@ namespace
         CHECK(guest.story.Triggers().OnLocalTrigger(78, 9, 39, 0, link.now, guest.out) == TriggerDecision::RunAndBroadcast);
         link.Run(100);
         CHECK(host.replays.size() == 1 && host.replays[0].index == 9);
+        // The fall's T1 (Billy's 5:00 run) is told apart from other flag triggers.
+        CHECK(WaitsForRebeccaOut(11, 10, 0x11C));
+        CHECK(!WaitsForRebeccaOut(11, 10, 0x11D) && !WaitsForRebeccaOut(11, 11, 0x11C) && !WaitsForRebeccaOut(6, 10, 0x11C));
     }
 }
 

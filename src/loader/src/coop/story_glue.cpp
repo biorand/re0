@@ -29,6 +29,7 @@
 #include "../loader.h"
 #include "../log.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -335,18 +336,47 @@ namespace
 
     unsigned OpAt(const uint8_t* script, int32_t pc) { return (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1]; }
 
-    // Whether a linear walk from `from` reaches `pos` without a `ret` or `exit`.
+    // Whether the code from `from` reaches `pos` without a `ret` or `exit`: follows jmp, the
+    // conditional jumps and loops both ways (big-endian U2 targets), steps over a nested gosub.
+    // dm02 T5 (split 7) reaches Movie 17 at 0x654 in its subroutine 0x2A5 only through jumps, past
+    // the subroutine's own `ret` at 0x511: a straight walk missed the frame, and the guest's tail
+    // of it ran dm02 T0 (Alone, Demo 63, GameOver) at the `ret` after the fall.
+    constexpr unsigned kOpJmp = 0x04, kOpJe = 0x06, kOpJl = 0x07, kOpJg = 0x08, kOpLoop = 0x09, kOpLoopReg = 0x0A;
     bool ReachesWithoutReturn(const uint8_t* script, int32_t from, int32_t pos)
     {
-        for (int32_t pc = from, n = 0; pc <= pos && n < 4096; n++)
+        std::vector<int32_t> todo{from};
+        std::vector<int32_t> seen;
+        for (int n = 0; !todo.empty() && n < 4096; n++)
         {
+            int32_t pc = todo.back();
+            todo.pop_back();
             if (pc == pos)
                 return true;
+            if (pc < 0 || pc >= 0x10000 || std::find(seen.begin(), seen.end(), pc) != seen.end())
+                continue;
+            seen.push_back(pc);
             unsigned op = OpAt(script, pc);
             int32_t size = OpSize(script, pc);
             if (op == kOpRet || op == kOpExit || size <= 0)
-                return false;
-            pc += size;
+                continue;
+            int32_t target = (static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3];
+            switch (op)
+            {
+            case kOpJmp:
+                todo.push_back(target);
+                break;
+            case kOpJe:
+            case kOpJl:
+            case kOpJg:
+            case kOpLoop:
+            case kOpLoopReg:
+                todo.push_back(target);
+                todo.push_back(pc + size);
+                break;
+            default:
+                todo.push_back(pc + size);
+                break;
+            }
         }
         return false;
     }
@@ -581,13 +611,19 @@ namespace
         // Already running: the original does nothing (0x57F840), and it is no new start.
         if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, room, index) != nullptr)
             return orig(trig, room, index, type);
-        uint32_t subject = 0;
+        uint32_t subject = 0, p1 = 0;
         if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, room, index))
+        {
+            p1 = ReadAt<uint32_t>(rec, 0x08);
             subject = ReadAt<uint32_t>(rec, 0x0C);
+        }
         uint32_t now = NowMs();
         auto& ta = s_story->Triggers();
         story::TriggerClass cls = ta.Classify(static_cast<uint16_t>(room), static_cast<uint8_t>(index), static_cast<uint8_t>(type), subject);
-        auto d = ta.OnLocalTrigger(static_cast<uint16_t>(room), static_cast<uint8_t>(index), static_cast<uint8_t>(type), subject, now, s_out);
+        bool waitsForFall = story::WaitsForRebeccaOut(static_cast<uint8_t>(type), p1, subject) && LocalChar() == story::kBilly &&
+                            s_story->Splits().RoleOf(story::kRebecca) != story::Role::Spectate;
+        auto d = waitsForFall ? story::TriggerDecision::Suppress
+                              : ta.OnLocalTrigger(static_cast<uint16_t>(room), static_cast<uint8_t>(index), static_cast<uint8_t>(type), subject, now, s_out);
         char code[16];
         RoomCode(room, code);
         static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto", "PartnerOnly"};
@@ -608,7 +644,8 @@ namespace
                     s_suppressLogs.erase(s_suppressLogs.begin());
                 s_suppressLogs.push_back({static_cast<uint16_t>(room), static_cast<uint8_t>(index), now});
                 Log("coop: story: trigger %s T%d (type %d, %s, subject 0x%X) suppressed here: %s", code, index, type, clsName, subject,
-                    cls == story::TriggerClass::PartnerOnly ? "it only moves the AI partner, here the other player"
+                    waitsForFall ? "Billy's run after Rebecca's fall starts once her player spectates"
+                    : cls == story::TriggerClass::PartnerOnly ? "it only moves the AI partner, here the other player"
                     : ta.Passive()                          ? "this player spectates"
                                                             : "the room owner or the other player runs it");
             }
@@ -1172,6 +1209,39 @@ namespace
         return r;
     }
 
+    // --- Rebecca's fall into dm05 (split 7 -> 8, M9) ----------------------------------------------------------
+    // dm02 T5 ends with CharChange2 (to Billy) and EventProc 44 (0x57FE40): it moves Rebecca's unit into
+    // dm05 (scene 0x5B), unloads dm02 (0x61DEE0(0x58)) and makes Billy's scene the current one. In
+    // single-player Billy is still in the room he was left in. On the Billy PC the script goes on after
+    // the skipped CharChange2 (KeepOwn), Rebecca is the spectator's parked puppet, and Billy can be in
+    // dm02 himself (pulled in for Movie 17): his scene was the one unloaded and 0x61ECD0 read through a
+    // null scene (crash at 0x61ECDC). There the op is skipped: Billy stays where he is, and Rebecca's
+    // player follows him as a spectator until dm05 T5.
+    constexpr uint16_t kEventProcFall = 44;
+    OpFn s_origEventProc;
+
+    int __cdecl Hook_EventProc(uint8_t* t)
+    {
+        if (t != nullptr && Active() && LocalChar() == story::kBilly && s_story->Splits().RoleOf(story::kRebecca) == story::Role::Spectate)
+        {
+            uint32_t a = 0, b = 0;
+            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            if ((a & 0xFFFF) == kEventProcFall)
+            {
+                uint16_t room;
+                uint8_t index;
+                ThreadTrigger(t, room, index);
+                char code[16];
+                RoomCode(room, code);
+                Log("coop: story: EventProc 44 in %s T%d skipped here: Rebecca (the other player) spectates, Billy stays in his room", code,
+                    index);
+                AdvanceOp(t);
+                return 1;
+            }
+        }
+        return s_origEventProc(t);
+    }
+
     // --- Character ops in the rest of the other player's run (M9) ---------------------------------------
     // A character op's U4 subject is 0x20000 (the controlled character: in single-player the one whose
     // player ran the trigger) or 0x30000 (the partner). The rest of a trigger the other PC ran (the tail
@@ -1310,6 +1380,50 @@ namespace
     {
         OpFn fns[] = {&Hook_SubjectOp<I>...};
         return fns[i];
+    }
+
+    // --- EventPhaseOut without its EventPhaseIn (M9) ----------------------------------------------------------
+    // sRoomControl keeps a stack of phases: requestPhase (0x60A340) pushes the current one (+0x14, or the
+    // pending +0x18) at +0x1C + depth*4 (depth +0x3C) and sets the pending phase; EventPhaseIn (0xA5)
+    // requests 13 (Event) and EventPhaseOut (0xA6, 0x56CD10 -> 0x60A330) pops. The rest of the other
+    // player's run starts at its event op and can skip the EventPhaseIn while it still has the
+    // EventPhaseOut: dm02 T5 (split 7) has EventPhaseIn at 0x58C, before Movie 17, and EventPhaseOut at
+    // 0x6AD, after Movie 18. The Billy PC's tail popped a phase it never pushed, and after the fall's T1
+    // (EventPhaseIn, the map, EventPhaseOut) its room stayed in phase 13 with nothing to end it. In a
+    // tail or a replay the op is skipped when no Event phase is current, pending or stacked.
+    constexpr int kPhaseEvent = 13;
+    constexpr uintptr_t kRoomControlMgr = 0xDCBEB4; // sRoomControl*
+    constexpr size_t kRoomControlCurrent = 0x14, kRoomControlPending = 0x18, kRoomControlStack = 0x1C, kRoomControlDepth = 0x3C;
+    OpFn s_origEventPhaseOut;
+
+    bool EventPhasePushed()
+    {
+        auto rc = Global<uint8_t>(kRoomControlMgr);
+        if (rc == nullptr)
+            return true;
+        if (ReadAt<int32_t>(rc, kRoomControlCurrent) == kPhaseEvent || ReadAt<int32_t>(rc, kRoomControlPending) == kPhaseEvent)
+            return true;
+        int32_t depth = ReadAt<int32_t>(rc, kRoomControlDepth);
+        for (int32_t i = 0; i < depth && i < 8; i++)
+            if (ReadAt<int32_t>(rc, kRoomControlStack + i * 4) == kPhaseEvent)
+                return true;
+        return depth < 0 || depth > 8; // unknown layout: let the op run
+    }
+
+    int __cdecl Hook_EventPhaseOut(uint8_t* t)
+    {
+        if (t != nullptr && Active() && (TailRunnerOf(t) != nullptr || IsReplayThread(t)) && !EventPhasePushed())
+        {
+            uint16_t room;
+            uint8_t index;
+            ThreadTrigger(t, room, index);
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: EventPhaseOut in %s T%d skipped here: its EventPhaseIn ran on the other PC only (no Event phase to end)", code, index);
+            AdvanceOp(t);
+            return 1;
+        }
+        return s_origEventPhaseOut(t);
     }
 
     // --- TimeAttack timer (M8) ----------------------------------------------------------------------------
@@ -1796,7 +1910,7 @@ namespace
     };
     constexpr ChoiceOpDef kChoiceOps[] = {{0x31, 0x5780B0, "mes"}, {0x32, 0x578320, "mesSel"}, {0x34, 0x5787B0, "mesSE"}};
     constexpr size_t kChoiceOpCount = sizeof(kChoiceOps) / sizeof(kChoiceOps[0]);
-    constexpr unsigned kOpJmp = 0x04, kOpRegRes = 0x1B;
+    constexpr unsigned kOpRegRes = 0x1B;
     constexpr uint32_t kChoiceWaitMaxMs = 120000; // then the guest shows the choice itself
     OpFn s_origChoice[kChoiceOpCount];
     const uint8_t* s_choiceWaitThread;
@@ -2002,6 +2116,21 @@ namespace
                 Log("coop: story: test: replay of %s T%d dropped", code, r.index);
                 continue;
             }
+            // The fall's T1 is Billy's (his map with Rebecca's location, his 5:00 run): the Rebecca
+            // PC, which spectates then, doesn't replay it. Its replay opened the map there, and a
+            // spectator's Esc is ignored. The timer comes from the Billy PC's TimeAttack, the flags
+            // by the flag sync.
+            if (LocalChar() == story::kRebecca)
+                if (auto trig = Global<void>(kTrigger))
+                    if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, r.room, r.index))
+                        if (story::WaitsForRebeccaOut(r.type, ReadAt<uint32_t>(rec, 0x08), ReadAt<uint32_t>(rec, 0x0C)))
+                        {
+                            char code[16];
+                            RoomCode(r.room, code);
+                            Log("coop: story: the other player's trigger %s T%d (type %d) not replayed: Billy's map and run after Rebecca's fall",
+                                code, r.index, r.type);
+                            continue;
+                        }
             s_pendingReplays.push_back({r, now});
         }
         // Replays run on a playable frame in their room (one that arrives during the door load
@@ -2217,6 +2346,8 @@ namespace biorand::coop
             s += WriteMemory(slot(kSplitOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
         int pc = hookOp(0x81, 0x569C30, reinterpret_cast<void*>(&Hook_PlayerCheck), s_origPlayerCheck);
+        int ep = hookOp(0x92, 0x56ACE0, reinterpret_cast<void*>(&Hook_EventProc), s_origEventProc);
+        ep += hookOp(0xA6, 0x56CD10, reinterpret_cast<void*>(&Hook_EventPhaseOut), s_origEventPhaseOut);
         pc += hookOp(kOpParamFlagMB, 0x577220, reinterpret_cast<void*>(&Hook_ParamFlagMB), s_origParamFlagMB);
         int it = 0;
         for (size_t i = 0; i < kItemOpCount; i++)
@@ -2265,8 +2396,8 @@ namespace biorand::coop
                     static_cast<unsigned>(kCondTimerFn));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
-            "character ops %d/%zu, timer condition %d, zone conditions %d/2",
-            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc);
+            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc + EventPhaseOut %d/2",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)

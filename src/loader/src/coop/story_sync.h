@@ -136,6 +136,17 @@ namespace biorand::coop::story
         }
     }
 
+    // #8 BasementRescue: every sh*/dm* room has a T1 (type 11: flag 10 set, flag 284 clear) that
+    // starts Billy's 5:00 run (TimeAttack 9000) and shows him the map (EventProcWait 31) once he has
+    // control after Rebecca's fall. dm02 T5 sets flag 10 before the fall's Movie 17 / Demo 57 /
+    // Movie 18 and hands control to Billy (CharChange2) only after them. The flag reaches the Billy
+    // PC at once, and there Billy always has control: its T1 started the timer and opened the map
+    // before the movies, and the event's direct playbacks then ran in the map phase and never
+    // finished. On the Billy PC the trigger waits until Rebecca's player spectates (that
+    // CharChange2's KeepOwn).
+    inline constexpr uint32_t kFallFlag = 10, kRunStartedFlag = 284;
+    inline bool WaitsForRebeccaOut(uint8_t type, uint32_t p1, uint32_t p2) { return type == 11 && p1 == kFallFlag && p2 == kRunStartedFlag; }
+
     enum class TriggerDecision : uint8_t
     {
         RunLocal,        // run, tell nobody (Local class, a replay, or not connected)
