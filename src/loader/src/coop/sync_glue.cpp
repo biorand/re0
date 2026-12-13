@@ -1324,7 +1324,8 @@ namespace biorand::coop
     // without saving?" (0x5D3010: Yes -> 10), 10 fade out (0x5D3100: then 0x0B when +0x3E4 is set,
     // else 0x0C, close), 0x0B to the title (0x5D3B50: sArea +0x28 changeArea(0xDCC140)). On the guest
     // the clear save's screen goes from page 3 straight to page 10 with +0x3E4 set: the game's own
-    // "return to title without saving", without showing the list.
+    // "return to title without saving", without showing the list. Only a save screen reaches page 3
+    // (the title's Load Game goes 2 -> 7), and the save point 0x0C is set only for the clear save.
     constexpr uintptr_t kSaveScreenUpdateSlot = 0xCE0800, kSaveScreenUpdate = 0x5D2A70;
     constexpr size_t kSaveScreenMode = 0x3E8, kSaveScreenStep = 0x3EC, kSaveScreenToTitle = 0x3E4;
     constexpr size_t kSaveManagerSavePoint = 0x28;
@@ -1349,7 +1350,7 @@ namespace biorand::coop
     }
 
     // The title at boot (0x5EBAD0, state +0x27C): state 0x14 reads the save file (op 6); result 3 (no
-    // file) goes to 0x15, "Create save data?" (0x5EAB80, called from 0x5EBBE9), whose Yes requests op 1
+    // file) goes to 0x15, "Create save data?" (0x5EAB80, jumped to from 0x5EBBE9), whose Yes requests op 1
     // (0x613BE0 from 0x5EAA40) and, refused on the guest, ended in "Failed to create save data" (0x18 ->
     // state 6) at every boot of a guest PC without data0.bin (M11 review). The guest answers No for the
     // player: the "No" path of 0x16 (0x5EC388: the title menu's 0x881860(0x0B, 0) on +0x360, state 6),
