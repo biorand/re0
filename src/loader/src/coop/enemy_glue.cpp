@@ -911,6 +911,8 @@ namespace
                 int type = 0;
                 if (!EnemyIdOf(unit, id, &type) || !s_es->IsPuppet(id))
                     return;
+                // Read first: a fault below (caught by Guarded) must restore the real routine, not 0.
+                routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
                 puppet = true;
                 EnemyState st;
                 auto status = s_es->Sample(id, NowMs(), st);
@@ -931,7 +933,6 @@ namespace
                 }
                 WriteAt<uint32_t>(unit, kQlBilly, 0);
                 WriteAt<uint32_t>(unit, kQlRebecca, 0);
-                routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
                 WriteAt<uint32_t>(unit, kEnemyRoutine, 0);
             });
         }
@@ -1252,6 +1253,8 @@ namespace biorand::coop
         Reset(why);
     }
 
+    int s_selfSpectateOffFrames, s_peerSpectateOffFrames; // playable frames each player hasn't spectated
+
     // Playable frames, while the shared state is synced (after SyncOnPlayable's own step).
     void EnemyOnPlayable(uint16_t localRoom)
     {
@@ -1262,19 +1265,35 @@ namespace biorand::coop
             if (s_es == nullptr)
                 Create();
             uint32_t now = NowMs();
-            // A spectator's PC gives a shared room's AI to the player who plays in it (M10).
+            // A spectator's PC gives a shared room's AI to the player who plays in it (M10). The order
+            // against the room changes matters (M10 review): a player who starts spectating also moves
+            // into the watched room, so the flag goes first (or the room would go to it for a frame and
+            // be handed back); one who stops goes back to its own room, so the room goes first, and the
+            // flag waits until it has been off for kSpectateEndFrames playable frames (the unit swap back
+            // takes a frame, and the peer's state can show the old room once more). Otherwise the
+            // player still playing hands its enemies over, waits for a hand-off that never comes, and
+            // the other PC can later take them over from that stale hand-off.
+            constexpr int kSpectateEndFrames = 10;
+            bool selfSpectating = StorySpectating(), peerSpectating = RemotePlayerSpectating();
+            s_selfSpectateOffFrames = selfSpectating ? 0 : std::min(s_selfSpectateOffFrames + 1, kSpectateEndFrames);
+            s_peerSpectateOffFrames = peerSpectating ? 0 : std::min(s_peerSpectateOffFrames + 1, kSpectateEndFrames);
+            auto applySpectating = [&](bool starting)
             {
-                bool selfSpectating = StorySpectating(), peerSpectating = RemotePlayerSpectating();
-                if (selfSpectating != s_es->Spectating(s_es->Self()) || peerSpectating != s_es->Spectating(s_es->Peer()))
-                {
-                    enemy::RoomMode before = s_es->Mode();
-                    s_es->SetSpectating(s_es->Self(), selfSpectating, now, s_out, s_apply);
-                    s_es->SetSpectating(s_es->Peer(), peerSpectating, now, s_out, s_apply);
-                    if (s_es->Mode() != before)
-                        Log("coop: enemy: %s spectates, %s plays: the shared room's AI %s", selfSpectating ? "this player" : peerSpectating ? "the other player" : "nobody",
-                            selfSpectating ? "the other player" : "this player", ModeName(s_es->Mode()));
-                }
-            }
+                bool self = starting ? selfSpectating : s_selfSpectateOffFrames < kSpectateEndFrames;
+                bool peer = starting ? peerSpectating : s_peerSpectateOffFrames < kSpectateEndFrames;
+                // Starting: only turn flags on. Ending: only turn them off (once the wait is over).
+                bool selfNew = starting ? (s_es->Spectating(s_es->Self()) || self) : (s_es->Spectating(s_es->Self()) && self);
+                bool peerNew = starting ? (s_es->Spectating(s_es->Peer()) || peer) : (s_es->Spectating(s_es->Peer()) && peer);
+                if (selfNew == s_es->Spectating(s_es->Self()) && peerNew == s_es->Spectating(s_es->Peer()))
+                    return;
+                enemy::RoomMode before = s_es->Mode();
+                s_es->SetSpectating(s_es->Self(), selfNew, now, s_out, s_apply);
+                s_es->SetSpectating(s_es->Peer(), peerNew, now, s_out, s_apply);
+                if (s_es->Mode() != before)
+                    Log("coop: enemy: %s spectates, %s plays: the shared room's AI %s", selfNew ? "this player" : peerNew ? "the other player" : "nobody",
+                        selfNew ? "the other player" : "this player", ModeName(s_es->Mode()));
+            };
+            applySpectating(true);
             if (localRoom != s_localRoom)
             {
                 s_localRoom = localRoom;
@@ -1289,6 +1308,7 @@ namespace biorand::coop
                 s_peerRoom = peerRoom;
                 s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
             }
+            applySpectating(false);
             net::Message m;
             while (s_inbox.Pop(1, m))
             {

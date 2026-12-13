@@ -392,7 +392,8 @@ namespace biorand::coop::enemy
 
         // Player `p` spectates (its player watches the other one) or plays again. In a shared room
         // that can move the AI (OwnerOf): the old owner hands the units over, the new one takes them
-        // from its hand-off as on a room change. Call for both players before SetRoom, each frame.
+        // from its hand-off as on a room change. A player who starts spectating: call before its
+        // SetRoom; one who stops: after it (the glue, EnemyOnPlayable, also waits a few frames).
         void SetSpectating(Player p, bool spectating, uint32_t nowMs, EnemyOutbox& out, EnemyApply& apply)
         {
             if (Spectating(p) == spectating)

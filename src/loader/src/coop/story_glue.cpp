@@ -1250,7 +1250,42 @@ namespace
     }
 
     int __cdecl Hook_EventProc(uint8_t* t) { return EventProcOp(t, s_origEventProc, "EventProc"); }
-    int __cdecl Hook_EventProcWait(uint8_t* t) { return EventProcOp(t, s_origEventProcWait, "EventProcWait"); }
+
+    // pl18 T2's EventProcWait 24 (one per valve, see below) passes only while Rebecca's unit plays the turn
+    // live. A PC that reaches the wait for valve n after she has finished it (its shutter movie for the
+    // previous valve ended later, or it was in a menu) would wait forever: a wait whose valve flag is
+    // already set passes at once. s_valveWaitsPassed counts this run's passed waits (= the valve it waits for).
+    constexpr uint16_t kEventProcValve = 24;
+    int s_valveWaitsPassed;
+    int ValveFlagsSet();
+
+    int __cdecl Hook_EventProcWait(uint8_t* t)
+    {
+        if (t == nullptr || !Active())
+            return EventProcOp(t, s_origEventProcWait, "EventProcWait");
+        uint32_t a = 0, b = 0;
+        reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+        if ((a & 0xFFFF) != kEventProcValve)
+            return EventProcOp(t, s_origEventProcWait, "EventProcWait");
+        int set = ValveFlagsSet();
+        if (set < 0)
+        {
+            s_valveWaitsPassed = 0; // the valve phase isn't on: a new run starts from the first valve
+            return EventProcOp(t, s_origEventProcWait, "EventProcWait");
+        }
+        if (set > s_valveWaitsPassed)
+        {
+            Log("coop: story: EventProcWait 24 for valve %d passes: Rebecca already turned it", s_valveWaitsPassed + 1);
+            s_valveWaitsPassed++;
+            AdvanceOp(t);
+            return 1;
+        }
+        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        int r = EventProcOp(t, s_origEventProcWait, "EventProcWait");
+        if (ReadAt<int32_t>(t, kThreadPc) != pc)
+            s_valveWaitsPassed++;
+        return r;
+    }
 
     // --- The pl18 valves (split 11, M10) --------------------------------------------------------------------
     // After the Queen Leech drops below 2 HP, pl18 T2 (Local, runs on both PCs) plays Demo 124, shows the
@@ -1348,6 +1383,17 @@ namespace
         return reinterpret_cast<PartnerGetterFn>(kPartnerGetter)(players);
     }
 
+    // How many valves are turned (they go in order), or -1 when the valve phase isn't on.
+    int ValveFlagsSet()
+    {
+        if (!GetFlag(kFlagValvePhase))
+            return -1;
+        int n = 0;
+        while (n < 4 && GetFlag(static_cast<uint16_t>(kFlagValve0 + n)))
+            n++;
+        return n;
+    }
+
     // The next valve to turn (0..3), or -1 when the valve phase isn't on or all four are done.
     int NextValve()
     {
@@ -1434,8 +1480,13 @@ namespace
             if (state == 0 && sub == 0xE)
                 reinterpret_cast<ThinkChangeStateFn>(kThinkChangeState)(ReadAt<void*>(local, kUnitThink), 0, 0, 0);
         }
-        if (s_valve.obj != nullptr && done)
-            reinterpret_cast<SetMotion0Fn2>(kSetMotion0Fn)(s_valve.obj, 0, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
+        // Looked up again: the release can come after a movie, a game over or a reload into pl18, and
+        // the wheel object of the turn's start may be gone by then.
+        if (done && local != nullptr && BaseRoomOfUnit(local) == kRoomPl18)
+        {
+            if (auto obj = ValveObject(s_valve.valve))
+                reinterpret_cast<SetMotion0Fn2>(kSetMotion0Fn)(obj, 0, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
+        }
         s_valve.stage = ValveStage::Idle;
         s_valve.obj = nullptr;
     }
@@ -1523,7 +1574,7 @@ namespace
         auto local = LocalUnit();
         bool here = local != nullptr && BaseRoomOfUnit(local) == kRoomPl18;
         if (s_valve.stage != ValveStage::Idle && (!here || s_story->Splits().LocalSpectating()))
-            ValveRelease(here ? local : nullptr, false);
+            ValveRelease(local, false);
         if (!here)
         {
             s_valveLastFrame = -1.0f;
@@ -2460,6 +2511,19 @@ namespace
         s_choiceWaiting = false;
         s_tailRunners.clear();
         s_tailParamSlots.clear();
+        // A valve turn in progress gives the player back (think state, held object, solid bit): the game
+        // goes on without co-op, and nothing else would.
+        if (s_valve.stage != ValveStage::Idle)
+            biorand::Guarded([]
+            {
+                auto local = LocalUnit();
+                if (local != nullptr && BaseRoomOfUnit(local) == kRoomPl18 && ReadAt<void*>(local, kUnitHeld) != nullptr)
+                    ValveRelease(local, false);
+            });
+        s_valve = {};
+        s_valveLastFrame = -1.0f;
+        s_valveObserved = -1;
+        s_valveWaitsPassed = 0;
         s_bgChangePending = false;
         s_menuCloseMs = 0;
         s_saveNoteUntil = 0;

@@ -289,15 +289,20 @@ namespace
 
     // Drops the waiting spawns. A load we started is given up: its state goes back to idle, so a
     // later SetEnemyFlag asks for its own resources again instead of finishing ours.
-    void DropPendingSpawns()
+    void ReleaseSpawnLoad()
     {
-        s_pendingSpawns.clear();
         if (s_spawnOwnsLoad)
         {
             if (auto flags = *reinterpret_cast<uint8_t**>(kFlagManager))
                 *reinterpret_cast<int32_t*>(flags + kFlagLoadState) = 0;
             s_spawnOwnsLoad = false;
         }
+    }
+
+    void DropPendingSpawns()
+    {
+        s_pendingSpawns.clear();
+        ReleaseSpawnLoad();
     }
 
     void ResetSession(const char* why)
@@ -576,17 +581,18 @@ namespace
     void PumpSpawns()
     {
         auto flags = Global<void>(kFlagManager);
-        if (flags == nullptr || s_pendingSpawns.empty())
+        if (flags == nullptr)
             return;
+        if (s_pendingSpawns.empty())
+        {
+            ReleaseSpawnLoad(); // the spawn that owned it was dropped
+            return;
+        }
         auto& p = s_pendingSpawns.front();
         uint64_t now = NowMs64();
         if (LocalRoom() != p.room || now - p.startMs > 30000)
         {
-            if (s_spawnOwnsLoad)
-            {
-                *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(flags) + kFlagLoadState) = 0;
-                s_spawnOwnsLoad = false;
-            }
+            ReleaseSpawnLoad();
             reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, p.id, p.value);
             biorand::Log("coop: sync: enemy flag 0x%03X=%u: %s; set raw", p.id, p.value,
                          LocalRoom() != p.room ? "this player left the room before its resources loaded" : "its resources didn't load in 30 s");
@@ -612,7 +618,10 @@ namespace
             return;
         for (const auto& op : f.ops)
         {
-            // A later value of a flag whose spawn waits replaces it.
+            // A later value of a flag whose spawn waits replaces it; if that spawn owned the load,
+            // the load is given up (or the next spawn, or the script's op, would wait on it forever).
+            if (!s_pendingSpawns.empty() && s_pendingSpawns.front().id == op.id)
+                ReleaseSpawnLoad();
             std::erase_if(s_pendingSpawns, [&](const PendingSpawn& p) { return p.id == op.id; });
             if (op.method == sync::FlagApplyMethod::Raw)
                 reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, op.id, op.value);
@@ -1254,7 +1263,7 @@ namespace biorand::coop
     uint32_t s_setEnemyFlagYields;
     int __cdecl Hook_SetEnemyFlagOp(uint8_t* t)
     {
-        if (s_spawnOwnsLoad)
+        if (s_spawnOwnsLoad && !s_pendingSpawns.empty())
         {
             if (s_setEnemyFlagYields++ % 300 == 0)
                 Log("coop: sync: script SetEnemyFlag waits: a synced enemy flag is loading its resources");
@@ -1355,7 +1364,7 @@ namespace biorand::coop
             Area area = CurrentArea();
             if (area == Area::Game)
                 PumpSpawns();
-            else if (!s_pendingSpawns.empty())
+            else if (!s_pendingSpawns.empty() || s_spawnOwnsLoad)
             {
                 // A spawn that waited belongs to the game that just ended (game over, title, load).
                 biorand::Log("coop: sync: dropping %zu waiting enemy flag(s): the game area ended", s_pendingSpawns.size());
