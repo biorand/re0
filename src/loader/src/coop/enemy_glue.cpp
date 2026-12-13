@@ -87,6 +87,24 @@ namespace
     constexpr size_t kResourceId = 0x1AE0, kResourceModel = 0x630, kResourceLoaded = 0x50;
     constexpr size_t kVtResourceType = 0x18;         // __thiscall(res) -> chara type
     constexpr size_t kVtApplyResource = 0xB0;        // __thiscall(unit, res): model (vtable +0x54) and motion banks
+    // The Queen Leech (type 0x47, vtable 0xCC3710): its update (vtable +0xA4, 0x4C21E0) runs its
+    // AI itself (routine 1: sub table 0xD85338, 16 subs, after 0x4C43B0 picks the target), not
+    // through the five routine thunks, so a puppet's AI is skipped by hooking the update. Its HP
+    // never goes below 1 (the damage entry 0x4C17B0 clamps it; with flags 0x40 hits only add to
+    // +0x6A5C), and pl18 T2's EventProcWait 23 (0x583ED0) waits for HP < 2. Its spit attack is a
+    // second state machine in 0x4C2D20 (mode +0x6AA0, step +0x6AA4, timer +0x6A78; layer-1 motions
+    // 0x11..0x16), outside the routine; it returns at once while the players +0x6A10 (Billy) /
+    // +0x6A14 (Rebecca), which only the AI fills (0x4C1540), are null. Co-op M10.
+    constexpr int kQueenLeechType = 0x47;
+    constexpr uintptr_t kQueenLeechVtable = 0xCC3710, kQueenLeechUpdate = 0x4C21E0;
+    constexpr size_t kVtUpdate = 0xA4;
+    constexpr size_t kQlBilly = 0x6A10, kQlRebecca = 0x6A14, kQlFlags = 0x6A18, kQlTarget = 0x6A1C;
+    constexpr size_t kQlMotionIndex = 0x6A24, kQlSoundIndex = 0x6A48;
+    constexpr uint32_t kQlLocalFlags = 0x1 | 0x10 | 0x200; // a pending motion; bits the update works out
+    // Its sounds by motion frame (0x4C1670): 0xCC36A0[motion index] = first entry in 0xD84C58
+    // (8 bytes: f32 frame, u16 SE, u8 volume), ended by frame -1. Indexes 0..25.
+    constexpr uintptr_t kQlSoundStart = 0xCC36A0, kQlSoundTable = 0xD84C58;
+    constexpr uint32_t kQlMotionCount = 26;
     constexpr size_t kZombieVariant = 0x6AB0, kZombieTarget = 0x6B80;
     constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900)
     constexpr size_t kSceneRoom = 0x0C;
@@ -504,6 +522,15 @@ namespace
     };
     std::map<uint16_t, ReceivedPieces> s_leech;
     uint32_t s_leechLastSendMs, s_leechSent, s_leechReceived, s_leechApplied;
+    // The newest BossState per boss slot, with this PC's clock when it came.
+    struct ReceivedBoss
+    {
+        enemy::BossState m;
+        uint32_t timeMs = 0;
+    };
+    std::map<uint16_t, ReceivedBoss> s_boss;
+    uint32_t s_bossLastSendMs, s_bossSent, s_bossReceived, s_bossApplied, s_bossPuppetFrames;
+    using UnitUpdateFn = void(__thiscall*)(void* unit);
     bool s_fromNetwork;                   // applying a received hit: the damage hooks let it through
     uint8_t s_lastThinkState = 0xFF, s_lastThinkSub = 0xFF;
     uint32_t s_lastThinkStep;
@@ -717,6 +744,7 @@ namespace
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
         s_leech.clear();
+        s_boss.clear();
         s_bindFailed.clear();
         s_lastThinkState = s_lastThinkSub = 0xFF;
         s_status[0] = '\0';
@@ -805,7 +833,112 @@ namespace
         });
     }
 
+    // Owner: the own state words of each living boss in our room (BossState), while the peer is
+    // there too, at the batch rate.
+    void SendBossState(uint32_t now)
+    {
+        if (s_localRoom == enemy::kNoRoom || s_peerRoom != s_localRoom || s_es->Mode() != enemy::RoomMode::Owner ||
+            now - s_bossLastSendMs < 33)
+            return;
+        s_bossLastSendMs = now;
+        ForEachEnemy(s_localRoom, [&](uint8_t* unit, const EnemyNetId& id, int type)
+        {
+            if (type != kQueenLeechType || id.IsChild())
+                return;
+            enemy::BossState m;
+            m.room = s_localRoom;
+            m.slot = id.slot;
+            m.type = static_cast<uint8_t>(type);
+            m.words = {ReadAt<uint32_t>(unit, kQlFlags), ReadAt<uint32_t>(unit, kQlMotionIndex),
+                       CharOfUnit(ReadAt<void*>(unit, kQlTarget))};
+            enemy::Post(s_out.unreliable, enemy::EnemyMessage::BossState, m);
+            s_bossSent++;
+        });
+    }
+
+    // The unit of a character on this PC: our player or the partner (the other player's puppet).
+    uint8_t* CharUnit(uint32_t c)
+    {
+        if (c == LocalChar())
+            return LocalUnit();
+        if (c == PeerChar())
+            return PlayerUnit(0x3C);
+        return nullptr;
+    }
+
+    // Puppet Queen Leech: the owner's own words, before its update. Its sound index (+0x6A48) is
+    // set past the events up to the current frame when the motion index changes, as 0x4C56F0 does.
+    void WriteQueenLeech(uint8_t* unit, const enemy::BossState& m)
+    {
+        if (m.words.size() < 3)
+            return;
+        uint32_t flags = ReadAt<uint32_t>(unit, kQlFlags);
+        WriteAt<uint32_t>(unit, kQlFlags, (flags & kQlLocalFlags) | (m.words[0] & ~kQlLocalFlags));
+        uint32_t motion = m.words[1];
+        if (motion < kQlMotionCount && motion != ReadAt<uint32_t>(unit, kQlMotionIndex))
+        {
+            WriteAt<uint32_t>(unit, kQlMotionIndex, motion);
+            float frame = ReadAt<float>(unit, kUnitFrame0);
+            uint32_t base = *reinterpret_cast<const uint32_t*>(kQlSoundStart + motion * 4);
+            uint32_t i = 0;
+            for (; i < 32; i++)
+            {
+                float at = *reinterpret_cast<const float*>(kQlSoundTable + (base + i) * 8);
+                if (at <= -1.0f || at > frame)
+                    break;
+            }
+            WriteAt<uint32_t>(unit, kQlSoundIndex, i);
+        }
+        WriteAt<uint8_t*>(unit, kQlTarget, CharUnit(m.words[2]));
+    }
+
     // --- Hooks ----------------------------------------------------------------------------------
+
+    // The Queen Leech's update (vtable 0xCC3710 +0xA4). A puppet gets the owner's state, and its
+    // routine is set to 0 for the call so the update skips its AI (`if routine == 1`); the rest of
+    // the update (timers, effects, sounds, motion advance) runs. Its players are kept null, so the
+    // spit machine (0x4C2D20) and the effects that need both players stay off: the owner's spit
+    // hits come as PlayerHit, and the head's motions as layer 1 of the EnemyState.
+    void __fastcall Hook_QueenLeechUpdate(uint8_t* unit)
+    {
+        bool puppet = false;
+        uint32_t routine = 0;
+        if (s_es != nullptr && unit != nullptr)
+        {
+            biorand::Guarded([&]
+            {
+                EnemyNetId id;
+                int type = 0;
+                if (!EnemyIdOf(unit, id, &type) || !s_es->IsPuppet(id))
+                    return;
+                puppet = true;
+                EnemyState st;
+                auto status = s_es->Sample(id, NowMs(), st);
+                if (status == enemy::PuppetStatus::Unknown)
+                    s_holdFrames++;
+                else
+                {
+                    WriteState(unit, st, false);
+                    auto it = s_boss.find(id.slot);
+                    if (it != s_boss.end() && it->second.m.room == id.room && it->second.m.type == kQueenLeechType &&
+                        NowMs() - it->second.timeMs < 1000)
+                    {
+                        WriteQueenLeech(unit, it->second.m);
+                        s_bossApplied++;
+                    }
+                    s_puppetFrames++;
+                    s_bossPuppetFrames++;
+                }
+                WriteAt<uint32_t>(unit, kQlBilly, 0);
+                WriteAt<uint32_t>(unit, kQlRebecca, 0);
+                routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
+                WriteAt<uint32_t>(unit, kEnemyRoutine, 0);
+            });
+        }
+        reinterpret_cast<UnitUpdateFn>(kQueenLeechUpdate)(unit);
+        if (puppet)
+            WriteAt<uint32_t>(unit, kEnemyRoutine, routine);
+    }
 
     // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
     int __cdecl PuppetRoutine(uint8_t* unit, int r)
@@ -1077,10 +1210,23 @@ namespace biorand::coop
             else
                 Log("coop: enemy: unexpected code at 0x%08X; the Centurion's motion events not guarded", static_cast<unsigned>(kCenturionEventsCall));
         }
+        int queenLeech = 0;
+        {
+            auto slot = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtUpdate);
+            if (*slot == kQueenLeechUpdate)
+            {
+                void* hook = reinterpret_cast<void*>(&Hook_QueenLeechUpdate);
+                queenLeech = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
+            }
+            else
+                Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X, not 0x%08X; the Queen Leech isn't puppeted", static_cast<unsigned>(kQueenLeechVtable),
+                    static_cast<unsigned>(*slot), static_cast<unsigned>(kQueenLeechUpdate));
+        }
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
-        Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1",
-            thunks, slots, total, ammo, reload, centurion);
+        Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
+            "Queen Leech update %d/1",
+            thunks, slots, total, ammo, reload, centurion, queenLeech);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -1088,7 +1234,9 @@ namespace biorand::coop
         if (!enemy::IsEnemyMessage(type))
             return false;
         if (Opt().enemies)
-            QueueBounded(s_inbox, type, !enemy::IsBatchMessage(type) && type != static_cast<uint16_t>(enemy::EnemyMessage::LeechPieces),
+            QueueBounded(s_inbox, type,
+                         !enemy::IsBatchMessage(type) && type != static_cast<uint16_t>(enemy::EnemyMessage::LeechPieces) &&
+                             type != static_cast<uint16_t>(enemy::EnemyMessage::BossState),
                          payload, "enemy");
         return true;
     }
@@ -1143,6 +1291,18 @@ namespace biorand::coop
                     }
                     continue;
                 }
+                if (m.type == static_cast<uint16_t>(enemy::EnemyMessage::BossState))
+                {
+                    enemy::BossState bs;
+                    if (!enemy::Decode(m.payload, bs))
+                        Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+                    else
+                    {
+                        s_boss[bs.slot] = ReceivedBoss{std::move(bs), now};
+                        s_bossReceived++;
+                    }
+                    continue;
+                }
                 if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
                     Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
             }
@@ -1155,6 +1315,7 @@ namespace biorand::coop
                         BindMarcusChildren(unit, id.slot);
                 });
             SendLeechPieces(now);
+            SendBossState(now);
             PollShots();
             Flush();
             UpdateStatus();
@@ -1170,6 +1331,9 @@ namespace biorand::coop
                     s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent);
                 if (s_leechSent + s_leechReceived != 0)
                     Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
+                if (s_bossSent + s_bossReceived + s_bossPuppetFrames != 0)
+                    Log("coop: enemy: boss state sent %u received %u applied %u, Queen Leech puppet frames %u", s_bossSent, s_bossReceived,
+                        s_bossApplied, s_bossPuppetFrames);
             }
         });
     }

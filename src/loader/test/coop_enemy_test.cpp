@@ -1271,9 +1271,40 @@ void TestLeechPieces()
     CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::LeechPieces), bytes, 0, apply, out));
 }
 
+void TestBossState()
+{
+    BossState m;
+    m.room = 165;
+    m.slot = 3;
+    m.type = 0x47;
+    m.words = {0x8060u, 9u, 2u};
+    auto bytes = Encode(m);
+    CHECK(bytes.size() == 8 + 3 * 4);
+    BossState back = RoundTrip(m);
+    CHECK(back.room == m.room && back.slot == m.slot && back.type == m.type && back.words == m.words);
+    BossState bad;
+    // No words, more than 8, a bad room or slot, or a count past the payload is refused.
+    CHECK(!Decode(Encode(BossState{165, 3, 0x47, {}}), bad));
+    CHECK(!Decode(Encode(BossState{165, 3, 0x47, std::vector<uint32_t>(9, 1u)}), bad));
+    CHECK(Decode(Encode(BossState{165, 3, 0x47, std::vector<uint32_t>(8, 1u)}), bad) && bad.words.size() == 8);
+    CHECK(!Decode(Encode(BossState{kNoRoom, 3, 0x47, {1u}}), bad));
+    CHECK(!Decode(Encode(BossState{165, kArrangeSlots, 0x47, {1u}}), bad));
+    auto big = bytes;
+    big[5] = 4;
+    CHECK(!Decode(big, bad));
+    for (size_t n = 0; n < bytes.size(); n++)
+        CHECK(!Decode(bytes.data(), n, bad));
+    // EnemySync leaves 0x1CD to the glue.
+    EnemySync es;
+    EnemyOutbox out;
+    EnemyApply apply;
+    CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::BossState), bytes, 0, apply, out));
+}
+
 int main()
 {
     TestFormat();
+    TestBossState();
     TestBatchSplit();
     TestRouting();
     TestTakeoverAction();

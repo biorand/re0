@@ -47,7 +47,8 @@ namespace biorand::coop::enemy
         Died = 0x1CA,         // reliable: an owned enemy died
         SpawnRequest = 0x1CB, // reliable: the non-owner asks for the roster again
         LeechPieces = 0x1CC,  // unreliable: the leech pieces of an owned leech-form Marcus (0x43)
-        // 0x1CD..0x1CF reserved.
+        BossState = 0x1CD,    // unreliable: a boss's own state words (the Queen Leech, 0x47)
+        // 0x1CE..0x1CF reserved.
         // 0x1D0..0x1DF: combat_format.h.
         // 0x1E0..0x1FF reserved.
     };
@@ -611,6 +612,58 @@ namespace biorand::coop::enemy
             if (!r.Ok() || p.state > kLeechPieceMaxState || !Finite(p.m, std::size(p.m)))
                 return false;
         }
+        return r.Ok();
+    }
+
+    // ---- BossState (0x1CD, unreliable) -----------------------------------------------------------
+
+    // A boss whose update doesn't go through the five routine thunks keeps state the EnemyState
+    // doesn't carry. The Queen Leech (type 0x47, update 0x4C21E0) runs its AI inside its update and
+    // keeps its phase in its own words: words[0] = flags +0x6A18 (0x40: the sunlight phase, where
+    // hits only add to +0x6A5C), words[1] = motion index +0x6A24 (its sounds by frame, 0x4C1670),
+    // words[2] = its target (+0x6A1C) as a character (kRebecca, kBilly, kNoCharacter). Sent at the
+    // batch rate for each owned boss while the peer is in its room (Co-op M10).
+    //
+    // Wire layout (8 + 4n bytes):
+    //   0x00 u16  room
+    //   0x02 u16  slot          the boss's arrange slot
+    //   0x04 u8   type          chara type (0x47)
+    //   0x05 u8   count         n (1..8)
+    //   0x06 u16  reserved
+    //   0x08 n × u32 words
+    inline constexpr size_t kBossWords = 8;
+
+    struct BossState
+    {
+        uint16_t room = kNoRoom;
+        uint16_t slot = kNoSlot;
+        uint8_t type = 0;
+        std::vector<uint32_t> words;
+    };
+    inline size_t EncodedSize(const BossState& m) { return 8 + m.words.size() * 4; }
+    inline void Write(Writer& w, const BossState& m)
+    {
+        w.U16(m.room);
+        w.U16(m.slot);
+        w.U8(m.type);
+        w.U8(static_cast<uint8_t>(m.words.size()));
+        w.U16(0);
+        for (uint32_t v : m.words)
+            w.U32(v);
+    }
+    // False if short, the room or slot is bad, or the count is 0 or over 8.
+    inline bool Read(Reader& r, BossState& m)
+    {
+        m.room = r.U16();
+        m.slot = r.U16();
+        m.type = r.U8();
+        uint8_t n = r.U8();
+        r.U16();
+        if (!r.Ok() || m.room == kNoRoom || m.slot >= kArrangeSlots || n == 0 || n > kBossWords || r.Remaining() < n * 4u)
+            return false;
+        m.words.resize(n);
+        for (auto& v : m.words)
+            v = r.U32();
         return r.Ok();
     }
 
