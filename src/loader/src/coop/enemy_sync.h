@@ -180,6 +180,18 @@ namespace biorand::coop::enemy
                  // `deaths` list), then let the unit's own routines run and stop writing
     };
 
+    // M14: the non-playable frames that still exchange enemy states and deaths (the glue's
+    // EnemyOnEventFrame): an event (room phase 13) or a movie (12) while the player is still in the
+    // room the enemies were last synced in. A kill can start the event that waits for it (tr06 T10,
+    // EventProcWait 30). Not a door or a load (the room changes; the next room's messages wait for
+    // its SetRoom), not the menus (the game is paused) and not a game over (14).
+    inline constexpr int kRoomPhaseMovie = 12;
+    inline constexpr int kRoomPhaseEvent = 13;
+    inline bool ExchangeOnEventFrame(int roomPhase, uint16_t playerRoom, uint16_t syncedRoom)
+    {
+        return (roomPhase == kRoomPhaseMovie || roomPhase == kRoomPhaseEvent) && playerRoom != kNoRoom && playerRoom == syncedRoom;
+    }
+
     // A puppet whose death was copied runs its own routines, which must not leave the owner's
     // death (M13, in game at 400 ms / 10% loss): a zombie's death routine rolled a "get back up"
     // on the puppet (routine 1, life 10) while the owner's lay dead (routine 4 sub 3); a death
@@ -191,15 +203,21 @@ namespace biorand::coop::enemy
         None,
         Recopy,       // write the owner's newest (dead) state again, routine step 0
         SnapPosition, // the same death sub-state as the owner's, which is at rest elsewhere: move it
+        Settle,       // M14: the corpse plays another motion than the owner's resting one: drive it
+                      // from the owner's state from now on (its own routines stop)
     };
 
     inline constexpr float kCorpseSnapDistance = 24.0f;
     inline constexpr uint32_t kDyingRoutineMismatchMs = 1500;
 
     // `owner`: the owner's newest state; `ownerAtRest`: its last two samples have the same position;
-    // `routineMismatchMs`: for how long the local routine has differed from the owner's newest.
+    // `routineMismatchMs`: for how long the local routine has differed from the owner's newest;
+    // `motionMismatchMs`: for how long the local layer-0 motion has differed from the owner's newest
+    // (M14: a type 0x51 corpse on the guest looped motion 0x0C in routine 4/3 while the owner's lay
+    // in 0x16; the game counted it alive, see EventProcWait 30 in story_glue).
     inline DyingFix CheckDyingPuppet(const EnemyState& owner, bool ownerAtRest, int32_t localHp, uint32_t localRoutine,
-                                     uint32_t localSub, const float localPos[3], uint32_t routineMismatchMs = 0)
+                                     uint32_t localSub, const float localPos[3], uint32_t routineMismatchMs = 0,
+                                     uint32_t motionMismatchMs = 0)
     {
         if (!owner.Dead())
             return DyingFix::None; // the owner's got back up: Sample drives the puppet again
@@ -209,6 +227,8 @@ namespace biorand::coop::enemy
             return DyingFix::None; // still playing the death out
         if (localRoutine != owner.routine)
             return routineMismatchMs >= kDyingRoutineMismatchMs ? DyingFix::Recopy : DyingFix::None;
+        if (motionMismatchMs >= kDyingRoutineMismatchMs)
+            return DyingFix::Settle;
         if (localSub != owner.sub)
             return DyingFix::None;
         float dx = localPos[0] - owner.pos[0], dy = localPos[1] - owner.pos[1], dz = localPos[2] - owner.pos[2];

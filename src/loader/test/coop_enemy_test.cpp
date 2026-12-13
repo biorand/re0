@@ -928,6 +928,38 @@ void TestSharedRoom(double loss, uint32_t jitter, uint32_t seed, const char* nam
     CHECK(w.guest.es.Sample(w.guest.units[k1].s.id, w.Now(), t) == PuppetStatus::Dying);
 }
 
+// M14: which non-playable frames still exchange states and deaths (tr06 T10 fires with the last
+// kill and waits for it on both PCs).
+void TestEventFrames()
+{
+    CHECK(ExchangeOnEventFrame(13, 6, 6));
+    CHECK(ExchangeOnEventFrame(12, 6, 6));
+    CHECK(!ExchangeOnEventFrame(1, 6, 6));  // playable: EnemyOnPlayable does it
+    CHECK(!ExchangeOnEventFrame(14, 6, 6)); // game over
+    CHECK(!ExchangeOnEventFrame(4, 6, 6));  // a menu
+    CHECK(!ExchangeOnEventFrame(13, 7, 6)); // the player is in the next room already (a door)
+    CHECK(!ExchangeOnEventFrame(13, kNoRoom, 6));
+    CHECK(!ExchangeOnEventFrame(13, kNoRoom, kNoRoom)); // left the room (EnemyOnLocalLeave)
+
+    // The owner's last kill starts the event: only Update runs there (no glue apply), and the death
+    // still goes out, and the puppet's PC sees it Dying without applying anything.
+    World w(1);
+    w.host.SpawnRoom(6, 3, 1);
+    w.guest.SpawnRoom(6, 3, 2);
+    w.Move(Player::Host, 6);
+    w.Move(Player::Guest, 6);
+    w.Run(1000);
+    CHECK(w.host.es.Stats().deathsSent == 0);
+    auto& [k, hu] = *w.host.units.begin();
+    hu.s.hp = 0;
+    EnemyApply ignored;
+    w.host.es.Update(w.Now() + 100, w.host.out, ignored);
+    CHECK(w.host.es.Stats().deathsSent == 1);
+    w.Run(500);
+    EnemyState t;
+    CHECK(w.guest.es.Sample(w.guest.units[k].s.id, w.Now(), t) == PuppetStatus::Dying);
+}
+
 // Spawn mismatch: the owner has a unit the guest lacks, the guest has one the owner lacks, and one
 // slot has another type. Also: a child the owner creates later shows up in a new roster.
 void TestSpawnMismatch()
@@ -1439,6 +1471,15 @@ void TestDyingPuppet()
     up.hp = 10;
     up.routine = 1;
     CHECK(CheckDyingPuppet(up, true, 10, 1, 10, here) == DyingFix::None);
+    // M14: the same routine, but another motion for 1.5 s (a type 0x51 corpse looping 0x0C, the
+    // owner's resting in 0x16): settle it on the owner's state. Not before, and not while a routine
+    // differs (Recopy first).
+    CHECK(CheckDyingPuppet(owner, true, -1, 4, 3, near, 0, 1000) == DyingFix::None);
+    CHECK(CheckDyingPuppet(owner, true, -1, 4, 3, near, 0, 1500) == DyingFix::Settle);
+    CHECK(CheckDyingPuppet(owner, true, -1, 4, 2, here, 0, 1500) == DyingFix::Settle);
+    CHECK(CheckDyingPuppet(owner, true, -7, 1, 5, here, 1500, 1500) == DyingFix::Recopy);
+    CHECK(CheckDyingPuppet(owner, false, -1, 4, 3, here, 0, 5000) == DyingFix::None);
+    CHECK(CheckDyingPuppet(up, true, -1, 4, 3, here, 0, 5000) == DyingFix::None);
 
     EnemySyncConfig cfg;
     cfg.self = Player::Guest;
@@ -1494,6 +1535,7 @@ int main()
     TestDedupe();
     TestMalformed();
     TestLeechPieces();
+    TestEventFrames();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

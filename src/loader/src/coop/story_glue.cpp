@@ -1259,12 +1259,42 @@ namespace
     int s_valveWaitsPassed;
     int ValveFlagsSet();
 
+    // EventProcWait 30 (0x585820): waits until the first three arranged enemies of the thread's room
+    // are no longer alive (0x521A00: the motion's end bit +0x4A6 & 4 clear and +0x1004 > 0). tr06 T9/T10
+    // wait so after the train's first zombies. On the PC whose enemies are puppets the owner decides
+    // (M14, bug 2): a puppet's death plays out by its own routines and can end in another motion (a type
+    // 0x51 corpse looped motion 0x0C there, the owner's lay still in 0x16), so the wait held 13 s past
+    // the owner's and Movie 8 started without this PC. EnemyEventProcDead reads the owner's states.
+    constexpr uint16_t kEventProcEnemiesDead = 30;
+
     int __cdecl Hook_EventProcWait(uint8_t* t)
     {
-        if (t == nullptr || !Active())
+        if (t == nullptr)
             return EventProcOp(t, s_origEventProcWait, "EventProcWait");
         uint32_t a = 0, b = 0;
         reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+        if ((a & 0xFFFF) == kEventProcEnemiesDead)
+        {
+            int dead = biorand::coop::EnemyEventProcDead(static_cast<uint16_t>(ReadAt<int32_t>(t, kThreadRoom)));
+            if (dead == 1)
+            {
+                uint16_t room;
+                uint8_t index;
+                ThreadTrigger(t, room, index);
+                char code[16];
+                RoomCode(room, code);
+                Log("coop: story: EventProcWait 30 in %s T%d passes: the enemies' owner has them dead", code, index);
+                AdvanceOp(t);
+                return 1;
+            }
+            if (dead == 0)
+            {
+                WriteAt<int32_t>(t, kThreadStep, 1); // what the op does while it waits (0x56AD80)
+                return 0;
+            }
+        }
+        if (!Active())
+            return EventProcOp(t, s_origEventProcWait, "EventProcWait");
         if ((a & 0xFFFF) != kEventProcValve)
             return EventProcOp(t, s_origEventProcWait, "EventProcWait");
         int set = ValveFlagsSet();

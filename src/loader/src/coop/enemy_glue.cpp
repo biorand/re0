@@ -572,7 +572,11 @@ namespace
     uint32_t s_lastLogMs;
     // Statistics.
     uint32_t s_dyingRecopies, s_corpseSnaps; // M13: dying puppets pulled back to the owner's death
+    uint32_t s_eventFrames; // M14: event/movie frames that still exchanged states (EnemyOnEventFrame)
     std::map<uint32_t, uint32_t> s_dyingMismatchSince; // dying puppet -> since when its routine differs from the owner's
+    std::map<uint32_t, uint32_t> s_motionMismatchSince; // M14: dying puppet -> since when its motion differs from the owner's
+    std::set<uint32_t> s_corpseDriven;                  // M14: corpses driven from the owner's state (DyingFix::Settle)
+    uint32_t s_corpsesSettled;
     std::set<uint32_t> s_corpseSnapped;               // corpses moved to the owner's once
     uint32_t s_puppetFrames, s_holdFrames, s_dyingCopies, s_hitsDropped, s_hitsToOwner, s_hitsApplied,
         s_playerHitsSent, s_playerHitsApplied, s_shotsSent, s_shotsPlayed, s_ammoBlocked;
@@ -781,6 +785,8 @@ namespace
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
         s_dyingMismatchSince.clear();
+        s_motionMismatchSince.clear();
+        s_corpseDriven.clear();
         s_corpseSnapped.clear();
         s_leech.clear();
         s_boss.clear();
@@ -1222,6 +1228,8 @@ namespace
                 if (s_dyingCopied.erase(id.Key()) != 0)
                 {
                     s_dyingMismatchSince.erase(id.Key());
+                    s_motionMismatchSince.erase(id.Key());
+                    s_corpseDriven.erase(id.Key());
                     biorand::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
                 }
                 if (type == kMarcusType && !id.IsChild())
@@ -1260,6 +1268,12 @@ namespace
                     bool atRest = false;
                     if (!s_es->Newest(id, newest, &atRest))
                         break;
+                    if (s_corpseDriven.count(id.Key()) != 0)
+                    {
+                        WriteState(unit, newest, false);
+                        skip = 1;
+                        break;
+                    }
                     float pos[3] = {ReadAt<float>(unit, kUnitPos), ReadAt<float>(unit, kUnitPos + 4), ReadAt<float>(unit, kUnitPos + 8)};
                     int32_t hp = ReadAt<int32_t>(unit, kUnitLife);
                     uint32_t routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
@@ -1271,8 +1285,28 @@ namespace
                     }
                     else
                         s_dyingMismatchSince.erase(id.Key());
-                    switch (enemy::CheckDyingPuppet(newest, atRest, hp, routine, ReadAt<uint32_t>(unit, kEnemySub), pos, mismatchMs))
+                    uint32_t motionMismatchMs = 0;
+                    if (newest.Dead() && atRest && newest.motion0 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion0) != newest.motion0)
                     {
+                        auto since = s_motionMismatchSince.emplace(id.Key(), NowMs()).first;
+                        motionMismatchMs = NowMs() - since->second;
+                    }
+                    else
+                        s_motionMismatchSince.erase(id.Key());
+                    switch (enemy::CheckDyingPuppet(newest, atRest, hp, routine, ReadAt<uint32_t>(unit, kEnemySub), pos, mismatchMs,
+                                                    motionMismatchMs))
+                    {
+                    case enemy::DyingFix::Settle:
+                        if (s_corpsesSettled++ < 50)
+                            biorand::Log("coop: enemy: puppet slot %u's corpse plays motion 0x%04X (routine %u/%u step %u), the owner's "
+                                         "rests in 0x%04X (routine %u/%u): driven from the owner's state from now on",
+                                         id.slot, ReadAt<uint16_t>(unit, kUnitMotion0), routine, ReadAt<uint32_t>(unit, kEnemySub),
+                                         ReadAt<uint32_t>(unit, kEnemyStep), newest.motion0, newest.routine, newest.sub);
+                        s_corpseDriven.insert(id.Key());
+                        s_motionMismatchSince.erase(id.Key());
+                        WriteState(unit, newest, false);
+                        skip = 1;
+                        break;
                     case enemy::DyingFix::Recopy:
                         if (s_dyingRecopies++ < 50)
                             biorand::Log("coop: enemy: puppet slot %u %s here (routine %u sub %u hp %d); the owner's is dead "
@@ -1569,6 +1603,54 @@ namespace biorand::coop
         Reset(why);
     }
 
+    // The enemy messages received so far: states, deaths, rosters (into s_es; what they change on
+    // units waits in s_apply for ApplyAll), Leech pieces and the Queen Leech's state.
+    void PopInbox(uint32_t now)
+    {
+        net::Message m;
+        while (s_inbox.Pop(1, m))
+        {
+            if (m.type == static_cast<uint16_t>(enemy::EnemyMessage::LeechPieces))
+            {
+                enemy::LeechPieces lp;
+                if (!enemy::Decode(m.payload, lp))
+                    Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+                else if (Opt().leechSync)
+                {
+                    uint32_t ownerNow = 0;
+                    if (s_es->OwnerNow(now, ownerNow))
+                    {
+                        uint16_t slot = lp.slot;
+                        uint32_t at = enemy::ExpandOwnerStamp(lp.ownerMs, ownerNow);
+                        s_leech[slot].Push(std::move(lp), at);
+                    }
+                    s_leechReceived++;
+                }
+                continue;
+            }
+            if (m.type == static_cast<uint16_t>(enemy::EnemyMessage::BossState))
+            {
+                enemy::BossState bs;
+                if (!enemy::Decode(m.payload, bs))
+                    Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+                else
+                {
+                    uint32_t ownerNow = 0;
+                    if (s_es->OwnerNow(now, ownerNow))
+                    {
+                        uint16_t slot = bs.slot;
+                        uint32_t at = enemy::ExpandOwnerStamp(bs.ownerMs, ownerNow);
+                        s_boss[slot].Push(std::move(bs), at);
+                    }
+                    s_bossReceived++;
+                }
+                continue;
+            }
+            if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
+                Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+        }
+    }
+
     int s_selfSpectateOffFrames, s_peerSpectateOffFrames; // playable frames each player hasn't spectated
 
     // Playable frames, while the shared state is synced (after SyncOnPlayable's own step).
@@ -1615,6 +1697,8 @@ namespace biorand::coop
                 s_localRoom = localRoom;
                 s_dyingCopied.clear();
         s_dyingMismatchSince.clear();
+        s_motionMismatchSince.clear();
+        s_corpseDriven.clear();
         s_corpseSnapped.clear();
                 s_bindFailed.clear();
                 s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
@@ -1627,48 +1711,7 @@ namespace biorand::coop
                 s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
             }
             applySpectating(false);
-            net::Message m;
-            while (s_inbox.Pop(1, m))
-            {
-                if (m.type == static_cast<uint16_t>(enemy::EnemyMessage::LeechPieces))
-                {
-                    enemy::LeechPieces lp;
-                    if (!enemy::Decode(m.payload, lp))
-                        Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
-                    else if (Opt().leechSync)
-                    {
-                        uint32_t ownerNow = 0;
-                        if (s_es->OwnerNow(now, ownerNow))
-                        {
-                            uint16_t slot = lp.slot;
-                            uint32_t at = enemy::ExpandOwnerStamp(lp.ownerMs, ownerNow);
-                            s_leech[slot].Push(std::move(lp), at);
-                        }
-                        s_leechReceived++;
-                    }
-                    continue;
-                }
-                if (m.type == static_cast<uint16_t>(enemy::EnemyMessage::BossState))
-                {
-                    enemy::BossState bs;
-                    if (!enemy::Decode(m.payload, bs))
-                        Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
-                    else
-                    {
-                        uint32_t ownerNow = 0;
-                        if (s_es->OwnerNow(now, ownerNow))
-                        {
-                            uint16_t slot = bs.slot;
-                            uint32_t at = enemy::ExpandOwnerStamp(bs.ownerMs, ownerNow);
-                            s_boss[slot].Push(std::move(bs), at);
-                        }
-                        s_bossReceived++;
-                    }
-                    continue;
-                }
-                if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
-                    Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
-            }
+            PopInbox(now);
             s_es->Update(now, s_out, s_apply);
             ApplyAll();
             if (s_localRoom != enemy::kNoRoom)
@@ -1687,11 +1730,11 @@ namespace biorand::coop
                 s_lastLogMs = now;
                 const auto& st = s_es->Stats();
                 Log("coop: enemy: AI %s | batches sent %u received %u stale %u | puppet frames %u hold %u dying %u (again %u, corpses moved %u) | "
-                    "hits to owner %u applied %u dropped %u | player hits sent %u applied %u | shots sent %u played %u ammo blocked %u | "
-                    "takeovers %u (timeouts %u) hand-offs %u",
+                    "settled %u | hits to owner %u applied %u dropped %u | player hits sent %u applied %u | shots sent %u played %u ammo blocked %u | "
+                    "takeovers %u (timeouts %u) hand-offs %u | event frames %u",
                     ModeName(s_es->Mode()), st.batchesSent, st.statesReceived, st.statesStale, s_puppetFrames, s_holdFrames,
-                    s_dyingCopies, s_dyingRecopies, s_corpseSnaps, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
-                    s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent);
+                    s_dyingCopies, s_dyingRecopies, s_corpseSnaps, s_corpsesSettled, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
+                    s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent, s_eventFrames);
                 if (s_leechSent + s_leechReceived != 0)
                     Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
                 if (s_bossSent + s_bossReceived + s_bossPuppetFrames != 0)
@@ -1701,6 +1744,78 @@ namespace biorand::coop
                         s_qlSpitsSent, s_qlSpitsPlayed);
             }
         });
+    }
+
+    // M14 (bug 2): frames of an event or a movie in the local room, which have no EnemyOnPlayable.
+    // A kill can start a trigger in its own frame: tr06 T10 (the train's first zombies) fires with the
+    // last zombie's death, and its EventProcWait 30 (0x585820) waits until the room's first three
+    // arranged units are no longer alive (0x521A00). Before M14 the owner's batches stopped with the
+    // playable phase, so the last death never reached the other PC: its zombie stood frozen with 1 HP,
+    // the replayed T10 waited for ever and Movie 8 never played there. Now the owner still sends its
+    // states and deaths and the other PC still takes them in (the puppets' routines run in events and
+    // play the death out). The rest (take-overs, hits, rosters' checks) waits for the playable frame.
+    void EnemyOnEventFrame(int roomPhase, uint16_t localRoom)
+    {
+        if (!Opt().enemies || s_es == nullptr)
+            return;
+        if (!enemy::ExchangeOnEventFrame(roomPhase, localRoom, s_localRoom))
+            return;
+        Guarded([&]
+        {
+            uint32_t now = NowMs();
+            PopInbox(now);
+            s_es->Update(now, s_out, s_apply);
+            Flush();
+            s_eventFrames++;
+        });
+    }
+
+    // EventProc 30 (0x585820) asks the n-th (0..2) enemy arrange node of a room (0x40FE40: types
+    // 0x10..0x6F but 0x3B), its unit (0x51FED0) and whether that unit is alive (0x521A00).
+    constexpr uintptr_t kArrangeEnemyNode = 0x40FE40; // __thiscall(sArrange*, room, n) -> node or -1
+    constexpr uintptr_t kCharaOfNode = 0x51FED0;      // __thiscall(sGameChara*, node) -> unit or null
+    constexpr uintptr_t kUnitAlive = 0x521A00;        // __fastcall(unit) -> bool
+    using ArrangeEnemyNodeFn = int(__thiscall*)(void*, uint32_t, int);
+    using CharaOfNodeFn = uint8_t*(__thiscall*)(void*, int);
+    using UnitAliveFn = uint8_t(__fastcall*)(uint8_t*);
+
+    int EnemyEventProcDead(uint16_t room)
+    {
+        if (s_es == nullptr || room == enemy::kNoRoom || room != s_localRoom)
+            return -1;
+        int result = -1;
+        Guarded([&]
+        {
+            auto arrange = Global<void>(kArrange);
+            auto gc = Global<void>(kGameChara);
+            if (arrange == nullptr || gc == nullptr)
+                return;
+            bool anyPuppet = false, allDead = true;
+            for (int i = 0; i < 3; i++)
+            {
+                int node = reinterpret_cast<ArrangeEnemyNodeFn>(kArrangeEnemyNode)(arrange, room, i);
+                if (node < 0)
+                    continue;
+                uint8_t* unit = reinterpret_cast<CharaOfNodeFn>(kCharaOfNode)(gc, node);
+                EnemyNetId id;
+                if (unit == nullptr || !EnemyIdOf(unit, id))
+                    continue;
+                EnemyState st;
+                bool alive;
+                if (s_es->IsPuppet(id) && s_es->Newest(id, st))
+                {
+                    anyPuppet = true;
+                    alive = !st.Dead();
+                }
+                else
+                    alive = reinterpret_cast<UnitAliveFn>(kUnitAlive)(unit) != 0;
+                if (alive)
+                    allDead = false;
+            }
+            if (anyPuppet)
+                result = allDead ? 1 : 0;
+        });
+        return result;
     }
 
     // Player damage (+0x88) before the puppet rules: -1 = let the game (or the next rule) decide,
@@ -1803,6 +1918,8 @@ namespace biorand::coop
             s_localRoom = enemy::kNoRoom;
             s_dyingCopied.clear();
         s_dyingMismatchSince.clear();
+        s_motionMismatchSince.clear();
+        s_corpseDriven.clear();
         s_corpseSnapped.clear();
             s_es->SetRoom(s_es->Self(), enemy::kNoRoom, now, s_out, s_apply);
             ApplyAll();

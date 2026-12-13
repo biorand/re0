@@ -75,6 +75,10 @@ namespace biorand::coop
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
     // Playable frames while the shared state is synced; `localRoom` = sync::kNoRoom while loading.
     void EnemyOnPlayable(uint16_t localRoom);
+    void EnemyOnEventFrame(int roomPhase, uint16_t localRoom);
+    // EventProc 30 on the PC whose enemies are puppets: 1 = the owner has the room's first three arranged
+    // enemies dead, 0 = not yet, -1 = not ours to say (no puppets there: the game's own test).
+    int EnemyEventProcDead(uint16_t room);
     // The sync session ended (disconnect, new connection, a load): puppets become AI again.
     void EnemyReset(const char* why);
     // Player damage (+0x88): -1 = not decided here, else the value to return.

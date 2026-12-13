@@ -272,6 +272,7 @@ namespace
     char s_status[112] = "";
     bool s_remoteGameOver;       // the peer's player died: start our game over
     bool s_gameOverSent;         // our game over was sent (or came from the peer)
+    bool s_playableFrame;        // SyncOnPlayable ran this frame (cleared by SyncOnLateFrame)
     // M14 (newgame_sync.h): the guest follows the host's New Game; the opening's skip vote.
     sync::NewGameFollow s_follow;
     sync::OpeningSkipVote s_openingVote;
@@ -1809,6 +1810,14 @@ namespace biorand::coop
                 if (area == Area::Title && ReceiveRecord(NowMs64()))
                     StartGuestLoad("from the title screen");
             }
+            // M14 (bug 2): an event or a movie in the room has no playable frames, but its enemies'
+            // states and deaths still go across (a kill can start the event that waits for it).
+            if (!s_playableFrame && s_join == Join::Synced && s_session != nullptr && area == Area::Game)
+            {
+                auto rc = Global<uint8_t>(kRoomControl);
+                EnemyOnEventFrame(rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1, LocalRoom());
+            }
+            s_playableFrame = false;
             UpdateStatusText();
         });
     }
@@ -1816,6 +1825,7 @@ namespace biorand::coop
     // Playable frames: the sync step.
     void SyncOnPlayable()
     {
+        s_playableFrame = true;
         if (s_remoteGameOver)
         {
             s_remoteGameOver = false;
