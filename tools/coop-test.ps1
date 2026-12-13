@@ -1,0 +1,449 @@
+# Co-op test harness (dot-source): . <repo>\tools\coop-test.ps1
+# Drives two local instances: F:\re0-coop\A (host) and F:\re0-coop\B (guest), each with bot=1 in
+# biorand-debug.ini and nativePC as a junction into the real install. Only processes under
+# F:\re0-coop\ are ever touched. Built up over Co-op M14-M16 (see the wiki's Co-op page, "Test harness").
+#
+# Typical cycle:  Build loader -> Deploy -> Setup-Tr07 (launch to both in tr07, ~36 s)
+#                 -> Join-Fast2 (Billy joined, ~20 s; Join-Fast is the old Esc-based one) -> test -> Stop-Both
+# State: Insp A '<cmd>' / Both '<cmd>' (re0-inspect), Phase, Room, Wait-Log, Wait-Room.
+# Cutscenes: Skip-Event (bot action 6, direct skip through the co-op path), never wait them out.
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$ShotDir = Join-Path $repo 'artifacts\coop-shots'
+New-Item -ItemType Directory -Force $ShotDir | Out-Null
+$Insp = Join-Path $repo 'artifacts\re0-inspect\re0-inspect.exe'
+function Build-Insp { & (Join-Path $repo 'tools\re0-inspect.ps1') -Build | Out-Null }
+if (-not (Test-Path $Insp)) { Build-Insp }
+
+# ==== M14: launch, title navigation, logs, bot input, screenshots ===================================
+# Plain LAN-style launches: no biorand-coop.ini, --host / --join on the command line.
+# The user may be at the PC: nothing here takes the keyboard focus. A (host) is driven through its bot's
+# DirectInput injection (keys only, no bot actions); B (guest) has no bot at all. Screenshots use
+# PrintWindow (no focus, works when covered). Only processes under F:\re0-coop\ are ever stopped.
+$env:RE0_COOP_ROOT = 'F:\re0-coop'
+Import-Module (Join-Path $repo 'tools\Re0Harness.psm1') -Force
+New-Item -ItemType Directory -Force $ShotDir | Out-Null
+Add-Type -AssemblyName System.Drawing
+if (-not ('M14.Win' -as [type])) {
+    $refs = 'System.Drawing', 'System.Drawing.Primitives', 'System.Drawing.Common', 'System.Private.Windows.GdiPlus',
+        'System.Private.Windows.Core' | Where-Object { try { [void][Reflection.Assembly]::Load($_); $true } catch { $false } }
+    Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+namespace M14 {
+public static class Win {
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    // To the bottom of the Z order without activating it (the user's windows stay on top).
+    public static void ToTop(IntPtr h) { SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
+    public static void ToBottom(IntPtr h) { SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
+    public static void MoveNoActivate(IntPtr h, int x, int y) { SetWindowPos(h, new IntPtr(1), x, y, 0, 0, 0x0001 | 0x0010); }
+    public static Bitmap Capture(IntPtr h) {
+        RECT w; GetWindowRect(h, out w); RECT c; GetClientRect(h, out c);
+        var p = new POINT(); ClientToScreen(h, ref p);
+        int ww = w.R - w.L, wh = w.B - w.T;
+        var full = new Bitmap(ww, wh, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(full)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+        int ox = p.X - w.L, oy = p.Y - w.T;
+        var rect = new Rectangle(ox, oy, Math.Min(c.R, ww - ox), Math.Min(c.B, wh - oy));
+        var client = full.Clone(rect, PixelFormat.Format24bppRgb); full.Dispose(); return client;
+    }
+}}
+'@
+}
+
+function Proc([string]$I) { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq "F:\re0-coop\$I\re0hd.exe" } catch { $false } } | Select-Object -First 1 }
+function Hwnd([string]$I) { $p = Proc $I; if (-not $p) { throw "$I not running" }; $p.Refresh(); $p.MainWindowHandle }
+function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.Path)" -notlike 'F:\re0-coop\*' } }
+
+function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running" }; Copy-Item "$repo\artifacts\loader\Release\dinput8.dll" "F:\re0-coop\$i\dinput8.dll" -Force } }
+
+# ini switches: Plain = coop ini off on both, bot ini on A only, off on B. Restore puts every *.off back.
+function IniOff([string]$I, [string]$Name) { $p = "F:\re0-coop\$I\$Name"; if (Test-Path $p) { Move-Item $p "$p.off" -Force } }
+function IniOn([string]$I, [string]$Name) { $p = "F:\re0-coop\$I\$Name"; if (Test-Path "$p.off") { if (Test-Path $p) { throw "$p and $p.off both exist" }; Move-Item "$p.off" $p } }
+function Set-Plain { IniOff A biorand-coop.ini; IniOff B biorand-coop.ini; IniOff B biorand-debug.ini; IniOn A biorand-debug.ini }
+function Restore-Inis { foreach ($i in 'A','B') { foreach ($n in 'biorand-coop.ini','biorand-debug.ini') { $p = "F:\re0-coop\$i\$n"; if ((Test-Path "$p.off") -and -not (Test-Path $p)) { Move-Item "$p.off" $p } } } }
+# The M13 simulator needs a [debug] section in a biorand-coop.ini: a file with only [debug] (the switches give the roles).
+function Set-SimIni([int]$Delay = 20, [int]$Jitter = 5) {
+    foreach ($i in 'A','B') { $p = "F:\re0-coop\$i\biorand-coop.ini"; if (Test-Path $p) { throw "$p exists" }; Set-Content $p "[debug]`r`nnet_delay=$Delay`r`nnet_jitter=$Jitter`r`n" -Encoding ascii }
+}
+function Clear-SimIni { foreach ($i in 'A','B') { $p = "F:\re0-coop\$i\biorand-coop.ini"; if ((Test-Path $p) -and ((Get-Content $p -Raw) -match '^\[debug\]\r?\nnet_delay=\d+\r?\nnet_jitter=\d+\s*$')) { Remove-Item $p } } }
+
+function Start-I([string]$I, [string]$CmdArgs) {
+    if (Proc $I) { throw "$I already running" }
+    $dir = "F:\re0-coop\$I"
+    if (Test-Path "$dir\biorand.log") { Move-Item "$dir\biorand.log" "$dir\biorand-prev.log" -Force }
+    Start-Process -FilePath "$dir\re0hd.exe" -ArgumentList $CmdArgs -WorkingDirectory $dir | Out-Null
+    for ($t = 0; $t -lt 120; $t++) { Start-Sleep -Milliseconds 500; $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } } }
+    Start-Sleep 2
+    $h = Hwnd $I
+    [M14.Win]::MoveNoActivate($h, $(if ($I -eq 'A') { 0 } else { 1940 }), 0)
+}
+function Start-Both([string]$HostArgs = '--host 127.0.0.1:27350 --name A', [string]$GuestArgs = '--join 127.0.0.1:27350 --name B') {
+    if (-not (UserGame)) { Write-Host 'note: the user game is not running' }
+    Start-I A $HostArgs; Start-Sleep 6; Start-I B $GuestArgs
+}
+function Stop-I([string]$I) {
+    $p = Proc $I; if (-not $p) { return }
+    if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
+    if ($I -eq 'A') { try { Use-Re0Instance -Instance A; Disconnect-Re0Bot } catch {} }
+    [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(15000)) { $p.Kill(); [void]$p.WaitForExit(10000) }
+}
+function Stop-Both { Stop-I B; Stop-I A }
+
+function Shot([string]$I, [string]$Name, [double]$Scale = 0.5) {
+    [M14.Win]::ToTop((Hwnd $I))
+    for ($try = 0; $try -lt 8; $try++) {
+        Start-Sleep -Milliseconds 150; $bmp = [Re0Harness.Native]::Capture((Hwnd $I)); $sum = 0
+        for ($y = 0; $y -lt $bmp.Height; $y += [int]($bmp.Height / 24)) { for ($x = 0; $x -lt $bmp.Width; $x += [int]($bmp.Width / 24)) { $c = $bmp.GetPixel($x, $y); $sum += $c.R + $c.G + $c.B } }
+        if ($sum -gt 0) { break }; $bmp.Dispose(); Start-Sleep -Milliseconds 400
+    }
+    if ($sum -eq 0) { $bmp = [Re0Harness.Native]::Capture((Hwnd $I)) }
+    try {
+        $w = [int]($bmp.Width * $Scale); $h = [int]($bmp.Height * $Scale); $s = [System.Drawing.Bitmap]::new($bmp, $w, $h)
+        $path = "$ShotDir\$Name-$I.jpg"; $s.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg); $s.Dispose(); $path
+    } finally { $bmp.Dispose() }
+}
+function Shot2([string]$Name) {
+    $a = Shot A $Name; $b = Shot B $Name
+    $ia = [System.Drawing.Image]::FromFile($a); $ib = [System.Drawing.Image]::FromFile($b)
+    $bmp = [System.Drawing.Bitmap]::new($ia.Width + $ib.Width + 8, [Math]::Max($ia.Height, $ib.Height))
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::Black)
+    $g.DrawImage($ia, 0, 0, $ia.Width, $ia.Height); $g.DrawImage($ib, $ia.Width + 8, 0, $ib.Width, $ib.Height)
+    $out = "$ShotDir\$Name.jpg"; $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    $g.Dispose(); $bmp.Dispose(); $ia.Dispose(); $ib.Dispose(); $out
+}
+
+# Keys on A through its bot (DirectInput state, no focus needed).
+function Bot([string]$I = 'A') { Use-Re0Instance -Instance $I; Connect-Re0Bot | Out-Null }
+function K([string[]]$Keys, [int]$Frames = 6, [string]$I = 'A') { Bot $I; Send-Re0Input -Keys $Keys -TtlFrames $Frames | Out-Null; Start-Sleep -Milliseconds ([int]($Frames * 17 + 250)) }
+function Hold([string[]]$Keys, [int]$Ms, [string]$I = 'A') { Bot $I; Send-Re0Input -Keys $Keys -TtlFrames ([int]($Ms * 60 / 1000)) | Out-Null; Start-Sleep -Milliseconds ($Ms + 100) }
+function Snap([string]$I = 'A') { Bot $I; Get-Re0Snapshot }
+
+function Log([string]$I, [int]$N = 30, [string]$Match = 'coop') { Get-Content "F:\re0-coop\$I\biorand.log" -Tail 6000 | Select-String $Match | Select-Object -Last $N | % Line }
+function Key-Log([string]$I, [int]$N = 40) { Log $I $N 'coop: (sync: (session|connected|going|loading|borrowed|join)|story: (on|off|roles|event|Demo|Movie|direct|.*died|GameOver|.*skip|Esc|holding)|game over|net (connected|disconn|timed|listening|connecting))|ASSERT|CRASH|room=|area' }
+
+# --- M14 speed-ups -----------------------------------------------------------------------------------
+# Lines of <inst>'s log after a mark (the line count when Mark was taken).
+$global:M14Marks = @{}
+function Mark([string]$I) { $p = "F:\re0-coop\$I\biorand.log"; $global:M14Marks[$I] = if (Test-Path $p) { (Get-Content $p -ReadCount 0).Count } else { 0 } }
+function MarkBoth { Mark A; Mark B }
+# Polls every 200 ms; returns the first matching line after the mark (or after -From lines), $null on timeout.
+function Wait-Log([string]$I, [string]$Re, [double]$TimeoutSec = 60, [switch]$Any) {
+    $p = "F:\re0-coop\$I\biorand.log"; $from = if ($Any) { 0 } elseif ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path $p) {
+            $lines = Get-Content $p -ReadCount 0
+            for ($k = $from; $k -lt $lines.Count; $k++) { if ($lines[$k] -match $Re) { return $lines[$k] } }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    $null
+}
+function Wait-Both([string]$Re, [double]$TimeoutSec = 60) { $a = Wait-Log A $Re $TimeoutSec; $b = Wait-Log B $Re $TimeoutSec; @($a, $b) }
+function Has-Bot([string]$I) { Test-Path "F:\re0-coop\$I\biorand-debug.ini" }
+# Esc on every PC with a bot until the log shows <EndRe> (default: an event ended / skipped) on A.
+function Skip([string]$EndRe = 'story: (event \d+ (ended|skipped)|.*skipped by vote)|room=', [double]$TimeoutSec = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec); Mark A
+    while ((Get-Date) -lt $deadline) {
+        foreach ($i in 'A','B') { if ((Proc $i) -and (Has-Bot $i)) { Bot $i; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } }
+        if (Wait-Log A $EndRe 0.6) { return $true }
+    }
+    $false
+}
+function Speed([double]$X, [string[]]$Insts = @('A','B')) { foreach ($i in $Insts) { if (Has-Bot $i) { Bot $i; Send-Re0DebugAction -Action SetSpeedMultiplier -F0 $X | Out-Null } } }
+
+# Both at once, side by side; returns when both are connected. -Plain: no bot on B (and A keys only).
+function Start-Pair([string]$HostArgs = '--host 127.0.0.1:27350 --name A', [string]$GuestArgs = '--join 127.0.0.1:27350 --name B', [switch]$BotB) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if ($BotB) { IniOn B biorand-debug.ini } else { IniOff B biorand-debug.ini }
+    foreach ($i in 'A','B') { $d = "F:\re0-coop\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\biorand.log") { Move-Item "$d\biorand.log" "$d\biorand-prev.log" -Force } }
+    $global:M14Marks = @{ A = 0; B = 0 }
+    Start-Process -FilePath F:\re0-coop\A\re0hd.exe -ArgumentList $HostArgs -WorkingDirectory F:\re0-coop\A | Out-Null
+    Start-Process -FilePath F:\re0-coop\B\re0hd.exe -ArgumentList $GuestArgs -WorkingDirectory F:\re0-coop\B | Out-Null
+    foreach ($i in 'A','B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
+    [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
+    [M14.Win]::ToTop((Hwnd A)); [M14.Win]::ToTop((Hwnd B))
+    $a = Wait-Log A 'coop: net connected|net: connected' 60; $b = Wait-Log B 'coop: net connected|net: connected' 60
+    "Start-Pair: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, [bool]$a, [bool]$b
+}
+function Stop-Pair { Stop-Both }
+
+# The attract movie / logos -> the title -> main menu (keys through A's bot; checks the log for the save load).
+function Title-NewGame([string]$I = 'A', [switch]$SkipOpening) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Bot $I
+    for ($k = 0; $k -lt 40; $k++) { $s = Get-Re0Snapshot; if ($s.GameArea -ne 0 -and $k -gt 2) { break }; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 500 }
+    K Esc 4 $I; K Enter 4 $I; Start-Sleep -Milliseconds 1500; K Enter 4 $I   # Start Game, save-icon notice
+    Start-Sleep 3; K Enter 4 $I                                         # "Load successful"
+    Start-Sleep 2; K Down 4 $I; K Enter 4 $I                            # New Game
+    Start-Sleep 2; K Enter 4 $I                                         # Normal
+    Start-Sleep 2; K Enter 4 $I                                         # Game Setup defaults
+    "Title-NewGame: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+
+function Me([string]$I = 'A') { (Snap $I).Charas | ?{ $_.IsPlayer } | select -First 1 }
+function Norm([double]$a) { while ($a -gt [math]::PI) { $a -= 2 * [math]::PI }; while ($a -lt -[math]::PI) { $a += 2 * [math]::PI }; $a }
+# Tank controls: A/D turn (A = +yaw), W forward; forward = (sin yaw, cos yaw) in x/z.
+function WalkTo([double]$X, [double]$Z, [double]$Near = 60, [string]$I = 'A', [int]$MaxSteps = 40) {
+    for ($n = 0; $n -lt $MaxSteps; $n++) {
+        $p = Me $I; $dx = $X - $p.PosX; $dz = $Z - $p.PosZ; $d = [math]::Sqrt($dx * $dx + $dz * $dz)
+        if ($d -lt $Near) { return "at $([int]$p.PosX),$([int]$p.PosZ)" }
+        $want = [math]::Atan2($dx, $dz); $diff = Norm ($want - $p.Yaw)
+        if ([math]::Abs($diff) -gt 0.25) { Hold $(if ($diff -gt 0) { 'A' } else { 'D' }) ([int]([math]::Min(900, [math]::Abs($diff) * 650))) $I }
+        else { Hold W ([int]([math]::Min(900, $d * 2.2))) $I }
+    }
+    "gave up at $([int]$p.PosX),$([int]$p.PosZ)"
+}
+function St([string]$I = 'A') { $s = Snap $I; $p = $s.Charas | ?{ $_.IsPlayer } | select -First 1; "room $($s.RoomId) phase $($s.GamePhase) area $($s.GameArea) hp $($p.Hp) pos $([int]$p.PosX),$([int]$p.PosZ) yaw $([math]::Round($p.Yaw,2)) | " + (($s.Charas | ?{ -not $_.IsPlayer -and $_.CharId -ne 0 } | % { "z$($_.SlotIndex) st$($_.State) hp$($_.Hp) $([int]$_.PosX),$([int]$_.PosZ)" }) -join '; ') }
+
+# --- re0-inspect (tools/re0-inspect, ReadProcessMemory) --------------------------------------------
+function Insp([string]$I, [Parameter(ValueFromRemainingArguments)][string[]]$Cmd) { & $Insp -p $I @Cmd }
+function Wh([string]$I = 'A') { & $Insp -p $I where }
+function TitleState([string]$I) { $l = & $Insp -p $I title; if ($l -match 'state 0x([0-9A-F]+) cursor (-?\d+)') { [pscustomobject]@{ State = [Convert]::ToInt32($Matches[1], 16); Cursor = [int]$Matches[2] } } else { $null } }
+function AreaOf([string]$I) { (& $Insp -p $I area) -replace '^area ', '' }
+function Wait-Area([string]$I, [string]$Area, [double]$TimeoutSec = 60) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { if ((AreaOf $I) -eq $Area) { return $true }; Start-Sleep -Milliseconds 150 }; $false }
+function TitleState([string]$I) { $l = & $Insp -p $I title; if ($l -match 'state 0x([0-9A-F]+) menu (-?\d+) cursor (-?\d+)') { [pscustomobject]@{ State = [Convert]::ToInt32($Matches[1], 16); Menu = [int]$Matches[2]; Cursor = [int]$Matches[3] } } else { $null } }
+# Closed loop: reads the title state and cursor, presses one key, reads again; returns once the area
+# leaves the title (the new game starts). Keys through $I's bot.
+function Goto-NewGame([string]$I = 'A', [int]$Difficulty = 1, [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Bot $I; $trace = @(); $last = ''
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        $area = AreaOf $I
+        if ($area -eq 'ingamestart' -or $area -eq 'game') { "Goto-NewGame ${I}: {0:N1} s, {1} [{2}]" -f $sw.Elapsed.TotalSeconds, $area, ($trace -join ' '); return $true }
+        $t = TitleState $I
+        if (-not $t) { Start-Sleep -Milliseconds 150; continue }
+        $key = switch ($t.State) {
+            0x20 { if ($t.Menu -lt 1) { 'Down' } elseif ($t.Menu -gt 1) { 'Up' } else { 'Enter' } }
+            0x22 { if ($t.Cursor -lt $Difficulty) { 'Down' } elseif ($t.Cursor -gt $Difficulty) { 'Up' } else { 'Enter' } }
+            { $_ -lt 0x7 } { 'Esc' }
+            default { 'Enter' }
+        }
+        $c = '{0:X}' -f $t.State; if ($c -ne $last) { $trace += $c; $last = $c }
+        $before = "$($t.State)/$($t.Menu)/$($t.Cursor)"
+        Send-Re0Input -Keys $key -TtlFrames 3 | Out-Null
+        for ($w = 0; $w -lt 10; $w++) { Start-Sleep -Milliseconds 100; $n = TitleState $I; if (-not $n -or "$($n.State)/$($n.Menu)/$($n.Cursor)" -ne $before) { break } }
+    }
+    "Goto-NewGame ${I}: timed out [{0}]" -f ($trace -join ' '); $false
+}
+# tr07 (new game start) -> tr06 west door, by keys on A. Returns when A is in tr06.
+function Route-Tr06([string]$I = 'A') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $I
+    WalkTo 5420 190 40 $I | Out-Null; WalkTo 5100 190 50 $I | Out-Null; WalkTo 4720 175 40 $I | Out-Null
+    for ($k = 0; $k -lt 6; $k++) {
+        $p = Me $I; $diff = Norm (-1.5708 - $p.Yaw); if ([math]::Abs($diff) -gt 0.12) { Hold $(if ($diff -gt 0) { 'A' } else { 'D' }) ([int]([math]::Abs($diff) * 650)) $I }
+        K F 6 $I; if (Wait-Log $I 'room=tr06' 2.5) { return "Route-Tr06: {0:N1} s" -f $sw.Elapsed.TotalSeconds }
+        $s = Snap $I; if ($s.GamePhase -ne 1) { K Enter 6 $I }; Hold W 250 $I
+    }
+    "Route-Tr06: failed"
+}
+# Fights: Rebecca invincible on the host (local; the bot's SetInvincible = the debug menu's Invincible), the
+# room's live enemies at HP 1 on the AI owner (inspector --write), so each dies from one real shot.
+function Enemies([string]$I) { Insp $I enemies | % { if ($_ -match '^#(\d+)\s+type 0x([0-9A-F]+) .* routine (\d+)/(\d+)/(\d+) state (-?\d+) hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\).*unit 0x([0-9A-F]+)') { [pscustomobject]@{ Slot = [int]$Matches[1]; Type = [Convert]::ToInt32($Matches[2], 16); Routine = [int]$Matches[3]; Sub = [int]$Matches[4]; Hp = [int]$Matches[7]; X = [int]$Matches[8]; Z = [int]$Matches[10]; Unit = $Matches[11] } } } | ? { $_.Type -ne 0 } }
+function Invincible([string]$I = 'A', [int]$On = 1) { Bot $I; Send-Re0DebugAction -Action SetInvincible -I0 $On | Out-Null }
+function Prep-Fight([string]$Owner = 'A') {
+    Invincible $Owner 1
+    foreach ($e in (Enemies $Owner | ? { $_.Hp -gt 1 })) {
+        & $Insp -p $Owner --write write "0x$($e.Unit)+0x1030" 01000000 | Out-Null
+    }
+    Enemies $Owner | ft Slot, Type, Routine, Sub, Hp, X, Z -AutoSize | Out-String
+}
+function Kill-All([string]$I = 'A', [int]$MaxShots = 20) {
+    for ($n = 0; $n -lt $MaxShots; $n++) {
+        $live = @(Enemies $I | ? { $_.Hp -gt 0 -and $_.Routine -in 1, 2 })
+        if ($live.Count -eq 0) { return "Kill-All: done after $n shot(s)" }
+        Bot $I; Send-Re0Fire -Count 1 -AimMs 450 -BetweenMs 300
+    }
+    "Kill-All: $(@(Enemies $I | ? { $_.Hp -gt 0 -and $_.Routine -in 1, 2 }).Count) left"
+}
+# The guest while the last enemy dies: enemies, event, threads every $EveryMs.
+function Watch-Guest([string]$I = 'B', [int]$Sec = 12, [int]$EveryMs = 500) {
+    $d = (Get-Date).AddSeconds($Sec)
+    while ((Get-Date) -lt $d) { "--- {0:HH:mm:ss.f}" -f (Get-Date); Insp $I phase; Insp $I enemies | ? { $_ -notmatch 'type 0x00' }; Insp $I threads; Start-Sleep -Milliseconds $EveryMs }
+}
+
+# ==== M15: tr07 setup, Billy's join, zone teleports, state checks ===================================
+# Builds on coop-m14.ps1 (Start-Pair, Goto-NewGame, Wait-Log, Skip, ...). M15 adds a one-call setup to
+# tr07 and to Billy's join, zone teleports from data/rooms/*.json, and state checks via re0-inspect.
+# Only processes under F:\re0-coop\ are touched.
+New-Item -ItemType Directory -Force $ShotDir | Out-Null
+if (-not (Test-Path $Insp)) { & "$repo\tools\re0-inspect.ps1" -Build | Out-Null }
+
+# World position of a zone's centre (data/rooms/<room>.json: local + translation).
+$global:RoomJson = @{}
+function Zone([string]$Room, [int]$Index) {
+    if (-not $global:RoomJson.ContainsKey($Room)) { $global:RoomJson[$Room] = Get-Content "$repo\data\rooms\$Room.json" -Raw | ConvertFrom-Json }
+    $d = $global:RoomJson[$Room]; $z = $d.zones | ? { $_.index -eq $Index }
+    [pscustomobject]@{ X = $z.center[0] + $d.translation[0]; Y = $z.bounds.min[1] + 10 + $d.translation[1]; Z = $z.center[2] + $d.translation[2]; RoomId = $d.roomId }
+}
+function Act([string]$I, [string]$Action, [int]$I0 = 0, [int]$I1 = 0, [single]$F0 = 0, [single]$F1 = 0, [single]$F2 = 0, [single]$F3 = 0, [uint32]$Flags = 0) {
+    Bot $I; Send-Re0DebugAction -Action $Action -I0 $I0 -I1 $I1 -F0 $F0 -F1 $F1 -F2 $F2 -F3 $F3 -Flags $Flags
+}
+function Tp([string]$I, [double]$X, [double]$Y, [double]$Z, [double]$YawDeg = [double]::NaN) {
+    if ([double]::IsNaN($YawDeg)) { Act $I Teleport -I0 -1 -F0 $X -F1 $Y -F2 $Z | Out-Null }
+    else { Act $I Teleport -I0 -1 -F0 $X -F1 $Y -F2 $Z -F3 ($YawDeg * [math]::PI / 180) -Flags 1 | Out-Null }
+}
+function TpZone([string]$I, [string]$Room, [int]$Index, [double]$YawDeg = [double]::NaN) { $z = Zone $Room $Index; Tp $I $z.X $z.Y $z.Z $YawDeg; $z }
+function Flag([string]$I, [int]$Id, [int]$V = 1) { Act $I SetFlag -I0 $Id -I1 $V | Out-Null }
+function Warp([string]$I, [int]$RoomId, [int]$Entry = 0) { Mark $I; Act $I WarpRoom -I0 $RoomId -I1 $Entry | Out-Null }
+function Phase([string]$I) { & $Insp -p $I phase }
+function PhaseNo([string]$I) { $l = Phase $I; if ($l -match 'phase (-?\d+)') { [int]$Matches[1] } else { -1 } }
+function Room([string]$I) { $l = Phase $I; if ($l -match 'room \S+\((\d+)\)|room (\d+)') { if ($Matches[1]) { [int]$Matches[1] } else { [int]$Matches[2] } } else { -1 } }
+function Wait-Phase([string]$I, [int]$Phase = 1, [double]$TimeoutSec = 30) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { if ((PhaseNo $I) -eq $Phase) { return $true }; Start-Sleep -Milliseconds 150 }; $false }
+function Wait-Room([string]$I, [int]$RoomId, [double]$TimeoutSec = 30) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { if ((Room $I) -eq $RoomId -and (PhaseNo $I) -eq 1) { return $true }; Start-Sleep -Milliseconds 150 }; $false }
+function Both([string]$Cmd = 'phase ; players ; ui ; coop') { "--- A"; & $Insp -p A $Cmd; "--- B"; & $Insp -p B $Cmd }
+
+# Both players in tr07, playable (Start-Pair with bots on both, New Game on A, the opening skipped).
+function Setup-Tr07 {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Start-Pair -BotB | Out-Host
+    Goto-NewGame A | Out-Host
+    # The opening: A's Esc is the host's skip vote (passes alone after 5 s; B votes too).
+    $d = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $d) {
+        if ((Room A) -eq 7 -and (PhaseNo A) -eq 1 -and (Room B) -eq 7 -and (PhaseNo B) -eq 1) { break }
+        foreach ($i in 'A', 'B') { try { Bot $i; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 700
+    }
+    "Setup-Tr07: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+
+# Esc on both until A's log matches $EndRe (events skipped by vote).
+function SkipBoth([string]$EndRe, [double]$TimeoutSec = 40) {
+    $d = (Get-Date).AddSeconds($TimeoutSec); Mark A
+    while ((Get-Date) -lt $d) {
+        foreach ($i in 'A', 'B') { try { Bot $i; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } catch {} }
+        if (Wait-Log A $EndRe 0.7) { return $true }
+    }
+    $false
+}
+
+# From tr07 (spectating guest): Billy's join in tr0f by its own trigger (T6, zone 4) with flag 98 set
+# (Movie 3's T4 done) and A warped into tr0f. Movie 4 and Demo 26 skipped by vote; the Player's Manual
+# taken and closed on A. Ends with both in tr21 (tr0f's variant), playing.
+function Join-Fast {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # Billy must have met Rebecca (tr08 T11, Demo 2, sets flag 85): warp A into tr08 (camera 0 starts it).
+    if (-not ((& $Insp -p A 'flags 85') -match '= 1')) {
+        MarkBoth; Warp A 8 0; if (-not (Wait-Log A 'Demo 2 in tr08' 25)) { return "Join-Fast: no Demo 2" }
+        SkipBoth 'release: end' 40 | Out-Null; Wait-Room A 8 20 | Out-Null; Wait-Room B 8 20 | Out-Null; Start-Sleep 1.5
+    }
+    Flag A 98 1
+    Warp A 15 2   # entry 0 is inside zone 4 (T6 would start before the guest follows)
+    if (-not (Wait-Room A 15 20)) { return "Join-Fast: A not in tr0f" }
+    if (-not (Wait-Room B 15 20)) { return "Join-Fast: B didn't follow into tr0f" }; Start-Sleep 1.5
+    MarkBoth
+    TpZone A tr0f 4 90 | Out-Null
+    $d = (Get-Date).AddSeconds(120)
+    while ((Get-Date) -lt $d) {
+        if (Wait-Log B 'Billy plays again' 0.1) {
+            $ra = Room A; $pa = PhaseNo A; $pb = PhaseNo B
+            if ($pa -eq 1 -and $pb -eq 1 -and ((Phase A) -match 'state 0x0$') -and ((Phase B) -match 'state 0x0$')) { break }
+        }
+        foreach ($i in 'A', 'B') { try { Bot $i; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 400
+        # The manual's item-get screen and pages: Enter takes, Esc closes.
+        if ((PhaseNo A) -eq 5) { try { Bot A; Send-Re0Input -Keys Enter -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } catch {} }
+    }
+    "Join-Fast: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+
+# ==== M16: clock, ini switching, menus, HP, hits ====================================================
+# On top of coop-m15.ps1 (Setup-Tr07, Join-Fast, Warp, Tp, Act, ...). Only processes under F:\re0-coop\.
+New-Item -ItemType Directory -Force $ShotDir | Out-Null
+$global:T0 = $null
+function Clock([string]$What) { if (-not $global:T0) { $global:T0 = [Diagnostics.Stopwatch]::StartNew() }; "[{0,6:N1} s] {1}" -f $global:T0.Elapsed.TotalSeconds, $What }
+# B's biorand-coop.ini holds only test keys (inventory_pause=1 for the "before" run); the original is kept as .off.
+function Set-BIni([string]$Body) { $p = 'F:\re0-coop\B\biorand-coop.ini'; if ((Test-Path $p) -and -not (Test-Path "$p.off")) { Move-Item $p "$p.off" }; if ($Body) { Set-Content $p "[coop]`r`n$Body`r`n" -Encoding ascii } elseif (Test-Path $p) { Remove-Item $p } }
+function Menu([string]$I) { & $Insp -p $I 'phase ; coop' }
+function Inv([string]$I) { Bot $I; Send-Re0Input -Keys C -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400 }
+function Hp([string]$I) { [int]((& $Insp -p $I 'i32 [[0xDCBF3C]+0x2C]+0x1030') -replace '.*= *', '' -replace '\s.*', '') }
+function SetHp([string]$I, [int]$V) { $hex = ([BitConverter]::GetBytes([int32]$V) | % { $_.ToString('X2') }) -join ''; & $Insp -p $I --write write '[[0xDCBF3C]+0x2C]+0x1030' $hex | Out-Null }
+function Think([string]$I) { & $Insp -p $I 'i32 [[[0xDCBF3C]+0x2C]+0x67B8]+0x8 ; i32 [[[0xDCBF3C]+0x2C]+0x67B8]+0xC' }
+
+# --- Deterministic skips (loader bot action CoopTest 6, M16) -----------------------------------------
+# CoopTest 6 = the story's own skip: this player's vote during a synced event / the opening (both vote ->
+# passes at once, the host presses Esc on both through the story's injection), else that injection directly.
+# i1=1 forces the injection. Never waits a cutscene out: still in the same event 1.5 s after the request ->
+# logged, one forced retry, then it throws.
+function CoopSkip([string]$I, [int]$Force = 0) { Act $I CoopTest -I0 6 -I1 $Force | Out-Null }
+function SetPolicy([string]$I, [int]$P) { Act $I CoopTest -I0 7 -I1 $P | Out-Null }   # 0 co-op rule, 1 always, 2 never
+function EventOf([string]$I) {
+    $p = PhaseNo $I; $c = & $Insp -p $I coop
+    $k = if ($c -match 'barrier (\d+) kind (\d+) id (\d+)') { "$($Matches[2])/$($Matches[3])" } else { '?' }
+    [pscustomobject]@{ Phase = $p; Key = "${p}:${k}"; InEvent = $p -in 10, 12, 13; Opening = ($c -match 'new game [1-9]') }
+}
+$global:SkipLog = @()
+function Skip-Event([double]$CheckSec = 1.5) {
+    $ea = EventOf A; $eb = EventOf B
+    if (-not ($ea.InEvent -or $eb.InEvent)) { return $false }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    # Demos (phase 10) didn't pass by vote within 1.5 s in cycle 2 (2.1 s each): the injection at once there.
+    $tries = if ($ea.Phase -eq 10 -or $eb.Phase -eq 10) { @(1, 1) } else { @(0, 1) }
+    foreach ($force in $tries) {
+        CoopSkip A $force; CoopSkip B $force
+        $d = (Get-Date).AddSeconds($CheckSec)
+        while ((Get-Date) -lt $d) {
+            Start-Sleep -Milliseconds 150
+            $na = EventOf A; $nb = EventOf B
+            $aDone = -not $na.InEvent -or $na.Key -ne $ea.Key; $bDone = -not $nb.InEvent -or $nb.Key -ne $eb.Key
+            if ($aDone -and $bDone) { $global:SkipLog += "skip A $($ea.Key) B $($eb.Key): {0:N2} s{1}" -f $t.Elapsed.TotalSeconds, $(if ($force) { ' (forced retry)' } else { '' }); return $true }
+        }
+        Write-Host ("Skip-Event: still in A {0} / B {1} {2:N1} s after the {3} request" -f $na.Key, $nb.Key, $t.Elapsed.TotalSeconds, $(if ($force) { 'forced' } else { 'first' }))
+    }
+    throw "Skip-Event: the skip failed (A $($na.Key), B $($nb.Key))"
+}
+
+# Both in tr07, playable: New Game on A, the opening skipped by both players' votes (CoopTest 6).
+function Setup-Tr07b {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Start-Pair -BotB | Out-Host
+    Goto-NewGame A | Out-Host
+    $d = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $d) {
+        if ((Room A) -eq 7 -and (PhaseNo A) -eq 1 -and (Room B) -eq 7 -and (PhaseNo B) -eq 1) { break }
+        foreach ($i in 'A', 'B') { try { CoopSkip $i } catch {} }
+        Start-Sleep -Milliseconds 500
+    }
+    "Setup-Tr07b: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+
+# Billy's join without the setup cutscenes: flag 85 (Demo 2's meeting, tr08 T11) set directly instead of
+# playing Demo 2; flag 98 (Movie 3 done); A into tr0f entry 2 with the guest following; A into zone 4 (T6,
+# the join: Movie 4, Demo 26 and the manual, skipped with Skip-Event).
+function Join-Fast2 {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # Flag 85 alone crashed both games at 0x57F61F (EventProc 13 in tr0f T6, as in M15): Demo 2's script
+    # (tr08 T11: PlayerEquip, the partner's unit) must run. The warp starts it; Skip-Event skips it.
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    if (-not ((& $Insp -p A 'flags 85') -match '= 1')) {
+        MarkBoth; Warp A 8 0
+        $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf A).InEvent) { Start-Sleep -Milliseconds 150 }
+        while ((Get-Date) -lt $d.AddSeconds(20)) { if (-not (Skip-Event)) { if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 150 } }
+        $global:SkipLog += "Demo 2 step: {0:N1} s" -f $t.Elapsed.TotalSeconds
+    }
+    Flag A 98 1
+    Warp A 15 2
+    if (-not (Wait-Room A 15 20)) { return "Join-Fast2: A not in tr0f" }
+    if (-not (Wait-Room B 15 20)) { return "Join-Fast2: B didn't follow into tr0f" }; Start-Sleep 1
+    MarkBoth
+    TpZone A tr0f 4 90 | Out-Null
+    $d = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $d) {
+        if (Wait-Log B 'Billy plays again' 0.05) {
+            if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1 -and ((Phase A) -match 'state 0x0 ') -and ((Phase B) -match 'state 0x0 ')) { break }
+        }
+        if (-not (Skip-Event)) { Start-Sleep -Milliseconds 200 }
+        # The manual's item-get screen and pages: Enter takes, Esc closes.
+        if ((PhaseNo A) -eq 5) { try { Bot A; Send-Re0Input -Keys Enter -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400; CoopSkip A 1 } catch {} }
+    }
+    "Join-Fast2: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+
+function Act4([string]$I, [string]$Action, [int]$I0 = 0, [int]$I1 = 0, [int]$I2 = 0, [int]$I3 = 0) { Bot $I; Send-Re0DebugAction -Action $Action -I0 $I0 -I1 $I1 -I2 $I2 -I3 $I3 }
+function TestHit([string]$Owner, [int]$Own, [int]$Group, [int]$Index) { Act4 $Owner CoopTest 8 $Own $Group $Index | Out-Null }
