@@ -673,8 +673,10 @@ internal static class Program
             if (script == 0) continue;
             int room = g.I32Or(t + 0x04, -1), pc = g.I32Or(t + 0x0C, -1), step = g.I32Or(t + 0x38, 0), depth = g.I32Or(t + 0x54, 0);
             short trg = (short)(g.U16(t + 0x34));
-            byte opcode = pc >= 0 && g.TryRead(script + (uint)pc, 1) is { } b ? b[0] : (byte)0;
-            yield return $"thread {i} room {RoomName(room)} T{trg} pc 0x{pc:X} op 0x{opcode:X2} step {(step == 0x7E570E5D ? "END-HOLD" : step.ToString())} depth {depth} script 0x{script:X8}";
+            // Ops are 16-bit big-endian; the first operand follows (EventProcWait 30 = 0x0093 0x001E).
+            byte[]? b = pc >= 0 ? g.TryRead(script + (uint)pc, 4) : null;
+            int opcode = b != null ? (b[0] << 8) | b[1] : -1, arg0 = b != null ? (b[2] << 8) | b[3] : -1;
+            yield return $"thread {i} room {RoomName(room)} T{trg} pc 0x{pc:X} op 0x{opcode:X2} ({arg0}) step {(step == 0x7E570E5D ? "END-HOLD" : step.ToString())} depth {depth} script 0x{script:X8}";
             n++;
         }
         if (n == 0) yield return "threads: none running";
