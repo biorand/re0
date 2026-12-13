@@ -1216,11 +1216,13 @@ void TestLeechPieces()
             p.m[k] = static_cast<float>(i * 100 + k) * 0.5f;
         m.pieces.push_back(p);
     }
+    m.ownerMs = 0xBEEF;
     auto bytes = Encode(m);
     CHECK(bytes.size() == 8 + 18 * kLeechPieceSize);
     CHECK(bytes.size() <= net::kMaxUnreliableSize);
+    CHECK(bytes[6] == 0xEF && bytes[7] == 0xBE); // the owner's clock stamp (M12)
     LeechPieces back = RoundTrip(m);
-    CHECK(back.room == m.room && back.slot == m.slot && back.pieces == m.pieces);
+    CHECK(back.room == m.room && back.slot == m.slot && back.pieces == m.pieces && back.ownerMs == 0xBEEF);
 
     // One piece is fine; none, or more than 18, is refused (the count is read before the pieces).
     LeechPieces one{5, 7, {m.pieces[3]}};
@@ -1278,10 +1280,11 @@ void TestBossState()
     m.slot = 3;
     m.type = 0x47;
     m.words = {0x8060u, 9u, 2u};
+    m.ownerMs = 0x1234;
     auto bytes = Encode(m);
     CHECK(bytes.size() == 8 + 3 * 4);
     BossState back = RoundTrip(m);
-    CHECK(back.room == m.room && back.slot == m.slot && back.type == m.type && back.words == m.words);
+    CHECK(back.room == m.room && back.slot == m.slot && back.type == m.type && back.words == m.words && back.ownerMs == 0x1234);
     BossState bad;
     // No words, more than 8, a bad room or slot, or a count past the payload is refused.
     CHECK(!Decode(Encode(BossState{165, 3, 0x47, {}}), bad));
@@ -1361,37 +1364,47 @@ void TestSpectatorHandsOver()
     CHECK(w.host.es.Stats().spectateMoves == 2 && w.guest.es.Stats().spectateMoves == 2);
 }
 
-// LeechPieces / BossState are played back by arrival time with the puppets' delay (M11).
+// LeechPieces / BossState are played back on the owner's clock with the puppets' delay (M11, M12).
 void TestDelayedLatest()
 {
     DelayedLatest<int> q;
     uint32_t age = 0;
-    CHECK(q.At(1000, 100) == nullptr);
+    CHECK(q.At(1000) == nullptr);
     q.Push(1, 1000);
-    // Nothing old enough yet: the oldest.
-    CHECK(q.At(1010, 100, &age) != nullptr && *q.At(1010, 100) == 1 && age == 10);
+    // Nothing sent at or before the playback time yet: nothing (M11 gave the oldest, ahead of the body).
+    CHECK(q.At(990) == nullptr && q.Size() == 1);
+    CHECK(*q.At(1000, &age) == 1 && age == 0);
     q.Push(2, 1033);
     q.Push(3, 1066);
     q.Push(4, 1100);
-    // At 1140 the entries from 1000 and 1033 are 100 ms old or more: the newer one, 2.
-    CHECK(*q.At(1140, 100, &age) == 2 && age == 107);
+    // Playback time 1040: the newest sent at or before it, 2.
+    CHECK(*q.At(1040, &age) == 2 && age == 7);
     CHECK(q.Size() == 3);
-    // Later: 4 (arrived at 1100) once 1200 is reached.
-    CHECK(*q.At(1199, 100) == 3);
-    CHECK(*q.At(1200, 100) == 4 && q.Size() == 1);
-    // A delay of 0 is the newest.
-    q.Push(5, 1210);
-    CHECK(*q.At(1210, 0) == 5);
+    CHECK(*q.At(1099) == 3);
+    CHECK(*q.At(1100) == 4 && q.Size() == 1);
+    // A reordered or repeated entry is dropped.
+    q.Push(9, 1050);
+    q.Push(9, 1100);
+    CHECK(q.Size() == 1 && *q.At(2000) == 4);
     // Bounded.
     for (int i = 0; i < 200; i++)
-        q.Push(i, 2000 + i);
+        q.Push(i, 3000 + i);
     CHECK(q.Size() == DelayedLatest<int>::kMax);
     // Clock wrap.
     DelayedLatest<int> w;
     w.Push(7, 0xFFFFFFF0u);
     w.Push(8, 0x10u);
-    CHECK(*w.At(0x60u, 100) == 7);
-    CHECK(*w.At(0x74u, 100) == 8);
+    CHECK(*w.At(0xFFFFFFFFu) == 7);
+    CHECK(*w.At(0x10u) == 8);
+    // The 16-bit stamp, placed near this PC's estimate of the owner's clock (either side, and wrapping).
+    CHECK(ExpandOwnerStamp(0x1234, 0x00051240u) == 0x00051234u);
+    CHECK(ExpandOwnerStamp(0xFFF0, 0x00060010u) == 0x0005FFF0u);
+    CHECK(ExpandOwnerStamp(0x0010, 0x0005FFF0u) == 0x00060010u);
+    CHECK(ExpandOwnerStamp(0xFFF0, 0x00000010u) == 0xFFFFFFF0u);
+    // The puppets' playback clock: none before the first batch.
+    EnemySync es;
+    uint32_t on = 0;
+    CHECK(!es.OwnerNow(1000, on) && es.PlaybackDelayMs() == EnemySyncConfig{}.interpDelayMs);
 }
 
 int main()

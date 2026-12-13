@@ -239,37 +239,44 @@ namespace biorand::coop::enemy
         }
     };
 
-    // Per-unit extras that carry no owner time (LeechPieces, BossState) played back with the same
-    // delay as the puppet's EnemyState (interpDelayMs), by this PC's arrival time. Applying the newest
-    // put Marcus's leech pieces ~6 frames ahead of the body they hang on (M7: frames 284 / 290, the
-    // pieces a few units off; M11). Push in arrival order; At gives the newest entry that arrived at
-    // least `delayMs` before `nowMs` (the oldest while none is that old), and drops the ones before it.
+    // Per-unit extras (LeechPieces, BossState) played back with the same delay as the puppet's
+    // EnemyState (interpDelayMs), on the same clock: each carries the low 16 bits of the owner's clock
+    // (ExpandOwnerStamp) and At(t) gives the newest entry sent at or before the playback time t =
+    // owner's now - interpDelayMs, nullptr while none is that old. Applying the newest put Marcus's
+    // leech pieces ~6 frames ahead of the body they hang on (M7: frames 284 / 290; M11). M11 timed them
+    // by this PC's arrival time, which drifts from the EnemyState's clock with the network's jitter
+    // and gave the oldest entry while none was old enough (ahead of the body again); M12 review.
     template <class T>
     class DelayedLatest
     {
     public:
         static constexpr size_t kMax = 64;
-        void Push(T value, uint32_t nowMs)
+        // In the owner's order; an entry not after the last one (reordered, or repeated) is dropped.
+        void Push(T value, uint32_t ownerMs)
         {
+            if (!m_q.empty() && static_cast<int32_t>(ownerMs - m_q.back().timeMs) <= 0)
+                return;
             if (m_q.size() >= kMax)
                 m_q.erase(m_q.begin());
-            m_q.push_back({std::move(value), nowMs});
+            m_q.push_back({std::move(value), ownerMs});
         }
-        // nullptr when empty. ageMs (optional): how long ago the returned entry arrived.
-        const T* At(uint32_t nowMs, uint32_t delayMs, uint32_t* ageMs = nullptr)
+        // nullptr while empty or nothing was sent at or before `playbackMs`. ageMs (optional): how
+        // far the returned entry is behind the playback time.
+        const T* At(uint32_t playbackMs, uint32_t* ageMs = nullptr)
         {
-            if (m_q.empty())
-                return nullptr;
-            size_t pick = 0;
+            size_t n = 0;
             for (size_t i = 0; i < m_q.size(); i++)
-                if (nowMs - m_q[i].timeMs >= delayMs)
-                    pick = i;
-            m_q.erase(m_q.begin(), m_q.begin() + static_cast<std::ptrdiff_t>(pick));
+                if (static_cast<int32_t>(playbackMs - m_q[i].timeMs) >= 0)
+                    n = i + 1;
+            if (n == 0)
+                return nullptr;
+            m_q.erase(m_q.begin(), m_q.begin() + static_cast<std::ptrdiff_t>(n - 1));
             if (ageMs != nullptr)
-                *ageMs = nowMs - m_q.front().timeMs;
+                *ageMs = playbackMs - m_q.front().timeMs;
             return &m_q.front().value;
         }
         size_t Size() const { return m_q.size(); }
+        void Clear() { m_q.clear(); }
 
     private:
         struct Entry
@@ -279,6 +286,19 @@ namespace biorand::coop::enemy
         };
         std::vector<Entry> m_q;
     };
+
+    // The owner's full clock from the low 16 bits it sent, taken as the value nearest `ownerNowMs`
+    // (this PC's estimate of the owner's clock). Messages younger than 32 s are placed exactly.
+    inline uint32_t ExpandOwnerStamp(uint16_t stamp, uint32_t ownerNowMs)
+    {
+        uint32_t t = (ownerNowMs & 0xFFFF0000u) | stamp;
+        int32_t d = static_cast<int32_t>(t - ownerNowMs);
+        if (d > 0x8000)
+            t -= 0x10000u;
+        else if (d < -0x8000)
+            t += 0x10000u;
+        return t;
+    }
 
     struct EnemySyncConfig
     {
@@ -569,6 +589,17 @@ namespace biorand::coop::enemy
         }
 
         // ---- Puppets ----
+
+        // The owner's clock now, as the puppets' playback sees it (the EnemyState batches' offset);
+        // false before the first batch. The puppets play at OwnerNow - PlaybackDelayMs.
+        bool OwnerNow(uint32_t nowMs, uint32_t& ownerMs) const
+        {
+            if (!m_haveOffset)
+                return false;
+            ownerMs = nowMs - static_cast<uint32_t>(m_offset);
+            return true;
+        }
+        uint32_t PlaybackDelayMs() const { return m_cfg.interpDelayMs; }
 
         // The state to show for a puppet now: interpolated between the two owner samples around
         // (now - clock offset - interpDelayMs); past the newest, the newest.

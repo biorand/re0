@@ -555,7 +555,8 @@ namespace biorand::coop::enemy
     //   0x02 u16  slot          the Marcus's arrange slot (EnemyNetId, not a child)
     //   0x04 u8   count         n (1..18)
     //   0x05 u8   reserved
-    //   0x06 u16  reserved
+    //   0x06 u16  ownerMs       the owner's clock when sent (low 16 bits; M12): played back on the
+    //                           EnemyState's clock, interpDelayMs behind (enemy::DelayedLatest)
     //   0x08 n × { u32 state (+0x6F90), u32 flags (+0x6AB8), f32 m[12] (+0x6B10: rows 0..3, x y z) }
     inline constexpr size_t kLeechPieces = 18;
     inline constexpr size_t kLeechPieceSize = 56;
@@ -574,6 +575,7 @@ namespace biorand::coop::enemy
         uint16_t room = kNoRoom;
         uint16_t slot = kNoSlot;
         std::vector<LeechPiece> pieces;
+        uint16_t ownerMs = 0;
     };
     inline size_t EncodedSize(const LeechPieces& m) { return 8 + m.pieces.size() * kLeechPieceSize; }
     inline void Write(Writer& w, const LeechPieces& m)
@@ -582,7 +584,7 @@ namespace biorand::coop::enemy
         w.U16(m.slot);
         w.U8(static_cast<uint8_t>(m.pieces.size()));
         w.U8(0);
-        w.U16(0);
+        w.U16(m.ownerMs);
         for (const auto& p : m.pieces)
         {
             w.U32(p.state);
@@ -598,7 +600,7 @@ namespace biorand::coop::enemy
         m.slot = r.U16();
         uint8_t n = r.U8();
         r.U8();
-        r.U16();
+        m.ownerMs = r.U16();
         if (!r.Ok() || m.room == kNoRoom || m.slot >= kArrangeSlots || n == 0 || n > kLeechPieces ||
             r.Remaining() < n * kLeechPieceSize)
             return false;
@@ -629,7 +631,7 @@ namespace biorand::coop::enemy
     //   0x02 u16  slot          the boss's arrange slot
     //   0x04 u8   type          chara type (0x47)
     //   0x05 u8   count         n (1..8)
-    //   0x06 u16  reserved
+    //   0x06 u16  ownerMs       the owner's clock when sent (low 16 bits; M12), as in LeechPieces
     //   0x08 n × u32 words
     inline constexpr size_t kBossWords = 8;
 
@@ -639,6 +641,7 @@ namespace biorand::coop::enemy
         uint16_t slot = kNoSlot;
         uint8_t type = 0;
         std::vector<uint32_t> words;
+        uint16_t ownerMs = 0;
     };
     inline size_t EncodedSize(const BossState& m) { return 8 + m.words.size() * 4; }
     inline void Write(Writer& w, const BossState& m)
@@ -647,7 +650,7 @@ namespace biorand::coop::enemy
         w.U16(m.slot);
         w.U8(m.type);
         w.U8(static_cast<uint8_t>(m.words.size()));
-        w.U16(0);
+        w.U16(m.ownerMs);
         for (uint32_t v : m.words)
             w.U32(v);
     }
@@ -658,7 +661,7 @@ namespace biorand::coop::enemy
         m.slot = r.U16();
         m.type = r.U8();
         uint8_t n = r.U8();
-        r.U16();
+        m.ownerMs = r.U16();
         if (!r.Ok() || m.room == kNoRoom || m.slot >= kArrangeSlots || n == 0 || n > kBossWords || r.Remaining() < n * 4u)
             return false;
         m.words.resize(n);

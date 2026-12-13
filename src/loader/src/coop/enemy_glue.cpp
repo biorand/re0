@@ -100,6 +100,16 @@ namespace
     constexpr size_t kVtUpdate = 0xA4;
     constexpr size_t kQlBilly = 0x6A10, kQlRebecca = 0x6A14, kQlFlags = 0x6A18, kQlTarget = 0x6A1C;
     constexpr size_t kQlMotionIndex = 0x6A24, kQlSoundIndex = 0x6A48;
+    // M12: its sub-model motions (vtable +0xC4) and its spit machine 0x4C2D20 (__fastcall(unit), called
+    // by the update; returns at once unless both players are set): state +0x6AA0 (0 idle, 1 attack,
+    // 2 range check), sub +0x6AA4 (attack: 0 mouth motion 0x11, 1 wait, 2 spawn the globs, 3..5),
+    // timer +0x6A78; four glob records at +0x6B10 + i*0x40 (+0x00 / +0x04 the two effects, +0x10
+    // velocity, +0x20 last position, +0x30 frame counter mod 4; hit tests every 4th frame).
+    constexpr uintptr_t kQlSubMotion = 0x4C05F0, kQlHitTest = 0x4C0C80, kQlSpitMachine = 0x4C2D20;
+    constexpr uintptr_t kQlSubMotionArg = 0xDCF33C; // the update's a3 for its sub-model idles
+    constexpr size_t kVtSubMotion = 0xC4, kVtHitTest = 0x100;
+    constexpr size_t kQlSpitState = 0x6AA0, kQlSpitSub = 0x6AA4, kQlSpitTimer = 0x6A78;
+    constexpr size_t kQlGlobs = 0x6B10, kQlGlobSize = 0x40;
     constexpr uint32_t kQlLocalFlags = 0x1 | 0x10 | 0x200; // a pending motion; bits the update works out
     // Its sounds by motion frame (0x4C1670): 0xCC36A0[motion index] = first entry in 0xD84C58
     // (8 bytes: f32 frame, u16 SE, u8 volume), ended by frame -1. Indexes 0..25.
@@ -514,15 +524,37 @@ namespace
     enemy::EnemyApply s_apply;
     uint16_t s_localRoom = enemy::kNoRoom, s_peerRoom = enemy::kNoRoom;
     std::set<uint32_t> s_dyingCopied;     // puppets whose death state was copied (their routines run now)
-    // EnemySync plays its puppets back this far behind (EnemySyncConfig::interpDelayMs, not set here).
-    const uint32_t kEnemyPlaybackDelayMs = enemy::EnemySyncConfig{}.interpDelayMs;
-    // The LeechPieces per Marcus slot, played back as far behind as the puppet's EnemyState.
+    // The LeechPieces per Marcus slot, played back as far behind as the puppet's EnemyState, on its
+    // clock (enemy::DelayedLatest, keyed by the owner's time).
     std::map<uint16_t, enemy::DelayedLatest<enemy::LeechPieces>> s_leech;
     uint32_t s_leechLastSendMs, s_leechSent, s_leechReceived, s_leechApplied;
     // The BossState per boss slot, played back as far behind as the puppet's EnemyState.
     std::map<uint16_t, enemy::DelayedLatest<enemy::BossState>> s_boss;
     uint32_t s_bossLastSendMs, s_bossSent, s_bossReceived, s_bossApplied, s_bossPuppetFrames;
+    // The Queen Leech's cosmetic extras (M12): its sub-model motions (vtable +0xC4, the head and
+    // tentacle idles) and its spit. Owner: what it chose, per boss slot; puppet: what was applied.
+    constexpr int kQlSubLayers = 7; // 0x4C05F0 asserts layer < 7
+    struct QlOwnerSync
+    {
+        uint16_t sub[kQlSubLayers] = {};
+        uint8_t seq[kQlSubLayers] = {};
+        uint32_t spitSeq = 0;
+    };
+    struct QlPuppetSync
+    {
+        uint16_t sub[kQlSubLayers] = {};
+        uint32_t spitSeq = 0;
+        bool haveSpit = false;
+        bool spitPending = false;
+    };
+    std::map<uint16_t, QlOwnerSync> s_qlOwner;
+    std::map<uint16_t, QlPuppetSync> s_qlPuppet;
+    bool s_qlPuppetUpdate;  // inside a puppet Queen Leech's update: its own sub-motion choices are swallowed
+    bool s_qlPuppetSpit;    // inside our replay of the owner's spit: its globs hit no one here
+    uint32_t s_qlSubsSent, s_qlSubsApplied, s_qlSubsSwallowed, s_qlSpitsSent, s_qlSpitsPlayed;
     using UnitUpdateFn = void(__thiscall*)(void* unit);
+    using QlSubMotionFn = void(__thiscall*)(void* unit, uint32_t layer, uint32_t motion, uint32_t a3, float interp, uint32_t a5);
+    using QlHitTestFn = uint32_t(__thiscall*)(void* unit, void* player, float* pos, float radius);
     bool s_fromNetwork;                   // applying a received hit: the damage hooks let it through
     uint8_t s_lastThinkState = 0xFF, s_lastThinkSub = 0xFF;
     uint32_t s_lastThinkStep;
@@ -737,6 +769,9 @@ namespace
         s_dyingCopied.clear();
         s_leech.clear();
         s_boss.clear();
+        s_qlOwner.clear();
+        s_qlPuppet.clear();
+        s_qlPuppetUpdate = s_qlPuppetSpit = false;
         s_bindFailed.clear();
         s_lastThinkState = s_lastThinkSub = 0xFF;
         s_status[0] = '\0';
@@ -819,6 +854,7 @@ namespace
             enemy::LeechPieces m;
             m.room = s_localRoom;
             m.slot = id.slot;
+            m.ownerMs = static_cast<uint16_t>(now);
             ReadLeechPieces(unit, m);
             enemy::Post(s_out.unreliable, enemy::EnemyMessage::LeechPieces, m);
             s_leechSent++;
@@ -841,8 +877,18 @@ namespace
             m.room = s_localRoom;
             m.slot = id.slot;
             m.type = static_cast<uint8_t>(type);
+            m.ownerMs = static_cast<uint16_t>(now);
             m.words = {ReadAt<uint32_t>(unit, kQlFlags), ReadAt<uint32_t>(unit, kQlMotionIndex),
                        CharOfUnit(ReadAt<void*>(unit, kQlTarget))};
+            // words 3..6: the sub-model motions, two per word (QlSubPack); word 7: the spit count.
+            const QlOwnerSync& q = s_qlOwner[id.slot];
+            for (int w = 0; w < 4; w++)
+            {
+                uint32_t lo = q.sub[w * 2];
+                uint32_t hi = w * 2 + 1 < kQlSubLayers ? q.sub[w * 2 + 1] : 0;
+                m.words.push_back(lo | (hi << 16));
+            }
+            m.words.push_back(q.spitSeq);
             enemy::Post(s_out.unreliable, enemy::EnemyMessage::BossState, m);
             s_bossSent++;
         });
@@ -884,25 +930,104 @@ namespace
         WriteAt<uint8_t*>(unit, kQlTarget, CharUnit(m.words[2]));
     }
 
+    // Puppet Queen Leech, before its update: the owner's sub-model motions (BossState words 3..6, two
+    // 16-bit packs a word: seq << 10 | motion) that changed since the last ones applied, and the
+    // owner's spit count (word 7): a new spit is replayed after the update.
+    void ApplyQueenLeechExtras(uint8_t* unit, uint16_t slot, const enemy::BossState& m)
+    {
+        if (m.words.size() < 8)
+            return; // an M11 peer
+        QlPuppetSync& q = s_qlPuppet[slot];
+        uint32_t a3 = *reinterpret_cast<const uint32_t*>(kQlSubMotionArg);
+        for (int layer = 0; layer < kQlSubLayers; layer++)
+        {
+            uint32_t w = m.words[3 + layer / 2];
+            auto pack = static_cast<uint16_t>(layer % 2 == 0 ? w & 0xFFFF : w >> 16);
+            if (pack == 0 || pack == q.sub[layer])
+                continue;
+            q.sub[layer] = pack;
+            reinterpret_cast<QlSubMotionFn>(kQlSubMotion)(unit, static_cast<uint32_t>(layer), pack & 0x3FFu, a3, 5.0f, 0);
+            s_qlSubsApplied++;
+        }
+        uint32_t spit = m.words[7];
+        if (q.haveSpit && spit != q.spitSeq)
+            q.spitPending = true;
+        q.spitSeq = spit;
+        q.haveSpit = true;
+    }
+
+    // Puppet Queen Leech, after its update: the owner's spit, played by the game's own spit machine
+    // (0x4C2D20) with this PC's players lent for the call. A new spit runs its state 1 sub 2 (the
+    // mouth effects, SE 0x1D19, four globs aimed at the players); the globs then fly in the machine's
+    // last part, which state 0 with an unused sub (7) reaches without deciding anything. Its hit test
+    // is off (Hook_QlHitTest), the globs burst on the floor or when their time runs out, and the
+    // puppet's own spit words are put back, so its AI decides nothing.
+    void ReplayQueenLeechSpit(uint8_t* unit, uint16_t slot)
+    {
+        auto it = s_qlPuppet.find(slot);
+        bool pending = it != s_qlPuppet.end() && it->second.spitPending;
+        bool flying = false;
+        for (int i = 0; i < 4; i++)
+            flying = flying || ReadAt<uint32_t>(unit, kQlGlobs + i * kQlGlobSize) != 0 || ReadAt<uint32_t>(unit, kQlGlobs + i * kQlGlobSize + 4) != 0;
+        if (!pending && !flying)
+            return;
+        uint8_t* billy = CharUnit(enemy::kBilly);
+        uint8_t* rebecca = CharUnit(enemy::kRebecca);
+        if (billy == nullptr || rebecca == nullptr)
+            return; // 0x4C2D20 needs both
+        if (pending)
+            it->second.spitPending = false;
+        uint32_t saved[3] = {ReadAt<uint32_t>(unit, kQlSpitState), ReadAt<uint32_t>(unit, kQlSpitSub), ReadAt<uint32_t>(unit, kQlSpitTimer)};
+        WriteAt<uint32_t>(unit, kQlSpitState, pending ? 1u : 0u);
+        WriteAt<uint32_t>(unit, kQlSpitSub, pending ? 2u : 7u);
+        WriteAt<uint8_t*>(unit, kQlBilly, billy);
+        WriteAt<uint8_t*>(unit, kQlRebecca, rebecca);
+        s_qlPuppetSpit = true;
+        reinterpret_cast<UnitUpdateFn>(kQlSpitMachine)(unit);
+        s_qlPuppetSpit = false;
+        WriteAt<uint32_t>(unit, kQlBilly, 0);
+        WriteAt<uint32_t>(unit, kQlRebecca, 0);
+        WriteAt<uint32_t>(unit, kQlSpitState, saved[0]);
+        WriteAt<uint32_t>(unit, kQlSpitSub, saved[1]);
+        WriteAt<uint32_t>(unit, kQlSpitTimer, saved[2]);
+        if (pending)
+        {
+            s_qlSpitsPlayed++;
+            biorand::Log("coop: enemy: Queen Leech slot %u: the owner spat; played here (no hits: they come as PlayerHit)", slot);
+        }
+    }
+
     // --- Hooks ----------------------------------------------------------------------------------
 
     // The Queen Leech's update (vtable 0xCC3710 +0xA4). A puppet gets the owner's state, and its
     // routine is set to 0 for the call so the update skips its AI (`if routine == 1`); the rest of
     // the update (timers, effects, sounds, motion advance) runs. Its players are kept null, so the
     // spit machine (0x4C2D20) and the effects that need both players stay off: the owner's spit
-    // hits come as PlayerHit, and the head's motions as layer 1 of the EnemyState.
+    // hits come as PlayerHit, and the head's motions as layer 1 of the EnemyState. Its own random
+    // sub-model motions are swallowed (Hook_QlSubMotion) and the owner's applied instead, and the
+    // owner's spit is replayed after the update without hits (ReplayQueenLeechSpit). M12.
     void __fastcall Hook_QueenLeechUpdate(uint8_t* unit)
     {
-        bool puppet = false;
+        bool puppet = false, owner = false;
         uint32_t routine = 0;
+        uint16_t slot = enemy::kNoSlot;
+        uint32_t spitBefore[2] = {};
         if (s_es != nullptr && unit != nullptr)
         {
             biorand::Guarded([&]
             {
                 EnemyNetId id;
                 int type = 0;
-                if (!EnemyIdOf(unit, id, &type) || !s_es->IsPuppet(id))
+                if (!EnemyIdOf(unit, id, &type) || id.IsChild())
                     return;
+                slot = id.slot;
+                if (!s_es->IsPuppet(id))
+                {
+                    owner = true;
+                    spitBefore[0] = ReadAt<uint32_t>(unit, kQlSpitState);
+                    spitBefore[1] = ReadAt<uint32_t>(unit, kQlSpitSub);
+                    return;
+                }
                 // Read first: a fault below (caught by Guarded) must restore the real routine, not 0.
                 routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
                 puppet = true;
@@ -914,11 +1039,14 @@ namespace
                 {
                     WriteState(unit, st, false);
                     auto it = s_boss.find(id.slot);
-                    uint32_t age = 0;
-                    const enemy::BossState* bs = it != s_boss.end() ? it->second.At(NowMs(), kEnemyPlaybackDelayMs, &age) : nullptr;
+                    uint32_t age = 0, ownerNow = 0;
+                    const enemy::BossState* bs = it != s_boss.end() && s_es->OwnerNow(NowMs(), ownerNow)
+                                                     ? it->second.At(ownerNow - s_es->PlaybackDelayMs(), &age)
+                                                     : nullptr;
                     if (bs != nullptr && bs->room == id.room && bs->type == kQueenLeechType && age < 1000)
                     {
                         WriteQueenLeech(unit, *bs);
+                        ApplyQueenLeechExtras(unit, id.slot, *bs);
                         s_bossApplied++;
                     }
                     s_puppetFrames++;
@@ -929,9 +1057,117 @@ namespace
                 WriteAt<uint32_t>(unit, kEnemyRoutine, 0);
             });
         }
+        s_qlPuppetUpdate = puppet;
         reinterpret_cast<UnitUpdateFn>(kQueenLeechUpdate)(unit);
+        s_qlPuppetUpdate = false;
         if (puppet)
+        {
             WriteAt<uint32_t>(unit, kEnemyRoutine, routine);
+            biorand::Guarded([&] { ReplayQueenLeechSpit(unit, slot); });
+        }
+        else if (owner)
+        {
+            // The spit machine's sub 2 of state 1 spawns the globs and steps on to sub 3.
+            if (spitBefore[0] == 1 && spitBefore[1] == 2 && ReadAt<uint32_t>(unit, kQlSpitState) == 1 &&
+                ReadAt<uint32_t>(unit, kQlSpitSub) == 3)
+            {
+                s_qlOwner[slot].spitSeq++;
+                s_qlSpitsSent++;
+            }
+        }
+    }
+
+    // vtable 0xCC3710 +0xC4 (0x4C05F0, __thiscall(unit, layer < 7, motion, a3, float interp, a5), ret
+    // 0x14): a motion on one of the Queen Leech's sub-models (unit +0x6C18 + layer*0x20, through
+    // 0x521A50). Its update calls it from random timers (+0x6AAC + layer*0x10: layer 0 every 1..3 s,
+    // the others every 1..3 s, each a random motion 0..2), so the head and tentacles moved differently
+    // on the two PCs (M10/M11). The owner's choices are recorded and sent in BossState; a puppet's own
+    // calls from its update are swallowed and the owner's applied (ApplyQueenLeechExtras).
+    void __fastcall Hook_QlSubMotion(uint8_t* unit, void* /*edx*/, uint32_t layer, uint32_t motion, uint32_t a3, float interp, uint32_t a5)
+    {
+        if (s_qlPuppetUpdate)
+        {
+            s_qlSubsSwallowed++;
+            return;
+        }
+        if (s_es != nullptr && layer < kQlSubLayers)
+        {
+            biorand::Guarded([&]
+            {
+                EnemyNetId id;
+                int type = 0;
+                if (!EnemyIdOf(unit, id, &type) || id.IsChild() || type != kQueenLeechType || s_es->IsPuppet(id))
+                    return;
+                QlOwnerSync& q = s_qlOwner[id.slot];
+                q.seq[layer] = static_cast<uint8_t>((q.seq[layer] + 1) & 0x3F);
+                if (q.seq[layer] == 0)
+                    q.seq[layer] = 1;
+                q.sub[layer] = static_cast<uint16_t>((q.seq[layer] << 10) | (motion & 0x3FF));
+                s_qlSubsSent++;
+            });
+        }
+        reinterpret_cast<QlSubMotionFn>(kQlSubMotion)(unit, layer, motion, a3, interp, a5);
+    }
+
+    // vtable 0xCC3710 +0x100 (0x4C0C80, __thiscall(ql, player, float* pos, float radius) -> hit part or
+    // -1, ret 0xC): the spit glob's hit test (0x4C2D20). In our replay of the owner's spit nothing is
+    // hit: the owner's globs hit, and those hits come as PlayerHit.
+    uint32_t __fastcall Hook_QlHitTest(uint8_t* unit, void* /*edx*/, void* player, float* pos, float radius)
+    {
+        if (s_qlPuppetSpit)
+            return 0xFFFFFFFFu;
+        return reinterpret_cast<QlHitTestFn>(kQlHitTest)(unit, player, pos, radius);
+    }
+
+    // M12 measurement: where a leech-form Marcus is when its next routine runs, against where the
+    // owner's state put it (puppet) or what was sent (owner). Logged every 2 s while in the room.
+    struct MarcusDiag
+    {
+        const uint8_t* unit = nullptr;
+        float wrote[3] = {};
+        float bodyWrote[3] = {};
+        bool have = false;
+        float maxDrift = 0;
+        uint32_t lastLogMs = 0;
+    };
+    MarcusDiag s_marcusDiag;
+
+    void MarcusDiagLog(const uint8_t* unit, uint16_t slot, bool puppet)
+    {
+        uint32_t now = NowMs();
+        auto& d = s_marcusDiag;
+        float pos[3];
+        for (int i = 0; i < 3; i++)
+            pos[i] = ReadAt<float>(unit, kUnitPos + i * 4);
+        auto body = ReadAt<const uint8_t*>(unit, kMarcusBody);
+        if (puppet && d.have && d.unit == unit)
+        {
+            float dx = pos[0] - d.wrote[0], dy = pos[1] - d.wrote[1], dz = pos[2] - d.wrote[2];
+            float drift = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (drift > d.maxDrift)
+                d.maxDrift = drift;
+        }
+        if (now - d.lastLogMs < 2000)
+            return;
+        d.lastLogMs = now;
+        auto p0 = ReadAt<const uint8_t*>(unit, kMarcusPiece0);
+        biorand::Log("coop: enemy: marcus %s slot %u at %u ms: pos (%.1f, %.1f, %.1f)%s body (%.1f, %.1f, %.1f) piece0 (%.1f, %.1f, %.1f) "
+                     "scene %p; after the last write it moved up to %.1f",
+                     puppet ? "puppet" : "owner", slot, now, pos[0], pos[1], pos[2], puppet ? " before this write" : "",
+                     body ? ReadAt<float>(body, kUnitPos) : 0.0f, body ? ReadAt<float>(body, kUnitPos + 4) : 0.0f,
+                     body ? ReadAt<float>(body, kUnitPos + 8) : 0.0f, p0 ? ReadAt<float>(p0, kUnitPos) : 0.0f,
+                     p0 ? ReadAt<float>(p0, kUnitPos + 4) : 0.0f, p0 ? ReadAt<float>(p0, kUnitPos + 8) : 0.0f,
+                     ReadAt<const void*>(unit, kUnitScene), d.maxDrift);
+        d.maxDrift = 0;
+    }
+
+    void MarcusDiagWrote(const uint8_t* unit)
+    {
+        auto& d = s_marcusDiag;
+        d.unit = unit;
+        for (int i = 0; i < 3; i++)
+            d.wrote[i] = ReadAt<float>(unit, kUnitPos + i * 4);
+        d.have = true;
     }
 
     // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
@@ -944,8 +1180,14 @@ namespace
         {
             EnemyNetId id;
             int type = 0;
-            if (!EnemyIdOf(unit, id, &type) || !s_es->IsPuppet(id))
+            if (!EnemyIdOf(unit, id, &type))
                 return;
+            if (!s_es->IsPuppet(id))
+            {
+                if (type == kMarcusType && !id.IsChild() && r == 1)
+                    MarcusDiagLog(unit, id.slot, false);
+                return;
+            }
             EnemyState st;
             switch (s_es->Sample(id, NowMs(), st))
             {
@@ -963,12 +1205,17 @@ namespace
             case enemy::PuppetStatus::Drive:
                 if (s_dyingCopied.erase(id.Key()) != 0)
                     biorand::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
+                if (type == kMarcusType && !id.IsChild())
+                    MarcusDiagLog(unit, id.slot, true);
                 WriteState(unit, st, false);
                 if (type == kMarcusType && !id.IsChild())
                 {
+                    MarcusDiagWrote(unit);
                     auto it = s_leech.find(id.slot);
-                    uint32_t age = 0;
-                    const enemy::LeechPieces* lp = it != s_leech.end() ? it->second.At(NowMs(), kEnemyPlaybackDelayMs, &age) : nullptr;
+                    uint32_t age = 0, ownerNow = 0;
+                    const enemy::LeechPieces* lp = it != s_leech.end() && s_es->OwnerNow(NowMs(), ownerNow)
+                                                       ? it->second.At(ownerNow - s_es->PlaybackDelayMs(), &age)
+                                                       : nullptr;
                     if (lp != nullptr && lp->room == id.room && age < 1000)
                     {
                         WriteLeechPieces(unit, *lp);
@@ -1213,6 +1460,14 @@ namespace biorand::coop
             {
                 void* hook = reinterpret_cast<void*>(&Hook_QueenLeechUpdate);
                 queenLeech = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
+                auto sub = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtSubMotion);
+                auto hit = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtHitTest);
+                if (*sub == kQlSubMotion && *hit == kQlHitTest)
+                {
+                    void* h1 = reinterpret_cast<void*>(&Hook_QlSubMotion);
+                    void* h2 = reinterpret_cast<void*>(&Hook_QlHitTest);
+                    queenLeech += (WriteMemory(sub, &h1, sizeof(h1)) ? 1 : 0) + (WriteMemory(hit, &h2, sizeof(h2)) ? 1 : 0);
+                }
             }
             else
                 Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X, not 0x%08X; the Queen Leech isn't puppeted", static_cast<unsigned>(kQueenLeechVtable),
@@ -1221,7 +1476,7 @@ namespace biorand::coop
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
-            "Queen Leech update %d/1",
+            "Queen Leech update, sub-motions and spit hit test %d/3",
             thunks, slots, total, ammo, reload, centurion, queenLeech);
     }
 
@@ -1314,7 +1569,13 @@ namespace biorand::coop
                         Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
                     else if (Opt().leechSync)
                     {
-                        { uint16_t slot = lp.slot; s_leech[slot].Push(std::move(lp), now); }
+                        uint32_t ownerNow = 0;
+                        if (s_es->OwnerNow(now, ownerNow))
+                        {
+                            uint16_t slot = lp.slot;
+                            uint32_t at = enemy::ExpandOwnerStamp(lp.ownerMs, ownerNow);
+                            s_leech[slot].Push(std::move(lp), at);
+                        }
                         s_leechReceived++;
                     }
                     continue;
@@ -1326,7 +1587,13 @@ namespace biorand::coop
                         Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
                     else
                     {
-                        { uint16_t slot = bs.slot; s_boss[slot].Push(std::move(bs), now); }
+                        uint32_t ownerNow = 0;
+                        if (s_es->OwnerNow(now, ownerNow))
+                        {
+                            uint16_t slot = bs.slot;
+                            uint32_t at = enemy::ExpandOwnerStamp(bs.ownerMs, ownerNow);
+                            s_boss[slot].Push(std::move(bs), at);
+                        }
                         s_bossReceived++;
                     }
                     continue;
@@ -1360,8 +1627,10 @@ namespace biorand::coop
                 if (s_leechSent + s_leechReceived != 0)
                     Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
                 if (s_bossSent + s_bossReceived + s_bossPuppetFrames != 0)
-                    Log("coop: enemy: boss state sent %u received %u applied %u, Queen Leech puppet frames %u", s_bossSent, s_bossReceived,
-                        s_bossApplied, s_bossPuppetFrames);
+                    Log("coop: enemy: boss state sent %u received %u applied %u, Queen Leech puppet frames %u; sub-motions sent %u applied %u "
+                        "swallowed %u, spits sent %u played %u",
+                        s_bossSent, s_bossReceived, s_bossApplied, s_bossPuppetFrames, s_qlSubsSent, s_qlSubsApplied, s_qlSubsSwallowed,
+                        s_qlSpitsSent, s_qlSpitsPlayed);
             }
         });
     }
