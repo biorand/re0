@@ -1072,6 +1072,7 @@ namespace
     uint32_t s_lastGameFlags = 0xFFFFFFFF;
     void* s_deletedWatch;          // the unit DeleteOwnCharacter deleted, until sPlayer's partner slot lets go of it
     uint32_t s_deletedWatchFrames;
+    uint32_t s_deletedWatchConnection; // the watch ends with the session it started in (log only)
 
     // SubDelete (0x56FDD0, the ch03 cable car): saves the partner's arrange node, takes the unit out of
     // its scene, moves its arrange node to pl0f (a type-5 node with id 0xFF there: 0x40FFC0 finds it,
@@ -1113,6 +1114,7 @@ namespace
         s_spectateParked = nullptr;
         s_deletedWatch = unit;
         s_deletedWatchFrames = 0;
+        s_deletedWatchConnection = net::ConnectionCount();
     }
 
     // sPlayer's two character slots (+0x20 / +0x30, unit at +0x2C / +0x3C) are tracked references
@@ -1123,6 +1125,11 @@ namespace
     {
         if (s_deletedWatch == nullptr)
             return;
+        if (net::ConnectionCount() != s_deletedWatchConnection)
+        {
+            s_deletedWatch = nullptr; // a new session: that unit is long gone
+            return;
+        }
         auto players = Players();
         void* partner = players != nullptr ? ReadAt<void*>(players, kPlayerPartner) : nullptr;
         s_deletedWatchFrames++;

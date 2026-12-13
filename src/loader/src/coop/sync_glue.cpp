@@ -1274,9 +1274,10 @@ namespace biorand::coop
 
     // --- Only the host writes the save file (M9 policy; M11: the clear save and every other write) ------
     // cSaveManager (*0xDCC018 + 0x20) runs one op at a time from its dispatch 0x6133D0: op 1 0x612AD0
-    // (a new, empty file: all 20 slots blank), op 2 0x612C40, ops 3/4 0x613080 (opSave: a slot, a copy,
-    // the whole file 0x15 for the options, 0x18 all slots) and op 5/6 (load). Ops 1 to 4 write the
-    // whole save file (0x8B3280 / 0x8B3170) from this PC's mirror at +0x23A7C8. A guest that joined from
+    // (a new, empty file: all 20 slots blank), op 2 0x612C40 (deletes the file: 0x8B3170 -> 0x8B35C0,
+    // ISteamRemoteStorage vtable +0xC FileDelete), ops 3/4 0x613080 (opSave: a slot, a copy, the whole
+    // file 0x15 for the options, 0x18 all slots) and op 5/6 (load). Ops 1, 3 and 4 write the whole save
+    // file (0x8B3280) from this PC's mirror at +0x23A7C8, op 2 deletes it. A guest that joined from
     // the title screen never read the file, so its mirror shows every slot as "No Data" (seen after the
     // ending, M11); a write from there would replace the shared save with blanks. On one PC both
     // instances share the Steam account's data0.bin. opSave itself only writes while the save header's
@@ -1312,8 +1313,63 @@ namespace biorand::coop
     // called only from 0x60B7C6; screens +0x08 results, +0x0C/+0x10 unlocks, +0x14, step +0x18). When it
     // returns 1 its caller bumps a game-state counter (0x59CEC0) and pops the phase (0x60A330): the Save
     // Game list is the phase under it, room phase 6, so skipping phase 17's last screen doesn't skip the
-    // list (tried). On the guest the list opens; a slot fails ("Failed to save game." from the refused
-    // op above) and Esc, "Return to title screen without saving?" Yes goes to the title.
+    // list (tried). M11: on the guest a slot failed ("Failed to save game.") and Esc, "Return to title
+    // screen without saving?" Yes went to the title.
+    //
+    // M12: the list is a uGUISave (DTI 0xDD0974 "uGUISave", vtable 0xCE07E0). Its update (vtable +0x20,
+    // slot 0xCE0800 = 0x5D2A70) runs a page by mode +0x3E8 with step +0x3EC: 1 setup (0x5D31D0; the
+    // save point sSaveManager +0x28 == 0x0C is the clear save), 2 fade in (0x5D3400), 3 the first page
+    // (0x5D2E00), 4 the list, 6 the save worker (0x5D3C00 -> 0x5D1D00), 9 "Return to title screen
+    // without saving?" (0x5D3010: Yes -> 10), 10 fade out (0x5D3100: then 0x0B when +0x3E4 is set,
+    // else 0x0C, close), 0x0B to the title (0x5D3B50: sArea +0x28 changeArea(0xDCC140)). On the guest
+    // the clear save's screen goes from page 3 straight to page 10 with +0x3E4 set: the game's own
+    // "return to title without saving", without showing the list.
+    constexpr uintptr_t kSaveScreenUpdateSlot = 0xCE0800, kSaveScreenUpdate = 0x5D2A70;
+    constexpr size_t kSaveScreenMode = 0x3E8, kSaveScreenStep = 0x3EC, kSaveScreenToTitle = 0x3E4;
+    constexpr size_t kSaveManagerSavePoint = 0x28;
+    constexpr uint8_t kSavePointClear = 0x0C;
+    using SaveScreenFn = void(__fastcall*)(uint8_t* screen);
+
+    void __fastcall Hook_SaveScreen(uint8_t* screen)
+    {
+        Guarded([&]
+        {
+            auto mgr = Global<uint8_t>(kSaveManager);
+            if (!GuestNoSave() || mgr == nullptr || ReadAt<uint8_t>(mgr, kSaveManagerSavePoint) != kSavePointClear ||
+                ReadAt<int32_t>(screen, kSaveScreenMode) != 3 || ReadAt<int32_t>(screen, kSaveScreenStep) != 0)
+                return;
+            WriteAt<uint8_t>(screen, kSaveScreenToTitle, 1);
+            WriteAt<int32_t>(screen, kSaveScreenMode, 10);
+            WriteAt<int32_t>(screen, kSaveScreenStep, 0);
+            Log("coop: sync: the clear save's Save Game list: only the host saves in co-op; to the title without saving here");
+            StoryNoteOnlyHostSaves();
+        });
+        reinterpret_cast<SaveScreenFn>(kSaveScreenUpdate)(screen);
+    }
+
+    // The title at boot (0x5EBAD0, state +0x27C): state 0x14 reads the save file (op 6); result 3 (no
+    // file) goes to 0x15, "Create save data?" (0x5EAB80, called from 0x5EBBE9), whose Yes requests op 1
+    // (0x613BE0 from 0x5EAA40) and, refused on the guest, ended in "Failed to create save data" (0x18 ->
+    // state 6) at every boot of a guest PC without data0.bin (M11 review). The guest answers No for the
+    // player: the "No" path of 0x16 (0x5EC388: the title menu's 0x881860(0x0B, 0) on +0x360, state 6),
+    // with no message and no write. (Not reached in game here: both instances share one data0.bin.)
+    constexpr uintptr_t kTitleCreatePrompt = 0x5EAB80, kTitleCreatePromptSite = 0x5EBBE9;
+    constexpr uintptr_t kTitleMenuSet = 0x881860; // __thiscall(menu, 0x0B, 0), ret 8
+    constexpr size_t kTitleState = 0x27C, kTitleMenu = 0x360;
+    using TitleFn = void(__fastcall*)(uint8_t* title);
+
+    void __fastcall Hook_TitleCreatePrompt(uint8_t* title)
+    {
+        if (!GuestNoSave())
+        {
+            reinterpret_cast<TitleFn>(kTitleCreatePrompt)(title);
+            return;
+        }
+        Log("coop: sync: no save file on this PC: not created (the co-op guest never writes the save file)");
+        if (auto menu = ReadAt<void*>(title, kTitleMenu))
+            reinterpret_cast<void(__thiscall*)(void*, uint32_t, uint32_t)>(kTitleMenuSet)(menu, 0x0B, 0);
+        WriteAt<int32_t>(title, kTitleState, 6);
+    }
 
     void InstallSaveGuard()
     {
@@ -1321,7 +1377,15 @@ namespace biorand::coop
         n += PatchCall(kSaveOpCreateSite, kSaveOpCreate, reinterpret_cast<void*>(&Hook_SaveOpCreate)) ? 1 : 0;
         n += PatchCall(kSaveOp2Site, kSaveOp2, reinterpret_cast<void*>(&Hook_SaveOp2)) ? 1 : 0;
         n += PatchCall(kSaveOpSaveSite, kSaveOpSave, reinterpret_cast<void*>(&Hook_SaveOpSave)) ? 1 : 0;
-        Log("coop: save guard (%s): write ops %d/3", IsHost() ? "host: saves as usual" : "guest: never writes", n);
+        int screens = PatchCall(kTitleCreatePromptSite, kTitleCreatePrompt, reinterpret_cast<void*>(&Hook_TitleCreatePrompt)) ? 1 : 0;
+        {
+            auto slot = reinterpret_cast<uintptr_t*>(kSaveScreenUpdateSlot);
+            void* hook = reinterpret_cast<void*>(&Hook_SaveScreen);
+            if (*slot == kSaveScreenUpdate && WriteMemory(slot, &hook, sizeof(hook)))
+                screens++;
+        }
+        Log("coop: save guard (%s): write ops %d/3, clear-save list and create prompt %d/2", IsHost() ? "host: saves as usual" : "guest: never writes",
+            n, screens);
     }
 
     void InstallSyncHooks()
