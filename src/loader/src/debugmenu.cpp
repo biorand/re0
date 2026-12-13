@@ -523,8 +523,7 @@ namespace
         switch (page)
         {
         case Page::Main:
-            return biorand::coop::GetConfig().session ? 8 : 5;
-            return 6;
+            return biorand::coop::GetConfig().session ? 9 : 6;
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -669,26 +668,27 @@ namespace
             {
                 s_page = Page::Inventory;
             }
-            else if (row == 4 && biorand::coop::GetConfig().session)
-            {
-                biorand::coop::SyncRequestResync();
-                SetStatus("Co-op: asked the host for its game");
-                s_open = false;
-            }
-            else if (row == 5 && biorand::coop::GetConfig().session)
-            {
-                biorand::coop::SyncDesyncTest(kDesyncTestFlag);
-                SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
-            }
-            else if (row == 6 && biorand::coop::GetConfig().session)
-            {
-                biorand::coop::SyncDropTest();
-                SetStatus("Co-op: drop test queued");
             else if (row == 4)
             {
                 p.action = Action::OpenItemBox;
                 Queue(p);
                 s_open = false;
+            }
+            else if (row == 5 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::SyncRequestResync();
+                SetStatus("Co-op: asked the host for its game");
+                s_open = false;
+            }
+            else if (row == 6 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::SyncDesyncTest(kDesyncTestFlag);
+                SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
+            }
+            else if (row == 7 && biorand::coop::GetConfig().session)
+            {
+                biorand::coop::SyncDropTest();
+                SetStatus("Co-op: drop test queued");
             }
             else
             {
@@ -881,17 +881,16 @@ namespace
             b.Row(1, "Save game");
             b.Row(2, "Invincible: %s", invincible ? "ON" : "OFF");
             b.Row(3, "Inventory...");
+            b.Row(4, "Open item box");
             if (biorand::coop::GetConfig().session)
             {
-                b.Row(4, "Co-op: resync from the host");
-                b.Row(5, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag);
-                b.Row(6, "Co-op: drop test item here");
-                b.Row(7, "Close");
+                b.Row(5, "Co-op: resync from the host");
+                b.Row(6, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag);
+                b.Row(7, "Co-op: drop test item here");
+                b.Row(8, "Close");
             }
             else
-                b.Row(4, "Close");
-            b.Row(4, "Open item box");
-            b.Row(5, "Close");
+                b.Row(5, "Close");
             break;
         }
         case Page::Room:

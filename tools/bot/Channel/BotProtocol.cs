@@ -125,7 +125,6 @@ public enum BotDebugActionKind : uint
     SetTeamMode = 13,
     SetSpeedMultiplier = 14,
     CoopTest = 15, // i0 = 1: drop the other player's story trigger replays for i1 ms (co-op test)
-    // 15 is CoopTest on the co-op branches.
     OpenItemBox = 16,
 }
 
