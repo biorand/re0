@@ -1262,6 +1262,19 @@ namespace biorand::coop
             if (s_es == nullptr)
                 Create();
             uint32_t now = NowMs();
+            // A spectator's PC gives a shared room's AI to the player who plays in it (M10).
+            {
+                bool selfSpectating = StorySpectating(), peerSpectating = RemotePlayerSpectating();
+                if (selfSpectating != s_es->Spectating(s_es->Self()) || peerSpectating != s_es->Spectating(s_es->Peer()))
+                {
+                    enemy::RoomMode before = s_es->Mode();
+                    s_es->SetSpectating(s_es->Self(), selfSpectating, now, s_out, s_apply);
+                    s_es->SetSpectating(s_es->Peer(), peerSpectating, now, s_out, s_apply);
+                    if (s_es->Mode() != before)
+                        Log("coop: enemy: %s spectates, %s plays: the shared room's AI %s", selfSpectating ? "this player" : peerSpectating ? "the other player" : "nobody",
+                            selfSpectating ? "the other player" : "this player", ModeName(s_es->Mode()));
+                }
+            }
             if (localRoom != s_localRoom)
             {
                 s_localRoom = localRoom;

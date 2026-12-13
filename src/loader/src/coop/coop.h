@@ -53,6 +53,8 @@ namespace biorand::coop
     bool PuppetDriven();
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
+    // The remote player's last state says it spectates (PlayerState kStateSpectating).
+    bool RemotePlayerSpectating();
 
     // Enemies and combat (enemy_glue.cpp, M5). All game thread.
     void InstallEnemyHooks();

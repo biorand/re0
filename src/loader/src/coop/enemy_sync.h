@@ -269,6 +269,7 @@ namespace biorand::coop::enemy
         uint32_t handoffsSent = 0;
         uint32_t takeovers = 0;
         uint32_t takeoverTimeouts = 0; // takeovers without EnemyHandoff
+        uint32_t spectateMoves = 0;    // a shared room's AI moved because a player started or stopped spectating (M10)
         uint32_t rostersSent = 0;
         uint32_t spawnRequests = 0;
         uint32_t deathsSent = 0;
@@ -311,8 +312,20 @@ namespace biorand::coop::enemy
         {
             if (room == LocalRoom())
                 return m_mode == RoomMode::Owner;
-            return m_own.Owner(room) == m_cfg.self;
+            return OwnerOf(room) == m_cfg.self;
         }
+        // Who runs the AI of `room` (RoomOwnership: the host in a shared room), except that a shared
+        // room goes to the player who plays in it while the other one spectates (Co-op M10: each of
+        // the playing player's hits on a spectator-owned enemy was a round trip).
+        Player OwnerOf(uint16_t room) const
+        {
+            Player o = m_own.Owner(room);
+            bool shared = room != kNoRoom && m_own.RoomOf(Player::Host) == room && m_own.RoomOf(Player::Guest) == room;
+            if (shared && Spectating(o) && !Spectating(sync::Other(o)))
+                return sync::Other(o);
+            return o;
+        }
+        bool Spectating(Player p) const { return m_spectating[static_cast<int>(p)]; }
         Player AiOwner(uint16_t room) const { return RunsAi(room) ? m_cfg.self : Peer(); }
 
         // The unit must be driven as a puppet (skip its AI routine).
@@ -356,7 +369,7 @@ namespace biorand::coop::enemy
             // The peer moved.
             if (local == kNoRoom)
                 return;
-            bool ownNow = m_own.Owner(local) == m_cfg.self;
+            bool ownNow = OwnerOf(local) == m_cfg.self;
             if ((ranAi || modeBefore == RoomMode::AwaitingHandoff) && !ownNow)
             {
                 // The host walked into the guest's room: the guest hands it over.
@@ -377,10 +390,37 @@ namespace biorand::coop::enemy
             }
         }
 
+        // Player `p` spectates (its player watches the other one) or plays again. In a shared room
+        // that can move the AI (OwnerOf): the old owner hands the units over, the new one takes them
+        // from its hand-off as on a room change. Call for both players before SetRoom, each frame.
+        void SetSpectating(Player p, bool spectating, uint32_t nowMs, EnemyOutbox& out, EnemyApply& apply)
+        {
+            if (Spectating(p) == spectating)
+                return;
+            uint16_t local = LocalRoom();
+            bool before = local != kNoRoom && OwnerOf(local) == m_cfg.self;
+            m_spectating[static_cast<int>(p)] = spectating;
+            if (local == kNoRoom || !PeerHere())
+                return;
+            bool now = OwnerOf(local) == m_cfg.self;
+            if (before == now)
+                return;
+            m_stats.spectateMoves++;
+            if (m_mode == RoomMode::Owner || m_mode == RoomMode::AwaitingHandoff)
+            {
+                if (m_mode == RoomMode::Owner)
+                    SendHandoff(local, nowMs, out);
+                SetPuppetMode(local, apply);
+            }
+            else if (m_mode == RoomMode::Puppet && now)
+                BeginAwait(local, nowMs, apply);
+        }
+
         // The connection is gone (or the peer is no longer playing): every unit here is ours.
         void OnDisconnect(uint32_t nowMs, EnemyApply& apply)
         {
             m_own.SetRoom(Peer(), kNoRoom);
+            m_spectating[static_cast<int>(Peer())] = false;
             if (m_mode == RoomMode::Puppet || m_mode == RoomMode::AwaitingHandoff)
                 TakeOver(LocalRoom(), nullptr, nowMs, apply);
             m_pendingHandoffs.clear();
@@ -715,7 +755,7 @@ namespace biorand::coop::enemy
                 m_mode = RoomMode::None;
                 return;
             }
-            if (m_own.Owner(room) != m_cfg.self)
+            if (OwnerOf(room) != m_cfg.self)
             {
                 m_mode = RoomMode::Puppet;
                 return;
@@ -1021,6 +1061,7 @@ namespace biorand::coop::enemy
         EnemySyncConfig m_cfg;
         Collector m_collect;
         sync::RoomOwnership m_own;
+        bool m_spectating[2] = {false, false};
         RoomMode m_mode = RoomMode::None;
         EnemySyncStats m_stats;
 

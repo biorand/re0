@@ -1412,6 +1412,11 @@ namespace biorand::coop
         return NetAlive() ? s_remote.Latest().room : -1;
     }
 
+    bool RemotePlayerSpectating()
+    {
+        return NetAlive() && (s_remote.Latest().flags & game::kStateSpectating) != 0;
+    }
+
     void OnRoomTransition(int room, int entry, unsigned flags)
     {
         if (GetConfig().session)

@@ -278,6 +278,27 @@ namespace
         uint64_t startMs = 0;
     };
     std::vector<PendingSpawn> s_pendingSpawns;
+    // 0x59C320 keeps one load state for every caller (sFlag +0x13C: 0 idle, 1 loading) and, once the
+    // loads it asked for are done, sets the flag of whichever call comes next. So our spawn and a
+    // script's SetEnemyFlag (op 0x27) must not overlap: ours waits while the state is the script's,
+    // and the op yields while it is ours (Hook_SetEnemyFlagOp). M10 review.
+    constexpr size_t kFlagLoadState = 0x13C;
+    bool s_spawnOwnsLoad;
+
+    int32_t FlagLoadState(const void* flags) { return *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(flags) + kFlagLoadState); }
+
+    // Drops the waiting spawns. A load we started is given up: its state goes back to idle, so a
+    // later SetEnemyFlag asks for its own resources again instead of finishing ours.
+    void DropPendingSpawns()
+    {
+        s_pendingSpawns.clear();
+        if (s_spawnOwnsLoad)
+        {
+            if (auto flags = *reinterpret_cast<uint8_t**>(kFlagManager))
+                *reinterpret_cast<int32_t*>(flags + kFlagLoadState) = 0;
+            s_spawnOwnsLoad = false;
+        }
+    }
 
     void ResetSession(const char* why)
     {
@@ -292,7 +313,7 @@ namespace
         s_resyncWanted = false;
         s_pendingRecord.clear();
         s_remoteGameOver = false;
-        s_pendingSpawns.clear();
+        DropPendingSpawns();
         biorand::coop::EnemyReset(why);
     }
 
@@ -561,13 +582,22 @@ namespace
         uint64_t now = NowMs64();
         if (LocalRoom() != p.room || now - p.startMs > 30000)
         {
+            if (s_spawnOwnsLoad)
+            {
+                *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(flags) + kFlagLoadState) = 0;
+                s_spawnOwnsLoad = false;
+            }
             reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, p.id, p.value);
             biorand::Log("coop: sync: enemy flag 0x%03X=%u: %s; set raw", p.id, p.value,
                          LocalRoom() != p.room ? "this player left the room before its resources loaded" : "its resources didn't load in 30 s");
             s_pendingSpawns.erase(s_pendingSpawns.begin());
             return;
         }
-        if (reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, p.id, p.value) & 0xFF)
+        if (!s_spawnOwnsLoad && FlagLoadState(flags) != 0)
+            return; // a script's SetEnemyFlag is loading: ours goes after it
+        bool done = (reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, p.id, p.value) & 0xFF) != 0;
+        s_spawnOwnsLoad = !done && FlagLoadState(flags) != 0;
+        if (done)
         {
             biorand::Log("coop: sync: enemy flag 0x%03X=%u set after loading its resources (%llu ms)", p.id, p.value,
                          static_cast<unsigned long long>(now - p.startMs));
@@ -588,8 +618,11 @@ namespace
                 reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, op.id, op.value);
             else if (IsEnemyFlag(op.id) && op.value != 0)
             {
-                bool idle = s_pendingSpawns.empty();
-                if (!idle || !(reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, op.id, op.value) & 0xFF))
+                bool idle = s_pendingSpawns.empty() && FlagLoadState(flags) == 0;
+                bool done = idle && (reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, op.id, op.value) & 0xFF) != 0;
+                if (idle)
+                    s_spawnOwnsLoad = !done && FlagLoadState(flags) != 0;
+                if (!done)
                 {
                     s_pendingSpawns.push_back({op.id, op.value, LocalRoom(), NowMs64()});
                     biorand::Log("coop: sync: enemy flag 0x%03X=%u waits for its resources to load", op.id, op.value);
@@ -921,7 +954,7 @@ namespace
 
     void StartGuestLoad(const char* why)
     {
-        s_pendingSpawns.clear();
+        DropPendingSpawns();
         // A load from the game itself hits a fatalAssert in the room init (tsl/array.h:50 from
         // 0x618C94, a camera cut >= 20), so the game goes to the title screen first; the load runs
         // from there like the title's Load Game (SyncOnLateFrame).
@@ -966,7 +999,7 @@ namespace
 
     void StartSession(const sync::GameFrame& g, const char* why)
     {
-        s_pendingSpawns.clear();
+        DropPendingSpawns();
         if (s_session == nullptr)
             s_session = std::make_unique<sync::SyncSession>(MakeConfig());
         s_session->SetArrange(View());
@@ -1213,6 +1246,23 @@ namespace biorand::coop
         reinterpret_cast<StartGameOverFn>(kStartGameOver)(mgr, unit, cause);
     }
 
+    // Script op 0x27 SetEnemyFlag (0x577970): yields (0 = run again next frame) while our spawn owns
+    // 0x59C320's load state, so it can't finish with our resources and set its own flag.
+    constexpr uintptr_t kOpSetEnemyFlag = 0x577970;
+    constexpr uintptr_t kOpSetEnemyFlagSlot = 0xCD57D8 + 0x27 * 12;
+    using ScriptOpFn = int(__cdecl*)(uint8_t* thread);
+    uint32_t s_setEnemyFlagYields;
+    int __cdecl Hook_SetEnemyFlagOp(uint8_t* t)
+    {
+        if (s_spawnOwnsLoad)
+        {
+            if (s_setEnemyFlagYields++ % 300 == 0)
+                Log("coop: sync: script SetEnemyFlag waits: a synced enemy flag is loading its resources");
+            return 0;
+        }
+        return reinterpret_cast<ScriptOpFn>(kOpSetEnemyFlag)(t);
+    }
+
     void InstallSyncHooks()
     {
         if (!GetConfig().session)
@@ -1242,6 +1292,16 @@ namespace biorand::coop
         for (auto site : kStartGameOverSites)
             g += PatchCall(site, kStartGameOver, reinterpret_cast<void*>(&Hook_StartGameOver)) ? 1 : 0;
         Log("coop: game over call sites hooked %d/%zu", g, sizeof(kStartGameOverSites) / sizeof(kStartGameOverSites[0]));
+        {
+            auto slot = reinterpret_cast<void**>(kOpSetEnemyFlagSlot);
+            int ok = 0;
+            if (reinterpret_cast<uintptr_t>(*slot) == kOpSetEnemyFlag)
+            {
+                void* hook = reinterpret_cast<void*>(&Hook_SetEnemyFlagOp);
+                ok = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
+            }
+            Log("coop: sync: SetEnemyFlag op serialized with the enemy flag spawns: %d/1", ok);
+        }
         InstallEnemyHooks();
         InstallStoryHooks();
     }
@@ -1299,7 +1359,7 @@ namespace biorand::coop
             {
                 // A spawn that waited belongs to the game that just ended (game over, title, load).
                 biorand::Log("coop: sync: dropping %zu waiting enemy flag(s): the game area ended", s_pendingSpawns.size());
-                s_pendingSpawns.clear();
+                DropPendingSpawns();
             }
             // Shared death: our room phase went to 14 by itself (our player died).
             if (Opt().sharedDeath)

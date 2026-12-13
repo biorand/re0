@@ -1301,10 +1301,71 @@ void TestBossState()
     CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::BossState), bytes, 0, apply, out));
 }
 
+// Both in one room, the host owns it. The host starts spectating: the guest (who plays) takes the
+// AI over from the host's hand-off; when the host plays again, the room goes back to it.
+void TestSpectatorHandsOver()
+{
+    World w(7);
+    w.host.SpawnRoom(10, 4, 1);
+    w.guest.SpawnRoom(10, 4, 2);
+    w.Move(Player::Host, 10);
+    w.Move(Player::Guest, 10);
+    w.Run(1000);
+    CHECK(w.host.es.Mode() == RoomMode::Owner);
+    CHECK(w.guest.es.Mode() == RoomMode::Puppet);
+    uint32_t k = EnemyNetId::Arranged(10, 202).Key();
+    // The host spectates: it knows at once, the guest from the next PlayerState.
+    {
+        EnemyApply a;
+        w.host.es.SetSpectating(Player::Host, true, w.Now(), w.host.out, a);
+        w.host.Apply(a);
+    }
+    CHECK(w.host.es.Mode() == RoomMode::Puppet);
+    CHECK(w.host.es.Stats().handoffsSent == 1);
+    w.Flush(0);
+    w.Run(50);
+    {
+        EnemyApply a;
+        w.guest.es.SetSpectating(Player::Host, true, w.Now(), w.guest.out, a);
+        w.guest.Apply(a);
+    }
+    w.Run(500);
+    CHECK(w.guest.es.Mode() == RoomMode::Owner);
+    CHECK(w.guest.takeovers == 1 && w.guest.takeoversFromHandoff == 1);
+    CHECK(w.guest.es.RunsAi(10) && !w.host.es.RunsAi(10));
+    // The guest's own hit is applied locally now (no round trip); the host's would go to the guest.
+    CHECK(w.guest.es.RouteEnemyHit(w.guest.units[k].s.id, Actor::LocalPlayer) == HitRoute::ApplyLocal);
+    CHECK(w.host.es.RouteEnemyHit(w.host.units[k].s.id, Actor::LocalPlayer) == HitRoute::SendToOwner);
+    w.Run(500);
+    // The host's puppets follow the guest's units.
+    for (auto& [key, u] : w.guest.units)
+        CHECK(std::fabs(w.host.units[key].s.pos[0] - u.s.pos[0]) < 50.0f);
+    // A spectating player that is alone in a room still runs it (nobody else to give it to).
+    CHECK(w.host.es.OwnerOf(99) == Player::Host);
+    // The host plays again: the room goes back to it.
+    {
+        EnemyApply a;
+        w.host.es.SetSpectating(Player::Host, false, w.Now(), w.host.out, a);
+        w.host.Apply(a);
+    }
+    CHECK(w.host.es.Mode() == RoomMode::AwaitingHandoff);
+    w.Run(50);
+    {
+        EnemyApply a;
+        w.guest.es.SetSpectating(Player::Host, false, w.Now(), w.guest.out, a);
+        w.guest.Apply(a);
+    }
+    CHECK(w.guest.es.Mode() == RoomMode::Puppet);
+    w.Run(1500);
+    CHECK(w.host.es.Mode() == RoomMode::Owner);
+    CHECK(w.host.es.Stats().spectateMoves == 2 && w.guest.es.Stats().spectateMoves == 2);
+}
+
 int main()
 {
     TestFormat();
     TestBossState();
+    TestSpectatorHandsOver();
     TestBatchSplit();
     TestRouting();
     TestTakeoverAction();
