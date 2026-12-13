@@ -17,11 +17,19 @@ namespace biorand
         wchar_t path[MAX_PATH * 2];
         if (!FormatPath(path, L"%s\\biorand.log", dir))
             return;
-        // The last run's log is kept as biorand-prev.log: a player who restarts the game after a
-        // problem still has the log of the run it happened in.
-        wchar_t prev[MAX_PATH * 2];
-        if (FormatPath(prev, L"%s\\biorand-prev.log", dir))
-            MoveFileExW(path, prev, MOVEFILE_REPLACE_EXISTING);
+        // The last runs' logs are kept: biorand-prev.log (the last run), then biorand-prev2.log ..
+        // biorand-prev5.log, so a player who restarts the game a few times after a problem still has
+        // the log of the run it happened in.
+        constexpr int kKeep = 5;
+        wchar_t from[MAX_PATH * 2], to[MAX_PATH * 2];
+        for (int n = kKeep; n >= 2; n--)
+        {
+            bool ok = n - 1 == 1 ? FormatPath(from, L"%s\\biorand-prev.log", dir) : FormatPath(from, L"%s\\biorand-prev%d.log", dir, n - 1);
+            if (ok && FormatPath(to, L"%s\\biorand-prev%d.log", dir, n))
+                MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING);
+        }
+        if (FormatPath(to, L"%s\\biorand-prev.log", dir))
+            MoveFileExW(path, to, MOVEFILE_REPLACE_EXISTING);
         // Called before any file hooks are installed, so this is the real CreateFileW.
         s_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
