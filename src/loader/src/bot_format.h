@@ -118,7 +118,12 @@ namespace biorand::bot
         SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
         CoopTest = 15,           // i0 = test: 1 story: drop the other player's trigger replays for i1 ms; 2 net: simulate
                                  // i1 ms delay +- i2 ms jitter, i3/100 % loss (flags&1 reorder); 3 net: cut the link
-                                 // both ways for i1 ms; 4 net: end the connection now; 5 sync: drop the test item here
+                                 // both ways for i1 ms; 4 net: end the connection now; 5 sync: drop the test item here;
+                                 // 6 story: skip the current event / movie / opening here (a skip vote during a synced
+                                 // event, else Esc through the story's injection; i1=1: always the injection);
+                                 // 7 menu: inventory / map pause policy i1 (0 co-op rule, 1 always, 2 never);
+                                 // 8 enemy: the nearest enemy hits i1 (0 the other player's puppet, 1 our player)
+                                 // with hit group i2, index i3 (pl_damage.inl's table)
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
@@ -536,6 +541,12 @@ namespace biorand::bot
             case 4: // net: end the connection
             case 5: // sync: drop the test item at the player (the F5 menu's drop test)
                 return true;
+            case 6: // story: skip (i1 = 1 forces the Esc injection)
+                return action.i1 == 0 || action.i1 == 1;
+            case 7: // menu pause policy
+                return action.i1 >= 0 && action.i1 <= 2;
+            case 8: // enemy test hit: target, group, index
+                return (action.i1 == 0 || action.i1 == 1) && action.i2 >= 0 && action.i2 <= 3 && action.i3 >= 0 && action.i3 < 16;
             default:
                 return false;
             }

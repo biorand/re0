@@ -561,7 +561,13 @@ internal static class Program
         uint scene = g.P(g.P(0xDCBF40) + 0x20);
         int room = scene != 0 ? g.I32Or(scene + 0x0C, -1) : -1;
         uint state = g.P(0xDCBE9C) is var gs and not 0 ? g.U32Or(gs + 0x50, 0) : 0;
-        return $"room {RoomName(room)} phase {ph} {pn}{(pend >= 0 ? $" (pending {pend})" : "")} state 0x{state:X}";
+        // The phase stack (+0xD4, depth +0xF4) and sGameUnit's pause-mode mask (+0x33D8D0; 7 and 8 = a menu's pause).
+        int depth = g.I32Or(rc + 0xF4, 0);
+        var stack = new List<string>();
+        for (int i = 0; i < depth && i < 8; i++) stack.Add(g.I32Or(rc + 0xD4 + (uint)i * 4, -1).ToString(CultureInfo.InvariantCulture));
+        uint gu = g.P(0xE2D434);
+        uint mask = gu != 0 ? g.U32Or(gu + 0x33D8D0, 0) : 0;
+        return $"room {RoomName(room)} phase {ph} {pn}{(pend >= 0 ? $" (pending {pend})" : "")} state 0x{state:X} stack [{string.Join(',', stack)}] pause 0x{mask:X}";
     }
 
     static string RoomName(int room)
@@ -718,6 +724,8 @@ internal static class Program
     // The loader's BiorandDebugState (coop/debug_state.h), exported by dinput8.dll.
     static readonly string[] NetStates = ["off", "listening", "connecting", "connected", "timed out"];
     static readonly string[] JoinStates = ["Idle", "WaitSave", "ToTitle", "Loading", "Synced"];
+    // BiorandDebugState +0x38 (M16): the inventory or map, and whether it pauses this PC.
+    static readonly string[] MenuStates = ["-", "paused", "running", "closing"];
     static string Coop(Game g)
     {
         uint mod = g.ModuleBase("dinput8.dll");
@@ -727,9 +735,10 @@ internal static class Program
         string Name(string[] names, int v) => v >= 0 && v < names.Length ? names[v] : v.ToString();
         int net = g.I32(s + 0x10), join = g.I32(s + 0x1C);
         return string.Format(CultureInfo.InvariantCulture,
-            "coop: frame {0} | net {1} (conn {2}, rtt {3:0} ms) | join {4} | story {5}{6} | barrier {7} kind {8} id {9} | new game {10} | status \"{11}\"",
+            "coop: frame {0} | net {1} (conn {2}, rtt {3:0} ms) | join {4} | story {5}{6} | barrier {7} kind {8} id {9} | new game {10} | menu {12} | enemy inbox {13} | status \"{11}\"",
             g.U32(s + 0x0C), Name(NetStates, net), g.U32(s + 0x14), g.F32(s + 0x18), Name(JoinStates, join), g.I32(s + 0x20) != 0 ? "on" : "off",
-            g.I32(s + 0x24) != 0 ? " spectating" : "", g.I32(s + 0x28), g.I32(s + 0x2C), g.I32(s + 0x30), g.I32(s + 0x34), g.CStr(s + 0x40, 160));
+            g.I32(s + 0x24) != 0 ? " spectating" : "", g.I32(s + 0x28), g.I32(s + 0x2C), g.I32(s + 0x30), g.I32(s + 0x34), g.CStr(s + 0x40, 160),
+            Name(MenuStates, g.I32(s + 0x38)), g.I32(s + 0x3C));
     }
 
     // --- diff ------------------------------------------------------------------------------------------

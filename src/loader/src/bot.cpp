@@ -978,6 +978,15 @@ namespace
                 case 5:
                     biorand::coop::SyncDropTest();
                     break;
+                case 6:
+                    biorand::coop::StoryDebugSkip(a.i1 != 0);
+                    break;
+                case 7:
+                    biorand::coop::MenuDebugPolicy(a.i1);
+                    break;
+                case 8:
+                    biorand::coop::EnemyDebugHit(a.i1 != 0, a.i2, a.i3);
+                    break;
                 default:
                     biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

@@ -83,10 +83,10 @@ namespace biorand::coop
         auto character = g.character == PlayerCharacter::Billy ? "billy" : g.character == PlayerCharacter::Rebecca ? "rebecca" : "keep";
         auto partner = g.partner == PartnerMode::Network ? "network" : g.partner == PartnerMode::Puppet ? "puppet" : "ai";
         Log("coop: config %s character=%s zap=%d partner=%s puppet_motion=%d puppet_damage=%d puppet_weapon=%d park=%d "
-            "interp_delay=%d send_hz=%d inventory_pause=%d background=%d character_on_load=%d state_log=%d overlay=%d",
+            "interp_delay=%d send_hz=%d inventory_pause=%s background=%d character_on_load=%d state_log=%d overlay=%d",
             s_config.session ? (s_config.role == net::Role::Host ? "session host" : "session guest") : "no session",
             character, g.blockZap ? 0 : 1, partner, g.puppetMotion, g.puppetNoDamage ? 0 : 1, g.puppetWeapon ? 1 : 0,
-            g.park ? 1 : 0, g.interpDelayMs, g.sendHz, g.inventoryNoPause ? 0 : 1, g.background ? 1 : 0,
+            g.park ? 1 : 0, g.interpDelayMs, g.sendHz, g.menuPause == menu::Policy::Always ? "1" : g.menuPause == menu::Policy::Never ? "0" : "coop", g.background ? 1 : 0,
             g.characterOnLoad ? 1 : 0, g.stateLog, g.overlay ? 1 : 0);
     }
 

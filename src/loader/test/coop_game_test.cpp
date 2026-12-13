@@ -1,8 +1,10 @@
 // Co-op game side, pure parts: the PlayerState message and its interpolation buffer
-// (coop/game_format.h), and the session defaults and overrides of biorand-coop.ini (coop/config.h).
+// (coop/game_format.h), the session defaults and overrides of biorand-coop.ini (coop/config.h), and
+// the inventory / map pause rule (coop/menu_pause.h, M16).
 
 #include "coop/config.h"
 #include "coop/game_format.h"
+#include "coop/menu_pause.h"
 
 #include <cmath>
 #include <cstdio>
@@ -223,13 +225,170 @@ namespace
         CHECK(exp.game.partner == PartnerMode::Puppet && exp.game.source == PuppetSource::Trail);
         CHECK(exp.game.delay == 45 && exp.game.puppetMotion == 1);
         CHECK(exp.game.offsetX == -50.0f && exp.game.offsetZ == 25.0f);
-        CHECK(exp.game.stateLog == 60 && exp.game.flagWatch && exp.game.inventoryNoPause && !exp.game.characterOnLoad);
+        CHECK(exp.game.stateLog == 60 && exp.game.flagWatch && exp.game.menuPause == biorand::coop::menu::Policy::Never && !exp.game.characterOnLoad);
 
         // Bad values warn and keep the default; unknown keys warn.
         warnings.clear();
         auto bad = ParseCoopIni("[coop]\nsend_hz=0\ninterp_delay=abc\ncharacter=chris\npartner=x\nmystery=1\n", &warnings);
         CHECK(warnings.size() == 5);
         CHECK(bad.game.sendHz == 30 && bad.game.interpDelayMs == 100 && bad.game.character == PlayerCharacter::Keep);
+    }
+
+    // M16: which phases are a menu of the rule, and whether the other player is here.
+    void TestMenuKind()
+    {
+        using namespace biorand::coop::menu;
+        CHECK(KindOf(5, 1, true) == Kind::SubScreen);
+        CHECK(KindOf(11, 1, true) == Kind::Map);
+        CHECK(KindOf(1, -1, true) == Kind::None);
+        CHECK(KindOf(2, 1, true) == Kind::None);   // a message belongs to a script
+        CHECK(KindOf(5, 13, true) == Kind::None);  // a sub-screen over an event keeps the event's pause
+        CHECK(KindOf(11, 13, true) == Kind::None);
+        CHECK(KindOf(5, -1, true) == Kind::None);  // no phase under it: not opened from the room
+        CHECK(KindOf(14, 1, true) == Kind::None);
+        CHECK(KindOf(5, 1, false) == Kind::None);  // closing: the sub-menu is gone, the phase fades out
+        CHECK(KindOf(11, 1, false) == Kind::None);
+
+        CHECK(OtherPlayerHere(true, 0x21, 0x21, false));
+        CHECK(!OtherPlayerHere(true, 0x21, 0x22, false));  // another room
+        CHECK(!OtherPlayerHere(false, 0x21, 0x21, false)); // no recent state (disconnected, stale)
+        CHECK(!OtherPlayerHere(true, 0x21, 0x21, true));   // the other player spectates: nobody else plays here
+        CHECK(!OtherPlayerHere(true, -1, -1, false));      // rooms unknown
+        CHECK(!OtherPlayerHere(true, 0x21, -1, false));
+
+        // Policies.
+        CHECK(ShouldPause(Policy::Coop, false, Interrupt::None));
+        CHECK(!ShouldPause(Policy::Coop, true, Interrupt::None));
+        CHECK(ShouldPause(Policy::Always, true, Interrupt::None));
+        CHECK(!ShouldPause(Policy::Never, false, Interrupt::None));
+        CHECK(ShouldPause(Policy::Never, true, Interrupt::Death)); // an interrupt pauses until the menu is closed
+        CHECK(ShouldPause(Policy::Coop, true, Interrupt::Grab));
+
+        // Interrupts: death first, then a hold, then the other player's game over.
+        CHECK(InterruptOf(100, 0, 0, false) == Interrupt::None);
+        CHECK(InterruptOf(0, 2, 1, false) == Interrupt::Death);
+        CHECK(InterruptOf(-5, 0, 0, true) == Interrupt::Death);
+        CHECK(InterruptOf(40, kThinkDying, 0, false) == Interrupt::Death);
+        CHECK(InterruptOf(40, kThinkDamage, 0x10, false) == Interrupt::Grab);
+        CHECK(InterruptOf(40, kThinkDamage, 4, false) == Interrupt::Grab);
+        CHECK(InterruptOf(40, kThinkDamage, 6, false) == Interrupt::Grab); // the zombie's bite
+        CHECK(InterruptOf(40, kThinkDamage, 1, false) == Interrupt::None); // a plain hit: the menu stays open
+        CHECK(InterruptOf(40, 0, 0, true) == Interrupt::GameOver);
+        CHECK(!IsGrabbed(1, 0x10) && IsGrabbed(2, 0x13) && !IsGrabbed(2, 0x14));
+
+        // biorand-coop.ini: inventory_pause=1 / =0 / unset.
+        std::vector<std::string> warnings;
+        CHECK(ParseCoopIni("[coop]\nrole=host\n", &warnings).game.menuPause == Policy::Coop);
+        CHECK(ParseCoopIni("[coop]\ninventory_pause=1\n", &warnings).game.menuPause == Policy::Always);
+        CHECK(ParseCoopIni("[coop]\ninventory_pause=0\n", &warnings).game.menuPause == Policy::Never);
+        CHECK(warnings.empty());
+    }
+
+    menu::Frame MenuFrame(menu::Kind k, bool otherHere, int hp = 100, int state = 0, int sub = 0, bool gameOver = false)
+    {
+        menu::Frame f;
+        f.menu = k;
+        f.otherHere = otherHere;
+        f.hp = hp;
+        f.thinkState = state;
+        f.thinkSub = sub;
+        f.gameOverPending = gameOver;
+        return f;
+    }
+
+    // M16: the per-frame state machine, as the glue drives it.
+    void TestMenuPause()
+    {
+        using namespace biorand::coop::menu;
+        // Alone: the inventory pauses, as in single-player; no messages are taken in.
+        {
+            MenuPause m;
+            auto s = m.Update(MenuFrame(Kind::None, false), 0);
+            CHECK(!s.setPause && !s.live && !s.opened && !s.closed);
+            s = m.Update(MenuFrame(Kind::SubScreen, false), 10);
+            CHECK(s.opened && s.setPause && s.pause && !s.live && !s.pauseChanged && !s.pressEsc);
+            CHECK(m.Paused() && !m.Live());
+            s = m.Update(MenuFrame(Kind::SubScreen, false), 20);
+            CHECK(s.setPause && s.pause && !s.opened && !s.pauseChanged);
+            s = m.Update(MenuFrame(Kind::None, false), 30);
+            CHECK(s.closed && !s.setPause && m.Menu() == Kind::None && !m.Paused());
+        }
+        // The other player in the room: it runs on from the first frame (the enter's pause is undone).
+        {
+            MenuPause m;
+            auto s = m.Update(MenuFrame(Kind::SubScreen, true), 0);
+            CHECK(s.opened && s.setPause && !s.pause && s.live && s.pauseChanged);
+            // The other player leaves: paused; comes back: running again. Each change once.
+            s = m.Update(MenuFrame(Kind::SubScreen, false), 16);
+            CHECK(s.pause && s.pauseChanged && !s.live);
+            s = m.Update(MenuFrame(Kind::SubScreen, false), 33);
+            CHECK(s.pause && !s.pauseChanged);
+            s = m.Update(MenuFrame(Kind::SubScreen, true), 50);
+            CHECK(!s.pause && s.pauseChanged && s.live);
+            s = m.Update(MenuFrame(Kind::SubScreen, true), 66);
+            CHECK(!s.pause && !s.pauseChanged && s.live && !s.pressEsc);
+            // The inventory closes and the map opens (from the room again): a new menu.
+            s = m.Update(MenuFrame(Kind::None, true), 80);
+            CHECK(s.closed);
+            s = m.Update(MenuFrame(Kind::Map, true), 96);
+            CHECK(s.opened && !s.pause && s.live && m.Menu() == Kind::Map);
+        }
+        // Both players in menus in one room: each PC sees the other in the room, so neither pauses, every frame.
+        {
+            MenuPause a, b;
+            for (uint32_t t = 0; t < 600; t += 16)
+            {
+                auto sa = a.Update(MenuFrame(Kind::SubScreen, true), t);
+                auto sb = b.Update(MenuFrame(t < 300 ? Kind::Map : Kind::SubScreen, true), t);
+                CHECK(!sa.pause && sa.live && !sb.pause && sb.live);
+                CHECK(t == 0 || !sa.pauseChanged);
+            }
+        }
+        // Death in a running inventory: paused, Esc now and every 500 ms until it is closed; then it is over.
+        {
+            MenuPause m;
+            m.Update(MenuFrame(Kind::SubScreen, true, 30), 0);
+            auto s = m.Update(MenuFrame(Kind::SubScreen, true, 30, 2, 1), 16); // a plain hit
+            CHECK(s.live && !s.interrupted && !s.pressEsc);
+            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 2, 1), 33);
+            CHECK(s.interrupted && s.pause && s.pauseChanged && !s.live && s.pressEsc && m.Latched() == Interrupt::Death);
+            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 300);
+            CHECK(!s.interrupted && s.pause && !s.pressEsc && !s.pauseChanged);
+            s = m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 533);
+            CHECK(s.pause && s.pressEsc && m.ClosePresses() == 2);
+            s = m.Update(MenuFrame(Kind::None, true, 0, 3, 0), 600);
+            CHECK(s.closed && m.Latched() == Interrupt::None);
+            // The next menu starts clean.
+            s = m.Update(MenuFrame(Kind::SubScreen, true, 50), 5000);
+            CHECK(s.opened && s.live && !s.pressEsc);
+        }
+        // A grab interrupts a running menu; the same grab doesn't interrupt a paused one (it can't happen there).
+        {
+            MenuPause m;
+            m.Update(MenuFrame(Kind::SubScreen, true), 0);
+            auto s = m.Update(MenuFrame(Kind::SubScreen, true, 80, 2, 0x10), 16);
+            CHECK(s.interrupted && s.pause && s.pressEsc && m.Latched() == Interrupt::Grab);
+            // The other player leaving doesn't unlatch it.
+            s = m.Update(MenuFrame(Kind::SubScreen, false, 80, 2, 0x10), 33);
+            CHECK(s.pause && m.Latched() == Interrupt::Grab);
+            MenuPause p;
+            s = p.Update(MenuFrame(Kind::SubScreen, false, 0, 3, 0), 0);
+            CHECK(!s.interrupted && s.pause && !s.pressEsc);
+        }
+        // The other player's game over closes any menu, paused or not.
+        {
+            MenuPause m;
+            m.Update(MenuFrame(Kind::Map, false), 0);
+            auto s = m.Update(MenuFrame(Kind::Map, false, 100, 0, 0, true), 16);
+            CHECK(s.interrupted && s.pause && s.pressEsc && m.Latched() == Interrupt::GameOver);
+        }
+        // inventory_pause=1 / =0.
+        {
+            MenuPause always(Policy::Always), never(Policy::Never);
+            CHECK(always.Update(MenuFrame(Kind::SubScreen, true), 0).pause);
+            auto s = never.Update(MenuFrame(Kind::SubScreen, false), 0);
+            CHECK(!s.pause && s.live);
+        }
     }
 }
 
@@ -239,6 +398,8 @@ int main()
     TestLerpAngle();
     TestStateBuffer();
     TestSessionDefaults();
+    TestMenuKind();
+    TestMenuPause();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

@@ -3363,6 +3363,17 @@ namespace biorand::coop
 
     void StoryTestDropReplays(uint32_t ms) { s_dropReplaysMs = ms == 0 ? 1 : ms; }
 
+    void StoryDebugSkip(bool force)
+    {
+        if (s_escFilter.load() && !force)
+        {
+            s_escVote = true;
+            Log("coop: story: bot skip: this player's skip vote");
+            return;
+        }
+        StoryPressEsc(force ? "bot skip (forced)" : "bot skip");
+    }
+
     void StoryNoteOnlyHostSaves()
     {
         uint32_t until = NowMs() + kSaveNoteMs;

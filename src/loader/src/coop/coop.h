@@ -43,6 +43,13 @@ namespace biorand::coop
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
     void SyncOnLateFrame();
     void SyncOnPlayable();
+    // M16: a frame of a running (not paused) inventory or map: the synced step of a playable frame.
+    void SyncOnLiveMenu();
+    // The other player's GameOver arrived and waits for a playable frame here.
+    bool SyncRemoteGameOverPending();
+    // Messages waiting in the sync and enemy inboxes (M16 measurements, BiorandDebugState).
+    size_t SyncInboxCount();
+    size_t EnemyInboxCount();
     const char* SyncStatus();
     // Queue and container sizes for the once-a-minute health line (coop.cpp).
     void SyncHealth(char* out, size_t size);
@@ -133,6 +140,15 @@ namespace biorand::coop
     // Test (bot CoopTest 1): the other player's trigger replays are dropped for `ms`, so this PC
     // has no script copy at the next event and plays it directly.
     void StoryTestDropReplays(uint32_t ms);
+    // Test (bot CoopTest 6): skips the current event, movie or opening here. During a synced event or
+    // the opening (Esc is a skip vote there) it is this player's vote, unless `force`; otherwise, and
+    // with `force`, Esc goes in through the story's injection (what a passed vote presses).
+    void StoryDebugSkip(bool force);
+    // Test (bot CoopTest 8): the nearest live enemy hits our player or the other player's puppet through
+    // the player's damage entry (the co-op routing included); group/index of pl_damage.inl's hit table.
+    void EnemyDebugHit(bool ownPlayer, int group, int index);
+    // Test (bot CoopTest 7): the inventory / map pause policy (0 the co-op rule, 1 always, 2 never).
+    void MenuDebugPolicy(int policy);
 
     // Debug network tests (config.cpp; bot CoopTest 2-4, the F5 menu): change the simulated bad
     // network (impair.h), cut the link both ways for `ms` (a timeout after 10 s, as if a cable was

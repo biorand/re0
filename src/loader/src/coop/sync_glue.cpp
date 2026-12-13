@@ -1822,6 +1822,8 @@ namespace biorand::coop
         });
     }
 
+    void SyncedStep(const sync::GameFrame& g, uint64_t now);
+
     // Playable frames: the sync step.
     void SyncOnPlayable()
     {
@@ -1903,7 +1905,31 @@ namespace biorand::coop
         case Join::Synced:
             break;
         }
+        SyncedStep(g, now);
+    }
 
+    // M16: a frame of an inventory or map that doesn't pause the game (the other player is in this
+    // room): the synced step runs as on a playable frame, so the shared state, the room and the enemy
+    // messages (states, hits, grabs) are taken in and applied every frame instead of piling up.
+    void SyncOnLiveMenu()
+    {
+        if (s_join != Join::Synced || s_session == nullptr || !Opt().sync || net::GetState() != net::State::Connected ||
+            s_connection != net::ConnectionCount())
+            return;
+        sync::GameFrame g;
+        if (!ReadFrame(g))
+            return;
+        s_playableFrame = true;
+        SyncedStep(g, NowMs64());
+    }
+
+    bool SyncRemoteGameOverPending() { return s_remoteGameOver; }
+
+    size_t SyncInboxCount() { return s_inbox.Count(); }
+
+    // The synced part of a playable frame (SyncOnPlayable) or of a running menu's frame (SyncOnLiveMenu).
+    void SyncedStep(const sync::GameFrame& g, uint64_t now)
+    {
         s_session->SetArrange(View());
         s_session->OnLocalFrame(g, now, s_out);
         uint16_t room = LocalRoom();

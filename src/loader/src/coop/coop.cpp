@@ -17,7 +17,7 @@
 //
 // Experiments (also usable without a session): character=, zap=0, partner=puppet with
 // puppet_source=offset|trail, puppet_motion=, puppet_damage=0, state_log=, flag_watch=1,
-// inventory_pause=0, background=1, character_on_load=0.
+// inventory_pause=0|1 (M16: the inventory and map pause rule, menu_pause.h), background=1, character_on_load=0.
 //
 // Game addresses (Jan 28 2025 build), see the Co-op and Executable wiki pages.
 
@@ -83,12 +83,22 @@ namespace
     constexpr uintptr_t kCameraFollow = 0x53F7A0;    // __thiscall(cam*, cScene*, float* pos), ret 8
     constexpr uintptr_t kUnitGetScene = 0x526490;    // __thiscall(uCharaBase*) -> cScene*
 
-    // Inventory pause modes: sGameUnit::setPauseMode(mode, on) calls in cRoomPhaseSubScreen enter (on);
-    // its leave (0x60C5B4, 0x60C5C3) turns them off and stays as it is.
+    // Menu pause (M16, menu_pause.h): the inventory's enter (cRoomPhaseSubScreen 0x60BF20) and the
+    // map's (cRoomPhaseMap 0x60A530) turn sGameUnit pause modes 7 and 8 on; cRoomPhaseMain's update
+    // already did before it requested the phase. Their leave turns them off (0x60C5B4/0x60C5C3, the
+    // map's update 0x60A6E9/0x60A6F8) and stays as it is. Each late frame in such a menu sets the two
+    // modes to the co-op rule's answer.
     constexpr uintptr_t kSetPauseMode = 0x652CE0;    // __thiscall(sGameUnit*, int mode, int on), ret 8
-    constexpr uintptr_t kSubScreenPauseSites[] = {0x60BF30, 0x60BF3F};
     constexpr uintptr_t kGameUnit = 0xE2D434;        // sGameUnit*
     constexpr size_t kGameUnitPauseModes = 0x33D8D0; // u32 mask of enabled pause modes
+    constexpr int kMenuPauseModes[] = {7, 8};
+    // sRoomControl's phase manager: current phase +0xCC, the stack of phases under it +0xD4 (u32 x 8),
+    // its depth +0xF4 (requestPhase 0x610E00 -> 0x60A340 pushes, 0x610DF0 -> 0x60A330 pops).
+    constexpr uintptr_t kRoomControl = 0xDCBEB4;
+    constexpr size_t kRoomPhase = 0xCC, kRoomPhaseStack = 0xD4, kRoomPhaseDepth = 0xF4;
+    constexpr size_t kUnitThinkPtr = 0x67B8;         // cPlayerThinkBase*: +0x08 state, +0x0C sub
+    constexpr uintptr_t kSubMenu = 0xDCEBD0;         // sSubMenu*: +0x2C mode (13 closed, 8 map, 9 pause)
+    constexpr size_t kSubMenuMode = 0x2C;
 
     // Units
     constexpr size_t kUnitPos = 0x40;                // float[3]
@@ -267,16 +277,6 @@ namespace
         reinterpret_cast<RequestPhaseFn>(kRequestPhase)(roomControl, phase);
     }
 
-    void __fastcall Hook_SubScreenPause(void* gameUnit, void* /*edx*/, int mode, int on)
-    {
-        if (Opt().inventoryNoPause && (mode == 7 || mode == 8) && on != 0)
-        {
-            biorand::Log("coop: inventory enter: pause mode %d turned off instead of on", mode);
-            on = 0;
-        }
-        reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(gameUnit, mode, on);
-    }
-
     // Local player history for puppet_source=trail.
     struct Sample
     {
@@ -392,6 +392,16 @@ namespace
     uint32_t s_lastRecvMs;
     bool s_driven;                     // last frame's NetDriven()
     bool s_playableThisFrame;
+    // M16: the inventory / map pause rule (menu_pause.h) and what the log reports about a menu.
+    biorand::coop::menu::MenuPause s_menuPause;
+    struct MenuLog
+    {
+        uint32_t openedMs = 0, lastLogMs = 0, pausedMs = 0, liveMs = 0, lastMs = 0;
+        uint32_t liveFrames = 0;
+        size_t enemyInboxMax = 0, syncInboxMax = 0;
+    } s_menuLog;
+    bool s_menuPausedByUs;     // this code turned pause modes 7/8 on (not the menu's enter)
+    int s_menuStaleFrames;
     uint32_t s_lastSendMs;
     uint32_t s_frameCounter;           // every late frame
     // Statistics for the periodic log line and the status line.
@@ -712,6 +722,10 @@ namespace
         d.barrierStage = stage;
         d.eventKind = kind;
         d.eventId = id;
+        d.menuState = s_menuPause.Menu() == biorand::coop::menu::Kind::None ? 0
+                      : s_menuPause.Latched() != biorand::coop::menu::Interrupt::None ? 3
+                      : s_menuPause.Paused() ? 1 : 2;
+        d.enemyInbox = static_cast<int32_t>(biorand::coop::EnemyInboxCount());
     }
 
     void LogStats(uint32_t now)
@@ -1357,6 +1371,160 @@ namespace
                      partner != nullptr ? ReadAt<float>(partner, kUnitPos + 8) : 0.0f,
                      partner != nullptr ? ReadAt<uint16_t>(partner, kUnitMotion) : 0);
     }
+
+    // --- M16: the inventory and the map in co-op (menu_pause.h) -----------------------------------
+
+    const char* MenuName(biorand::coop::menu::Kind k)
+    {
+        return k == biorand::coop::menu::Kind::Map ? "map" : "inventory";
+    }
+
+    // Every late frame: in an inventory or map opened over the room's main phase, pause modes 7 and 8
+    // follow the co-op rule; a running menu takes in and applies the messages as a playable frame does
+    // (the shared state, enemies, hits, grabs, and the puppet); an interrupt pauses and closes it.
+    void UpdateMenuPause()
+    {
+        namespace menu = biorand::coop::menu;
+        menu::Frame f;
+        uint8_t* players = nullptr;
+        int localRoom = -1, depth = -1, below = -1, phase = -1;
+        bool ok = biorand::Guarded([&]
+        {
+            auto rc = *reinterpret_cast<uint8_t**>(kRoomControl);
+            players = Players();
+            if (rc == nullptr || players == nullptr)
+                return;
+            phase = ReadAt<int32_t>(rc, kRoomPhase);
+            depth = ReadAt<int32_t>(rc, kRoomPhaseDepth);
+            below = depth >= 1 && depth <= 8 ? ReadAt<int32_t>(rc, kRoomPhaseStack + static_cast<size_t>(depth - 1) * 4) : -1;
+            auto subMenu = *reinterpret_cast<uint8_t**>(kSubMenu);
+            int subMode = subMenu != nullptr ? ReadAt<int32_t>(subMenu, kSubMenuMode) : menu::kSubMenuClosed;
+            f.menu = menu::KindOf(phase, below, subMode != menu::kSubMenuClosed);
+            auto local = ReadAt<uint8_t*>(players, kPlayerControlled);
+            if (f.menu == menu::Kind::None || local == nullptr)
+            {
+                f.menu = menu::Kind::None;
+                return;
+            }
+            localRoom = RoomOf(local);
+            f.hp = ReadAt<int32_t>(local, kUnitHealth);
+            if (auto think = ReadAt<const uint8_t*>(local, kUnitThinkPtr))
+            {
+                f.thinkState = ReadAt<int32_t>(think, 0x08);
+                f.thinkSub = ReadAt<int32_t>(think, 0x0C);
+            }
+            bool session = biorand::coop::GetConfig().session;
+            f.otherHere = session && NetPartner() &&
+                          menu::OtherPlayerHere(NetAlive(), localRoom, NetAlive() ? s_remote.Latest().room : -1, biorand::coop::RemotePlayerSpectating());
+            f.gameOverPending = session && biorand::coop::SyncRemoteGameOverPending();
+        });
+        if (!ok)
+            return;
+        uint32_t now = NowMs();
+        auto before = s_menuPause.Menu();
+        auto st = s_menuPause.Update(f, now);
+        auto kind = f.menu != menu::Kind::None ? f.menu : before;
+        if (st.setPause)
+            biorand::Guarded([&]
+            {
+                auto gu = *reinterpret_cast<uint8_t**>(kGameUnit);
+                if (gu == nullptr)
+                    return;
+                for (int mode : kMenuPauseModes)
+                {
+                    bool on = (ReadAt<uint32_t>(gu, kGameUnitPauseModes) >> mode & 1) != 0;
+                    if (on != st.pause)
+                    {
+                        reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(gu, mode, st.pause ? 1 : 0);
+                        s_menuPausedByUs = st.pause;
+                    }
+                }
+            });
+        // Safety net: a pause this code turned on must not outlive the menu (the phase's leave turns the
+        // modes off only when the sub-menu closes; see menu::KindOf). Two main-phase frames with modes 7
+        // or 8 still on after our own pause: off.
+        if (f.menu == menu::Kind::None && s_menuPausedByUs)
+            biorand::Guarded([&]
+            {
+                auto gu = *reinterpret_cast<uint8_t**>(kGameUnit);
+                uint32_t mask = gu != nullptr ? ReadAt<uint32_t>(gu, kGameUnitPauseModes) : 0;
+                if ((mask & ((1u << 7) | (1u << 8))) == 0 || phase != menu::kPhaseMain)
+                {
+                    s_menuStaleFrames = 0;
+                    if ((mask & ((1u << 7) | (1u << 8))) == 0)
+                        s_menuPausedByUs = false;
+                    return;
+                }
+                if (++s_menuStaleFrames < 2)
+                    return;
+                for (int mode : kMenuPauseModes)
+                    reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(gu, mode, 0);
+                s_menuPausedByUs = false;
+                s_menuStaleFrames = 0;
+                biorand::Log("coop: menu: pause modes 7/8 were still on in the main phase after the menu (mask 0x%X): turned off", mask);
+            });
+        auto& L = s_menuLog;
+        size_t enemyInbox = biorand::coop::EnemyInboxCount(), syncInbox = biorand::coop::SyncInboxCount();
+        if (st.opened)
+        {
+            L = MenuLog{};
+            L.openedMs = L.lastLogMs = L.lastMs = now;
+            char code[16];
+            biorand::FormatRoomCode(localRoom, code);
+            biorand::Log("coop: menu: %s opened in %s (phase %d over %d, depth %d): %s; enemy inbox %zu, sync inbox %zu", MenuName(kind), code, phase,
+                below, depth,
+                st.pause ? (s_menuPause.GetPolicy() == menu::Policy::Always ? "paused (inventory_pause=1)" : "paused (no other player in this room)")
+                         : (s_menuPause.GetPolicy() == menu::Policy::Never ? "the game runs on (inventory_pause=0)"
+                                                                           : "the game runs on (the other player is in this room)"),
+                enemyInbox, syncInbox);
+        }
+        if (f.menu != menu::Kind::None)
+        {
+            uint32_t dt = now - L.lastMs;
+            L.lastMs = now;
+            if (!st.opened)
+                (st.pause ? L.pausedMs : L.liveMs) += dt;
+            if (enemyInbox > L.enemyInboxMax)
+                L.enemyInboxMax = enemyInbox;
+            if (syncInbox > L.syncInboxMax)
+                L.syncInboxMax = syncInbox;
+        }
+        if (st.pauseChanged && !st.opened && !st.interrupted)
+            biorand::Log("coop: menu: %s: %s", MenuName(kind),
+                st.pause ? "the other player left this room: paused" : "the other player came into this room: the game runs on");
+        if (st.interrupted)
+        {
+            auto why = s_menuPause.Latched();
+            biorand::Log("coop: menu: %s: %s (life %d, think %d/%d): paused, closing it (Esc); the %s plays once it is closed", MenuName(kind),
+                why == menu::Interrupt::Death ? "our player died in it"
+                : why == menu::Interrupt::Grab ? "an enemy grabbed our player"
+                                               : "the other player died",
+                f.hp, f.thinkState, f.thinkSub, menu::InterruptName(why));
+        }
+        if (st.pressEsc)
+            biorand::coop::StoryPressEsc(s_menuPause.ClosePresses() == 1 ? "M16: closing the menu" : "M16: closing the menu (again)");
+        if (st.live && biorand::coop::GetConfig().session)
+        {
+            L.liveFrames++;
+            biorand::Guarded([&]
+            {
+                if (players != nullptr && NetPartner() && !biorand::coop::StorySpectating())
+                    ReconcilePuppet(players);
+            });
+            biorand::coop::SyncOnLiveMenu();
+        }
+        if (f.menu != menu::Kind::None && now - L.lastLogMs >= 2000)
+        {
+            L.lastLogMs = now;
+            biorand::Log("coop: menu: %s open %.1f s (%s): enemy inbox %zu (max %zu), sync inbox %zu, life %d", MenuName(kind), (now - L.openedMs) / 1000.0f,
+                st.pause ? "paused" : "running", enemyInbox, L.enemyInboxMax, syncInbox, f.hp);
+        }
+        if (st.closed)
+            biorand::Log("coop: menu: %s closed after %.1f s (paused %.1f s, running %.1f s, %u running frames); enemy inbox max %zu, now %zu; "
+                "sync inbox max %zu, now %zu",
+                MenuName(before), (now - L.openedMs) / 1000.0f, L.pausedMs / 1000.0f, L.liveMs / 1000.0f, L.liveFrames, L.enemyInboxMax,
+                enemyInbox, L.syncInboxMax, syncInbox);
+    }
 }
 
 namespace biorand::coop
@@ -1439,13 +1607,7 @@ namespace biorand::coop
             if (t != nullptr)
                 CloseHandle(t);
         }
-        if (Opt().inventoryNoPause)
-        {
-            int n = 0;
-            for (auto site : kSubScreenPauseSites)
-                n += PatchCallTo(site, kSetPauseMode, reinterpret_cast<void*>(&Hook_SubScreenPause)) ? 1 : 0;
-            Log("coop: inventory pause call sites hooked: %d/2", n);
-        }
+        s_menuPause.SetPolicy(Opt().menuPause);
         InstallSyncHooks();
     }
 
@@ -1496,6 +1658,10 @@ namespace biorand::coop
         {
             net::SteamGameThreadTick(); // transport=steam: registers steam_api.dll callbacks on this thread
             ReceiveMessages();
+        }
+        UpdateMenuPause();
+        if (GetConfig().session)
+        {
             SyncOnLateFrame();
             StoryOnLateFrame();
             WatchDeletedPartner();
@@ -1517,6 +1683,15 @@ namespace biorand::coop
     }
 
     DebugStateData& DebugState() { return BiorandDebugState; }
+
+    void MenuDebugPolicy(int policy)
+    {
+        auto p = policy == 1 ? menu::Policy::Always : policy == 2 ? menu::Policy::Never : menu::Policy::Coop;
+        s_menuPause.SetPolicy(p);
+        Log("coop: menu: pause policy set to %s (bot)", p == menu::Policy::Always ? "always (inventory_pause=1)"
+                                                        : p == menu::Policy::Never ? "never (inventory_pause=0)"
+                                                                                   : "the co-op rule");
+    }
 
     void PuppetWeaponReset()
     {

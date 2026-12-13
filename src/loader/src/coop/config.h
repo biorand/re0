@@ -36,6 +36,7 @@
 // key wins. All keys are listed on the Co-op wiki page.
 
 #include "impair.h"
+#include "menu_pause.h"
 #include "net_format.h"
 
 #include <cstdint>
@@ -87,7 +88,9 @@ namespace biorand::coop
         int sendHz = 30;                        // send_hz=<n>
         int stateLog = 0;                       // state_log=<frames>
         bool flagWatch = false;                 // flag_watch=1
-        bool inventoryNoPause = false;          // inventory_pause=0
+        // inventory_pause=1: the inventory and the map always pause (single-player); =0: never.
+        // Unset: they pause only while no other player plays in this player's room (M16).
+        menu::Policy menuPause = menu::Policy::Coop;
         bool background = false;                // background=1
         bool overlay = true;                    // overlay=0: no co-op status line
         bool netLog = true;                     // net_log=0: no periodic send/receive/RTT line
@@ -350,7 +353,7 @@ namespace biorand::coop
             else if (key == "flag_watch")
                 g.flagWatch = flag(v);
             else if (key == "inventory_pause")
-                g.inventoryNoPause = !flag(v);
+                g.menuPause = flag(v) ? menu::Policy::Always : menu::Policy::Never;
             else if (key == "background")
                 g.background = flag(v);
             else if (key == "overlay")

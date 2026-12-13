@@ -7,7 +7,8 @@
 // Only with role=, sync on and enemies on (the session default). Log prefix "coop: enemy".
 //
 // Threading: everything runs on the game thread. Messages are queued by OnLateFrame and handled
-// on playable frames (EnemyOnPlayable, from SyncOnPlayable once the shared state is synced).
+// on playable frames (EnemyOnPlayable, from SyncOnPlayable once the shared state is synced) and on
+// the frames of an inventory or map that doesn't pause the game (SyncOnLiveMenu, M16).
 //
 // Game addresses (Jan 28 2025 build), see the Co-op wiki page "M5: enemies".
 
@@ -527,7 +528,8 @@ namespace
 
 
     std::unique_ptr<enemy::EnemySync> s_es;
-    // Received enemy messages waiting for a playable frame (none come in cutscenes and menus).
+    // Received enemy messages waiting for a playable frame (none come in cutscenes and paused menus;
+    // a running menu's frames take them in too, M16: SyncOnLiveMenu).
     // Bounded: the oldest unreliable batches go first; past that the connection is dropped.
     net::Inbox s_inbox{4096, 4 * 1024 * 1024};
     enemy::EnemyOutbox s_out;
@@ -1952,6 +1954,52 @@ namespace biorand::coop
     }
 
     const char* EnemyStatus() { return s_status; }
+
+    size_t EnemyInboxCount() { return s_inbox.Count(); }
+
+    // Test (bot CoopTest 8, M16): the nearest live enemy of this room hits a player through the player's
+    // damage entry (vtable +0x88, so the co-op routing runs as for a real attack): the other player's
+    // puppet (the hit goes to that player's PC as PlayerHit when this PC runs the AI) or our own player.
+    // group/index pick the hit (pl_damage.inl's table 0xD8D6F8: group 0 index 0 is the zombie's bite,
+    // damage type 6; group 3 index 0 a plain hit, type 1).
+    void EnemyDebugHit(bool ownPlayer, int group, int index)
+    {
+        Guarded([&]
+        {
+            auto target = ownPlayer ? LocalUnit() : PlayerUnit(0x3C);
+            if (target == nullptr)
+            {
+                Log("coop: enemy: test hit: no %s", ownPlayer ? "player" : "partner");
+                return;
+            }
+            uint8_t* best = nullptr;
+            float bestD = 0;
+            ForEachEnemy(UnitRoom(target), [&](uint8_t* unit, const EnemyNetId&, int)
+            {
+                if (ReadAt<int32_t>(unit, kUnitLife) <= 0)
+                    return;
+                float dx = ReadAt<float>(unit, kUnitPos) - ReadAt<float>(target, kUnitPos);
+                float dz = ReadAt<float>(unit, kUnitPos + 8) - ReadAt<float>(target, kUnitPos + 8);
+                float d = dx * dx + dz * dz;
+                if (best == nullptr || d < bestD)
+                {
+                    best = unit;
+                    bestD = d;
+                }
+            });
+            if (best == nullptr)
+            {
+                Log("coop: enemy: test hit: no live enemy in the room");
+                return;
+            }
+            float pos[4] = {ReadAt<float>(target, kUnitPos), ReadAt<float>(target, kUnitPos + 4) + 150.0f, ReadAt<float>(target, kUnitPos + 8), 0};
+            auto vt = ReadAt<void**>(target, 0);
+            uint32_t r = reinterpret_cast<PlayerDamageFn>(vt[0x88 / 4])(target, best, pos, static_cast<uint32_t>(group), static_cast<uint32_t>(index),
+                                                                     static_cast<uint32_t>(reinterpret_cast<uintptr_t>(best)));
+            Log("coop: enemy: test hit: enemy at %.0f units hits %s (group %d index %d): result %u", std::sqrt(bestD),
+                ownPlayer ? "our player" : "the partner", group, index, r);
+        });
+    }
 
     void EnemyHealth(char* out, size_t size)
     {

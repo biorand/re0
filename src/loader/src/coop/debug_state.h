@@ -26,7 +26,8 @@ namespace biorand::coop
         int32_t eventKind;        // 0x2C the barrier's event: kind and id (Demo / Movie number)
         int32_t eventId;          // 0x30
         int32_t newGame;          // 0x34 the new-game follow state (sync_glue NewGameFollow)
-        int32_t reserved[2];      // 0x38
+        int32_t menuState;        // 0x38 M16: 0 no menu, 1 inventory/map paused, 2 running (not paused), 3 closing (an interrupt)
+        int32_t enemyInbox;       // 0x3C M16: enemy messages waiting in the inbox
         char status[160];         // 0x40 the status line
     };
     static_assert(sizeof(DebugStateData) == 0xE0);
