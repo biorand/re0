@@ -1217,30 +1217,39 @@ namespace
     // dm02 himself (pulled in for Movie 17): his scene was the one unloaded and 0x61ECD0 read through a
     // null scene (crash at 0x61ECDC). There the op is skipped: Billy stays where he is, and Rebecca's
     // player follows him as a spectator until dm05 T5.
-    constexpr uint16_t kEventProcFall = 44;
-    OpFn s_origEventProc;
+    //
+    // T1 after the fall (story::WaitsForRebeccaOut) shows Billy's map with EventProcWait 31 (0x57D780:
+    // requestPhase 11), then turns the screen back on (scene_disp_on, cineout2). The spectating Rebecca
+    // PC replays it for those, without the map: a spectator's Esc is ignored, so the map stayed open.
+    constexpr uint16_t kEventProcFall = 44, kEventProcMap = 31;
+    OpFn s_origEventProc, s_origEventProcWait;
 
-    int __cdecl Hook_EventProc(uint8_t* t)
+    int EventProcOp(uint8_t* t, OpFn orig, const char* name)
     {
-        if (t != nullptr && Active() && LocalChar() == story::kBilly && s_story->Splits().RoleOf(story::kRebecca) == story::Role::Spectate)
+        if (t != nullptr && Active() && s_story->Splits().RoleOf(story::kRebecca) == story::Role::Spectate)
         {
             uint32_t a = 0, b = 0;
             reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
-            if ((a & 0xFFFF) == kEventProcFall)
+            uint16_t n = static_cast<uint16_t>(a & 0xFFFF);
+            bool skip = (n == kEventProcFall && LocalChar() == story::kBilly) || (n == kEventProcMap && LocalChar() == story::kRebecca);
+            if (skip)
             {
                 uint16_t room;
                 uint8_t index;
                 ThreadTrigger(t, room, index);
                 char code[16];
                 RoomCode(room, code);
-                Log("coop: story: EventProc 44 in %s T%d skipped here: Rebecca (the other player) spectates, Billy stays in his room", code,
-                    index);
+                Log("coop: story: %s %u in %s T%d skipped here: %s", name, n, code, index,
+                    n == kEventProcFall ? "Rebecca (the other player) spectates, Billy stays in his room" : "the map is Billy's; this player spectates");
                 AdvanceOp(t);
                 return 1;
             }
         }
-        return s_origEventProc(t);
+        return orig(t);
     }
+
+    int __cdecl Hook_EventProc(uint8_t* t) { return EventProcOp(t, s_origEventProc, "EventProc"); }
+    int __cdecl Hook_EventProcWait(uint8_t* t) { return EventProcOp(t, s_origEventProcWait, "EventProcWait"); }
 
     // --- Character ops in the rest of the other player's run (M9) ---------------------------------------
     // A character op's U4 subject is 0x20000 (the controlled character: in single-player the one whose
@@ -1383,8 +1392,8 @@ namespace
     }
 
     // --- EventPhaseOut without its EventPhaseIn (M9) ----------------------------------------------------------
-    // sRoomControl keeps a stack of phases: requestPhase (0x60A340) pushes the current one (+0x14, or the
-    // pending +0x18) at +0x1C + depth*4 (depth +0x3C) and sets the pending phase; EventPhaseIn (0xA5)
+    // sRoomControl keeps a stack of phases: requestPhase (0x610E00 -> 0x60A340) pushes the current one
+    // (+0xCC, or the pending +0xD0) at +0xD4 + depth*4 (depth +0xF4) and sets the pending phase; EventPhaseIn (0xA5)
     // requests 13 (Event) and EventPhaseOut (0xA6, 0x56CD10 -> 0x60A330) pops. The rest of the other
     // player's run starts at its event op and can skip the EventPhaseIn while it still has the
     // EventPhaseOut: dm02 T5 (split 7) has EventPhaseIn at 0x58C, before Movie 17, and EventPhaseOut at
@@ -1393,7 +1402,9 @@ namespace
     // tail or a replay the op is skipped when no Event phase is current, pending or stacked.
     constexpr int kPhaseEvent = 13;
     constexpr uintptr_t kRoomControlMgr = 0xDCBEB4; // sRoomControl*
-    constexpr size_t kRoomControlCurrent = 0x14, kRoomControlPending = 0x18, kRoomControlStack = 0x1C, kRoomControlDepth = 0x3C;
+    // The phase manager is sRoomControl +0xB8 (requestPhase 0x610E00 and the pop 0x610DF0 add it to ecx).
+    constexpr size_t kRoomControlCurrent = 0xB8 + 0x14, kRoomControlPending = 0xB8 + 0x18, kRoomControlStack = 0xB8 + 0x1C,
+                     kRoomControlDepth = 0xB8 + 0x3C;
     OpFn s_origEventPhaseOut;
 
     bool EventPhasePushed()
@@ -2116,21 +2127,6 @@ namespace
                 Log("coop: story: test: replay of %s T%d dropped", code, r.index);
                 continue;
             }
-            // The fall's T1 is Billy's (his map with Rebecca's location, his 5:00 run): the Rebecca
-            // PC, which spectates then, doesn't replay it. Its replay opened the map there, and a
-            // spectator's Esc is ignored. The timer comes from the Billy PC's TimeAttack, the flags
-            // by the flag sync.
-            if (LocalChar() == story::kRebecca)
-                if (auto trig = Global<void>(kTrigger))
-                    if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, r.room, r.index))
-                        if (story::WaitsForRebeccaOut(r.type, ReadAt<uint32_t>(rec, 0x08), ReadAt<uint32_t>(rec, 0x0C)))
-                        {
-                            char code[16];
-                            RoomCode(r.room, code);
-                            Log("coop: story: the other player's trigger %s T%d (type %d) not replayed: Billy's map and run after Rebecca's fall",
-                                code, r.index, r.type);
-                            continue;
-                        }
             s_pendingReplays.push_back({r, now});
         }
         // Replays run on a playable frame in their room (one that arrives during the door load
@@ -2347,6 +2343,7 @@ namespace biorand::coop
         }
         int pc = hookOp(0x81, 0x569C30, reinterpret_cast<void*>(&Hook_PlayerCheck), s_origPlayerCheck);
         int ep = hookOp(0x92, 0x56ACE0, reinterpret_cast<void*>(&Hook_EventProc), s_origEventProc);
+        ep += hookOp(0x93, 0x56AD80, reinterpret_cast<void*>(&Hook_EventProcWait), s_origEventProcWait);
         ep += hookOp(0xA6, 0x56CD10, reinterpret_cast<void*>(&Hook_EventPhaseOut), s_origEventPhaseOut);
         pc += hookOp(kOpParamFlagMB, 0x577220, reinterpret_cast<void*>(&Hook_ParamFlagMB), s_origParamFlagMB);
         int it = 0;
@@ -2396,7 +2393,7 @@ namespace biorand::coop
                     static_cast<unsigned>(kCondTimerFn));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
-            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc + EventPhaseOut %d/2",
+            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3",
             n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep);
     }
 
