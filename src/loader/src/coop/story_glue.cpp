@@ -1251,6 +1251,43 @@ namespace
     int __cdecl Hook_EventProc(uint8_t* t) { return EventProcOp(t, s_origEventProc, "EventProc"); }
     int __cdecl Hook_EventProcWait(uint8_t* t) { return EventProcOp(t, s_origEventProcWait, "EventProcWait"); }
 
+    // --- Saving (M9) -------------------------------------------------------------------------------------
+    // A typewriter's script runs `save_point` (op 0x51, 0x57A9D0): its message ("Will you save?"; the ink
+    // ribbon check), then the save screen (phase 6). cSaveManager_opSave (0x613080) fills the slot from
+    // this PC's own state (0x6136D0: game state, flags, sArrange, items, the player and partner units)
+    // and writes the whole save file (0x8B3280). On the guest that state is the host's world as this PC
+    // mirrors it, with the other player's character as a puppet partner, and a co-op session starts from
+    // the host's save anyway (the guest's world is the host's when it joins). So only the host saves:
+    // the guest's typewriter does nothing (no ink ribbon used) and the status line says so for 5 s.
+    // `save_point id | 0x80` (the item box of the Box mode, see Item-Box-Model) is left alone.
+    constexpr unsigned kOpSavePoint = 0x51;
+    constexpr uint8_t kSavePointItemBox = 0x80;
+    constexpr uint32_t kSaveNoteMs = 5000;
+    OpFn s_origSavePoint;
+    uint32_t s_saveNoteUntil;
+
+    int __cdecl Hook_SavePoint(uint8_t* t)
+    {
+        if (t != nullptr && Active() && !IsHost() && ReadAt<int32_t>(t, kThreadStep) == 0)
+        {
+            uint32_t a = 0, b = 0;
+            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            if ((a & kSavePointItemBox) != 0)
+                return s_origSavePoint(t);
+            uint16_t room;
+            uint8_t index;
+            ThreadTrigger(t, room, index);
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: typewriter in %s T%d: only the host saves in co-op; nothing saved here", code, index);
+            uint32_t now = NowMs();
+            s_saveNoteUntil = (now + kSaveNoteMs) == 0 ? 1 : now + kSaveNoteMs;
+            AdvanceOp(t);
+            return 1;
+        }
+        return s_origSavePoint(t);
+    }
+
     // --- Character ops in the rest of the other player's run (M9) ---------------------------------------
     // A character op's U4 subject is 0x20000 (the controlled character: in single-player the one whose
     // player ran the trigger) or 0x30000 (the partner). The rest of a trigger the other PC ran (the tail
@@ -2320,6 +2357,13 @@ namespace
         }
         if (s_choiceWaiting)
             std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sthe other player chooses", s_status[0] ? ", " : "");
+        if (s_saveNoteUntil != 0)
+        {
+            if (static_cast<int32_t>(NowMs() - s_saveNoteUntil) < 0)
+                std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sonly the host saves", s_status[0] ? ", " : "");
+            else
+                s_saveNoteUntil = 0;
+        }
         s_choiceWaiting = false;
     }
 }
@@ -2371,6 +2415,7 @@ namespace biorand::coop
         int ep = hookOp(0x92, 0x56ACE0, reinterpret_cast<void*>(&Hook_EventProc), s_origEventProc);
         ep += hookOp(0x93, 0x56AD80, reinterpret_cast<void*>(&Hook_EventProcWait), s_origEventProcWait);
         ep += hookOp(0xA6, 0x56CD10, reinterpret_cast<void*>(&Hook_EventPhaseOut), s_origEventPhaseOut);
+        int sv = hookOp(kOpSavePoint, 0x57A9D0, reinterpret_cast<void*>(&Hook_SavePoint), s_origSavePoint);
         pc += hookOp(kOpParamFlagMB, 0x577220, reinterpret_cast<void*>(&Hook_ParamFlagMB), s_origParamFlagMB);
         int it = 0;
         for (size_t i = 0; i < kItemOpCount; i++)
@@ -2419,8 +2464,8 @@ namespace biorand::coop
                     static_cast<unsigned>(kCondTimerFn));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
-            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3",
-            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep);
+            "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3, save_point %d",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep, sv);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
