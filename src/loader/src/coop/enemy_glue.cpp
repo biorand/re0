@@ -514,21 +514,13 @@ namespace
     enemy::EnemyApply s_apply;
     uint16_t s_localRoom = enemy::kNoRoom, s_peerRoom = enemy::kNoRoom;
     std::set<uint32_t> s_dyingCopied;     // puppets whose death state was copied (their routines run now)
-    // The newest LeechPieces per Marcus slot, with this PC's clock when it came.
-    struct ReceivedPieces
-    {
-        enemy::LeechPieces m;
-        uint32_t timeMs = 0;
-    };
-    std::map<uint16_t, ReceivedPieces> s_leech;
+    // EnemySync plays its puppets back this far behind (EnemySyncConfig::interpDelayMs, not set here).
+    const uint32_t kEnemyPlaybackDelayMs = enemy::EnemySyncConfig{}.interpDelayMs;
+    // The LeechPieces per Marcus slot, played back as far behind as the puppet's EnemyState.
+    std::map<uint16_t, enemy::DelayedLatest<enemy::LeechPieces>> s_leech;
     uint32_t s_leechLastSendMs, s_leechSent, s_leechReceived, s_leechApplied;
-    // The newest BossState per boss slot, with this PC's clock when it came.
-    struct ReceivedBoss
-    {
-        enemy::BossState m;
-        uint32_t timeMs = 0;
-    };
-    std::map<uint16_t, ReceivedBoss> s_boss;
+    // The BossState per boss slot, played back as far behind as the puppet's EnemyState.
+    std::map<uint16_t, enemy::DelayedLatest<enemy::BossState>> s_boss;
     uint32_t s_bossLastSendMs, s_bossSent, s_bossReceived, s_bossApplied, s_bossPuppetFrames;
     using UnitUpdateFn = void(__thiscall*)(void* unit);
     bool s_fromNetwork;                   // applying a received hit: the damage hooks let it through
@@ -922,10 +914,11 @@ namespace
                 {
                     WriteState(unit, st, false);
                     auto it = s_boss.find(id.slot);
-                    if (it != s_boss.end() && it->second.m.room == id.room && it->second.m.type == kQueenLeechType &&
-                        NowMs() - it->second.timeMs < 1000)
+                    uint32_t age = 0;
+                    const enemy::BossState* bs = it != s_boss.end() ? it->second.At(NowMs(), kEnemyPlaybackDelayMs, &age) : nullptr;
+                    if (bs != nullptr && bs->room == id.room && bs->type == kQueenLeechType && age < 1000)
                     {
-                        WriteQueenLeech(unit, it->second.m);
+                        WriteQueenLeech(unit, *bs);
                         s_bossApplied++;
                     }
                     s_puppetFrames++;
@@ -974,9 +967,11 @@ namespace
                 if (type == kMarcusType && !id.IsChild())
                 {
                     auto it = s_leech.find(id.slot);
-                    if (it != s_leech.end() && it->second.m.room == id.room && NowMs() - it->second.timeMs < 1000)
+                    uint32_t age = 0;
+                    const enemy::LeechPieces* lp = it != s_leech.end() ? it->second.At(NowMs(), kEnemyPlaybackDelayMs, &age) : nullptr;
+                    if (lp != nullptr && lp->room == id.room && age < 1000)
                     {
-                        WriteLeechPieces(unit, it->second.m);
+                        WriteLeechPieces(unit, *lp);
                         s_leechApplied++;
                     }
                 }
@@ -1319,7 +1314,7 @@ namespace biorand::coop
                         Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
                     else if (Opt().leechSync)
                     {
-                        s_leech[lp.slot] = ReceivedPieces{std::move(lp), now};
+                        { uint16_t slot = lp.slot; s_leech[slot].Push(std::move(lp), now); }
                         s_leechReceived++;
                     }
                     continue;
@@ -1331,7 +1326,7 @@ namespace biorand::coop
                         Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
                     else
                     {
-                        s_boss[bs.slot] = ReceivedBoss{std::move(bs), now};
+                        { uint16_t slot = bs.slot; s_boss[slot].Push(std::move(bs), now); }
                         s_bossReceived++;
                     }
                     continue;

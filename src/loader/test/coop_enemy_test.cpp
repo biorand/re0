@@ -1361,8 +1361,42 @@ void TestSpectatorHandsOver()
     CHECK(w.host.es.Stats().spectateMoves == 2 && w.guest.es.Stats().spectateMoves == 2);
 }
 
+// LeechPieces / BossState are played back by arrival time with the puppets' delay (M11).
+void TestDelayedLatest()
+{
+    DelayedLatest<int> q;
+    uint32_t age = 0;
+    CHECK(q.At(1000, 100) == nullptr);
+    q.Push(1, 1000);
+    // Nothing old enough yet: the oldest.
+    CHECK(q.At(1010, 100, &age) != nullptr && *q.At(1010, 100) == 1 && age == 10);
+    q.Push(2, 1033);
+    q.Push(3, 1066);
+    q.Push(4, 1100);
+    // At 1140 the entries from 1000 and 1033 are 100 ms old or more: the newer one, 2.
+    CHECK(*q.At(1140, 100, &age) == 2 && age == 107);
+    CHECK(q.Size() == 3);
+    // Later: 4 (arrived at 1100) once 1200 is reached.
+    CHECK(*q.At(1199, 100) == 3);
+    CHECK(*q.At(1200, 100) == 4 && q.Size() == 1);
+    // A delay of 0 is the newest.
+    q.Push(5, 1210);
+    CHECK(*q.At(1210, 0) == 5);
+    // Bounded.
+    for (int i = 0; i < 200; i++)
+        q.Push(i, 2000 + i);
+    CHECK(q.Size() == DelayedLatest<int>::kMax);
+    // Clock wrap.
+    DelayedLatest<int> w;
+    w.Push(7, 0xFFFFFFF0u);
+    w.Push(8, 0x10u);
+    CHECK(*w.At(0x60u, 100) == 7);
+    CHECK(*w.At(0x74u, 100) == 8);
+}
+
 int main()
 {
+    TestDelayedLatest();
     TestFormat();
     TestBossState();
     TestSpectatorHandsOver();

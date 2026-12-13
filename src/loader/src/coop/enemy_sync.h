@@ -239,6 +239,47 @@ namespace biorand::coop::enemy
         }
     };
 
+    // Per-unit extras that carry no owner time (LeechPieces, BossState) played back with the same
+    // delay as the puppet's EnemyState (interpDelayMs), by this PC's arrival time. Applying the newest
+    // put Marcus's leech pieces ~6 frames ahead of the body they hang on (M7: frames 284 / 290, the
+    // pieces a few units off; M11). Push in arrival order; At gives the newest entry that arrived at
+    // least `delayMs` before `nowMs` (the oldest while none is that old), and drops the ones before it.
+    template <class T>
+    class DelayedLatest
+    {
+    public:
+        static constexpr size_t kMax = 64;
+        void Push(T value, uint32_t nowMs)
+        {
+            if (m_q.size() >= kMax)
+                m_q.erase(m_q.begin());
+            m_q.push_back({std::move(value), nowMs});
+        }
+        // nullptr when empty. ageMs (optional): how long ago the returned entry arrived.
+        const T* At(uint32_t nowMs, uint32_t delayMs, uint32_t* ageMs = nullptr)
+        {
+            if (m_q.empty())
+                return nullptr;
+            size_t pick = 0;
+            for (size_t i = 0; i < m_q.size(); i++)
+                if (nowMs - m_q[i].timeMs >= delayMs)
+                    pick = i;
+            m_q.erase(m_q.begin(), m_q.begin() + static_cast<std::ptrdiff_t>(pick));
+            if (ageMs != nullptr)
+                *ageMs = nowMs - m_q.front().timeMs;
+            return &m_q.front().value;
+        }
+        size_t Size() const { return m_q.size(); }
+
+    private:
+        struct Entry
+        {
+            T value;
+            uint32_t timeMs = 0;
+        };
+        std::vector<Entry> m_q;
+    };
+
     struct EnemySyncConfig
     {
         Player self = Player::Host;
