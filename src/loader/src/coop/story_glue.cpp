@@ -866,6 +866,7 @@ namespace
     // and then goes on past the op. It is a replay: its item ops are skipped.
     void NoteReplayThread(uint8_t* t, uint16_t room, uint8_t index);
     void NoteTailParamSlots(uint8_t* t, uint16_t room, uint8_t index, uint32_t slots);
+    void NoteTailRunner(uint8_t* t, uint16_t room, uint8_t index, uint8_t runner);
 
     void StartDirectTail(bool hold)
     {
@@ -906,6 +907,7 @@ namespace
         }
         NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
         ForgetSwapped(t);
+        NoteTailRunner(t, s_direct.triggerRoom, s_direct.triggerIndex, LocalChar() == story::kBilly ? story::kRebecca : story::kBilly);
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
         int32_t entry = ReadAt<int32_t>(t, kThreadPc), sub = -1;
@@ -1170,6 +1172,146 @@ namespace
         return r;
     }
 
+    // --- Character ops in the rest of the other player's run (M9) ---------------------------------------
+    // A character op's U4 subject is 0x20000 (the controlled character: in single-player the one whose
+    // player ran the trigger) or 0x30000 (the partner). The rest of a trigger the other PC ran (the tail
+    // after a direct playback) runs here with this PC's own character as 0x20000, which is the wrong
+    // one: sh1d T8 (Billy at the winch, split 5) has PlayerEventStart 4, HideWeapon / MemoryWeapon
+    // 0x20000 and ChPosSet 0x20000 after Demo 38, and the Rebecca PC's tail posed Rebecca at the winch
+    // (cPlayerThink state 15, motion 0x73) and put her there. sh0e T10 (M8) puts the partner on the
+    // lift's lower floor with ChPosSet 0x30000 after Demo 31: on the PC that didn't crank, that is its
+    // own character, not the other player's puppet. So in such a tail the two subjects are swapped
+    // while the script's controlled character (the runner's, or the other one after a skipped
+    // character change) isn't this PC's controlled unit, and PlayerEventStart (which acts on the
+    // thinks of both units) is skipped. A spectator's controlled unit is the other player's character:
+    // nothing is swapped there (tr08 T11's PlayerEquip 0x30000 on the spectating guest, M6b).
+    constexpr uint32_t kSubjectControlledBE = 0x20000, kSubjectPartnerBE = 0x30000;
+    constexpr unsigned kOpPlayerEventStart = 0x9B;
+    struct SubjectOpDef
+    {
+        int opcode;
+        uintptr_t handler;
+        const char* name;
+    };
+    constexpr SubjectOpDef kSubjectOps[] = {
+        {0x4B, 0x57A1D0, "anim_WaitType"}, {0x97, 0x56B330, "CharAddY"},        {0x98, 0x56B4A0, "ChPosSet"},
+        {0x9A, 0x56B7E0, "PlayerClimb_Pos"}, {0x9B, 0x56B990, "PlayerEventStart"}, {0x9D, 0x56C3D0, "PlayerEquip"},
+        {0xA7, 0x56CDF0, "Player_AnimSet"}, {0xA8, 0x56CF30, "Player_AnimSet2"}, {0xA9, 0x56D080, "Player_Reset"},
+        {0xAA, 0x56D160, "Player_Reset2"},  {0xAB, 0x56D240, "Player_Anim_SetSpeed"}, {0xAD, 0x56D3B0, "NeckRotation"},
+        {0xAE, 0x56D510, "PlayerAddChild"}, {0xD1, 0x5700B0, "CorrectPos"},      {0xE7, 0x572120, "PlayerAnimPause"},
+        {0x10A, 0x574020, "DispWeapon"},    {0x10B, 0x574100, "HideWeapon"},     {0x114, 0x5747E0, "CorrectPos2"},
+        {0x119, 0x574C80, "MemoryWeapon"},  {0x11A, 0x574D10, "CompWeapon"},
+    };
+    constexpr size_t kSubjectOpCount = sizeof(kSubjectOps) / sizeof(kSubjectOps[0]);
+    OpFn s_origSubject[kSubjectOpCount];
+
+    struct TailRunner
+    {
+        uint8_t* thread;
+        uint16_t room;
+        uint8_t index;
+        uint8_t runner; // story::kRebecca / kBilly: the character whose player ran the trigger
+        int32_t lastLogPc;
+    };
+    std::vector<TailRunner> s_tailRunners;
+
+    void NoteTailRunner(uint8_t* t, uint16_t room, uint8_t index, uint8_t runner)
+    {
+        std::erase_if(s_tailRunners, [t](const TailRunner& r) { return r.thread == t || !LiveThreadMark(r.thread, r.room, r.index); });
+        s_tailRunners.push_back({t, room, index, runner, -1});
+    }
+
+    TailRunner* TailRunnerOf(uint8_t* t)
+    {
+        for (size_t i = 0; i < s_tailRunners.size(); i++)
+            if (s_tailRunners[i].thread == t)
+            {
+                if (LiveThreadMark(t, s_tailRunners[i].room, s_tailRunners[i].index))
+                    return &s_tailRunners[i];
+                s_tailRunners.erase(s_tailRunners.begin() + static_cast<std::ptrdiff_t>(i));
+                return nullptr;
+            }
+        return nullptr;
+    }
+
+    // The character of a player unit (its vtable), or -1.
+    int UnitChar(const uint8_t* unit)
+    {
+        if (unit == nullptr)
+            return -1;
+        auto vt = ReadAt<uintptr_t>(unit, 0);
+        if (vt == 0xCCF5A0 || vt == 0xCCFA50)
+            return story::kBilly;
+        if (vt == 0xCCFD10 || vt == 0xCCF900)
+            return story::kRebecca;
+        return -1;
+    }
+
+    uint32_t ReadBE32(const uint8_t* p) { return (uint32_t{p[0]} << 24) | (uint32_t{p[1]} << 16) | (uint32_t{p[2]} << 8) | p[3]; }
+    void WriteBE32(uint8_t* p, uint32_t v)
+    {
+        p[0] = static_cast<uint8_t>(v >> 24);
+        p[1] = static_cast<uint8_t>(v >> 16);
+        p[2] = static_cast<uint8_t>(v >> 8);
+        p[3] = static_cast<uint8_t>(v);
+    }
+
+    int SubjectOp(size_t i, uint8_t* t)
+    {
+        OpFn orig = s_origSubject[i];
+        if (t == nullptr || !Active())
+            return orig(t);
+        TailRunner* tr = TailRunnerOf(t);
+        if (tr == nullptr)
+            return orig(t);
+        uint8_t scriptChar = IsSwapped(t) ? static_cast<uint8_t>(tr->runner == story::kBilly ? story::kRebecca : story::kBilly) : tr->runner;
+        int local = UnitChar(LocalUnit());
+        if (local < 0 || local == scriptChar)
+            return orig(t);
+        auto script = ReadAt<uint8_t*>(t, kThreadScript);
+        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        if (script == nullptr)
+            return orig(t);
+        bool log = tr->lastLogPc != pc;
+        tr->lastLogPc = pc;
+        char code[16];
+        RoomCode(tr->room, code);
+        if (kSubjectOps[i].opcode == static_cast<int>(kOpPlayerEventStart))
+        {
+            if (log)
+                Log("coop: story: PlayerEventStart %d in the rest of %s T%d skipped here: it poses %s, the other player's character", static_cast<int32_t>(ReadBE32(script + pc + 2)),
+                    code, tr->index, CharName(scriptChar));
+            AdvanceOp(t);
+            return 1;
+        }
+        uint8_t* arg = script + pc + 2;
+        uint32_t subject = ReadBE32(arg);
+        if (subject != kSubjectControlledBE && subject != kSubjectPartnerBE)
+            return orig(t);
+        uint32_t swapped = subject == kSubjectControlledBE ? kSubjectPartnerBE : kSubjectControlledBE;
+        if (log)
+            Log("coop: story: %s 0x%X in the rest of %s T%d acts on 0x%X here (the script's controlled character is %s, the other player's)",
+                kSubjectOps[i].name, subject, code, tr->index, swapped, CharName(scriptChar));
+        // The op reads its subject from the script (0x57CCC0): put the other one there for the call.
+        if (!biorand::Guarded([&] { WriteBE32(arg, swapped); }))
+            return orig(t);
+        int r = orig(t);
+        WriteBE32(arg, subject);
+        return r;
+    }
+
+    template <size_t I>
+    int __cdecl Hook_SubjectOp(uint8_t* t)
+    {
+        return SubjectOp(I, t);
+    }
+    template <size_t... I>
+    OpFn MakeSubjectHook(size_t i, std::index_sequence<I...>)
+    {
+        OpFn fns[] = {&Hook_SubjectOp<I>...};
+        return fns[i];
+    }
+
     // --- TimeAttack timer (M8) ----------------------------------------------------------------------------
     // The countdown is the script manager's (*0xDCBEBC) +0x2C (f32, 30 ticks a second, -1.0 stopped)
     // and +0x64 (mode; 1 = not drawn, 0x5BF070). The cond-18 trigger condition (0x5653C0, table
@@ -1404,6 +1546,134 @@ namespace
 
     void OnRolesChanged(const char* why);
 
+    // A script that ends at a split op on this PC (the other character's PC goes on) would leave what
+    // it paused before the op paused here: sh1d T15 (split 5) turns the scene off (scene_disp_off),
+    // pauses the player and plays Demo 51 before CharChange2, and its scene_disp_on, PlayerContinue
+    // and CheckBgChange (the room's flag-178 variant, sh2a) come after it. The Rebecca PC stayed on a
+    // black screen in sh1d while the Billy PC went on in sh2a (M9). dm0b T5 (split 7) pauses the
+    // player before its CharChange2 on the Billy PC. So the ops that undo a pause in the rest of the
+    // script run here before the thread is freed: the straight run from the op, through jmp and ret
+    // (the thread's own call stack), up to an exit, a door or a branch back. CheckBgChange takes
+    // frames (it loads the variant's scene): it is pumped with no thread on the next playable frames.
+    struct ResumeOpDef
+    {
+        unsigned opcode;
+        unsigned runAs; // FadeIn_Wait waits on its thread: FadeIn (same F4 argument) starts the same fade
+        const char* name;
+    };
+    constexpr ResumeOpDef kResumeOps[] = {
+        {0xCC, 0xCC, "scene_disp_on"},   {0x9F, 0x9F, "PlayerContinue"},   {0xA1, 0xA1, "CharContinue"},       {0xA4, 0xA4, "EventTrigCont"},
+        {0xF7, 0xF7, "EnablePad"},        {0x113, 0x113, "SceneEvalContinue"}, {0x116, 0x116, "ControlContinue"}, {0x4D, 0x4D, "anim_continue"},
+        {0x124, 0x124, "anim_continueSub"}, {0xF3, 0xF3, "BgSeContinue"},  {0x54, 0x54, "cineout"},            {0x55, 0x55, "cineout2"},
+        {0x8B, 0x8B, "FadeIn"},           {0x8C, 0x8B, "FadeIn_Wait"},      {0xA6, 0xA6, "EventPhaseOut"},
+    };
+    constexpr unsigned kOpJmpCode = 0x04, kOpCheckBgChange = 0x7D, kOpDoor = 0x38, kOpDoorCamera = 0x39, kOpDoorNoFade = 0xCD;
+    constexpr uint32_t kEventPhaseBit = 0x4000; // EventPhaseIn sets it (and 0x2)
+    constexpr uintptr_t kCheckBgChangeFn = 0x569270; // cdecl(thread or null) -> 1 when the variant is in place
+    bool s_bgChangePending;
+    uint32_t s_bgChangeSinceMs;
+
+    void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig)
+    {
+        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        if (script == nullptr)
+            return;
+        int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
+        int32_t stack[kMaxCallDepth] = {};
+        for (int i = 0; i < depth && i < kMaxCallDepth; i++)
+            stack[i] = ReadAt<int32_t>(t, kThreadCallPc + i * 4);
+        struct Found
+        {
+            int32_t pc;
+            const ResumeOpDef* def;
+        };
+        std::vector<Found> found;
+        bool bgChange = false;
+        int32_t size = OpSize(script, pc);
+        if (size <= 0)
+            return;
+        pc += size;
+        for (int n = 0; n < 512; n++)
+        {
+            unsigned op = OpAt(script, pc);
+            size = OpSize(script, pc);
+            if (size <= 0 || op == kOpExit || op == kOpDoor || op == kOpDoorCamera || op == kOpDoorNoFade)
+                break;
+            if (op == kOpRet)
+            {
+                if (depth <= 0 || depth > kMaxCallDepth)
+                    break;
+                int32_t site = stack[--depth];
+                int32_t s2 = OpSize(script, site);
+                if (s2 <= 0)
+                    break;
+                pc = site + s2;
+                continue;
+            }
+            if (op == kOpJmpCode && size >= 4)
+            {
+                int32_t to = (static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3];
+                if (to <= pc)
+                    break; // a loop back
+                pc = to;
+                continue;
+            }
+            if (op == kOpCheckBgChange)
+                bgChange = true;
+            for (const auto& d : kResumeOps)
+                if (d.opcode == op)
+                {
+                    bool already = false;
+                    for (const auto& f : found)
+                        already = already || f.def->opcode == op;
+                    if (!already)
+                        found.push_back({pc, &d});
+                }
+            pc += size;
+        }
+        auto gs = Global<uint8_t>(kGameState);
+        bool eventPhase = gs != nullptr && (ReadAt<uint32_t>(gs, kGameStateFlags) & kEventPhaseBit) != 0;
+        char names[200] = "";
+        size_t len = 0;
+        int ran = 0;
+        for (const auto& f : found)
+        {
+            if (f.def->opcode == 0xA6 && !eventPhase)
+                continue;
+            WriteAt<int32_t>(t, kThreadPc, f.pc);
+            WriteAt<int32_t>(t, kThreadStep, 0);
+            biorand::Guarded([&] { reinterpret_cast<OpFn>(*reinterpret_cast<void**>(kOpTable + f.def->runAs * 12))(t); });
+            ran++;
+            if (len + 24 < sizeof(names))
+                len += static_cast<size_t>(std::snprintf(names + len, sizeof(names) - len, "%s%s", ran > 1 ? ", " : "", f.def->name));
+        }
+        if (bgChange)
+        {
+            s_bgChangePending = true;
+            s_bgChangeSinceMs = NowMs();
+        }
+        if (ran > 0 || bgChange)
+            Log("coop: story: %s T%d ends here; from the rest of it ran here: %s%s%s", roomCode, trig == story::kNoTrigger ? -1 : trig, names,
+                ran > 0 && bgChange ? ", " : "", bgChange ? "CheckBgChange (pumped)" : "");
+    }
+
+    // CheckBgChange from ResumeAfterEnd, on playable frames until the variant is in place (10 s at most).
+    void PumpBgChange(uint32_t now)
+    {
+        if (!s_bgChangePending)
+            return;
+        int r = 1;
+        biorand::Guarded([&] { r = reinterpret_cast<OpFn>(kCheckBgChangeFn)(nullptr); });
+        if (r != 0 || now - s_bgChangeSinceMs > 10000)
+        {
+            s_bgChangePending = false;
+            char code[16];
+            RoomCode(BaseRoomOfUnit(LocalUnit()), code);
+            Log("coop: story: CheckBgChange %s (%s)", r != 0 ? "done" : "gave up after 10 s", code);
+        }
+    }
+
     int SplitOp(size_t i, uint8_t* t)
     {
         OpFn orig = s_origSplit[i];
@@ -1464,7 +1734,8 @@ namespace
         if (o.endScript)
         {
             // End this copy of the script: the thread slot is freed (0x57F6F0 takes a slot whose
-            // first byte is 0). Untested in game.
+            // first byte is 0). What it paused before the op is undone first.
+            ResumeAfterEnd(t, code, trig);
             WriteAt<uint8_t>(t, 0, 0);
             return 0;
         }
@@ -1947,6 +2218,12 @@ namespace biorand::coop
             s_origItem[i] = reinterpret_cast<OpFn>(current);
             it += WriteMemory(slot(kItemOps[i].opcode), &hook, sizeof(hook)) ? 1 : 0;
         }
+        int so = 0;
+        for (size_t i = 0; i < kSubjectOpCount; i++)
+        {
+            void* hook = reinterpret_cast<void*>(MakeSubjectHook(i, std::make_index_sequence<kSubjectOpCount>{}));
+            so += hookOp(kSubjectOps[i].opcode, kSubjectOps[i].handler, hook, s_origSubject[i]);
+        }
         int ch = 0;
         for (size_t i = 0; i < kChoiceOpCount; i++)
         {
@@ -1980,8 +2257,8 @@ namespace biorand::coop
                     static_cast<unsigned>(kCondTimerFn));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
-            "timer condition %d, zone conditions %d/2",
-            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, tc, zc);
+            "character ops %d/%zu, timer condition %d, zone conditions %d/2",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -1998,6 +2275,7 @@ namespace biorand::coop
         s_playableThisFrame = true;
         if (!Active())
             return;
+        PumpBgChange(NowMs());
         // A pull: put the player where the event wants it once the room is ours.
         if (s_pull.has)
         {
