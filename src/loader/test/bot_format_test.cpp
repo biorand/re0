@@ -197,6 +197,8 @@ void TestDebugActionValidation()
     act.i0 = 4;
     CHECK(ValidateDebugAction(act, false));
     act.i0 = 5;
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));
 
     act = {};

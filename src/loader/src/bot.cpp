@@ -975,6 +975,9 @@ namespace
                 case 4:
                     biorand::coop::NetDebugReset();
                     break;
+                case 5:
+                    biorand::coop::SyncDropTest();
+                    break;
                 default:
                     biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;
