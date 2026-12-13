@@ -348,8 +348,32 @@ namespace
         return false;
     }
 
-    // Returns the pc of the gosub whose frame was pushed, or -1.
-    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos)
+    // The tail skips the ops before the event op, which ran only on the other PC. Their flags come
+    // by the flag sync, but a TimeAttackEnd (0x91) among them must stop this PC's timer too (each PC
+    // runs its own, HostTimer): tr00 T2 ends the 3:30 brake timer at 0x168, before Demo 19. With it
+    // still running here, the timer's own trigger (cond 18, tr00 T0 / sh1e T0: GameOver) would end
+    // the game. Scans the straight run of ops from `from` to `pos`.
+    constexpr unsigned kOpTimeAttackEnd = 0x91;
+    constexpr uintptr_t kOpTimeAttackEndFn = 0x56AC60; // timer (*0xDCBEBC +0x2C) = -1; a null thread doesn't advance
+    bool EndSkippedTimer(const uint8_t* script, int32_t from, int32_t pos)
+    {
+        for (int32_t pc = from, n = 0; pc < pos && n < 4096; n++)
+        {
+            int32_t size = OpSize(script, pc);
+            if (size <= 0)
+                return false;
+            if (OpAt(script, pc) == kOpTimeAttackEnd)
+            {
+                reinterpret_cast<OpFn>(kOpTimeAttackEndFn)(nullptr);
+                return true;
+            }
+            pc += size;
+        }
+        return false;
+    }
+
+    // Returns the pc of the gosub whose frame was pushed, or -1. `sub`: its subroutine's start.
+    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos, int32_t& sub)
     {
         auto script = ReadAt<const uint8_t*>(t, kThreadScript);
         if (script == nullptr || entry < 0 || entry >= pos)
@@ -365,11 +389,11 @@ namespace
                 // The target's byte order as the choice code reads a jmp: either one.
                 int32_t be = (static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3];
                 int32_t le = (static_cast<int32_t>(script[pc + 3]) << 8) | script[pc + 2];
-                for (int32_t target : {be, le})
+                for (int32_t to : {be, le})
                 {
-                    if (target <= pos && target > best && ReachesWithoutReturn(script, target, pos))
+                    if (to <= pos && to > best && ReachesWithoutReturn(script, to, pos))
                     {
-                        best = target;
+                        best = to;
                         site = pc;
                     }
                 }
@@ -379,6 +403,7 @@ namespace
         int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
         if (site < 0 || depth < 0 || depth >= kMaxCallDepth)
             return -1;
+        sub = best;
         WriteAt<int32_t>(t, kThreadCallPc + depth * 4, site);
         depth++;
         WriteAt<int32_t>(t, kThreadCallDepth, depth);
@@ -738,10 +763,14 @@ namespace
         NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
-        int32_t caller = PushCallerFrame(t, ReadAt<int32_t>(t, kThreadPc), pos);
+        int32_t entry = ReadAt<int32_t>(t, kThreadPc), sub = -1;
+        int32_t caller = PushCallerFrame(t, entry, pos, sub);
         if (caller >= 0)
             Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X", code,
                 s_direct.triggerIndex, caller);
+        if (EndSkippedTimer(script, caller >= 0 ? sub : entry, pos))
+            Log("coop: story: rest of %s T%d: the other PC's run ended the timer before the op (TimeAttackEnd); ended here too", code,
+                s_direct.triggerIndex);
         WriteAt<int32_t>(t, kThreadPc, pos);
         AdvanceOp(t);
         int32_t next = ReadAt<int32_t>(t, kThreadPc);
