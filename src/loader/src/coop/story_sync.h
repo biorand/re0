@@ -1694,7 +1694,14 @@ namespace biorand::coop::story
     // reaches the guest through GameOverPolicy. The guest's own script still runs TimeAttack and
     // TimeAttackEnd here at once (a replay of the host's run doesn't count) and sends them as a
     // TimerOp; the host applies it as the op would and acks it in its next state. The guest doesn't
-    // follow a state older than its last op (ackOp), so a stop isn't undone by a state in flight.
+    // follow a state older than its last op (ackOp), so a stop isn't undone by a state in flight. A
+    // replayed op (the host's run, a moment later here) isn't undone by the host's state from before
+    // it for kReplayGraceMs either.
+    //
+    // Menus: cond 18 runs in cRoomPhaseMain's update, which waits while this PC's player is in the
+    // inventory, the map or a message. In single-player the whole game waits there; in co-op the world
+    // goes on (Co-op "Pausing"). So the host's glue counts the timer down itself in those phases
+    // (CountInMenu), and a host's menu doesn't stop the timer for both.
     struct TimerWrite
     {
         bool write = false;
@@ -1711,6 +1718,18 @@ namespace biorand::coop::story
         static constexpr uint32_t kMaxExtrapolateMs = 1000;
         static constexpr uint32_t kAckWaitMs = 2000; // then the guest follows the host again without the ack
         static constexpr float kExpiryTicks = 30.0f; // a stop from at most 1 s left counts as running out
+        static constexpr uint32_t kReplayGraceMs = 1000;
+        static constexpr float kMenuFloorTicks = 0.01f; // counted in a menu: runs out at the next cond 18
+
+        // Host: the timer counted down by `step` ticks in a menu phase (no cond 18 this frame). It
+        // doesn't run out there; the room's cond-18 trigger fires as soon as the menu closes.
+        static float CountInMenu(float ticks, float step)
+        {
+            if (ticks < 0.0f || !(step > 0.0f) || !std::isfinite(step) || ticks <= kMenuFloorTicks)
+                return ticks;
+            float t = ticks - step;
+            return t > kMenuFloorTicks ? t : kMenuFloorTicks;
+        }
 
         explicit TimerSync(Player self = Player::Host) : m_self(self) {}
 
@@ -1726,6 +1745,7 @@ namespace biorand::coop::story
             m_ackOp = 0;
             m_opSeq = 0;
             m_opAcked = true;
+            m_replayGrace = false;
         }
         bool Connected() const { return m_connected; }
         // The guest's timer shows the host's and must not run out by itself.
@@ -1799,6 +1819,17 @@ namespace biorand::coop::story
             m_opMs = nowMs;
         }
 
+        // Guest: a replayed script (the host's run) ran TimeAttack / TimeAttackEnd here. The host's
+        // state from before its own op may still be on its way: it doesn't start or stop the timer
+        // again for kReplayGraceMs.
+        void OnLocalReplayOp(uint32_t nowMs)
+        {
+            if (!Follows())
+                return;
+            m_replayOpMs = nowMs;
+            m_replayGrace = true;
+        }
+
         // Guest: the host's state.
         void OnState(const TimerState& s, uint32_t nowMs)
         {
@@ -1821,7 +1852,9 @@ namespace biorand::coop::story
                 return w;
             bool running = ticks >= 0.0f;
             bool waitAck = !m_opAcked && nowMs - m_opMs < kAckWaitMs;
-            if (!m_haveState || waitAck)
+            if (m_replayGrace && nowMs - m_replayOpMs >= kReplayGraceMs)
+                m_replayGrace = false;
+            if (!m_haveState || waitAck || (m_replayGrace && running != m_state.Running()))
             {
                 // Our own op is on its way (or nothing heard yet): leave the game's value, but it
                 // must not run out here.
@@ -1902,6 +1935,8 @@ namespace biorand::coop::story
         uint32_t m_opSeq = 0;
         uint32_t m_opMs = 0;
         bool m_opAcked = true;
+        uint32_t m_replayOpMs = 0;
+        bool m_replayGrace = false;
         Stats m_stats;
     };
 

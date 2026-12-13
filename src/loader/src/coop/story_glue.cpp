@@ -256,6 +256,7 @@ namespace
     PendingPull s_pull;
 
     bool Active() { return s_story != nullptr && s_story->Triggers().Connected(); }
+    bool TimerFollows();
 
     void Flush()
     {
@@ -778,8 +779,12 @@ namespace
             Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X", code,
                 s_direct.triggerIndex, caller);
         if (EndSkippedTimer(script, caller >= 0 ? sub : entry, pos))
+        {
+            if (TimerFollows())
+                s_story->Timer().OnLocalReplayOp(NowMs());
             Log("coop: story: rest of %s T%d: the other PC's run ended the timer before the op (TimeAttackEnd); ended here too", code,
                 s_direct.triggerIndex);
+        }
         WriteAt<int32_t>(t, kThreadPc, pos);
         AdvanceOp(t);
         int32_t next = ReadAt<int32_t>(t, kThreadPc);
@@ -982,6 +987,13 @@ namespace
     CondFn s_origTimerCond;
     uint32_t s_timerSwallowLogMs;
     bool s_timerSwallowed;
+    bool s_timerCondRan; // this frame (reset late)
+    // The host counts the timer itself while its player is in a message (2), the inventory (5) or
+    // the map (11): cRoomPhaseMain, and so cond 18, waits there, but in co-op the world doesn't.
+    constexpr uintptr_t kRoomControl = 0xDCBEB4; // sRoomControl*: +0xCC current phase
+    constexpr size_t kRoomControlPhase = 0xCC;
+    constexpr int kMenuPhases[] = {2, 5, 11};
+    constexpr uintptr_t kMain = 0xE2D904;        // sMain*: +0x38 f32 fps, +0x68 f32 delta (frames)
 
     bool TimerFollows() { return Active() && s_story->Timer().Follows(); }
 
@@ -1023,6 +1035,7 @@ namespace
     uint32_t __cdecl Hook_TimerCond(int room, void* record)
     {
         uint32_t r = s_origTimerCond(room, record);
+        s_timerCondRan = true;
         if ((r & 0xFF) == 0 || !TimerFollows())
             return r;
         if (auto trig = Global<uint8_t>(kTrigger))
@@ -1073,6 +1086,35 @@ namespace
         }
         s_apply.timerOps.clear();
         bool running = ticks >= 0.0f;
+        // The host's player in a menu: the timer goes on (cond 18 didn't run this frame).
+        bool condRan = s_timerCondRan;
+        s_timerCondRan = false;
+        bool menuCounted = false;
+        if (IsHost() && running && !condRan)
+        {
+            auto rc = Global<uint8_t>(kRoomControl);
+            auto main = Global<uint8_t>(kMain);
+            int phase = rc != nullptr ? ReadAt<int32_t>(rc, kRoomControlPhase) : -1;
+            bool menu = false;
+            for (int p : kMenuPhases)
+                menu = menu || phase == p;
+            float fps = main != nullptr ? ReadAt<float>(main, 0x38) : 0.0f;
+            float dt = main != nullptr ? ReadAt<float>(main, 0x68) : 0.0f;
+            if (menu && fps > 1.0f)
+            {
+                float t = story::TimerSync::CountInMenu(ticks, story::kTimerTicksPerSecond / fps * dt);
+                if (t != ticks)
+                {
+                    WriteTimer(t, mode);
+                    ticks = t;
+                    menuCounted = true;
+                }
+            }
+        }
+        static bool s_wasMenuCounted;
+        if (menuCounted && !s_wasMenuCounted)
+            Log("coop: story: timer: this player is in a menu; the timer goes on here (%s)", TimerText(ticks, a));
+        s_wasMenuCounted = menuCounted;
         if (IsHost())
         {
             bool expired = s_timerLog.running && !running && tm.LastSent().ticks >= 0.0f &&
@@ -1192,6 +1234,8 @@ namespace
         // The guest's own TimeAttack / TimeAttackEnd runs here at once and goes to the host, whose
         // timer is the real one. A replay is the host's run: its op already ran there.
         bool timerOp = def.op == story::SplitOp::TimeAttack || def.op == story::SplitOp::TimeAttackEnd;
+        if (timerOp && TimerFollows() && IsReplayThread(t))
+            s_story->Timer().OnLocalReplayOp(nowMs);
         if (timerOp && TimerFollows() && !IsReplayThread(t))
         {
             int32_t n = 0, k = 0;

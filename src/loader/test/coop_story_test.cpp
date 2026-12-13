@@ -1849,6 +1849,49 @@ namespace
             CHECK(sim.g > 0 && std::fabs(sim.g - sim.h) < 10.0f);
         }
         {
+            // A replayed TimeAttack runs on the guest a moment before the host's "started" state
+            // arrives: the older stopped state doesn't stop it in between; the host's then corrects it.
+            TimerSim s;
+            s.latency = 150;
+            s.guest.SetLatencyMs(s.latency);
+            s.Run(500);
+            s.h = 6300.0f; // the host's run
+            s.Run(32);
+            s.g = 6300.0f; // the replay, 32 ms later
+            s.guest.OnLocalReplayOp(s.now);
+            for (int i = 0; i < 30; i++)
+            {
+                s.Frame();
+                CHECK(s.g > 0);
+            }
+            CHECK(s.RunMaxDiff(2000) < 0.25f);
+            // A replayed TimeAttackEnd: stays stopped though running states are still in flight.
+            s.h = -1.0f;
+            s.Run(16);
+            s.g = -1.0f;
+            s.guest.OnLocalReplayOp(s.now);
+            for (int i = 0; i < 30; i++)
+            {
+                s.Frame();
+                CHECK(s.g < 0);
+            }
+            // Without the grace, a host state that says stopped stops a timer the guest's game started.
+            s.g = 500.0f;
+            s.Run(TimerSync::kReplayGraceMs);
+            CHECK(s.g < 0);
+        }
+        {
+            // The host's menu: counted by the glue (CountInMenu), never to 0 there.
+            CHECK(TimerSync::CountInMenu(100.0f, 0.5f) == 99.5f);
+            CHECK(TimerSync::CountInMenu(-1.0f, 0.5f) == -1.0f);
+            CHECK(TimerSync::CountInMenu(0.3f, 0.5f) == TimerSync::kMenuFloorTicks);
+            CHECK(TimerSync::CountInMenu(TimerSync::kMenuFloorTicks, 0.5f) == TimerSync::kMenuFloorTicks);
+            CHECK(TimerSync::CountInMenu(100.0f, 0.0f) == 100.0f);
+            CHECK(TimerSync::CountInMenu(100.0f, -1.0f) == 100.0f);
+            CHECK(TimerSync::CountInMenu(100.0f, std::numeric_limits<float>::quiet_NaN()) == 100.0f);
+            CHECK(TimerSync::CountInMenu(100.0f, std::numeric_limits<float>::infinity()) == 100.0f);
+        }
+        {
             // A guest that connects with its own timer running (the host's is stopped) stops it.
             TimerSim s;
             s.g = 4000.0f;
