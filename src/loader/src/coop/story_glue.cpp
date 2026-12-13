@@ -301,16 +301,90 @@ namespace
     }
 
     // Advances a thread past its current op the way the handlers do (pc += 2 + argument bytes).
+    // The size of the op at `pc` (opcode and arguments), or 0 for an unknown opcode.
+    int32_t OpSize(const uint8_t* script, int32_t pc)
+    {
+        unsigned op = (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1];
+        if (op >= kOpCount)
+            return 0;
+        return reinterpret_cast<ArgSizeFn>(kOpArgSize)(*reinterpret_cast<const char* const*>(kOpTable + op * 12 + 4)) + 2;
+    }
+
     void AdvanceOp(uint8_t* t)
     {
         auto script = ReadAt<const uint8_t*>(t, kThreadScript);
         int32_t pc = ReadAt<int32_t>(t, kThreadPc);
-        unsigned op = (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1];
-        int n = 0;
-        if (op < kOpCount)
-            n = reinterpret_cast<ArgSizeFn>(kOpArgSize)(*reinterpret_cast<const char* const*>(kOpTable + op * 12 + 4));
+        int32_t n = OpSize(script, pc);
         WriteAt<int32_t>(t, kThreadStep, 0);
-        WriteAt<int32_t>(t, kThreadPc, pc + n + 2);
+        WriteAt<int32_t>(t, kThreadPc, pc + (n > 0 ? n : 2));
+    }
+
+    // A thread put at an op inside a subroutine (`gosub L` ... `ret`) has no return address: its
+    // `ret` (0x5768A0) pops below the stack, reads the step field as the pc and runs the script from
+    // its start, into the room's first trigger. tr00 T2 (split 4) plays Demo 19 in L_0168, which
+    // it reaches through `gosub` at 0x109; the guest's tail of it ran tr00 T0 (`GameOver`) after
+    // the door to sh1e (M7). Finds the `gosub` between the trigger's start and `pos` whose target
+    // reaches `pos` without a `ret` or `exit`, and pushes its frame the way the op does (0x576850:
+    // return pc at +0x3C + depth*4, depth +0x54, then +0x58 / +0x74 of the new level cleared).
+    constexpr unsigned kOpExit = 0x05, kOpGosub = 0x0D, kOpRet = 0x0E;
+    constexpr size_t kThreadCallPc = 0x3C, kThreadCallDepth = 0x54, kThreadCallA = 0x58, kThreadCallB = 0x74;
+    constexpr int kMaxCallDepth = 6;
+
+    unsigned OpAt(const uint8_t* script, int32_t pc) { return (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1]; }
+
+    // Whether a linear walk from `from` reaches `pos` without a `ret` or `exit`.
+    bool ReachesWithoutReturn(const uint8_t* script, int32_t from, int32_t pos)
+    {
+        for (int32_t pc = from, n = 0; pc <= pos && n < 4096; n++)
+        {
+            if (pc == pos)
+                return true;
+            unsigned op = OpAt(script, pc);
+            int32_t size = OpSize(script, pc);
+            if (op == kOpRet || op == kOpExit || size <= 0)
+                return false;
+            pc += size;
+        }
+        return false;
+    }
+
+    // Returns the pc of the gosub whose frame was pushed, or -1.
+    int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos)
+    {
+        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        if (script == nullptr || entry < 0 || entry >= pos)
+            return -1;
+        int32_t site = -1, best = -1;
+        for (int32_t pc = entry, n = 0; pc < pos && n < 4096; n++)
+        {
+            int32_t size = OpSize(script, pc);
+            if (size <= 0)
+                return -1; // lost the op boundaries
+            if (OpAt(script, pc) == kOpGosub && size >= 4)
+            {
+                // The target's byte order as the choice code reads a jmp: either one.
+                int32_t be = (static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3];
+                int32_t le = (static_cast<int32_t>(script[pc + 3]) << 8) | script[pc + 2];
+                for (int32_t target : {be, le})
+                {
+                    if (target <= pos && target > best && ReachesWithoutReturn(script, target, pos))
+                    {
+                        best = target;
+                        site = pc;
+                    }
+                }
+            }
+            pc += size;
+        }
+        int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
+        if (site < 0 || depth < 0 || depth >= kMaxCallDepth)
+            return -1;
+        WriteAt<int32_t>(t, kThreadCallPc + depth * 4, site);
+        depth++;
+        WriteAt<int32_t>(t, kThreadCallDepth, depth);
+        WriteAt<int32_t>(t, kThreadCallA + depth * 4, 0);
+        WriteAt<uint16_t>(t, kThreadCallB + depth * 2, 0xFFFF);
+        return site;
     }
 
     // The trigger a script thread runs, if it is one of the 8 trigger threads.
@@ -664,6 +738,10 @@ namespace
         NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
+        int32_t caller = PushCallerFrame(t, ReadAt<int32_t>(t, kThreadPc), pos);
+        if (caller >= 0)
+            Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X", code,
+                s_direct.triggerIndex, caller);
         WriteAt<int32_t>(t, kThreadPc, pos);
         AdvanceOp(t);
         int32_t next = ReadAt<int32_t>(t, kThreadPc);
@@ -962,8 +1040,6 @@ namespace
     const uint8_t* s_choiceWaitThread;
     uint32_t s_choiceWaitSinceMs;
     bool s_choiceWaiting; // for the status line
-
-    unsigned OpAt(const uint8_t* script, int32_t pc) { return (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1]; }
 
     // The message op at the thread's pc is a choice: the next op reads the result (RegRes), directly or
     // through a jmp.

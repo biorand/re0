@@ -1122,6 +1122,24 @@ namespace biorand::coop
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    // Every call of startGameOver (0x5ADCA0) in the game: the player think's deaths (0x4FED6D,
+    // 0x5037F1, 0x503A31, 0x503B98), the script's GameOver op (0x56F264), 0x57FD50, the up-cut
+    // (0x65DD58) and 0x48278E. Logged with the caller, so a game over that nobody expects (M7: the
+    // guest entering sh1e after the train crash) says where it came from.
+    constexpr uintptr_t kStartGameOverSites[] = {0x48278E, 0x4FED6D, 0x5037F1, 0x503A31, 0x503B98, 0x56F264, 0x57FD50, 0x65DD58};
+    void __fastcall Hook_StartGameOver(void* mgr, void* /*edx*/, void* unit, int cause)
+    {
+        auto site = reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5;
+        auto players = Global<uint8_t>(kPlayerManager);
+        const char* who = "another unit";
+        if (players != nullptr && unit == ReadAt<void*>(players, kPlayerControlled))
+            who = "the controlled player";
+        else if (players != nullptr && unit == ReadAt<void*>(players, kPlayerPartner))
+            who = "the partner";
+        Log("coop: game over requested by 0x%08X for %s (cause %d)", static_cast<unsigned>(site), who, cause);
+        reinterpret_cast<StartGameOverFn>(kStartGameOver)(mgr, unit, cause);
+    }
+
     void InstallSyncHooks()
     {
         if (!GetConfig().session)
@@ -1147,6 +1165,10 @@ namespace biorand::coop
         for (auto site : kItemPutSites)
             m += PatchCall(site, kItemPut, reinterpret_cast<void*>(&Hook_ItemPut)) ? 1 : 0;
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
+        int g = 0;
+        for (auto site : kStartGameOverSites)
+            g += PatchCall(site, kStartGameOver, reinterpret_cast<void*>(&Hook_StartGameOver)) ? 1 : 0;
+        Log("coop: game over call sites hooked %d/%zu", g, sizeof(kStartGameOverSites) / sizeof(kStartGameOverSites[0]));
         InstallEnemyHooks();
         InstallStoryHooks();
     }
