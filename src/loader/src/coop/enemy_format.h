@@ -143,6 +143,9 @@ namespace biorand::coop::enemy
     // EnemyState::flags
     inline constexpr uint8_t kEnemyHidden = 0x01;       // hidden (any hide reason)
     inline constexpr uint8_t kEnemyNoCollision = 0x02;  // +0x16EC bit 0 (corpse)
+    // +0x16EC bit 3: no push between it and the characters. A leech-form Marcus has it while it
+    // grabs Rebecca; a puppet without it was pushed 8-13 units out of her every frame (M7/M11, M12).
+    inline constexpr uint8_t kEnemyNoCharaPush = 0x04;
 
     // One enemy as its room owner sees it. Sent ~20 Hz in EnemyRoomBatch (unreliable), and in
     // full in EnemyHandoff / EnemyDied (reliable).

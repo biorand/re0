@@ -114,7 +114,7 @@ void TestFormat()
     b.hitAck = 99;
     EnemyState s = MakeState(42, 17, 0x2A);
     s.id = EnemyNetId::Child(42, 300, 0x45, 3);
-    s.flags = kEnemyHidden | kEnemyNoCollision;
+    s.flags = kEnemyHidden | kEnemyNoCollision | kEnemyNoCharaPush;
     s.routine = 3;
     s.sub = 9;
     s.motion1 = 0x0305;

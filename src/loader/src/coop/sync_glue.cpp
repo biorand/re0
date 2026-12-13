@@ -1118,17 +1118,18 @@ namespace biorand::coop
         return unit;
     }
 
-    bool PatchCall(uintptr_t site, uintptr_t expected, void* hook)
+    // A `call rel32` (0xE8), or with `opcode` 0xE9 a tail `jmp rel32`, to `expected` now goes to `hook`.
+    bool PatchCall(uintptr_t site, uintptr_t expected, void* hook, uint8_t opcode = 0xE8)
     {
         auto p = reinterpret_cast<const uint8_t*>(site);
         int32_t rel;
         std::memcpy(&rel, p + 1, sizeof(rel));
-        if (p[0] != 0xE8 || site + 5 + rel != expected)
+        if (p[0] != opcode || site + 5 + rel != expected)
         {
             Log("coop: unexpected code at 0x%08X; not patched", static_cast<unsigned>(site));
             return false;
         }
-        uint8_t code[5] = {0xE8};
+        uint8_t code[5] = {opcode};
         int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hook) - (site + 5));
         std::memcpy(code + 1, &newRel, sizeof(newRel));
         return WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
@@ -1353,6 +1354,7 @@ namespace biorand::coop
     // state 6) at every boot of a guest PC without data0.bin (M11 review). The guest answers No for the
     // player: the "No" path of 0x16 (0x5EC388: the title menu's 0x881860(0x0B, 0) on +0x360, state 6),
     // with no message and no write. (Not reached in game here: both instances share one data0.bin.)
+    // The site is the title switch's tail jump (`pop esi; jmp 0x5EAB80`).
     constexpr uintptr_t kTitleCreatePrompt = 0x5EAB80, kTitleCreatePromptSite = 0x5EBBE9;
     constexpr uintptr_t kTitleMenuSet = 0x881860; // __thiscall(menu, 0x0B, 0), ret 8
     constexpr size_t kTitleState = 0x27C, kTitleMenu = 0x360;
@@ -1377,7 +1379,7 @@ namespace biorand::coop
         n += PatchCall(kSaveOpCreateSite, kSaveOpCreate, reinterpret_cast<void*>(&Hook_SaveOpCreate)) ? 1 : 0;
         n += PatchCall(kSaveOp2Site, kSaveOp2, reinterpret_cast<void*>(&Hook_SaveOp2)) ? 1 : 0;
         n += PatchCall(kSaveOpSaveSite, kSaveOpSave, reinterpret_cast<void*>(&Hook_SaveOpSave)) ? 1 : 0;
-        int screens = PatchCall(kTitleCreatePromptSite, kTitleCreatePrompt, reinterpret_cast<void*>(&Hook_TitleCreatePrompt)) ? 1 : 0;
+        int screens = PatchCall(kTitleCreatePromptSite, kTitleCreatePrompt, reinterpret_cast<void*>(&Hook_TitleCreatePrompt), 0xE9) ? 1 : 0;
         {
             auto slot = reinterpret_cast<uintptr_t*>(kSaveScreenUpdateSlot);
             void* hook = reinterpret_cast<void*>(&Hook_SaveScreen);

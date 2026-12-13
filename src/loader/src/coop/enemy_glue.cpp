@@ -54,6 +54,7 @@ namespace
     constexpr size_t kUnitSpeed = 0x1004;
     constexpr size_t kUnitLife = 0x1030;
     constexpr size_t kUnitCollision = 0x16EC;        // bit 0x1: not solid
+    constexpr uint32_t kCollisionNoPush = 0x8;       // +0x16EC bit 3: no push with the characters (Marcus's grab)
     constexpr size_t kEnemyRoutine = 0x67A4, kEnemySub = 0x67A8, kEnemyStep = 0x67AC, kEnemyArg = 0x67B0;
     constexpr size_t kEnemyPose = 0x67C8;
     constexpr size_t kEnemyVelocity = 0x6810;        // float[4]
@@ -380,7 +381,8 @@ namespace
         s = EnemyState{};
         s.id = id;
         s.type = static_cast<uint8_t>(type);
-        s.flags = (ReadAt<uint32_t>(unit, kUnitCollision) & 1) ? 0x2 : 0;
+        uint32_t collision = ReadAt<uint32_t>(unit, kUnitCollision);
+        s.flags = static_cast<uint8_t>(((collision & 1) ? enemy::kEnemyNoCollision : 0) | ((collision & kCollisionNoPush) ? enemy::kEnemyNoCharaPush : 0));
         uint32_t routine = ReadAt<uint32_t>(unit, kEnemyRoutine);
         s.routine = static_cast<uint8_t>(routine > 4 ? 4 : routine);
         s.sub = static_cast<uint8_t>(ReadAt<uint32_t>(unit, kEnemySub));
@@ -468,11 +470,19 @@ namespace
         WriteAt<uint32_t>(unit, kUnitMeshBits + 4, s.meshBits[1]);
         WriteAt<uint32_t>(unit, kEnemyRoutine, s.routine);
         WriteAt<uint32_t>(unit, kEnemySub, s.sub);
-        bool notSolid = (ReadAt<uint32_t>(unit, kUnitCollision) & 1) != 0;
-        if ((s.flags & 0x2) && !notSolid)
+        uint32_t collision = ReadAt<uint32_t>(unit, kUnitCollision);
+        bool notSolid = (collision & 1) != 0;
+        if ((s.flags & enemy::kEnemyNoCollision) && !notSolid)
             reinterpret_cast<BitsFn>(kSetSolidOff)(unit, 1);
-        else if (!(s.flags & 0x2) && notSolid)
+        else if (!(s.flags & enemy::kEnemyNoCollision) && notSolid)
             reinterpret_cast<BitsFn>(kSetSolidOn)(unit, 1); // the owner's unit got back up
+        // The owner's no-push bit (Marcus's grab): without it the puppet was pushed out of the
+        // grabbed character after every write (M12: 8-13 units, the "~8 units off" of M7/M11).
+        bool noPush = (collision & kCollisionNoPush) != 0;
+        if ((s.flags & enemy::kEnemyNoCharaPush) && !noPush)
+            reinterpret_cast<BitsFn>(kSetSolidOff)(unit, kCollisionNoPush);
+        else if (!(s.flags & enemy::kEnemyNoCharaPush) && noPush)
+            reinterpret_cast<BitsFn>(kSetSolidOn)(unit, kCollisionNoPush);
         float zero[4] = {};
         std::memcpy(unit + kEnemyVelocity, zero, sizeof(zero));
         if (takeover)
@@ -1120,7 +1130,8 @@ namespace
     }
 
     // M12 measurement: where a leech-form Marcus is when its next routine runs, against where the
-    // owner's state put it (puppet) or what was sent (owner). Logged every 2 s while in the room.
+    // owner's state put it (puppet) or what it was (owner). Logged every 5 s while in the room; it
+    // showed the puppet pushed 8-13 units after each write until kEnemyNoCharaPush.
     struct MarcusDiag
     {
         const uint8_t* unit = nullptr;
@@ -1147,7 +1158,7 @@ namespace
             if (drift > d.maxDrift)
                 d.maxDrift = drift;
         }
-        if (now - d.lastLogMs < 2000)
+        if (now - d.lastLogMs < 5000)
             return;
         d.lastLogMs = now;
         auto p0 = ReadAt<const uint8_t*>(unit, kMarcusPiece0);
