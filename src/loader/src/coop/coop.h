@@ -5,6 +5,7 @@
 #include "config.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace biorand::coop
@@ -12,9 +13,10 @@ namespace biorand::coop
     // Multi-instance support (instance.cpp): installed from DllMain when co-op is on.
     void InstallInstanceHooks(HMODULE exe);
 
-    // Reads <game>\biorand-coop.ini (config.cpp), from DllMain when the file exists. Enabled() is
-    // true from then on.
-    void LoadConfig(const wchar_t* iniPath);
+    // Reads <game>\biorand-coop.ini (config.cpp; iniPath null when there is none) and then the
+    // command line's co-op switches (CoopArgsToIni: --host / --join / --name, which win), from
+    // DllMain when either is there. Enabled() is true from then on.
+    void LoadConfig(const wchar_t* iniPath, const std::string& commandLineIni = {}, const std::vector<std::string>& commandLineWarnings = {});
     bool Enabled();
     // The settings read by LoadConfig (defaults before it ran).
     const CoopConfig& GetConfig();

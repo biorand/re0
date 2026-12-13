@@ -62,10 +62,20 @@ namespace biorand::coop
         return s_config;
     }
 
-    void LoadConfig(const wchar_t* iniPath)
+    void LoadConfig(const wchar_t* iniPath, const std::string& commandLineIni, const std::vector<std::string>& commandLineWarnings)
     {
         std::vector<std::string> warnings;
-        s_config = ParseCoopIni(ReadTextFile(iniPath), &warnings);
+        for (const auto& w : commandLineWarnings)
+            Log("coop: command line: %s", w.c_str());
+        if (!commandLineIni.empty())
+        {
+            std::string shown = commandLineIni;
+            for (auto& c : shown)
+                if (c == '\n')
+                    c = ' ';
+            Log("coop: command line:%s(after biorand-coop.ini%s)", shown.c_str(), iniPath != nullptr ? "" : ", which isn't there");
+        }
+        s_config = ParseCoopIni((iniPath != nullptr ? ReadTextFile(iniPath) : std::string()) + commandLineIni, &warnings);
         s_loaded = true;
         for (const auto& w : warnings)
             Log("coop: biorand-coop.ini: %s", w.c_str());
@@ -124,7 +134,7 @@ namespace biorand::coop
         // needs an explicit role.
         if (!s_config.session)
         {
-            Log("coop: no role= in biorand-coop.ini; the network is off");
+            Log("coop: no role= in biorand-coop.ini (or --host / --join); the network is off");
             return;
         }
 

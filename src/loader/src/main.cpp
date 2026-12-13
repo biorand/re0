@@ -230,15 +230,39 @@ static void Init(HMODULE self)
     if (s_enabled)
         biorand::InstallFileHooks(s_exe);
 
-    // Co-op (biorand-coop.ini): allow several game processes on one PC; the network starts in the
-    // deferred init.
+    // Co-op (biorand-coop.ini, or --host / --join on the command line): allow several game processes
+    // on one PC; the network starts in the deferred init.
     wchar_t coopIni[MAX_PATH * 2];
-    if (s_enabled && biorand::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
-        GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES)
+    bool haveIni = s_enabled && biorand::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
+                   GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES;
+    std::string coopArgs;
+    std::vector<std::string> coopArgWarnings;
+    if (s_enabled)
     {
-        wcscpy_s(s_coopIni, coopIni);
-        biorand::coop::InstallInstanceHooks(s_exe);
-        biorand::coop::LoadConfig(coopIni);
+        const wchar_t* cmd = GetCommandLineW();
+        int n = cmd != nullptr ? WideCharToMultiByte(CP_UTF8, 0, cmd, -1, nullptr, 0, nullptr, nullptr) : 0;
+        if (n > 1)
+        {
+            std::string utf8(static_cast<size_t>(n), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, cmd, -1, utf8.data(), n, nullptr, nullptr);
+            utf8.resize(static_cast<size_t>(n - 1));
+            coopArgs = biorand::coop::CoopArgsToIni(biorand::coop::SplitCommandLine(utf8), &coopArgWarnings);
+        }
+    }
+    if (s_enabled && (haveIni || !coopArgs.empty() || !coopArgWarnings.empty()))
+    {
+        if (haveIni)
+            wcscpy_s(s_coopIni, coopIni);
+        if (haveIni || !coopArgs.empty())
+        {
+            if (!haveIni)
+                wcscpy_s(s_coopIni, L"(command line)");
+            biorand::coop::InstallInstanceHooks(s_exe);
+            biorand::coop::LoadConfig(haveIni ? coopIni : nullptr, coopArgs, coopArgWarnings);
+        }
+        else
+            for (const auto& w : coopArgWarnings)
+                biorand::Log("coop: command line: %s", w.c_str());
     }
 }
 

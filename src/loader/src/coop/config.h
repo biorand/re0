@@ -22,6 +22,10 @@
 //   net_loss=2           steps), net_reorder=1 lets jitter reorder datagrams (default: in order).
 //   net_reorder=0
 //
+// The game's command line can stand in for the file (CoopArgsToIni below; Steam launch options):
+//   re0hd.exe --host 0.0.0.0:27350          re0hd.exe --join 192.168.0.4:27350 [--name Ted]
+// The switches go after the file's keys, so they win; the rest of the file (if any) still applies.
+//
 // With role= set, a co-op session needs nothing else: the host plays Rebecca and the guest Billy,
 // zapping is off, the partner is the other player's network puppet, hits on it are dropped and the
 // game keeps running unfocused. Every one of those can still be overridden with its own key (the
@@ -397,5 +401,134 @@ namespace biorand::coop
                 warn("unknown [debug] key " + key);
         }
         return cfg;
+    }
+
+    // A command line split the way the C runtime does for the common cases: spaces separate, double
+    // quotes group (and are removed). No backslash escapes: nothing here needs them.
+    inline std::vector<std::string> SplitCommandLine(std::string_view s)
+    {
+        std::vector<std::string> args;
+        std::string cur;
+        bool quoted = false, any = false;
+        for (char c : s)
+        {
+            if (c == '"')
+            {
+                quoted = !quoted;
+                any = true;
+            }
+            else if ((c == ' ' || c == '\t') && !quoted)
+            {
+                if (any)
+                    args.push_back(std::move(cur));
+                cur.clear();
+                any = false;
+            }
+            else
+            {
+                cur += c;
+                any = true;
+            }
+        }
+        if (any)
+            args.push_back(std::move(cur));
+        return args;
+    }
+
+    // The co-op switches of the game's command line (e.g. Steam's launch options), turned into
+    // [coop] lines that go after biorand-coop.ini's (the last value of a key wins, so they override
+    // the file). Either switch turns co-op on without the file:
+    //   --host [address][:port]   host: listen on address (default 0.0.0.0) and port (default 27350)
+    //   --join address[:port]     guest: connect to the host there (binds 0.0.0.0)
+    //   --name <name>             the player name the other player sees
+    // A value follows a space or '=' (--join=192.168.0.4:27350). args[0] (the exe) is skipped. Returns
+    // "" when neither --host nor --join is there.
+    inline std::string CoopArgsToIni(const std::vector<std::string>& args, std::vector<std::string>* warnings = nullptr)
+    {
+        auto warn = [&](std::string msg) {
+            if (warnings != nullptr)
+                warnings->push_back(std::move(msg));
+        };
+        // "address:port", ":port", "address" or "[v6]:port" -> address (may be empty), port ("" = default).
+        auto split = [&](const std::string& v, std::string& address, std::string& port) {
+            address = v;
+            port.clear();
+            if (!v.empty() && v.size() <= 5 && v.find_first_not_of("0123456789") == std::string::npos)
+            {
+                address.clear(); // --host 27350: a port alone
+                port = v;
+                if (std::atoi(v.c_str()) < 1 || std::atoi(v.c_str()) > 65535)
+                {
+                    warn("'" + v + "' is not a port; using the default");
+                    port.clear();
+                }
+                return;
+            }
+            size_t colon = v.rfind(':');
+            bool bracketed = !v.empty() && v.front() == '[';
+            if (colon == std::string::npos || (!bracketed && v.find(':') != colon))
+                return; // no port, or a bare IPv6 address
+            address = v.substr(0, colon);
+            port = v.substr(colon + 1);
+            if (bracketed && address.size() >= 2 && address.back() == ']')
+                address = address.substr(1, address.size() - 2);
+            bool digits = !port.empty() && port.size() <= 5;
+            for (char c : port)
+                digits = digits && c >= '0' && c <= '9';
+            if (!digits || std::atoi(port.c_str()) < 1 || std::atoi(port.c_str()) > 65535)
+            {
+                warn("'" + v + "': " + port + " is not a port; using the default");
+                port.clear();
+            }
+        };
+        std::string role, address, port, name;
+        for (size_t i = 1; i < args.size(); i++)
+        {
+            std::string key = args[i], value;
+            bool hasValue = false;
+            if (size_t eq = key.find('='); key.rfind("--", 0) == 0 && eq != std::string::npos)
+            {
+                value = key.substr(eq + 1);
+                key = key.substr(0, eq);
+                hasValue = true;
+            }
+            key = CoopConfig::Lower(key);
+            if (key != "--host" && key != "--join" && key != "--name")
+                continue; // the game's own arguments
+            if (!hasValue && i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0)
+            {
+                value = args[++i];
+                hasValue = true;
+            }
+            if (key == "--name")
+            {
+                if (value.empty())
+                    warn("--name needs a name");
+                else
+                    name = value;
+                continue;
+            }
+            if (!role.empty())
+                warn(key + " after --" + role + ": the last one wins");
+            role = key == "--host" ? "host" : "join";
+            split(value, address, port);
+            if (role == "join" && address.empty())
+            {
+                warn("--join needs the host's address (--join 192.168.0.4:27350); co-op stays off");
+                role.clear();
+            }
+        }
+        if (role.empty())
+            return {};
+        std::string ini = "\n[coop]\n";
+        if (role == "host")
+            ini += "role=host\nbind=" + (address.empty() ? std::string("0.0.0.0") : address) + "\n";
+        else
+            ini += "role=guest\npeer=" + address + "\nbind=0.0.0.0\n";
+        if (!port.empty())
+            ini += "port=" + port + "\n";
+        if (!name.empty())
+            ini += "name=" + name + "\n";
+        return ini;
     }
 }

@@ -905,6 +905,52 @@ void TestMalformed()
     }
 }
 
+void TestCommandLine()
+{
+    auto args = SplitCommandLine("\"C:\\Program Files\\re0\\re0hd.exe\"  --join 192.168.0.4:27350 --name \"Ted J\"");
+    CHECK(args.size() == 5);
+    CHECK(args[0] == "C:\\Program Files\\re0\\re0hd.exe");
+    CHECK(args[4] == "Ted J");
+
+    std::vector<std::string> warnings;
+    auto ini = CoopArgsToIni(args, &warnings);
+    CHECK(warnings.empty());
+    auto guest = ParseCoopIni(ini);
+    CHECK(guest.session && guest.role == Role::Guest);
+    CHECK(guest.peer == "192.168.0.4" && guest.port == 27350 && guest.bindAddress == "0.0.0.0" && guest.name == "Ted J");
+
+    auto host = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 0.0.0.0:27400")));
+    CHECK(host.session && host.role == Role::Host && host.bindAddress == "0.0.0.0" && host.port == 27400);
+    auto bare = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host")));
+    CHECK(bare.session && bare.role == Role::Host && bare.bindAddress == "0.0.0.0" && bare.port == kDefaultPort);
+    auto portOnly = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --HOST=:27401")));
+    CHECK(portOnly.role == Role::Host && portOnly.bindAddress == "0.0.0.0" && portOnly.port == 27401);
+    auto justPort = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 27402")));
+    CHECK(justPort.bindAddress == "0.0.0.0" && justPort.port == 27402);
+    auto named = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join=host.lan")));
+    CHECK(named.role == Role::Guest && named.peer == "host.lan" && named.port == kDefaultPort);
+    auto v6 = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join [fe80::1]:27350")));
+    CHECK(v6.peer == "fe80::1" && v6.port == 27350);
+
+    // No switch: nothing (the game's own arguments are left alone).
+    CHECK(CoopArgsToIni(SplitCommandLine("re0hd.exe -windowed")).empty());
+    CHECK(CoopArgsToIni({}).empty());
+    // --join without an address: off, with a warning.
+    warnings.clear();
+    CHECK(CoopArgsToIni(SplitCommandLine("re0hd.exe --join"), &warnings).empty());
+    CHECK(warnings.size() == 1);
+    // A bad port: the default, with a warning.
+    warnings.clear();
+    auto badPort = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join 10.0.0.2:99999"), &warnings));
+    CHECK(warnings.size() == 1 && badPort.peer == "10.0.0.2" && badPort.port == kDefaultPort);
+
+    // After the file: the switches win, the file's other keys stay.
+    auto merged = ParseCoopIni("[coop]\nrole=host\nbind=127.0.0.1\nname=Rebecca\nleech_sync=0\n[debug]\nnet_delay=10\n" +
+                               CoopArgsToIni(SplitCommandLine("re0hd.exe --join 192.168.0.4")));
+    CHECK(merged.role == Role::Guest && merged.peer == "192.168.0.4" && merged.bindAddress == "0.0.0.0");
+    CHECK(merged.name == "Rebecca" && !merged.game.leechSync && merged.impair.delayMs == 10);
+}
+
 void TestConfig()
 {
     std::vector<std::string> warnings;
@@ -997,6 +1043,7 @@ int main()
     TestGameView();
     TestMalformed();
     TestConfig();
+    TestCommandLine();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
