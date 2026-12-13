@@ -1335,6 +1335,9 @@ namespace
     float s_valveLastFrame = -1.0f;
     int s_valveObserved = -1;
 
+    // A player's motion id without its bank (0x50E0A0: +0x4A4 & 0xFF), as EventProc 24 compares it.
+    uint16_t PlayerMotionId(const uint8_t* unit) { return static_cast<uint16_t>(ReadAt<uint16_t>(unit, kUnitMotion0) & 0xFF); }
+
     uint8_t* RebeccaUnit() { return LocalChar() == story::kRebecca ? LocalUnit() : PartnerUnit(); }
 
     // EventProc 24's partner (the valve turner): Rebecca's unit on this PC during a co-op story.
@@ -1481,7 +1484,7 @@ namespace
         {
             int state = 0, sub = 0;
             ThinkState(local, state, sub);
-            if (state != 0 || sub != 0xE || ReadAt<uint16_t>(local, kUnitMotion0) != kValveMotion)
+            if (state != 0 || sub != 0xE || PlayerMotionId(local) != kValveMotion)
             {
                 Log("coop: story: valve %d: the turn was interrupted (think %d/%d, motion 0x%X); Action at the valve again", s_valve.valve + 1, state, sub,
                     ReadAt<uint16_t>(local, kUnitMotion0));
@@ -1530,7 +1533,7 @@ namespace
             UpdateValveDriver(local, now);
         // The wheel and the sound, for Rebecca's unit on either PC.
         auto rebecca = RebeccaUnit();
-        if (rebecca == nullptr || BaseRoomOfUnit(rebecca) != kRoomPl18 || ReadAt<uint16_t>(rebecca, kUnitMotion0) != kValveMotion)
+        if (rebecca == nullptr || BaseRoomOfUnit(rebecca) != kRoomPl18 || PlayerMotionId(rebecca) != kValveMotion)
         {
             s_valveLastFrame = -1.0f;
             s_valveObserved = -1;
