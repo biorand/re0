@@ -26,7 +26,8 @@ namespace biorand::coop::net
     inline constexpr uint32_t kMagic = 0x4F435242u; // "BRCO" in wire order
     // 2: the header carries the host's connection epoch (0x14); HelloReply assigns it.
     // 3: LeechPieces (0x1CC) for the leech-form Marcus.
-    inline constexpr uint16_t kProtocolVersion = 3;
+    // 4: TimerState (0x209) and TimerOp (0x20A): the host's TimeAttack timer.
+    inline constexpr uint16_t kProtocolVersion = 4;
     inline constexpr uint16_t kDefaultPort = 27350;
 
     // Largest datagram we send. Below the 1280-byte IPv6 minimum MTU less IP/UDP headers, so no

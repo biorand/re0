@@ -1127,6 +1127,7 @@ namespace biorand::coop
     // (0x65DD58) and 0x48278E. Logged with the caller, so a game over that nobody expects (M7: the
     // guest entering sh1e after the train crash) says where it came from.
     constexpr uintptr_t kStartGameOverSites[] = {0x48278E, 0x4FED6D, 0x5037F1, 0x503A31, 0x503B98, 0x56F264, 0x57FD50, 0x65DD58};
+    constexpr uintptr_t kUpCutTimeoutSite = 0x65DD58;
     void __fastcall Hook_StartGameOver(void* mgr, void* /*edx*/, void* unit, int cause)
     {
         auto site = reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5;
@@ -1136,6 +1137,13 @@ namespace biorand::coop
             who = "the controlled player";
         else if (players != nullptr && unit == ReadAt<void*>(players, kPlayerPartner))
             who = "the partner";
+        // The up-cut panel's own timeout (0x65D3E0): on the guest the TimeAttack timer only shows the
+        // host's, whose running out ends the game on both PCs (M8).
+        if (site == kUpCutTimeoutSite && StoryTimerFollows())
+        {
+            Log("coop: game over requested by 0x%08X for %s (cause %d): refused, the host's timer decides", static_cast<unsigned>(site), who, cause);
+            return;
+        }
         Log("coop: game over requested by 0x%08X for %s (cause %d)", static_cast<unsigned>(site), who, cause);
         reinterpret_cast<StartGameOverFn>(kStartGameOver)(mgr, unit, cause);
     }

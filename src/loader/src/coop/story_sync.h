@@ -1226,7 +1226,7 @@ namespace biorand::coop::story
              "Each keeps their own character: the runner (Flag 109 = 0: Rebecca) goes to tr0a, the other waits at the brake"},
             {TrainBrake, O::TraceOff, r::tr00, 3, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to leave behind"},
             {TrainBrake, O::TimeAttack, r::tr00, 3, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
-             "3:30 brake timer: host-owned (TODO)"},
+             "3:30 brake timer: the host's (TimerSync)"},
             {TrainBrake, O::CharChange2, r::tr0a, 4, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
              "Card used (Flag 113): the waiting player is free; tr00 T2 runs on its own PC"},
             {TrainBrake, O::CharChange2, r::tr0a, 5, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
@@ -1268,7 +1268,7 @@ namespace biorand::coop::story
             // #11 pl18 T2 (gated by pl20 T4): TimeAttack 5:00, CharChange2 to Billy. AI Rebecca turns 4 valves.
             {QueenLeech2, O::SubAreaCheck, r::pl20, 4, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Both players to the lift"},
             {QueenLeech2, O::TraceOn, r::pl20, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to call"},
-            {QueenLeech2, O::TimeAttack, r::pl18, 2, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "5:00 timer: host-owned (TODO)"},
+            {QueenLeech2, O::TimeAttack, r::pl18, 2, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "5:00 timer: the host's (TimerSync)"},
             {QueenLeech2, O::CharChange2, r::pl18, 2, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
              "Each keeps their own character: Billy fights, the Rebecca player turns the 4 valves (the AI's job in single-player)"},
             // Section 4: puzzle TraceOffs. Two players walk where they like: no AI partner to leave.
@@ -1305,8 +1305,8 @@ namespace biorand::coop::story
              "Partner here = the other player is in this room"},
             {None, O::TraceCheck, kNoRoom, kNoTrigger, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
              "Partner following = the other player is in this room"},
-            {None, O::TimeAttack, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Host-owned timer (TODO)"},
-            {None, O::TimeAttackEnd, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Host-owned timer (TODO)"},
+            {None, O::TimeAttack, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "The host's timer (TimerSync)"},
+            {None, O::TimeAttackEnd, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "The host's timer (TimerSync)"},
             {None, O::GameOver, kNoRoom, kNoTrigger, A::EndBoth, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Game over for both"},
         };
         return table;
@@ -1408,7 +1408,7 @@ namespace biorand::coop::story
             switch (r.action)
             {
             case CoopAction::RunAsIs:
-            case CoopAction::HostTimer: // TODO: host-owned TimeAttack; for now each PC runs its own
+            case CoopAction::HostTimer: // the op runs here at once; TimerSync makes the host's timer the real one
             case CoopAction::EndBoth:   // and the glue calls GameOverPolicy::OnLocalGameOverOp
                 o.runOriginal = true;
                 break;
@@ -1573,8 +1573,8 @@ namespace biorand::coop::story
 
     // Either player dying ends the game for both. Uses combat_format.h's PlayerDied / GameOver
     // (ids 0x1D4 / 0x1D5, parsed by EnemySync into EnemyApply::playerDied / gameOver).
-    // TODO: TimeAttack timers (brake 3:30, basement 5:00, pl18 5:00) are to be host-owned: the host's
-    // timer runs, the guest's is display-only, and the host's timer reaching 0 is a game over here.
+    // TimeAttack timers (brake 3:30, basement 5:00, pl18 5:00) are the host's (TimerSync): only the
+    // host's can run out, and its T0 GameOver reaches the guest here like a death.
     enum class GameOverAction : uint8_t
     {
         None,
@@ -1677,6 +1677,234 @@ namespace biorand::coop::story
         uint8_t m_who = 0;
     };
 
+    // ---- TimeAttack timer (M8) -------------------------------------------------------------------
+    //
+    // The countdown of TimeAttack (the brake's 3:30, the basement's and pl18's 5:00) is one f32 in
+    // the script manager (*0xDCBEBC +0x2C, 30 ticks a second, -1.0 stopped; +0x64 mode). The game
+    // counts it down in the condition of the rooms' cond-18 trigger (0x5653C0, T0 of every tr / sh /
+    // dm / pl room) and in the up-cut panel (0x65D3E0); running out starts that T0 (GameOver) or,
+    // in the panel, startGameOver (0x65DD58). Each PC would run its own: a menu or a room load pauses
+    // only that PC's, so the two drift, and each can end the game.
+    //
+    // The host's timer is the real one. The host sends its state when it starts, stops or jumps, and
+    // every kStateIntervalMs while it runs. The guest's timer only shows the host's: it is put on the
+    // host's value (moved on by the time since that state, while the host's counts down) whenever it
+    // is more than kSnapTicks off, and it never runs out (kept at kFloorTicks; the glue swallows its
+    // cond 18 and the panel's game over). So only the host's timeout ends the game, and the death
+    // reaches the guest through GameOverPolicy. The guest's own script still runs TimeAttack and
+    // TimeAttackEnd here at once (a replay of the host's run doesn't count) and sends them as a
+    // TimerOp; the host applies it as the op would and acks it in its next state. The guest doesn't
+    // follow a state older than its last op (ackOp), so a stop isn't undone by a state in flight.
+    struct TimerWrite
+    {
+        bool write = false;
+        float ticks = -1.0f;
+        uint8_t mode = 0;
+    };
+
+    class TimerSync
+    {
+    public:
+        static constexpr uint32_t kStateIntervalMs = 200;
+        static constexpr float kSnapTicks = 4.5f;    // 0.15 s
+        static constexpr float kFloorTicks = 3.0f;   // the guest's lowest value (0.1 s): it never runs out
+        static constexpr uint32_t kMaxExtrapolateMs = 1000;
+        static constexpr uint32_t kAckWaitMs = 2000; // then the guest follows the host again without the ack
+        static constexpr float kExpiryTicks = 30.0f; // a stop from at most 1 s left counts as running out
+
+        explicit TimerSync(Player self = Player::Host) : m_self(self) {}
+
+        void SetConnected(bool c)
+        {
+            if (c == m_connected)
+                return;
+            m_connected = c;
+            m_haveSent = false;
+            m_haveState = false;
+            m_stateSeq = 0;
+            m_sendSeq = 0;
+            m_ackOp = 0;
+            m_opSeq = 0;
+            m_opAcked = true;
+        }
+        bool Connected() const { return m_connected; }
+        // The guest's timer shows the host's and must not run out by itself.
+        bool Follows() const { return m_connected && m_self == Player::Guest; }
+        // One-way delay to the other PC (half the round trip): the guest moves the host's value on by it.
+        void SetLatencyMs(uint32_t ms) { m_latencyMs = ms < 2000 ? ms : 2000; }
+
+        // Host, every frame: the game's timer. Sends a TimerState when needed.
+        void HostStep(uint32_t nowMs, float ticks, uint8_t mode, Outbox& out)
+        {
+            if (!m_connected || m_self != Player::Host)
+                return;
+            bool running = ticks >= 0.0f;
+            bool wasRunning = m_haveLast && m_lastTicks >= 0.0f;
+            bool expired = wasRunning && !running && m_lastTicks <= kExpiryTicks;
+            bool jumped = running && wasRunning && ticks > m_lastTicks + 1.0f; // restarted or set higher
+            bool changed = !m_haveSent || m_force || running != m_sentRunning || mode != m_sentMode || jumped;
+            if (changed || (running && nowMs - m_lastSendMs >= kStateIntervalMs))
+            {
+                TimerState s;
+                s.seq = ++m_sendSeq;
+                s.ackOp = m_ackOp;
+                s.ticks = running ? ticks : -1.0f;
+                s.mode = mode;
+                s.flags = static_cast<uint8_t>((running ? kTimerRunning : 0) |
+                                               (running && m_haveSent && m_sentRunning && ticks < m_sentTicks ? kTimerTicking : 0) |
+                                               (expired ? kTimerExpired : 0));
+                Post(out, StoryMessage::TimerState, s);
+                m_haveSent = true;
+                m_force = false;
+                m_sentRunning = running;
+                m_sentTicks = s.ticks;
+                m_sentMode = mode;
+                m_lastSendMs = nowMs;
+                m_sent = s;
+                m_stats.sent++;
+            }
+            m_lastTicks = ticks;
+            m_haveLast = true;
+        }
+
+        // Host: the guest's script ran TimeAttack / TimeAttackEnd. Returns what to write into the
+        // game's timer (as the op would); the next HostStep sends the state with the ack.
+        TimerWrite OnOp(const TimerOp& op, float ticks, uint8_t mode)
+        {
+            TimerWrite w;
+            if (!m_connected || m_self != Player::Host || op.seq <= m_ackOp)
+                return w;
+            m_ackOp = op.seq;
+            m_force = true;
+            bool running = ticks >= 0.0f;
+            if (op.kind == TimerOpKind::Start && !running)
+                w = {true, static_cast<float>(op.ticks), op.mode};
+            else if (op.kind == TimerOpKind::End && running)
+                w = {true, -1.0f, mode};
+            return w;
+        }
+
+        // Guest: its own script ran TimeAttack (start) or TimeAttackEnd; the op ran here too.
+        void OnLocalOp(TimerOpKind kind, int32_t ticks, uint8_t mode, uint32_t nowMs, Outbox& out)
+        {
+            if (!Follows())
+                return;
+            TimerOp op;
+            op.seq = ++m_opSeq;
+            op.kind = kind;
+            op.mode = kind == TimerOpKind::Start ? mode : 0;
+            op.ticks = kind == TimerOpKind::Start ? ticks : 0;
+            Post(out, StoryMessage::TimerOp, op);
+            m_opAcked = false;
+            m_opMs = nowMs;
+        }
+
+        // Guest: the host's state.
+        void OnState(const TimerState& s, uint32_t nowMs)
+        {
+            if (!Follows() || (m_haveState && s.seq <= m_stateSeq))
+                return;
+            m_stateSeq = s.seq;
+            m_state = s;
+            m_stateMs = nowMs;
+            m_haveState = true;
+            m_stats.received++;
+            if (s.ackOp >= m_opSeq)
+                m_opAcked = true;
+        }
+
+        // Guest, every frame: what to write so the game's timer shows the host's.
+        TimerWrite GuestStep(uint32_t nowMs, float ticks, uint8_t mode)
+        {
+            TimerWrite w;
+            if (!Follows())
+                return w;
+            bool running = ticks >= 0.0f;
+            bool waitAck = !m_opAcked && nowMs - m_opMs < kAckWaitMs;
+            if (!m_haveState || waitAck)
+            {
+                // Our own op is on its way (or nothing heard yet): leave the game's value, but it
+                // must not run out here.
+                if (running && ticks < kFloorTicks)
+                    w = {true, kFloorTicks, mode};
+                return w;
+            }
+            if (!m_state.Running())
+            {
+                if (running)
+                {
+                    w = {true, -1.0f, mode};
+                    m_stats.snaps++;
+                }
+                return w;
+            }
+            float expect = Expected(nowMs);
+            if (!running || mode != m_state.mode || std::fabs(ticks - expect) > kSnapTicks)
+            {
+                w = {true, expect, m_state.mode};
+                m_stats.snaps++;
+            }
+            else if (ticks < kFloorTicks)
+                w = {true, kFloorTicks, mode};
+            return w;
+        }
+
+        // Guest: the host's timer now, as far as this PC knows (-1 stopped or not heard).
+        float Expected(uint32_t nowMs) const
+        {
+            if (!m_haveState || !m_state.Running())
+                return -1.0f;
+            float v = m_state.ticks;
+            if (m_state.Ticking())
+            {
+                uint32_t since = nowMs - m_stateMs;
+                if (since > kMaxExtrapolateMs)
+                    since = kMaxExtrapolateMs;
+                v -= static_cast<float>(since + m_latencyMs) * kTimerTicksPerSecond / 1000.0f;
+            }
+            return v < kFloorTicks ? kFloorTicks : v;
+        }
+
+        const TimerState& LastState() const { return m_state; }
+        const TimerState& LastSent() const { return m_sent; }
+        bool HaveState() const { return m_haveState; }
+        bool OpPending() const { return !m_opAcked; }
+
+        struct Stats
+        {
+            uint32_t sent = 0;
+            uint32_t received = 0;
+            uint32_t snaps = 0;
+        };
+        const Stats& GetStats() const { return m_stats; }
+
+    private:
+        Player m_self;
+        bool m_connected = false;
+        uint32_t m_latencyMs = 0;
+        // Host
+        bool m_haveSent = false;
+        bool m_force = false;
+        bool m_sentRunning = false;
+        float m_sentTicks = -1.0f;
+        uint8_t m_sentMode = 0;
+        uint32_t m_lastSendMs = 0;
+        bool m_haveLast = false;
+        float m_lastTicks = -1.0f;
+        uint32_t m_sendSeq = 0;
+        uint32_t m_ackOp = 0;
+        TimerState m_sent;
+        // Guest
+        bool m_haveState = false;
+        uint32_t m_stateSeq = 0;
+        uint32_t m_stateMs = 0;
+        TimerState m_state;
+        uint32_t m_opSeq = 0;
+        uint32_t m_opMs = 0;
+        bool m_opAcked = true;
+        Stats m_stats;
+    };
+
     // ---- StorySync: the four together -------------------------------------------------------------
 
     struct StoryConfig
@@ -1699,6 +1927,7 @@ namespace biorand::coop::story
         std::vector<TriggerFired> replays;          // 0x57F800(room, index, type) through the hook,
                                                     // then apply the rest of the received messages next frame
         std::vector<SplitDirective> directives;     // roles changed by the peer
+        std::vector<TimerOp> timerOps;              // host: the guest's TimeAttack / TimeAttackEnd (TimerSync::OnOp)
         uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
 
         void Clear() { *this = StoryApply{}; }
@@ -1806,7 +2035,8 @@ namespace biorand::coop::story
     public:
         explicit StorySync(StoryConfig config)
             : m_cfg(config), m_triggers(MakeTriggerConfig(config)), m_barrier(MakeBarrierConfig(config)),
-              m_splits(config.self, config.localCharacter), m_gameOver(config.self, config.localCharacter), m_choices(config.self)
+              m_splits(config.self, config.localCharacter), m_gameOver(config.self, config.localCharacter), m_choices(config.self),
+              m_timer(config.self)
         {
         }
         StorySync(const StorySync&) = delete;
@@ -1817,6 +2047,7 @@ namespace biorand::coop::story
         SplitPolicy& Splits() { return m_splits; }
         GameOverPolicy& GameOver() { return m_gameOver; }
         ChoiceAuthority& Choices() { return m_choices; }
+        TimerSync& Timer() { return m_timer; }
         Player Self() const { return m_cfg.self; }
 
         // On connect (host: sends the split state) and on disconnect (frees every hold).
@@ -1828,6 +2059,7 @@ namespace biorand::coop::story
             m_splits.SetConnected(connected);
             m_gameOver.SetConnected(connected);
             m_choices.SetConnected(connected);
+            m_timer.SetConnected(connected); // the host's next HostStep sends its timer
             if (!connected && was)
                 m_splits.OnDisconnect();
             if (connected && !was && m_cfg.self == Player::Host)
@@ -1892,6 +2124,29 @@ namespace biorand::coop::story
                 m_choices.OnRemote(m, nowMs);
                 return;
             }
+            case StoryMessage::TimerState:
+            {
+                TimerState m;
+                if (!Decode(data, size, m) || m_cfg.self != Player::Guest)
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                m_timer.OnState(m, nowMs);
+                return;
+            }
+            case StoryMessage::TimerOp:
+            {
+                TimerOp m;
+                if (!Decode(data, size, m) || m_cfg.self != Player::Host)
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                if (m_timer.Connected())
+                    apply.timerOps.push_back(m);
+                return;
+            }
             case StoryMessage::SplitDirective:
             {
                 SplitDirective m;
@@ -1945,6 +2200,7 @@ namespace biorand::coop::story
         SplitPolicy m_splits;
         GameOverPolicy m_gameOver;
         ChoiceAuthority m_choices;
+        TimerSync m_timer;
         StoryStats m_stats;
     };
 }

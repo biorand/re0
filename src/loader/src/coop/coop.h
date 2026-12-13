@@ -93,6 +93,8 @@ namespace biorand::coop
     bool StoryLocalDeath(uint8_t character);
     // A GameOver from the peer: 1 start the game over here, 0 nothing to do, -1 story off.
     int StoryRemoteGameOver(const std::vector<uint8_t>& payload);
+    // The guest's TimeAttack timer only shows the host's (M8): it must not end the game here.
+    bool StoryTimerFollows();
     // Skip vote: the DirectInput keyboard (debugmenu.cpp's GetDeviceState / GetDeviceData hooks)
     // goes through here. During a synced event Esc is this player's skip vote instead of a skip;
     // once the vote passes (both players, or the host's alone after 5 s) Esc is pressed on both PCs.

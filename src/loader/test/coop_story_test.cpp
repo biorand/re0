@@ -1536,6 +1536,351 @@ namespace
         guest.SetRoom(Player::Host, 0);
         CHECK(guest.OnLocalTrigger(154, 7, 4, kSubjectPartner, 8000, out) == TriggerDecision::RunAndBroadcast);
     }
+
+    // ---- TimeAttack timer (M8) ----------------------------------------------------------------------
+
+    void TestTimerFormats()
+    {
+        TimerState s;
+        s.seq = 5;
+        s.ackOp = 2;
+        s.ticks = 6123.5f;
+        s.flags = kTimerRunning | kTimerTicking;
+        s.mode = 1;
+        TimerState sb;
+        CHECK(RoundTrip(s, sb, 16));
+        CHECK(sb.seq == 5 && sb.ackOp == 2 && sb.ticks == 6123.5f && sb.Running() && sb.Ticking() && !sb.Expired() && sb.mode == 1);
+        TimerState stopped;
+        stopped.seq = 1;
+        stopped.flags = kTimerExpired;
+        CHECK(RoundTrip(stopped, sb, 16) && !sb.Running() && sb.Expired() && sb.ticks < 0);
+        TimerState bad = s;
+        bad.seq = 0;
+        CHECK(Rejects(bad));
+        bad = s;
+        bad.flags = 0x08;
+        CHECK(Rejects(bad));
+        bad = s;
+        bad.ticks = std::numeric_limits<float>::quiet_NaN();
+        CHECK(Rejects(bad));
+        bad.ticks = std::numeric_limits<float>::infinity();
+        CHECK(Rejects(bad));
+        bad.ticks = kTimerMaxTicks + 1.0f;
+        CHECK(Rejects(bad));
+        bad.ticks = -1.0f; // running, but stopped ticks
+        CHECK(Rejects(bad));
+        bad = stopped;
+        bad.ticks = 10.0f; // stopped, but ticks left
+        CHECK(Rejects(bad));
+        bad = stopped;
+        bad.flags = kTimerTicking; // a stopped timer doesn't tick
+        CHECK(Rejects(bad));
+
+        TimerOp op;
+        op.seq = 3;
+        op.kind = TimerOpKind::Start;
+        op.ticks = 6300;
+        op.mode = 0;
+        TimerOp ob;
+        CHECK(RoundTrip(op, ob, 12) && ob.seq == 3 && ob.kind == TimerOpKind::Start && ob.ticks == 6300);
+        TimerOp end;
+        end.seq = 4;
+        end.kind = TimerOpKind::End;
+        CHECK(RoundTrip(end, ob, 12) && ob.kind == TimerOpKind::End);
+        TimerOp b = op;
+        b.seq = 0;
+        CHECK(Rejects(b));
+        b = op;
+        b.ticks = 0;
+        CHECK(Rejects(b));
+        b.ticks = -5;
+        CHECK(Rejects(b));
+        b.ticks = static_cast<int32_t>(kTimerMaxTicks) + 1;
+        CHECK(Rejects(b));
+        b = op;
+        b.kind = static_cast<TimerOpKind>(3);
+        CHECK(Rejects(b));
+        b.kind = static_cast<TimerOpKind>(0);
+        CHECK(Rejects(b));
+        b = end;
+        b.ticks = 1;
+        CHECK(Rejects(b));
+        b = end;
+        b.mode = 1;
+        CHECK(Rejects(b));
+    }
+
+    // Two PCs' game timers and TimerSync, frame by frame, over an ordered link with latency. Each
+    // game counts its timer down like 0x5653C0 (30 ticks a second, -1 when it runs out) unless paused
+    // (a menu, a room without a cond-18 trigger); the guest's running out is swallowed like the glue
+    // does (put back to the floor) and counted.
+    struct TimerSim
+    {
+        TimerSync host{Player::Host}, guest{Player::Guest};
+        float h = -1.0f, g = -1.0f;
+        uint8_t hm = 0, gm = 0;
+        bool hostTicks = true, guestTicks = true;
+        uint32_t now = 1000;
+        uint32_t latency = 40;
+        uint32_t guestRanOut = 0, hostRanOut = 0;
+        struct InFlight
+        {
+            uint32_t at;
+            bool toGuest;
+            sync::OutMessage m;
+        };
+        std::deque<InFlight> wire;
+
+        TimerSim()
+        {
+            host.SetConnected(true);
+            guest.SetConnected(true);
+            guest.SetLatencyMs(latency);
+        }
+        static void Count(float& t, bool ticks, uint32_t& ranOut)
+        {
+            if (!ticks || t < 0.0f)
+                return;
+            t -= 30.0f * 0.016f;
+            if (t <= 0.0f)
+            {
+                t = -1.0f;
+                ranOut++;
+            }
+        }
+        void Send(Outbox& out, bool toGuest)
+        {
+            for (auto& m : out)
+                wire.push_back({now + latency, toGuest, m});
+            out.clear();
+        }
+        void Frame()
+        {
+            now += 16;
+            Outbox out;
+            while (!wire.empty() && wire.front().at <= now)
+            {
+                InFlight f = wire.front();
+                wire.pop_front();
+                if (f.toGuest)
+                {
+                    TimerState s;
+                    CHECK(f.m.type == 0x209 && Decode(f.m.payload, s));
+                    guest.OnState(s, now);
+                }
+                else
+                {
+                    TimerOp op;
+                    CHECK(f.m.type == 0x20A && Decode(f.m.payload, op));
+                    TimerWrite w = host.OnOp(op, h, hm);
+                    if (w.write)
+                    {
+                        h = w.ticks;
+                        hm = w.mode;
+                    }
+                }
+            }
+            Count(h, hostTicks, hostRanOut);
+            host.HostStep(now, h, hm, out);
+            Send(out, true);
+            uint32_t before = guestRanOut;
+            Count(g, guestTicks, guestRanOut);
+            if (guestRanOut != before)
+                g = TimerSync::kFloorTicks; // the glue's cond-18 hook: swallowed
+            TimerWrite w = guest.GuestStep(now, g, gm);
+            if (w.write)
+            {
+                g = w.ticks;
+                gm = w.mode;
+            }
+        }
+        void Run(uint32_t ms)
+        {
+            for (uint32_t t = 0; t < ms; t += 16)
+                Frame();
+        }
+        // The worst difference while running for `ms`, in seconds.
+        float RunMaxDiff(uint32_t ms)
+        {
+            float worst = 0;
+            for (uint32_t t = 0; t < ms; t += 16)
+            {
+                Frame();
+                float d = std::fabs(h - g) / kTimerTicksPerSecond;
+                worst = std::max(worst, d);
+            }
+            return worst;
+        }
+    };
+
+    void TestTimerSync()
+    {
+        {
+            // The host's script starts the brake timer (TimeAttack 6300, 0).
+            TimerSim s;
+            s.Run(100);
+            CHECK(s.wire.empty() && s.h < 0 && s.g < 0);
+            CHECK(s.host.GetStats().sent == 1); // the stopped state on connect, once
+            s.h = 6300.0f;
+            s.Run(200);
+            CHECK(s.g > 6000.0f && s.gm == 0);
+            CHECK(s.RunMaxDiff(5000) < 0.25f);
+            // About 5 states a second while it runs.
+            CHECK(s.host.GetStats().sent > 20 && s.host.GetStats().sent < 35);
+            // The guest opens a menu (its timer pauses): it still shows the host's.
+            s.guestTicks = false;
+            CHECK(s.RunMaxDiff(3000) < 0.25f);
+            s.guestTicks = true;
+            // The host's timer pauses (a menu there): the guest's follows within a state.
+            s.hostTicks = false;
+            s.Run(400);
+            CHECK(s.RunMaxDiff(2000) < 0.25f);
+            s.hostTicks = true;
+            CHECK(s.RunMaxDiff(1000) < 0.25f);
+            // The host's TimeAttackEnd: the guest's stops within the latency and a frame.
+            s.h = -1.0f;
+            s.Run(16);
+            CHECK(s.g >= 0);
+            s.Run(s.latency + 32);
+            CHECK(s.g < 0);
+            CHECK(s.guestRanOut == 0 && s.hostRanOut == 0);
+        }
+        {
+            // Running out: only the host's timer does; the guest's stops when the host's state says so.
+            TimerSim s;
+            s.latency = 80;
+            s.guest.SetLatencyMs(s.latency);
+            s.h = 90.0f; // 3 s
+            s.Run(2900);
+            CHECK(s.g >= TimerSync::kFloorTicks && s.hostRanOut == 0);
+            s.Run(1000);
+            CHECK(s.hostRanOut == 1 && s.h < 0);
+            CHECK(s.g < 0 && s.guestRanOut == 0);
+            CHECK(s.guest.LastState().Expired());
+            // The guest whose own timer is ahead (a long room load on the host) never runs out either.
+            TimerSim t;
+            t.h = 60.0f;
+            t.Run(200);
+            t.hostTicks = false;
+            t.Run(5000);
+            CHECK(t.guestRanOut == 0 && t.h > 50.0f && t.g >= t.h - TimerSync::kSnapTicks - 1.0f);
+        }
+        {
+            // The guest's own script ends the timer (the guest solved the panel): stopped here at
+            // once, and a running state already on its way doesn't start it again.
+            TimerSim s;
+            s.h = 6300.0f;
+            s.Run(1000);
+            Outbox out;
+            s.g = -1.0f; // the op ran here
+            s.guest.OnLocalOp(TimerOpKind::End, 0, 0, s.now, out);
+            CHECK(out.size() == 1 && out[0].type == 0x20A);
+            s.Send(out, false);
+            CHECK(s.guest.OpPending());
+            for (int i = 0; i < 10; i++)
+            {
+                s.Frame();
+                CHECK(s.g < 0);
+            }
+            CHECK(s.h < 0 && !s.guest.OpPending());
+            s.Run(500);
+            CHECK(s.g < 0 && s.h < 0);
+            // ... and starts it (TimeAttack 9000, 1): the host starts its own the same way.
+            s.g = 9000.0f;
+            s.gm = 1;
+            s.guest.OnLocalOp(TimerOpKind::Start, 9000, 1, s.now, out);
+            s.Send(out, false);
+            s.Run(300);
+            CHECK(s.h > 8900.0f && s.hm == 1);
+            CHECK(s.RunMaxDiff(2000) < 0.25f && s.gm == 1);
+            // A start while the host's runs changes nothing there (as the op).
+            float before = s.h;
+            s.guest.OnLocalOp(TimerOpKind::Start, 100, 0, s.now, out);
+            s.Send(out, false);
+            s.Run(300);
+            CHECK(s.h < before && s.h > before - 30.0f);
+            CHECK(s.RunMaxDiff(1000) < 0.25f);
+        }
+        {
+            // The host applies each op once (seq), and the guest drops an old or repeated state.
+            TimerSync host(Player::Host), guest(Player::Guest);
+            host.SetConnected(true);
+            guest.SetConnected(true);
+            TimerOp end;
+            end.seq = 1;
+            end.kind = TimerOpKind::End;
+            CHECK(host.OnOp(end, 500.0f, 0).write);
+            CHECK(!host.OnOp(end, 500.0f, 0).write);
+            TimerOp start;
+            start.seq = 2;
+            start.kind = TimerOpKind::Start;
+            start.ticks = 6300;
+            CHECK(!host.OnOp(start, 10.0f, 0).write); // running: as the op, nothing
+            start.seq = 3;
+            TimerWrite w = host.OnOp(start, -1.0f, 0);
+            CHECK(w.write && w.ticks == 6300.0f);
+            TimerState s2;
+            s2.seq = 2;
+            s2.ticks = 100.0f;
+            s2.flags = kTimerRunning;
+            guest.OnState(s2, 0);
+            TimerState s1 = s2;
+            s1.seq = 1;
+            s1.ticks = 5000.0f;
+            guest.OnState(s1, 10);
+            CHECK(guest.LastState().ticks == 100.0f);
+            // Disconnected: nothing is sent or written.
+            guest.SetConnected(false);
+            CHECK(!guest.Follows() && !guest.GuestStep(20, 1.0f, 0).write);
+            host.SetConnected(false);
+            Outbox out;
+            host.HostStep(30, 100.0f, 0, out);
+            CHECK(out.empty());
+            // The ack never comes (the host lost it): the guest follows the host again after kAckWaitMs.
+            TimerSim sim;
+            sim.h = 3000.0f;
+            sim.Run(500);
+            sim.guest.OnLocalOp(TimerOpKind::End, 0, 0, sim.now, out); // never sent
+            out.clear();
+            sim.g = -1.0f;
+            sim.Run(1000);
+            CHECK(sim.g < 0);
+            sim.Run(TimerSync::kAckWaitMs);
+            CHECK(sim.g > 0 && std::fabs(sim.g - sim.h) < 10.0f);
+        }
+        {
+            // A guest that connects with its own timer running (the host's is stopped) stops it.
+            TimerSim s;
+            s.g = 4000.0f;
+            s.Run(200);
+            CHECK(s.g < 0);
+        }
+        {
+            // StorySync: TimerState only on the guest, TimerOp only on the host.
+            Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+            Link link{host, guest};
+            link.Connect();
+            TimerState st;
+            st.seq = 1;
+            st.ticks = 300.0f;
+            st.flags = kTimerRunning;
+            std::vector<uint8_t> b = Encode(st);
+            uint32_t rej = host.story.Stats().rejected;
+            host.story.OnMessage(0x209, b.data(), b.size(), link.now, host.out, host.apply);
+            CHECK(host.story.Stats().rejected == rej + 1);
+            guest.story.OnMessage(0x209, b.data(), b.size(), link.now, guest.out, guest.apply);
+            CHECK(guest.story.Timer().HaveState() && guest.story.Timer().LastState().ticks == 300.0f);
+            TimerOp op;
+            op.seq = 1;
+            op.kind = TimerOpKind::End;
+            b = Encode(op);
+            rej = guest.story.Stats().rejected;
+            guest.story.OnMessage(0x20A, b.data(), b.size(), link.now, guest.out, guest.apply);
+            CHECK(guest.story.Stats().rejected == rej + 1 && guest.apply.timerOps.empty());
+            host.story.OnMessage(0x20A, b.data(), b.size(), link.now, host.out, host.apply);
+            CHECK(host.apply.timerOps.size() == 1 && host.apply.timerOps[0].kind == TimerOpKind::End);
+        }
+    }
 }
 
 int main()
@@ -1562,6 +1907,8 @@ int main()
     TestSplitPolicy();
     TestGameOver();
     TestStorySyncMessages();
+    TestTimerFormats();
+    TestTimerSync();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

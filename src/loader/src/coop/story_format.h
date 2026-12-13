@@ -42,7 +42,9 @@ namespace biorand::coop::story
         EventRelease = 0x206,   // host -> guest: start / end / skip / cancel, applied together
         SplitDirective = 0x207, // host -> guest: a story split's co-op action and the new roles
         ChoiceResult = 0x208,   // host -> guest: the answer to a script choice (mes with a choice)
-        // 0x209..0x23F reserved.
+        TimerState = 0x209,     // host -> guest: the TimeAttack timer (running, remaining time)
+        TimerOp = 0x20A,        // guest -> host: the guest's own script started or ended the timer
+        // 0x20B..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;
@@ -460,7 +462,7 @@ namespace biorand::coop::story
         SpectateEnd = 4,   // the spectator's character is back: its player plays again
         PullOther = 5,   // SubMove: pull the other player to the op's room (PullRequest, reason Split)
         BothPresent = 6, // a gate: true only when both players are in the room (SubAreaCheck)
-        HostTimer = 7,   // TimeAttack / TimeAttackEnd: host-owned (TODO: timer sync)
+        HostTimer = 7,   // TimeAttack / TimeAttackEnd: the op runs; the host's timer is the real one (TimerSync)
         EndBoth = 8,     // GameOver: ends the game on both PCs (GameOverPolicy)
     };
     inline bool ValidAction(uint8_t a) { return a <= 8; }
@@ -575,6 +577,108 @@ namespace biorand::coop::story
         r.U8();
         m.answer = static_cast<int32_t>(r.U32());
         return r.Ok() && ValidRoom(m.room) && m.trigger != kNoTrigger && m.answer >= 0 && m.answer < 16;
+    }
+
+    // ---- TimerState (0x209) / TimerOp (0x20A) ------------------------------------------------------
+
+    // The TimeAttack timer (script manager *0xDCBEBC: +0x2C f32 remaining in 30 Hz ticks, -1.0 =
+    // stopped; +0x64 i32 mode, 1 = not drawn). The host's timer is the real one; the guest's only
+    // shows the host's (TimerSync, story_sync.h).
+    inline constexpr float kTimerTicksPerSecond = 30.0f;
+    inline constexpr float kTimerMaxTicks = 30.0f * 3600.0f; // an hour; the game's longest is 5:00
+
+    enum TimerFlags : uint8_t
+    {
+        kTimerRunning = 0x01, // +0x2C >= 0
+        kTimerTicking = 0x02, // the host's timer counted down since its previous TimerState
+        kTimerExpired = 0x04, // it stopped by running out on the host (its cond-18 trigger fired)
+        kTimerFlagMask = 0x07,
+    };
+
+    // Wire layout (16 bytes):
+    //   0x00 u32  seq          1, 2, ... (a state older than the last one is dropped)
+    //   0x04 u32  ackOp        the last TimerOp seq the host applied (0 = none)
+    //   0x08 f32  ticks        remaining; < 0 when stopped
+    //   0x0C u8   flags        TimerFlags
+    //   0x0D u8   mode         +0x64
+    //   0x0E u16  reserved (0)
+    struct TimerState
+    {
+        uint32_t seq = 0;
+        uint32_t ackOp = 0;
+        float ticks = -1.0f;
+        uint8_t flags = 0;
+        uint8_t mode = 0;
+
+        bool Running() const { return (flags & kTimerRunning) != 0; }
+        bool Ticking() const { return (flags & kTimerTicking) != 0; }
+        bool Expired() const { return (flags & kTimerExpired) != 0; }
+    };
+    inline size_t EncodedSize(const TimerState&) { return 16; }
+    inline void Write(Writer& w, const TimerState& m)
+    {
+        w.U32(m.seq);
+        w.U32(m.ackOp);
+        WriteF32(w, m.ticks);
+        w.U8(m.flags);
+        w.U8(m.mode);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, TimerState& m)
+    {
+        m.seq = r.U32();
+        m.ackOp = r.U32();
+        m.ticks = ReadF32(r);
+        m.flags = r.U8();
+        m.mode = r.U8();
+        r.U16();
+        if (!r.Ok() || m.seq == 0 || (m.flags & ~kTimerFlagMask) != 0 || !std::isfinite(m.ticks) || m.ticks > kTimerMaxTicks)
+            return false;
+        // Running exactly when the ticks say so; a stopped timer doesn't tick.
+        return m.Running() ? m.ticks >= 0.0f : (m.ticks < 0.0f && !m.Ticking());
+    }
+
+    enum class TimerOpKind : uint8_t
+    {
+        Start = 1, // TimeAttack n, k: starts only a stopped timer (0x56AB70)
+        End = 2,   // TimeAttackEnd: stops it (0x56AC60)
+    };
+
+    // Wire layout (12 bytes):
+    //   0x00 u32  seq          1, 2, ...
+    //   0x04 u8   kind         TimerOpKind
+    //   0x05 u8   mode         Start: k (+0x64); End: 0
+    //   0x06 u16  reserved (0)
+    //   0x08 i32  ticks        Start: n (1..kTimerMaxTicks); End: 0
+    struct TimerOp
+    {
+        uint32_t seq = 0;
+        TimerOpKind kind = TimerOpKind::End;
+        uint8_t mode = 0;
+        int32_t ticks = 0;
+    };
+    inline size_t EncodedSize(const TimerOp&) { return 12; }
+    inline void Write(Writer& w, const TimerOp& m)
+    {
+        w.U32(m.seq);
+        w.U8(static_cast<uint8_t>(m.kind));
+        w.U8(m.mode);
+        w.U16(0);
+        w.U32(static_cast<uint32_t>(m.ticks));
+    }
+    inline bool Read(Reader& r, TimerOp& m)
+    {
+        m.seq = r.U32();
+        uint8_t kind = r.U8();
+        m.mode = r.U8();
+        r.U16();
+        m.ticks = static_cast<int32_t>(r.U32());
+        m.kind = static_cast<TimerOpKind>(kind);
+        if (!r.Ok() || m.seq == 0)
+            return false;
+        if (kind == static_cast<uint8_t>(TimerOpKind::Start))
+            return m.ticks > 0 && m.ticks <= static_cast<int32_t>(kTimerMaxTicks);
+        return kind == static_cast<uint8_t>(TimerOpKind::End) && m.ticks == 0 && m.mode == 0;
     }
 
     // ---- Encode / decode --------------------------------------------------------------------------

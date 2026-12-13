@@ -10,7 +10,9 @@
 //   * spectating: while this player's character is out of play (a new game before Billy joins in
 //     tr0f T4), the controlled unit is the other player's character driven from its states
 //     (coop.cpp), this PC fires no triggers of its own, and it follows the other player's room;
-//   * game over: the shared death of sync_glue.cpp goes through GameOverPolicy.
+//   * game over: the shared death of sync_glue.cpp goes through GameOverPolicy;
+//   * the TimeAttack timer (M8): the host's is the real one (TimerSync); the guest's shows it and
+//     can't run out (its cond-18 trigger condition 0x5653C0 is hooked in the condition table).
 // Only with role=, sync and story on (the session default; story=0 turns it off). Log prefix
 // "coop: story".
 //
@@ -966,6 +968,152 @@ namespace
         return r;
     }
 
+    // --- TimeAttack timer (M8) ----------------------------------------------------------------------------
+    // The countdown is the script manager's (*0xDCBEBC) +0x2C (f32, 30 ticks a second, -1.0 stopped)
+    // and +0x64 (mode; 1 = not drawn, 0x5BF070). The cond-18 trigger condition (0x5653C0, table
+    // 0xD97368[18], cdecl(room, record) -> al) counts it down and fires the room's T0 (GameOver) when
+    // it runs out; the up-cut panel (0x65D3E0) counts it down too and calls startGameOver (0x65DD58).
+    constexpr size_t kTimerTicks = 0x2C;
+    constexpr size_t kTimerMode = 0x64;
+    constexpr uintptr_t kCondTable = 0xD97368;
+    constexpr int kCondTimer = 18;
+    constexpr uintptr_t kCondTimerFn = 0x5653C0;
+    using CondFn = uint32_t(__cdecl*)(int room, void* record);
+    CondFn s_origTimerCond;
+    uint32_t s_timerSwallowLogMs;
+    bool s_timerSwallowed;
+
+    bool TimerFollows() { return Active() && s_story->Timer().Follows(); }
+
+    bool ReadTimer(float& ticks, uint8_t& mode)
+    {
+        auto trig = Global<uint8_t>(kTrigger);
+        if (trig == nullptr)
+            return false;
+        ticks = ReadAt<float>(trig, kTimerTicks);
+        mode = static_cast<uint8_t>(ReadAt<int32_t>(trig, kTimerMode));
+        return std::isfinite(ticks);
+    }
+
+    void WriteTimer(float ticks, uint8_t mode)
+    {
+        if (auto trig = Global<uint8_t>(kTrigger))
+        {
+            WriteAt<float>(trig, kTimerTicks, ticks);
+            WriteAt<int32_t>(trig, kTimerMode, mode);
+        }
+    }
+
+    // m:ss.s for the log.
+    const char* TimerText(float ticks, char (&out)[24])
+    {
+        if (ticks < 0.0f)
+            std::snprintf(out, sizeof(out), "stopped");
+        else
+        {
+            float sec = ticks / story::kTimerTicksPerSecond;
+            int m = static_cast<int>(sec / 60.0f);
+            std::snprintf(out, sizeof(out), "%d:%04.1f", m, sec - static_cast<float>(m) * 60.0f);
+        }
+        return out;
+    }
+
+    // The guest's timer never runs out by itself: only the host's ends the game (its T0 GameOver
+    // reaches this PC through GameOverPolicy). Its cond 18 is swallowed and the timer put back.
+    uint32_t __cdecl Hook_TimerCond(int room, void* record)
+    {
+        uint32_t r = s_origTimerCond(room, record);
+        if ((r & 0xFF) == 0 || !TimerFollows())
+            return r;
+        if (auto trig = Global<uint8_t>(kTrigger))
+            WriteAt<float>(trig, kTimerTicks, story::TimerSync::kFloorTicks);
+        s_timerSwallowed = true;
+        uint32_t now = NowMs();
+        if (now - s_timerSwallowLogMs >= 10000)
+        {
+            s_timerSwallowLogMs = now;
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: timer ran out here in %s: not a game over here; the host's timer decides", code);
+        }
+        return r & 0xFFFFFF00u;
+    }
+
+    struct TimerLog
+    {
+        bool running = false;
+        uint32_t lastMs = 0;
+        uint32_t snaps = 0;
+    };
+    TimerLog s_timerLog;
+
+    // Every frame (late, so also during events and the up-cut), after the story messages.
+    void UpdateTimer(uint32_t now)
+    {
+        float ticks;
+        uint8_t mode;
+        if (!ReadTimer(ticks, mode))
+        {
+            s_apply.timerOps.clear();
+            return;
+        }
+        auto& tm = s_story->Timer();
+        char a[24], b[24];
+        for (const auto& op : s_apply.timerOps)
+        {
+            story::TimerWrite w = tm.OnOp(op, ticks, mode);
+            if (w.write)
+            {
+                WriteTimer(w.ticks, w.mode);
+                ticks = w.ticks;
+                mode = w.mode;
+            }
+            Log("coop: story: timer: the other player's script %s it (op %u): %s here", op.kind == story::TimerOpKind::Start ? "started" : "ended",
+                op.seq, w.write ? (w.ticks >= 0.0f ? TimerText(w.ticks, a) : "stopped") : "no change (as the op)");
+        }
+        s_apply.timerOps.clear();
+        bool running = ticks >= 0.0f;
+        if (IsHost())
+        {
+            bool expired = s_timerLog.running && !running && tm.LastSent().ticks >= 0.0f &&
+                           tm.LastSent().ticks <= story::TimerSync::kExpiryTicks + 10.0f;
+            tm.HostStep(now, ticks, mode, s_out);
+            if (running != s_timerLog.running)
+                Log("coop: story: timer %s here (%s, mode %u); the other PC shows this one", running ? "started" : expired ? "ran out" : "stopped",
+                    TimerText(ticks, a), mode);
+            else if (running && now - s_timerLog.lastMs >= 5000)
+            {
+                s_timerLog.lastMs = now;
+                Log("coop: story: timer %s here, %u states sent", TimerText(ticks, a), tm.GetStats().sent);
+            }
+        }
+        else
+        {
+            tm.SetLatencyMs(static_cast<uint32_t>(net::RttMs() / 2.0f));
+            story::TimerWrite w = tm.GuestStep(now, ticks, mode);
+            if (w.write)
+            {
+                WriteTimer(w.ticks, w.mode);
+                running = w.ticks >= 0.0f;
+                if ((w.ticks < 0.0f) != (ticks < 0.0f))
+                    Log("coop: story: timer %s here from the host's (%s)", running ? "started" : "stopped",
+                        running ? TimerText(w.ticks, a) : (tm.LastState().Expired() ? "it ran out there" : "ended there"));
+                ticks = w.ticks;
+            }
+            if (running && now - s_timerLog.lastMs >= 5000)
+            {
+                s_timerLog.lastMs = now;
+                Log("coop: story: timer %s here, the host's %s (%u states, %u corrections, latency %.0f ms)%s", TimerText(ticks, a),
+                    TimerText(tm.Expected(now), b), tm.GetStats().received, tm.GetStats().snaps, net::RttMs() / 2.0f,
+                    s_timerSwallowed ? "; ran out here, swallowed" : "");
+                s_timerSwallowed = false;
+            }
+        }
+        if (running && !s_timerLog.running)
+            s_timerLog.lastMs = now;
+        s_timerLog.running = running;
+    }
+
     // --- Split ops ---------------------------------------------------------------------------------------
 
     void OnRolesChanged(const char* why);
@@ -1040,6 +1188,25 @@ namespace
                 ToggleSwapped(t);
             AdvanceOp(t);
             return 1;
+        }
+        // The guest's own TimeAttack / TimeAttackEnd runs here at once and goes to the host, whose
+        // timer is the real one. A replay is the host's run: its op already ran there.
+        bool timerOp = def.op == story::SplitOp::TimeAttack || def.op == story::SplitOp::TimeAttackEnd;
+        if (timerOp && TimerFollows() && !IsReplayThread(t))
+        {
+            int32_t n = 0, k = 0;
+            if (def.op == story::SplitOp::TimeAttack)
+                reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &n, &k);
+            int r = orig(t);
+            if (def.op == story::SplitOp::TimeAttack && (n <= 0 || n > static_cast<int32_t>(story::kTimerMaxTicks)))
+                return r;
+            s_story->Timer().OnLocalOp(def.op == story::SplitOp::TimeAttack ? story::TimerOpKind::Start : story::TimerOpKind::End, n,
+                                       static_cast<uint8_t>(k), nowMs, s_out);
+            Flush();
+            char tt[24];
+            Log("coop: story: timer: %s in %s T%d ran here (%s); sent to the host", def.name, code, trig == story::kNoTrigger ? -1 : trig,
+                def.op == story::SplitOp::TimeAttack ? TimerText(static_cast<float>(n), tt) : "stop");
+            return r;
         }
         return orig(t);
     }
@@ -1490,8 +1657,22 @@ namespace biorand::coop
             void* hook = reinterpret_cast<void*>(MakeChoiceHook(i, std::make_index_sequence<kChoiceOpCount>{}));
             ch += hookOp(kChoiceOps[i].opcode, kChoiceOps[i].handler, hook, s_origChoice[i]);
         }
-        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck %d, choice ops %d/%zu", n, e, s,
-            kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount);
+        int tc = 0;
+        {
+            auto entry = reinterpret_cast<void**>(kCondTable + kCondTimer * 4);
+            if (reinterpret_cast<uintptr_t>(*entry) == kCondTimerFn)
+            {
+                s_origTimerCond = reinterpret_cast<CondFn>(*entry);
+                void* hook = reinterpret_cast<void*>(&Hook_TimerCond);
+                tc = WriteMemory(entry, &hook, sizeof(hook)) ? 1 : 0;
+            }
+            else
+                Log("coop: story: condition 18 is 0x%08X, not 0x%08X; not hooked", static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
+                    static_cast<unsigned>(kCondTimerFn));
+        }
+        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck %d, choice ops %d/%zu, "
+            "timer condition %d",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, tc);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -1562,6 +1743,7 @@ namespace biorand::coop
                     s_story->OnMessage(m.type, m.payload.data(), m.payload.size(), now, s_out, s_apply);
                 }
                 s_story->Update(now, s_out, s_apply);
+                UpdateTimer(now);
                 ApplyStory(now);
                 UpdateSkipVote(now);
                 Flush();
@@ -1693,6 +1875,8 @@ namespace biorand::coop
             return false;
         return s_story->Splits().LocalDeletedBySplit();
     }
+
+    bool StoryTimerFollows() { return Opt().story && Opt().sync && TimerFollows(); }
 
     bool StoryDeferSyncInbox()
     {
