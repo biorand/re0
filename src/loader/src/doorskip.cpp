@@ -1,11 +1,11 @@
 // Door skip (biorand/re0#138): cuts the door animation played between rooms.
 //
-// mod.ini door_skip= (biorand-debug.ini door_skip= overrides it, for tests):
-//   off      the vanilla door (default)
-//   always   every door is the plain fade the game uses for vents (door model 0): fade out, the next room
-//            loads, fade in. No door model, no door sound.
-//   press    the door plays as usual, and pressing Action (after it was seen up once since the door started)
-//            cuts it short: the screen fades out as soon as the next room is loaded.
+//   press    always on: the door plays as usual, and pressing Action (after it was seen up once since the
+//            door started) cuts it short: the screen fades out as soon as the next room is loaded.
+//   always   Options > BioRand > Door skip: On (optionsmenu.cpp, biorand-settings.ini): every door is the plain
+//            fade the game uses for vents (door model 0): fade out, the next room loads, fade in. No door
+//            model, no door sound.
+// For tests, biorand-debug.ini door_skip=off|press|always overrides both.
 //
 // Every door is also logged with its timings, whatever the setting:
 //   door: tr02 -> tr04:0, model 3 dir 0
@@ -86,7 +86,10 @@ namespace
     using BoolFn = bool(__thiscall*)(void* self);
     using VoidFn = void(__thiscall*)(void* self);
 
-    Mode s_mode = Mode::Off;
+    // biorand-debug.ini door_skip=, for tests; otherwise press, or always with the setting on.
+    bool s_override;
+    Mode s_overrideMode = Mode::Press;
+    Mode s_mode = Mode::Press; // of the door in progress
     UpdateFn s_realUpdate;
 
     // The door in progress (game thread only).
@@ -155,8 +158,16 @@ namespace
         });
     }
 
+    Mode CurrentMode()
+    {
+        if (s_override)
+            return s_overrideMode;
+        return biorand::DoorSkipSetting() ? Mode::Always : Mode::Press;
+    }
+
     void BeginDoor(void* self)
     {
+        s_mode = CurrentMode();
         s_door = Door{};
         s_door.active = true;
         s_door.start = GetTickCount64();
@@ -276,20 +287,15 @@ namespace biorand
     void InstallDoorSkip()
     {
         std::string value;
-        const wchar_t* modName = nullptr;
         if (DebugDoorSkip(value))
         {
-            if (!ParseMode(value, s_mode))
+            if (!ParseMode(value, s_overrideMode))
                 Log("door: bad door_skip '%s' in biorand-debug.ini (off, always or press)", value.c_str());
             else
-                Log("door: door_skip=%s from biorand-debug.ini", ModeName(s_mode));
-        }
-        else if (FindModSetting("door_skip", value, &modName))
-        {
-            if (!ParseMode(value, s_mode))
-                LogW(L"door: bad door_skip in the mod.ini of %s (off, always or press)", modName);
-            else
-                LogW(L"door: door_skip=%hs from the mod.ini of %s", ModeName(s_mode), modName);
+            {
+                s_override = true;
+                Log("door: door_skip=%s from biorand-debug.ini", ModeName(s_overrideMode));
+            }
         }
 
         // The hooks are installed whatever the mode, for the timing log.
@@ -306,6 +312,6 @@ namespace biorand
         s_realUpdate = reinterpret_cast<UpdateFn>(*slot);
         void* hook = reinterpret_cast<void*>(&Hook_DoorLoadUpdate);
         bool ok = WriteMemory(slot, &hook, sizeof(hook));
-        Log("door: hook sDoorLoad::update: %s (door_skip=%s)", ok ? "ok" : "failed", ModeName(s_mode));
+        Log("door: hook sDoorLoad::update: %s (door_skip=%s)", ok ? "ok" : "failed", ModeName(CurrentMode()));
     }
 }

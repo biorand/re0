@@ -191,6 +191,7 @@ namespace biorand
         }
         ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
+        InstallOptionsMenu();
         InstallDoorSkip();
         LoadAsiFiles();
         InstallItemBox();
