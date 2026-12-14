@@ -927,6 +927,12 @@ void TestCommandLine()
     CHECK(portOnly.role == Role::Host && portOnly.bindAddress == "0.0.0.0" && portOnly.port == 27401);
     auto justPort = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 27402")));
     CHECK(justPort.bindAddress == "0.0.0.0" && justPort.port == 27402);
+    // Review S12: a leading zero is still decimal (was octal: 01234 bound to 668).
+    auto zero = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 01234")));
+    CHECK(zero.port == 1234);
+    auto zeroJoin = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join 127.0.0.1:01234")));
+    CHECK(zeroJoin.port == 1234);
+    CHECK(ParseCoopIni("[coop]\nport=027350\nlocal_port=0100\n").port == 27350 && ParseCoopIni("[coop]\nlocal_port=0100\n").localPort == 100);
     auto named = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join=host.lan")));
     CHECK(named.role == Role::Guest && named.peer == "host.lan" && named.port == kDefaultPort);
     auto v6 = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join [fe80::1]:27350")));
