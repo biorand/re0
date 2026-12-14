@@ -177,8 +177,9 @@ namespace enhanced
     // have is replaced with entry 0. All are logged. Game thread only.
     bool RequestRoomWarp(int room, int entry);
 
-    // Debug menu (debugmenu.cpp), always installed (F5).
-    void InstallDebugMenu(int menuKey);
+    // Debug menu (debugmenu.cpp), installed unless menu=0 (F5). menu=false hooks only the late frame
+    // (sGameTool::move) for co-op and invites, with no menu key, invincibility or menu drawing.
+    void InstallDebugMenu(int menuKey, bool menu);
     // Runs on the game thread each frame while a room is playable. Returns true if it asked for a
     // phase change (warp, save).
     bool DebugMenuOnPlayable();

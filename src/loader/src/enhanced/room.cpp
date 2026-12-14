@@ -1106,14 +1106,10 @@ namespace enhanced
         // enhanced-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
         if (PatchCall(kSceneLoadCallSite, kSceneLoad, reinterpret_cast<void*>(&Hook_SceneForRoom)))
             Log("debug: entry check in the room transition: ok");
-        // Co-op runs its per-frame network step from the menu's sGameTool::move hook, so the menu
-        // stays installed in a co-op session even with menu=0.
+        // Co-op runs its per-frame network step from the menu's sGameTool::move hook: with menu=0
+        // that hook still goes in for co-op and invites, without the menu.
         if (s_debug.menu || enhanced::coop::Enabled() || enhanced::coop::InvitesWanted())
-        {
-            if (!s_debug.menu)
-                Log("debug: menu=0 ignored: co-op needs the menu's late-frame hook");
-            InstallDebugMenu(s_debug.menuKey);
-        }
+            InstallDebugMenu(s_debug.menuKey, s_debug.menu);
         else
             Log("debug: menu off (menu=0)");
 

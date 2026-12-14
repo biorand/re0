@@ -1040,11 +1040,15 @@ namespace
     void __fastcall Hook_GameToolMove(void* self, void* /*edx*/)
     {
         s_realMove(self);
-        enhanced::debugdraw::TryInstall();
-        if (enhanced::coop::Enabled())
+        bool coop = enhanced::coop::Enabled();
+        if (s_installed || coop)
+            enhanced::debugdraw::TryInstall(); // the menu, the co-op status line
+        if (coop)
             enhanced::coop::OnLateFrame();
         enhanced::coop::InviteOnLateFrame(); // #176: Steam invites (single-player until someone joins)
         enhanced::coop::SyncSlotTick();      // a save slot a join load borrowed goes back, session or not
+        if (!s_installed)
+            return; // menu=0: only co-op's late-frame step uses this hook
         HandleInput();
         if (s_open)
         {
@@ -1340,7 +1344,7 @@ namespace enhanced
         return SavePointFor(room);
     }
 
-    void InstallDebugMenu(int menuKey)
+    void InstallDebugMenu(int menuKey, bool menu)
     {
         EnsureLock();
         s_menuKey = menuKey > 0 && menuKey < 256 ? menuKey : VK_F5;
@@ -1359,10 +1363,16 @@ namespace enhanced
             Log("error: could not hook sGameTool::move; debug menu not installed");
             return;
         }
-        s_installed = true;
-
-        EnsureInvincibilityHooksInstalled();
+        // The input hooks pass everything through unless the menu is open or co-op presses a key
+        // (a passed skip vote's Esc): the game creates its devices once, at start, so they go in now.
         EnsureInputHooksInstalled();
+        if (!menu)
+        {
+            Log("debug menu: off (menu=0); hook sGameTool::move for co-op's late-frame step: ok");
+            return;
+        }
+        s_installed = true;
+        EnsureInvincibilityHooksInstalled();
         Log("debug menu: on (key 0x%02X); hook sGameTool::move: ok", s_menuKey);
     }
 
