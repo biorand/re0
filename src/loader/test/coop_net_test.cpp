@@ -230,7 +230,7 @@ void TestHeaderLayout()
     CHECK(buf[8] == 0xD4 && buf[11] == 0xA1);
     CHECK(buf[12] == 0x22 && buf[14] == 0x44 && buf[16] == 0x88 && buf[19] == 0x55);
     CHECK(kPacketHeaderSize == 24 && buf[20] == 0xCC && buf[23] == 0x99);
-    CHECK(kProtocolVersion == 9);
+    CHECK(kProtocolVersion == 10);
 
     Reader r(buf, w.Size());
     PacketHeader g;
@@ -570,6 +570,95 @@ void TestInFlightLimit()
     c.Update(1 + cfg.initialRtoMs, out);
     CHECK(c.Stats().fragmentsSent == 16);
     CHECK(c.Stats().fragmentsResent == 8);
+}
+
+// Review S8: unreliable messages can't take every packet of an update. With more unreliable data
+// queued than an update can send, due reliable fragments still get reliablePacketsPerUpdate packets,
+// and the unreliable messages the rest.
+void TestReliableShare()
+{
+    ConnectionConfig cfg;
+    Connection c(1, 0, cfg);
+    auto big = Pattern(20 * 1024, 2); // 20 fragments, one per packet
+    CHECK(c.QueueReliable(0x100, big.data(), big.size()));
+    auto state = Pattern(kMaxUnreliableSize, 3); // a whole packet each
+    for (int i = 0; i < 64; i++)
+        CHECK(c.QueueUnreliable(0x200, state.data(), state.size()));
+    std::vector<std::vector<uint8_t>> out;
+    c.Update(1, out);
+    CHECK(out.size() == cfg.maxPacketsPerUpdate);
+    CHECK(c.Stats().fragmentsSent == cfg.reliablePacketsPerUpdate);
+    CHECK(c.Stats().droppedUnreliable == 64 - (cfg.maxPacketsPerUpdate - cfg.reliablePacketsPerUpdate));
+    for (const auto& p : out)
+        CHECK(p.size() <= kMaxPacketSize);
+
+    // Light unreliable traffic leaves the rest of the update to the reliable channel.
+    Connection d(2, 0, cfg);
+    CHECK(d.QueueReliable(0x100, big.data(), big.size()));
+    CHECK(d.QueueUnreliable(0x200, state.data(), 64));
+    out.clear();
+    d.Update(1, out);
+    CHECK(d.Stats().fragmentsSent == 20 && d.Stats().droppedUnreliable == 0);
+    CHECK(out.size() == 20); // the small unreliable message shares a packet with a fragment
+}
+
+// Review S8: sustained load on both channels both ways (more unreliable state every millisecond than
+// an update can send) over a lossy link: every reliable message still arrives, in order, within a
+// bound, and unreliable messages keep arriving too.
+void TestReliableUnderUnreliableLoad()
+{
+    Sim sim(61);
+    sim.loss = 0.05;
+    sim.latencyMs = 5;
+    auto state = Pattern(kMaxUnreliableSize, 4);
+    std::vector<uint64_t> queuedAt;
+    uint32_t delivered = 0;
+    uint64_t worst = 0;
+    bool inOrder = true;
+    size_t unreliableSeen = 0;
+    size_t seenB = 0;
+    for (int ms = 0; ms < 3000; ms++)
+    {
+        for (int i = 0; i < 40; i++)
+        {
+            sim.a.QueueUnreliable(0x200, state.data(), state.size());
+            sim.b.QueueUnreliable(0x200, state.data(), state.size());
+        }
+        if (ms % 20 == 0 && ms < 2500)
+        {
+            auto index = static_cast<uint32_t>(queuedAt.size());
+            auto p = Pattern(3000, index);
+            std::memcpy(p.data(), &index, sizeof(index));
+            CHECK(sim.a.QueueReliable(0x100, p.data(), p.size()));
+            CHECK(sim.b.QueueReliable(0x101, p.data(), p.size()));
+            queuedAt.push_back(sim.now);
+        }
+        sim.Step();
+        for (; seenB < sim.gotB.size(); seenB++)
+        {
+            const auto& m = sim.gotB[seenB];
+            if (!m.reliable)
+            {
+                unreliableSeen++;
+                continue;
+            }
+            uint32_t index = 0;
+            std::memcpy(&index, m.payload.data(), sizeof(index));
+            inOrder = inOrder && index == delivered && m.type == 0x100 && m.payload.size() == 3000;
+            if (index < queuedAt.size())
+                worst = std::max(worst, sim.now - queuedAt[index]);
+            delivered++;
+        }
+    }
+    auto reliableAtA = static_cast<size_t>(std::count_if(sim.gotA.begin(), sim.gotA.end(), [](const Message& m) { return m.reliable; }));
+    CHECK(delivered == queuedAt.size());
+    CHECK(reliableAtA == queuedAt.size());
+    CHECK(inOrder);
+    CHECK(worst <= 500);
+    CHECK(unreliableSeen > 3000 * 10);
+    CHECK(!sim.a.Failed() && !sim.b.Failed());
+    std::printf("reliable under unreliable load: %u messages, worst %llu ms, %zu unreliable\n", delivered,
+                static_cast<unsigned long long>(worst), unreliableSeen);
 }
 
 // RTT converges on the link's round trip.
@@ -1040,6 +1129,8 @@ int main()
     TestWraparound();
     TestFragmentation();
     TestInFlightLimit();
+    TestReliableShare();
+    TestReliableUnderUnreliableLoad();
     TestRtt();
     TestTimeout();
     TestDuplicatesAndStale();

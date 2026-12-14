@@ -341,13 +341,16 @@ void TestRejected(uint16_t port)
     CHECK(guest.RejectText().find("Feb 01 2024") != std::string::npos);
     guest.Stop();
 
-    // A second guest while one is connected and active: refused as full.
+    // A second guest while one is connected and active. From the same IP it might be the first
+    // one's restarted game (review S6), so it is told to retry; it gives up once the first stays active.
     Transport first, second;
     CHECK(first.Start(MakeConfig(false, port, "guest1")));
     CHECK(WaitFor([&] { return first.GetState() == State::Connected; }, 3000));
     CHECK(second.Start(MakeConfig(false, port, "guest2")));
-    CHECK(WaitFor([&] { return second.GetState() == State::Rejected; }, 3000));
-    CHECK(second.RejectText().find("already has a guest") != std::string::npos);
+    Sleep(1000);
+    CHECK(second.GetState() == State::Connecting);
+    CHECK(WaitFor([&] { return second.GetState() == State::Rejected; }, 7000));
+    CHECK(second.RejectText().find("active connection") != std::string::npos);
     CHECK(first.GetState() == State::Connected);
     CHECK(host.ConnectionCount() == 1);
     second.Stop();
