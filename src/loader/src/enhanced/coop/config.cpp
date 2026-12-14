@@ -1,4 +1,5 @@
-// biorand-coop.ini loading and the network start-up (see config.h and transport.h).
+// The co-op settings (enhanced-debug.ini's [coop] section, the command line) and the network start-up (see
+// config.h and transport.h).
 
 #include "coop.h"
 #include "invite.h"
@@ -16,10 +17,11 @@ namespace
 {
     enhanced::coop::CoopConfig s_config;
     bool s_loaded;
-    // #176: the file's text (a runtime session is built on it), and the runtime session's state.
-    std::string s_fileIni;
+    // #176: enhanced-debug.ini's [coop] settings (a runtime session is built on them), and the runtime
+    // session's state.
+    std::string s_baseText;
     enhanced::coop::CoopConfig s_pending; // the armed runtime session's config (live: s_config)
-    enhanced::coop::CoopConfig s_file;    // biorand-coop.ini + the command line, as loaded
+    enhanced::coop::CoopConfig s_file;    // enhanced-debug.ini's [coop] + the command line, as loaded
     bool s_explicit;                     // s_file sets up a session (not an invite's runtime one)
     int s_runtime;                       // 0 none, 1 armed (network only), 2 live
     char s_exeBuild[64];
@@ -72,30 +74,51 @@ namespace enhanced::coop
         return s_config;
     }
 
-    void LoadConfig(const wchar_t* iniPath, const std::string& commandLineIni, const std::vector<std::string>& commandLineWarnings)
+    bool LoadConfig(const wchar_t* debugIniPath, const std::string& commandLine, const std::vector<std::string>& commandLineWarnings)
     {
-        std::vector<std::string> warnings;
         for (const auto& w : commandLineWarnings)
             Log("coop: command line: %s", w.c_str());
-        if (!commandLineIni.empty())
+        std::vector<std::string> warnings;
+        DebugCoopSection debug;
+        if (debugIniPath != nullptr)
+            debug = DebugIniCoopSection(ReadTextFile(debugIniPath), &warnings);
+        for (const auto& w : warnings)
+            Log("coop: enhanced-debug.ini [coop]: %s", w.c_str());
+        warnings.clear();
+        s_baseText = debug.text;
+        s_config = ParseCoopSettings(debug.text + commandLine, &warnings);
+        s_file = s_config;
+        s_explicit = s_config.session;
+        // Invites only (or nothing at all) leave co-op off until someone joins.
+        s_loaded = s_config.session || s_config.coopKeys;
+        for (const auto& w : warnings)
+            Log("coop: settings: %s", w.c_str());
+
+        // The one line that says where co-op comes from in this game.
+        if (s_config.session)
         {
-            std::string shown = commandLineIni;
+            std::string shown = commandLine;
             for (auto& c : shown)
                 if (c == '\n')
                     c = ' ';
-            Log("coop: command line:%s(after biorand-coop.ini%s)", shown.c_str(), iniPath != nullptr ? "" : ", which isn't there");
+            Log("coop: source: a session from the command line (%s; Steam invites off):%s",
+                s_config.role == net::Role::Host ? "host" : "guest", shown.c_str());
         }
-        s_fileIni = iniPath != nullptr ? ReadTextFile(iniPath) : std::string();
-        s_config = ParseCoopIni(s_fileIni + commandLineIni, &warnings);
-        s_file = s_config;
-        s_explicit = s_config.session;
-        // #176: a file with only the invite keys (and name=) leaves co-op off until someone joins.
-        s_loaded = s_config.session || s_config.coopKeys;
-        if (!s_loaded)
-            Log("coop: biorand-coop.ini has only invite keys: single-player until someone joins (invites %s, lobby %s)",
-                s_config.invites ? "on" : "off", s_config.localLobby ? "local" : "steam");
-        for (const auto& w : warnings)
-            Log("coop: biorand-coop.ini: %s", w.c_str());
+        else if (s_config.invites)
+            Log("coop: source: Steam invites (lobby %s): single-player until someone joins", s_config.localLobby ? "local" : "steam");
+        else
+            Log("coop: source: none (invites=0 in enhanced-debug.ini): single-player");
+        if (debug.present)
+        {
+            std::string shown;
+            ForEachCoopLine(debug.text, [&](const std::string& key, std::string_view value) {
+                shown += " " + key + "=" + std::string(value);
+            });
+            Log("coop: enhanced-debug.ini [coop]:%s", shown.empty() ? " (empty)" : shown.c_str());
+        }
+        if (!s_config.session && !debug.present)
+            return false;
+
         const GameOptions& g = s_config.game;
         auto character = g.character == PlayerCharacter::Billy ? "billy" : g.character == PlayerCharacter::Rebecca ? "rebecca" : "keep";
         auto partner = g.partner == PartnerMode::Network ? "network" : g.partner == PartnerMode::Puppet ? "puppet" : "ai";
@@ -105,8 +128,8 @@ namespace enhanced::coop
             character, g.blockZap ? 0 : 1, partner, g.puppetMotion, g.puppetNoDamage ? 0 : 1, g.puppetWeapon ? 1 : 0,
             g.park ? 1 : 0, g.playerCollision ? 1 : 0, g.interpDelayMs, g.sendHz, g.menuPause == menu::Policy::Always ? "1" : g.menuPause == menu::Policy::Never ? "0" : "coop", g.background ? 1 : 0,
             g.characterOnLoad ? 1 : 0, g.stateLog, g.overlay ? 1 : 0);
+        return true;
     }
-
     void NetDebugImpair(uint32_t delayMs, uint32_t jitterMs, uint32_t lossPermyriad, bool reorder)
     {
         if (!s_config.session)
@@ -201,13 +224,9 @@ namespace enhanced::coop
     void StartNetwork(const char* exeBuild)
     {
         net::JoinText(s_exeBuild, sizeof(s_exeBuild), exeBuild);
-        // A plain [coop] file only enables the multi-instance support and the experiments; the network
-        // needs an explicit role.
+        // Only a session from the command line starts the network here (invites: ArmRuntimeSession).
         if (!s_config.session)
-        {
-            Log("coop: no role= in biorand-coop.ini (or --host / --join); the network is off");
             return;
-        }
         StartNetworkFor(s_config, false);
     }
 
@@ -224,7 +243,7 @@ namespace enhanced::coop
     {
         if (s_explicit)
             return false;
-        std::string ini = s_fileIni + "\n[coop]\n";
+        std::string ini = s_baseText + "\n[coop]\n";
         ini += rs.host ? "role=host\n" : "role=guest\n";
         if (rs.steam)
         {
@@ -241,7 +260,7 @@ namespace enhanced::coop
         if (!rs.name.empty())
             ini += "name=" + rs.name + "\n";
         std::vector<std::string> warnings;
-        CoopConfig cfg = ParseCoopIni(ini, &warnings);
+        CoopConfig cfg = ParseCoopSettings(ini, &warnings);
         for (const auto& w : warnings)
             Log("coop: invite session: %s", w.c_str());
         if (!cfg.session)

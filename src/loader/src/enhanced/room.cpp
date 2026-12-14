@@ -520,16 +520,13 @@ namespace
         return true;
     }
 
-    // key=value lines; '#' and ';' start comments; [sections] are ignored.
+    // key=value lines; '#' and ';' start comments. The [coop] section is co-op's (coop/config.h, read
+    // from DllMain); lines in any other [section] are read as before.
     void LoadDebugConfig()
     {
         wchar_t path[MAX_PATH * 2];
-        DWORD n = GetEnvironmentVariableW(L"RE0_ENHANCED_DEBUG_INI", path, MAX_PATH * 2);
-        if (n == 0 || n >= MAX_PATH * 2)
-        {
-            if (!enhanced::FormatPath(path, L"%s\\enhanced-debug.ini", enhanced::GameDir()))
-                return;
-        }
+        if (!enhanced::DebugIniPath(path))
+            return;
         HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return;
@@ -542,10 +539,16 @@ namespace
         s_debug.enabled = true;
         enhanced::LogW(L"debug: options from %s", path);
         char* next = nullptr;
+        bool coopSection = false;
         for (char* line = strtok_s(text.data(), "\r\n", &next); line != nullptr; line = strtok_s(nullptr, "\r\n", &next))
         {
             Trim(line);
-            if (line[0] == '\0' || line[0] == '#' || line[0] == ';' || line[0] == '[')
+            if (line[0] == '[')
+            {
+                coopSection = _strnicmp(line, "[coop]", 6) == 0;
+                continue;
+            }
+            if (coopSection || line[0] == '\0' || line[0] == '#' || line[0] == ';')
                 continue;
             char* eq = std::strchr(line, '=');
             if (eq == nullptr)
@@ -893,6 +896,14 @@ namespace enhanced
     bool DebugEnabled()
     {
         return s_debug.enabled;
+    }
+
+    bool DebugIniPath(wchar_t (&path)[MAX_PATH * 2])
+    {
+        DWORD n = GetEnvironmentVariableW(L"RE0_ENHANCED_DEBUG_INI", path, MAX_PATH * 2);
+        if (n != 0 && n < MAX_PATH * 2)
+            return true;
+        return FormatPath(path, L"%s\\enhanced-debug.ini", GameDir());
     }
 
     bool BotEnabled()

@@ -125,6 +125,9 @@ namespace enhanced
 
     // True when enhanced-debug.ini was found (room.cpp).
     bool DebugEnabled();
+    // The path of enhanced-debug.ini: the RE0_ENHANCED_DEBUG_INI environment variable, else <game>\enhanced-debug.ini
+    // (room.cpp; the file may not exist). False when the path does not fit. Any thread, from DllMain on.
+    bool DebugIniPath(wchar_t (&path)[MAX_PATH * 2]);
     // door_skip= from enhanced-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
 

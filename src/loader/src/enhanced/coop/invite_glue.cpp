@@ -1,6 +1,6 @@
 // Co-op through Steam invites (#176): the game side of invite.h and lobby.h.
 //
-// * Single-player stays single-player: with no biorand-coop.ini role= (and no --host / --join) the game
+// * Single-player stays single-player: with no --host / --join on the command line the game
 //   only keeps a private Steam lobby open and listens for invites. Nothing of co-op is hooked into the
 //   game until the other player's connection is made (RuntimeSessionState: none -> armed -> live).
 // * The boxes: the game's own message box (sDialog, the save screen's box) with our texts in the
@@ -900,7 +900,7 @@ namespace
             return false; // a held or bouncing key
         s_lastDialogMs = now;
         invite::InviteDialogContext c;
-        c.iniSession = ExplicitSession();
+        c.commandLineSession = ExplicitSession();
         c.invitesOn = s_on && s_initDone;
         c.localLobby = s_local;
         int state = RuntimeSessionState();
@@ -989,7 +989,7 @@ namespace enhanced::coop
         s_on = InvitesWanted();
         if (!s_on)
         {
-            Log("coop: invite: off (%s)", ExplicitSession() ? "a session set up by biorand-coop.ini or the command line" : "invites=0");
+            Log("coop: invite: off (%s)", ExplicitSession() ? "a session set up by the command line" : "invites=0");
             return;
         }
         const CoopConfig& cfg = FileConfig();
@@ -1008,7 +1008,7 @@ namespace enhanced::coop
             {
                 wchar_t temp[MAX_PATH];
                 DWORD n = GetTempPathW(MAX_PATH, temp);
-                dir = std::wstring(temp, n) + L"biorand-coop-lobbies";
+                dir = std::wstring(temp, n) + L"biorand-re0-lobbies";
             }
             s_lobby = lobby::CreateLocalLobby(dir, cfg.name, cfg.lobbyPort, LoaderVersionText(), net::kProtocolVersion, cfg.lobbyInviteOnly);
         }
@@ -1170,7 +1170,7 @@ namespace enhanced::coop
             return;
         uint64_t t0 = NowMs();
         Log("shutdown: %s: co-op stops (session %s, network %s, lobby %s)", why,
-            RuntimeSessionState() == 2 ? "live" : RuntimeSessionState() == 1 ? "armed" : ExplicitSession() ? "set up by the ini" : "none",
+            RuntimeSessionState() == 2 ? "live" : RuntimeSessionState() == 1 ? "armed" : ExplicitSession() ? "set up by the command line" : "none",
             net::StateText(), s_lobby != nullptr ? s_lobby->Kind() : "none");
         s_on = false; // InviteOnLateFrame does nothing from now on (the game may draw another frame)
         net::Stop();  // tells the other player we leave; the network thread ends here

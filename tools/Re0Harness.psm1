@@ -17,8 +17,9 @@
 #   RE0_LAUNCHER   optional exe that starts the game instead of steam:// (no Steam client)
 #   RE0_COOP_ROOT  folder with one game folder per instance (A, B, ...) for -Instance (co-op tests)
 #
-# Several instances (co-op, biorand-coop.ini in each game folder): Start-Re0 -Instance A starts
-# <RE0_COOP_ROOT>\A\re0hd.exe directly and makes it the current instance; Use-Re0Instance B switches.
+# Several instances (co-op: --host / --join in -Arguments, or a [coop] section in the instance's
+# enhanced-debug.ini): Start-Re0 -Instance A starts <RE0_COOP_ROOT>\A\re0hd.exe directly and makes it
+# the current instance; Use-Re0Instance B switches.
 # The other functions then act on the current instance's folder, process, window and bot pipe.
 
 Set-StrictMode -Version Latest
@@ -304,21 +305,28 @@ function Start-Re0 {
     .PARAMETER Warp
     <room>:<entry> (e.g. tr05:0). Writes <game>\enhanced-debug.ini first, so the loader warps there
     once a new game reaches its first room. Other options already in the file are kept. See Set-Re0Debug.
+
+    .PARAMETER Arguments
+    The game's command line with -GameDir / -Instance, e.g. '--host 127.0.0.1:27350 --name A' or
+    '--join 127.0.0.1:27350 --name B' (a co-op session; see the wiki's Co-op page).
     #>
     [CmdletBinding()]
-    param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp, [string]$GameDir, [string]$Instance)
-    # -GameDir / -Instance: start that folder's re0hd.exe directly (co-op: several instances at once,
-    # needs biorand-coop.ini there) and make it the current instance. Only a running process from the
-    # same folder stops it.
+    param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp, [string]$GameDir, [string]$Instance, [string]$Arguments)
+    # -GameDir / -Instance: start that folder's re0hd.exe directly and make it the current instance. Only a
+    # running process from the same folder stops it. Several instances at once (co-op) need a session on
+    # the command line (-Arguments '--host ...' / '--join ...') or a [coop] section in its enhanced-debug.ini.
     if ($Instance) { $GameDir = Get-Re0InstanceDir $Instance }
     if ($GameDir) {
         Use-Re0Instance -GameDir $GameDir
         $dir = $script:CurrentGameDir
         if (Get-Re0Process) { throw "The game in $dir is already running. Stop-Re0 first." }
-        if (-not (Test-Path -LiteralPath (Join-Path $dir 'biorand-coop.ini'))) {
-            Write-Warning "$dir has no biorand-coop.ini: the game refuses to run next to another instance."
+        $debugIni = Join-Path $dir 'enhanced-debug.ini'
+        $coopSection = (Test-Path -LiteralPath $debugIni) -and ((Get-Content -LiteralPath $debugIni -Raw) -match '(?mi)^\s*\[coop\]')
+        if (-not $coopSection -and $Arguments -notmatch '--(host|join)\b') {
+            Write-Warning "$dir gets no --host / --join and its enhanced-debug.ini has no [coop] section: the game refuses to run next to another instance."
         }
     }
+    elseif ($Arguments) { throw '-Arguments needs -GameDir or -Instance (Steam starts the game without them).' }
     elseif (Get-Re0Process) { throw 'The game is already running. Stop-Re0 first.' }
     if ($Warp) {
         # Keep any other options already in enhanced-debug.ini (Set-Re0Debug), replace only the warp line.
@@ -332,7 +340,9 @@ function Start-Re0 {
     # RE0_LAUNCHER: an exe that starts the game without the Steam client, e.g. gbe_fork's
     # steamclient_loader_x86.exe (wiki: Workflow, "Without the Steam client"). Default: Steam.
     if ($GameDir) {
-        Start-Process -FilePath (Join-Path $script:CurrentGameDir 're0hd.exe') -WorkingDirectory $script:CurrentGameDir
+        $exe = Join-Path $script:CurrentGameDir 're0hd.exe'
+        if ($Arguments) { Start-Process -FilePath $exe -ArgumentList $Arguments -WorkingDirectory $script:CurrentGameDir }
+        else { Start-Process -FilePath $exe -WorkingDirectory $script:CurrentGameDir }
     }
     elseif ($env:RE0_LAUNCHER) {
         Start-Process -FilePath $env:RE0_LAUNCHER -WorkingDirectory (Split-Path -Parent $env:RE0_LAUNCHER)

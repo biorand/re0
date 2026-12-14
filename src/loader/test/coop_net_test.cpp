@@ -1,5 +1,6 @@
 // Co-op network layer, pure parts: the wire format (net_format.h), the reliable/unreliable
-// connection (reliable.h) over a simulated lossy link, and biorand-coop.ini parsing (config.h).
+// connection (reliable.h) over a simulated lossy link, and the co-op settings: the command line and
+// enhanced-debug.ini's [coop] section (config.h).
 
 #include "enhanced/coop/config.h"
 #include "enhanced/coop/inbox.h"
@@ -1002,54 +1003,102 @@ void TestCommandLine()
     CHECK(args[4] == "Ted J");
 
     std::vector<std::string> warnings;
-    auto ini = CoopArgsToIni(args, &warnings);
+    auto ini = CoopArgsToSettings(args, &warnings);
     CHECK(warnings.empty());
-    auto guest = ParseCoopIni(ini);
+    auto guest = ParseCoopSettings(ini);
     CHECK(guest.session && guest.role == Role::Guest);
     CHECK(guest.peer == "192.168.0.4" && guest.port == 27350 && guest.bindAddress == "0.0.0.0" && guest.name == "Ted J");
 
-    auto host = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 0.0.0.0:27400")));
+    auto host = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --host 0.0.0.0:27400")));
     CHECK(host.session && host.role == Role::Host && host.bindAddress == "0.0.0.0" && host.port == 27400);
-    auto bare = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host")));
+    auto bare = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --host")));
     CHECK(bare.session && bare.role == Role::Host && bare.bindAddress == "0.0.0.0" && bare.port == kDefaultPort);
-    auto portOnly = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --HOST=:27401")));
+    auto portOnly = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --HOST=:27401")));
     CHECK(portOnly.role == Role::Host && portOnly.bindAddress == "0.0.0.0" && portOnly.port == 27401);
-    auto justPort = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 27402")));
+    auto justPort = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --host 27402")));
     CHECK(justPort.bindAddress == "0.0.0.0" && justPort.port == 27402);
     // Review S12: a leading zero is still decimal (was octal: 01234 bound to 668).
-    auto zero = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --host 01234")));
+    auto zero = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --host 01234")));
     CHECK(zero.port == 1234);
-    auto zeroJoin = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join 127.0.0.1:01234")));
+    auto zeroJoin = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join 127.0.0.1:01234")));
     CHECK(zeroJoin.port == 1234);
-    CHECK(ParseCoopIni("[coop]\nport=027350\nlocal_port=0100\n").port == 27350 && ParseCoopIni("[coop]\nlocal_port=0100\n").localPort == 100);
-    auto named = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join=host.lan")));
+    // A host on this PC: the guest binds 127.0.0.1 too (the tests stay off the network).
+    CHECK(zeroJoin.bindAddress == "127.0.0.1");
+    CHECK(ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join LocalHost"))).bindAddress == "127.0.0.1");
+    CHECK(ParseCoopSettings("[coop]\nport=027350\nlocal_port=0100\n").port == 27350 && ParseCoopSettings("[coop]\nlocal_port=0100\n").localPort == 100);
+    auto named = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join=host.lan")));
     CHECK(named.role == Role::Guest && named.peer == "host.lan" && named.port == kDefaultPort);
-    auto v6 = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join [fe80::1]:27350")));
+    auto v6 = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join [fe80::1]:27350")));
     CHECK(v6.peer == "fe80::1" && v6.port == 27350);
 
     // No switch: nothing (the game's own arguments are left alone).
-    CHECK(CoopArgsToIni(SplitCommandLine("re0hd.exe -windowed")).empty());
-    CHECK(CoopArgsToIni({}).empty());
+    CHECK(CoopArgsToSettings(SplitCommandLine("re0hd.exe -windowed")).empty());
+    CHECK(CoopArgsToSettings({}).empty());
     // --join without an address: off, with a warning.
     warnings.clear();
-    CHECK(CoopArgsToIni(SplitCommandLine("re0hd.exe --join"), &warnings).empty());
+    CHECK(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join"), &warnings).empty());
     CHECK(warnings.size() == 1);
     // A bad port: the default, with a warning.
     warnings.clear();
-    auto badPort = ParseCoopIni(CoopArgsToIni(SplitCommandLine("re0hd.exe --join 10.0.0.2:99999"), &warnings));
+    auto badPort = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join 10.0.0.2:99999"), &warnings));
     CHECK(warnings.size() == 1 && badPort.peer == "10.0.0.2" && badPort.port == kDefaultPort);
 
-    // After the file: the switches win, the file's other keys stay.
-    auto merged = ParseCoopIni("[coop]\nrole=host\nbind=127.0.0.1\nname=Rebecca\nleech_sync=0\n[debug]\nnet_delay=10\n" +
-                               CoopArgsToIni(SplitCommandLine("re0hd.exe --join 192.168.0.4")));
+    // --steam: the Steam link. The guest needs the host's SteamID64 (and then no address); the host's is optional.
+    warnings.clear();
+    auto steamGuest = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join --steam 76561190000000002"), &warnings));
+    CHECK(warnings.empty() && steamGuest.session && steamGuest.role == Role::Guest && steamGuest.steam &&
+          steamGuest.peerSteamId == 76561190000000002ull);
+    auto steamHost = ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --steam --host --name Ted")));
+    CHECK(steamHost.session && steamHost.role == Role::Host && steamHost.steam && steamHost.peerSteamId == 0 && steamHost.name == "Ted");
+    warnings.clear();
+    CHECK(CoopArgsToSettings(SplitCommandLine("re0hd.exe --join --steam"), &warnings).empty());
+    CHECK(warnings.size() == 1);
+    CHECK(!ParseCoopSettings(CoopArgsToSettings(SplitCommandLine("re0hd.exe --host 0.0.0.0"))).steam);
+
+    // After enhanced-debug.ini's [coop]: the switches win, its other keys stay.
+    auto debug = DebugIniCoopSection("bot=1\r\n[coop]\r\nname=Rebecca\r\nleech_sync=0\r\nnet_delay=10\r\n");
+    auto merged = ParseCoopSettings(debug.text + CoopArgsToSettings(SplitCommandLine("re0hd.exe --join 192.168.0.4 --name B")));
     CHECK(merged.role == Role::Guest && merged.peer == "192.168.0.4" && merged.bindAddress == "0.0.0.0");
-    CHECK(merged.name == "Rebecca" && !merged.game.leechSync && merged.impair.delayMs == 10);
+    CHECK(merged.name == "B" && !merged.game.leechSync && merged.impair.delayMs == 10);
+}
+
+// enhanced-debug.ini's [coop] section: the developer and test switches, never a session.
+void TestDebugIniSection()
+{
+    // No [coop] section (the bot's file): nothing, and not several instances.
+    auto none = DebugIniCoopSection("bot=1\r\nbot_pipe=re0-enhanced-bot-A\r\n");
+    CHECK(!none.present && none.text.empty());
+    CHECK(!DebugIniCoopSection("").present);
+    // An empty [coop] section: several instances, nothing else.
+    auto empty = DebugIniCoopSection("bot=1\r\n[Coop]\r\n");
+    CHECK(empty.present);
+    auto emptyCfg = ParseCoopSettings(empty.text);
+    CHECK(!emptyCfg.session && !emptyCfg.coopKeys && emptyCfg.invites);
+
+    // The session keys are dropped with a warning each; the lines before [coop] and in other sections are not co-op's.
+    std::vector<std::string> warnings;
+    auto s = DebugIniCoopSection("bot=1\nnet_delay=99\n[coop]\nrole=host\npeer=10.0.0.2\nport=1\nlocal_port=2\nbind=0.0.0.0\n"
+                                 "transport=steam\npeer_steamid=76561190000000002\nlobby=local\nname=A ; test\n[other]\nsync=0\n",
+                                 &warnings);
+    CHECK(s.present && warnings.size() == 7);
+    auto cfg = ParseCoopSettings(s.text);
+    CHECK(!cfg.session && !cfg.steam && cfg.port == kDefaultPort && cfg.bindAddress == "127.0.0.1" && cfg.peerSteamId == 0);
+    CHECK(cfg.localLobby && cfg.name == "A" && !cfg.coopKeys && !cfg.impair.Active() && !cfg.game.sync);
+
+    // The dormant invite tests: invite keys only, co-op stays off until someone joins.
+    auto dormant = ParseCoopSettings(DebugIniCoopSection("bot=1\r\n[coop]\r\nlobby=local\r\nlobby_port=27360\r\ninvite_presence=0\r\n").text);
+    CHECK(!dormant.session && !dormant.coopKeys && dormant.localLobby && dormant.lobbyPort == 27360 && !dormant.invitePresence);
+    // The simulated network with a session from the command line: it doesn't turn co-op on by itself.
+    auto sim = ParseCoopSettings(DebugIniCoopSection("[coop]\nnet_delay=20\nnet_jitter=5\n").text);
+    CHECK(!sim.session && !sim.coopKeys && sim.impair.delayMs == 20 && sim.impair.jitterMs == 5);
+    // An in-game key does (an experiment without a session).
+    CHECK(ParseCoopSettings(DebugIniCoopSection("[coop]\npartner=puppet\n").text).coopKeys);
 }
 
 void TestConfig()
 {
     std::vector<std::string> warnings;
-    auto cfg = ParseCoopIni("\xEF\xBB\xBF; co-op\r\n"
+    auto cfg = ParseCoopSettings("\xEF\xBB\xBF; co-op\r\n"
                             "[other]\r\n"
                             "role=guest\r\n"
                             "[Coop]\r\n"
@@ -1074,24 +1123,24 @@ void TestConfig()
     CHECK(cfg.GetInt("missing", 7) == 7);
     CHECK(cfg.GetString("missing", "x") == "x");
 
-    auto defaults = ParseCoopIni("");
+    auto defaults = ParseCoopSettings("");
     CHECK(defaults.role == Role::Host);
     CHECK(defaults.port == kDefaultPort);
     CHECK(defaults.name == "Player");
     CHECK(defaults.bindAddress == "127.0.0.1");
 
     warnings.clear();
-    auto bad = ParseCoopIni("[coop]\nrole=spectator\nport=99999\nlocal_port=-1\nnoequals\n", &warnings);
+    auto bad = ParseCoopSettings("[coop]\nrole=spectator\nport=99999\nlocal_port=-1\nnoequals\n", &warnings);
     CHECK(bad.role == Role::Host);
     CHECK(bad.port == kDefaultPort);
     CHECK(bad.localPort == 0);
     CHECK(warnings.size() == 4);
 
     // Steam transport keys.
-    auto udp = ParseCoopIni("[coop]\nrole=guest\n");
+    auto udp = ParseCoopSettings("[coop]\nrole=guest\n");
     CHECK(!udp.steam && udp.peerSteamId == 0 && udp.steamApi == "auto" && udp.steamChannel == 0);
     warnings.clear();
-    auto steam = ParseCoopIni("[coop]\nrole=guest\ntransport=Steam\npeer_steamid=76561190000000002 ; host\n"
+    auto steam = ParseCoopSettings("[coop]\nrole=guest\ntransport=Steam\npeer_steamid=76561190000000002 ; host\n"
                               "steam_api=P2P\nsteam_channel=3\n",
                               &warnings);
     CHECK(steam.steam);
@@ -1100,20 +1149,20 @@ void TestConfig()
     CHECK(steam.steamChannel == 3);
     CHECK(warnings.empty());
     warnings.clear();
-    auto badSteam = ParseCoopIni("[coop]\ntransport=tcp\npeer_steamid=ted\nsteam_api=sockets\nsteam_channel=-1\n", &warnings);
+    auto badSteam = ParseCoopSettings("[coop]\ntransport=tcp\npeer_steamid=ted\nsteam_api=sockets\nsteam_channel=-1\n", &warnings);
     CHECK(!badSteam.steam && badSteam.peerSteamId == 0 && badSteam.steamApi == "auto" && badSteam.steamChannel == 0);
     CHECK(warnings.size() == 4);
 
-    // [debug]: the simulated network, off unless set; [coop] keys are not read from it.
+    // net_*: the simulated network, off unless set; only in [coop] (the old [debug] section is not read).
     CHECK(!cfg.impair.Active() && !defaults.impair.Active());
     warnings.clear();
-    auto sim = ParseCoopIni("[coop]\nrole=host\n[Debug]\nnet_delay=75\nnet_jitter=25 ; +-\nnet_loss=2.5\nnet_reorder=1\nrole=guest\n",
-                            &warnings);
+    auto sim = ParseCoopSettings("[coop]\nrole=host\nnet_delay=75\nnet_jitter=25 ; +-\nnet_loss=2.5\nnet_reorder=1\nnet_bogus=1\n", &warnings);
     CHECK(sim.role == Role::Host);
     CHECK(sim.impair.delayMs == 75 && sim.impair.jitterMs == 25 && sim.impair.lossPermyriad == 250 && sim.impair.reorder);
-    CHECK(warnings.size() == 1); // role is not a [debug] key
+    CHECK(warnings.size() == 1); // net_bogus
+    CHECK(!ParseCoopSettings("[debug]\nnet_delay=75\n").impair.Active());
     warnings.clear();
-    auto badSim = ParseCoopIni("[debug]\nnet_delay=-1\nnet_loss=101\nnet_jitter=x\n", &warnings);
+    auto badSim = ParseCoopSettings("[coop]\nnet_delay=-1\nnet_loss=101\nnet_jitter=x\n", &warnings);
     CHECK(!badSim.impair.Active());
     CHECK(warnings.size() == 3);
 }
@@ -1141,6 +1190,7 @@ int main()
     TestMalformed();
     TestConfig();
     TestCommandLine();
+    TestDebugIniSection();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

@@ -3,7 +3,7 @@
 // Debug only: a bad network on purpose. ImpairedLink wraps the real datagram link (link.h) and
 // delays, jitters and drops the datagrams this game sends, and can cut the link both ways for a
 // while (a "blackhole": nothing sent or received, so the connection times out as if a cable was
-// pulled). Off unless biorand-coop.ini has a [debug] section that sets one of its keys (config.h),
+// pulled). Off unless enhanced-debug.ini's [coop] section sets one of its net_* keys (config.h),
 // or the bot asks for it (CoopTest 2 / 3); with everything zero a datagram goes straight through.
 //
 // Only outgoing datagrams are delayed and dropped, so the same settings on both games give a

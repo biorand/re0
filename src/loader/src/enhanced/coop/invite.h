@@ -487,7 +487,7 @@ namespace enhanced::coop::invite
     struct GuestContext
     {
         bool sessionConnected = false; // a co-op connection is up (this PC is in a co-op game already)
-        bool explicitSession = false;  // biorand-coop.ini role= / --host / --join: invites are off
+        bool explicitSession = false;  // --host / --join on the command line: invites are off
         bool inGame = false;           // in a game of its own (not the title, logos or start-up)
     };
 
@@ -553,7 +553,7 @@ namespace enhanced::coop::invite
             m_lastRequestMs = now;
             if (ctx.explicitSession)
             {
-                o.log = "co-op is set up by biorand-coop.ini or the command line: invites are off";
+                o.log = "co-op is set up by the command line (--host / --join): invites are off";
                 o.box = Box::Busy;
                 return o;
             }
@@ -1198,7 +1198,7 @@ namespace enhanced::coop::invite
 
     inline constexpr int kDefaultInviteKey = 0x75; // VK_F6: free in RE0 HD (the game binds no F key; F5 is the debug menu)
 
-    // biorand-coop.ini invite_key=: F1-F24, a virtual-key code (0x75 or 117), or 0 / off / none for no key.
+    // invite_key= (enhanced-debug.ini [coop]): F1-F24, a virtual-key code (0x75 or 117), or 0 / off / none for no key.
     // -1 when it isn't one of those.
     inline int ParseHotkey(std::string_view text)
     {
@@ -1242,7 +1242,7 @@ namespace enhanced::coop::invite
     enum class InviteDialog : uint8_t
     {
         Open,          // opened for our lobby
-        IniSession,    // biorand-coop.ini role= (or --host / --join): invites are off
+        CommandLineSession, // --host / --join on the command line: invites are off
         InvitesOff,    // invites=0
         InCoop,        // a co-op game is on with the other player connected
         Joining,       // this game is joining someone else's (the guest flow runs)
@@ -1257,7 +1257,7 @@ namespace enhanced::coop::invite
     struct InviteDialogContext
     {
         bool invitesOn = false;      // InvitesWanted()
-        bool iniSession = false;     // ExplicitSession()
+        bool commandLineSession = false; // ExplicitSession()
         bool localLobby = false;
         bool connected = false;      // a session with the other player connected
         bool joining = false;        // the guest flow runs
@@ -1270,8 +1270,8 @@ namespace enhanced::coop::invite
 
     inline InviteDialog CheckInviteDialog(const InviteDialogContext& c)
     {
-        if (c.iniSession)
-            return InviteDialog::IniSession;
+        if (c.commandLineSession)
+            return InviteDialog::CommandLineSession;
         if (!c.invitesOn)
             return InviteDialog::InvitesOff;
         if (c.connected)
@@ -1299,8 +1299,8 @@ namespace enhanced::coop::invite
         switch (d)
         {
         case InviteDialog::Open: return "Steam invite: pick a friend\r\nin the Steam overlay.";
-        case InviteDialog::IniSession: return "Steam invites are off:\r\nbiorand-coop.ini sets up the game (role=).";
-        case InviteDialog::InvitesOff: return "Steam invites are off\r\n(invites=0 in biorand-coop.ini).";
+        case InviteDialog::CommandLineSession: return "Steam invites are off:\r\nthe command line sets up the game\r\n(--host / --join).";
+        case InviteDialog::InvitesOff: return "Steam invites are off\r\n(invites=0 in enhanced-debug.ini).";
         case InviteDialog::InCoop: return "You are already in a co-op game.";
         case InviteDialog::Joining: return "Steam invite: you are joining\r\na friend's game.";
         case InviteDialog::Guest: return "Steam invite: you are in a friend's game.\r\nYou can invite once it ends.";
@@ -1320,7 +1320,7 @@ namespace enhanced::coop::invite
         switch (d)
         {
         case InviteDialog::Open: return "opened";
-        case InviteDialog::IniSession: return "not opened: biorand-coop.ini sets up a session (role= or the command line), so invites are off";
+        case InviteDialog::CommandLineSession: return "not opened: the command line sets up a session (--host / --join), so invites are off";
         case InviteDialog::InvitesOff: return "not opened: invites=0";
         case InviteDialog::InCoop: return "not opened: a co-op game is on and the other player is connected";
         case InviteDialog::Joining: return "not opened: this game is joining someone else's";

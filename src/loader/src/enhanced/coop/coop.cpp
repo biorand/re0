@@ -1,5 +1,6 @@
-// Co-op in game (issue #139), behind biorand-coop.ini (parsed by config.h; the keys are listed
-// there and on the Co-op wiki page). Nothing here runs unless the file exists.
+// Co-op in game (issue #139): a session from the command line (--host / --join) or a Steam invite,
+// and the test switches of enhanced-debug.ini's [coop] section (config.h lists them, as does the Co-op
+// wiki page). Nothing here runs without a session (or an in-game test key).
 //
 // With role= (a session), the partner is the other player's character: a network puppet driven by
 // the PlayerState messages of game_format.h.

@@ -590,7 +590,7 @@ namespace
         CHECK(with([](auto& c) { c.joining = true; }) == InviteDialog::Joining);
         CHECK(with([](auto& c) { c.connected = true; }) == InviteDialog::InCoop);
         CHECK(with([](auto& c) { c.invitesOn = false; }) == InviteDialog::InvitesOff);
-        CHECK(with([](auto& c) { c.invitesOn = false; c.iniSession = true; }) == InviteDialog::IniSession);
+        CHECK(with([](auto& c) { c.invitesOn = false; c.commandLineSession = true; }) == InviteDialog::CommandLineSession);
         // Every outcome has a box text of at most 45 characters a line and a log reason.
         for (int i = 0; i <= static_cast<int>(InviteDialog::OverlayOff); i++)
         {
