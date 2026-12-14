@@ -126,6 +126,10 @@ namespace
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
     constexpr size_t kUnitCollision = 0x16EC;         // u32: bit 0x1 not solid
+    constexpr uint32_t kCollisionHeld = 0x300;        // +0x16EC 0x100 / 0x200: the damage and grab states
+    constexpr size_t kUnitStatus = 0x68C4;            // u32 status (lock +0x67A0)
+    constexpr uint32_t kStatusHeld = 0x1C0;           // what the damage states' release 0x516440 clears (puppet_held.h)
+    constexpr uintptr_t kClearStatus = 0x512050;      // __thiscall(unit, bits), ret 4: +0x68C4 &= ~bits (locked)
     constexpr uintptr_t kSetSolid = 0x528EC0;         // __thiscall(unit, bits): +0x16EC &= ~bits
 
     // Shared death (M6 groundwork): combat_format.h GameOver 0x1D5 (reason PlayerDied, the
@@ -576,11 +580,29 @@ namespace
         // record keeps): clear it for the capture; the next driven frame sets it again.
         if (auto players = Global<uint8_t>(kPlayerManager))
             if (auto partner = ReadAt<uint8_t*>(players, kPlayerPartner))
+            {
                 if (ReadAt<uint32_t>(partner, kUnitCollision) & 1)
                 {
                     reinterpret_cast<BitsFn>(kSetSolid)(partner, 1);
                     enhanced::Log("coop: sync: capture: puppet made solid again for the record");
                 }
+                // The damage and grab bits 0x100 / 0x200 and the status 0x100 go into the record too (record
+                // +0x10 0x100 / 0x800 / 0x200, 0x512EC0): the puppet's come from the remote player's state
+                // (puppet_held.h), not from a damage state of its own, and would load as a character no
+                // zombie attacks. The next driven frame sets the bits again if the remote player is held.
+                if (enhanced::coop::PuppetDriven())
+                {
+                    uint32_t bits = ReadAt<uint32_t>(partner, kUnitCollision) & kCollisionHeld;
+                    uint32_t status = ReadAt<uint32_t>(partner, kUnitStatus) & kStatusHeld;
+                    if (bits != 0)
+                        reinterpret_cast<BitsFn>(kSetSolid)(partner, kCollisionHeld);
+                    if (status != 0)
+                        reinterpret_cast<BitsFn>(kClearStatus)(partner, kStatusHeld);
+                    if (bits != 0 || status != 0)
+                        enhanced::Log("coop: sync: capture: the puppet's damage bits 0x%X and status 0x%X cleared for the record", bits,
+                                     status);
+                }
+            }
         int slot = Opt().spareSlot;
         // cSaveManager outside the 20 records and the 20 mirrors (header, the gap between them, the
         // tail): a capture into the borrowed slot must leave it as it was. Checked on every capture.

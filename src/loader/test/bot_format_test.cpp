@@ -200,7 +200,9 @@ void TestDebugActionValidation()
     CHECK(ValidateDebugAction(act, false));
     act.i0 = 13; // Steam's invite dialog
     CHECK(ValidateDebugAction(act, false));
-    act.i0 = 14;
+    act.i0 = 14; // the guest's resync
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 15;
     CHECK(!ValidateDebugAction(act, false));
     act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));
