@@ -4,7 +4,7 @@
 
 namespace biorand
 {
-    // Opens <dir>\biorand.log, truncating any previous log.
+    // Opens <dir>\biorand.log; the last runs' logs become biorand-prev.log, biorand-prev2.log .. biorand-prev5.log.
     void LogOpen(const wchar_t* dir);
     void LogClose();
 

@@ -1,0 +1,218 @@
+#pragma once
+
+// Co-op M16: whether the inventory and the map pause the game (no game code here; coop_game_test).
+//
+// In single-player, opening the inventory (room phase 5, cRoomPhaseSubScreen, also the item-get
+// and Files screens) or the map (phase 11, cRoomPhaseMap) pauses the game: the phase's enter turns
+// sGameUnit pause modes 7 and 8 on, which stop every chara's move line (Co-op wiki, "Pausing").
+// In co-op the other player's game goes on, so a pause on one PC only:
+//   * freezes that room's enemies for both players when that PC runs their AI (the host);
+//   * leaves the menu player's character standing while the other PC's enemies attack it, and
+//     queued every enemy batch, hit and grab until the menu closed (M15: an inbox of 1023).
+//
+// The rule: a menu pauses this PC only while no other player plays in this player's room. With the
+// other player in the room the game runs on, under the menu, on both PCs (enemies act, the menu
+// player's character can be hit, and messages are taken in every frame). The rule is checked every
+// frame: the other player coming in unpauses the menu, leaving pauses it again. Both players in
+// menus in one room: neither pauses.
+//
+// An open, running menu is interrupted (paused, then closed with Esc) when its player dies, is
+// grabbed, or the other player's death starts the game over: the death, the grab or the game over
+// then play once the room is back in its main phase.
+
+#include <cstdint>
+
+namespace biorand::coop::menu
+{
+    // Room phases (sRoomControl +0xCC).
+    constexpr int kPhaseMain = 1;
+    constexpr int kPhaseSubScreen = 5; // inventory, Files, item get (the script op Sub)
+    constexpr int kPhaseMap = 11;
+    constexpr int kSubMenuClosed = 13; // sSubMenu +0x2C
+
+    enum class Policy : uint8_t
+    {
+        Coop,   // the rule above (the default)
+        Always, // inventory_pause=1: always pause (single-player behaviour)
+        Never,  // inventory_pause=0: never pause (the Q3 experiment)
+    };
+
+    enum class Kind : uint8_t
+    {
+        None,
+        SubScreen,
+        Map,
+    };
+
+    // The menu the room is in, if it was opened over the room's main phase (by the player or by a
+    // script's Sub in the main phase). One pushed over an event (phase 13 below it) keeps the event's
+    // pause: `below` is the phase under the current one (phase stack), -1 when there is none.
+    //
+    // `subMenuOpen`: sSubMenu (+0x2C mode, 13 = closed) still shows the menu. The inventory's phase
+    // closes over several frames: its update turns modes 7 and 8 off when the sub-menu closes, then
+    // fades out and pops the phase. A pause turned on again in those frames would outlive the phase
+    // (seen in game: phase 1 with modes 7 and 8 on, every chara frozen), so those frames are no menu.
+    inline Kind KindOf(int phase, int below, bool subMenuOpen)
+    {
+        if (below != kPhaseMain || !subMenuOpen)
+            return Kind::None;
+        if (phase == kPhaseSubScreen)
+            return Kind::SubScreen;
+        if (phase == kPhaseMap)
+            return Kind::Map;
+        return Kind::None;
+    }
+
+    // Whether the other player plays in this player's room: connected (its states are coming in),
+    // both rooms known and equal, and the other player isn't spectating (then nobody but this player
+    // plays here). A spectating local player watches the other one, so it is in the other's room.
+    inline bool OtherPlayerHere(bool alive, int localRoom, int otherRoom, bool otherSpectating)
+    {
+        return alive && localRoom >= 0 && otherRoom >= 0 && localRoom == otherRoom && !otherSpectating;
+    }
+
+    enum class Interrupt : uint8_t
+    {
+        None,
+        Death,    // the menu player's life reached 0 (or its think is dying)
+        Grab,     // an enemy grabbed the menu player
+        GameOver, // the other player died: the game over starts here once the menu is closed
+    };
+
+    inline const char* InterruptName(Interrupt i)
+    {
+        switch (i)
+        {
+        case Interrupt::None: return "none";
+        case Interrupt::Death: return "death";
+        case Interrupt::Grab: return "grab";
+        case Interrupt::GameOver: return "game over";
+        }
+        return "?";
+    }
+
+    // Player think states (cPlayerThinkBase +0x08 state, +0x0C sub): 2 damage (sub = the damage
+    // type, the first word of the hit table entry, pl_damage.inl table 0xD8D6F8), 3 dying. Type 6 is
+    // the zombie's bite (group 0 index 0; seen in game as think 2/6 during a grab). The types the guard
+    // check skips (4 and 0x10..0x13, uPlayerBase::damage 0x512570) are holds too.
+    constexpr int kThinkDamage = 2, kThinkDying = 3;
+    inline bool IsGrabbed(int thinkState, int thinkSub)
+    {
+        return thinkState == kThinkDamage && (thinkSub == 6 || thinkSub == 4 || (thinkSub >= 0x10 && thinkSub <= 0x13));
+    }
+
+    inline Interrupt InterruptOf(int hp, int thinkState, int thinkSub, bool gameOverPending)
+    {
+        if (hp <= 0 || thinkState == kThinkDying)
+            return Interrupt::Death;
+        if (IsGrabbed(thinkState, thinkSub))
+            return Interrupt::Grab;
+        if (gameOverPending)
+            return Interrupt::GameOver;
+        return Interrupt::None;
+    }
+
+    // Pause or not, for a frame in a menu.
+    inline bool ShouldPause(Policy p, bool otherHere, Interrupt latched)
+    {
+        if (latched != Interrupt::None)
+            return true;
+        switch (p)
+        {
+        case Policy::Always: return true;
+        case Policy::Never: return false;
+        case Policy::Coop: return !otherHere;
+        }
+        return true;
+    }
+
+    // What one late frame sees.
+    struct Frame
+    {
+        Kind menu = Kind::None;
+        bool otherHere = false;
+        int hp = 1;
+        int thinkState = 0, thinkSub = 0;
+        bool gameOverPending = false;
+    };
+
+    // What the glue does this frame.
+    struct Step
+    {
+        bool setPause = false; // write pause modes 7 and 8 = pause (only in a menu)
+        bool pause = false;
+        bool live = false;     // a running menu: take in and apply messages as on a playable frame
+        bool pressEsc = false; // close the menu (an interrupt; again every kCloseRetryMs)
+        // For the log: what changed this frame.
+        bool opened = false, closed = false, pauseChanged = false, interrupted = false;
+    };
+
+    class MenuPause
+    {
+    public:
+        // The inventory ignores an Esc while it is still in its main mode (sub-menu mode 6) for a moment;
+        // the exit then fades out for ~1 s (modes 7 -> 0xB -> 0xC -> 0xD). Seen in game: 2-4 presses.
+        static constexpr uint32_t kCloseRetryMs = 300;
+
+        explicit MenuPause(Policy policy = Policy::Coop) : m_policy(policy) {}
+
+        void SetPolicy(Policy p) { m_policy = p; }
+        Policy GetPolicy() const { return m_policy; }
+
+        Step Update(const Frame& f, uint32_t now)
+        {
+            Step s;
+            if (f.menu == Kind::None)
+            {
+                s.closed = m_menu != Kind::None;
+                m_menu = Kind::None;
+                m_latched = Interrupt::None;
+                m_closeMs = 0;
+                m_closePresses = 0;
+                return s;
+            }
+            s.opened = m_menu == Kind::None;
+            m_menu = f.menu;
+            if (s.opened)
+                m_paused = true; // the phase's enter paused it
+            // Interrupts count only while the menu runs: a paused menu's player can't be hit, and the
+            // other player's game over is the one reason to close a paused menu too.
+            if (m_latched == Interrupt::None)
+            {
+                Interrupt i = InterruptOf(f.hp, f.thinkState, f.thinkSub, f.gameOverPending);
+                if (i == Interrupt::GameOver || (i != Interrupt::None && !m_paused))
+                {
+                    m_latched = i;
+                    s.interrupted = true;
+                }
+            }
+            bool pause = ShouldPause(m_policy, f.otherHere, m_latched);
+            s.setPause = true;
+            s.pause = pause;
+            s.pauseChanged = s.opened ? !pause : pause != m_paused;
+            m_paused = pause;
+            s.live = !pause;
+            if (m_latched != Interrupt::None && (m_closeMs == 0 || now - m_closeMs >= kCloseRetryMs))
+            {
+                m_closeMs = now == 0 ? 1 : now;
+                m_closePresses++;
+                s.pressEsc = true;
+            }
+            return s;
+        }
+
+        Kind Menu() const { return m_menu; }
+        bool Paused() const { return m_menu != Kind::None && m_paused; }
+        bool Live() const { return m_menu != Kind::None && !m_paused; }
+        Interrupt Latched() const { return m_latched; }
+        uint32_t ClosePresses() const { return m_closePresses; }
+
+    private:
+        Policy m_policy;
+        Kind m_menu = Kind::None;
+        bool m_paused = false;
+        Interrupt m_latched = Interrupt::None;
+        uint32_t m_closeMs = 0;
+        uint32_t m_closePresses = 0;
+    };
+}

@@ -173,6 +173,38 @@ void TestDebugActionValidation()
     CHECK(act.kind == 16); // 15 is CoopTest on the co-op branches
     CHECK(ValidateDebugAction(act, false));
 
+    // CoopTest: 1 story replays, 2 simulated network, 3 link cut, 4 reset.
+    act = {};
+    act.kind = static_cast<uint32_t>(DebugActionKind::CoopTest);
+    act.i0 = 1;
+    act.i1 = 5000;
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 2;
+    act.i1 = 200;
+    act.i2 = 50;
+    act.i3 = 1000;
+    CHECK(ValidateDebugAction(act, false));
+    act.i3 = 10001;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i3 = 0;
+    act.i2 = -1;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 3;
+    act.i1 = 15000;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = -5;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 4;
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 5;
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 13; // Steam's invite dialog
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 14;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 6;
+    CHECK(!ValidateDebugAction(act, false));
+
     act = {};
     act.kind = 9999;
     CHECK(!ValidateDebugAction(act, true));
@@ -228,6 +260,14 @@ void TestIniGatingDefaults()
     CHECK(cfg.botEnabled);
     CHECK(ParseBotIniOption("bot", "No", cfg));
     CHECK(!cfg.botEnabled);
+
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot") == 0);
+    CHECK(ParseBotIniOption("bot_pipe", "biorand-re0-bot-B", cfg));
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot-B") == 0);
+    CHECK(ParseBotIniOption("bot_pipe", "bad\\name", cfg));
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot-B") == 0);
+    CHECK(ParseBotIniOption("bot_pipe", "", cfg));
+    CHECK(std::strcmp(cfg.pipeName, "biorand-re0-bot-B") == 0);
 }
 
 int main()

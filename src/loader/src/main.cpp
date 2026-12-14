@@ -10,6 +10,7 @@
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
+#include "coop/coop.h"
 #include "version.h"
 
 #include <algorithm>
@@ -28,6 +29,7 @@ namespace
     wchar_t s_gameDir[MAX_PATH];
     HMODULE s_exe;
     bool s_enabled;
+    wchar_t s_coopIni[MAX_PATH * 2]; // set when biorand-coop.ini exists (co-op on)
     char s_build[64] = "unknown";
     CRITICAL_SECTION s_deferredLock;
     bool s_deferredStarted;
@@ -36,6 +38,8 @@ namespace
 
     using GetSystemTimeAsFileTimeFn = void(WINAPI*)(LPFILETIME);
     GetSystemTimeAsFileTimeFn s_realGetSystemTimeAsFileTime;
+    using SteamApiShutdownFn = void(__cdecl*)();
+    SteamApiShutdownFn s_realSteamApiShutdown;
 
     const BYTE* FindBytes(const BYTE* begin, const BYTE* end, const char* needle, size_t len)
     {
@@ -152,6 +156,17 @@ namespace
         biorand::RunDeferredInit();
         s_realGetSystemTimeAsFileTime(ft);
     }
+
+    // M19: the game shuts Steam down as it closes (the window's X, Alt+F4, Exit). Co-op stops first: its
+    // network thread called the Steam client's interfaces after this and crashed every close of a co-op
+    // game (an access violation at address 0, WER BEX).
+    void __cdecl Hook_SteamAPI_Shutdown()
+    {
+        biorand::coop::OnGameExit("the game is closing (SteamAPI_Shutdown)");
+        if (s_realSteamApiShutdown != nullptr)
+            s_realSteamApiShutdown();
+        biorand::Log("shutdown: Steam shut down; the game exits");
+    }
 }
 
 namespace biorand
@@ -218,10 +233,17 @@ namespace biorand
         RunStep("mod.ini", [] { LoadModSettings(); });
         RunStep("patches.dat", [] { ApplyMemoryPatches(s_exe); });
         RunStep("room hooks", [] { InstallRoomHooks(); });
+        RunStep("co-op game hooks", [] { coop::InstallGameHooks(); });
         RunStep("options menu", [] { InstallOptionsMenu(); });
         RunStep("door skip", [] { InstallDoorSkip(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
         RunStep("item box", [] { InstallItemBox(); });
+        RunStep("co-op network", [] {
+            coop::SetExeBuild(s_build);
+            if (s_coopIni[0] != L'\0')
+                coop::StartNetwork(s_build);
+            coop::InvitesInit(); // #176: Steam invites (single-player until someone joins)
+        });
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }
@@ -252,7 +274,49 @@ static void Init(HMODULE self)
         biorand::Log("warning: could not hook GetSystemTimeAsFileTime; deferred init runs at CreateFileA / DirectInput8Create");
 
     if (s_enabled)
+    {
         biorand::InstallFileHooks(s_exe);
+        s_realSteamApiShutdown = reinterpret_cast<SteamApiShutdownFn>(biorand::HookImport(
+            s_exe, "steam_api.dll", "SteamAPI_Shutdown", reinterpret_cast<void*>(&Hook_SteamAPI_Shutdown)));
+        biorand::Log("hook SteamAPI_Shutdown: %s", s_realSteamApiShutdown != nullptr ? "ok" : "not imported");
+    }
+
+    // Co-op (biorand-coop.ini, or --host / --join on the command line): allow several game processes
+    // on one PC; the network starts in the deferred init.
+    wchar_t coopIni[MAX_PATH * 2];
+    bool haveIni = s_enabled && biorand::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
+                   GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES;
+    std::string coopArgs;
+    std::vector<std::string> coopArgWarnings;
+    if (s_enabled)
+    {
+        const wchar_t* cmd = GetCommandLineW();
+        int n = cmd != nullptr ? WideCharToMultiByte(CP_UTF8, 0, cmd, -1, nullptr, 0, nullptr, nullptr) : 0;
+        if (n > 1)
+        {
+            std::string utf8(static_cast<size_t>(n), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, cmd, -1, utf8.data(), n, nullptr, nullptr);
+            utf8.resize(static_cast<size_t>(n - 1));
+            auto args = biorand::coop::SplitCommandLine(utf8);
+            coopArgs = biorand::coop::CoopArgsToIni(args, &coopArgWarnings);
+            biorand::coop::InvitesSetCommandLine(args); // +connect_lobby <id> (#176)
+        }
+    }
+    if (s_enabled && (haveIni || !coopArgs.empty() || !coopArgWarnings.empty()))
+    {
+        if (haveIni)
+            wcscpy_s(s_coopIni, coopIni);
+        if (haveIni || !coopArgs.empty())
+        {
+            if (!haveIni)
+                wcscpy_s(s_coopIni, L"(command line)");
+            biorand::coop::InstallInstanceHooks(s_exe);
+            biorand::coop::LoadConfig(haveIni ? coopIni : nullptr, coopArgs, coopArgWarnings);
+        }
+        else
+            for (const auto& w : coopArgWarnings)
+                biorand::Log("coop: command line: %s", w.c_str());
+    }
 }
 
 // extern "C": MinGW otherwise links its own empty DllMain instead.

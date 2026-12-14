@@ -50,6 +50,13 @@ loader_test(scene_format_test)
 loader_test(bot_format_test)
 loader_test(mod_format_test)
 loader_test(itembox_test)
+loader_test(coop_net_test)
+loader_test(coop_sync_test)
+loader_test(coop_game_test)
+loader_test(coop_link_test)
+loader_test(coop_enemy_test)
+loader_test(coop_story_test)
+loader_test(coop_invite_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 if(NOT WIN32)
@@ -103,6 +110,16 @@ add_library(dinput8 SHARED
     src/spawn.cpp
     src/bot.cpp
     src/itembox.cpp
+    src/coop/instance.cpp
+    src/coop/config.cpp
+    src/coop/transport.cpp
+    src/coop/steam_link.cpp
+    src/coop/coop.cpp
+    src/coop/sync_glue.cpp
+    src/coop/enemy_glue.cpp
+    src/coop/story_glue.cpp
+    src/coop/lobby.cpp
+    src/coop/invite_glue.cpp
     src/itemboxscreen.cpp
     ${version_rc}
     dinput8.def
@@ -114,7 +131,7 @@ set_source_files_properties(src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
-target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32)
+target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32 ws2_32)
 
 if(MINGW)
     # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
@@ -125,3 +142,18 @@ endif()
 
 # The SEH guard (src/guard.cpp). Windows only: run it with Wine on Linux.
 loader_test(guard_test src/guard.cpp)
+
+# The co-op UDP transport: a host and a guest in one process on 127.0.0.1.
+loader_test(coop_transport_test src/coop/transport.cpp src/coop/steam_link.cpp src/log.cpp)
+target_compile_definitions(coop_transport_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(coop_transport_test PRIVATE ws2_32)
+
+# Steam probe (not a test: it needs the Steam client and the game's steam_api.dll; see the file).
+add_executable(coop_steam_probe tools/coop_steam_probe.cpp)
+target_include_directories(coop_steam_probe PRIVATE src)
+target_compile_definitions(coop_steam_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(coop_steam_probe PRIVATE ${warnings} ${mingw_codegen})
+target_link_libraries(coop_steam_probe PRIVATE ws2_32 iphlpapi)
+if(MINGW)
+    target_link_options(coop_steam_probe PRIVATE -static -municode)
+endif()

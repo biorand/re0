@@ -1,0 +1,195 @@
+// Co-op M14 (issue #139): one game after another in the same session, and the opening on both PCs.
+//
+// * Between games: when a game ends on a PC (game over, quit to the title, the ending), its shared
+//   state session ends with it (BetweenGames). The next game joins again: by the host's save record
+//   (a loaded game, or a guest that isn't on its title), or by NewGameFollow.
+// * NewGameFollow: the host's New Game is offered to the guest (NewGame). A guest on its title screen
+//   starts the same new game itself (difficulty included) and acks it, so both play the opening
+//   (the intro movie and the "door to safety" caption) together, and both sessions start from two
+//   fresh games at their first playable frame, with no save record and no reload. A guest that
+//   can't (not on its title) says so, and the host sends its save record as before.
+// * OpeningSkipVote: during that opening, Esc is a skip vote, as in a synced cutscene (story_sync.h's
+//   EventBarrier): the skip happens when both voted, or 5 s after the host voted alone. The host
+//   decides and sends "skip now"; each PC then presses Esc itself. Round by round (the movie, then
+//   the caption).
+//
+// Pure logic, no game access; driven by sync_glue.cpp and story_glue.cpp. Tests: coop_sync_test.
+
+#pragma once
+
+#include "sync_format.h"
+
+#include <cstdint>
+
+namespace biorand::coop::sync
+{
+    // A game ended on this PC (it is on the title screen with a running session that isn't the
+    // guest's own join load, which also passes through the title): the session must end.
+    inline bool BetweenGames(bool onTitle, bool sessionRunning, bool guestJoinLoading)
+    {
+        return onTitle && sessionRunning && !guestJoinLoading;
+    }
+
+    enum class FollowStage : uint8_t
+    {
+        None,        // no new game in progress (or a loaded game: the save record joins)
+        Offered,     // host: NewGame sent, no answer yet
+        Following,   // both: the guest follows this new game; the opening plays until the first playable frame
+        Refused,     // host: the guest can't follow; its save record will join it
+        Started,     // both: the session started from the followed new game (the opening is over)
+    };
+
+    class NewGameFollow
+    {
+    public:
+        explicit NewGameFollow(Player self = Player::Host) : m_self(self) {}
+
+        FollowStage Stage() const { return m_stage; }
+        uint32_t Serial() const { return m_serial; }
+        bool InOpening() const { return m_stage == FollowStage::Following || (m_self == Player::Host && m_stage == FollowStage::Offered); }
+
+        // Host: a New Game just started here (area aInGameStart, mode 0).
+        void OnHostNewGame(uint8_t difficulty, Outbox& out)
+        {
+            m_serial++;
+            m_stage = FollowStage::Offered;
+            Post(out, SyncMessage::NewGame, NewGame{m_serial, difficulty});
+        }
+
+        // Host: a Load Game starts here (M19, caption_sync.h LoadFollow): the next serial of this session's game
+        // starts (one counter for new games and loads), and no new game is in progress.
+        uint32_t NextLoadSerial()
+        {
+            m_stage = FollowStage::None;
+            return ++m_serial;
+        }
+
+        // Host: the guest's answer. Stale answers (an older new game) are ignored.
+        void OnAck(const NewGameAck& a)
+        {
+            if (m_self != Player::Host || a.serial != m_serial || m_stage != FollowStage::Offered)
+                return;
+            m_stage = a.following ? FollowStage::Following : FollowStage::Refused;
+        }
+
+        // Host, at the first playable frame of the new game: true = start the session without a save
+        // record (the guest plays the same fresh game). An answer still missing counts as a refusal.
+        bool HostStartsWithoutRecord()
+        {
+            bool follow = m_stage == FollowStage::Following;
+            m_stage = follow ? FollowStage::Started : FollowStage::None;
+            return follow;
+        }
+
+        // Guest: the host's NewGame. `canStart` = on the title screen with no game or load running.
+        // Returns true when the guest must start the new game now (the ack is queued either way).
+        bool OnNewGame(const NewGame& m, bool canStart, Outbox& out)
+        {
+            if (m_self != Player::Guest)
+                return false;
+            m_serial = m.serial;
+            m_stage = canStart ? FollowStage::Following : FollowStage::None;
+            Post(out, SyncMessage::NewGameAck, NewGameAck{m.serial, static_cast<uint8_t>(canStart ? 1 : 0)});
+            return canStart;
+        }
+
+        // Guest, at the first playable frame: true = start the session from this fresh game.
+        bool GuestStartsWithoutRecord()
+        {
+            if (m_self != Player::Guest || m_stage != FollowStage::Following)
+                return false;
+            m_stage = FollowStage::Started;
+            return true;
+        }
+
+        // Back on the title, a disconnect: whatever was in progress is over.
+        void Reset() { m_stage = FollowStage::None; }
+
+    private:
+        Player m_self;
+        FollowStage m_stage = FollowStage::None;
+        uint32_t m_serial = 0;
+    };
+
+    enum class OpeningSkipAction : uint8_t
+    {
+        None,
+        PressEsc,    // skip here now (the vote passed)
+    };
+
+    class OpeningSkipVote
+    {
+    public:
+        static constexpr uint32_t kHostAloneMs = 5000;
+
+        explicit OpeningSkipVote(Player self = Player::Host) : m_self(self) {}
+
+        bool Voted(Player p) const { return p == m_self ? m_localVoted : m_peerVoted; }
+        uint8_t Round() const { return m_round; }
+
+        void Reset(uint32_t serial)
+        {
+            m_serial = serial;
+            m_round = 0;
+            m_localVoted = m_peerVoted = false;
+        }
+
+        // This player pressed Esc (or Start/Back) in the opening.
+        OpeningSkipAction OnLocalVote(uint32_t now, Outbox& out)
+        {
+            if (m_localVoted)
+                return OpeningSkipAction::None;
+            m_localVoted = true;
+            m_votedAtMs = now;
+            if (m_self == Player::Host && m_peerVoted)
+                return Pass(out);
+            Post(out, SyncMessage::OpeningSkip, OpeningSkip{m_serial, OpeningSkipKind::Vote, m_round});
+            return OpeningSkipAction::None;
+        }
+
+        OpeningSkipAction OnRemote(const OpeningSkip& m, Outbox& out)
+        {
+            if (m.serial != m_serial || m.round != m_round)
+                return OpeningSkipAction::None;
+            if (m.kind == OpeningSkipKind::Skip)
+            {
+                if (m_self != Player::Guest)
+                    return OpeningSkipAction::None;
+                NextRound();
+                return OpeningSkipAction::PressEsc;
+            }
+            m_peerVoted = true;
+            if (m_self == Player::Host && m_localVoted)
+                return Pass(out);
+            return OpeningSkipAction::None;
+        }
+
+        // Host: its vote alone passes after kHostAloneMs.
+        OpeningSkipAction Update(uint32_t now, Outbox& out)
+        {
+            if (m_self == Player::Host && m_localVoted && static_cast<int32_t>(now - m_votedAtMs) >= static_cast<int32_t>(kHostAloneMs))
+                return Pass(out);
+            return OpeningSkipAction::None;
+        }
+
+    private:
+        OpeningSkipAction Pass(Outbox& out)
+        {
+            Post(out, SyncMessage::OpeningSkip, OpeningSkip{m_serial, OpeningSkipKind::Skip, m_round});
+            NextRound();
+            return OpeningSkipAction::PressEsc;
+        }
+        void NextRound()
+        {
+            m_round++;
+            m_localVoted = m_peerVoted = false;
+        }
+
+        Player m_self;
+        uint32_t m_serial = 0;
+        uint8_t m_round = 0;
+        bool m_localVoted = false;
+        bool m_peerVoted = false;
+        uint32_t m_votedAtMs = 0;
+    };
+}

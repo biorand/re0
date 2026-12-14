@@ -10,6 +10,7 @@
 //  * Drawing: debugdraw.cpp. Input to the game is held back while the menu is open by wrapping
 //    the DirectInput device's GetDeviceState/GetDeviceData and XInputGetState.
 
+#include "coop/coop.h"
 #include "debugdraw.h"
 #include "debugnames.h"
 #include "hook.h"
@@ -75,6 +76,8 @@ namespace
     using RequestPhaseFn = void(__thiscall*)(void* roomControl, int phase);
 
     const char* const kCharacters[] = {"Rebecca", "Billy"};
+    // Co-op desync test: a flag no setter or script is known to use (gap 0x2CF..0x2D1).
+    constexpr int kDesyncTestFlag = 0x2D0;
 
     // --- State ----------------------------------------------------------------------------------
 
@@ -515,12 +518,43 @@ namespace
         LeaveCriticalSection(&s_lock);
     }
 
+    // The main page's rows: the co-op ones only in a session, the invite only with Steam invites on.
+    enum class MainRow
+    {
+        RoomJump,
+        Save,
+        Invincible,
+        Inventory,
+        ItemBox,
+        Invite,
+        Resync,
+        Desync,
+        Drop,
+        NetCut,
+        Close,
+    };
+
+    int MainRows(MainRow (&out)[16])
+    {
+        int n = 0;
+        for (MainRow r : {MainRow::RoomJump, MainRow::Save, MainRow::Invincible, MainRow::Inventory, MainRow::ItemBox})
+            out[n++] = r;
+        if (biorand::coop::InvitesWanted())
+            out[n++] = MainRow::Invite;
+        if (biorand::coop::GetConfig().session)
+            for (MainRow r : {MainRow::Resync, MainRow::Desync, MainRow::Drop, MainRow::NetCut})
+                out[n++] = r;
+        out[n++] = MainRow::Close;
+        return n;
+    }
+
     int RowCount(Page page)
     {
+        MainRow rows[16];
         switch (page)
         {
         case Page::Main:
-            return 6;
+            return MainRows(rows);
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -645,15 +679,18 @@ namespace
         switch (s_page)
         {
         case Page::Main:
-            if (row == 0)
+        {
+            MainRow rows[16];
+            MainRow r = row < MainRows(rows) ? rows[row] : MainRow::Close;
+            if (r == MainRow::RoomJump)
                 OpenRoomPage();
-            else if (row == 1)
+            else if (r == MainRow::Save)
             {
                 p.action = Action::Save;
                 Queue(p);
                 s_open = false;
             }
-            else if (row == 2)
+            else if (r == MainRow::Invincible)
             {
                 EnterCriticalSection(&s_lock);
                 s_invincible = !s_invincible;
@@ -661,14 +698,42 @@ namespace
                 LeaveCriticalSection(&s_lock);
                 SetStatus("Invincibility %s", s_invincible ? "on" : "off");
             }
-            else if (row == 3)
+            else if (r == MainRow::Inventory)
             {
                 s_page = Page::Inventory;
             }
-            else if (row == 4)
+            else if (r == MainRow::ItemBox)
             {
                 p.action = Action::OpenItemBox;
                 Queue(p);
+                s_open = false;
+            }
+            else if (r == MainRow::Invite)
+            {
+                // Steam's invite dialog for our lobby (or a status box saying why not); the menu gets out of its way.
+                s_open = false;
+                biorand::coop::InviteOpenOverlay("F5 menu");
+            }
+            else if (r == MainRow::Resync)
+            {
+                biorand::coop::SyncRequestResync();
+                SetStatus("Co-op: asked the host for its game");
+                s_open = false;
+            }
+            else if (r == MainRow::Desync)
+            {
+                biorand::coop::SyncDesyncTest(kDesyncTestFlag);
+                SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
+            }
+            else if (r == MainRow::Drop)
+            {
+                biorand::coop::SyncDropTest();
+                SetStatus("Co-op: drop test queued");
+            }
+            else if (r == MainRow::NetCut)
+            {
+                biorand::coop::NetDebugCut(15000);
+                SetStatus("Co-op: network cut for 15 s (the connection times out after 10 s)");
                 s_open = false;
             }
             else
@@ -676,6 +741,7 @@ namespace
                 s_open = false;
             }
             break;
+        }
         case Page::Room:
             if (row == 3)
             {
@@ -858,12 +924,31 @@ namespace
             EnterCriticalSection(&s_lock);
             invincible = s_invincible;
             LeaveCriticalSection(&s_lock);
-            b.Row(0, "Room jump...");
-            b.Row(1, "Save game");
-            b.Row(2, "Invincible: %s", invincible ? "ON" : "OFF");
-            b.Row(3, "Inventory...");
-            b.Row(4, "Open item box");
-            b.Row(5, "Close");
+            MainRow rows[16];
+            int n = MainRows(rows);
+            for (int i = 0; i < n; i++)
+                switch (rows[i])
+                {
+                case MainRow::RoomJump: b.Row(i, "Room jump..."); break;
+                case MainRow::Save: b.Row(i, "Save game"); break;
+                case MainRow::Invincible: b.Row(i, "Invincible: %s", invincible ? "ON" : "OFF"); break;
+                case MainRow::Inventory: b.Row(i, "Inventory..."); break;
+                case MainRow::ItemBox: b.Row(i, "Open item box"); break;
+                case MainRow::Invite:
+                {
+                    int key = biorand::coop::InviteKey();
+                    if (key > 0)
+                        b.Row(i, "Co-op: invite a Steam friend (%s)", biorand::coop::invite::HotkeyName(key).c_str());
+                    else
+                        b.Row(i, "Co-op: invite a Steam friend");
+                    break;
+                }
+                case MainRow::Resync: b.Row(i, "Co-op: resync from the host"); break;
+                case MainRow::Desync: b.Row(i, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag); break;
+                case MainRow::Drop: b.Row(i, "Co-op: drop test item here"); break;
+                case MainRow::NetCut: b.Row(i, "Co-op: cut the network for 15 s"); break;
+                case MainRow::Close: b.Row(i, "Close"); break;
+                }
             break;
         }
         case Page::Room:
@@ -955,6 +1040,9 @@ namespace
     {
         s_realMove(self);
         biorand::debugdraw::TryInstall();
+        if (biorand::coop::Enabled())
+            biorand::coop::OnLateFrame();
+        biorand::coop::InviteOnLateFrame(); // #176: Steam invites (single-player until someone joins)
         HandleInput();
         if (s_open)
         {
@@ -1014,7 +1102,7 @@ namespace
     {
         auto real = reinterpret_cast<AcquirePollFn>(RealFor(self, 3));
         HRESULT hr = real != nullptr ? real(self) : E_FAIL;
-        if (FAILED(hr) && biorand::BotEnabled() && biorand::BotWantsInput())
+        if (FAILED(hr) && ((biorand::BotEnabled() && biorand::BotWantsInput()) || biorand::coop::StoryInjectingInput()))
             return S_OK;
         return hr;
     }
@@ -1023,7 +1111,7 @@ namespace
     {
         auto real = reinterpret_cast<AcquirePollFn>(RealFor(self, 4));
         HRESULT hr = real != nullptr ? real(self) : E_FAIL;
-        if (FAILED(hr) && biorand::BotEnabled() && biorand::BotWantsInput())
+        if (FAILED(hr) && ((biorand::BotEnabled() && biorand::BotWantsInput()) || biorand::coop::StoryInjectingInput()))
             return S_OK;
         return hr;
     }
@@ -1055,12 +1143,21 @@ namespace
         {
             biorand::BotApplyGetDeviceState(size, data, hr);
         }
+        if (data != nullptr && !s_blockInput && FAILED(hr) && size == 256 && biorand::coop::StoryInjectingInput())
+        {
+            // A background window: the skip's Esc still goes in.
+            std::memset(data, 0, size);
+            hr = S_OK;
+        }
+        if (data != nullptr && !s_blockInput && SUCCEEDED(hr))
+            biorand::coop::StoryFilterKeyboardState(size, data);
         return hr;
     }
 
     HRESULT STDMETHODCALLTYPE Hook_GetDeviceData(void* self, DWORD objectSize, void* data, DWORD* count, DWORD flags)
     {
         auto real = reinterpret_cast<GetDeviceDataFn>(RealFor(self, 2));
+        DWORD cap = count != nullptr ? *count : 0;
         HRESULT hr = real != nullptr ? real(self, objectSize, data, count, flags) : E_FAIL;
         if (s_blockInput)
         {
@@ -1071,6 +1168,13 @@ namespace
         {
             biorand::BotApplyGetDeviceData(objectSize, data, count, flags, hr);
         }
+        if (!s_blockInput && FAILED(hr) && count != nullptr && biorand::coop::StoryInjectingInput())
+        {
+            *count = 0;
+            hr = S_OK;
+        }
+        if (!s_blockInput && SUCCEEDED(hr))
+            biorand::coop::StoryFilterKeyboardData(objectSize, data, count, cap, flags);
         return hr;
     }
 
@@ -1104,7 +1208,9 @@ namespace
                 void* data = reinterpret_cast<void*>(&Hook_GetDeviceData);
                 bool ok = biorand::WriteMemory(&vtable[kGetDeviceStateIndex], &state, sizeof(state)) &&
                           biorand::WriteMemory(&vtable[kGetDeviceDataIndex], &data, sizeof(data));
-                if (biorand::BotEnabled())
+                // The bot's input and co-op's skip (StoryInjectingInput) also work in a background
+                // window.
+                if (biorand::BotEnabled() || biorand::coop::Enabled() || biorand::coop::InvitesWanted())
                 {
                     void* acquire = reinterpret_cast<void*>(&Hook_Acquire);
                     void* poll = reinterpret_cast<void*>(&Hook_Poll);
@@ -1129,6 +1235,8 @@ namespace
         {
             biorand::BotApplyXInputGetState(user, state, result);
         }
+        if (!s_blockInput && state != nullptr && result == ERROR_SUCCESS)
+            biorand::coop::StoryFilterPadButtons(user, &state->Gamepad.wButtons);
         return result;
     }
 
