@@ -1044,15 +1044,19 @@ namespace biorand::coop::invite
             return o;
         }
 
-        // Guest: the host's JoinHold (its record follows).
-        FreezeOut OnHold(const sync::JoinSignal& m)
+        // Guest: the host's JoinHold (its record follows). Review S7: one can come while this game still
+        // settles (or waits for the resume of) the previous record; that readiness was the old record's,
+        // so nothing is sent for the new serial until its own record has loaded and settled.
+        FreezeOut OnHold(const sync::JoinSignal& m, uint64_t now)
         {
             FreezeOut o;
             if (m_self != sync::Player::Guest)
                 return o;
             m_serial = m.serial;
             m_holdPending = true;
-            o.log = "the host froze for our join; its save record follows";
+            m_readySent = false;
+            m_sinceMs = now;
+            o.log = m_frozen ? "the host froze again for another record: waiting for it" : "the host froze for our join; its save record follows";
             return o;
         }
 
@@ -1067,6 +1071,7 @@ namespace biorand::coop::invite
                 return o;
             m_holdPending = false;
             m_readySent = false;
+            m_loadedSerial = m_serial;
             m_sinceMs = now;
             o.freeze = !m_frozen;
             m_frozen = true;
@@ -1080,7 +1085,7 @@ namespace biorand::coop::invite
         FreezeOut GuestSettled(uint64_t now, bool steady, uint32_t takeInMs)
         {
             FreezeOut o;
-            if (m_self != sync::Player::Guest || !m_frozen || m_readySent)
+            if (m_self != sync::Player::Guest || !m_frozen || m_readySent || m_holdPending)
                 return o;
             uint64_t age = now - m_sinceMs;
             if (!(age >= kSettleMaxMs || (steady && age >= kSettleMinMs)))
@@ -1089,7 +1094,7 @@ namespace biorand::coop::invite
             m_sinceMs = now;
             o.send = true;
             o.type = sync::SyncMessage::JoinReady;
-            o.message.serial = m_serial;
+            o.message.serial = m_loadedSerial;
             o.message.delayMs = static_cast<uint16_t>(takeInMs > kMaxDelayMs ? kMaxDelayMs : takeInMs);
             o.log = steady ? "our frames settled: ready sent" : "our frames didn't settle in 3 s: ready sent anyway";
             return o;
@@ -1099,7 +1104,7 @@ namespace biorand::coop::invite
         FreezeOut OnResume(const sync::JoinSignal& m)
         {
             FreezeOut o;
-            if (m_self != sync::Player::Guest || !m_frozen || m.serial != m_serial)
+            if (m_self != sync::Player::Guest || !m_frozen || m_holdPending || !m_readySent || m.serial != m_loadedSerial)
             {
                 o.log = "a stale JoinResume: ignored";
                 return o;
@@ -1123,8 +1128,8 @@ namespace biorand::coop::invite
                 o.unfreeze = true;
                 o.log = "resumed with the guest";
             }
-            else if ((m_self == sync::Player::Host || m_readySent) &&
-                     now - m_sinceMs > (m_self == sync::Player::Host ? kHostTimeoutMs : kGuestTimeoutMs))
+            else if ((m_self == sync::Player::Host || m_readySent || m_holdPending) &&
+                     now - m_sinceMs > (m_self == sync::Player::Host || m_holdPending ? kHostTimeoutMs : kGuestTimeoutMs))
             {
                 m_frozen = false;
                 m_resumeAtMs = 0;
@@ -1156,7 +1161,8 @@ namespace biorand::coop::invite
         bool m_frozen = false;
         bool m_holdPending = false;
         bool m_readySent = false;
-        uint32_t m_serial = 0;
+        uint32_t m_serial = 0;       // host: the last JoinHold sent; guest: the last one received
+        uint32_t m_loadedSerial = 0; // guest: the JoinHold whose record is loaded here (settling or ready)
         uint64_t m_sinceMs = 0;
         uint64_t m_resumeAtMs = 0;
     };

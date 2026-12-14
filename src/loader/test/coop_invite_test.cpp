@@ -381,7 +381,7 @@ namespace
         JoinFreeze host(sync::Player::Host), guest(sync::Player::Guest);
         auto h = host.HostBegin(1000);
         CHECK(h.freeze && h.send && h.type == sync::SyncMessage::JoinHold && h.message.serial == 1 && host.Frozen());
-        auto g = guest.OnHold(Roundtrip(h.message));
+        auto g = guest.OnHold(Roundtrip(h.message), 1100);
         CHECK(!g.freeze && guest.HoldPending() && !guest.Frozen());
         // The guest loads for a while; the host stays frozen.
         CHECK(!host.Update(5000).unfreeze && host.Frozen());
@@ -422,7 +422,7 @@ namespace
         host.Update(40000);
         JoinFreeze g2(sync::Player::Guest);
         auto h4 = host.HostBegin(50000);
-        g2.OnHold(h4.message);
+        g2.OnHold(h4.message, 50100);
         CHECK(g2.GuestLoaded(51000).freeze);
         auto ready4 = g2.GuestSettled(52000, true, 90);
         CHECK(ready4.send && ready4.message.delayMs == 90);
@@ -431,14 +431,52 @@ namespace
         CHECK(!host.Update(52119).unfreeze && host.Update(52120).unfreeze);
         CHECK(g2.OnResume(r4.message).unfreeze);
         JoinFreeze g3(sync::Player::Guest);
-        g3.OnHold(sync::JoinSignal{9, 0});
+        g3.OnHold(sync::JoinSignal{9, 0}, 0);
         g3.GuestLoaded(1);
         CHECK(g3.GuestSettled(2000, true, 5000).message.delayMs == JoinFreeze::kMaxDelayMs);
         // Frames that never settle: ready after 3 s anyway.
         JoinFreeze g4(sync::Player::Guest);
-        g4.OnHold(sync::JoinSignal{3, 0});
+        g4.OnHold(sync::JoinSignal{3, 0}, 0);
         g4.GuestLoaded(10000);
         CHECK(!g4.GuestSettled(12999, false, 0).send && g4.GuestSettled(13000, false, 0).send);
+    }
+
+    // Review S7: a second JoinHold while the guest still settles (or waits on) the first record. Nothing
+    // goes out for the new serial until its own record loaded and settled; the old resume is stale.
+    void TestFreezeSecondHold()
+    {
+        JoinFreeze host(sync::Player::Host), guest(sync::Player::Guest);
+        auto h1 = host.HostBegin(0);
+        guest.OnHold(h1.message, 10);
+        CHECK(guest.GuestLoaded(1000).freeze);
+        auto h2 = host.HostBegin(1100); // another record follows (the host stays frozen)
+        CHECK(h2.message.serial == 2 && !h2.freeze && host.Frozen());
+        guest.OnHold(h2.message, 1150);
+        CHECK(guest.Frozen() && guest.HoldPending());
+        // The first load's frames settle: no ready, for either serial.
+        CHECK(!guest.GuestSettled(5000, true, 0).send);
+        CHECK(!guest.Update(1150 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze); // the record is coming
+        // The second record loads (still frozen), settles, and only then is ready sent: for serial 2.
+        auto g = guest.GuestLoaded(6000);
+        CHECK(!g.freeze && guest.Frozen() && !guest.HoldPending());
+        CHECK(!guest.GuestSettled(6100, true, 0).send);
+        g = guest.GuestSettled(6400, true, 0);
+        CHECK(g.send && g.type == sync::SyncMessage::JoinReady && g.message.serial == 2);
+        CHECK(!guest.OnResume(sync::JoinSignal{1, 0}).unfreeze); // the first hold's
+        auto r = host.OnReady(g.message, 0.0f, 6410);
+        CHECK(r.unfreeze && r.message.serial == 2);
+        CHECK(guest.OnResume(r.message).unfreeze && !guest.Frozen());
+        // Ready sent for the first record, then a second hold: the first resume no longer applies.
+        JoinFreeze g2(sync::Player::Guest);
+        g2.OnHold(sync::JoinSignal{1, 0}, 0);
+        g2.GuestLoaded(100);
+        CHECK(g2.GuestSettled(600, true, 0).message.serial == 1);
+        g2.OnHold(sync::JoinSignal{2, 0}, 700);
+        CHECK(!g2.OnResume(sync::JoinSignal{1, 0}).unfreeze && !g2.OnResume(sync::JoinSignal{2, 0}).unfreeze);
+        CHECK(!g2.GuestSettled(5000, true, 0).send);
+        // Its record never comes: the host's own limit, not the 20 s one.
+        CHECK(!g2.Update(700 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze);
+        CHECK(g2.Update(700 + JoinFreeze::kHostTimeoutMs + 1).unfreeze && !g2.Frozen() && !g2.HoldPending());
     }
 
     void TestFreezeTimeouts()
@@ -447,7 +485,7 @@ namespace
         host.HostBegin(0);
         CHECK(!host.Update(JoinFreeze::kHostTimeoutMs).unfreeze);
         CHECK(host.Update(JoinFreeze::kHostTimeoutMs + 1).unfreeze && !host.Frozen());
-        guest.OnHold(sync::JoinSignal{5, 0});
+        guest.OnHold(sync::JoinSignal{5, 0}, 500);
         guest.GuestLoaded(1000);
         CHECK(!guest.Update(1000 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze); // still settling
         CHECK(guest.GuestSettled(2000, true, 0).send);
@@ -456,12 +494,12 @@ namespace
         host.HostBegin(50000);
         CHECK(host.OnDisconnected().unfreeze && !host.Frozen());
         CHECK(!host.OnDisconnected().unfreeze);
-        guest.OnHold(sync::JoinSignal{6, 0});
+        guest.OnHold(sync::JoinSignal{6, 0}, 60000);
         auto d = guest.OnDisconnected();
         CHECK(!d.unfreeze && !guest.HoldPending());
         // Roles: a guest can't begin a hold, a host ignores holds.
         CHECK(!guest.HostBegin(0).send);
-        CHECK(!host.OnHold(sync::JoinSignal{9, 0}).send && !host.HoldPending());
+        CHECK(!host.OnHold(sync::JoinSignal{9, 0}, 0).send && !host.HoldPending());
     }
 
     void TestTitle()
@@ -707,6 +745,7 @@ int main()
     TestSessionEnd();
     TestFreezeMessages();
     TestFreezeHandshake();
+    TestFreezeSecondHold();
     TestFreezeTimeouts();
     TestTitle();
     if (g_failures != 0)

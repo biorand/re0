@@ -1149,7 +1149,7 @@ namespace biorand::coop
         Guarded([&] {
             if (t == sync::SyncMessage::JoinHold)
             {
-                ApplyFreeze(Freeze().OnHold(m));
+                ApplyFreeze(Freeze().OnHold(m, NowMs()));
                 s_guestWaiting = false;
                 if (s_box.box != Box::Joining)
                     ShowBox(Box::Joining, s_peerName, true);
