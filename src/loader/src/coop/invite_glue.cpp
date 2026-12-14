@@ -884,8 +884,8 @@ namespace biorand::coop
         else
             s_lobby = lobby::CreateSteamLobby(LoaderVersionText(), net::kProtocolVersion);
         bool hooked = lobby::HookGameJoinHandler();
-        Log("coop: invite: on (lobby=%s); single-player until someone joins. The game's lobby-join handler (0x682680): %s",
-            s_lobby->Kind(), hooked ? "replaced" : "unexpected bytes, left alone");
+        Log("coop: invite: on (lobby=%s%s); single-player until someone joins. The game's lobby-join handler (0x682680): %s",
+            s_lobby->Kind(), cfg.invitePresence ? "" : ", invite_presence=0: no rich presence", hooked ? "replaced" : "unexpected bytes, left alone");
         s_initDone = true;
     }
 
@@ -938,10 +938,13 @@ namespace biorand::coop
             // the knock of a friend who got it (a private lobby lets in only players with a lobby invite).
             bool joinable = invite::WantPrivateConnect(s_lobby->Own(), state == 1 || (state == 2 && Connected()),
                                                        s_guest.Stage() != invite::GuestStage::Idle, state != 0 && !IsHostRole());
-            s_lobby->SetPrivateConnect(joinable);
-            if (joinable)
-                s_lobby->AdmitKnocks(now);
-            s_lobby->SetKnock(s_guest.Knocking() ? s_guest.Lobby() : 0);
+            if (FileConfig().invitePresence)
+            {
+                s_lobby->SetPrivateConnect(joinable);
+                if (joinable)
+                    s_lobby->AdmitKnocks(now);
+                s_lobby->SetKnock(s_guest.Knocking() ? s_guest.Lobby() : 0);
+            }
             if (state == 1)
             {
                 // Armed: only the network runs; its state is adopted here until the session goes live.
