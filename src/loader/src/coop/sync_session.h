@@ -73,6 +73,7 @@ namespace biorand::coop::sync
         uint32_t blocksSent = 0;
         uint32_t blocksReceived = 0;
         uint32_t requestsSent = 0;
+        uint32_t blocksRefused = 0; // well formed, but not from the block's authority (dropped)
     };
 
     class SyncSession
@@ -399,6 +400,14 @@ namespace biorand::coop::sync
 
         bool ApplyBlock(const ResyncBlock& b, SyncApply& apply, Outbox& out)
         {
+            // Only the block's authority sends it (review finding 7): a block about our own bag or HP,
+            // a room we own, or (to the host) flags or a save record is dropped. Well formed, so not
+            // counted as malformed.
+            if (Authority(b.block) != Other(Self()))
+            {
+                m_stats.blocksRefused++;
+                return true;
+            }
             switch (b.block.kind)
             {
             case BlockKind::Flags:

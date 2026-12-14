@@ -563,6 +563,25 @@ namespace biorand::coop::sync
         bool operator==(const BlockId&) const = default;
     };
 
+    // A block id as the detector makes them (state_hash.h): Flags and Save {0, 0}, Bag and Hp {character
+    // 0/1, 0}, Room {0, room < kRoomCount}. Anything else from the network is refused by the decoders
+    // (review S1: a room id reached ArrangeView's room table unchecked).
+    inline bool ValidBlock(const BlockId& b)
+    {
+        switch (b.kind)
+        {
+        case BlockKind::Flags:
+        case BlockKind::Save:
+            return b.index == 0 && b.room == 0;
+        case BlockKind::Bag:
+        case BlockKind::Hp:
+            return b.index < 2 && b.room == 0;
+        case BlockKind::Room:
+            return b.index == 0 && b.room < kRoomCount;
+        }
+        return false;
+    }
+
     // ResyncRequest (0x188): "send me these blocks" (to the block's authority).
     //   0x00 u16 count
     //   0x02 u16 reserved
@@ -595,8 +614,7 @@ namespace biorand::coop::sync
             b.kind = static_cast<BlockKind>(r.U8());
             b.index = r.U8();
             b.room = r.U16();
-            auto k = static_cast<uint8_t>(b.kind);
-            if (k < 1 || k > 5)
+            if (!ValidBlock(b))
                 return false;
         }
         return r.Ok();
@@ -628,8 +646,10 @@ namespace biorand::coop::sync
         m.block.index = r.U8();
         m.block.room = r.U16();
         uint32_t length = r.U32();
-        auto k = static_cast<uint8_t>(m.block.kind);
-        if (!r.Ok() || k < 1 || k > 5 || length != r.Remaining())
+        if (!r.Ok() || !ValidBlock(m.block) || length != r.Remaining())
+            return false;
+        // A save record is exactly one record (the glue loads it into a save slot).
+        if (m.block.kind == BlockKind::Save && length != kSaveRecordSize)
             return false;
         const uint8_t* p = r.Skip(length);
         if (p == nullptr && length != 0)

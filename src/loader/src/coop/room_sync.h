@@ -91,6 +91,8 @@ namespace biorand::coop::sync
         std::vector<uint16_t> Slots(uint16_t room) const
         {
             std::vector<uint16_t> slots;
+            if (room >= kRoomCount)
+                return slots; // the room table has kRoomCount heads
             int32_t s = Head(room);
             while (s >= 0 && s < kArrangeNodes && slots.size() < kArrangeNodes)
             {

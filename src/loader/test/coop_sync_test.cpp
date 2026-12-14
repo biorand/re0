@@ -1291,6 +1291,70 @@ void TestMalformed()
     CHECK(apply.flags.ops.empty());
 }
 
+// Review finding 7 and S1: resync blocks only from their authority; block ids checked by kind.
+void TestResyncAuthority()
+{
+    // Decoders: each kind's index and room are checked (a room id indexed sArrange's room table).
+    auto requestOf = [](BlockId b) {
+        ResyncRequest q;
+        q.blocks = {b};
+        return Encode(q);
+    };
+    ResyncRequest q;
+    CHECK(Decode(requestOf(BlockId{BlockKind::Room, 0, kRoomCount - 1}), q));
+    CHECK(!Decode(requestOf(BlockId{BlockKind::Room, 0, kRoomCount}), q));
+    CHECK(!Decode(requestOf(BlockId{BlockKind::Room, 0, 0xFFFF}), q));
+    CHECK(!Decode(requestOf(BlockId{BlockKind::Bag, 2, 0}), q));
+    CHECK(!Decode(requestOf(BlockId{BlockKind::Flags, 0, 5}), q));
+    CHECK(!Decode(requestOf(BlockId{static_cast<BlockKind>(6), 0, 0}), q));
+    ResyncBlock rb;
+    rb.block = BlockId{BlockKind::Save, 0, 0};
+    rb.payload.assign(16, 0);
+    ResyncBlock back;
+    CHECK(!Decode(Encode(rb), back)); // a save record is exactly kSaveRecordSize bytes
+    rb.block = BlockId{BlockKind::Room, 0, 500};
+    CHECK(!Decode(Encode(rb), back));
+
+    // The host asked for a room past the table: refused as malformed, nothing read or sent.
+    SyncSession h(Peer::Config(Player::Host));
+    SyncApply apply;
+    Outbox out;
+    std::vector<uint8_t> arrange(kArrangeSize);
+    ArrangeView view(arrange.data(), arrange.size());
+    h.SetArrange(&view);
+    CHECK(!h.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncRequest), requestOf(BlockId{BlockKind::Room, 0, 0x7FFF}), 0, apply, out));
+    CHECK(out.empty() && h.Stats().malformed == 1);
+    CHECK(view.Slots(0x7FFF).empty()); // and the view itself won't index past its table
+
+    // Blocks: the guest takes the host's flags and the host's bag; not a block about its own bag or HP.
+    SyncSession g(Peer::Config(Player::Guest));
+    auto hpBlock = [](uint8_t character, int32_t hp) {
+        ResyncBlock b;
+        b.block = BlockId{BlockKind::Hp, character, 0};
+        b.payload.assign(4, 0);
+        net::Writer w(b.payload.data(), 4);
+        w.U32(static_cast<uint32_t>(hp));
+        return Encode(b);
+    };
+    uint8_t own = static_cast<uint8_t>(Peer::Config(Player::Guest).local);
+    SyncApply a1;
+    CHECK(g.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), hpBlock(own, 1), 0, a1, out));
+    CHECK(a1.hp.empty() && g.Stats().blocksRefused == 1);
+    SyncApply a2;
+    CHECK(g.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), hpBlock(static_cast<uint8_t>(own ^ 1), 77), 0, a2, out));
+    CHECK(a2.hp.size() == 1 && a2.hp[0].second == 77);
+    // The host never takes a save record or the flags from the guest.
+    ResyncBlock save;
+    save.block = BlockId{BlockKind::Save, 0, 0};
+    save.payload.assign(kSaveRecordSize, 1);
+    SyncApply a3;
+    CHECK(h.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), Encode(save), 0, a3, out));
+    CHECK(!a3.saveRecord && h.Stats().blocksRefused == 1);
+    SyncApply a4;
+    CHECK(g.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), Encode(save), 0, a4, out));
+    CHECK(a4.saveRecord && a4.saveRecord->size() == kSaveRecordSize);
+}
+
 // M14: one game after another, the guest following the host's New Game, the opening's skip vote.
 template <class T>
 bool TakeOne(Outbox& out, SyncMessage type, T& m)
@@ -1600,6 +1664,7 @@ int main()
     TestDesyncHeal();
     TestLargeResyncBlock();
     TestMalformed();
+    TestResyncAuthority();
     TestBetweenGames();
     TestBorrowedSlotReturns();
     TestNewGameFollow();
