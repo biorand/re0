@@ -380,6 +380,7 @@ namespace biorand::coop::enemy
         uint32_t statesStale = 0;      // older than one already received for that enemy
         uint32_t statesIgnored = 0;    // another room, or this PC owns the room
         uint32_t rejected = 0;         // malformed messages
+        uint32_t deathsStale = 0;      // EnemyDied older than a state already taken (the enemy got back up)
         uint32_t hitsSent = 0;
         uint32_t hitsApplied = 0;
         uint32_t hitsDuplicate = 0;
@@ -427,6 +428,8 @@ namespace biorand::coop::enemy
         uint16_t PeerRoom() const { return m_own.RoomOf(Peer()); }
         RoomMode Mode() const { return m_mode; }
         const EnemySyncStats& Stats() const { return m_stats; }
+        size_t RemoteCount() const { return m_remote.size(); }
+        size_t PendingHandoffCount() const { return m_pendingHandoffs.size(); }
         bool PeerHere() const { return LocalRoom() != kNoRoom && PeerRoom() == LocalRoom(); }
 
         // This PC runs the AI of the enemies of `room`.
@@ -614,7 +617,7 @@ namespace biorand::coop::enemy
                     m_deathSent.erase(s.id.Key()); // got back up: its next death is reported again
                 else if (m_deathSent.insert(s.id.Key()).second)
                 {
-                    Post(out.reliable, EnemyMessage::Died, EnemyDied{s});
+                    Post(out.reliable, EnemyMessage::Died, EnemyDied{s, m_seq});
                     m_stats.deathsSent++;
                 }
 
@@ -861,6 +864,9 @@ namespace biorand::coop::enemy
             }
         };
 
+        static constexpr uint32_t kPendingHandoffMs = 5000;
+        static constexpr size_t kMaxPendingHandoffs = 8;
+
         struct PendingHandoff
         {
             EnemyHandoff handoff;
@@ -943,7 +949,7 @@ namespace biorand::coop::enemy
             m_mode = RoomMode::AwaitingHandoff;
             m_awaitSince = nowMs;
             auto it = m_pendingHandoffs.find(room);
-            if (it != m_pendingHandoffs.end() && nowMs - it->second.arrivedMs < 5000)
+            if (it != m_pendingHandoffs.end() && nowMs - it->second.arrivedMs < kPendingHandoffMs)
             {
                 EnemyHandoff h = std::move(it->second.handoff);
                 m_pendingHandoffs.erase(it);
@@ -1025,11 +1031,40 @@ namespace biorand::coop::enemy
             apply.deaths.push_back(s);
         }
 
-        Remote& RemoteOf(const EnemyNetId& id)
+        // At most kMaxBatchEnemies remote enemies (what one room's batch can carry; review finding 4):
+        // a new id past that is dropped (nullptr). The roster prunes the ones the owner no longer has.
+        Remote* RemoteOf(const EnemyNetId& id)
         {
-            Remote& r = m_remote[id.Key()];
-            r.id = id;
-            return r;
+            auto it = m_remote.find(id.Key());
+            if (it == m_remote.end())
+            {
+                if (m_remote.size() >= kMaxBatchEnemies)
+                {
+                    m_stats.statesIgnored++;
+                    return nullptr;
+                }
+                it = m_remote.emplace(id.Key(), Remote{}).first;
+            }
+            it->second.id = id;
+            return &it->second;
+        }
+
+        // A hand-off for a room the peer just left, kept for our own SetRoom (BeginAwait uses it within
+        // kPendingHandoffMs). Bounded: old ones expire, and past kMaxPendingHandoffs the oldest goes.
+        void KeepPendingHandoff(EnemyHandoff&& m, uint32_t nowMs)
+        {
+            for (auto it = m_pendingHandoffs.begin(); it != m_pendingHandoffs.end();)
+                it = nowMs - it->second.arrivedMs >= kPendingHandoffMs ? m_pendingHandoffs.erase(it) : std::next(it);
+            if (m_pendingHandoffs.size() >= kMaxPendingHandoffs && m_pendingHandoffs.count(m.room) == 0)
+            {
+                auto oldest = m_pendingHandoffs.begin();
+                for (auto it = m_pendingHandoffs.begin(); it != m_pendingHandoffs.end(); ++it)
+                    if (static_cast<int32_t>(it->second.arrivedMs - oldest->second.arrivedMs) < 0)
+                        oldest = it;
+                m_pendingHandoffs.erase(oldest);
+            }
+            uint16_t room = m.room;
+            m_pendingHandoffs[room] = PendingHandoff{std::move(m), nowMs};
         }
 
         bool Dispatch(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, EnemyApply& apply)
@@ -1073,7 +1108,7 @@ namespace biorand::coop::enemy
                 if (m.room == LocalRoom() && m_mode == RoomMode::AwaitingHandoff)
                     TakeOver(m.room, &m, nowMs, apply);
                 else if (m_mode != RoomMode::Owner || m.room != LocalRoom())
-                    m_pendingHandoffs[m.room] = PendingHandoff{std::move(m), nowMs}; // before our SetRoom
+                    KeepPendingHandoff(std::move(m), nowMs); // before our SetRoom
                 return true;
             }
             case static_cast<uint16_t>(EnemyMessage::Died):
@@ -1082,7 +1117,18 @@ namespace biorand::coop::enemy
                 if (!Decode(data, size, m))
                     return false;
                 if (m.state.id.room == LocalRoom() && m_mode != RoomMode::Owner)
-                    MarkDying(RemoteOf(m.state.id), m.state, apply);
+                {
+                    Remote* r = RemoteOf(m.state.id);
+                    if (r == nullptr)
+                        return true;
+                    // A state newer than this death came in already (the enemy got back up): stale.
+                    if (r->haveSeq && SeqAfter(r->lastSeq, m.seq))
+                    {
+                        m_stats.deathsStale++;
+                        return true;
+                    }
+                    MarkDying(*r, m.state, apply);
+                }
                 return true;
             }
             case static_cast<uint16_t>(EnemyMessage::SpawnRequest):
@@ -1198,7 +1244,10 @@ namespace biorand::coop::enemy
             for (const auto& s : b.states)
             {
                 m_stats.statesReceived++;
-                Remote& r = RemoteOf(s.id);
+                Remote* rp = RemoteOf(s.id);
+                if (rp == nullptr)
+                    continue;
+                Remote& r = *rp;
                 if (r.haveSeq && !SeqAfter(b.seq, r.lastSeq))
                 {
                     m_stats.statesStale++;

@@ -122,6 +122,10 @@ namespace biorand::coop::enemy
         id.childIndex = r.U8();
     }
 
+    // A room id from the network: one of the game's rooms (review finding 4: kNoRoom alone was refused,
+    // and any other id keyed the receiver's maps).
+    inline bool BadRoom(uint16_t room) { return room >= sync::kRoomCount; }
+
     inline bool Finite(const float* v, size_t n)
     {
         for (size_t i = 0; i < n; i++)
@@ -332,7 +336,7 @@ namespace biorand::coop::enemy
         m.timeMs = r.U32();
         m.hitAck = r.U32();
         if (!r.Ok() || m.version != kBatchVersion || m.partCount == 0 || m.partCount > kMaxBatchParts ||
-            m.part >= m.partCount || count > kStatesPerPart || m.room == kNoRoom || r.Remaining() != count * kEnemyStateSize)
+            m.part >= m.partCount || count > kStatesPerPart || BadRoom(m.room) || r.Remaining() != count * kEnemyStateSize)
             return false;
         m.states.resize(count);
         for (auto& s : m.states)
@@ -425,7 +429,7 @@ namespace biorand::coop::enemy
         m.version = r.U16();
         uint16_t count = r.U16();
         r.U16();
-        if (!r.Ok() || m.room == kNoRoom || count > kMaxBatchEnemies || r.Remaining() != count * kSpawnEntrySize)
+        if (!r.Ok() || BadRoom(m.room) || count > kMaxBatchEnemies || r.Remaining() != count * kSpawnEntrySize)
             return false;
         m.entries.resize(count);
         for (auto& e : m.entries)
@@ -488,7 +492,7 @@ namespace biorand::coop::enemy
         m.seq = r.U32();
         m.timeMs = r.U32();
         m.hitAck = r.U32();
-        if (!r.Ok() || m.room == kNoRoom || count > kMaxBatchEnemies || r.Remaining() != count * kEnemyStateSize)
+        if (!r.Ok() || BadRoom(m.room) || count > kMaxBatchEnemies || r.Remaining() != count * kEnemyStateSize)
             return false;
         m.states.resize(count);
         for (auto& s : m.states)
@@ -504,23 +508,29 @@ namespace biorand::coop::enemy
     // "Death on a puppet"). `state.lastAttacker`/`lastWeapon` name the killer, so the shooter's PC
     // can count the kill (sGameState +0x12 counts only the controlled player's kills).
     //
-    // Wire layout (84 bytes): 0x00 u16 room, 0x02 u16 reserved, 0x04 EnemyState.
+    // Wire layout (88 bytes): 0x00 u16 room, 0x02 u16 reserved, 0x04 u32 seq (the owner's sample, as
+    // EnemyRoomBatch.seq: protocol 9), 0x08 EnemyState. The receiver drops a death older than the
+    // newest state it took for that enemy (review S10: a reliable death that arrives after the enemy
+    // got back up must not put it back into dying).
     struct EnemyDied
     {
         EnemyState state;
+        uint32_t seq = 0;
     };
-    inline size_t EncodedSize(const EnemyDied&) { return 4 + kEnemyStateSize; }
+    inline size_t EncodedSize(const EnemyDied&) { return 8 + kEnemyStateSize; }
     inline void Write(Writer& w, const EnemyDied& m)
     {
         w.U16(m.state.id.room);
         w.U16(0);
+        w.U32(m.seq);
         WriteEnemyState(w, m.state);
     }
     inline bool Read(Reader& r, EnemyDied& m)
     {
         uint16_t room = r.U16();
         r.U16();
-        return r.Ok() && room != kNoRoom && ReadEnemyState(r, m.state, room);
+        m.seq = r.U32();
+        return r.Ok() && !BadRoom(room) && ReadEnemyState(r, m.state, room);
     }
 
     // ---- EnemySpawnRequest (0x1CB, reliable) ------------------------------------------------------
@@ -541,7 +551,7 @@ namespace biorand::coop::enemy
     {
         m.room = r.U16();
         r.U16();
-        return r.Ok() && m.room != kNoRoom;
+        return r.Ok() && !BadRoom(m.room);
     }
 
     // ---- LeechPieces (0x1CC, unreliable) ---------------------------------------------------------
@@ -604,7 +614,7 @@ namespace biorand::coop::enemy
         uint8_t n = r.U8();
         r.U8();
         m.ownerMs = r.U16();
-        if (!r.Ok() || m.room == kNoRoom || m.slot >= kArrangeSlots || n == 0 || n > kLeechPieces ||
+        if (!r.Ok() || BadRoom(m.room) || m.slot >= kArrangeSlots || n == 0 || n > kLeechPieces ||
             r.Remaining() < n * kLeechPieceSize)
             return false;
         m.pieces.resize(n);
@@ -665,7 +675,7 @@ namespace biorand::coop::enemy
         m.type = r.U8();
         uint8_t n = r.U8();
         m.ownerMs = r.U16();
-        if (!r.Ok() || m.room == kNoRoom || m.slot >= kArrangeSlots || n == 0 || n > kBossWords || r.Remaining() < n * 4u)
+        if (!r.Ok() || BadRoom(m.room) || m.slot >= kArrangeSlots || n == 0 || n > kBossWords || r.Remaining() < n * 4u)
             return false;
         m.words.resize(n);
         for (auto& v : m.words)

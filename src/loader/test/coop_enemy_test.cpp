@@ -194,8 +194,8 @@ void TestFormat()
     EnemyHandoff h2 = RoundTrip(h);
     CHECK(h2.room == 4 && h2.seq == 5 && h2.timeMs == 6 && h2.hitAck == 7 && h2.states == h.states);
 
-    EnemyDied d{MakeState(4, 3)};
-    CHECK(RoundTrip(d).state == d.state);
+    EnemyDied d{MakeState(4, 3), 0x12345678};
+    CHECK(RoundTrip(d).state == d.state && RoundTrip(d).seq == 0x12345678);
     CHECK(RoundTrip(EnemySpawnRequest{12}).room == 12);
 
     // Combat.
@@ -1154,6 +1154,128 @@ void TestHandoffTimeoutAndDisconnect()
     CHECK(es3.PeerRoom() == kNoRoom);
 }
 
+// Review finding 4: rooms past the table are refused; the maps fed by messages stay bounded.
+void TestBoundedMaps()
+{
+    // Every enemy decoder refuses a room id outside the game's rooms (kNoRoom included).
+    for (uint16_t room : {static_cast<uint16_t>(sync::kRoomCount), static_cast<uint16_t>(1000), kNoRoom})
+    {
+        EnemyHandoff h;
+        h.room = room;
+        EnemyHandoff h2;
+        CHECK(!Decode(Encode(h), h2));
+        EnemySpawnInfo si;
+        si.room = room;
+        EnemySpawnInfo si2;
+        CHECK(!Decode(Encode(si), si2));
+        EnemySpawnRequest sr{room};
+        EnemySpawnRequest sr2;
+        CHECK(!Decode(Encode(sr), sr2));
+        EnemyDied dd{MakeState(room, 3)};
+        EnemyDied dd2;
+        CHECK(!Decode(Encode(dd), dd2));
+        EnemyRoomBatch b;
+        b.room = room;
+        b.states = {MakeState(room, 1)};
+        EnemyRoomBatch b2;
+        CHECK(!Decode(Encode(b), b2));
+    }
+
+    // Hand-offs for rooms we aren't in: at most kMaxPendingHandoffs kept, and old ones expire.
+    EnemySyncConfig cfg;
+    cfg.self = Player::Guest;
+    EnemySync es(cfg);
+    EnemyOutbox out;
+    EnemyApply apply;
+    es.SetRoom(Player::Host, 10, 0, out, apply);
+    es.SetRoom(Player::Guest, 10, 0, out, apply);
+    for (uint16_t room = 0; room < sync::kRoomCount; room++)
+    {
+        EnemyHandoff h;
+        h.room = room == 10 ? 11 : room;
+        h.states = {MakeState(h.room, 1)};
+        CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::Handoff), Encode(h), 100 + room, apply, out));
+    }
+    CHECK(es.PendingHandoffCount() <= 8 && es.PendingHandoffCount() > 0);
+    EnemyHandoff late;
+    late.room = 20;
+    late.states = {MakeState(20, 1)};
+    es.OnMessage(static_cast<uint16_t>(EnemyMessage::Handoff), Encode(late), 100000, apply, out);
+    CHECK(es.PendingHandoffCount() == 1); // the rest expired
+
+    // Remote enemies: at most kMaxBatchEnemies, however many ids the batches name.
+    EnemySync p(cfg);
+    p.SetRoom(Player::Host, 7, 0, out, apply);
+    p.SetRoom(Player::Guest, 7, 0, out, apply);
+    for (uint32_t i = 0; i < 40; i++)
+    {
+        EnemyRoomBatch b;
+        b.room = 7;
+        b.seq = i + 1;
+        b.timeMs = i * 50;
+        for (uint16_t k = 0; k < 10; k++)
+            b.states.push_back(MakeState(7, static_cast<uint16_t>(i * 10 + k)));
+        p.OnMessage(BatchMessageType(0), Encode(b), 1000 + i * 50, apply, out);
+    }
+    CHECK(p.RemoteCount() == kMaxBatchEnemies);
+}
+
+// Review S10: a reliable EnemyDied that arrives after the enemy got back up doesn't make it die again;
+// in the other order (the death first) it does.
+void TestLateDeath()
+{
+    EnemySyncConfig cfg;
+    cfg.self = Player::Guest;
+    EnemyNetId id = EnemyNetId::Arranged(7, 3);
+    auto batch = [](uint32_t seq, int16_t hp) {
+        EnemyRoomBatch b;
+        b.room = 7;
+        b.seq = seq;
+        b.timeMs = seq * 50;
+        EnemyState s = MakeState(7, 3);
+        s.hp = hp;
+        if (hp <= 0)
+            s.state |= kStateDead;
+        b.states = {s};
+        return Encode(b);
+    };
+    EnemyState dead = MakeState(7, 3);
+    dead.hp = 0;
+    dead.state |= kStateDead;
+    // Order 1: batch 5 dead is lost, batch 6 alive (got back up), then the reliable Died (seq 5).
+    {
+        EnemySync es(cfg);
+        EnemyOutbox out;
+        EnemyApply apply;
+        es.SetRoom(Player::Host, 7, 0, out, apply);
+        es.SetRoom(Player::Guest, 7, 0, out, apply);
+        es.OnMessage(BatchMessageType(0), batch(4, 10), 1000, apply, out);
+        es.OnMessage(BatchMessageType(0), batch(6, 10), 1100, apply, out);
+        apply.Clear();
+        CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::Died), Encode(EnemyDied{dead, 5}), 1150, apply, out));
+        EnemyState got;
+        CHECK(apply.deaths.empty() && es.Stats().deathsStale == 1);
+        CHECK(es.Sample(id, 5000, got) == PuppetStatus::Drive && got.hp == 10);
+    }
+    // Order 2: the Died (seq 5) before any newer state: the puppet dies.
+    {
+        EnemySync es(cfg);
+        EnemyOutbox out;
+        EnemyApply apply;
+        es.SetRoom(Player::Host, 7, 0, out, apply);
+        es.SetRoom(Player::Guest, 7, 0, out, apply);
+        es.OnMessage(BatchMessageType(0), batch(4, 10), 1000, apply, out);
+        apply.Clear();
+        CHECK(es.OnMessage(static_cast<uint16_t>(EnemyMessage::Died), Encode(EnemyDied{dead, 5}), 1050, apply, out));
+        EnemyState got;
+        CHECK(apply.deaths.size() == 1 && es.Stats().deathsStale == 0);
+        CHECK(es.Sample(id, 5000, got) == PuppetStatus::Dying);
+        // And batch 6 alive afterwards revives it, as before.
+        es.OnMessage(BatchMessageType(0), batch(6, 10), 1100, apply, out);
+        CHECK(es.Stats().revived == 1 && es.Sample(id, 5000, got) == PuppetStatus::Drive);
+    }
+}
+
 // Owner-side dedupe: the same EnemyHit seq twice, PlayerHit repeats, and a hit for a room this PC
 // doesn't run.
 void TestDedupe()
@@ -1237,7 +1359,7 @@ void TestMalformed()
 void TestLeechPieces()
 {
     LeechPieces m;
-    m.room = 0x103;
+    m.room = 0x63; // a real room (decoders refuse ids past kRoomCount)
     m.slot = 42;
     for (int i = 0; i < 18; i++)
     {
@@ -1539,6 +1661,8 @@ int main()
     TestHandoffHostEnters(0.0, 6);
     TestHandoffHostEnters(0.2, 7);
     TestHandoffTimeoutAndDisconnect();
+    TestBoundedMaps();
+    TestLateDeath();
     TestDedupe();
     TestMalformed();
     TestLeechPieces();

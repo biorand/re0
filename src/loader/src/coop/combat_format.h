@@ -194,7 +194,7 @@ namespace biorand::coop::combat
             p = ReadF32(r);
         m.attackerYaw = ReadF32(r);
         const float f[] = {m.hitPos[0], m.hitPos[1], m.hitPos[2], m.attackerPos[0], m.attackerPos[1], m.attackerPos[2], m.attackerYaw};
-        return r.Ok() && m.seq != 0 && source <= 3 && room != enemy::kNoRoom && m.target.Valid() && enemy::Finite(f, 7);
+        return r.Ok() && m.seq != 0 && source <= 3 && !enemy::BadRoom(room) && m.target.Valid() && enemy::Finite(f, 7);
     }
 
     // ---- PlayerHit (0x1D2) ------------------------------------------------------------------------
