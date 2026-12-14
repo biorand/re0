@@ -281,6 +281,7 @@ namespace
     // M19 (caption_sync.h): the start caption together, Load Game in step.
     sync::CaptionSync s_caption;
     sync::LoadFollow s_loadFollow;
+    bool s_captionSkipPending;   // the vote passed: close our caption once it shows
     std::vector<uint8_t> s_loadRecord; // host: the record its Load Game loads (sent once the guest follows)
     bool s_followInit;
     Area s_lastArea = Area::Other;
@@ -311,6 +312,7 @@ namespace
             s_openingVote = sync::OpeningSkipVote(self);
             s_caption = sync::CaptionSync(self);
             s_loadFollow = sync::LoadFollow(self);
+            s_captionSkipPending = false;
             s_followInit = true;
         }
         return s_follow;
@@ -1130,9 +1132,14 @@ namespace
             s_status[0] = '\0';
             return;
         }
-        if (s_followInit && s_caption.Holding())
+        if (s_followInit && s_caption.OwnsEsc())
         {
-            std::snprintf(s_status, sizeof(s_status), "waiting for the other player's game");
+            bool me = s_caption.Voted(IsHost() ? sync::Player::Host : sync::Player::Guest);
+            bool peer = s_caption.Voted(IsHost() ? sync::Player::Guest : sync::Player::Host);
+            if (s_caption.Holding())
+                std::snprintf(s_status, sizeof(s_status), "waiting for the other player's game");
+            else
+                std::snprintf(s_status, sizeof(s_status), "start text together%s", me ? ", skip voted" : peer ? ", Esc: skip too" : ", Esc: skip vote");
             return;
         }
         switch (s_join)
@@ -1546,6 +1553,24 @@ namespace biorand::coop
         return rc != nullptr && CurrentArea() == Area::Game ? ReadAt<int32_t>(rc, kRoomStartState) : -1;
     }
 
+    // Closes the start caption now, as its own end does: phase 5 with no hold time left and "show again"
+    // off; its next update hides the text (0x5BD980) and goes to 6, then 7, and the room starts (measured:
+    // the room plays 0.15 s after, instead of 9 s). False = no caption on screen yet.
+    bool CloseCaptionNow()
+    {
+        auto msg = CaptionMessage();
+        if (msg == nullptr || RoomStartState() != 1)
+            return false;
+        int32_t phase = ReadAt<int32_t>(msg, kMsgPhase);
+        if (phase != 0 && phase != 5)
+            return false;
+        WriteAt<uint8_t>(msg, kMsgAgain, 0);
+        WriteAt<float>(msg, kMsgHoldLeft, 0.0f);
+        WriteAt<int32_t>(msg, kMsgPhase, 5);
+        Log("coop: sync: start caption closed (it was in phase %d)", phase);
+        return true;
+    }
+
     void ApplyCaption(const sync::CaptionOut& o)
     {
         if (o.log != nullptr)
@@ -1558,6 +1583,8 @@ namespace biorand::coop
             if (!net::SendReliable(static_cast<uint16_t>(o.type), bytes.data(), bytes.size()))
                 Log("coop: sync: caption: sending 0x%03X failed", static_cast<unsigned>(o.type));
         }
+        if (o.skip)
+            s_captionSkipPending = !CloseCaptionNow();
         // The host opened its caption alone (the guest never came): a load the guest didn't follow joins it
         // by the record at the first playable frame, as before.
         if (o.release && IsHost() && s_caption.Stage() == sync::CaptionStage::Done)
@@ -1570,6 +1597,7 @@ namespace biorand::coop
             return;
         ApplyCaption(s_caption.Reset(why));
         s_loadFollow.Reset();
+        s_captionSkipPending = false;
         s_loadRecord.clear();
     }
 
@@ -1656,8 +1684,13 @@ namespace biorand::coop
         if (!s_followInit)
             return;
         ApplyCaption(s_caption.Update(now));
+        if (s_captionSkipPending && (RoomStartState() >= 2 || area != Area::Game || CloseCaptionNow()))
+            s_captionSkipPending = false;
         if (s_caption.Showing() && (RoomStartState() >= 2 || area == Area::Title))
+        {
             s_caption.OnClosed();
+            Log("coop: sync: caption %u: closed here (vote over)", s_caption.Serial());
+        }
     }
 
     void OnCaptionMessage(sync::SyncMessage type, const std::vector<uint8_t>& payload)
@@ -1901,7 +1934,22 @@ namespace biorand::coop
         }
     }
 
-    bool SyncInOpening() { return Opt().sync && s_followInit && Follow().InOpening() && s_join != Join::Synced; }
+    bool SyncInOpening() { return Opt().sync && s_followInit && Follow().InOpening() && s_join != Join::Synced && !s_caption.OwnsEsc(); }
+
+    // M19: the start caption of a followed start owns Esc (held: ignored; shown: a skip vote).
+    bool SyncCaptionOwnsEsc() { return Opt().sync && s_followInit && s_caption.OwnsEsc(); }
+
+    void SyncCaptionEsc()
+    {
+        if (!s_followInit)
+            return;
+        if (!s_caption.Showing())
+        {
+            Log("coop: sync: Esc ignored: waiting for the other player at the start caption");
+            return;
+        }
+        ApplyCaption(s_caption.OnLocalVote());
+    }
 
     void SyncOpeningEsc(uint32_t /*storyNow*/)
     {

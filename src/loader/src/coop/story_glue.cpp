@@ -3314,11 +3314,15 @@ namespace biorand::coop
             else
             {
                 // M14: a followed new game's opening (no story session yet): Esc is a skip vote there.
-                bool opening = biorand::coop::SyncInOpening();
+                // M19: the start caption of a followed new game or load owns it (its own skip vote).
+                bool caption = biorand::coop::SyncCaptionOwnsEsc();
+                bool opening = !caption && biorand::coop::SyncInOpening();
                 bool pressed = s_escVote.exchange(false);
-                if (opening && pressed)
+                if (caption && pressed)
+                    biorand::coop::SyncCaptionEsc();
+                else if (opening && pressed)
                     biorand::coop::SyncOpeningEsc(NowMs());
-                s_escFilter = opening;
+                s_escFilter = opening || caption;
             }
             RunDirect(NowMs());
             UpdateStatus();

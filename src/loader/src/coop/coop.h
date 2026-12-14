@@ -63,6 +63,8 @@ namespace biorand::coop
     // filters it and reports it here).
     bool SyncInOpening();
     void SyncOpeningEsc(uint32_t now);
+    bool SyncCaptionOwnsEsc();
+    void SyncCaptionEsc();
     // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
     void SyncRequestResync();
     void SyncDesyncTest(int flag);
