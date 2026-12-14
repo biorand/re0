@@ -664,6 +664,16 @@ function Title-Continue([string]$I, [double]$TimeoutSec = 30) {
 # The title's idle timer flags (title +0x29C: 1 running, 2 expired, 4 paused): the loader pauses it (4) on
 # a connected guest, so no attract demo starts. -1 = no title object.
 function TitleTimer([string]$I) { $l = & $Insp -p $I title; if ("$l" -match 'object 0x([0-9A-F]+)') { $v = & $Insp -p $I "u32 0x$($Matches[1])+0x29C"; if ("$v" -match '^\s*(\d+)') { [int]$Matches[1] } else { -2 } } else { -1 } }
+# The last join's resume skew in ms (the host's freeze-off tick minus the guest's; > 0 = the guest first).
+function JoinSkew { $a = (Log A 1 'freeze: off') -replace '.*tick (\d+).*', '$1'; $b = (Log B 1 'freeze: off') -replace '.*tick (\d+).*', '$1'; [int64]$a - [int64]$b }
+# A mid-game join again with A playing on: B restarted dormant, invited from its title; returns the skew.
+# ~17 s (B's boot ~3 s, the record's load ~10 s).
+function Rejoin-B {
+    Stop-I B; Start-DormantI B | Out-Null
+    $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d) { $t = TitleState B; if ($t -and $t.State -ge 7) { break }; try { CoopSkip B 1 } catch {}; Start-Sleep -Milliseconds 300 }
+    Invite B A; $null = Wait-Log A 'join: resumed' 40; $null = Wait-Log B 'join: resumed' 5; Start-Sleep -Milliseconds 200
+    JoinSkew
+}
 # One dormant instance (the other keeps running).
 function Start-DormantI([string]$I) {
     if (Proc $I) { throw "$I already running" }

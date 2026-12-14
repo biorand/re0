@@ -98,11 +98,13 @@ namespace biorand::coop::lobby
                 if (m == nullptr || f == nullptr || u == nullptr || su == nullptr)
                     return false;
                 su->GetSteamID(&m_self);
+                m_user = su;
                 m_mm = m;
                 m_friends = f;
                 m_utils = u;
-                Log("coop: invite: Steam is up (app %u, overlay %s); we are %s", m_utils->GetAppID(),
-                    m_utils->IsOverlayEnabled() ? "enabled" : "not enabled (yet)", Redacted(m_self).c_str());
+                Log("coop: invite: Steam is up (app %u, overlay %s, %s); we are %s", m_utils->GetAppID(),
+                    m_utils->IsOverlayEnabled() ? "enabled" : "not enabled (yet)", su->BLoggedOn() ? "logged on" : "NOT logged on (offline?)",
+                    Redacted(m_self).c_str());
                 return true;
             }
 
@@ -128,7 +130,17 @@ namespace biorand::coop::lobby
                     Log("coop: invite: left our own lobby %s", Redacted(m_own).c_str());
                     m_own = 0;
                 }
-                if (m_wanted && m_own == 0 && m_createCall == 0 && now >= m_nextCreateMs && m_createFailures < 5)
+                // Once a second (an IPC call into the Steam client).
+                if (now >= m_logonCheckMs)
+                {
+                    m_logonCheckMs = now + 1000;
+                    bool loggedOn = m_user->BLoggedOn();
+                    if (loggedOn != m_loggedOn)
+                        Log("coop: invite: Steam %s", loggedOn ? "is logged on: our lobby can open" : "isn't logged on (offline): our lobby waits for it");
+                    m_loggedOn = loggedOn;
+                }
+                bool loggedOn = m_loggedOn;
+                if (m_wanted && m_own == 0 && m_createCall == 0 && loggedOn && now >= m_nextCreateMs && m_createFailures < 5)
                 {
                     // PRIVATE only: nobody can join it but the friends this player invites.
                     m_createCall = m_mm->CreateLobby(kLobbyTypePrivate, 2);
@@ -154,8 +166,9 @@ namespace biorand::coop::lobby
                         }
                         else
                         {
-                            Log("coop: invite: creating the lobby failed (EResult %d%s); retrying in 30 s", r.result,
-                                failed || failed2 ? ", I/O failure" : "");
+                            // EResult 3 = no connection: Steam offline, or not logged on to its servers.
+                            Log("coop: invite: creating the lobby failed (EResult %d%s; %s); retrying in 30 s", r.result,
+                                failed || failed2 ? ", I/O failure" : "", m_user->BLoggedOn() ? "logged on" : "not logged on");
                             Retry(now);
                         }
                     }
@@ -259,6 +272,9 @@ namespace biorand::coop::lobby
             ISteamMatchmaking009* m_mm = nullptr;
             ISteamFriends014* m_friends = nullptr;
             ISteamUtils007* m_utils = nullptr;
+            ISteamUser017* m_user = nullptr;
+            bool m_loggedOn = true; // as of the last check (a change is logged)
+            uint64_t m_logonCheckMs = 0;
             uint64_t m_self = 0;
             bool m_exportsLogged = false;
             bool m_wanted = true;

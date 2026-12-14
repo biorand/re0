@@ -114,9 +114,10 @@ namespace
         uint64_t openedMs = 0;
     };
     BoxState s_box;
-    bool s_textWarned;
 
-    std::string BoxText(Box b, const std::string& name)
+    constexpr const char* kNoName = "your friend"; // no Steam name (yet): capitalised at a line's start
+
+    std::string BoxTextRaw(Box b, const std::string& name)
     {
         switch (b)
         {
@@ -135,6 +136,14 @@ namespace
         case Box::None: break;
         }
         return "";
+    }
+
+    std::string BoxText(Box b, const std::string& name)
+    {
+        std::string t = BoxTextRaw(b, name);
+        if (t.rfind(kNoName, 0) == 0)
+            t[0] = 'Y';
+        return t;
     }
 
     const char* BoxName(Box b)
@@ -193,14 +202,35 @@ namespace
         return true;
     }
 
+    // A box that couldn't open yet (an invite accepted with the game closed: +connect_lobby is handled
+    // before the title's message box and texts exist): shown once they do, within a minute.
+    struct PendingBox
+    {
+        Box box = Box::None;
+        std::string name;
+        bool persistent = false;
+        uint64_t untilMs = 0;
+    };
+    PendingBox s_pendingBox;
+
     void ShowBox(Box b, const std::string& name, bool persistent = false, float seconds = 5.0f)
     {
         if (b == Box::None)
             return;
+        bool retry = s_pendingBox.box == b && s_pendingBox.name == name;
+        uint64_t until = retry ? s_pendingBox.untilMs : NowMs() + 60000;
+        s_pendingBox = {};
+        auto keep = [&](const char* why) {
+            if (b == Box::LeaveAndJoin) // a question isn't put off
+                return;
+            if (!retry)
+                Log("coop: invite: box \"%s\" waits: %s", BoxName(b), why);
+            s_pendingBox = {b, name, persistent, until};
+        };
         auto dialog = Global<void>(kDialog);
         if (dialog == nullptr || DialogGui() == nullptr)
         {
-            Log("coop: invite: box \"%s\" not shown: the message box isn't there yet", BoxName(b));
+            keep("the message box isn't there yet");
             return;
         }
         size_t slot = s_nextText++ % (sizeof(kFreeIds) / sizeof(kFreeIds[0]));
@@ -210,9 +240,7 @@ namespace
         Guarded([&] { ok = PutText(id, s_texts[slot]); });
         if (!ok)
         {
-            if (!s_textWarned)
-                Log("coop: invite: message group 0x11 isn't loaded: box \"%s\" not shown", BoxName(b));
-            s_textWarned = true;
+            keep("message group 0x11 isn't loaded");
             return;
         }
         // The text object caches (group, id): make it read ours again.
@@ -237,8 +265,26 @@ namespace
             shown ? "" : ": the game didn't open it");
     }
 
+    // Every frame: a waiting box opens once the message box and its texts are there and no box is open.
+    void RetryPendingBox(uint64_t now)
+    {
+        if (s_pendingBox.box == Box::None)
+            return;
+        if (now > s_pendingBox.untilMs)
+        {
+            Log("coop: invite: box \"%s\" dropped: the message box didn't come up in a minute", BoxName(s_pendingBox.box));
+            s_pendingBox = {};
+            return;
+        }
+        if (DialogGui() == nullptr || AnyBoxOpen())
+            return;
+        PendingBox p = s_pendingBox;
+        ShowBox(p.box, p.name, p.persistent);
+    }
+
     void CloseBox(const char* why)
     {
+        s_pendingBox = {};
         if (s_box.box == Box::None)
             return;
         if (OurBoxOpen())
@@ -397,7 +443,7 @@ namespace
     // The role of the session there is: the armed one's (not live yet) or the game's config.
     bool IsHostRole() { return RuntimeSessionState() == 1 ? RuntimeSessionHost() : GetConfig().role == net::Role::Host; }
 
-    std::string Sanitized(const std::string& name) { return invite::SanitizeName(name, "Your friend"); }
+    std::string Sanitized(const std::string& name) { return invite::SanitizeName(name, kNoName); }
 
     std::string NameFor(uint64_t id)
     {
@@ -451,10 +497,11 @@ namespace
         s_wasConnected = connected;
         if (!IsHostRole() && Freeze().Frozen())
         {
-            // A message reaches this game's logic within about a frame after it arrives (taken in once a
-            // frame): the host waits that long more before it resumes. 1.5 frames resumed the guest 31 ms
-            // (2 frames) before the host on one PC.
-            uint32_t takeIn = static_cast<uint32_t>(s_frameMs);
+            // A message reaches this game's logic within a frame after it arrives (taken in once a frame,
+            // half a frame on average); the host's own resume lands on its next frame after the wait, so
+            // half a frame here. Measured on one PC: 1.5 frames resumed the guest 31 ms before the host,
+            // 1 frame 15-31 ms.
+            uint32_t takeIn = static_cast<uint32_t>(s_frameMs * 0.5f);
             auto o = Freeze().GuestSettled(now, s_steadyFrames >= 5, takeIn);
             if (o.send)
                 Log("coop: join: our frames take %.0f ms (%d short ones in a row): the host resumes %u ms after half the round trip",
@@ -758,6 +805,7 @@ namespace biorand::coop
         s_steadyFrames = s_lastFrameMs != 0 && now - s_lastFrameMs < 50 ? s_steadyFrames + 1 : 0;
         s_lastFrameMs = now;
         Guarded([&] { FreezeTick(now); });
+        RetryPendingBox(now);
         if (!s_on || !s_initDone)
         {
             if (SessionOn())

@@ -681,7 +681,7 @@ namespace biorand::coop::invite
 
         // Guest, every frame while frozen: sends JoinReady once `steady` (the last frames were short) and
         // at least kSettleMinMs passed, or after kSettleMaxMs anyway. takeInMs: how long a message takes
-        // to reach this game's logic (about one of its frames).
+        // to reach this game's logic (about half of one of its frames).
         FreezeOut GuestSettled(uint64_t now, bool steady, uint32_t takeInMs)
         {
             FreezeOut o;
