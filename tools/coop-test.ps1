@@ -55,6 +55,52 @@ public static class Win {
 }}
 '@
 }
+# Per-process audio output level (Windows' session peak meter, what the volume mixer shows): tells whether
+# a game makes any sound at all, without listening (#176: does the join freeze stop the sound?).
+if (-not ('M14.Audio' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+namespace M14 {
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IMMDeviceCollection c); }
+[ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollection { [PreserveSig] int GetCount(out int n); [PreserveSig] int Item(int i, out IMMDevice d); }
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { [PreserveSig] int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+[ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionManager2 { int R0(); int R1(); [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e); }
+[ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionEnumerator { [PreserveSig] int GetCount(out int n); [PreserveSig] int GetSession(int i, [MarshalAs(UnmanagedType.IUnknown)] out object s); }
+[ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionControl2 { int R0(); int R1(); int R2(); int R3(); int R4(); int R5(); int R6(); int R7(); int R8(); int R9(); int R10();
+    [PreserveSig] int GetProcessId(out uint pid); }
+[ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioMeterInformation { [PreserveSig] int GetPeakValue(out float v); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
+public static class Audio {
+    // The highest session peak (0..1) of process `pid` over all active output devices; -1 = no session.
+    public static float Peak(uint pid) {
+        float best = -1;
+        var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        IMMDeviceCollection devs; if (en.EnumAudioEndpoints(0, 1, out devs) != 0) return best;
+        int nd; devs.GetCount(out nd);
+        var iid = typeof(IAudioSessionManager2).GUID;
+        for (int d = 0; d < nd; d++) {
+            IMMDevice dev; if (devs.Item(d, out dev) != 0) continue;
+            object o; if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) continue;
+            IAudioSessionEnumerator se; if (((IAudioSessionManager2)o).GetSessionEnumerator(out se) != 0) continue;
+            int ns; se.GetCount(out ns);
+            for (int i = 0; i < ns; i++) {
+                object s; if (se.GetSession(i, out s) != 0) continue;
+                uint p; if (((IAudioSessionControl2)s).GetProcessId(out p) != 0 || p != pid) continue;
+                float v; if (((IAudioMeterInformation)s).GetPeakValue(out v) == 0 && v > best) best = v;
+            }
+        }
+        return best;
+    }
+}}
+'@
+}
 
 function Proc([string]$I) { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq "F:\re0-coop\$I\re0hd.exe" } catch { $false } } | Select-Object -First 1 }
 function Hwnd([string]$I) { $p = Proc $I; if (-not $p) { throw "$I not running" }; $p.Refresh(); $p.MainWindowHandle }
@@ -447,3 +493,184 @@ function Join-Fast2 {
 
 function Act4([string]$I, [string]$Action, [int]$I0 = 0, [int]$I1 = 0, [int]$I2 = 0, [int]$I3 = 0) { Bot $I; Send-Re0DebugAction -Action $Action -I0 $I0 -I1 $I1 -I2 $I2 -I3 $I3 }
 function TestHit([string]$Owner, [int]$Own, [int]$Group, [int]$Index) { Act4 $Owner CoopTest 8 $Own $Group $Index | Out-Null }
+
+# ==== #176: Steam invites (private lobby, runtime session, join freeze) =============================
+# Both instances start dormant (single-player): their biorand-coop.ini holds only invite keys with
+# lobby=local (files in %TEMP%\biorand-coop-lobbies, UDP on 127.0.0.1), so the second instance may run.
+# The guest is "invited" with the bot's CoopTest 9, which feeds the join handler exactly what Steam's
+# callback 333 delivers (lobby id, friend id). The originals are kept as biorand-coop.ini.off.
+$global:InviteMarker = '; #176 invite test ini'
+function Set-InviteInis([int]$Port = 27350) {
+    foreach ($i in 'A', 'B') {
+        $p = "F:\re0-coop\$i\biorand-coop.ini"
+        if ((Test-Path $p) -and -not ((Get-Content $p -Raw) -match [regex]::Escape($global:InviteMarker))) {
+            if (Test-Path "$p.off") { throw "$p.off exists already" }
+            Move-Item $p "$p.off"
+        }
+        Set-Content $p "$($global:InviteMarker)`r`n[coop]`r`nlobby=local`r`nlobby_port=$Port`r`nname=$i`r`n" -Encoding ascii
+    }
+}
+function Restore-InviteInis {
+    foreach ($i in 'A', 'B') {
+        $p = "F:\re0-coop\$i\biorand-coop.ini"
+        if ((Test-Path $p) -and ((Get-Content $p -Raw) -match [regex]::Escape($global:InviteMarker))) { Remove-Item $p }
+    }
+    Restore-Inis
+}
+# The local lobby folder: stale files of games that ended are ignored by the loader; clear them anyway.
+function Clear-Lobbies { $d = Join-Path $env:TEMP 'biorand-coop-lobbies'; if (Test-Path $d) { Get-ChildItem $d -Filter 'lobby-*.ini' | Remove-Item } }
+# Both dormant (no --host / --join), bots on both; returns when both windows are up.
+function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    IniOn B biorand-debug.ini; Clear-Lobbies
+    foreach ($i in 'A', 'B') { $d = "F:\re0-coop\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\biorand.log") { Move-Item "$d\biorand.log" "$d\biorand-prev.log" -Force } }
+    $global:M14Marks = @{ A = 0; B = 0 }
+    foreach ($i in 'A', 'B') {
+        $a = if ($i -eq 'A') { $ArgsA } else { $ArgsB }
+        if ($a) { Start-Process -FilePath "F:\re0-coop\$i\re0hd.exe" -ArgumentList $a -WorkingDirectory "F:\re0-coop\$i" | Out-Null }
+        else { Start-Process -FilePath "F:\re0-coop\$i\re0hd.exe" -WorkingDirectory "F:\re0-coop\$i" | Out-Null }
+    }
+    foreach ($i in 'A', 'B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
+    [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
+    $a = Wait-Log A 'invite: our local lobby' 30; $b = Wait-Log B 'invite: our local lobby' 30
+    "Start-Dormant: {0:N1} s (A lobby {1}, B lobby {2})" -f $sw.Elapsed.TotalSeconds, [bool]$a, [bool]$b
+}
+# The coop view's invite part (BiorandDebugState v2).
+function InviteState([string]$I) {
+    $l = & $Insp -p $I coop
+    if ($l -match 'invite (\S+) session (\S+) frozen (\d) serial (\d+) lobby 0x([0-9A-F]+) lobbies (\S+) box (\d+)') {
+        [pscustomobject]@{ Stage = $Matches[1]; Session = $Matches[2]; Frozen = [int]$Matches[3]; Serial = [int]$Matches[4]
+            Lobby = [Convert]::ToUInt64($Matches[5], 16); Lobbies = $Matches[6]; Box = [int]$Matches[7]; Line = $l }
+    } else { [pscustomobject]@{ Line = $l } }
+}
+# $Guest gets the join request for $HostI's own lobby, as callback 333 would deliver it (friend = 0).
+function Invite([string]$Guest = 'B', [string]$HostI = 'A') {
+    $lob = (InviteState $HostI).Lobby; if (-not $lob) { throw "$HostI has no lobby" }
+    $bytes = [BitConverter]::GetBytes([uint64]$lob); $lo = [BitConverter]::ToInt32($bytes, 0); $hi = [BitConverter]::ToInt32($bytes, 4)
+    Mark $Guest; Mark $HostI
+    Act4 $Guest CoopTest 9 $lo $hi 0 | Out-Null
+}
+function Answer([string]$I, [bool]$Yes) { Act4 $I CoopTest 10 $(if ($Yes) { 1 } else { 2 }) | Out-Null }
+# Game-state flags (sGameState +0x50): 0x8000 = the freeze, 0x10 = play time stopped.
+function GsFlags([string]$I) { $l = & $Insp -p $I 'u32 [0xDCBE9C]+0x50'; if ($l -match '0x([0-9A-F]+)') { [Convert]::ToUInt32($Matches[1], 16) } else { -1 } }
+function PlayTime([string]$I) { $l = & $Insp -p $I 'f32 [0xDCBE9C]+0x3C'; if ("$l" -match '([-\d.]+)') { [double]$Matches[1] } else { -1 } }
+function Wait-Invite([string]$I, [scriptblock]$Cond, [double]$TimeoutSec = 30) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { $s = InviteState $I; if (& $Cond $s) { return $s }; Start-Sleep -Milliseconds 150 }; $null }
+# A single-player New Game on one dormant instance, its opening skipped (the story's Esc injection,
+# CoopTest 6 with i1=1, works without a session), until it plays in tr07.
+function Solo-NewGame([string]$I = 'A', [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # The title to "Press any key" (Esc past the logos), then CoopTest 11 (a New Game at once, Normal):
+    # replaces Goto-NewGame's ~20 s of menu keys.
+    $d0 = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d0) {
+        $t = TitleState $I
+        if ($t -and ($t.State -eq 7 -or $t.State -eq 0x20)) { Act4 $I CoopTest 11 1 | Out-Null; break }
+        try { CoopSkip $I 1 } catch {}
+        Start-Sleep -Milliseconds 300
+    }
+    if (-not (Wait-Area $I ingamestart 10) -and -not (Wait-Area $I game 5)) { Goto-NewGame $I | Out-Host }
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if ((Room $I) -eq 7 -and (PhaseNo $I) -eq 1) { break }
+        try { CoopSkip $I 1 } catch {}
+        Start-Sleep -Milliseconds 600
+    }
+    "Solo-NewGame ${I}: {0:N1} s ({1})" -f $sw.Elapsed.TotalSeconds, (Phase $I)
+}
+# The highest audio peak (0..1, -1 = no audio session) of instance $I over $Sec seconds, sampled every
+# 20 ms: 0 = silent. The per-process meter of the volume mixer, so it doesn't depend on the focus.
+function AudioPeak([string]$I, [double]$Sec = 1) {
+    $p = Proc $I; if (-not $p) { return -1 }
+    $best = -1.0; $d = (Get-Date).AddSeconds($Sec)
+    do { $v = [M14.Audio]::Peak([uint32]$p.Id); if ($v -gt $best) { $best = $v }; Start-Sleep -Milliseconds 20 } while ((Get-Date) -lt $d)
+    [math]::Round($best, 4)
+}
+# One frame of instance $I's own window (PrintWindow); PrintWindow sometimes gives an all-black frame (a
+# 3 KB PNG): retried up to 10 times.
+function GameFrame([string]$I) {
+    for ($t = 0; $t -lt 10; $t++) {
+        $b = [M14.Win]::Capture((Hwnd $I)); $sum = 0
+        for ($k = 1; $k -lt 16; $k++) { for ($j = 1; $j -lt 9; $j++) { $c = $b.GetPixel([int]($b.Width * $k / 16), [int]($b.Height * $j / 9)); $sum += $c.R + $c.G + $c.B } }
+        if ($sum -gt 0) { return $b }
+        $b.Dispose(); Start-Sleep -Milliseconds 30
+    }
+    [M14.Win]::Capture((Hwnd $I))
+}
+# How much of instance $I's picture changes in $Ms (0..1: the share of a 64x36 grid of pixels that moved
+# by more than 24 in a channel). 0 = a still picture (frozen camera, effects and movie). PrintWindow: the game's own window only, even when covered (a screen copy would take whatever is on top of it).
+function ScreenMotion([string]$I, [int]$Ms = 1000) {
+    $a = GameFrame $I; Start-Sleep -Milliseconds $Ms; $b = GameFrame $I
+    $w = [math]::Min($a.Width, $b.Width); $h = [math]::Min($a.Height, $b.Height); $n = 0; $moved = 0
+    for ($y = 0; $y -lt 36; $y++) { for ($x = 0; $x -lt 64; $x++) {
+        $px = [int](($x + 0.5) * $w / 64); $py = [int](($y + 0.5) * $h / 36)
+        $p = $a.GetPixel($px, $py); $q = $b.GetPixel($px, $py); $n++
+        if ([math]::Abs($p.R - $q.R) -gt 24 -or [math]::Abs($p.G - $q.G) -gt 24 -or [math]::Abs($p.B - $q.B) -gt 24) { $moved++ } } }
+    $a.Dispose(); $b.Dispose()
+    [math]::Round($moved / $n, 3)
+}
+function TestFreeze([string]$I, [bool]$On) { Act4 $I CoopTest 12 $(if ($On) { 1 } else { 0 }) | Out-Null }
+# Solo-NewGame on both dormant instances at once (two single-player games in tr07): ~16 s instead of 32.
+function Solo-NewGame2([double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $started = @{ A = $false; B = $false }; $done = @{ A = $false; B = $false }
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d -and -not ($done.A -and $done.B)) {
+        foreach ($i in 'A', 'B') {
+            if ($done[$i]) { continue }
+            if (-not $started[$i]) {
+                $t = TitleState $i
+                if ($t -and ($t.State -eq 7 -or $t.State -eq 0x20)) { Act4 $i CoopTest 11 1 | Out-Null; $started[$i] = $true; continue }
+                if ((AreaOf $i) -in 'ingamestart', 'game') { $started[$i] = $true }
+            } elseif ((Room $i) -eq 7 -and (PhaseNo $i) -eq 1) { $done[$i] = $true; continue }
+            try { CoopSkip $i 1 } catch {}
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    "Solo-NewGame2: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, $done.A, $done.B
+}
+# The title's main menu (state 0x20): the cursor to row $Menu (0 Load Game, 1 New Game, 2 Options, 3 Extras), Enter, and
+# the title state 0.6 s later (still 0x20 = refused, e.g. a connected guest). Keys: the choice is the
+# input under test.
+function TitlePick([string]$I, [int]$Menu = 1, [double]$TimeoutSec = 15) {
+    Bot $I; $d = (Get-Date).AddSeconds($TimeoutSec); $trace = @()
+    while ((Get-Date) -lt $d) {
+        $t = TitleState $I; if (-not $t) { Start-Sleep -Milliseconds 150; continue }
+        $c = '{0:X}/{1}' -f $t.State, $t.Menu; if ($trace.Count -eq 0 -or $trace[-1] -ne $c) { $trace += $c }
+        if ($t.State -eq 0x20) {
+            if ($t.Menu -eq $Menu) { Send-Re0Input -Keys Enter -TtlFrames 3 | Out-Null; Start-Sleep -Milliseconds 600; return (TitleState $I).State }
+            Send-Re0Input -Keys $(if ($t.Menu -lt $Menu) { 'Down' } else { 'Up' }) -TtlFrames 3 | Out-Null
+        } elseif ($t.State -lt 7) { Send-Re0Input -Keys Esc -TtlFrames 3 | Out-Null }
+        # 7 "Press any key"; 0x08..0x10 the save notice; 0x1F "Load successful" (Enter closes it, the menu opens)
+        elseif ($t.State -eq 7 -or ($t.State -ge 8 -and $t.State -le 0x10) -or $t.State -eq 0x1F) { Send-Re0Input -Keys Enter -TtlFrames 3 | Out-Null; Start-Sleep -Milliseconds 400 }
+        # other states (the save notice, menus closing): wait
+        Start-Sleep -Milliseconds 250
+    }
+    Write-Host "TitlePick ${I}: timed out [$($trace -join ' ')]"; -1
+}
+# The title's Load Game -> Continue (state 0x25: Continue / Restart / Back, cursor 0 = Continue): loads the
+# most recent save of the profile, read only (no slot list, nothing written). Waits for the game area.
+function Title-Continue([string]$I, [double]$TimeoutSec = 30) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if ((TitlePick $I 0) -lt 0) { return "Title-Continue ${I}: no main menu" }
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if ((AreaOf $I) -eq 'game') { return "Title-Continue ${I}: {0:N1} s" -f $sw.Elapsed.TotalSeconds }
+        $t = TitleState $I
+        if ($t -and $t.State -eq 0x25) { Send-Re0Input -Keys $(if ($t.Cursor -gt 0) { 'Up' } else { 'Enter' }) -TtlFrames 3 | Out-Null; Start-Sleep -Milliseconds 500 }
+        elseif ($t -and $t.State -eq 0x24) { Send-Re0Input -Keys Enter -TtlFrames 3 | Out-Null; Start-Sleep -Milliseconds 500 }
+        else { Start-Sleep -Milliseconds 150 }
+    }
+    "Title-Continue ${I}: timed out ($(Phase $I))"
+}
+# The title's idle timer flags (title +0x29C: 1 running, 2 expired, 4 paused): the loader pauses it (4) on
+# a connected guest, so no attract demo starts. -1 = no title object.
+function TitleTimer([string]$I) { $l = & $Insp -p $I title; if ("$l" -match 'object 0x([0-9A-F]+)') { $v = & $Insp -p $I "u32 0x$($Matches[1])+0x29C"; if ("$v" -match '^\s*(\d+)') { [int]$Matches[1] } else { -2 } } else { -1 } }
+# One dormant instance (the other keeps running).
+function Start-DormantI([string]$I) {
+    if (Proc $I) { throw "$I already running" }
+    $d = "F:\re0-coop\$I"; if (Test-Path "$d\biorand.log") { Move-Item "$d\biorand.log" "$d\biorand-prev.log" -Force }
+    $global:M14Marks[$I] = 0
+    Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
+    for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
+    [M14.Win]::MoveNoActivate((Hwnd $I), $(if ($I -eq 'A') { 0 } else { 1300 }), 0)
+    [bool](Wait-Log $I 'invite: our local lobby' 30)
+}
