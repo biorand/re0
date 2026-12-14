@@ -2205,7 +2205,7 @@ namespace
         // Every row is a type 4/5 partner trigger the audit left RoomAuto (the owner writes the flag).
         TriggerAuthority t;
         for (const ZoneTrigger& z : kEitherCharacterZones)
-            CHECK(t.Classify(z.room, z.index, z.index % 2 == (z.room == 50 || z.room >= 82 && z.room <= 85 ? 0 : 1) ? 4 : 5, kSubjectPartner) ==
+            CHECK(t.Classify(z.room, z.index, z.index % 2 == (z.room == 50 || (z.room >= 82 && z.room <= 85) ? 0 : 1) ? 4 : 5, kSubjectPartner) ==
                   TriggerClass::RoomAuto);
         // Type 4 (FlagSet n, 1): either player inside.
         CHECK(EitherCharacterCondition(4, true, false, false));
