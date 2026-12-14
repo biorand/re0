@@ -331,7 +331,8 @@ namespace
         reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(unit, 3, 1);
         s_frozen = true;
         s_frozenAtMs = NowMs();
-        Log("coop: freeze: on (%s; area %d, room phase %d, flags set 0x%X)", why, SyncArea(), RoomPhase(), s_flagsWeSet);
+        Log("coop: freeze: on (%s; area %d, room phase %d, flags set 0x%X; tick %llu)", why, SyncArea(), RoomPhase(), s_flagsWeSet,
+            static_cast<unsigned long long>(s_frozenAtMs));
     }
 
     void UnfreezeGame(const char* why)
@@ -349,7 +350,8 @@ namespace
                 reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(unit, 3, 0);
         }
         s_flagsWeSet = 0;
-        Log("coop: freeze: off after %.2f s (%s)", (NowMs() - s_frozenAtMs) / 1000.0, why);
+        uint64_t now = NowMs();
+        Log("coop: freeze: off after %.2f s (%s; tick %llu)", (now - s_frozenAtMs) / 1000.0, why, static_cast<unsigned long long>(now));
     }
 
     // ---- State --------------------------------------------------------------------------------------
@@ -375,6 +377,10 @@ namespace
     uint64_t s_liveAtMs;
     bool s_guestWaiting;      // guest, live: no hold seen yet on this connection
     uint64_t s_yesNoAtMs;
+    // Late frames: the frame time (a moving average), for the guest's JoinReady.
+    uint64_t s_lastFrameMs;
+    float s_frameMs = 16.7f;
+    int s_steadyFrames;       // frames in a row shorter than 50 ms
     // The request being handled: the lobby, the friend who invited, the host from the lobby's data.
     uint64_t s_reqLobby, s_reqFriend, s_reqHost;
 
@@ -415,6 +421,8 @@ namespace
         if (o.unfreeze)
         {
             UnfreezeGame(o.log != nullptr ? o.log : "resume");
+            if (IsHostRole())
+                SyncJoinResumed();
             if (s_box.box == Box::HostJoining || s_box.box == Box::Joining)
                 CloseBox("resumed");
         }
@@ -441,6 +449,18 @@ namespace
             s_guestWaiting = !IsHostRole();
         }
         s_wasConnected = connected;
+        if (!IsHostRole() && Freeze().Frozen())
+        {
+            // A message reaches this game's logic within about a frame after it arrives (taken in once a
+            // frame): the host waits that long more before it resumes. 1.5 frames resumed the guest 31 ms
+            // (2 frames) before the host on one PC.
+            uint32_t takeIn = static_cast<uint32_t>(s_frameMs);
+            auto o = Freeze().GuestSettled(now, s_steadyFrames >= 5, takeIn);
+            if (o.send)
+                Log("coop: join: our frames take %.0f ms (%d short ones in a row): the host resumes %u ms after half the round trip",
+                    s_frameMs, s_steadyFrames, takeIn);
+            ApplyFreeze(o);
+        }
         ApplyFreeze(Freeze().Update(now));
         // The joining boxes stay up while the join runs (another box, an area change, may close them).
         bool hostJoining = IsHostRole() && Freeze().Frozen();
@@ -495,7 +515,14 @@ namespace
         if (o.leaveLobby && o.lobby != 0)
             s_leaves.push_back({o.lobby, now + o.leaveDelayMs});
         if (o.freeze)
-            FreezeGame("the invite's question");
+        {
+            // Not during an event or a movie: the freeze stops a movie's picture but not its sound
+            // (seen in the opening), so they'd come apart. Room phase 1 = playing.
+            if (SyncArea() == 3 && RoomPhase() == 1)
+                FreezeGame("the invite's question");
+            else
+                Log("coop: freeze: not for the question: an event or movie plays (area %d, room phase %d)", SyncArea(), RoomPhase());
+        }
         if (o.unfreeze)
             UnfreezeGame(o.goTitle ? "leaving our game for the host's" : "answered");
         if (o.goTitle)
@@ -726,6 +753,10 @@ namespace biorand::coop
     void InviteOnLateFrame()
     {
         uint64_t now = NowMs();
+        if (s_lastFrameMs != 0 && now - s_lastFrameMs < 1000)
+            s_frameMs = s_frameMs * 0.8f + static_cast<float>(now - s_lastFrameMs) * 0.2f;
+        s_steadyFrames = s_lastFrameMs != 0 && now - s_lastFrameMs < 50 ? s_steadyFrames + 1 : 0;
+        s_lastFrameMs = now;
         Guarded([&] { FreezeTick(now); });
         if (!s_on || !s_initDone)
         {
@@ -783,6 +814,14 @@ namespace biorand::coop
         }
         CloseBox(yes ? "Yes (bot)" : "No (bot)");
         ApplyGuest(s_guest.OnAnswer(yes, NowMs()), NowMs());
+    }
+
+    void InviteDebugFreeze(bool on)
+    {
+        if (on)
+            FreezeGame("bot test");
+        else
+            UnfreezeGame("bot test");
     }
 
     bool InviteOpenOverlay()

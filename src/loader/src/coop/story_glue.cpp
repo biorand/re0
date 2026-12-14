@@ -3393,7 +3393,9 @@ namespace biorand::coop
 
     void StoryFilterKeyboardState(uint32_t size, void* data)
     {
-        if (size != 256 || data == nullptr || !StoryInputSession())
+        // Outside a session only an armed injection does anything (the bot's CoopTest 6 skip in a
+        // single-player game, #176 tests): s_escFilter is a session's.
+        if (size != 256 || data == nullptr || (!StoryInputSession() && !s_escInjectArmed.load()))
             return;
         auto keys = static_cast<uint8_t*>(data);
         bool down = (keys[kDikEscape] & 0x80) != 0;
@@ -3425,7 +3427,8 @@ namespace biorand::coop
     void StoryFilterKeyboardData(uint32_t objectSize, void* data, unsigned long* count, uint32_t cap, uint32_t flags)
     {
         // DIDEVICEOBJECTDATA: dwOfs, dwData, dwTimeStamp, dwSequence (+ uAppData when 20 bytes).
-        if (count == nullptr || data == nullptr || (objectSize != 16 && objectSize != 20) || !StoryInputSession())
+        if (count == nullptr || data == nullptr || (objectSize != 16 && objectSize != 20) ||
+            (!StoryInputSession() && !s_escInjectArmed.load()))
             return;
         auto bytes = static_cast<uint8_t*>(data);
         unsigned long n = *count;

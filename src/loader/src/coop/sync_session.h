@@ -157,6 +157,11 @@ namespace biorand::coop::sync
             Count(out, before);
         }
 
+        // Host: requests for the save record are dropped for the cooldown from `nowMs` (#176: from the
+        // join's resume: a guest on its title asks for the record when it sees our room, which can cross
+        // the join record already on its way; the ask then waits out the join freeze in the inbox).
+        void HoldSaveRequests(uint64_t nowMs) { m_blockSent[BlockKey(BlockId{BlockKind::Save, 0, 0})] = nowMs; }
+
         // Host: a captured save record for a hard resync (after saveRequested, or on join).
         void SendSave(const uint8_t* record, size_t size, Outbox& out)
         {
@@ -340,9 +345,14 @@ namespace biorand::coop::sync
 
         // Both PCs see the same mismatch, so the authority usually gets a request for a block it
         // has just sent on its own: a block is sent at most once per cooldown.
+        static uint32_t BlockKey(const BlockId& id)
+        {
+            return (static_cast<uint32_t>(id.kind) << 24) | (static_cast<uint32_t>(id.index) << 16) | id.room;
+        }
+
         void SendBlock(const BlockId& id, uint64_t nowMs, SyncApply& apply, Outbox& out)
         {
-            uint32_t key = (static_cast<uint32_t>(id.kind) << 24) | (static_cast<uint32_t>(id.index) << 16) | id.room;
+            uint32_t key = BlockKey(id);
             auto last = m_blockSent.find(key);
             if (last != m_blockSent.end() && nowMs - last->second < m_config.desync.cooldownMs)
                 return;

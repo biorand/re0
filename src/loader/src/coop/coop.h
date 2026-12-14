@@ -189,6 +189,8 @@ namespace biorand::coop
     // Bot CoopTest 9: exactly what callback 333 delivers; CoopTest 10: answer the open Yes/No.
     void InviteDebugRequest(uint64_t lobby, uint64_t friendId);
     void InviteDebugAnswer(bool yes);
+    // Bot CoopTest 12: the join freeze on or off by itself (what it stops: sound, effects, movies).
+    void InviteDebugFreeze(bool on);
     // F5: Steam's overlay invite dialog for our lobby.
     bool InviteOpenOverlay();
     // The join freeze (invite.h JoinFreeze). Host: a save record goes to the guest now (JoinHold is sent
@@ -201,7 +203,11 @@ namespace biorand::coop
     bool JoinHoldPending();
     // sync_glue.cpp: the area (0 other, 1 title, 2 aInGameStart, 3 game) and leaving our own game.
     int SyncArea();
+    // Bot CoopTest 11: a New Game straight from an idle title screen (tests).
+    void SyncDebugNewGame(int difficulty);
     void SyncGoToTitle(const char* why);
+    // The host resumed after a join: the guest's asks for its game that crossed the record are dropped.
+    void SyncJoinResumed();
 
     // Debug network tests (config.cpp; bot CoopTest 2-4, the F5 menu): change the simulated bad
     // network (impair.h), cut the link both ways for `ms` (a timeout after 10 s, as if a cable was

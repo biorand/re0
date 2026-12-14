@@ -325,10 +325,16 @@ namespace
         CHECK(!g.freeze && guest.HoldPending() && !guest.Frozen());
         // The guest loads for a while; the host stays frozen.
         CHECK(!host.Update(5000).unfreeze && host.Frozen());
-        g = guest.GuestLoaded(8000);
-        CHECK(g.freeze && g.send && g.type == sync::SyncMessage::JoinReady && g.message.serial == 1 && guest.Frozen());
+        g = guest.GuestLoaded(7600);
+        CHECK(g.freeze && !g.send && guest.Frozen());
         // A second load (a later hard resync without a hold) doesn't wait.
-        CHECK(!guest.GuestLoaded(8100).send);
+        CHECK(!guest.GuestLoaded(7700).freeze);
+        // Ready only once the frames settled (and 400 ms passed).
+        CHECK(!guest.GuestSettled(7900, true, 0).send);
+        CHECK(!guest.GuestSettled(8100, false, 0).send);
+        g = guest.GuestSettled(8000 + 1, true, 0);
+        CHECK(g.send && g.type == sync::SyncMessage::JoinReady && g.message.serial == 1);
+        CHECK(!guest.GuestSettled(8002, true, 0).send); // once
         auto r = host.OnReady(Roundtrip(g.message), 60.0f, 8030);
         CHECK(r.send && r.type == sync::SyncMessage::JoinResume && r.message.delayMs == 30 && !r.unfreeze && host.Frozen());
         // A duplicate ready is ignored.
@@ -352,6 +358,27 @@ namespace
         auto h3 = host.HostBegin(30000);
         auto r3 = host.OnReady(sync::JoinSignal{h3.message.serial, 0}, 5000.0f, 30100);
         CHECK(r3.message.delayMs == JoinFreeze::kMaxDelayMs);
+        // The guest's take-in latency adds to half the round trip.
+        host.Update(40000);
+        JoinFreeze g2(sync::Player::Guest);
+        auto h4 = host.HostBegin(50000);
+        g2.OnHold(h4.message);
+        CHECK(g2.GuestLoaded(51000).freeze);
+        auto ready4 = g2.GuestSettled(52000, true, 90);
+        CHECK(ready4.send && ready4.message.delayMs == 90);
+        auto r4 = host.OnReady(Roundtrip(ready4.message), 40.0f, 52010);
+        CHECK(r4.message.delayMs == 110 && !r4.unfreeze);
+        CHECK(!host.Update(52119).unfreeze && host.Update(52120).unfreeze);
+        CHECK(g2.OnResume(r4.message).unfreeze);
+        JoinFreeze g3(sync::Player::Guest);
+        g3.OnHold(sync::JoinSignal{9, 0});
+        g3.GuestLoaded(1);
+        CHECK(g3.GuestSettled(2000, true, 5000).message.delayMs == JoinFreeze::kMaxDelayMs);
+        // Frames that never settle: ready after 3 s anyway.
+        JoinFreeze g4(sync::Player::Guest);
+        g4.OnHold(sync::JoinSignal{3, 0});
+        g4.GuestLoaded(10000);
+        CHECK(!g4.GuestSettled(12999, false, 0).send && g4.GuestSettled(13000, false, 0).send);
     }
 
     void TestFreezeTimeouts()
@@ -362,7 +389,9 @@ namespace
         CHECK(host.Update(JoinFreeze::kHostTimeoutMs + 1).unfreeze && !host.Frozen());
         guest.OnHold(sync::JoinSignal{5, 0});
         guest.GuestLoaded(1000);
-        CHECK(guest.Update(1000 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze && !guest.Frozen());
+        CHECK(!guest.Update(1000 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze); // still settling
+        CHECK(guest.GuestSettled(2000, true, 0).send);
+        CHECK(guest.Update(2000 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze && !guest.Frozen());
         // Disconnects never leave a game frozen.
         host.HostBegin(50000);
         CHECK(host.OnDisconnected().unfreeze && !host.Frozen());

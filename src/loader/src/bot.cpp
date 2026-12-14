@@ -994,6 +994,12 @@ namespace
                 case 10:
                     biorand::coop::InviteDebugAnswer(a.i1 == 1);
                     break;
+                case 11:
+                    biorand::coop::SyncDebugNewGame(a.i1);
+                    break;
+                case 12:
+                    biorand::coop::InviteDebugFreeze(a.i1 == 1);
+                    break;
                 default:
                     biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

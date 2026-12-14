@@ -1258,6 +1258,17 @@ void TestLargeResyncBlock()
     q.blocks = {BlockId{BlockKind::Save, 0, 0}};
     CHECK(w.host.s.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncRequest), Encode(q), w.now, apply, out));
     CHECK(apply.saveRequested);
+
+    // #176: after a join's resume the host drops asks for the record for the cooldown (an ask that
+    // crossed the join record), then takes them again.
+    SyncSession h(Peer::Config(Player::Host));
+    h.HoldSaveRequests(10000);
+    SyncApply held;
+    CHECK(h.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncRequest), Encode(q), 10100, held, out));
+    CHECK(!held.saveRequested);
+    SyncApply later;
+    CHECK(h.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncRequest), Encode(q), 13100, later, out));
+    CHECK(later.saveRequested);
 }
 
 // Malformed payloads are refused without touching state.

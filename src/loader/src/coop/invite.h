@@ -592,6 +592,8 @@ namespace biorand::coop::invite
         static constexpr uint64_t kHostTimeoutMs = 90000;  // the guest's load never reported back
         static constexpr uint64_t kGuestTimeoutMs = 20000; // no JoinResume after our JoinReady
         static constexpr uint32_t kMaxDelayMs = 500;
+        static constexpr uint64_t kSettleMinMs = 400;
+        static constexpr uint64_t kSettleMaxMs = 3000;
 
         explicit JoinFreeze(sync::Player self = sync::Player::Host) : m_self(self) {}
 
@@ -618,7 +620,9 @@ namespace biorand::coop::invite
             return o;
         }
 
-        // Host: the guest's JoinReady. Sends JoinResume; the host resumes after half the round trip.
+        // Host: the guest's JoinReady. Sends JoinResume; the host resumes after half the round trip plus
+        // the guest's own latency for taking a message in (JoinReady.delayMs: its game takes messages in
+        // once a frame, a frame after they arrive; its frames right after a load are slow).
         FreezeOut OnReady(const sync::JoinSignal& m, float rttMs, uint64_t now)
         {
             FreezeOut o;
@@ -627,7 +631,7 @@ namespace biorand::coop::invite
                 o.log = "a stale JoinReady: ignored";
                 return o;
             }
-            uint32_t delay = rttMs > 0 ? static_cast<uint32_t>(rttMs / 2) : 0;
+            uint32_t delay = (rttMs > 0 ? static_cast<uint32_t>(rttMs / 2) : 0) + m.delayMs;
             if (delay > kMaxDelayMs)
                 delay = kMaxDelayMs;
             m_resumeAtMs = now + delay;
@@ -657,21 +661,42 @@ namespace biorand::coop::invite
             return o;
         }
 
-        // Guest: the host's record is loaded and this is its first playable frame. Freezes and sends
-        // JoinReady when the host holds for it (a record without a JoinHold doesn't wait).
+        // Guest: the host's record is loaded and this is its first playable frame. Freezes when the host
+        // holds for it (a record without a JoinHold doesn't wait); JoinReady follows once its frames have
+        // settled (GuestSettled): the first frames after a load stall (190 ms seen), and a resume taken
+        // in during such a stall comes late.
         FreezeOut GuestLoaded(uint64_t now)
         {
             FreezeOut o;
             if (m_self != sync::Player::Guest || !m_holdPending)
                 return o;
             m_holdPending = false;
+            m_readySent = false;
             m_sinceMs = now;
             o.freeze = !m_frozen;
             m_frozen = true;
+            o.log = "the host's game is loaded: frozen until our frames settle";
+            return o;
+        }
+
+        // Guest, every frame while frozen: sends JoinReady once `steady` (the last frames were short) and
+        // at least kSettleMinMs passed, or after kSettleMaxMs anyway. takeInMs: how long a message takes
+        // to reach this game's logic (about one of its frames).
+        FreezeOut GuestSettled(uint64_t now, bool steady, uint32_t takeInMs)
+        {
+            FreezeOut o;
+            if (m_self != sync::Player::Guest || !m_frozen || m_readySent)
+                return o;
+            uint64_t age = now - m_sinceMs;
+            if (!(age >= kSettleMaxMs || (steady && age >= kSettleMinMs)))
+                return o;
+            m_readySent = true;
+            m_sinceMs = now;
             o.send = true;
             o.type = sync::SyncMessage::JoinReady;
             o.message.serial = m_serial;
-            o.log = "the host's game is loaded: frozen, ready sent";
+            o.message.delayMs = static_cast<uint16_t>(takeInMs > kMaxDelayMs ? kMaxDelayMs : takeInMs);
+            o.log = steady ? "our frames settled: ready sent" : "our frames didn't settle in 3 s: ready sent anyway";
             return o;
         }
 
@@ -703,7 +728,8 @@ namespace biorand::coop::invite
                 o.unfreeze = true;
                 o.log = "resumed with the guest";
             }
-            else if (now - m_sinceMs > (m_self == sync::Player::Host ? kHostTimeoutMs : kGuestTimeoutMs))
+            else if ((m_self == sync::Player::Host || m_readySent) &&
+                     now - m_sinceMs > (m_self == sync::Player::Host ? kHostTimeoutMs : kGuestTimeoutMs))
             {
                 m_frozen = false;
                 m_resumeAtMs = 0;
@@ -734,6 +760,7 @@ namespace biorand::coop::invite
         sync::Player m_self;
         bool m_frozen = false;
         bool m_holdPending = false;
+        bool m_readySent = false;
         uint32_t m_serial = 0;
         uint64_t m_sinceMs = 0;
         uint64_t m_resumeAtMs = 0;

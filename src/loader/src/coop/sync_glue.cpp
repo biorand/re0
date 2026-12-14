@@ -1024,6 +1024,33 @@ namespace
         }
     }
 
+    // #176: a guest that joins while its title still plays the logos or the attract demo (title states
+    // below 6) loads once the title screen shows: Esc ends the movie first. A new game started over the
+    // attract movie crashed in the movie player (M14), and a load changes the area the same way.
+    uint64_t s_loadEscMs;
+    bool s_loadWaitLogged;
+    bool TitleReadyForLoad()
+    {
+        if (s_titleObject == nullptr || CurrentArea() != Area::Title)
+            return true;
+        int32_t state = ReadAt<int32_t>(s_titleObject, 0x27C);
+        if (state >= 6)
+        {
+            s_loadWaitLogged = false;
+            return true;
+        }
+        uint64_t now = NowMs64();
+        if (!s_loadWaitLogged)
+            biorand::Log("coop: sync: the host's save record waits for the title screen (title state 0x%X: a movie plays): Esc", state);
+        s_loadWaitLogged = true;
+        if (now - s_loadEscMs > 800)
+        {
+            s_loadEscMs = now;
+            biorand::coop::StoryPressEsc("the host's save record waits for the title screen");
+        }
+        return false;
+    }
+
     void StartGuestLoad(const char* why)
     {
         DropPendingSpawns();
@@ -1041,6 +1068,8 @@ namespace
             s_join = Join::ToTitle;
             return;
         }
+        if (!TitleReadyForLoad())
+            return;
         biorand::Log("coop: sync: loading the host's save record (%zu bytes): %s", s_pendingRecord.size(), why);
         if (LoadRecord(s_pendingRecord))
         {
@@ -1647,8 +1676,10 @@ namespace biorand::coop
             s_attractPausedByUs = true;
             Log("coop: title: the attract demo is off while linked to the host");
         }
-        else if (s_attractPausedByUs && !linked && after == invite::kTitlePressAnyKey)
+        else if (s_attractPausedByUs && !linked)
         {
+            // In any title state: the bit is only ours (the game leaves it clear), and the link can drop
+            // while the guest is in the main menu.
             WriteAt<uint32_t>(title, kTitleIdleTimerFlags, timer & ~kTimerPaused);
             s_attractPausedByUs = false;
             Log("coop: title: the attract demo is back (not linked)");
@@ -1669,6 +1700,39 @@ namespace biorand::coop
     }
 
     int SyncJoinState() { return static_cast<int>(s_join); }
+
+    void SyncJoinResumed()
+    {
+        // #176: a guest on its title asks for our game when it sees our room; that ask can cross the
+        // join record already on its way and then wait out the freeze in the inbox (seen: the guest
+        // loaded our game a second time right after the resume).
+        if (IsHost() && s_session != nullptr)
+        {
+            s_session->HoldSaveRequests(NowMs64());
+            biorand::Log("coop: sync: resumed after a join: requests for our game are dropped for 3 s (the guest has it)");
+        }
+    }
+
+    // Test (bot CoopTest 11, #176): a New Game straight from an idle title screen (state 7 or the main
+    // menu), as title state 0x31 starts it: saves ~20 s of menu keys per test cycle.
+    void SyncDebugNewGame(int difficulty)
+    {
+        // Without a session the title isn't hooked (single-player stays untouched): the caller (the test
+        // harness, which reads the title state from outside) makes sure it is idle then.
+        if (CurrentArea() != Area::Title)
+        {
+            Log("coop: debug new game: not on the title screen");
+            return;
+        }
+        int32_t state = s_titleObject != nullptr ? ReadAt<int32_t>(s_titleObject, kTitleState) : kTitleStart;
+        if (state != kTitleStart && state != kTitleMainMenu)
+        {
+            Log("coop: debug new game: the title isn't idle (state 0x%X)", state);
+            return;
+        }
+        bool ok = StartFollowedNewGame(static_cast<uint8_t>(difficulty));
+        Log("coop: debug new game (difficulty %d) from title state 0x%X: %s", difficulty, state, ok ? "started" : "failed");
+    }
 
     int SyncArea()
     {

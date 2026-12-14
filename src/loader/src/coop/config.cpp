@@ -18,6 +18,8 @@ namespace
     // #176: the file's text (a runtime session is built on it), and the runtime session's state.
     std::string s_fileIni;
     biorand::coop::CoopConfig s_pending; // the armed runtime session's config (live: s_config)
+    biorand::coop::CoopConfig s_file;    // biorand-coop.ini + the command line, as loaded
+    bool s_explicit;                     // s_file sets up a session (not an invite's runtime one)
     int s_runtime;                       // 0 none, 1 armed (network only), 2 live
     char s_exeBuild[64];
     char s_loaderVersion[16];
@@ -84,6 +86,8 @@ namespace biorand::coop
         }
         s_fileIni = iniPath != nullptr ? ReadTextFile(iniPath) : std::string();
         s_config = ParseCoopIni(s_fileIni + commandLineIni, &warnings);
+        s_file = s_config;
+        s_explicit = s_config.session;
         // #176: a file with only the invite keys (and name=) leaves co-op off until someone joins.
         s_loaded = s_config.session || s_config.coopKeys;
         if (!s_loaded)
@@ -210,13 +214,14 @@ namespace biorand::coop
 
     void SetExeBuild(const char* exeBuild) { net::JoinText(s_exeBuild, sizeof(s_exeBuild), exeBuild); }
 
-    const CoopConfig& FileConfig() { return s_config; }
-    bool ExplicitSession() { return s_config.session; }
-    bool InvitesWanted() { return !s_config.session && s_config.invites; }
+    // Not s_config: a runtime session that went live replaces it (session = true).
+    const CoopConfig& FileConfig() { return s_file; }
+    bool ExplicitSession() { return s_explicit; }
+    bool InvitesWanted() { return !s_explicit && s_file.invites; }
 
     bool ArmRuntimeSession(const RuntimeSession& rs)
     {
-        if (s_config.session)
+        if (s_explicit)
             return false;
         std::string ini = s_fileIni + "\n[coop]\n";
         ini += rs.host ? "role=host\n" : "role=guest\n";

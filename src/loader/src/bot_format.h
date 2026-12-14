@@ -126,7 +126,8 @@ namespace biorand::bot
                                  // with hit group i2, index i3 (pl_damage.inl's table);
                                  // 9 invite: a join request as Steam's callback 333 delivers it (#176): lobby
                                  // = i1 | i2 << 32, friend = i3 (0 = unknown); 10 invite: answer the open
-                                 // Yes/No (i1 1 Yes, 2 No)
+                                 // Yes/No (i1 1 Yes, 2 No); 11 title: a New Game at once from an idle title
+                                 // screen, difficulty i1; 12 invite: the join freeze by itself (i1 1 on, 0 off)
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
@@ -554,6 +555,10 @@ namespace biorand::bot
                 return action.i1 != 0 || action.i2 != 0;
             case 10: // invite: answer the Yes/No
                 return action.i1 == 1 || action.i1 == 2;
+            case 11: // title: New Game at once, difficulty
+                return action.i1 >= 0 && action.i1 <= 2;
+            case 12: // the join freeze: 1 on, 0 off
+                return action.i1 == 0 || action.i1 == 1;
             default:
                 return false;
             }
