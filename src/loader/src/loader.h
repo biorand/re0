@@ -71,6 +71,24 @@ namespace biorand
 
     // True when biorand-debug.ini was found (room.cpp).
     bool DebugEnabled();
+    // door_skip= from biorand-debug.ini, if it has one (room.cpp).
+    bool DebugDoorSkip(std::string& value);
+
+    // Door skip (doorskip.cpp, biorand/re0#138): Action cuts a door short; with the Door skip setting every door
+    // is a plain fade. Also the door timing log. Needs decrypted game code; after InstallRoomHooks (which reads
+    // biorand-debug.ini) and InstallOptionsMenu (which reads the settings).
+    void InstallDoorSkip();
+
+    // Enhanced settings in the game's Options menu (optionsmenu.cpp), kept in [ENHANCED] of the game's config.ini.
+    void InstallOptionsMenu();
+    // Options > Enhanced > Door skip is On.
+    bool DoorSkipSetting();
+    // The door skip's hooks are in (doorskip.cpp); the Enhanced entry is offered only then.
+    bool DoorSkipInstalled();
+    // Draws the "Enhanced" label into the option textures as the game loads them (optionstex.cpp).
+    void InstallOptionsLabel();
+    // The page title's copy of the label was drawn into op_wd06 the last time it loaded.
+    bool EnhancedTitleDrawn();
     // Room code ("tr05") for a room index; "#<index>" if out of range.
     void FormatRoomCode(int room, char (&out)[16]);
     int StageCount();
