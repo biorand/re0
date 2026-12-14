@@ -117,14 +117,30 @@ namespace
         const char* const* iniValues; // in config.ini, in the file's style (VSYNC=ON)
         int count;
         int value;
+        bool (*available)(); // its hooks are in: the page shows it
     };
 
     const char* const kOffOn[] = {"Off", "On"};
     const char* const kIniOffOn[] = {"OFF", "ON"};
+    enum
+    {
+        kDoorSkip,
+        kSkipIntro,
+        kDisableDemos,
+    };
     Setting s_settings[] = {
-        {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0},
+        {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0,
+         biorand::DoorSkipInstalled},
+        {"SkipIntro", "Skip intro video", "<CNTR>Go straight to the title screen when the game starts.", kOffOn,
+         kIniOffOn, 2, 0, biorand::TitleHooksInstalled},
+        {"DisableDemos", "Disable demos", "<CNTR>Do not play the demo movies when the title screen is left idle.",
+         kOffOn, kIniOffOn, 2, 0, biorand::TitleHooksInstalled},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
+    static_assert(kSettingCount <= kVideoRows);
+    // The page's rows: the settings whose hooks are in, in order (BuildRows).
+    Setting* s_rows[kVideoRows];
+    int s_rowCount;
     const char* const kTopHelp = "<CNTR>Enhanced settings.";
 
     ThisFn s_realTopBuild;
@@ -145,6 +161,15 @@ namespace
     T& At(void* base, size_t offset)
     {
         return *reinterpret_cast<T*>(static_cast<uint8_t*>(base) + offset);
+    }
+
+    int BuildRows()
+    {
+        s_rowCount = 0;
+        for (auto& s : s_settings)
+            if (s.available())
+                s_rows[s_rowCount++] = &s;
+        return s_rowCount;
     }
 
     void SetTextureRect(void* obj, const float* rect)
@@ -277,7 +302,7 @@ namespace
             SetTextureRect(s_title, biorand::enhanced::kTitleRect);
         for (int r = 0; r < kVideoRows; r++)
         {
-            bool used = r < kSettingCount;
+            bool used = r < s_rowCount;
             SetRowVisible(page, r, used);
             if (!used)
                 continue;
@@ -286,9 +311,9 @@ namespace
             {
                 if (s_savedLabels[r].obj != label)
                     s_savedLabels[r] = {label, At<int>(label, kValueFile), At<int>(label, kValueId)};
-                SetValueText(label, s_settings[r].label);
+                SetValueText(label, s_rows[r]->label);
             }
-            SetValueText(At<void*>(page, kValues + 4 * r), s_settings[r].values[s_settings[r].value]);
+            SetValueText(At<void*>(page, kValues + 4 * r), s_rows[r]->values[s_rows[r]->value]);
         }
     }
 
@@ -308,7 +333,7 @@ namespace
     {
         reinterpret_cast<ThisFn>(kVideoCursorLayout)(page);
         int cursor = At<int>(page, kCursor);
-        SetHelpText(At<void*>(page, kHelp), s_settings[cursor].help);
+        SetHelpText(At<void*>(page, kHelp), s_rows[cursor]->help);
     }
 
     void PlaySound(int id)
@@ -319,7 +344,7 @@ namespace
     void ChangeValue(void* page, bool right)
     {
         PlaySound(0x802);
-        auto& s = s_settings[At<int>(page, kCursor)];
+        auto& s = *s_rows[At<int>(page, kCursor)];
         s.value = (s.value + (right ? 1 : s.count - 1)) % s.count;
         reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequence)(At<void*>(page, right ? kArrowRight : kArrowLeft), 5);
         biorand::Log("options: %s=%s", s.key, s.iniValues[s.value]);
@@ -376,7 +401,7 @@ namespace
             else if (MouseOver(page, kArrowRight, kArrowRightArea, pos))
                 right = true;
             else
-                for (int r = 0; r < kSettingCount; r++)
+                for (int r = 0; r < s_rowCount; r++)
                     if (MouseOver(page, kRows + 4 * r, kRowAreas + 4 * r, pos))
                         cursor = r;
             if (cursor != oldCursor)
@@ -390,13 +415,13 @@ namespace
         else if (repeated & kUp)
         {
             PlaySound(0x802);
-            cursor = cursor > 0 ? cursor - 1 : kSettingCount - 1;
+            cursor = cursor > 0 ? cursor - 1 : s_rowCount - 1;
             CursorChanged(page);
         }
         else if (repeated & kDown)
         {
             PlaySound(0x802);
-            cursor = cursor + 1 < kSettingCount ? cursor + 1 : 0;
+            cursor = cursor + 1 < s_rowCount ? cursor + 1 : 0;
             CursorChanged(page);
         }
     }
@@ -427,7 +452,7 @@ namespace
         {
             if (s_lastState != after && after <= kStateInput)
             {
-                if (At<int>(page, kCursor) >= kSettingCount)
+                if (At<int>(page, kCursor) >= s_rowCount)
                     At<int>(page, kCursor) = 0;
                 CursorChanged(page);
             }
@@ -449,8 +474,8 @@ namespace
     void __fastcall Hook_TopBuild(void* top, void* /*edx*/)
     {
         s_realTopBuild(top);
-        // Door skip is the only setting so far: without its hooks there is nothing to offer.
-        if (!biorand::DoorSkipInstalled())
+        // Without the hooks of any setting there is nothing to offer.
+        if (BuildRows() == 0)
             return;
         int& count = At<int>(top, kTopCount);
         int* ids = &At<int>(top, kTopIds);
@@ -479,6 +504,7 @@ namespace
         s_custom = id == kIdOurs;
         if (s_custom)
         {
+            BuildRows();
             biorand::Log("options: Enhanced settings");
             s_page = nullptr; // bound again on the page's next update
             return kIdVideo;
@@ -546,7 +572,17 @@ namespace biorand
 {
     bool DoorSkipSetting()
     {
-        return s_settings[0].value != 0;
+        return s_settings[kDoorSkip].value != 0;
+    }
+
+    bool SkipIntroSetting()
+    {
+        return s_settings[kSkipIntro].value != 0;
+    }
+
+    bool DisableDemosSetting()
+    {
+        return s_settings[kDisableDemos].value != 0;
     }
 
     void InstallOptionsMenu()

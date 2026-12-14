@@ -220,6 +220,7 @@ namespace biorand
         RunStep("room hooks", [] { InstallRoomHooks(); });
         RunStep("options menu", [] { InstallOptionsMenu(); });
         RunStep("door skip", [] { InstallDoorSkip(); });
+        RunStep("title", [] { InstallTitleHooks(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
         RunStep("item box", [] { InstallItemBox(); });
         InterlockedExchange(&s_deferredDone, 1);

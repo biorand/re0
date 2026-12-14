@@ -134,8 +134,16 @@ namespace biorand
     void InstallOptionsMenu();
     // Options > Enhanced > Door skip is On.
     bool DoorSkipSetting();
-    // The door skip's hooks are in (doorskip.cpp); the Enhanced entry is offered only then.
+    // Options > Enhanced > Skip intro video / Disable demos are On.
+    bool SkipIntroSetting();
+    bool DisableDemosSetting();
+    // The door skip's hooks are in (doorskip.cpp). The Enhanced page shows a setting only when its hooks are in,
+    // and the entry is offered only when it has one.
     bool DoorSkipInstalled();
+    // Title screen (title.cpp): skips the intro movie at boot and keeps the attract demo off, by the settings above.
+    // Needs decrypted game code; after InstallOptionsMenu (which reads the settings).
+    void InstallTitleHooks();
+    bool TitleHooksInstalled();
     // Draws the "Enhanced" label into the option textures as the game loads them (optionstex.cpp).
     void InstallOptionsLabel();
     // The page title's copy of the label was drawn into op_wd06 the last time it loaded.
