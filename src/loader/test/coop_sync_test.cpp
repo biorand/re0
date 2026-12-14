@@ -1620,9 +1620,23 @@ void TestLoadFollow()
     CHECK(host.Stage() == LoadStage::Following);
     // No record sent at the caption (e.g. the capture failed): the old join at the first playable frame.
     CHECK(!LoadFollow(host).HostStartsWithoutRecord());
+    host.OnGuestCaptionReady(4); // before the record went out: not proof of the load
     host.OnRecordSent();
+    // Review S4: sent, but the guest never reached its caption with it (its load failed, or the caption
+    // timed out alone): the join freeze, not a session on two different games.
+    CHECK(!LoadFollow(host).HostStartsWithoutRecord());
+    host.OnGuestCaptionReady(3); // another start's
+    CHECK(!LoadFollow(host).HostStartsWithoutRecord());
+    host.OnGuestCaptionReady(4);
     CHECK(host.HostStartsWithoutRecord() && host.Stage() == LoadStage::None);
     CHECK(!host.HostStartsWithoutRecord()); // once
+    // A new load forgets the last one's readiness.
+    host.OnHostLoad(9, h);
+    CHECK(TakeOne(h, SyncMessage::LoadGame, m));
+    host.OnAck(NewGameAck{9, 1});
+    host.OnRecordSent();
+    CHECK(!LoadFollow(host).HostStartsWithoutRecord());
+    host.Reset();
     // The guest can't follow: refused, the record joins it as before.
     host.OnHostLoad(5, h);
     CHECK(TakeOne(h, SyncMessage::LoadGame, m));
@@ -1668,6 +1682,32 @@ void TestCaptionSync()
         CHECK(o.skip && o.send && o.type == SyncMessage::CaptionSkip && host.Stage() == CaptionStage::Done);
         CHECK(guest.OnRemote(SyncMessage::CaptionSkip, o.message, 40.0f, 9600).skip && guest.Stage() == CaptionStage::Done);
         CHECK(!guest.OwnsEsc() && !host.OwnsEsc());
+    }
+    // Review S9: the guest's vote arrives while the host still waits out its delay (the guest opened as
+    // the go arrived). It counts; the host's own vote then skips both.
+    {
+        CaptionSync host(Player::Host), guest(Player::Guest);
+        host.Expect(6);
+        guest.Expect(6);
+        host.OnLocalReached(1000, 0);
+        auto r = guest.OnLocalReached(1010, 8);
+        auto o = host.OnRemote(SyncMessage::CaptionReady, r.message, 40.0f, 1020); // release at 1048
+        CHECK(o.type == SyncMessage::CaptionGo && host.Holding());
+        CHECK(guest.OnRemote(SyncMessage::CaptionGo, o.message, 40.0f, 1040).release);
+        auto v = guest.OnLocalVote();
+        CHECK(v.send && v.type == SyncMessage::CaptionVote);
+        o = host.OnRemote(SyncMessage::CaptionVote, v.message, 40.0f, 1045);
+        CHECK(!o.skip && host.Voted(Player::Guest) && host.Holding()); // not shown here yet: no skip
+        CHECK(!host.OnLocalVote().send);                                // nor a vote before it shows
+        CHECK(host.Update(1048).release && host.Showing() && host.Voted(Player::Guest));
+        o = host.OnLocalVote();
+        CHECK(o.skip && o.type == SyncMessage::CaptionSkip);
+        // Before the go (the host still waits for the guest): a vote can't exist yet, and is ignored.
+        CaptionSync h2(Player::Host);
+        h2.Expect(7);
+        h2.OnLocalReached(0, 0);
+        h2.OnRemote(SyncMessage::CaptionVote, JoinSignal{7, 0}, 0.0f, 10);
+        CHECK(!h2.Voted(Player::Guest));
     }
     // The guest first (a new game: its opening ended first): the host's go goes out at its own arrival.
     {
