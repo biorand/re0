@@ -1,10 +1,12 @@
 // Co-op game side, pure parts: the PlayerState message and its interpolation buffer
 // (coop/game_format.h), the session defaults and overrides of biorand-coop.ini (coop/config.h), and
-// the inventory / map pause rule (coop/menu_pause.h, M16).
+// the inventory / map pause rule (coop/menu_pause.h, M16), and where a spectator's own character comes
+// back and the camera cut a demo's end may set (coop/unpark.h).
 
 #include "coop/config.h"
 #include "coop/game_format.h"
 #include "coop/menu_pause.h"
+#include "coop/unpark.h"
 
 #include <cmath>
 #include <cstdio>
@@ -401,6 +403,65 @@ namespace
             CHECK(!s.pause && s.live);
         }
     }
+    // coop/unpark.h. The numbers are the tr0f join's (Billy's, Demo 26) on the guest: Rebecca (watched)
+    // at (6683, 250, 11) facing +90 degrees, Billy parked below tr08, the script's ChPosSet 0x30000
+    // putting him at (6877, 250, 181) on both PCs. The camera zones are modelled as the car's floor.
+    void TestUnpark()
+    {
+        using namespace biorand::coop::unpark;
+        const float kHalfPi = 1.5707964f;
+        auto inCar = [](const float* p) { return p[0] > 6000 && p[0] < 7800 && p[2] > -40 && p[2] < 240 && p[1] > 0 && p[1] < 500; };
+        const float park[3] = {6229, 250 - 100000, 178};
+        const float rebecca[3] = {6683.2f, 250, 11};
+        // Beside: 120 units to the side the unpark has always used, (cos yaw, -sin yaw).
+        {
+            float b[3];
+            Beside(rebecca, kHalfPi, b);
+            CHECK(Near(b[0], 6683.2f, 0.01f) && Near(b[1], 250) && Near(b[2], -109, 0.01f));
+            Beside(rebecca, 0, b);
+            CHECK(Near(b[0], 6803.2f, 0.01f) && Near(b[2], 11, 0.01f));
+        }
+        // The crash: Billy still parked (no script op moved him) -> beside Rebecca is outside the car
+        // (z -109) -> on Rebecca.
+        {
+            auto s = Choose(park, 0, park, true, rebecca, kHalfPi, inCar);
+            CHECK(s.source == Source::OnOther && Near(s.pos[0], 6683.2f) && Near(s.pos[2], 11) && Near(s.yaw, kHalfPi));
+            CHECK(inCar(s.pos));
+        }
+        // The fix: the script put him at the host's spot -> there, with the script's yaw.
+        {
+            const float scripted[3] = {6877, 250, 181};
+            auto s = Choose(scripted, kHalfPi, park, true, rebecca, -kHalfPi, inCar);
+            CHECK(s.source == Source::Script && Near(s.pos[0], 6877) && Near(s.pos[2], 181) && Near(s.yaw, kHalfPi));
+        }
+        // Facing the other way, beside her is in the car (z 131): beside, as before.
+        {
+            auto s = Choose(park, 0, park, true, rebecca, -kHalfPi, inCar);
+            CHECK(s.source == Source::Beside && Near(s.pos[2], 131, 0.01f) && Near(s.yaw, -kHalfPi));
+        }
+        // A script spot outside every zone isn't taken; nor is anything when the park is unknown.
+        {
+            const float outside[3] = {9000, 250, 181};
+            CHECK(Choose(outside, 0, park, true, rebecca, -kHalfPi, inCar).source == Source::Beside);
+            const float scripted[3] = {6877, 250, 181};
+            CHECK(Choose(scripted, 0, park, false, rebecca, -kHalfPi, inCar).source == Source::Beside);
+        }
+        // Small moves (a hidden unit settling between two spectating frames) aren't a script op.
+        {
+            const float settled[3] = {park[0] + 3, park[1] - 40, park[2]};
+            CHECK(!MovedSincePark(settled, park));
+            CHECK(Choose(settled, 0, park, true, rebecca, -kHalfPi, inCar).source == Source::Beside);
+        }
+        // No zone anywhere (or every check says no): on the watched character.
+        CHECK(Choose(park, 0, park, true, rebecca, -kHalfPi, [](const float*) { return false; }).source == Source::OnOther);
+        // The demo end's cut: the game's when valid, else the partner's, else 0.
+        CHECK(SafeCameraCut(3, -1) == 3);
+        CHECK(SafeCameraCut(19, 5) == 19);
+        CHECK(SafeCameraCut(0xFFFFFFFFu, 5) == 5);
+        CHECK(SafeCameraCut(0xFFFFFFFFu, -1) == 0);
+        CHECK(SafeCameraCut(20, 20) == 0);
+        CHECK(SafeCameraCut(25, 19) == 19);
+    }
 }
 
 int main()
@@ -411,6 +472,7 @@ int main()
     TestSessionDefaults();
     TestMenuKind();
     TestMenuPause();
+    TestUnpark();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

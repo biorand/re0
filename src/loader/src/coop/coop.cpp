@@ -26,6 +26,7 @@
 #include "../coop/game_format.h"
 #include "../coop/steam_link.h"
 #include "../coop/transport.h"
+#include "../coop/unpark.h"
 #include "../debugdraw.h"
 #include "../guard.h"
 #include "../hook.h"
@@ -422,6 +423,8 @@ namespace
     bool s_parkedByUs;
     float s_parkPos[3];
     uint8_t* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
+    float s_spectateParkPos[3]; // where the last spectating frame put it (a script op may move it after)
+    bool s_spectateParkKnown;
     int32_t s_puppetHpWritten = -1;    // the HP DrivePuppet wrote last
     uint32_t s_puppetGrabPhase;        // the puppet's grab phase (+0x69CC) last frame
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
@@ -534,6 +537,89 @@ namespace
         biorand::FormatRoomCode(RoomOf(unit), room);
         biorand::Log("coop: puppet shown in %s at (%.1f, %.1f, %.1f) flags 0x%08X: %s", room, pos[0], pos[1], pos[2],
                      ReadAt<uint32_t>(unit, kUnitFlags), why);
+    }
+
+    // --- Camera zones (coop/unpark.h) ------------------------------------------------------------
+    constexpr size_t kSceneCut = 0x10;          // i32: the scene's camera cut (-1 = none yet)
+    constexpr size_t kSceneCameraData = 0x9908; // ResourcePtr: the camera zones 0x53F7A0 searches
+    // 0x53F7A0 (kCameraFollow): with the scene's cut at -1 it searches every camera zone for pos and
+    // sets the cut to the nearest that holds it; returns whether it found one. Its `this` is unused.
+    using CameraSearchFn = bool(__thiscall*)(void* camera, void* scene, float* pos);
+
+    // Whether one of the scene's camera zones holds pos: 1 yes, 0 no, -1 can't tell (no camera
+    // data, or the search faulted). The scene's cut is left as it was.
+    int InCameraZone(void* scene, const float* pos)
+    {
+        auto s = static_cast<uint8_t*>(scene);
+        auto camera = *reinterpret_cast<void**>(kCameraSystem);
+        if (s == nullptr || camera == nullptr || ReadAt<void*>(s, kSceneCameraData) == nullptr)
+            return -1;
+        int32_t saved = ReadAt<int32_t>(s, kSceneCut);
+        float p[4] = {pos[0], pos[1], pos[2], 0.0f};
+        int r = -1;
+        biorand::Guarded([&]
+        {
+            WriteAt<int32_t>(s, kSceneCut, -1);
+            r = reinterpret_cast<CameraSearchFn>(kCameraFollow)(camera, scene, p) ? 1 : 0;
+        });
+        WriteAt<int32_t>(s, kSceneCut, saved);
+        return r;
+    }
+
+    // The cut of the scene's camera zone that holds pos, or -1.
+    int32_t CameraCutAt(void* scene, const float* pos)
+    {
+        auto s = static_cast<uint8_t*>(scene);
+        auto camera = *reinterpret_cast<void**>(kCameraSystem);
+        if (s == nullptr || camera == nullptr || ReadAt<void*>(s, kSceneCameraData) == nullptr)
+            return -1;
+        int32_t saved = ReadAt<int32_t>(s, kSceneCut), cut = -1;
+        float p[4] = {pos[0], pos[1], pos[2], 0.0f};
+        biorand::Guarded([&]
+        {
+            WriteAt<int32_t>(s, kSceneCut, -1);
+            if (reinterpret_cast<CameraSearchFn>(kCameraFollow)(camera, scene, p))
+                cut = ReadAt<int32_t>(s, kSceneCut);
+        });
+        WriteAt<int32_t>(s, kSceneCut, saved);
+        return cut;
+    }
+
+    // A demo's end (cRoomPhaseEventDemo_update 0x6081C0, state 2) back in the controlled unit's scene
+    // sets the cut that 0x53F7A0 found at its position, without checking that it found one: with the
+    // unit outside every camera zone the cut is -1 and 0x618C10 asserts (tsl/array.h:50 at 0x618C94,
+    // the Demo 26 crash on the guest). Both of its calls go through this hook, which only changes a cut
+    // the game would assert on: to the cut at the partner's position, else 0.
+    constexpr uintptr_t kSetCameraCut = 0x618C10; // __thiscall(sSceneInfo*, u32 cut, bool), ret 8
+    constexpr uintptr_t kDemoEndCutCallSites[] = {0x608596, 0x60864F};
+    using SetCameraCutFn = void(__thiscall*)(void* sceneInfo, uint32_t cut, uint32_t flag);
+
+    void __fastcall Hook_DemoEndCameraCut(void* sceneInfo, void* /*edx*/, uint32_t cut, uint32_t flag)
+    {
+        if (cut >= biorand::coop::unpark::kCameraCuts)
+        {
+            int32_t otherCut = -1;
+            biorand::Guarded([&]
+            {
+                auto scene = ReadAt<uint8_t*>(sceneInfo, kSceneInfoCurrent);
+                auto players = *reinterpret_cast<uint8_t**>(kPlayerManager);
+                auto partner = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerPartner) : nullptr;
+                if (scene != nullptr && partner != nullptr && SceneOf(partner) == scene)
+                    otherCut = CameraCutAt(scene, reinterpret_cast<const float*>(partner + kUnitPos));
+                uint32_t safe = biorand::coop::unpark::SafeCameraCut(cut, otherCut);
+                auto ctrl = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+                biorand::Log("coop: camera: a demo's end found no camera zone at the controlled unit (%.1f, %.1f, %.1f): cut %d (%s) instead of %d",
+                             ctrl != nullptr ? ReadAt<float>(ctrl, kUnitPos) : 0.0f, ctrl != nullptr ? ReadAt<float>(ctrl, kUnitPos + 4) : 0.0f,
+                             ctrl != nullptr ? ReadAt<float>(ctrl, kUnitPos + 8) : 0.0f, static_cast<int>(safe),
+                             otherCut >= 0 ? "the partner's" : "the first", static_cast<int>(cut));
+                if (scene != nullptr)
+                    WriteAt<int32_t>(scene, kSceneCut, static_cast<int32_t>(safe));
+                cut = safe;
+            });
+            if (cut >= biorand::coop::unpark::kCameraCuts)
+                cut = 0;
+        }
+        reinterpret_cast<SetCameraCutFn>(kSetCameraCut)(sceneInfo, cut, flag);
     }
 
     void FillState(const uint8_t* unit, game::PlayerState& st)
@@ -1279,6 +1365,9 @@ namespace
             WriteAt<float>(partner, kUnitPos + 0, s_parkPos[0]);
             WriteAt<float>(partner, kUnitPos + 4, s_parkPos[1]);
             WriteAt<float>(partner, kUnitPos + 8, s_parkPos[2]);
+            for (int k = 0; k < 3; k++)
+                s_spectateParkPos[k] = s_parkPos[k];
+            s_spectateParkKnown = true;
             return false;
         }
         if (s_spectateParked == nullptr)
@@ -1291,16 +1380,24 @@ namespace
         uint8_t* other = ownUnit == partner ? ctrl : partner;
         if (ownUnit != nullptr && other != nullptr && SceneOf(other) != nullptr)
         {
-            float yaw = YawOf(other);
-            float pos[3] = {ReadAt<float>(other, kUnitPos) + 120.0f * std::cos(yaw), ReadAt<float>(other, kUnitPos + 4),
-                            ReadAt<float>(other, kUnitPos + 8) - 120.0f * std::sin(yaw)};
-            Unpark(ownUnit, SceneOf(other), pos, yaw, "this player plays again");
+            // The spot must lie in a camera zone of the scene: a demo's end looks the camera up at
+            // the controlled unit's position and asserts without one (coop/unpark.h).
+            void* scene = SceneOf(other);
+            float ownPos[3] = {ReadAt<float>(ownUnit, kUnitPos), ReadAt<float>(ownUnit, kUnitPos + 4), ReadAt<float>(ownUnit, kUnitPos + 8)};
+            float otherPos[3] = {ReadAt<float>(other, kUnitPos), ReadAt<float>(other, kUnitPos + 4), ReadAt<float>(other, kUnitPos + 8)};
+            auto spot = biorand::coop::unpark::Choose(ownPos, YawOf(ownUnit), s_spectateParkPos, s_spectateParkKnown, otherPos, YawOf(other),
+                                       [scene](const float* p) { return InCameraZone(scene, p) != 0; });
+            biorand::Log("coop: own character back %s at (%.1f, %.1f, %.1f) (camera zone %d; the unit was at (%.1f, %.1f, %.1f))",
+                         biorand::coop::unpark::SourceName(spot.source), spot.pos[0], spot.pos[1], spot.pos[2], InCameraZone(scene, spot.pos), ownPos[0], ownPos[1], ownPos[2]);
+            Unpark(ownUnit, scene, spot.pos, spot.yaw, "this player plays again");
             s_spectateParked = nullptr;
+            s_spectateParkKnown = false;
             return true;
         }
         else
             s_parkedByUs = false;
         s_spectateParked = nullptr;
+        s_spectateParkKnown = false;
         return false;
     }
 
@@ -1579,6 +1676,12 @@ namespace biorand::coop
             return;
         }
         s_gameHooksIn = true;
+        {
+            int n = 0;
+            for (auto site : kDemoEndCutCallSites)
+                n += PatchCallTo(site, kSetCameraCut, reinterpret_cast<void*>(&Hook_DemoEndCameraCut)) ? 1 : 0;
+            Log("coop: demo end camera cut call sites hooked: %d/%zu", n, sizeof(kDemoEndCutCallSites) / sizeof(uintptr_t));
+        }
         if (Opt().character != PlayerCharacter::Keep || Opt().blockZap)
         {
             int n = 0;
