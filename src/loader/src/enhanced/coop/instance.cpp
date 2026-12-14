@@ -1,7 +1,7 @@
 // Co-op: let several re0hd.exe processes run on one PC (two players on one machine for testing).
 //
-// The game refuses a second instance. With biorand-coop.ini present, the named kernel objects the
-// game creates get a per-instance suffix and FindWindowW does not see the other instance's window.
+// The game refuses a second instance. With a session on the command line (--host / --join) or a [coop]
+// section in biorand-debug.ini (main.cpp), the named kernel objects the game creates get a per-instance suffix and FindWindowW does not see the other instance's window.
 
 #include "../coop/coop.h"
 #include "../hook.h"
@@ -22,7 +22,7 @@ namespace
         if (name == nullptr)
             return s_realCreateMutexA(sa, owner, name);
         char renamed[MAX_PATH];
-        sprintf_s(renamed, "%s.biorand-coop-%u", name, static_cast<unsigned>(GetCurrentProcessId()));
+        sprintf_s(renamed, "%s.biorand-re0-%u", name, static_cast<unsigned>(GetCurrentProcessId()));
         HANDLE h = s_realCreateMutexA(sa, owner, renamed);
         enhanced::Log("coop: CreateMutexA(\"%s\") -> \"%s\" (%p, err %lu)", name, renamed, h, GetLastError());
         return h;

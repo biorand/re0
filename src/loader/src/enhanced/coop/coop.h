@@ -10,18 +10,22 @@
 
 namespace enhanced::coop
 {
-    // Multi-instance support (instance.cpp): installed from DllMain when co-op is on.
+    // Multi-instance support (instance.cpp): installed from DllMain for a session from the command
+    // line or with a [coop] section in biorand-debug.ini.
     void InstallInstanceHooks(HMODULE exe);
 
-    // Reads <game>\biorand-coop.ini (config.cpp; iniPath null when there is none) and then the
-    // command line's co-op switches (CoopArgsToIni: --host / --join / --name, which win), from
-    // DllMain when either is there. Enabled() is true from then on.
-    void LoadConfig(const wchar_t* iniPath, const std::string& commandLineIni = {}, const std::vector<std::string>& commandLineWarnings = {});
+    // From DllMain, always (config.cpp): the [coop] section of biorand-debug.ini (debugIniPath; null
+    // or a missing file = none) and then the command line's session (CoopArgsToSettings: --host /
+    // --join / --name / --steam, which win). Logs which co-op source is active. Returns true when
+    // several games may run on this PC (a command-line session, or a [coop] section).
+    bool LoadConfig(const wchar_t* debugIniPath, const std::string& commandLine = {}, const std::vector<std::string>& commandLineWarnings = {});
+    // Co-op is on: a session, or an in-game key in biorand-debug.ini's [coop] (experiments).
     bool Enabled();
     // The settings read by LoadConfig (defaults before it ran).
     const CoopConfig& GetConfig();
-    // Starts the network when the ini has a role= (config.cpp). Runs once from the deferred init
-    // (game code decrypted, mods loaded). exeBuild is the build string found in re0hd.exe.
+    // Starts the network for a session from the command line (config.cpp; nothing otherwise). Runs
+    // once from the deferred init (game code decrypted, mods loaded). exeBuild is the build string
+    // found in re0hd.exe.
     void StartNetwork(const char* exeBuild);
 
     // In-game side (coop.cpp). Needs decrypted game code (deferred init).
@@ -168,7 +172,7 @@ namespace enhanced::coop
     };
     const char* LoaderVersionText();
     void SetExeBuild(const char* exeBuild);
-    // biorand-coop.ini role= or --host / --join: a session set up by hand (invites are off).
+    // --host / --join on the command line: a session set up by hand (invites are off).
     bool ExplicitSession();
     // The config read at boot (the invite keys; the same as GetConfig() until a runtime session goes live).
     const CoopConfig& FileConfig();
@@ -223,7 +227,8 @@ namespace enhanced::coop
     // Steam's overlay invite dialog for our lobby: the invite_key (F6), the F5 menu, bot CoopTest 13.
     // Game thread. Opens it, or says why not in a status box; both go to the log. True when opened.
     bool InviteOpenOverlay(const char* from);
-    // The invite_key from biorand-coop.ini (0 = none), for the F5 menu's label.
+    // The invite key (F6 unless biorand-debug.ini's [coop] sets invite_key=; 0 = none), for the F5
+    // menu's label.
     int InviteKey();
     // The join freeze (invite.h JoinFreeze). Host: a save record goes to the guest now (JoinHold is sent
     // at once, so call it before the record is sent). Guest: the host's record is loaded (first playable

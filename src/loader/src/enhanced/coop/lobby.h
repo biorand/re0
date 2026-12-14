@@ -5,7 +5,7 @@
 //   steam  The game's own Steam (its old steam_api.dll): a PRIVATE lobby of two (only invitees can join;
 //          never friends-only or public), its data (invite.h), member data for the guest's answer,
 //          GameLobbyJoinRequested_t (333) for invites accepted while the game runs.
-//   local  Tests on one PC without Steam (biorand-coop.ini lobby=local): the "lobby" is a set of files
+//   local  Tests on one PC without Steam (lobby=local in biorand-debug.ini's [coop]): the "lobby" is a set of files
 //          in a folder (lobby_dir), the network is UDP on 127.0.0.1. The same join logic runs on top;
 //          only the transport of the lobby data differs. The bot's CoopTest 9 stands in for callback 333.
 

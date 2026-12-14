@@ -63,7 +63,7 @@ namespace enhanced::coop::net
         // sends use the state adopted by the last EndFrame, and a new connection's messages are
         // handed out from the second frame that sees it. Off (the tests): the latest state.
         bool gameFrames = false;
-        // Debug: a bad network on purpose (impair.h; biorand-coop.ini [debug]). Zero = none.
+        // Debug: a bad network on purpose (impair.h; biorand-debug.ini [coop] net_*). Zero = none.
         Impairment impair{};
         // #176: a session from a Steam invite: the player names come from Steam and stay out of the log.
         bool hideNames = false;

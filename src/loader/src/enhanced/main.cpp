@@ -29,7 +29,6 @@ namespace
     wchar_t s_gameDir[MAX_PATH];
     HMODULE s_exe;
     bool s_enabled;
-    wchar_t s_coopIni[MAX_PATH * 2]; // set when biorand-coop.ini exists (co-op on)
     char s_build[64] = "unknown";
     CRITICAL_SECTION s_deferredLock;
     bool s_deferredStarted;
@@ -241,8 +240,7 @@ namespace enhanced
         RunStep("item box", [] { InstallItemBox(); });
         RunStep("co-op network", [] {
             coop::SetExeBuild(s_build);
-            if (s_coopIni[0] != L'\0')
-                coop::StartNetwork(s_build);
+            coop::StartNetwork(s_build); // a session from the command line
             coop::InvitesInit(); // #176: Steam invites (single-player until someone joins)
         });
         InterlockedExchange(&s_deferredDone, 1);
@@ -282,15 +280,13 @@ static void Init(HMODULE self)
         enhanced::Log("hook SteamAPI_Shutdown: %s", s_realSteamApiShutdown != nullptr ? "ok" : "not imported");
     }
 
-    // Co-op (biorand-coop.ini, or --host / --join on the command line): allow several game processes
-    // on one PC; the network starts in the deferred init.
-    wchar_t coopIni[MAX_PATH * 2];
-    bool haveIni = s_enabled && enhanced::FormatPath(coopIni, L"%s\\biorand-coop.ini", s_gameDir) &&
-                   GetFileAttributesW(coopIni) != INVALID_FILE_ATTRIBUTES;
-    std::string coopArgs;
-    std::vector<std::string> coopArgWarnings;
+    // Co-op: Steam invites, a session from the command line (--host / --join), and the test switches
+    // in biorand-debug.ini's [coop] section. Several game processes may run on one PC with either of
+    // the last two; the network starts in the deferred init.
     if (s_enabled)
     {
+        std::string coopArgs;
+        std::vector<std::string> coopArgWarnings;
         const wchar_t* cmd = GetCommandLineW();
         int n = cmd != nullptr ? WideCharToMultiByte(CP_UTF8, 0, cmd, -1, nullptr, 0, nullptr, nullptr) : 0;
         if (n > 1)
@@ -299,26 +295,14 @@ static void Init(HMODULE self)
             WideCharToMultiByte(CP_UTF8, 0, cmd, -1, utf8.data(), n, nullptr, nullptr);
             utf8.resize(static_cast<size_t>(n - 1));
             auto args = enhanced::coop::SplitCommandLine(utf8);
-            coopArgs = enhanced::coop::CoopArgsToIni(args, &coopArgWarnings);
+            coopArgs = enhanced::coop::CoopArgsToSettings(args, &coopArgWarnings);
             enhanced::coop::InvitesSetCommandLine(args); // +connect_lobby <id> (#176)
         }
-    }
-    if (s_enabled && (haveIni || !coopArgs.empty() || !coopArgWarnings.empty()))
-    {
-        if (haveIni)
-            wcscpy_s(s_coopIni, coopIni);
-        if (haveIni || !coopArgs.empty())
-        {
-            if (!haveIni)
-                wcscpy_s(s_coopIni, L"(command line)");
+        wchar_t debugIni[MAX_PATH * 2];
+        bool haveDebugIni = enhanced::DebugIniPath(debugIni);
+        if (enhanced::coop::LoadConfig(haveDebugIni ? debugIni : nullptr, coopArgs, coopArgWarnings))
             enhanced::coop::InstallInstanceHooks(s_exe);
-            enhanced::coop::LoadConfig(haveIni ? coopIni : nullptr, coopArgs, coopArgWarnings);
-        }
-        else
-            for (const auto& w : coopArgWarnings)
-                enhanced::Log("coop: command line: %s", w.c_str());
-    }
-}
+    }}
 
 // extern "C": MinGW otherwise links its own empty DllMain instead.
 extern "C" BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)

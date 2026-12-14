@@ -125,6 +125,9 @@ namespace enhanced
 
     // True when biorand-debug.ini was found (room.cpp).
     bool DebugEnabled();
+    // The path of biorand-debug.ini: the BIORAND_DEBUG_INI environment variable, else <game>\biorand-debug.ini
+    // (room.cpp; the file may not exist). False when the path does not fit. Any thread, from DllMain on.
+    bool DebugIniPath(wchar_t (&path)[MAX_PATH * 2]);
     // door_skip= from biorand-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
 

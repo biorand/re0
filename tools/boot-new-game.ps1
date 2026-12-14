@@ -23,8 +23,11 @@ $env:RE0_GAME_DIR = '<game folder>'
 param(
     [string]$GameDir,
     # Co-op: instance folder <RE0_COOP_ROOT>\<Instance> (A, B, ...), started directly next to other
-    # instances (needs biorand-coop.ini there). See Use-Re0Instance in Re0Harness.psm1.
+    # instances (with -Arguments '--host ...' / '--join ...', or a [coop] section in its
+    # biorand-debug.ini). See Use-Re0Instance in Re0Harness.psm1.
     [string]$Instance,
+    # The game's command line with -Instance, e.g. '--host 127.0.0.1:27350 --name A'.
+    [string]$Arguments,
     [string]$ShotDir,
     # Close the game when done.
     [switch]$Close,
@@ -62,7 +65,7 @@ trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (biorand-debug.ini is read at launch). Stop-Re0 first.' }
 $started = $false
 if (-not (Get-Re0Process)) {
-    if ($Instance) { Start-Re0 -Instance $Instance -Warp $Warp | Out-Null }
+    if ($Instance) { Start-Re0 -Instance $Instance -Warp $Warp -Arguments $Arguments | Out-Null }
     else { Start-Re0 -Warp $Warp | Out-Null }
     $started = $true
 }

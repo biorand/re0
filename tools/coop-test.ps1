@@ -15,7 +15,7 @@ function Build-Insp { & (Join-Path $repo 'tools\re0-inspect.ps1') -Build | Out-N
 if (-not (Test-Path $Insp)) { Build-Insp }
 
 # ==== M14: launch, title navigation, logs, bot input, screenshots ===================================
-# Plain LAN-style launches: no biorand-coop.ini, --host / --join on the command line.
+# Launches: the session on the command line (--host / --join), test switches in biorand-debug.ini's [coop].
 # The user may be at the PC: nothing here takes the keyboard focus. A (host) is driven through its bot's
 # DirectInput injection (keys only, no bot actions); B (guest) has no bot at all. Screenshots use
 # PrintWindow (no focus, works when covered). Only processes under F:\re0-coop\ are ever stopped.
@@ -108,16 +108,40 @@ function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.P
 
 function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running" }; Copy-Item "$repo\artifacts\loader\Release\dinput8.dll" "F:\re0-coop\$i\dinput8.dll" -Force } }
 
-# ini switches: Plain = coop ini off on both, bot ini on A only, off on B. Restore puts every *.off back.
-function IniOff([string]$I, [string]$Name) { $p = "F:\re0-coop\$I\$Name"; if (Test-Path $p) { Move-Item $p "$p.off" -Force } }
-function IniOn([string]$I, [string]$Name) { $p = "F:\re0-coop\$I\$Name"; if (Test-Path "$p.off") { if (Test-Path $p) { throw "$p and $p.off both exist" }; Move-Item "$p.off" $p } }
-function Set-Plain { IniOff A biorand-coop.ini; IniOff B biorand-coop.ini; IniOff B biorand-debug.ini; IniOn A biorand-debug.ini }
-function Restore-Inis { foreach ($i in 'A','B') { foreach ($n in 'biorand-coop.ini','biorand-debug.ini') { $p = "F:\re0-coop\$i\$n"; if ((Test-Path "$p.off") -and -not (Test-Path $p)) { Move-Item "$p.off" $p } } } }
-# The M13 simulator needs a [debug] section in a biorand-coop.ini: a file with only [debug] (the switches give the roles).
-function Set-SimIni([int]$Delay = 20, [int]$Jitter = 5) {
-    foreach ($i in 'A','B') { $p = "F:\re0-coop\$i\biorand-coop.ini"; if (Test-Path $p) { throw "$p exists" }; Set-Content $p "[debug]`r`nnet_delay=$Delay`r`nnet_jitter=$Jitter`r`n" -Encoding ascii }
+# biorand-debug.ini per instance, written whole from three parts: the bot lines (bot=1, bot_pipe; Set-Bot $I $false
+# drops them: B in a plain launch), extra debug lines (Set-DebugLine) and the co-op test switches, its [coop] section
+# (Set-CoopDebug: net_*, lobby=local, inventory_pause=, ...). None of them: no file. A session always comes from the
+# command line (--host / --join); there is no other co-op file. Restore-DebugIni: the bot-only file again (35 bytes).
+# The parts are read back from the files when this script is dot-sourced, so they survive a new shell.
+$global:DebugBot = @{}; $global:DebugExtra = @{}; $global:DebugCoop = @{}
+foreach ($i in 'A', 'B') {
+    $p = "F:\re0-coop\$i\biorand-debug.ini"; $text = if (Test-Path $p) { Get-Content $p -Raw } else { '' }
+    $head, $coop = "$text" -split '(?mi)^\s*\[coop\]\s*$', 2
+    $global:DebugBot[$i] = $head -match '(?m)^\s*bot\s*=\s*1'
+    $global:DebugExtra[$i] = (@($head -split '\r?\n' | ?{ $_.Trim() -and $_ -notmatch '^\s*bot(_pipe)?\s*=' }) -join "`r`n")
+    $global:DebugCoop[$i] = (@("$coop" -split '\r?\n' | ?{ $_.Trim() }) -join "`r`n")
+    if (-not (Test-Path $p)) { $global:DebugBot[$i] = $false }
+}function Write-DebugIni([string]$I) {
+    $p = "F:\re0-coop\$I\biorand-debug.ini"; $text = ''
+    if ($global:DebugBot[$I]) { $text += "bot=1`r`nbot_pipe=biorand-re0-bot-$I`r`n" }
+    foreach ($k in 0, 1) {
+        $lines = @("$((($global:DebugExtra[$I]), ($global:DebugCoop[$I]))[$k])" -split '\r?\n' | ?{ $_.Trim() })
+        if ($lines.Count -eq 0) { continue }
+        if ($k -eq 1) { $text += "[coop]`r`n" }
+        $text += ($lines -join "`r`n") + "`r`n"
+    }
+    if ($text) { [IO.File]::WriteAllText($p, $text) } elseif (Test-Path $p) { Remove-Item $p }
 }
-function Clear-SimIni { foreach ($i in 'A','B') { $p = "F:\re0-coop\$i\biorand-coop.ini"; if ((Test-Path $p) -and ((Get-Content $p -Raw) -match '^\[debug\]\r?\nnet_delay=\d+\r?\nnet_jitter=\d+\s*$')) { Remove-Item $p } } }
+function Set-Bot([string]$I, [bool]$On) { $global:DebugBot[$I] = $On; Write-DebugIni $I }
+# $I's co-op test switches: lines of biorand-debug.ini's [coop] section ('' = none).
+function Set-CoopDebug([string]$I, [string]$Body) { $global:DebugCoop[$I] = $Body; Write-DebugIni $I }
+function Restore-DebugIni([string]$I) { $global:DebugBot[$I] = $true; $global:DebugExtra[$I] = ''; $global:DebugCoop[$I] = ''; Write-DebugIni $I }
+# Plain: the bot on A only (keys), none on B. Restore-Inis: both bot-only again.
+function Set-Plain { Set-Bot A $true; Set-Bot B $false }
+function Restore-Inis { Restore-DebugIni A; Restore-DebugIni B }
+# The M13 simulator (impair.h) on both: net_delay / net_jitter in their biorand-debug.ini [coop] (the command line gives the roles).
+function Set-SimIni([int]$Delay = 20, [int]$Jitter = 5) { foreach ($i in 'A','B') { Set-CoopDebug $i "net_delay=$Delay`r`nnet_jitter=$Jitter" } }
+function Clear-SimIni { foreach ($i in 'A','B') { Set-CoopDebug $i '' } }
 
 function Start-I([string]$I, [string]$CmdArgs) {
     if (Proc $I) { throw "$I already running" }
@@ -192,7 +216,7 @@ function Wait-Log([string]$I, [string]$Re, [double]$TimeoutSec = 60, [switch]$An
     $null
 }
 function Wait-Both([string]$Re, [double]$TimeoutSec = 60) { $a = Wait-Log A $Re $TimeoutSec; $b = Wait-Log B $Re $TimeoutSec; @($a, $b) }
-function Has-Bot([string]$I) { Test-Path "F:\re0-coop\$I\biorand-debug.ini" }
+function Has-Bot([string]$I) { $p = "F:\re0-coop\$I\biorand-debug.ini"; (Test-Path $p) -and ((Get-Content $p -Raw) -match '(?m)^\s*bot\s*=\s*1') }
 # Esc on every PC with a bot until the log shows <EndRe> (default: an event ended / skipped) on A.
 function Skip([string]$EndRe = 'story: (event \d+ (ended|skipped)|.*skipped by vote)|room=', [double]$TimeoutSec = 30) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec); Mark A
@@ -207,7 +231,7 @@ function Speed([double]$X, [string[]]$Insts = @('A','B')) { foreach ($i in $Inst
 # Both at once, side by side; returns when both are connected. -Plain: no bot on B (and A keys only).
 function Start-Pair([string]$HostArgs = '--host 127.0.0.1:27350 --name A', [string]$GuestArgs = '--join 127.0.0.1:27350 --name B', [switch]$BotB) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    if ($BotB) { IniOn B biorand-debug.ini } else { IniOff B biorand-debug.ini }
+    Set-Bot A $true; Set-Bot B ([bool]$BotB)
     foreach ($i in 'A','B') { $d = "F:\re0-coop\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\biorand.log") { Move-Item "$d\biorand.log" "$d\biorand-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
     Start-Process -FilePath F:\re0-coop\A\re0hd.exe -ArgumentList $HostArgs -WorkingDirectory F:\re0-coop\A | Out-Null
@@ -474,8 +498,8 @@ function Join-Fast {
 New-Item -ItemType Directory -Force $ShotDir | Out-Null
 $global:T0 = $null
 function Clock([string]$What) { if (-not $global:T0) { $global:T0 = [Diagnostics.Stopwatch]::StartNew() }; "[{0,6:N1} s] {1}" -f $global:T0.Elapsed.TotalSeconds, $What }
-# B's biorand-coop.ini holds only test keys (inventory_pause=1 for the "before" run); the original is kept as .off.
-function Set-BIni([string]$Body) { $p = 'F:\re0-coop\B\biorand-coop.ini'; if ((Test-Path $p) -and -not (Test-Path "$p.off")) { Move-Item $p "$p.off" }; if ($Body) { Set-Content $p "[coop]`r`n$Body`r`n" -Encoding ascii } elseif (Test-Path $p) { Remove-Item $p } }
+# B's co-op test keys (inventory_pause=1 for the "before" run): its biorand-debug.ini [coop]; '' = none.
+function Set-BIni([string]$Body) { Set-CoopDebug B $Body }
 function Menu([string]$I) { & $Insp -p $I 'phase ; coop' }
 function Inv([string]$I) { Bot $I; Send-Re0Input -Keys C -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400 }
 function Hp([string]$I) { [int]((& $Insp -p $I 'i32 [[0xDCBF3C]+0x2C]+0x1030') -replace '.*= *', '' -replace '\s.*', '') }
@@ -569,34 +593,20 @@ function Act4([string]$I, [string]$Action, [int]$I0 = 0, [int]$I1 = 0, [int]$I2 
 function TestHit([string]$Owner, [int]$Own, [int]$Group, [int]$Index) { Act4 $Owner CoopTest 8 $Own $Group $Index | Out-Null }
 
 # ==== #176: Steam invites (private lobby, runtime session, join freeze) =============================
-# Both instances start dormant (single-player): their biorand-coop.ini holds only invite keys with
-# lobby=local (files in %TEMP%\biorand-coop-lobbies, UDP on 127.0.0.1), so the second instance may run.
-# The guest is "invited" with the bot's CoopTest 9, which feeds the join handler exactly what Steam's
-# callback 333 delivers (lobby id, friend id). The originals are kept as biorand-coop.ini.off.
-$global:InviteMarker = '; #176 invite test ini'
+# Both instances start dormant (single-player): their biorand-debug.ini [coop] holds only invite keys with
+# lobby=local (files in %TEMP%\biorand-re0-lobbies, UDP on 127.0.0.1); the [coop] section lets the second
+# instance run. The guest is "invited" with the bot's CoopTest 9, which feeds the join handler exactly what
+# Steam's callback 333 delivers (lobby id, friend id). Restore-InviteInis: both bot-only again.
 function Set-InviteInis([int]$Port = 27350, [string]$Extra = '') {
-    foreach ($i in 'A', 'B') {
-        $p = "F:\re0-coop\$i\biorand-coop.ini"
-        if ((Test-Path $p) -and -not ((Get-Content $p -Raw) -match [regex]::Escape($global:InviteMarker))) {
-            if (Test-Path "$p.off") { throw "$p.off exists already" }
-            Move-Item $p "$p.off"
-        }
-        Set-Content $p "$($global:InviteMarker)`r`n[coop]`r`nlobby=local`r`nlobby_port=$Port`r`nname=$i`r`n$Extra" -Encoding ascii
-    }
+    foreach ($i in 'A', 'B') { Set-CoopDebug $i "lobby=local`r`nlobby_port=$Port`r`nname=$i`r`n$Extra" }
 }
-function Restore-InviteInis {
-    foreach ($i in 'A', 'B') {
-        $p = "F:\re0-coop\$i\biorand-coop.ini"
-        if ((Test-Path $p) -and ((Get-Content $p -Raw) -match [regex]::Escape($global:InviteMarker))) { Remove-Item $p }
-    }
-    Restore-Inis
-}
+function Restore-InviteInis { Restore-Inis }
 # The local lobby folder: stale files of games that ended are ignored by the loader; clear them anyway.
-function Clear-Lobbies { $d = Join-Path $env:TEMP 'biorand-coop-lobbies'; if (Test-Path $d) { Get-ChildItem $d -Filter 'lobby-*.ini' | Remove-Item } }
+function Clear-Lobbies { $d = Join-Path $env:TEMP 'biorand-re0-lobbies'; if (Test-Path $d) { Get-ChildItem $d -Filter 'lobby-*.ini' | Remove-Item } }
 # Both dormant (no --host / --join), bots on both; returns when both windows are up.
 function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    IniOn B biorand-debug.ini; Clear-Lobbies
+    Set-Bot A $true; Set-Bot B $true; Clear-Lobbies
     foreach ($i in 'A', 'B') { $d = "F:\re0-coop\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\biorand.log") { Move-Item "$d\biorand.log" "$d\biorand-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
     foreach ($i in 'A', 'B') {
@@ -674,9 +684,9 @@ function Quit-HostMidLoad([string]$HostI = 'A', [string]$GuestI = 'B', [double]$
     }
     "Quit-HostMidLoad: $GuestI never started loading"
 }
-# Review finding 6: one more line in $I's biorand-debug.ini (e.g. 'menu=0'); Restore-DebugIni puts the bot-only file back.
-function Set-DebugLine([string]$I, [string]$Line) { Add-Content "F:\re0-coop\$I\biorand-debug.ini" $Line -Encoding ascii }
-function Restore-DebugIni([string]$I) { [IO.File]::WriteAllText("F:\re0-coop\$I\biorand-debug.ini", "bot=1`r`nbot_pipe=biorand-re0-bot-$I`r`n") }
+# Review finding 6: one more line in $I's biorand-debug.ini (e.g. 'menu=0', before its [coop]); Restore-DebugIni puts the
+# bot-only file back.
+function Set-DebugLine([string]$I, [string]$Line) { $global:DebugExtra[$I] = ($global:DebugExtra[$I] + "`r`n" + $Line).Trim(); Write-DebugIni $I }
 # Game-state flags (sGameState +0x50): 0x8000 = the freeze, 0x10 = play time stopped.
 function GsFlags([string]$I) { $l = & $Insp -p $I 'u32 [0xDCBE9C]+0x50'; if ($l -match '0x([0-9A-F]+)') { [Convert]::ToUInt32($Matches[1], 16) } else { -1 } }
 function PlayTime([string]$I) { $l = & $Insp -p $I 'f32 [0xDCBE9C]+0x3C'; if ("$l" -match '([-\d.]+)') { [double]$Matches[1] } else { -1 } }
@@ -1200,7 +1210,7 @@ function ForcedOnto([string]$I, [string]$Owner = 'A') {
 # host's record (the same load as a resync). Returns the seconds until it is in room $Room, playable.
 function Rejoin-BLan([int]$Room = 30, [double]$TimeoutSec = 60) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Stop-I B; IniOn B biorand-debug.ini; Start-I B '--join 127.0.0.1:27350 --name B'; $global:M14Marks['B'] = 0
+    Stop-I B; Set-Bot B $true; Start-I B '--join 127.0.0.1:27350 --name B'; $global:M14Marks['B'] = 0
     $d = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $d) {
         if (-not (Proc B)) { return -1 }
