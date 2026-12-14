@@ -29,6 +29,7 @@
 #include "../coop/debug_state.h"
 #include "../coop/game_format.h"
 #include "../coop/player_push.h"
+#include "../coop/puppet_held.h"
 #include "../coop/steam_link.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
@@ -365,7 +366,7 @@ namespace
     constexpr size_t kUnitMotionSpeed = 0x4FC;       // float: layer 0 speed
     constexpr size_t kUnitThink = 0x67B8;            // cPlayerThinkBase*: +0x08 state, +0x0C sub state
     constexpr size_t kUnitCondition = 0x68BC;        // u32
-    constexpr size_t kUnitStatus = 0x68C4;           // u32: 0x1 poison
+    constexpr size_t kUnitStatus = 0x68C4;           // u32 (lock +0x67A0): 0x1 poison, 0x100 a hit only takes life (puppet_held.h)
     constexpr size_t kUnitWeapon = 0x6950;           // u32: equipped weapon item id
     constexpr size_t kUnitAimDir = 0x6954;           // u32
     constexpr size_t kSceneCameraCut = 0x10;
@@ -444,6 +445,39 @@ namespace
     constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
     constexpr size_t kUnitGrabPhase = 0x69CC;        // u32: written by 0x517340
     constexpr size_t kUnitAttacker = 0x68FC;         // uUnit*: the enemy attacking this player
+    constexpr uintptr_t kClearStatus = 0x512050;     // __thiscall(unit, bits), ret 4: +0x68C4 &= ~bits (locked)
+    biorand::coop::held::Mirror s_held;              // the puppet's damage bits and grab phase (puppet_held.h)
+
+    // What the game's release 0x516440 resets besides the +0x16EC bits and the think state: the status
+    // 0x1C0, the grab phase and the attacker. Returns the status bits and phase it found.
+    void ReleaseDamageState(uint8_t* unit, uint32_t& status, uint32_t& phase)
+    {
+        status = ReadAt<uint32_t>(unit, kUnitStatus) & biorand::coop::held::kHeldStatus;
+        phase = ReadAt<uint32_t>(unit, kUnitGrabPhase);
+        if (status != 0)
+            reinterpret_cast<BitsFn>(kClearStatus)(unit, biorand::coop::held::kHeldStatus);
+        if (phase != 0)
+            WriteAt<uint32_t>(unit, kUnitGrabPhase, 0);
+        WriteAt<void*>(unit, kUnitAttacker, nullptr);
+    }
+
+    // A unit the network no longer drives (the AI takes it, the session ended): the damage bits, status
+    // and grab phase the held mirror (or a hit while driven) left, unless its own think is in a damage
+    // or death state, which clears them itself.
+    void ReleaseHeld(uint8_t* unit, const char* why)
+    {
+        auto think = ReadAt<const uint8_t*>(unit, kUnitThink);
+        int32_t state = think != nullptr ? ReadAt<int32_t>(think, 0x08) : 0;
+        if (state == 2 || state == 3)
+            return;
+        uint32_t bits = ReadAt<uint32_t>(unit, kUnitCollisionBits) & kCollisionHeld;
+        if (bits != 0)
+            reinterpret_cast<BitsFn>(kSetSolidOn)(unit, kCollisionHeld);
+        uint32_t status = 0, phase = 0;
+        ReleaseDamageState(unit, status, phase);
+        if (bits != 0 || status != 0 || phase != 0)
+            biorand::Log("coop: %s: the partner's damage bits 0x%X, status 0x%X and grab phase %u cleared", why, bits, status, phase);
+    }
     constexpr float kParkDepth = 100000.0f;
 
     bool NetPartner()
@@ -1016,8 +1050,8 @@ namespace
             // Through a door (or a warp) onto the other player: whoever came into the room last.
             f.localArrived = !s_pushPresent && static_cast<int32_t>(s_pushRoomMs - s_pushRemoteRoomMs) >= 0;
             // Grabbed or hit: this player's own damage and grab states (+0x16EC 0x100/0x200, think
-            // states 2 and 3), and the other player's from its state. Not the puppet's own bits or grab
-            // phase (+0x69CC): they stay set after a grab here (its state machine doesn't leave it).
+            // states 2 and 3), and the other player's from its state. Not the puppet's own bits: they follow
+            // that state (puppet_held.h), but also hold for a local hit the state hasn't shown yet.
             auto think = ReadAt<const uint8_t*>(local, kUnitThink);
             int32_t thinkState = think != nullptr ? ReadAt<int32_t>(think, 0x08) : 0;
             f.held = (ReadAt<uint32_t>(local, kUnitCollisionBits) & kCollisionHeld) != 0 || thinkState == 2 || thinkState == 3 ||
@@ -1058,6 +1092,33 @@ namespace
                     biorand::coop::EnemyPuppetGrab(enemyUnit, phase, damage);
                 s_puppetGrabPhase = phase;
             }
+        }
+        // The damage and grab bits (+0x16EC 0x300), status and grab phase follow the remote player's
+        // state (puppet_held.h): the puppet's own damage states never run, so nothing else clears them.
+        {
+            biorand::coop::held::Frame hf;
+            hf.remoteHeld = (s_remote.Latest().flags & (game::kStateDamage | game::kStateDying)) != 0;
+            hf.bits = ReadAt<uint32_t>(unit, kUnitCollisionBits);
+            hf.phase = ReadAt<uint32_t>(unit, kUnitGrabPhase);
+            hf.nowMs = NowMs();
+            auto a = s_held.Update(hf);
+            if (a.setBits)
+                reinterpret_cast<BitsFn>(kSetSolidOff)(unit, biorand::coop::held::kHeldBits);
+            else if (a.clearBits)
+                reinterpret_cast<BitsFn>(kSetSolidOn)(unit, biorand::coop::held::kHeldBits);
+            uint32_t status = 0, phase = 0;
+            if (a.release)
+            {
+                ReleaseDamageState(unit, status, phase);
+                s_puppetGrabPhase = 0; // not a grab event: the enemy didn't write it
+            }
+            if (a.changed)
+                biorand::Log("coop: puppet %s (%s): bits 0x%X -> 0x%X%s", a.held ? "held" : "free",
+                             biorand::coop::held::WhyText(s_held.LastWhy()), hf.bits & biorand::coop::held::kHeldBits,
+                             ReadAt<uint32_t>(unit, kUnitCollisionBits) & biorand::coop::held::kHeldBits,
+                             a.release ? "; status and grab phase released" : "");
+            if (a.release && (status != 0 || phase != 0))
+                biorand::Log("coop: puppet released: status 0x%X and grab phase %u cleared", status, phase);
         }
         // HP: the remote HP, kept above 0 here (only the owner's PC may kill its character).
         int32_t hp = t.hp > 0 ? t.hp : 1;
@@ -1146,8 +1207,11 @@ namespace
             s_puppetHpWritten = -1;
             s_push.Reset();
             s_pushPresent = false;
+            s_held.Reset();
             if (!driven && (ReadAt<uint32_t>(partner, kUnitCollisionBits) & 1))
                 reinterpret_cast<BitsFn>(kSetSolidOn)(partner, 1); // the AI's partner is solid again
+            if (!driven)
+                ReleaseHeld(partner, "the AI takes over");
             s_appliedMotion1 = 0xFFFF;
             s_appliedWeapon = 0xFFFFFFFF;
         }
@@ -1972,6 +2036,9 @@ namespace biorand::coop
             reinterpret_cast<BitsFn>(kSetSolidOn)(partner, 1);
             biorand::Log("coop: the session ended: the partner is solid again");
         }
+        if (partner != nullptr)
+            ReleaseHeld(partner, "the session ended");
+        s_held.Reset();
     }
 
     void OnRoomPlayable()

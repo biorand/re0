@@ -737,6 +737,8 @@ function ScreenMotion([string]$I, [int]$Ms = 1000) {
 function InviteDialog([string]$I) { Mark $I; Act4 $I CoopTest 13 | Out-Null; Wait-Log $I 'invite dialog \(bot' 5 }
 # The knock (a private lobby lets in only invitees): Set-InviteInis -Extra "lobby_invite_only=1`r`n" makes
 # the local lobby invite only; the guest knocks and the host writes its lobby invite.
+# The guest's resync (the debug menu's item, bot CoopTest 14): the host captures its game and the guest loads it.
+function Resync([string]$Guest = 'B') { Act4 $Guest CoopTest 14 | Out-Null }
 function TestFreeze([string]$I, [bool]$On) { Act4 $I CoopTest 12 $(if ($On) { 1 } else { 0 }) | Out-Null }
 # Solo-NewGame on both dormant instances at once (two single-player games in tr07): ~16 s instead of 32.
 function Solo-NewGame2([double]$TimeoutSec = 60) {
@@ -1089,4 +1091,83 @@ function Test-PlayerPushGrab([string]$Grabbed = 'A', [double]$TimeoutSec = 40) {
     PushLog 3
     Enemies 'A' | ? Routine -eq 1 | % { "  zombie {0} after: ({1},{2}) sub {3}" -f $_.Slot, $_.X, $_.Z, $_.Sub }
     "after: A: {0} | B: {1}" -f (GrabState A), (GrabState B)
+}
+
+# ==== The puppet's grab and damage bits (coop/puppet_held.h) ==========================================
+# One read of $I: its own character's think state/sub, grab phase and +0x16EC, and the partner's (on the
+# room owner, the partner is the other player's puppet) grab phase, +0x16EC and status +0x68C4.
+function HeldState([string]$I) {
+    $v = & $Insp -p $I 'u32 [[[0xDCBF3C]+0x2C]+0x67B8]+0x8 ; u32 [[[0xDCBF3C]+0x2C]+0x67B8]+0xC ; u32 [[0xDCBF3C]+0x2C]+0x69CC ; u32 [[0xDCBF3C]+0x2C]+0x16EC ; u32 [[0xDCBF3C]+0x3C]+0x69CC ; u32 [[0xDCBF3C]+0x3C]+0x16EC ; i32 [[0xDCBF3C]+0x2C]+0x1030 ; u32 [[0xDCBF3C]+0x3C]+0x68C4'
+    $n = @($v | % { if ("$_" -match '\(0x([0-9A-F]+)\)') { [Convert]::ToUInt32($Matches[1], 16) } elseif ("$_" -match '^\s*(-?\d+)') { [uint32][int64]$Matches[1] } else { 0 } })
+    [pscustomobject]@{ Think = $n[0]; Sub = $n[1]; Phase = $n[2]; Bits = $n[3]; PuppetPhase = $n[4]; PuppetBits = $n[5]; Hp = [int]$n[6]; PuppetStatus = $n[7] }
+}
+# tr1e after the join (Warp both to 30; the AI owner is whoever came in first): $Grabbed stands among the
+# zombies, the other one (Invincible) at the west end. $Count times: waits until $Grabbed is in a damage
+# state (think 2) on its own PC, then until it is back in think 0, and checks the owner's puppet of it: its
+# +0x16EC bits 0x300 and grab phase must follow (set while held, 0 once released). The grabbed player's HP
+# is put back after each round. Prints one line per round with the times; returns the number of rounds whose
+# puppet bits were still set 1.5 s after the release.
+function Test-RepeatGrab([string]$Grabbed = 'B', [string]$Owner = 'A', [int]$Count = 3, [double]$TimeoutSec = 40) {
+    $other = if ($Grabbed -eq 'A') { 'B' } else { 'A' }
+    Invincible $other 1
+    $hp0 = (HeldState $Grabbed).Hp
+    $zs = @(Enemies $Owner | ? { $_.Routine -in 1, 2, 3 -and $_.Hp -gt 0 }); $zx = [int](($zs | Measure-Object X -Minimum).Minimum)
+    $g0 = (PlayersXZ $Grabbed).controlled; $o = (PlayersXZ $other).controlled
+    Tp $other 3237 $o.Y 190; Tp $Grabbed ($zx - 100) $g0.Y 190
+    $stuck = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($k = 1; $k -le $Count; $k++) {
+        $t0 = $sw.Elapsed.TotalSeconds; $held = $null
+        while ($sw.Elapsed.TotalSeconds - $t0 -lt $TimeoutSec) { $s = HeldState $Grabbed; if ($s.Think -eq 2) { $held = $s; break }; Start-Sleep -Milliseconds 50 }
+        if (-not $held) { "round {0}: no grab or hit on {1} in {2:N0} s; owner puppet phase {3} bits 0x{4:X}" -f $k, $Grabbed, $TimeoutSec, (HeldState $Owner).PuppetPhase, (HeldState $Owner).PuppetBits; $stuck++; break }
+        $tHeld = $sw.Elapsed.TotalSeconds
+        $p = HeldState $Owner
+        $maxSub = $held.Sub; $maxPhase = $held.Phase; $ownerSet = ($p.PuppetBits -band 0x300) -ne 0
+        while ($sw.Elapsed.TotalSeconds - $tHeld -lt 20) {
+            $s = HeldState $Grabbed; if ($s.Sub -gt $maxSub) { $maxSub = $s.Sub }; if ($s.Phase -gt $maxPhase) { $maxPhase = $s.Phase }
+            if (-not $ownerSet -and (((HeldState $Owner).PuppetBits -band 0x300) -ne 0)) { $ownerSet = $true }
+            if ($hp0 -gt 0 -and $s.Hp -lt $hp0 / 2) { SetHp $Grabbed $hp0 }
+            if ($s.Think -ne 2) { break }; Start-Sleep -Milliseconds 50
+        }
+        $tFree = $sw.Elapsed.TotalSeconds
+        # The owner's puppet of it: bits 0x300 and status 0x1C0 clear and grab phase 0 within 1.5 s of the release.
+        $clear = $null
+        while ($sw.Elapsed.TotalSeconds - $tFree -lt 1.5) { $p = HeldState $Owner; if (($p.PuppetBits -band 0x300) -eq 0 -and $p.PuppetPhase -eq 0 -and ($p.PuppetStatus -band 0x1C0) -eq 0) { $clear = $sw.Elapsed.TotalSeconds; break }; Start-Sleep -Milliseconds 30 }
+        if (-not $clear) { $stuck++ }
+        $hpNow = (HeldState $Grabbed).Hp
+        "round {0}: {1} held at {2:N1} s (sub up to {3}, grab phase up to {4}, owner puppet bits set while held: {5}), free after {6:N1} s, hp {7}; owner puppet {8}" -f $k, $Grabbed, $tHeld,
+            $maxSub, $maxPhase, $ownerSet, ($tFree - $tHeld), $hpNow, $(if ($clear) { "clear {0:N2} s after the release" -f ($clear - $tFree) } else { "STILL phase $($p.PuppetPhase) bits 0x{0:X} status 0x{1:X}" -f $p.PuppetBits, $p.PuppetStatus })
+        if ($hp0 -gt 0) { SetHp $Grabbed $hp0 }
+        # Back among the zombies if a knock-down moved it away.
+        $g = (PlayersXZ $Grabbed).controlled; $zs = @(Enemies $Owner | ? { $_.Routine -in 1, 2, 3 -and $_.Hp -gt 0 })
+        if ($zs) { $near = ($zs | % { [math]::Abs($_.X - $g.X) + [math]::Abs($_.Z - $g.Z) } | Measure-Object -Minimum).Minimum; if ($near -gt 400) { $z = $zs[0]; Tp $Grabbed ($z.X - 100) $g.Y $z.Z } }
+    }
+    if ($hp0 -gt 0) { SetHp $Grabbed $hp0 }; Tp $Grabbed 3237 $g0.Y 120
+    "Test-RepeatGrab: {0} rounds in {1:N1} s, {2} with the owner's puppet bits left set" -f $Count, $sw.Elapsed.TotalSeconds, $stuck
+    $stuck
+}
+# Plain damage hits (no grab): $Count times the owner's nearest live enemy hits its puppet of $Hit through
+# the damage entry (TestHit: CoopTest 8, group 3 index 0, the PlayerHit routing as for a real attack). Each
+# round waits for $Hit's damage state on its own PC and its end, then checks the owner's puppet as
+# Test-RepeatGrab does. Returns the number of rounds whose puppet was left held.
+function Test-PuppetHit([string]$Hit = 'B', [string]$Owner = 'A', [int]$Count = 2) {
+    $hp0 = (HeldState $Hit).Hp; $stuck = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
+    for ($k = 1; $k -le $Count; $k++) {
+        $t0 = $sw.Elapsed.TotalSeconds
+        TestHit $Owner 0 3 0
+        $held = $false; $sub = 0
+        while ($sw.Elapsed.TotalSeconds - $t0 -lt 5) { $s = HeldState $Hit; if ($s.Think -eq 2) { $held = $true; $sub = $s.Sub; break }; Start-Sleep -Milliseconds 30 }
+        $p = HeldState $Owner; $ownerSet = ($p.PuppetBits -band 0x300) -ne 0
+        $tHeld = $sw.Elapsed.TotalSeconds
+        while ($held -and $sw.Elapsed.TotalSeconds - $tHeld -lt 10) { $s = HeldState $Hit; if (-not $ownerSet -and (((HeldState $Owner).PuppetBits -band 0x300) -ne 0)) { $ownerSet = $true }; if ($s.Think -ne 2) { break }; Start-Sleep -Milliseconds 30 }
+        $tFree = $sw.Elapsed.TotalSeconds; $clear = $null
+        while ($sw.Elapsed.TotalSeconds - $tFree -lt 1.5) { $p = HeldState $Owner; if (($p.PuppetBits -band 0x300) -eq 0 -and $p.PuppetPhase -eq 0 -and ($p.PuppetStatus -band 0x1C0) -eq 0) { $clear = $sw.Elapsed.TotalSeconds; break }; Start-Sleep -Milliseconds 30 }
+        if (-not $clear) { $stuck++ }
+        "hit {0}: {1} {2} (sub {3}) {4:N1} s after the request, free after {5:N1} s, owner puppet bits set while held: {6}; owner puppet {7}" -f $k, $Hit,
+            $(if ($held) { 'in a damage state' } else { 'NOT in a damage state' }), $sub, ($tHeld - $t0), ($tFree - $tHeld), $ownerSet,
+            $(if ($clear) { "clear {0:N2} s after the release" -f ($clear - $tFree) } else { "STILL phase $($p.PuppetPhase) bits 0x{0:X} status 0x{1:X}" -f $p.PuppetBits, $p.PuppetStatus })
+        if ($hp0 -gt 0) { SetHp $Hit $hp0 }
+        Start-Sleep -Milliseconds 300
+    }
+    "Test-PuppetHit: {0} hits in {1:N1} s, {2} with the owner's puppet left held" -f $Count, $sw.Elapsed.TotalSeconds, $stuck
+    $stuck
 }

@@ -1003,6 +1003,9 @@ namespace
                 case 13:
                     biorand::coop::InviteOpenOverlay("bot (CoopTest 13)");
                     break;
+                case 14:
+                    biorand::coop::SyncRequestResync(); // the guest's debug menu item: the host captures and sends its game
+                    break;
                 default:
                     biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

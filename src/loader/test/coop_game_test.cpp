@@ -2,12 +2,13 @@
 // (coop/game_format.h), the session defaults and overrides of biorand-coop.ini (coop/config.h), and
 // the inventory / map pause rule (coop/menu_pause.h, M16), and where a spectator's own character comes
 // back and the camera cut a demo's end may set (coop/unpark.h), and when the other player's character is
-// solid (coop/player_push.h).
+// solid (coop/player_push.h), and the puppet's damage and grab bits (coop/puppet_held.h).
 
 #include "coop/config.h"
 #include "coop/game_format.h"
 #include "coop/menu_pause.h"
 #include "coop/player_push.h"
+#include "coop/puppet_held.h"
 #include "coop/unpark.h"
 
 #include <cmath>
@@ -662,6 +663,163 @@ void TestPlayerPush()
     }
 }
 
+// The puppet's damage and grab bits and grab phase (puppet_held.h) follow the remote player's state.
+void TestPuppetHeld()
+{
+    using biorand::coop::held::Action;
+    using biorand::coop::held::Frame;
+    using biorand::coop::held::kConfirmMs;
+    using biorand::coop::held::kHeldBits;
+    using biorand::coop::held::kHeldStatus;
+    using biorand::coop::held::Mirror;
+    using biorand::coop::held::Why;
+    // The puppet's bits and phase after the loader applies an action, as DrivePuppet does.
+    struct Puppet
+    {
+        uint32_t bits = 0, phase = 0, status = 0;
+        bool attacker = false;
+        void Apply(const Action& a)
+        {
+            if (a.setBits)
+                bits |= kHeldBits;
+            if (a.clearBits)
+                bits &= ~kHeldBits;
+            if (a.release)
+            {
+                phase = 0;
+                status &= ~kHeldStatus;
+                attacker = false;
+            }
+        }
+    };
+    auto step = [](Mirror& m, Puppet& p, bool remote, uint32_t ms) {
+        Frame f;
+        f.remoteHeld = remote;
+        f.bits = p.bits;
+        f.phase = p.phase;
+        f.nowMs = ms;
+        Action a = m.Update(f);
+        p.Apply(a);
+        return a;
+    };
+    // The bug: a zombie here grabbed the puppet (the damage entry set 0x300, the zombie wrote phases),
+    // the remote player was grabbed and released. The bits, the status and the phase go back with the release.
+    {
+        Mirror m;
+        Puppet p;
+        uint32_t t = 0;
+        CHECK(!step(m, p, false, t += 33).held && p.bits == 0);
+        p.bits |= 0x300 | 1; // the damage entry ran on the puppet (bit 0x1: the player push's, kept)
+        p.status |= 0x180 | 0x2000; // and its damage state's start (0x2000: not ours, kept)
+        p.attacker = true;
+        p.phase = 0;
+        Action a = step(m, p, false, t += 33);
+        CHECK(a.held && a.changed && m.LastWhy() == Why::LocalHit && !a.setBits && !a.clearBits && p.bits == 0x301);
+        p.phase = 1; // the zombie's grab phases
+        CHECK(step(m, p, false, t += 33).held);
+        a = step(m, p, true, t += 33); // the remote state shows the grab
+        CHECK(a.held && !a.changed && p.bits == 0x301);
+        for (int i = 0; i < 100; ++i)
+        {
+            p.phase = 1 + i / 30;
+            CHECK(step(m, p, true, t += 33).held);
+        }
+        a = step(m, p, false, t += 33); // released on the remote PC
+        CHECK(!a.held && a.changed && m.LastWhy() == Why::Released && a.clearBits && a.release);
+        CHECK(p.bits == 1 && p.phase == 0 && p.status == 0x2000 && !p.attacker);
+        a = step(m, p, false, t += 33);
+        CHECK(!a.held && !a.changed && !a.clearBits && !a.release);
+        // Grabbed again: the same again (the bug left 0x300 set, so no zombie attacked a second time).
+        for (int round = 0; round < 3; ++round)
+        {
+            p.bits |= 0x300;
+            p.status |= 0x180;
+            CHECK(step(m, p, false, t += 33).held);
+            p.phase = 2;
+            for (int i = 0; i < 40; ++i)
+                CHECK(step(m, p, i > 3, t += 33).held);
+            CHECK(!step(m, p, false, t += 33).held && p.bits == 1 && p.phase == 0 && p.status == 0x2000);
+        }
+    }
+    // The remote player is hit or grabbed by something this PC doesn't run (a child enemy, the other PC's
+    // own hit): the bits are set while the remote state says so, no grab phase is invented.
+    {
+        Mirror m;
+        Puppet p;
+        step(m, p, false, 0);
+        Action a = step(m, p, true, 33);
+        CHECK(a.held && a.changed && a.setBits && m.LastWhy() == Why::Remote && p.bits == kHeldBits && p.phase == 0);
+        // The game's own bit changes in between (0x200 cleared mid-state) are put back while held.
+        p.bits &= ~0x200u;
+        a = step(m, p, true, 66);
+        CHECK(a.setBits && p.bits == kHeldBits);
+        a = step(m, p, false, 99);
+        CHECK(a.clearBits && a.release && p.bits == 0 && p.phase == 0);
+    }
+    // A local hit the remote state never shows (dropped on the other PC): held for kConfirmMs, then free.
+    {
+        Mirror m;
+        Puppet p;
+        step(m, p, false, 1000);
+        p.bits |= 0x100;
+        Action a = step(m, p, false, 1033);
+        CHECK(a.held && a.setBits && p.bits == kHeldBits); // both bits, as a grab sets them
+        uint32_t t = 1033;
+        while (step(m, p, false, t += 33).held && t < 5000)
+        {
+        }
+        CHECK(t - 1033 >= kConfirmMs && t - 1033 < kConfirmMs + 40);
+        CHECK(m.LastWhy() == Why::Expired && p.bits == 0);
+    }
+    // A grab phase written while free (the damage entry's bits went unseen) counts as a local hit too.
+    {
+        Mirror m;
+        Puppet p;
+        step(m, p, false, 0);
+        p.phase = 1;
+        Action a = step(m, p, false, 33);
+        CHECK(a.held && a.setBits && m.LastWhy() == Why::LocalHit);
+        a = step(m, p, true, 66);
+        a = step(m, p, false, 99);
+        CHECK(!a.held && a.release && p.phase == 0 && p.bits == 0);
+    }
+    // The remote player dying keeps it held; a hit while the remote is already held needs no confirmation.
+    {
+        Mirror m;
+        Puppet p;
+        step(m, p, true, 0);
+        CHECK(p.bits == kHeldBits);
+        p.phase = 3;
+        CHECK(step(m, p, true, 33).held);
+        Action a = step(m, p, false, 66);
+        CHECK(!a.held && a.release && p.phase == 0 && p.bits == 0);
+        // No pending hit left over: the next frame stays free.
+        CHECK(!step(m, p, false, 99).held);
+    }
+    // The first frame (driven again, after the AI or a capture): stale bits and phase are read, not taken
+    // as a hit, and cleared.
+    {
+        Mirror m;
+        Puppet p;
+        p.bits = 0x301;
+        p.phase = 1;
+        Action a = step(m, p, false, 0);
+        CHECK(!a.held && !a.changed && a.clearBits && a.release && p.bits == 1 && p.phase == 0);
+        CHECK(!step(m, p, false, 33).held);
+        // Reset: the same again.
+        m.Reset();
+        p.bits = 0x300;
+        a = step(m, p, false, 66);
+        CHECK(!a.held && a.clearBits && p.bits == 0);
+        // A capture cleared the bits of a held puppet: the next frame sets them again.
+        Mirror h;
+        Puppet q;
+        step(h, q, true, 0);
+        q.bits = 0;
+        CHECK(step(h, q, true, 33).setBits && q.bits == kHeldBits);
+    }
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -673,6 +831,7 @@ int main()
     TestMenuPause();
     TestUnpark();
     TestPlayerPush();
+    TestPuppetHeld();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
