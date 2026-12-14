@@ -1085,7 +1085,7 @@ namespace biorand::coop::invite
         InvitesOff,    // invites=0
         InCoop,        // a co-op game is on with the other player connected
         Joining,       // this game is joining someone else's (the guest flow runs)
-        Guest,         // this game went live as a guest: the role stays until the game restarts
+        Guest,         // this game is the guest of a live session (it can invite once that ends, M19)
         LocalLobby,    // lobby=local (tests): there's no Steam lobby
         NoSteam,       // the game's Steam isn't up
         Offline,       // Steam isn't logged on: no lobby can be opened
@@ -1163,7 +1163,7 @@ namespace biorand::coop::invite
         case InviteDialog::InvitesOff: return "not opened: invites=0";
         case InviteDialog::InCoop: return "not opened: a co-op game is on and the other player is connected";
         case InviteDialog::Joining: return "not opened: this game is joining someone else's";
-        case InviteDialog::Guest: return "not opened: this game is a guest (the role stays until the game restarts)";
+        case InviteDialog::Guest: return "not opened: this game is a guest in a live session (it can invite once that ends)";
         case InviteDialog::LocalLobby: return "not opened: lobby=local has no Steam lobby";
         case InviteDialog::NoSteam: return "not opened: the game's Steam isn't up";
         case InviteDialog::Offline: return "not opened: Steam isn't logged on, so there's no lobby";
