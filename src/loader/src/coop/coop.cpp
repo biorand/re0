@@ -13,6 +13,10 @@
 //     When the rooms match again it is added to the current scene (sSceneInfo::addChara) at the
 //     remote position. A local door parks it first, so it is never carried along and never keeps
 //     the old room loaded.
+//   * The puppet is solid for the local player (player_push.h): its own push-out and put-back
+//     are off (call-site hooks), the local player's push-out blocks against it, and it passes
+//     through only when a push would trap someone (an arrival on the other player, a grab, a
+//     doorway); the player already there gives way to one who comes in on top of it.
 //   * A status line (debugdraw) shows the role, the connection, the RTT and the remote room.
 //
 // Experiments (also usable without a session): character=, zap=0, partner=puppet with
@@ -24,6 +28,7 @@
 #include "../coop/coop.h"
 #include "../coop/debug_state.h"
 #include "../coop/game_format.h"
+#include "../coop/player_push.h"
 #include "../coop/steam_link.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
@@ -433,7 +438,8 @@ namespace
     int32_t s_puppetHpWritten = -1;    // the HP DrivePuppet wrote last
     uint32_t s_puppetGrabPhase;        // the puppet's grab phase (+0x69CC) last frame
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
-    constexpr size_t kUnitCollisionBits = 0x16EC;    // u32: 0x1 not solid (corpses; ours: the puppet)
+    constexpr size_t kUnitCollisionBits = 0x16EC;    // u32: 0x1 not solid (corpses; ours: the puppet, see player_push.h)
+    constexpr uint32_t kCollisionHeld = 0x300;       // +0x16EC 0x100 / 0x200: the player's damage and grab states
     constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
     constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
     constexpr size_t kUnitGrabPhase = 0x69CC;        // u32: written by 0x517340
@@ -888,18 +894,158 @@ namespace
         s_frames = s_frameHitches = 0;
     }
 
+    // --- The players' push-out (player_push.h) --------------------------------------------------
+    // The chara push-out 0x528760 (bool __thiscall(unit, vec4* move), ret 4) has one call, in the
+    // collision move 0x526DB0; so has the put-back overlap test 0x521D20 (__thiscall(unit, shape),
+    // result in al) that runs after the stage collision.
+    constexpr uintptr_t kPushOutCall = 0x527A53;
+    constexpr uintptr_t kPushOut = 0x528760;
+    constexpr uintptr_t kShapeOverlapCall = 0x5285E8;
+    constexpr uintptr_t kShapeOverlap = 0x521D20;
+    using PushOutFn = bool(__thiscall*)(void* unit, float* move);
+    using ShapeOverlapFn = uint32_t(__thiscall*)(void* unit, void* shape);
+    constexpr size_t kUnitShapes = 0x10A0;           // 20 hit shapes, 0x50 each: +0x00 owner, +0x30 radius, +0x44 weight
+    constexpr size_t kShapeStride = 0x50;
+    constexpr int kShapeCount = 20;
+    constexpr size_t kShapeRadius = 0x30;
+    constexpr uintptr_t kMainPtr = 0xE2D904;         // sMain*: +0x68 f32 frame delta (target frames)
+    biorand::coop::push::Policy s_push;
+    float s_pushMove[2];                             // the local player's own move, last push-out
+    int s_pushRoom = -1, s_pushRemoteRoom = -1;      // the rooms the two players are in, and since when (who came in last)
+    uint32_t s_pushRoomMs, s_pushRemoteRoomMs;
+    bool s_pushPresent;                              // the puppet was here last frame
+
+    // The network drives `unit` as the partner puppet (its position is written every frame).
+    bool IsDrivenPuppet(const void* unit)
+    {
+        if (!s_driven || unit == nullptr || !NetPartner() || biorand::coop::StorySpectating())
+            return false;
+        auto players = Players();
+        return players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit;
+    }
+
+    float HitRadius(const uint8_t* unit)
+    {
+        float r = 0.0f;
+        for (int i = 0; i < kShapeCount; ++i)
+        {
+            const uint8_t* shape = unit + kUnitShapes + i * kShapeStride;
+            if (ReadAt<const void*>(shape, 0) == unit)
+            {
+                float v = ReadAt<float>(shape, kShapeRadius);
+                r = v > r && v < 1000.0f ? v : r;
+            }
+        }
+        return r;
+    }
+
+    bool __fastcall Hook_PushOut(void* unit, void* /*edx*/, float* move)
+    {
+        // The puppet's own push-out: its position comes from the network, a push would only make it
+        // jitter (and with the controlled player it takes the whole overlap).
+        if (IsDrivenPuppet(unit))
+            return false;
+        auto players = Players();
+        if (move == nullptr || !s_driven || players == nullptr || ReadAt<void*>(players, kPlayerControlled) != unit)
+            return reinterpret_cast<PushOutFn>(kPushOut)(unit, move);
+        s_pushMove[0] = move[0];
+        s_pushMove[1] = move[2];
+        bool pushed = reinterpret_cast<PushOutFn>(kPushOut)(unit, move);
+        if (s_push.Current() == biorand::coop::push::Mode::GiveWay)
+        {
+            // Stepping away from the puppet, through the stage collision that follows.
+            auto main = *reinterpret_cast<uint8_t**>(kMainPtr);
+            float delta = main != nullptr ? ReadAt<float>(main, 0x68) : 1.0f;
+            delta = delta > 0.0f && delta < 4.0f ? delta : 1.0f;
+            move[0] += s_push.Step()[0] * delta;
+            move[2] += s_push.Step()[1] * delta;
+            pushed = true;
+        }
+        return pushed;
+    }
+
+    uint32_t __fastcall Hook_ShapeOverlap(void* unit, void* /*edx*/, void* shape)
+    {
+        // The put-back after the stage collision: not for the puppet (its position is the remote's).
+        if (IsDrivenPuppet(unit))
+            return 0;
+        return reinterpret_cast<ShapeOverlapFn>(kShapeOverlap)(unit, shape);
+    }
+
+    // Every driven frame (DrivePuppet): whether the puppet is solid for the local player.
+    void UpdatePlayerPush(uint8_t* puppet, bool present, const game::PlayerState& remote)
+    {
+        auto players = Players();
+        auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+        if (local == nullptr || local == puppet)
+            return;
+        uint32_t now = NowMs();
+        int room = RoomOf(local);
+        if (room != s_pushRoom)
+        {
+            s_pushRoom = room;
+            s_pushRoomMs = now;
+        }
+        if (remote.room != s_pushRemoteRoom)
+        {
+            s_pushRemoteRoom = remote.room;
+            s_pushRemoteRoomMs = now;
+        }
+        uint32_t bits = ReadAt<uint32_t>(puppet, kUnitCollisionBits);
+        if (!Opt().playerCollision)
+        {
+            // player_collision=0 (M5): the players walk through each other.
+            if (!(bits & 1))
+                reinterpret_cast<BitsFn>(kSetSolidOff)(puppet, 1);
+            return;
+        }
+        biorand::coop::push::Frame f;
+        f.present = present && SceneOf(local) != nullptr && SceneOf(local) == SceneOf(puppet);
+        f.nowMs = now;
+        if (f.present)
+        {
+            f.local[0] = ReadAt<float>(local, kUnitPos);
+            f.local[1] = ReadAt<float>(local, kUnitPos + 8);
+            f.puppet[0] = ReadAt<float>(puppet, kUnitPos);
+            f.puppet[1] = ReadAt<float>(puppet, kUnitPos + 8);
+            f.localYaw = YawOf(local);
+            float contact = HitRadius(local) + HitRadius(puppet);
+            f.contact = contact > 1.0f ? contact : 50.0f;
+            f.move[0] = s_pushMove[0];
+            f.move[1] = s_pushMove[1];
+            // Through a door (or a warp) onto the other player: whoever came into the room last.
+            f.localArrived = !s_pushPresent && static_cast<int32_t>(s_pushRoomMs - s_pushRemoteRoomMs) >= 0;
+            // Grabbed or hit: this player's own damage and grab states (+0x16EC 0x100/0x200, think
+            // states 2 and 3), and the other player's from its state. Not the puppet's own bits or grab
+            // phase (+0x69CC): they stay set after a grab here (its state machine doesn't leave it).
+            auto think = ReadAt<const uint8_t*>(local, kUnitThink);
+            int32_t thinkState = think != nullptr ? ReadAt<int32_t>(think, 0x08) : 0;
+            f.held = (ReadAt<uint32_t>(local, kUnitCollisionBits) & kCollisionHeld) != 0 || thinkState == 2 || thinkState == 3 ||
+                     (remote.flags & (game::kStateDamage | game::kStateDying)) != 0;
+        }
+        s_pushMove[0] = s_pushMove[1] = 0.0f;
+        s_pushPresent = f.present;
+        auto before = s_push.Current();
+        auto mode = s_push.Update(f);
+        if (mode != before)
+        {
+            float dx = f.local[0] - f.puppet[0], dz = f.local[1] - f.puppet[1];
+            biorand::Log("coop: puppet %s (%s), %.0f apart (contact %.0f)", biorand::coop::push::ModeText(mode),
+                         biorand::coop::push::WhyText(s_push.LastWhy()), std::sqrt(dx * dx + dz * dz), f.contact);
+        }
+        bool solid = mode == biorand::coop::push::Mode::Solid;
+        if (solid && (bits & 1))
+            reinterpret_cast<BitsFn>(kSetSolidOn)(puppet, 1);
+        else if (!solid && !(bits & 1))
+            reinterpret_cast<BitsFn>(kSetSolidOff)(puppet, 1);
+    }
+
     // Drives the partner from the remote state (think hook, the unit is in a scene).
     void DrivePuppet(uint8_t* unit)
     {
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
             return;
-        // Not solid while driven: the local player walks through it (enemies still target it).
-        if (!(ReadAt<uint32_t>(unit, kUnitCollisionBits) & 1))
-        {
-            reinterpret_cast<BitsFn>(kSetSolidOff)(unit, 1);
-            biorand::Log("coop: puppet made non-solid");
-        }
         // Grabs (M5): an enemy this PC runs writes the puppet's grab phase (0x517340) and takes
         // life with setLife; both go to the remote player's PC.
         {
@@ -927,12 +1073,14 @@ namespace
                 WriteAt<float>(unit, kUnitPos + 4, s_parkPos[1]);
                 WriteAt<float>(unit, kUnitPos + 8, s_parkPos[2]);
             }
+            UpdatePlayerPush(unit, false, t);
             return;
         }
         WriteAt<float>(unit, kUnitPos + 0, t.pos[0]);
         WriteAt<float>(unit, kUnitPos + 4, t.pos[1]);
         WriteAt<float>(unit, kUnitPos + 8, t.pos[2]);
         reinterpret_cast<SetYawFn>(kUnitSetYaw)(unit, t.yaw);
+        UpdatePlayerPush(unit, true, t);
         if (Opt().puppetMotion != 0 && t.motion0 != 0xFFFF)
         {
             uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion);
@@ -996,6 +1144,8 @@ namespace
             biorand::Log("coop: partner is now %s", driven ? "the network puppet" : "AI");
             s_driven = driven;
             s_puppetHpWritten = -1;
+            s_push.Reset();
+            s_pushPresent = false;
             if (!driven && (ReadAt<uint32_t>(partner, kUnitCollisionBits) & 1))
                 reinterpret_cast<BitsFn>(kSetSolidOn)(partner, 1); // the AI's partner is solid again
             s_appliedMotion1 = 0xFFFF;
@@ -1740,6 +1890,14 @@ namespace biorand::coop
                 Log("coop: player damage slots hooked: %d/4", n);
             }
         }
+        if (Opt().partner == PartnerMode::Network)
+        {
+            // The players' push-out (player_push.h): the puppet's own push-out and put-back are off.
+            bool a = PatchCallTo(kPushOutCall, kPushOut, reinterpret_cast<void*>(&Hook_PushOut));
+            bool b = PatchCallTo(kShapeOverlapCall, kShapeOverlap, reinterpret_cast<void*>(&Hook_ShapeOverlap));
+            Log("coop: chara push-out hook %s, put-back hook %s (player_collision=%d)", a ? "ok" : "failed", b ? "ok" : "failed",
+                Opt().playerCollision ? 1 : 0);
+        }
         if (Opt().partner == PartnerMode::Network && Opt().story)
         {
             auto slot = reinterpret_cast<void**>(kThinkSlot);
@@ -1942,6 +2100,8 @@ namespace biorand::coop
                 : s_parkedByUs              ? "the partner parked"
                                             : "the partner driven");
         s_driven = false;
+        s_push.Reset();
+        s_pushPresent = false;
         s_remote.Reset();
         BiorandDebugState.status[0] = '\0';
     }

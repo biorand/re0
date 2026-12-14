@@ -1,11 +1,13 @@
 // Co-op game side, pure parts: the PlayerState message and its interpolation buffer
 // (coop/game_format.h), the session defaults and overrides of biorand-coop.ini (coop/config.h), and
 // the inventory / map pause rule (coop/menu_pause.h, M16), and where a spectator's own character comes
-// back and the camera cut a demo's end may set (coop/unpark.h).
+// back and the camera cut a demo's end may set (coop/unpark.h), and when the other player's character is
+// solid (coop/player_push.h).
 
 #include "coop/config.h"
 #include "coop/game_format.h"
 #include "coop/menu_pause.h"
+#include "coop/player_push.h"
 #include "coop/unpark.h"
 
 #include <cmath>
@@ -221,13 +223,14 @@ namespace
         // Overrides win over the session defaults, wherever they are in the file.
         std::vector<std::string> warnings;
         auto over = ParseCoopIni("[coop]\ncharacter=rebecca\nzap=1\nrole=guest\npartner=ai\nbackground=0\n"
-                                 "puppet_damage=1\ninterp_delay=50\nsend_hz=20\npark=0\noverlay=0\n",
+                                 "puppet_damage=1\ninterp_delay=50\nsend_hz=20\npark=0\noverlay=0\nplayer_collision=0\n",
                                  &warnings);
         CHECK(warnings.empty());
         CHECK(over.game.character == PlayerCharacter::Rebecca);
         CHECK(!over.game.blockZap && !over.game.background && !over.game.puppetNoDamage && !over.game.park);
         CHECK(over.game.partner == PartnerMode::Ai && !over.game.overlay);
         CHECK(over.game.interpDelayMs == 50 && over.game.sendHz == 20);
+        CHECK(!over.game.playerCollision && guest.game.playerCollision);
 
         // The experiment keys.
         auto exp = ParseCoopIni("[coop]\npartner=puppet\npuppet_source=trail\npuppet_delay=45\npuppet_motion=copy\n"
@@ -475,6 +478,190 @@ void TestRemoteRanges()
     CHECK(ValidZombieVariant(0) && ValidZombieVariant(2) && !ValidZombieVariant(3) && !ValidZombieVariant(0xFF));
 }
 
+// The players' push (player_push.h): solid, pass through, give way.
+namespace
+{
+    using biorand::coop::push::Frame;
+    using biorand::coop::push::Mode;
+    using biorand::coop::push::Policy;
+    using biorand::coop::push::Why;
+
+    // Local at (lx, 0), puppet at (px, 0), contact 50, frame n (33 ms each).
+    Frame At(float lx, float px, uint32_t n)
+    {
+        Frame f;
+        f.present = true;
+        f.local[0] = lx;
+        f.puppet[0] = px;
+        f.contact = 50.0f;
+        f.nowMs = 1000 + n * 33;
+        return f;
+    }
+}
+
+void TestPlayerPush()
+{
+    namespace push = biorand::coop::push;
+    // Absent: solid, nothing to do.
+    {
+        Policy p;
+        Frame f;
+        CHECK(p.Update(f) == Mode::Solid && p.Step()[0] == 0.0f);
+    }
+    // Walking into a standing puppet: solid all the way (the game's push-out blocks); shallow overlaps stay solid.
+    {
+        Policy p;
+        CHECK(p.Update(At(0, 200, 0)) == Mode::Solid);
+        uint32_t n = 1;
+        for (float x = 10; x <= 160; x += 10, ++n)
+            CHECK(p.Update(At(x, 200, n)) == Mode::Solid);
+        CHECK(p.Update(At(165, 200, n++)) == Mode::Solid); // 35 apart, overlapping by 15 (the both-walking case)
+        CHECK(p.Update(At(175, 200, n++)) == Mode::Solid); // 25 apart: deep, but no jump: the push-out separates them
+    }
+    // This player's character jumps onto the puppet (a door, a warp, a teleport): pass through until apart.
+    {
+        Policy p;
+        CHECK(p.Update(At(0, 300, 0)) == Mode::Solid);
+        CHECK(p.Update(At(290, 300, 1)) == Mode::Ghost && p.LastWhy() == Why::Arrived);
+        CHECK(p.Update(At(320, 300, 2)) == Mode::Ghost);  // 20 apart
+        CHECK(p.Update(At(352, 300, 3)) == Mode::Ghost);  // 52: touching + 2, not yet apart
+        CHECK(p.Update(At(357, 300, 4)) == Mode::Solid && p.LastWhy() == Why::Apart);
+    }
+    // Arrived through a door: the first frame with the puppet in the room, flagged by the caller.
+    {
+        Policy p;
+        Frame f = At(100, 110, 0);
+        f.localArrived = true;
+        CHECK(p.Update(f) == Mode::Ghost && p.LastWhy() == Why::Arrived);
+        // Not overlapping when it arrives: solid.
+        Policy q;
+        Frame g = At(100, 300, 0);
+        g.localArrived = true;
+        CHECK(q.Update(g) == Mode::Solid);
+    }
+    // The puppet arrives on this player's character (it came through the door this player stands in):
+    // this player steps away from it, then it is solid.
+    {
+        Policy p;
+        CHECK(p.Update(At(100, 500, 0)) == Mode::Solid);
+        CHECK(p.Update(At(100, 80, 1)) == Mode::GiveWay && p.LastWhy() == Why::PuppetJump);
+        CHECK(Near(p.Step()[0], push::kGiveWayStep) && Near(p.Step()[1], 0.0f)); // away from it (+x)
+        float x = 100;
+        uint32_t n = 2;
+        while (p.Current() == Mode::GiveWay && n < 40)
+        {
+            x += p.Step()[0];
+            p.Update(At(x, 80, n++));
+        }
+        CHECK(p.Current() == Mode::Solid && p.LastWhy() == Why::Apart && x >= 80.0f + 50.0f + push::kApartMargin && n < 12);
+    }
+    // ... appearing on the same spot (the first frame it is in the room): forward, along this player's yaw.
+    {
+        Policy p;
+        Frame f = At(100, 100, 0);
+        f.localYaw = 1.5707963f; // facing +x
+        CHECK(p.Update(f) == Mode::GiveWay);
+        CHECK(Near(p.Step()[0], push::kGiveWayStep) && Near(p.Step()[1], 0.0f, 1e-3f));
+        f.localYaw = 0.0f;       // facing +z
+        f.nowMs += 33;
+        CHECK(p.Update(f) == Mode::GiveWay && Near(p.Step()[1], push::kGiveWayStep));
+    }
+    // ... against a wall (no progress): pass through until apart.
+    {
+        Policy p;
+        CHECK(p.Update(At(100, 500, 0)) == Mode::Solid);
+        CHECK(p.Update(At(100, 90, 1)) == Mode::GiveWay);
+        uint32_t n = 2;
+        for (; n < 30 && p.Current() == Mode::GiveWay; ++n)
+            p.Update(At(100.5f, 90, n));
+        CHECK(p.Current() == Mode::Ghost && p.LastWhy() == Why::NoProgress);
+        CHECK((n - 2) * 33 >= push::kNoProgressMs && (n - 2) * 33 < push::kNoProgressMs + 70);
+        CHECK(p.Update(At(144, 90, n)) == Mode::Ghost);  // 54 apart: touching + 4, apart is touching + 6
+        CHECK(p.Update(At(150, 90, n + 1)) == Mode::Solid);
+    }
+    // Centres on top of each other without a puppet jump (the push would have no direction): pass through.
+    {
+        Policy p;
+        CHECK(p.Update(At(100, 300, 0)) == Mode::Solid);
+        CHECK(p.Update(At(100, 102, 1)) == Mode::GiveWay); // a puppet jump: give way, not this
+        Policy a;
+        Frame f = At(100, 101, 0);
+        f.localArrived = true;                             // this player came in on it: pass through
+        CHECK(a.Update(f) == Mode::Ghost && a.LastWhy() == Why::Arrived);
+        Policy q;
+        CHECK(q.Update(At(100, 170, 0)) == Mode::Solid);
+        CHECK(q.Update(At(100, 140, 1)) == Mode::Solid);
+        CHECK(q.Update(At(100, 102, 2)) == Mode::Ghost && q.LastWhy() == Why::Degenerate);
+    }
+    // A grab or damage state on either: pass through until it ends and they are apart.
+    {
+        Policy p;
+        CHECK(p.Update(At(100, 160, 0)) == Mode::Solid);
+        Frame f = At(100, 140, 1);
+        f.held = true;
+        CHECK(p.Update(f) == Mode::Ghost && p.LastWhy() == Why::Held);
+        f = At(100, 120, 2);
+        f.held = true;
+        CHECK(p.Update(f) == Mode::Ghost);
+        CHECK(p.Update(At(100, 120, 3)) == Mode::Ghost);   // released, still overlapping
+        CHECK(p.Update(At(100, 160, 4)) == Mode::Solid);
+        f = At(100, 400, 5);                                 // held while far apart: no push to keep off anyway
+        f.held = true;
+        CHECK(p.Update(f) == Mode::Ghost);
+        CHECK(p.Update(At(100, 400, 6)) == Mode::Solid);
+    }
+    // A doorway: pushing into a puppet that doesn't move; pass through after kStallMs.
+    {
+        // Walked up to it (no jump), 48 apart.
+        uint32_t n = 0;
+        auto approach = [&](Policy& pol) {
+            for (float x = 0; x <= 100; x += 10)
+                CHECK(pol.Update(At(x, 148, n++)) == Mode::Solid);
+        };
+        Policy p;
+        approach(p);
+        auto pushing = [&](float px) {
+            Frame f = At(100, px, n++);
+            f.move[0] = 10.0f; // into it (+x, the puppet is at +x)
+            return p.Update(f);
+        };
+        uint32_t start = n;
+        while (p.Current() == Mode::Solid && n < 200)
+            pushing(148);
+        CHECK(p.Current() == Mode::Ghost && p.LastWhy() == Why::Stall);
+        uint32_t ms = (n - start - 1) * 33;
+        CHECK(ms >= push::kStallMs && ms < push::kStallMs + 70);
+        // A puppet that gives way (the stander is pushed a little each frame) never stalls.
+        Policy q;
+        approach(q);
+        float px = 148;
+        for (int i = 0; i < 200; ++i)
+        {
+            px += 3.0f;
+            Frame f = At(px - 48, px, n++);
+            f.move[0] = 10.0f;
+            CHECK(q.Update(f) == Mode::Solid);
+        }
+        // Moving away from it, or standing still in contact: no stall.
+        Policy r;
+        approach(r);
+        for (int i = 0; i < 200; ++i)
+        {
+            Frame f = At(100, 148, n++);
+            f.move[0] = i % 2 ? -10.0f : 0.0f;
+            CHECK(r.Update(f) == Mode::Solid);
+        }
+    }
+    // The puppet leaves the room (parked) and comes back: a new arrival.
+    {
+        Policy p;
+        CHECK(p.Update(At(100, 120, 0)) == Mode::GiveWay); // first frame present, overlapping: it arrived
+        Frame gone;
+        CHECK(p.Update(gone) == Mode::Solid && p.LastWhy() == Why::Absent);
+        CHECK(p.Update(At(100, 400, 2)) == Mode::Solid);
+    }
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -485,6 +672,7 @@ int main()
     TestMenuKind();
     TestMenuPause();
     TestUnpark();
+    TestPlayerPush();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
