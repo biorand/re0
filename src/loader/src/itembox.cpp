@@ -1106,8 +1106,7 @@ namespace
             biorand::Log("itembox: %s", error.c_str());
         s_mode = settings.mode;
         s_allowLeave = settings.allowLeave;
-        wchar_t path[MAX_PATH * 2];
-        s_listScreen = biorand::FindModFile(L"nativePC\\id\\e_rom\\common\\gui\\sub\\other_box.gui", path);
+        s_listScreen = biorand::HasModFile(L"nativePC\\id\\e_rom\\common\\gui\\sub\\other_box.gui");
         if (s_listScreen)
             biorand::Log("itembox: the mod has the RE1HD box list (other_box.gui)");
     }

@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,27 @@ namespace
         }
     }
 
+    // One step of the deferred init. An exception (out of memory) must not unwind into the game's
+    // GetSystemTimeAsFileTime call with s_deferredLock held: it is logged and the next step runs.
+    template <typename F>
+    bool RunStep(const char* name, F step)
+    {
+        try
+        {
+            step();
+            return true;
+        }
+        catch (const std::exception& e)
+        {
+            biorand::Log("deferred init: error: %s failed (%s)", name, e.what());
+        }
+        catch (...)
+        {
+            biorand::Log("deferred init: error: %s failed", name);
+        }
+        return false;
+    }
+
     void WINAPI Hook_GetSystemTimeAsFileTime(LPFILETIME ft)
     {
         biorand::RunDeferredInit();
@@ -183,18 +205,23 @@ namespace biorand
         {
             LogBytes("entry point", 0xC48248, 8);
             LogBytes("changeRoom", 0x610C60, 8);
+            // First: the zip mods' files (mod.ini, patches.dat, game files) are read through it.
+            if (!RunStep("zip mods", [] { InstallZipFileSystem(); }))
+                RunStep("dropping zip mods", [] { DropZipMods("their setup failed"); });
         }
         else
         {
             Log("warning: unexpected base (0x%08X) or encrypted/invalid OEP at 0x00C48248",
                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(s_exe)));
+            RunStep("dropping zip mods", [] { DropZipMods("the game's code is not as expected"); });
         }
-        ApplyMemoryPatches(s_exe);
-        InstallRoomHooks();
-        InstallOptionsMenu();
-        InstallDoorSkip();
-        LoadAsiFiles();
-        InstallItemBox();
+        RunStep("mod.ini", [] { LoadModSettings(); });
+        RunStep("patches.dat", [] { ApplyMemoryPatches(s_exe); });
+        RunStep("room hooks", [] { InstallRoomHooks(); });
+        RunStep("options menu", [] { InstallOptionsMenu(); });
+        RunStep("door skip", [] { InstallDoorSkip(); });
+        RunStep("*.asi plugins", [] { LoadAsiFiles(); });
+        RunStep("item box", [] { InstallItemBox(); });
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }

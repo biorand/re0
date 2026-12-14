@@ -138,9 +138,8 @@ namespace biorand
 
     void InstallOptionsLabel()
     {
-        wchar_t modArc[MAX_PATH * 2];
         const wchar_t* modName = nullptr;
-        if (FindModFile(L"nativePC\\arc\\ui\\option.arc", modArc, &modName))
+        if (HasModFile(L"nativePC\\arc\\ui\\option.arc", &modName))
         {
             LogW(L"options: %s has its own arc\\ui\\option.arc; its menu pictures are used as they are", modName);
             return;

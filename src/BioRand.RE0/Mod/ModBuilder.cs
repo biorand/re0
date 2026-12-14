@@ -217,9 +217,21 @@ public sealed class ModBuilder
     }
 
     /// <summary>
-    /// The mod, <c>mods/biorand.zip</c>: the files of <see cref="BuildFiles"/>.
+    /// The mod, <c>mods/biorand.zip</c>: the files of <see cref="BuildFiles"/>, each compressed as
+    /// <see cref="GetCompressionLevel"/> says.
     /// </summary>
-    public byte[] BuildModZip() => CreateZip(BuildFiles().Select(x => (x.Key, x.Value, CompressionLevel.Optimal)));
+    public byte[] BuildModZip() => CreateZip(BuildFiles().Select(x => (x.Key, x.Value, GetCompressionLevel(x.Key))));
+
+    /// <summary>
+    /// How a file of the mod is compressed in <c>mods/biorand.zip</c>. Archives (<c>.arc</c>) are
+    /// stored, so the loader serves them straight from the zip and holds nothing in memory; a deflated
+    /// file is inflated whole when the game opens it (biorand/re0#178). That costs size: an arc's
+    /// entries are zlib streams, but its header is zero-padded to 0x8000 bytes, so deflate takes a
+    /// vanilla arc to about 55% (<c>loctbl.arc</c> 76,900 to 41,890 bytes), and a seed with 24 arcs
+    /// is about 0.8 MB bigger stored (1.69 MB instead of 0.90 MB). Everything else is deflated.
+    /// </summary>
+    public static CompressionLevel GetCompressionLevel(string path) =>
+        path.EndsWith(".arc", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.NoCompression : CompressionLevel.Optimal;
 
     /// <summary>
     /// The seed zip: <c>dinput8.dll</c> and <c>mods/biorand.zip</c>. The mod is stored as is (it is

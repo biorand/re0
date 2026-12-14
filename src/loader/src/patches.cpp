@@ -21,19 +21,6 @@ namespace
     // Decrypted OEP at 0x00C48248 (call __security_init_cookie; jmp __scrt_common_main).
     constexpr uint8_t kExpectedOepBytes[6] = {0xE8, 0x54, 0xB8, 0x00, 0x00, 0xE9};
 
-    struct ScopedHandle
-    {
-        HANDLE handle = INVALID_HANDLE_VALUE;
-        explicit ScopedHandle(HANDLE h) : handle(h) {}
-        ~ScopedHandle()
-        {
-            if (handle != INVALID_HANDLE_VALUE)
-                CloseHandle(handle);
-        }
-        ScopedHandle(const ScopedHandle&) = delete;
-        ScopedHandle& operator=(const ScopedHandle&) = delete;
-    };
-
     struct AddressRange
     {
         uint64_t start = 0;
@@ -182,59 +169,6 @@ namespace
 
         return OepCheckResult::Ok;
     }
-
-    bool ReadPatchFileBytes(const wchar_t* path, std::vector<uint8_t>& outBytes)
-    {
-        outBytes.clear();
-        ScopedHandle file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (file.handle == INVALID_HANDLE_VALUE)
-        {
-            const DWORD err = GetLastError();
-            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
-                biorand::Log("patches: no patches.dat found");
-            else
-                biorand::Log("patches: could not open patches.dat (error %lu); skipping", err);
-            return false;
-        }
-
-        LARGE_INTEGER fileSize{};
-        if (!GetFileSizeEx(file.handle, &fileSize))
-        {
-            biorand::Log("patches: GetFileSizeEx failed for patches.dat (error %lu); skipping", GetLastError());
-            return false;
-        }
-        if (fileSize.QuadPart < 0 || static_cast<uint64_t>(fileSize.QuadPart) > biorand::kMaxPatchFileSize)
-        {
-            biorand::Log("patches: patches.dat exceeds max size (%zu bytes); skipping", biorand::kMaxPatchFileSize);
-            return false;
-        }
-
-        const size_t totalBytes = static_cast<size_t>(fileSize.QuadPart);
-        outBytes.resize(totalBytes);
-
-        size_t totalRead = 0;
-        while (totalRead < totalBytes)
-        {
-            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(totalBytes - totalRead, 0x100000u));
-            DWORD bytesRead = 0;
-            if (!ReadFile(file.handle, outBytes.data() + totalRead, chunk, &bytesRead, nullptr))
-            {
-                biorand::Log("patches: ReadFile failed for patches.dat (error %lu); skipping", GetLastError());
-                outBytes.clear();
-                return false;
-            }
-            if (bytesRead == 0)
-            {
-                biorand::Log("patches: unexpected EOF reading patches.dat; skipping");
-                outBytes.clear();
-                return false;
-            }
-            totalRead += bytesRead;
-        }
-
-        return true;
-    }
 }
 
 namespace biorand
@@ -255,18 +189,21 @@ namespace biorand
 
     void ApplyMemoryPatches(HMODULE exe)
     {
-        wchar_t path[MAX_PATH * 2];
         const wchar_t* modName = nullptr;
-        if (!FindModFile(L"patches.dat", path, &modName))
+        if (!HasModFile(L"patches.dat", &modName))
         {
             Log("patches: no mod has a patches.dat");
             return;
         }
         LogW(L"patches: patches.dat from %s", modName);
 
+        // From a folder or a zip mod (read in place, biorand/re0#178); errors are logged.
         std::vector<uint8_t> raw;
-        if (!ReadPatchFileBytes(path, raw))
+        if (!ReadModFile(L"patches.dat", raw, kMaxPatchFileSize))
+        {
+            Log("patches: could not read patches.dat; skipping");
             return;
+        }
 
         std::vector<PatchEntry> entries;
         const PatchParseError parseErr = ParsePatchFile(raw.data(), raw.size(), entries);

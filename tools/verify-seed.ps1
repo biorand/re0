@@ -15,7 +15,7 @@ what the game placed with the seed's spoiler data.
    from the seed and config in config.json in the zip's mod (mods/biorand.zip), and checks that the
    regenerated loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
 4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
-   uninstalls the seed: dinput8.dll, mods\ (with the loader's cache), biorand-debug.ini and
+   uninstalls the seed: dinput8.dll, mods\, biorand-debug.ini and
    biorand.log are removed again.
 
 Checks per record, addressed as <room>/<index in the room's block of arrange\loctbl0100>:
@@ -148,7 +148,7 @@ Write-Step "$($roomList.Count) rooms: $($roomList -join ' ')"
 # --- Install ---------------------------------------------------------------------------------------
 
 # Everything the seed puts in the game folder: the zip's top-level entries (dinput8.dll, mods), the
-# debug options and the loader's log. The loader's zip cache is in mods\.cache.
+# debug options and the loader's log.
 $zipTop = & {
     $z = [IO.Compression.ZipFile]::OpenRead($Seed)
     try { $z.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } } finally { $z.Dispose() }
