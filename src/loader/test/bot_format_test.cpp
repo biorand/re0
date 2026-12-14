@@ -202,7 +202,15 @@ void TestDebugActionValidation()
     CHECK(ValidateDebugAction(act, false));
     act.i0 = 14; // the guest's resync
     CHECK(ValidateDebugAction(act, false));
-    act.i0 = 15;
+    act.i0 = 15; // door skip mode, -1..2
+    CHECK(!ValidateDebugAction(act, false)); // i1 = -5
+    act.i1 = -1;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 2;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 3;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 16;
     CHECK(!ValidateDebugAction(act, false));
     act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));

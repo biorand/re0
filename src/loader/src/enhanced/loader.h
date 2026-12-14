@@ -143,6 +143,10 @@ namespace enhanced
     // The door skip's hooks are in (doorskip.cpp). The Enhanced page shows a setting only when its hooks are in,
     // and the entry is offered only when it has one.
     bool DoorSkipInstalled();
+    // Test (bot CoopTest 15): the door skip mode from the next door on, as door_skip= would set it: 0 off,
+    // 1 always, 2 press; -1 back to enhanced-debug.ini's door_skip= (or the setting) as at start-up. Lets one game
+    // session switch which PC skips (the co-op mixed door skip cases) without a restart.
+    void DoorSkipDebugMode(int mode);
     // Title screen (title.cpp): skips the intro movie at boot and keeps the attract demo off, by the settings above.
     // Needs decrypted game code; after InstallOptionsMenu (which reads the settings).
     void InstallTitleHooks();

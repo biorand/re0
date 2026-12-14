@@ -233,7 +233,9 @@ function Title-NewGame([string]$I = 'A', [switch]$SkipOpening) {
     "Title-NewGame: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
 
-function Me([string]$I = 'A') { (Snap $I).Charas | ?{ $_.IsPlayer } | select -First 1 }
+# This PC's controlled character (CharId 0 Rebecca, 1 Billy): the first player unit is Rebecca on both PCs (on the guest,
+# the host's puppet), so WalkTo on B steered by Rebecca's position and yaw.
+function Me([string]$I = 'A') { $ctl = if ((PlayersXZ $I).controlled.Name -eq 'Billy') { 1 } else { 0 }; (Snap $I).Charas | ?{ $_.IsPlayer -and $_.CharId -eq $ctl } | select -First 1 }
 function Norm([double]$a) { while ($a -gt [math]::PI) { $a -= 2 * [math]::PI }; while ($a -lt -[math]::PI) { $a += 2 * [math]::PI }; $a }
 # Tank controls: A/D turn (A = +yaw), W forward; forward = (sin yaw, cos yaw) in x/z.
 function WalkTo([double]$X, [double]$Z, [double]$Near = 60, [string]$I = 'A', [int]$MaxSteps = 40) {
@@ -1331,4 +1333,164 @@ function Test-JoinAiGrabbed([int]$Count = 2, [double]$TimeoutSec = 40) {
     }
     "Test-JoinAiGrabbed: {0} rounds in {1:N1} s, {2} failed" -f $Count, $sw.Elapsed.TotalSeconds, $fail
     $fail
+}
+
+# ==== Mixed door skip: one PC skips the door, the other plays it in full ==================================
+# Door skip is per PC (#138): a real door (tr07/tr1f west door, model 117, into tr06 entry 1) takes ~8.3 s with its
+# animation, ~1.4 s skipped. tr06 T8 (type 6, camera cut 0; flag 73 guards it) runs Movie 2 on arrival. The mode is
+# switched at run time (bot CoopTest 15), so one session runs every case: no ini is written, nothing to restore.
+# Typical session: Deploy; Setup-Tr07; Join-Fast2; Test-MixedDoorSkip (all cases); Stop-Both.
+function Set-DoorSkip([string]$I, [ValidateSet('off', 'always', 'press', 'ini')][string]$Mode) {
+    Act4 $I CoopTest 15 (@{ off = 0; always = 1; press = 2; ini = -1 }[$Mode]) | Out-Null
+}
+# The log lines of $I since its Mark, and the seconds stamp of a log line ("[    88.375 493776] ...").
+function LogSince([string]$I) { $l = Get-Content "F:\re0-coop\$I\enhanced.log" -ReadCount 0; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; if ($from -lt $l.Count) { $l[$from..($l.Count - 1)] } else { @() } }
+function LogSec([string]$Line) { if ($Line -match '^\[\s*([\d.]+) ') { [double]$Matches[1] } else { [double]::NaN } }
+# Phase, base room (tr06 = 6 whatever its variant) and position, from one re0-inspect call.
+function DoorSample([string]$I) {
+    $l = & $Insp -p $I 'phase ; players' 2>$null
+    $ph = if ("$l" -match 'phase (-?\d+)') { [int]$Matches[1] } else { -1 }
+    $st = if ("$l" -match 'state (0x[0-9A-F]+)') { $Matches[1] } else { '?' }
+    $me = $l | ? { $_ -match '^controlled' } | Select-Object -First 1
+    $room = if ($me -match 'room (\S+)') { $Matches[1] } else { '?' }
+    $pos = if ($me -match 'pos \((-?\d+),-?\d+,(-?\d+)\)') { '{0},{1}' -f $Matches[1], $Matches[2] } else { '?' }
+    [pscustomobject]@{ Phase = $ph; State = $st; Room = $room; Pos = $pos }
+}
+# Wait-Room for any of the room ids (a room and its variants, e.g. tr07 = 7 or 31).
+function Wait-RoomIn([string]$I, [int[]]$Ids, [double]$TimeoutSec = 30) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { if ((Room $I) -in $Ids -and (PhaseNo $I) -eq 1) { return $true }; Start-Sleep -Milliseconds 100 }; $false }
+# The room's live enemies (A owns them): HP 1 (Prep-Fight), then shots from whichever player isn't grabbed (a grabbed one
+# can't shoot; a grab ignores Invincible, so HP is topped up between shots). The lying ones (routine 3) die at their first hit.
+function Clear-Enemies([double]$TimeoutSec = 15) {
+    $live = { @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -in 1, 2 }).Count }
+    if (-not (& $live)) { return }
+    Prep-Fight A | Out-Null
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((& $live) -and (Get-Date) -lt $d) { foreach ($i in 'A', 'B') { Kill-All $i 2 | Out-Null; SetHp A 150; SetHp B 250 } }
+}
+# Both back in tr07 (A first, so A owns it), playable, topped up, Movie 2 unseen (flag 73) unless -Seen.
+function Reset-Tr07([switch]$Seen) {
+    $v = if ($Seen) { 1 } else { 0 }
+    # tr07 is shown as its variant tr1f (31) at this point of the story.
+    Warp A 7 0; Wait-RoomIn A 7, 31 20 | Out-Null; Warp B 7 0; Wait-RoomIn B 7, 31 20 | Out-Null; Wait-Settled 5 | Out-Null
+    Flag A 73 $v; Flag B 73 $v
+    # tr1f's zombies grab the player left alone there (a grab ignores Invincible, and a grabbed player's door press
+    # does nothing): once per session, HP 1 and a shot (~2 s); the lying ones die at their first hit.
+    Clear-Enemies
+    Invincible A; Invincible B; SetHp A 150; SetHp B 250 # Rebecca (host), Billy (guest)
+}
+# One case. $SkipOn skips (always), the other plays the full door (off); None: both full. $First uses the door first,
+# the other $DelaySec later (0: back to back). -Plain: Movie 2 already seen (flag 73), a door with no story trigger.
+# Returns one result object; prints the timeline with -Show.
+# -KeepMode: no CoopTest 15 (a build without it): each PC keeps its start-up mode (press: a full door when Action isn't
+# pressed again), for the both-full cases on an older build.
+function Run-DoorCase([string]$Name, [ValidateSet('A', 'B', 'None')][string]$SkipOn, [string]$First = 'A', [double]$DelaySec = 0,
+    [switch]$Plain, [double]$TimeoutSec = 30, [switch]$Show, [switch]$KeepMode) {
+    $second = if ($First -eq 'A') { 'B' } else { 'A' }
+    $tc = [Diagnostics.Stopwatch]::StartNew()
+    Reset-Tr07 -Seen:$Plain
+    if (-not $KeepMode) { foreach ($i in 'A', 'B') { Set-DoorSkip $i $(if ($SkipOn -eq $i) { 'always' } else { 'off' }) } }
+    # The barrier skips an event op reached within 10 s of the same event's end (playedMemoryMs): the previous
+    # case's Movie 2. Wait that out (the skipping PC reaches the op ~1.4 s after its press).
+    $memWait = 0
+    if (-not $Plain -and $global:DoorCaseMovieEnd) { $memWait = [math]::Max(0, 9 - ((Get-Date) - $global:DoorCaseMovieEnd).TotalSeconds); if ($memWait -gt 0) { Start-Sleep -Milliseconds ([int]($memWait * 1000)) } }
+    $setupSec = $tc.Elapsed.TotalSeconds
+    Tp $First 4700 0 175 -90 | Out-Null
+    Start-Sleep -Milliseconds 200
+    MarkBoth
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Bot $First; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    # The door's zone is small: the second player takes the same spot once the first is in its door.
+    $go2 = $DelaySec -le 0; if ($go2) { Tp $second 4700 0 175 -90 | Out-Null; Bot $second; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
+    $ev = @{}; $last = @{ A = ''; B = '' }; $timeline = @(); $skipped = $false; $doneAt = $null
+    while ($t.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        $now = $t.Elapsed.TotalSeconds
+        if (-not $go2 -and $now -ge $DelaySec) { Tp $second 4700 0 175 -90 | Out-Null; Bot $second; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; $go2 = $true; $timeline += ('{0,5:N1}s {1}: door pressed' -f $now, $second) }
+        $s = @{ A = (DoorSample A); B = (DoorSample B) }
+        foreach ($i in 'A', 'B') {
+            $k = "{0} {1} {2}" -f $s[$i].Phase, $s[$i].State, $s[$i].Room
+            if ($k -ne $last[$i]) { $timeline += ('{0,5:N1}s {1}: phase {2} {3} {4} at {5}' -f $now, $i, $s[$i].Phase, $s[$i].State, $s[$i].Room, $s[$i].Pos); $last[$i] = $k }
+            if ($s[$i].Phase -ne 1 -and -not $ev.ContainsKey("left$i")) { $ev["left$i"] = $now }
+            if ($s[$i].Phase -eq 1 -and $s[$i].Room -match '^tr(06|1e)' -and -not $ev.ContainsKey("in$i")) { $ev["in$i"] = $now }
+            if ($s[$i].Phase -eq 12 -and -not $ev.ContainsKey("movie$i")) { $ev["movie$i"] = $now }
+            SetHp $i $(if ($i -eq 'A') { 150 } else { 250 }) # zombie grabs get past Invincible
+        }
+        if (-not ((Proc A) -and (Proc B))) { $timeline += 'a game closed!'; break }
+        if ($ev.ContainsKey('movieA') -and $ev.ContainsKey('movieB') -and -not $skipped) { $skipped = Skip-Event; $timeline += ('{0,5:N1}s movie on both: skipped ({1})' -f $t.Elapsed.TotalSeconds, $skipped) }
+        elseif (-not $skipped -and ($ev.ContainsKey('movieA') -xor $ev.ContainsKey('movieB')) -and $now - ($ev['movieA'], $ev['movieB'] | ? { $_ -ne $null } | Select-Object -First 1) -gt 3) { $skipped = $true; Skip-Event | Out-Null; $timeline += ('{0,5:N1}s movie on one PC only: skipped' -f $now) }
+        $settled = $s.A.Phase -eq 1 -and $s.B.Phase -eq 1 -and $s.A.State -eq '0x0' -and $s.B.State -eq '0x0' -and $s.A.Room -match '^tr(06|1e)' -and $s.B.Room -match '^tr(06|1e)'
+        $movieDone = $Plain -or ($ev.ContainsKey('movieA') -and $ev.ContainsKey('movieB'))
+        if ($settled -and $movieDone -and -not $doneAt) { $doneAt = $now }
+        if ($doneAt -and $now - $doneAt -gt 1.0) { break }
+        if ($settled -and -not $Plain -and -not $doneAt -and $ev.ContainsKey('inA') -and $ev.ContainsKey('inB') -and $now - [math]::Max($ev['inA'], $ev['inB']) -gt 8) { break } # no movie at all
+    }
+    $caseSec = $t.Elapsed.TotalSeconds
+    if ($ev.ContainsKey('movieA') -or $ev.ContainsKey('movieB')) { $global:DoorCaseMovieEnd = Get-Date }
+    # The logs: T8 runs (own and replayed), dropped replays, direct plays, door ends, the release, game over.
+    $L = @{ A = @(LogSince A); B = @(LogSince B) }
+    $r = [ordered]@{ Case = $Name; SkipOn = $SkipOn; First = $First; Delay = $DelaySec }
+    foreach ($i in 'A', 'B') {
+        $r["T8own$i"] = @($L[$i] | ? { $_ -match 'trigger tr06 T8 .*runs here' }).Count
+        $r["T8replay$i"] = @($L[$i] | ? { $_ -match 'trigger tr06 T8 .*replayed from the other player \(started' }).Count
+        $r["drop$i"] = @($L[$i] | ? { $_ -match 'replay of tr06 T8 dropped|tr06 T8 .*not replayed' }).Count
+        $r["direct$i"] = @($L[$i] | ? { $_ -match 'Movie 2 in tr06 plays here directly' }).Count
+        $r["door$i"] = ($L[$i] | ? { $_ -match 'door: done in' } | Select-Object -First 1) -replace '^.*door: done in (\d+) ms \(skip (\w+).*', '$1 ms ($2)'
+        $r["over$i"] = @($L[$i] | ? { $_ -match 'game over|GameOver from|died' }).Count
+    }
+    # Host clock: the guest's lines shifted by the release (both log "event N release: start" within a frame).
+    $relA = $L.A | ? { $_ -match 'event \d+ release: start' } | Select-Object -First 1; $relB = $L.B | ? { $_ -match 'event \d+ release: start' } | Select-Object -First 1
+    $doorEndA = LogSec ($L.A | ? { $_ -match 'door: done in' } | Select-Object -First 1); $doorEndB = LogSec ($L.B | ? { $_ -match 'door: done in' } | Select-Object -First 1)
+    if ($relA -and $relB) {
+        $off = (LogSec $relA) - (LogSec $relB)
+        $lastDoor = [math]::Max($doorEndA, $doorEndB + $off)
+        $r.ReleaseAfterDoors = '{0:N2} s' -f ((LogSec $relA) - $lastDoor)
+    }
+    else { $r.ReleaseAfterDoors = if ($Plain) { '-' } else { 'no release' } }
+    $r.Movie = if ($ev.ContainsKey('movieA') -and $ev.ContainsKey('movieB')) { 'A {0:N1} s, B {1:N1} s; both in tr06 {2:N1} s' -f $ev.movieA, $ev.movieB, [math]::Max($ev.inA, $ev.inB) } elseif ($Plain) { '-' } else { "A $($ev.movieA) B $($ev.movieB)" }
+    $end = @{ A = (DoorSample A); B = (DoorSample B) }
+    $r.End = 'A {0} {1} ({2}) | B {3} {4} ({5})' -f $end.A.Phase, $end.A.Room, $end.A.Pos, $end.B.Phase, $end.B.Room, $end.B.Pos
+    $r.Gap = try { 'A sees {0}, B sees {1}' -f (Gap A), (Gap B) } catch { '?' }
+    # The arrival collision: the later player lands on the arrival spot where the earlier one (or, on the earlier
+    # one's PC, the later one's puppet during its door) stands; they pass through. Each walks off in turn: both move,
+    # and the gap opens past contact (50) on both PCs.
+    $okWalk = $true
+    if ($Plain) {
+        $p0 = @{ A = (PlayersXZ A).controlled; B = (PlayersXZ B).controlled }
+        Clear-Enemies # Movie 2's run sets tr1e's enemy flags: its zombies grab a player standing at the door
+        # Both arrive at (4618, 203) facing the door's wall (W walks into it): the one that landed on top steps back into
+        # the room with S. WalkTo is no good here: from the arrival spot it took B through tr1e's door into tr20.
+        Hold S 1200 $second
+        $p1 = @{ A = (PlayersXZ A).controlled; B = (PlayersXZ B).controlled }
+        $moved = foreach ($i in 'A', 'B') { [math]::Abs($p1[$i].X - $p0[$i].X) + [math]::Abs($p1[$i].Z - $p0[$i].Z) }
+        $gA = Gap A; $gB = Gap B
+        $okWalk = $moved[[int]($second -eq 'B')] -gt 60 -and $gA -gt 50 -and $gB -gt 50 -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1
+        $r.Walk = 'moved A {0} B {1}; gap A sees {2}, B sees {3}' -f $moved[0], $moved[1], $gA, $gB
+    }
+    $okT8 = $Plain -or (($r.T8ownA + $r.T8replayA) -eq 1 -and ($r.T8ownB + $r.T8replayB) -eq 1)
+    $okMovie = $Plain -or ($ev.ContainsKey('movieA') -and $ev.ContainsKey('movieB') -and $relA -and $relB -and (LogSec $relA) -ge [math]::Max($doorEndA, $doorEndB + $off) -and $r.directA -eq 0 -and $r.directB -eq 0)
+    $okEnd = $end.A.Phase -eq 1 -and $end.B.Phase -eq 1 -and $r.overA -eq 0 -and $r.overB -eq 0
+    $r.Pass = $okT8 -and $okMovie -and $okEnd -and $okWalk
+    $r.Times = 'setup {0:N1} s (played-memory wait {2:N1} s), case {1:N1} s' -f $setupSec, $caseSec, $memWait
+    if ($Show) { $timeline | % { "  $_" } | Out-Host; foreach ($i in 'A', 'B') { $L[$i] | ? { $_ -match 'tr06 T8|Movie 2|event \d+ release|door: (tr|done)|replay of|puppet (not )?solid|give way|pass' } | % { "  ${i}: $_" } | Out-Host } }
+    [pscustomobject]$r
+}
+# Every case of the mixed door skip from one session (both in tr07 after Join-Fast2). Door skip back to the ini after.
+# The plain cases sit between the movie ones (the played-memory wait above is then mostly spent on them).
+function Test-MixedDoorSkip([string[]]$Cases = @('HostSkips', 'PlainHostSkips', 'GuestSkips', 'PlainGuestSkips', 'BothFullGuestLate',
+        'GuestFirstHostOvertakes', 'HostFirstGuestOvertakes'), [switch]$Show) {
+    if (UserGame) { Write-Host 'note: the user game is running (never touched)' }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $res = foreach ($c in $Cases) {
+        switch ($c) {
+            'HostSkips' { Run-DoorCase $c A A 0 -Show:$Show }
+            'GuestSkips' { Run-DoorCase $c B A 0 -Show:$Show }
+            'BothFullGuestLate' { Run-DoorCase $c None A 6 -Show:$Show }
+            'GuestFirstHostOvertakes' { Run-DoorCase $c A B 1 -Show:$Show }
+            'HostFirstGuestOvertakes' { Run-DoorCase $c B A 1 -Show:$Show }
+            'PlainHostSkips' { Run-DoorCase $c A A 0 -Plain -Show:$Show }
+            'PlainGuestSkips' { Run-DoorCase $c B A 0 -Plain -Show:$Show }
+        }
+    }
+    foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
+    "Test-MixedDoorSkip: {0} cases in {1:N1} s, {2} failed" -f @($res).Count, $sw.Elapsed.TotalSeconds, @($res | ? { -not $_.Pass }).Count | Out-Host
+    $res
 }

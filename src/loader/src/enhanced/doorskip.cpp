@@ -9,16 +9,16 @@
 //
 // Every door is also logged with its timings, whatever the setting:
 //   door: tr02 -> tr04:0, model 3 dir 0
-//   door: done in 7516 ms (skip off): fade out 516, door arcs 93, door 5735, end 1172; moveNextArea 0 ms
+//   door: done in 7516 ms (skip off): fade out 516, door arcs 93, door 5735, end 1172; changeRoom 0 ms
 //
 // The door transition is described with game::door::sDoorLoad (see also the Door Skip wiki page).
 //  * Skipping: "always" sets the model and direction to 0 before state 0 runs. In state 4, "always" (and "press" after
 //    a press) brings the timer down to a small value that is not 0 (0 would stop the countdown and the room would
 //    never load), sets mNoSoundWait so the door sound isn't waited for (state 5 stops the door sounds anyway,
 //    0x552E10), and makes the door motion count as over.
-//  * The hooks: sDoorLoad::move in its vtable, and the calls to isDoorMotionEnd (at 0x552629, in state 5) and
-//    moveNextArea (at 0x552548, in state 4).
-//  * Action: player 1's controls (game::pad::cPlayerPad) are read from sGamePad directly: getPlayerPad (0x600630), the
+//  * The hooks: sDoorLoad's update in its vtable, and the calls to motionDone (at 0x552629, in state 5) and
+//    changeRoom (at 0x552548, in state 4).
+//  * Action: player 1's controls (game::pad::cPlayerPad) are read from sGamePad directly: getPlayerInput (0x600630), the
 //    usual way to them, hands out a dummy while a door loads.
 
 #include "game/door/sDoorLoad.h"
@@ -35,12 +35,12 @@
 namespace
 {
     // Hook sites (Jan 28 2025 build).
-    constexpr uintptr_t kMoveSlot = 0xCD3138;             // sDoorLoad's vtable (0xCD3120) +0x18
-    constexpr uintptr_t kMove = 0x552300;                 // sDoorLoad::move, what the slot holds
+    constexpr uintptr_t kMoveSlot = 0xCD3138;           // sDoorLoad's vtable (0xCD3120) +0x18
+    constexpr uintptr_t kMove = 0x552300;               // sDoorLoad::update, what the slot holds
     constexpr uintptr_t kDoorMotionEndCallSite = 0x552629;
-    constexpr uintptr_t kDoorMotionEnd = 0x551C70;        // sDoorLoad::isDoorMotionEnd
+    constexpr uintptr_t kDoorMotionEnd = 0x551C70;           // sDoorLoad::motionDone
     constexpr uintptr_t kMoveNextAreaCallSite = 0x552548;
-    constexpr uintptr_t kMoveNextArea = 0x552720;         // sDoorLoad::moveNextArea
+    constexpr uintptr_t kMoveNextArea = 0x552720;           // sDoorLoad::changeRoom
 
     constexpr int kStatePlay = 4;
     constexpr int kStateEnd = 5;
@@ -151,7 +151,7 @@ namespace
     {
         ULONGLONG now = GetTickCount64();
         enhanced::Log("door: done in %llu ms (skip %s%s): fade out %llu, door arcs %llu, door %llu, end %llu; "
-                     "moveNextArea %llu ms",
+                     "changeRoom %llu ms",
                      now - s_door.start, ModeName(s_mode),
                      s_mode == Mode::Press ? (s_door.skip ? ", pressed" : ", not pressed") : "",
                      s_door.stateMs[0] + s_door.stateMs[1], s_door.stateMs[2] + s_door.stateMs[3],
@@ -217,7 +217,7 @@ namespace
         return self->isDoorMotionEnd();
     }
 
-    // Times moveNextArea (loading the next room), which state 4 calls once.
+    // Times changeRoom (loading the next room), which state 4 calls once.
     void __fastcall Hook_DoorMoveNextArea(game::door::sDoorLoad* self, void* /*edx*/)
     {
         ULONGLONG t0 = GetTickCount64();
@@ -243,7 +243,7 @@ namespace enhanced
         }
 
         // The hooks are installed whatever the mode, for the timing log. Every site is checked before any is
-        // written; the call sites go in first (without the move hook they do nothing: s_door is never active).
+        // written; the call sites go in first (without the update hook they do nothing: s_door is never active).
         if (!SlotHolds(kMoveSlot, kMove) || !BranchGoesTo(kMoveNextAreaCallSite, kCallRel32, kMoveNextArea) ||
             !BranchGoesTo(kDoorMotionEndCallSite, kCallRel32, kDoorMotionEnd))
         {
@@ -257,11 +257,25 @@ namespace enhanced
             return;
         }
         s_installed = RedirectSlot(kMoveSlot, kMove, CodeAddress(&Hook_DoorLoadMove));
-        Log("door: hook sDoorLoad::move: %s", s_installed ? "ok" : "failed");
+        Log("door: hook sDoorLoad::update: %s", s_installed ? "ok" : "failed");
     }
 
     bool DoorSkipInstalled()
     {
         return s_installed;
+    }
+
+    void DoorSkipDebugMode(int mode)
+    {
+        if (mode < 0)
+        {
+            std::string value;
+            s_override = DebugDoorSkip(value) && ParseMode(value, s_overrideMode);
+            Log("door: test: door skip back to %s", s_override ? ModeName(s_overrideMode) : "the setting");
+            return;
+        }
+        s_override = true;
+        s_overrideMode = mode == 1 ? Mode::Always : mode == 2 ? Mode::Press : Mode::Off;
+        Log("door: test: door_skip=%s from the next door on (bot CoopTest 15)", ModeName(s_overrideMode));
     }
 }

@@ -1009,6 +1009,9 @@ namespace
                 case 14:
                     enhanced::coop::SyncRequestResync(); // the guest's debug menu item: the host captures and sends its game
                     break;
+                case 15:
+                    enhanced::DoorSkipDebugMode(a.i1); // door skip mode: 0 off, 1 always, 2 press, -1 as at start-up
+                    break;
                 default:
                     enhanced::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

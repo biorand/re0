@@ -164,12 +164,8 @@ namespace
     bool s_pauseSetByUs;
     bool s_wasSpectating;
     uint32_t s_lastWarpMs;
-    struct PendingReplay
-    {
-        story::TriggerFired m;
-        uint32_t sinceMs;
-    };
-    std::vector<PendingReplay> s_pendingReplays;
+    story::ReplayQueue s_replayQueue;            // accepted replays waiting for their room to be playable
+    std::vector<story::EventStart> s_directWaiting; // released direct playbacks waiting for a playable frame
     std::atomic<uint32_t> s_dropReplaysMs{0};    // test: drop replays for this long (from the next frame)
     uint32_t s_dropReplaysUntil;
     uint16_t s_followRoom = sync::kNoRoom;
@@ -2830,7 +2826,8 @@ namespace
         s_story.reset();
         s_eventThread = nullptr;
         s_endHolds.clear();
-        s_pendingReplays.clear();
+        s_replayQueue.Clear();
+        s_directWaiting.clear();
         s_choiceWaitThread = nullptr;
         s_choiceWaiting = false;
         s_tailRunners.clear();
@@ -2918,27 +2915,51 @@ namespace
                 Log("coop: story: test: replay of %s T%d dropped", code, r.index);
                 continue;
             }
-            s_pendingReplays.push_back({r, now});
+            s_replayQueue.Push(r, now);
         }
-        // Replays run on a playable frame in their room (one that arrives during the door load
-        // waits), straight through 0x57F800: the authority already accepted them.
-        for (size_t i = 0; i < s_pendingReplays.size();)
+        // Replays run on a playable frame in their room (one that arrives during the door or room
+        // load into it waits for its end, however long the door takes on this PC), straight
+        // through 0x57F800: the authority already accepted them.
+        auto trig = Global<void>(kTrigger);
+        std::vector<story::ReadyReplay> ready;
+        std::vector<story::DroppedReplay> dropped;
+        s_replayQueue.Update(s_localRoom, trig != nullptr && s_playableThisFrame, now, ready, dropped);
+        for (const auto& d : dropped)
         {
-            const story::TriggerFired& r = s_pendingReplays[i].m;
+            char code[16];
+            RoomCode(d.m.room, code);
+            Log("coop: story: replay of %s T%d dropped after %u ms (%s)", code, d.m.index, d.waitedMs,
+                d.why == story::ReplayDrop::Away ? "this player is in another room" : "the room never became playable here");
+        }
+        // The peer's run stays recent here while its replay waits or its replayed script runs: this
+        // PC's own scanner doesn't start the trigger as a run of its own meanwhile, nor right after.
+        s_replayQueue.ForEach([&](const story::TriggerFired& r) { s_story->Triggers().KeepReplay(r.room, r.index, now); });
+        // Every running trigger's record stays recent while it runs (KeepRunning).
+        if (trig != nullptr)
+        {
+            auto threads = reinterpret_cast<uint8_t*>(trig) + 0x114;
+            for (int k = 0; k < 8; k++)
+            {
+                uint8_t* t = threads + k * 0x88;
+                uint16_t room;
+                uint8_t index;
+                if (t[0] != 0 && ThreadTrigger(t, room, index) && room != sync::kNoRoom && index != story::kNoTrigger)
+                    s_story->Triggers().KeepRunning(room, index, now);
+            }
+        }
+        for (size_t i = 0; i < s_replayThreads.size();)
+        {
+            ReplayThread r = s_replayThreads[i];
+            if (!IsReplayThread(r.thread))
+                continue; // ended or reused: IsReplayThread erased it
+            s_story->Triggers().KeepReplay(r.room, r.index, now);
+            i++;
+        }
+        for (const auto& q : ready)
+        {
+            const story::TriggerFired& r = q.m;
             char code[16];
             RoomCode(r.room, code);
-            auto trig = Global<void>(kTrigger);
-            if (now - s_pendingReplays[i].sinceMs > 5000)
-            {
-                Log("coop: story: replay of %s T%d dropped (the room never became playable here)", code, r.index);
-                s_pendingReplays.erase(s_pendingReplays.begin() + i);
-                continue;
-            }
-            if (trig == nullptr || !s_playableThisFrame || s_localRoom != r.room)
-            {
-                i++;
-                continue;
-            }
             if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, r.room, r.index) == nullptr)
             {
                 uint32_t res = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, r.room, r.index, r.type);
@@ -2950,13 +2971,18 @@ namespace
                     ForgetSwapped(rt);
                     NoteTailRunner(rt, r.room, r.index, PeerChar(), false);
                 }
+                s_story->Triggers().KeepReplay(r.room, r.index, now);
                 static const char* const kClass[] = {"Local", "Action", "PlayerAuto", "RoomAuto"};
-                Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s%s)", code, r.index, r.type,
-                    kClass[static_cast<int>(r.cls) & 3], res != 0 ? "started" : "not started",
-                    now - s_pendingReplays[i].sinceMs > 50 ? ", after the room load" : "");
+                if (q.waitedMs > 50)
+                    Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s, after the room load: waited %u ms)", code,
+                        r.index, r.type, kClass[static_cast<int>(r.cls) & 3], res != 0 ? "started" : "not started", q.waitedMs);
+                else
+                    Log("coop: story: trigger %s T%d (type %d, %s) replayed from the other player (%s)", code, r.index, r.type,
+                        kClass[static_cast<int>(r.cls) & 3], res != 0 ? "started" : "not started");
                 s_deferSyncInbox = true;
             }
-            s_pendingReplays.erase(s_pendingReplays.begin() + i);
+            else
+                Log("coop: story: replay of %s T%d not started: the trigger is already running here", code, r.index);
         }
         for (const auto& p : a.pulls)
         {
@@ -2976,8 +3002,23 @@ namespace
             Log("coop: story: pulled into %s (%s): warp %s", code, p.reason == story::PullReason::Event ? "event" : "split", ok ? "requested" : "not possible now");
             s_lastWarpMs = now;
         }
+        // A direct playback starts on a playable frame (the barrier releases this PC only once it
+        // was playable in the room; this covers a load that began after the release).
         for (const auto& e : a.playDirect)
-            StartDirect(e, now);
+            s_directWaiting.push_back(e);
+        if (s_playableThisFrame && !s_directWaiting.empty())
+        {
+            for (const auto& e : s_directWaiting)
+            {
+                // Still this event's playback (not cancelled or ended while this PC loaded).
+                const auto& b = s_story->Barrier();
+                if (b.Stage() == story::BarrierStage::Playing && b.Current().serial == e.serial)
+                    StartDirect(e, now);
+                else
+                    Log("coop: story: direct %s %u not played: event %u is over", KindName(e.kind), e.id, e.serial);
+            }
+            s_directWaiting.clear();
+        }
         for (const auto& r : a.releases)
         {
             static const char* const kPhase[] = {"?", "start", "end", "skip", "cancel"};
@@ -3295,6 +3336,7 @@ namespace enhanced::coop
                 uint32_t now = NowMs();
                 s_story->SetRoom(Self(), s_localRoom, now);
                 s_story->SetRoom(sync::Other(Self()), s_peerRoom, now);
+                s_story->SetLocalPlayable(s_playableThisFrame, now);
                 // The received messages, in order; after a replay the rest waits a frame (the
                 // replayed script must start first).
                 net::Message m;
@@ -3360,7 +3402,7 @@ namespace enhanced::coop
     void StoryHealth(char* out, size_t size)
     {
         std::snprintf(out, size, "story inbox %zu (overflows %u) replays %zu holds %zu threads %zu/%zu/%zu/%zu suppress %zu",
-                      s_inbox.Count(), static_cast<unsigned>(s_inbox.Stats().overflows), s_pendingReplays.size(),
+                      s_inbox.Count(), static_cast<unsigned>(s_inbox.Stats().overflows), s_replayQueue.Size(),
                       s_endHolds.size(), s_replayThreads.size(), s_tailParamSlots.size(), s_swappedThreads.size(),
                       s_tailRunners.size(), s_suppressLogs.size());
     }
@@ -3507,7 +3549,7 @@ namespace enhanced::coop
     {
         // Also while a replay waits for its room to become playable: the flags its run set on the
         // other PC (e.g. tr06 T8's "movie 2 seen", flag 73) would make the replayed script exit.
-        bool d = s_deferSyncInbox || !s_pendingReplays.empty();
+        bool d = s_deferSyncInbox || !s_replayQueue.Empty();
         s_deferSyncInbox = false;
         return d;
     }

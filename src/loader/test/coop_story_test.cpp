@@ -1135,6 +1135,265 @@ namespace
         CHECK(t.hs.done);
     }
 
+    // ReplayQueue: a replay waits for as long as this player is in (loading into) its room.
+    void TestReplayQueue()
+    {
+        TriggerFired t8;
+        t8.seq = 1;
+        t8.room = 6;
+        t8.index = 8;
+        t8.type = 6;
+        t8.cls = TriggerClass::PlayerAuto;
+        std::vector<ReadyReplay> ready;
+        std::vector<DroppedReplay> dropped;
+        // In the 8.3 s door into the room (the room is already the new one): kept, then run.
+        {
+            ReplayQueue q;
+            uint32_t now = 0xFFFFFFFFu - 3000; // across the 32-bit clock's wrap
+            q.Push(t8, now);
+            for (uint32_t ms = 0; ms < 7000; ms += 16)
+            {
+                now += 16;
+                q.Update(6, false, now, ready, dropped);
+            }
+            CHECK(ready.empty() && dropped.empty() && q.Size() == 1);
+            now += 16;
+            q.Update(6, true, now, ready, dropped);
+            CHECK(ready.size() == 1 && ready[0].m.index == 8 && ready[0].waitedMs >= 7000 && dropped.empty() && q.Empty());
+        }
+        // Playable in the room at once: runs in that frame.
+        {
+            ready.clear();
+            ReplayQueue q;
+            q.Push(t8, 100);
+            q.Update(6, true, 100, ready, dropped);
+            CHECK(ready.size() == 1 && ready[0].waitedMs == 0 && q.Empty());
+        }
+        // Another room (the player isn't heading there): dropped after awayMs.
+        {
+            ready.clear();
+            ReplayQueue q;
+            q.Push(t8, 1000);
+            q.Update(7, true, 5000, ready, dropped);
+            CHECK(ready.empty() && dropped.empty());
+            q.Update(7, true, 6001, ready, dropped);
+            CHECK(dropped.size() == 1 && dropped[0].why == ReplayDrop::Away && q.Empty());
+        }
+        // In the room loading, then gone elsewhere: awayMs counts from the last frame in the room.
+        {
+            dropped.clear();
+            ReplayQueue q;
+            q.Push(t8, 1000);
+            q.Update(6, false, 9000, ready, dropped);
+            q.Update(7, true, 13000, ready, dropped);
+            CHECK(dropped.empty() && q.Size() == 1);
+            q.Update(7, true, 14001, ready, dropped);
+            CHECK(dropped.size() == 1 && dropped[0].why == ReplayDrop::Away && ready.empty());
+        }
+        // A load that never ends: dropped after maxWaitMs.
+        {
+            dropped.clear();
+            ReplayQueue q(ReplayQueueConfig{5000, 20000});
+            q.Push(t8, 0);
+            q.Update(6, false, 20000, ready, dropped);
+            CHECK(dropped.empty());
+            q.Update(6, false, 20001, ready, dropped);
+            CHECK(dropped.size() == 1 && dropped[0].why == ReplayDrop::TooLong && ready.empty());
+        }
+    }
+
+    // KeepReplay: the peer's run stays recent while its replay waits and runs, and a restart streak
+    // after it stays the peer's (tr06 T8 ran a second time on the guest: its own run after the
+    // replay's record expired, then once more after the replayed script ended).
+    void TestTriggerKeepReplay()
+    {
+        TriggerConfig cfg;
+        cfg.self = Player::Guest;
+        TriggerAuthority ta(cfg);
+        ta.SetConnected(true);
+        ta.SetRoom(Player::Guest, 6);
+        ta.SetRoom(Player::Host, 6);
+        Outbox out;
+        TriggerFired f;
+        f.seq = 1;
+        f.room = 6;
+        f.index = 8;
+        f.type = 6;
+        f.who = Player::Host;
+        f.cls = TriggerClass::PlayerAuto;
+        uint32_t now = 10000;
+        CHECK(ta.OnRemoteTrigger(f, now) == RemoteTriggerResult::Replay);
+        // 7 s of door load: the glue keeps the record every frame.
+        for (int i = 0; i < 440; i++)
+        {
+            now += 16;
+            ta.Update(now);
+            ta.KeepReplay(6, 8, now);
+        }
+        // The room is playable: this PC's scanner sees camera cut 0 before the replay starts.
+        CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::Suppress);
+        CHECK(ta.RanRecently(6, 8, now));
+        // The replayed script runs 4 s (the movie, its end barrier).
+        for (int i = 0; i < 250; i++)
+        {
+            now += 16;
+            ta.Update(now);
+            ta.KeepReplay(6, 8, now);
+        }
+        // It ended; the condition still holds: restarts every frame for 3 s, all suppressed.
+        for (int i = 0; i < 190; i++)
+        {
+            now += 16;
+            ta.Update(now);
+            CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::Suppress);
+        }
+        CHECK(out.empty());
+        // The condition false for a whole window: the next start is this player's own.
+        now += 1100;
+        ta.Update(now);
+        CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == 1);
+        // This PC's own run of T8 (it arrived first): 9 s held at the movie, played, end barrier. Its
+        // restart once the script ends is a repeat of that run, not a second one sent to the peer.
+        {
+            TriggerAuthority own(cfg);
+            own.SetConnected(true);
+            own.SetRoom(Player::Guest, 6);
+            own.SetRoom(Player::Host, 6);
+            Outbox o;
+            uint32_t t = 50000;
+            CHECK(own.OnLocalTrigger(6, 8, 6, 0, t, o) == TriggerDecision::RunAndBroadcast && o.size() == 1);
+            for (int i = 0; i < 560; i++)
+            {
+                t += 16;
+                own.Update(t);
+                own.KeepRunning(6, 8, t); // the glue: a thread runs tr06 T8
+            }
+            t += 16;
+            own.Update(t);
+            CHECK(own.OnLocalTrigger(6, 8, 6, 0, t, o) == TriggerDecision::RunLocal && o.size() == 1);
+            CHECK(own.Stats().repeats == 1);
+            // KeepRunning adds nothing: another trigger with no record is a new run.
+            own.KeepRunning(6, 9, t);
+            CHECK(own.OnLocalTrigger(6, 9, 6, 0, t, o) == TriggerDecision::RunAndBroadcast && o.size() == 2);
+        }
+        // Without KeepReplay (the old glue) the record expired during the door.
+        {
+            TriggerAuthority old(cfg);
+            old.SetConnected(true);
+            old.SetRoom(Player::Guest, 6);
+            old.SetRoom(Player::Host, 6);
+            Outbox o2;
+            CHECK(old.OnRemoteTrigger(f, 10000) == RemoteTriggerResult::Replay);
+            old.Update(10016);
+            old.Update(17000);
+            CHECK(old.OnLocalTrigger(6, 8, 6, 0, 17000, o2) == TriggerDecision::RunAndBroadcast);
+        }
+    }
+
+    // Door skip on one PC (#138): the host's skipped door (1.4 s) arrives in tr06 first, runs T8 and
+    // holds at Movie 2; the guest is still in its 8.3 s door into the same room (its room is tr06
+    // 0.7 s into the door). The movie starts on both only once the guest is playable there and its
+    // replayed T8 reached the op; nothing plays directly on the guest.
+    void TestBarrierWaitsForDoorLoad()
+    {
+        Scene s;
+        s.link.SetRoom(s.host, 31);
+        s.link.SetRoom(s.guest, 31);
+        s.Run(100);
+        // The guest's door starts; the host's starts 200 ms later and ends first.
+        s.guest.story.SetLocalPlayable(false, s.link.now);
+        s.Run(200);
+        s.host.story.SetLocalPlayable(false, s.link.now);
+        s.Run(500);
+        s.link.SetRoom(s.guest, 6); // 0.7 s into the guest's door
+        s.link.SetRoom(s.host, 6);
+        s.Run(900);
+        s.host.story.SetLocalPlayable(true, s.link.now);
+        // The host's T8 runs and reaches PlayMovie 2.
+        CHECK(s.host.story.Triggers().OnLocalTrigger(6, 8, 6, 0, s.link.now, s.host.out) == TriggerDecision::RunAndBroadcast);
+        LocalOp movie = Demo(6, 2, 0x359, 8);
+        movie.kind = EventKind::Movie;
+        s.hs.playMs = s.gs.playMs = 2000;
+        s.hs.Start(s.host, movie);
+        ReplayQueue q;
+        std::vector<ReadyReplay> ready;
+        std::vector<DroppedReplay> dropped;
+        size_t seenReplays = 0;
+        bool replayStarted = false;
+        uint32_t guestDoorEnd = s.link.now + 6600; // the guest's door ends 8.3 s after it started
+        uint32_t hostPlayedAt = 0, guestPlayedAt = 0;
+        for (int i = 0; i < 1000 && !(s.hs.done && s.gs.done); i++)
+        {
+            s.Run(16);
+            Peer& g = s.guest;
+            for (; seenReplays < g.replays.size(); seenReplays++)
+                q.Push(g.replays[seenReplays], s.link.now);
+            if (!replayStarted && Reached(s.link.now, guestDoorEnd) && !g.story.Barrier().LocalPlayable())
+                g.story.SetLocalPlayable(true, s.link.now);
+            q.Update(g.room, g.story.Barrier().LocalPlayable(), s.link.now, ready, dropped);
+            q.ForEach([&](const TriggerFired& r) { g.story.Triggers().KeepReplay(r.room, r.index, s.link.now); });
+            if (!ready.empty() && !replayStarted)
+            {
+                replayStarted = true;
+                CHECK(ready[0].waitedMs > 5000); // the old glue dropped it after 5 s
+                s.gs.Start(g, movie);            // the replayed T8 reaches the op
+            }
+            if (replayStarted && !s.gs.done)
+                g.story.Triggers().KeepReplay(6, 8, s.link.now);
+            if (s.hs.playing && hostPlayedAt == 0)
+                hostPlayedAt = s.link.now;
+            if (s.gs.playing && guestPlayedAt == 0)
+                guestPlayedAt = s.link.now;
+            // While the guest loads: nothing plays, and its scanner would not start T8 as its own.
+            if (!replayStarted)
+                CHECK(!s.hs.playing && s.guest.directs.empty());
+        }
+        CHECK(replayStarted && dropped.empty());
+        CHECK(hostPlayedAt != 0 && guestPlayedAt != 0 && Reached(hostPlayedAt, guestDoorEnd));
+        CHECK(static_cast<int32_t>(guestPlayedAt - hostPlayedAt) <= 200 && static_cast<int32_t>(hostPlayedAt - guestPlayedAt) <= 200);
+        CHECK(s.guest.directs.empty() && s.host.directs.empty());
+        CHECK(s.hs.done && s.gs.done && !s.gs.skippedOp);
+        // After the replayed script: the guest's scanner restarting T8 is still the host's run.
+        CHECK(s.guest.story.Triggers().OnLocalTrigger(6, 8, 6, 0, s.link.now, s.guest.out) == TriggerDecision::Suppress);
+    }
+
+    // The same, but the guest has no script at the op (it missed the trigger): it plays directly,
+    // and only directGraceMs after it became playable, not while it still loads.
+    void TestBarrierDirectWaitsForLoad()
+    {
+        Scene s;
+        s.link.SetRoom(s.host, 6);
+        s.link.SetRoom(s.guest, 6);
+        s.guest.story.SetLocalPlayable(false, s.link.now);
+        s.Run(100);
+        LocalOp movie = Demo(6, 2, 0x359, 8);
+        movie.kind = EventKind::Movie;
+        s.hs.Start(s.host, movie);
+        s.Run(7000); // far past directGraceMs and scriptGraceMs
+        CHECK(!s.hs.playing && s.guest.directs.empty() && s.guest.story.Barrier().Stage() == BarrierStage::WaitStart);
+        CHECK(s.guest.story.Barrier().ShouldHold());
+        s.guest.story.SetLocalPlayable(true, s.link.now);
+        s.Run(300);
+        CHECK(!s.hs.playing && s.guest.directs.empty()); // the grace counts from playable
+        s.Run(500);
+        CHECK(s.hs.playing && s.guest.directs.size() == 1);
+        // A frame that isn't playable (a menu) once it was: the grace starts again.
+        Scene t;
+        t.link.SetRoom(t.host, 6);
+        t.link.SetRoom(t.guest, 6);
+        t.Run(1000);
+        t.hs.Start(t.host, movie);
+        t.Run(300);
+        t.guest.story.SetLocalPlayable(false, t.link.now);
+        t.Run(1000);
+        CHECK(!t.hs.playing);
+        t.guest.story.SetLocalPlayable(true, t.link.now);
+        t.Run(300);
+        CHECK(!t.hs.playing);
+        t.Run(400);
+        CHECK(t.hs.playing && t.guest.directs.size() == 1);
+    }
+
     void TestBarrierTwoRooms()
     {
         // The guest's script is held at its own event in room 91 when the host's event in room 65
@@ -2298,6 +2557,10 @@ int main()
     TestBarrierTimeouts();
     TestBarrierDisconnect();
     TestBarrierTwoRooms();
+    TestReplayQueue();
+    TestTriggerKeepReplay();
+    TestBarrierWaitsForDoorLoad();
+    TestBarrierDirectWaitsForLoad();
     TestSplitTable();
     TestSplitPolicy();
     TestGameOver();
