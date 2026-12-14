@@ -25,7 +25,7 @@
 namespace
 {
     constexpr uint32_t kTextureType = 0x241F5DEB; // rTexture
-    constexpr int kStampVersion = 1;              // bump when the label or the patching changes
+    constexpr int kStampVersion = 2;              // bump when the label or the patching changes
 
     SRWLOCK s_lock = SRWLOCK_INIT;
     struct Result

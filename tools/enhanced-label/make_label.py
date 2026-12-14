@@ -34,7 +34,7 @@ for p, typ, c in read_arc(sys.argv[1] + '/nativePC/arc/ui/option.arc'):
         t[name] = decode_tex(zlib.decompress(c))
 W5='op_wd05_eng_ID'; W0='op_wd00_eng_ID'
 G={'E':(W5,91,116,306,358),'n':(W5,150,170,366,412),'h':(W5,186,207,366,412),'a':(W5,113,132,64,116),
-   'c':(W5,170,186,366,412),'e':(W5,130,150,366,412),'d':(W0,159,178,218,262)}
+   'c':(W5,170,186,366,412),'e':(W5,135,150,366,412),'d':(W0,159,178,218,262)}
 def glyph(ch):
     tex,x0,x1,y0,y1=G[ch]
     a=t[tex][y0:y1,x0:x1].copy()
