@@ -191,6 +191,8 @@ namespace biorand::coop
     bool CoopSoloSettled();
     // sync_glue.cpp, M19: the session ended: the role-bound state (the new-game follow) is made again.
     void SyncSessionEnded();
+    // Every frame, session or not: puts back a save slot a join load borrowed once that load is over.
+    void SyncSlotTick();
     // The armed session's connection is up: its config becomes the game's (Enabled() from now on).
     bool GoLiveRuntimeSession();
     // M19: the game is closing (its SteamAPI_Shutdown, hooked in main.cpp; once): the network thread stops

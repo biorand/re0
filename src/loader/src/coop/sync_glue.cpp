@@ -267,6 +267,7 @@ namespace
     // Borrowed slot (guest load / host capture), restored afterwards.
     std::vector<uint8_t> s_slotBackup;
     int32_t s_slotBackupIndex = -1;
+    int s_borrowedSlot = -1;  // the slot borrowed (the session's spare slot then: the config can change before the restore)
     bool s_slotBorrowed;
     bool s_guestLoadPending;     // LoadRecord ran; the borrowed slot goes back once the game area returns
     // Statistics.
@@ -501,6 +502,7 @@ namespace
         std::memcpy(s_slotBackup.data(), save + kSaveRecords + slot * kRecordSize, kRecordSize);
         std::memcpy(s_slotBackup.data() + kRecordSize, save + kSaveMirror + slot * kRecordSize, kRecordSize);
         s_slotBackupIndex = ReadAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot);
+        s_borrowedSlot = slot;
         s_slotBorrowed = true;
     }
 
@@ -511,12 +513,30 @@ namespace
         auto save = SaveObject();
         if (save == nullptr)
             return;
-        int slot = Opt().spareSlot;
+        int slot = s_borrowedSlot;
         std::memcpy(save + kSaveRecords + slot * kRecordSize, s_slotBackup.data(), kRecordSize);
         std::memcpy(save + kSaveMirror + slot * kRecordSize, s_slotBackup.data() + kRecordSize, kRecordSize);
         WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, s_slotBackupIndex);
         s_slotBorrowed = false;
         biorand::Log("coop: sync: borrowed save slot %d restored (current slot %d)", slot + 1, s_slotBackupIndex);
+    }
+
+    // The borrowed slot goes back as soon as the guest's load has left and re-entered the game area,
+    // whatever happened to the connection or the session meanwhile (a reset must not leave the host's
+    // record in the save mirror, which the next save writes). From SyncOnLateFrame in a session and
+    // from SyncSlotTick every frame (review finding 2: a session that ended mid-load).
+    void SlotTick(Area area)
+    {
+        if (s_guestLoadPending && area != Area::Game)
+            s_loadSawOtherArea = true;
+        if (sync::BorrowedSlotReturns(s_slotBorrowed, s_guestLoadPending, s_loadSawOtherArea, area == Area::Game))
+        {
+            RestoreSlot();
+            if (!s_slotBorrowed)
+                s_guestLoadPending = false;
+        }
+        else if (!s_slotBorrowed && s_guestLoadPending && area == Area::Game && s_loadSawOtherArea)
+            s_guestLoadPending = false;
     }
 
     // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once).
@@ -2012,6 +2032,13 @@ namespace biorand::coop
 
     int SyncJoinState() { return static_cast<int>(s_join); }
 
+    void SyncSlotTick()
+    {
+        if (!s_slotBorrowed && !s_guestLoadPending)
+            return;
+        Guarded([] { SlotTick(CurrentArea()); });
+    }
+
     void SyncSessionEnded()
     {
         s_followInit = false; // its player (host / guest) is the next session's
@@ -2227,16 +2254,7 @@ namespace biorand::coop
                     Log("coop: our player died: game over sent to the other player (%s)", ok ? "ok" : "send failed");
                 }
             }
-            // The borrowed slot goes back as soon as the guest's load has left and re-entered the
-            // game area, whatever happened to the connection or the session meanwhile (a reset
-            // must not leave the host's record in the save mirror, which the next save writes).
-            if (s_guestLoadPending && area != Area::Game)
-                s_loadSawOtherArea = true;
-            if (s_slotBorrowed && area == Area::Game && (!s_guestLoadPending || s_loadSawOtherArea))
-            {
-                RestoreSlot();
-                s_guestLoadPending = false;
-            }
+            SlotTick(area);
             if (s_join == Join::ToTitle && area == Area::Title && !s_pendingRecord.empty())
                 StartGuestLoad("on the title screen");
             if (connected && !IsHost() && Opt().join && (s_join == Join::Idle || s_join == Join::WaitSave) &&

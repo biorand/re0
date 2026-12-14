@@ -1044,6 +1044,7 @@ namespace
         if (biorand::coop::Enabled())
             biorand::coop::OnLateFrame();
         biorand::coop::InviteOnLateFrame(); // #176: Steam invites (single-player until someone joins)
+        biorand::coop::SyncSlotTick();      // a save slot a join load borrowed goes back, session or not
         HandleInput();
         if (s_open)
         {

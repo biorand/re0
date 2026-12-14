@@ -30,6 +30,15 @@ namespace biorand::coop::sync
         return onTitle && sessionRunning && !guestJoinLoading;
     }
 
+    // The save slot a join load borrowed (the host's record in the guest's spare slot's mirror) goes
+    // back once that load is over: the game area again after the load left it, or at once when no
+    // load is pending. Checked every frame while a slot is borrowed, whatever the session state: a
+    // session that ends mid-load must not leave the host's record where the next save writes it.
+    inline bool BorrowedSlotReturns(bool borrowed, bool loadPending, bool loadSawOtherArea, bool inGame)
+    {
+        return borrowed && inGame && (!loadPending || loadSawOtherArea);
+    }
+
     enum class FollowStage : uint8_t
     {
         None,        // no new game in progress (or a loaded game: the save record joins)
