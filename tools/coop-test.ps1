@@ -942,3 +942,151 @@ function Start-OutOfZoneProbe([string]$I = 'B', [int]$Demo = 26, [double]$X = 66
         "if (`"`$c`" -match 'phase 10 ' -and `"`$c`" -match 'kind 1 id $Demo\b') { Start-Sleep -Milliseconds 300; & '$Insp' -p $I --write write '[[0xDCBF3C]+0x2C]+0x40' $hex | Out-Null; break }; Start-Sleep -Milliseconds 100 }"
     Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', $cmd
 }
+
+# ==== Player push (player_push.h): is the other player's character solid? ===========================
+# Both characters as one instance sees them: controlled / partner with X, Y, Z and +0x16EC (coll).
+function PlayersXZ([string]$I) {
+    $o = @{}
+    & $Insp -p $I players | % { if ($_ -match '^(controlled|partner)\s+(\w+)\s.*pos \((-?\d+),(-?\d+),(-?\d+)\).*coll 0x([0-9A-F]+)') {
+        $o[$Matches[1]] = [pscustomobject]@{ Name = $Matches[2]; X = [int]$Matches[3]; Y = [int]$Matches[4]; Z = [int]$Matches[5]; Coll = $Matches[6] } } }
+    $o
+}
+# Centre distance between the two characters on instance $I (contact is 50: radii 22 + 28).
+function Gap([string]$I) { $p = PlayersXZ $I; $dx = $p.controlled.X - $p.partner.X; $dz = $p.controlled.Z - $p.partner.Z; [int][math]::Sqrt($dx * $dx + $dz * $dz) }
+# One line: each screen's own character, its puppet, the gap and the puppet's coll bits.
+function PushLine([string]$Tag = '') {
+    $a = PlayersXZ A; $b = PlayersXZ B
+    $ga = [int][math]::Sqrt([math]::Pow($a.controlled.X - $a.partner.X, 2) + [math]::Pow($a.controlled.Z - $a.partner.Z, 2))
+    $gb = [int][math]::Sqrt([math]::Pow($b.controlled.X - $b.partner.X, 2) + [math]::Pow($b.controlled.Z - $b.partner.Z, 2))
+    "{0,-8} A: R({1},{2}) B({3},{4}) gap {5} coll {6} | B: B({7},{8}) R({9},{10}) gap {11} coll {12}" -f $Tag, $a.controlled.X, $a.controlled.Z,
+        $a.partner.X, $a.partner.Z, $ga, $a.partner.Coll, $b.controlled.X, $b.controlled.Z, $b.partner.X, $b.partner.Z, $gb, $b.partner.Coll
+}
+# Places $I's own character at (X, Z) (its current Y) facing (FaceX, FaceZ).
+function Place([string]$I, [double]$X, [double]$Z, [double]$FaceX, [double]$FaceZ) {
+    $p = (PlayersXZ $I).controlled
+    Tp $I $X $p.Y $Z ([math]::Atan2($FaceX - $X, $FaceZ - $Z) * 180 / [math]::PI)
+}
+# Holds a key on each walker for $Ms (@{ A = 'S'; B = 'W' }; the controls are camera-relative: in tr21 at
+# x 6790..6970 z 180..230, S walks along +x, W along -x) and prints PushLine every $EveryMs.
+function Push-Watch([hashtable]$Walkers, [int]$Ms = 1500, [int]$EveryMs = 150) {
+    foreach ($w in $Walkers.Keys) { Bot $w; Send-Re0Input -Keys $Walkers[$w] -TtlFrames ([int]($Ms * 60 / 1000)) | Out-Null }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $Ms + 600) { PushLine ("{0,5}ms" -f $sw.ElapsedMilliseconds); Start-Sleep -Milliseconds $EveryMs }
+}
+# Records both screens at ~15 ms (re0-inspect watch players) while $Walkers walk (as Push-Watch), then
+# sums each screen up: the smallest gap, the time spent overlapping (gap < 46: deeper than 4 units),
+# and the puppet's jitter (direction reversals of more than 2 units within 100 ms). $Action runs once the
+# recording runs (a warp, a teleport); only samples with both characters in the same room count.
+function Push-Record([hashtable]$Walkers = @{}, [int]$Ms = 2000, [string]$Tag = 'case', [scriptblock]$Action = $null) {
+    $files = @{}
+    $procs = foreach ($i in 'A', 'B') {
+        $f = Join-Path $env:TEMP "push-$i.txt"; $files[$i] = $f
+        Start-Process $Insp -ArgumentList '-p', $i, '-t', ([string](($Ms + 1500) / 1000)), 'watch', 'players', '15' -RedirectStandardOutput $f -WindowStyle Hidden -PassThru
+    }
+    Start-Sleep -Milliseconds 300
+    if ($Action) { & $Action | Out-Null }
+    foreach ($w in $Walkers.Keys) { Bot $w; Send-Re0Input -Keys $Walkers[$w] -TtlFrames ([int]($Ms * 60 / 1000)) | Out-Null }
+    $procs | % { $_.WaitForExit(($Ms + 5000)) | Out-Null }
+    foreach ($i in 'A', 'B') {
+        $rows = Get-Content $files[$i] | % {
+            if ($_ -match '^\s*([\d.]+)\s.*controlled\s+\w+\s+room (\S+)\s+pos \((-?\d+),(-?\d+),(-?\d+)\).*partner\s+\w+\s+room (\S+)\s+pos \((-?\d+),(-?\d+),(-?\d+)\).*coll 0x([0-9A-F]+)' -and
+                $Matches[2] -eq $Matches[6] -and [math]::Abs([int]$Matches[4] - [int]$Matches[8]) -lt 1000) {
+                [pscustomobject]@{ T = [double]$Matches[1]; X = [int]$Matches[3]; Z = [int]$Matches[5]; PX = [int]$Matches[7]; PZ = [int]$Matches[9]; Coll = $Matches[10] } } }
+        if (-not $rows) { "$Tag ${i}: no samples"; continue }
+        $gaps = $rows | % { [math]::Sqrt([math]::Pow($_.X - $_.PX, 2) + [math]::Pow($_.Z - $_.PZ, 2)) }
+        $min = ($gaps | Measure-Object -Minimum).Minimum
+        $deep = 0.0; for ($k = 1; $k -lt $rows.Count; $k++) { if ($gaps[$k - 1] -lt 46) { $deep += $rows[$k].T - $rows[$k - 1].T } }
+        # Jitter: the own character moving back and forth (a push and a snap back) within 100 ms.
+        $rev = 0
+        for ($k = 2; $k -lt $rows.Count; $k++) {
+            $ax = $rows[$k - 1].X - $rows[$k - 2].X; $az = $rows[$k - 1].Z - $rows[$k - 2].Z; $bx = $rows[$k].X - $rows[$k - 1].X; $bz = $rows[$k].Z - $rows[$k - 1].Z
+            if (($rows[$k].T - $rows[$k - 2].T) -lt 0.1 -and ($ax * $bx + $az * $bz) -lt -4 -and [math]::Abs($ax) + [math]::Abs($az) -gt 2 -and [math]::Abs($bx) + [math]::Abs($bz) -gt 2) { $rev++ } }
+        $colls = ($rows | % Coll | Select-Object -Unique) -join ','
+        $last = $rows[-1]
+        $first = $rows[0]
+        "{0} {1}: first together at {2:F2} s: own ({3},{4}) other ({5},{6}) gap {7:F0}" -f $Tag, $i, $first.T, $first.X, $first.Z, $first.PX, $first.PZ, $gaps[0]
+        $tl = @(); $next = $first.T; for ($k = 0; $k -lt $rows.Count; $k++) { if ($rows[$k].T -ge $next) { $tl += "{0:F1}s:{1:F0}" -f ($rows[$k].T - $first.T), $gaps[$k]; $next += 0.25 } }
+        "{0} {1}: gap every 0.25 s: {2}" -f $Tag, $i, ($tl -join ' ')
+        "{0} {1}: {2} samples, min gap {3:F0}, overlapping >4 for {4:F2} s, reversals {5}, coll {6}, end own ({7},{8}) other ({9},{10})" -f $Tag, $i,
+            $rows.Count, $min, $deep, $rev, $colls, $last.X, $last.Z, $last.PX, $last.PZ
+    }
+}
+# The controlled and partner characters' grab phase (+0x69CC) and +0x16EC bits on $I (0x100/0x200: damage
+# and grab states, 0x1 not solid, 0x8 own push-out off), as one string.
+function GrabState([string]$I) {
+    $v = & $Insp -p $I 'u32 [[0xDCBF3C]+0x2C]+0x69CC ; u32 [[0xDCBF3C]+0x2C]+0x16EC ; u32 [[0xDCBF3C]+0x3C]+0x69CC ; u32 [[0xDCBF3C]+0x3C]+0x16EC ; u32 [[[0xDCBF3C]+0x2C]+0x67B8]+0x8'
+    $n = @($v | % { if ("$_" -match '\(0x([0-9A-F]+)\)') { [Convert]::ToUInt32($Matches[1], 16) } else { 0 } })
+    "own grab {0} bits 0x{1:X} think {4}, other grab {2} bits 0x{3:X}" -f $n[0], $n[1], $n[2], $n[3], $n[4]
+}
+# Polls both until either player is grabbed (grab phase != 0) or $TimeoutSec passes; prints each change.
+function Wait-Grab([double]$TimeoutSec = 40) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $last = ''
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        $s = "A: $(GrabState A) | B: $(GrabState B)"
+        if ($s -ne $last) { "{0,5:N1}s {1}" -f $sw.Elapsed.TotalSeconds, $s; $last = $s }
+        if ($s -match 'own grab [1-9]') { return }
+        Start-Sleep -Milliseconds 100
+    }
+}
+function PushLog([int]$N = 4) { foreach ($i in 'A', 'B') { Log $i $N 'puppet (solid|not solid)' | % { "  $i $_" } } }
+# The player push cases after Join-Fast2 (both in tr21), each timed: walking into the other one, both
+# walking, a teleport onto the other one (open floor, then against the west wall), and a door (WarpRoom
+# entry 0) onto the other one, host first (tr22) and guest first (back to tr21).
+function Test-PlayerPush {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Place B 6965 187 6790 230; Place A 6790 230 6965 187; Start-Sleep -Milliseconds 500
+    Push-Record @{ A = 'S' } 2000 'A-into-B'; PushLog 2; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+    Place A 6790 230 6965 187; Place B 6965 187 6790 230; Start-Sleep -Milliseconds 500
+    Push-Record @{ B = 'W' } 2500 'B-into-A'; PushLog 2; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+    Place A 6790 210 6965 210; Place B 6965 210 6790 210; Start-Sleep -Milliseconds 500
+    Push-Record @{ A = 'S'; B = 'W' } 1500 'both'; PushLog 2; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+    Place A 6900 200 6900 400; Place B 6800 120 6800 400; Start-Sleep -Milliseconds 800
+    Push-Record @{} 2000 'tp-open' { $b = (PlayersXZ B).controlled; Tp A $b.X $b.Y $b.Z }; PushLog 3; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+    Place A 6900 200 6900 400; Place B 6690 320 6400 320; Start-Sleep -Milliseconds 300
+    Bot B; Send-Re0Input -Keys W -TtlFrames 20 | Out-Null; Start-Sleep -Milliseconds 700
+    $b = (PlayersXZ B).controlled
+    Push-Record @{} 2000 'tp-wall' { Tp A ($b.X + 8) $b.Y $b.Z }; PushLog 3
+    Push-Record @{ A = 'S' } 1500 'tp-wall-walk-off'; PushLog 2; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+    Warp A 34 0; Wait-Room A 34 20 | Out-Null; Wait-Settled 5 @('A') | Out-Null; Start-Sleep -Milliseconds 1500
+    Push-Record @{} 3000 'door-host-first' { Warp B 34 0 }; PushLog 3; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+    Warp B 33 0; Wait-Room B 33 20 | Out-Null; Wait-Settled 5 @('B') | Out-Null; Start-Sleep -Milliseconds 1500
+    Push-Record @{} 3000 'door-guest-first' { Warp A 33 0 }; PushLog 3; "  ({0:N1} s)" -f $sw.Elapsed.TotalSeconds
+}
+# The movement key (camera-relative controls) that takes $I's character towards (X, Z) from where it stands:
+# each of W, S, A, D is tapped for 8 frames and the one whose step points most towards the target wins.
+function Key-Toward([string]$I, [double]$X, [double]$Z) {
+    $best = 'W'; $bestDot = -2
+    foreach ($k in 'W', 'S', 'A', 'D') {
+        $p0 = (PlayersXZ $I).controlled
+        Bot $I; Send-Re0Input -Keys $k -TtlFrames 8 | Out-Null; Start-Sleep -Milliseconds 450
+        $p1 = (PlayersXZ $I).controlled
+        $mx = $p1.X - $p0.X; $mz = $p1.Z - $p0.Z; $tx = $X - $p0.X; $tz = $Z - $p0.Z
+        $m = [math]::Sqrt($mx * $mx + $mz * $mz); $t = [math]::Sqrt($tx * $tx + $tz * $tz)
+        if ($m -gt 1 -and $t -gt 1) { $dot = ($mx * $tx + $mz * $tz) / ($m * $t); if ($dot -gt $bestDot) { $bestDot = $dot; $best = $k } }
+    }
+    $best
+}
+# tr1e (WarpRoom 6 after the join; train zombies), both Invincible: the grabbed-to-be player goes next to the
+# live zombies, the other to the west end (x 3237); once the first is grabbed (bits 0x200/0x300 or think 2),
+# the other is teleported 90 units west of it and walks into the pair (S walks +x here). Prints where the
+# grabbed player and every zombie were before and after, on the owner (A).
+function Test-PlayerPushGrab([string]$Grabbed = 'A', [double]$TimeoutSec = 40) {
+    $other = if ($Grabbed -eq 'A') { 'B' } else { 'A' }
+    $zs = @(Enemies 'A' | ? { $_.Routine -eq 1 }); $zx = [int](($zs | Measure-Object X -Average).Average); $zz = [int](($zs | Measure-Object Z -Average).Average)
+    $g0 = (PlayersXZ $Grabbed).controlled; $o = (PlayersXZ $other).controlled
+    Tp $Grabbed ($zx - 120) $g0.Y 190; Tp $other 3237 $o.Y 190
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) { if ((GrabState $Grabbed) -match '^own grab \d+ bits 0x[23]|think 2') { break }; Start-Sleep -Milliseconds 100 }
+    "grab on {0} after {1:N1} s: A: {2} | B: {3}" -f $Grabbed, $sw.Elapsed.TotalSeconds, (GrabState A), (GrabState B)
+    $g = (PlayersXZ $Grabbed).controlled
+    Enemies 'A' | ? Routine -eq 1 | % { "  zombie {0} before: ({1},{2}) sub {3}" -f $_.Slot, $_.X, $_.Z, $_.Sub }
+    Tp $other ($g.X - 90) $o.Y $g.Z
+    Start-Sleep -Milliseconds 200
+    $key = Key-Toward $other $g.X $g.Z
+    Tp $other ($g.X - 90) $o.Y $g.Z
+    Start-Sleep -Milliseconds 200
+    Push-Record @{ $other = $key } 2000 "grab-$Grabbed (walks with $key)"
+    PushLog 3
+    Enemies 'A' | ? Routine -eq 1 | % { "  zombie {0} after: ({1},{2}) sub {3}" -f $_.Slot, $_.X, $_.Z, $_.Sub }
+    "after: A: {0} | B: {1}" -f (GrabState A), (GrabState B)
+}
