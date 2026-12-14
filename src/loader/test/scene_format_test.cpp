@@ -1,6 +1,6 @@
 // Tests for scene_format.h with small synthetic XFS files (no game data).
 
-#include "scene_format.h"
+#include "enhanced/scene_format.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -171,7 +171,7 @@ namespace
 
     int Count(const std::vector<uint8_t>& data)
     {
-        return biorand::scene::EntryCount(data.data(), data.size());
+        return enhanced::scene::EntryCount(data.data(), data.size());
     }
 }
 
@@ -227,8 +227,8 @@ int main()
     }
 
     // Null buffer and schemaSize smaller than classCount * 4.
-    CHECK(biorand::scene::EntryCount(nullptr, 0) == -1);
-    CHECK(biorand::scene::EntryCount(nullptr, 64) == -1);
+    CHECK(enhanced::scene::EntryCount(nullptr, 0) == -1);
+    CHECK(enhanced::scene::EntryCount(nullptr, 64) == -1);
     {
         bad = good;
         std::memcpy(&bad[0x14], "\x0B\x00\x00\x00", 4); // 11 < 3 * 4
@@ -329,7 +329,7 @@ int main()
 
         // NameIs must reject strings that cross schemaEnd into object data.
         const uint8_t buf[] = {'X', 'F', 'S', '\0', 'm', 'E', 'n', 't', 'r', 'y', '\0'};
-        biorand::scene::detail::Reader r{buf, sizeof(buf)};
+        enhanced::scene::detail::Reader r{buf, sizeof(buf)};
         CHECK(r.NameIs(4, sizeof(buf), "mEntry"));
         CHECK(!r.NameIs(4, 10, "mEntry")); // NUL byte is at index 10 == limit
         CHECK(!r.NameIs(4, 7, "mEntry"));  // straddles limit

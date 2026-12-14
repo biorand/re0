@@ -10,7 +10,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// plain DXT5 texture. It replaces the map texture <c>other_box</c> draws as texture 1
 /// (<see cref="ItemBoxList.TexturePaths"/>). The loader draws the sheet, the title and the frame's pieces
 /// (the roller, the rail, the title bar, ...) from it by rectangle, so its look can change without a new
-/// texture (Tune in <c>src/loader/src/itemboxscreen.cpp</c>).
+/// texture (Tune in <c>src/loader/src/enhanced/itemboxscreen.cpp</c>).
 /// </summary>
 /// <remarks>
 /// RE1HD's art is YCoCg DXT5 (format 0x2B: luminance in alpha, Co in green, Cg in red, a scale in blue),

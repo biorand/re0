@@ -1,6 +1,6 @@
-#include "itembox_list.h"
-#include "itembox_logic.h"
-#include "x86emit.h"
+#include "enhanced/itembox_list.h"
+#include "enhanced/itembox_logic.h"
+#include "enhanced/x86emit.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -20,7 +20,7 @@
 #include <windows.h>
 #endif
 
-using namespace biorand::itembox;
+using namespace enhanced::itembox;
 
 namespace
 {
@@ -504,7 +504,7 @@ namespace
 
     void TestEmitter()
     {
-        using namespace biorand::x86;
+        using namespace enhanced::x86;
         // Encodings, checked against the game's own instructions.
         uint8_t buf[64] = {};
         Emitter e(buf, sizeof(buf), 0x57AD69);
@@ -564,7 +564,7 @@ namespace
     }
 
     // The box list (itembox_list.h).
-    namespace list = biorand::itemboxscreen;
+    namespace list = enhanced::itemboxscreen;
 
     std::vector<int> RowSlots(const std::vector<list::Row>& rows)
     {
@@ -670,7 +670,7 @@ namespace
     // with the game's stack (the save point at [esp+0xB] on entry) that returns bl after the jmp back.
     void TestBoxSavePointMask()
     {
-        using namespace biorand::x86;
+        using namespace enhanced::x86;
         uint8_t buf[32] = {};
         const uint32_t at = 0x10000000;
         Emitter e(buf, sizeof(buf), at);

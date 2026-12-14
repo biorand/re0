@@ -1,8 +1,8 @@
 # Builds the "Enhanced" label of the Options menu (biorand/re0#138) from glyphs of the game's own option labels and
-# writes src/loader/src/enhanced_label.h (DXT5 block patches that the loader draws into op_wd00 and op_wd06).
+# writes src/loader/src/enhanced/enhanced_label.h (DXT5 block patches that the loader draws into op_wd00 and op_wd06).
 # See the Options Menu wiki page.
 #
-#   python tools/enhanced-label/make_label.py <Resident Evil 0 folder> src/loader/src/enhanced_label.h
+#   python tools/enhanced-label/make_label.py <Resident Evil 0 folder> src/loader/src/enhanced/enhanced_label.h
 #
 # Needs numpy and Pillow. The game folder is only read.
 import io, struct, sys, zlib
@@ -145,7 +145,7 @@ hdr=f'''#pragma once
 // option labels (E from "English", n c h e from "French", a from "Language" in op_wd05; d from "Video" in op_wd00)
 // and encoded as DXT5 blocks (see the Options Menu wiki page). Same art in every language.
 
-namespace biorand::enhanced
+namespace enhanced::label
 {{
     // op_wd00_<lang>_ID (512x512): band 6 of the top list (id 6 = Auto Upload, never shown on PC), rows 264-307.
     inline constexpr int kListBlockX = 0, kListBlockY = 66, kListBlocksW = 128, kListBlocksH = 11;

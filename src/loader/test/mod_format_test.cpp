@@ -11,7 +11,7 @@
 //    "stored.txt" (NoCompression: method 0, "stored"), "empty.txt" (empty, stored) and
 //    "nativePC/café.txt" (UTF-8 name flag, fixed Huffman).
 
-#include "mod_format.h"
+#include "enhanced/mod_format.h"
 
 #include <cstdio>
 #include <cstring>
@@ -100,7 +100,7 @@ namespace
     }
 
     // A zip in memory. Reads that touch [failFrom, end) fail, as an I/O error would.
-    class MemoryZip : public biorand::mods::ZipSource
+    class MemoryZip : public enhanced::mods::ZipSource
     {
     public:
         explicit MemoryZip(std::vector<uint8_t> data) : _data(std::move(data)) {}
@@ -124,10 +124,10 @@ namespace
     };
 
     // Stand-in for the game's zlib: stored deflate blocks only.
-    class TestCodec : public biorand::mods::ZipCodec
+    class TestCodec : public enhanced::mods::ZipCodec
     {
     public:
-        bool Inflate(const biorand::mods::ZipSource& zip, uint64_t offset, uint32_t compressedSize, uint8_t* out,
+        bool Inflate(const enhanced::mods::ZipSource& zip, uint64_t offset, uint32_t compressedSize, uint8_t* out,
                      size_t outSize) const override
         {
             inflates++;
@@ -280,14 +280,14 @@ namespace
     {
         MemoryZip zip(data);
         TestCodec codec;
-        std::vector<biorand::mods::ZipEntry> entries;
-        if (biorand::mods::ReadZipDirectory(zip, entries) != biorand::mods::ZipError::Ok)
+        std::vector<enhanced::mods::ZipEntry> entries;
+        if (enhanced::mods::ReadZipDirectory(zip, entries) != enhanced::mods::ZipError::Ok)
             return false;
         bool ok = true;
         std::vector<uint8_t> out;
         for (auto& e : entries)
-            if (!e.IsDirectory() && (biorand::mods::LocateZipEntry(zip, e) != biorand::mods::ZipError::Ok ||
-                                     biorand::mods::ReadZipEntry(zip, e, codec, out) != biorand::mods::ZipError::Ok))
+            if (!e.IsDirectory() && (enhanced::mods::LocateZipEntry(zip, e) != enhanced::mods::ZipError::Ok ||
+                                     enhanced::mods::ReadZipEntry(zip, e, codec, out) != enhanced::mods::ZipError::Ok))
                 ok = false;
         return ok;
     }
@@ -295,7 +295,7 @@ namespace
 
 #define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
 
-using namespace biorand::mods;
+using namespace enhanced::mods;
 
 void TestTestCodec()
 {

@@ -1,4 +1,4 @@
-#include "bot_format.h"
+#include "enhanced/bot_format.h"
 
 #include <cstdio>
 #include <cstring>
@@ -20,7 +20,7 @@ namespace
 
 #define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
 
-using namespace biorand::bot;
+using namespace enhanced::bot;
 
 void TestStructSizesAndOffsets()
 {

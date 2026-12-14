@@ -9,7 +9,7 @@ changes), presses -Keys through the bot channel, takes a full-size shot <OutDir>
 to the reference).
 
 The layout file has key=v1,v2,... lines; a key left out keeps the loader's default (Tune in
-src/loader/src/itemboxscreen.cpp, where every key is listed). Example: sheet=248,128,512,380
+src/loader/src/enhanced/itemboxscreen.cpp, where every key is listed). Example: sheet=248,128,512,380
 #>
 [CmdletBinding()]
 param(
