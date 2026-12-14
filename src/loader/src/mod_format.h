@@ -1,17 +1,17 @@
 #pragma once
 
-// Portable parts of the loader's mods\ folder (mods.cpp): a zip reader with a raw deflate
-// decoder, the zip entry path check, which names in mods\ count as mods, and the load order
-// index (a later mod wins on the same file). No Windows headers, so test/mod_format_test.cpp
-// can run on any platform.
+// Portable parts of the loader's mods\ folder (mods.cpp): a zip directory reader, the zip entry
+// path check, which names in mods\ count as mods, the load order index (a later mod wins on the
+// same file) and mod.ini. No Windows headers, so test/mod_format_test.cpp can run on any platform.
 //
 // Zip support: one disk, no zip64, no encryption, stored (0) or deflate (8) entries; the
-// central directory is the source of truth (data descriptors are fine). The decoder follows
-// RFC 1951 and checks every length and distance against its buffers, so a bad or truncated
-// file gives an error, never a read or write out of bounds.
+// central directory is the source of truth (data descriptors are fine). Zips are never loaded
+// into memory as a whole: the reader asks a ZipSource for the bytes it needs (the end record,
+// the central directory, a local header, an entry's data). Deflate and CRC-32 come from a
+// ZipCodec the caller supplies: the loader uses the game's own zlib (biorand/re0#178), the
+// tests a small stand-in.
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,384 +22,6 @@
 
 namespace biorand::mods
 {
-    // --- CRC-32 (zip, polynomial 0xEDB88320) ----------------------------------------------------
-
-    inline constexpr std::array<uint32_t, 256> kCrcTable = [] {
-        std::array<uint32_t, 256> table{};
-        for (uint32_t i = 0; i < 256; i++)
-        {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++)
-                c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-        return table;
-    }();
-
-    inline uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc = 0)
-    {
-        crc = ~crc;
-        for (size_t i = 0; i < size; i++)
-            crc = kCrcTable[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-        return ~crc;
-    }
-
-    // --- Inflate (raw deflate, RFC 1951) --------------------------------------------------------
-
-    enum class InflateError
-    {
-        Ok,
-        Truncated,       // ran out of input before the last block ended
-        BadBlockType,    // block type 3
-        BadStoredLength, // LEN != ~NLEN
-        BadCodeLengths,  // invalid or incomplete Huffman code lengths
-        BadSymbol,       // a code that is not in the table, or length/distance symbol out of range
-        BadDistance,     // a distance back past the start of the output
-        OutputOverflow,  // more output than the buffer holds
-    };
-
-    inline const char* InflateErrorString(InflateError e)
-    {
-        switch (e)
-        {
-        case InflateError::Ok: return "ok";
-        case InflateError::Truncated: return "truncated deflate data";
-        case InflateError::BadBlockType: return "bad deflate block type";
-        case InflateError::BadStoredLength: return "bad stored block length";
-        case InflateError::BadCodeLengths: return "bad Huffman code lengths";
-        case InflateError::BadSymbol: return "bad deflate symbol";
-        case InflateError::BadDistance: return "deflate distance too far back";
-        case InflateError::OutputOverflow: return "deflate output larger than expected";
-        }
-        return "unknown";
-    }
-
-    namespace detail
-    {
-        constexpr int kMaxBits = 15;
-        constexpr int kMaxLitLen = 288;
-        constexpr int kMaxDist = 30;
-
-        struct Huffman
-        {
-            uint16_t count[kMaxBits + 1];
-            uint16_t symbol[kMaxLitLen];
-        };
-
-        struct InflateState
-        {
-            const uint8_t* in;
-            size_t inSize;
-            size_t inPos;
-            uint32_t bitBuf;
-            int bitCount;
-            uint8_t* out;
-            size_t outSize;
-            size_t outPos;
-            InflateError error;
-        };
-
-        // Next `need` bits (0..16), least significant first. Sets error and returns 0 on truncation.
-        inline uint32_t Bits(InflateState& s, int need)
-        {
-            uint32_t value = s.bitBuf;
-            while (s.bitCount < need)
-            {
-                if (s.inPos >= s.inSize)
-                {
-                    s.error = InflateError::Truncated;
-                    return 0;
-                }
-                value |= static_cast<uint32_t>(s.in[s.inPos++]) << s.bitCount;
-                s.bitCount += 8;
-            }
-            s.bitBuf = value >> need;
-            s.bitCount -= need;
-            return value & ((1u << need) - 1);
-        }
-
-        // Canonical Huffman table from code lengths. Returns 0 for a complete code, > 0 for an
-        // incomplete one and < 0 for an over-subscribed one.
-        inline int Construct(Huffman& h, const uint8_t* lengths, int n)
-        {
-            std::memset(h.count, 0, sizeof(h.count));
-            for (int i = 0; i < n; i++)
-                h.count[lengths[i]]++;
-            if (h.count[0] == n)
-                return 0; // no codes: complete, but decoding will fail
-            int left = 1;
-            for (int len = 1; len <= kMaxBits; len++)
-            {
-                left <<= 1;
-                left -= h.count[len];
-                if (left < 0)
-                    return left;
-            }
-            uint16_t offsets[kMaxBits + 1];
-            offsets[1] = 0;
-            for (int len = 1; len < kMaxBits; len++)
-                offsets[len + 1] = static_cast<uint16_t>(offsets[len] + h.count[len]);
-            for (int i = 0; i < n; i++)
-                if (lengths[i] != 0)
-                    h.symbol[offsets[lengths[i]]++] = static_cast<uint16_t>(i);
-            return left;
-        }
-
-        // Decodes one symbol, or returns -1 (error set).
-        inline int Decode(InflateState& s, const Huffman& h)
-        {
-            int code = 0, first = 0, index = 0;
-            for (int len = 1; len <= kMaxBits; len++)
-            {
-                code |= static_cast<int>(Bits(s, 1));
-                if (s.error != InflateError::Ok)
-                    return -1;
-                int count = h.count[len];
-                if (code - count < first)
-                    return h.symbol[index + (code - first)];
-                index += count;
-                first += count;
-                first <<= 1;
-                code <<= 1;
-            }
-            s.error = InflateError::BadSymbol;
-            return -1;
-        }
-
-        inline void Stored(InflateState& s)
-        {
-            s.bitBuf = 0;
-            s.bitCount = 0; // stored blocks start on a byte boundary
-            if (s.inSize - s.inPos < 4)
-            {
-                s.error = InflateError::Truncated;
-                return;
-            }
-            size_t len = s.in[s.inPos] | (s.in[s.inPos + 1] << 8);
-            size_t nlen = s.in[s.inPos + 2] | (s.in[s.inPos + 3] << 8);
-            s.inPos += 4;
-            if (len != (~nlen & 0xFFFF))
-            {
-                s.error = InflateError::BadStoredLength;
-                return;
-            }
-            if (s.inSize - s.inPos < len)
-            {
-                s.error = InflateError::Truncated;
-                return;
-            }
-            if (s.outSize - s.outPos < len)
-            {
-                s.error = InflateError::OutputOverflow;
-                return;
-            }
-            if (len != 0)
-                std::memcpy(s.out + s.outPos, s.in + s.inPos, len);
-            s.inPos += len;
-            s.outPos += len;
-        }
-
-        inline void Codes(InflateState& s, const Huffman& lencode, const Huffman& distcode)
-        {
-            static constexpr uint16_t kLenBase[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
-                                                      31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
-            static constexpr uint8_t kLenExtra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
-                                                      2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
-            static constexpr uint16_t kDistBase[30] = {1,    2,    3,    4,    5,    7,     9,     13,    17,  25,
-                                                       33,   49,   65,   97,   129,  193,   257,   385,   513, 769,
-                                                       1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
-            static constexpr uint8_t kDistExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2,  3,  3,  4,  4,  5,  5,  6,
-                                                       6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
-            for (;;)
-            {
-                int symbol = Decode(s, lencode);
-                if (symbol < 0)
-                    return;
-                if (symbol < 256)
-                {
-                    if (s.outPos >= s.outSize)
-                    {
-                        s.error = InflateError::OutputOverflow;
-                        return;
-                    }
-                    s.out[s.outPos++] = static_cast<uint8_t>(symbol);
-                    continue;
-                }
-                if (symbol == 256)
-                    return;
-                symbol -= 257;
-                if (symbol >= 29)
-                {
-                    s.error = InflateError::BadSymbol;
-                    return;
-                }
-                size_t len = kLenBase[symbol] + Bits(s, kLenExtra[symbol]);
-                int distSymbol = Decode(s, distcode);
-                if (distSymbol < 0)
-                    return;
-                if (distSymbol >= 30)
-                {
-                    s.error = InflateError::BadSymbol;
-                    return;
-                }
-                size_t dist = kDistBase[distSymbol] + Bits(s, kDistExtra[distSymbol]);
-                if (s.error != InflateError::Ok)
-                    return;
-                if (dist > s.outPos)
-                {
-                    s.error = InflateError::BadDistance;
-                    return;
-                }
-                if (s.outSize - s.outPos < len)
-                {
-                    s.error = InflateError::OutputOverflow;
-                    return;
-                }
-                // Byte by byte: the source may overlap the bytes being written (dist < len).
-                uint8_t* dst = s.out + s.outPos;
-                const uint8_t* src = dst - dist;
-                for (size_t i = 0; i < len; i++)
-                    dst[i] = src[i];
-                s.outPos += len;
-            }
-        }
-
-        inline void Fixed(InflateState& s)
-        {
-            Huffman lencode, distcode;
-            uint8_t lengths[kMaxLitLen];
-            int i = 0;
-            for (; i < 144; i++)
-                lengths[i] = 8;
-            for (; i < 256; i++)
-                lengths[i] = 9;
-            for (; i < 280; i++)
-                lengths[i] = 7;
-            for (; i < kMaxLitLen; i++)
-                lengths[i] = 8;
-            Construct(lencode, lengths, kMaxLitLen);
-            for (i = 0; i < kMaxDist; i++)
-                lengths[i] = 5;
-            Construct(distcode, lengths, kMaxDist);
-            Codes(s, lencode, distcode);
-        }
-
-        inline void Dynamic(InflateState& s)
-        {
-            static constexpr uint8_t kOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
-            int nlen = static_cast<int>(Bits(s, 5)) + 257;
-            int ndist = static_cast<int>(Bits(s, 5)) + 1;
-            int ncode = static_cast<int>(Bits(s, 4)) + 4;
-            if (s.error != InflateError::Ok)
-                return;
-            if (nlen > 286 || ndist > kMaxDist)
-            {
-                s.error = InflateError::BadCodeLengths;
-                return;
-            }
-
-            uint8_t lengths[kMaxLitLen + kMaxDist] = {};
-            for (int i = 0; i < ncode; i++)
-                lengths[kOrder[i]] = static_cast<uint8_t>(Bits(s, 3));
-            if (s.error != InflateError::Ok)
-                return;
-            Huffman lencode, distcode;
-            if (Construct(lencode, lengths, 19) != 0)
-            {
-                s.error = InflateError::BadCodeLengths;
-                return;
-            }
-
-            int index = 0;
-            while (index < nlen + ndist)
-            {
-                int symbol = Decode(s, lencode);
-                if (symbol < 0)
-                    return;
-                if (symbol < 16)
-                {
-                    lengths[index++] = static_cast<uint8_t>(symbol);
-                    continue;
-                }
-                uint8_t value = 0;
-                int repeat;
-                if (symbol == 16)
-                {
-                    if (index == 0)
-                    {
-                        s.error = InflateError::BadCodeLengths;
-                        return;
-                    }
-                    value = lengths[index - 1];
-                    repeat = 3 + static_cast<int>(Bits(s, 2));
-                }
-                else if (symbol == 17)
-                {
-                    repeat = 3 + static_cast<int>(Bits(s, 3));
-                }
-                else
-                {
-                    repeat = 11 + static_cast<int>(Bits(s, 7));
-                }
-                if (s.error != InflateError::Ok)
-                    return;
-                if (index + repeat > nlen + ndist)
-                {
-                    s.error = InflateError::BadCodeLengths;
-                    return;
-                }
-                while (repeat-- > 0)
-                    lengths[index++] = value;
-            }
-
-            // The end-of-block code must exist. An incomplete code is allowed only with one code.
-            if (lengths[256] == 0)
-            {
-                s.error = InflateError::BadCodeLengths;
-                return;
-            }
-            int err = Construct(lencode, lengths, nlen);
-            if (err < 0 || (err > 0 && nlen - lencode.count[0] != 1))
-            {
-                s.error = InflateError::BadCodeLengths;
-                return;
-            }
-            err = Construct(distcode, lengths + nlen, ndist);
-            if (err < 0 || (err > 0 && ndist - distcode.count[0] != 1))
-            {
-                s.error = InflateError::BadCodeLengths;
-                return;
-            }
-            Codes(s, lencode, distcode);
-        }
-    }
-
-    // Decodes a raw deflate stream into dst. *written receives the number of bytes produced, also
-    // on error. Input after the last block is ignored.
-    inline InflateError Inflate(const uint8_t* src, size_t srcSize, uint8_t* dst, size_t dstSize, size_t* written)
-    {
-        detail::InflateState s{src, srcSize, 0, 0, 0, dst, dstSize, 0, InflateError::Ok};
-        bool last;
-        do
-        {
-            last = detail::Bits(s, 1) != 0;
-            uint32_t type = detail::Bits(s, 2);
-            if (s.error != InflateError::Ok)
-                break;
-            if (type == 0)
-                detail::Stored(s);
-            else if (type == 1)
-                detail::Fixed(s);
-            else if (type == 2)
-                detail::Dynamic(s);
-            else
-                s.error = InflateError::BadBlockType;
-        } while (!last && s.error == InflateError::Ok);
-        if (written != nullptr)
-            *written = s.outPos;
-        return s.error;
-    }
-
     // --- Zip ------------------------------------------------------------------------------------
 
     enum class ZipError
@@ -413,9 +35,10 @@ namespace biorand::mods
         Encrypted,
         UnsupportedMethod, // not stored or deflate
         BadData,           // the deflate stream is invalid
-        SizeMismatch,      // stored or inflated size differs from the central directory
+        SizeMismatch,      // stored size differs from the uncompressed size
         CrcMismatch,
-        TooLarge, // an entry is bigger than the caller allows
+        TooLarge,  // an entry is bigger than the caller allows
+        ReadError, // the zip could not be read
     };
 
     inline const char* ZipErrorString(ZipError e)
@@ -434,6 +57,7 @@ namespace biorand::mods
         case ZipError::SizeMismatch: return "size mismatch";
         case ZipError::CrcMismatch: return "CRC mismatch";
         case ZipError::TooLarge: return "entry too large";
+        case ZipError::ReadError: return "read error";
         }
         return "unknown";
     }
@@ -447,10 +71,36 @@ namespace biorand::mods
         uint32_t compressedSize = 0;
         uint32_t uncompressedSize = 0;
         uint32_t localHeaderOffset = 0;
+        uint64_t dataOffset = 0; // where the (compressed) data starts; set by LocateZipEntry
 
         bool IsDirectory() const { return !name.empty() && (name.back() == '/' || name.back() == '\\'); }
         // General purpose flag bit 11: the name is UTF-8 (otherwise code page 437).
         bool Utf8Name() const { return (flags & 0x0800) != 0; }
+        bool Stored() const { return method == 0; }
+    };
+
+    // The bytes of a zip: the file in the loader (positional reads, safe from several threads), a
+    // buffer in the tests.
+    class ZipSource
+    {
+    public:
+        virtual ~ZipSource() = default;
+        virtual uint64_t Size() const = 0;
+        // Reads exactly size bytes at offset; false if it can't (past the end, an I/O error).
+        virtual bool ReadAt(uint64_t offset, void* buffer, size_t size) const = 0;
+    };
+
+    // Raw deflate (zip method 8) and CRC-32, which a zip entry needs.
+    class ZipCodec
+    {
+    public:
+        virtual ~ZipCodec() = default;
+        // Decodes the deflate stream of compressedSize bytes at offset in zip into out[0, outSize).
+        // True only if the stream is valid and ends after exactly outSize bytes.
+        virtual bool Inflate(const ZipSource& zip, uint64_t offset, uint32_t compressedSize, uint8_t* out,
+                             size_t outSize) const = 0;
+        // CRC-32 (IEEE, as zip uses: crc32(0, data, size) in zlib terms).
+        virtual uint32_t Crc32(const uint8_t* data, size_t size) const = 0;
     };
 
     namespace detail
@@ -469,12 +119,9 @@ namespace biorand::mods
         constexpr size_t kEndSize = 22;
         constexpr size_t kCentralSize = 46;
         constexpr size_t kLocalSize = 30;
-    }
 
-    namespace detail
-    {
-        // Offset of the end of central directory record, or SIZE_MAX. It is the last 22 bytes plus
-        // a comment of up to 65535 bytes.
+        // Offset of the end of central directory record in data, or SIZE_MAX. It is the last 22
+        // bytes plus a comment of up to 65535 bytes.
         inline size_t FindEndRecord(const uint8_t* data, size_t size)
         {
             if (data == nullptr || size < kEndSize)
@@ -487,31 +134,27 @@ namespace biorand::mods
         }
     }
 
-    // CRC-32 of the central directory and end record. It covers every entry's name, sizes and CRC,
-    // so it changes whenever the contents do; the mod cache keys on it as well as on the zip's
-    // size and time (seed zips all carry the same entry times).
-    inline bool ZipFingerprint(const uint8_t* data, size_t size, uint32_t& fingerprint)
-    {
-        using namespace detail;
-        size_t endPos = FindEndRecord(data, size);
-        if (endPos == SIZE_MAX)
-            return false;
-        uint32_t cdOffset = Read32(data + endPos + 16);
-        size_t start = cdOffset <= endPos ? cdOffset : endPos;
-        fingerprint = Crc32(data + start, endPos + kEndSize - start);
-        return true;
-    }
-
-    // Reads the central directory of the zip in data[0, size).
-    inline ZipError ReadZipDirectory(const uint8_t* data, size_t size, std::vector<ZipEntry>& entries)
+    // Reads the central directory: every entry's name, method, sizes, CRC and local header offset.
+    // Reads the zip's tail (the end record and its comment) and the directory, nothing else.
+    inline ZipError ReadZipDirectory(const ZipSource& zip, std::vector<ZipEntry>& entries)
     {
         using namespace detail;
         entries.clear();
-        size_t endPos = FindEndRecord(data, size);
+        uint64_t zipSize = zip.Size();
+        if (zipSize < kEndSize)
+            return ZipError::NoEndRecord;
+        if (zipSize > 0xFFFFFFFFu)
+            return ZipError::Zip64;
+        size_t tailSize = static_cast<size_t>(std::min<uint64_t>(zipSize, kEndSize + 0xFFFF + 20));
+        uint64_t tailStart = zipSize - tailSize;
+        std::vector<uint8_t> tail(tailSize);
+        if (!zip.ReadAt(tailStart, tail.data(), tailSize))
+            return ZipError::ReadError;
+        size_t endPos = FindEndRecord(tail.data(), tailSize);
         if (endPos == SIZE_MAX)
             return ZipError::NoEndRecord;
 
-        const uint8_t* end = data + endPos;
+        const uint8_t* end = tail.data() + endPos;
         uint16_t disk = Read16(end + 4);
         uint16_t cdDisk = Read16(end + 6);
         uint16_t diskEntries = Read16(end + 8);
@@ -519,29 +162,32 @@ namespace biorand::mods
         uint32_t cdSize = Read32(end + 12);
         uint32_t cdOffset = Read32(end + 16);
         if (totalEntries == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF ||
-            (endPos >= 20 && Read32(data + endPos - 20) == kZip64LocatorSignature))
+            (endPos >= 20 && Read32(end - 20) == kZip64LocatorSignature))
             return ZipError::Zip64;
         if (disk != 0 || cdDisk != 0 || diskEntries != totalEntries)
             return ZipError::MultiDisk;
-        if (cdOffset > endPos || cdSize > endPos - cdOffset)
+        uint64_t endOffset = tailStart + endPos;
+        if (cdOffset > endOffset || cdSize > endOffset - cdOffset)
             return ZipError::BadCentralDirectory;
 
-        size_t pos = cdOffset;
-        size_t cdEnd = static_cast<size_t>(cdOffset) + cdSize;
+        std::vector<uint8_t> cd(cdSize);
+        if (cdSize != 0 && !zip.ReadAt(cdOffset, cd.data(), cdSize))
+            return ZipError::ReadError;
+        size_t pos = 0;
         entries.reserve(totalEntries);
         for (uint32_t i = 0; i < totalEntries; i++)
         {
-            if (cdEnd - pos < kCentralSize || Read32(data + pos) != kCentralSignature)
+            if (cdSize - pos < kCentralSize || Read32(cd.data() + pos) != kCentralSignature)
             {
                 entries.clear();
                 return ZipError::BadCentralDirectory;
             }
-            const uint8_t* c = data + pos;
+            const uint8_t* c = cd.data() + pos;
             size_t nameLen = Read16(c + 28);
             size_t extraLen = Read16(c + 30);
             size_t commentLen = Read16(c + 32);
             size_t recordSize = kCentralSize + nameLen + extraLen + commentLen;
-            if (cdEnd - pos < recordSize || Read16(c + 34) != 0)
+            if (cdSize - pos < recordSize || Read16(c + 34) != 0)
             {
                 entries.clear();
                 return ZipError::BadCentralDirectory;
@@ -565,58 +211,50 @@ namespace biorand::mods
         return ZipError::Ok;
     }
 
-    // Extracts one entry (from ReadZipDirectory on the same data) into out, checking its size and CRC.
-    inline ZipError ExtractZipEntry(const uint8_t* data, size_t size, const ZipEntry& e, std::vector<uint8_t>& out,
-                                    size_t maxSize = 512u * 1024 * 1024)
+    // Checks that an entry can be read (not encrypted, stored or deflate, a stored size that
+    // matches, a local header and data inside the zip) and sets e.dataOffset.
+    inline ZipError LocateZipEntry(const ZipSource& zip, ZipEntry& e)
     {
         using namespace detail;
-        out.clear();
         if (e.flags & 0x0001)
             return ZipError::Encrypted;
         if (e.method != 0 && e.method != 8)
             return ZipError::UnsupportedMethod;
-        if (e.uncompressedSize > maxSize)
-            return ZipError::TooLarge;
-        size_t pos = e.localHeaderOffset;
-        if (pos > size || size - pos < kLocalSize || Read32(data + pos) != kLocalSignature)
+        if (e.method == 0 && e.compressedSize != e.uncompressedSize)
+            return ZipError::SizeMismatch;
+        uint64_t size = zip.Size();
+        uint64_t pos = e.localHeaderOffset;
+        uint8_t header[kLocalSize];
+        if (pos > size || size - pos < kLocalSize)
             return ZipError::BadLocalHeader;
-        size_t headerSize = kLocalSize + Read16(data + pos + 26) + Read16(data + pos + 28);
+        if (!zip.ReadAt(pos, header, kLocalSize))
+            return ZipError::ReadError;
+        if (Read32(header) != kLocalSignature)
+            return ZipError::BadLocalHeader;
+        uint64_t headerSize = kLocalSize + Read16(header + 26) + Read16(header + 28);
         if (size - pos < headerSize || size - pos - headerSize < e.compressedSize)
             return ZipError::BadLocalHeader;
-        const uint8_t* src = data + pos + headerSize;
+        e.dataOffset = pos + headerSize;
+        return ZipError::Ok;
+    }
 
+    // Reads a whole entry (located with LocateZipEntry) into out, inflating it if it is deflated,
+    // and checks its CRC.
+    inline ZipError ReadZipEntry(const ZipSource& zip, const ZipEntry& e, const ZipCodec& codec, std::vector<uint8_t>& out,
+                                 size_t maxSize = 512u * 1024 * 1024)
+    {
+        out.clear();
+        if (e.uncompressedSize > maxSize)
+            return ZipError::TooLarge;
         out.resize(e.uncompressedSize);
-        if (e.method == 0)
+        bool ok = e.Stored() ? e.uncompressedSize == 0 || zip.ReadAt(e.dataOffset, out.data(), out.size())
+                             : codec.Inflate(zip, e.dataOffset, e.compressedSize, out.data(), out.size());
+        if (!ok)
         {
-            if (e.compressedSize != e.uncompressedSize)
-            {
-                out.clear();
-                return ZipError::SizeMismatch;
-            }
-            if (e.uncompressedSize != 0)
-                std::memcpy(out.data(), src, e.uncompressedSize);
+            out.clear();
+            return e.Stored() ? ZipError::ReadError : ZipError::BadData;
         }
-        else
-        {
-            size_t written = 0;
-            InflateError err = Inflate(src, e.compressedSize, out.data(), out.size(), &written);
-            if (err == InflateError::OutputOverflow)
-            {
-                out.clear();
-                return ZipError::SizeMismatch;
-            }
-            if (err != InflateError::Ok)
-            {
-                out.clear();
-                return ZipError::BadData;
-            }
-            if (written != e.uncompressedSize)
-            {
-                out.clear();
-                return ZipError::SizeMismatch;
-            }
-        }
-        if (Crc32(out.data(), out.size()) != e.crc)
+        if (codec.Crc32(out.data(), out.size()) != e.crc)
         {
             out.clear();
             return ZipError::CrcMismatch;
@@ -717,18 +355,12 @@ namespace biorand::mods
     }
 
     // Whether an entry of <game>\mods\ is a mod: a folder or a .zip file. Names starting with '.'
-    // (the .cache folder, hidden files) are skipped, and so are other loose files.
+    // (the .cache folder of older loaders, hidden files) are skipped, and so are other loose files.
     inline bool IsModName(std::wstring_view name, bool isDirectory)
     {
         if (name.empty() || name[0] == L'.')
             return false;
         return isDirectory || HasZipExtension(name);
-    }
-
-    // Cache folder name of a zip mod (the name without ".zip").
-    inline std::wstring ZipCacheName(std::wstring_view zipName)
-    {
-        return std::wstring(HasZipExtension(zipName) ? zipName.substr(0, zipName.size() - 4) : zipName);
     }
 
     // Sorts mod names into load order (see CompareNames). Later mods win.
@@ -764,35 +396,49 @@ namespace biorand::mods
     class ModIndex
     {
     public:
+        // A file in the index: the mod that provides it and its index in that mod's ModFiles::files.
+        struct Hit
+        {
+            size_t mod;
+            size_t file;
+        };
+
         void Build(const std::vector<ModFiles>& mods, std::vector<ModConflict>* conflicts)
         {
             _map.clear();
             for (size_t m = 0; m < mods.size(); m++)
             {
-                for (const auto& file : mods[m].files)
+                for (size_t f = 0; f < mods[m].files.size(); f++)
                 {
-                    auto [it, inserted] = _map.try_emplace(FoldPath(file), m);
-                    if (inserted || it->second == m)
-                        continue;
-                    if (conflicts != nullptr)
-                        conflicts->push_back({file, it->second, m});
-                    it->second = m;
+                    const auto& file = mods[m].files[f];
+                    auto [it, inserted] = _map.try_emplace(FoldPath(file), Hit{m, f});
+                    if (!inserted && it->second.mod != m && conflicts != nullptr)
+                        conflicts->push_back({file, it->second.mod, m});
+                    it->second = {m, f};
                 }
             }
         }
 
-        // Index of the mod that provides path (relative to the mod root, any case, either slash), or -1.
-        int Find(std::wstring_view path) const
+        // The mod that provides path (relative to the mod root, any case, either slash) and the file's
+        // index in it, or null.
+        const Hit* Lookup(std::wstring_view path) const
         {
             auto it = _map.find(FoldPath(path));
-            return it == _map.end() ? -1 : static_cast<int>(it->second);
+            return it == _map.end() ? nullptr : &it->second;
+        }
+
+        // Index of the mod that provides path, or -1.
+        int Find(std::wstring_view path) const
+        {
+            const Hit* hit = Lookup(path);
+            return hit == nullptr ? -1 : static_cast<int>(hit->mod);
         }
 
         size_t Size() const { return _map.size(); }
         bool Empty() const { return _map.empty(); }
 
     private:
-        std::unordered_map<std::wstring, size_t> _map;
+        std::unordered_map<std::wstring, Hit> _map;
     };
 
     // --- mod.ini (biorand/re0#147) --------------------------------------------------------------------

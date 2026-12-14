@@ -183,12 +183,15 @@ namespace biorand
         {
             LogBytes("entry point", 0xC48248, 8);
             LogBytes("changeRoom", 0x610C60, 8);
+            // First: the zip mods' files (mod.ini, patches.dat, game files) are read through it.
+            InstallZipFileSystem();
         }
         else
         {
-            Log("warning: unexpected base (0x%08X) or encrypted/invalid OEP at 0x00C48248",
+            Log("warning: unexpected base (0x%08X) or encrypted/invalid OEP at 0x00C48248; zip mods are not loaded",
                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(s_exe)));
         }
+        LoadModSettings();
         ApplyMemoryPatches(s_exe);
         InstallRoomHooks();
         InstallOptionsMenu();

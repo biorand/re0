@@ -2,8 +2,8 @@
 // unfocused DirectInput/XInput injection, and test-setup debug action queue.
 //
 // Security gate: EVERYTHING in this file stays completely dormant unless <game>\biorand-debug.ini
-// (or the file BIORAND_DEBUG_INI names) sets bot=1. That file is never read from a mod (mods\ or its
-// cache), so no seed zip or other mod can turn the bot channel on. Optional speed multiplier (bot_speed) defaults to off (1.0x).
+// (or the file BIORAND_DEBUG_INI names) sets bot=1. That file is never read from a mod (mods\),
+// so no seed zip or other mod can turn the bot channel on. Optional speed multiplier (bot_speed) defaults to off (1.0x).
 //
 // Game addresses verified statically against the Jan 28 2025 Steam build (base 0x400000).
 

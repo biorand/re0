@@ -942,22 +942,10 @@ namespace biorand
         if (code[0] == '#')
             return -1;
         // The mods first, as the game's own (redirected) file lookup does.
-        wchar_t rel[MAX_PATH * 2], path[MAX_PATH * 2];
-        if (!FormatPath(rel, L"scene\\%hs.bscn", code) || !ResolveGameFile(rel, path))
-            return -1;
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE)
-            return -1;
-        LARGE_INTEGER size{};
+        wchar_t rel[MAX_PATH * 2];
         std::vector<uint8_t> data;
-        if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024)
-        {
-            data.resize(static_cast<size_t>(size.QuadPart));
-            DWORD read = 0;
-            if (!ReadFile(f, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size())
-                data.clear();
-        }
-        CloseHandle(f);
+        if (!FormatPath(rel, L"scene\\%hs.bscn", code) || !ReadGameFile(rel, data, 4 * 1024 * 1024))
+            return -1;
         return scene::EntryCount(data.data(), data.size());
     }
 
@@ -968,13 +956,9 @@ namespace biorand
         char code[16];
         RoomCode(room, code);
         // The mods first, as the game's own (redirected) file lookup does.
-        wchar_t rel[MAX_PATH * 2], path[MAX_PATH * 2];
-        if (FormatPath(rel, L"arc\\scene\\%hs.arc", code) && ResolveGameFile(rel, path))
-        {
-            DWORD attr = GetFileAttributesW(path);
-            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
-                return nullptr;
-        }
+        wchar_t rel[MAX_PATH * 2];
+        if (FormatPath(rel, L"arc\\scene\\%hs.arc", code) && GameFileExists(rel))
+            return nullptr;
         return "no scene archive (arc\\scene\\<room>.arc)";
     }
 

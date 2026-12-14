@@ -81,6 +81,48 @@ public class ModBuilderTests
         Assert.Equal(modEntry.Length, modEntry.CompressedLength);
     }
 
+    [Fact]
+    public void ModZip_StoresArcsAndDeflatesTheRest()
+    {
+        // Arcs are stored, so the loader reads them in place (biorand/re0#178); other files are deflated.
+        var arc = Enumerable.Range(0, 4096).Select(i => (byte)(i % 7)).ToArray();
+        var text = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("log line\n", 200)));
+        var mod = new ModBuilder("unused")
+            .AddFile("nativePC/arc/scene/tr05.arc", arc)
+            .AddFile("nativePC/arc/ui/X.ARC", arc)
+            .AddFile("log.txt", text)
+            .AddFile("mod.ini", text)
+            .BuildModZip();
+        var methods = ReadZipMethods(mod);
+        Assert.Equal(0, methods["nativePC/arc/scene/tr05.arc"]);
+        Assert.Equal(0, methods["nativePC/arc/ui/X.ARC"]);
+        Assert.Equal(8, methods["log.txt"]);
+        Assert.Equal(8, methods["mod.ini"]);
+        var files = ReadZip(mod);
+        Assert.Equal(arc, files["nativePC/arc/scene/tr05.arc"]);
+        Assert.Equal(text, files["log.txt"]);
+    }
+
+    /// <summary>The compression method of each entry, from the zip's central directory.</summary>
+    private static Dictionary<string, int> ReadZipMethods(byte[] zip)
+    {
+        var end = zip.Length - 22;
+        while (BitConverter.ToUInt32(zip, end) != 0x06054B50)
+            end--;
+        var count = BitConverter.ToUInt16(zip, end + 10);
+        var pos = (int)BitConverter.ToUInt32(zip, end + 16);
+        var result = new Dictionary<string, int>();
+        for (var i = 0; i < count; i++)
+        {
+            Assert.Equal(0x02014B50u, BitConverter.ToUInt32(zip, pos));
+            int nameLength = BitConverter.ToUInt16(zip, pos + 28);
+            var name = Encoding.UTF8.GetString(zip, pos + 46, nameLength);
+            result[name] = BitConverter.ToUInt16(zip, pos + 10);
+            pos += 46 + nameLength + BitConverter.ToUInt16(zip, pos + 30) + BitConverter.ToUInt16(zip, pos + 32);
+        }
+        return result;
+    }
+
     [GameDataFact]
     public void Zip_HasLoaderAndModWithGameFilesAndLogs()
     {

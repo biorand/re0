@@ -3,10 +3,16 @@
 #include <windows.h>
 
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace biorand::mods
+{
+    class ZipSource;
+}
 
 namespace biorand
 {
@@ -14,7 +20,8 @@ namespace biorand
     const wchar_t* GameDir();
 
     // Runs the one-time initialisation that must wait until the game's code is decrypted
-    // (applying patches.dat from the mods, loading *.asi files, the build mismatch message).
+    // (serving the zip mods, reading mod.ini, applying patches.dat from the mods, loading *.asi files,
+    // the build mismatch message).
     // Calls made while .text is still encrypted return without latching so a post-unpack
     // hook can run initialisation later. Thread-safe.
     void RunDeferredInit();
@@ -44,23 +51,65 @@ namespace biorand
     // Redirection of nativePC files to the mods and file-open logging (overlay.cpp). Loads the
     // mods first (InitMods).
     void InstallFileHooks(HMODULE exe);
+    // Serves the zip mods' nativePC files through the engine's own file system hook (MtFile's
+    // callback table, overlay.cpp, biorand/re0#178). Needs decrypted game code: the deferred init
+    // runs it first, before anything reads a zip. Without zip mods it changes nothing.
+    void InstallZipFileSystem();
 
-    // The mods\ folder (mods.cpp). InitMods scans <game>\mods\, extracts zips to mods\.cache\ and
-    // builds the file index; it runs once, before the file hooks are installed. Paths given to the
-    // lookups are relative to a mod's root, e.g. L"patches.dat" or L"nativePC\\arc\\x.arc".
+    // The mods\ folder (mods.cpp). InitMods scans <game>\mods\ and builds the file index (a zip's
+    // central directory is read, nothing else); it runs once, before the file hooks are installed.
+    // Paths given to the lookups are relative to a mod's root, e.g. L"patches.dat" or
+    // L"nativePC\\arc\\x.arc". Files of zip mods are only found once EnableZipMods has run.
     void InitMods();
+    // True if some zip mod has files.
+    bool HaveZipMods();
+    // Checks that the game's zlib (inflate, crc32) is where the loader expects it. Needs decrypted code.
+    bool InitGameZlib();
+    // Zip mods can be read from now on (InstallZipFileSystem, once the engine hook is in).
+    void EnableZipMods();
+    // Reads each mod's mod.ini (names, descriptions, settings). Deferred init, after EnableZipMods.
+    void LoadModSettings();
     // True if any mod has a file.
     bool HaveModFiles();
-    // Full path of rel in the last mod (in load order) that has it. modName (optional) receives
-    // the mod's file or folder name.
-    bool FindModFile(const wchar_t* rel, wchar_t (&out)[MAX_PATH * 2], const wchar_t** modName = nullptr);
+    // Whether the last mod (in load order) that has rel can be read. modName (optional) receives the
+    // mod's file or folder name.
+    bool HasModFile(const wchar_t* rel, const wchar_t** modName = nullptr);
+    // The bytes of rel from the last mod that has it: a folder mod's file, or a zip mod's entry
+    // (inflated and CRC-checked). False if no mod has it, or (logged) if it is over maxSize or can't be read.
+    bool ReadModFile(const wchar_t* rel, std::vector<uint8_t>& out, size_t maxSize, const wchar_t** modName = nullptr);
+    // Full path of rel if the last mod that has it is a folder mod.
+    bool FindFolderModFile(const wchar_t* rel, wchar_t (&out)[MAX_PATH * 2]);
+    // Whether the last mod that has rel is a zip mod; its size, the zip's modified time and the mod's name.
+    bool FindZipModFile(const wchar_t* rel, uint32_t* size, FILETIME* time, const wchar_t** modName);
+
+    // A file of a zip mod, open for reading (OpenZipModFile). A stored entry is read from the zip
+    // on each call; a deflated one was inflated (and its CRC checked) when it was opened. One user
+    // at a time; the zip itself can be read from several threads.
+    struct ZipModFile
+    {
+        const wchar_t* mod = nullptr; // the zip's name
+        uint32_t size = 0;
+        uint32_t pos = 0;
+        bool inflated = false;
+        std::vector<uint8_t> data;       // the whole file, if inflated
+        const mods::ZipSource* zip = nullptr; // where a stored entry is read from
+        uint64_t offset = 0;             // and where its data starts in the zip
+    };
+    // Opens rel from the zip mod that has it. False if the last mod that has it is not a zip, or
+    // (logged) if it can't be read.
+    bool OpenZipModFile(const wchar_t* rel, ZipModFile& out);
+    // Reads up to size bytes at file.pos and moves pos on. Returns the count (0 at the end or on an error).
+    uint32_t ReadZipModFile(ZipModFile& file, void* buffer, uint32_t size);
+
     // A loader setting from the mods' mod.ini files (biorand/re0#147), by key (lower case): key from the mod.ini
     // of the mod that gives leader (the last one in load order that has leader), so settings that only make sense
     // together (start, partner, partner_join; item_box, allow_leave) come from one mod. modName (optional)
     // receives that mod's file or folder name.
     bool FindModSettingInGroup(const char* leader, const char* key, std::string& value, const wchar_t** modName = nullptr);
-    // Full path of a game file (relative to nativePC\): from a mod if one has it, else <game>\nativePC\.
-    bool ResolveGameFile(const wchar_t* nativeRel, wchar_t (&out)[MAX_PATH * 2]);
+    // A game file (relative to nativePC\), whole: from a mod if one has it, else from <game>\nativePC\.
+    bool ReadGameFile(const wchar_t* nativeRel, std::vector<uint8_t>& out, size_t maxSize);
+    // Whether a game file (relative to nativePC\) is in a mod or in <game>\nativePC\.
+    bool GameFileExists(const wchar_t* nativeRel);
 
     // Room logging and the biorand-debug.ini options (room.cpp). Needs decrypted game code.
     void InstallRoomHooks();
