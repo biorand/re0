@@ -83,4 +83,34 @@ namespace enhanced
         }
         return nullptr;
     }
+
+    bool BranchGoesTo(uintptr_t site, uint8_t opcode, uintptr_t target)
+    {
+        auto p = reinterpret_cast<const uint8_t*>(site);
+        int32_t rel;
+        std::memcpy(&rel, p + 1, sizeof(rel));
+        return p[0] == opcode && site + 5 + static_cast<uint32_t>(rel) == target;
+    }
+
+    bool RedirectBranch(uintptr_t site, uint8_t opcode, uintptr_t expected, uintptr_t target)
+    {
+        if (!BranchGoesTo(site, opcode, expected))
+            return false;
+        uint8_t code[5] = {opcode};
+        auto rel = static_cast<int32_t>(static_cast<uint32_t>(target - (site + 5)));
+        std::memcpy(code + 1, &rel, sizeof(rel));
+        return WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
+    }
+
+    bool SlotHolds(uintptr_t slot, uintptr_t target)
+    {
+        return *reinterpret_cast<const uintptr_t*>(slot) == target;
+    }
+
+    bool RedirectSlot(uintptr_t slot, uintptr_t expected, uintptr_t target)
+    {
+        if (!SlotHolds(slot, expected))
+            return false;
+        return WriteMemory(reinterpret_cast<void*>(slot), &target, sizeof(target));
+    }
 }

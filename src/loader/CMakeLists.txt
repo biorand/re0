@@ -51,6 +51,9 @@ loader_test(bot_format_test)
 loader_test(mod_format_test)
 loader_test(itembox_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+# The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
+loader_test(layout_test)
+target_compile_definitions(layout_test PRIVATE LAYOUT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 if(NOT WIN32)
     return()
@@ -105,6 +108,9 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/door/sDoorLoad.cpp
+    src/game/gui/title/uGUITitle.cpp
+    src/mt/cTimer.cpp
     ${version_rc}
     dinput8.def
 )
@@ -126,3 +132,5 @@ endif()
 
 # The SEH guard (src/guard.cpp). Windows only: run it with Wine on Linux.
 loader_test(guard_test src/enhanced/guard.cpp)
+# interop.h's calls (biorand/re0#184): 32-bit Windows calling conventions, so Windows only too.
+loader_test(interop_test)
