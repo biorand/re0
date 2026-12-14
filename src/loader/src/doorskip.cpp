@@ -70,6 +70,7 @@ namespace
     constexpr size_t kNextState = 0x48;
 
     constexpr int kStatePlay = 4;
+    constexpr int kStateEnd = 5;
     constexpr int kStateCount = 6;
     // What the timer is brought down to when skipping. Not 0: state 4 only counts down (and loads the room)
     // while the timer is not 0.
@@ -90,6 +91,7 @@ namespace
     bool s_override;
     Mode s_overrideMode = Mode::Press;
     Mode s_mode = Mode::Press; // of the door in progress
+    bool s_installed;
     UpdateFn s_realUpdate;
 
     // The door in progress (game thread only).
@@ -221,7 +223,9 @@ namespace
                                  GetTickCount64() - s_door.start);
                 }
             }
-            if (s_door.skip && state == kStatePlay)
+            // State 4 counts the timer down and fades out; state 5 waits for the timer, the fade, the motion and the
+            // door sound. A press can come in either, so both get the shorter timer and no wait for the sound.
+            if (s_door.skip && (state == kStatePlay || state == kStateEnd))
             {
                 float& timer = Field<float>(self, kTimer);
                 if (timer > kSkipTimer)
@@ -265,6 +269,14 @@ namespace
         s_door.changeRoomMs = GetTickCount64() - t0;
     }
 
+    bool IsCall(uintptr_t site, uintptr_t expected)
+    {
+        auto p = reinterpret_cast<const uint8_t*>(site);
+        int32_t rel;
+        std::memcpy(&rel, p + 1, sizeof(rel));
+        return p[0] == 0xE8 && site + 5 + rel == expected;
+    }
+
     bool PatchCall(uintptr_t site, uintptr_t expected, void* hook)
     {
         auto p = reinterpret_cast<const uint8_t*>(site);
@@ -298,20 +310,26 @@ namespace biorand
             }
         }
 
-        // The hooks are installed whatever the mode, for the timing log.
+        // The hooks are installed whatever the mode, for the timing log. Every site is checked before any is
+        // written; the call sites go in first (without the update hook they do nothing: s_door is never active).
         auto slot = reinterpret_cast<void**>(kDoorLoadUpdateSlot);
-        if (reinterpret_cast<uintptr_t>(*slot) != kDoorLoadUpdate)
+        if (reinterpret_cast<uintptr_t>(*slot) != kDoorLoadUpdate || !IsCall(kDoorChangeRoomCallSite, kDoorChangeRoom) ||
+            !IsCall(kDoorMotionDoneCallSite, kDoorMotionDone))
         {
-            Log("door: unexpected sDoorLoad vtable; door skip not installed");
+            Log("door: unexpected code; door skip not installed");
             return;
         }
-        // The call sites first: without the update hook they do nothing (s_door is never active).
         if (!PatchCall(kDoorChangeRoomCallSite, kDoorChangeRoom, reinterpret_cast<void*>(&Hook_DoorChangeRoom)) ||
             !PatchCall(kDoorMotionDoneCallSite, kDoorMotionDone, reinterpret_cast<void*>(&Hook_DoorMotionDone)))
             return;
         s_realUpdate = reinterpret_cast<UpdateFn>(*slot);
         void* hook = reinterpret_cast<void*>(&Hook_DoorLoadUpdate);
-        bool ok = WriteMemory(slot, &hook, sizeof(hook));
-        Log("door: hook sDoorLoad::update: %s (door_skip=%s)", ok ? "ok" : "failed", ModeName(CurrentMode()));
+        s_installed = WriteMemory(slot, &hook, sizeof(hook));
+        Log("door: hook sDoorLoad::update: %s", s_installed ? "ok" : "failed");
+    }
+
+    bool DoorSkipInstalled()
+    {
+        return s_installed;
     }
 }

@@ -125,7 +125,7 @@ namespace
         bool boxItemsSet = false;
         bool menu = true;
         int menuKey = VK_F5;
-        std::string doorSkip; // door_skip= (doorskip.cpp), overrides the mod.ini's
+        std::string doorSkip; // door_skip= (doorskip.cpp), overrides the press and the [ENHANCED] DoorSkip setting
         bool doorSkipSet = false;
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;

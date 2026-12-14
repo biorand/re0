@@ -14,7 +14,11 @@
 //    s_custom, so the manager opens the Video page.
 //  * Video page update 0x5C6390 (vtable slot at 0xCDF450), state +0x264: 1 open, 2 fade in, 3 input (0x5C6540),
 //    4 fade out (applies the display settings when +0x268), 5 closed. In our mode the hook runs state 3 itself
-//    and clears +0x268 before state 4, so the display settings are never touched.
+//    and clears +0x268 before state 4, so the display settings are never touched. The page's own fields (set when
+//    its GUI is bound, 0x5C6CD0): +0x294 the title instance (title_pc is its child 1), +0x2A8/+0x2C8 the row and
+//    value instances, +0x2E8 the row labels, +0x308 the values, +0x328/+0x32C/+0x330 the arrows' and rows'
+//    mouse areas. Our state belongs to one page object: the manager can release the page (0x5CB4FA) and make
+//    another, so it starts again when a different page shows up.
 
 #include "guard.h"
 #include "hook.h"
@@ -37,7 +41,6 @@ namespace
     constexpr size_t kTopIds = 0x26C;
     constexpr size_t kTopCount = 0x294;
     constexpr int kTopSlots = 10;
-    constexpr int kIdBack = 9;
     constexpr int kIdVideo = 5;
     constexpr int kIdOurs = 6;                          // Auto Upload: never shown on PC
     constexpr uintptr_t kSetHelp = 0x5F2070;            // void __thiscall(help, int file, int id, bool force), ret 0xC
@@ -58,9 +61,14 @@ namespace
     constexpr size_t kArrowLeft = 0x29C;
     constexpr size_t kArrowRight = 0x2A0;
     constexpr size_t kHelp = 0x2A4;
+    constexpr size_t kTitleInstance = 0x294;            // cGUIInst*: i_title_pc
     constexpr size_t kRows = 0x2A8;                     // cGUIInst*[8]
     constexpr size_t kChoices = 0x2C8;                  // cGUIInst*[8]
+    constexpr size_t kLabels = 0x2E8;                   // the rows' label message objects [8]
     constexpr size_t kValues = 0x308;                   // value message objects [8]
+    constexpr size_t kArrowLeftArea = 0x328;            // mouse areas (children 2 of the arrow and row instances)
+    constexpr size_t kArrowRightArea = 0x32C;
+    constexpr size_t kRowAreas = 0x330;                 // [8]
     constexpr int kVideoRows = 8;
     constexpr int kStateInput = 3;
     constexpr int kStateFadeOut = 4;
@@ -79,16 +87,20 @@ namespace
     constexpr uintptr_t kFade = 0xDCBEA4;               // sFade*: +0x20 uGUIFade*
     constexpr uintptr_t kFadeOut = 0x5AA410;            // void __thiscall(uGUIFade*, float seconds)
     constexpr uintptr_t kSetSequence = 0x880C70;        // void __thiscall(cGUIInst*, int): 5 highlighted, 1 normal
+    constexpr uintptr_t kSequenceDone = 0x5EF650;       // bool __thiscall(unit, cGUIInst*, int sequence), ret 8
+    constexpr uintptr_t kClicked = 0x5EF9F0;            // bool __cdecl(): the left mouse button was clicked
+    constexpr uintptr_t kMousePos = 0x5EF170;           // float* __cdecl(float out[4])
+    constexpr uintptr_t kMouseOver = 0x5EF730;          // bool __thiscall(unit, cGUIInst*, cGUIObj* area, const float*, int), ret 0x10
+    constexpr uintptr_t kGetChild = 0x5EF240;           // cGUIObj* __thiscall(unit, cGUIInst*, int), ret 8
+    constexpr uintptr_t kTextureClass = 0xD26138;       // cGUIObjTexture's vtable
     constexpr uintptr_t kSetInstanceVisible = 0x5F0030; // void __thiscall(unit, cGUIInst*, bool)
     constexpr uintptr_t kSetValueText = 0x5F2E40;       // void __thiscall(obj, const char*): keeps the pointer
     constexpr uintptr_t kSetValueMessage = 0x5F2CF0;    // void __thiscall(obj, int file, int id, bool force)
-    constexpr size_t kInstChildren = 0xE8;              // cGUIObj** of a cGUIInst
     constexpr size_t kValueFile = 0x164;                // value objects: message file and id (0x5F2CF0)
     constexpr size_t kValueId = 0x168;
     constexpr size_t kHelpCachedId = 0x188;             // help objects: the message id 0x5F2070 set last
-    // The page title (title_pc, child 1 of the page's instance 0): op_wd06 (0, 0, 400, 54) reads
-    // "Video"; ours shows the "Enhanced" picture optionstex.cpp draws into op_wd06 (enhanced_label.h).
-    constexpr size_t kUnitInstances = 0xF8;             // cGUIInst** of a GUI unit
+    // The page title (title_pc, child 1 of the title instance): op_wd06 (0, 0, 400, 54) reads "Video"; ours shows
+    // the "Enhanced" picture optionstex.cpp draws into op_wd06 (enhanced_label.h), when it did.
     constexpr size_t kTextureRect = 0xEC;               // float[4] "mTextureRect" of a cGUIObjTexture
     constexpr uintptr_t kSetTextureRect = 0x894C60;     // void __thiscall(cGUIObjTexture*, const float[4])
     constexpr float kVideoTitleRect[4] = {0.0f, 0.0f, 400.0f, 54.0f};
@@ -118,16 +130,16 @@ namespace
     ThisFn s_realTopBuild;
     ThisFn s_realVideoUpdate;
     bool s_custom;          // the Video page is ours until it closes
+    // Per page object (see the top): the page, its title object and the labels' original messages.
+    void* s_page;
     int s_lastState = -1;
-    // The labels' original messages, to put back when the page closes.
+    void* s_title;
     struct Saved
     {
         void* obj;
         int file;
         int id;
     } s_savedLabels[kVideoRows];
-
-    void* s_title; // the page's title object while it shows ours
 
     template <typename T>
     T& At(void* base, size_t offset)
@@ -140,61 +152,34 @@ namespace
         reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetTextureRect)(obj, rect);
     }
 
-    bool LooksLikeObject(void* p);
+    // A new page object: forget what belonged to the last one.
+    void BindPage(void* page)
+    {
+        if (page == s_page)
+            return;
+        s_page = page;
+        s_title = nullptr;
+        s_lastState = -1;
+        for (auto& saved : s_savedLabels)
+            saved = {};
+    }
 
-    // The title object: the child of an instance (in option_pc, child 1 of instance 0) whose texture rect is the
-    // "Video" title's.
+    // title_pc: child 1 of the title instance, a texture object showing the "Video" title (or ours).
     void* FindTitle(void* page)
     {
         return biorand::GuardedOr<void*>(nullptr, [&]() -> void* {
-            auto insts = At<void**>(page, kUnitInstances);
-            for (int i = 0; insts != nullptr && i < 64 && insts[i] != nullptr; i++)
-            {
-                auto children = At<void**>(insts[i], kInstChildren);
-                for (int k = 0; children != nullptr && k < 6 && LooksLikeObject(children[k]); k++)
-                {
-                    void* c = children[k];
-                    if (std::memcmp(&At<float>(c, kTextureRect), kVideoTitleRect, sizeof(kVideoTitleRect)) == 0)
-                        return c;
-                }
-            }
-            return nullptr;
+            void* inst = At<void*>(page, kTitleInstance);
+            if (inst == nullptr)
+                return nullptr;
+            void* obj = reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetChild)(page, inst, 1);
+            if (obj == nullptr || *reinterpret_cast<uintptr_t*>(obj) != kTextureClass)
+                return nullptr;
+            const float* rect = &At<float>(obj, kTextureRect);
+            if (std::memcmp(rect, kVideoTitleRect, sizeof(kVideoTitleRect)) != 0 &&
+                std::memcmp(rect, biorand::enhanced::kTitleRect, sizeof(kVideoTitleRect)) != 0)
+                return nullptr;
+            return obj;
         });
-    }
-
-    bool LooksLikeObject(void* p)
-    {
-        if (p == nullptr)
-            return false;
-        auto vt = biorand::GuardedOr<uintptr_t>(0, [&] { return *reinterpret_cast<uintptr_t*>(p); });
-        return vt >= 0xCB1000 && vt < 0xD6A000;
-    }
-
-    void* Child(void* inst, int i)
-    {
-        return biorand::GuardedOr<void*>(nullptr, [&]() -> void* {
-            auto children = At<void**>(inst, kInstChildren);
-            return children != nullptr ? children[i] : nullptr;
-        });
-    }
-
-    // The row's label: a child of the row instance of the value objects' class that isn't the value object.
-    void* LabelObject(void* page, int row)
-    {
-        void* inst = At<void*>(page, kRows + 4 * row);
-        void* value = At<void*>(page, kValues + 4 * row);
-        if (inst == nullptr || !LooksLikeObject(value))
-            return nullptr;
-        uintptr_t valueVt = *reinterpret_cast<uintptr_t*>(value);
-        for (int i = 0; i < 8; i++)
-        {
-            void* c = Child(inst, i);
-            if (!LooksLikeObject(c))
-                break;
-            if (c != value && *reinterpret_cast<uintptr_t*>(c) == valueVt)
-                return c;
-        }
-        return nullptr;
     }
 
     void SetValueText(void* obj, const char* text)
@@ -256,26 +241,37 @@ namespace
         }
     }
 
-    void SaveSettings()
+    // The values stay as they are when a write fails, and the next close writes them again.
+    bool SaveSettings()
     {
         wchar_t path[MAX_PATH * 2];
         if (!ConfigPath(path))
-            return;
+        {
+            biorand::Log("options: settings not saved (no Local AppData folder)");
+            return false;
+        }
+        bool ok = true;
         for (auto& s : s_settings)
         {
             wchar_t key[64], value[64];
             swprintf(key, 64, L"%hs", s.key);
             swprintf(value, 64, L"%hs", s.iniValues[s.value]);
             if (!WritePrivateProfileStringW(kConfigSection, key, value, path))
+            {
                 biorand::LogW(L"options: could not write %s to %s (error %lu)", key, path, GetLastError());
+                ok = false;
+            }
         }
-        biorand::LogW(L"options: saved to [ENHANCED] in %s", path);
+        if (ok)
+            biorand::LogW(L"options: saved to [ENHANCED] in %s", path);
+        return ok;
     }
 
     // Our rows' text, every frame (the page's sequences may lay it out again).
     void ApplyTexts(void* page)
     {
-        if (s_title == nullptr)
+        // Without our picture in op_wd06 (a mod's option.arc, an unexpected texture) the title stays "Video".
+        if (s_title == nullptr && biorand::EnhancedTitleDrawn())
             s_title = FindTitle(page);
         if (s_title != nullptr)
             SetTextureRect(s_title, biorand::enhanced::kTitleRect);
@@ -285,7 +281,7 @@ namespace
             SetRowVisible(page, r, used);
             if (!used)
                 continue;
-            void* label = LabelObject(page, r);
+            void* label = At<void*>(page, kLabels + 4 * r);
             if (label != nullptr)
             {
                 if (s_savedLabels[r].obj != label)
@@ -320,11 +316,33 @@ namespace
         reinterpret_cast<void(__cdecl*)(int)>(kPlaySound)(id);
     }
 
-    // State 3 of the page in our mode: the rows, Confirm and Cancel.
+    void ChangeValue(void* page, bool right)
+    {
+        PlaySound(0x802);
+        auto& s = s_settings[At<int>(page, kCursor)];
+        s.value = (s.value + (right ? 1 : s.count - 1)) % s.count;
+        reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequence)(At<void*>(page, right ? kArrowRight : kArrowLeft), 5);
+        biorand::Log("options: %s=%s", s.key, s.iniValues[s.value]);
+    }
+
+    bool MouseOver(void* page, size_t inst, size_t area, const float* pos)
+    {
+        return reinterpret_cast<bool(__thiscall*)(void*, void*, void*, const float*, int)>(kMouseOver)(
+            page, At<void*>(page, inst), At<void*>(page, area), pos, 1);
+    }
+
+    // State 3 of the page in our mode: the rows, the arrows, Confirm and Cancel (as 0x5C6540, for our rows).
     void CustomInput(void* page)
     {
         if (At<uint8_t>(page, kReady) == 0)
             return;
+        // An arrow's flash (sequence 5) goes back to 1 when it ends, so the next press flashes it again.
+        for (size_t arrow : {kArrowLeft, kArrowRight})
+        {
+            void* inst = At<void*>(page, arrow);
+            if (inst != nullptr && reinterpret_cast<bool(__thiscall*)(void*, void*, int)>(kSequenceDone)(page, inst, 5))
+                reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequence)(inst, 1);
+        }
         uint32_t pressed = reinterpret_cast<uint32_t(__cdecl*)()>(kPressed)();
         uint32_t repeated = reinterpret_cast<uint32_t(__cdecl*)()>(kRepeated)();
         reinterpret_cast<void(__thiscall*)(void*, uint32_t*, uint32_t*)>(kFilterInput)(At<void*>(page, kManager),
@@ -347,7 +365,29 @@ namespace
         }
 
         int& cursor = At<int>(page, kCursor);
-        if (repeated & kUp)
+        int oldCursor = cursor;
+        bool left = (repeated & kLeft) != 0, right = !left && (repeated & kRight) != 0;
+        if (!left && !right && (repeated & (kUp | kDown)) == 0 && reinterpret_cast<bool(__cdecl*)()>(kClicked)())
+        {
+            float pos[4];
+            reinterpret_cast<float*(__cdecl*)(float*)>(kMousePos)(pos);
+            if (MouseOver(page, kArrowLeft, kArrowLeftArea, pos))
+                left = true;
+            else if (MouseOver(page, kArrowRight, kArrowRightArea, pos))
+                right = true;
+            else
+                for (int r = 0; r < kSettingCount; r++)
+                    if (MouseOver(page, kRows + 4 * r, kRowAreas + 4 * r, pos))
+                        cursor = r;
+            if (cursor != oldCursor)
+            {
+                PlaySound(0x802);
+                CursorChanged(page);
+            }
+        }
+        if (left || right)
+            ChangeValue(page, right);
+        else if (repeated & kUp)
         {
             PlaySound(0x802);
             cursor = cursor > 0 ? cursor - 1 : kSettingCount - 1;
@@ -359,15 +399,6 @@ namespace
             cursor = cursor + 1 < kSettingCount ? cursor + 1 : 0;
             CursorChanged(page);
         }
-        else if (repeated & (kLeft | kRight))
-        {
-            bool right = (repeated & kRight) != 0;
-            PlaySound(0x802);
-            auto& s = s_settings[cursor];
-            s.value = (s.value + (right ? 1 : s.count - 1)) % s.count;
-            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequence)(At<void*>(page, right ? kArrowRight : kArrowLeft), 5);
-            biorand::Log("options: %s=%s", s.key, s.iniValues[s.value]);
-        }
     }
 
     void __fastcall Hook_VideoUpdate(void* page, void* /*edx*/)
@@ -378,6 +409,7 @@ namespace
             s_realVideoUpdate(page);
             return;
         }
+        BindPage(page);
         if (state == kStateInput)
         {
             reinterpret_cast<ThisFn>(kUnitMove)(page);
@@ -407,6 +439,7 @@ namespace
             if (s_title != nullptr)
                 SetTextureRect(s_title, kVideoTitleRect);
             s_title = nullptr;
+            s_page = nullptr;
             s_custom = false;
             biorand::Log("options: closed");
         }
@@ -416,15 +449,17 @@ namespace
     void __fastcall Hook_TopBuild(void* top, void* /*edx*/)
     {
         s_realTopBuild(top);
+        // Door skip is the only setting so far: without its hooks there is nothing to offer.
+        if (!biorand::DoorSkipInstalled())
+            return;
         int& count = At<int>(top, kTopCount);
         int* ids = &At<int>(top, kTopIds);
         if (count < 1 || count >= kTopSlots)
             return;
         // First, above Display.
-        int at = 0;
-        for (int i = count; i > at; i--)
+        for (int i = count; i > 0; i--)
             ids[i] = ids[i - 1];
-        ids[at] = kIdOurs;
+        ids[0] = kIdOurs;
         count++;
     }
 
@@ -445,38 +480,65 @@ namespace
         if (s_custom)
         {
             biorand::Log("options: Enhanced settings");
-            s_lastState = -1;
+            s_page = nullptr; // bound again on the page's next update
             return kIdVideo;
         }
         return id;
     }
 
-    bool PatchCall(uintptr_t site, uintptr_t expected, void* hook)
+    // A hook: a `call rel32` or a vtable slot that must hold `expected`. All are checked before any is written,
+    // and written ones are put back if a later write fails, so the menu is never left half hooked.
+    struct Hook
     {
-        auto p = reinterpret_cast<const uint8_t*>(site);
+        uintptr_t site;
+        uintptr_t expected;
+        void* hook;
+        bool call; // else a vtable slot
+    };
+
+    bool HookIsExpected(const Hook& h)
+    {
+        auto p = reinterpret_cast<const uint8_t*>(h.site);
+        if (!h.call)
+            return *reinterpret_cast<const uintptr_t*>(h.site) == h.expected;
         int32_t rel;
         std::memcpy(&rel, p + 1, sizeof(rel));
-        if (p[0] != 0xE8 || site + 5 + rel != expected)
-        {
-            biorand::Log("options: unexpected code at 0x%08X; not installed", static_cast<unsigned>(site));
-            return false;
-        }
-        uint8_t code[5] = {0xE8};
-        int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hook) - (site + 5));
-        std::memcpy(code + 1, &newRel, sizeof(newRel));
-        return biorand::WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
+        return p[0] == 0xE8 && h.site + 5 + rel == h.expected;
     }
 
-    bool PatchSlot(uintptr_t slot, uintptr_t expected, void* hook, ThisFn& real)
+    bool WriteHook(const Hook& h, bool install)
     {
-        auto p = reinterpret_cast<void**>(slot);
-        if (reinterpret_cast<uintptr_t>(*p) != expected)
+        if (!h.call)
         {
-            biorand::Log("options: unexpected vtable slot 0x%08X; not installed", static_cast<unsigned>(slot));
-            return false;
+            uintptr_t v = install ? reinterpret_cast<uintptr_t>(h.hook) : h.expected;
+            return biorand::WriteMemory(reinterpret_cast<void*>(h.site), &v, sizeof(v));
         }
-        real = reinterpret_cast<ThisFn>(*p);
-        return biorand::WriteMemory(p, &hook, sizeof(hook));
+        uint8_t code[5] = {0xE8};
+        uintptr_t target = install ? reinterpret_cast<uintptr_t>(h.hook) : h.expected;
+        int32_t rel = static_cast<int32_t>(target - (h.site + 5));
+        std::memcpy(code + 1, &rel, sizeof(rel));
+        return biorand::WriteMemory(reinterpret_cast<void*>(h.site), code, sizeof(code));
+    }
+
+    bool InstallHooks(const Hook* hooks, size_t count)
+    {
+        for (size_t i = 0; i < count; i++)
+            if (!HookIsExpected(hooks[i]))
+            {
+                biorand::Log("options: unexpected code at 0x%08X; Enhanced entry not installed",
+                             static_cast<unsigned>(hooks[i].site));
+                return false;
+            }
+        for (size_t i = 0; i < count; i++)
+            if (!WriteHook(hooks[i], true))
+            {
+                while (i-- > 0)
+                    WriteHook(hooks[i], false);
+                biorand::Log("options: could not write 0x%08X; Enhanced entry not installed",
+                             static_cast<unsigned>(hooks[i].site));
+                return false;
+            }
+        return true;
     }
 }
 
@@ -491,12 +553,16 @@ namespace biorand
     {
         LoadSettings();
         InstallOptionsLabel();
-        // The entry goes in last: without the other hooks, choosing it would leave the menu black.
-        bool ok = PatchSlot(kVideoUpdateSlot, kVideoUpdate, reinterpret_cast<void*>(&Hook_VideoUpdate), s_realVideoUpdate) &&
-                  PatchCall(kChosenIdCallSite, kChosenId, reinterpret_cast<void*>(&Hook_ChosenId));
-        for (auto site : kSetHelpCallSites)
-            ok = ok && PatchCall(site, kSetHelp, reinterpret_cast<void*>(&Hook_SetHelp));
-        ok = ok && PatchSlot(kTopBuildSlot, kTopBuild, reinterpret_cast<void*>(&Hook_TopBuild), s_realTopBuild);
+        s_realVideoUpdate = reinterpret_cast<ThisFn>(kVideoUpdate);
+        s_realTopBuild = reinterpret_cast<ThisFn>(kTopBuild);
+        const Hook hooks[] = {
+            {kVideoUpdateSlot, kVideoUpdate, reinterpret_cast<void*>(&Hook_VideoUpdate), false},
+            {kChosenIdCallSite, kChosenId, reinterpret_cast<void*>(&Hook_ChosenId), true},
+            {kSetHelpCallSites[0], kSetHelp, reinterpret_cast<void*>(&Hook_SetHelp), true},
+            {kSetHelpCallSites[1], kSetHelp, reinterpret_cast<void*>(&Hook_SetHelp), true},
+            {kTopBuildSlot, kTopBuild, reinterpret_cast<void*>(&Hook_TopBuild), false},
+        };
+        bool ok = InstallHooks(hooks, sizeof(hooks) / sizeof(hooks[0]));
         Log("options: Enhanced entry in the Options menu: %s", ok ? "ok" : "failed");
     }
 }

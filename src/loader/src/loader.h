@@ -83,8 +83,12 @@ namespace biorand
     void InstallOptionsMenu();
     // Options > Enhanced > Door skip is On.
     bool DoorSkipSetting();
+    // The door skip's hooks are in (doorskip.cpp); the Enhanced entry is offered only then.
+    bool DoorSkipInstalled();
     // Draws the "Enhanced" label into the option textures as the game loads them (optionstex.cpp).
     void InstallOptionsLabel();
+    // The page title's copy of the label was drawn into op_wd06 the last time it loaded.
+    bool EnhancedTitleDrawn();
     // Room code ("tr05") for a room index; "#<index>" if out of range.
     void FormatRoomCode(int room, char (&out)[16]);
     int StageCount();

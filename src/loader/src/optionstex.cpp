@@ -35,12 +35,14 @@ namespace
     constexpr int kSize = 512;               // op_wd00 and op_wd06 are 512x512, DXT5, one mip
     constexpr size_t kRowBytes = kSize / 4 * 16;
 
-    using LoadFn = uintptr_t(__thiscall*)(void* self, void* stream);
+    using LoadFn = bool(__thiscall*)(void* self, void* stream);
     using ReadFn = uint32_t(__thiscall*)(void* reader, void* buffer, uint32_t size);
 
     LoadFn s_realLoad;
     thread_local void* t_loading; // the rTexture being loaded on this thread
     volatile LONG s_drawn;
+    volatile LONG s_titleDrawn; // op_wd06 got the label the last time it loaded
+    constexpr uint32_t kPixelBytes = kSize * kSize; // DXT5, one mip: 1 byte a pixel
 
     // 1: the top list's band (op_wd00), 2: the page title (op_wd06), 0: another texture.
     int LabelKind(const char* path)
@@ -66,11 +68,11 @@ namespace
                         blocks + static_cast<size_t>(r) * bw * 16, static_cast<size_t>(bw) * 16);
     }
 
-    uintptr_t __fastcall Hook_TextureLoad(void* self, void* /*edx*/, void* stream)
+    bool __fastcall Hook_TextureLoad(void* self, void* /*edx*/, void* stream)
     {
         void* outer = t_loading;
         t_loading = self;
-        uintptr_t result = s_realLoad(self, stream);
+        bool result = s_realLoad(self, stream);
         t_loading = outer;
         return result;
     }
@@ -87,18 +89,24 @@ namespace
         if (kind == 0)
             return read;
         using namespace biorand::enhanced;
-        int lastRow = kind == 1 ? kListBlockY + kListBlocksH : kTitleBlockY + kTitleBlocksH;
+        // Only the game's own kind of picture: 512x512, one mip of DXT5 (exactly 512*512 bytes; DXT1 is half,
+        // uncompressed or mipmapped pictures are more).
         if (*reinterpret_cast<int*>(tex + kTextureWidth) != kSize || *reinterpret_cast<int*>(tex + kTextureHeight) != kSize ||
-            read < kRowBytes * lastRow)
+            size != kPixelBytes || read != kPixelBytes)
         {
-            biorand::Log("options: %s is not the expected 512x512 picture; no label drawn", path);
+            biorand::Log("options: %s is not the expected 512x512 DXT5 picture; no label drawn", path);
+            if (kind == 2)
+                InterlockedExchange(&s_titleDrawn, 0);
             return read;
         }
         auto pixels = static_cast<uint8_t*>(buffer);
         if (kind == 1)
             Draw(pixels, kListBlockX, kListBlockY, kListBlocksW, kListBlocksH, kList);
         else
+        {
             Draw(pixels, kTitleBlockX, kTitleBlockY, kTitleBlocksW, kTitleBlocksH, kTitle);
+            InterlockedExchange(&s_titleDrawn, 1);
+        }
         if (InterlockedIncrement(&s_drawn) <= 2)
             biorand::Log("options: drew the Enhanced label into %s", path);
         return read;
@@ -123,6 +131,11 @@ namespace
 
 namespace biorand
 {
+    bool EnhancedTitleDrawn()
+    {
+        return s_titleDrawn != 0;
+    }
+
     void InstallOptionsLabel()
     {
         wchar_t modArc[MAX_PATH * 2];
@@ -138,7 +151,8 @@ namespace biorand
             Log("options: unexpected rTexture vtable; label not drawn");
             return;
         }
-        // The read first: without the load hook it does nothing (t_loading stays null).
+        // Both are checked first (the slot above, the call in PatchCall); the read goes in first: without the load
+        // hook it does nothing (t_loading stays null).
         if (!PatchCall(kTextureReadCallSite, kTextureRead, reinterpret_cast<void*>(&Hook_TextureRead)))
             return;
         s_realLoad = reinterpret_cast<LoadFn>(*slot);
