@@ -1171,3 +1171,164 @@ function Test-PuppetHit([string]$Hit = 'B', [string]$Owner = 'A', [int]$Count = 
     "Test-PuppetHit: {0} hits in {1:N1} s, {2} with the owner's puppet left held" -f $Count, $sw.Elapsed.TotalSeconds, $stuck
     $stuck
 }
+
+# ==== Resync or join during a grab (coop/enemy_target.h) ==============================================
+# The attr bit an owner's zombie sets (attrC +0x6848) to force its target onto $I's character: 0x2 Rebecca
+# (A, the host), 0x4 Billy (B).
+function ForcedBit([string]$I) { if ($I -eq 'A') { 2 } else { 4 } }
+# The players' arrange nodes on $I (sArrange *0xDCC010): the rooms 0x4124A0 last stored for the controlled
+# unit and the partner (+0x24FB0 / +0x24FB4, the scene's +8) with their node slots (+0x24FB8 / +0x24FBC), and
+# the room list each node is in (node +0x04). A record's room init spawns the players from these lists.
+function PlayerNodes([string]$I) {
+    $q = 'i32 [0xDCC010]+0x24FB0 ; i32 [0xDCC010]+0x24FB4 ; i32 [0xDCC010]+0x24FB8 ; i32 [0xDCC010]+0x24FBC'
+    foreach ($u in '0x2C', '0x3C') { $q += " ; ptr [0xDCBF3C]+$u ; i32 [[[0xDCBF3C]+$u]+0xFF4]+8 ; i32 [[0xDCBF3C]+$u]+0xFF0 ; i32 [0xDCC010]+0x28+0x5C*[[[0xDCBF3C]+$u]+0xFF0]+4" }
+    $n = @(& $Insp -p $I $q | % { if ("$_" -match '^\s*0x([0-9A-F]+)') { [Convert]::ToInt64($Matches[1], 16) } elseif ("$_" -match '^\s*(-?\d+)') { [int64]$Matches[1] } else { -9 } })
+    $unit = { param($k) if ($n[4 + $k * 4] -eq 0) { 'none' } else { "scene room {0}, node {1} in list {2}" -f $n[5 + $k * 4], $n[6 + $k * 4], $n[7 + $k * 4] } }
+    "stored: controlled room {0} node {1}, partner room {2} node {3} | live: controlled {4}; partner {5}" -f $n[0], $n[2], $n[1], $n[3], (& $unit 0), (& $unit 1)
+}
+# The owner's live zombies (routine 1..3) whose attrC forces the target onto $I's character.
+function ForcedOnto([string]$I, [string]$Owner = 'A') {
+    $bit = ForcedBit $I
+    $zs = @(Enemies $Owner | ? { $_.Routine -in 1, 2, 3 -and $_.Hp -gt 0 -and ($_.Type -le 0x1A -or $_.Type -ge 0x50) })
+    if (-not $zs) { return @() }
+    $v = @(& $Insp -p $Owner (($zs | % { "u32 0x$($_.Unit)+0x6848" }) -join ' ; '))
+    for ($k = 0; $k -lt $zs.Count; $k++) { if ("$($v[$k])" -match '\(0x([0-9A-F]+)\)' -and ([Convert]::ToUInt32($Matches[1], 16) -band $bit)) { $zs[$k] } }
+}
+# The guest restarted with --join while the host plays on: it joins mid-game from its title and loads the
+# host's record (the same load as a resync). Returns the seconds until it is in room $Room, playable.
+function Rejoin-BLan([int]$Room = 30, [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Stop-I B; IniOn B biorand-debug.ini; Start-I B '--join 127.0.0.1:27350 --name B'; $global:M14Marks['B'] = 0
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if (-not (Proc B)) { return -1 }
+        if ((Room B) -eq $Room -and (PhaseNo B) -eq 1) { break }
+        $t = TitleState B; if ($t -and $t.State -lt 7) { try { CoopSkip B 1 } catch {} }
+        Start-Sleep -Milliseconds 200
+    }
+    if ((Room B) -ne $Room) { return -1 }
+    [math]::Round($sw.Elapsed.TotalSeconds, 1)
+}
+# tr1e after the join (both warped to 30, A first: A owns the zombies). $Count rounds, each: $Grabbed stands
+# by the zombies; once it is grabbed (think 2, sub >= 6 on its own PC) or, with -Attack, once an owner zombie
+# forces its target onto it (attrC, ForcedOnto) while it is still free, the guest resyncs (CoopTest 14) or,
+# with -Join, restarts and joins mid-game (Rejoin-BLan). Then: neither game crashed, the guest is back in
+# tr1e, the grab or attack ended (the grabbed player's think left 2 within 15 s, the owner's puppet bits
+# cleared) and the next round's grab came. A last grab is waited for after the last round. One line per
+# round with the times and the guard log lines (left out / chose the nearer player); returns the failures.
+function Test-ResyncGrab([string]$Grabbed = 'B', [string]$Owner = 'A', [int]$Count = 5, [switch]$Attack, [switch]$Join, [double]$TimeoutSec = 40) {
+    $other = if ($Grabbed -eq 'A') { 'B' } else { 'A' }
+    Invincible A 1; Invincible B 1
+    $hp0 = (HeldState $Grabbed).Hp; $fail = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
+    # Both players' HP put back at half (a grab's damage comes as GrabEvent, past Invincible): cycle 5 ended in a
+    # game over while a rejoined guest, whose Invincible hit the old bot pipe, was grabbed again and again.
+    $hpOf = @{ A = (HeldState A).Hp; B = (HeldState B).Hp }; $alive = @{ At = 0.0 }
+    $keepAlive = { if ($sw.Elapsed.TotalSeconds -ge $alive.At) { $alive.At = $sw.Elapsed.TotalSeconds + 0.4; foreach ($p in 'A', 'B') { if (Proc $p) { $h = Hp $p; if ($hpOf[$p] -gt 0 -and $h -lt $hpOf[$p] / 2) { SetHp $p $hpOf[$p] } } } } }
+    # The host drops the guest's requests for its game for 3 s after a join resumes (SyncJoinResumed): no
+    # resync trigger before $readyAt (round 5 of cycle 4 asked 1.7 s after the resume and was dropped).
+    $readyAt = 0
+    # The other player at the west end, the grabbed one 60 units west of the westmost standing zombie (100
+    # units off, the zombies kept to the nearer other player for 40 s, cycle 3).
+    $place = {
+        $zs = @(Enemies $Owner | ? { $_.Routine -eq 1 -and $_.Hp -gt 0 } | Sort-Object X)
+        if ($zs) { $g0 = (PlayersXZ $Grabbed).controlled; $o = (PlayersXZ $other).controlled
+            Tp $other 3237 $o.Y 120; Tp $Grabbed ($zs[0].X - 60) $g0.Y $zs[0].Z }
+    }
+    for ($k = 1; $k -le $Count + 1; $k++) {
+        & $place
+        $t0 = $sw.Elapsed.TotalSeconds; $trig = $null; $what = ''; $placed = $t0
+        while ($sw.Elapsed.TotalSeconds - $t0 -lt $TimeoutSec) {
+            $s = HeldState $Grabbed
+            if ($s.Think -ne 2 -and $sw.Elapsed.TotalSeconds - $placed -gt 8) { & $place; $placed = $sw.Elapsed.TotalSeconds }
+            & $keepAlive
+            if ($k -le $Count -and $sw.Elapsed.TotalSeconds -lt $readyAt) { Start-Sleep -Milliseconds 40; continue }
+            if ($k -gt $Count) { if ($s.Think -eq 2) { $trig = $s; $what = "think 2 sub $($s.Sub)"; break } }
+            elseif ($Attack) { if ($s.Think -ne 2) { $z = @(ForcedOnto $Grabbed $Owner); if ($z) { $trig = $s; $what = "zombie $($z[0].Slot) attacks (sub $($z[0].Sub)), $Grabbed free"; break } } }
+            elseif ($s.Think -eq 2 -and $s.Sub -ge 6) { $trig = $s; $what = "grabbed (sub $($s.Sub), phase $($s.Phase))"; break }
+            Start-Sleep -Milliseconds 40
+        }
+        if (-not $trig) { "round {0}: no {1} on {2} in {3:N0} s" -f $k, $(if ($Attack -and $k -le $Count) { 'attack' } else { 'grab' }), $Grabbed, $TimeoutSec; $fail++; break }
+        $tTrig = $sw.Elapsed.TotalSeconds
+        if ($k -gt $Count) {
+            # The last grab after the resyncs: it must end too.
+            $tEnd = $null; while ($sw.Elapsed.TotalSeconds - $tTrig -lt 15) { $s = HeldState $Grabbed; & $keepAlive; if ($s.Think -ne 2) { $tEnd = $sw.Elapsed.TotalSeconds; break }; Start-Sleep -Milliseconds 50 }
+            "after the last round: {0} {1} at {2:N1} s (waited {3:N1} s), {4}" -f $Grabbed, $what, $tTrig, ($tTrig - $t0), $(if ($tEnd) { "free {0:N1} s later" -f ($tEnd - $tTrig) } else { $fail++; 'STILL held after 15 s' })
+            break
+        }
+        MarkBoth
+        if ($Join) { $load = Rejoin-BLan 30 } else {
+            Resync B
+            $d = (Get-Date).AddSeconds(40); $seen = $false; $load = -1
+            while ((Get-Date) -lt $d) {
+                if (-not (Proc B) -or -not (Proc A)) { break }
+                if (-not $seen) { $seen = [bool](Wait-Log B 'loading the host''s save record' 0.05) }
+                elseif ((Room B) -eq 30 -and (PhaseNo B) -eq 1) { $load = [math]::Round($sw.Elapsed.TotalSeconds - $tTrig, 1); break }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+        $crash = @(foreach ($i in 'A', 'B') { if (-not (Proc $i)) { "$i gone" }; $c = Wait-Log $i 'CRASH|GAME ASSERT' 0.05; if ($c) { "${i}: $c" } })
+        if ($crash -or $load -lt 0) { "round {0}: {1} at {2:N1} s; FAILED: {3}" -f $k, $what, $tTrig, $(if ($crash) { $crash -join '; ' } else { 'the guest not back in tr1e' }); $fail++; break }
+        Wait-Settled 5 @('B') | Out-Null; $readyAt = $sw.Elapsed.TotalSeconds + 3.5; $tBack = $sw.Elapsed.TotalSeconds
+        # A restarted guest's first bot call can hit the old pipe ("Pipe is broken"): once more.
+        try { Invincible B 1 } catch { Start-Sleep -Milliseconds 300; Invincible B 1 }
+        # The guest is Billy again, with the host's Rebecca as its partner (the record's room init spawned both).
+        $pb = PlayersXZ B; $units = "B controls $($pb.controlled.Name), partner $(if ($pb.partner) { $pb.partner.Name } else { 'none' })"
+        if ($pb.controlled.Name -ne 'Billy' -or -not $pb.partner) { $fail++ }
+        # The grab or attack ends: the grabbed player's own think leaves 2 (within 15 s of the guest being
+        # back: a join takes ~12 s), the owner's puppet bits clear.
+        $tEnd = $null; while ($sw.Elapsed.TotalSeconds - $tBack -lt 15) { $s = HeldState $Grabbed; & $keepAlive; if ($s.Think -ne 2) { $tEnd = $sw.Elapsed.TotalSeconds; break }; Start-Sleep -Milliseconds 50 }
+        $p = HeldState $Owner; $clear = $null; $tc = $sw.Elapsed.TotalSeconds
+        while ($sw.Elapsed.TotalSeconds - $tc -lt 3) { $p = HeldState $Owner; if (($p.PuppetBits -band 0x300) -eq 0 -and $p.PuppetPhase -eq 0) { $clear = $true; break }; Start-Sleep -Milliseconds 50 }
+        # Not clear but released since the trigger and held again: a new hit right after (the guest is back
+        # among the zombies; final run, round 1: free on the resume, hit again 0.7 s later), not a stuck puppet.
+        $again = -not $clear -and [bool](Wait-Log $Owner 'puppet free \(the remote player left' 0.05)
+        if (-not $tEnd -or (-not $clear -and -not $again)) { $fail++ }
+        $guard = @(foreach ($i in 'A', 'B') { $n = @(Get-Content "F:\re0-coop\$i\biorand.log" | Select-Object -Skip $global:M14Marks[$i] | Select-String 'left out until|chose the nearer player|arrange node \d+ moved').Count; if ($n) { "$i $n" } })
+        "round {0}: {1} at {2:N1} s (waited {3:N1} s); {4} back in tr1e {5:N1} s later ({10}); {6} free {7}; owner puppet {8}; guard lines: {9}" -f $k, $what, $tTrig, ($tTrig - $t0),
+            $(if ($Join) { 'rejoined, B' } else { 'resync, B' }), $load, $Grabbed, $(if ($tEnd) { "{0:N1} s after the trigger" -f ($tEnd - $tTrig) } else { 'NOT within 15 s' }),
+            $(if ($clear) { 'clear' } elseif ($again) { "released, then held again by a new hit (phase $($p.PuppetPhase) bits 0x{0:X})" -f $p.PuppetBits } else { "STILL phase $($p.PuppetPhase) bits 0x{0:X}" -f $p.PuppetBits }), $(if ($guard) { $guard -join ', ' } else { 'none' }), $units
+        if ($hp0 -gt 0) { SetHp $Grabbed $hp0 }
+    }
+    "Test-ResyncGrab: {0} rounds in {1:N1} s, {2} failed" -f $Count, $sw.Elapsed.TotalSeconds, $fail
+    $fail
+}
+# The AI's partner grabbed when a guest's mid-game join resumes (the host crashed at 0x4FD370 80 ms after the
+# resume, final run of the grab fix: the first driven frame cleared the attacker of a partner still in the AI's
+# grab). $Count times: B quits; on A the AI's Billy is put 50 units from the westmost zombie until one grabs him
+# (think 2, sub >= 6; his HP kept up); then B joins again (Rejoin-BLan) and the host must live on, with the
+# think reset logged. tr1e, both Invincible, A owns the zombies. Returns the failures.
+function Test-JoinAiGrabbed([int]$Count = 2, [double]$TimeoutSec = 40) {
+    $fail = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
+    $partnerThink = { $v = @(& $Insp -p A 'u32 [[[0xDCBF3C]+0x3C]+0x67B8]+0x8 ; u32 [[[0xDCBF3C]+0x3C]+0x67B8]+0xC ; i32 [[0xDCBF3C]+0x3C]+0x1030')
+        $n = @($v | % { if ("$_" -match '^\s*(-?\d+)') { [int]$Matches[1] } else { -1 } }); [pscustomobject]@{ Think = $n[0]; Sub = $n[1]; Hp = $n[2] } }
+    for ($k = 1; $k -le $Count; $k++) {
+        $t0 = $sw.Elapsed.TotalSeconds; Mark A
+        Stop-I B
+        if (-not (Wait-Log A 'partner is now AI' 15)) { "round {0}: the AI didn't take the partner" -f $k; $fail++; break }
+        $hp0 = (& $partnerThink).Hp; $grabbed = $null; $placed = -10
+        while ($sw.Elapsed.TotalSeconds - $t0 -lt $TimeoutSec) {
+            $s = & $partnerThink
+            if ($hp0 -gt 0 -and $s.Hp -lt $hp0 / 2) { & $Insp -p A --write write '[[0xDCBF3C]+0x3C]+0x1030' (([BitConverter]::GetBytes([int32]$hp0) | % { $_.ToString('X2') }) -join '') | Out-Null }
+            if ($s.Think -eq 2 -and $s.Sub -ge 6) { $grabbed = $s; break }
+            if ($s.Think -ne 2 -and $sw.Elapsed.TotalSeconds - $placed -gt 3) {
+                $z = @(Enemies A | ? { $_.Routine -eq 1 -and $_.Hp -gt 0 } | Sort-Object X)
+                if ($z) { $a = (PlayersXZ A).controlled; Tp A 3237 $a.Y 120; Set-Pos A ($z[0].X - 50) 0 $z[0].Z '0x3C' }
+                $placed = $sw.Elapsed.TotalSeconds
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        if (-not $grabbed) { "round {0}: the AI's Billy not grabbed in {1:N0} s" -f $k, $TimeoutSec; $fail++; break }
+        $tg = $sw.Elapsed.TotalSeconds
+        $load = Rejoin-BLan 30
+        Start-Sleep -Milliseconds 500
+        $aAlive = [bool](Proc A); $crash = if ($aAlive) { Wait-Log A 'CRASH|GAME ASSERT' 0.05 } else { 'A gone' }
+        $reset = Wait-Log A 'think state \d+/\d+ reset to 0 for the network' 0.05
+        if (-not $aAlive -or $crash -or $load -lt 0) { $fail++ }
+        try { Invincible B 1 } catch { Start-Sleep -Milliseconds 300; try { Invincible B 1 } catch {} }
+        "round {0}: AI's Billy grabbed (think 2/{1}) at {2:N1} s; B rejoined in {3} s; host {4}; {5}" -f $k, $grabbed.Sub, ($tg - $t0), $load,
+            $(if ($crash) { "FAILED: $crash" } else { 'alive' }), $(if ($reset) { "reset logged: $($reset -replace '^\[.*?\] ', '')" } else { 'no reset logged (the grab had ended by the resume)' })
+        if ($crash) { break }
+    }
+    "Test-JoinAiGrabbed: {0} rounds in {1:N1} s, {2} failed" -f $Count, $sw.Elapsed.TotalSeconds, $fail
+    $fail
+}
