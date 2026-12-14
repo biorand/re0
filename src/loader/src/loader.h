@@ -79,7 +79,7 @@ namespace biorand
     // biorand-debug.ini) and InstallOptionsMenu (which reads the settings).
     void InstallDoorSkip();
 
-    // BioRand settings in the game's Options menu (optionsmenu.cpp): <game>\biorand-settings.ini.
+    // Enhanced settings in the game's Options menu (optionsmenu.cpp), kept in [ENHANCED] of the game's config.ini.
     void InstallOptionsMenu();
     // Options > Enhanced > Door skip is On.
     bool DoorSkipSetting();

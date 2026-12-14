@@ -1,7 +1,9 @@
 // Enhanced settings in the game's Options menu (biorand/re0#138): an extra entry, "Enhanced", first in the top list opens
 // the Video page (uGUIOptionPcSetup) in a mode of our own, with our rows instead of the display settings. The Video page is
 // the one page that draws its labels and values as text, so our rows need no pictures. The settings are the
-// player's, not a seed's: they are kept in <game>\biorand-settings.ini.
+// player's, not a seed's: they are kept in the [ENHANCED] section of the game's own config.ini
+// (%LOCALAPPDATA%\CAPCOM\RESIDENT EVIL 0 HD REMASTER\config.ini, beside [GRAPHICS] and [DISPLAY]). The game reads and
+// writes that file one key at a time (GetPrivateProfileStringA / WritePrivateProfileStringA), so it keeps our section.
 //
 // Jan 28 2025 build; see the Options Menu wiki page.
 //  * Top list (uGUIOptionTop, vtable 0xCDF788): ids at +0x26C (10 slots), count +0x294. Its builder 0x5C8970
@@ -19,6 +21,8 @@
 #include "enhanced_label.h"
 #include "loader.h"
 #include "log.h"
+
+#include <shlobj.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -94,17 +98,19 @@ namespace
     // A setting of ours: a row of the page.
     struct Setting
     {
-        const char* key;    // in biorand-settings.ini
+        const char* key;    // in config.ini [ENHANCED]
         const char* label;
         const char* help;
-        const char* const* values;
+        const char* const* values;    // shown
+        const char* const* iniValues; // in config.ini, in the file's style (VSYNC=ON)
         int count;
         int value;
     };
 
     const char* const kOffOn[] = {"Off", "On"};
+    const char* const kIniOffOn[] = {"OFF", "ON"};
     Setting s_settings[] = {
-        {"door_skip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, 2, 0},
+        {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     const char* const kTopHelp = "<CNTR>Enhanced settings.";
@@ -219,38 +225,51 @@ namespace
         }
     }
 
-    // Settings file.
-    void SettingsPath(wchar_t (&path)[MAX_PATH * 2])
+    // The game's config.ini: the same path it builds (SHGetFolderPathA(CSIDL_LOCAL_APPDATA) + this, kept at 0xDC1FA4).
+    constexpr wchar_t kConfigSection[] = L"ENHANCED";
+    bool ConfigPath(wchar_t (&path)[MAX_PATH * 2])
     {
-        biorand::FormatPath(path, L"%s\\biorand-settings.ini", biorand::GameDir());
+        wchar_t appData[MAX_PATH];
+        if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, appData)))
+            return false;
+        return biorand::FormatPath(path, L"%s\\CAPCOM\\RESIDENT EVIL 0 HD REMASTER\\config.ini", appData);
     }
 
     void LoadSettings()
     {
         wchar_t path[MAX_PATH * 2];
-        SettingsPath(path);
+        if (!ConfigPath(path))
+            return;
         for (auto& s : s_settings)
         {
-            wchar_t key[64];
+            wchar_t key[64], value[64];
             swprintf(key, 64, L"%hs", s.key);
-            int v = static_cast<int>(GetPrivateProfileIntW(L"settings", key, s.value, path));
-            s.value = v >= 0 && v < s.count ? v : 0;
-            biorand::Log("options: %s=%d", s.key, s.value);
+            GetPrivateProfileStringW(kConfigSection, key, L"", value, 64, path);
+            for (int i = 0; i < s.count; i++)
+            {
+                wchar_t name[64];
+                swprintf(name, 64, L"%hs", s.iniValues[i]);
+                if (_wcsicmp(value, name) == 0)
+                    s.value = i;
+            }
+            biorand::Log("options: %s=%s", s.key, s.iniValues[s.value]);
         }
     }
 
     void SaveSettings()
     {
         wchar_t path[MAX_PATH * 2];
-        SettingsPath(path);
+        if (!ConfigPath(path))
+            return;
         for (auto& s : s_settings)
         {
-            wchar_t key[64], value[16];
+            wchar_t key[64], value[64];
             swprintf(key, 64, L"%hs", s.key);
-            swprintf(value, 16, L"%d", s.value);
-            WritePrivateProfileStringW(L"settings", key, value, path);
+            swprintf(value, 64, L"%hs", s.iniValues[s.value]);
+            if (!WritePrivateProfileStringW(kConfigSection, key, value, path))
+                biorand::LogW(L"options: could not write %s to %s (error %lu)", key, path, GetLastError());
         }
-        biorand::LogW(L"options: saved %s", path);
+        biorand::LogW(L"options: saved to [ENHANCED] in %s", path);
     }
 
     // Our rows' text, every frame (the page's sequences may lay it out again).
@@ -347,7 +366,7 @@ namespace
             auto& s = s_settings[cursor];
             s.value = (s.value + (right ? 1 : s.count - 1)) % s.count;
             reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequence)(At<void*>(page, right ? kArrowRight : kArrowLeft), 5);
-            biorand::Log("options: %s=%d", s.key, s.value);
+            biorand::Log("options: %s=%s", s.key, s.iniValues[s.value]);
         }
     }
 

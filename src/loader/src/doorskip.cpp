@@ -2,7 +2,7 @@
 //
 //   press    always on: the door plays as usual, and pressing Action (after it was seen up once since the
 //            door started) cuts it short: the screen fades out as soon as the next room is loaded.
-//   always   Options > BioRand > Door skip: On (optionsmenu.cpp, biorand-settings.ini): every door is the plain
+//   always   Options > Enhanced > Door skip: On (optionsmenu.cpp, config.ini [ENHANCED] DoorSkip): every door is the plain
 //            fade the game uses for vents (door model 0): fade out, the next room loads, fade in. No door
 //            model, no door sound.
 // For tests, biorand-debug.ini door_skip=off|press|always overrides both.

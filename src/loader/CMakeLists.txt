@@ -114,7 +114,7 @@ set_source_files_properties(src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
-target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32)
+target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32)
 
 if(MINGW)
     # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
