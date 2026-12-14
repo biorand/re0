@@ -47,11 +47,16 @@ namespace
     // Fills overlay with a mod's copy of a nativePC path if a mod has that file.
     bool FindOverlay(const wchar_t* path, wchar_t (&overlay)[MAX_PATH * 2])
     {
-        if (!s_nativeDirOk || path == nullptr || !biorand::HaveModFiles())
+        if (!s_nativeDirOk || path == nullptr)
             return false;
         wchar_t full[MAX_PATH * 2];
         auto rel = RelativeToNative(path, full);
         if (rel == nullptr)
+            return false;
+        // Files the loader builds itself (optionstex.cpp: the option arcs with the "Enhanced" label).
+        if (biorand::FindGeneratedFile(rel, overlay))
+            return true;
+        if (!biorand::HaveModFiles())
             return false;
         wchar_t modRel[MAX_PATH * 2];
         if (!biorand::FormatPath(modRel, L"nativePC\\%s", rel) || !biorand::FindModFile(modRel, overlay))

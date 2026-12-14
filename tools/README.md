@@ -230,3 +230,13 @@ record that places it in a room (room id, room-local position, optional `--yaw` 
 folder as `mods\biorand.zip` with the loader and start a new game (for example `boot-new-game.ps1 -Warp tr04:0`).
 `--param5` defaults to `00`: the box gets its collision from the game's obstacle table, which only a loader in
 `item_box=box` mode extends (`08` turns collision off). Both game folders are only read. Details: [Item Box Model](https://github.com/biorand/re0/wiki/Item-Box-Model).
+
+## enhanced-label
+
+`tools/enhanced-label/make_label.py` builds the "Enhanced" label of the Options menu (biorand/re0#138) from glyphs of
+the game's own option labels and writes `src/loader/src/enhanced_label.h`, which the loader draws into the option
+textures (`optionstex.cpp`). Needs numpy and Pillow; the game folder is only read.
+
+```sh
+python tools/enhanced-label/make_label.py <Resident Evil 0 install folder> src/loader/src/enhanced_label.h
+```

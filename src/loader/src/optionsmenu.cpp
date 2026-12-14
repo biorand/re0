@@ -1,11 +1,12 @@
-// BioRand settings in the game's Options menu (biorand/re0#138): an extra entry in the top list opens the Video
-// page (uGUIOptionPcSetup) in a mode of our own, with our rows instead of the display settings. The Video page is
+// Enhanced settings in the game's Options menu (biorand/re0#138): an extra entry, "Enhanced", first in the top list opens
+// the Video page (uGUIOptionPcSetup) in a mode of our own, with our rows instead of the display settings. The Video page is
 // the one page that draws its labels and values as text, so our rows need no pictures. The settings are the
 // player's, not a seed's: they are kept in <game>\biorand-settings.ini.
 //
 // Jan 28 2025 build; see the Options Menu wiki page.
 //  * Top list (uGUIOptionTop, vtable 0xCDF788): ids at +0x26C (10 slots), count +0x294. Its builder 0x5C8970
-//    (vtable slot at 0xCDF79C) never adds id 6 (Auto Upload) on PC; the hook adds it after Video. Help lines:
+//    (vtable slot at 0xCDF79C) never adds id 6 (Auto Upload) on PC; the hook adds it first. Its band
+//    of op_wd00 (and the page title) show the "Enhanced" picture of optionstex.cpp. Help lines:
 //    0x5F2070(help, 5, helpIds[id], 0) at 0x5C866B and 0x5C8C04; id 6's help id is -1, the hook writes ours.
 //  * uOptionManager reads the chosen id with 0x5C7C00 at 0x5CBAE5; the hook turns 6 into 5 (Video) and sets
 //    s_custom, so the manager opens the Video page.
@@ -15,6 +16,7 @@
 
 #include "guard.h"
 #include "hook.h"
+#include "enhanced_label.h"
 #include "loader.h"
 #include "log.h"
 
@@ -80,6 +82,12 @@ namespace
     constexpr size_t kValueFile = 0x164;                // value objects: message file and id (0x5F2CF0)
     constexpr size_t kValueId = 0x168;
     constexpr size_t kHelpCachedId = 0x188;             // help objects: the message id 0x5F2070 set last
+    // The page title (title_pc, child 1 of the page's instance 0): op_wd06 (0, 0, 400, 54) reads
+    // "Video"; ours shows the "Enhanced" picture optionstex.cpp draws into op_wd06 (enhanced_label.h).
+    constexpr size_t kUnitInstances = 0xF8;             // cGUIInst** of a GUI unit
+    constexpr size_t kTextureRect = 0xEC;               // float[4] "mTextureRect" of a cGUIObjTexture
+    constexpr uintptr_t kSetTextureRect = 0x894C60;     // void __thiscall(cGUIObjTexture*, const float[4])
+    constexpr float kVideoTitleRect[4] = {0.0f, 0.0f, 400.0f, 54.0f};
 
     using ThisFn = void(__thiscall*)(void*);
 
@@ -99,7 +107,7 @@ namespace
         {"door_skip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, 2, 0},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
-    const char* const kTopHelp = "<CNTR>BioRand settings.";
+    const char* const kTopHelp = "<CNTR>Enhanced settings.";
 
     ThisFn s_realTopBuild;
     ThisFn s_realVideoUpdate;
@@ -114,10 +122,39 @@ namespace
         int id;
     } s_savedLabels[kVideoRows];
 
+    void* s_title; // the page's title object while it shows ours
+
     template <typename T>
     T& At(void* base, size_t offset)
     {
         return *reinterpret_cast<T*>(static_cast<uint8_t*>(base) + offset);
+    }
+
+    void SetTextureRect(void* obj, const float* rect)
+    {
+        reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetTextureRect)(obj, rect);
+    }
+
+    bool LooksLikeObject(void* p);
+
+    // The title object: the child of an instance (in option_pc, child 1 of instance 0) whose texture rect is the
+    // "Video" title's.
+    void* FindTitle(void* page)
+    {
+        return biorand::GuardedOr<void*>(nullptr, [&]() -> void* {
+            auto insts = At<void**>(page, kUnitInstances);
+            for (int i = 0; insts != nullptr && i < 64 && insts[i] != nullptr; i++)
+            {
+                auto children = At<void**>(insts[i], kInstChildren);
+                for (int k = 0; children != nullptr && k < 6 && LooksLikeObject(children[k]); k++)
+                {
+                    void* c = children[k];
+                    if (std::memcmp(&At<float>(c, kTextureRect), kVideoTitleRect, sizeof(kVideoTitleRect)) == 0)
+                        return c;
+                }
+            }
+            return nullptr;
+        });
     }
 
     bool LooksLikeObject(void* p)
@@ -245,6 +282,10 @@ namespace
     // Our rows' text, every frame (the page's sequences may lay it out again).
     void ApplyTexts(void* page)
     {
+        if (s_title == nullptr)
+            s_title = FindTitle(page);
+        if (s_title != nullptr)
+            SetTextureRect(s_title, biorand::enhanced::kTitleRect);
         for (int r = 0; r < kVideoRows; r++)
         {
             bool used = r < kSettingCount;
@@ -375,6 +416,9 @@ namespace
         if (after == 0 && state == kStateClosed)
         {
             RestoreLabels(page);
+            if (s_title != nullptr)
+                SetTextureRect(s_title, kVideoTitleRect);
+            s_title = nullptr;
             s_custom = false;
             biorand::Log("options: closed");
         }
@@ -388,11 +432,8 @@ namespace
         int* ids = &At<int>(top, kTopIds);
         if (count < 1 || count >= kTopSlots)
             return;
-        // Right after Video (before Bonus, Quit Game and Back), or before Back.
-        int at = count - 1;
-        for (int i = 0; i < count; i++)
-            if (ids[i] == kIdVideo)
-                at = i + 1;
+        // First, above Display.
+        int at = 0;
         for (int i = count; i > at; i--)
             ids[i] = ids[i - 1];
         ids[at] = kIdOurs;
@@ -415,7 +456,7 @@ namespace
         s_custom = id == kIdOurs;
         if (s_custom)
         {
-            biorand::Log("options: BioRand settings");
+            biorand::Log("options: Enhanced settings");
             s_lastState = -1;
             return kIdVideo;
         }
@@ -467,6 +508,6 @@ namespace biorand
         for (auto site : kSetHelpCallSites)
             ok = ok && PatchCall(site, kSetHelp, reinterpret_cast<void*>(&Hook_SetHelp));
         ok = ok && PatchSlot(kTopBuildSlot, kTopBuild, reinterpret_cast<void*>(&Hook_TopBuild), s_realTopBuild);
-        Log("options: BioRand entry in the Options menu: %s", ok ? "ok" : "failed");
+        Log("options: Enhanced entry in the Options menu: %s", ok ? "ok" : "failed");
     }
 }
