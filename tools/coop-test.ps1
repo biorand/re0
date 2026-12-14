@@ -1366,6 +1366,11 @@ function Clear-Enemies([double]$TimeoutSec = 15) {
     Prep-Fight A | Out-Null
     $d = (Get-Date).AddSeconds($TimeoutSec)
     while ((& $live) -and (Get-Date) -lt $d) { foreach ($i in 'A', 'B') { Kill-All $i 2 | Out-Null; SetHp A 150; SetHp B 250 } }
+    # The last one dead can start a story event ~5 s later (tr1e: T9-T11, type 38, then Movie 8): wait for it, skip it,
+    # and wait until both play again (only after a kill; later calls find no live enemy and return at once).
+    $d = (Get-Date).AddSeconds(10); $seen = $false
+    while ((Get-Date) -lt $d) { if (Skip-Event) { $seen = $true } elseif ($seen -and (Wait-Settled 0.3)) { break } else { Start-Sleep -Milliseconds 200 } }
+    Wait-Settled 5 | Out-Null
 }
 # Both back in tr07 (A first, so A owns it), playable, topped up, Movie 2 unseen (flag 73) unless -Seen.
 function Reset-Tr07([switch]$Seen) {
@@ -1469,17 +1474,24 @@ function Run-DoorCase([string]$Name, [ValidateSet('A', 'B', 'None')][string]$Ski
     $okMovie = $Plain -or ($ev.ContainsKey('movieA') -and $ev.ContainsKey('movieB') -and $relA -and $relB -and (LogSec $relA) -ge [math]::Max($doorEndA, $doorEndB + $off) -and $r.directA -eq 0 -and $r.directB -eq 0)
     $okEnd = $end.A.Phase -eq 1 -and $end.B.Phase -eq 1 -and $r.overA -eq 0 -and $r.overB -eq 0
     $r.Pass = $okT8 -and $okMovie -and $okEnd -and $okWalk
-    $r.Times = 'setup {0:N1} s (played-memory wait {2:N1} s), case {1:N1} s' -f $setupSec, $caseSec, $memWait
+    # After the counts: T8's run sets tr1e's enemy flags, and its zombies come after Movie 2 and grab a player at the door
+    # in the next case. Killing them plays Movie 8 (tr06 T10, type 38): skipped here too.
+    $tk = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $Plain -and $settled) { Clear-Enemies }
+    $r.Times = 'setup {0:N1} s (played-memory wait {2:N1} s), case {1:N1} s, clean-up {3:N1} s' -f $setupSec, $caseSec, $memWait, $tk.Elapsed.TotalSeconds
     if ($Show) { $timeline | % { "  $_" } | Out-Host; foreach ($i in 'A', 'B') { $L[$i] | ? { $_ -match 'tr06 T8|Movie 2|event \d+ release|door: (tr|done)|replay of|puppet (not )?solid|give way|pass' } | % { "  ${i}: $_" } | Out-Host } }
     [pscustomobject]$r
 }
 # Every case of the mixed door skip from one session (both in tr07 after Join-Fast2). Door skip back to the ini after.
-# The plain cases sit between the movie ones (the played-memory wait above is then mostly spent on them).
+# A movie case first: the plain cases need tr06 as T8's run leaves it. With flag 73 set but T8 never run (a fresh game),
+# tr06's type 38 triggers (T9-T11) play Movie 8 and its script ends in a game over. The plain cases sit between the
+# movie ones (the played-memory wait is then mostly spent on them).
 function Test-MixedDoorSkip([string[]]$Cases = @('HostSkips', 'PlainHostSkips', 'GuestSkips', 'PlainGuestSkips', 'BothFullGuestLate',
         'GuestFirstHostOvertakes', 'HostFirstGuestOvertakes'), [switch]$Show) {
     if (UserGame) { Write-Host 'note: the user game is running (never touched)' }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $res = foreach ($c in $Cases) {
+        if (-not ((Proc A) -and (Proc B)) -or ((PhaseNo A) -lt 0 -and (PhaseNo B) -lt 0)) { Write-Host "Test-MixedDoorSkip: a game is gone or off the game; $c and the rest not run"; break }
         switch ($c) {
             'HostSkips' { Run-DoorCase $c A A 0 -Show:$Show }
             'GuestSkips' { Run-DoorCase $c B A 0 -Show:$Show }
