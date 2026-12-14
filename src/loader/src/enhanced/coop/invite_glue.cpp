@@ -133,6 +133,7 @@ namespace
         case Box::HostDeclined: return name + " didn't join.";
         case Box::HostMismatch: return name + " can't join:\r\ntheir BioRand loader is a different version.";
         case Box::HostJoined: return name + " joined.\r\nStart or load a game to play together.";
+        case Box::HostKnock: return name + " wants to join your game.\r\nAllow?";
         case Box::Left: return name + " left the game.";
         case Box::Invite: return name; // InviteDialogText
         case Box::None: break;
@@ -163,6 +164,7 @@ namespace
         case Box::HostDeclined: return "<name> didn't join";
         case Box::HostMismatch: return "<name> has a different loader";
         case Box::HostJoined: return "<name> joined";
+        case Box::HostKnock: return "<name> wants to join your game. Allow? (Yes/No)";
         case Box::Left: return "<name> left";
         case Box::Invite: return "Steam invite";
         case Box::None: break;
@@ -224,7 +226,7 @@ namespace
         uint64_t until = retry ? s_pendingBox.untilMs : NowMs() + 60000;
         s_pendingBox = {};
         auto keep = [&](const char* why) {
-            if (b == Box::LeaveAndJoin) // a question isn't put off
+            if (b == Box::LeaveAndJoin || b == Box::HostKnock) // a question isn't put off
                 return;
             if (!retry)
                 Log("coop: invite: box \"%s\" waits: %s", BoxName(b), why);
@@ -252,7 +254,7 @@ namespace
                 if (auto text = ReadAt<uint8_t*>(msg, kMessageText))
                     WriteAt<int32_t>(text, kTextId, -1);
         });
-        bool yesNo = b == Box::LeaveAndJoin;
+        bool yesNo = b == Box::LeaveAndJoin || b == Box::HostKnock;
         bool shown = false;
         Guarded([&] {
             shown = yesNo ? reinterpret_cast<DialogYesNoFn>(kDialogOpenYesNo)(dialog, kTextGroupId, id, 1, 0, 1)
@@ -434,6 +436,9 @@ namespace
     uint64_t s_liveAtMs;
     bool s_guestWaiting;      // guest, live: no hold seen yet on this connection
     uint64_t s_yesNoAtMs;
+    // Review finding 8: a friend's knock is let in only after the host's Yes.
+    invite::KnockGate s_knocks;
+    bool s_knockFrozen;       // the game was frozen for the knock's question
     // Late frames: the frame time (a moving average), for the guest's JoinReady.
     uint64_t s_lastFrameMs;
     float s_frameMs = 16.7f;
@@ -694,6 +699,77 @@ namespace
 
     // ---- The host -----------------------------------------------------------------------------------
 
+    std::string IdText(uint64_t id) { return s_local ? std::to_string(id & 0xFFFFFFFF) : Tag(id); }
+
+    void ApplyKnock(const invite::KnockGate::Out& o, uint64_t now)
+    {
+        uint64_t who = o.ask != 0 ? o.ask : o.admit;
+        if (o.log != nullptr)
+            Log("coop: invite: host: %s (%s)", o.log, who != 0 ? IdText(who).c_str() : "-");
+        if (o.closeBox)
+            CloseBox("the knock's question timed out");
+        if ((o.closeBox || o.admit != 0) && s_knockFrozen)
+        {
+            s_knockFrozen = false;
+            UnfreezeGame("the knock's question is over");
+        }
+        if (o.ask != 0)
+        {
+            s_yesNoAtMs = now;
+            // As the guest's question: the game holds while the box is open, unless an event or movie plays.
+            if (SyncArea() == 3 && RoomPhase() == 1)
+            {
+                FreezeGame("the knock's question");
+                s_knockFrozen = true;
+            }
+            ShowBox(Box::HostKnock, NameFor(o.ask));
+        }
+        if (o.admit != 0)
+            s_lobby->Admit(o.admit);
+    }
+
+    void AnswerKnock(invite::KnockGate::Answer a, const char* why, uint64_t now)
+    {
+        if (a != invite::KnockGate::Answer::Closed)
+            CloseBox(why);
+        else
+            s_box = {};
+        if (s_knockFrozen)
+        {
+            s_knockFrozen = false;
+            UnfreezeGame(why);
+        }
+        ApplyKnock(s_knocks.OnAnswer(a, now), now);
+    }
+
+    // Every frame. joinable: a friend can join our lobby now (WantPrivateConnect).
+    void KnockTick(bool joinable, uint64_t now)
+    {
+        if (s_knocks.Asking() != 0)
+        {
+            if (!joinable)
+            {
+                Log("coop: invite: host: the knock's question is void: someone is joining or connected");
+                CloseBox("void");
+                AnswerKnock(invite::KnockGate::Answer::Closed, "void", now);
+            }
+            else
+            {
+                int r = YesNoResult();
+                if (r == 1 || r == 2)
+                    AnswerKnock(r == 1 ? invite::KnockGate::Answer::Yes : invite::KnockGate::Answer::No, r == 1 ? "Yes" : "No", now);
+                else if ((r == 3 || r == 4) && now - s_yesNoAtMs > 500)
+                    AnswerKnock(invite::KnockGate::Answer::Closed, "closed by something else", now);
+            }
+        }
+        ApplyKnock(s_knocks.Update(now), now);
+        if (!joinable)
+            return;
+        bool canAsk = s_knocks.Asking() == 0 && s_box.box == Box::None && s_pendingBox.box == Box::None && DialogGui() != nullptr && !AnyBoxOpen();
+        for (uint64_t id : s_lobby->Knocks(now))
+            ApplyKnock(s_knocks.OnKnock(id, canAsk && s_knocks.Asking() == 0, now), now);
+    }
+
     void PollHost(uint64_t now)
     {
         if (now < s_nextMembersMs || s_lobby->Own() == 0 || s_guest.Stage() != invite::GuestStage::Idle)
@@ -794,6 +870,7 @@ namespace
         EnsureCoopRoomHooks();
         InstallGameHooks();
         s_freeze.reset();
+        s_knocks.Reset();
         s_wasConnected = false; // FreezeTick sees the connection come up next frame
         s_liveAtMs = now;
         if (IsHostRole())
@@ -993,11 +1070,11 @@ namespace enhanced::coop
             // the knock of a friend who got it (a private lobby lets in only players with a lobby invite).
             bool joinable = invite::WantPrivateConnect(s_lobby->Own(), state == 1 || (state == 2 && Connected()),
                                                        s_guest.Stage() != invite::GuestStage::Idle, state != 0 && !IsHostRole());
-            if (FileConfig().invitePresence)
+            // invite_presence=0 keeps Steam's rich presence alone; a local lobby's knock is a file.
+            if (FileConfig().invitePresence || s_local)
             {
                 s_lobby->SetPrivateConnect(joinable);
-                if (joinable)
-                    s_lobby->AdmitKnocks(now);
+                KnockTick(joinable, now);
                 s_lobby->SetKnock(s_guest.Knocking() ? s_guest.Lobby() : 0);
             }
             if (state == 1)
@@ -1018,6 +1095,11 @@ namespace enhanced::coop
 
     void InviteDebugAnswer(bool yes)
     {
+        if (s_knocks.Asking() != 0)
+        {
+            AnswerKnock(yes ? invite::KnockGate::Answer::Yes : invite::KnockGate::Answer::No, yes ? "Yes (bot)" : "No (bot)", NowMs());
+            return;
+        }
         if (s_guest.Stage() != invite::GuestStage::Asking)
         {
             Log("coop: invite: bot answer %s: no question is open", yes ? "Yes" : "No");

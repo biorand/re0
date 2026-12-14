@@ -284,6 +284,19 @@ namespace enhanced::coop::steam
         virtual uint64_t* GetLobbyOwner(uint64_t* out, uint64_t lobby) = 0;                                // 35
     };
 
+    // FriendGameInfo_t (Windows packing 8): the game a friend plays, from Steam's local cache.
+#pragma pack(push, 8)
+    struct FriendGameInfo
+    {
+        uint64_t gameId;      // CGameID: bits 0-23 the app id, 24-31 the type (0 = app)
+        uint32_t gameIp;
+        uint16_t gamePort;
+        uint16_t queryPort;
+        uint64_t lobby;       // CSteamID
+    };
+#pragma pack(pop)
+    static_assert(sizeof(FriendGameInfo) == 24, "FriendGameInfo_t is 24 bytes");
+
     // ISteamFriends, "SteamFriends014" (methods 0-39 of SDK 1.29).
     class ISteamFriends014
     {
@@ -296,8 +309,9 @@ namespace enhanced::coop::steam
         virtual void Unused5() = 0;                                     // 5 GetFriendRelationship
         virtual void Unused6() = 0;                                     // 6 GetFriendPersonaState
         virtual const char* GetFriendPersonaName(uint64_t user) = 0;    // 7
+        virtual bool GetFriendGamePlayed(uint64_t user, FriendGameInfo* out) = 0; // 8
 #define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
-        BIORAND_UNUSED_VIRTUAL(8) BIORAND_UNUSED_VIRTUAL(9) BIORAND_UNUSED_VIRTUAL(10) BIORAND_UNUSED_VIRTUAL(11)
+        BIORAND_UNUSED_VIRTUAL(9) BIORAND_UNUSED_VIRTUAL(10) BIORAND_UNUSED_VIRTUAL(11)
         BIORAND_UNUSED_VIRTUAL(12) BIORAND_UNUSED_VIRTUAL(13) BIORAND_UNUSED_VIRTUAL(14) BIORAND_UNUSED_VIRTUAL(15)
         BIORAND_UNUSED_VIRTUAL(16) BIORAND_UNUSED_VIRTUAL(17) BIORAND_UNUSED_VIRTUAL(18) BIORAND_UNUSED_VIRTUAL(19)
         BIORAND_UNUSED_VIRTUAL(20) BIORAND_UNUSED_VIRTUAL(21) BIORAND_UNUSED_VIRTUAL(22) BIORAND_UNUSED_VIRTUAL(23)
