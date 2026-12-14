@@ -35,8 +35,6 @@ Part of [BioRand](https://biorand.net).
    This puts `dinput8.dll` next to `re0hd.exe` and the seed in `mods\biorand.zip`. A new seed replaces the old one.
 2. Start the game on Normal difficulty.
 
-If you installed a seed from an older version that had a `biorand` folder, delete that folder.
-
 To uninstall, delete `dinput8.dll` and the `mods` folder.
 
 The loader loads every `.zip` and folder in `mods`, in name order; see the

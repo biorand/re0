@@ -24,15 +24,13 @@ public sealed class Re0Randomizer
     public const string LogFileName = "log.txt";
 
     /// <summary>
-    /// The seed, configuration and version, at the root of the mod (<c>biorand-re0.json</c> before
-    /// biorand/re0#147).
+    /// The seed, configuration and version, at the root of the mod.
     /// </summary>
     public const string MetadataFileName = "config.json";
 
     /// <summary>
     /// What the loader needs to know about the mod, at its root (biorand/re0#147): its name and description, and the
-    /// seed's loader settings (start room, partner, item box). It replaces <c>start.ini</c> and <c>seed.ini</c>; see
-    /// the Loader wiki page.
+    /// seed's loader settings (start room, partner, item box); see the Loader wiki page.
     /// </summary>
     public const string ModIniFileName = "mod.ini";
 

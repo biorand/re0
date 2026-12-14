@@ -265,7 +265,6 @@ public class ItemBoxTests
     {
         var files = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter"}""");
         Assert.EndsWith("\nitem_box=typewriter\nallow_leave=0\n", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
-        Assert.DoesNotContain("seed.ini", files.Keys);
         foreach (var text in ItemBoxMessages.Texts)
             Assert.Contains($"nativePC/arc/message/msg_{text.Language}.arc", files.Keys);
     }

@@ -437,7 +437,7 @@ namespace biorand::itembox
         return EqualsIgnoreCase(s, kSaveFileName);
     }
 
-    // --- Settings (mod.ini; seed.ini before biorand/re0#147) ------------------------------------------------------------------------
+    // --- Settings (mod.ini) -------------------------------------------------------------------------
 
     enum class Mode
     {
@@ -465,7 +465,7 @@ namespace biorand::itembox
         return false;
     }
 
-    // Parses the item box settings (mod.ini lines, or seed.ini): `key=value` lines; other keys are ignored; blank lines and lines starting with #, ; or [ are skipped.
+    // Parses the item box settings (mod.ini lines): `key=value` lines; other keys are ignored; blank lines and lines starting with #, ; or [ are skipped.
     // A bad item_box value means none (the box off), a bad allow_leave value means 0 (Leave off),
     // whatever came before it.
     inline Settings ParseSettings(std::string_view text)

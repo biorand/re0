@@ -44,7 +44,6 @@ public sealed class GenerateCommandTests : IDisposable
         var mod = SeedZip.ReadMod(seedZip);
         Assert.Contains("config.json", mod.Keys);
         Assert.Contains("mod.ini", mod.Keys);
-        Assert.DoesNotContain("biorand-re0.json", mod.Keys);
         Assert.Contains("nativePC/arc/arrange/loctbl.arc", mod.Keys);
         Assert.True(File.Exists(Path.Combine(_tempDirectory, "out", "biorand-re0-35825-log.html")));
     }

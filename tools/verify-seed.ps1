@@ -12,9 +12,8 @@ what the game placed with the seed's spoiler data.
    see the Loader wiki page). If the game crashes or a room never becomes playable, the script takes
    a screenshot, restarts the game and goes on with the next room.
 3. Compares the log with the spoiler JSON (generate --spoiler-json). Without one, it regenerates it
-   from the seed and config in config.json (biorand-re0.json in seeds made before biorand/re0#147) in the zip's
-   mod (mods/biorand.zip), and checks that the regenerated
-   loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
+   from the seed and config in config.json in the zip's mod (mods/biorand.zip), and checks that the
+   regenerated loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
 4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
    uninstalls the seed: dinput8.dll, mods\ (with the loader's cache), biorand-debug.ini and
    biorand.log are removed again.
@@ -101,10 +100,8 @@ if (-not $Spoiler) {
     $candidate = Join-Path (Split-Path $Seed) "$seedName-spoiler.json"
     if (Test-Path -LiteralPath $candidate) { $Spoiler = $candidate }
 }
-# config.json; biorand-re0.json in seeds made before biorand/re0#147.
 $metaBytes = Read-ModEntry $Seed 'config.json'
-if (-not $metaBytes) { $metaBytes = Read-ModEntry $Seed 'biorand-re0.json' }
-if (-not $metaBytes) { throw "The seed's mod has neither config.json nor biorand-re0.json." }
+if (-not $metaBytes) { throw "The seed's mod has no config.json." }
 $meta = [Text.Encoding]::UTF8.GetString($metaBytes) | ConvertFrom-Json
 if (-not $Spoiler) {
     # Regenerate from the seed and config the zip was made with.

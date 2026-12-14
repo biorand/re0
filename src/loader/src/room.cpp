@@ -145,7 +145,7 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
-    // Seed start room (mod.ini, written by the door randomizer; start.ini before biorand/re0#147). A new game starts on the train in
+    // Seed start room (mod.ini, written by the door randomizer). A new game starts on the train in
     // tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin) brings Billy
     // into the party, and from there to the start room. Solo (partner=0, biorand/re0#164): straight to
     // the start room, and Billy joins the same way, through pl0f, the first time Rebecca reaches
@@ -362,50 +362,25 @@ namespace
         }
     }
 
-    // The seed's start, from the mods' mod.ini files (start.ini before biorand/re0#147):
+    // The seed's start, from the mods' mod.ini files:
     //   start=<room>:<entry>          where a new game starts (door randomizer)
     //   partner=0|1                   0: Solo, Billy does not join at the start (default 1)
     //   partner_join=<room>:<entry>   Solo: Billy joins the first time this room is reached
     // Part of a seed, not a debug option, so it is read whether or not biorand-debug.ini exists.
     void LoadStartConfig()
     {
-        // mod.ini (biorand/re0#147): the start keys all come from the mod that gives start, so two seeds
-        // can't mix. A seed made before #147 has start.ini instead; it is only read when no mod has a
-        // mod.ini at all (an old seed left in mods\ can't change a new one).
-        std::string config;
+        // The start keys all come from the mod that gives start, so two seeds can't mix.
         std::string start;
         const wchar_t* modName = nullptr;
-        if (biorand::FindModSettingInGroup("start", "start", start, &modName))
-        {
-            biorand::LogW(L"start: start, partner, partner_join from the mod.ini of %s", modName);
-            config = "start=" + start + "\n";
-            for (const char* key : {"partner", "partner_join"})
-            {
-                std::string value;
-                if (biorand::FindModSettingInGroup("start", key, value))
-                    config += std::string(key) + "=" + value + "\n";
-            }
-        }
-        else if (!biorand::AnyModIni())
-        {
-            wchar_t path[MAX_PATH * 2];
-            if (!biorand::FindModFile(L"start.ini", path, &modName))
-                return;
-            biorand::LogW(L"start: start.ini from %s (a seed made before mod.ini)", modName);
-            HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-            if (f == INVALID_HANDLE_VALUE)
-                return;
-            char buffer[4096];
-            DWORD read = 0;
-            BOOL ok = ReadFile(f, buffer, sizeof(buffer), &read, nullptr);
-            CloseHandle(f);
-            if (!ok)
-                return;
-            config.assign(buffer, read);
-        }
-        else
-        {
+        if (!biorand::FindModSettingInGroup("start", "start", start, &modName))
             return;
+        biorand::LogW(L"start: start, partner, partner_join from the mod.ini of %s", modName);
+        std::string config = "start=" + start + "\n";
+        for (const char* key : {"partner", "partner_join"})
+        {
+            std::string value;
+            if (biorand::FindModSettingInGroup("start", key, value))
+                config += std::string(key) + "=" + value + "\n";
         }
         std::vector<char> text(config.begin(), config.end());
         text.push_back('\0');

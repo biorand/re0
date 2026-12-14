@@ -57,8 +57,6 @@ public class ModBuilderTests
     [Theory]
     [InlineData("biorand-debug.ini.txt")]
     [InlineData("biorand-debug.ini/readme.txt")]
-    [InlineData("debug.ini")]
-    [InlineData("biorand/debug.ini")]
     public void AddFile_AllowsOtherPaths(string path)
     {
         Assert.False(ModBuilder.IsDebugIni(path));
@@ -112,7 +110,6 @@ public class ModBuilderTests
         Assert.Equal([ModBuilder.LoaderFileName, ModBuilder.ModZipPath], seed.Keys.Order(StringComparer.Ordinal));
         var files = ReadZip(seed[ModBuilder.ModZipPath]);
         Assert.Contains("\nstart=", Encoding.ASCII.GetString(files["mod.ini"]));
-        Assert.DoesNotContain("start.ini", files.Keys);
         Assert.Contains(files.Keys, x => x.StartsWith("nativePC/arc/scene/", StringComparison.Ordinal) && x.EndsWith(".arc", StringComparison.Ordinal));
         Assert.All(files.Keys, x => Assert.True(
             x.StartsWith("nativePC/", StringComparison.Ordinal) || x is "mod.ini" or "patches.dat" or "config.json" or "log.txt", x));

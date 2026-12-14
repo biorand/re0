@@ -5,8 +5,8 @@
 //
 // mod.ini (biorand/re0#147) names and describes its mod, and holds the loader settings of a seed
 // (start, partner, partner_join, item_box, allow_leave). A mod without one still loads, named after
-// its file or folder. Each setting comes from the last mod whose mod.ini has it (FindModSetting); settings
-// that belong together come from one mod (FindModSettingInGroup).
+// its file or folder. Settings that belong together come from one mod: the last one whose mod.ini has
+// the group's leading key (FindModSettingInGroup).
 //
 // Zip mods are extracted to <game>\mods\.cache\<name>\ and used from there. The cache keeps a
 // stamp with the zip's size, modified time and a CRC of its central directory, and is rebuilt when
@@ -48,7 +48,6 @@ namespace
     std::vector<Mod> s_mods;
     biorand::mods::ModIndex s_index;
     biorand::mods::ModSettings s_settings;
-    bool s_anyModIni = false; // some mod has a mod.ini (then old start.ini/seed.ini files are not read)
     constexpr DWORD kMaxModIniSize = 64 * 1024;
 
     // UTF-8 to UTF-16, for the log (MinGW and MSVC read %S differently in wide formats).
@@ -74,7 +73,6 @@ namespace
         HANDLE f = CreateFileW((mod.root + L"mod.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return {};
-        s_anyModIni = true;
         LARGE_INTEGER size{};
         GetFileSizeEx(f, &size);
         std::string text(kMaxModIniSize, '\0');
@@ -414,22 +412,12 @@ namespace
         } while (FindNextFileW(find, &fd));
         FindClose(find);
     }
-
-    void WarnAboutLegacyFolder()
-    {
-        std::wstring legacy = std::wstring(biorand::GameDir()) + L"\\biorand";
-        if (IsDirectory(legacy))
-            biorand::LogW(L"warning: %s is from an older BioRand version and is no longer used (seeds now go in "
-                          L"mods\\). Delete the biorand folder.",
-                          legacy.c_str());
-    }
 }
 
 namespace biorand
 {
     void InitMods()
     {
-        WarnAboutLegacyFolder();
         s_modsDir = std::wstring(GameDir()) + L"\\mods\\";
         if (!IsDirectory(s_modsDir))
         {
@@ -538,11 +526,6 @@ namespace biorand
         return FormatPath(out, L"%s%s", s_mods[static_cast<size_t>(m)].root.c_str(), rel);
     }
 
-    bool AnyModIni()
-    {
-        return s_anyModIni;
-    }
-
     bool FindModSettingInGroup(const char* leader, const char* key, std::string& value, const wchar_t** modName)
     {
         const std::string* found = s_settings.FindInGroup(leader, key);
@@ -551,17 +534,6 @@ namespace biorand
         value = *found;
         if (modName != nullptr)
             *modName = s_mods[s_settings.Find(leader)->mod].name.c_str();
-        return true;
-    }
-
-    bool FindModSetting(const char* key, std::string& value, const wchar_t** modName)
-    {
-        const auto* setting = s_settings.Find(key);
-        if (setting == nullptr)
-            return false;
-        value = setting->value;
-        if (modName != nullptr)
-            *modName = s_mods[setting->mod].name.c_str();
         return true;
     }
 
