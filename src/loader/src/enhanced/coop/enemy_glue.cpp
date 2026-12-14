@@ -429,7 +429,8 @@ namespace
             return;
         if (ReadAt<uint16_t>(unit, kUnitMotion0) != motion)
         {
-            reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, motion, 0, 4.0f, frame);
+            if (enhanced::coop::RemoteMotionOk(unit, motion, "enemy puppet"))
+                reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, motion, 0, 4.0f, frame);
             return;
         }
         float length = ReadAt<float>(unit, kUnitLast0) + 1.0f;
@@ -456,12 +457,13 @@ namespace
                 PlayLayer0(body, s.motion1, s.frame1);
             }
         }
-        else if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1)
+        else if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1 &&
+                 enhanced::coop::RemoteMotionOk(unit, s.motion1, "enemy puppet layer 1"))
             reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, s.motion1, 0, 4.0f, s.frame1);
         WriteAt<int32_t>(unit, kUnitLife, s.hp);
         // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
         // so the room node saved when this PC leaves matches the owner's (tr08 node 45 was 2 vs 1).
-        if (IsZombieType(s.type))
+        if (IsZombieType(s.type) && enhanced::coop::game::ValidZombieVariant(s.variant))
             WriteAt<uint8_t>(unit, kZombieVariant, s.variant);
         for (int i = 0; i < 4; i++)
             WriteAt<uint32_t>(unit, kEnemyAttr + i * 4, s.attr[i]);
