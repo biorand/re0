@@ -3,7 +3,7 @@
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86)
 
-# GCC only: clang's i686-mingw target does not handle the loader's SEH guard (src/guard.cpp).
+# GCC only: clang's i686-mingw target does not handle the loader's SEH guard (src/enhanced/guard.cpp).
 find_program(MINGW_CXX NAMES i686-w64-mingw32-g++-posix i686-w64-mingw32-g++ REQUIRED)
 set(CMAKE_CXX_COMPILER ${MINGW_CXX})
 # The version resource (src/version.rc.in, generated into the build folder).

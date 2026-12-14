@@ -117,7 +117,7 @@ add_library(dinput8 SHARED
 add_dependencies(dinput8 loader_version)
 target_include_directories(dinput8 PRIVATE src ${version_dir})
 set_source_files_properties(${version_rc} PROPERTIES GENERATED TRUE)
-set_source_files_properties(src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
+set_source_files_properties(src/enhanced/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
@@ -130,7 +130,7 @@ if(MINGW)
     target_link_options(dinput8 PRIVATE -static -s -Wl,--enable-stdcall-fixup)
 endif()
 
-# The SEH guard (src/guard.cpp). Windows only: run it with Wine on Linux.
+# The SEH guard (src/enhanced/guard.cpp). Windows only: run it with Wine on Linux.
 loader_test(guard_test src/enhanced/guard.cpp)
 # interop.h's calls (biorand/re0#184): 32-bit Windows calling conventions, so Windows only too.
 loader_test(interop_test)
