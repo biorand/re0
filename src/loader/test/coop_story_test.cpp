@@ -697,7 +697,13 @@ namespace
 
         bool Released(Peer& p, ReleasePhase phase) const
         {
-            return std::any_of(p.releases.begin(), p.releases.end(), [&](const EventRelease& r) { return r.phase == phase; });
+            // A plain loop: i686 MinGW GCC 14 at -O3 -fno-strict-aliasing (the Dockerfile's build) got
+            // std::any_of with a by-reference capture of `phase` wrong here once inlined (TestBarrierSkip,
+            // TestBarrierDisconnect failed; MSVC, GCC 13 and x86-64 GCC 14 with ASan/UBSan passed).
+            for (const EventRelease& r : p.releases)
+                if (r.phase == phase)
+                    return true;
+            return false;
         }
     };
 
