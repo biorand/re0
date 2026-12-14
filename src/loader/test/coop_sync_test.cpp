@@ -6,6 +6,7 @@
 #include "coop/net_format.h"
 #include "coop/reliable.h"
 #include "coop/newgame_sync.h"
+#include "coop/caption_sync.h"
 #include "coop/sync_session.h"
 
 #include <algorithm>
@@ -1402,6 +1403,128 @@ void TestOpeningSkipVote()
     CHECK(!Decode(bad, k));
 }
 
+// M19: the host's Load Game, offered to the guest; the session starts without a second record.
+void TestLoadFollow()
+{
+    LoadFollow host(Player::Host), guest(Player::Guest);
+    Outbox h, g;
+    NewGame m;
+    NewGameAck a;
+    host.OnHostLoad(4, h);
+    CHECK(host.Stage() == LoadStage::Offered);
+    CHECK(TakeOne(h, SyncMessage::LoadGame, m) && m.serial == 4);
+    CHECK(guest.OnLoadGame(m, true, g) && guest.Stage() == LoadStage::Following);
+    CHECK(TakeOne(g, SyncMessage::LoadGameAck, a) && a.serial == 4 && a.following == 1);
+    host.OnAck(NewGameAck{3, 0}); // another start's answer
+    CHECK(host.Stage() == LoadStage::Offered);
+    host.OnAck(a);
+    CHECK(host.Stage() == LoadStage::Following);
+    // No record sent at the caption (e.g. the capture failed): the old join at the first playable frame.
+    CHECK(!LoadFollow(host).HostStartsWithoutRecord());
+    host.OnRecordSent();
+    CHECK(host.HostStartsWithoutRecord() && host.Stage() == LoadStage::None);
+    CHECK(!host.HostStartsWithoutRecord()); // once
+    // The guest can't follow: refused, the record joins it as before.
+    host.OnHostLoad(5, h);
+    CHECK(TakeOne(h, SyncMessage::LoadGame, m));
+    CHECK(!guest.OnLoadGame(m, false, g) && guest.Stage() == LoadStage::None);
+    CHECK(TakeOne(g, SyncMessage::LoadGameAck, a) && a.following == 0);
+    host.OnAck(a);
+    CHECK(host.Stage() == LoadStage::Refused);
+    host.OnRecordSent();
+    CHECK(!host.HostStartsWithoutRecord());
+    // Roles: a guest never offers, a host never answers.
+    guest.OnHostLoad(6, g);
+    CHECK(g.empty() && !host.OnLoadGame(m, true, h) && h.empty());
+}
+
+// M19: the start caption, held on both and opened together, then the skip vote (both players).
+void TestCaptionSync()
+{
+    JoinSignal s;
+    // The host first (a load: it waits for the guest's load), RTT 40 ms, the guest's take-in 8 ms.
+    {
+        CaptionSync host(Player::Host), guest(Player::Guest);
+        host.Expect(4);
+        guest.Expect(4);
+        CHECK(!host.OwnsEsc());
+        auto o = host.OnLocalReached(1000, 0);
+        CHECK(host.Holding() && !o.release && !o.send && host.OwnsEsc());
+        CHECK(!host.Update(30000).release);
+        o = guest.OnLocalReached(9000, 8);
+        CHECK(guest.Holding() && o.send && o.type == SyncMessage::CaptionReady && o.message.serial == 4 && o.message.delayMs == 8);
+        o = host.OnRemote(SyncMessage::CaptionReady, o.message, 40.0f, 9020);
+        CHECK(o.send && o.type == SyncMessage::CaptionGo && o.message.delayMs == 28 && !o.release && host.Holding());
+        auto go = guest.OnRemote(SyncMessage::CaptionGo, o.message, 40.0f, 9040);
+        CHECK(go.release && guest.Showing());
+        CHECK(!host.Update(9047).release && host.Update(9048).release && host.Showing());
+        // Votes: the guest alone never skips; the host's vote then skips both.
+        CHECK(guest.OnLocalVote().send && guest.Voted(Player::Guest));
+        CHECK(!guest.OnLocalVote().send); // one vote per player
+        s = JoinSignal{4, 0};
+        o = host.OnRemote(SyncMessage::CaptionVote, s, 40.0f, 9500);
+        CHECK(!o.skip && host.Voted(Player::Guest) && host.Showing());
+        CHECK(host.Update(99999).release == false); // no host-alone timeout for the caption
+        o = host.OnLocalVote();
+        CHECK(o.skip && o.send && o.type == SyncMessage::CaptionSkip && host.Stage() == CaptionStage::Done);
+        CHECK(guest.OnRemote(SyncMessage::CaptionSkip, o.message, 40.0f, 9600).skip && guest.Stage() == CaptionStage::Done);
+        CHECK(!guest.OwnsEsc() && !host.OwnsEsc());
+    }
+    // The guest first (a new game: its opening ended first): the host's go goes out at its own arrival.
+    {
+        CaptionSync host(Player::Host), guest(Player::Guest);
+        host.Expect(2);
+        guest.Expect(2);
+        auto r = guest.OnLocalReached(100, 600); // a slow frame: capped
+        CHECK(r.message.delayMs == CaptionSync::kMaxDelayMs);
+        CHECK(!host.OnRemote(SyncMessage::CaptionReady, r.message, 0.0f, 120).send); // not there yet
+        auto o = host.OnLocalReached(300, 0);
+        CHECK(o.send && o.type == SyncMessage::CaptionGo && o.message.delayMs == 500 && !o.release);
+        CHECK(host.Update(800).release);
+        CHECK(guest.OnRemote(SyncMessage::CaptionGo, o.message, 0.0f, 790).release && guest.Showing());
+        // The host votes first; the guest's vote reaches the host, which skips.
+        CHECK(host.OnLocalVote().type == SyncMessage::CaptionVote);
+        CHECK(guest.OnRemote(SyncMessage::CaptionVote, JoinSignal{2, 0}, 0.0f, 900).skip == false);
+        CHECK(guest.Voted(Player::Host));
+        auto v = guest.OnLocalVote();
+        CHECK(v.send && v.type == SyncMessage::CaptionVote && !v.skip); // the guest never decides
+        CHECK(host.OnRemote(SyncMessage::CaptionVote, v.message, 0.0f, 950).skip);
+        // RTT 0 and no take-in: the host opens at once.
+        CaptionSync h2(Player::Host);
+        h2.Expect(3);
+        h2.OnRemote(SyncMessage::CaptionReady, JoinSignal{3, 0}, 0.0f, 0);
+        CHECK(h2.OnLocalReached(10, 0).release && h2.Showing());
+    }
+    // Stale serials, nothing expected, timeouts, a reset while held, a natural close.
+    {
+        CaptionSync host(Player::Host), guest(Player::Guest);
+        CHECK(!host.OnLocalReached(0, 0).send && host.Stage() == CaptionStage::Idle); // solo: the game's own caption
+        host.Expect(5);
+        host.OnLocalReached(0, 0);
+        CHECK(!host.OnRemote(SyncMessage::CaptionReady, JoinSignal{4, 0}, 0.0f, 10).send);
+        CHECK(!host.Update(CaptionSync::kHostTimeoutMs).release);
+        auto o = host.Update(CaptionSync::kHostTimeoutMs + 1);
+        CHECK(o.release && host.Stage() == CaptionStage::Done && !host.OwnsEsc());
+        CHECK(!host.OnLocalVote().send); // released alone: no vote
+        guest.Expect(5);
+        guest.OnLocalReached(1000, 0);
+        CHECK(!guest.OnRemote(SyncMessage::CaptionGo, JoinSignal{6, 0}, 0.0f, 1100).release);
+        CHECK(guest.Update(1000 + CaptionSync::kGuestTimeoutMs + 1).release && guest.Stage() == CaptionStage::Done);
+        guest.Expect(7);
+        guest.OnLocalReached(0, 0);
+        o = guest.Reset("disconnected");
+        CHECK(o.release && guest.Stage() == CaptionStage::Idle);
+        CHECK(!guest.Reset("again").release);
+        host.Expect(8);
+        host.OnRemote(SyncMessage::CaptionReady, JoinSignal{8, 0}, 0.0f, 0);
+        host.OnLocalReached(0, 0);
+        CHECK(host.Showing());
+        host.OnClosed();
+        CHECK(host.Stage() == CaptionStage::Done && !host.OnRemote(SyncMessage::CaptionVote, JoinSignal{8, 0}, 0.0f, 0).skip);
+        CHECK(!guest.OnRemote(SyncMessage::CaptionSkip, JoinSignal{8, 0}, 0.0f, 0).skip); // not showing
+    }
+}
+
 int main()
 {
     TestFormat();
@@ -1432,6 +1555,8 @@ int main()
     TestBetweenGames();
     TestNewGameFollow();
     TestOpeningSkipVote();
+    TestLoadFollow();
+    TestCaptionSync();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

@@ -764,3 +764,34 @@ function Host-NewGame([string]$HostI = 'A', [string]$GuestI = 'B', [double]$Time
     }
     [math]::Round($sw.Elapsed.TotalSeconds, 1)
 }
+# M19: when each instance's start caption opened and when its room started playing (sRoomControl +0x120, the
+# room start's step: 1 = the caption is up, >= 2 after it), polled every ~60 ms; seconds from the call. Returns
+# once all play, or after $TimeoutSec. Start it before the caption opens (Title-Continue returns in time).
+# $Votes: @{ B = 1.0; A = 2.0 } = the skip input (CoopTest 6, a vote) on B 1 s after all captions opened, on A 2 s after.
+function Caption-Times([string[]]$Insts = @('A', 'B'), [double]$TimeoutSec = 90, [hashtable]$Votes = @{}) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $r = @{}; $voted = @{}; $allOpen = $null
+    foreach ($i in $Insts) { $r[$i] = [pscustomobject]@{ I = $i; Open = $null; Play = $null } }
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec -and @($r.Values | ?{ $null -eq $_.Play }).Count -gt 0) {
+        foreach ($i in $Insts) {
+            $x = $r[$i]; if ($null -ne $x.Play) { continue }
+            $v = & $Insp -p $i 'area ; u32 [0xDCBEB4]+0x120'
+            if ("$($v[0])" -match '^area game\b') {
+                $st = if ("$($v[1])" -match '^\s*(\d+)') { [int]$Matches[1] } else { -1 }
+                $t = [math]::Round($sw.Elapsed.TotalSeconds, 2)
+                if ($st -eq 1 -and $null -eq $x.Open) { $x.Open = $t }
+                if ($st -ge 2 -and $null -ne $x.Open) { $x.Play = $t }
+            }
+        }
+        if ($null -eq $allOpen -and @($r.Values | ?{ $null -eq $_.Open }).Count -eq 0) { $allOpen = $sw.Elapsed.TotalSeconds }
+        if ($null -ne $allOpen) { foreach ($k in $Votes.Keys) { if (-not $voted[$k] -and $sw.Elapsed.TotalSeconds -ge $allOpen + $Votes[$k]) { CoopSkip $k; $voted[$k] = [math]::Round($sw.Elapsed.TotalSeconds, 2); Write-Host "vote $k at $($voted[$k]) s: $(StatusOf $k)" } } }
+        Start-Sleep -Milliseconds 30
+    }
+    $r.Values | sort I
+}
+# M19: the start caption's state on $I: the room start's step (sRoomControl +0x120) and the message's phase
+# (uGUIInGameMessage +0x284: 0 typing, 5 the full text held, 7 closed).
+function CaptionState([string]$I) { $v = & $Insp -p $I 'u32 [0xDCBEB4]+0x120 ; u32 [[0xE2DAA4]+0x3B0]+0x284'; "step $("$($v[0])" -replace '\s.*','') msg $("$($v[1])" -replace '\s.*','')" }
+# The loader's status line on $I (the co-op view's status).
+function StatusOf([string]$I) { $st = & $Insp -p $I coop; if ("$st" -match 'status "([^"]*)"') { $Matches[1] } else { '?' } }
+# M19: the last start caption's release skew in ms (the host's release tick minus the guest's; > 0 = the guest first).
+function CaptionSkew([string]$HostI = 'A', [string]$GuestI = 'B') { $a = "$(Log $HostI 1 'caption \d+: released')" -replace '.*tick (\d+).*', '$1'; $b = "$(Log $GuestI 1 'caption \d+: released')" -replace '.*tick (\d+).*', '$1'; if ($a -match '^\d+$' -and $b -match '^\d+$') { [int64]$a - [int64]$b } else { 'no release logged' } }

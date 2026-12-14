@@ -56,6 +56,14 @@ namespace biorand::coop::sync
             Post(out, SyncMessage::NewGame, NewGame{m_serial, difficulty});
         }
 
+        // Host: a Load Game starts here (M19, caption_sync.h LoadFollow): the next serial of this session's game
+        // starts (one counter for new games and loads), and no new game is in progress.
+        uint32_t NextLoadSerial()
+        {
+            m_stage = FollowStage::None;
+            return ++m_serial;
+        }
+
         // Host: the guest's answer. Stale answers (an older new game) are ignored.
         void OnAck(const NewGameAck& a)
         {

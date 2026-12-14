@@ -97,7 +97,13 @@ namespace biorand::coop::sync
         JoinHold = 0x18D,    // host -> guest: the host froze its game for the guest's join; its save record follows (#176)
         JoinReady = 0x18E,   // guest -> host: that record is loaded and this game is frozen in its first room
         JoinResume = 0x18F,  // host -> guest: resume now (the host resumes after delayMs)
-        // 0x190..0x1BF reserved for state sync.
+        LoadGame = 0x190,    // host -> guest: the host loads a saved game; its record follows at the start caption (M19)
+        LoadGameAck = 0x191, // guest -> host: the guest loads it too (or can't)
+        CaptionReady = 0x192, // guest -> host: held at the start caption of a followed start (caption_sync.h)
+        CaptionGo = 0x193,    // host -> guest: open it now (the host opens it delayMs later)
+        CaptionVote = 0x194,  // either way: a skip vote while the caption shows
+        CaptionSkip = 0x195,  // host -> guest: both voted: close it now
+        // 0x196..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;
@@ -710,6 +716,10 @@ namespace biorand::coop::sync
         r.U16();
         return r.Ok() && kind <= 1;
     }
+
+    // LoadGame (0x190) and LoadGameAck (0x191) are laid out as NewGame (difficulty 0) and NewGameAck.
+    // CaptionReady, CaptionGo, CaptionVote and CaptionSkip (0x192..0x195) as JoinSignal (serial = the game start's;
+    // delayMs: CaptionReady the guest's take-in time, CaptionGo the host's delay).
 
     // ---- JoinHold (0x18D), JoinReady (0x18E), JoinResume (0x18F) ---------------------------------------
     // #176: a join freezes both games. The host freezes and sends JoinHold before the save record; the

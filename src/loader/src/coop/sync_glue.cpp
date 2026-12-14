@@ -12,6 +12,7 @@
 #include "../coop/coop.h"
 #include "../coop/combat_format.h"
 #include "../coop/invite.h"
+#include "../coop/caption_sync.h"
 #include "../coop/newgame_sync.h"
 #include "../coop/sync_session.h"
 #include "../coop/transport.h"
@@ -277,6 +278,10 @@ namespace
     // M14 (newgame_sync.h): the guest follows the host's New Game; the opening's skip vote.
     sync::NewGameFollow s_follow;
     sync::OpeningSkipVote s_openingVote;
+    // M19 (caption_sync.h): the start caption together, Load Game in step.
+    sync::CaptionSync s_caption;
+    sync::LoadFollow s_loadFollow;
+    std::vector<uint8_t> s_loadRecord; // host: the record its Load Game loads (sent once the guest follows)
     bool s_followInit;
     Area s_lastArea = Area::Other;
     bool s_recordAsked;          // guest: asked the host for its save record since the last reset
@@ -304,6 +309,8 @@ namespace
             sync::Player self = IsHost() ? sync::Player::Host : sync::Player::Guest;
             s_follow = sync::NewGameFollow(self);
             s_openingVote = sync::OpeningSkipVote(self);
+            s_caption = sync::CaptionSync(self);
+            s_loadFollow = sync::LoadFollow(self);
             s_followInit = true;
         }
         return s_follow;
@@ -1123,6 +1130,11 @@ namespace
             s_status[0] = '\0';
             return;
         }
+        if (s_followInit && s_caption.Holding())
+        {
+            std::snprintf(s_status, sizeof(s_status), "waiting for the other player's game");
+            return;
+        }
         switch (s_join)
         {
         case Join::Idle:
@@ -1494,6 +1506,171 @@ namespace biorand::coop
             n, screens);
     }
 
+    // ---- M19: the start caption together, Load Game in step (caption_sync.h) ---------------------------
+    // sRoomControl's start step (0x60EA10, state +0x120): state 0 calls 0x60F710 (from 0x60EA2F), which sets
+    // up the room's start and opens the start caption (0x60F760: sGUIMessage::openTimed 0x5D5080 at 0x60F8E0,
+    // id sRoomControl +0x138) and returns true; state 1 (0x60FCE0) waits until the caption is closed, then
+    // the room plays (states 2..6). The hook holds state 0 (returns false: the step runs again next frame)
+    // until both games are there.
+    constexpr uintptr_t kRoomStartCaptionSite = 0x60EA2F, kRoomStartCaption = 0x60F710;
+    constexpr size_t kRoomStartState = 0x120;
+    using RoomStartCaptionFn = bool(__thiscall*)(void*);
+    // uGUIInGameMessage at *(sGUIMessage +0x3B0): +0x284 phase (0 the text typing, 5 the full text held for
+    // +0x294 s, 6/7 closed), +0x2AF "show again" (0 = phase 5's end closes it).
+    constexpr uintptr_t kGuiMessage = 0xE2DAA4;
+    constexpr size_t kGuiInGameMessage = 0x3B0, kMsgPhase = 0x284, kMsgHoldLeft = 0x294, kMsgAgain = 0x2AF;
+
+    uint64_t s_lastLateMs;
+    float s_lateFrameMs = 16.7f; // the late frame's time (a moving average): the guest's take-in time
+
+    sync::CaptionSync& Caption()
+    {
+        Follow(); // the same role as the follow's (reset together)
+        return s_caption;
+    }
+    sync::LoadFollow& LoadF()
+    {
+        Follow();
+        return s_loadFollow;
+    }
+
+    uint8_t* CaptionMessage()
+    {
+        auto gui = Global<uint8_t>(kGuiMessage);
+        return gui != nullptr ? ReadAt<uint8_t*>(gui, kGuiInGameMessage) : nullptr;
+    }
+
+    int RoomStartState()
+    {
+        auto rc = Global<uint8_t>(kRoomControl);
+        return rc != nullptr && CurrentArea() == Area::Game ? ReadAt<int32_t>(rc, kRoomStartState) : -1;
+    }
+
+    void ApplyCaption(const sync::CaptionOut& o)
+    {
+        if (o.log != nullptr)
+            Log("coop: sync: caption %u: %s", s_caption.Serial(), o.log);
+        if (o.release)
+            Log("coop: sync: caption %u: released (tick %llu)", s_caption.Serial(), static_cast<unsigned long long>(NowMs64()));
+        if (o.send)
+        {
+            auto bytes = sync::Encode(o.message);
+            if (!net::SendReliable(static_cast<uint16_t>(o.type), bytes.data(), bytes.size()))
+                Log("coop: sync: caption: sending 0x%03X failed", static_cast<unsigned>(o.type));
+        }
+        // The host opened its caption alone (the guest never came): a load the guest didn't follow joins it
+        // by the record at the first playable frame, as before.
+        if (o.release && IsHost() && s_caption.Stage() == sync::CaptionStage::Done)
+            s_loadFollow.Reset();
+    }
+
+    void ResetCaption(const char* why)
+    {
+        if (!s_followInit)
+            return;
+        ApplyCaption(s_caption.Reset(why));
+        s_loadFollow.Reset();
+        s_loadRecord.clear();
+    }
+
+    // Host, aInGameStart mode 1: the record being loaded, from the save mirror slot the title's load chose
+    // (sSaveManager +0x24, the slot applySlot loads). Not a capture: the game isn't set up for one before
+    // its first playable frame (the save function crashed at 0x522AF0 from the room start's step).
+    bool TakeLoadRecord()
+    {
+        auto save = SaveObject();
+        auto mgr = Global<uint8_t>(kSaveManager);
+        s_loadRecord.clear();
+        if (save == nullptr || mgr == nullptr)
+            return false;
+        int32_t slot = ReadAt<int32_t>(mgr, kSaveManagerSlot);
+        if (slot < 0 || slot >= 20)
+        {
+            Log("coop: sync: load: no slot to send (sSaveManager +0x24 = %d): the record joins at the first playable frame", slot);
+            return false;
+        }
+        const uint8_t* record = save + kSaveMirror + static_cast<size_t>(slot) * kRecordSize;
+        s_loadRecord.assign(record, record + kRecordSize);
+        Log("coop: sync: load: the game loads slot %d's record", slot);
+        return true;
+    }
+
+    // Host, a followed load (the guest's ack): the record of the game it loads goes to the guest (the
+    // session starts at the first playable frame without another one).
+    bool SendLoadRecord()
+    {
+        if (s_loadRecord.size() != kRecordSize || s_loadFollow.RecordSent())
+            return false;
+        if (s_session == nullptr)
+            s_session = std::make_unique<sync::SyncSession>(MakeConfig());
+        sync::Outbox out;
+        s_session->SendSave(s_loadRecord.data(), s_loadRecord.size(), out);
+        Send(out);
+        s_loadFollow.OnRecordSent();
+        Log("coop: sync: load %u: its record (%zu bytes) sent to the guest", s_loadFollow.Serial(), s_loadRecord.size());
+        s_loadRecord.clear();
+        return true;
+    }
+
+    // The room start reached its caption (every frame while held). True = hold.
+    bool CaptionReached()
+    {
+        if (!Opt().sync || !s_followInit)
+            return false;
+        auto& c = Caption();
+        if (net::GetState() != net::State::Connected)
+        {
+            if (c.Holding())
+                ResetCaption("not connected: the caption opens");
+            return false;
+        }
+        if (c.Stage() == sync::CaptionStage::Expected)
+            ApplyCaption(c.OnLocalReached(NowMs64(), static_cast<uint32_t>(s_lateFrameMs * 0.5f)));
+        return c.Holding();
+    }
+
+    bool __fastcall Hook_RoomStartCaption(void* roomControl, void* /*edx*/)
+    {
+        bool hold = false;
+        Guarded([&] {
+            hold = CaptionReached();
+            if (!hold && s_followInit && s_caption.Holding())
+                ResetCaption("the room start goes on: the hold is dropped");
+        });
+        if (hold)
+            return false;
+        return reinterpret_cast<RoomStartCaptionFn>(kRoomStartCaption)(roomControl);
+    }
+
+    // Late frame: the caption's handshake, the delayed close, the end of the vote.
+    void CaptionTick(Area area)
+    {
+        uint64_t now = NowMs64();
+        if (s_lastLateMs != 0)
+        {
+            uint64_t dt = now - s_lastLateMs;
+            if (dt < 200)
+                s_lateFrameMs = s_lateFrameMs * 0.9f + static_cast<float>(dt) * 0.1f;
+        }
+        s_lastLateMs = now;
+        if (!s_followInit)
+            return;
+        ApplyCaption(s_caption.Update(now));
+        if (s_caption.Showing() && (RoomStartState() >= 2 || area == Area::Title))
+            s_caption.OnClosed();
+    }
+
+    void OnCaptionMessage(sync::SyncMessage type, const std::vector<uint8_t>& payload)
+    {
+        sync::JoinSignal m;
+        if (!sync::Decode(payload, m))
+        {
+            Log("coop: sync: caption message 0x%03X malformed", static_cast<unsigned>(type));
+            return;
+        }
+        ApplyCaption(Caption().OnRemote(type, m, net::RttMs(), NowMs64()));
+    }
+
     void InstallSyncHooks()
     {
         if (!GetConfig().session)
@@ -1526,6 +1703,8 @@ namespace biorand::coop
             bool ok = *slot == kTitleUpdate && WriteMemory(slot, &hook, sizeof(hook));
             Log("coop: sync: title screen update hooked (the new-game follow): %s", ok ? "ok" : "FAILED");
         }
+        Log("coop: sync: room start hooked (the start caption together, M19): %s",
+            PatchCall(kRoomStartCaptionSite, kRoomStartCaption, reinterpret_cast<void*>(&Hook_RoomStartCaption)) ? "ok" : "FAILED");
         int g = 0;
         for (auto site : kStartGameOverSites)
             g += PatchCall(site, kStartGameOver, reinterpret_cast<void*>(&Hook_StartGameOver)) ? 1 : 0;
@@ -1582,8 +1761,43 @@ namespace biorand::coop
                 break;
             Follow().OnAck(a);
             Log("coop: sync: the guest %s new game %u", a.following ? "follows" : "can't follow", a.serial);
+            if (!a.following && a.serial == Caption().Serial())
+                ResetCaption("the guest doesn't follow: the caption is this game's own");
             break;
         }
+        case sync::SyncMessage::LoadGame:
+        {
+            sync::NewGame m;
+            if (IsHost() || !sync::Decode(payload, m))
+                break;
+            bool canFollow = Opt().join && !s_guestLoadPending && !s_slotBorrowed && s_join != Join::Loading;
+            s_pendingFollow.active = false;
+            if (LoadF().OnLoadGame(m, canFollow, out))
+            {
+                Caption().Expect(m.serial);
+                Log("coop: sync: the host loads a saved game (%u): loading its record here too; both start at the caption", m.serial);
+            }
+            else
+                Log("coop: sync: the host loads a saved game (%u), but this game can't follow it now: its record joins it later", m.serial);
+            break;
+        }
+        case sync::SyncMessage::LoadGameAck:
+        {
+            sync::NewGameAck a;
+            if (!IsHost() || !sync::Decode(payload, a))
+                break;
+            LoadF().OnAck(a);
+            Log("coop: sync: the guest %s load %u", a.following ? "follows" : "can't follow", a.serial);
+            if (LoadF().Stage() == sync::LoadStage::Following)
+                SendLoadRecord();
+            if (!a.following && a.serial == Caption().Serial())
+                ResetCaption("the guest doesn't follow the load: its record joins at the first playable frame");
+            break;
+        }
+        case sync::SyncMessage::CaptionReady:
+        case sync::SyncMessage::CaptionGo:
+        case sync::SyncMessage::CaptionVote:
+        case sync::SyncMessage::CaptionSkip: OnCaptionMessage(static_cast<sync::SyncMessage>(type), payload); break;
         case sync::SyncMessage::OpeningSkip:
         {
             sync::OpeningSkip k;
@@ -1634,6 +1848,7 @@ namespace biorand::coop
             s_pendingRecord.clear();
             s_recordAsked = false;
             s_openingVote.Reset(p.m.serial);
+            Caption().Expect(p.m.serial);
             Log("coop: sync: new game %u started here as on the host (difficulty %u, from title state 0x%X, %llu ms): the opening plays on both",
                 p.m.serial, p.m.difficulty, state, static_cast<unsigned long long>(now - p.sinceMs));
             return;
@@ -1792,7 +2007,8 @@ namespace biorand::coop
         // M14: the new-game follow and the opening's skip vote are handled as they come, outside the
         // session (which doesn't run yet). This is the game thread (OnLateFrame's receive).
         if (type == static_cast<uint16_t>(sync::SyncMessage::NewGame) || type == static_cast<uint16_t>(sync::SyncMessage::NewGameAck) ||
-            type == static_cast<uint16_t>(sync::SyncMessage::OpeningSkip))
+            type == static_cast<uint16_t>(sync::SyncMessage::OpeningSkip) ||
+            (type >= static_cast<uint16_t>(sync::SyncMessage::LoadGame) && type <= static_cast<uint16_t>(sync::SyncMessage::CaptionSkip)))
         {
             if (Opt().sync)
                 Guarded([&] { OnFollowMessage(type, payload); });
@@ -1815,6 +2031,7 @@ namespace biorand::coop
             {
                 if (s_session != nullptr || s_join != Join::Idle)
                     ResetSession(connected ? "new connection" : "disconnected");
+                ResetCaption(connected ? "new connection" : "disconnected");
                 s_connection = connected ? net::ConnectionCount() : 0;
                 s_connectedAtMs = 0;
                 if (!connected)
@@ -1844,14 +2061,26 @@ namespace biorand::coop
                     if (s_session != nullptr || s_join != Join::Idle)
                         ResetSession("a new game starts");
                     Follow().Reset();
+                    ResetCaption("a game starts");
                     if (mode == 0 && connected && Opt().join)
                     {
                         sync::Outbox out;
                         uint8_t difficulty = static_cast<uint8_t>(ReadAt<int32_t>(gameState, kGameStateDifficulty));
                         Follow().OnHostNewGame(difficulty > 2 ? 1 : difficulty, out);
                         s_openingVote.Reset(Follow().Serial());
+                        Caption().Expect(Follow().Serial());
                         Send(out);
                         Log("coop: sync: new game %u (difficulty %u) started here: offered to the guest", Follow().Serial(), difficulty);
+                    }
+                    else if (mode == 1 && connected && Opt().join && TakeLoadRecord())
+                    {
+                        // M19: a Load Game: the guest loads the same game; both start at the caption.
+                        sync::Outbox out;
+                        uint32_t serial = Follow().NextLoadSerial();
+                        LoadF().OnHostLoad(serial, out);
+                        Caption().Expect(serial);
+                        Send(out);
+                        Log("coop: sync: load %u started here: offered to the guest (its record goes out at the start caption)", serial);
                     }
                 }
                 s_lastArea = area;
@@ -1954,6 +2183,7 @@ namespace biorand::coop
                 EnemyOnEventFrame(rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1, LocalRoom());
             }
             s_playableFrame = false;
+            CaptionTick(area);
             UpdateStatusText();
         });
     }
@@ -1991,9 +2221,12 @@ namespace biorand::coop
             {
                 std::vector<uint8_t> record;
                 bool followed = Follow().HostStartsWithoutRecord();
-                StartSession(g, followed ? "the guest followed this new game" : "connected");
+                bool loaded = LoadF().HostStartsWithoutRecord();
+                StartSession(g, followed ? "the guest followed this new game" : loaded ? "the guest loaded this game at the start caption" : "connected");
                 if (followed)
                     biorand::Log("coop: sync: the guest played the same opening: no save record (both games are fresh)");
+                else if (loaded)
+                    biorand::Log("coop: sync: the guest loaded the same record at the start caption: no join freeze");
                 else if (Opt().join)
                 {
                     if (!CaptureRecord(record))
