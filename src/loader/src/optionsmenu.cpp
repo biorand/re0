@@ -112,7 +112,6 @@ namespace
     ThisFn s_realTopBuild;
     ThisFn s_realVideoUpdate;
     bool s_custom;          // the Video page is ours until it closes
-    bool s_dumped;
     int s_lastState = -1;
     // The labels' original messages, to put back when the page closes.
     struct Saved
@@ -190,31 +189,6 @@ namespace
                 return c;
         }
         return nullptr;
-    }
-
-    void DumpRows(void* page)
-    {
-        for (int r = 0; r < kVideoRows; r++)
-        {
-            void* insts[2] = {At<void*>(page, kRows + 4 * r), At<void*>(page, kChoices + 4 * r)};
-            void* value = At<void*>(page, kValues + 4 * r);
-            char line[512];
-            int n = snprintf(line, sizeof(line), "options: row %d value %p (vt %08X)", r, value,
-                             LooksLikeObject(value) ? *reinterpret_cast<unsigned*>(value) : 0);
-            for (int k = 0; k < 2; k++)
-            {
-                n += snprintf(line + n, sizeof(line) - n, " | %s %p:", k == 0 ? "row" : "choice", insts[k]);
-                for (int i = 0; i < 8 && insts[k] != nullptr; i++)
-                {
-                    void* c = Child(insts[k], i);
-                    if (!LooksLikeObject(c))
-                        break;
-                    n += snprintf(line + n, sizeof(line) - n, " %08X%s", *reinterpret_cast<unsigned*>(c),
-                                  c == value ? "*" : "");
-                }
-            }
-            biorand::Log("%s", line);
-        }
     }
 
     void SetValueText(void* obj, const char* text)
@@ -400,11 +374,6 @@ namespace
         int after = At<int>(page, kState);
         if (after != 0 && after != kStateClosed)
         {
-            if (!s_dumped && after == kStateInput)
-            {
-                s_dumped = true;
-                DumpRows(page);
-            }
             if (s_lastState != after && after <= kStateInput)
             {
                 if (At<int>(page, kCursor) >= kSettingCount)
@@ -502,6 +471,7 @@ namespace biorand
     void InstallOptionsMenu()
     {
         LoadSettings();
+        InstallOptionsLabel();
         // The entry goes in last: without the other hooks, choosing it would leave the menu black.
         bool ok = PatchSlot(kVideoUpdateSlot, kVideoUpdate, reinterpret_cast<void*>(&Hook_VideoUpdate), s_realVideoUpdate) &&
                   PatchCall(kChosenIdCallSite, kChosenId, reinterpret_cast<void*>(&Hook_ChosenId));

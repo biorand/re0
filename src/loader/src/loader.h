@@ -83,9 +83,8 @@ namespace biorand
     void InstallOptionsMenu();
     // Options > Enhanced > Door skip is On.
     bool DoorSkipSetting();
-    // A nativePC file the loader builds itself (optionstex.cpp: the option arcs with the "Enhanced" label), by path
-    // relative to nativePC\; built the first time it is asked for. Thread-safe.
-    bool FindGeneratedFile(const wchar_t* rel, wchar_t (&out)[MAX_PATH * 2]);
+    // Draws the "Enhanced" label into the option textures as the game loads them (optionstex.cpp).
+    void InstallOptionsLabel();
     // Room code ("tr05") for a room index; "#<index>" if out of range.
     void FormatRoomCode(int room, char (&out)[16]);
     int StageCount();
