@@ -309,26 +309,51 @@ namespace enhanced::coop::lobby
                 m_knock = lobby; // not retried: the guest tries again every 2 s and the knock is set again on the next one
             }
 
-            void AdmitKnocks(uint64_t now) override
+            std::vector<uint64_t> Knocks(uint64_t now) override
             {
-                if (!Ready() || m_own == 0 || now < m_nextKnockCheckMs)
-                    return;
+                std::vector<uint64_t> out;
+                // Only while our connect_private is set: without it nobody has our lobby id to knock with.
+                if (!Ready() || m_own == 0 || m_privateConnect.empty() || now < m_nextKnockCheckMs)
+                    return out;
                 m_nextKnockCheckMs = now + 1000;
+                LARGE_INTEGER t0, t1, freq;
+                QueryPerformanceCounter(&t0);
                 int n = m_friends->GetFriendCount(kFriendFlagImmediate);
+                int inGame = 0;
                 for (int i = 0; i < n && i < 4000; i++)
                 {
                     uint64_t id = 0;
                     m_friends->GetFriendByIndex(&id, i, kFriendFlagImmediate);
-                    if (id == 0 || !invite::KnockMatches(m_friends->GetFriendRichPresence(id, invite::kPresenceKnock), m_own))
+                    if (id == 0)
                         continue;
-                    auto it = m_admitted.find(id);
-                    if (it != m_admitted.end() && now - it->second < 10000)
+                    // The cheap check first: rich presence only reaches friends in this game anyway.
+                    steam::FriendGameInfo game{};
+                    if (!m_friends->GetFriendGamePlayed(id, &game) || !invite::PlaysApp(game.gameId, steam::kAppId))
                         continue;
-                    m_admitted[id] = now;
-                    bool ok = m_mm->InviteUserToLobby(m_own, id);
-                    Log("coop: invite: host: friend %s knocked on our lobby %s: InviteUserToLobby %s", Redacted(id).c_str(), Redacted(m_own).c_str(),
-                        ok ? "true" : "FALSE");
+                    inGame++;
+                    if (invite::KnockMatches(m_friends->GetFriendRichPresence(id, invite::kPresenceKnock), m_own))
+                        out.push_back(id);
                 }
+                QueryPerformanceCounter(&t1);
+                QueryPerformanceFrequency(&freq);
+                double ms = 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(freq.QuadPart);
+                // The scan's cost, the first time and whenever it is slow (finding 6: it runs on the game thread).
+                if (!m_knockScanLogged || ms > 2.0)
+                {
+                    m_knockScanLogged = true;
+                    Log("coop: invite: host: knock scan: %d friend(s), %d in this game, %zu knock(s): %.3f ms", n, inGame, out.size(), ms);
+                }
+                return out;
+            }
+
+            bool Admit(uint64_t id) override
+            {
+                if (!Ready() || m_own == 0)
+                    return false;
+                bool ok = m_mm->InviteUserToLobby(m_own, id);
+                Log("coop: invite: host: lobby invite for friend %s who knocked on our lobby %s: InviteUserToLobby %s", Redacted(id).c_str(),
+                    Redacted(m_own).c_str(), ok ? "true" : "FALSE");
+                return ok;
             }
 
             bool LoggedOn() override { return Ready() && m_loggedOn; }
@@ -412,7 +437,7 @@ namespace enhanced::coop::lobby
             uint64_t m_privateConnectRetryMs = 0;
             uint64_t m_knock = 0;          // what biorand_knock names
             uint64_t m_nextKnockCheckMs = 0;
-            std::map<uint64_t, uint64_t> m_admitted; // friend -> when we sent their lobby invite
+            bool m_knockScanLogged = false;
             static constexpr int kFriendFlagImmediate = 4;
             ISteamMatchmaking009* m_mm = nullptr;
             ISteamFriends014* m_friends = nullptr;
@@ -612,19 +637,26 @@ namespace enhanced::coop::lobby
                 m_knock = lobby;
             }
 
-            void AdmitKnocks(uint64_t now) override
+            std::vector<uint64_t> Knocks(uint64_t now) override
             {
+                std::vector<uint64_t> out;
                 if (m_own == 0 || now < m_nextKnockCheckMs)
-                    return;
+                    return out;
                 m_nextKnockCheckMs = now + 1000;
                 for (const auto& [id, kv] : Files(m_own, L"knock"))
-                {
-                    if (GetFileAttributesW(ExtraPath(m_own, L"invited", id).c_str()) != INVALID_FILE_ATTRIBUTES)
-                        continue;
-                    bool ok = WriteKv(ExtraPath(m_own, L"invited", id), {{"pid", std::to_string(m_pid)}});
-                    enhanced::Log("coop: invite: host: player 0x%016llX knocked on our local lobby: lobby invite %s", static_cast<unsigned long long>(id),
-                                 ok ? "written" : "NOT written");
-                }
+                    if (GetFileAttributesW(ExtraPath(m_own, L"invited", id).c_str()) == INVALID_FILE_ATTRIBUTES)
+                        out.push_back(id);
+                return out;
+            }
+
+            bool Admit(uint64_t id) override
+            {
+                if (m_own == 0)
+                    return false;
+                bool ok = WriteKv(ExtraPath(m_own, L"invited", id), {{"pid", std::to_string(m_pid)}});
+                enhanced::Log("coop: invite: host: player 0x%016llX knocked on our local lobby: lobby invite %s", static_cast<unsigned long long>(id),
+                             ok ? "written" : "NOT written");
+                return ok;
             }
 
             bool LoggedOn() override { return true; }

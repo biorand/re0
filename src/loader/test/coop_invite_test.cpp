@@ -630,10 +630,68 @@ namespace
         ho = h2.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 200);
         CHECK(ho.arm && ho.peer == kGuestId);
     }
+
+    // Review finding 8: a knock asks the host's player; only Yes sends the lobby invite.
+    void TestKnockGate()
+    {
+        constexpr uint64_t kA = 0x0110000100000001ull, kB = 0x0110000100000002ull;
+        using A = KnockGate::Answer;
+        KnockGate g;
+        // A box can't open now: nothing asked, nothing admitted.
+        auto o = g.OnKnock(kA, false, 0);
+        CHECK(o.ask == 0 && o.admit == 0 && g.Asking() == 0);
+        // Asked; a second friend waits its turn; the same friend knocking again isn't asked twice.
+        o = g.OnKnock(kA, true, 1000);
+        CHECK(o.ask == kA && o.admit == 0 && g.Asking() == kA);
+        CHECK(g.OnKnock(kB, true, 1100).ask == 0 && g.OnKnock(kA, true, 1200).ask == 0);
+        // No: A's knock is ignored for 2 minutes, B is asked next.
+        o = g.OnAnswer(A::No, 2000);
+        CHECK(o.admit == 0 && g.Asking() == 0);
+        CHECK(g.OnKnock(kA, true, 3000).ask == 0);
+        CHECK(g.OnKnock(kA, true, 2000 + KnockGate::kIgnoreMs - 1).ask == 0);
+        o = g.OnKnock(kB, true, 3000);
+        CHECK(o.ask == kB);
+        // Yes: B gets the lobby invite, once per 10 s while it still knocks.
+        o = g.OnAnswer(A::Yes, 4000);
+        CHECK(o.admit == kB && o.ask == 0 && g.Asking() == 0);
+        CHECK(g.OnKnock(kB, true, 5000).admit == 0 && g.OnKnock(kB, true, 5000).ask == 0);
+        CHECK(g.OnKnock(kB, true, 4000 + KnockGate::kAdmitMs).admit == kB);
+        // After the 2 minutes, A is asked again.
+        CHECK(g.OnKnock(kA, true, 2000 + KnockGate::kIgnoreMs).ask == kA);
+        // An answer with nothing asked does nothing.
+        KnockGate idle;
+        CHECK(idle.OnAnswer(A::Yes, 0).admit == 0);
+        // Unanswered for 30 s: closed (no invite), asked again after kRetryMs.
+        KnockGate t;
+        t.OnKnock(kA, true, 0);
+        CHECK(!t.Update(KnockGate::kAskMs - 1).closeBox);
+        o = t.Update(KnockGate::kAskMs);
+        CHECK(o.closeBox && o.admit == 0 && t.Asking() == 0);
+        CHECK(t.OnKnock(kA, true, KnockGate::kAskMs + 1).ask == 0);
+        CHECK(t.OnKnock(kA, true, KnockGate::kAskMs + KnockGate::kRetryMs).ask == kA);
+        // Closed by another box: asked again after kRetryMs, never admitted.
+        o = t.OnAnswer(A::Closed, 100000);
+        CHECK(o.admit == 0 && t.OnKnock(kA, true, 100001).ask == 0 && t.OnKnock(kA, true, 100000 + KnockGate::kRetryMs).ask == kA);
+        // Reset (a session went live): forgets the question and the answers.
+        t.Reset();
+        CHECK(t.Asking() == 0 && t.RememberedCount() == 0);
+        // Bounded: many knocking friends keep at most kMaxRemembered answers.
+        KnockGate many;
+        for (uint64_t i = 1; i <= 200; i++)
+        {
+            many.OnKnock(i, true, i * 10);
+            many.OnAnswer(A::No, i * 10);
+        }
+        CHECK(many.RememberedCount() == KnockGate::kMaxRemembered);
+        // Friends in another game (or a mod, type != 0) are not looked at.
+        CHECK(PlaysApp(339340, 339340) && !PlaysApp(339340 + 1, 339340) && !PlaysApp((1ull << 24) | 339340, 339340) && !PlaysApp(0, 339340));
+        CHECK(PlaysApp((0x12345678ull << 32) | 339340, 339340)); // a mod id in the high bits doesn't matter for type 0
+    }
 }
 
 int main()
 {
+    TestKnockGate();
     TestPrivateConnect();
     TestHotkey();
     TestInviteDialog();
