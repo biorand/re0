@@ -3,8 +3,8 @@
 # biorand-debug.ini and nativePC as a junction into the real install. Only processes under
 # F:\re0-coop\ are ever touched. Built up over Co-op M14-M16 (see the wiki's Co-op page, "Test harness").
 #
-# Typical cycle:  Build loader -> Deploy -> Setup-Tr07 (launch to both in tr07, ~36 s)
-#                 -> Join-Fast2 (Billy joined, ~20 s; Join-Fast is the old Esc-based one) -> test -> Stop-Both
+# Typical cycle:  Build loader -> Deploy -> Setup-Tr07 (launch to both in tr07, ~13 s)
+#                 -> Join-Fast2 (Billy joined, ~27 s; Join-Fast is the old Esc-based one) -> test -> Stop-Both
 # State: Insp A '<cmd>' / Both '<cmd>' (re0-inspect), Phase, Room, Wait-Log, Wait-Room.
 # Cutscenes: Skip-Event (bot action 6, direct skip through the co-op path), never wait them out.
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -348,15 +348,45 @@ function Both([string]$Cmd = 'phase ; players ; ui ; coop') { "--- A"; & $Insp -
 function Setup-Tr07 {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Pair -BotB | Out-Host
-    Goto-NewGame A | Out-Host
+    # The New Game at once (CoopTest 11, the guest follows) once both titles are idle: Goto-NewGame's menu
+    # keys took 25.5 s of a 31.4 s setup. Goto-NewGame stays the fallback. Not before B's title is idle
+    # too: started while B was still in its attract demo (2 of 5 runs), B followed but stayed in the
+    # opening movie after the host's one skip decision.
+    $t = [Diagnostics.Stopwatch]::StartNew(); $started = $false; $d0 = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d0) {
+        $ta = TitleState A; $tb = TitleState B
+        $idleA = $ta -and ($ta.State -eq 7 -or $ta.State -eq 0x20); $idleB = $tb -and ($tb.State -eq 7 -or $tb.State -eq 0x20)
+        if ($idleA -and $idleB) { Act4 A CoopTest 11 1 | Out-Null; $started = $true; break }
+        if (-not $idleA) { try { CoopSkip A 1 } catch {} }
+        if (-not $idleB) { try { CoopSkip B 1 } catch {} }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($started -and ((Wait-Area A ingamestart 8) -or (Wait-Area A game 2))) { "New game (CoopTest 11): {0:N1} s" -f $t.Elapsed.TotalSeconds | Out-Host }
+    else { Goto-NewGame A | Out-Host }
     # The opening: A's Esc is the host's skip vote (passes alone after 5 s; B votes too).
     $d = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $d) {
-        if ((Room A) -eq 7 -and (PhaseNo A) -eq 1 -and (Room B) -eq 7 -and (PhaseNo B) -eq 1) { break }
+        $inA = (Room A) -eq 7 -and (PhaseNo A) -eq 1; $inB = (Room B) -eq 7 -and (PhaseNo B) -eq 1
+        if ($inA -and $inB) { break }
         foreach ($i in 'A', 'B') { try { Bot $i; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } catch {} }
+        # A guest whose one skip decision fell into the opening's fade-in stays in it (its Esc only votes,
+        # and the host has left the opening): the direct skip there.
+        if ($inA -and (PhaseNo B) -eq 12) { try { CoopSkip B 1 } catch {} }
         Start-Sleep -Milliseconds 700
     }
+    # Since M19 the start caption is skipped too, so phase 1 comes while the room's start-up load still
+    # runs (game-state flags 0x300 for ~0.4 s; "state 0x300" in Phase): wait it out, no warp into it.
+    Wait-Settled 5 | Out-Null
     "Setup-Tr07: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+# Both (or $Insts) in the main phase with game-state flags 0 (no room load running); $false after $TimeoutSec.
+function Wait-Settled([double]$TimeoutSec = 5, [string[]]$Insts = @('A', 'B')) {
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if (@($Insts | ?{ -not ((Phase $_) -match 'phase 1 main state 0x0 ') }).Count -eq 0) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    $false
 }
 
 # Esc on both until A's log matches $EndRe (events skipped by vote).
@@ -430,7 +460,9 @@ function Skip-Event([double]$CheckSec = 1.5) {
     if (-not ($ea.InEvent -or $eb.InEvent)) { return $false }
     $t = [Diagnostics.Stopwatch]::StartNew()
     # Demos (phase 10) didn't pass by vote within 1.5 s in cycle 2 (2.1 s each): the injection at once there.
-    $tries = if ($ea.Phase -eq 10 -or $eb.Phase -eq 10) { @(1, 1) } else { @(0, 1) }
+    # A demo ignores Esc in its fade-in; two presses 1.5 s apart sometimes both fell into it (Demo 26 then
+    # played in full): four tries for a demo.
+    $tries = if ($ea.Phase -eq 10 -or $eb.Phase -eq 10) { @(1, 1, 1, 1) } else { @(0, 1) }
     foreach ($force in $tries) {
         CoopSkip A $force; CoopSkip B $force
         $d = (Get-Date).AddSeconds($CheckSec)
@@ -461,8 +493,9 @@ function Setup-Tr07b {
 
 # Billy's join without the setup cutscenes: flag 85 (Demo 2's meeting, tr08 T11) set directly instead of
 # playing Demo 2; flag 98 (Movie 3 done); A into tr0f entry 2 with the guest following; A into zone 4 (T6,
-# the join: Movie 4, Demo 26 and the manual, skipped with Skip-Event).
-function Join-Fast2 {
+# the join: Movie 4, Demo 26 and the manual, skipped with Skip-Event). -PlayDemo26: Demo 26 plays in full
+# (~50 s; its end is where the guest asserted before the unpark fix, coop/unpark.h).
+function Join-Fast2([switch]$PlayDemo26) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     # Flag 85 alone crashed both games at 0x57F61F (EventProc 13 in tr0f T6, as in M15): Demo 2's script
     # (tr08 T11: PlayerEquip, the partner's unit) must run. The warp starts it; Skip-Event skips it.
@@ -484,6 +517,7 @@ function Join-Fast2 {
         if (Wait-Log B 'Billy plays again' 0.05) {
             if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1 -and ((Phase A) -match 'state 0x0 ') -and ((Phase B) -match 'state 0x0 ')) { break }
         }
+        if ($PlayDemo26 -and ((EventOf A).Key -eq '10:1/26' -or (EventOf B).Key -eq '10:1/26')) { $d = $d.AddMilliseconds(250); Start-Sleep -Milliseconds 250; continue }
         if (-not (Skip-Event)) { Start-Sleep -Milliseconds 200 }
         # The manual's item-get screen and pages: Enter takes, Esc closes.
         if ((PhaseNo A) -eq 5) { try { Bot A; Send-Re0Input -Keys Enter -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400; CoopSkip A 1 } catch {} }
@@ -801,3 +835,20 @@ function CaptionState([string]$I) { $v = & $Insp -p $I 'u32 [0xDCBEB4]+0x120 ; u
 function StatusOf([string]$I) { $st = & $Insp -p $I coop; if ("$st" -match 'status "([^"]*)"') { $Matches[1] } else { '?' } }
 # M19: the last start caption's release skew in ms (the host's release tick minus the guest's; > 0 = the guest first).
 function CaptionSkew([string]$HostI = 'A', [string]$GuestI = 'B') { $a = "$(Log $HostI 1 'caption \d+: released')" -replace '.*tick (\d+).*', '$1'; $b = "$(Log $GuestI 1 'caption \d+: released')" -replace '.*tick (\d+).*', '$1'; if ($a -match '^\d+$' -and $b -match '^\d+$') { [int64]$a - [int64]$b } else { 'no release logged' } }
+
+# ==== Demo 26 crash (array.h:50 at 0x618C94 on the guest): unpark spot and the demo end's camera cut ======
+# Writes a float[3] position into a unit (re0-inspect --write): $Slot 0x2C = the controlled unit, 0x3C = the partner.
+function Set-Pos([string]$I, [double]$X, [double]$Y, [double]$Z, [string]$Slot = '0x2C') {
+    $hex = (@($X, $Y, $Z) | % { [BitConverter]::GetBytes([single]$_) | % { $_.ToString('X2') } }) -join ''
+    & $Insp -p $I --write write "[[0xDCBF3C]+$Slot]+0x40" $hex | Out-Null
+}
+# The guard's probe: a separate process (re0-inspect only, no bot pipe) waits until $I plays demo $Demo, then
+# puts $I's controlled unit at ($X, $Y, $Z) (default: where the old unpark put the guest's Billy, outside
+# tr0f's car and every camera zone). Run Join-Fast2 meanwhile; the demo's end must log
+# "camera: a demo's end found no camera zone" on $I and no assert.
+function Start-OutOfZoneProbe([string]$I = 'B', [int]$Demo = 26, [double]$X = 6683.2, [double]$Y = 250, [double]$Z = -108.6, [double]$TimeoutSec = 180) {
+    $hex = (@($X, $Y, $Z) | % { [BitConverter]::GetBytes([single]$_) | % { $_.ToString('X2') } }) -join ''
+    $cmd = "`$d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt `$d) { `$c = & '$Insp' -p $I 'phase ; coop'; " +
+        "if (`"`$c`" -match 'phase 10 ' -and `"`$c`" -match 'kind 1 id $Demo\b') { Start-Sleep -Milliseconds 300; & '$Insp' -p $I --write write '[[0xDCBF3C]+0x2C]+0x40' $hex | Out-Null; break }; Start-Sleep -Milliseconds 100 }"
+    Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', $cmd
+}
