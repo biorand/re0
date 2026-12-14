@@ -14,6 +14,7 @@
 
 #include "../coop/coop.h"
 #include "../coop/enemy_sync.h"
+#include "../coop/enemy_target.h"
 #include "../coop/transport.h"
 #include "../guard.h"
 #include "../hook.h"
@@ -222,6 +223,9 @@ namespace
         return players != nullptr ? ReadAt<uint8_t*>(players, slot) : nullptr;
     }
     uint8_t* LocalUnit() { return PlayerUnit(0x2C); }
+    constexpr uintptr_t kCharIdOf = 0x522AF0;        // __thiscall(unit) -> char id: 1..3 Rebecca, 5 and 7 Billy
+    using CharIdFn = uint32_t(__thiscall*)(void* unit);
+    uint32_t LocalCharId(uint8_t* unit) { return reinterpret_cast<CharIdFn>(kCharIdOf)(unit); }
     // The remote player's puppet (the partner, while the network drives it).
     uint8_t* PuppetUnit() { return biorand::coop::PuppetDriven() ? PlayerUnit(0x3C) : nullptr; }
 
@@ -441,6 +445,40 @@ namespace
             reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, motion, 0, 2.0f, frame);
     }
 
+    // The owner's attr words can force a target by character (a grab or an attack, enemy_target.h).
+    // Its unit can be missing here: a resync or mid-game join whose record spawned no Billy (the
+    // puppet's arrange node in another room's list, see FixPlayerNodes in sync_glue.cpp) left the
+    // guest with Rebecca controlled and no partner, and the zombie's target choice read NULL+0x44 at
+    // 0x421D27. Those bits are left out of the written attr, so the class picks the nearer player,
+    // until a state is written while the unit is there.
+    uint32_t s_targetLeftOut, s_targetLeftOutLogMs;
+
+    void LeaveOutMissingTarget(uint8_t* unit, const EnemyState& s)
+    {
+        enemy::TargetRule rule;
+        if (!enemy::TargetRuleOf(s.type, rule) || (s.attr[rule.word] & rule.forced) == 0)
+            return;
+        uint8_t* controlled = LocalUnit();
+        uint8_t* partner = PlayerUnit(0x3C);
+        uint32_t charId = controlled != nullptr ? LocalCharId(controlled) : 0;
+        uint32_t attr = s.attr[rule.word];
+        uint32_t drop = enemy::ForcedBitsToDrop(rule, attr, charId, controlled != nullptr, partner != nullptr);
+        if (drop == 0)
+            return;
+        WriteAt<uint32_t>(unit, kEnemyAttr + rule.word * 4, attr & ~drop);
+        s_targetLeftOut++;
+        uint32_t now = NowMs();
+        if (s_targetLeftOutLogMs == 0 || now - s_targetLeftOutLogMs >= 2000)
+        {
+            s_targetLeftOutLogMs = now;
+            biorand::Log("coop: enemy: puppet slot %u (type 0x%02X, routine %u/%u) is forced onto %s by the owner, who has no unit here "
+                         "(controlled %s, %s): its target bits 0x%X left out until there is one (%u so far)",
+                         s.id.slot, s.type, s.routine, s.sub, (attr & rule.rebecca) ? "Rebecca" : "Billy",
+                         controlled == nullptr ? "none" : enemy::IsRebeccaCharId(charId) ? "Rebecca" : "Billy",
+                         partner == nullptr ? "no partner" : "a partner", drop, s_targetLeftOut);
+        }
+    }
+
     // Writes an owner state into a unit. `takeover`: also the fields only a takeover needs.
     void WriteState(uint8_t* unit, const EnemyState& s, bool takeover)
     {
@@ -467,6 +505,7 @@ namespace
             WriteAt<uint8_t>(unit, kZombieVariant, s.variant);
         for (int i = 0; i < 4; i++)
             WriteAt<uint32_t>(unit, kEnemyAttr + i * 4, s.attr[i]);
+        LeaveOutMissingTarget(unit, s);
         uint32_t st = ReadAt<uint32_t>(unit, kEnemyState);
         WriteAt<uint32_t>(unit, kEnemyState, (st & enemy::kStateNoCopy) | (s.state & ~enemy::kStateNoCopy));
         WriteAt<uint32_t>(unit, kUnitMeshBits, s.meshBits[0]);
@@ -1477,6 +1516,80 @@ namespace
         reinterpret_cast<UnitFastFn>(kCenturionEvents)(unit);
     }
 
+    // Last-resort guard for the two target choices that read a forced target without a NULL check
+    // (enemy_target.h): the zombie's 0x421B20 (__fastcall(unit), called at 0x421019 in its update
+    // 0x420F70; +0x6B84 reads target+0x44) and the Plague Crawler's 0x444470 (called at 0x4436B7;
+    // asserts on a NULL target). When the forced unit is missing, the choice runs with the forced bits
+    // cleared (the nearer player wins) and they are put back after. A puppet's bits are already left
+    // out by WriteState, so this only fires for a unit the AI runs.
+    struct TargetGuard
+    {
+        uintptr_t call, choice;
+        const char* name;
+    };
+    constexpr TargetGuard kTargetGuards[] = {
+        {0x421019, 0x421B20, "zombie"},
+        {0x4436B7, 0x444470, "Plague Crawler"},
+    };
+    uint32_t s_targetGuarded, s_targetGuardLogged;
+
+    template <size_t I>
+    void __fastcall Hook_TargetChoice(uint8_t* unit)
+    {
+        constexpr TargetGuard g = kTargetGuards[I];
+        uint8_t* controlled = PlayerUnit(0x2C);
+        uint8_t* partner = PlayerUnit(0x3C);
+        int type = unit != nullptr ? UnitType(unit) : -1;
+        enemy::TargetRule rule;
+        if (unit == nullptr || controlled == nullptr || partner != nullptr || !enemy::TargetRuleOf(type, rule))
+        {
+            reinterpret_cast<UnitFastFn>(g.choice)(unit);
+            return;
+        }
+        size_t at = kEnemyAttr + rule.word * 4;
+        uint32_t attr = ReadAt<uint32_t>(unit, at);
+        uint32_t charId = LocalCharId(controlled);
+        uint32_t drop = enemy::ForcedBitsToDrop(rule, attr, charId, true, false);
+        if (drop == 0)
+        {
+            reinterpret_cast<UnitFastFn>(g.choice)(unit);
+            return;
+        }
+        s_targetGuarded++;
+        if (s_targetGuardLogged < 20)
+        {
+            s_targetGuardLogged++;
+            EnemyNetId id;
+            bool known = EnemyIdOf(unit, id);
+            biorand::Log("coop: enemy: %s slot %d (type 0x%02X%s, routine %u/%u) forces %s (attr %u = 0x%08X), who has no unit here "
+                         "(controlled char %u, no partner): it chose the nearer player instead (%u so far)",
+                         g.name, known ? id.slot : -1, type, known && s_es != nullptr && s_es->IsPuppet(id) ? ", a puppet" : "",
+                         ReadAt<uint32_t>(unit, kEnemyRoutine), ReadAt<uint32_t>(unit, kEnemySub),
+                         (attr & rule.rebecca) ? "Rebecca" : "Billy", rule.word, attr, charId, s_targetGuarded);
+        }
+        WriteAt<uint32_t>(unit, at, attr & ~drop);
+        reinterpret_cast<UnitFastFn>(g.choice)(unit);
+        WriteAt<uint32_t>(unit, at, ReadAt<uint32_t>(unit, at) | drop);
+    }
+
+    template <size_t I>
+    int PatchTargetGuard()
+    {
+        const TargetGuard& g = kTargetGuards[I];
+        auto p = reinterpret_cast<const uint8_t*>(g.call);
+        int32_t rel;
+        std::memcpy(&rel, p + 1, 4);
+        if (p[0] != 0xE8 || g.call + 5 + rel != g.choice)
+        {
+            biorand::Log("coop: enemy: unexpected code at 0x%08X; the %s's target choice not guarded", static_cast<unsigned>(g.call), g.name);
+            return 0;
+        }
+        uint8_t code[5] = {0xE8};
+        int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_TargetChoice<I>) - (g.call + 5));
+        std::memcpy(code + 1, &newRel, 4);
+        return biorand::WriteMemory(reinterpret_cast<void*>(g.call), code, 5) ? 1 : 0;
+    }
+
     // Executable memory for the routine thunk trampolines.
     uint8_t* s_arena;
     size_t s_arenaUsed;
@@ -1599,11 +1712,12 @@ namespace biorand::coop
                 Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X, not 0x%08X; the Queen Leech isn't puppeted", static_cast<unsigned>(kQueenLeechVtable),
                     static_cast<unsigned>(*slot), static_cast<unsigned>(kQueenLeechUpdate));
         }
+        int target = PatchTargetGuard<0>() + PatchTargetGuard<1>();
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
-            "Queen Leech update, sub-motions and spit hit test %d/3",
-            thunks, slots, total, ammo, reload, centurion, queenLeech);
+            "Queen Leech update, sub-motions and spit hit test %d/3, target guards %d/2",
+            thunks, slots, total, ammo, reload, centurion, queenLeech, target);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)

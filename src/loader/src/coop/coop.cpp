@@ -514,6 +514,26 @@ namespace
         return ReadAt<void*>(unit, kUnitScene);
     }
 
+    // A damage or dying think state (2 / 3) on a unit that is no longer the AI's to run back to state 0.
+    // Its damage states (pl_damage.inl, run by the player update 0x513570) go on without the enemy or
+    // with the network's motions: the grab state 6 (0x4FD160) with grab phase 1 (0x50DFC0) looks the
+    // unit's current motion (+0x4A4) up in its character's grab motion table (0x4F9700: 0xCCB788
+    // Rebecca, 0xCCB7E0 Billy) and reads +8 of the result, NULL for any other motion (0x4FD370).
+    void ResetDamageThink(uint8_t* unit, const char* why)
+    {
+        if (auto think = ReadAt<uint8_t*>(unit, kUnitThink))
+        {
+            int32_t state = ReadAt<int32_t>(think, 0x08);
+            if (state == 2 || state == 3)
+            {
+                int32_t sub = ReadAt<int32_t>(think, 0x0C);
+                using ChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
+                reinterpret_cast<ChangeStateFn>(0x4FB2A0)(think, 0, 0, 0);
+                biorand::Log("coop: puppet think state %d/%d reset to 0 %s", state, sub, why);
+            }
+        }
+    }
+
     // Hides the puppet while the remote player is in another room. It keeps its scene: a NULL
     // scene crashes the enemies, which compare getScene(player)->room for both players without a
     // NULL check (e.g. the zombie update at 0x421BFE). In the current room it is also moved far
@@ -528,16 +548,7 @@ namespace
         reinterpret_cast<SetHideReasonFn>(kSetHideReason)(unit, kHideParked, false);
         // A parked puppet in a damage or dying think state would run pl_damage.inl against an
         // enemy that has let go (null read at 0x4FD370): back to state 0.
-        if (auto think = ReadAt<uint8_t*>(unit, kUnitThink))
-        {
-            int32_t state = ReadAt<int32_t>(think, 0x08);
-            if (state == 2 || state == 3)
-            {
-                using ChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
-                reinterpret_cast<ChangeStateFn>(0x4FB2A0)(think, 0, 0, 0);
-                biorand::Log("coop: puppet think state %d reset to 0 for parking", state);
-            }
-        }
+        ResetDamageThink(unit, "for parking");
         s_parkPos[0] = ReadAt<float>(unit, kUnitPos + 0);
         s_parkPos[1] = ReadAt<float>(unit, kUnitPos + 4) - kParkDepth;
         s_parkPos[2] = ReadAt<float>(unit, kUnitPos + 8);
@@ -665,6 +676,52 @@ namespace
                 cut = 0;
         }
         reinterpret_cast<SetCameraCutFn>(kSetCameraCut)(sceneInfo, cut, flag);
+    }
+
+    // The room's start (0x60E290, called only at 0x60E0DF) takes the current scene's cut (+0x10) once
+    // and passes it to 0x413540, 0x618C10 and 0x626630; 0x618C10 asserts on a cut outside the scene's
+    // 20 (the tsl/array.h:50 at 0x618C94 as at a demo's end). It was -1 on the guest after a mid-game
+    // join during a grab: the host's record put the guest's Billy where the grab held him, (3169, 222)
+    // at tr1e's west end, in no camera zone. (Before the players' nodes were put right, the record
+    // spawned no Billy, and the camera followed Rebecca.) A cut the game would assert on becomes the
+    // cut at the controlled unit's position, else at the partner's, else 0, before the call.
+    constexpr uintptr_t kRoomStartCamera = 0x60E290, kRoomStartCameraCall = 0x60E0DF;
+    using RoomStartCameraFn = uint32_t(__fastcall*)(void* phase);
+
+    uint32_t __fastcall Hook_RoomStartCamera(void* phase)
+    {
+        biorand::Guarded([&]
+        {
+            auto sceneInfo = *reinterpret_cast<uint8_t**>(kSceneInfo);
+            auto scene = sceneInfo != nullptr ? ReadAt<uint8_t*>(sceneInfo, kSceneInfoCurrent) : nullptr;
+            if (scene == nullptr)
+                return;
+            int32_t cut = ReadAt<int32_t>(scene, kSceneCut);
+            if (static_cast<uint32_t>(cut) < biorand::coop::unpark::kCameraCuts)
+                return;
+            auto players = *reinterpret_cast<uint8_t**>(kPlayerManager);
+            auto ctrl = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto partner = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerPartner) : nullptr;
+            int32_t found = -1;
+            const char* whose = "the first";
+            if (ctrl != nullptr && SceneOf(ctrl) == scene)
+            {
+                found = CameraCutAt(scene, reinterpret_cast<const float*>(ctrl + kUnitPos));
+                whose = "the controlled unit's";
+            }
+            if (found < 0 && partner != nullptr && SceneOf(partner) == scene)
+            {
+                found = CameraCutAt(scene, reinterpret_cast<const float*>(partner + kUnitPos));
+                whose = "the partner's";
+            }
+            uint32_t safe = biorand::coop::unpark::SafeCameraCut(static_cast<uint32_t>(cut), found);
+            WriteAt<int32_t>(scene, kSceneCut, static_cast<int32_t>(safe));
+            biorand::Log("coop: camera: the room starts with no camera zone at the controlled unit (%.1f, %.1f, %.1f): cut %d (%s) instead of %d",
+                         ctrl != nullptr ? ReadAt<float>(ctrl, kUnitPos) : 0.0f, ctrl != nullptr ? ReadAt<float>(ctrl, kUnitPos + 4) : 0.0f,
+                         ctrl != nullptr ? ReadAt<float>(ctrl, kUnitPos + 8) : 0.0f, static_cast<int>(safe), found >= 0 ? whose : "the first",
+                         static_cast<int>(cut));
+        });
+        return reinterpret_cast<RoomStartCameraFn>(kRoomStartCamera)(phase);
     }
 
     void FillState(const uint8_t* unit, game::PlayerState& st)
@@ -1212,6 +1269,12 @@ namespace
                 reinterpret_cast<BitsFn>(kSetSolidOn)(partner, 1); // the AI's partner is solid again
             if (!driven)
                 ReleaseHeld(partner, "the AI takes over");
+            // The AI's partner may be in an enemy's grab or a hit (the other player dropped and came back,
+            // a mid-game join during a grab). A puppet's own damage states never run (its think state is put
+            // back after every hit, enemy_glue): left running here, the grab state met the remote player's
+            // motion and a zombie's grab phase 1 and crashed at 0x4FD370, 80 ms after a join resumed.
+            if (driven)
+                ResetDamageThink(partner, "for the network (the AI's partner was hit or grabbed)");
             s_appliedMotion1 = 0xFFFF;
             s_appliedWeapon = 0xFFFFFFFF;
         }
@@ -1907,7 +1970,9 @@ namespace biorand::coop
             int n = 0;
             for (auto site : kDemoEndCutCallSites)
                 n += PatchCallTo(site, kSetCameraCut, reinterpret_cast<void*>(&Hook_DemoEndCameraCut)) ? 1 : 0;
-            Log("coop: demo end camera cut call sites hooked: %d/%zu", n, sizeof(kDemoEndCutCallSites) / sizeof(uintptr_t));
+            int start = PatchCallTo(kRoomStartCameraCall, kRoomStartCamera, reinterpret_cast<void*>(&Hook_RoomStartCamera)) ? 1 : 0;
+            Log("coop: demo end camera cut call sites hooked: %d/%zu, the room start's %d/1", n, sizeof(kDemoEndCutCallSites) / sizeof(uintptr_t),
+                start);
         }
         if (Opt().character != PlayerCharacter::Keep || Opt().blockZap)
         {
@@ -2209,6 +2274,16 @@ namespace biorand::coop
     bool PuppetDriven()
     {
         return NetPartner() && s_driven && NetDriven();
+    }
+
+    bool PlayerUnitParked(const void* unit)
+    {
+        if (unit == nullptr)
+            return false;
+        if (unit == s_spectateParked)
+            return true;
+        auto players = Players();
+        return s_parkedByUs && players != nullptr && ReadAt<void*>(players, kPlayerPartner) == unit;
     }
 
     int RemotePlayerRoom()

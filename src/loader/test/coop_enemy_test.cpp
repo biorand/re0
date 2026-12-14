@@ -6,6 +6,7 @@
 #include "coop/combat_format.h"
 #include "coop/enemy_format.h"
 #include "coop/enemy_sync.h"
+#include "coop/enemy_target.h"
 #include "coop/net_format.h"
 #include "coop/reliable.h"
 
@@ -1642,6 +1643,58 @@ void TestDyingPuppet()
     CHECK(es.Sample(id, 2000, got) == PuppetStatus::Dying);
 }
 
+// The forced target by character (enemy_target.h): which unit each class forces, and which bits a
+// puppet leaves out while that unit is missing (the guest's Billy during a record's room init).
+void TestForcedTarget()
+{
+    constexpr uint32_t rebecca = 1, billy = 5; // char ids (0x522AF0): 1..3 Rebecca, 5 and 7 Billy
+    TargetRule zombie, crawler, cerberus, crow, marcus, leech, rule;
+    CHECK(TargetRuleOf(0x10, zombie) && zombie.word == 2 && zombie.forced == 6 && zombie.rebecca == 2);
+    CHECK(TargetRuleOf(0x51, rule) && rule.forced == 6);
+    CHECK(TargetRuleOf(0x6B, rule) && rule.forced == 6);
+    CHECK(TargetRuleOf(0x2C, crawler) && crawler.word == 2 && crawler.forced == 6 && crawler.rebecca == 2);
+    CHECK(TargetRuleOf(0x2A, cerberus) && cerberus.forced == 3 && cerberus.rebecca == 1);
+    CHECK(TargetRuleOf(0x2B, crow) && crow.forced == 3);
+    CHECK(TargetRuleOf(0x43, marcus) && marcus.forced == 3);
+    CHECK(TargetRuleOf(0x40, leech) && leech.word == 1 && leech.forced == 0xC && leech.rebecca == 4);
+    CHECK(!TargetRuleOf(0x2F, rule)); // Hunter: checks its target for NULL
+    CHECK(!TargetRuleOf(0x39, rule)); // Eliminator
+    CHECK(!TargetRuleOf(0x47, rule)); // Queen Leech
+    CHECK(!TargetRuleOf(0x1B, rule) && !TargetRuleOf(0x6C, rule));
+
+    // 0x421B20: & 2 -> Rebecca's unit, & 4 -> Billy's, picked by the controlled unit's character.
+    CHECK(ForcedTargetOf(zombie, 0x00000001, rebecca) == ForcedTarget::None);
+    CHECK(ForcedTargetOf(zombie, 0x2, rebecca) == ForcedTarget::Controlled);
+    CHECK(ForcedTargetOf(zombie, 0x2, billy) == ForcedTarget::Partner);
+    CHECK(ForcedTargetOf(zombie, 0x4, rebecca) == ForcedTarget::Partner);
+    CHECK(ForcedTargetOf(zombie, 0x4, billy) == ForcedTarget::Controlled);
+    CHECK(ForcedTargetOf(zombie, 0x6, billy) == ForcedTarget::Partner); // & 2 wins: Rebecca
+    CHECK(ForcedTargetOf(zombie, 0x4, 7) == ForcedTarget::Controlled);
+    CHECK(ForcedTargetOf(cerberus, 0x1, billy) == ForcedTarget::Partner);
+    CHECK(ForcedTargetOf(cerberus, 0x2, billy) == ForcedTarget::Controlled);
+    CHECK(ForcedTargetOf(leech, 0x8, rebecca) == ForcedTarget::Partner);
+    CHECK(ForcedTargetOf(leech, 0x4, rebecca) == ForcedTarget::Controlled);
+
+    // The crash: the guest's record room init, controlled Rebecca, no Billy yet; the owner's zombie
+    // grabs Billy (attrC 0x4 plus other bits). The forced bits are left out, the rest kept.
+    CHECK(ForcedBitsToDrop(zombie, 0x10004, rebecca, true, false) == 0x4);
+    CHECK(ForcedBitsToDrop(zombie, 0x10004, rebecca, true, true) == 0);
+    // A grab on Rebecca while Rebecca is controlled: nothing to leave out, partner or not.
+    CHECK(ForcedBitsToDrop(zombie, 0x2, rebecca, true, false) == 0);
+    // After the swap: Billy controlled, Rebecca (the puppet) not there yet.
+    CHECK(ForcedBitsToDrop(zombie, 0x2, billy, true, false) == 0x2);
+    CHECK(ForcedBitsToDrop(zombie, 0x6, billy, true, false) == 0x6);
+    CHECK(ForcedBitsToDrop(zombie, 0x4, billy, true, false) == 0);
+    // No forced target: nothing, whatever is missing.
+    CHECK(ForcedBitsToDrop(zombie, 0x18001, billy, false, false) == 0);
+    // No controlled unit: nothing can be targeted.
+    CHECK(ForcedBitsToDrop(zombie, 0x4, 0, false, true) == 0x4);
+    CHECK(ForcedBitsToDrop(crawler, 0x4, rebecca, true, false) == 0x4);
+    CHECK(ForcedBitsToDrop(marcus, 0x2, rebecca, true, false) == 0x2);
+    CHECK(ForcedBitsToDrop(leech, 0x8, rebecca, true, false) == 0x8);
+    CHECK(ForcedBitsToDrop(leech, 0x8, billy, true, false) == 0);
+}
+
 int main()
 {
     TestDyingPuppet();
@@ -1667,6 +1720,7 @@ int main()
     TestMalformed();
     TestLeechPieces();
     TestEventFrames();
+    TestForcedTarget();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

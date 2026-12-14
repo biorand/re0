@@ -195,6 +195,22 @@ namespace biorand::coop::sync
                 FreeNode(room, slot, free);
         }
 
+        // Moves the node at `slot` out of its room's list into `room`'s (slot order), as the game
+        // does for a player who changes rooms. Its contents stay. False (nothing changed) for a
+        // free node, a room out of range or a node already in `room`.
+        bool MoveToRoom(uint16_t slot, uint16_t room)
+        {
+            if (slot >= kArrangeNodes || room >= kRoomCount)
+                return false;
+            int32_t current = NodeRoom(slot);
+            if (current < 0 || current >= kRoomCount || current == room)
+                return false;
+            Unlink(static_cast<uint16_t>(current), slot);
+            StoreI32(NodePtr(slot) + kNodeRoom, room);
+            Link(room, slot);
+            return true;
+        }
+
         // The pickup at (room, slot) is still there.
         bool HasItem(uint16_t room, uint16_t slot) const
         {

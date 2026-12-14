@@ -73,6 +73,9 @@ namespace biorand::coop
 
     // The remote player's partner unit is driven by the network now (coop.cpp).
     bool PuppetDriven();
+    // `unit` is hidden by the loader: the puppet while the remote player is in another room, or this
+    // player's own character while it spectates (coop.cpp).
+    bool PlayerUnitParked(const void* unit);
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).

@@ -544,6 +544,43 @@ namespace
             s_guestLoadPending = false;
     }
 
+    // The players' arrange nodes (wiki: Co-op, "Room state" and "Resync or join during a grab"). A
+    // player's node is in the list of the room it was last moved into, and a record's room init
+    // (0x60EC90) spawns only the lists of the two rooms 0x4124A0 stores in the capture: the rooms the
+    // players' scenes are in (scene +8). The game moves a player's node when it changes rooms, but
+    // the loader moves the puppet itself (Unpark, addChara), and a bot warp doesn't move it either:
+    // the puppet's node stayed in the list of the room it was in before (tr21 after Join-Fast2 and a
+    // warp into tr1e). A resync or mid-game join then loaded the host's record with no Billy (the
+    // guest's controlled unit stayed Rebecca, partner NULL), and a zombie forced onto Billy read
+    // NULL+0x44 (0x421D27). So before every capture each player's node goes into the list of the
+    // room its unit is in. A unit the loader hides (parked or spectating) is left as it is.
+    void FixPlayerNodes(const char* why)
+    {
+        auto players = Global<uint8_t>(kPlayerManager);
+        auto view = View();
+        if (players == nullptr || view == nullptr || !view->Valid())
+            return;
+        for (size_t at : {kPlayerControlled, kPlayerPartner})
+        {
+            auto unit = ReadAt<uint8_t*>(players, at);
+            if (unit == nullptr || biorand::coop::PlayerUnitParked(unit))
+                continue;
+            auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
+            int32_t slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
+            int32_t room = scene != nullptr ? ReadAt<int32_t>(scene, 8) : -1;
+            if (slot < 0 || slot >= sync::kArrangeNodes || room < 0 || room >= sync::kRoomCount)
+                continue;
+            int32_t from = view->NodeRoom(static_cast<uint16_t>(slot));
+            if (view->MoveToRoom(static_cast<uint16_t>(slot), static_cast<uint16_t>(room)))
+            {
+                auto vt = ReadAt<uintptr_t>(unit, 0);
+                biorand::Log("coop: sync: %s: %s's arrange node %d moved from room list %d to %d, the room it is in (%s)", why,
+                             vt == kBillyVtMain || vt == kBillyVtDemo ? "Billy" : "Rebecca", slot, from, room,
+                             at == kPlayerControlled ? "controlled" : "partner");
+            }
+        }
+    }
+
     // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once).
     bool CaptureRecord(std::vector<uint8_t>& record)
     {
@@ -615,6 +652,7 @@ namespace
         std::vector<uint8_t> before;
         for (const auto& r : kOutside)
             before.insert(before.end(), save + r.at, save + r.at + r.size);
+        FixPlayerNodes("capture");
         BorrowSlot(save, slot);
         s_applyingRemote = true;
         reinterpret_cast<CaptureFn>(kCapture)(save, slot);
@@ -1504,6 +1542,16 @@ namespace biorand::coop
     void __fastcall Hook_SaveOp2(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOp2); }
     void __fastcall Hook_SaveOpSave(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOpSave); }
 
+    // The game's own save captures the game with 0x6136D0 too (its only callers, in the save op
+    // 0x613080): the players' nodes are put right first (FixPlayerNodes), or the save has the same
+    // partner missing as a resync had.
+    constexpr uintptr_t kSaveCaptureSites[] = {0x6131E1, 0x6131F9};
+    void __fastcall Hook_SaveCapture(uint8_t* mgr, void* /*edx*/, int slot)
+    {
+        Guarded([&] { FixPlayerNodes("save"); });
+        reinterpret_cast<CaptureFn>(kCapture)(mgr, slot);
+    }
+
     // After the ending (M11): the staff roll is room phase 16 and the results phase 17 (update 0x5CF4C0,
     // called only from 0x60B7C6; screens +0x08 results, +0x0C/+0x10 unlocks, +0x14, step +0x18). When it
     // returns 1 its caller bumps a game-state counter (0x59CEC0) and pops the phase (0x60A330): the Save
@@ -1574,6 +1622,9 @@ namespace biorand::coop
         n += PatchCall(kSaveOpCreateSite, kSaveOpCreate, reinterpret_cast<void*>(&Hook_SaveOpCreate)) ? 1 : 0;
         n += PatchCall(kSaveOp2Site, kSaveOp2, reinterpret_cast<void*>(&Hook_SaveOp2)) ? 1 : 0;
         n += PatchCall(kSaveOpSaveSite, kSaveOpSave, reinterpret_cast<void*>(&Hook_SaveOpSave)) ? 1 : 0;
+        int captures = 0;
+        for (auto site : kSaveCaptureSites)
+            captures += PatchCall(site, kCapture, reinterpret_cast<void*>(&Hook_SaveCapture)) ? 1 : 0;
         int screens = PatchCall(kTitleCreatePromptSite, kTitleCreatePrompt, reinterpret_cast<void*>(&Hook_TitleCreatePrompt), 0xE9) ? 1 : 0;
         {
             auto slot = reinterpret_cast<uintptr_t*>(kSaveScreenUpdateSlot);
@@ -1581,8 +1632,8 @@ namespace biorand::coop
             if (*slot == kSaveScreenUpdate && WriteMemory(slot, &hook, sizeof(hook)))
                 screens++;
         }
-        Log("coop: save guard (%s): write ops %d/3, clear-save list and create prompt %d/2", IsHost() ? "host: saves as usual" : "guest: never writes",
-            n, screens);
+        Log("coop: save guard (%s): write ops %d/3, clear-save list and create prompt %d/2, the players' nodes before a save %d/2",
+            IsHost() ? "host: saves as usual" : "guest: never writes", n, screens, captures);
     }
 
     // ---- M19: the start caption together, Load Game in step (caption_sync.h) ---------------------------

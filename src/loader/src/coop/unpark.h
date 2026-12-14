@@ -97,9 +97,10 @@ namespace biorand::coop::unpark
         return {{other[0], other[1], other[2]}, otherYaw, Source::OnOther};
     }
 
-    // The cut a demo's end sets (0x618C10's argument at 0x608596 / 0x60864F): the game's own when it
-    // is one, else the one at the other player's position (searched by the caller, -1 if none), else
-    // cut 0. Only ever differs from the game's where the game would assert.
+    // The cut a demo's end sets (0x618C10's argument at 0x608596 / 0x60864F), or the room start's
+    // (the scene's +0x10 that 0x60E290 takes): the game's own when it is one, else the one the caller
+    // found at a player's position (-1 if none), else cut 0. Only ever differs from the game's where
+    // the game would assert.
     inline uint32_t SafeCameraCut(uint32_t cut, int32_t otherCut)
     {
         if (cut < kCameraCuts)
