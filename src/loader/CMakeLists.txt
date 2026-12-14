@@ -96,6 +96,7 @@ add_library(dinput8 SHARED
     src/doorskip.cpp
     src/optionsmenu.cpp
     src/optionstex.cpp
+    src/title.cpp
     src/patches.cpp
     src/debugmenu.cpp
     src/debugdraw.cpp
