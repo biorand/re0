@@ -8,6 +8,7 @@
 // Game addresses verified statically against the Jan 28 2025 Steam build (base 0x400000).
 
 #include "bot_format.h"
+#include "coop/coop.h"
 #include "guard.h"
 #include "hook.h"
 #include "loader.h"
@@ -964,6 +965,52 @@ namespace
             case DebugActionKind::SetSpeedMultiplier:
                 return true; // Applied under lock by caller when BotSpeedEnabled() is true.
 
+            case DebugActionKind::CoopTest:
+                switch (a.i0)
+                {
+                case 2:
+                    enhanced::coop::NetDebugImpair(static_cast<uint32_t>(a.i1), static_cast<uint32_t>(a.i2),
+                                                  static_cast<uint32_t>(a.i3), (a.flags & 1) != 0);
+                    break;
+                case 3:
+                    enhanced::coop::NetDebugCut(static_cast<uint32_t>(a.i1));
+                    break;
+                case 4:
+                    enhanced::coop::NetDebugReset();
+                    break;
+                case 5:
+                    enhanced::coop::SyncDropTest();
+                    break;
+                case 6:
+                    enhanced::coop::StoryDebugSkip(a.i1 != 0);
+                    break;
+                case 7:
+                    enhanced::coop::MenuDebugPolicy(a.i1);
+                    break;
+                case 8:
+                    enhanced::coop::EnemyDebugHit(a.i1 != 0, a.i2, a.i3);
+                    break;
+                case 9:
+                    enhanced::coop::InviteDebugRequest(static_cast<uint32_t>(a.i1) | (static_cast<uint64_t>(static_cast<uint32_t>(a.i2)) << 32),
+                                                      static_cast<uint32_t>(a.i3));
+                    break;
+                case 10:
+                    enhanced::coop::InviteDebugAnswer(a.i1 == 1);
+                    break;
+                case 11:
+                    enhanced::coop::SyncDebugNewGame(a.i1);
+                    break;
+                case 12:
+                    enhanced::coop::InviteDebugFreeze(a.i1 == 1);
+                    break;
+                case 13:
+                    enhanced::coop::InviteOpenOverlay("bot (CoopTest 13)");
+                    break;
+                default:
+                    enhanced::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
+                    break;
+                }
+                return true;
             case DebugActionKind::OpenItemBox:
             {
                 if (!inRoomPlayable)
@@ -1106,7 +1153,8 @@ namespace
         uint8_t* app = nullptr;
         uint8_t prevFocused = 0;
         bool forcedFocus = false;
-        if (enhanced::BotEnabled() && enhanced::BotWantsInput())
+        // Also while co-op presses the skip's Esc (a vote passed while this window is in the background).
+        if ((enhanced::BotEnabled() && enhanced::BotWantsInput()) || enhanced::coop::StoryInjectingInput())
         {
             forcedFocus = enhanced::GuardedOr(false, [&]
             {
@@ -1145,7 +1193,8 @@ namespace
     {
         auto kind = static_cast<DebugActionKind>(a.kind);
         return kind == DebugActionKind::LoadSlot || kind == DebugActionKind::SetFlag ||
-               kind == DebugActionKind::SetInvincible || kind == DebugActionKind::SetSpeedMultiplier;
+               kind == DebugActionKind::SetInvincible || kind == DebugActionKind::SetSpeedMultiplier ||
+               kind == DebugActionKind::CoopTest;
     }
 
     void DrainQueuedActions(bool inRoomPlayable)
@@ -1564,9 +1613,8 @@ namespace
 
     DWORD WINAPI PipeServerMain(LPVOID)
     {
-        wchar_t widePipe[64] = {};
-        for (size_t i = 0; i < sizeof(kPipeName) && i < _countof(widePipe); i++)
-            widePipe[i] = static_cast<wchar_t>(kPipeName[i]);
+        wchar_t widePipe[96] = {};
+        swprintf_s(widePipe, L"\\\\.\\pipe\\%hs", enhanced::BotPipeName());
 
         PSECURITY_DESCRIPTOR sd = nullptr;
         if (!CreateCurrentUserSecurityDescriptor(&sd))
@@ -1636,6 +1684,29 @@ namespace
 
 namespace enhanced
 {
+    // sGameKeyboard::move skips its read while the window is unfocused; the hook pretends focus
+    // while the bot injects input or co-op presses a passed skip vote's Esc. Needed by co-op
+    // without the bot too, so it is installed on its own (once).
+    void InstallKeyboardFocusHook()
+    {
+        if (s_realGameKeyboardMove != nullptr)
+            return;
+        auto kbSlot = reinterpret_cast<void**>(kGameKeyboardMoveSlot);
+        if (reinterpret_cast<uintptr_t>(*kbSlot) == kGameKeyboardMove)
+        {
+            s_realGameKeyboardMove = reinterpret_cast<VoidThisFn>(*kbSlot);
+            void* kbHook = reinterpret_cast<void*>(&Hook_BotGameKeyboardMove);
+            bool kbOk = WriteMemory(kbSlot, &kbHook, sizeof(kbHook));
+            if (!kbOk)
+                s_realGameKeyboardMove = nullptr;
+            Log("bot: hook sGameKeyboard::move: %s", kbOk ? "ok" : "failed");
+        }
+        else
+        {
+            Log("bot: unexpected sGameKeyboard vtable; unfocused keyboard poll hook skipped");
+        }
+    }
+
     void InstallBotChannel()
     {
         if (!BotEnabled() || s_installed)
@@ -1662,22 +1733,11 @@ namespace enhanced
         bool lateOk = WriteMemory(lateSlot, &lateHook, sizeof(lateHook));
         Log("bot: hook sGameTool::move: %s", lateOk ? "ok" : "failed");
 
-        auto kbSlot = reinterpret_cast<void**>(kGameKeyboardMoveSlot);
-        if (reinterpret_cast<uintptr_t>(*kbSlot) == kGameKeyboardMove)
-        {
-            s_realGameKeyboardMove = reinterpret_cast<VoidThisFn>(*kbSlot);
-            void* kbHook = reinterpret_cast<void*>(&Hook_BotGameKeyboardMove);
-            bool kbOk = WriteMemory(kbSlot, &kbHook, sizeof(kbHook));
-            Log("bot: hook sGameKeyboard::move: %s", kbOk ? "ok" : "failed");
-        }
-        else
-        {
-            Log("bot: unexpected sGameKeyboard vtable; unfocused keyboard poll hook skipped");
-        }
+        InstallKeyboardFocusHook();
 
         s_installed = true;
         s_pipeThread = CreateThread(nullptr, 0, PipeServerMain, nullptr, 0, nullptr);
-        Log("bot: named pipe %s ready (speed_multiplier=%s)", kPipeName,
+        Log("bot: named pipe \\\\.\\pipe\\%s ready (speed_multiplier=%s)", BotPipeName(),
             BotSpeedEnabled() ? "enabled" : "off");
     }
 

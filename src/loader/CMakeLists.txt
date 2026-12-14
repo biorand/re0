@@ -50,6 +50,13 @@ loader_test(scene_format_test)
 loader_test(bot_format_test)
 loader_test(mod_format_test)
 loader_test(itembox_test)
+loader_test(coop_net_test)
+loader_test(coop_sync_test)
+loader_test(coop_game_test)
+loader_test(coop_link_test)
+loader_test(coop_enemy_test)
+loader_test(coop_story_test)
+loader_test(coop_invite_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 # The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
 loader_test(layout_test)
@@ -107,6 +114,16 @@ add_library(dinput8 SHARED
     src/enhanced/spawn.cpp
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
+    src/enhanced/coop/instance.cpp
+    src/enhanced/coop/config.cpp
+    src/enhanced/coop/transport.cpp
+    src/enhanced/coop/steam_link.cpp
+    src/enhanced/coop/coop.cpp
+    src/enhanced/coop/sync_glue.cpp
+    src/enhanced/coop/enemy_glue.cpp
+    src/enhanced/coop/story_glue.cpp
+    src/enhanced/coop/lobby.cpp
+    src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
     src/game/door/sDoorLoad.cpp
     src/game/gui/title/uGUITitle.cpp
@@ -121,7 +138,7 @@ set_source_files_properties(src/enhanced/main.cpp PROPERTIES OBJECT_DEPENDS ${ve
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
-target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32)
+target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32 ws2_32)
 
 if(MINGW)
     # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
@@ -134,3 +151,18 @@ endif()
 loader_test(guard_test src/enhanced/guard.cpp)
 # interop.h's calls (biorand/re0#184): 32-bit Windows calling conventions, so Windows only too.
 loader_test(interop_test)
+
+# The co-op UDP transport: a host and a guest in one process on 127.0.0.1.
+loader_test(coop_transport_test src/enhanced/coop/transport.cpp src/enhanced/coop/steam_link.cpp src/enhanced/log.cpp)
+target_compile_definitions(coop_transport_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(coop_transport_test PRIVATE ws2_32)
+
+# Steam probe (not a test: it needs the Steam client and the game's steam_api.dll; see the file).
+add_executable(coop_steam_probe tools/coop_steam_probe.cpp)
+target_include_directories(coop_steam_probe PRIVATE src)
+target_compile_definitions(coop_steam_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(coop_steam_probe PRIVATE ${warnings} ${mingw_codegen})
+target_link_libraries(coop_steam_probe PRIVATE ws2_32 iphlpapi)
+if(MINGW)
+    target_link_options(coop_steam_probe PRIVATE -static -municode)
+endif()

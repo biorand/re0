@@ -30,6 +30,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cwchar>
+#include <cwctype>
 #include <memory>
 #include <new>
 #include <string>
@@ -748,6 +749,55 @@ namespace enhanced
                 LogW(L"mods: %s: %s", mod.name.c_str(), Widen(*description).c_str());
             s_settings.Add(m, ini);
         }
+    }
+
+    uint64_t ModsHash()
+    {
+        // Two players must load the same mods for co-op. A zip is identified by its entries' names,
+        // CRCs and sizes (from its central directory); a folder by its file names and sizes. Dropped
+        // zip mods are left out (their files aren't used). Computed on first use: only co-op needs it.
+        static uint64_t s_hash;
+        static bool s_done;
+        if (s_done)
+            return s_hash;
+        s_done = true;
+        uint64_t h = 0xCBF29CE484222325ull;
+        auto mix = [&h](const void* data, size_t size) {
+            auto p = static_cast<const uint8_t*>(data);
+            for (size_t i = 0; i < size; i++)
+                h = (h ^ p[i]) * 0x100000001B3ull;
+        };
+        auto mixName = [&mix](const std::wstring& name) {
+            std::wstring lower = name;
+            for (auto& c : lower)
+                c = static_cast<wchar_t>(towlower(c));
+            mix(lower.c_str(), (lower.size() + 1) * sizeof(wchar_t));
+        };
+        for (const auto& mod : s_mods)
+        {
+            if (mod.dropped)
+                continue;
+            mixName(mod.name);
+            uint8_t zip = mod.zip != nullptr ? 1 : 0;
+            mix(&zip, 1);
+            for (size_t f = 0; f < mod.files.size(); f++)
+            {
+                mixName(mod.files[f]);
+                if (mod.zip != nullptr)
+                {
+                    const ZipEntry& e = mod.entries[f];
+                    mix(&e.crc, sizeof(e.crc));
+                    mix(&e.uncompressedSize, sizeof(e.uncompressedSize));
+                    continue;
+                }
+                WIN32_FILE_ATTRIBUTE_DATA info{};
+                GetFileAttributesExW((mod.root + mod.files[f]).c_str(), GetFileExInfoStandard, &info);
+                mix(&info.nFileSizeLow, sizeof(info.nFileSizeLow));
+                mix(&info.nFileSizeHigh, sizeof(info.nFileSizeHigh));
+            }
+        }
+        s_hash = h;
+        return h;
     }
 
     bool HaveModFiles()

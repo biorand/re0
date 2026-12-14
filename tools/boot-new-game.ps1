@@ -22,6 +22,9 @@ $env:RE0_GAME_DIR = '<game folder>'
 [CmdletBinding()]
 param(
     [string]$GameDir,
+    # Co-op: instance folder <RE0_COOP_ROOT>\<Instance> (A, B, ...), started directly next to other
+    # instances (needs biorand-coop.ini there). See Use-Re0Instance in Re0Harness.psm1.
+    [string]$Instance,
     [string]$ShotDir,
     # Close the game when done.
     [switch]$Close,
@@ -29,12 +32,16 @@ param(
     [switch]$Walk,
     # <room>:<entry>, e.g. tr05:0. Writes enhanced-debug.ini so the loader warps there from the first
     # room, waits for the room, and deletes enhanced-debug.ini again.
-    [string]$Warp
+    [string]$Warp,
+    # Load save slot N (1-based) through Load Game -> slot -> Continue instead of starting a new
+    # game. Only reads the save; the list cursor is expected on slot 1 (checked on the screenshot).
+    [int]$LoadSlot
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
 if ($GameDir) { $env:RE0_GAME_DIR = $GameDir }
+if ($Instance) { Use-Re0Instance -Instance $Instance }
 if ($ShotDir) { $env:RE0_SHOT_DIR = $ShotDir }
 [void](Get-Re0GameDir)
 
@@ -55,7 +62,8 @@ trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
 if ($Warp -and (Get-Re0Process)) { throw '-Warp needs a fresh start (enhanced-debug.ini is read at launch). Stop-Re0 first.' }
 $started = $false
 if (-not (Get-Re0Process)) {
-    Start-Re0 -Warp $Warp | Out-Null
+    if ($Instance) { Start-Re0 -Instance $Instance -Warp $Warp | Out-Null }
+    else { Start-Re0 -Warp $Warp | Out-Null }
     $started = $true
 }
 Step 'launched'
@@ -103,6 +111,26 @@ while ($true) {
     }
 }
 Step 'main-menu'
+if ($LoadSlot -gt 0) {
+    Select-Re0MenuRow $MainRows 0 -MinGap 60
+    Send-Re0Key Enter
+    # The list ignores keys while it opens, and needs ~600 ms between presses.
+    Start-Sleep -Seconds 7
+    Step 'load-list'
+    if ($LoadSlot -gt 1) { Send-Re0Key Down -Count ($LoadSlot - 1) -DelayMs 600 }
+    Start-Sleep -Seconds 1
+    Step "load-slot$LoadSlot"
+    Send-Re0Key Enter
+    # "Loading content" (the save is read), then Continue / Restart / Back with Continue selected.
+    Start-Sleep -Seconds 8
+    Step 'load-continue'
+    Send-Re0Key Enter   # Continue (the first row)
+    $room = Wait-Re0Room -TimeoutSec 60
+    Start-Sleep -Seconds 2
+    Write-Host "Loaded slot $LoadSlot`: $room $(Save-Re0Screenshot "load-slot$LoadSlot-room" -Scale 0.5)"
+    if ($Close) { Stop-Re0 }
+    return
+}
 Select-Re0MenuRow $MainRows 1 -MinGap 60
 Send-Re0Key Enter
 

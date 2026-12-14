@@ -116,7 +116,19 @@ namespace enhanced::bot
         SetInvincible = 12,     // i0 = enabled (0|1)
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
         SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in enhanced-debug.ini)
-        // 15 is CoopTest on the co-op branches.
+        CoopTest = 15,           // i0 = test: 1 story: drop the other player's trigger replays for i1 ms; 2 net: simulate
+                                 // i1 ms delay +- i2 ms jitter, i3/100 % loss (flags&1 reorder); 3 net: cut the link
+                                 // both ways for i1 ms; 4 net: end the connection now; 5 sync: drop the test item here;
+                                 // 6 story: skip the current event / movie / opening here (a skip vote during a synced
+                                 // event, else Esc through the story's injection; i1=1: always the injection);
+                                 // 7 menu: inventory / map pause policy i1 (0 co-op rule, 1 always, 2 never);
+                                 // 8 enemy: the nearest enemy hits i1 (0 the other player's puppet, 1 our player)
+                                 // with hit group i2, index i3 (pl_damage.inl's table);
+                                 // 9 invite: a join request as Steam's callback 333 delivers it (#176): lobby
+                                 // = i1 | i2 << 32, friend = i3 (0 = unknown); 10 invite: answer the open
+                                 // Yes/No (i1 1 Yes, 2 No); 11 title: a New Game at once from an idle title
+                                 // screen, difficulty i1; 12 invite: the join freeze by itself (i1 1 on, 0 off);
+                                 // 13 invite: Steam's invite dialog for our lobby, as invite_key (F6) opens it
         OpenItemBox = 16         // no arguments: opens the item box screen (a mod with an item box)
     };
 
@@ -334,7 +346,27 @@ namespace enhanced::bot
         bool botEnabled = false;
         bool speedEnabled = false;
         float initialSpeed = 1.0f;
+        // Pipe name without the \\.\pipe\ prefix (bot_pipe=), so several game instances on one PC
+        // each get their own channel. Default kPipeName's "re0-enhanced-bot".
+        char pipeName[64] = "re0-enhanced-bot";
     };
+
+    // A pipe name for bot_pipe=: 1-63 characters from [A-Za-z0-9._-].
+    inline bool IsValidPipeName(const char* value)
+    {
+        if (value == nullptr || *value == '\0')
+            return false;
+        size_t n = 0;
+        for (const char* p = value; *p != '\0'; ++p, ++n)
+        {
+            char c = *p;
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                      c == '_' || c == '-';
+            if (!ok || n >= 63)
+                return false;
+        }
+        return true;
+    }
 
     inline bool EqualsIgnoreCase(const char* a, const char* b)
     {
@@ -380,6 +412,17 @@ namespace enhanced::bot
             bool b = false;
             if (ParseBoolValue(value, &b))
                 config.botEnabled = b;
+            return true;
+        }
+        if (EqualsIgnoreCase(key, "bot_pipe"))
+        {
+            if (IsValidPipeName(value))
+            {
+                size_t i = 0;
+                for (; value[i] != '\0' && i + 1 < sizeof(config.pipeName); i++)
+                    config.pipeName[i] = value[i];
+                config.pipeName[i] = '\0';
+            }
             return true;
         }
         if (EqualsIgnoreCase(key, "bot_speed"))
@@ -491,6 +534,37 @@ namespace enhanced::bot
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;
+        case DebugActionKind::CoopTest:
+            switch (action.i0)
+            {
+            case 1: // story: drop replays for i1 ms
+            case 3: // net: cut the link for i1 ms (0 ends a cut)
+                return action.i1 >= 0 && action.i1 <= 600000;
+            case 2: // net: delay, jitter (ms), loss (1/100 %)
+                return action.i1 >= 0 && action.i1 <= 5000 && action.i2 >= 0 && action.i2 <= 5000 && action.i3 >= 0 &&
+                       action.i3 <= 10000;
+            case 4: // net: end the connection
+            case 5: // sync: drop the test item at the player (the F5 menu's drop test)
+                return true;
+            case 6: // story: skip (i1 = 1 forces the Esc injection)
+                return action.i1 == 0 || action.i1 == 1;
+            case 7: // menu pause policy
+                return action.i1 >= 0 && action.i1 <= 2;
+            case 8: // enemy test hit: target, group, index
+                return (action.i1 == 0 || action.i1 == 1) && action.i2 >= 0 && action.i2 <= 3 && action.i3 >= 0 && action.i3 < 16;
+            case 9: // invite: a join request (any lobby id)
+                return action.i1 != 0 || action.i2 != 0;
+            case 10: // invite: answer the Yes/No
+                return action.i1 == 1 || action.i1 == 2;
+            case 11: // title: New Game at once, difficulty
+                return action.i1 >= 0 && action.i1 <= 2;
+            case 12: // the join freeze: 1 on, 0 off
+                return action.i1 == 0 || action.i1 == 1;
+            case 13: // Steam's invite dialog (the invite_key / F5 path)
+                return true;
+            default:
+                return false;
+            }
         default:
             return false;
         }
