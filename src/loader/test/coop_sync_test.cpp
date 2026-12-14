@@ -1866,9 +1866,50 @@ void TestSkipJoinCaption()
     CHECK(!SkipJoinCaption(Player::Guest, true, false, CaptionStage::Idle));
 }
 
+// A player's arrange node moved into the room its unit is in (FixPlayerNodes before a capture): the
+// tr1e case, Billy's node 46 still in tr21's list (15) with Rebecca's in tr1e's (6).
+void TestMoveToRoom()
+{
+    std::vector<uint8_t> arrange(kArrangeSize);
+    ArrangeView view(arrange.data(), arrange.size());
+    for (uint16_t r = 0; r < kRoomCount; r++)
+        view.SetHead(r, -1);
+    for (uint16_t slot = 0; slot < kArrangeNodes; slot++)
+    {
+        StoreI32(view.NodePtr(slot) + kNodeNext, -1);
+        StoreI32(view.NodePtr(slot) + kNodeRoom, -1);
+    }
+    FreeList none;
+    auto node = [](uint32_t type) {
+        Node n;
+        StoreI32(n.bytes.data() + kNodeRecordType, static_cast<int32_t>(type));
+        return n;
+    };
+    view.WriteNode(15, 43, node(1), none);
+    view.WriteNode(15, 46, node(5), none);
+    view.WriteNode(15, 84, node(0x70), none);
+    view.WriteNode(6, 24, node(0x51), none);
+    view.WriteNode(6, 60, node(0x51), none);
+    StoreI32(view.NodePtr(46) + 0x40, 250); // contents stay
+
+    CHECK(view.MoveToRoom(43, 6)); // Rebecca first (a head of its list), into the middle of room 6's
+    CHECK(view.MoveToRoom(46, 6));
+    CHECK((view.Slots(15) == std::vector<uint16_t>{84}));
+    CHECK((view.Slots(6) == std::vector<uint16_t>{24, 43, 46, 60}));
+    CHECK(view.NodeRoom(46) == 6 && LoadI32(view.NodePtr(46) + kNodeRecordType) == 5 && LoadI32(view.NodePtr(46) + 0x40) == 250);
+    CHECK(!view.MoveToRoom(46, 6));          // already there
+    CHECK(!view.MoveToRoom(500, 6));         // a free node
+    CHECK(!view.MoveToRoom(46, kRoomCount)); // past the room table
+    CHECK(!view.MoveToRoom(kArrangeNodes, 6));
+    CHECK(view.MoveToRoom(84, 7));           // the last node of a list: the list empties
+    CHECK(view.Slots(15).empty() && (view.Slots(7) == std::vector<uint16_t>{84}));
+    CHECK((view.Slots(6) == std::vector<uint16_t>{24, 43, 46, 60}));
+}
+
 int main()
 {
     TestFormat();
+    TestMoveToRoom();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();

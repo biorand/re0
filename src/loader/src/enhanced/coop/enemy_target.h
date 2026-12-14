@@ -1,0 +1,91 @@
+#pragma once
+
+// Co-op (issue #139): the enemies' forced target, as pure logic (Jan 28 2025 build). See the Co-op
+// wiki page, "Puppet collision and enemy targets" and "Resync or join during a grab".
+//
+// Every class's target choice (zombie 0x421B20, Plague Crawler 0x444470, Cerberus 0x4D9010, crow
+// 0x439E90, leech 0x49FE90, Mimicry Marcus 0x4B15F0) takes the controlled player (sPlayer+0x2C) and
+// the partner (sPlayer+0x3C). Without a forced target the nearer one wins (a missing partner never
+// does). With one, two attr bits name a character, and the class picks the controlled unit when
+// that character is the controlled one, else the partner, with no NULL check:
+//   zombie       attrC (+0x6848) & 6: & 2 Rebecca, else Billy; then target+0x44 is read (0x421D27)
+//   Crawler      attrC & 6: & 2 Rebecca, else Billy; asserts "mpTarget != nullptr" (uEnemy2c.cpp)
+//   Cerberus, crow, Marcus   attrC & 3: & 1 Rebecca, else Billy (stored only)
+//   leech        attrB (+0x6844) & 0xC: & 4 Rebecca, else Billy (stored only)
+// The character is the controlled unit's char id (0x522AF0): 1..3 Rebecca, 5 and 7 Billy.
+//
+// A puppet takes these bits from the owner's state. While this PC's unit of the named character
+// isn't there (a resync or mid-game join whose record spawned no Billy: the guest kept Rebecca and no
+// partner), the zombie crashed. ForcedBitsToDrop says which bits to leave out until it is.
+
+#include <cstdint>
+
+namespace enhanced::coop::enemy
+{
+    // Where a class keeps its forced target bits.
+    struct TargetRule
+    {
+        uint8_t word = 0;        // attr word index (+0x6840 + word * 4)
+        uint32_t forced = 0;     // any of these: the target is forced
+        uint32_t rebecca = 0;    // with this: the forced target is Rebecca, else Billy
+    };
+
+    constexpr bool IsRebeccaCharId(uint32_t charId) { return charId >= 1 && charId <= 3; }
+
+    constexpr bool IsZombieTypeId(int t) { return (t >= 0x10 && t <= 0x1A) || (t >= 0x50 && t <= 0x6B); }
+
+    // The rule for an arranged enemy type, or false for a class without a forced target by character
+    // (the Hunter 0x44C8C0 and Eliminator 0x47FC00 check their target for NULL; the bosses differ).
+    constexpr bool TargetRuleOf(int type, TargetRule& rule)
+    {
+        if (IsZombieTypeId(type) || (type >= 0x2C && type <= 0x2E))
+        {
+            rule = TargetRule{2, 0x6, 0x2};
+            return true;
+        }
+        if (type == 0x2A || type == 0x2B || type == 0x43)
+        {
+            rule = TargetRule{2, 0x3, 0x1};
+            return true;
+        }
+        if (type >= 0x40 && type <= 0x42)
+        {
+            rule = TargetRule{1, 0xC, 0x4};
+            return true;
+        }
+        return false;
+    }
+
+    enum class ForcedTarget : uint8_t
+    {
+        None,       // no forced target: the nearer player wins
+        Controlled, // the controlled unit (sPlayer+0x2C)
+        Partner,    // the partner unit (sPlayer+0x3C)
+    };
+
+    // The unit a class forces for its attr word, with the controlled unit's char id.
+    constexpr ForcedTarget ForcedTargetOf(const TargetRule& rule, uint32_t attr, uint32_t controlledCharId)
+    {
+        if ((attr & rule.forced) == 0)
+            return ForcedTarget::None;
+        bool wantRebecca = (attr & rule.rebecca) != 0;
+        return wantRebecca == IsRebeccaCharId(controlledCharId) ? ForcedTarget::Controlled : ForcedTarget::Partner;
+    }
+
+    // The forced bits of `attr` to leave out while the unit they name is missing here (0: keep all).
+    // Without a controlled unit the target choices return before choosing, so nothing is read; the
+    // bits are dropped anyway, as nothing can be targeted.
+    constexpr uint32_t ForcedBitsToDrop(const TargetRule& rule, uint32_t attr, uint32_t controlledCharId, bool haveControlled,
+                                        bool havePartner)
+    {
+        switch (ForcedTargetOf(rule, attr, controlledCharId))
+        {
+        case ForcedTarget::Controlled:
+            return haveControlled ? 0 : attr & rule.forced;
+        case ForcedTarget::Partner:
+            return haveControlled && havePartner ? 0 : attr & rule.forced;
+        default:
+            return 0;
+        }
+    }
+}
