@@ -765,7 +765,8 @@ namespace
         ApplyKnock(s_knocks.Update(now), now);
         if (!joinable)
             return;
-        bool canAsk = s_knocks.Asking() == 0 && s_box.box == Box::None && s_pendingBox.box == Box::None && DialogGui() != nullptr && !AnyBoxOpen();
+        bool ourBox = invite::BoxBlocks(s_box.box != Box::None, now - s_box.openedMs, OurBoxOpen());
+        bool canAsk = s_knocks.Asking() == 0 && !ourBox && s_pendingBox.box == Box::None && DialogGui() != nullptr && !AnyBoxOpen();
         for (uint64_t id : s_lobby->Knocks(now))
             ApplyKnock(s_knocks.OnKnock(id, canAsk && s_knocks.Asking() == 0, now), now);
     }

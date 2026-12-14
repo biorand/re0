@@ -479,6 +479,15 @@ namespace
         CHECK(g2.Update(700 + JoinFreeze::kHostTimeoutMs + 1).unfreeze && !g2.Frozen() && !g2.HoldPending());
     }
 
+    // A status box that closed by itself no longer keeps a knock unasked (found in game: the "left" box).
+    void TestBoxBlocks()
+    {
+        CHECK(!BoxBlocks(false, 0, false));
+        CHECK(BoxBlocks(true, 200, false));    // just shown: the game may not report it open yet
+        CHECK(BoxBlocks(true, 4000, true));    // still up
+        CHECK(!BoxBlocks(true, 6000, false));  // its 5 s ran out
+    }
+
     void TestFreezeTimeouts()
     {
         JoinFreeze host(sync::Player::Host), guest(sync::Player::Guest);
@@ -746,6 +755,7 @@ int main()
     TestFreezeMessages();
     TestFreezeHandshake();
     TestFreezeSecondHold();
+    TestBoxBlocks();
     TestFreezeTimeouts();
     TestTitle();
     if (g_failures != 0)

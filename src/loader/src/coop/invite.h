@@ -455,6 +455,11 @@ namespace biorand::coop::invite
         Invite,         // the invite dialog's key: a status box for a few seconds, its text in `name` (InviteDialogText)
     };
 
+    // A box of ours keeps the host from asking about a knock while it is up. A status box closes by itself
+    // when its seconds run out and stays recorded: past its first second (the game may not show it as open
+    // yet) only a box still open counts (seen in game: the "left" box kept every later knock unasked).
+    inline bool BoxBlocks(bool recorded, uint64_t sinceOpenMs, bool stillOpen) { return recorded && (sinceOpenMs < 1000 || stillOpen); }
+
     // ---- The guest ---------------------------------------------------------------------------------
 
     enum class GuestStage : uint8_t
