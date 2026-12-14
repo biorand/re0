@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-Boots Resident Evil 0 to a new game on Normal and captures the first playable room. No human input needed.
+Boots Resident Evil 0 to a new game and captures the first playable room. No human input needed.
 
 .DESCRIPTION
-Launches the game through Steam, skips the intro, picks Start Game -> New Game -> Normal, accepts the
+Launches the game through Steam, skips the intro, picks Start Game -> New Game -> the -Difficulty row
+(Normal by default), accepts the
 Game Setup defaults, skips the opening cutscene and saves a screenshot of the first room
 (<ShotDir>/first-room.png). With -Warp, the loader then warps to that room and the script waits for it
 (<ShotDir>/warp-<room>.png). Each menu step is checked by finding the highlighted row on screen,
@@ -15,6 +16,9 @@ Assumes the default keyboard bindings, an English UI and a Steam profile that al
 .EXAMPLE
 $env:RE0_GAME_DIR = '<game folder>'
 ./tools/boot-new-game.ps1 -ShotDir <dir> -Close
+
+.EXAMPLE
+./tools/boot-new-game.ps1 -Difficulty Hard -Close
 
 .EXAMPLE
 ./tools/boot-new-game.ps1 -Warp tr05:0 -Close   # needs the loader (dinput8.dll) in the game folder
@@ -29,8 +33,12 @@ param(
     [switch]$Walk,
     # <room>:<entry>, e.g. tr05:0. Writes biorand-debug.ini so the loader warps there from the first
     # room, waits for the room, and deletes biorand-debug.ini again.
-    [string]$Warp
+    [string]$Warp,
+    # Difficulty of the new game: Easy, Normal (default) or Hard.
+    [ValidateSet('Easy', 'Normal', 'Hard')][string]$Difficulty = 'Normal'
 )
+# ValidateSet ignores case; spell the name as the menu does.
+$Difficulty = @('Easy', 'Normal', 'Hard') | Where-Object { $_ -eq $Difficulty }
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Re0Harness.psm1') -Force
@@ -48,6 +56,8 @@ function Step($name) {
     $p = Save-Re0Screenshot "boot-$name" -Scale 0.25
     Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] $name -> $p"
 }
+
+function Get-DifficultyRow([string]$Difficulty) { @{ Easy = 0; Normal = 1; Hard = 2 }[$Difficulty] }
 
 # With -Close, also close the game when a step fails, so the next run can start it again.
 trap { if ($Warp) { Clear-Re0Debug }; if ($Close) { Stop-Re0 } break }
@@ -85,11 +95,12 @@ Select-Re0MenuRow $TitleRows 0 -MinGap 25 -Samples 10
 Send-Re0Key Enter
 
 # Save-icon notice -> "Loading content" -> "Load successful" -> main menu.
-# Dialogs dim the logo behind them; each one is dismissed with a single Enter once its OK prompt shows.
+# Dialogs dim the logo behind them; each one is dismissed with Enter once its OK prompt shows.
+# "Load successful" sometimes stays up after the first Enter, so it gets another Enter every 3 s.
 $NoticeOk = @(0.66, 0.70, 0.71, 0.74)
 $LoadOk = @(0.665, 0.535, 0.71, 0.58)
 $deadline = (Get-Date).AddSeconds(60)
-$pressedNotice = $false; $pressedLoad = $false
+$pressedNotice = $false; $loadPressedAt = $null
 while ($true) {
     if ((Get-Date) -gt $deadline) { throw 'Main menu not reached.' }
     Start-Sleep -Milliseconds 500
@@ -98,8 +109,8 @@ while ($true) {
     if ($logoL -lt 120 -and $nok -gt 150 -and -not $pressedNotice) {
         Step 'notice'; Send-Re0Key Enter; $pressedNotice = $true
     }
-    elseif ($logoL -lt 220 -and $lok -gt 150 -and -not $pressedLoad) {
-        Step 'load-ok'; Send-Re0Key Enter; $pressedLoad = $true
+    elseif ($logoL -lt 220 -and $lok -gt 150 -and (-not $loadPressedAt -or ((Get-Date) - $loadPressedAt).TotalSeconds -gt 3)) {
+        Step 'load-ok'; Send-Re0Key Enter; $loadPressedAt = Get-Date
     }
 }
 Step 'main-menu'
@@ -108,7 +119,7 @@ Send-Re0Key Enter
 
 [void](Wait-Re0Menu $DifficultyRows -MinGap 60 -TimeoutSec 20)
 Step 'difficulty'
-Select-Re0MenuRow $DifficultyRows 1 -MinGap 60
+Select-Re0MenuRow $DifficultyRows (Get-DifficultyRow $Difficulty) -MinGap 60
 Send-Re0Key Enter
 
 # Game Setup (display, control type, subtitles): keep the defaults.

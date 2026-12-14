@@ -224,7 +224,7 @@ public class ModBuilderTests
         {
             Assert.Equal(vanilla[i].Path, patched[i].Path);
             Assert.Equal(vanilla[i].TypeHash, patched[i].TypeHash);
-            if (string.Equals(vanilla[i].Path, LocTbl.Normal, StringComparison.OrdinalIgnoreCase))
+            if (LocTbl.Campaign.Contains(vanilla[i].Path, StringComparer.OrdinalIgnoreCase))
                 continue;
             // Not just the same contents: the original compressed stream is kept.
             Assert.Equal(vanilla.GetCompressedData(i).ToArray(), patched.GetCompressedData(i).ToArray());
@@ -246,19 +246,65 @@ public class ModBuilderTests
     }
 
     [GameDataFact]
-    public void TestOnlyRemoveEnemies_KeepsRecords()
+    public void TestOnlyRemoveEnemies_KeepsRecordsInEveryCampaignTable()
     {
         var output = new Re0Randomizer().Randomize(
             new RandomizerInput { Seed = Seed },
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory, TestOnlyRemoveEnemiesInRooms = ["tr06"] });
-        var vanillaTable = GetTable(ReadVanillaArc(), LocTbl.Normal);
-        var table = GetTable(new ArcFile(ReadMod(output.Assets[0].Data)[LocTblZipPath]), LocTbl.Normal);
-        var before = vanillaTable.GetEntries(RoomIds.GetIndex("tr06"));
-        var after = table.GetEntries(RoomIds.GetIndex("tr06"));
-        Assert.Equal(before.Count, after.Count);
-        Assert.Contains(before, x => x.IsEnemy);
-        Assert.DoesNotContain(after, x => x.IsEnemy);
+        var vanilla = ReadVanillaArc();
+        var patched = new ArcFile(ReadMod(output.Assets[0].Data)[LocTblZipPath]);
+        foreach (var tableName in LocTbl.Campaign)
+        {
+            var vanillaTable = GetTable(vanilla, tableName);
+            var table = GetTable(patched, tableName);
+            var before = vanillaTable.GetEntries(RoomIds.GetIndex("tr06"));
+            var after = table.GetEntries(RoomIds.GetIndex("tr06"));
+            Assert.Equal(before.Count, after.Count);
+            Assert.Contains(before, x => x.IsEnemy);
+            Assert.DoesNotContain(after, x => x.IsEnemy);
+            Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
+        }
+    }
+
+    [GameDataTheory]
+    [InlineData(LocTbl.Easy)]
+    [InlineData(LocTbl.Hard)]
+    public void EasyAndHard_GetTheNormalEnemyEditsAndKeepTheirItems(string tableName)
+    {
+        var (vanilla, patched, generation) = Generate();
+        var vanillaTable = GetTable(vanilla, tableName);
+        var table = GetTable(patched, tableName);
+        var enemyEdits = generation.Enemies.ToDictionary(x => (x.RoomId, x.EntryIndex));
+        Assert.NotEmpty(enemyEdits);
+
         Assert.Equal(vanillaTable.Data.Length, table.Data.Length);
+        Assert.Equal(vanillaTable.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)), table.Rooms.Select(x => (x.RoomId, x.Offset, x.Entries.Count)));
+
+        var edited = 0;
+        for (var r = 0; r < vanillaTable.Count; r++)
+        {
+            for (var i = 0; i < vanillaTable[r].Entries.Count; i++)
+            {
+                var before = vanillaTable[r].Entries[i].Data.ToArray();
+                var after = table[r].Entries[i].Data.ToArray();
+                if (!enemyEdits.TryGetValue((vanillaTable[r].RoomId, i), out var enemy))
+                {
+                    Assert.Equal(before, after);
+                    continue;
+                }
+                Assert.Equal(enemy.OldType, before[0]);
+                Assert.Equal(enemy.NewType, after[0]);
+                Assert.Equal(enemy.NewState, after[5]);
+                Assert.Equal(enemy.NewParam, BitConverter.ToUInt16(after, 6));
+                for (var b = 0; b < before.Length; b++)
+                {
+                    if (b is not (0 or 5 or 6 or 7))
+                        Assert.True(before[b] == after[b], $"{tableName} room {vanillaTable[r].RoomId} record {i} byte {b} changed");
+                }
+                edited++;
+            }
+        }
+        Assert.Equal(enemyEdits.Count, edited);
     }
 
     [Fact]

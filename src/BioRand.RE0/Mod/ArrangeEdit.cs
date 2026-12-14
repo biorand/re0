@@ -18,7 +18,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 public sealed record ArrangeEdit(int RoomId, int Index)
 {
     /// <summary>
-    /// The table to edit, see <see cref="LocTbl"/>. Normal is the only supported difficulty.
+    /// The table to edit, see <see cref="LocTbl"/>. Item edits only go to Normal; enemy edits go to
+    /// Easy, Normal and Hard (<see cref="LocTbl.Campaign"/>).
     /// </summary>
     public string Table { get; init; } = LocTbl.Normal;
 

@@ -36,6 +36,18 @@ public sealed class GameDataFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// A theory that reads the game files from <c>RE0_GAME_DIR</c>, skipped when it is not set.
+/// </summary>
+public sealed class GameDataTheoryAttribute : TheoryAttribute
+{
+    public GameDataTheoryAttribute()
+    {
+        if (GameData.Directory is null)
+            Skip = "Set RE0_GAME_DIR to the Resident Evil 0 HD install folder to run this test.";
+    }
+}
+
+/// <summary>
 /// A test that needs the embedded loader. Skipped when it is missing, unless
 /// <c>RE0_REQUIRE_LOADER</c> is set (CI), so a CI build without the loader fails.
 /// </summary>

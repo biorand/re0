@@ -13,6 +13,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scripts:
+    name: PowerShell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Test tools
+        shell: pwsh
+        run: Invoke-Pester -Path tools/tests -Output Detailed -CI
+
   build:
     name: Build and test
     # Everything runs in the Dockerfile, so `docker build --target test .` reproduces CI locally.

@@ -93,7 +93,7 @@ public sealed class Re0Randomizer
             new RandomizerOutputAsset(
                 "1-mod",
                 "Mod",
-                "Extract into your Resident Evil 0 HD install folder and overwrite. Normal difficulty only.",
+                "Extract into your Resident Evil 0 HD install folder and overwrite. Play on Normal. On Easy and Hard, only the enemies are randomized: items and keys stay vanilla, and a seed with randomized doors may not be beatable.",
                 GetModFileName(input.Seed),
                 modZip),
             new RandomizerOutputAsset(
@@ -107,7 +107,8 @@ public sealed class Re0Randomizer
             assets,
             "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe) " +
             "and overwrite the existing files, so that dinput8.dll and the mods folder sit next to re0hd.exe. " +
-            "Start a new game on Normal: the other difficulties are not randomized. " +
+            "Start a new game on Normal. On Easy and Hard, only the enemies are randomized: items and keys stay vanilla, " +
+            "and a seed with randomized doors may not be beatable. " +
             "If you installed a seed before that had a biorand folder, delete that folder. " +
             "To uninstall, delete dinput8.dll and the mods folder.");
     }
