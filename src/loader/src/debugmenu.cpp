@@ -814,12 +814,13 @@ namespace
         }
         else if (s_open)
         {
-            int page = static_cast<int>(s_page);
+            // (The modulo is a no-op; without it GCC 13 -Warray-bounds misreads the index range.)
+            int& row = s_row[static_cast<size_t>(s_page) % std::size(s_row)];
             int rows = RowCount(s_page);
             if (fired[kKeyUp])
-                s_row[page] = Wrap(s_row[page] - 1, rows);
+                row = Wrap(row - 1, rows);
             if (fired[kKeyDown])
-                s_row[page] = Wrap(s_row[page] + 1, rows);
+                row = Wrap(row + 1, rows);
             if (fired[kKeyLeft])
                 ChangeValue(-1);
             if (fired[kKeyRight])

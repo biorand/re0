@@ -42,11 +42,15 @@
 #include <cstring>
 #include <vector>
 
+// Exported by name (dinput8.def) for tools/re0-inspect: see debug_state.h. Both compilers: the
+// MinGW build is the one that ships.
+extern "C"
+{
+    biorand::coop::DebugStateData BiorandDebugState = {{'B', 'R', 'D', 'B', 'G', '0', '1', '\0'}, biorand::coop::kDebugStateVersion};
+}
+
 #ifdef _MSC_VER
 #include <intrin.h>
-
-// Exported by name (dinput8.def) for tools/re0-inspect: see debug_state.h.
-extern "C" biorand::coop::DebugStateData BiorandDebugState = {{'B', 'R', 'D', 'B', 'G', '0', '1', '\0'}, biorand::coop::kDebugStateVersion};
 #define COOP_RETURN_ADDRESS() reinterpret_cast<uintptr_t>(_ReturnAddress())
 #else
 #define COOP_RETURN_ADDRESS() reinterpret_cast<uintptr_t>(__builtin_return_address(0))
@@ -1262,7 +1266,6 @@ namespace
 
     // --- Per frame ----------------------------------------------------------------------------
 
-    bool s_swapLogged;
     uint32_t s_lastGameFlags = 0xFFFFFFFF;
     void* s_deletedWatch;          // the unit DeleteOwnCharacter deleted, until sPlayer's partner slot lets go of it
     uint32_t s_deletedWatchFrames;

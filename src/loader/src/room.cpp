@@ -825,7 +825,8 @@ namespace
         // The slot below the first stack argument. Not __builtin_frame_address(0) + 1: GCC realigns
         // this frame to 16 bytes (the game calls with 4-byte alignment) and ebp+4 is then a copy of
         // the return address, away from the arguments.
-        auto ret = reinterpret_cast<uintptr_t*>(&room) - 1;
+        // (Address arithmetic, not &room - 1, which GCC reads as indexing outside the int.)
+        auto ret = reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(&room) - sizeof(uintptr_t));
         // That needs room to stay in its incoming stack slot, which no ABI promises. If a compiler
         // change moves it, say so in biorand.log rather than silently switching the check off.
         if (*ret != reinterpret_cast<uintptr_t>(__builtin_return_address(0)))

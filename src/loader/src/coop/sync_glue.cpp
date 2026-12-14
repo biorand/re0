@@ -22,8 +22,10 @@
 #include "../log.h"
 
 #include <cstdarg>
-#include <cstdio>
+#ifdef _MSC_VER
 #include <intrin.h>
+#endif
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -1285,7 +1287,13 @@ namespace biorand::coop
     // nothing reaches a log. Log it first (with the game's call stack and both player units and
     // their thinks: cPlayerThink.cpp:1022 is a think whose owner has another think), then crash
     // the same way.
+#ifdef _MSC_VER
     uint32_t s_assertEsi; // ESI at the fatalAssert call: the asserting object in cPlayerThink's checks (0x4FADD0)
+#else
+    // Named for Hook_FatalAssertEntry's asm, which only basic asm may reference in a naked function.
+    __attribute__((used)) uint32_t s_assertEsi asm("biorand_coop_assertEsi");
+    __attribute__((used)) void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...) asm("biorand_coop_fatalAssert");
+#endif
 
     void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...)
     {
@@ -1295,9 +1303,18 @@ namespace biorand::coop
         std::vsnprintf(msg, sizeof(msg), fmt != nullptr ? fmt : "", args);
         va_end(args);
         char stack[400];
-        FormatGameStack(static_cast<const uint32_t*>(_AddressOfReturnAddress()), stack, sizeof(stack));
+#ifdef _MSC_VER
+        auto ret = static_cast<const uint32_t*>(_AddressOfReturnAddress());
+        auto from = reinterpret_cast<uintptr_t>(_ReturnAddress());
+#else
+        // The slot below the first stack argument (a variadic __cdecl keeps its arguments where the
+        // caller put them); see Hook_SceneForRoom in room.cpp for why not __builtin_frame_address.
+        auto ret = reinterpret_cast<const uint32_t*>(reinterpret_cast<uintptr_t>(&file) - sizeof(uint32_t));
+        auto from = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+#endif
+        FormatGameStack(ret, stack, sizeof(stack));
         Log("coop: GAME ASSERT %s:%d: %s (from 0x%08X); stack:%s", file != nullptr ? file : "?", line, msg,
-            static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5), stack);
+            static_cast<unsigned>(from - 5), stack);
         Guarded([&]
         {
             auto obj = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(s_assertEsi));
@@ -1325,6 +1342,7 @@ namespace biorand::coop
     }
 
     // fatalAssert's entry jumps here: keeps ESI, then the logger.
+#ifdef _MSC_VER
     __declspec(naked) void Hook_FatalAssertEntry()
     {
         __asm {
@@ -1332,6 +1350,13 @@ namespace biorand::coop
             jmp Hook_FatalAssert
         }
     }
+#else
+    __attribute__((naked)) void Hook_FatalAssertEntry()
+    {
+        asm("movl %esi, biorand_coop_assertEsi\n\t"
+            "jmp biorand_coop_fatalAssert");
+    }
+#endif
 
     // First-chance access violations in game code: logs EIP and the return addresses found on the
     // stack (the game's own crash leaves nothing in the log). A few per run.
@@ -1360,7 +1385,11 @@ namespace biorand::coop
     constexpr uintptr_t kUpCutTimeoutSite = 0x65DD58;
     void __fastcall Hook_StartGameOver(void* mgr, void* /*edx*/, void* unit, int cause)
     {
+#ifdef _MSC_VER
         auto site = reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5;
+#else
+        auto site = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - 5;
+#endif
         auto players = Global<uint8_t>(kPlayerManager);
         const char* who = "another unit";
         if (players != nullptr && unit == ReadAt<void*>(players, kPlayerControlled))

@@ -447,7 +447,6 @@ namespace
     bool s_overlayCallback;
     // M19: the end of a live session (invite.h SessionEnd).
     invite::SessionEnd s_end;
-    uint64_t s_endPeer;       // the host: the guest of the session that ended (its member entry lingers)
 
     invite::JoinFreeze& Freeze()
     {
