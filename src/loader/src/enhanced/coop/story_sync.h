@@ -413,8 +413,13 @@ namespace enhanced::coop::story
             Prune(nowMs);
             if (Recent(room, index, Source::Remote))
             {
+                // The peer's run of it is (being) replayed here. A restart renews the record, as a
+                // local repeat does: the streak stays the peer's, so a trigger whose condition still
+                // holds after the replayed script ended isn't started again here as a run of this
+                // PC's own once the window passes (tr06 T8, type 6 on camera cut 0).
+                Renew(room, index, Source::Remote, nowMs);
                 m_stats.suppressed++;
-                return TriggerDecision::Suppress; // the peer's run of it is being replayed here
+                return TriggerDecision::Suppress;
             }
             if (cls == TriggerClass::RoomAuto && Owner(room) != m_cfg.self && !m_peerPassive)
             {
@@ -479,6 +484,32 @@ namespace enhanced::coop::story
         {
             Prune(nowMs);
             return Recent(room, index, Source::Local) || Recent(room, index, Source::Remote);
+        }
+
+        // The glue, every frame while a replay of (room, index) waits for its room (ReplayQueue) or
+        // its replayed script runs: the peer's run stays recent here. Without it the record expired
+        // after dedupeWindowMs while the replay waited out the guest's 8.3 s door, and the guest's
+        // own scanner started tr06 T8 as a run of its own once the room was playable; and a replayed
+        // script that ran longer than the window was followed by a "new" run of the trigger.
+        void KeepReplay(uint16_t room, uint8_t index, uint32_t nowMs)
+        {
+            Prune(nowMs);
+            if (Recent(room, index, Source::Remote))
+                Renew(room, index, Source::Remote, nowMs);
+            else
+                Remember(room, index, Source::Remote, nowMs);
+        }
+
+        // The glue, every frame for each script thread that runs (room, index) here: its records
+        // (this PC's run, or the peer's replayed here) stay recent while it runs, so a restart right
+        // after a long run (the game restarts a type 6 trigger every frame while its camera cut is
+        // active) is a repeat of that run, not a new one sent to the peer. tr06 T8 ran 9 s (Movie 2
+        // held, played, end barrier); its restart when it ended went out as a second run.
+        void KeepRunning(uint16_t room, uint8_t index, uint32_t nowMs)
+        {
+            Prune(nowMs);
+            Renew(room, index, Source::Local, nowMs);
+            Renew(room, index, Source::Remote, nowMs);
         }
 
         // Every frame: an armed replay the glue didn't run through the hook (in the frame it was
@@ -550,6 +581,95 @@ namespace enhanced::coop::story
         uint32_t m_recvSeq = 0;
         bool m_haveRecv = false;
         TriggerStats m_stats;
+    };
+
+    // ---- Replays waiting for their room -----------------------------------------------------------
+
+    // A replay the authority accepted runs on a playable frame (room phase Main) in its room. The
+    // TriggerFired can arrive while this PC is still in the door (or room) load into that room: the
+    // player's room is the new one about 0.7 s into a door, and the door takes 8.3 s with its
+    // animation, 1.4 s skipped (door_skip is per PC). So a replay waits for as long as this player
+    // is in its room, playable or not (up to maxWaitMs), and is dropped only once the player has been
+    // in another room for awayMs (it left, or never got there).
+    struct ReplayQueueConfig
+    {
+        uint32_t awayMs = 5000;     // in another room this long: dropped
+        uint32_t maxWaitMs = 60000; // a load that never ends (the game stuck): dropped
+    };
+
+    enum class ReplayDrop : uint8_t
+    {
+        Away,    // this player has been in another room for awayMs
+        TooLong, // in the room, but it never became playable within maxWaitMs
+    };
+
+    struct ReadyReplay
+    {
+        TriggerFired m;
+        uint32_t waitedMs = 0;
+    };
+
+    struct DroppedReplay
+    {
+        TriggerFired m;
+        ReplayDrop why = ReplayDrop::Away;
+        uint32_t waitedMs = 0;
+    };
+
+    class ReplayQueue
+    {
+    public:
+        explicit ReplayQueue(ReplayQueueConfig config = {}) : m_cfg(config) {}
+
+        void Push(const TriggerFired& m, uint32_t nowMs) { m_items.push_back({m, nowMs, nowMs}); }
+
+        // Every frame, with this PC's room and whether it is playable (a playable frame, and the
+        // trigger manager there). Elapsed times, so the 32-bit clock's wrap doesn't matter.
+        void Update(uint16_t localRoom, bool playable, uint32_t nowMs, std::vector<ReadyReplay>& ready, std::vector<DroppedReplay>& dropped)
+        {
+            for (size_t i = 0; i < m_items.size();)
+            {
+                Item& it = m_items[i];
+                uint32_t waited = nowMs - it.sinceMs;
+                bool here = localRoom == it.m.room;
+                if (here)
+                    it.hereMs = nowMs;
+                if (here && playable)
+                    ready.push_back({it.m, waited});
+                else if (here && waited > m_cfg.maxWaitMs)
+                    dropped.push_back({it.m, ReplayDrop::TooLong, waited});
+                else if (!here && nowMs - it.hereMs > m_cfg.awayMs)
+                    dropped.push_back({it.m, ReplayDrop::Away, waited});
+                else
+                {
+                    i++;
+                    continue;
+                }
+                m_items.erase(m_items.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+
+        // Each waiting replay (the glue keeps its record recent: TriggerAuthority::KeepReplay).
+        template <class F>
+        void ForEach(F&& f) const
+        {
+            for (const Item& it : m_items)
+                f(it.m);
+        }
+
+        bool Empty() const { return m_items.empty(); }
+        size_t Size() const { return m_items.size(); }
+        void Clear() { m_items.clear(); }
+
+    private:
+        struct Item
+        {
+            TriggerFired m;
+            uint32_t sinceMs;
+            uint32_t hereMs; // the last frame this player was in the replay's room
+        };
+        ReplayQueueConfig m_cfg;
+        std::vector<Item> m_items;
     };
 
     // ---- Event barrier (Plan task 32) -------------------------------------------------------------
@@ -664,6 +784,23 @@ namespace enhanced::coop::story
             m_rooms[i] = room;
         }
         uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
+        // Whether this PC's room is playable (a frame in room phase Main), every frame. Not during a
+        // door or room load: the player's room is already the new one then (about 0.7 s into a
+        // door), but nothing there can run yet. A PC becomes ready for a direct playback only once it
+        // has been playable in the event's room for the grace (UpdateReady). Without it the guest,
+        // still in its 8.3 s door into tr06, was marked ready 6 s after Movie 2 was announced; the
+        // host started the movie alone, and the guest's replay of tr06 T8 never ran. Until the first
+        // call the PC counts as playable (the tests that don't model loads).
+        void SetLocalPlayable(bool playable, uint32_t nowMs)
+        {
+            if (playable && !m_localPlayable)
+            {
+                m_playableSinceMs = nowMs;
+                m_hasPlayableSince = true;
+            }
+            m_localPlayable = playable;
+        }
+        bool LocalPlayable() const { return m_localPlayable; }
         // M15: a player in another room is pulled into an event's room (and waited for) only when the
         // event needs them there: they spectate (a spectator follows the other player anyway), or a
         // split op just pulled them into that room (SubMove: the script puts both characters there).
@@ -1167,11 +1304,13 @@ namespace enhanced::coop::story
                 return;
             }
             int i = static_cast<int>(m_cfg.self);
-            if (RoomOf(m_cfg.self) != m_ev.start.room)
+            if (RoomOf(m_cfg.self) != m_ev.start.room || !m_localPlayable)
                 return;
-            // In the room and the event known, both for `grace`: elapsed times, which survive the 32-bit
-            // clock's wrap (review S11: the later of two timestamps by max() doesn't).
+            // In the room, playable there and the event known, all for `grace`: elapsed times, which
+            // survive the 32-bit clock's wrap (review S11: the later of two timestamps by max() doesn't).
             uint32_t elapsed = std::min(nowMs - m_roomSinceMs[i], nowMs - m_ev.createdMs);
+            if (m_hasPlayableSince)
+                elapsed = std::min(elapsed, nowMs - m_playableSinceMs);
             uint32_t grace = m_ev.expectScript ? m_cfg.scriptGraceMs : m_cfg.directGraceMs;
             if (elapsed >= grace)
                 MarkLocalReady(ReadyMode::Direct, out);
@@ -1282,6 +1421,9 @@ namespace enhanced::coop::story
         PulledInto m_pulled[2];
         uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
         uint32_t m_roomSinceMs[2] = {};
+        bool m_localPlayable = true;
+        bool m_hasPlayableSince = false;
+        uint32_t m_playableSinceMs = 0;
         Event m_ev;
         Pending m_localPending;    // a local op waiting (guest: proposed; host: busy)
         Pending m_pendingProposal; // host: a guest proposal waiting for the current event to end
@@ -2382,6 +2524,8 @@ namespace enhanced::coop::story
             m_barrier.SetRoom(p, room, nowMs);
             m_splits.SetRoom(p, room);
         }
+        // This PC's room is playable this frame (EventBarrier::SetLocalPlayable).
+        void SetLocalPlayable(bool playable, uint32_t nowMs) { m_barrier.SetLocalPlayable(playable, nowMs); }
 
         void OnMessage(uint16_t type, const uint8_t* data, size_t size, uint32_t nowMs, Outbox& out, StoryApply& apply)
         {

@@ -264,4 +264,18 @@ namespace enhanced
     {
         return s_installed;
     }
+
+    void DoorSkipDebugMode(int mode)
+    {
+        if (mode < 0)
+        {
+            std::string value;
+            s_override = DebugDoorSkip(value) && ParseMode(value, s_overrideMode);
+            Log("door: test: door skip back to %s", s_override ? ModeName(s_overrideMode) : "the setting");
+            return;
+        }
+        s_override = true;
+        s_overrideMode = mode == 1 ? Mode::Always : mode == 2 ? Mode::Press : Mode::Off;
+        Log("door: test: door_skip=%s from the next door on (bot CoopTest 15)", ModeName(s_overrideMode));
+    }
 }

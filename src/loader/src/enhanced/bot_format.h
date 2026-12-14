@@ -129,7 +129,8 @@ namespace enhanced::bot
                                  // Yes/No (i1 1 Yes, 2 No); 11 title: a New Game at once from an idle title
                                  // screen, difficulty i1; 12 invite: the join freeze by itself (i1 1 on, 0 off);
                                  // 13 invite: Steam's invite dialog for our lobby, as invite_key (F6) opens it;
-                                 // 14 sync: the guest's resync, as its F5 menu asks (the host captures its game)
+                                 // 14 sync: the guest's resync, as its F5 menu asks (the host captures its game);
+                                 // 15 door: door skip mode i1 (0 off, 1 always, 2 press, -1 as at start-up)
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
@@ -564,6 +565,8 @@ namespace enhanced::bot
             case 13: // Steam's invite dialog (the invite_key / F5 path)
             case 14: // sync: the guest's resync (the F5 menu's item)
                 return true;
+            case 15: // door skip mode: 0 off, 1 always, 2 press, -1 as at start-up
+                return action.i1 >= -1 && action.i1 <= 2;
             default:
                 return false;
             }
