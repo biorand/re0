@@ -1769,6 +1769,8 @@ namespace enhanced::coop
             Log("coop: sync: caption message 0x%03X malformed", static_cast<unsigned>(type));
             return;
         }
+        if (type == sync::SyncMessage::CaptionReady && IsHost())
+            LoadF().OnGuestCaptionReady(m.serial);
         ApplyCaption(Caption().OnRemote(type, m, net::RttMs(), NowMs64()));
     }
 

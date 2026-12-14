@@ -50,6 +50,7 @@ namespace enhanced::coop::sync
             m_serial = serial;
             m_stage = LoadStage::Offered;
             m_recordSent = false;
+            m_guestReady = false;
             Post(out, SyncMessage::LoadGame, NewGame{serial, 0});
         }
 
@@ -63,13 +64,23 @@ namespace enhanced::coop::sync
         // Host, at the caption: the record went out (once).
         void OnRecordSent() { m_recordSent = true; }
 
+        // Host: the guest's CaptionReady. It sends it at its caption, after it loaded the record: proof the
+        // load took (review S4).
+        void OnGuestCaptionReady(uint32_t serial)
+        {
+            if (m_self == Player::Host && serial == m_serial && m_stage == LoadStage::Following && m_recordSent)
+                m_guestReady = true;
+        }
+
         // Host, at the first playable frame: true = start the session without a record (the guest loaded
-        // the one sent at the caption).
+        // the one sent and reached the caption with it). Sent but never confirmed (the guest's load failed,
+        // or the caption timed out alone) falls back to the join freeze.
         bool HostStartsWithoutRecord()
         {
-            bool follow = m_self == Player::Host && m_stage == LoadStage::Following && m_recordSent;
+            bool follow = m_self == Player::Host && m_stage == LoadStage::Following && m_recordSent && m_guestReady;
             m_stage = LoadStage::None;
             m_recordSent = false;
+            m_guestReady = false;
             return follow;
         }
 
@@ -88,6 +99,7 @@ namespace enhanced::coop::sync
         {
             m_stage = LoadStage::None;
             m_recordSent = false;
+            m_guestReady = false;
         }
 
     private:
@@ -95,6 +107,7 @@ namespace enhanced::coop::sync
         LoadStage m_stage = LoadStage::None;
         uint32_t m_serial = 0;
         bool m_recordSent = false;
+        bool m_guestReady = false;
     };
 
     enum class CaptionStage : uint8_t
@@ -221,10 +234,12 @@ namespace enhanced::coop::sync
                 o.log = "the host's go: the start caption opens on both";
                 return o;
             case SyncMessage::CaptionVote:
-                if (m_stage != CaptionStage::Showing || m_peerVoted)
+                // Review S9: the guest opens its caption as CaptionGo arrives, the host delayMs later; a
+                // vote from that gap counts (the host's own vote can only come once it shows).
+                if (m_peerVoted || !(m_stage == CaptionStage::Showing || (m_stage == CaptionStage::Holding && m_releaseAtMs != 0)))
                     return o;
                 m_peerVoted = true;
-                if (m_self == Player::Host && m_localVoted)
+                if (m_self == Player::Host && m_localVoted && m_stage == CaptionStage::Showing)
                     return Skip(o);
                 o.log = "the other player votes for skipping the start caption";
                 return o;
