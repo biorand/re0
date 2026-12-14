@@ -1313,6 +1313,32 @@ void TestBetweenGames()
     CHECK(!BetweenGames(false, true, false)); // still in the game (game over screen, a door)
 }
 
+// Review finding 2: the borrowed slot goes back once the join load is over, whatever the session did.
+void TestBorrowedSlotReturns()
+{
+    CHECK(!BorrowedSlotReturns(false, true, true, true));  // nothing borrowed
+    CHECK(BorrowedSlotReturns(true, false, false, true));  // a capture's borrow, back in the game
+    CHECK(!BorrowedSlotReturns(true, true, false, true));  // the load hasn't left the game area yet
+    CHECK(!BorrowedSlotReturns(true, true, true, false));  // still loading (title, aInGameStart)
+    CHECK(BorrowedSlotReturns(true, true, true, true));    // loaded: back in the game area
+    // The host quits while the guest loads: the session ends, the load goes on. Frame by frame as
+    // SlotTick drives it, with no session: the slot returns on the first game-area frame.
+    bool borrowed = true, pending = true, sawOther = false;
+    const bool frames[] = {true, false, false, true};
+    int returnedAt = -1;
+    for (int i = 0; i < 4; i++)
+    {
+        if (pending && !frames[i])
+            sawOther = true;
+        if (BorrowedSlotReturns(borrowed, pending, sawOther, frames[i]))
+        {
+            borrowed = pending = false;
+            returnedAt = i;
+        }
+    }
+    CHECK(returnedAt == 3);
+}
+
 void TestNewGameFollow()
 {
     NewGameFollow host(Player::Host), guest(Player::Guest);
@@ -1575,6 +1601,7 @@ int main()
     TestLargeResyncBlock();
     TestMalformed();
     TestBetweenGames();
+    TestBorrowedSlotReturns();
     TestNewGameFollow();
     TestOpeningSkipVote();
     TestLoadFollow();
