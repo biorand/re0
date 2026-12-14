@@ -57,11 +57,14 @@ namespace biorand::coop::lobby
         // while `on` and our lobby is open, deleted otherwise. Steam calls only on a change. Local: nothing.
         virtual void SetPrivateConnect(bool on) = 0;
         // The knock (invite.h): a guest that wasn't let in names the lobby in its rich presence
-        // biorand_knock (0 = none; Steam calls only on a change); the host lets friends whose knock names
-        // its lobby in with a lobby invite (call while a friend can join; it checks once a second).
+        // biorand_knock (0 = none; Steam calls only on a change). Knocks: the friends whose knock names
+        // our lobby (call while a friend can join; it looks once a second, Steam only while our
+        // connect_private is set, and only at friends playing this game). Admit: their lobby invite,
+        // once the host's player said Yes (invite::KnockGate).
         virtual bool CanKnock() const = 0;
         virtual void SetKnock(uint64_t lobby) = 0;
-        virtual void AdmitKnocks(uint64_t now) = 0;
+        virtual std::vector<uint64_t> Knocks(uint64_t now) = 0;
+        virtual bool Admit(uint64_t id) = 0;
         // Steam: logged on (checked once a second by Update) / ISteamUtils::IsOverlayEnabled. Local: true / false.
         virtual bool LoggedOn() = 0;
         virtual bool OverlayEnabled() = 0;

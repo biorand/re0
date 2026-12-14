@@ -190,9 +190,10 @@ namespace biorand::coop::invite
 
     // A private lobby lets in only players Steam has a lobby invite for, and "Invite to Play" sends none.
     // So a guest that can't enter knocks: its own rich presence biorand_knock = the lobby id (rich
-    // presence reaches friends in the same game). The host, while a friend can join, gives every friend
-    // whose knock names its lobby a lobby invite (InviteUserToLobby), and the guest's next try gets in.
-    // Only someone who has our lobby id (from our connect_private) can knock, and only a friend is let in.
+    // presence reaches friends in the same game). The host, while a friend can join, asks its player
+    // about each friend whose knock names its lobby (KnockGate: "<name> wants to join your game. Allow?");
+    // Yes gives that friend a lobby invite (InviteUserToLobby), and the guest's next try gets in.
+    // Only someone who has our lobby id (from our connect_private) can knock, and only a friend is asked.
     inline constexpr const char* kPresenceKnock = "biorand_knock";
 
     inline std::string BuildKnock(uint64_t lobby) { return lobby != 0 ? std::to_string(lobby) : std::string(); }
@@ -200,6 +201,154 @@ namespace biorand::coop::invite
     {
         return ownLobby != 0 && value != nullptr && ParseU64(value) == ownLobby;
     }
+
+    // FriendGameInfo_t's CGameID (GetFriendGamePlayed): a plain Steam app (type 0) with this app id.
+    // The host reads a friend's rich presence only when this holds (rich presence reaches only friends
+    // in the same game anyway), so the knock scan costs one cached lookup per friend.
+    inline bool PlaysApp(uint64_t gameId, uint32_t appId)
+    {
+        return (gameId & 0xFFFFFF) == appId && ((gameId >> 24) & 0xFF) == 0;
+    }
+
+    // The host's question about a knock (review finding 8). One friend is asked at a time; the others
+    // keep knocking (once a second) and are asked after. Yes: that friend gets the lobby invite (again
+    // at most every kAdmitMs while it is still knocking). No: its knock is ignored for kIgnoreMs. A
+    // question nobody answers within kAskMs (the guest stops knocking after 30 s), or that something
+    // else closed, is dropped and asked again on a later knock after kRetryMs.
+    class KnockGate
+    {
+    public:
+        static constexpr uint64_t kAskMs = 30000;
+        static constexpr uint64_t kIgnoreMs = 120000;
+        static constexpr uint64_t kRetryMs = 5000;
+        static constexpr uint64_t kAdmitMs = 10000;
+        static constexpr size_t kMaxRemembered = 64; // friends with a recent answer (bounded: oldest dropped)
+
+        enum class Answer : uint8_t { Yes, No, Closed };
+
+        struct Out
+        {
+            uint64_t ask = 0;      // open the Yes/No about this friend
+            uint64_t admit = 0;    // send this friend the lobby invite
+            bool closeBox = false; // the question timed out: close it
+            const char* log = nullptr;
+        };
+
+        uint64_t Asking() const { return m_asking; }
+
+        // A friend whose knock names our lobby. canAsk: a Yes/No can open now (no other box, nothing
+        // else asked); otherwise the knock waits for its next round.
+        Out OnKnock(uint64_t id, bool canAsk, uint64_t now)
+        {
+            Out o;
+            if (id == 0 || id == m_asking)
+                return o;
+            if (const Entry* e = Find(id))
+            {
+                if (e->admitted && now - e->atMs < kAdmitMs)
+                    return o; // invited: its next try gets in
+                if (e->admitted)
+                {
+                    Remember(id, true, now);
+                    o.admit = id;
+                    o.log = "a friend we let in still knocks: lobby invite again";
+                    return o;
+                }
+                if (now - e->atMs < e->waitMs)
+                    return o; // said No (or the question went): not asked again yet
+            }
+            if (m_asking != 0 || !canAsk)
+                return o;
+            m_asking = id;
+            m_askedMs = now;
+            o.ask = id;
+            o.log = "a friend knocked on our lobby: asking whether to let them in";
+            return o;
+        }
+
+        Out OnAnswer(Answer a, uint64_t now)
+        {
+            Out o;
+            if (m_asking == 0)
+                return o;
+            uint64_t id = m_asking;
+            m_asking = 0;
+            switch (a)
+            {
+            case Answer::Yes:
+                Remember(id, true, now);
+                o.admit = id;
+                o.log = "Yes: the friend who knocked gets a lobby invite";
+                break;
+            case Answer::No:
+                Remember(id, false, now, kIgnoreMs);
+                o.log = "No: that friend's knock is ignored for 2 minutes";
+                break;
+            case Answer::Closed:
+                Remember(id, false, now, kRetryMs);
+                o.log = "the question was closed by something else: asked again on a later knock";
+                break;
+            }
+            return o;
+        }
+
+        // Every frame.
+        Out Update(uint64_t now)
+        {
+            Out o;
+            if (m_asking != 0 && now - m_askedMs >= kAskMs)
+            {
+                Remember(m_asking, false, now, kRetryMs);
+                m_asking = 0;
+                o.closeBox = true;
+                o.log = "no answer in 30 s (the friend stopped knocking): question closed";
+            }
+            return o;
+        }
+
+        // The lobby changed hands (a session went live, this game joins someone else's): forget all.
+        void Reset()
+        {
+            m_asking = 0;
+            m_entries.clear();
+        }
+
+        size_t RememberedCount() const { return m_entries.size(); }
+
+    private:
+        struct Entry
+        {
+            uint64_t id = 0;
+            bool admitted = false;
+            uint64_t atMs = 0;
+            uint64_t waitMs = 0;
+        };
+
+        const Entry* Find(uint64_t id) const
+        {
+            for (const Entry& e : m_entries)
+                if (e.id == id)
+                    return &e;
+            return nullptr;
+        }
+
+        void Remember(uint64_t id, bool admitted, uint64_t now, uint64_t waitMs = 0)
+        {
+            for (Entry& e : m_entries)
+                if (e.id == id)
+                {
+                    e = {id, admitted, now, waitMs};
+                    return;
+                }
+            if (m_entries.size() >= kMaxRemembered)
+                m_entries.erase(m_entries.begin());
+            m_entries.push_back({id, admitted, now, waitMs});
+        }
+
+        uint64_t m_asking = 0;
+        uint64_t m_askedMs = 0;
+        std::vector<Entry> m_entries;
+    };
 
     // connect_private is set only while a friend can join this game's lobby: it is open, nobody is
     // connected or connecting, and this game isn't joining (or the guest of) someone else's.
@@ -301,6 +450,7 @@ namespace biorand::coop::invite
         HostDeclined,   // host, status for a few seconds: "<name> declined"
         HostMismatch,   // host, status for a few seconds: "<name> has a different loader"
         HostJoined,     // host at the title, status for a few seconds: "<name> joined. Start or load a game."
+        HostKnock,      // host, Yes/No: "<name> wants to join your game. Allow?" (a knock, KnockGate)
         Left,           // either, status for a few seconds: "<name> left the game"
         Invite,         // the invite dialog's key: a status box for a few seconds, its text in `name` (InviteDialogText)
     };
