@@ -429,6 +429,7 @@ namespace
     uint8_t* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
     float s_spectateParkPos[3]; // where the last spectating frame put it (a script op may move it after)
     bool s_spectateParkKnown;
+    bool s_handBackPending;    // the session ended with a unit parked or driven: hand it back on the next playable frame
     int32_t s_puppetHpWritten = -1;    // the HP DrivePuppet wrote last
     uint32_t s_puppetGrabPhase;        // the puppet's grab phase (+0x69CC) last frame
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
@@ -1757,8 +1758,66 @@ namespace biorand::coop
         InstallSyncHooks();
     }
 
+    // Review finding 5: a session can end (the 20 s settle timeout, the game closing on the other PC)
+    // with the partner puppet parked below the floor, this player's own character parked while it
+    // spectated, or the puppet not solid. Without a session nothing runs ReconcilePuppet or
+    // UpdateSpectatorOwnUnit again, so the first playable frame after it puts things back here.
+    void HandBackAfterSession(uint8_t* players)
+    {
+        auto ctrl = ReadAt<uint8_t*>(players, kPlayerControlled);
+        auto partner = ReadAt<uint8_t*>(players, kPlayerPartner);
+        if (ctrl == nullptr)
+            return;
+        // A spectator's own unit, or the parked puppet: whichever is parked, next to the other one.
+        uint8_t* parked = s_spectateParked != nullptr ? s_spectateParked : s_parkedByUs ? partner : nullptr;
+        if (parked != nullptr && parked != ctrl && parked != partner)
+            parked = nullptr; // no longer one of sPlayer's characters (deleted): nothing to show
+        if (parked != nullptr)
+        {
+            uint8_t* other = parked == ctrl ? partner : ctrl;
+            if (other != nullptr && SceneOf(other) != nullptr && (s_spectateParked != nullptr || SceneOf(parked) == SceneOf(other)))
+            {
+                // A spot in one of the scene's camera zones, as UpdateSpectatorOwnUnit (coop/unpark.h).
+                void* scene = SceneOf(other);
+                float ownPos[3] = {ReadAt<float>(parked, kUnitPos), ReadAt<float>(parked, kUnitPos + 4), ReadAt<float>(parked, kUnitPos + 8)};
+                float otherPos[3] = {ReadAt<float>(other, kUnitPos), ReadAt<float>(other, kUnitPos + 4), ReadAt<float>(other, kUnitPos + 8)};
+                bool parkKnown = s_spectateParked != nullptr && s_spectateParkKnown;
+                auto spot = biorand::coop::unpark::Choose(ownPos, YawOf(parked), s_spectateParkPos, parkKnown, otherPos, YawOf(other),
+                                                          [scene](const float* p) { return InCameraZone(scene, p) != 0; });
+                Unpark(parked, scene, spot.pos, spot.yaw, "the session ended");
+            }
+            else
+            {
+                // In another loaded room: the vanilla "stayed behind" partner, back where it was hidden.
+                WriteAt<float>(parked, kUnitPos + 0, s_parkPos[0]);
+                WriteAt<float>(parked, kUnitPos + 4, s_parkPos[1] + kParkDepth);
+                WriteAt<float>(parked, kUnitPos + 8, s_parkPos[2]);
+                reinterpret_cast<SetHideReasonFn>(kSetHideReason)(parked, kHideParked, true);
+                biorand::Log("coop: the session ended: the parked unit is shown again in its own room");
+            }
+        }
+        s_parkedByUs = false;
+        s_spectateParked = nullptr;
+        s_spectateParkKnown = false;
+        // The puppet is not solid while driven (DrivePuppet); the AI's partner is.
+        if (partner != nullptr && (ReadAt<uint32_t>(partner, kUnitCollisionBits) & 1))
+        {
+            reinterpret_cast<BitsFn>(kSetSolidOn)(partner, 1);
+            biorand::Log("coop: the session ended: the partner is solid again");
+        }
+    }
+
     void OnRoomPlayable()
     {
+        if (s_handBackPending && !GetConfig().session)
+        {
+            s_handBackPending = false;
+            Guarded([]
+            {
+                if (auto players = Players())
+                    HandBackAfterSession(players);
+            });
+        }
         if (!Enabled())
             return;
         bool spectating = StorySpectating();
@@ -1834,6 +1893,13 @@ namespace biorand::coop
     {
         ApplySessionPatches(false);
         s_menuPause.SetPolicy(Opt().menuPause);
+        // Parked or driven units are put back on the next playable frame (HandBackAfterSession).
+        s_handBackPending = s_parkedByUs || s_spectateParked != nullptr || s_driven;
+        if (s_handBackPending)
+            Log("coop: the session ended with %s: handed back on the next playable frame",
+                s_spectateParked != nullptr ? "this player's own character parked (spectating)"
+                : s_parkedByUs              ? "the partner parked"
+                                            : "the partner driven");
         s_driven = false;
         s_remote.Reset();
         BiorandDebugState.status[0] = '\0';
