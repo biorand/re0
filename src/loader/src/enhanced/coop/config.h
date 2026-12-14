@@ -99,6 +99,7 @@ namespace enhanced::coop
         bool puppetNoDamage = false;            // puppet_damage=0
         bool puppetWeapon = true;               // puppet_weapon=0: don't copy the remote weapon
         bool park = true;                       // park=0: leave the puppet in place when the remote is elsewhere
+        bool playerCollision = true;            // player_collision=0: the players walk through each other (player_push.h)
         int interpDelayMs = 100;                // interp_delay=<ms>
         int sendHz = 30;                        // send_hz=<n>
         int stateLog = 0;                       // state_log=<frames>
@@ -375,6 +376,8 @@ namespace enhanced::coop
                 g.puppetWeapon = flag(v);
             else if (key == "park")
                 g.park = flag(v);
+            else if (key == "player_collision")
+                g.playerCollision = flag(v);
             else if (key == "interp_delay")
                 g.interpDelayMs = number(key, v, 100, 0, 1000);
             else if (key == "send_hz")
