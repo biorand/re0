@@ -215,24 +215,6 @@ public class EnemyRandomizerTests
         }
     }
 
-    [Theory]
-    [InlineData("true")]
-    [InlineData("false")]
-    public void LegacyCrossFamilyKey_Ignored(string value)
-    {
-        // Profiles saved before #100 may still set enemies/cross-family; the key is gone and ignored.
-        Assert.False(TestMaps.DefaultConfig(RealMap).TryGetValue("enemies/cross-family", out _));
-        var randomizer = new Re0Randomizer();
-        var expected = randomizer.Generate(new RandomizerInput { Seed = 14137 });
-        var legacy = randomizer.Generate(new RandomizerInput
-        {
-            Seed = 14137,
-            Configuration = RandomizerConfiguration.FromJson($$"""{"enemies/cross-family": {{value}}}"""),
-        });
-        Assert.Equal(expected.Enemies.ToArray(), legacy.Enemies.ToArray());
-        Assert.Contains(legacy.Enemies, x => !IsSameFamily(x.OldType, x.NewType));
-    }
-
     [Fact]
     public void RoomFraction_Zero_NoEdits()
     {

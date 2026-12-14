@@ -382,7 +382,7 @@ namespace
         s = ParseSettings("  item_box = TypeWriter \n[section]\n; comment\nallow_leave = 1\nunknown=3\nno equals\n");
         CHECK(s.mode == Mode::Typewriter && s.allowLeave && s.errors.empty());
 
-        // Without seed.ini lines: the defaults.
+        // Without settings lines: the defaults.
         s = ParseSettings("");
         CHECK(s.mode == Mode::None && !s.allowLeave && s.errors.empty());
 

@@ -49,9 +49,7 @@ public sealed class OptionsPageTests
         Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(TestMaps.DefaultConfig(RealMap)).RoomFraction);
         Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(Config("""{"doors/rooms-percent": 250}""")).RoomFraction);
 
-        // A profile from before #161 still has doors/rooms (a fraction): it is ignored and gets the default, 100%.
-        Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(Config("""{"doors/randomize": true, "doors/rooms": 0.5}""")).RoomFraction);
-        // Without the definition's defaults merged in (a direct Re0Generator call), the fallback is 100% too.
+        // Without the definition's defaults merged in (a direct Re0Generator call), the fallback is 100%.
         Assert.Equal(1.0, DoorRandomizerOptions.FromConfiguration(RandomizerConfiguration.FromJson("""{"doors/randomize": true}""")).RoomFraction);
     }
 

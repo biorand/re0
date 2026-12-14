@@ -21,8 +21,7 @@ public enum ItemBoxMode
 }
 
 /// <summary>
-/// The item box settings. The loader reads them from the mod's <c>mod.ini</c> (<see cref="Re0Randomizer.ModIniFileName"/>;
-/// <c>seed.ini</c> before biorand/re0#147).
+/// The item box settings. The loader reads them from the mod's <c>mod.ini</c> (<see cref="Re0Randomizer.ModIniFileName"/>).
 /// </summary>
 public sealed class ItemBoxOptions
 {

@@ -21,9 +21,9 @@
 #   --loader FILE   Loader to install (default: src/BioRand.RE0/data/dinput8.dll, built with
 #                   tools/build-loader.sh if it is missing).
 #   --no-loader     Run the game without the loader.
-#   --seed ZIP      Install a seed zip (its dinput8.dll and its mods/ or biorand/ folder) and use its
+#   --seed ZIP      Install a seed zip (its dinput8.dll and its mods/ folder) and use its
 #                   loader. The seed stays installed until the next --seed or --no-seed.
-#   --no-seed       Remove an installed seed (the mods/ and biorand/ folders) before starting.
+#   --no-seed       Remove an installed seed (the mods/ folder) before starting.
 #   --setup         Set everything up, but do not start the game.
 #   --kill          Stop a running game (wineserver -k on the prefix) and exit.
 #
@@ -148,12 +148,12 @@ cp -f "$src/extra_dlls/steamclient_extra_x86.dll" "$steam/extra_dlls/"
     printf '[main::connectivity]\ndisable_networking=1\n' > "$steam/steam_settings/configs.main.ini"
 
 # 3. Game folder: copies of the files, symlinks to the folders (nativePC is only read). The loader, a
-#    seed (mods/, or biorand/ before #109), the log and debug options in GAME_DIR are left out.
+#    seed (mods/), the log and debug options in GAME_DIR are left out.
 game="$work/game"
 mkdir -p "$game"
 for p in "$game_dir"/*; do
     name="$(basename "$p")"
-    case "${name,,}" in dinput8.dll | mods | biorand | biorand.log | biorand-debug.ini) continue ;; esac
+    case "${name,,}" in dinput8.dll | mods | biorand.log | biorand-debug.ini) continue ;; esac
     if [ -d "$p" ]; then
         ln -sfn "$p" "$game/$name"
     elif ! cmp -s "$p" "$game/$name"; then
@@ -184,7 +184,7 @@ EOF
 
 # 4. Seed and loader. A seed zip holds the loader it was made for, so that one is used.
 if [ -n "$seed" ] || [ "$no_seed" = 1 ]; then
-    rm -rf "$game/mods" "$game/biorand"
+    rm -rf "$game/mods"
 fi
 if [ -n "$seed" ]; then
     if command -v bsdtar >/dev/null; then

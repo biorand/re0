@@ -412,7 +412,7 @@ void TestBuiltZip()
     ZipWriter w;
     std::vector<uint8_t> big = Words(100000);
     w.Add("nativePC/arc/big.arc", big, 8);
-    w.Add("start.ini", Bytes("start=tr05:0\n"));
+    w.Add("readme.txt", Bytes("a small file\n"));
     w.Add("dup.txt", Bytes("first"));
     w.Add("dup.txt", Bytes("second"));
     std::vector<uint8_t> z = w.Finish("a zip comment");
@@ -424,7 +424,7 @@ void TestBuiltZip()
     CHECK(ExtractZipEntry(z.data(), z.size(), entries[0], out) == ZipError::Ok);
     CHECK(out == big);
     CHECK(ExtractZipEntry(z.data(), z.size(), entries[1], out) == ZipError::Ok);
-    CHECK(out == Bytes("start=tr05:0\n"));
+    CHECK(out == Bytes("a small file\n"));
     CHECK(ExtractZipEntry(z.data(), z.size(), entries[3], out) == ZipError::Ok);
     CHECK(out == Bytes("second"));
 
@@ -554,7 +554,7 @@ void TestModNames()
 void TestModIndex()
 {
     std::vector<ModFiles> mods = {
-        {L"a-base", {L"nativePC\\arc\\a.arc", L"nativePC\\arc\\shared.arc", L"patches.dat", L"start.ini"}},
+        {L"a-base", {L"nativePC\\arc\\a.arc", L"nativePC\\arc\\shared.arc", L"patches.dat", L"readme.txt"}},
         {L"b-mod.zip", {L"nativePC\\arc\\b.arc", L"NATIVEPC\\ARC\\SHARED.ARC", L"patches.dat"}},
         {L"c-last", {L"nativePC/arc/shared.arc"}},
     };
@@ -568,7 +568,7 @@ void TestModIndex()
     CHECK(index.Find(L"nativePC\\arc\\b.arc") == 1);
     CHECK(index.Find(L"nativePC\\arc\\shared.arc") == 2); // later wins
     CHECK(index.Find(L"patches.dat") == 1);
-    CHECK(index.Find(L"start.ini") == 0);
+    CHECK(index.Find(L"readme.txt") == 0);
     CHECK(index.Find(L"nativePC\\arc\\missing.arc") == -1);
 
     CHECK(conflicts.size() == 3);
