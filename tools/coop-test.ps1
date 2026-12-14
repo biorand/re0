@@ -369,9 +369,6 @@ function Setup-Tr07 {
         $inA = (Room A) -eq 7 -and (PhaseNo A) -eq 1; $inB = (Room B) -eq 7 -and (PhaseNo B) -eq 1
         if ($inA -and $inB) { break }
         foreach ($i in 'A', 'B') { try { Bot $i; Send-Re0Input -Keys Esc -TtlFrames 4 | Out-Null } catch {} }
-        # A guest whose one skip decision fell into the opening's fade-in stays in it (its Esc only votes,
-        # and the host has left the opening): the direct skip there.
-        if ($inA -and (PhaseNo B) -eq 12) { try { CoopSkip B 1 } catch {} }
         Start-Sleep -Milliseconds 700
     }
     # Since M19 the start caption is skipped too, so phase 1 comes while the room's start-up load still
@@ -387,6 +384,47 @@ function Wait-Settled([double]$TimeoutSec = 5, [string[]]$Insts = @('A', 'B')) {
         Start-Sleep -Milliseconds 100
     }
     $false
+}
+
+# Review O1: a linked pair (Start-Pair -BotB) at the title; A starts a New Game (CoopTest 11) and both vote to skip
+# the opening as soon as both are in aInGameStart (the movie's fade-in, where a single Esc doesn't take). After the
+# decision nothing is sent to either game: their own retry must leave the opening. Then the start caption is
+# voted away on both and both play in tr07. Times in seconds from the call; Again = "pressing Esc again" lines.
+function Test-OpeningSkip([double]$TimeoutSec = 30) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $started = $false; $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d) {
+        $ta = TitleState A; $tb = TitleState B
+        $idleA = $ta -and ($ta.State -eq 7 -or $ta.State -eq 0x20); $idleB = $tb -and ($tb.State -eq 7 -or $tb.State -eq 0x20)
+        if ($idleA -and $idleB) { Act4 A CoopTest 11 1 | Out-Null; $started = $true; break }
+        if (-not $idleA) { try { CoopSkip A 1 } catch {} }
+        if (-not $idleB) { try { CoopSkip B 1 } catch {} }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $started) { return 'Test-OpeningSkip: the titles never went idle' }
+    MarkBoth
+    $d = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $d -and -not ((AreaOf A) -eq 'ingamestart' -and (AreaOf B) -eq 'ingamestart')) { Start-Sleep -Milliseconds 30 }
+    $tIn = $sw.Elapsed.TotalSeconds
+    CoopSkip B; CoopSkip A
+    $dec = Wait-Log B 'opening skipped by vote' 10; $tDec = $sw.Elapsed.TotalSeconds
+    $left = @{}; $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d -and $left.Count -lt 2) {
+        foreach ($i in 'A', 'B') { if (-not $left.ContainsKey($i) -and (AreaOf $i) -ne 'ingamestart') { $left[$i] = [math]::Round($sw.Elapsed.TotalSeconds, 1) } }
+        Start-Sleep -Milliseconds 100
+    }
+    $againA = @(Get-Content F:\re0-coop\A\enhanced.log | Select-String 'opening still plays here').Count
+    $againB = @(Get-Content F:\re0-coop\B\enhanced.log | Select-String 'opening still plays here').Count
+    # The start caption: a vote on both until both play in tr07.
+    $d = (Get-Date).AddSeconds(40)
+    while ((Get-Date) -lt $d) {
+        if ((Room A) -eq 7 -and (PhaseNo A) -eq 1 -and (Room B) -eq 7 -and (PhaseNo B) -eq 1) { break }
+        foreach ($i in 'A', 'B') { if ((AreaOf $i) -eq 'game') { try { CoopSkip $i } catch {} } }
+        Start-Sleep -Milliseconds 500
+    }
+    Wait-Settled 5 | Out-Null
+    [pscustomobject]@{ InGameStart = [math]::Round($tIn, 1); Decided = if ($dec) { [math]::Round($tDec, 1) } else { 'no' }
+        LeftA = $left['A']; LeftB = $left['B']; AgainA = $againA; AgainB = $againB; Tr07 = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        A = (Phase A); B = (Phase B) }
 }
 
 # Esc on both until A's log matches $EndRe (events skipped by vote).
@@ -585,6 +623,58 @@ function Invite([string]$Guest = 'B', [string]$HostI = 'A') {
     Act4 $Guest CoopTest 9 $lo $hi 0 | Out-Null
 }
 function Answer([string]$I, [bool]$Yes) { Act4 $I CoopTest 10 $(if ($Yes) { 1 } else { 2 }) | Out-Null }
+# Review finding 8 (needs Set-InviteInis -Extra 'lobby_invite_only=1'): $Guest asks to join $HostI's invite-only lobby,
+# so it knocks; seconds until the host asks its player (the Yes/No box), or -1.
+function Knock-Ask([string]$Guest = 'B', [string]$HostI = 'A', [double]$TimeoutSec = 15) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Invite $Guest $HostI
+    if (Wait-Log $HostI 'knocked on our lobby: asking' $TimeoutSec) { [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { -1 }
+}
+# Rejoin-B through an invite-only lobby: B restarted dormant knocks (a new local id each start), A says Yes; seconds
+# until both resumed, or -1. $NoWait: return once B starts loading the host's record (finding 2: quit mid-load).
+function Rejoin-BKnock([switch]$NoWait) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Stop-I B; Start-DormantI B | Out-Null; Wait-Titles 20 @('B') | Out-Null
+    if ((Knock-Ask B A) -lt 0) { return -1 }
+    Answer A $true
+    if ($NoWait) { if (Wait-Log B 'loading the host''s save record' 30) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { return -1 } }
+    if ((Wait-Log A 'join: resumed' 45) -and (Wait-Log B 'join: resumed' 5)) { [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { -1 }
+}
+# Review finding 2: a short hash of save slot $Slot's record in the save file's mirror (cSaveManager +0x23A7C8), the one
+# the next save writes: a join borrows the spare slot (20) and must put it back. Read only.
+function SlotHash([string]$I, [int]$Slot = 20) {
+    $a = '[[0xDCC018]+0x20]+0x{0:X}' -f (0x23A7C8 + ($Slot - 1) * 0x1C850)
+    $t = (& $Insp -p $I "read $a 0x1C850") -join "`n"
+    if ($t.Length -lt 1000) { return "?" }
+    $sha = [Security.Cryptography.SHA256]::Create(); ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($t -replace '(?m)^\S+\s+', '')))) -replace '-', '').Substring(0, 12)
+}
+# Suspends / resumes instance $I's process (ntdll NtSuspendProcess; only processes under F:\re0-coop\).
+if (-not ('M14.Proc' -as [type])) {
+    Add-Type -Namespace M14 -Name Proc -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);'
+}
+function Suspend-I([string]$I) { $p = Proc $I; if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }; [void][M14.Proc]::NtSuspendProcess($p.Handle) }
+function Resume-I([string]$I) { $p = Proc $I; if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }; [void][M14.Proc]::NtResumeProcess($p.Handle) }
+# Review finding 2: the session ends while the guest loads the host's record (its borrowed slot not back yet). The
+# load gets back to the game area ~1.06 s after it starts and the host needs ~1.1 s from WM_CLOSE to its Disconnect,
+# so the guest is suspended as its load starts (log polled every 20 ms), the host closed, and the guest resumed: the
+# Disconnect waits in its socket and ends the session on its next frame, before the load is over.
+function Quit-HostMidLoad([string]$HostI = 'A', [string]$GuestI = 'B', [double]$TimeoutSec = 30) {
+    $p = "F:\re0-coop\$GuestI\enhanced.log"; $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if ((Get-Content $p -Tail 6) -match 'loading the host''s save record') {
+            Suspend-I $GuestI
+            try {
+                $h = Proc $HostI; if ($h.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
+                [void]$h.CloseMainWindow(); if (-not $h.WaitForExit(20000)) { $h.Kill() }
+            } finally { Resume-I $GuestI }
+            return "closed $HostI while $GuestI loaded"
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    "Quit-HostMidLoad: $GuestI never started loading"
+}
+# Review finding 6: one more line in $I's enhanced-debug.ini (e.g. 'menu=0'); Restore-DebugIni puts the bot-only file back.
+function Set-DebugLine([string]$I, [string]$Line) { Add-Content "F:\re0-coop\$I\enhanced-debug.ini" $Line -Encoding ascii }
+function Restore-DebugIni([string]$I) { [IO.File]::WriteAllText("F:\re0-coop\$I\enhanced-debug.ini", "bot=1`r`nbot_pipe=re0-enhanced-bot-$I`r`n") }
 # Game-state flags (sGameState +0x50): 0x8000 = the freeze, 0x10 = play time stopped.
 function GsFlags([string]$I) { $l = & $Insp -p $I 'u32 [0xDCBE9C]+0x50'; if ($l -match '0x([0-9A-F]+)') { [Convert]::ToUInt32($Matches[1], 16) } else { -1 } }
 function PlayTime([string]$I) { $l = & $Insp -p $I 'f32 [0xDCBE9C]+0x3C'; if ("$l" -match '([-\d.]+)') { [double]$Matches[1] } else { -1 } }
