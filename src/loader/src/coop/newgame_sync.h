@@ -201,4 +201,40 @@ namespace biorand::coop::sync
         bool m_peerVoted = false;
         uint32_t m_votedAtMs = 0;
     };
+    // Review O1: a skip of the opening that this PC's game didn't take. The opening's movie (mt00, played
+    // by aInGameStart) ignores Esc during its fade-in, and the host, having skipped, has left the opening:
+    // no other decision comes, and this player's Esc would only vote. After a passed vote, while this game
+    // is still in the opening, Esc is pressed again once a second (as story_glue does for demos and
+    // movies), and this player's own Esc skips directly.
+    class OpeningSkipRetry
+    {
+    public:
+        static constexpr uint32_t kIntervalMs = 1000;
+        static constexpr int kPresses = 10;
+
+        // The vote passed and Esc was pressed here.
+        void OnSkip(uint32_t now)
+        {
+            m_left = kPresses;
+            m_nextMs = now + kIntervalMs;
+        }
+        // The skip decided, and this game may still be in the opening (its own Esc skips directly).
+        bool Active() const { return m_left > 0; }
+        // Every frame: true = press Esc again now. `inOpening`: this game still plays the opening.
+        bool Due(uint32_t now, bool inOpening)
+        {
+            if (!inOpening)
+                m_left = 0;
+            if (m_left <= 0 || static_cast<int32_t>(now - m_nextMs) < 0)
+                return false;
+            m_left--;
+            m_nextMs = now + kIntervalMs;
+            return true;
+        }
+        void Reset() { m_left = 0; }
+
+    private:
+        int m_left = 0;
+        uint32_t m_nextMs = 0;
+    };
 }
