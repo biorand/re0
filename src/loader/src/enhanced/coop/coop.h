@@ -189,6 +189,12 @@ namespace enhanced::coop
     // coop.cpp, M19: this PC's characters are handed back after a drop: the partner is the AI and in play,
     // this player controls its own character (not spectating, nothing parked by co-op).
     bool CoopSoloSettled();
+    // Review finding 3: whether `unit` can play the remote packed motion (bank loaded, index below the
+    // bank's count: the check of the game's own script op 0x579A90). False is logged (a few times per
+    // `who`); 0xFFFF is never playable (callers skip it, or pass it on for layer 1, which it clears).
+    bool RemoteMotionOk(const void* unit, uint16_t packed, const char* who);
+    // The same for a weapon id (setWeapon 0x50D870): 0..24.
+    bool RemoteWeaponOk(uint32_t weapon, const char* who);
     // sync_glue.cpp, M19: the session ended: the role-bound state (the new-game follow) is made again.
     void SyncSessionEnded();
     // Every frame, session or not: puts back a save slot a join load borrowed once that load is over.

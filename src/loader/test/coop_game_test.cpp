@@ -464,8 +464,20 @@ namespace
     }
 }
 
+// Review finding 3: the ranges remote values are checked against before they reach the game.
+void TestRemoteRanges()
+{
+    CHECK(ValidWeapon(0) && ValidWeapon(3) && ValidWeapon(24) && !ValidWeapon(25) && !ValidWeapon(0xFFFFFFFF));
+    // Packed motions: 16 banks; 0xFFFF is none (never played as a motion).
+    CHECK(MotionShapeOk(0x0309) && MotionShapeOk(0x0F00) && !MotionShapeOk(0x1000) && !MotionShapeOk(0xFFFF) && !MotionShapeOk(0x8001));
+    CHECK(MotionBank(0x0309) == 3 && MotionBank(0x0F12) == 15);
+    CHECK(MotionInBank(0x0309, 10) && !MotionInBank(0x0309, 9) && !MotionInBank(0x0300, 0));
+    CHECK(ValidZombieVariant(0) && ValidZombieVariant(2) && !ValidZombieVariant(3) && !ValidZombieVariant(0xFF));
+}
+
 int main()
 {
+    TestRemoteRanges();
     TestPlayerStateLayout();
     TestLerpAngle();
     TestStateBuffer();

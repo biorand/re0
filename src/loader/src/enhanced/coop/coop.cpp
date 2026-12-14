@@ -939,8 +939,11 @@ namespace
             uint16_t want = Opt().puppetMotion == 1 ? t.motion0 : static_cast<uint16_t>((cur & 0xFF00) | (t.motion0 & 0xFF));
             if (want != cur)
             {
-                reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, want, 0, 4.0f, t.frame0);
-                s_motionSets++;
+                if (enhanced::coop::RemoteMotionOk(unit, want, "puppet"))
+                {
+                    reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, want, 0, 4.0f, t.frame0);
+                    s_motionSets++;
+                }
             }
             else
             {
@@ -953,13 +956,15 @@ namespace
             }
             if (Opt().puppetMotion == 1 && t.motion1 != s_appliedMotion1)
             {
-                reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, t.motion1, 0, 4.0f, t.frame1);
+                // 0xFFFF clears layer 1 (as the game's setMotion does).
+                if (t.motion1 == game::kNoMotion || enhanced::coop::RemoteMotionOk(unit, t.motion1, "puppet layer 1"))
+                    reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, t.motion1, 0, 4.0f, t.frame1);
                 s_appliedMotion1 = t.motion1;
             }
         }
         if (Opt().puppetWeapon && t.weapon != s_appliedWeapon)
         {
-            if (t.weapon != ReadAt<uint32_t>(unit, kUnitWeapon))
+            if (t.weapon != ReadAt<uint32_t>(unit, kUnitWeapon) && enhanced::coop::RemoteWeaponOk(t.weapon, "puppet"))
             {
                 enhanced::Log("coop: puppet weapon %u -> %u", ReadAt<uint32_t>(unit, kUnitWeapon), t.weapon);
                 reinterpret_cast<SetWeaponFn>(kSetWeapon)(unit, t.weapon);
@@ -1165,7 +1170,10 @@ namespace
         {
             uint16_t cur = ReadAt<uint16_t>(unit, kUnitMotion);
             if (t.motion0 != cur)
-                reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, t.motion0, 0, 4.0f, t.frame0);
+            {
+                if (enhanced::coop::RemoteMotionOk(unit, t.motion0, "spectating"))
+                    reinterpret_cast<SetMotionFn>(kUnitSetMotionLayer0)(unit, t.motion0, 0, 4.0f, t.frame0);
+            }
             else
             {
                 float length = ReadAt<float>(unit, kUnitMotionLast) + 1.0f;
@@ -1174,13 +1182,14 @@ namespace
             }
             if (t.motion1 != s_specMotion1)
             {
-                reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, t.motion1, 0, 4.0f, t.frame1);
+                if (t.motion1 == game::kNoMotion || enhanced::coop::RemoteMotionOk(unit, t.motion1, "spectating layer 1"))
+                    reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, t.motion1, 0, 4.0f, t.frame1);
                 s_specMotion1 = t.motion1;
             }
         }
         if (t.weapon != s_specWeapon)
         {
-            if (t.weapon != ReadAt<uint32_t>(unit, kUnitWeapon))
+            if (t.weapon != ReadAt<uint32_t>(unit, kUnitWeapon) && enhanced::coop::RemoteWeaponOk(t.weapon, "spectating"))
                 reinterpret_cast<SetWeaponFn>(kSetWeapon)(unit, t.weapon);
             s_specWeapon = t.weapon;
         }
@@ -1888,6 +1897,38 @@ namespace enhanced::coop
     }
 
     DebugStateData& DebugState() { return BiorandDebugState; }
+
+    bool RemoteMotionOk(const void* unit, uint16_t packed, const char* who)
+    {
+        constexpr size_t kUnitMotionBanks = 0xEF4; // rMotionList*[16]
+        bool ok = false;
+        uint32_t count = 0;
+        if (unit != nullptr && game::MotionShapeOk(packed))
+            Guarded([&] {
+                auto list = ReadAt<const uint8_t*>(unit, kUnitMotionBanks + game::MotionBank(packed) * 4);
+                auto header = list != nullptr ? ReadAt<const uint8_t*>(list, 0x68) : nullptr;
+                count = header != nullptr ? ReadAt<uint16_t>(header, 6) : 0;
+                ok = game::MotionInBank(packed, count);
+            });
+        if (!ok)
+        {
+            static uint32_t s_logged;
+            if (s_logged++ < 20)
+                Log("coop: %s: remote motion 0x%04X not played: this unit has no such motion (bank %u count %u)", who, packed,
+                    game::MotionBank(packed), count);
+        }
+        return ok;
+    }
+
+    bool RemoteWeaponOk(uint32_t weapon, const char* who)
+    {
+        if (game::ValidWeapon(weapon))
+            return true;
+        static uint32_t s_logged;
+        if (s_logged++ < 20)
+            Log("coop: %s: remote weapon %u not set: weapon ids are 0..%u", who, weapon, game::kMaxWeaponId);
+        return false;
+    }
 
     void RevertSessionPatches()
     {
