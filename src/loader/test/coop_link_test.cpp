@@ -4,6 +4,7 @@
 
 #include "enhanced/coop/endpoint.h"
 #include "enhanced/coop/impair.h"
+#include "enhanced/coop/invite.h"
 #include "enhanced/coop/link.h"
 #include "enhanced/coop/net_format.h"
 
@@ -70,6 +71,7 @@ namespace
         bool down = false; // drop everything (an outage)
         bool muteOn = false; // drop everything `muted` sends (a one-way outage)
         LinkAddress muted{};
+        int dropDisconnects = 0; // drop the next this many Disconnect datagrams
         uint64_t sent = 0;
         uint64_t dropped = 0;
 
@@ -79,6 +81,12 @@ namespace
         {
             CHECK(size <= kMaxPacketSize);
             sent++;
+            if (dropDisconnects > 0 && size > 6 && data[6] == static_cast<uint8_t>(PacketKind::Disconnect))
+            {
+                dropDisconnects--;
+                dropped++;
+                return;
+            }
             int copies = 1 + (Chance(duplicate) ? 1 : 0);
             for (int i = 0; i < copies; i++)
             {
@@ -439,11 +447,27 @@ namespace
         guest->endpoint.Start(now);
         CHECK(RunUntil(now, 3000, {&host, guest.get()}, [&] { return host.endpoint.GetState() == State::Connected; }));
         guest.reset(); // crashed: no Disconnect
-        // A Hello from the same account while the old connection is still active is a second guest.
-        Side early(net, LinkAddress{kGuestAddr.host, 3}, kHostAddr, MakeConfig(false, "Too early"), 9);
-        early.endpoint.Start(now);
-        CHECK(RunUntil(now, 500, {&host, &early}, [&] { return early.endpoint.GetState() == State::Rejected; }));
-        // The game takes a while to start again: by then the old connection has been silent > 1.5 s.
+
+        // Review S6: the game is back at once, while the old connection is still active. Its Hello is
+        // told to retry (not "host full"), and replaces the old connection once that has gone silent.
+        auto fast = std::make_unique<Side>(net, LinkAddress{kGuestAddr.host, 3}, kHostAddr, MakeConfig(false, "Guest fast"), 9);
+        fast->endpoint.Start(now);
+        uint64_t restartAt = now;
+        CHECK(RunUntil(now, 500, {&host, fast.get()}, [&] { return fast->Logged("still has our previous connection"); }));
+        CHECK(fast->endpoint.GetState() == State::Connecting);
+        CHECK(host.endpoint.GetState() == State::Connected && host.endpoint.PeerName() == "Guest");
+        CHECK(host.Logged("still connected"));
+        CHECK(RunUntil(now, 2500, {&host, fast.get()}, [&] { return fast->endpoint.GetState() == State::Connected; }));
+        CHECK(now - restartAt < Endpoint::kReplaceSilentMs + 500);
+        CHECK(!fast->Logged("the host refused us"));
+        CHECK(host.endpoint.PeerName() == "Guest fast");
+        CHECK(host.endpoint.ConnectionCount() == 2);
+        CHECK(host.Logged("connected again"));
+        CHECK(host.link.disconnects >= 1);
+        fast.reset(); // crashed again
+
+        // The game takes a while to start again: by then the old connection has been silent > 1.5 s,
+        // and the first Hello replaces it.
         RunUntil(now, 1550, {&host}, [] { return false; });
         CHECK(host.endpoint.GetState() == State::Connected);
         Side restarted(net, LinkAddress{kGuestAddr.host, 2}, kHostAddr, MakeConfig(false, "Guest again"), 3);
@@ -452,10 +476,99 @@ namespace
             return restarted.endpoint.GetState() == State::Connected;
         });
         CHECK(replaced);
+        CHECK(!restarted.Logged("still has our previous connection"));
         CHECK(host.endpoint.PeerName() == "Guest again");
-        CHECK(host.endpoint.ConnectionCount() == 2);
-        CHECK(host.Logged("connected again"));
-        CHECK(host.link.disconnects >= 1);
+        CHECK(host.endpoint.ConnectionCount() == 3);
+    }
+
+    // Review S6: a second guest on the same host (IP / SteamID) as an active guest is told to retry, so
+    // it isn't refused at once, but it gives up after kStillConnectedRetryMs while the first guest stays.
+    void TestSameHostSecondGuestGivesUp()
+    {
+        MemoryNetwork net(16);
+        Side host(net, kHostAddr, {}, MakeConfig(true, "Host"), 1);
+        Side guest(net, LinkAddress{kGuestAddr.host, 1}, kHostAddr, MakeConfig(false, "Guest"), 2);
+        uint64_t now = 0;
+        host.endpoint.Start(now);
+        guest.endpoint.Start(now);
+        CHECK(RunUntil(now, 3000, {&host, &guest}, [&] { return host.endpoint.GetState() == State::Connected; }));
+        Side second(net, LinkAddress{kGuestAddr.host, 2}, kHostAddr, MakeConfig(false, "Second"), 3);
+        second.endpoint.Start(now);
+        RunUntil(now, 3000, {&host, &guest, &second}, [] { return false; });
+        CHECK(second.endpoint.GetState() == State::Connecting);
+        CHECK(second.Logged("still has our previous connection"));
+        CHECK(RunUntil(now, 4000, {&host, &guest, &second}, [&] { return second.endpoint.GetState() == State::Rejected; }));
+        CHECK(second.endpoint.RejectText().find("active connection") != std::string::npos);
+        CHECK(guest.endpoint.GetState() == State::Connected && host.endpoint.PeerName() == "Guest");
+        CHECK(host.endpoint.ConnectionCount() == 1);
+        // A rejected guest stops sending Hellos.
+        uint64_t sentBefore = net.sent;
+        RunUntil(now, 1000, {&second}, [] { return false; });
+        CHECK(net.sent == sentBefore);
+    }
+
+    // Review S5: a reset whose Disconnects are all lost. The other side still sends on the old
+    // connection and is answered with another Disconnect, so both reconnect well within an invite
+    // session's reconnect grace (SessionEnd, 5 s) instead of the guest timing out (10 s), which
+    // would end the session.
+    void TestResetDisconnectLost()
+    {
+        using enhanced::coop::invite::DropKind;
+        using enhanced::coop::invite::SessionEnd;
+        for (bool hostResets : {true, false})
+        {
+            MemoryNetwork net(hostResets ? 51 : 52);
+            EndpointConfig hc = MakeConfig(true, "Host"), gc = MakeConfig(false, "Guest");
+            hc.timeoutMs = gc.timeoutMs = 10000; // the game's
+            Side host(net, kHostAddr, {}, hc, 1);
+            Side guest(net, kGuestAddr, kHostAddr, gc, 2);
+            uint64_t now = 0;
+            host.endpoint.Start(now);
+            guest.endpoint.Start(now);
+            auto bothConnected = [&] {
+                return host.endpoint.GetState() == State::Connected && guest.endpoint.GetState() == State::Connected;
+            };
+            CHECK(RunUntil(now, 3000, {&host, &guest}, bothConnected));
+
+            // invite_glue's SessionEndTick on both PCs.
+            SessionEnd hostEnd, guestEnd;
+            bool stopped = false;
+            auto dropOf = [](const Endpoint& e) {
+                State st = e.GetState();
+                return st == State::Connected ? DropKind::None
+                       : e.PeerLeft()         ? DropKind::Left
+                       : st == State::TimedOut ? DropKind::TimedOut
+                                               : DropKind::Other;
+            };
+            auto ends = [&] {
+                stopped = hostEnd.Update(now, true, dropOf(host.endpoint), false).stopNetwork || stopped;
+                stopped = guestEnd.Update(now, true, dropOf(guest.endpoint), false).stopNetwork || stopped;
+            };
+
+            Side& resetter = hostResets ? host : guest;
+            Side& other = hostResets ? guest : host;
+            net.dropDisconnects = Endpoint::kResetNotices;
+            resetter.endpoint.Reset("test reset", now);
+            uint64_t resetAt = now;
+            bool back = RunUntil(now, 15000, {&host, &guest}, [&] {
+                ends();
+                return bothConnected() && host.endpoint.ConnectionCount() == 2 && guest.endpoint.ConnectionCount() == 2;
+            });
+            CHECK(back);
+            CHECK(net.dropDisconnects == 0); // all three were lost
+            CHECK(now - resetAt < SessionEnd::kReconnectGraceMs);
+            CHECK(resetter.Logged("telling it again"));
+            CHECK(other.Logged("the other player disconnected"));
+            CHECK(!host.Logged("timed out") && !guest.Logged("timed out"));
+            // The sessions go on.
+            RunUntil(now, 6000, {&host, &guest}, [&] {
+                ends();
+                return false;
+            });
+            CHECK(!stopped);
+            CHECK(hostEnd.GetStage() == SessionEnd::Stage::Idle && guestEnd.GetStage() == SessionEnd::Stage::Idle);
+            CHECK(bothConnected());
+        }
     }
 
     void TestPeerNotKnownYet()
@@ -863,6 +976,8 @@ int main()
     TestRoleConflict();
     TestOutageAndReconnect();
     TestRestartedGuestReplacesConnection();
+    TestSameHostSecondGuestGivesUp();
+    TestResetDisconnectLost();
     TestPeerNotKnownYet();
     TestQueueNeedsConnection();
     TestReconnectWithPacketsInFlight();
