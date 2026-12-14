@@ -106,6 +106,17 @@ namespace biorand::coop::sync
         Done,     // over (closed, skipped, or released alone)
     };
 
+    // The start caption that just opened here: true = close it at once (no vote). Only a guest's caption in
+    // a mid-game join: it loads the host's record (`loadingHostRecord`) while the host is frozen for it
+    // (`hostHolds`: its JoinHold came and the load hasn't reported back), and the caption isn't a followed
+    // start's (held or shown together, `caption`). A followed New Game or Load Game (no JoinHold: the
+    // caption together, skipped by vote) and solo play (no hold) keep theirs.
+    inline bool SkipJoinCaption(Player self, bool loadingHostRecord, bool hostHolds, CaptionStage caption)
+    {
+        bool together = caption == CaptionStage::Expected || caption == CaptionStage::Holding || caption == CaptionStage::Showing;
+        return self == Player::Guest && loadingHostRecord && hostHolds && !together;
+    }
+
     struct CaptionOut
     {
         bool release = false; // open the caption now

@@ -1657,6 +1657,22 @@ namespace biorand::coop
         return c.Holding();
     }
 
+    // The start caption just opened (state 0's step returned true). A guest's mid-game join closes it at
+    // once (SkipJoinCaption): the host sits frozen until this load reports back, and the caption is this
+    // game's alone. The close runs from the late frame (CloseCaptionNow needs state 1: the step sets it
+    // after this returns).
+    void JoinCaptionOpened()
+    {
+        if (!Opt().sync || IsHost())
+            return;
+        auto& c = Caption();
+        if (!sync::SkipJoinCaption(sync::Player::Guest, s_join == Join::Loading, JoinHoldPending(), c.Stage()))
+            return;
+        s_captionSkipPending = true;
+        Log("coop: sync: joining the host's game: its start caption skipped here (the host is frozen for us; tick %llu)",
+            static_cast<unsigned long long>(NowMs64()));
+    }
+
     bool __fastcall Hook_RoomStartCaption(void* roomControl, void* /*edx*/)
     {
         bool hold = false;
@@ -1667,7 +1683,10 @@ namespace biorand::coop
         });
         if (hold)
             return false;
-        return reinterpret_cast<RoomStartCaptionFn>(kRoomStartCaption)(roomControl);
+        bool opened = reinterpret_cast<RoomStartCaptionFn>(kRoomStartCaption)(roomControl);
+        if (opened)
+            Guarded([] { JoinCaptionOpened(); });
+        return opened;
     }
 
     // Late frame: the caption's handshake, the delayed close, the end of the vote.

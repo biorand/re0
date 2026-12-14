@@ -679,6 +679,12 @@ function Rejoin-B {
     Invite B A; $null = Wait-Log A 'join: resumed' 40; $null = Wait-Log B 'join: resumed' 5; Start-Sleep -Milliseconds 200
     JoinSkew
 }
+# The last mid-game join on the host: how long it sat frozen (its "freeze: off after N s"), whether the guest
+# skipped its start caption (M19 follow-up: no vote, the host is frozen for it) and the resume skew in ms.
+function Join-Freeze([string]$HostI = 'A', [string]$GuestI = 'B') {
+    $off = "$(Log $HostI 1 'freeze: off after')"; $sec = if ($off -match 'after ([\d.]+) s') { [double]$Matches[1] } else { -1 }
+    [pscustomobject]@{ HostFrozen = $sec; GuestSkipped = [bool](Log $GuestI 1 'start caption skipped here'); Skew = JoinSkew }
+}
 # One dormant instance (the other keeps running).
 function Start-DormantI([string]$I) {
     if (Proc $I) { throw "$I already running" }

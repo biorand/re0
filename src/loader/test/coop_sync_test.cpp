@@ -1525,6 +1525,28 @@ void TestCaptionSync()
     }
 }
 
+void TestSkipJoinCaption()
+{
+    // The mid-game join: the guest loads the host's record while the host is frozen for it.
+    CHECK(SkipJoinCaption(Player::Guest, true, true, CaptionStage::Idle));
+    CHECK(SkipJoinCaption(Player::Guest, true, true, CaptionStage::Done)); // a previous caption's vote is over
+    // A followed New Game or Load Game: the caption together (no JoinHold either), skipped only by vote.
+    for (auto st : {CaptionStage::Expected, CaptionStage::Holding, CaptionStage::Showing})
+    {
+        CHECK(!SkipJoinCaption(Player::Guest, true, false, st));
+        CHECK(!SkipJoinCaption(Player::Guest, true, true, st));
+    }
+    // A followed load whose handshake timed out (opened alone): no host frozen for it, the caption plays.
+    CHECK(!SkipJoinCaption(Player::Guest, true, false, CaptionStage::Done));
+    // Solo play, or a guest's own start with no record coming: no change.
+    CHECK(!SkipJoinCaption(Player::Guest, false, false, CaptionStage::Idle));
+    CHECK(!SkipJoinCaption(Player::Guest, false, true, CaptionStage::Idle)); // the hold came, the load hasn't started
+    // The host never skips its caption this way (it's the one frozen, at its first playable frame).
+    CHECK(!SkipJoinCaption(Player::Host, true, true, CaptionStage::Idle));
+    // A disconnect drops the hold: the caption plays.
+    CHECK(!SkipJoinCaption(Player::Guest, true, false, CaptionStage::Idle));
+}
+
 int main()
 {
     TestFormat();
@@ -1557,6 +1579,7 @@ int main()
     TestOpeningSkipVote();
     TestLoadFollow();
     TestCaptionSync();
+    TestSkipJoinCaption();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
