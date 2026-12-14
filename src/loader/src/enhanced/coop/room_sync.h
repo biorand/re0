@@ -450,6 +450,7 @@ namespace enhanced::coop::sync
                     // our nodes; a late or duplicate answer is written to its slot and nothing else.
                     if (it == m_tempSlots.end())
                     {
+                        MarkWritten(e.room, e.slot);
                         op.kind = NodeOpKind::WriteNode;
                         ops.push_back(op);
                         break;
@@ -460,14 +461,13 @@ namespace enhanced::coop::sync
                     op.fromSlot = e.tempSlot;
                     op.freeFrom = !clobbered && e.tempSlot != e.slot;
                     ops.push_back(op);
+                    // Review S3: the owner may put this drop on the slot another of our pending drops
+                    // holds; that one's answer must not free it then.
+                    MarkWritten(e.room, e.slot);
                     break;
                 }
-                {
-                    // The owner's own drop may land on a slot our pending request still holds.
-                    auto it = m_tempSlots.find(Key(e.room, e.slot));
-                    if (it != m_tempSlots.end())
-                        it->second = true;
-                }
+                // The owner's own drop may land on a slot our pending request still holds.
+                MarkWritten(e.room, e.slot);
                 op.kind = NodeOpKind::WriteNode;
                 ops.push_back(op);
                 break;
@@ -477,6 +477,7 @@ namespace enhanced::coop::sync
                 ops.push_back(op);
                 break;
             case NodeEventKind::Update:
+                MarkWritten(e.room, e.slot);
                 op.kind = NodeOpKind::WriteNode;
                 ops.push_back(op);
                 break;
@@ -492,6 +493,15 @@ namespace enhanced::coop::sync
 
     private:
         static uint32_t Key(uint16_t room, uint16_t slot) { return (static_cast<uint32_t>(room) << 16) | slot; }
+
+        // An authoritative write to (room, slot): if one of our pending drops still holds that slot,
+        // it now holds the owner's node, so that drop's answer moves its own node but frees nothing.
+        void MarkWritten(uint16_t room, uint16_t slot)
+        {
+            auto it = m_tempSlots.find(Key(room, slot));
+            if (it != m_tempSlots.end())
+                it->second = true;
+        }
 
         Player m_self;
         RoomOwnership m_owners;

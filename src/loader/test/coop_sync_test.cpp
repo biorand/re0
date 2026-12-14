@@ -1306,6 +1306,51 @@ void TestMalformed()
     CHECK(apply.flags.ops.empty());
 }
 
+// Review S3: two guest drops in flight. The owner puts drop A on drop B's temporary slot; B's answer
+// then moves B's node but must not free that slot (A lives there now).
+void TestTwoDropsInFlight()
+{
+    RoomSync g(Player::Guest);
+    Outbox out;
+    g.OnLocalRoom(1, out);
+    g.OnPlayerRoom(PlayerRoom{1, 1}); // the host is in room 1 too: it owns it
+    Node a, b;
+    a.bytes[0x10] = 0x50;
+    b.bytes[0x10] = 0x51;
+    g.OnLocalDrop(1, 1001, a, 0x50, 1, out); // A at local slot 1001
+    g.OnLocalDrop(1, 1002, b, 0x51, 1, out); // B at local slot 1002
+    CHECK(g.PendingDrops() == 2);
+    ArrangeView none(nullptr, 0);
+    NodeEvent ansA;
+    ansA.room = 1;
+    ansA.kind = NodeEventKind::Drop;
+    ansA.slot = 1002; // the owner gave A the slot B holds here
+    ansA.tempSlot = 1001;
+    ansA.node = a;
+    auto ops = g.OnNodeEvent(ansA, none, out);
+    CHECK(ops.size() == 1 && ops[0].kind == NodeOpKind::MoveNode && ops[0].fromSlot == 1001 && ops[0].freeFrom);
+    NodeEvent ansB = ansA;
+    ansB.slot = 1003;
+    ansB.tempSlot = 1002;
+    ansB.node = b;
+    ops = g.OnNodeEvent(ansB, none, out);
+    CHECK(ops.size() == 1 && ops[0].kind == NodeOpKind::MoveNode && ops[0].fromSlot == 1002 && !ops[0].freeFrom);
+    CHECK(g.PendingDrops() == 0);
+    // An owner's Update onto a pending drop's slot counts the same.
+    g.OnLocalDrop(1, 1004, b, 0x51, 1, out);
+    NodeEvent up;
+    up.room = 1;
+    up.kind = NodeEventKind::Update;
+    up.slot = 1004;
+    up.node = a;
+    g.OnNodeEvent(up, none, out);
+    NodeEvent ansC = ansB;
+    ansC.slot = 1005;
+    ansC.tempSlot = 1004;
+    ops = g.OnNodeEvent(ansC, none, out);
+    CHECK(ops.size() == 1 && ops[0].kind == NodeOpKind::MoveNode && !ops[0].freeFrom);
+}
+
 // Review finding 3: a bag from the other PC is checked word by word (item ids, counts, equipped).
 void TestBagRanges()
 {
@@ -1730,6 +1775,7 @@ int main()
     TestMalformed();
     TestResyncAuthority();
     TestBagRanges();
+    TestTwoDropsInFlight();
     TestBetweenGames();
     TestBorrowedSlotReturns();
     TestNewGameFollow();
