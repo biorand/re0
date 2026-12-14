@@ -202,8 +202,14 @@ namespace
             bool dataDescriptor = false; // flag 0x08: zero CRC and sizes in the local header, a descriptor after the data
         };
 
-        void Add(const std::string& name, const std::vector<uint8_t>& raw, uint16_t method = 0, uint16_t flags = 0,
-                 Local local = {})
+        // (An overload rather than `Local local = {}`: GCC rejects a default argument that needs the
+        // default member initializers of a class nested in one that isn't complete yet.)
+        void Add(const std::string& name, const std::vector<uint8_t>& raw, uint16_t method = 0, uint16_t flags = 0)
+        {
+            Add(name, raw, method, flags, Local{});
+        }
+
+        void Add(const std::string& name, const std::vector<uint8_t>& raw, uint16_t method, uint16_t flags, Local local)
         {
             std::vector<uint8_t> body = method == 8 ? StoredDeflate(raw) : raw;
             uint32_t crc = TableCrc32(raw.data(), raw.size());
