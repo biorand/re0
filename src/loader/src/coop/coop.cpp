@@ -1119,13 +1119,23 @@ namespace
     DWORD WINAPI BackgroundThread(LPVOID)
     {
         bool logged = false;
+        bool setByUs = false;
         for (;;)
         {
             biorand::Guarded([&]
             {
                 auto app = *reinterpret_cast<uint8_t**>(kApp);
+                // M19: a session that ended gives the game back its own rule (pause while unfocused).
+                if (!Opt().background)
+                {
+                    if (setByUs && app != nullptr)
+                        app[kAppRunInBackground] = 0;
+                    setByUs = false;
+                    return;
+                }
                 if (app != nullptr && app[kAppRunInBackground] == 0)
                 {
+                    setByUs = true;
                     app[kAppRunInBackground] = 1;
                     if (!logged)
                     {
@@ -1531,10 +1541,44 @@ namespace
 
 namespace biorand::coop
 {
+    bool s_gameHooksIn;
+    bool s_sessionPatchesIn;
+
+    void ApplySessionPatches(bool on)
+    {
+        if (on == s_sessionPatchesIn)
+            return;
+        int n = 0;
+        for (const auto& bp : kZapPatches)
+        {
+            const uint8_t* from = on ? bp.expected : bp.replacement;
+            const uint8_t* to = on ? bp.replacement : bp.expected;
+            bool match = std::memcmp(reinterpret_cast<const void*>(bp.address), from, bp.size) == 0;
+            bool ok = match && WriteMemory(reinterpret_cast<void*>(bp.address), to, bp.size);
+            n += ok ? 1 : 0;
+            if (!ok || on)
+                Log("coop: patch 0x%08X (%s) %s: %s", static_cast<unsigned>(bp.address), bp.what, on ? "in" : "out",
+                    ok ? "ok" : match ? "write failed" : "unexpected bytes, skipped");
+        }
+        if (!on)
+            Log("coop: zap patches out (%d/%zu): changing characters works again", n, sizeof(kZapPatches) / sizeof(kZapPatches[0]));
+        s_sessionPatchesIn = on;
+    }
+
     void InstallGameHooks()
     {
         if (!Enabled())
             return;
+        if (s_gameHooksIn)
+        {
+            // M19: a session after one that ended: the hooks are in; only the byte patches went out.
+            if (Opt().blockZap)
+                ApplySessionPatches(true);
+            s_menuPause.SetPolicy(Opt().menuPause);
+            Log("coop: game hooks in from an earlier session (they did nothing in between)");
+            return;
+        }
+        s_gameHooksIn = true;
         if (Opt().character != PlayerCharacter::Keep || Opt().blockZap)
         {
             int n = 0;
@@ -1553,13 +1597,7 @@ namespace biorand::coop
             for (auto site : kSetTeamModeCallSites)
                 n += PatchCallTo(site, kSetTeamMode, reinterpret_cast<void*>(&Hook_SetTeamMode)) ? 1 : 0;
             Log("coop: setTeamMode call sites hooked: %d/%zu", n, sizeof(kSetTeamModeCallSites) / sizeof(uintptr_t));
-            for (const auto& bp : kZapPatches)
-            {
-                bool match = std::memcmp(reinterpret_cast<const void*>(bp.address), bp.expected, bp.size) == 0;
-                bool ok = match && WriteMemory(reinterpret_cast<void*>(bp.address), bp.replacement, bp.size);
-                Log("coop: patch 0x%08X (%s): %s", static_cast<unsigned>(bp.address), bp.what,
-                    ok ? "ok" : match ? "write failed" : "unexpected bytes, skipped");
-            }
+            ApplySessionPatches(true);
         }
         if (Opt().partner != PartnerMode::Ai)
         {
@@ -1685,6 +1723,34 @@ namespace biorand::coop
     }
 
     DebugStateData& DebugState() { return BiorandDebugState; }
+
+    void RevertSessionPatches()
+    {
+        ApplySessionPatches(false);
+        s_menuPause.SetPolicy(Opt().menuPause);
+        s_driven = false;
+        s_remote.Reset();
+        BiorandDebugState.status[0] = '\0';
+    }
+
+    bool CoopSoloSettled()
+    {
+        bool settled = false;
+        Guarded([&] {
+            auto players = Players();
+            settled = players != nullptr && !s_driven && !s_parkedByUs && s_spectateParked == nullptr && !StorySpectating();
+            if (!settled || players == nullptr)
+                return;
+            // The swap back after a spectate comes a frame after the unpark: our own character in control, unless it
+            // isn't in this game at all (Billy before he joins the story: this player goes on with Rebecca).
+            auto ctrl = ReadAt<uint8_t*>(players, kPlayerControlled);
+            auto partner = ReadAt<uint8_t*>(players, kPlayerPartner);
+            int own = Opt().character == PlayerCharacter::Billy ? 2 : Opt().character == PlayerCharacter::Rebecca ? 1 : 0;
+            bool ownInGame = (ctrl != nullptr && CharacterOf(ctrl) == own) || (partner != nullptr && CharacterOf(partner) == own);
+            settled = ctrl != nullptr && (own == 0 || CharacterOf(ctrl) == own || !ownInGame);
+        });
+        return settled;
+    }
 
     void MenuDebugPolicy(int policy)
     {

@@ -1701,6 +1701,11 @@ namespace biorand::coop
 
     int SyncJoinState() { return static_cast<int>(s_join); }
 
+    void SyncSessionEnded()
+    {
+        s_followInit = false; // its player (host / guest) is the next session's
+    }
+
     void SyncJoinResumed()
     {
         // #176: a guest on its title asks for our game when it sees our room; that ask can cross the

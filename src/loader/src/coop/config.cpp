@@ -4,6 +4,7 @@
 #include "invite.h"
 #include "transport.h"
 
+#include "../debugdraw.h"
 #include "../loader.h"
 #include "../log.h"
 
@@ -247,7 +248,8 @@ namespace biorand::coop
             return false;
         if (s_runtime == 2)
         {
-            // Live already: only the peer changes (the role and the hooks stay).
+            // Live already (connected or reconnecting): only the peer changes. A role change waits for the session's
+            // end (EndRuntimeSession, M19).
             if (cfg.role != s_config.role)
             {
                 Log("coop: invite: this game is the %s of its co-op session; restart the game to change roles",
@@ -282,6 +284,23 @@ namespace biorand::coop
         net::Stop();
         s_runtime = 0;
         Log("coop: invite: network stopped (%s); still single-player", why);
+    }
+
+    void EndRuntimeSession(const char* why)
+    {
+        if (s_runtime != 2)
+            return;
+        net::Stop();
+        bool wasHost = s_config.role == net::Role::Host;
+        s_config = s_file;
+        s_loaded = s_file.session || s_file.coopKeys;
+        s_runtime = 0;
+        RevertSessionPatches();
+        SyncSessionEnded();
+        debugdraw::SetStatus(nullptr);
+        Log("coop: invite: the session as %s ended (%s): no session again (single-player options, the co-op status line off); "
+            "either role can come next",
+            wasHost ? "host" : "guest", why);
     }
 
     int RuntimeSessionState() { return s_runtime; }

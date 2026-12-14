@@ -711,18 +711,56 @@ function Close-Check([string]$I, [double]$TimeoutSec = 20) {
         Hung = $hung; Dumps = ($new -join ','); Log = ($tail -join ' | ') }
 }
 # Both dormant with the local lobby, both at the title's "Press any key" or later (Esc through the logos).
-function Wait-Titles([double]$TimeoutSec = 30) {
-    $d = (Get-Date).AddSeconds($TimeoutSec); $ok = @{ A = $false; B = $false }
-    while ((Get-Date) -lt $d -and -not ($ok.A -and $ok.B)) {
-        foreach ($i in 'A', 'B') { if (-not $ok[$i]) { $t = TitleState $i; if ($t -and $t.State -ge 6) { $ok[$i] = $true } else { try { CoopSkip $i 1 } catch {} } } }
+# $Insts: only those (an instance in a game has no title: Wait-Titles A while B plays).
+function Wait-Titles([double]$TimeoutSec = 30, [string[]]$Insts = @('A', 'B')) {
+    $d = (Get-Date).AddSeconds($TimeoutSec); $ok = @{}; foreach ($i in $Insts) { $ok[$i] = $false }
+    while ((Get-Date) -lt $d -and ($ok.Values -contains $false)) {
+        foreach ($i in $Insts) { if (-not $ok[$i]) { $t = TitleState $i; if ($t -and $t.State -ge 6) { $ok[$i] = $true } else { try { CoopSkip $i 1 } catch {} } } }
         Start-Sleep -Milliseconds 250
     }
-    $ok.A -and $ok.B
+    -not ($ok.Values -contains $false)
 }
 # Invites B to A's lobby and waits until both are live and connected; seconds.
 function Link-BA([double]$TimeoutSec = 20) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); Invite B A
     $a = Wait-Log A 'session is live as host' $TimeoutSec; $b = Wait-Log B 'guest: connected: the session is live' $TimeoutSec
     if (-not ($a -and $b)) { Write-Host "Link-BA: not live (A $([bool]$a), B $([bool]$b))" }
+    [math]::Round($sw.Elapsed.TotalSeconds, 1)
+}
+# $Guest gets an invite to $HostI's lobby and both wait until live; seconds (Link-BA is Link B A).
+function Link([string]$Guest, [string]$HostI, [double]$TimeoutSec = 20) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Invite $Guest $HostI
+    $a = Wait-Log $HostI 'session is live as host' $TimeoutSec; $b = Wait-Log $Guest 'guest: connected: the session is live' $TimeoutSec
+    if (-not ($a -and $b)) { Write-Host "Link ${Guest}->${HostI}: not live (host $([bool]$a), guest $([bool]$b))" }
+    [math]::Round($sw.Elapsed.TotalSeconds, 1)
+}
+# M19: what's left of a session on $I: the invite view, the status line, the zap patch byte (0x0F = in the
+# game's own code, 0x90 = co-op's patch) and the title's idle timer.
+function SessionLeft([string]$I) {
+    $s = InviteState $I; $zap = & $Insp -p $I 'u8 0x60935F'; $st = & $Insp -p $I coop
+    $status = if ("$st" -match 'status "([^"]*)"') { $Matches[1] } else { '?' }
+    [pscustomobject]@{ I = $I; Session = $s.Session; Stage = $s.Stage; Lobby = ('0x{0:X}' -f $s.Lobby); Status = $status
+        Zap = ("$zap" -replace '.*=\s*', '' -replace '\s.*', ''); Area = (AreaOf $I) }
+}
+# Waits for $I's live session to end (the M19 log line); seconds or -1.
+function Wait-SessionEnd([string]$I, [double]$TimeoutSec = 30) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $l = Wait-Log $I 'invite: the session as \w+ ended' $TimeoutSec
+    if ($l) { [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { -1 }
+}
+# A linked pair at the title: $HostI starts a New Game at once (CoopTest 11, once its title is idle: Esc past an
+# attract movie), the guest follows, the opening is skipped on both (direct skip); returns when both play in
+# tr07. Seconds.
+function Host-NewGame([string]$HostI = 'A', [string]$GuestI = 'B', [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $d = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $d) {
+        $t = TitleState $HostI
+        if ($t -and ($t.State -eq 7 -or $t.State -eq 0x20)) { Act4 $HostI CoopTest 11 1 | Out-Null; break }
+        try { CoopSkip $HostI 1 } catch {}; Start-Sleep -Milliseconds 250
+    }
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if ((Room $HostI) -eq 7 -and (PhaseNo $HostI) -eq 1 -and (Room $GuestI) -eq 7 -and (PhaseNo $GuestI) -eq 1) { break }
+        try { CoopSkip $HostI 1; CoopSkip $GuestI 1 } catch {}; Start-Sleep -Milliseconds 400
+    }
     [math]::Round($sw.Elapsed.TotalSeconds, 1)
 }

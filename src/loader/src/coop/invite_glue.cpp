@@ -445,6 +445,9 @@ namespace
     uint64_t s_dialogAskedMs;
     uint64_t s_lastDialogMs;
     bool s_overlayCallback;
+    // M19: the end of a live session (invite.h SessionEnd).
+    invite::SessionEnd s_end;
+    uint64_t s_endPeer;       // the host: the guest of the session that ended (its member entry lingers)
 
     invite::JoinFreeze& Freeze()
     {
@@ -498,9 +501,7 @@ namespace
         if (s_wasConnected && !connected)
         {
             ApplyFreeze(Freeze().OnDisconnected());
-            if (RuntimeSessionState() == 2)
-                ShowBox(Box::Left, s_peerName);
-            s_guestWaiting = false;
+            s_guestWaiting = false; // "<name> left" comes from SessionEndTick (M19), once the drop is final
         }
         if (!s_wasConnected && connected)
         {
@@ -722,15 +723,67 @@ namespace
             if (!ArmRuntimeSession(rs))
                 Log("coop: invite: host: the network didn't start");
         }
-        if (o.disarm)
-        {
-            if (state == 1)
-                DisarmRuntimeSession(o.log != nullptr ? o.log : "the guest left");
-            else if (state == 2)
-                Log("coop: invite: host: the live session keeps its network (the guest may come back)");
-        }
+        if (o.disarm && state == 1)
+            DisarmRuntimeSession(o.log != nullptr ? o.log : "the guest left"); // a live session ends in SessionEndTick
         if (o.box != Box::None)
             ShowBox(o.box, NameFor(o.peer));
+    }
+
+    // ---- The end of a live session (M19) -------------------------------------------------------------
+
+    // Back to no session: the config, the hooks' state, the lobbies. The game itself goes on where it is (a guest
+    // in the host's game plays it on alone, the host too).
+    void EndLiveSession(uint64_t now, const char* why)
+    {
+        bool host = IsHostRole();
+        uint64_t peer = s_host.Armed();
+        UnfreezeGame("the session ended");
+        s_freeze.reset();
+        EndRuntimeSession(why);
+        s_wasConnected = false;
+        s_guestWaiting = false;
+        if (s_box.box == Box::Joining || s_box.box == Box::HostJoining || s_box.box == Box::Waiting)
+            CloseBox("the session ended");
+        if (host)
+        {
+            s_host.OnSessionEnded(peer);
+            Log("coop: invite: host: single-player again; our lobby %s stays open for a new invite",
+                s_lobby != nullptr && s_lobby->Own() != 0 ? "" : "(not open yet)");
+        }
+        else
+        {
+            // The host's lobby is left; our own opens again, so this player can invite someone now.
+            ApplyGuest(s_guest.OnSessionEnded(), now);
+            s_lobby->SetOwnWanted(true);
+            Log("coop: invite: guest: single-player again; we left the host's lobby and open our own (we can invite now)");
+        }
+    }
+
+    void SessionEndTick(uint64_t now)
+    {
+        bool live = RuntimeSessionState() == 2;
+        invite::DropKind drop = invite::DropKind::None;
+        if (live)
+        {
+            net::State st = net::GetState();
+            drop = st == net::State::Connected ? invite::DropKind::None
+                   : net::PeerLeft()           ? invite::DropKind::Left
+                   : st == net::State::TimedOut ? invite::DropKind::TimedOut
+                                                 : invite::DropKind::Other;
+            // Before the stop the transport still tells a leave from a timeout; after it the state is "off".
+            if (s_end.GetStage() == invite::SessionEnd::Stage::Settling)
+                drop = s_end.Why();
+        }
+        bool settled = SyncArea() != 3 || CoopSoloSettled();
+        auto o = s_end.Update(now, live, drop, settled);
+        if (o.log != nullptr)
+            Log("coop: invite: %s", o.log);
+        if (o.stopNetwork)
+            net::Stop(); // no reconnecting: the glue's own disconnect handling runs on the next frames
+        if (o.showLeft)
+            ShowBox(Box::Left, s_peerName);
+        if (o.end)
+            EndLiveSession(now, invite::SessionEnd::WhyText(s_end.Why()));
     }
 
     // ---- Going live ---------------------------------------------------------------------------------
@@ -900,6 +953,8 @@ namespace biorand::coop
         s_steadyFrames = s_lastFrameMs != 0 && now - s_lastFrameMs < 50 ? s_steadyFrames + 1 : 0;
         s_lastFrameMs = now;
         Guarded([&] { FreezeTick(now); });
+        if (s_on && s_initDone)
+            Guarded([&] { SessionEndTick(now); });
         Guarded([&] { InviteDialogTick(now); });
         RetryPendingBox(now);
         if (!s_on || !s_initDone)

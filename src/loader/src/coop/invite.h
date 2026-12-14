@@ -18,6 +18,7 @@
 
 #include "sync_format.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -660,8 +661,11 @@ namespace biorand::coop::invite
             }
             if (connected)
                 return o;
+            // The guest of a session that ended is still listed until its leave reaches the lobby: not again.
+            if (m_ended != 0 && std::none_of(members.begin(), members.end(), [&](const Member& m) { return m.id == m_ended; }))
+                m_ended = 0;
             for (const auto& m : members)
-                if (m.state == MemberState::Joining)
+                if (m.state == MemberState::Joining && m.id != m_ended)
                 {
                     m_armed = m.id;
                     m_armedMs = now;
@@ -676,11 +680,143 @@ namespace biorand::coop::invite
 
         void Forget() { m_armed = 0; }
 
+        // M19: the live session with `peer` ended (it left, timed out): a new member may join; `peer` itself
+        // only once it has left the lobby and entered it again.
+        void OnSessionEnded(uint64_t peer)
+        {
+            m_armed = 0;
+            m_ended = peer;
+        }
+
     private:
+        uint64_t m_ended = 0;
         uint64_t m_armed = 0;
         uint64_t m_armedMs = 0;
         uint64_t m_toldId = 0;
         MemberState m_toldState = MemberState::None;
+    };
+
+    // ---- The end of a live session (M19) ---------------------------------------------------------------
+
+    // How the connection of a live session went down (transport.h).
+    enum class DropKind : uint8_t
+    {
+        None,     // connected
+        Left,     // the other player left on purpose (its game closed or its session ended): endpoint.h kDisconnectLeaving
+        TimedOut, // nothing from it for the timeout (10 s): its game crashed or the network is gone
+        Other,    // a reset (an inbox overflow, a protocol error): both games reconnect on their own
+    };
+
+    struct SessionEndOut
+    {
+        bool stopNetwork = false; // net::Stop(): no reconnecting from here on (the drop is final)
+        bool showLeft = false;    // the "<name> left the game." box
+        bool end = false;         // the session is over: back to no session (single-player, our own lobby)
+        const char* log = nullptr;
+    };
+
+    // A live invite session ends when its connection is gone for good: at once when the other player left or
+    // timed out, after kReconnectGraceMs when it only dropped (a reset reconnects within ~2.3 s: the 2 s linger
+    // and a Hello). The network stops then; the session ends once this PC's co-op code has handed the
+    // characters back (`settled`: the partner is the AI again, a spectator has its own character) or after
+    // kSettleMaxMs (an event that runs on and on).
+    class SessionEnd
+    {
+    public:
+        static constexpr uint64_t kReconnectGraceMs = 5000;
+        static constexpr uint64_t kSettleMaxMs = 20000;
+        static constexpr int kSettledFrames = 3; // late frames in a row with `settled`
+
+        enum class Stage : uint8_t
+        {
+            Idle,     // no live session, or connected
+            Grace,    // dropped: waiting for a reconnect
+            Settling, // the network is stopped; waiting for the characters
+        };
+
+        Stage GetStage() const { return m_stage; }
+        DropKind Why() const { return m_why; }
+
+        // Every late frame. live = a live invite session (RuntimeSessionState 2).
+        SessionEndOut Update(uint64_t now, bool live, DropKind drop, bool settled)
+        {
+            SessionEndOut o;
+            if (!live)
+            {
+                m_stage = Stage::Idle;
+                return o;
+            }
+            switch (m_stage)
+            {
+            case Stage::Idle:
+                if (drop == DropKind::None)
+                    break;
+                m_sinceMs = now;
+                m_why = drop;
+                if (drop == DropKind::Other)
+                {
+                    m_stage = Stage::Grace;
+                    o.log = "the connection dropped: waiting up to 5 s for it to come back";
+                    break;
+                }
+                Stop(o, now);
+                break;
+            case Stage::Grace:
+                if (drop == DropKind::None)
+                {
+                    m_stage = Stage::Idle;
+                    o.log = "the connection is back: the session goes on";
+                }
+                else if (drop != DropKind::Other || now - m_sinceMs >= kReconnectGraceMs)
+                {
+                    if (drop != DropKind::Other)
+                        m_why = drop;
+                    Stop(o, now);
+                }
+                break;
+            case Stage::Settling:
+                m_settled = settled ? m_settled + 1 : 0;
+                if (m_settled >= kSettledFrames || now - m_sinceMs >= kSettleMaxMs)
+                {
+                    o.end = true;
+                    o.log = m_settled >= kSettledFrames ? "the characters are handed back: the session ends"
+                                                        : "the characters weren't handed back within 20 s: the session ends anyway";
+                    m_stage = Stage::Idle;
+                }
+                break;
+            }
+            return o;
+        }
+
+        static const char* WhyText(DropKind d)
+        {
+            switch (d)
+            {
+            case DropKind::Left: return "the other player left";
+            case DropKind::TimedOut: return "the other player timed out";
+            case DropKind::Other: return "the connection didn't come back";
+            case DropKind::None: break;
+            }
+            return "-";
+        }
+
+    private:
+        Stage m_stage = Stage::Idle;
+        DropKind m_why = DropKind::None;
+        uint64_t m_sinceMs = 0;
+        int m_settled = 0;
+
+        void Stop(SessionEndOut& o, uint64_t now)
+        {
+            m_stage = Stage::Settling;
+            m_sinceMs = now;
+            m_settled = 0;
+            o.stopNetwork = true;
+            o.showLeft = true;
+            o.log = m_why == DropKind::Left       ? "the other player left: the network stops; the session ends once the characters are handed back"
+                    : m_why == DropKind::TimedOut ? "the other player timed out: the network stops; the session ends once the characters are handed back"
+                                                  : "the connection didn't come back in 5 s: the network stops; the session ends once the characters are handed back";
+        }
     };
 
     // ---- The join freeze ----------------------------------------------------------------------------
@@ -1006,7 +1142,7 @@ namespace biorand::coop::invite
         case InviteDialog::InvitesOff: return "Steam invites are off\r\n(invites=0 in biorand-coop.ini).";
         case InviteDialog::InCoop: return "You are already in a co-op game.";
         case InviteDialog::Joining: return "Steam invite: you are joining\r\na friend's game.";
-        case InviteDialog::Guest: return "Steam invite: you joined a friend's game.\r\nRestart the game to invite friends.";
+        case InviteDialog::Guest: return "Steam invite: you are in a friend's game.\r\nYou can invite once it ends.";
         case InviteDialog::LocalLobby: return "Steam invite: not with lobby=local\r\n(the test lobby on this PC).";
         case InviteDialog::NoSteam: return "Steam invite: Steam isn't running.";
         case InviteDialog::Offline: return "Steam invite: Steam is offline.\r\nInvites need Steam to be online.";

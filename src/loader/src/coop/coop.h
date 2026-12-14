@@ -177,6 +177,18 @@ namespace biorand::coop
     int RuntimeSessionState();
     // The armed or live runtime session is the host's.
     bool RuntimeSessionHost();
+    // M19: the live runtime session is over (its connection is gone for good): the game goes back to no
+    // session, as before the first invite. The file's config again (single-player options: no character
+    // forced, zapping, the partner's AI), the co-op patches out (RevertSessionPatches), the status line
+    // hidden. The hooks stay but do nothing until a session goes live again (either role).
+    void EndRuntimeSession(const char* why);
+    // coop.cpp: the byte patches of a session (zap=0) out / in again; InstallGameHooks only patches once.
+    void RevertSessionPatches();
+    // coop.cpp, M19: this PC's characters are handed back after a drop: the partner is the AI and in play,
+    // this player controls its own character (not spectating, nothing parked by co-op).
+    bool CoopSoloSettled();
+    // sync_glue.cpp, M19: the session ended: the role-bound state (the new-game follow) is made again.
+    void SyncSessionEnded();
     // The armed session's connection is up: its config becomes the game's (Enabled() from now on).
     bool GoLiveRuntimeSession();
     // M19: the game is closing (its SteamAPI_Shutdown, hooked in main.cpp; once): the network thread stops

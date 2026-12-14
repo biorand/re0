@@ -560,6 +560,76 @@ namespace
             CHECK(t.find('<') == std::string::npos && t.find('>') == std::string::npos); // no message tags
         }
     }
+    // M19: the end of a live session, and the host's lobby after it.
+    void TestSessionEnd()
+    {
+        using invite::DropKind;
+        using invite::SessionEnd;
+        SessionEnd e;
+        // Not live, or connected: nothing.
+        auto o = e.Update(0, false, DropKind::Left, true);
+        CHECK(!o.stopNetwork && !o.end && e.GetStage() == SessionEnd::Stage::Idle);
+        o = e.Update(10, true, DropKind::None, true);
+        CHECK(!o.stopNetwork && !o.end);
+        // The other player left: the network stops at once, the box shows; the end waits for 3 settled frames.
+        o = e.Update(100, true, DropKind::Left, false);
+        CHECK(o.stopNetwork && o.showLeft && !o.end && e.GetStage() == SessionEnd::Stage::Settling && e.Why() == DropKind::Left);
+        o = e.Update(116, true, DropKind::Left, true);
+        CHECK(!o.end && !o.stopNetwork);
+        o = e.Update(132, true, DropKind::Left, false); // not settled again: counts from 0
+        o = e.Update(148, true, DropKind::Left, true);
+        o = e.Update(164, true, DropKind::Left, true);
+        CHECK(!o.end);
+        o = e.Update(180, true, DropKind::Left, true);
+        CHECK(o.end && e.GetStage() == SessionEnd::Stage::Idle);
+        // A timeout ends the same way; never settled: ends after kSettleMaxMs.
+        SessionEnd t;
+        o = t.Update(1000, true, DropKind::TimedOut, false);
+        CHECK(o.stopNetwork && t.Why() == DropKind::TimedOut);
+        o = t.Update(1000 + SessionEnd::kSettleMaxMs - 1, true, DropKind::TimedOut, false);
+        CHECK(!o.end);
+        o = t.Update(1000 + SessionEnd::kSettleMaxMs, true, DropKind::TimedOut, false);
+        CHECK(o.end);
+        // A plain drop (a reset): grace; it comes back: the session goes on.
+        SessionEnd r;
+        o = r.Update(0, true, DropKind::Other, false);
+        CHECK(!o.stopNetwork && !o.showLeft && r.GetStage() == SessionEnd::Stage::Grace);
+        o = r.Update(2400, true, DropKind::None, false);
+        CHECK(!o.stopNetwork && r.GetStage() == SessionEnd::Stage::Idle);
+        // It doesn't: the network stops after the grace.
+        o = r.Update(10000, true, DropKind::Other, false);
+        o = r.Update(10000 + SessionEnd::kReconnectGraceMs - 1, true, DropKind::Other, false);
+        CHECK(!o.stopNetwork);
+        o = r.Update(10000 + SessionEnd::kReconnectGraceMs, true, DropKind::Other, false);
+        CHECK(o.stopNetwork && o.showLeft && r.Why() == DropKind::Other);
+        // During the grace the drop turns out to be a leave: at once.
+        SessionEnd g;
+        g.Update(0, true, DropKind::Other, false);
+        o = g.Update(500, true, DropKind::Left, false);
+        CHECK(o.stopNetwork && g.Why() == DropKind::Left);
+        // The session stops being live meanwhile (the game closed it): back to idle.
+        o = g.Update(600, false, DropKind::Left, true);
+        CHECK(!o.end && g.GetStage() == SessionEnd::Stage::Idle);
+
+        // The host: the ended session's guest still listed as joining doesn't arm again until it has left.
+        HostLobby h;
+        h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 0);
+        CHECK(h.Armed() == kGuestId);
+        h.OnSessionEnded(kGuestId);
+        CHECK(h.Armed() == 0);
+        auto ho = h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 100);
+        CHECK(!ho.arm);
+        // Another friend may join meanwhile.
+        ho = h.OnMembers({{kGuestId, MemberState::Joining}, {kOtherId, MemberState::Joining}}, false, false, 200);
+        CHECK(ho.arm && ho.peer == kOtherId);
+        // The old guest, gone and back: it can join again.
+        HostLobby h2;
+        h2.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 0);
+        h2.OnSessionEnded(kGuestId);
+        h2.OnMembers({}, false, false, 100);
+        ho = h2.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 200);
+        CHECK(ho.arm && ho.peer == kGuestId);
+    }
 }
 
 int main()
@@ -576,6 +646,7 @@ int main()
     TestGuestFailures();
     TestHostLobby();
     TestHostTold();
+    TestSessionEnd();
     TestFreezeMessages();
     TestFreezeHandshake();
     TestFreezeTimeouts();
