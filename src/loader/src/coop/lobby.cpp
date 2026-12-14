@@ -228,6 +228,7 @@ namespace biorand::coop::lobby
                         m_enter.lobby = m_entering;
                         m_enter.ok = got && !failed && !failed2 && r.response == kChatRoomEnterSuccess;
                         m_enter.full = got && r.response == kChatRoomEnterFull;
+                        m_enter.response = got ? r.response : 0;
                         m_enterDone = true;
                         Log("coop: invite: entered lobby %s: %s (response %u)", Redacted(m_entering).c_str(), m_enter.ok ? "ok" : "failed",
                             got ? r.response : 0);
@@ -290,6 +291,41 @@ namespace biorand::coop::lobby
                     m_privateConnectRetryMs = now + 10000;
             }
 
+            bool CanKnock() const override { return true; }
+
+            void SetKnock(uint64_t lobby) override
+            {
+                if (!Ready() || lobby == m_knock)
+                    return;
+                std::string v = invite::BuildKnock(lobby);
+                bool ok = m_friends->SetRichPresence(invite::kPresenceKnock, v.c_str());
+                Log("coop: invite: rich presence biorand_knock %s: SetRichPresence %s", lobby != 0 ? ("= lobby " + Redacted(lobby)).c_str() : "deleted",
+                    ok ? "true" : "FALSE");
+                m_knock = lobby; // not retried: the guest tries again every 2 s and the knock is set again on the next one
+            }
+
+            void AdmitKnocks(uint64_t now) override
+            {
+                if (!Ready() || m_own == 0 || now < m_nextKnockCheckMs)
+                    return;
+                m_nextKnockCheckMs = now + 1000;
+                int n = m_friends->GetFriendCount(kFriendFlagImmediate);
+                for (int i = 0; i < n && i < 4000; i++)
+                {
+                    uint64_t id = 0;
+                    m_friends->GetFriendByIndex(&id, i, kFriendFlagImmediate);
+                    if (id == 0 || !invite::KnockMatches(m_friends->GetFriendRichPresence(id, invite::kPresenceKnock), m_own))
+                        continue;
+                    auto it = m_admitted.find(id);
+                    if (it != m_admitted.end() && now - it->second < 10000)
+                        continue;
+                    m_admitted[id] = now;
+                    bool ok = m_mm->InviteUserToLobby(m_own, id);
+                    Log("coop: invite: host: friend %s knocked on our lobby %s: InviteUserToLobby %s", Redacted(id).c_str(), Redacted(m_own).c_str(),
+                        ok ? "true" : "FALSE");
+                }
+            }
+
             bool LoggedOn() override { return Ready() && m_loggedOn; }
             bool OverlayEnabled() override { return Ready() && m_utils->IsOverlayEnabled(); }
 
@@ -343,6 +379,10 @@ namespace biorand::coop::lobby
             uint32_t m_protocol;
             std::string m_privateConnect; // what connect_private holds ("" = deleted)
             uint64_t m_privateConnectRetryMs = 0;
+            uint64_t m_knock = 0;          // what biorand_knock names
+            uint64_t m_nextKnockCheckMs = 0;
+            std::map<uint64_t, uint64_t> m_admitted; // friend -> when we sent their lobby invite
+            static constexpr int kFriendFlagImmediate = 4;
             ISteamMatchmaking009* m_mm = nullptr;
             ISteamFriends014* m_friends = nullptr;
             ISteamUtils007* m_utils = nullptr;
@@ -448,8 +488,9 @@ namespace biorand::coop::lobby
         class LocalLobby : public ILobby
         {
         public:
-            LocalLobby(std::wstring dir, std::string name, uint16_t port, std::string loader, uint32_t protocol)
-                : m_dir(std::move(dir)), m_name(std::move(name)), m_port(port), m_loader(std::move(loader)), m_protocol(protocol)
+            LocalLobby(std::wstring dir, std::string name, uint16_t port, std::string loader, uint32_t protocol, bool inviteOnly)
+                : m_dir(std::move(dir)), m_name(std::move(name)), m_port(port), m_loader(std::move(loader)), m_protocol(protocol),
+                  m_inviteOnly(inviteOnly)
             {
                 m_pid = GetCurrentProcessId();
                 m_self = 0x0110000100000000ull | m_pid;
@@ -489,11 +530,13 @@ namespace biorand::coop::lobby
                     for (const auto& [k, v] : invite::LobbyData(0, m_loader, m_protocol, udp, m_name))
                         kv[k] = v;
                     kv["pid"] = std::to_string(m_pid);
+                    if (m_inviteOnly)
+                        kv["invite_only"] = "1";
                     if (WriteKv(LobbyPath(lobby), kv))
                     {
                         m_own = lobby;
-                        biorand::Log("coop: invite: our local lobby 0x%016llX is open (%ls, UDP port %u)", static_cast<unsigned long long>(lobby),
-                                     m_dir.c_str(), static_cast<unsigned>(m_port));
+                        biorand::Log("coop: invite: our local lobby 0x%016llX is open (%ls, UDP port %u%s)", static_cast<unsigned long long>(lobby),
+                                     m_dir.c_str(), static_cast<unsigned>(m_port), m_inviteOnly ? ", invite only" : "");
                     }
                 }
             }
@@ -521,12 +564,42 @@ namespace biorand::coop::lobby
 
             bool OpenInviteDialog() override { return false; }
             void SetPrivateConnect(bool) override {}
+            bool CanKnock() const override { return m_inviteOnly; }
+
+            void SetKnock(uint64_t lobby) override
+            {
+                if (lobby == m_knock)
+                    return;
+                if (m_knock != 0)
+                    DeleteFileW(ExtraPath(m_knock, L"knock", m_self).c_str());
+                if (lobby != 0)
+                    WriteKv(ExtraPath(lobby, L"knock", m_self), {{"pid", std::to_string(m_pid)}});
+                biorand::Log("coop: invite: knock on local lobby 0x%016llX: %s", static_cast<unsigned long long>(lobby != 0 ? lobby : m_knock),
+                             lobby != 0 ? "written" : "deleted");
+                m_knock = lobby;
+            }
+
+            void AdmitKnocks(uint64_t now) override
+            {
+                if (m_own == 0 || now < m_nextKnockCheckMs)
+                    return;
+                m_nextKnockCheckMs = now + 1000;
+                for (const auto& [id, kv] : Files(m_own, L"knock"))
+                {
+                    if (GetFileAttributesW(ExtraPath(m_own, L"invited", id).c_str()) != INVALID_FILE_ATTRIBUTES)
+                        continue;
+                    bool ok = WriteKv(ExtraPath(m_own, L"invited", id), {{"pid", std::to_string(m_pid)}});
+                    biorand::Log("coop: invite: host: player 0x%016llX knocked on our local lobby: lobby invite %s", static_cast<unsigned long long>(id),
+                                 ok ? "written" : "NOT written");
+                }
+            }
+
             bool LoggedOn() override { return true; }
             bool OverlayEnabled() override { return false; }
 
             void Enter(uint64_t lobby) override
             {
-                m_enter = {lobby, false, false};
+                m_enter = {lobby, false, false, 2};
                 m_enterDone = true;
                 Kv kv = ReadKv(LobbyPath(lobby));
                 auto pid = kv.find("pid");
@@ -535,15 +608,26 @@ namespace biorand::coop::lobby
                     biorand::Log("coop: invite: local lobby 0x%016llX: not open", static_cast<unsigned long long>(lobby));
                     return;
                 }
+                auto only = kv.find("invite_only");
+                if (only != kv.end() && only->second == "1" &&
+                    GetFileAttributesW(ExtraPath(lobby, L"invited", m_self).c_str()) == INVALID_FILE_ATTRIBUTES)
+                {
+                    m_enter.response = 3;
+                    biorand::Log("coop: invite: local lobby 0x%016llX is invite only and has no lobby invite for us (response 3)",
+                                 static_cast<unsigned long long>(lobby));
+                    return;
+                }
                 for (const auto& [id, m] : MemberFiles(lobby))
                     if (id != m_self)
                     {
                         m_enter.full = true;
+                        m_enter.response = 4;
                         biorand::Log("coop: invite: local lobby 0x%016llX is full", static_cast<unsigned long long>(lobby));
                         return;
                     }
                 m_member = {{"pid", std::to_string(m_pid)}, {"name", m_name}};
                 m_enter.ok = WriteKv(MemberPath(lobby, m_self), m_member);
+                m_enter.response = m_enter.ok ? 1 : 5;
                 biorand::Log("coop: invite: entered local lobby 0x%016llX: %s", static_cast<unsigned long long>(lobby), m_enter.ok ? "ok" : "write failed");
             }
 
@@ -595,6 +679,43 @@ namespace biorand::coop::lobby
             EnterResult m_enter;
             Kv m_member;
             std::map<uint64_t, std::string> m_names;
+            bool m_inviteOnly = false;
+            uint64_t m_knock = 0;
+            uint64_t m_nextKnockCheckMs = 0;
+
+            // lobby-<lobby>-<kind>-<player>.ini: the knock (the guest's) and the lobby invite (the host's).
+            std::wstring ExtraPath(uint64_t lobby, const wchar_t* kind, uint64_t player) const
+            {
+                wchar_t name[96];
+                swprintf_s(name, L"\\lobby-%016llX-%ls-%016llX.ini", static_cast<unsigned long long>(lobby), kind,
+                           static_cast<unsigned long long>(player));
+                return m_dir + name;
+            }
+
+            // The <kind> files of a lobby whose writer still runs.
+            std::vector<std::pair<uint64_t, Kv>> Files(uint64_t lobby, const wchar_t* kind)
+            {
+                std::vector<std::pair<uint64_t, Kv>> out;
+                wchar_t pattern[96];
+                swprintf_s(pattern, L"\\lobby-%016llX-%ls-*.ini", static_cast<unsigned long long>(lobby), kind);
+                WIN32_FIND_DATAW fd;
+                HANDLE h = FindFirstFileW((m_dir + pattern).c_str(), &fd);
+                if (h == INVALID_HANDLE_VALUE)
+                    return out;
+                do
+                {
+                    const wchar_t* dash = wcsrchr(fd.cFileName, L'-');
+                    if (dash == nullptr)
+                        continue;
+                    Kv kv = ReadKv(m_dir + L"\\" + fd.cFileName);
+                    auto pid = kv.find("pid");
+                    if (pid == kv.end() || !ProcessAlive(static_cast<uint32_t>(std::strtoul(pid->second.c_str(), nullptr, 10))))
+                        continue;
+                    out.emplace_back(wcstoull(dash + 1, nullptr, 16), std::move(kv));
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+                return out;
+            }
 
             std::wstring LobbyPath(uint64_t lobby) const
             {
@@ -645,9 +766,9 @@ namespace biorand::coop::lobby
     }
 
     std::unique_ptr<ILobby> CreateLocalLobby(const std::wstring& dir, const std::string& name, uint16_t port,
-                                             const std::string& ourLoader, uint32_t protocol)
+                                             const std::string& ourLoader, uint32_t protocol, bool inviteOnly)
     {
-        return std::make_unique<LocalLobby>(dir, name, port, ourLoader, protocol);
+        return std::make_unique<LocalLobby>(dir, name, port, ourLoader, protocol, inviteOnly);
     }
 
     void PushRequest(const Request& r)

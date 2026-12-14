@@ -1000,6 +1000,9 @@ namespace
                 case 12:
                     biorand::coop::InviteDebugFreeze(a.i1 == 1);
                     break;
+                case 13:
+                    biorand::coop::InviteOpenOverlay("bot (CoopTest 13)");
+                    break;
                 default:
                     biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

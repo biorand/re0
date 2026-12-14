@@ -205,6 +205,8 @@ namespace
         auto key = ParseCoopIni("[coop]\ninvite_key=F8\n");
         CHECK(key.inviteKey == 0x77 && !key.coopKeys && !key.session);
         CHECK(ParseCoopIni("[coop]\ninvite_key=0\n").inviteKey == 0);
+        CHECK(!none.lobbyInviteOnly && ParseCoopIni("[coop]\nlobby=local\nlobby_invite_only=1\n").lobbyInviteOnly);
+        CHECK(!ParseCoopIni("[coop]\nlobby_invite_only=1\n").coopKeys);
         std::vector<std::string> keyWarnings;
         CHECK(ParseCoopIni("[coop]\ninvite_key=ctrl\n", &keyWarnings).inviteKey == 0x75 && keyWarnings.size() == 1);
 

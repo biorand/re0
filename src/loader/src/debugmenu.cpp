@@ -518,12 +518,43 @@ namespace
         LeaveCriticalSection(&s_lock);
     }
 
+    // The main page's rows: the co-op ones only in a session, the invite only with Steam invites on.
+    enum class MainRow
+    {
+        RoomJump,
+        Save,
+        Invincible,
+        Inventory,
+        ItemBox,
+        Invite,
+        Resync,
+        Desync,
+        Drop,
+        NetCut,
+        Close,
+    };
+
+    int MainRows(MainRow (&out)[16])
+    {
+        int n = 0;
+        for (MainRow r : {MainRow::RoomJump, MainRow::Save, MainRow::Invincible, MainRow::Inventory, MainRow::ItemBox})
+            out[n++] = r;
+        if (biorand::coop::InvitesWanted())
+            out[n++] = MainRow::Invite;
+        if (biorand::coop::GetConfig().session)
+            for (MainRow r : {MainRow::Resync, MainRow::Desync, MainRow::Drop, MainRow::NetCut})
+                out[n++] = r;
+        out[n++] = MainRow::Close;
+        return n;
+    }
+
     int RowCount(Page page)
     {
+        MainRow rows[16];
         switch (page)
         {
         case Page::Main:
-            return biorand::coop::GetConfig().session ? 10 : 6;
+            return MainRows(rows);
         case Page::Room:
             return 4;
         case Page::Inventory:
@@ -648,15 +679,18 @@ namespace
         switch (s_page)
         {
         case Page::Main:
-            if (row == 0)
+        {
+            MainRow rows[16];
+            MainRow r = row < MainRows(rows) ? rows[row] : MainRow::Close;
+            if (r == MainRow::RoomJump)
                 OpenRoomPage();
-            else if (row == 1)
+            else if (r == MainRow::Save)
             {
                 p.action = Action::Save;
                 Queue(p);
                 s_open = false;
             }
-            else if (row == 2)
+            else if (r == MainRow::Invincible)
             {
                 EnterCriticalSection(&s_lock);
                 s_invincible = !s_invincible;
@@ -664,33 +698,39 @@ namespace
                 LeaveCriticalSection(&s_lock);
                 SetStatus("Invincibility %s", s_invincible ? "on" : "off");
             }
-            else if (row == 3)
+            else if (r == MainRow::Inventory)
             {
                 s_page = Page::Inventory;
             }
-            else if (row == 4)
+            else if (r == MainRow::ItemBox)
             {
                 p.action = Action::OpenItemBox;
                 Queue(p);
                 s_open = false;
             }
-            else if (row == 5 && biorand::coop::GetConfig().session)
+            else if (r == MainRow::Invite)
+            {
+                // Steam's invite dialog for our lobby (or a status box saying why not); the menu gets out of its way.
+                s_open = false;
+                biorand::coop::InviteOpenOverlay("F5 menu");
+            }
+            else if (r == MainRow::Resync)
             {
                 biorand::coop::SyncRequestResync();
                 SetStatus("Co-op: asked the host for its game");
                 s_open = false;
             }
-            else if (row == 6 && biorand::coop::GetConfig().session)
+            else if (r == MainRow::Desync)
             {
                 biorand::coop::SyncDesyncTest(kDesyncTestFlag);
                 SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
             }
-            else if (row == 7 && biorand::coop::GetConfig().session)
+            else if (r == MainRow::Drop)
             {
                 biorand::coop::SyncDropTest();
                 SetStatus("Co-op: drop test queued");
             }
-            else if (row == 8 && biorand::coop::GetConfig().session)
+            else if (r == MainRow::NetCut)
             {
                 biorand::coop::NetDebugCut(15000);
                 SetStatus("Co-op: network cut for 15 s (the connection times out after 10 s)");
@@ -701,6 +741,7 @@ namespace
                 s_open = false;
             }
             break;
+        }
         case Page::Room:
             if (row == 3)
             {
@@ -883,21 +924,31 @@ namespace
             EnterCriticalSection(&s_lock);
             invincible = s_invincible;
             LeaveCriticalSection(&s_lock);
-            b.Row(0, "Room jump...");
-            b.Row(1, "Save game");
-            b.Row(2, "Invincible: %s", invincible ? "ON" : "OFF");
-            b.Row(3, "Inventory...");
-            b.Row(4, "Open item box");
-            if (biorand::coop::GetConfig().session)
-            {
-                b.Row(5, "Co-op: resync from the host");
-                b.Row(6, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag);
-                b.Row(7, "Co-op: drop test item here");
-                b.Row(8, "Co-op: cut the network for 15 s");
-                b.Row(9, "Close");
-            }
-            else
-                b.Row(5, "Close");
+            MainRow rows[16];
+            int n = MainRows(rows);
+            for (int i = 0; i < n; i++)
+                switch (rows[i])
+                {
+                case MainRow::RoomJump: b.Row(i, "Room jump..."); break;
+                case MainRow::Save: b.Row(i, "Save game"); break;
+                case MainRow::Invincible: b.Row(i, "Invincible: %s", invincible ? "ON" : "OFF"); break;
+                case MainRow::Inventory: b.Row(i, "Inventory..."); break;
+                case MainRow::ItemBox: b.Row(i, "Open item box"); break;
+                case MainRow::Invite:
+                {
+                    int key = biorand::coop::InviteKey();
+                    if (key > 0)
+                        b.Row(i, "Co-op: invite a Steam friend (%s)", biorand::coop::invite::HotkeyName(key).c_str());
+                    else
+                        b.Row(i, "Co-op: invite a Steam friend");
+                    break;
+                }
+                case MainRow::Resync: b.Row(i, "Co-op: resync from the host"); break;
+                case MainRow::Desync: b.Row(i, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag); break;
+                case MainRow::Drop: b.Row(i, "Co-op: drop test item here"); break;
+                case MainRow::NetCut: b.Row(i, "Co-op: cut the network for 15 s"); break;
+                case MainRow::Close: b.Row(i, "Close"); break;
+                }
             break;
         }
         case Page::Room:

@@ -669,7 +669,9 @@ namespace
                 Log("coop: invite: guest: lobby data: marker %d, loader %s, protocol %u, host %s", info.marker ? 1 : 0,
                     info.loader == LoaderVersionText() ? "the same as ours" : info.loader.empty() ? "(none)" : info.loader.c_str(), info.protocol,
                     s_local ? info.udp.c_str() : info.host != 0 ? Tag(info.host).c_str() : "(none)");
-            ApplyGuest(s_guest.OnLobbyEntered(e.lobby, e.ok, e.full, info, LoaderVersionText(), net::kProtocolVersion, !s_local, ctx, now), now);
+            ApplyGuest(s_guest.OnLobbyEntered(e.lobby, e.Kind(), s_lobby->CanKnock(), info, LoaderVersionText(), net::kProtocolVersion, !s_local,
+                                              ctx, now),
+                       now);
         }
         if (s_guest.Stage() == invite::GuestStage::Asking)
         {
@@ -877,7 +879,7 @@ namespace biorand::coop
                 DWORD n = GetTempPathW(MAX_PATH, temp);
                 dir = std::wstring(temp, n) + L"biorand-coop-lobbies";
             }
-            s_lobby = lobby::CreateLocalLobby(dir, cfg.name, cfg.lobbyPort, LoaderVersionText(), net::kProtocolVersion);
+            s_lobby = lobby::CreateLocalLobby(dir, cfg.name, cfg.lobbyPort, LoaderVersionText(), net::kProtocolVersion, cfg.lobbyInviteOnly);
         }
         else
             s_lobby = lobby::CreateSteamLobby(LoaderVersionText(), net::kProtocolVersion);
@@ -932,9 +934,14 @@ namespace biorand::coop
                 else
                     i++;
             int state = RuntimeSessionState();
-            // The friends list's "Invite to Play" (connect_private) while a friend can join our lobby.
-            s_lobby->SetPrivateConnect(invite::WantPrivateConnect(s_lobby->Own(), state == 1 || (state == 2 && Connected()),
-                                                                  s_guest.Stage() != invite::GuestStage::Idle, state != 0 && !IsHostRole()));
+            // The friends list's "Invite to Play" (connect_private) while a friend can join our lobby, and
+            // the knock of a friend who got it (a private lobby lets in only players with a lobby invite).
+            bool joinable = invite::WantPrivateConnect(s_lobby->Own(), state == 1 || (state == 2 && Connected()),
+                                                       s_guest.Stage() != invite::GuestStage::Idle, state != 0 && !IsHostRole());
+            s_lobby->SetPrivateConnect(joinable);
+            if (joinable)
+                s_lobby->AdmitKnocks(now);
+            s_lobby->SetKnock(s_guest.Knocking() ? s_guest.Lobby() : 0);
             if (state == 1)
             {
                 // Armed: only the network runs; its state is adopted here until the session goes live.

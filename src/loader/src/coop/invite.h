@@ -187,6 +187,19 @@ namespace biorand::coop::invite
 
     inline uint64_t ParseConnectString(std::string_view s) { return ParseConnectLobby(SplitConnectString(s)); }
 
+    // A private lobby lets in only players Steam has a lobby invite for, and "Invite to Play" sends none.
+    // So a guest that can't enter knocks: its own rich presence biorand_knock = the lobby id (rich
+    // presence reaches friends in the same game). The host, while a friend can join, gives every friend
+    // whose knock names its lobby a lobby invite (InviteUserToLobby), and the guest's next try gets in.
+    // Only someone who has our lobby id (from our connect_private) can knock, and only a friend is let in.
+    inline constexpr const char* kPresenceKnock = "biorand_knock";
+
+    inline std::string BuildKnock(uint64_t lobby) { return lobby != 0 ? std::to_string(lobby) : std::string(); }
+    inline bool KnockMatches(const char* value, uint64_t ownLobby)
+    {
+        return ownLobby != 0 && value != nullptr && ParseU64(value) == ownLobby;
+    }
+
     // connect_private is set only while a friend can join this game's lobby: it is open, nobody is
     // connected or connecting, and this game isn't joining (or the guest of) someone else's.
     inline bool WantPrivateConnect(uint64_t ownLobby, bool sessionBusy, bool joining, bool guest)
@@ -342,6 +355,14 @@ namespace biorand::coop::invite
         const char* log = nullptr;
     };
 
+    // The result of entering a lobby (LobbyEnter_t or the local lobby).
+    enum class EnterResponse : uint8_t
+    {
+        Ok,
+        Full,
+        NotAllowed, // anything else: a private lobby without an invite answers 3 (not allowed)
+    };
+
     class GuestJoin
     {
     public:
@@ -350,11 +371,15 @@ namespace biorand::coop::invite
         static constexpr uint64_t kConnectTimeoutMs = 30000;
         static constexpr uint64_t kDuplicateMs = 5000;   // the game's handler and ours both report one request
         static constexpr uint32_t kLeaveDelayMs = 2500;  // the host reads our member state before we leave
+        static constexpr uint64_t kKnockMs = 30000;      // knocking: how long the host has to let us in
+        static constexpr uint64_t kKnockRetryMs = 2000;  // knocking: the next JoinLobby
 
         GuestStage Stage() const { return m_stage; }
         uint64_t Lobby() const { return m_lobby; }
         uint64_t Friend() const { return m_friend; }
         const LobbyInfo& Info() const { return m_info; }
+        // Knocking on m_lobby (our rich presence biorand_knock names it while this is true).
+        bool Knocking() const { return m_stage == GuestStage::Entering && m_knockSinceMs != 0; }
 
         // A join request (callback 333, +connect_lobby, the bot). friendId may be 0 (cold start).
         GuestOut OnRequest(uint64_t lobby, uint64_t friendId, const GuestContext& ctx, uint64_t now)
@@ -388,27 +413,46 @@ namespace biorand::coop::invite
             m_friend = friendId;
             m_info = {};
             m_sinceMs = now;
+            m_knockSinceMs = 0;
+            m_retryAtMs = 0;
             o.enterLobby = true;
             o.box = Box::Joining;
             o.log = "entering the host's lobby";
             return o;
         }
 
-        // LobbyEnter_t (or the local lobby): ok = entered (response 1), full = the lobby is full.
-        GuestOut OnLobbyEntered(uint64_t lobby, bool ok, bool full, const LobbyInfo& info, std::string_view ourLoader,
+        // LobbyEnter_t (or the local lobby). canKnock: the lobby kind has knocking (Steam, or a local
+        // test lobby that is invite-only).
+        GuestOut OnLobbyEntered(uint64_t lobby, EnterResponse response, bool canKnock, const LobbyInfo& info, std::string_view ourLoader,
                                 uint32_t ourProtocol, bool needHost, const GuestContext& ctx, uint64_t now)
         {
             GuestOut o;
             o.lobby = m_lobby;
-            if (m_stage != GuestStage::Entering || lobby != m_lobby)
+            if (m_stage != GuestStage::Entering || lobby != m_lobby || m_retryAtMs != 0)
                 return o;
-            if (!ok)
+            if (response == EnterResponse::NotAllowed && canKnock && (m_knockSinceMs == 0 || now - m_knockSinceMs < kKnockMs))
             {
-                Reset();
-                o.box = full ? Box::Full : Box::Failed;
-                o.log = full ? "the lobby is full (a guest is in it already)" : "couldn't enter the lobby";
+                bool first = m_knockSinceMs == 0;
+                if (first)
+                    m_knockSinceMs = now;
+                m_retryAtMs = now + kKnockRetryMs;
+                o.log = first ? "not let in (a private lobby needs a lobby invite): knocking, the host invites us to its lobby"
+                              : "not let in yet: trying again";
                 return o;
             }
+            if (response != EnterResponse::Ok)
+            {
+                bool full = response == EnterResponse::Full;
+                bool knocked = m_knockSinceMs != 0;
+                Reset();
+                o.box = full ? Box::Full : Box::Failed;
+                o.log = full ? "the lobby is full (a guest is in it already)"
+                        : knocked ? "the host didn't let us in within 30 s (no lobby invite came)"
+                                  : "couldn't enter the lobby";
+                return o;
+            }
+            if (m_knockSinceMs != 0)
+                m_knockSinceMs = 0; // in: the knock goes
             m_info = info;
             LobbyCheck check = CheckLobby(info, ourLoader, ourProtocol, needHost);
             if (check != LobbyCheck::Ok)
@@ -484,7 +528,16 @@ namespace biorand::coop::invite
             GuestOut o;
             o.lobby = m_lobby;
             uint64_t age = now - m_sinceMs;
-            if (m_stage == GuestStage::Entering && age > kEnterTimeoutMs)
+            if (m_stage == GuestStage::Entering && m_retryAtMs != 0)
+            {
+                if (now >= m_retryAtMs)
+                {
+                    m_retryAtMs = 0;
+                    m_sinceMs = now;
+                    o.enterLobby = true;
+                }
+            }
+            else if (m_stage == GuestStage::Entering && age > kEnterTimeoutMs)
             {
                 o.leaveLobby = true;
                 o.box = Box::Failed;
@@ -517,6 +570,8 @@ namespace biorand::coop::invite
         uint64_t m_sinceMs = 0;
         uint64_t m_lastRequestLobby = 0;
         uint64_t m_lastRequestMs = 0;
+        uint64_t m_knockSinceMs = 0; // the first "not allowed" (0: not knocking)
+        uint64_t m_retryAtMs = 0;    // knocking: the next JoinLobby (0: none waiting)
         LobbyInfo m_info;
 
         GuestOut Connect(uint64_t now, bool leaveGame, const char* log)
@@ -540,6 +595,8 @@ namespace biorand::coop::invite
             m_stage = GuestStage::Idle;
             m_lobby = 0;
             m_friend = 0;
+            m_knockSinceMs = 0;
+            m_retryAtMs = 0;
         }
     };
 

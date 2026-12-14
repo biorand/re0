@@ -119,9 +119,9 @@ namespace
         o = g.OnRequest(kLobby, kHostId, title, 1100);
         CHECK(!o.enterLobby && o.box == Box::None && g.Stage() == GuestStage::Entering);
         // A LobbyEnter for another lobby is ignored.
-        o = g.OnLobbyEntered(kLobby + 1, true, false, GoodLobby(), kLoader, kProto, true, title, 1200);
+        o = g.OnLobbyEntered(kLobby + 1, EnterResponse::Ok, false, GoodLobby(), kLoader, kProto, true, title, 1200);
         CHECK(!o.connect && g.Stage() == GuestStage::Entering);
-        o = g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, title, 1300);
+        o = g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), kLoader, kProto, true, title, 1300);
         CHECK(o.connect && !o.ask && !o.goTitle && o.setMemberState && o.memberState == MemberState::Joining);
         CHECK(g.Stage() == GuestStage::Connecting && g.Info().host == kHostId);
         o = g.OnConnected(2000);
@@ -146,7 +146,7 @@ namespace
         {
             GuestJoin g;
             g.OnRequest(kLobby, kHostId, inGame, 0);
-            auto o = g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
+            auto o = g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
             CHECK(o.ask && o.freeze && o.box == Box::LeaveAndJoin && !o.connect && g.Stage() == GuestStage::Asking);
             o = g.OnAnswer(false, 3000);
             CHECK(o.unfreeze && o.closeBox && o.leaveLobby && o.leaveDelayMs > 0 && o.setMemberState &&
@@ -159,7 +159,7 @@ namespace
         {
             GuestJoin g;
             g.OnRequest(kLobby, kHostId, inGame, 0);
-            g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
+            g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
             auto o = g.OnAnswer(true, 4000);
             CHECK(o.unfreeze && o.goTitle && o.connect && o.memberState == MemberState::Joining && o.box == Box::Joining);
             CHECK(g.Stage() == GuestStage::Connecting);
@@ -168,7 +168,7 @@ namespace
             // Nobody answers: No after 120 s.
             GuestJoin g;
             g.OnRequest(kLobby, kHostId, inGame, 0);
-            g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
+            g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
             CHECK(!g.Update(100000).unfreeze);
             auto o = g.Update(500 + GuestJoin::kAskTimeoutMs + 1);
             CHECK(o.unfreeze && o.memberState == MemberState::Declined && g.Stage() == GuestStage::Idle);
@@ -181,19 +181,19 @@ namespace
         GuestJoin g;
         GuestContext title;
         g.OnRequest(kLobby, kHostId, title, 0);
-        auto o = g.OnLobbyEntered(kLobby, true, false, GoodLobby(), "dll-ffffffff", kProto, true, title, 100);
+        auto o = g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), "dll-ffffffff", kProto, true, title, 100);
         CHECK(!o.connect && !o.ask && o.box == Box::Mismatch && o.leaveLobby && o.memberState == MemberState::Mismatch);
         CHECK(g.Stage() == GuestStage::Idle);
         // Not a BioRand lobby at all.
         g.OnRequest(kLobby + 1, kHostId, title, 10000);
         LobbyInfo none;
-        o = g.OnLobbyEntered(kLobby + 1, true, false, none, kLoader, kProto, true, title, 10100);
+        o = g.OnLobbyEntered(kLobby + 1, EnterResponse::Ok, false, none, kLoader, kProto, true, title, 10100);
         CHECK(!o.connect && o.box == Box::Failed);
         // In a game of its own, a mismatch doesn't ask first.
         GuestContext inGame;
         inGame.inGame = true;
         g.OnRequest(kLobby + 2, kHostId, inGame, 20000);
-        o = g.OnLobbyEntered(kLobby + 2, true, false, GoodLobby(), "dll-ffffffff", kProto, true, inGame, 20100);
+        o = g.OnLobbyEntered(kLobby + 2, EnterResponse::Ok, false, GoodLobby(), "dll-ffffffff", kProto, true, inGame, 20100);
         CHECK(!o.ask && !o.freeze && o.box == Box::Mismatch);
     }
 
@@ -203,7 +203,7 @@ namespace
         {
             GuestJoin g;
             g.OnRequest(kLobby, kHostId, title, 0);
-            auto o = g.OnLobbyEntered(kLobby, false, true, LobbyInfo{}, kLoader, kProto, true, title, 50);
+            auto o = g.OnLobbyEntered(kLobby, EnterResponse::Full, false, LobbyInfo{}, kLoader, kProto, true, title, 50);
             CHECK(o.box == Box::Full && !o.connect && g.Stage() == GuestStage::Idle);
         }
         {
@@ -216,9 +216,69 @@ namespace
         {
             GuestJoin g;
             g.OnRequest(kLobby, kHostId, title, 0);
-            g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, title, 100);
+            g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), kLoader, kProto, true, title, 100);
             auto o = g.Update(100 + GuestJoin::kConnectTimeoutMs + 1);
             CHECK(o.disconnect && o.leaveLobby && o.box == Box::Failed && g.Stage() == GuestStage::Idle);
+        }
+        {
+            // Not allowed and no knocking (a plain local lobby): fails at once.
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            auto o = g.OnLobbyEntered(kLobby, EnterResponse::NotAllowed, false, LobbyInfo{}, kLoader, kProto, true, title, 50);
+            CHECK(o.box == Box::Failed && !g.Knocking() && g.Stage() == GuestStage::Idle);
+        }
+        {
+            // A private lobby: knock, try again every 2 s, get in once the host's lobby invite is there.
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            auto o = g.OnLobbyEntered(kLobby, EnterResponse::NotAllowed, true, LobbyInfo{}, kLoader, kProto, true, title, 100);
+            CHECK(o.box == Box::None && !o.enterLobby && g.Knocking() && g.Stage() == GuestStage::Entering);
+            CHECK(!g.Update(100 + GuestJoin::kKnockRetryMs - 1).enterLobby);
+            o = g.Update(100 + GuestJoin::kKnockRetryMs);
+            CHECK(o.enterLobby && o.lobby == kLobby && o.box == Box::None && g.Knocking());
+            CHECK(!g.Update(100 + GuestJoin::kKnockRetryMs + 10).enterLobby); // one try at a time
+            // A stale result for another lobby is ignored.
+            CHECK(g.OnLobbyEntered(kLobby + 1, EnterResponse::Ok, true, GoodLobby(), kLoader, kProto, true, title, 2200).log == nullptr);
+            o = g.OnLobbyEntered(kLobby, EnterResponse::NotAllowed, true, LobbyInfo{}, kLoader, kProto, true, title, 2300);
+            CHECK(g.Knocking() && !o.enterLobby);
+            CHECK(g.Update(2300 + GuestJoin::kKnockRetryMs).enterLobby);
+            o = g.OnLobbyEntered(kLobby, EnterResponse::Ok, true, GoodLobby(), kLoader, kProto, true, title, 4500);
+            CHECK(o.connect && !g.Knocking() && g.Stage() == GuestStage::Connecting);
+            // The 20 s enter timeout counts from the last try, not the first.
+        }
+        {
+            // The host never lets us in: Failed after 30 s of knocking.
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            g.OnLobbyEntered(kLobby, EnterResponse::NotAllowed, true, LobbyInfo{}, kLoader, kProto, true, title, 100);
+            uint64_t t = 100;
+            bool failed = false;
+            for (int i = 0; i < 40 && !failed; i++)
+            {
+                t += GuestJoin::kKnockRetryMs;
+                CHECK(g.Update(t).enterLobby);
+                auto o = g.OnLobbyEntered(kLobby, EnterResponse::NotAllowed, true, LobbyInfo{}, kLoader, kProto, true, title, t + 100);
+                failed = o.box == Box::Failed;
+                t += 100;
+            }
+            CHECK(failed && !g.Knocking() && g.Stage() == GuestStage::Idle && t - 100 >= 100 + GuestJoin::kKnockMs);
+            CHECK(t <= 100 + GuestJoin::kKnockMs + GuestJoin::kKnockRetryMs + 200);
+        }
+        {
+            // Full while knocking: Full.
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            g.OnLobbyEntered(kLobby, EnterResponse::NotAllowed, true, LobbyInfo{}, kLoader, kProto, true, title, 100);
+            g.Update(2100);
+            auto o = g.OnLobbyEntered(kLobby, EnterResponse::Full, true, LobbyInfo{}, kLoader, kProto, true, title, 2200);
+            CHECK(o.box == Box::Full && !g.Knocking());
+        }
+        {
+            // The knock's value.
+            CHECK(BuildKnock(kLobby) == std::to_string(kLobby) && BuildKnock(0).empty());
+            CHECK(KnockMatches(BuildKnock(kLobby).c_str(), kLobby));
+            CHECK(!KnockMatches(BuildKnock(kLobby).c_str(), kLobby + 1) && !KnockMatches("", kLobby) && !KnockMatches(nullptr, kLobby));
+            CHECK(!KnockMatches("0", 0) && !KnockMatches(BuildKnock(kLobby).c_str(), 0));
         }
         {
             // An ini session: invites are off.

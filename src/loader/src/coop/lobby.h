@@ -23,6 +23,12 @@ namespace biorand::coop::lobby
         uint64_t lobby = 0;
         bool ok = false;
         bool full = false;
+        uint32_t response = 0; // Steam's EChatRoomEnterResponse (1 ok, 3 not allowed, 4 full); local: the same codes
+
+        invite::EnterResponse Kind() const
+        {
+            return ok ? invite::EnterResponse::Ok : full ? invite::EnterResponse::Full : invite::EnterResponse::NotAllowed;
+        }
     };
 
     class ILobby
@@ -50,6 +56,12 @@ namespace biorand::coop::lobby
         // The friends list's "Invite to Play" for our lobby (rich presence connect_private, invite.h): set
         // while `on` and our lobby is open, deleted otherwise. Steam calls only on a change. Local: nothing.
         virtual void SetPrivateConnect(bool on) = 0;
+        // The knock (invite.h): a guest that wasn't let in names the lobby in its rich presence
+        // biorand_knock (0 = none; Steam calls only on a change); the host lets friends whose knock names
+        // its lobby in with a lobby invite (call while a friend can join; it checks once a second).
+        virtual bool CanKnock() const = 0;
+        virtual void SetKnock(uint64_t lobby) = 0;
+        virtual void AdmitKnocks(uint64_t now) = 0;
         // Steam: logged on (checked once a second by Update) / ISteamUtils::IsOverlayEnabled. Local: true / false.
         virtual bool LoggedOn() = 0;
         virtual bool OverlayEnabled() = 0;
@@ -66,8 +78,9 @@ namespace biorand::coop::lobby
     // ourLoader / protocol go into our lobby's data.
     std::unique_ptr<ILobby> CreateSteamLobby(const std::string& ourLoader, uint32_t protocol);
     // dir: the shared folder; name: shown to the other player; port: the UDP port a host listens on.
+    // inviteOnly: entering needs a lobby invite, as a private Steam lobby (tests the knock).
     std::unique_ptr<ILobby> CreateLocalLobby(const std::wstring& dir, const std::string& name, uint16_t port,
-                                             const std::string& ourLoader, uint32_t protocol);
+                                             const std::string& ourLoader, uint32_t protocol, bool inviteOnly);
 
     // Steam's GameLobbyJoinRequested_t (333): our own callback registration and the game's handler
     // (0x682680, hooked) both queue here; the glue drains it every frame.

@@ -262,7 +262,7 @@ namespace biorand::coop::steam
         virtual SteamApiCall CreateLobby(LobbyType type, int maxMembers) = 0;                              // 13 -> LobbyCreated_t
         virtual SteamApiCall JoinLobby(uint64_t lobby) = 0;                                                // 14 -> LobbyEnter_t
         virtual void LeaveLobby(uint64_t lobby) = 0;                                                       // 15
-        virtual bool InviteUserToLobby(uint64_t lobby, uint64_t user) = 0;                                 // 16 (never called)
+        virtual bool InviteUserToLobby(uint64_t lobby, uint64_t user) = 0;                                 // 16 (a friend who knocked)
         virtual int GetNumLobbyMembers(uint64_t lobby) = 0;                                                // 17
         virtual uint64_t* GetLobbyMemberByIndex(uint64_t* out, uint64_t lobby, int index) = 0;             // 18
         virtual const char* GetLobbyData(uint64_t lobby, const char* key) = 0;                             // 19
@@ -289,10 +289,12 @@ namespace biorand::coop::steam
     {
     public:
         virtual const char* GetPersonaName() = 0;                       // 0
-#define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
-        BIORAND_UNUSED_VIRTUAL(1) BIORAND_UNUSED_VIRTUAL(2) BIORAND_UNUSED_VIRTUAL(3) BIORAND_UNUSED_VIRTUAL(4)
-        BIORAND_UNUSED_VIRTUAL(5) BIORAND_UNUSED_VIRTUAL(6)
-#undef BIORAND_UNUSED_VIRTUAL
+        virtual void Unused1() = 0;                                     // 1 SetPersonaName
+        virtual void Unused2() = 0;                                     // 2 GetPersonaState
+        virtual int GetFriendCount(int flags) = 0;                      // 3 (k_EFriendFlagImmediate = 4)
+        virtual uint64_t* GetFriendByIndex(uint64_t* out, int index, int flags) = 0; // 4: CSteamID (hidden return pointer)
+        virtual void Unused5() = 0;                                     // 5 GetFriendRelationship
+        virtual void Unused6() = 0;                                     // 6 GetFriendPersonaState
         virtual const char* GetFriendPersonaName(uint64_t user) = 0;    // 7
 #define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
         BIORAND_UNUSED_VIRTUAL(8) BIORAND_UNUSED_VIRTUAL(9) BIORAND_UNUSED_VIRTUAL(10) BIORAND_UNUSED_VIRTUAL(11)

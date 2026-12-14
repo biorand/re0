@@ -500,14 +500,14 @@ function TestHit([string]$Owner, [int]$Own, [int]$Group, [int]$Index) { Act4 $Ow
 # The guest is "invited" with the bot's CoopTest 9, which feeds the join handler exactly what Steam's
 # callback 333 delivers (lobby id, friend id). The originals are kept as biorand-coop.ini.off.
 $global:InviteMarker = '; #176 invite test ini'
-function Set-InviteInis([int]$Port = 27350) {
+function Set-InviteInis([int]$Port = 27350, [string]$Extra = '') {
     foreach ($i in 'A', 'B') {
         $p = "F:\re0-coop\$i\biorand-coop.ini"
         if ((Test-Path $p) -and -not ((Get-Content $p -Raw) -match [regex]::Escape($global:InviteMarker))) {
             if (Test-Path "$p.off") { throw "$p.off exists already" }
             Move-Item $p "$p.off"
         }
-        Set-Content $p "$($global:InviteMarker)`r`n[coop]`r`nlobby=local`r`nlobby_port=$Port`r`nname=$i`r`n" -Encoding ascii
+        Set-Content $p "$($global:InviteMarker)`r`n[coop]`r`nlobby=local`r`nlobby_port=$Port`r`nname=$i`r`n$Extra" -Encoding ascii
     }
 }
 function Restore-InviteInis {
@@ -608,6 +608,11 @@ function ScreenMotion([string]$I, [int]$Ms = 1000) {
     $a.Dispose(); $b.Dispose()
     [math]::Round($moved / $n, 3)
 }
+# Steam's invite dialog exactly as the invite_key (F6) and the F5 menu ask for it (bot CoopTest 13):
+# opens it, or a status box says why not (lobby=local: "not with lobby=local").
+function InviteDialog([string]$I) { Mark $I; Act4 $I CoopTest 13 | Out-Null; Wait-Log $I 'invite dialog \(bot' 5 }
+# The knock (a private lobby lets in only invitees): Set-InviteInis -Extra "lobby_invite_only=1`r`n" makes
+# the local lobby invite only; the guest knocks and the host writes its lobby invite.
 function TestFreeze([string]$I, [bool]$On) { Act4 $I CoopTest 12 $(if ($On) { 1 } else { 0 }) | Out-Null }
 # Solo-NewGame on both dormant instances at once (two single-player games in tr07): ~16 s instead of 32.
 function Solo-NewGame2([double]$TimeoutSec = 60) {

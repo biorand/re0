@@ -198,6 +198,10 @@ void TestDebugActionValidation()
     CHECK(ValidateDebugAction(act, false));
     act.i0 = 5;
     CHECK(ValidateDebugAction(act, false));
+    act.i0 = 13; // Steam's invite dialog
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 14;
+    CHECK(!ValidateDebugAction(act, false));
     act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));
 

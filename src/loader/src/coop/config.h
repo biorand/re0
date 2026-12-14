@@ -22,6 +22,7 @@
 //                        lobby_dir, UDP on 127.0.0.1, the bot's CoopTest 9 stands in for an invite)
 //   lobby_dir=...        local: the shared folder (default %TEMP%\biorand-coop-lobbies)
 //   lobby_port=27350     local: the UDP port a host listens on
+//   lobby_invite_only=0  local: 1 = enter only with a lobby invite, as a private Steam lobby (tests the knock)
 //   invite_key=F6        the key that opens Steam's invite dialog for our lobby (F1-F24, a virtual-key
 //                        code, or 0 for none); the F5 menu has the same entry
 //   A file with only these keys (and name=) doesn't turn co-op on: the game stays single-player until
@@ -132,6 +133,7 @@ namespace biorand::coop
         // #176: Steam invites (invites=, lobby=, lobby_dir=, lobby_port=, invite_key=).
         bool invites = true;
         int inviteKey = invite::kDefaultInviteKey; // virtual-key code, 0 = no key
+        bool lobbyInviteOnly = false;              // lobby=local: entering needs a lobby invite (the knock)
         bool localLobby = false;
         std::string lobbyDir;
         uint16_t lobbyPort = net::kDefaultPort;
@@ -317,7 +319,7 @@ namespace biorand::coop
         {
             std::string v = CoopConfig::Lower(raw);
             if (key == "invites" || key == "lobby" || key == "lobby_dir" || key == "lobby_port" ||
-                key == "invite_key")
+                key == "invite_key" || key == "lobby_invite_only")
                 continue; // #176, below; they don't turn co-op on
             if (key != "name")
                 cfg.coopKeys = true;
@@ -412,6 +414,7 @@ namespace biorand::coop
             warn("lobby=" + lobbyKind + " is not steam or local; using steam");
         cfg.lobbyDir = cfg.GetString("lobby_dir");
         cfg.lobbyPort = port("lobby_port", net::kDefaultPort, false);
+        cfg.lobbyInviteOnly = flag(CoopConfig::Lower(cfg.GetString("lobby_invite_only", "0")));
         if (auto key = cfg.Find("invite_key"))
         {
             int vk = invite::ParseHotkey(*key);
