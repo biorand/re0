@@ -695,7 +695,8 @@ namespace enhanced::coop::story
         std::vector<uint8_t> out(EncodedSize(m));
         Writer w(out.data(), out.size());
         Write(w, m);
-        out.resize(w.Size());
+        if (w.Size() < out.size()) // only ever shrinks (GCC 14 warns about a growing resize it can't rule out)
+            out.resize(w.Size());
         return out;
     }
     template <class T>
