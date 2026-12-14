@@ -25,6 +25,7 @@
 #include "log.h"
 #include "mod_format.h"
 
+#include <atomic>
 #include <climits>
 #include <cstring>
 #include <cstdlib>
@@ -208,7 +209,17 @@ namespace
 
     std::wstring s_modsDir; // <game>\mods\ (trailing backslash)
     std::vector<Mod> s_mods;
-    biorand::mods::ModIndex s_index;
+    // The file index, read by the game's threads without a lock. A rebuild (a zip mod dropped in the
+    // deferred init, which a fallback trigger can run while other threads look files up) builds a new
+    // index and publishes it with one atomic store; the old one is left alone (leaked: it happens
+    // once at most), so a reader never sees a half-built index.
+    const biorand::mods::ModIndex s_emptyIndex;
+    std::atomic<const biorand::mods::ModIndex*> s_index{&s_emptyIndex};
+
+    const biorand::mods::ModIndex& Index()
+    {
+        return *s_index.load(std::memory_order_acquire);
+    }
     biorand::mods::ModSettings s_settings;
 
     // UTF-8 to UTF-16, for the log (MinGW and MSVC read %S differently in wide formats).
@@ -469,11 +480,12 @@ namespace
     // The mod that provides rel and the file's index in it, if the loader can read that mod.
     const Mod* FindMod(const wchar_t* rel, size_t& file)
     {
-        if (rel == nullptr || s_index.Empty())
+        const auto& index = Index();
+        if (rel == nullptr || index.Empty())
             return nullptr;
         try
         {
-            const auto* hit = s_index.Lookup(rel); // allocates; called from the game's threads
+            const auto* hit = index.Lookup(rel); // allocates; called from the game's threads
             if (hit == nullptr || !Usable(s_mods[hit->mod]))
                 return nullptr;
             file = hit->file;
@@ -491,14 +503,16 @@ namespace
         std::vector<ModFiles> lists;
         for (const auto& mod : s_mods)
             lists.push_back({mod.name, mod.dropped ? std::vector<std::wstring>{} : mod.files});
-        s_index.Build(lists, conflicts);
+        auto index = std::make_unique<biorand::mods::ModIndex>();
+        index->Build(lists, conflicts);
+        s_index.store(index.release(), std::memory_order_release);
     }
 
     // Takes zip mods that can't be used out of the index, so the mods before them win their files.
     void RebuildIndexWithoutDropped()
     {
         BuildIndex(nullptr);
-        biorand::Log("mods: file index rebuilt without the dropped zip mods: %zu files", s_index.Size());
+        biorand::Log("mods: file index rebuilt without the dropped zip mods: %zu files", Index().Size());
     }
 }
 
@@ -588,7 +602,7 @@ namespace biorand
         {
             for (size_t f = 0; f < s_mods[m].files.size(); f++)
             {
-                const auto* hit = s_index.Lookup(s_mods[m].files[f]);
+                const auto* hit = Index().Lookup(s_mods[m].files[f]);
                 if (hit == nullptr || hit->mod != m || hit->file != f || logged++ >= kMaxLoggedFiles)
                     continue;
                 if (s_mods[m].zip != nullptr)
@@ -603,7 +617,7 @@ namespace biorand
                 }
             }
         }
-        Log("mods: %zu mods, %zu files", s_mods.size(), s_index.Size());
+        Log("mods: %zu mods, %zu files", s_mods.size(), Index().Size());
     }
 
     bool HaveZipMods()
@@ -738,7 +752,7 @@ namespace biorand
 
     bool HaveModFiles()
     {
-        return !s_index.Empty();
+        return !Index().Empty();
     }
 
     bool HasModFile(const wchar_t* rel, const wchar_t** modName)

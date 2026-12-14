@@ -359,9 +359,9 @@ namespace
     // position); the callback is __stdcall, so it pops its own arguments.
     constexpr Site kSeekPos = {"MtFile::seek: store the hooked position", 0x67F653, 3, {0x83, 0xC4, 0x0C}, {0x89, 0x46, 0x10}};
 
-    // Open files by handle. A handle is never reused while the loader runs (ids count up), and a
-    // caller holds its own reference, so a close racing a read can't free the file under it or hand
-    // it another file.
+    // Open files by handle. Handle ids count up instead of reusing a freed slot; past INT_MAX they
+    // wrap to 0, skipping ids still open, so a stale handle could only meet a file opened 2^31 opens
+    // later. A caller holds its own reference, so a close racing a read can't free the file under it.
     CRITICAL_SECTION s_openLock;
     std::unordered_map<int, std::shared_ptr<biorand::ZipModFile>> s_open;
     int s_nextHandle;
@@ -507,7 +507,9 @@ namespace
         if (file == nullptr)
             return;
         uint32_t start = file->pos;
-        Fs_Read(h, buffer, size);
+        uint32_t read = biorand::ReadZipModFile(*file, buffer, size);
+        if (read != size && start < file->size)
+            biorand::Log("zip: error: read of %u bytes at %u failed (error %lu)", size, start, GetLastError());
         uint32_t left = start < file->size ? file->size - start : 0;
         file->pos = start + (size < left ? size : left);
     }
