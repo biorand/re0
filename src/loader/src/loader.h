@@ -61,10 +61,16 @@ namespace biorand
     // Paths given to the lookups are relative to a mod's root, e.g. L"patches.dat" or
     // L"nativePC\\arc\\x.arc". Files of zip mods are only found once EnableZipMods has run.
     void InitMods();
-    // True if some zip mod has files.
+    // True if some zip mod (not dropped) has files.
     bool HaveZipMods();
     // Checks that the game's zlib (inflate, crc32) is where the loader expects it. Needs decrypted code.
     bool InitGameZlib();
+    // Checks the CRC of every stored entry of each zip mod with up to 64 MiB of them (with the game's
+    // crc32, after InitGameZlib). A zip mod with a bad entry is dropped: taken out of the index, so
+    // the mods before it win its files. Logged.
+    void VerifyZipMods();
+    // Drops every zip mod (the engine hook could not be installed). Logged.
+    void DropZipMods(const char* reason);
     // Zip mods can be read from now on (InstallZipFileSystem, once the engine hook is in).
     void EnableZipMods();
     // Reads each mod's mod.ini (names, descriptions, settings). Deferred init, after EnableZipMods.

@@ -188,8 +188,9 @@ namespace biorand
         }
         else
         {
-            Log("warning: unexpected base (0x%08X) or encrypted/invalid OEP at 0x00C48248; zip mods are not loaded",
+            Log("warning: unexpected base (0x%08X) or encrypted/invalid OEP at 0x00C48248",
                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(s_exe)));
+            DropZipMods("the game's code is not as expected");
         }
         LoadModSettings();
         ApplyMemoryPatches(s_exe);

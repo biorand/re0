@@ -78,8 +78,9 @@ namespace
         return out;
     }
 
-    // CRC-32 (IEEE), bit by bit from a table: the reference the game's crc32 is checked against.
-    uint32_t TableCrc32(const uint8_t* data, size_t size)
+    // CRC-32 (IEEE) from a table, continued from crc like zlib's crc32: the tests' stand-in for the
+    // game's crc32.
+    uint32_t TableCrc32(const uint8_t* data, size_t size, uint32_t crc = 0)
     {
         static const std::vector<uint32_t> table = [] {
             std::vector<uint32_t> t(256);
@@ -92,13 +93,13 @@ namespace
             }
             return t;
         }();
-        uint32_t crc = 0xFFFFFFFFu;
+        crc = ~crc;
         for (size_t i = 0; i < size; i++)
             crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
         return ~crc;
     }
 
-    // A zip in memory.
+    // A zip in memory. Reads that touch [failFrom, end) fail, as an I/O error would.
     class MemoryZip : public biorand::mods::ZipSource
     {
     public:
@@ -106,7 +107,7 @@ namespace
         uint64_t Size() const override { return _data.size(); }
         bool ReadAt(uint64_t offset, void* buffer, size_t size) const override
         {
-            if (offset > _data.size() || _data.size() - offset < size)
+            if (offset > _data.size() || _data.size() - offset < size || offset + size > failFrom)
                 return false;
             if (size != 0)
                 std::memcpy(buffer, _data.data() + offset, size);
@@ -116,6 +117,7 @@ namespace
         }
         mutable int reads = 0;
         mutable size_t bytesRead = 0;
+        uint64_t failFrom = UINT64_MAX;
 
     private:
         std::vector<uint8_t> _data;
@@ -151,7 +153,7 @@ namespace
                     return written == outSize;
             }
         }
-        uint32_t Crc32(const uint8_t* data, size_t size) const override { return TableCrc32(data, size); }
+        uint32_t Crc32(uint32_t crc, const uint8_t* data, size_t size) const override { return TableCrc32(data, size, crc); }
         mutable int inflates = 0;
     };
 
@@ -193,23 +195,41 @@ namespace
             return out;
         }
 
-        void Add(const std::string& name, const std::vector<uint8_t>& raw, uint16_t method = 0, uint16_t flags = 0)
+        // How the local header may differ from the central record, as real zip writers do it.
+        struct Local
+        {
+            size_t extra = 0;          // an extra field of this many bytes (the central record has none)
+            bool dataDescriptor = false; // flag 0x08: zero CRC and sizes in the local header, a descriptor after the data
+        };
+
+        void Add(const std::string& name, const std::vector<uint8_t>& raw, uint16_t method = 0, uint16_t flags = 0,
+                 Local local = {})
         {
             std::vector<uint8_t> body = method == 8 ? StoredDeflate(raw) : raw;
             uint32_t crc = TableCrc32(raw.data(), raw.size());
             uint32_t offset = static_cast<uint32_t>(data.size());
+            if (local.dataDescriptor)
+                flags |= 0x0008;
             Put32(data, 0x04034B50);
             Put16(data, 20);
             Put16(data, flags);
             Put16(data, method);
             Put32(data, 0);
-            Put32(data, crc);
-            Put32(data, static_cast<uint32_t>(body.size()));
-            Put32(data, static_cast<uint32_t>(raw.size()));
+            Put32(data, local.dataDescriptor ? 0 : crc);
+            Put32(data, local.dataDescriptor ? 0 : static_cast<uint32_t>(body.size()));
+            Put32(data, local.dataDescriptor ? 0 : static_cast<uint32_t>(raw.size()));
             Put16(data, static_cast<uint32_t>(name.size()));
-            Put16(data, 0);
+            Put16(data, static_cast<uint32_t>(local.extra));
             data.insert(data.end(), name.begin(), name.end());
+            data.insert(data.end(), local.extra, 0xEE);
             data.insert(data.end(), body.begin(), body.end());
+            if (local.dataDescriptor)
+            {
+                Put32(data, 0x08074B50);
+                Put32(data, crc);
+                Put32(data, static_cast<uint32_t>(body.size()));
+                Put32(data, static_cast<uint32_t>(raw.size()));
+            }
 
             Put32(central, 0x02014B50);
             Put16(central, 20);
@@ -368,11 +388,55 @@ void TestBadZips()
         CHECK(ReadZipDirectory(text, entries) == ZipError::NoEndRecord);
     }
 
-    // Every truncation: the directory or an entry fails, never a crash.
-    for (size_t n = 0; n < data.size(); n++)
+    // Every truncation: the directory or an entry fails, never a crash. (dotnet.zip has Huffman
+    // entries the stand-in can't decode, so this uses a zip that reads in full when whole.)
     {
-        std::vector<uint8_t> cut(data.begin(), data.begin() + n);
-        CHECK(!ExtractAll(cut));
+        ZipWriter w;
+        w.Add("nativePC/arc/a.arc", Words(3000));
+        w.Add("mod.ini", Words(500), 8);
+        w.Add("dd.txt", Words(200), 0, 0, {7, true});
+        std::vector<uint8_t> full = w.Finish();
+        CHECK(ExtractAll(full));
+        int ok = 0;
+        for (size_t n = 0; n < full.size(); n++)
+            if (ExtractAll(std::vector<uint8_t>(full.begin(), full.begin() + n)))
+                ok++;
+        CHECK(ok == 0);
+    }
+
+    // I/O errors: in the tail, the directory or an entry's data.
+    {
+        ZipWriter w;
+        w.Add("a.txt", Words(1000));
+        w.Add("b.txt", Words(1000), 8);
+        MemoryZip zip(w.Finish());
+        zip.failFrom = zip.Size() - 1;
+        CHECK(ReadZipDirectory(zip, entries) == ZipError::ReadError);
+        zip.failFrom = UINT64_MAX;
+        CHECK(ReadZipDirectory(zip, entries) == ZipError::Ok);
+        for (auto& e : entries)
+            CHECK(LocateZipEntry(zip, e) == ZipError::Ok);
+        zip.failFrom = entries[0].dataOffset + 10;
+        std::vector<uint8_t> out;
+        CHECK(ReadZipEntry(zip, entries[0], codec, out) == ZipError::ReadError);
+        CHECK(CheckStoredZipEntry(zip, entries[0], codec) == ZipError::ReadError);
+        zip.failFrom = 5; // inside the first local header
+        CHECK(LocateZipEntry(zip, entries[0]) == ZipError::ReadError);
+        zip.failFrom = entries[1].dataOffset + 10;
+        CHECK(ReadZipEntry(zip, entries[1], codec, out) == ZipError::BadData); // the codec's read failed
+    }
+
+    // A central directory larger than any real one is refused before it is read.
+    {
+        std::vector<uint8_t> z = data;
+        size_t end = z.size() - 22;
+        z[end + 15] = 0x02; // cdSize 32 MiB+
+        z[end + 16] = z[end + 17] = z[end + 18] = z[end + 19] = 0; // at offset 0
+        std::vector<uint8_t> big(33u * 1024 * 1024, 0);
+        big.insert(big.end(), z.end() - 22, z.end());
+        MemoryZip zip(big);
+        CHECK(ReadZipDirectory(zip, entries) == ZipError::BadCentralDirectory);
+        CHECK(zip.bytesRead < 100000);
     }
 
     // Every single-byte corruption: no crash.
@@ -587,10 +651,17 @@ void TestModNames()
     CHECK(a == b);
 }
 
+// The mod and file a path resolves to, as "mod:file", or "none".
+std::string Where(const ModIndex& index, const wchar_t* path)
+{
+    const ModIndex::Hit* hit = index.Lookup(path);
+    return hit == nullptr ? "none" : std::to_string(hit->mod) + ":" + std::to_string(hit->file);
+}
+
 void TestModIndex()
 {
     std::vector<ModFiles> mods = {
-        {L"a-base", {L"nativePC\\arc\\a.arc", L"nativePC\\arc\\shared.arc", L"patches.dat", L"start.ini"}},
+        {L"a-base", {L"nativePC\\arc\\a.arc", L"nativePC\\arc\\shared.arc", L"patches.dat", L"readme.txt"}},
         {L"b-mod.zip", {L"nativePC\\arc\\b.arc", L"NATIVEPC\\ARC\\SHARED.ARC", L"patches.dat"}},
         {L"c-last", {L"nativePC/arc/shared.arc"}},
     };
@@ -599,13 +670,13 @@ void TestModIndex()
     index.Build(mods, &conflicts);
 
     CHECK(index.Size() == 5);
-    CHECK(index.Find(L"nativePC\\arc\\a.arc") == 0);
-    CHECK(index.Find(L"nativepc/ARC/a.arc") == 0);
-    CHECK(index.Find(L"nativePC\\arc\\b.arc") == 1);
-    CHECK(index.Find(L"nativePC\\arc\\shared.arc") == 2); // later wins
-    CHECK(index.Find(L"patches.dat") == 1);
-    CHECK(index.Find(L"start.ini") == 0);
-    CHECK(index.Find(L"nativePC\\arc\\missing.arc") == -1);
+    CHECK(Where(index, L"nativePC\\arc\\a.arc") == "0:0");
+    CHECK(Where(index, L"nativepc/ARC/a.arc") == "0:0");
+    CHECK(Where(index, L"nativePC\\arc\\b.arc") == "1:0");
+    CHECK(Where(index, L"nativePC\\arc\\shared.arc") == "2:0"); // later wins
+    CHECK(Where(index, L"patches.dat") == "1:2");
+    CHECK(Where(index, L"readme.txt") == "0:3");
+    CHECK(Where(index, L"nativePC\\arc\\missing.arc") == "none");
 
     CHECK(conflicts.size() == 3);
     if (conflicts.size() == 3)
@@ -615,17 +686,81 @@ void TestModIndex()
         CHECK(conflicts[2].path == L"nativePC/arc/shared.arc" && conflicts[2].loser == 1 && conflicts[2].winner == 2);
     }
 
-    // The same file listed twice by one mod is not a conflict.
+    // The same file listed twice by one mod (a zip with a duplicate entry) is not a conflict, and the
+    // later entry is the one used, as the zip's central directory has it.
     ModIndex single;
     std::vector<ModConflict> none;
-    single.Build({{L"m", {L"x.txt", L"X.TXT"}}}, &none);
+    single.Build({{L"m.zip", {L"x.txt", L"other.txt", L"X.TXT"}}}, &none);
     CHECK(none.empty());
-    CHECK(single.Find(L"x.txt") == 0);
+    CHECK(Where(single, L"x.txt") == "0:2");
+    CHECK(Where(single, L"other.txt") == "0:1");
+
+    // Across mods: the later mod's entry, also when it lists the file twice.
+    ModIndex both;
+    both.Build({{L"a.zip", {L"x.txt"}}, {L"b.zip", {L"y.txt", L"x.txt", L"x.txt"}}}, nullptr);
+    CHECK(Where(both, L"x.txt") == "1:2");
+
+    // A dropped mod keeps its place with no files (mods.cpp): the earlier mod wins again.
+    ModIndex dropped;
+    dropped.Build({{L"a", {L"x.txt"}}, {L"b.zip", {}}}, nullptr);
+    CHECK(Where(dropped, L"x.txt") == "0:0");
 
     ModIndex empty;
     empty.Build({}, nullptr);
     CHECK(empty.Empty());
-    CHECK(empty.Find(L"patches.dat") == -1);
+    CHECK(Where(empty, L"patches.dat") == "none");
+}
+
+// Local headers that differ from the central record, as real writers make them.
+void TestLocalHeaders()
+{
+    std::vector<uint8_t> a = Words(5000), b = Words(700), c = Words(300);
+    ZipWriter w;
+    w.Add("nativePC/arc/extra.arc", a, 0, 0, {64});            // an extra field only in the local header
+    w.Add("descriptor.txt", b, 8, 0, {0, true});              // data descriptor, zero local sizes
+    w.Add("both.arc", c, 0, 0, {9, true});
+    MemoryZip zip(w.Finish());
+    TestCodec codec;
+    std::vector<ZipEntry> entries;
+    CHECK(ReadZipDirectory(zip, entries) == ZipError::Ok);
+    CHECK(entries.size() == 3);
+    std::vector<uint8_t> out;
+    for (auto& e : entries)
+        CHECK(LocateZipEntry(zip, e) == ZipError::Ok);
+    CHECK(entries[0].dataOffset == entries[0].localHeaderOffset + 30 + entries[0].name.size() + 64);
+    CHECK(ReadZipEntry(zip, entries[0], codec, out) == ZipError::Ok && out == a);
+    CHECK(entries[1].uncompressedSize == b.size()); // from the central directory
+    CHECK(ReadZipEntry(zip, entries[1], codec, out) == ZipError::Ok && out == b);
+    CHECK(ReadZipEntry(zip, entries[2], codec, out) == ZipError::Ok && out == c);
+    CHECK(CheckStoredZipEntry(zip, entries[0], codec) == ZipError::Ok);
+    CHECK(CheckStoredZipEntry(zip, entries[2], codec) == ZipError::Ok);
+    CHECK(CheckStoredZipEntry(zip, entries[1], codec) == ZipError::UnsupportedMethod);
+}
+
+void TestStoredCrcCheck()
+{
+    // Over 1 MiB, so the check reads it in pieces and continues the CRC.
+    std::vector<uint8_t> big = Words(2500000);
+    ZipWriter w;
+    w.Add("nativePC/arc/big.arc", big);
+    w.Add("empty.arc", {});
+    std::vector<uint8_t> z = w.Finish();
+    TestCodec codec;
+    std::vector<ZipEntry> entries;
+    {
+        MemoryZip zip(z);
+        CHECK(ReadZipDirectory(zip, entries) == ZipError::Ok);
+        for (auto& e : entries)
+            CHECK(LocateZipEntry(zip, e) == ZipError::Ok);
+        int before = zip.reads;
+        CHECK(CheckStoredZipEntry(zip, entries[0], codec) == ZipError::Ok);
+        CHECK(zip.reads - before == 3);
+        CHECK(CheckStoredZipEntry(zip, entries[1], codec) == ZipError::Ok);
+    }
+    // One flipped byte near the end of the data.
+    z[static_cast<size_t>(entries[0].dataOffset) + big.size() - 3] ^= 0x40;
+    MemoryZip bad(z);
+    CHECK(CheckStoredZipEntry(bad, entries[0], codec) == ZipError::CrcMismatch);
 }
 
 void TestModIni()
@@ -684,6 +819,8 @@ int main()
     TestEntryPaths();
     TestModNames();
     TestModIndex();
+    TestLocalHeaders();
+    TestStoredCrcCheck();
     TestModIni();
 
     if (g_failures == 0)

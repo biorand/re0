@@ -21,10 +21,12 @@
 #include "loader.h"
 #include "log.h"
 
+#include <climits>
 #include <cstring>
 #include <cwchar>
 #include <memory>
 #include <new>
+#include <unordered_map>
 #include <vector>
 
 namespace
@@ -253,9 +255,22 @@ namespace
         void* handle = new (std::nothrow) char;
         if (handle == nullptr)
             return INVALID_HANDLE_VALUE;
+        bool added = true;
         EnterCriticalSection(&s_findLock);
-        s_zipFinds.push_back(handle);
+        try
+        {
+            s_zipFinds.push_back(handle);
+        }
+        catch (const std::bad_alloc&)
+        {
+            added = false;
+        }
         LeaveCriticalSection(&s_findLock);
+        if (!added)
+        {
+            delete static_cast<char*>(handle);
+            return INVALID_HANDLE_VALUE;
+        }
         *data = found;
         biorand::LogW(L"FindFirstFileA %s -> zip %s", path, modName);
         return static_cast<HANDLE>(handle);
@@ -344,16 +359,18 @@ namespace
     // position); the callback is __stdcall, so it pops its own arguments.
     constexpr Site kSeekPos = {"MtFile::seek: store the hooked position", 0x67F653, 3, {0x83, 0xC4, 0x0C}, {0x89, 0x46, 0x10}};
 
+    // Open files by handle. A handle is never reused while the loader runs (ids count up), and a
+    // caller holds its own reference, so a close racing a read can't free the file under it or hand
+    // it another file.
     CRITICAL_SECTION s_openLock;
-    std::vector<std::unique_ptr<biorand::ZipModFile>> s_open;
+    std::unordered_map<int, std::shared_ptr<biorand::ZipModFile>> s_open;
+    int s_nextHandle;
 
-    // The open file of a handle, or null. Only its user calls with it, so the file stays valid
-    // after the lock is released (until that user closes it).
-    biorand::ZipModFile* FindOpen(int h)
+    std::shared_ptr<biorand::ZipModFile> FindOpen(int h)
     {
         EnterCriticalSection(&s_openLock);
-        biorand::ZipModFile* file =
-            h >= 0 && static_cast<size_t>(h) < s_open.size() ? s_open[static_cast<size_t>(h)].get() : nullptr;
+        auto it = s_open.find(h);
+        std::shared_ptr<biorand::ZipModFile> file = it != s_open.end() ? it->second : nullptr;
         LeaveCriticalSection(&s_openLock);
         return file;
     }
@@ -365,30 +382,29 @@ namespace
         return ToWide(path, wpath) && ModPath(wpath, modRel) && biorand::FindZipModFile(modRel, &size, nullptr, nullptr);
     }
 
+    // The callbacks run in game frames: nothing may throw out of them.
+
     // Claim: true for the paths open will serve (a zip mod has them). The raw path, any mode.
     bool __cdecl Fs_Claim(const char* path)
     {
-        wchar_t wpath[MAX_PATH * 2], modRel[MAX_PATH * 2];
-        return ClaimedPath(path, wpath, modRel);
-    }
-
-    // Open: always returns a handle. A file that can't be read (logged) is served empty, so the game
-    // sees a failed load rather than the engine's half-hooked state that -1 would give.
-    int __cdecl Fs_Open(const char* path)
-    {
-        wchar_t wpath[MAX_PATH * 2] = L"(?)", modRel[MAX_PATH * 2];
-        std::unique_ptr<biorand::ZipModFile> file(new (std::nothrow) biorand::ZipModFile);
-        if (file == nullptr)
-            return -1;
-        bool ok = false;
         try
         {
-            ok = ClaimedPath(path, wpath, modRel) && biorand::OpenZipModFile(modRel, *file);
+            wchar_t wpath[MAX_PATH * 2], modRel[MAX_PATH * 2];
+            return ClaimedPath(path, wpath, modRel);
         }
-        catch (const std::bad_alloc&)
+        catch (...)
         {
+            return false;
         }
-        if (ok)
+    }
+
+    // Open: returns a handle. A file that can't be read (logged) is served empty, so the game sees a
+    // failed load rather than the engine's half-hooked state that -1 would give.
+    int OpenFile(const char* path)
+    {
+        wchar_t wpath[MAX_PATH * 2] = L"(?)", modRel[MAX_PATH * 2];
+        auto file = std::make_shared<biorand::ZipModFile>();
+        if (ClaimedPath(path, wpath, modRel) && biorand::OpenZipModFile(modRel, *file))
         {
             biorand::LogW(L"zip %s <- %s (%s, %lu bytes)", wpath, file->mod, file->inflated ? L"inflated" : L"stored",
                           static_cast<unsigned long>(file->size));
@@ -400,32 +416,45 @@ namespace
             *file = biorand::ZipModFile{};
         }
         EnterCriticalSection(&s_openLock);
-        size_t h = 0;
-        while (h < s_open.size() && s_open[h] != nullptr)
-            h++;
+        int h = -1;
         try
         {
-            if (h == s_open.size())
-                s_open.emplace_back();
-            s_open[h] = std::move(file);
+            do
+            {
+                h = s_nextHandle;
+                s_nextHandle = s_nextHandle == INT_MAX ? 0 : s_nextHandle + 1;
+            } while (s_open.count(h) != 0);
+            s_open.emplace(h, std::move(file));
         }
-        catch (const std::bad_alloc&)
+        catch (...)
         {
-            h = static_cast<size_t>(-1);
+            h = -1;
         }
         LeaveCriticalSection(&s_openLock);
-        return static_cast<int>(h);
+        return h;
+    }
+
+    int __cdecl Fs_Open(const char* path)
+    {
+        try
+        {
+            return OpenFile(path);
+        }
+        catch (...)
+        {
+            return -1;
+        }
     }
 
     uint32_t __cdecl Fs_Size(int h)
     {
-        biorand::ZipModFile* file = FindOpen(h);
+        auto file = FindOpen(h);
         return file != nullptr ? file->size : 0;
     }
 
     uint32_t __cdecl Fs_Read(int h, void* buffer, uint32_t size)
     {
-        biorand::ZipModFile* file = FindOpen(h);
+        auto file = FindOpen(h);
         if (file == nullptr)
             return 0;
         uint32_t read = biorand::ReadZipModFile(*file, buffer, size);
@@ -438,7 +467,7 @@ namespace
     // clamped to 0), as its own mode-0x12 code does. Returns the new position.
     uint32_t __stdcall Fs_Seek(int h, int32_t offset, int origin)
     {
-        biorand::ZipModFile* file = FindOpen(h);
+        auto file = FindOpen(h);
         if (file == nullptr)
             return 0;
         auto u = static_cast<uint32_t>(offset);
@@ -458,18 +487,29 @@ namespace
 
     void __cdecl Fs_Close(int h)
     {
-        std::unique_ptr<biorand::ZipModFile> file;
+        std::shared_ptr<biorand::ZipModFile> file; // freed after the lock, once no reader holds it
         EnterCriticalSection(&s_openLock);
-        if (h >= 0 && static_cast<size_t>(h) < s_open.size())
-            file = std::move(s_open[static_cast<size_t>(h)]);
+        auto it = s_open.find(h);
+        if (it != s_open.end())
+        {
+            file = std::move(it->second);
+            s_open.erase(it);
+        }
         LeaveCriticalSection(&s_openLock);
     }
 
     // The engine's async read: done at once, so wait has nothing to wait for. MtFile moves its
-    // position on by the size it asked for.
+    // position on by the size it asked for (already clamped to the size), whatever the read gives,
+    // so ours does too.
     void __cdecl Fs_ReadAsync(int h, void* buffer, uint32_t size)
     {
+        auto file = FindOpen(h);
+        if (file == nullptr)
+            return;
+        uint32_t start = file->pos;
         Fs_Read(h, buffer, size);
+        uint32_t left = start < file->size ? file->size - start : 0;
+        file->pos = start + (size < left ? size : left);
     }
 
     int __cdecl Fs_Wait(int)
@@ -531,18 +571,23 @@ namespace biorand
             Log("zip: error: the existence checks can't be answered (an import hook is missing)");
         if (!ok || !imported)
         {
-            Log("zip: error: zip mods are not loaded");
+            DropZipMods("the engine's file system hook could not be installed");
             return;
         }
+        VerifyZipMods();
+        if (!HaveZipMods())
+            return;
         if (!WriteMemory(reinterpret_cast<void*>(kClaimMode.address), kClaimMode.bytes, kClaimMode.length) ||
             !WriteMemory(reinterpret_cast<void*>(kSeekPos.address), kSeekPos.bytes, kSeekPos.length))
         {
             WriteMemory(reinterpret_cast<void*>(kClaimMode.address), kClaimMode.expect, kClaimMode.length);
             WriteMemory(reinterpret_cast<void*>(kSeekPos.address), kSeekPos.expect, kSeekPos.length);
-            Log("zip: error: could not patch MtFile (error %lu); zip mods are not loaded", GetLastError());
+            Log("zip: error: could not patch MtFile (error %lu)", GetLastError());
+            DropZipMods("the engine's file system hook could not be installed");
             return;
         }
-        // claim goes in last: MtFile only looks at the others once it claims a path.
+        // claim goes in last, with a full barrier: MtFile only looks at the others once it claims a path,
+        // and another thread may be in MtFile::open already (the fallback deferred-init triggers).
         void* const slots[kFsSlots] = {nullptr,
                                        reinterpret_cast<void*>(&Fs_Open),
                                        reinterpret_cast<void*>(&Fs_Size),
@@ -551,10 +596,10 @@ namespace biorand
                                        reinterpret_cast<void*>(&Fs_Close),
                                        reinterpret_cast<void*>(&Fs_ReadAsync),
                                        reinterpret_cast<void*>(&Fs_Wait)};
+        EnableZipMods();
         for (int i = 1; i < kFsSlots; i++)
             table[i] = slots[i];
-        table[0] = reinterpret_cast<void*>(&Fs_Claim);
-        EnableZipMods();
+        InterlockedExchangePointer(&table[0], reinterpret_cast<void*>(&Fs_Claim));
         s_zipServed = true;
         Log("zip: zip mods are served in place through MtFile's file system hook (0x%08X; patched 0x%08X, 0x%08X)",
             static_cast<unsigned>(kFsTable), static_cast<unsigned>(kClaimMode.address), static_cast<unsigned>(kSeekPos.address));

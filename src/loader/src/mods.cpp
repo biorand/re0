@@ -8,13 +8,15 @@
 // its file or folder. Settings that belong together come from one mod: the last one whose mod.ini has
 // the group's leading key (FindModSettingInGroup).
 //
-// Zip mods are read in place (biorand/re0#178): at startup only each zip's central directory is
-// read. The game gets a zip's files through the engine's own file system hook (overlay.cpp):
-// a stored entry is read straight from the zip, a deflated one is inflated into memory when it is
-// opened. The loader's own files (mod.ini, patches.dat) are read the same way (ReadModFile).
-// Inflating and CRC checks use the game's zlib, so nothing of a zip is read before the game's
-// code is decrypted (InitGameZlib, LoadModSettings run in the deferred init). Older loaders
-// extracted zips to mods\.cache\; that folder is deleted at startup.
+// Zip mods are read in place (biorand/re0#178): at startup (DllMain) only each zip's central
+// directory and local headers are read. The game gets a zip's files through the engine's own file
+// system hook (overlay.cpp): a stored entry is read straight from the zip, a deflated one is
+// inflated into memory when it is opened. The loader's own files (mod.ini, patches.dat) are read
+// the same way (ReadModFile). Inflating and CRC checks use the game's zlib, so no entry data is
+// read before the game's code is decrypted: in the deferred init, VerifyZipMods checks the CRCs of
+// the stored entries, then LoadModSettings reads mod.ini. A zip mod that can't be used (a CRC
+// mismatch, or the engine hook could not go in) is dropped from the index, so folder mods win its
+// files. Older loaders extracted zips to mods\.cache\; that folder is deleted at startup.
 //
 // The file list is taken once, at startup: overlay.cpp asks it for every nativePC file the game
 // opens or looks for.
@@ -25,7 +27,6 @@
 
 #include <climits>
 #include <cstring>
-#include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 #include <memory>
@@ -44,6 +45,10 @@ namespace
     constexpr int kMaxLoggedFiles = 200;
     constexpr int kMaxLoggedConflicts = 200;
     constexpr size_t kMaxModIniSize = 64 * 1024;
+    constexpr int kMaxLoggedUnsafeNames = 200;
+    // Zips with up to this much stored data have every stored entry's CRC checked at startup (a seed
+    // is a few MiB).
+    constexpr uint64_t kMaxCheckedStoredSize = 64u * 1024 * 1024;
 
     // --- The game's zlib 1.2.1 (Jan 28 2025 build) ----------------------------------------------
     // All __cdecl. Zip entries are raw deflate: inflateInit2_ with windowBits -15. Raw inflate
@@ -142,9 +147,9 @@ namespace
             return result == kZStreamEnd && s.totalOut == outSize;
         }
 
-        uint32_t Crc32(const uint8_t* data, size_t size) const override
+        uint32_t Crc32(uint32_t crc, const uint8_t* data, size_t size) const override
         {
-            return static_cast<uint32_t>(Fn<Crc32Fn>(kCrc32)(0, data, static_cast<unsigned>(size)));
+            return static_cast<uint32_t>(Fn<Crc32Fn>(kCrc32)(crc, data, static_cast<unsigned>(size)));
         }
     };
 
@@ -198,6 +203,7 @@ namespace
         std::unique_ptr<ZipFile> zip;  // zip mods
         std::vector<ZipEntry> entries; // zip mods: entries[i] is files[i]
         std::vector<std::wstring> files;
+        bool dropped = false; // a zip mod that can't be used: not in the index
     };
 
     std::wstring s_modsDir; // <game>\mods\ (trailing backslash)
@@ -258,9 +264,14 @@ namespace
     void DeleteOldCache()
     {
         std::wstring cache = s_modsDir + L".cache";
-        if (!IsDirectory(cache))
+        DWORD attr = GetFileAttributesW(cache.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
             return;
-        DeleteTree(cache);
+        // A junction or symlink is removed, never followed.
+        if (attr & FILE_ATTRIBUTE_REPARSE_POINT)
+            RemoveDirectoryW(cache.c_str());
+        else
+            DeleteTree(cache);
         if (IsDirectory(cache))
             biorand::LogW(L"mods: warning: could not delete %s (zip mods are read in place now; it is not used)", cache.c_str());
         else
@@ -279,6 +290,8 @@ namespace
         out.resize(static_cast<size_t>(n));
         return MultiByteToWideChar(cp, flags, name.data(), static_cast<int>(name.size()), out.data(), n) == n;
     }
+
+    int s_unsafeNamesLogged = 0;
 
     // Opens a zip mod and lists its files from the central directory. Logs and returns false on any
     // error: the mod is then not loaded.
@@ -318,7 +331,8 @@ namespace
             std::wstring rel;
             if (!biorand::mods::NormalizeEntryPath(entry.name, normalized) || !EntryNameToWide(normalized, entry.Utf8Name(), rel))
             {
-                biorand::LogW(L"mods: warning: %s: skipped unsafe entry name '%hs'", mod.name.c_str(), entry.name.c_str());
+                if (s_unsafeNamesLogged++ < kMaxLoggedUnsafeNames)
+                    biorand::LogW(L"mods: warning: %s: skipped unsafe entry name '%hs'", mod.name.c_str(), entry.name.c_str());
                 continue;
             }
             err = biorand::mods::LocateZipEntry(*zip, entry);
@@ -327,8 +341,7 @@ namespace
                 biorand::LogW(L"mods: error: %s: %s: %hs", mod.name.c_str(), rel.c_str(), biorand::mods::ZipErrorString(err));
                 return false;
             }
-            if (mod.files.size() >= kMaxModFiles)
-                break;
+            // At most 65,534 entries (more needs zip64): under kMaxModFiles.
             mod.files.push_back(std::move(rel));
             mod.entries.push_back(std::move(entry));
         }
@@ -398,7 +411,7 @@ namespace
     // Whether the loader can read a mod's files: zip mods need the game's zlib and file system hook.
     bool Usable(const Mod& mod)
     {
-        return mod.zip == nullptr || s_zipReady;
+        return !mod.dropped && (mod.zip == nullptr || s_zipReady);
     }
 
     // File `file` of a mod, whole. Returns an error message, or nullptr.
@@ -458,11 +471,34 @@ namespace
     {
         if (rel == nullptr || s_index.Empty())
             return nullptr;
-        const auto* hit = s_index.Lookup(rel);
-        if (hit == nullptr || !Usable(s_mods[hit->mod]))
+        try
+        {
+            const auto* hit = s_index.Lookup(rel); // allocates; called from the game's threads
+            if (hit == nullptr || !Usable(s_mods[hit->mod]))
+                return nullptr;
+            file = hit->file;
+            return &s_mods[hit->mod];
+        }
+        catch (const std::bad_alloc&)
+        {
             return nullptr;
-        file = hit->file;
-        return &s_mods[hit->mod];
+        }
+    }
+
+    // The file index over every mod that is not dropped (a dropped mod keeps its place, with no files).
+    void BuildIndex(std::vector<biorand::mods::ModConflict>* conflicts)
+    {
+        std::vector<ModFiles> lists;
+        for (const auto& mod : s_mods)
+            lists.push_back({mod.name, mod.dropped ? std::vector<std::wstring>{} : mod.files});
+        s_index.Build(lists, conflicts);
+    }
+
+    // Takes zip mods that can't be used out of the index, so the mods before them win their files.
+    void RebuildIndexWithoutDropped()
+    {
+        BuildIndex(nullptr);
+        biorand::Log("mods: file index rebuilt without the dropped zip mods: %zu files", s_index.Size());
     }
 }
 
@@ -510,7 +546,16 @@ namespace biorand
             if (zip)
             {
                 mod.root.clear();
-                if (!OpenZipMod(mod))
+                bool opened = false;
+                try
+                {
+                    opened = OpenZipMod(mod);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    LogW(L"mods: error: %s: out of memory", name.c_str());
+                }
+                if (!opened)
                 {
                     LogW(L"mods: error: %s is not loaded", name.c_str());
                     continue;
@@ -527,11 +572,8 @@ namespace biorand
             s_mods.push_back(std::move(mod));
         }
 
-        std::vector<ModFiles> lists;
-        for (const auto& mod : s_mods)
-            lists.push_back({mod.name, mod.files});
         std::vector<mods::ModConflict> conflicts;
-        s_index.Build(lists, &conflicts);
+        BuildIndex(&conflicts);
         for (size_t i = 0; i < conflicts.size() && i < kMaxLoggedConflicts; i++)
         {
             const auto& c = conflicts[i];
@@ -567,9 +609,86 @@ namespace biorand
     bool HaveZipMods()
     {
         for (const auto& mod : s_mods)
-            if (mod.zip != nullptr && !mod.files.empty())
+            if (mod.zip != nullptr && !mod.dropped && !mod.files.empty())
                 return true;
         return false;
+    }
+
+    void DropZipMods(const char* reason)
+    {
+        bool any = false;
+        for (auto& mod : s_mods)
+        {
+            if (mod.zip == nullptr || mod.dropped)
+                continue;
+            mod.dropped = true;
+            any = true;
+            LogW(L"mods: error: %s is not used (%hs)", mod.name.c_str(), reason);
+        }
+        if (any)
+            RebuildIndexWithoutDropped();
+    }
+
+    void VerifyZipMods()
+    {
+        bool any = false;
+        for (auto& mod : s_mods)
+        {
+            if (mod.zip == nullptr || mod.dropped)
+                continue;
+            uint64_t stored = 0;
+            size_t count = 0;
+            for (const auto& e : mod.entries)
+            {
+                if (e.Stored())
+                {
+                    stored += e.uncompressedSize;
+                    count++;
+                }
+            }
+            if (count == 0)
+                continue;
+            if (stored > kMaxCheckedStoredSize)
+            {
+                LogW(L"mods: %s: %llu MiB of stored files; their CRCs are not checked (only up to %llu MiB are)",
+                     mod.name.c_str(), static_cast<unsigned long long>(stored >> 20),
+                     static_cast<unsigned long long>(kMaxCheckedStoredSize >> 20));
+                continue;
+            }
+            const char* error = nullptr;
+            size_t bad = 0;
+            try
+            {
+                for (size_t f = 0; f < mod.entries.size() && error == nullptr; f++)
+                {
+                    if (!mod.entries[f].Stored())
+                        continue;
+                    auto err = mods::CheckStoredZipEntry(*mod.zip, mod.entries[f], s_zlib);
+                    if (err != ZipError::Ok)
+                    {
+                        error = mods::ZipErrorString(err);
+                        bad = f;
+                    }
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                error = "out of memory";
+                bad = SIZE_MAX;
+            }
+            if (error == nullptr)
+            {
+                LogW(L"mods: %s: CRC of %zu stored files (%llu bytes) ok", mod.name.c_str(), count,
+                     static_cast<unsigned long long>(stored));
+                continue;
+            }
+            LogW(L"mods: error: %s: %s: %hs; the mod is not used", mod.name.c_str(),
+                 bad == SIZE_MAX ? L"CRC check" : mod.files[bad].c_str(), error);
+            mod.dropped = true;
+            any = true;
+        }
+        if (any)
+            RebuildIndexWithoutDropped();
     }
 
     bool InitGameZlib()
@@ -600,10 +719,7 @@ namespace biorand
         {
             const Mod& mod = s_mods[m];
             if (!Usable(mod))
-            {
-                LogW(L"mods: %s: not loaded (zip mods are not available)", mod.name.c_str());
-                continue;
-            }
+                continue; // a dropped zip mod (logged)
             auto ini = ReadModIni(mod);
             const std::string* name = mods::FindIni(ini, "name");
             const std::string* description = mods::FindIni(ini, "description");

@@ -99,8 +99,8 @@ namespace biorand::mods
         // True only if the stream is valid and ends after exactly outSize bytes.
         virtual bool Inflate(const ZipSource& zip, uint64_t offset, uint32_t compressedSize, uint8_t* out,
                              size_t outSize) const = 0;
-        // CRC-32 (IEEE, as zip uses: crc32(0, data, size) in zlib terms).
-        virtual uint32_t Crc32(const uint8_t* data, size_t size) const = 0;
+        // CRC-32 (IEEE, as zip uses), continued from crc: zlib's crc32(crc, data, size). Start with 0.
+        virtual uint32_t Crc32(uint32_t crc, const uint8_t* data, size_t size) const = 0;
     };
 
     namespace detail
@@ -119,6 +119,8 @@ namespace biorand::mods
         constexpr size_t kEndSize = 22;
         constexpr size_t kCentralSize = 46;
         constexpr size_t kLocalSize = 30;
+        // A central directory of 65,534 entries with 100-byte names is 9 MiB.
+        constexpr uint32_t kMaxCentralDirectorySize = 16u * 1024 * 1024;
 
         // Offset of the end of central directory record in data, or SIZE_MAX. It is the last 22
         // bytes plus a comment of up to 65535 bytes.
@@ -167,7 +169,7 @@ namespace biorand::mods
         if (disk != 0 || cdDisk != 0 || diskEntries != totalEntries)
             return ZipError::MultiDisk;
         uint64_t endOffset = tailStart + endPos;
-        if (cdOffset > endOffset || cdSize > endOffset - cdOffset)
+        if (cdOffset > endOffset || cdSize > endOffset - cdOffset || cdSize > kMaxCentralDirectorySize)
             return ZipError::BadCentralDirectory;
 
         std::vector<uint8_t> cd(cdSize);
@@ -254,7 +256,7 @@ namespace biorand::mods
             out.clear();
             return e.Stored() ? ZipError::ReadError : ZipError::BadData;
         }
-        if (codec.Crc32(out.data(), out.size()) != e.crc)
+        if (codec.Crc32(0, out.data(), out.size()) != e.crc)
         {
             out.clear();
             return ZipError::CrcMismatch;
@@ -262,8 +264,27 @@ namespace biorand::mods
         return ZipError::Ok;
     }
 
+    // Checks the CRC of a stored entry (located with LocateZipEntry) without holding it in memory:
+    // reads it in pieces of up to 1 MiB.
+    inline ZipError CheckStoredZipEntry(const ZipSource& zip, const ZipEntry& e, const ZipCodec& codec)
+    {
+        if (!e.Stored())
+            return ZipError::UnsupportedMethod;
+        std::vector<uint8_t> buffer(std::min<uint32_t>(e.uncompressedSize, 1024 * 1024));
+        uint32_t crc = 0;
+        for (uint32_t done = 0; done < e.uncompressedSize;)
+        {
+            uint32_t n = std::min<uint32_t>(e.uncompressedSize - done, static_cast<uint32_t>(buffer.size()));
+            if (!zip.ReadAt(e.dataOffset + done, buffer.data(), n))
+                return ZipError::ReadError;
+            crc = codec.Crc32(crc, buffer.data(), n);
+            done += n;
+        }
+        return crc == e.crc ? ZipError::Ok : ZipError::CrcMismatch;
+    }
+
     // Checks a zip entry name and turns it into a relative Windows path ('\' separators, no
-    // trailing separator). Rejects anything that could land outside the extraction folder or
+    // trailing separator). Rejects anything that could point outside the mod's root or
     // alias another name on Windows: absolute paths, drive letters and streams (':'), empty, "."
     // and ".." segments, characters Windows does not allow, segments ending in '.' or ' ', and
     // device names (CON, NUL, COM1...). A directory entry's trailing '/' is dropped.
@@ -425,13 +446,6 @@ namespace biorand::mods
         {
             auto it = _map.find(FoldPath(path));
             return it == _map.end() ? nullptr : &it->second;
-        }
-
-        // Index of the mod that provides path, or -1.
-        int Find(std::wstring_view path) const
-        {
-            const Hit* hit = Lookup(path);
-            return hit == nullptr ? -1 : static_cast<int>(hit->mod);
         }
 
         size_t Size() const { return _map.size(); }
