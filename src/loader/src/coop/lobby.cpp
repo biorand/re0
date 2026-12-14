@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 
 namespace biorand::coop::lobby
@@ -115,6 +116,8 @@ namespace biorand::coop::lobby
 
             bool Ready() override
             {
+                if (m_dead)
+                    return false;
                 if (m_mm != nullptr)
                     return true;
                 HMODULE api = GetModuleHandleW(L"steam_api.dll");
@@ -230,6 +233,8 @@ namespace biorand::coop::lobby
                         m_enter.full = got && r.response == kChatRoomEnterFull;
                         m_enter.response = got ? r.response : 0;
                         m_enterDone = true;
+                        if (m_enter.ok)
+                            m_entered = m_entering;
                         Log("coop: invite: entered lobby %s: %s (response %u)", Redacted(m_entering).c_str(), m_enter.ok ? "ok" : "failed",
                             got ? r.response : 0);
                     }
@@ -371,7 +376,33 @@ namespace biorand::coop::lobby
                 {
                     m_mm->LeaveLobby(lobby);
                     Log("coop: invite: left lobby %s", Redacted(lobby).c_str());
+                    if (lobby == m_entered)
+                        m_entered = 0;
                 }
+            }
+
+            void Shutdown() override
+            {
+                if (m_dead || m_mm == nullptr)
+                {
+                    m_dead = true;
+                    return;
+                }
+                int presence = 0;
+                if (!m_privateConnect.empty())
+                    presence += m_friends->SetRichPresence(invite::kPresenceConnectPrivate, "") ? 1 : 0;
+                if (m_knock != 0)
+                    presence += m_friends->SetRichPresence(invite::kPresenceKnock, "") ? 1 : 0;
+                if (m_entered != 0 && m_entered != m_own)
+                    m_mm->LeaveLobby(m_entered);
+                if (m_own != 0)
+                    m_mm->LeaveLobby(m_own);
+                Log("shutdown: Steam lobby: left%s%s%s; rich presence deleted: %d", m_own != 0 ? " our own lobby" : "",
+                    m_entered != 0 ? " the host's lobby" : "", m_own == 0 && m_entered == 0 ? " nothing (no lobby)" : "", presence);
+                m_own = m_entered = 0;
+                m_privateConnect.clear();
+                m_knock = 0;
+                m_dead = true;
             }
 
         private:
@@ -391,6 +422,8 @@ namespace biorand::coop::lobby
             uint64_t m_logonCheckMs = 0;
             uint64_t m_self = 0;
             bool m_exportsLogged = false;
+            bool m_dead = false;      // Shutdown ran: Steam is going away
+            uint64_t m_entered = 0;   // the lobby we entered as a guest (until left)
             bool m_wanted = true;
             uint64_t m_own = 0;
             SteamApiCall m_createCall = 0;
@@ -663,6 +696,22 @@ namespace biorand::coop::lobby
                     return;
                 DeleteFileW(MemberPath(lobby, m_self).c_str());
                 biorand::Log("coop: invite: left local lobby 0x%016llX", static_cast<unsigned long long>(lobby));
+                if (lobby == m_enter.lobby)
+                    m_enter.lobby = 0;
+            }
+
+            void Shutdown() override
+            {
+                if (m_enter.lobby != 0 && m_enter.ok)
+                    DeleteFileW(MemberPath(m_enter.lobby, m_self).c_str());
+                if (m_knock != 0)
+                    DeleteFileW(ExtraPath(m_knock, L"knock", m_self).c_str());
+                if (m_own != 0)
+                    DeleteFileW(LobbyPath(m_own).c_str());
+                biorand::Log("shutdown: local lobby: files deleted (own lobby %s)", m_own != 0 ? "yes" : "none");
+                m_own = 0;
+                m_knock = 0;
+                m_wanted = false;
             }
 
         private:
@@ -832,6 +881,21 @@ namespace biorand::coop::lobby
         registerCallback(g_overlayCallback, kGameOverlayActivatedCallback);
         biorand::Log("coop: invite: our GameOverlayActivated_t (331) callback is registered");
         return true;
+    }
+
+    void UnregisterCallbacks()
+    {
+        HMODULE api = GetModuleHandleW(L"steam_api.dll");
+        auto unregister = api != nullptr ? Export<UnregisterCallbackFn>(api, "SteamAPI_UnregisterCallback") : nullptr;
+        int n = 0;
+        for (CallbackBase* c : std::initializer_list<CallbackBase*>{g_joinCallback, g_presenceJoinCallback, g_overlayCallback})
+            if (c != nullptr && unregister != nullptr && (c->callbackFlags & kCallbackFlagsRegistered))
+            {
+                unregister(c);
+                n++;
+            }
+        if (n != 0)
+            biorand::Log("shutdown: %d Steam callback(s) unregistered (333, 337, 331)", n);
     }
 
     bool PopOverlayChange(bool& active)

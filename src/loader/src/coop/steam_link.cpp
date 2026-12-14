@@ -54,6 +54,9 @@ namespace biorand::coop::net
         std::vector<uint64_t> g_requests;
         // Set by a host link without peer_steamid: SteamGameThreadTick registers the callbacks.
         std::atomic<bool> g_wantCallbacks{false};
+        // SteamShutdown ran: the game shuts Steam down now, its interfaces are about to be freed (M19: the
+        // network thread's RunCallbacks after it jumped through a freed vtable on every close).
+        std::atomic<bool> g_steamDown{false};
 
         void PushRequest(uint64_t id)
         {
@@ -111,6 +114,8 @@ namespace biorand::coop::net
 
             void Update(uint64_t now) override
             {
+                if (g_steamDown.load())
+                    return;
                 if (!m_ready)
                 {
                     if (!m_failed && now >= m_nextInit)
@@ -147,7 +152,7 @@ namespace biorand::coop::net
 
             bool Receive(LinkAddress& from, uint8_t* buffer, size_t capacity, size_t& size) override
             {
-                if (!m_ready)
+                if (!m_ready || g_steamDown.load())
                     return false;
                 if (m_messages != nullptr)
                 {
@@ -202,7 +207,7 @@ namespace biorand::coop::net
 
             void Send(const LinkAddress& to, const uint8_t* data, size_t size) override
             {
-                if (!m_ready || to.host == 0)
+                if (!m_ready || to.host == 0 || g_steamDown.load())
                     return;
                 bool ok;
                 int result = kResultOK;
@@ -281,6 +286,11 @@ namespace biorand::coop::net
 
             void DropPending()
             {
+                if (g_steamDown.load())
+                {
+                    m_pendingIndex = m_pendingCount = 0; // Steam frees them itself
+                    return;
+                }
                 for (int i = m_pendingIndex; i < m_pendingCount; i++)
                     m_pending[i]->release(m_pending[i]);
                 m_pendingIndex = m_pendingCount = 0;
@@ -296,7 +306,7 @@ namespace biorand::coop::net
 
             void CloseSession(uint64_t id)
             {
-                if (!m_ready)
+                if (!m_ready || g_steamDown.load())
                     return;
                 if (m_messages != nullptr)
                     m_messages->CloseSessionWithUser(SteamNetworkingIdentity::FromSteamId(id));
@@ -422,7 +432,7 @@ namespace biorand::coop::net
 
     void SteamGameThreadTick()
     {
-        if (!g_wantCallbacks.load() || g_p2pRequest != nullptr)
+        if (!g_wantCallbacks.load() || g_p2pRequest != nullptr || g_steamDown.load())
             return;
         HMODULE api = GetModuleHandleW(L"steam_api.dll");
         if (api == nullptr)
@@ -439,5 +449,18 @@ namespace biorand::coop::net
         g_messagesRequest->callbackFlags |= kCallbackFlagsRegistered;
         g_messagesRequest->callbackId = kMessagesSessionRequestCallback;
         registerCallback(g_messagesRequest, kMessagesSessionRequestCallback);
+    }
+
+    void SteamShutdown()
+    {
+        if (g_steamDown.exchange(true))
+            return;
+        HMODULE api = GetModuleHandleW(L"steam_api.dll");
+        auto unregister = api != nullptr ? reinterpret_cast<UnregisterCallbackFn>(
+                                               reinterpret_cast<void*>(GetProcAddress(api, "SteamAPI_UnregisterCallback")))
+                                         : nullptr;
+        for (RequestCallback* c : {g_p2pRequest, g_messagesRequest})
+            if (c != nullptr && unregister != nullptr && (c->callbackFlags & kCallbackFlagsRegistered))
+                unregister(c);
     }
 }

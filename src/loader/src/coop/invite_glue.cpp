@@ -15,6 +15,7 @@
 #include "debug_state.h"
 #include "invite.h"
 #include "lobby.h"
+#include "steam_link.h"
 #include "sync_format.h"
 #include "transport.h"
 
@@ -1023,6 +1024,28 @@ namespace biorand::coop
                 ApplyFreeze(Freeze().OnResume(m));
         });
         return true;
+    }
+
+    void OnGameExit(const char* why)
+    {
+        static volatile LONG s_exitDone;
+        if (InterlockedExchange(&s_exitDone, 1) != 0)
+            return;
+        uint64_t t0 = NowMs();
+        Log("shutdown: %s: co-op stops (session %s, network %s, lobby %s)", why,
+            RuntimeSessionState() == 2 ? "live" : RuntimeSessionState() == 1 ? "armed" : ExplicitSession() ? "set up by the ini" : "none",
+            net::StateText(), s_lobby != nullptr ? s_lobby->Kind() : "none");
+        s_on = false; // InviteOnLateFrame does nothing from now on (the game may draw another frame)
+        net::Stop();  // tells the other player we leave; the network thread ends here
+        uint64_t t1 = NowMs();
+        Guarded([] {
+            if (s_lobby != nullptr)
+                s_lobby->Shutdown();
+        });
+        Guarded([] { lobby::UnregisterCallbacks(); });
+        Guarded([] { net::SteamShutdown(); });
+        Log("shutdown: co-op stopped in %llu ms (network %llu ms); Steam is free to shut down", static_cast<unsigned long long>(NowMs() - t0),
+            static_cast<unsigned long long>(t1 - t0));
     }
 
     bool JoinFrozen() { return s_freeze != nullptr && s_freeze->Frozen(); }

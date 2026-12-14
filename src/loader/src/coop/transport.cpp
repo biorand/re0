@@ -283,6 +283,7 @@ namespace biorand::coop::net
         size_t outboxPeak = 0;
         ImpairmentStats impairStats{};
         std::atomic<int> state{static_cast<int>(State::Off)};
+        std::atomic<bool> peerLeft{false}; // Endpoint::PeerLeft, copied every tick
         std::atomic<float> rtt{0.0f};
         std::atomic<uint32_t> lost{0};
         std::atomic<uint32_t> connections{0};
@@ -358,6 +359,7 @@ namespace biorand::coop::net
                 rtt.store(0.0f);
                 connections.store(count);
             }
+            peerLeft.store(ep.PeerLeft());
             rtt.store(ep.RttMs());
             lost.store(ep.PacketsLost());
             state.store(static_cast<int>(ep.GetState()));
@@ -459,6 +461,7 @@ namespace biorand::coop::net
         m.outboxPeak = 0;
         m.impairStats = ImpairmentStats{};
         m.connections.store(0);
+        m.peerLeft.store(false);
         m.rtt.store(0.0f);
         m.lost.store(0);
         m.boundPort.store(0);
@@ -633,6 +636,11 @@ namespace biorand::coop::net
         return s;
     }
 
+    bool Transport::PeerLeft() const
+    {
+        return m_impl->peerLeft.load();
+    }
+
     uint16_t Transport::BoundPort() const
     {
         return m_impl->boundPort.load();
@@ -709,6 +717,7 @@ namespace biorand::coop::net
     uint32_t PacketsLost() { return Game().PacketsLost(); }
     uint32_t ConnectionCount() { return Game().ConnectionCount(); }
     std::string PeerName() { return Game().PeerName(); }
+    bool PeerLeft() { return Game().PeerLeft(); }
     void SetImpairment(const Impairment& s) { Game().SetImpairment(s); }
     Impairment GetImpairment() { return Game().GetImpairment(); }
     void Blackhole(uint32_t ms) { Game().Blackhole(ms); }

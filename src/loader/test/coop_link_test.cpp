@@ -317,6 +317,38 @@ namespace
         CHECK(host.endpoint.GetState() == State::Listening);
     }
 
+    // M19: a player that leaves (Close) says so in its Disconnect; a reset's Disconnect doesn't. The other side
+    // can then end the session at once instead of waiting for a reconnect.
+    void TestPeerLeftVersusReset()
+    {
+        MemoryNetwork net(11);
+        Side host(net, kHostAddr, {}, MakeConfig(true, "Host"), 300);
+        Side guest(net, kGuestAddr, kHostAddr, MakeConfig(false, "Guest"), 400);
+        uint64_t now = 1000;
+        host.endpoint.Start(now);
+        guest.endpoint.Start(now);
+        auto bothConnected = [&] { return host.endpoint.GetState() == State::Connected && guest.endpoint.GetState() == State::Connected; };
+        CHECK(RunUntil(now, 5000, {&host, &guest}, bothConnected));
+        CHECK(!host.endpoint.PeerLeft() && !guest.endpoint.PeerLeft());
+
+        // A reset (a queue overflow, a protocol error): both reconnect; not a leave.
+        guest.endpoint.Reset("test reset", now);
+        CHECK(RunUntil(now, 1000, {&host}, [&] { return host.endpoint.GetState() == State::Disconnected; }));
+        CHECK(!host.endpoint.PeerLeft());
+        CHECK(RunUntil(now, 10000, {&host, &guest}, bothConnected));
+        CHECK(!host.endpoint.PeerLeft());
+
+        // The host leaves: the guest sees it as a leave; the flag clears on the next connection.
+        host.endpoint.Close();
+        CHECK(host.Logged("we leave"));
+        CHECK(RunUntil(now, 1000, {&guest}, [&] { return guest.endpoint.GetState() == State::Disconnected; }));
+        CHECK(guest.endpoint.PeerLeft());
+        CHECK(guest.Logged("the other player left"));
+        host.endpoint.Start(now);
+        CHECK(RunUntil(now, 10000, {&host, &guest}, bothConnected));
+        CHECK(!guest.endpoint.PeerLeft());
+    }
+
     void TestRejectAndHostFull()
     {
         MemoryNetwork net(3);
@@ -827,6 +859,7 @@ int main()
 {
     TestHandshakeAndMessages();
     TestRejectAndHostFull();
+    TestPeerLeftVersusReset();
     TestRoleConflict();
     TestOutageAndReconnect();
     TestRestartedGuestReplacesConnection();

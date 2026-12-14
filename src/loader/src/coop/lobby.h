@@ -73,6 +73,10 @@ namespace biorand::coop::lobby
         virtual invite::LobbyInfo Info(uint64_t lobby) = 0;
         virtual void SetMemberState(uint64_t lobby, invite::MemberState state) = 0;
         virtual void Leave(uint64_t lobby) = 0;
+
+        // The game is closing (M19, before SteamAPI_Shutdown): leaves our own lobby and the one we entered,
+        // deletes the rich presence we set (Steam would drop it anyway). Nothing calls Steam after this.
+        virtual void Shutdown() = 0;
     };
 
     // ourLoader / protocol go into our lobby's data.
@@ -104,4 +108,6 @@ namespace biorand::coop::lobby
     // Replaces the game's own 333 handler (0x682680) so it neither requests the lobby's data nor sets its
     // MT Framework join flags; the request comes here instead.
     bool HookGameJoinHandler();
+    // M19: before SteamAPI_Shutdown: our callbacks (333, 337, 331) are unregistered from steam_api.dll.
+    void UnregisterCallbacks();
 }

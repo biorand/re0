@@ -179,6 +179,10 @@ namespace biorand::coop
     bool RuntimeSessionHost();
     // The armed session's connection is up: its config becomes the game's (Enabled() from now on).
     bool GoLiveRuntimeSession();
+    // M19: the game is closing (its SteamAPI_Shutdown, hooked in main.cpp; once): the network thread stops
+    // (the other player is told we leave), the lobbies are left, our Steam callbacks unregistered, and no co-op
+    // code calls Steam afterwards. Logs a "shutdown:" line. Any thread; the game calls it on its own.
+    void OnGameExit(const char* why);
     // invite_glue.cpp. DllMain: the command line (+connect_lobby <id>, a cold start from an invite).
     void InvitesSetCommandLine(const std::vector<std::string>& args);
     // Deferred init: the lobby, the hook of the game's callback-333 handler.

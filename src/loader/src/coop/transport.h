@@ -115,6 +115,9 @@ namespace biorand::coop::net
         // The other player's name, and why the host refused us (guest, State::Rejected).
         std::string PeerName() const;
         std::string RejectText() const;
+        // The last connection ended because the other player left on purpose (its game closed or ended the
+        // session; endpoint.h kDisconnectLeaving), not a reset or a timeout. False again once connected.
+        bool PeerLeft() const;
         // The local UDP port actually bound (useful with port 0); 0 for Steam.
         uint16_t BoundPort() const;
 
@@ -147,6 +150,7 @@ namespace biorand::coop::net
     uint32_t ConnectionCount();
     // The other player's name from the handshake ("" when not connected).
     std::string PeerName();
+    bool PeerLeft();
     void SetImpairment(const Impairment& s);
     Impairment GetImpairment();
     void Blackhole(uint32_t ms);

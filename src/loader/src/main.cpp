@@ -37,6 +37,8 @@ namespace
 
     using GetSystemTimeAsFileTimeFn = void(WINAPI*)(LPFILETIME);
     GetSystemTimeAsFileTimeFn s_realGetSystemTimeAsFileTime;
+    using SteamApiShutdownFn = void(__cdecl*)();
+    SteamApiShutdownFn s_realSteamApiShutdown;
 
     const BYTE* FindBytes(const BYTE* begin, const BYTE* end, const char* needle, size_t len)
     {
@@ -131,6 +133,17 @@ namespace
     {
         biorand::RunDeferredInit();
         s_realGetSystemTimeAsFileTime(ft);
+    }
+
+    // M19: the game shuts Steam down as it closes (the window's X, Alt+F4, Exit). Co-op stops first: its
+    // network thread called the Steam client's interfaces after this and crashed every close of a co-op
+    // game (an access violation at address 0, WER BEX).
+    void __cdecl Hook_SteamAPI_Shutdown()
+    {
+        biorand::coop::OnGameExit("the game is closing (SteamAPI_Shutdown)");
+        if (s_realSteamApiShutdown != nullptr)
+            s_realSteamApiShutdown();
+        biorand::Log("shutdown: Steam shut down; the game exits");
     }
 }
 
@@ -230,7 +243,12 @@ static void Init(HMODULE self)
         biorand::Log("warning: could not hook GetSystemTimeAsFileTime; deferred init runs at CreateFileA / DirectInput8Create");
 
     if (s_enabled)
+    {
         biorand::InstallFileHooks(s_exe);
+        s_realSteamApiShutdown = reinterpret_cast<SteamApiShutdownFn>(biorand::HookImport(
+            s_exe, "steam_api.dll", "SteamAPI_Shutdown", reinterpret_cast<void*>(&Hook_SteamAPI_Shutdown)));
+        biorand::Log("hook SteamAPI_Shutdown: %s", s_realSteamApiShutdown != nullptr ? "ok" : "not imported");
+    }
 
     // Co-op (biorand-coop.ini, or --host / --join on the command line): allow several game processes
     // on one PC; the network starts in the deferred init.

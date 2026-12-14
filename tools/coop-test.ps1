@@ -689,3 +689,40 @@ function Start-DormantI([string]$I) {
     [M14.Win]::MoveNoActivate((Hwnd $I), $(if ($I -eq 'A') { 0 } else { 1300 }), 0)
     [bool](Wait-Log $I 'invite: our local lobby' 30)
 }
+
+# ==== M19: closing the game, the session's end, Load Game in step, the room-entry text vote ==========
+# Closes instance $I the way the window's X does (WM_CLOSE through CloseMainWindow, no focus) and reports how
+# it ended: seconds to exit, the exit code (0 = clean, 0xC0000005 = crashed), the log's shutdown lines and a
+# crash dump written meanwhile (%LOCALAPPDATA%\CrashDumps). Kills it only after $TimeoutSec (a hang).
+function Close-Check([string]$I, [double]$TimeoutSec = 20) {
+    $p = Proc $I; if (-not $p) { return "Close-Check ${I}: not running" }
+    if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
+    $null = $p.Handle # keeps the exit code readable
+    if (Has-Bot $I) { try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {} }
+    $dumps = "$env:LOCALAPPDATA\CrashDumps"; $before = @(Get-ChildItem $dumps -Filter 're0hd*' -ErrorAction SilentlyContinue | % Name)
+    $sw = [Diagnostics.Stopwatch]::StartNew(); [void]$p.CloseMainWindow()
+    $hung = -not $p.WaitForExit([int]($TimeoutSec * 1000))
+    if ($hung) { $p.Kill(); [void]$p.WaitForExit(10000) }
+    $sec = $sw.Elapsed.TotalSeconds; $code = try { $p.ExitCode } catch { $null }
+    Start-Sleep -Milliseconds 300
+    $new = @(Get-ChildItem $dumps -Filter 're0hd*' -ErrorAction SilentlyContinue | ?{ $before -notcontains $_.Name } | % Name)
+    $tail = Get-Content "F:\re0-coop\$I\biorand.log" -Tail 12 | Select-String 'shutdown|unloading|disconnected|left' | % { $_.Line -replace '^\[\s*[\d.]+\s+\d+\]\s*', '' }
+    [pscustomobject]@{ I = $I; Sec = [math]::Round($sec, 2); Exit = if ($null -ne $code) { '0x{0:X8}' -f ([int64]$code -band 0xFFFFFFFFL) } else { '?' }
+        Hung = $hung; Dumps = ($new -join ','); Log = ($tail -join ' | ') }
+}
+# Both dormant with the local lobby, both at the title's "Press any key" or later (Esc through the logos).
+function Wait-Titles([double]$TimeoutSec = 30) {
+    $d = (Get-Date).AddSeconds($TimeoutSec); $ok = @{ A = $false; B = $false }
+    while ((Get-Date) -lt $d -and -not ($ok.A -and $ok.B)) {
+        foreach ($i in 'A', 'B') { if (-not $ok[$i]) { $t = TitleState $i; if ($t -and $t.State -ge 6) { $ok[$i] = $true } else { try { CoopSkip $i 1 } catch {} } } }
+        Start-Sleep -Milliseconds 250
+    }
+    $ok.A -and $ok.B
+}
+# Invites B to A's lobby and waits until both are live and connected; seconds.
+function Link-BA([double]$TimeoutSec = 20) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Invite B A
+    $a = Wait-Log A 'session is live as host' $TimeoutSec; $b = Wait-Log B 'guest: connected: the session is live' $TimeoutSec
+    if (-not ($a -and $b)) { Write-Host "Link-BA: not live (A $([bool]$a), B $([bool]$b))" }
+    [math]::Round($sw.Elapsed.TotalSeconds, 1)
+}

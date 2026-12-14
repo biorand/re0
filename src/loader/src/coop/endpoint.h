@@ -81,6 +81,8 @@ namespace biorand::coop::net
         static constexpr uint64_t kReplaceSilentMs = 1500;
         // Host: sessions accepted before, whose late Hellos are ignored.
         static constexpr size_t kPastSessions = 16;
+        // A Disconnect's reason byte (M19): the sender leaves (Close), so the other side need not wait for a reconnect.
+        static constexpr uint8_t kDisconnectLeaving = 1;
 
         using LogFn = std::function<void(const char* line)>;
         // A random, non-zero session id for each connection attempt.
@@ -125,9 +127,9 @@ namespace biorand::coop::net
             if (m_conn)
             {
                 for (int i = 0; i < 3; i++)
-                    SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
+                    SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr, kDisconnectLeaving);
                 m_link.OnDisconnected(m_peer);
-                Log("disconnected");
+                Log("disconnected (we leave: the other player is told)");
                 m_conn.reset();
             }
             m_state = State::Off;
@@ -167,6 +169,9 @@ namespace biorand::coop::net
         uint32_t Epoch() const { return m_conn ? m_conn->Epoch() : 0; }
         const InboxStats& InboxStatistics() const { return m_inbox.Stats(); }
         const std::string& PeerName() const { return m_peerName; }
+        // The last connection ended because the other player left (its Disconnect said so), not a reset or a
+        // timeout. Cleared by the next connection.
+        bool PeerLeft() const { return m_peerLeft; }
         const std::string& RejectText() const { return m_rejectText; }
         const LinkAddress& Peer() const { return m_peer; }
 
@@ -180,6 +185,7 @@ namespace biorand::coop::net
         std::unique_ptr<Connection> m_conn;
         Inbox m_inbox;
         std::string m_peerName;
+        bool m_peerLeft = false;
         std::string m_rejectText;
         uint32_t m_connections = 0;
         LinkAddress m_peer{};
@@ -216,8 +222,10 @@ namespace biorand::coop::net
             return t;
         }
 
+        // reason: a Disconnect's one byte after the header (kDisconnectLeaving: this player leaves, not a reset). An
+        // older receiver ignores it.
         void SendControl(const LinkAddress& to, PacketKind kind, uint32_t sessionId, uint32_t epoch, const Hello* hello,
-                         const HelloReply* reply)
+                         const HelloReply* reply, uint8_t reason = 0)
         {
             uint8_t buf[kMaxPacketSize];
             Writer w(buf, sizeof(buf));
@@ -230,6 +238,8 @@ namespace biorand::coop::net
                 WriteHello(w, *hello);
             if (reply != nullptr)
                 WriteHelloReply(w, *reply);
+            if (reason != 0)
+                w.U8(reason);
             if (w.Ok())
                 m_link.Send(to, buf, w.Size());
         }
@@ -276,6 +286,7 @@ namespace biorand::coop::net
             m_peerName = name;
             m_connections++;
             m_state = State::Connected;
+            m_peerLeft = false;
             m_link.OnConnected(from);
             Log("connected to %s at %s (session %08X, epoch %08X, connection #%u)", m_config.hideNames ? "(name hidden)" : name, Format(from).text, sessionId,
                 epoch, static_cast<unsigned>(m_connections));
@@ -441,8 +452,10 @@ namespace biorand::coop::net
             case PacketKind::Disconnect:
                 if (IsCurrent(h, from))
                 {
-                    Log("the other player disconnected");
+                    bool leaving = r.Remaining() >= 1 && r.U8() == kDisconnectLeaving;
+                    Log(leaving ? "the other player left (its game closed or ended the session)" : "the other player disconnected");
                     Dropped(State::Disconnected, now);
+                    m_peerLeft = leaving;
                 }
                 break;
             }
