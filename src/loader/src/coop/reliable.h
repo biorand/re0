@@ -13,6 +13,8 @@
 //    again at once. The receiver buffers out-of-order fragments and delivers whole messages in order.
 //  * Unreliable sequenced: one message per chunk, never resent; per message type, a message older
 //    than the newest one received is dropped (old player state is useless).
+// Each update packs due reliable fragments into up to reliablePacketsPerUpdate packets first, then
+// the unreliable messages (what doesn't fit is dropped), then more reliable fragments in the room left.
 //
 // Flow control: at most maxInFlightBytes of fragment data sent and not yet acked, and the
 // messages from the oldest unacked one on are limited to kMessageWindow messages and
@@ -51,6 +53,10 @@ namespace biorand::coop::net
         // One ack covers 33 packets, so a burst larger than that between two of the peer's updates
         // would have its first packets declared lost (and resent) although they arrived.
         size_t maxPacketsPerUpdate = 32;
+        // Due reliable fragments (new and resent) are packed first, into up to this many of an update's
+        // packets; unreliable messages then get the rest, and reliable fragments any room left after them.
+        // So neither channel can starve the other (review S8).
+        size_t reliablePacketsPerUpdate = 16;
         // First packet and message numbers (tests start them near 0xFFFF to cover wraparound).
         uint16_t firstPacketSeq = 0;
         uint16_t firstMessageSeq = 0;
@@ -194,7 +200,18 @@ namespace biorand::coop::net
                 return;
             PacketBuilder b(*this, nowMs, out);
 
-            // Unreliable first: they are the freshest state and never wait.
+            // Reliable fragments that are due go first, into their share of the packets: a stream of
+            // unreliable state must not hold back (or stall) the reliable channel.
+            size_t inFlight = 0;
+            for (auto& m : m_out)
+                for (auto& f : m.fragments)
+                    if (f.sent && !f.acked && !Due(f, nowMs))
+                        inFlight += FragmentLength(m, &f - m.fragments.data());
+            b.SetPacketLimit(std::min(m_config.reliablePacketsPerUpdate, m_config.maxPacketsPerUpdate));
+            PackReliable(b, nowMs, inFlight);
+            b.SetPacketLimit(m_config.maxPacketsPerUpdate);
+
+            // Unreliable messages: the freshest state, never resent; what doesn't fit is dropped.
             while (!m_unreliable.empty())
             {
                 auto& u = m_unreliable.front();
@@ -208,54 +225,9 @@ namespace biorand::coop::net
             m_stats.droppedUnreliable += static_cast<uint32_t>(m_unreliable.size());
             m_unreliable.clear();
 
-            // Reliable fragments that are due, oldest first, while the in-flight limit allows.
-            size_t inFlight = 0;
-            for (auto& m : m_out)
-                for (auto& f : m.fragments)
-                    if (f.sent && !f.acked && !Due(f, nowMs))
-                        inFlight += FragmentLength(m, &f - m.fragments.data());
-            size_t windowBytes = 0;
-            bool stop = false;
-            for (size_t i = 0; i < m_out.size() && !stop; i++)
-            {
-                auto& m = m_out[i];
-                windowBytes += m.data.size();
-                if (!m.started && (i >= kMessageWindow || (i > 0 && windowBytes > m_config.maxWindowBytes)))
-                    break;
-                for (size_t fi = 0; fi < m.fragments.size(); fi++)
-                {
-                    auto& f = m.fragments[fi];
-                    if (f.acked || !Due(f, nowMs))
-                        continue;
-                    size_t len = FragmentLength(m, fi);
-                    if (inFlight > 0 && inFlight + len > m_config.maxInFlightBytes)
-                    {
-                        stop = true;
-                        break;
-                    }
-                    if (!b.Reserve(kFragmentHeaderSize + len))
-                    {
-                        stop = true;
-                        break;
-                    }
-                    Writer& w = b.Body();
-                    WriteFragmentHeader(w, FragmentHeader{m.type, m.seq, static_cast<uint16_t>(fi),
-                                                          static_cast<uint16_t>(m.fragments.size()),
-                                                          static_cast<uint16_t>(len)});
-                    w.Bytes(m.data.data() + fi * kFragmentPayload, len);
-                    if (f.sent)
-                        m_stats.fragmentsResent++;
-                    m_stats.fragmentsSent++;
-                    f.sent = true;
-                    f.resend = false;
-                    f.lastSent = nowMs;
-                    if (f.sends < 255)
-                        f.sends++;
-                    b.AddFragment(m.seq, static_cast<uint16_t>(fi));
-                    m.started = true;
-                    inFlight += len;
-                }
-            }
+            // More reliable fragments in the room the unreliable ones left (those sent above are no
+            // longer due).
+            PackReliable(b, nowMs, inFlight);
             b.Finish();
 
             if (out.size() == b.StartCount())
@@ -352,21 +324,24 @@ namespace biorand::coop::net
         {
         public:
             PacketBuilder(Connection& c, uint64_t now, std::vector<std::vector<uint8_t>>& out)
-                : m_c(c), m_now(now), m_out(out), m_start(out.size()), m_w(nullptr, 0)
+                : m_c(c), m_now(now), m_out(out), m_start(out.size()), m_limit(c.m_config.maxPacketsPerUpdate), m_w(nullptr, 0)
             {
             }
 
             size_t StartCount() const { return m_start; }
+            // Packets this update may start at most (from the first; maxPacketsPerUpdate by default).
+            void SetPacketLimit(size_t packets) { m_limit = packets; }
 
             // Makes room for a chunk of `size` bytes, finishing the current packet if it is full.
-            // False when the per-update packet limit is reached.
+            // False when the packet limit is reached (the open packet stays open for smaller chunks).
             bool Reserve(size_t size)
             {
                 if (m_open && m_w.Remaining() >= size)
                     return true;
-                Finish();
-                if (m_out.size() - m_start >= m_c.m_config.maxPacketsPerUpdate)
+                // Counting the open packet: no new one past the limit.
+                if (m_out.size() - m_start + (m_open ? 1 : 0) >= m_limit)
                     return false;
+                Finish();
                 m_buf.assign(kMaxPacketSize, 0);
                 m_w = Writer(m_buf.data(), m_buf.size());
                 // The header is written in Finish, once the flags are known.
@@ -417,6 +392,7 @@ namespace biorand::coop::net
             uint64_t m_now;
             std::vector<std::vector<uint8_t>>& m_out;
             size_t m_start;
+            size_t m_limit;
             std::vector<uint8_t> m_buf;
             Writer m_w;
             bool m_open = false;
@@ -443,7 +419,50 @@ namespace biorand::coop::net
         {
             // Exponential backoff for a fragment that keeps getting lost.
             uint64_t rto = static_cast<uint64_t>(m_rtoMs) << std::min<int>(f.sends > 0 ? f.sends - 1 : 0, 4);
-            return static_cast<uint32_t>(std::min<uint64_t>(rto, m_config.maxRtoMs));
+            // At least 1 ms: a fragment sent in this update is never due again in the same one (Update packs twice).
+            return static_cast<uint32_t>(std::max<uint64_t>(std::min<uint64_t>(rto, m_config.maxRtoMs), 1));
+        }
+
+        // Packs the reliable fragments that are due, oldest first, while the in-flight limit and the
+        // builder's packet limit allow. Can run more than once per update: a fragment it sends is no
+        // longer due.
+        void PackReliable(PacketBuilder& b, uint64_t nowMs, size_t& inFlight)
+        {
+            size_t windowBytes = 0;
+            for (size_t i = 0; i < m_out.size(); i++)
+            {
+                auto& m = m_out[i];
+                windowBytes += m.data.size();
+                if (!m.started && (i >= kMessageWindow || (i > 0 && windowBytes > m_config.maxWindowBytes)))
+                    return;
+                for (size_t fi = 0; fi < m.fragments.size(); fi++)
+                {
+                    auto& f = m.fragments[fi];
+                    if (f.acked || !Due(f, nowMs))
+                        continue;
+                    size_t len = FragmentLength(m, fi);
+                    if (inFlight > 0 && inFlight + len > m_config.maxInFlightBytes)
+                        return;
+                    if (!b.Reserve(kFragmentHeaderSize + len))
+                        return;
+                    Writer& w = b.Body();
+                    WriteFragmentHeader(w, FragmentHeader{m.type, m.seq, static_cast<uint16_t>(fi),
+                                                          static_cast<uint16_t>(m.fragments.size()),
+                                                          static_cast<uint16_t>(len)});
+                    w.Bytes(m.data.data() + fi * kFragmentPayload, len);
+                    if (f.sent)
+                        m_stats.fragmentsResent++;
+                    m_stats.fragmentsSent++;
+                    f.sent = true;
+                    f.resend = false;
+                    f.lastSent = nowMs;
+                    if (f.sends < 255)
+                        f.sends++;
+                    b.AddFragment(m.seq, static_cast<uint16_t>(fi));
+                    m.started = true;
+                    inFlight += len;
+                }
+            }
         }
 
         bool Due(const FragmentState& f, uint64_t now) const

@@ -7,9 +7,12 @@
 //
 // The host listens; the guest sends Hello every 250 ms until the host answers. The host refuses a
 // guest with another protocol version, exe build, loader version or mods hash (both sides log
-// why), or when it already has a guest. After a timeout or disconnect the state shows it for two
-// seconds, then the host listens again and the guest tries to reconnect (a new connection:
-// ConnectionCount goes up, so the game knows to resync).
+// why), or when it already has a guest. A guest on the same host (IP / SteamID) as an active guest
+// is told StillConnected and retries for kStillConnectedRetryMs: it is that player's restarted game
+// once the old connection has been silent kReplaceSilentMs, and then replaces it. After a timeout or
+// disconnect the state shows it for two seconds, then the host listens again and the guest tries to
+// reconnect (a new connection: ConnectionCount goes up, so the game knows to resync). A reset's
+// Disconnect is sent three times and repeated in answer to the peer's packets of that connection.
 //
 // A connection is (session, epoch): the guest picks the session for each attempt, the host picks
 // the epoch for each guest it accepts and sends it in the HelloReply. Every Data and Disconnect
@@ -83,6 +86,15 @@ namespace biorand::coop::net
         static constexpr size_t kPastSessions = 16;
         // A Disconnect's reason byte (M19): the sender leaves (Close), so the other side need not wait for a reconnect.
         static constexpr uint8_t kDisconnectLeaving = 1;
+        // A reset (Reset, a protocol error) sends its Disconnect this many times, and then answers every Data of the
+        // reset connection from its peer with another one (at most one per kResetNoticeIntervalMs, for timeoutMs):
+        // a lost Disconnect costs the peer a round trip, not its 10 s timeout (review S5: an invite session gives a
+        // reset only 5 s to reconnect).
+        static constexpr int kResetNotices = 3;
+        static constexpr uint64_t kResetNoticeIntervalMs = 100;
+        // Guest: how long a StillConnected refusal is retried (the host lets an old connection of ours go once it has
+        // been silent kReplaceSilentMs); past this the host's connection from our address is someone else's.
+        static constexpr uint64_t kStillConnectedRetryMs = 5000;
 
         using LogFn = std::function<void(const char* line)>;
         // A random, non-zero session id for each connection attempt.
@@ -103,6 +115,7 @@ namespace biorand::coop::net
             m_rejectText.clear();
             m_havePeer = false;
             m_lastRejectedSession = 0;
+            m_reset = ResetConnection{};
             if (m_config.host)
                 m_state = State::Listening;
             else
@@ -154,7 +167,7 @@ namespace biorand::coop::net
             if (!m_conn)
                 return;
             Log("dropping the connection: %s", why);
-            SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
+            NotifyReset(now);
             Dropped(State::Disconnected, now);
         }
 
@@ -198,6 +211,21 @@ namespace biorand::coop::net
         uint32_t m_lastEpoch = 0;           // host: the epoch of the latest accepted connection
         uint32_t m_pastSessions[kPastSessions] = {}; // host: sessions accepted so far (ring)
         size_t m_pastSessionNext = 0;
+        bool m_stillConnected = false;      // guest: this attempt was told StillConnected (since m_stillConnectedSince)
+        uint64_t m_stillConnectedSince = 0;
+
+        // The connection we reset last: its peer's Data is answered with a Disconnect (kResetNotices).
+        struct ResetConnection
+        {
+            bool active = false;
+            bool answered = false; // logged once
+            uint32_t session = 0;
+            uint32_t epoch = 0;
+            LinkAddress peer{};
+            uint64_t untilMs = 0;
+            uint64_t nextNoticeMs = 0;
+        };
+        ResetConnection m_reset;
 
         void Log(const char* fmt, ...)
         {
@@ -253,7 +281,45 @@ namespace biorand::coop::net
             m_session = s != 0 ? s : 1;
             m_nextHello = now;
             m_nextWaitingLog = 0;
+            m_stillConnected = false;
             m_state = State::Connecting;
+        }
+
+        // Tells the peer the current connection is reset (kResetNotices Disconnects) and remembers it, so the
+        // peer's next packets of it are answered with another Disconnect (AnswerResetConnection).
+        void NotifyReset(uint64_t now)
+        {
+            for (int i = 0; i < kResetNotices; i++)
+                SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
+            m_reset = ResetConnection{};
+            m_reset.active = true;
+            m_reset.session = m_conn->Session();
+            m_reset.epoch = m_conn->Epoch();
+            m_reset.peer = m_peer;
+            m_reset.untilMs = now + m_config.timeoutMs;
+            m_reset.nextNoticeMs = now + kResetNoticeIntervalMs;
+        }
+
+        // A Data of the connection we reset from its peer: the peer missed our Disconnects; send another.
+        void AnswerResetConnection(const PacketHeader& h, const LinkAddress& from, uint64_t now)
+        {
+            if (!m_reset.active || h.protocol != kProtocolVersion || h.session != m_reset.session ||
+                h.epoch != m_reset.epoch || from != m_reset.peer)
+                return;
+            if (now >= m_reset.untilMs)
+            {
+                m_reset.active = false;
+                return;
+            }
+            if (now < m_reset.nextNoticeMs)
+                return;
+            m_reset.nextNoticeMs = now + kResetNoticeIntervalMs;
+            SendControl(from, PacketKind::Disconnect, h.session, h.epoch, nullptr, nullptr);
+            if (!m_reset.answered)
+            {
+                m_reset.answered = true;
+                Log("the other player still sends on the connection we reset: telling it again");
+            }
         }
 
         // Host: a new connection's epoch, never 0 and never the previous one.
@@ -351,8 +417,20 @@ namespace biorand::coop::net
             {
                 // A new attempt from the same host whose old connection went quiet is the same
                 // player reconnecting before the old connection timed out: it replaces the old one.
-                bool other = m_conn && (!from.SameHost(m_peer) || now - m_conn->LastReceiveMs() < kReplaceSilentMs);
-                reply = EvaluateHello(m_config.hello, remote, other);
+                // While the old one is still active it may be a second guest on that host, or the
+                // same player whose game restarted within kReplaceSilentMs (review S6): it is told
+                // to retry (StillConnected), and replaces the old connection once that has been
+                // silent long enough.
+                bool otherHost = m_conn && !from.SameHost(m_peer);
+                bool sameHostActive = m_conn && !otherHost && now - m_conn->LastReceiveMs() < kReplaceSilentMs;
+                reply = EvaluateHello(m_config.hello, remote, otherHost);
+                if (reply.accepted && sameHostActive)
+                {
+                    reply.accepted = false;
+                    reply.reason = RejectReason::StillConnected;
+                    JoinText(reply.reasonText, sizeof(reply.reasonText),
+                             "the host still has an active connection from this address");
+                }
             }
             uint32_t epoch = reply.accepted ? NewEpoch() : 0;
             SendControl(from, PacketKind::HelloReply, h.session, epoch, nullptr, &reply);
@@ -406,6 +484,19 @@ namespace biorand::coop::net
                 StartConnecting(now);
                 return;
             }
+            if (reply.reason == RejectReason::StillConnected)
+            {
+                // Our game restarted (or our previous connection dropped) and the host hasn't let the old
+                // connection go yet: keep sending Hellos of this attempt until it does.
+                if (!m_stillConnected)
+                {
+                    m_stillConnected = true;
+                    m_stillConnectedSince = now;
+                    Log("the host still has our previous connection; retrying until it lets go");
+                }
+                if (now - m_stillConnectedSince < kStillConnectedRetryMs)
+                    return;
+            }
             m_rejectText = reply.reasonText;
             m_state = State::Rejected;
             Log("the host refused us: %s (%s)", reply.reasonText, RejectReasonName(reply.reason));
@@ -447,6 +538,10 @@ namespace biorand::coop::net
                             Reset("receive queue full", now);
                         }
                     }
+                }
+                else
+                {
+                    AnswerResetConnection(h, from, now);
                 }
                 break;
             case PacketKind::Disconnect:
@@ -501,7 +596,7 @@ namespace biorand::coop::net
             if (m_conn->Failed())
             {
                 Log("protocol error from the other player (%s); disconnecting", m_conn->FailReason());
-                SendControl(m_peer, PacketKind::Disconnect, m_conn->Session(), m_conn->Epoch(), nullptr, nullptr);
+                NotifyReset(now);
                 Dropped(State::Disconnected, now);
                 return;
             }
