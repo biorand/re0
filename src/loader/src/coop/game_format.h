@@ -16,6 +16,28 @@ namespace biorand::coop::game
     // Game message types.
     inline constexpr uint16_t kMsgPlayerState = net::kFirstGameMessage + 0; // unreliable, ~30 Hz
 
+    // ---- Ranges of game values from the other PC (review finding 3) --------------------------------
+    // Checked right before a value reaches a game function; out of range, that one call is skipped and
+    // logged. Jan 28 2025 build; the wiki (Co-op, Item IDs, Executable) has the sources.
+
+    // Weapon ids (unit +0x6950, setWeapon 0x50D870): the weapon item ids 0..24, which WeaponDataTable
+    // (0xD90B38, 0x20 bytes per id 0..0x18) covers.
+    inline constexpr uint32_t kMaxWeaponId = 24;
+    inline bool ValidWeapon(uint32_t weapon) { return weapon <= kMaxWeaponId; }
+
+    // Packed motions (bank << 8) | index: a unit has 16 motion banks (rMotionList* at +0xEF4); 0xFFFF is
+    // none. The game itself refuses a bank that isn't loaded (0x73E650); its script op anim_settype2
+    // (0x579A90) also wants the index below the bank's motion count, u16 at [[bank] + 0x68] + 6. The
+    // glue reads that count (MotionPlayable).
+    inline constexpr uint16_t kNoMotion = 0xFFFF;
+    inline constexpr uint32_t kMotionBanks = 16;
+    inline bool MotionShapeOk(uint16_t packed) { return packed != kNoMotion && static_cast<uint32_t>(packed >> 8) < kMotionBanks; }
+    inline uint32_t MotionBank(uint16_t packed) { return (packed >> 8) & 0xF; }
+    inline bool MotionInBank(uint16_t packed, uint32_t bankCount) { return static_cast<uint32_t>(packed & 0xFF) < bankCount; }
+
+    // A zombie's variant (+0x6AB0), rolled 0..2 at its first spawn.
+    inline bool ValidZombieVariant(uint8_t variant) { return variant <= 2; }
+
     inline constexpr uint8_t kPlayerStateVersion = 1;
 
     // PlayerState flags.

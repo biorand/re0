@@ -47,6 +47,24 @@ namespace biorand::coop::sync
         bits[id >> 3] = value ? static_cast<uint8_t>(bits[id >> 3] | mask) : static_cast<uint8_t>(bits[id >> 3] & ~mask);
     }
 
+    // Bag ranges (review finding 3; wiki Item IDs): item ids 0..179 plus 180, the second-slot filler;
+    // an equipped index -1 (none) or 0..5; counts not negative except -1, at most 0xFFFF.
+    inline constexpr int32_t kMaxItemId = 180;
+    inline bool ValidItemId(int32_t id) { return id >= 0 && id <= kMaxItemId; }
+    inline bool ValidBagWord(size_t word, uint32_t value)
+    {
+        auto v = static_cast<int32_t>(value);
+        if (word == 0)
+            return true; // unknown00
+        if (word >= 1 && word <= 14)
+            return (word % 2 == 1) ? ValidItemId(v) : (v >= -1 && v <= 0xFFFF); // items[6] and the personal item: id, count
+        if (word == 15)
+            return v >= -1 && v < 6; // equipped index
+        if (word == 16)
+            return value <= 0xFF; // the per-character byte, zero-extended
+        return false;
+    }
+
     // A bag as synced: the 0x40-byte Bag struct (charId, 6 slots, personal slot, equipped) as words
     // 0..15, and word 16 = the per-character byte (sItem + 0xA0 + character) zero-extended.
     struct BagData
@@ -68,6 +86,14 @@ namespace biorand::coop::sync
             std::memcpy(d.bytes.data(), bag0x40, kBagBytes);
             d.SetWord(16, characterByte);
             return d;
+        }
+
+        bool Valid() const
+        {
+            for (size_t i = 0; i < kBagWords; i++)
+                if (!ValidBagWord(i, Word(i)))
+                    return false;
+            return true;
         }
     };
 
@@ -256,7 +282,7 @@ namespace biorand::coop::sync
         if (p == nullptr || m.character > 1 || static_cast<uint8_t>(m.answer) > 2)
             return false;
         std::memcpy(m.bag.bytes.data(), p, kBagDataBytes);
-        return r.Ok();
+        return r.Ok() && m.bag.Valid();
     }
 
     // ---- BagProposal (0x183) --------------------------------------------------------------------
@@ -316,7 +342,7 @@ namespace biorand::coop::sync
             r.U16();
             c.oldValue = r.U32();
             c.newValue = r.U32();
-            if (c.word >= kBagWords)
+            if (c.word >= kBagWords || !ValidBagWord(c.word, c.newValue))
                 return false;
         }
         return r.Ok();

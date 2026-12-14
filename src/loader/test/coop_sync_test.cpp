@@ -417,7 +417,8 @@ void TestFormat()
     s.answer = BagAnswer::Rejected;
     s.version = 42;
     s.proposal = 5;
-    s.bag.SetWord(3, 0xDEADBEEF);
+    s.bag.SetWord(0, 0xDEADBEEF); // unknown00 (the other words are range-checked)
+    s.bag.SetWord(3, 77);
     auto s2 = RoundTrip(s);
     CHECK(s2.character == 1 && s2.answer == BagAnswer::Rejected && s2.version == 42 && s2.proposal == 5 && s2.bag == s.bag);
     CHECK(Encode(s).size() == 0x50);
@@ -613,10 +614,24 @@ void TestRandomConvergence(uint32_t seed, double loss, const char* name)
                     SetBit(p.flags.data(), id, pick(2) != 0);
                 }
             uint8_t own = static_cast<uint8_t>(i);
+            // Values a game bag can hold (decoders refuse others): item ids 0..180, counts, equipped -1..5.
+            auto value = [&](uint32_t word) -> uint32_t {
+                if (word == 15)
+                    return pick(7) - 1;
+                if (word == 16)
+                    return pick(256);
+                return word % 2 == 1 ? pick(181) : pick(200);
+            };
             if (pick(10) == 0) // own bag: ammo, items
-                p.bags[own].SetWord(1 + pick(16), pick(200));
+            {
+                uint32_t word = 1 + pick(16);
+                p.bags[own].SetWord(word, value(word));
+            }
             if (pick(60) == 0) // the partner's bag: an exchange
-                p.bags[1 - own].SetWord(1 + pick(12), pick(200));
+            {
+                uint32_t word = 1 + pick(12);
+                p.bags[1 - own].SetWord(word, value(word));
+            }
         }
         w.Step();
     }
@@ -1291,6 +1306,55 @@ void TestMalformed()
     CHECK(apply.flags.ops.empty());
 }
 
+// Review finding 3: a bag from the other PC is checked word by word (item ids, counts, equipped).
+void TestBagRanges()
+{
+    BagData b;
+    b.SetWord(0, 0x12345678); // unknown00: anything
+    b.SetWord(1, 4);          // items[0]: Samurai Edge, 15 rounds
+    b.SetWord(2, 15);
+    b.SetWord(3, 6);          // items[1..2]: a two-slot item and the filler
+    b.SetWord(5, 180);
+    b.SetWord(13, 123);       // the personal item (Mixing Set)
+    b.SetWord(15, 0);         // equipped: items[0]
+    b.SetWord(16, 1);
+    CHECK(b.Valid());
+    BagData bad = b;
+    bad.SetWord(1, 181); // no such item
+    CHECK(!bad.Valid());
+    bad = b;
+    bad.SetWord(1, static_cast<uint32_t>(-5));
+    CHECK(!bad.Valid());
+    bad = b;
+    bad.SetWord(15, 6); // equipped past the six slots
+    CHECK(!bad.Valid());
+    bad = b;
+    bad.SetWord(15, static_cast<uint32_t>(-1)); // nothing equipped is fine
+    CHECK(bad.Valid());
+    bad.SetWord(2, static_cast<uint32_t>(-2)); // a count below -1
+    CHECK(!bad.Valid());
+    bad = b;
+    bad.SetWord(16, 0x100);
+    CHECK(!bad.Valid());
+    // The decoders refuse them: a whole BagState, or one word of a proposal.
+    BagState s;
+    s.character = 1;
+    s.version = 1;
+    s.bag = b;
+    BagState back;
+    CHECK(Decode(Encode(s), back));
+    s.bag.SetWord(15, 9);
+    CHECK(!Decode(Encode(s), back));
+    BagProposal p;
+    p.character = 0;
+    p.id = 1;
+    p.words = {{15, 0, 3}};
+    BagProposal pb;
+    CHECK(Decode(Encode(p), pb));
+    p.words = {{1, 4, 999}};
+    CHECK(!Decode(Encode(p), pb));
+}
+
 // Review finding 7 and S1: resync blocks only from their authority; block ids checked by kind.
 void TestResyncAuthority()
 {
@@ -1665,6 +1729,7 @@ int main()
     TestLargeResyncBlock();
     TestMalformed();
     TestResyncAuthority();
+    TestBagRanges();
     TestBetweenGames();
     TestBorrowedSlotReturns();
     TestNewGameFollow();
