@@ -41,6 +41,9 @@ namespace
 {
     constexpr uint16_t kRecordType = 0x71;
 
+    // Random test records get empty bags (record +0x1C78C): decoders check those (review finding 3).
+    void EmptyRecordBags(std::vector<uint8_t>& record) { std::fill_n(record.begin() + kSaveItemBlock, 2 * 0x3C, uint8_t{0}); }
+
     Node MakeNode(uint16_t room, int32_t type, int32_t id, int32_t amount)
     {
         Node n;
@@ -476,6 +479,7 @@ void TestFormat()
     big.payload.resize(kSaveRecordSize);
     for (size_t i = 0; i < big.payload.size(); i++)
         big.payload[i] = static_cast<uint8_t>(i * 31 + 7);
+    EmptyRecordBags(big.payload);
     auto big2 = RoundTrip(big);
     CHECK(big2.payload == big.payload && big2.block == big.block);
     CHECK(Encode(big).size() <= net::kMaxReliableSize);
@@ -1262,6 +1266,7 @@ void TestLargeResyncBlock()
     std::vector<uint8_t> record(kSaveRecordSize);
     for (size_t i = 0; i < record.size(); i++)
         record[i] = static_cast<uint8_t>((i * 2654435761u) >> 13);
+    EmptyRecordBags(record);
     w.host.s.SendSave(record.data(), record.size(), w.host.out);
     w.Run(15000);
     CHECK(w.guest.saveRecord == record);
@@ -1349,6 +1354,48 @@ void TestTwoDropsInFlight()
     ansC.tempSlot = 1004;
     ops = g.OnNodeEvent(ansC, none, out);
     CHECK(ops.size() == 1 && ops[0].kind == NodeOpKind::MoveNode && !ops[0].freeFrom);
+}
+
+// Review finding 3: a node from the other PC must hold a record type sArrange can hold.
+void TestNodeRanges()
+{
+    auto make = [](uint32_t type, uint32_t id) {
+        Node n;
+        for (int i = 0; i < 4; i++)
+        {
+            n.bytes[0x0C + i] = static_cast<uint8_t>(type >> (8 * i));
+            n.bytes[0x10 + i] = static_cast<uint8_t>(id >> (8 * i));
+        }
+        return n;
+    };
+    for (uint32_t t : {0x00u, 0x02u, 0x05u, 0x10u, 0x3Bu, 0x6Fu, 0x70u})
+        CHECK(make(t, 0).Valid());
+    CHECK(make(0x71, 4).Valid() && make(0x78, 179).Valid());
+    for (uint32_t t : {0x01u, 0x03u, 0x0Fu, 0x72u, 0x77u, 0x79u, 0xFFu, 0x80000010u})
+        CHECK(!make(t, 0).Valid());
+    CHECK(!make(0x71, 181).Valid() && !make(0x78, 0xFFFFFFFFu).Valid());
+    // The decoders refuse a message with one: a node event, or any node of a room's list.
+    NodeEvent e;
+    e.room = 7;
+    e.slot = 1000;
+    e.kind = NodeEventKind::Drop;
+    e.node = make(0x71, 4);
+    NodeEvent back;
+    CHECK(Decode(Encode(e), back) && back.node == e.node);
+    e.node = make(0x99, 0);
+    CHECK(!Decode(Encode(e), back));
+    e.node = Node{};
+    e.kind = NodeEventKind::PickupRejected;
+    e.item = 200; // no such item to take back out of the bag
+    CHECK(!Decode(Encode(e), back));
+    RoomNodes r;
+    r.room = 7;
+    r.nodes.push_back(RoomNodeEntry{3, make(0x21, 0)});
+    r.nodes.push_back(RoomNodeEntry{4, make(0x71, 12)});
+    RoomNodes rb;
+    CHECK(Decode(Encode(r), rb) && rb.nodes.size() == 2);
+    r.nodes.push_back(RoomNodeEntry{5, make(0x71, 300)});
+    CHECK(!Decode(Encode(r), rb));
 }
 
 // Review finding 3: a bag from the other PC is checked word by word (item ids, counts, equipped).
@@ -1456,12 +1503,22 @@ void TestResyncAuthority()
     ResyncBlock save;
     save.block = BlockId{BlockKind::Save, 0, 0};
     save.payload.assign(kSaveRecordSize, 1);
+    EmptyRecordBags(save.payload);
     SyncApply a3;
     CHECK(h.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), Encode(save), 0, a3, out));
     CHECK(!a3.saveRecord && h.Stats().blocksRefused == 1);
     SyncApply a4;
     CHECK(g.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), Encode(save), 0, a4, out));
     CHECK(a4.saveRecord && a4.saveRecord->size() == kSaveRecordSize);
+    // Review finding 3: a record whose bags aren't bags (Billy's equipped index 7) is refused whole.
+    CHECK(SaveRecordValid(save.payload.data(), save.payload.size()));
+    save.payload[kSaveItemBlock + 0x3C + 14 * 4] = 7;
+    CHECK(!SaveRecordValid(save.payload.data(), save.payload.size()));
+    SyncApply a5;
+    CHECK(!g.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncBlock), Encode(save), 0, a5, out) || !a5.saveRecord);
+    save.payload[kSaveItemBlock + 0x3C + 14 * 4] = 0;
+    save.payload[kSaveItemBlock + 0] = 200; // Rebecca's items[0]: no such item
+    CHECK(!SaveRecordValid(save.payload.data(), save.payload.size()));
 }
 
 // M14: one game after another, the guest following the host's New Game, the opening's skip vote.
@@ -1815,6 +1872,7 @@ int main()
     TestMalformed();
     TestResyncAuthority();
     TestBagRanges();
+    TestNodeRanges();
     TestTwoDropsInFlight();
     TestBetweenGames();
     TestBorrowedSlotReturns();

@@ -97,10 +97,46 @@ namespace biorand::coop::sync
         }
     };
 
+    // A save record from the other PC (review finding 3): its sItem block (record +0x1C78C, the two bags
+    // without their first word, 0x3C bytes each, then the two per-character bytes) holds valid bags, the
+    // same ranges as BagState. The rest is the game's own format, loaded as a save from disk is.
+    inline constexpr size_t kSaveItemBlock = 0x1C78C;
+    inline bool SaveRecordValid(const uint8_t* record, size_t size)
+    {
+        if (size != kSaveRecordSize)
+            return false;
+        for (size_t c = 0; c < 2; c++)
+            for (size_t w = 1; w < 16; w++)
+            {
+                uint32_t v = 0;
+                std::memcpy(&v, record + kSaveItemBlock + c * 0x3C + (w - 1) * 4, 4);
+                if (!ValidBagWord(w, v))
+                    return false;
+            }
+        return true;
+    }
+
     struct Node
     {
         std::array<uint8_t, kNodeSize> bytes{};
         bool operator==(const Node&) const = default;
+
+        uint32_t Word(size_t at) const
+        {
+            return static_cast<uint32_t>(bytes[at]) | (static_cast<uint32_t>(bytes[at + 1]) << 8) |
+                   (static_cast<uint32_t>(bytes[at + 2]) << 16) | (static_cast<uint32_t>(bytes[at + 3]) << 24);
+        }
+        // Review finding 3: a node from the other PC holds a record type sArrange can hold, so
+        // sArrange::spawnUnit (0x410BB0) never creates a unit of a class that doesn't exist: 0 (a removed
+        // pickup), 0x02 / 0x05 (Rebecca's / Billy's spawn), 0x10..0x6F (enemies), 0x70 (fixed objects),
+        // 0x71 (items) and 0x78 (script items). Items carry an item id (record +0x08, node +0x10).
+        bool Valid() const
+        {
+            uint32_t type = Word(0x0C);
+            if (type == 0x71 || type == 0x78)
+                return ValidItemId(static_cast<int32_t>(Word(0x10)));
+            return type == 0 || type == 0x02 || type == 0x05 || (type >= 0x10 && type <= 0x70);
+        }
     };
 
     // ---- Message ids ----------------------------------------------------------------------------
@@ -409,6 +445,8 @@ namespace biorand::coop::sync
             if (p == nullptr || e.slot >= kMaxRoomNodes)
                 return false;
             std::memcpy(e.node.bytes.data(), p, kNodeSize);
+            if (!e.node.Valid())
+                return false;
         }
         return r.Ok();
     }
@@ -470,8 +508,11 @@ namespace biorand::coop::sync
         auto k = static_cast<uint8_t>(m.kind);
         if (k < 1 || k > 6)
             return false;
+        // A refused pickup takes `item` back out of the bag: it must be an item id.
+        if (m.kind == NodeEventKind::PickupRejected && !ValidItemId(m.item))
+            return false;
         std::memcpy(m.node.bytes.data(), p, kNodeSize);
-        return r.Ok();
+        return r.Ok() && m.node.Valid();
     }
 
     // ---- PlayerRoom (0x186) ---------------------------------------------------------------------
@@ -679,6 +720,8 @@ namespace biorand::coop::sync
             return false;
         const uint8_t* p = r.Skip(length);
         if (p == nullptr && length != 0)
+            return false;
+        if (m.block.kind == BlockKind::Save && !SaveRecordValid(p, length))
             return false;
         m.payload.assign(p, p + length);
         return r.Ok();
