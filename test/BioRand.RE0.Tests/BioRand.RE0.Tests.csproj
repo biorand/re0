@@ -25,6 +25,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\BioRand.RE0\BioRand.RE0.csproj" />
     <ProjectReference Include="..\..\src\biorand-re0\biorand-re0.csproj" />
+    <ProjectReference Include="..\..\tools\bot\Bot\BioRand.RE0.Bot.csproj" />
     <ProjectReference Include="..\..\tools\bot\Channel\BioRand.RE0.BotChannel.csproj" />
     <ProjectReference Include="..\..\tools\rooms\BioRand.RE0.Rooms.csproj" />
   </ItemGroup>

@@ -9,6 +9,7 @@ $env:RE0_SHOT_DIR = '<where screenshots go>'
 
 # Boot to a new game on Normal and capture the first room, then close the game.
 ./tools/boot-new-game.ps1 -Walk -Close
+# -TankControls picks Control Type Original in Game Setup (needed by the bot).
 
 # Or drive the game step by step.
 Import-Module ./tools/Re0Harness.psm1
@@ -23,11 +24,32 @@ Without the Steam client, set `RE0_LAUNCHER` to an exe that starts the game inst
 `steamclient_loader_x86.exe`). Setup, Defender, DirectX 9 runtime and first-start notes:
 [Workflow § Without the Steam client](https://github.com/biorand/re0/wiki/Workflow#without-the-steam-client-windows).
 
+### How the boot recognises a screen
+
+`boot-new-game.ps1` sends a key only on a screen that `BootScreens.ps1` recognises in two frames in a row, and waits
+for the screen to change after each key. Luma measured on 1280x720 captures (0-255, regions in `BootScreens.ps1`):
+
+| Screen | Feature | Measured | Other screens at most |
+|---|---|---|---|
+| Save-icon notice | frame line at 20 % height, OK glyph | 171, 219 | 64 on a dark screen |
+| Loading / Load successful | frame lines at 36 % and 62 %; OK glyph tells them apart | 171, 161; OK 24 / 219 | 64 on a dark screen |
+| Main menu, difficulty | the selected row starts further left than the others | 199 in its row, 11 in the others | - |
+| Title | copyright line, nothing below it | 174, 0 | room 152 below it |
+| Game Setup | divider lines at 35 % and 52 % | 122, 122 | 51, 101 (movie) |
+| Load Game (wrong screen) | header, Back prompt, dark gap | 227, 193, 7 | - |
+
+The brightness of the logo area is not used: the white "Load successful" text gives 224 there. An unknown screen gets
+one `Enter` after 10 s (`unknown screen, pressed Enter`); a screen that lasts 30 s fails the boot with a screenshot. The
+Load Game screen is left with `Esc`, twice at most. A failed boot throws `boot: <step>: <reason>`. The last line counts
+keyboard or mouse input that did not come from the script and how often the game lost the focus.
+
 ## Warping to a room
 
 With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
 that room the way a door does, so a test can start anywhere. It writes `<game>\biorand-debug.ini`, waits for the
-loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `biorand-debug.ini` again.
+loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `biorand-debug.ini` again. In a seed with a start
+room, the loader first warps through `pl0f` (the `mp05` movie, about 50 s) to the start room; the script waits for that
+warp to land and only then for `debug: warp to <room>`.
 
 ```powershell
 ./tools/boot-new-game.ps1 -Warp tr05:0 -Close
@@ -60,7 +82,9 @@ The cursor position on each page is kept while the game runs, so drive it from a
 
 Checks a seed in game, room by room: it installs the zip, warps through every room with randomized pickups or
 enemy edits (F9 and `warp_list`), and compares the loader's `spawn:` log with the spoiler data. Crashes and rooms
-that never become playable are reported with a screenshot, and the game is restarted for the remaining rooms.
+that never become playable are reported with a screenshot, and the game is restarted for the remaining rooms. Two
+launches in a row that fail the same way (the same boot step, or the same kind of failure) abort the run with exit
+code 2 and the name of the failure, in the room checks and in the door sweep.
 Afterwards the seed is uninstalled again. See
 [Workflow](https://github.com/biorand/re0/wiki/Workflow#verifying-a-seed-in-game-toolsverify-seedps1).
 
@@ -73,6 +97,53 @@ dotnet run --project src/biorand-re0 -- generate --seed 1234 -i $env:RE0_GAME_DI
 ./src/loader/build.ps1
 ./tools/verify-seed.ps1 -Seed biorand-re0-1234.zip -Loader artifacts/loader/Release/dinput8.dll
 ```
+
+### Door sweep (Bot v0)
+
+`-DoorSweep` adds a launch in which `tools/bot/Bot` walks through doors with the loader's bot channel: for each door
+it warps to a room entry, steers Rebecca to the door's trigger zone over the room's walk grid (`data/rooms/`),
+presses F and checks the room and entry she arrives in against the spoiler's door changes (vanilla targets for
+unchanged doors). The rooms are the ones with door changes, else the checked rooms; `-DoorSweepRooms` picks them and
+`-DoorSweepOnly` skips the item and enemy walk. Results go to `door-sweep/door-sweep.{json,md}` and into
+`report.md` and `report.json`; a broken door makes the exit code 1. The launch sets `bot=1` and Control Type
+Original (`boot-new-game.ps1 -TankControls`). The bot is built once (`dotnet build -c Release`) before the seed
+is installed. With a seed start room (`start=` in `mod.ini`, or `start.ini` in older seeds), each launch waits for
+the loader's `start: ... warping to` line and the `room=` line after it before the bot starts. When a door leaves
+the game without control, softlocks, freezes or closes the game, the door gets a second attempt: the bot exits with
+3 and the script restarts the game and resumes with the doors left, up to `-DoorSweepLaunches` launches (6).
+Doors still left at the end make the exit code 1. See [Bot](https://github.com/biorand/re0/wiki/Bot).
+
+```powershell
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweep
+./tools/verify-seed.ps1 -Seed out/biorand-re0-1234.zip -DoorSweepOnly -DoorSweepRooms tr05,tr07
+```
+
+## bot
+
+`tools/bot/Channel` is the client of the loader's bot pipe ([Bot Channel](https://github.com/biorand/re0/wiki/Bot-Channel)).
+`tools/bot/Bot` is Bot v0, a door sweeper on top of it. It needs a running game with `bot=1` in
+`biorand-debug.ini` and Control Type Original; `plan` needs neither and prints how each door would be reached.
+
+```powershell
+Set-Re0Debug -Bot; ./tools/boot-new-game.ps1 -TankControls
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr05,tr07 --out out/door-sweep
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --doors tr05/0 --spoiler out/biorand-re0-1234-spoiler.json
+dotnet run --project tools/bot/Bot -c Release -- door-sweep --rooms tr00,tr01 --out out/door-sweep --resume out/door-sweep/door-sweep.json --trace out/door-sweep/trace.txt
+dotnet run --project tools/bot/Bot -c Release -- plan --all
+dotnet run --project tools/bot/Bot -c Release -- measure --room tr02 --entry 0 --out out/movement
+dotnet run --project tools/bot/Bot -c Release -- benchmark --report out/door-sweep/door-sweep.json --label after --append tools/bot/benchmarks.jsonl
+```
+
+Exit code 1 means a broken door (wrong room or entry, softlock) or an aborted sweep; 3 means the game needs a
+restart and `--resume` with the same report continues with the doors not yet run. `--trace` logs every key press and
+snapshot. `measure` drives walk, run, turn and quick-turn trials and writes the measured rates to `movement.md`.
+`benchmark` turns a report into success rate, frames per door (mean and p95), frames in navigation, cinematics,
+menus/messages and door animations, stuck count, path length against the grid path and wall clock.
+
+The bot plays at normal game speed: it never uses `SetSpeedMultiplier`. `tools/bot/benchmarks.jsonl` keeps the live
+and simulated benchmark history; `SweepBenchmarkTests` fails when the simulated train-room sweep gets slower or less
+successful than its last `simulated` line, so append a new line when a change makes it faster.
+See [Bot](https://github.com/biorand/re0/wiki/Bot).
 
 ## run-beta-agent.ps1
 
