@@ -264,6 +264,21 @@ public class BotChannelTests
         Assert.Equal(BotStatus.Rejected, ex.Status);
     }
 
+    [Fact]
+    public async Task LoadSlot_RefusedOutsideTitle_ThrowsRejectedWithReason()
+    {
+        const string reason = "LoadSlot is only allowed on the title screen";
+        using var outPipe = new MemoryStream();
+        using var inPipe = new MemoryStream();
+        await WriteAckAsync(inPipe, 1, BotStatus.Rejected, 3, 0, reason);
+        inPipe.Position = 0;
+
+        await using var client = new BotDebugSetupClient(inPipe, outPipe, ownsStream: false);
+        var ex = await Assert.ThrowsAsync<BotChannelException>(() => client.LoadSlotAsync(3));
+        Assert.Equal(BotStatus.Rejected, ex.Status);
+        Assert.Contains(reason, ex.Message);
+    }
+
     private static async Task<byte[]> ReadExactAsync(Stream s, int count)
     {
         var buf = new byte[count];

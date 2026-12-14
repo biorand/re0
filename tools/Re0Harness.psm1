@@ -1050,6 +1050,11 @@ function Send-Re0DebugAction {
     .DESCRIPTION
     Note: Teleport writes raw world coordinates (F0=X, F1=Y, F2=Z) with no floor/collision snapping;
     callers must supply a valid walkable floor position so the unit does not fall below room geometry.
+
+    LoadSlot (I0 = slot 0..19) loads a save and continues it, and is only accepted on the title screen
+    ((Get-Re0Snapshot).GameArea -eq 3); elsewhere it throws "Bot error (status=-4)". A failed load or a
+    clear save leaves the game on the title and is reported in the loader log. Only load a slot that has
+    been saved to.
     #>
     [CmdletBinding()]
     param(
