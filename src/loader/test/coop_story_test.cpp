@@ -238,6 +238,9 @@ namespace
     };
 
     // One PC: a StorySync plus what the glue would do.
+    // `now` is at or past `at` on the 32-bit clock (wraps like the game's).
+    bool Reached(uint32_t now, uint32_t at) { return static_cast<int32_t>(now - at) >= 0; }
+
     struct Peer
     {
         explicit Peer(Player p, uint8_t character, BarrierConfig barrier = {}) : self(p), story(MakeConfig(p, character, barrier)) {}
@@ -343,7 +346,7 @@ namespace
             now += dt;
             for (Peer* p : {&host, &guest})
             {
-                if (p->pendingWarp != kNoRoom && now >= p->warpDoneAt)
+                if (p->pendingWarp != kNoRoom && Reached(now, p->warpDoneAt))
                 {
                     uint16_t r = p->pendingWarp;
                     p->pendingWarp = kNoRoom;
@@ -352,7 +355,7 @@ namespace
                 std::vector<InFlight> later;
                 for (InFlight& f : p->inbox)
                 {
-                    if (f.at <= now)
+                    if (Reached(now, f.at))
                         p->story.OnMessage(f.msg.type, f.msg.payload.data(), f.msg.payload.size(), now, p->out, p->apply);
                     else
                         later.push_back(std::move(f));
@@ -366,8 +369,8 @@ namespace
 
         void Run(uint32_t ms)
         {
-            uint32_t end = now + ms;
-            while (now < end)
+            uint32_t start = now; // elapsed, so a run may cross the 32-bit clock's wrap
+            while (now - start < ms)
                 Step();
         }
 
@@ -601,7 +604,7 @@ namespace
             if (playing)
             {
                 bool skip = std::any_of(peer->releases.begin(), peer->releases.end(), [](const EventRelease& r) { return r.phase == ReleasePhase::Skip; });
-                if (now < playUntil && !skip)
+                if (!Reached(now, playUntil) && !skip)
                     return;
                 playing = false;
                 waitingEnd = true;
@@ -637,7 +640,7 @@ namespace
             if (playing)
             {
                 bool skip = std::any_of(peer->releases.begin(), peer->releases.end(), [](const EventRelease& r) { return r.phase == ReleasePhase::Skip; });
-                if (now < playUntil && !skip)
+                if (!Reached(now, playUntil) && !skip)
                     return;
                 playing = false;
                 waitingEnd = true;
@@ -673,8 +676,8 @@ namespace
 
         void Run(uint32_t ms)
         {
-            uint32_t end = link.now + ms;
-            while (link.now < end)
+            uint32_t start = link.now;
+            while (link.now - start < ms)
             {
                 link.Step();
                 hs.Frame(link.now);
@@ -917,6 +920,27 @@ namespace
         }
     }
 
+    // Review S11: readiness measured by elapsed times across the 32-bit clock's wrap. The event is created
+    // before the wrap, the pulled host enters its room after it: ready only directGraceMs after entering.
+    void TestBarrierReadyAcrossWrap()
+    {
+        Scene s;
+        s.link.now = 0xFFFFFFFFu - 1000;
+        s.Spectating(kRebecca);
+        s.link.SetRoom(s.host, 50);
+        s.link.SetRoom(s.guest, 156);
+        LocalOp movie = Demo(156, 31);
+        movie.kind = EventKind::Movie;
+        s.gs.Start(s.guest, movie);
+        for (int i = 0; i < 400 && s.host.room != 156; i++)
+            s.Run(16);
+        CHECK(s.host.room == 156 && s.link.now < 0x80000000u); // arrived after the wrap
+        s.Run(200);
+        CHECK(!s.gs.playing); // not ready yet: entered 200 ms ago
+        s.Run(1000);
+        CHECK(s.gs.playing);
+    }
+
     void TestBarrierGuestProposal()
     {
         // The guest's script reaches a movie; the host spectates elsewhere and pulls itself in.
@@ -1039,6 +1063,26 @@ namespace
             CHECK(s.hs.done); // the guest's (skipped) EventDone came at the release
             CHECK(s.host.story.Barrier().Stats().endTimeouts == 0);
             CHECK(!s.guest.story.Barrier().ShouldHold());
+        }
+        // Review S2: a guest-started movie; the spectating host is pulled but never arrives (its load
+        // hangs). After startTimeoutMs the guest plays it alone; the host misses it; the end follows the guest.
+        {
+            Scene s;
+            s.Spectating(kRebecca);
+            s.link.loadMs = 600000;
+            s.link.SetRoom(s.host, 50);
+            s.link.SetRoom(s.guest, 156);
+            LocalOp movie = Demo(156, 31);
+            movie.kind = EventKind::Movie;
+            s.gs.Start(s.guest, movie);
+            s.Run(9000);
+            CHECK(!s.gs.playing && s.host.pulls.size() == 1);
+            s.Run(1500);
+            CHECK(s.gs.playing);
+            CHECK(s.host.story.Barrier().Stats().hostStartTimeouts == 1 && s.host.story.Barrier().Stats().startTimeouts == 0);
+            CHECK(s.Released(s.guest, ReleasePhase::Start) && !s.guest.releases[0].timedOut);
+            s.Run(6000);
+            CHECK(s.gs.done && !s.guest.story.Barrier().ShouldHold() && !s.host.story.Barrier().ShouldHold());
         }
         // End timeout: the guest never reports its end.
         {
@@ -2249,6 +2293,7 @@ int main()
     TestBarrierPull();
     TestBarrierPlayingElsewhere();
     TestBarrierGuestProposal();
+    TestBarrierReadyAcrossWrap();
     TestBarrierSkip();
     TestBarrierTimeouts();
     TestBarrierDisconnect();

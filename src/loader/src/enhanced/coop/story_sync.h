@@ -623,6 +623,7 @@ namespace enhanced::coop::story
     {
         uint32_t events = 0;
         uint32_t startTimeouts = 0;
+        uint32_t hostStartTimeouts = 0; // the host itself never got ready: the guest played alone (S2)
         uint32_t endTimeouts = 0;
         uint32_t skips = 0;
         uint32_t pulls = 0;
@@ -811,6 +812,14 @@ namespace enhanced::coop::story
                     if (timedOut)
                         m_stats.startTimeouts++;
                     Release(ReleasePhase::Start, timedOut, nowMs, out, apply);
+                }
+                else if (!m_ev.localReady && m_ev.peerReady && nowMs - m_ev.createdMs >= m_cfg.startTimeoutMs)
+                {
+                    // Review S2: the host never got ready (a spectating host whose pull never finished):
+                    // the guest, held at the op, plays it alone; the host misses it (ApplyRelease) and
+                    // its script skips the op if it gets there later.
+                    m_stats.hostStartTimeouts++;
+                    Release(ReleasePhase::Start, false, nowMs, out, apply);
                 }
                 break;
             }
@@ -1160,9 +1169,11 @@ namespace enhanced::coop::story
             int i = static_cast<int>(m_cfg.self);
             if (RoomOf(m_cfg.self) != m_ev.start.room)
                 return;
-            uint32_t since = std::max(m_roomSinceMs[i], m_ev.createdMs);
+            // In the room and the event known, both for `grace`: elapsed times, which survive the 32-bit
+            // clock's wrap (review S11: the later of two timestamps by max() doesn't).
+            uint32_t elapsed = std::min(nowMs - m_roomSinceMs[i], nowMs - m_ev.createdMs);
             uint32_t grace = m_ev.expectScript ? m_cfg.scriptGraceMs : m_cfg.directGraceMs;
-            if (nowMs - since >= grace)
+            if (elapsed >= grace)
                 MarkLocalReady(ReadyMode::Direct, out);
         }
 

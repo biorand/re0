@@ -163,13 +163,14 @@ namespace enhanced::coop
             auto v = Find(key);
             return v ? *v : std::string(def);
         }
-        int GetInt(std::string_view key, int def = 0) const
+        // base 0: 0x.. hex, 0.. octal (flags and the like); ports are base 10 (review S12: "01234").
+        int GetInt(std::string_view key, int def = 0, int base = 0) const
         {
             auto v = Find(key);
             if (v == nullptr || v->empty())
                 return def;
             char* end = nullptr;
-            long n = std::strtol(v->c_str(), &end, 0);
+            long n = std::strtol(v->c_str(), &end, base);
             return end != nullptr && *end == '\0' ? static_cast<int>(n) : def;
         }
 
@@ -248,7 +249,7 @@ namespace enhanced::coop
         if (auto peer = cfg.Find("peer"); peer && !peer->empty())
             cfg.peer = *peer;
         auto port = [&](const char* key, uint16_t def, bool allowZero) {
-            int n = cfg.GetInt(key, def);
+            int n = cfg.GetInt(key, def, 10);
             if (n < (allowZero ? 0 : 1) || n > 65535)
             {
                 warn(std::string(key) + "=" + cfg.GetString(key) + " is not a port; using " + std::to_string(def));
