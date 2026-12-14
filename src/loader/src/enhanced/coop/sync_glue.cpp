@@ -281,6 +281,7 @@ namespace
     // M14 (newgame_sync.h): the guest follows the host's New Game; the opening's skip vote.
     sync::NewGameFollow s_follow;
     sync::OpeningSkipVote s_openingVote;
+    sync::OpeningSkipRetry s_openingRetry; // review O1: Esc again while the opening still plays here
     // M19 (caption_sync.h): the start caption together, Load Game in step.
     sync::CaptionSync s_caption;
     sync::LoadFollow s_loadFollow;
@@ -1907,7 +1908,10 @@ namespace enhanced::coop
             if (!sync::Decode(payload, k))
                 break;
             if (s_openingVote.OnRemote(k, out) == sync::OpeningSkipAction::PressEsc)
+            {
                 StoryPressEsc(k.kind == sync::OpeningSkipKind::Skip ? "the opening skipped by vote (the host's decision)" : "the opening skipped by vote");
+                s_openingRetry.OnSkip(static_cast<uint32_t>(NowMs64()));
+            }
             else if (k.kind == sync::OpeningSkipKind::Vote)
                 Log("coop: sync: the other player votes for skipping the opening");
             break;
@@ -1950,6 +1954,7 @@ namespace enhanced::coop
             s_inbox.Clear();
             s_pendingRecord.clear();
             s_recordAsked = false;
+            s_openingRetry.Reset();
             s_openingVote.Reset(p.m.serial);
             Caption().Expect(p.m.serial);
             Log("coop: sync: new game %u started here as on the host (difficulty %u, from title state 0x%X, %llu ms): the opening plays on both",
@@ -2023,11 +2028,20 @@ namespace enhanced::coop
 
     void SyncOpeningEsc(uint32_t /*storyNow*/)
     {
+        if (s_openingRetry.Active())
+        {
+            // The skip was decided and the other game has left the opening: this one's Esc skips here.
+            StoryPressEsc("Esc: the opening's skip was decided already: skipping it here");
+            return;
+        }
         sync::Outbox out;
         auto action = s_openingVote.OnLocalVote(static_cast<uint32_t>(NowMs64()), out);
         Send(out);
         if (action == sync::OpeningSkipAction::PressEsc)
+        {
             StoryPressEsc("the opening skipped by vote (both players)");
+            s_openingRetry.OnSkip(static_cast<uint32_t>(NowMs64()));
+        }
         else
             Log("coop: sync: Esc: skip vote for the opening%s", IsHost() ? (s_openingVote.Voted(sync::Player::Guest) ? "" : "; passes alone in 5 s") : "; the host decides");
     }
@@ -2192,6 +2206,7 @@ namespace enhanced::coop
                         sync::Outbox out;
                         uint8_t difficulty = static_cast<uint8_t>(ReadAt<int32_t>(gameState, kGameStateDifficulty));
                         Follow().OnHostNewGame(difficulty > 2 ? 1 : difficulty, out);
+                        s_openingRetry.Reset();
                         s_openingVote.Reset(Follow().Serial());
                         Caption().Expect(Follow().Serial());
                         Send(out);
@@ -2217,10 +2232,20 @@ namespace enhanced::coop
             if (SyncInOpening())
             {
                 sync::Outbox out;
-                if (s_openingVote.Update(static_cast<uint32_t>(NowMs64()), out) == sync::OpeningSkipAction::PressEsc)
+                auto now32 = static_cast<uint32_t>(NowMs64());
+                if (s_openingVote.Update(now32, out) == sync::OpeningSkipAction::PressEsc)
+                {
                     StoryPressEsc("the host's skip vote for the opening passed alone after 5 s");
+                    s_openingRetry.OnSkip(now32);
+                }
                 Send(out);
+                // Review O1: the opening's movie (aInGameStart) still plays here after the skip: the press
+                // fell into its fade-in. Again, once a second.
+                if (s_openingRetry.Due(now32, area == Area::InGameStart))
+                    StoryPressEsc("the opening still plays here after its skip; pressing Esc again");
             }
+            else
+                s_openingRetry.Reset();
             if (area == Area::Game)
                 PumpSpawns();
             else if (!s_pendingSpawns.empty() || s_spawnOwnsLoad)
