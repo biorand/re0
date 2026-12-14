@@ -16,6 +16,15 @@
 //   steam_api=auto       steam: auto | messages (ISteamNetworkingMessages002) | p2p (ISteamNetworking005)
 //   steam_channel=0      steam: channel number (both players must use the same)
 //
+//   Steam invites (#176; only without role=, i.e. without a session set up here):
+//   invites=1            0: no lobby, Steam invites are ignored
+//   lobby=steam          steam: a private Steam lobby (the default) | local: tests on one PC (files in
+//                        lobby_dir, UDP on 127.0.0.1, the bot's CoopTest 9 stands in for an invite)
+//   lobby_dir=...        local: the shared folder (default %TEMP%\biorand-coop-lobbies)
+//   lobby_port=27350     local: the UDP port a host listens on
+//   A file with only these keys (and name=) doesn't turn co-op on: the game stays single-player until
+//   someone joins through an invite.
+//
 //   [debug]              testing only (impair.h): a bad network on what THIS game sends. Off
 //   net_delay=75         unless set; the same values on both games give a symmetric link (round
 //   net_jitter=25        trip = 2 x net_delay). Delay and jitter in ms, loss in percent (0.01
@@ -117,6 +126,13 @@ namespace biorand::coop
         int steamChannel = 0;          // steam_channel
         // role= is set: a network session (the network starts, and the session defaults apply).
         bool session = false;
+        // #176: Steam invites (invites=, lobby=, lobby_dir=, lobby_port=).
+        bool invites = true;
+        bool localLobby = false;
+        std::string lobbyDir;
+        uint16_t lobbyPort = net::kDefaultPort;
+        // Keys other than the invite keys and name= (or role=): co-op is on from the start (Enabled()).
+        bool coopKeys = false;
         GameOptions game;
         // [debug] net_*: the simulated bad network (all zero = none).
         net::Impairment impair;
@@ -296,6 +312,10 @@ namespace biorand::coop
         for (const auto& [key, raw] : cfg.values)
         {
             std::string v = CoopConfig::Lower(raw);
+            if (key == "invites" || key == "lobby" || key == "lobby_dir" || key == "lobby_port")
+                continue; // #176, below; they don't turn co-op on
+            if (key != "name")
+                cfg.coopKeys = true;
             if (key == "role" || key == "peer" || key == "port" || key == "local_port" || key == "bind" || key == "name" ||
                 key == "transport" || key == "peer_steamid" || key == "steam_api" || key == "steam_channel")
                 continue;
@@ -377,6 +397,16 @@ namespace biorand::coop
             else
                 warn("unknown key " + key);
         }
+
+        // #176: Steam invites.
+        cfg.invites = flag(CoopConfig::Lower(cfg.GetString("invites", "1")));
+        std::string lobbyKind = CoopConfig::Lower(cfg.GetString("lobby", "steam"));
+        if (lobbyKind == "local")
+            cfg.localLobby = true;
+        else if (lobbyKind != "steam" && !lobbyKind.empty())
+            warn("lobby=" + lobbyKind + " is not steam or local; using steam");
+        cfg.lobbyDir = cfg.GetString("lobby_dir");
+        cfg.lobbyPort = port("lobby_port", net::kDefaultPort, false);
 
         // [debug]: the simulated network. A percentage with up to two decimals, e.g. 2 or 0.5.
         auto percent = [&](const std::string& key, const std::string& v) -> uint32_t {

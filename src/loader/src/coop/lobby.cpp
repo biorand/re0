@@ -1,0 +1,610 @@
+// Co-op invites (#176): the Steam lobby and the local test lobby (lobby.h).
+
+#include <windows.h>
+
+#include "lobby.h"
+
+#include "steam_abi.h"
+
+#include "../hook.h"
+#include "../log.h"
+
+#include <cstdio>
+#include <cstring>
+#include <map>
+
+namespace biorand::coop::lobby
+{
+    namespace
+    {
+        using namespace biorand::coop::steam;
+
+        std::string Redacted(uint64_t id)
+        {
+            char t[8];
+            invite::RedactId(id, t);
+            return t;
+        }
+
+        // ---- The request queue (callback 333, the game's handler, the bot) ---------------------------
+
+        SRWLOCK g_requestLock = SRWLOCK_INIT;
+        std::vector<Request> g_requests;
+
+        class JoinCallback : public CallbackBase
+        {
+        public:
+            void RunCallResult(void* param, bool, uint64_t) override { RunCallback(param); }
+            void RunCallback(void* param) override
+            {
+                if (param == nullptr)
+                    return;
+                GameLobbyJoinRequested r;
+                std::memcpy(&r, param, sizeof(r));
+                PushRequest({r.lobby, r.friendId, "Steam (callback 333)"});
+            }
+            int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(GameLobbyJoinRequested)); }
+        };
+        JoinCallback* g_joinCallback; // never freed: steam_api.dll keeps it until the process exits
+
+        // The game's GameLobbyJoinRequested_t handler (__thiscall(helper*, param), ret 4): replaced.
+        constexpr uintptr_t kGameJoinHandler = 0x682680;
+        void __fastcall Hook_GameJoinHandler(void* /*self*/, void* /*edx*/, const GameLobbyJoinRequested* p)
+        {
+            if (p != nullptr)
+                PushRequest({p->lobby, p->friendId, "the game's 333 handler"});
+        }
+
+        template <typename Fn>
+        Fn Export(HMODULE module, const char* name)
+        {
+            return reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(module, name)));
+        }
+
+        // ---- Steam ---------------------------------------------------------------------------------
+
+        class SteamLobby : public ILobby
+        {
+        public:
+            SteamLobby(std::string loader, uint32_t protocol) : m_loader(std::move(loader)), m_protocol(protocol) {}
+
+            const char* Kind() const override { return "steam"; }
+
+            bool Ready() override
+            {
+                if (m_mm != nullptr)
+                    return true;
+                HMODULE api = GetModuleHandleW(L"steam_api.dll");
+                if (api == nullptr)
+                    return false;
+                auto getUser = Export<GetHSteamUserFn>(api, "SteamAPI_GetHSteamUser");
+                auto mm = Export<GetInterfaceFn>(api, "SteamMatchmaking");
+                auto friends = Export<GetInterfaceFn>(api, "SteamFriends");
+                auto utils = Export<GetInterfaceFn>(api, "SteamUtils");
+                auto user = Export<GetInterfaceFn>(api, "SteamUser");
+                if (getUser == nullptr || mm == nullptr || friends == nullptr || utils == nullptr || user == nullptr)
+                {
+                    if (!m_exportsLogged)
+                        Log("coop: invite: steam_api.dll lacks the matchmaking exports; invites are off");
+                    m_exportsLogged = true;
+                    return false;
+                }
+                if (getUser() == 0)
+                    return false;
+                auto m = static_cast<ISteamMatchmaking009*>(mm());
+                auto f = static_cast<ISteamFriends014*>(friends());
+                auto u = static_cast<ISteamUtils007*>(utils());
+                auto su = static_cast<ISteamUser017*>(user());
+                if (m == nullptr || f == nullptr || u == nullptr || su == nullptr)
+                    return false;
+                su->GetSteamID(&m_self);
+                m_mm = m;
+                m_friends = f;
+                m_utils = u;
+                Log("coop: invite: Steam is up (app %u, overlay %s); we are %s", m_utils->GetAppID(),
+                    m_utils->IsOverlayEnabled() ? "enabled" : "not enabled (yet)", Redacted(m_self).c_str());
+                return true;
+            }
+
+            uint64_t Self() override { return m_self; }
+
+            std::string NameOf(uint64_t id) override
+            {
+                if (!Ready() || id == 0)
+                    return {};
+                const char* n = id == m_self ? m_friends->GetPersonaName() : m_friends->GetFriendPersonaName(id);
+                return n != nullptr && std::strcmp(n, "[unknown]") != 0 ? n : "";
+            }
+
+            std::string SelfName() override { return NameOf(m_self); }
+
+            void Update(uint64_t now) override
+            {
+                if (!Ready())
+                    return;
+                if (!m_wanted && m_own != 0)
+                {
+                    m_mm->LeaveLobby(m_own);
+                    Log("coop: invite: left our own lobby %s", Redacted(m_own).c_str());
+                    m_own = 0;
+                }
+                if (m_wanted && m_own == 0 && m_createCall == 0 && now >= m_nextCreateMs && m_createFailures < 5)
+                {
+                    // PRIVATE only: nobody can join it but the friends this player invites.
+                    m_createCall = m_mm->CreateLobby(kLobbyTypePrivate, 2);
+                    Log("coop: invite: creating our private lobby (2 players)%s", m_createCall == 0 ? ": refused" : "");
+                    if (m_createCall == 0)
+                        Retry(now);
+                }
+                if (m_createCall != 0)
+                {
+                    bool failed = false;
+                    if (m_utils->IsAPICallCompleted(m_createCall, &failed))
+                    {
+                        LobbyCreated r{};
+                        bool failed2 = false;
+                        bool got = m_utils->GetAPICallResult(m_createCall, &r, sizeof(r), kLobbyCreatedCallback, &failed2);
+                        m_createCall = 0;
+                        if (got && !failed && !failed2 && r.result == kResultOK && r.lobby != 0)
+                        {
+                            if (!m_wanted)
+                                m_mm->LeaveLobby(r.lobby);
+                            else
+                                Opened(r.lobby);
+                        }
+                        else
+                        {
+                            Log("coop: invite: creating the lobby failed (EResult %d%s); retrying in 30 s", r.result,
+                                failed || failed2 ? ", I/O failure" : "");
+                            Retry(now);
+                        }
+                    }
+                }
+                if (m_enterCall != 0)
+                {
+                    bool failed = false;
+                    if (m_utils->IsAPICallCompleted(m_enterCall, &failed))
+                    {
+                        LobbyEnter r{};
+                        bool failed2 = false;
+                        bool got = m_utils->GetAPICallResult(m_enterCall, &r, sizeof(r), kLobbyEnterCallback, &failed2);
+                        m_enterCall = 0;
+                        m_enter.lobby = m_entering;
+                        m_enter.ok = got && !failed && !failed2 && r.response == kChatRoomEnterSuccess;
+                        m_enter.full = got && r.response == kChatRoomEnterFull;
+                        m_enterDone = true;
+                        Log("coop: invite: entered lobby %s: %s (response %u)", Redacted(m_entering).c_str(), m_enter.ok ? "ok" : "failed",
+                            got ? r.response : 0);
+                    }
+                }
+            }
+
+            uint64_t Own() const override { return m_own; }
+            void SetOwnWanted(bool wanted) override { m_wanted = wanted; }
+
+            std::vector<invite::Member> Members() override
+            {
+                std::vector<invite::Member> out;
+                if (!Ready() || m_own == 0)
+                    return out;
+                int n = m_mm->GetNumLobbyMembers(m_own);
+                for (int i = 0; i < n && i < 8; i++)
+                {
+                    uint64_t id = 0;
+                    m_mm->GetLobbyMemberByIndex(&id, m_own, i);
+                    if (id == 0 || id == m_self)
+                        continue;
+                    const char* s = m_mm->GetLobbyMemberData(m_own, id, invite::kKeyMemberState);
+                    out.push_back({id, invite::ParseMemberState(s != nullptr ? s : "")});
+                }
+                return out;
+            }
+
+            bool OpenInviteDialog() override
+            {
+                if (!Ready() || m_own == 0)
+                    return false;
+                m_friends->ActivateGameOverlayInviteDialog(m_own);
+                return true;
+            }
+
+            void Enter(uint64_t lobby) override
+            {
+                if (!Ready())
+                    return;
+                m_entering = lobby;
+                m_enterDone = false;
+                m_enterCall = m_mm->JoinLobby(lobby);
+                if (m_enterCall == 0)
+                {
+                    m_enter = {lobby, false, false};
+                    m_enterDone = true;
+                }
+            }
+
+            bool PollEnter(EnterResult& out) override
+            {
+                if (!m_enterDone)
+                    return false;
+                m_enterDone = false;
+                out = m_enter;
+                return true;
+            }
+
+            invite::LobbyInfo Info(uint64_t lobby) override
+            {
+                if (!Ready())
+                    return {};
+                return invite::ReadLobby([&](const char* key) { return m_mm->GetLobbyData(lobby, key); });
+            }
+
+            void SetMemberState(uint64_t lobby, invite::MemberState state) override
+            {
+                if (Ready() && lobby != 0)
+                    m_mm->SetLobbyMemberData(lobby, invite::kKeyMemberState, invite::MemberStateText(state));
+            }
+
+            void Leave(uint64_t lobby) override
+            {
+                if (Ready() && lobby != 0 && lobby != m_own)
+                {
+                    m_mm->LeaveLobby(lobby);
+                    Log("coop: invite: left lobby %s", Redacted(lobby).c_str());
+                }
+            }
+
+        private:
+            std::string m_loader;
+            uint32_t m_protocol;
+            ISteamMatchmaking009* m_mm = nullptr;
+            ISteamFriends014* m_friends = nullptr;
+            ISteamUtils007* m_utils = nullptr;
+            uint64_t m_self = 0;
+            bool m_exportsLogged = false;
+            bool m_wanted = true;
+            uint64_t m_own = 0;
+            SteamApiCall m_createCall = 0;
+            uint64_t m_nextCreateMs = 0;
+            int m_createFailures = 0;
+            SteamApiCall m_enterCall = 0;
+            uint64_t m_entering = 0;
+            bool m_enterDone = false;
+            EnterResult m_enter;
+
+            void Retry(uint64_t now)
+            {
+                m_createFailures++;
+                m_nextCreateMs = now + 30000;
+            }
+
+            void Opened(uint64_t lobby)
+            {
+                m_own = lobby;
+                int set = 0, total = 0;
+                for (const auto& [k, v] : invite::LobbyData(m_self, m_loader, m_protocol))
+                {
+                    total++;
+                    set += m_mm->SetLobbyData(lobby, k.c_str(), v.c_str()) ? 1 : 0;
+                }
+                m_mm->SetLobbyJoinable(lobby, true);
+                // Read back what Steam holds (the one-account check of #176).
+                invite::LobbyInfo back = Info(lobby);
+                uint64_t owner = 0;
+                m_mm->GetLobbyOwner(&owner, lobby);
+                Log("coop: invite: our private lobby %s is open: data %d/%d set; read back: marker %d, host %s, loader %s, "
+                    "protocol %u; owner %s, members %d of %d",
+                    Redacted(lobby).c_str(), set, total, back.marker ? 1 : 0, back.host == m_self ? "us" : "NOT us",
+                    back.loader == m_loader ? "ours" : back.loader.c_str(), back.protocol, owner == m_self ? "us" : "NOT us",
+                    m_mm->GetNumLobbyMembers(lobby), m_mm->GetLobbyMemberLimit(lobby));
+            }
+        };
+
+        // ---- Local (tests) -------------------------------------------------------------------------
+
+        using Kv = std::map<std::string, std::string>;
+
+        Kv ReadKv(const std::wstring& path)
+        {
+            Kv kv;
+            HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE)
+                return kv;
+            char buf[4096];
+            DWORD n = 0;
+            if (!ReadFile(f, buf, sizeof(buf), &n, nullptr))
+                n = 0;
+            CloseHandle(f);
+            std::string text(buf, n);
+            size_t at = 0;
+            while (at < text.size())
+            {
+                size_t end = text.find_first_of("\r\n", at);
+                std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? text.size() : end + 1;
+                size_t eq = line.find('=');
+                if (eq != std::string::npos)
+                    kv[line.substr(0, eq)] = line.substr(eq + 1);
+            }
+            return kv;
+        }
+
+        bool WriteKv(const std::wstring& path, const Kv& kv)
+        {
+            std::string text;
+            for (const auto& [k, v] : kv)
+                text += k + "=" + v + "\r\n";
+            std::wstring tmp = path + L".tmp";
+            HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE)
+                return false;
+            DWORD n = 0;
+            bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &n, nullptr) && n == text.size();
+            CloseHandle(f);
+            return ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+
+        bool ProcessAlive(uint32_t pid)
+        {
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (p == nullptr)
+                return false;
+            DWORD code = 0;
+            bool alive = GetExitCodeProcess(p, &code) && code == STILL_ACTIVE;
+            CloseHandle(p);
+            return alive;
+        }
+
+        class LocalLobby : public ILobby
+        {
+        public:
+            LocalLobby(std::wstring dir, std::string name, uint16_t port, std::string loader, uint32_t protocol)
+                : m_dir(std::move(dir)), m_name(std::move(name)), m_port(port), m_loader(std::move(loader)), m_protocol(protocol)
+            {
+                m_pid = GetCurrentProcessId();
+                m_self = 0x0110000100000000ull | m_pid;
+                CreateDirectoryW(m_dir.c_str(), nullptr);
+            }
+
+            ~LocalLobby() override
+            {
+                if (m_own != 0)
+                    DeleteFileW(LobbyPath(m_own).c_str());
+            }
+
+            const char* Kind() const override { return "local"; }
+            bool Ready() override { return true; }
+            uint64_t Self() override { return m_self; }
+            std::string NameOf(uint64_t id) override
+            {
+                auto it = m_names.find(id);
+                return it != m_names.end() ? it->second : std::string();
+            }
+            std::string SelfName() override { return m_name; }
+
+            void Update(uint64_t) override
+            {
+                if (!m_wanted && m_own != 0)
+                {
+                    DeleteFileW(LobbyPath(m_own).c_str());
+                    biorand::Log("coop: invite: left our own (local) lobby 0x%016llX", static_cast<unsigned long long>(m_own));
+                    m_own = 0;
+                }
+                if (m_wanted && m_own == 0)
+                {
+                    uint64_t lobby = 0x0186000000000000ull | m_pid;
+                    char udp[32];
+                    std::snprintf(udp, sizeof(udp), "127.0.0.1:%u", static_cast<unsigned>(m_port));
+                    Kv kv;
+                    for (const auto& [k, v] : invite::LobbyData(0, m_loader, m_protocol, udp, m_name))
+                        kv[k] = v;
+                    kv["pid"] = std::to_string(m_pid);
+                    if (WriteKv(LobbyPath(lobby), kv))
+                    {
+                        m_own = lobby;
+                        biorand::Log("coop: invite: our local lobby 0x%016llX is open (%ls, UDP port %u)", static_cast<unsigned long long>(lobby),
+                                     m_dir.c_str(), static_cast<unsigned>(m_port));
+                    }
+                }
+            }
+
+            uint64_t Own() const override { return m_own; }
+            void SetOwnWanted(bool wanted) override { m_wanted = wanted; }
+
+            std::vector<invite::Member> Members() override
+            {
+                std::vector<invite::Member> out;
+                if (m_own == 0)
+                    return out;
+                for (const auto& [id, kv] : MemberFiles(m_own))
+                {
+                    if (id == m_self)
+                        continue;
+                    auto name = kv.find("name");
+                    if (name != kv.end())
+                        m_names[id] = name->second;
+                    auto st = kv.find(invite::kKeyMemberState);
+                    out.push_back({id, invite::ParseMemberState(st != kv.end() ? st->second : "")});
+                }
+                return out;
+            }
+
+            bool OpenInviteDialog() override { return false; }
+
+            void Enter(uint64_t lobby) override
+            {
+                m_enter = {lobby, false, false};
+                m_enterDone = true;
+                Kv kv = ReadKv(LobbyPath(lobby));
+                auto pid = kv.find("pid");
+                if (kv.empty() || pid == kv.end() || !ProcessAlive(static_cast<uint32_t>(std::strtoul(pid->second.c_str(), nullptr, 10))))
+                {
+                    biorand::Log("coop: invite: local lobby 0x%016llX: not open", static_cast<unsigned long long>(lobby));
+                    return;
+                }
+                for (const auto& [id, m] : MemberFiles(lobby))
+                    if (id != m_self)
+                    {
+                        m_enter.full = true;
+                        biorand::Log("coop: invite: local lobby 0x%016llX is full", static_cast<unsigned long long>(lobby));
+                        return;
+                    }
+                m_member = {{"pid", std::to_string(m_pid)}, {"name", m_name}};
+                m_enter.ok = WriteKv(MemberPath(lobby, m_self), m_member);
+                biorand::Log("coop: invite: entered local lobby 0x%016llX: %s", static_cast<unsigned long long>(lobby), m_enter.ok ? "ok" : "write failed");
+            }
+
+            bool PollEnter(EnterResult& out) override
+            {
+                if (!m_enterDone)
+                    return false;
+                m_enterDone = false;
+                out = m_enter;
+                return true;
+            }
+
+            invite::LobbyInfo Info(uint64_t lobby) override
+            {
+                Kv kv = ReadKv(LobbyPath(lobby));
+                auto info = invite::ReadLobby([&](const char* key) -> const char* {
+                    auto it = kv.find(key);
+                    return it != kv.end() ? it->second.c_str() : nullptr;
+                });
+                m_names[lobby] = info.name; // the guest names the host by its lobby
+                return info;
+            }
+
+            void SetMemberState(uint64_t lobby, invite::MemberState state) override
+            {
+                m_member[invite::kKeyMemberState] = invite::MemberStateText(state);
+                WriteKv(MemberPath(lobby, m_self), m_member);
+            }
+
+            void Leave(uint64_t lobby) override
+            {
+                if (lobby == 0 || lobby == m_own)
+                    return;
+                DeleteFileW(MemberPath(lobby, m_self).c_str());
+                biorand::Log("coop: invite: left local lobby 0x%016llX", static_cast<unsigned long long>(lobby));
+            }
+
+        private:
+            std::wstring m_dir;
+            std::string m_name;
+            uint16_t m_port;
+            std::string m_loader;
+            uint32_t m_protocol;
+            uint32_t m_pid = 0;
+            uint64_t m_self = 0;
+            bool m_wanted = true;
+            uint64_t m_own = 0;
+            bool m_enterDone = false;
+            EnterResult m_enter;
+            Kv m_member;
+            std::map<uint64_t, std::string> m_names;
+
+            std::wstring LobbyPath(uint64_t lobby) const
+            {
+                wchar_t name[64];
+                swprintf_s(name, L"\\lobby-%016llX.ini", static_cast<unsigned long long>(lobby));
+                return m_dir + name;
+            }
+
+            std::wstring MemberPath(uint64_t lobby, uint64_t member) const
+            {
+                wchar_t name[80];
+                swprintf_s(name, L"\\lobby-%016llX-member-%016llX.ini", static_cast<unsigned long long>(lobby),
+                           static_cast<unsigned long long>(member));
+                return m_dir + name;
+            }
+
+            // The member files of a lobby whose process still runs.
+            std::vector<std::pair<uint64_t, Kv>> MemberFiles(uint64_t lobby)
+            {
+                std::vector<std::pair<uint64_t, Kv>> out;
+                wchar_t pattern[80];
+                swprintf_s(pattern, L"\\lobby-%016llX-member-*.ini", static_cast<unsigned long long>(lobby));
+                WIN32_FIND_DATAW fd;
+                HANDLE h = FindFirstFileW((m_dir + pattern).c_str(), &fd);
+                if (h == INVALID_HANDLE_VALUE)
+                    return out;
+                do
+                {
+                    const wchar_t* dash = wcsrchr(fd.cFileName, L'-');
+                    if (dash == nullptr)
+                        continue;
+                    uint64_t id = wcstoull(dash + 1, nullptr, 16);
+                    Kv kv = ReadKv(m_dir + L"\\" + fd.cFileName);
+                    auto pid = kv.find("pid");
+                    if (pid == kv.end() || !ProcessAlive(static_cast<uint32_t>(std::strtoul(pid->second.c_str(), nullptr, 10))))
+                        continue;
+                    out.emplace_back(id, std::move(kv));
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+                return out;
+            }
+        };
+    }
+
+    std::unique_ptr<ILobby> CreateSteamLobby(const std::string& ourLoader, uint32_t protocol)
+    {
+        return std::make_unique<SteamLobby>(ourLoader, protocol);
+    }
+
+    std::unique_ptr<ILobby> CreateLocalLobby(const std::wstring& dir, const std::string& name, uint16_t port,
+                                             const std::string& ourLoader, uint32_t protocol)
+    {
+        return std::make_unique<LocalLobby>(dir, name, port, ourLoader, protocol);
+    }
+
+    void PushRequest(const Request& r)
+    {
+        AcquireSRWLockExclusive(&g_requestLock);
+        if (g_requests.size() < 16)
+            g_requests.push_back(r);
+        ReleaseSRWLockExclusive(&g_requestLock);
+    }
+
+    bool PopRequest(Request& out)
+    {
+        AcquireSRWLockExclusive(&g_requestLock);
+        bool any = !g_requests.empty();
+        if (any)
+        {
+            out = g_requests.front();
+            g_requests.erase(g_requests.begin());
+        }
+        ReleaseSRWLockExclusive(&g_requestLock);
+        return any;
+    }
+
+    bool RegisterJoinCallback()
+    {
+        if (g_joinCallback != nullptr)
+            return true;
+        HMODULE api = GetModuleHandleW(L"steam_api.dll");
+        if (api == nullptr)
+            return false;
+        auto registerCallback = Export<RegisterCallbackFn>(api, "SteamAPI_RegisterCallback");
+        auto getUser = Export<GetHSteamUserFn>(api, "SteamAPI_GetHSteamUser");
+        if (registerCallback == nullptr || getUser == nullptr || getUser() == 0)
+            return false;
+        g_joinCallback = new JoinCallback();
+        g_joinCallback->callbackFlags |= kCallbackFlagsRegistered;
+        g_joinCallback->callbackId = kGameLobbyJoinRequestedCallback;
+        registerCallback(g_joinCallback, kGameLobbyJoinRequestedCallback);
+        biorand::Log("coop: invite: our GameLobbyJoinRequested_t (333) callback is registered");
+        return true;
+    }
+
+    bool HookGameJoinHandler()
+    {
+        const uint8_t expected[] = {0x56, 0x8B, 0x74, 0x24, 0x08}; // push esi; mov esi, [esp+8]
+        if (std::memcmp(reinterpret_cast<const void*>(kGameJoinHandler), expected, sizeof(expected)) != 0)
+            return false;
+        uint8_t jump[5] = {0xE9};
+        int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_GameJoinHandler) - (kGameJoinHandler + 5));
+        std::memcpy(jump + 1, &rel, 4);
+        return WriteMemory(reinterpret_cast<void*>(kGameJoinHandler), jump, sizeof(jump));
+    }
+}

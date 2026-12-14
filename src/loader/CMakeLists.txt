@@ -56,6 +56,7 @@ loader_test(coop_game_test)
 loader_test(coop_link_test)
 loader_test(coop_enemy_test)
 loader_test(coop_story_test)
+loader_test(coop_invite_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 if(NOT WIN32)
@@ -114,6 +115,8 @@ add_library(dinput8 SHARED
     src/coop/sync_glue.cpp
     src/coop/enemy_glue.cpp
     src/coop/story_glue.cpp
+    src/coop/lobby.cpp
+    src/coop/invite_glue.cpp
     src/itemboxscreen.cpp
     ${version_rc}
     dinput8.def

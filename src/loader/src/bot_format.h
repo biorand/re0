@@ -123,7 +123,10 @@ namespace biorand::bot
                                  // event, else Esc through the story's injection; i1=1: always the injection);
                                  // 7 menu: inventory / map pause policy i1 (0 co-op rule, 1 always, 2 never);
                                  // 8 enemy: the nearest enemy hits i1 (0 the other player's puppet, 1 our player)
-                                 // with hit group i2, index i3 (pl_damage.inl's table)
+                                 // with hit group i2, index i3 (pl_damage.inl's table);
+                                 // 9 invite: a join request as Steam's callback 333 delivers it (#176): lobby
+                                 // = i1 | i2 << 32, friend = i3 (0 = unknown); 10 invite: answer the open
+                                 // Yes/No (i1 1 Yes, 2 No)
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
@@ -547,6 +550,10 @@ namespace biorand::bot
                 return action.i1 >= 0 && action.i1 <= 2;
             case 8: // enemy test hit: target, group, index
                 return (action.i1 == 0 || action.i1 == 1) && action.i2 >= 0 && action.i2 <= 3 && action.i3 >= 0 && action.i3 < 16;
+            case 9: // invite: a join request (any lobby id)
+                return action.i1 != 0 || action.i2 != 0;
+            case 10: // invite: answer the Yes/No
+                return action.i1 == 1 || action.i1 == 2;
             default:
                 return false;
             }

@@ -987,6 +987,13 @@ namespace
                 case 8:
                     biorand::coop::EnemyDebugHit(a.i1 != 0, a.i2, a.i3);
                     break;
+                case 9:
+                    biorand::coop::InviteDebugRequest(static_cast<uint32_t>(a.i1) | (static_cast<uint64_t>(static_cast<uint32_t>(a.i2)) << 32),
+                                                      static_cast<uint32_t>(a.i3));
+                    break;
+                case 10:
+                    biorand::coop::InviteDebugAnswer(a.i1 == 1);
+                    break;
                 default:
                     biorand::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

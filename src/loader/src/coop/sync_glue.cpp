@@ -11,6 +11,7 @@
 
 #include "../coop/coop.h"
 #include "../coop/combat_format.h"
+#include "../coop/invite.h"
 #include "../coop/newgame_sync.h"
 #include "../coop/sync_session.h"
 #include "../coop/transport.h"
@@ -279,6 +280,7 @@ namespace
     bool s_followInit;
     Area s_lastArea = Area::Other;
     bool s_recordAsked;          // guest: asked the host for its save record since the last reset
+    uint64_t s_connectedAtMs;    // guest: when this connection was first seen idle (the ask waits 3 s)
     // Guest: the host's NewGame waits for an idle title menu (the attract demo's movie must end first:
     // starting the opening over it crashed in the movie player, 0xC443CA from 0x8AA129).
     struct PendingFollow
@@ -992,6 +994,9 @@ namespace
             std::vector<uint8_t> record;
             if (CaptureRecord(record))
             {
+                // #176: the guest loads this record from its title: both games freeze until it has.
+                // JoinHold goes out now, ahead of the record (queued in `out`, sent after this).
+                biorand::coop::JoinHostBegin();
                 s_session->SendSave(record.data(), record.size(), out);
                 biorand::Log("coop: sync: save record captured and sent (%zu bytes) for a hard resync", record.size());
             }
@@ -1612,10 +1617,42 @@ namespace biorand::coop
         }
     }
 
+    // #176: a guest linked to a host follows the host's game: its own New Game and Load Game are refused
+    // (the fail sound), and the attract demo doesn't start (the idle timer's own pause bit). All of it
+    // comes back when the connection drops.
+    constexpr size_t kTitleIdleTimerFlags = 0x29C; // cTimer +0x10 at title +0x28C: 1 running, 2 expired, 4 paused
+    constexpr uint32_t kTimerPaused = 4;
+    constexpr uintptr_t kPlaySound = 0x5EECC0;     // int __cdecl(int id)
+    constexpr int kFailSound = 0x805;
+    bool s_attractPausedByUs;
+
     void __fastcall Hook_TitleUpdate(uint8_t* title)
     {
         s_titleObject = title;
+        int32_t before = ReadAt<int32_t>(title, kTitleState);
         reinterpret_cast<TitleFn>(kTitleUpdate)(title);
+        int32_t after = ReadAt<int32_t>(title, kTitleState);
+        bool linked = !IsHost() && net::GetState() == net::State::Connected;
+        if (invite::TitleRefusesChoice(before, after, linked))
+        {
+            WriteAt<int32_t>(title, kTitleState, before);
+            reinterpret_cast<int(__cdecl*)(int)>(kPlaySound)(kFailSound);
+            Log("coop: title: %s refused: this game follows the host's (it comes back when the connection drops)",
+                after == invite::kTitleNewGame ? "New Game" : "Load Game");
+        }
+        uint32_t timer = ReadAt<uint32_t>(title, kTitleIdleTimerFlags);
+        if (invite::AttractOff(after, linked) && (timer & kTimerPaused) == 0)
+        {
+            WriteAt<uint32_t>(title, kTitleIdleTimerFlags, timer | kTimerPaused);
+            s_attractPausedByUs = true;
+            Log("coop: title: the attract demo is off while linked to the host");
+        }
+        else if (s_attractPausedByUs && !linked && after == invite::kTitlePressAnyKey)
+        {
+            WriteAt<uint32_t>(title, kTitleIdleTimerFlags, timer & ~kTimerPaused);
+            s_attractPausedByUs = false;
+            Log("coop: title: the attract demo is back (not linked)");
+        }
     }
 
     bool SyncInOpening() { return Opt().sync && s_followInit && Follow().InOpening() && s_join != Join::Synced; }
@@ -1632,6 +1669,28 @@ namespace biorand::coop
     }
 
     int SyncJoinState() { return static_cast<int>(s_join); }
+
+    int SyncArea()
+    {
+        switch (CurrentArea())
+        {
+        case Area::Title: return 1;
+        case Area::InGameStart: return 2;
+        case Area::Game: return 3;
+        default: return 0;
+        }
+    }
+
+    void SyncGoToTitle(const char* why)
+    {
+        auto area = Global<void>(kArea);
+        Area a = CurrentArea();
+        if (area == nullptr || (a != Area::Game && a != Area::InGameStart))
+            return;
+        Log("coop: going to the title screen: %s", why);
+        auto vtable = *reinterpret_cast<void* const* const*>(area);
+        reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaTitleDti));
+    }
     int SyncNewGameState() { return s_followInit ? static_cast<int>(Follow().Stage()) : 0; }
 
     bool SyncQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -1654,6 +1713,8 @@ namespace biorand::coop
             return true;
         }
         if (EnemyQueueMessage(type, payload))
+            return true;
+        if (JoinOnMessage(type, payload)) // #176: JoinHold / JoinReady / JoinResume, as they come
             return true;
         if (StoryQueueMessage(type, payload))
             return true;
@@ -1686,6 +1747,7 @@ namespace biorand::coop
                 if (s_session != nullptr || s_join != Join::Idle)
                     ResetSession(connected ? "new connection" : "disconnected");
                 s_connection = connected ? net::ConnectionCount() : 0;
+                s_connectedAtMs = 0;
                 if (!connected)
                     s_inbox.Clear();
             }
@@ -1796,7 +1858,12 @@ namespace biorand::coop
                 // M14: a guest back on its title while the host plays on (it quit, or it connected
                 // late) asks for the record once; a host on its title too ignores it (its next game
                 // starts by NewGame or sends the record anyway).
-                if (area == Area::Title && !s_recordAsked && biorand::coop::RemotePlayerRoom() >= 0)
+                // #176: not while a join hold is on (the host sends its record already); and only after
+                // 3 s on the title with this connection (a host in a game sends its join record at once).
+                if (s_connectedAtMs == 0)
+                    s_connectedAtMs = NowMs64();
+                if (area == Area::Title && !s_recordAsked && biorand::coop::RemotePlayerRoom() >= 0 && !JoinHoldPending() &&
+                    !JoinFrozen() && NowMs64() - s_connectedAtMs > 3000)
                 {
                     s_recordAsked = true;
                     sync::ResyncRequest q;
@@ -1868,6 +1935,9 @@ namespace biorand::coop
                         s_out.clear();
                         return;
                     }
+                    // #176: JoinHold (sent now) comes before the record: the host freezes until the
+                    // guest has loaded it and both resume together.
+                    biorand::coop::JoinHostBegin();
                     // The record goes first: the guest replaces its game with it, then takes the
                     // FlagFull and BagState that Start queued.
                     sync::Outbox first;
@@ -1901,6 +1971,8 @@ namespace biorand::coop
             s_guestLoadPending = false;
             StartSession(g, "the host's game is loaded");
             Send(s_out);
+            // #176: the host holds for us: freeze here and tell it (both resume on its JoinResume).
+            biorand::coop::JoinGuestLoaded();
             break;
         case Join::Synced:
             break;

@@ -1,0 +1,413 @@
+// Co-op through Steam invites (#176): invite.h (lobby data, the guest's and the host's join logic, the
+// join freeze handshake, the guest's title screen) and the JoinSignal messages of sync_format.h.
+
+#include "coop/invite.h"
+
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool cond, const char* expr, int line)
+    {
+        if (!cond)
+        {
+            std::fprintf(stderr, "FAIL (line %d): %s\n", line, expr);
+            ++g_failures;
+        }
+    }
+}
+
+#define CHECK(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
+
+using namespace biorand::coop;
+using namespace biorand::coop::invite;
+
+namespace
+{
+    constexpr uint64_t kHostId = 76561198000000001ull;
+    constexpr uint64_t kGuestId = 76561198000000002ull;
+    constexpr uint64_t kOtherId = 76561198000000003ull;
+    constexpr uint64_t kLobby = 109775240000000001ull;
+    const char* kLoader = "dll-1234abcd";
+    constexpr uint32_t kProto = 7;
+
+    LobbyInfo GoodLobby()
+    {
+        std::map<std::string, std::string> kv;
+        for (auto& [k, v] : LobbyData(kHostId, kLoader, kProto))
+            kv[k] = v;
+        return ReadLobby([&](const char* key) -> const char* {
+            auto it = kv.find(key);
+            return it == kv.end() ? nullptr : it->second.c_str();
+        });
+    }
+
+    void TestLobbyData()
+    {
+        LobbyInfo info = GoodLobby();
+        CHECK(info.marker && info.host == kHostId && info.loader == kLoader && info.protocol == kProto && info.udp.empty());
+        CHECK(CheckLobby(info, kLoader, kProto, true) == LobbyCheck::Ok);
+        CHECK(CheckLobby(info, "dll-00000000", kProto, true) == LobbyCheck::LoaderMismatch);
+        CHECK(CheckLobby(info, kLoader, kProto + 1, true) == LobbyCheck::ProtocolMismatch);
+        CHECK(CheckLobby(info, kLoader, kProto, false) == LobbyCheck::NoHost); // local lobbies need udp=
+        LobbyInfo none = ReadLobby([](const char*) -> const char* { return nullptr; });
+        CHECK(!none.marker && CheckLobby(none, kLoader, kProto, true) == LobbyCheck::NotBiorand);
+        LobbyInfo empty = ReadLobby([](const char*) -> const char* { return ""; });
+        CHECK(CheckLobby(empty, kLoader, kProto, true) == LobbyCheck::NotBiorand);
+        // A lobby of the game's own MT Framework code (other keys only).
+        LobbyInfo mt = ReadLobby([](const char* k) -> const char* { return std::strcmp(k, "SlotPublicMax") == 0 ? "4" : ""; });
+        CHECK(CheckLobby(mt, kLoader, kProto, true) == LobbyCheck::NotBiorand);
+        // Local (UDP) lobbies.
+        std::map<std::string, std::string> kv;
+        for (auto& [k, v] : LobbyData(0, kLoader, kProto, "127.0.0.1:27350", "A"))
+            kv[k] = v;
+        LobbyInfo local = ReadLobby([&](const char* key) -> const char* {
+            auto it = kv.find(key);
+            return it == kv.end() ? nullptr : it->second.c_str();
+        });
+        CHECK(local.udp == "127.0.0.1:27350" && local.name == "A" && local.host == 0);
+        CHECK(CheckLobby(local, kLoader, kProto, false) == LobbyCheck::Ok);
+        CHECK(CheckLobby(local, kLoader, kProto, true) == LobbyCheck::NoHost);
+        // Bad numbers.
+        CHECK(ParseU64("12x") == 0 && ParseU64("") == 0 && ParseU64(nullptr) == 0 && ParseU64("42") == 42);
+    }
+
+    void TestConnectLobby()
+    {
+        CHECK(ParseConnectLobby({"re0hd.exe"}) == 0);
+        CHECK(ParseConnectLobby({"re0hd.exe", "+connect_lobby", "109775240000000001"}) == kLobby);
+        CHECK(ParseConnectLobby({"re0hd.exe", "+connect_lobby"}) == 0);
+        CHECK(ParseConnectLobby({"re0hd.exe", "+connect_lobby", "abc"}) == 0);
+        CHECK(ParseConnectLobby({"re0hd.exe", "--host", "+connect_lobby", "5", "+connect_lobby", "6"}) == 6);
+    }
+
+    void TestNames()
+    {
+        CHECK(SanitizeName("Ted", "Player") == "Ted");
+        CHECK(SanitizeName("", "Player") == "Player");
+        CHECK(SanitizeName("\xE3\x83\x86\xE3\x83\x83\xE3\x83\x89", "Player") == "Player"); // all non-ASCII
+        CHECK(SanitizeName("Ted \xC3\xA9 <RGB 1>", "P") == "Ted (RGB 1)");
+        CHECK(SanitizeName("  a\tb  ", "P") == "ab");
+        CHECK(SanitizeName("abcdefghijklmnopqrstuvwxyz0123", "P").size() == 24);
+        char a[8], b[8], c[8];
+        RedactId(kHostId, a);
+        RedactId(kHostId, b);
+        RedactId(kGuestId, c);
+        CHECK(std::strcmp(a, b) == 0 && std::strcmp(a, c) != 0 && a[0] == '#' && std::strlen(a) == 5);
+        CHECK(std::strstr(a, "7656") == nullptr);
+        CHECK(ParseMemberState(MemberStateText(MemberState::Declined)) == MemberState::Declined);
+        CHECK(ParseMemberState(MemberStateText(MemberState::Joining)) == MemberState::Joining);
+        CHECK(ParseMemberState(MemberStateText(MemberState::Mismatch)) == MemberState::Mismatch);
+        CHECK(ParseMemberState(MemberStateText(MemberState::Busy)) == MemberState::Busy);
+        CHECK(ParseMemberState("") == MemberState::None && ParseMemberState("x") == MemberState::None);
+    }
+
+    // The request arrives on the title screen: enter, check, connect, live.
+    void TestGuestAtTitle()
+    {
+        GuestJoin g;
+        GuestContext title;
+        auto o = g.OnRequest(kLobby, kHostId, title, 1000);
+        CHECK(o.enterLobby && o.box == Box::Joining && g.Stage() == GuestStage::Entering);
+        // The game's own handler reports the same request: ignored.
+        o = g.OnRequest(kLobby, kHostId, title, 1100);
+        CHECK(!o.enterLobby && o.box == Box::None && g.Stage() == GuestStage::Entering);
+        // A LobbyEnter for another lobby is ignored.
+        o = g.OnLobbyEntered(kLobby + 1, true, false, GoodLobby(), kLoader, kProto, true, title, 1200);
+        CHECK(!o.connect && g.Stage() == GuestStage::Entering);
+        o = g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, title, 1300);
+        CHECK(o.connect && !o.ask && !o.goTitle && o.setMemberState && o.memberState == MemberState::Joining);
+        CHECK(g.Stage() == GuestStage::Connecting && g.Info().host == kHostId);
+        o = g.OnConnected(2000);
+        CHECK(g.Stage() == GuestStage::Connected);
+        // Connected: a second invite is refused, nothing else changes.
+        GuestContext live;
+        live.sessionConnected = true;
+        o = g.OnRequest(kLobby + 7, kOtherId, live, 9000);
+        CHECK(!o.enterLobby && o.box == Box::Busy && g.Stage() == GuestStage::Connected && g.Lobby() == kLobby);
+        // The session ends: a new request works again.
+        o = g.OnSessionEnded();
+        CHECK(o.leaveLobby && g.Stage() == GuestStage::Idle);
+        o = g.OnRequest(kLobby + 7, kOtherId, title, 20000);
+        CHECK(o.enterLobby && g.Lobby() == kLobby + 7);
+    }
+
+    // In a game of its own: Yes/No first; No keeps the game and tells the host; Yes leaves it.
+    void TestGuestInGame()
+    {
+        GuestContext inGame;
+        inGame.inGame = true;
+        {
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, inGame, 0);
+            auto o = g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
+            CHECK(o.ask && o.freeze && o.box == Box::LeaveAndJoin && !o.connect && g.Stage() == GuestStage::Asking);
+            o = g.OnAnswer(false, 3000);
+            CHECK(o.unfreeze && o.closeBox && o.leaveLobby && o.leaveDelayMs > 0 && o.setMemberState &&
+                  o.memberState == MemberState::Declined && !o.connect && !o.goTitle);
+            CHECK(g.Stage() == GuestStage::Idle);
+            // A late answer does nothing.
+            o = g.OnAnswer(true, 3100);
+            CHECK(!o.connect && !o.goTitle);
+        }
+        {
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, inGame, 0);
+            g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
+            auto o = g.OnAnswer(true, 4000);
+            CHECK(o.unfreeze && o.goTitle && o.connect && o.memberState == MemberState::Joining && o.box == Box::Joining);
+            CHECK(g.Stage() == GuestStage::Connecting);
+        }
+        {
+            // Nobody answers: No after 120 s.
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, inGame, 0);
+            g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, inGame, 500);
+            CHECK(!g.Update(100000).unfreeze);
+            auto o = g.Update(500 + GuestJoin::kAskTimeoutMs + 1);
+            CHECK(o.unfreeze && o.memberState == MemberState::Declined && g.Stage() == GuestStage::Idle);
+        }
+    }
+
+    // A different loader: the reason is shown, nothing connects, the host learns it from the member data.
+    void TestGuestMismatch()
+    {
+        GuestJoin g;
+        GuestContext title;
+        g.OnRequest(kLobby, kHostId, title, 0);
+        auto o = g.OnLobbyEntered(kLobby, true, false, GoodLobby(), "dll-ffffffff", kProto, true, title, 100);
+        CHECK(!o.connect && !o.ask && o.box == Box::Mismatch && o.leaveLobby && o.memberState == MemberState::Mismatch);
+        CHECK(g.Stage() == GuestStage::Idle);
+        // Not a BioRand lobby at all.
+        g.OnRequest(kLobby + 1, kHostId, title, 10000);
+        LobbyInfo none;
+        o = g.OnLobbyEntered(kLobby + 1, true, false, none, kLoader, kProto, true, title, 10100);
+        CHECK(!o.connect && o.box == Box::Failed);
+        // In a game of its own, a mismatch doesn't ask first.
+        GuestContext inGame;
+        inGame.inGame = true;
+        g.OnRequest(kLobby + 2, kHostId, inGame, 20000);
+        o = g.OnLobbyEntered(kLobby + 2, true, false, GoodLobby(), "dll-ffffffff", kProto, true, inGame, 20100);
+        CHECK(!o.ask && !o.freeze && o.box == Box::Mismatch);
+    }
+
+    void TestGuestFailures()
+    {
+        GuestContext title;
+        {
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            auto o = g.OnLobbyEntered(kLobby, false, true, LobbyInfo{}, kLoader, kProto, true, title, 50);
+            CHECK(o.box == Box::Full && !o.connect && g.Stage() == GuestStage::Idle);
+        }
+        {
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            CHECK(g.Update(GuestJoin::kEnterTimeoutMs).box == Box::None);
+            auto o = g.Update(GuestJoin::kEnterTimeoutMs + 1);
+            CHECK(o.box == Box::Failed && o.leaveLobby && g.Stage() == GuestStage::Idle);
+        }
+        {
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            g.OnLobbyEntered(kLobby, true, false, GoodLobby(), kLoader, kProto, true, title, 100);
+            auto o = g.Update(100 + GuestJoin::kConnectTimeoutMs + 1);
+            CHECK(o.disconnect && o.leaveLobby && o.box == Box::Failed && g.Stage() == GuestStage::Idle);
+        }
+        {
+            // An ini session: invites are off.
+            GuestJoin g;
+            GuestContext ini;
+            ini.explicitSession = true;
+            auto o = g.OnRequest(kLobby, kHostId, ini, 0);
+            CHECK(!o.enterLobby && o.box == Box::Busy && g.Stage() == GuestStage::Idle);
+        }
+        {
+            // A second request while the first one is still entering.
+            GuestJoin g;
+            g.OnRequest(kLobby, kHostId, title, 0);
+            auto o = g.OnRequest(kLobby + 9, kOtherId, title, 100);
+            CHECK(!o.enterLobby && o.box == Box::Busy && g.Lobby() == kLobby);
+            // The same lobby later (after the duplicate window) while entering: busy too.
+            o = g.OnRequest(kLobby, kHostId, title, GuestJoin::kDuplicateMs + 10);
+            CHECK(!o.enterLobby && o.box == Box::Busy);
+        }
+    }
+
+    void TestHostLobby()
+    {
+        HostLobby h;
+        // Nobody: nothing.
+        auto o = h.OnMembers({}, false, false, 0);
+        CHECK(!o.arm && !o.disarm && o.box == Box::None);
+        // A member still checking: not yet.
+        o = h.OnMembers({{kGuestId, MemberState::None}}, false, false, 100);
+        CHECK(!o.arm);
+        o = h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 200);
+        CHECK(o.arm && o.peer == kGuestId && h.Armed() == kGuestId);
+        o = h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 300);
+        CHECK(!o.arm && !o.disarm);
+        // It leaves before connecting: disarm.
+        o = h.OnMembers({}, false, false, 400);
+        CHECK(o.disarm && o.peer == kGuestId && h.Armed() == 0);
+        // Joins again, never connects: disarm after 60 s.
+        h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 1000);
+        o = h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 1000 + HostLobby::kArmTimeoutMs + 1);
+        CHECK(o.disarm);
+        // Connected: stays armed even when it leaves the lobby.
+        h.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 100000);
+        o = h.OnMembers({}, true, true, 100100);
+        CHECK(!o.disarm && h.Armed() == kGuestId);
+        // Live but disconnected, and the member gone: disarm is reported (the glue keeps the network).
+        o = h.OnMembers({}, true, false, 100200);
+        CHECK(o.disarm && h.Armed() == 0);
+        // A new member joins the live session while it is disconnected: arm for it.
+        o = h.OnMembers({{kOtherId, MemberState::Joining}}, true, false, 100300);
+        CHECK(o.arm && o.peer == kOtherId);
+    }
+
+    void TestHostTold()
+    {
+        HostLobby h;
+        auto o = h.OnMembers({{kGuestId, MemberState::Declined}}, false, false, 0);
+        CHECK(o.box == Box::HostDeclined && o.peer == kGuestId && !o.arm);
+        o = h.OnMembers({{kGuestId, MemberState::Declined}}, false, false, 500);
+        CHECK(o.box == Box::None); // once
+        HostLobby m;
+        o = m.OnMembers({{kGuestId, MemberState::Mismatch}}, false, false, 0);
+        CHECK(o.box == Box::HostMismatch && !o.arm);
+        // A second invite while a guest is connected: the lobby is full on Steam's side; a member that
+        // reports Busy is told once and nothing changes.
+        HostLobby c;
+        c.OnMembers({{kGuestId, MemberState::Joining}}, false, false, 0);
+        o = c.OnMembers({{kGuestId, MemberState::Joining}, {kOtherId, MemberState::Busy}}, true, true, 10);
+        CHECK(o.box == Box::HostDeclined && o.peer == kOtherId && !o.arm && !o.disarm && c.Armed() == kGuestId);
+    }
+
+    sync::JoinSignal Roundtrip(const sync::JoinSignal& m)
+    {
+        sync::JoinSignal out;
+        auto bytes = sync::Encode(m);
+        CHECK(bytes.size() == 8);
+        CHECK(sync::Decode(bytes, out));
+        return out;
+    }
+
+    void TestFreezeMessages()
+    {
+        sync::JoinSignal m;
+        m.serial = 3;
+        m.delayMs = 120;
+        auto r = Roundtrip(m);
+        CHECK(r.serial == 3 && r.delayMs == 120);
+        sync::JoinSignal bad;
+        std::vector<uint8_t> zero(8, 0);
+        CHECK(!sync::Decode(zero, bad)); // serial 0
+        auto big = sync::Encode(sync::JoinSignal{1, 2000});
+        CHECK(!sync::Decode(big, bad));
+        std::vector<uint8_t> shortMsg(6, 1);
+        CHECK(!sync::Decode(shortMsg, bad));
+    }
+
+    // The resume handshake: hold, record, ready, resume on both at the same moment.
+    void TestFreezeHandshake()
+    {
+        JoinFreeze host(sync::Player::Host), guest(sync::Player::Guest);
+        auto h = host.HostBegin(1000);
+        CHECK(h.freeze && h.send && h.type == sync::SyncMessage::JoinHold && h.message.serial == 1 && host.Frozen());
+        auto g = guest.OnHold(Roundtrip(h.message));
+        CHECK(!g.freeze && guest.HoldPending() && !guest.Frozen());
+        // The guest loads for a while; the host stays frozen.
+        CHECK(!host.Update(5000).unfreeze && host.Frozen());
+        g = guest.GuestLoaded(8000);
+        CHECK(g.freeze && g.send && g.type == sync::SyncMessage::JoinReady && g.message.serial == 1 && guest.Frozen());
+        // A second load (a later hard resync without a hold) doesn't wait.
+        CHECK(!guest.GuestLoaded(8100).send);
+        auto r = host.OnReady(Roundtrip(g.message), 60.0f, 8030);
+        CHECK(r.send && r.type == sync::SyncMessage::JoinResume && r.message.delayMs == 30 && !r.unfreeze && host.Frozen());
+        // A duplicate ready is ignored.
+        CHECK(!host.OnReady(g.message, 60.0f, 8031).send);
+        CHECK(!host.Update(8059).unfreeze);
+        auto hu = host.Update(8060);
+        CHECK(hu.unfreeze && !host.Frozen());
+        auto gu = guest.OnResume(Roundtrip(r.message));
+        CHECK(gu.unfreeze && !guest.Frozen());
+        // A stale resume afterwards: nothing.
+        CHECK(!guest.OnResume(r.message).unfreeze);
+        // The next hold has a new serial; a ready for the old one is ignored.
+        auto h2 = host.HostBegin(20000);
+        CHECK(h2.message.serial == 2);
+        CHECK(!host.OnReady(g.message, 60.0f, 20100).send);
+        // No round trip measured: resume at once.
+        sync::JoinSignal ready2{2, 0};
+        auto r2 = host.OnReady(ready2, 0.0f, 20200);
+        CHECK(r2.send && r2.unfreeze && r2.message.delayMs == 0 && !host.Frozen());
+        // A long round trip is capped.
+        auto h3 = host.HostBegin(30000);
+        auto r3 = host.OnReady(sync::JoinSignal{h3.message.serial, 0}, 5000.0f, 30100);
+        CHECK(r3.message.delayMs == JoinFreeze::kMaxDelayMs);
+    }
+
+    void TestFreezeTimeouts()
+    {
+        JoinFreeze host(sync::Player::Host), guest(sync::Player::Guest);
+        host.HostBegin(0);
+        CHECK(!host.Update(JoinFreeze::kHostTimeoutMs).unfreeze);
+        CHECK(host.Update(JoinFreeze::kHostTimeoutMs + 1).unfreeze && !host.Frozen());
+        guest.OnHold(sync::JoinSignal{5, 0});
+        guest.GuestLoaded(1000);
+        CHECK(guest.Update(1000 + JoinFreeze::kGuestTimeoutMs + 1).unfreeze && !guest.Frozen());
+        // Disconnects never leave a game frozen.
+        host.HostBegin(50000);
+        CHECK(host.OnDisconnected().unfreeze && !host.Frozen());
+        CHECK(!host.OnDisconnected().unfreeze);
+        guest.OnHold(sync::JoinSignal{6, 0});
+        auto d = guest.OnDisconnected();
+        CHECK(!d.unfreeze && !guest.HoldPending());
+        // Roles: a guest can't begin a hold, a host ignores holds.
+        CHECK(!guest.HostBegin(0).send);
+        CHECK(!host.OnHold(sync::JoinSignal{9, 0}).send && !host.HoldPending());
+    }
+
+    void TestTitle()
+    {
+        CHECK(TitleRefusesChoice(0x20, 0x21, true));
+        CHECK(TitleRefusesChoice(0x20, 0x23, true));
+        CHECK(!TitleRefusesChoice(0x20, 0x26, true)); // Options
+        CHECK(!TitleRefusesChoice(0x20, 0x29, true)); // Extras
+        CHECK(!TitleRefusesChoice(0x20, 0x21, false));
+        CHECK(!TitleRefusesChoice(0x07, 0x21, true));
+        CHECK(!TitleRefusesChoice(0x20, 0x20, true));
+        CHECK(AttractOff(0x07, true) && !AttractOff(0x07, false) && !AttractOff(0x20, true));
+    }
+}
+
+int main()
+{
+    TestLobbyData();
+    TestConnectLobby();
+    TestNames();
+    TestGuestAtTitle();
+    TestGuestInGame();
+    TestGuestMismatch();
+    TestGuestFailures();
+    TestHostLobby();
+    TestHostTold();
+    TestFreezeMessages();
+    TestFreezeHandshake();
+    TestFreezeTimeouts();
+    TestTitle();
+    if (g_failures != 0)
+    {
+        std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("coop_invite_test: all checks passed\n");
+    return 0;
+}

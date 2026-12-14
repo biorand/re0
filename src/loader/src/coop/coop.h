@@ -150,6 +150,59 @@ namespace biorand::coop
     // Test (bot CoopTest 7): the inventory / map pause policy (0 the co-op rule, 1 always, 2 never).
     void MenuDebugPolicy(int policy);
 
+    // ---- #176: Steam invites, a session started at runtime, the join freeze ----------------------------
+    // config.cpp: the session a Steam invite (or the local test lobby) starts while the game runs.
+    struct RuntimeSession
+    {
+        bool host = false;
+        bool steam = true;          // Steam link to peerSteamId; else UDP on 127.0.0.1 (lobby=local)
+        uint64_t peerSteamId = 0;   // Steam: guest = the host; host = the only guest that may connect
+        std::string peerHost;       // UDP guest: the host's address
+        uint16_t port = 0;          // UDP: the port
+        std::string name;           // this player's name for the other player (Steam: persona; never logged)
+    };
+    const char* LoaderVersionText();
+    void SetExeBuild(const char* exeBuild);
+    // biorand-coop.ini role= or --host / --join: a session set up by hand (invites are off).
+    bool ExplicitSession();
+    // The config read at boot (the invite keys; the same as GetConfig() until a runtime session goes live).
+    const CoopConfig& FileConfig();
+    // No explicit session and invites= isn't 0.
+    bool InvitesWanted();
+    // Starts only the network (nothing in the game changes): the other player may now connect. Live
+    // already: restarts the network for a new peer of the same role.
+    bool ArmRuntimeSession(const RuntimeSession& rs);
+    void DisarmRuntimeSession(const char* why);
+    // 0 none, 1 armed (network only), 2 live (Enabled(), the co-op hooks are in).
+    int RuntimeSessionState();
+    // The armed or live runtime session is the host's.
+    bool RuntimeSessionHost();
+    // The armed session's connection is up: its config becomes the game's (Enabled() from now on).
+    bool GoLiveRuntimeSession();
+    // invite_glue.cpp. DllMain: the command line (+connect_lobby <id>, a cold start from an invite).
+    void InvitesSetCommandLine(const std::vector<std::string>& args);
+    // Deferred init: the lobby, the hook of the game's callback-333 handler.
+    void InvitesInit();
+    bool InvitesOn();
+    // Every frame (sGameTool::move), co-op on or not: the lobby, invites, the boxes, going live.
+    void InviteOnLateFrame();
+    // Bot CoopTest 9: exactly what callback 333 delivers; CoopTest 10: answer the open Yes/No.
+    void InviteDebugRequest(uint64_t lobby, uint64_t friendId);
+    void InviteDebugAnswer(bool yes);
+    // F5: Steam's overlay invite dialog for our lobby.
+    bool InviteOpenOverlay();
+    // The join freeze (invite.h JoinFreeze). Host: a save record goes to the guest now (JoinHold is sent
+    // at once, so call it before the record is sent). Guest: the host's record is loaded (first playable
+    // frame). Messages JoinHold / JoinReady / JoinResume: true when `type` was one of them.
+    void JoinHostBegin();
+    void JoinGuestLoaded();
+    bool JoinOnMessage(uint16_t type, const std::vector<uint8_t>& payload);
+    bool JoinFrozen();
+    bool JoinHoldPending();
+    // sync_glue.cpp: the area (0 other, 1 title, 2 aInGameStart, 3 game) and leaving our own game.
+    int SyncArea();
+    void SyncGoToTitle(const char* why);
+
     // Debug network tests (config.cpp; bot CoopTest 2-4, the F5 menu): change the simulated bad
     // network (impair.h), cut the link both ways for `ms` (a timeout after 10 s, as if a cable was
     // pulled; the link comes back after `ms`), or end the connection now (both games reconnect).

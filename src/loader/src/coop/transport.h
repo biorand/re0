@@ -65,6 +65,8 @@ namespace biorand::coop::net
         bool gameFrames = false;
         // Debug: a bad network on purpose (impair.h; biorand-coop.ini [debug]). Zero = none.
         Impairment impair{};
+        // #176: a session from a Steam invite: the player names come from Steam and stay out of the log.
+        bool hideNames = false;
     };
 
     // Queue sizes and counters for the long-run log (any thread).
@@ -143,6 +145,8 @@ namespace biorand::coop::net
     float RttMs();
     uint32_t PacketsLost();
     uint32_t ConnectionCount();
+    // The other player's name from the handshake ("" when not connected).
+    std::string PeerName();
     void SetImpairment(const Impairment& s);
     Impairment GetImpairment();
     void Blackhole(uint32_t ms);

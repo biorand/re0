@@ -125,6 +125,9 @@ namespace biorand
     const char* BotPipeName();
     void InstallBotChannel();
     void InstallKeyboardFocusHook();
+    // #176: a co-op session that went live at runtime: the room-transition hook and the keyboard focus
+    // hook that a co-op ini installs at boot (both once).
+    void EnsureCoopRoomHooks();
     void ShutdownBotChannel();
     void BotOnRoomPhaseMain(void* phase, bool playable);
     void BotOnLateFrame();

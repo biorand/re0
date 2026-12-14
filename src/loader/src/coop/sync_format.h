@@ -94,7 +94,10 @@ namespace biorand::coop::sync
         NewGame = 0x18A,     // host -> guest: the host started a new game from its title screen (M14)
         NewGameAck = 0x18B,  // guest -> host: the guest started the same new game (or can't)
         OpeningSkip = 0x18C, // either way: a skip vote in the new game's opening, or the host's "skip now"
-        // 0x18D..0x1BF reserved for state sync.
+        JoinHold = 0x18D,    // host -> guest: the host froze its game for the guest's join; its save record follows (#176)
+        JoinReady = 0x18E,   // guest -> host: that record is loaded and this game is frozen in its first room
+        JoinResume = 0x18F,  // host -> guest: resume now (the host resumes after delayMs)
+        // 0x190..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;
@@ -706,6 +709,31 @@ namespace biorand::coop::sync
         m.round = r.U8();
         r.U16();
         return r.Ok() && kind <= 1;
+    }
+
+    // ---- JoinHold (0x18D), JoinReady (0x18E), JoinResume (0x18F) ---------------------------------------
+    // #176: a join freezes both games. The host freezes and sends JoinHold before the save record; the
+    // guest loads it, freezes in its first room and answers JoinReady; the host sends JoinResume and
+    // resumes delayMs later (half the round trip), the guest as JoinResume arrives: the same moment.
+    //   0x00 u32 serial (+1 per hold on the host)  0x04 u16 delayMs (JoinResume; 0 otherwise)  0x06 u16 0
+    struct JoinSignal
+    {
+        uint32_t serial = 0;
+        uint16_t delayMs = 0;
+    };
+    inline size_t EncodedSize(const JoinSignal&) { return 8; }
+    inline void Write(Writer& w, const JoinSignal& m)
+    {
+        w.U32(m.serial);
+        w.U16(m.delayMs);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, JoinSignal& m)
+    {
+        m.serial = r.U32();
+        m.delayMs = r.U16();
+        r.U16();
+        return r.Ok() && m.serial != 0 && m.delayMs <= 1000;
     }
 
     template <class T>

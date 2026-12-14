@@ -23,6 +23,7 @@
 
 #include "steam_link.h"
 
+#include "invite.h"
 #include "steam_abi.h"
 
 #include <atomic>
@@ -36,6 +37,13 @@ namespace biorand::coop::net
     namespace
     {
         using namespace biorand::coop::steam;
+
+        // SteamIDs never go into the log (#176): a short tag stable within a run.
+        struct Tag
+        {
+            char text[8];
+            explicit Tag(uint64_t id) { invite::RedactId(id, text); }
+        };
 
         constexpr uint64_t kInitRetryMs = 500;
         constexpr uint64_t kAcceptIntervalMs = 250;
@@ -131,7 +139,7 @@ namespace biorand::coop::net
                     if (id != m_lastRequestLogged)
                     {
                         m_lastRequestLogged = id;
-                        Log("steam: session request from %llu: %s", static_cast<unsigned long long>(id),
+                        Log("steam: session request from %s: %s", Tag(id).text,
                             allowed ? "accepted" : "ignored (not peer_steamid)");
                     }
                 }
@@ -210,8 +218,8 @@ namespace biorand::coop::net
                                               m_config.steamChannel);
                 }
                 if (!ok && m_sendErrors++ % 1000 == 0)
-                    Log("steam: send to %llu failed (EResult %d; %u failures so far)",
-                        static_cast<unsigned long long>(to.host), result, static_cast<unsigned>(m_sendErrors));
+                    Log("steam: send to %s failed (EResult %d; %u failures so far)", Tag(to.host).text, result,
+                        static_cast<unsigned>(m_sendErrors));
             }
 
             bool ResolvePeer(uint64_t, LinkAddress& out) override
@@ -225,7 +233,7 @@ namespace biorand::coop::net
 
             void Format(const LinkAddress& address, char* out, size_t size) const override
             {
-                std::snprintf(out, size, "steam:%llu", static_cast<unsigned long long>(address.host));
+                std::snprintf(out, size, "steam:%s", Tag(address.host).text);
             }
 
             void OnConnected(const LinkAddress& peer) override
@@ -378,16 +386,15 @@ namespace biorand::coop::net
                 m_ready = true;
                 if (m_config.host && m_config.peerSteamId == 0)
                     g_wantCallbacks.store(true);
-                Log("steam: ready (%s, channel %d); our SteamID is %llu%s", m_messages ? "SteamNetworkingMessages002"
-                                                                                          : "SteamNetworking005 P2P",
-                    m_config.steamChannel, static_cast<unsigned long long>(m_self),
-                    m_config.host ? " (the guest sets peer_steamid to it)" : "");
+                Log("steam: ready (%s, channel %d); our SteamID is %s (the full id: Steam's own profile page)%s",
+                    m_messages ? "SteamNetworkingMessages002" : "SteamNetworking005 P2P", m_config.steamChannel, Tag(m_self).text,
+                    m_config.host ? "; the guest sets peer_steamid to it" : "");
                 if (m_config.peerSteamId == m_self && m_self != 0)
                     Log("steam: warning: peer_steamid is our own SteamID");
                 if (!m_config.host)
-                    Log("steam: connecting to host %llu", static_cast<unsigned long long>(m_config.peerSteamId));
+                    Log("steam: connecting to host %s", Tag(m_config.peerSteamId).text);
                 else if (m_config.peerSteamId != 0)
-                    Log("steam: only %llu may connect (peer_steamid)", static_cast<unsigned long long>(m_config.peerSteamId));
+                    Log("steam: only %s may connect (peer_steamid)", Tag(m_config.peerSteamId).text);
             }
         };
     }
@@ -402,8 +409,8 @@ namespace biorand::coop::net
         if (config.peerSteamId != 0 && !IsIndividualSteamId(config.peerSteamId))
         {
             char line[160];
-            std::snprintf(line, sizeof(line), "steam: error: peer_steamid=%llu is not a SteamID64 of a user account",
-                          static_cast<unsigned long long>(config.peerSteamId));
+            std::snprintf(line, sizeof(line), "steam: error: peer_steamid=%s is not a SteamID64 of a user account",
+                          Tag(config.peerSteamId).text);
             log(line);
             return nullptr;
         }

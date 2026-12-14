@@ -1132,7 +1132,7 @@ namespace biorand
             Log("debug: entry check in the room transition: ok");
         // Co-op runs its per-frame network step from the menu's sGameTool::move hook, so the menu
         // stays installed in a co-op session even with menu=0.
-        if (s_debug.menu || biorand::coop::Enabled())
+        if (s_debug.menu || biorand::coop::Enabled() || biorand::coop::InvitesWanted())
         {
             if (!s_debug.menu)
                 Log("debug: menu=0 ignored: co-op needs the menu's late-frame hook");
@@ -1142,14 +1142,22 @@ namespace biorand
             Log("debug: menu off (menu=0)");
 
         if (BotEnabled() || biorand::coop::Enabled())
-        {
-            if (PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
-                Log("hook room transition (0x%08X, bot entry capture, co-op): ok",
-                    static_cast<unsigned>(kRoomTransitionCallSite));
-        }
+            EnsureCoopRoomHooks();
         if (BotEnabled())
             InstallBotChannel();
         else if (biorand::coop::Enabled() && biorand::coop::GetConfig().session)
+            InstallKeyboardFocusHook(); // a passed skip vote's Esc reaches a background window
+    }
+
+    void EnsureCoopRoomHooks()
+    {
+        static bool s_transitionHooked;
+        if (!s_transitionHooked && PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
+        {
+            s_transitionHooked = true;
+            Log("hook room transition (0x%08X, bot entry capture, co-op): ok", static_cast<unsigned>(kRoomTransitionCallSite));
+        }
+        if (biorand::coop::Enabled() && biorand::coop::GetConfig().session)
             InstallKeyboardFocusHook(); // a passed skip vote's Esc reaches a background window
     }
 }

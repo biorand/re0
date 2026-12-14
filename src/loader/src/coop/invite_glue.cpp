@@ -1,0 +1,838 @@
+// Co-op through Steam invites (#176): the game side of invite.h and lobby.h.
+//
+// * Single-player stays single-player: with no biorand-coop.ini role= (and no --host / --join) the game
+//   only keeps a private Steam lobby open and listens for invites. Nothing of co-op is hooked into the
+//   game until the other player's connection is made (RuntimeSessionState: none -> armed -> live).
+// * The boxes: the game's own message box (sDialog, the save screen's box) with our texts in the
+//   unused group 0x11 ids (HARDUMMY in every language): a status box (type 1) or the Yes/No.
+// * The join freeze (both PCs, every session): game-state flags 0x8000 (pause mode 3: every move line
+//   but the box's) and 0x10 (play time), the "is frozen" check 0x402550 at its two call sites (room
+//   scripts, triggers, phase changes, the up-cut timer), and the pause menu's two open sites.
+
+#include <windows.h>
+
+#include "coop.h"
+#include "debug_state.h"
+#include "invite.h"
+#include "lobby.h"
+#include "sync_format.h"
+#include "transport.h"
+
+#include "../guard.h"
+#include "../hook.h"
+#include "../loader.h"
+#include "../log.h"
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+extern "C" biorand::coop::DebugStateData BiorandDebugState;
+
+namespace
+{
+    using namespace biorand;
+    using namespace biorand::coop;
+    using invite::Box;
+
+    template <class T>
+    T ReadAt(const void* base, size_t offset)
+    {
+        T v;
+        std::memcpy(&v, static_cast<const uint8_t*>(base) + offset, sizeof(T));
+        return v;
+    }
+    template <class T>
+    void WriteAt(void* base, size_t offset, T v)
+    {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(T));
+    }
+    template <class T>
+    T* Global(uintptr_t address)
+    {
+        return *reinterpret_cast<T**>(address);
+    }
+
+    uint64_t NowMs() { return GetTickCount64(); }
+
+    std::string Tag(uint64_t id)
+    {
+        char t[8];
+        invite::RedactId(id, t);
+        return t;
+    }
+
+    bool PatchCallSite(uintptr_t site, uintptr_t expected, void* hook)
+    {
+        auto p = reinterpret_cast<uint8_t*>(site);
+        if (p[0] != 0xE8)
+            return false;
+        int32_t rel;
+        std::memcpy(&rel, p + 1, 4);
+        if (site + 5 + rel != expected)
+            return false;
+        uint8_t call[5] = {0xE8};
+        int32_t to = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hook) - (site + 5));
+        std::memcpy(call + 1, &to, 4);
+        return WriteMemory(p, call, sizeof(call));
+    }
+
+    // ---- The message box (sDialog / uGUIDialog) ------------------------------------------------------
+
+    constexpr uintptr_t kDialog = 0xDCBEA0;          // sDialog*
+    constexpr uintptr_t kDialogOpen = 0x5A77F0;      // __thiscall(group, msgId, type, float seconds, priority, u8 flag) -> al, ret 0x18
+    constexpr uintptr_t kDialogOpenYesNo = 0x5A78F0; // __thiscall(group, msgId, u8 defaultNo, priority, u8 flag), ret 0x14
+    constexpr uintptr_t kDialogClose = 0x5A7130;     // __thiscall()
+    constexpr uintptr_t kDialogResult = 0x5A74D0;    // __thiscall() -> 0 waiting, 1 Yes/OK, 2 No, 3 replaced, 4 nothing open
+    constexpr size_t kDialogGui = 0x20;              // uGUIDialog*
+    constexpr size_t kGuiOpen = 0x280, kGuiGroup = 0x290, kGuiId = 0x294, kGuiMessage = 0x29C;
+    constexpr size_t kMessageText = 0x260, kTextGroup = 0x1A4, kTextId = 0x1A8; // uGUIDialogMessage -> its text's (group, id) cache
+    constexpr uintptr_t kGuiMessageManager = 0xE2DAA4; // sGUIMessage*
+    constexpr size_t kGroupResources = 0x158, kGroupRefs = 0x1A4, kResCount = 0x88, kResTable = 0x98;
+    constexpr int kTextGroupId = 0x11;               // win\hd_saveload
+    constexpr int kFreeIds[] = {6, 7, 8, 9, 10, 11, 23, 24, 25, 26}; // HARDUMMY in all eight languages
+    constexpr int kStatusBox = 1;
+
+    using DialogOpenFn = bool(__thiscall*)(void*, int, int, int, float, int, uint8_t);
+    using DialogYesNoFn = bool(__thiscall*)(void*, int, int, uint8_t, int, uint8_t);
+    using DialogVoidFn = void(__thiscall*)(void*);
+    using DialogResultFn = int(__thiscall*)(void*);
+
+    // Our texts live here (the game's message table points into it); one buffer per id.
+    char s_texts[sizeof(kFreeIds) / sizeof(kFreeIds[0])][256];
+    size_t s_nextText;
+
+    struct BoxState
+    {
+        Box box = Box::None;
+        int id = -1;
+        bool yesNo = false;
+        bool persistent = false;     // reopened while wanted (the joining boxes)
+        std::string name;
+        uint64_t openedMs = 0;
+    };
+    BoxState s_box;
+    bool s_textWarned;
+
+    std::string BoxText(Box b, const std::string& name)
+    {
+        switch (b)
+        {
+        case Box::Joining: return "Joining game...";
+        case Box::LeaveAndJoin: return "Leave your game and join " + name + "?\r\nProgress since your last save will be lost.";
+        case Box::Mismatch: return "Can't join " + name + ":\r\nyour BioRand loader is a different version.";
+        case Box::Full: return "Can't join " + name + ":\r\nsomeone else has joined already.";
+        case Box::Failed: return "Couldn't join " + name + ".";
+        case Box::Busy: return "You are already in a co-op game.";
+        case Box::Waiting: return "Joined " + name + ".\r\nWaiting for them to start a game.";
+        case Box::HostJoining: return name + " is joining...";
+        case Box::HostDeclined: return name + " didn't join.";
+        case Box::HostMismatch: return name + " can't join:\r\ntheir BioRand loader is a different version.";
+        case Box::HostJoined: return name + " joined.\r\nStart or load a game to play together.";
+        case Box::Left: return name + " left the game.";
+        case Box::None: break;
+        }
+        return "";
+    }
+
+    const char* BoxName(Box b)
+    {
+        switch (b)
+        {
+        case Box::Joining: return "Joining game";
+        case Box::LeaveAndJoin: return "Leave your game and join? (Yes/No)";
+        case Box::Mismatch: return "a different loader";
+        case Box::Full: return "the game is full";
+        case Box::Failed: return "couldn't join";
+        case Box::Busy: return "already in a co-op game";
+        case Box::Waiting: return "waiting for a game";
+        case Box::HostJoining: return "<name> is joining";
+        case Box::HostDeclined: return "<name> didn't join";
+        case Box::HostMismatch: return "<name> has a different loader";
+        case Box::HostJoined: return "<name> joined";
+        case Box::Left: return "<name> left";
+        case Box::None: break;
+        }
+        return "-";
+    }
+
+    uint8_t* DialogGui()
+    {
+        auto d = Global<uint8_t>(kDialog);
+        return d != nullptr ? ReadAt<uint8_t*>(d, kDialogGui) : nullptr;
+    }
+
+    bool AnyBoxOpen()
+    {
+        auto gui = DialogGui();
+        return gui != nullptr && ReadAt<uint8_t>(gui, kGuiOpen) != 0;
+    }
+
+    bool OurBoxOpen()
+    {
+        auto gui = DialogGui();
+        return gui != nullptr && s_box.id >= 0 && ReadAt<uint8_t>(gui, kGuiOpen) != 0 && ReadAt<int32_t>(gui, kGuiGroup) == kTextGroupId &&
+               ReadAt<int32_t>(gui, kGuiId) == s_box.id;
+    }
+
+    // Points message (group 0x11, id) at `text`. False when the group isn't loaded or has no such id.
+    bool PutText(int id, const char* text)
+    {
+        auto mgr = Global<uint8_t>(kGuiMessageManager);
+        if (mgr == nullptr)
+            return false;
+        auto res = ReadAt<uint8_t*>(mgr, kGroupResources + kTextGroupId * 4);
+        if (res == nullptr || ReadAt<int32_t>(mgr, kGroupRefs + kTextGroupId * 4) == 0)
+            return false;
+        auto table = ReadAt<const char**>(res, kResTable);
+        if (table == nullptr || static_cast<uint32_t>(id) >= ReadAt<uint32_t>(res, kResCount))
+            return false;
+        table[id] = text;
+        return true;
+    }
+
+    void ShowBox(Box b, const std::string& name, bool persistent = false, float seconds = 5.0f)
+    {
+        if (b == Box::None)
+            return;
+        auto dialog = Global<void>(kDialog);
+        if (dialog == nullptr || DialogGui() == nullptr)
+        {
+            Log("coop: invite: box \"%s\" not shown: the message box isn't there yet", BoxName(b));
+            return;
+        }
+        size_t slot = s_nextText++ % (sizeof(kFreeIds) / sizeof(kFreeIds[0]));
+        int id = kFreeIds[slot];
+        std::snprintf(s_texts[slot], sizeof(s_texts[slot]), "%s", BoxText(b, name).c_str());
+        bool ok = false;
+        Guarded([&] { ok = PutText(id, s_texts[slot]); });
+        if (!ok)
+        {
+            if (!s_textWarned)
+                Log("coop: invite: message group 0x11 isn't loaded: box \"%s\" not shown", BoxName(b));
+            s_textWarned = true;
+            return;
+        }
+        // The text object caches (group, id): make it read ours again.
+        Guarded([&] {
+            if (auto msg = ReadAt<uint8_t*>(DialogGui(), kGuiMessage))
+                if (auto text = ReadAt<uint8_t*>(msg, kMessageText))
+                    WriteAt<int32_t>(text, kTextId, -1);
+        });
+        bool yesNo = b == Box::LeaveAndJoin;
+        bool shown = false;
+        Guarded([&] {
+            shown = yesNo ? reinterpret_cast<DialogYesNoFn>(kDialogOpenYesNo)(dialog, kTextGroupId, id, 1, 0, 1)
+                          : reinterpret_cast<DialogOpenFn>(kDialogOpen)(dialog, kTextGroupId, id, kStatusBox, persistent ? 0.0f : seconds, 0, 1);
+        });
+        s_box.box = b;
+        s_box.id = id;
+        s_box.yesNo = yesNo;
+        s_box.persistent = persistent;
+        s_box.name = name;
+        s_box.openedMs = NowMs();
+        Log("coop: invite: box \"%s\" (0x11/%d, %s)%s", BoxName(b), id, yesNo ? "Yes/No, No first" : persistent ? "until closed" : "5 s",
+            shown ? "" : ": the game didn't open it");
+    }
+
+    void CloseBox(const char* why)
+    {
+        if (s_box.box == Box::None)
+            return;
+        if (OurBoxOpen())
+        {
+            Guarded([&] { reinterpret_cast<DialogVoidFn>(kDialogClose)(Global<void>(kDialog)); });
+            Log("coop: invite: box \"%s\" closed (%s)", BoxName(s_box.box), why);
+        }
+        s_box = {};
+    }
+
+    int YesNoResult()
+    {
+        int r = 0;
+        Guarded([&] { r = reinterpret_cast<DialogResultFn>(kDialogResult)(Global<void>(kDialog)); });
+        return r;
+    }
+
+    // ---- Freezing ---------------------------------------------------------------------------------------
+
+    constexpr uintptr_t kGameState = 0xDCBE9C;      // sGameState*
+    constexpr uintptr_t kGameStateFlags = 0xA885B0; // __thiscall(sGameState*) -> u32* (sGameState +0x50)
+    constexpr uint32_t kFlagFreeze = 0x8000;        // sGamePause: pause mode 3 (every move line but 30)
+    constexpr uint32_t kFlagPlayTime = 0x10;        // play time stops (0x59D540)
+    constexpr uintptr_t kGameUnit = 0xE2D434;       // sGameUnit*
+    constexpr uintptr_t kSetPauseMode = 0x652CE0;   // __thiscall(mode, on), ret 8
+    constexpr uintptr_t kIsBusy = 0x402550;         // sAccountManager::isBusy (__thiscall)
+    constexpr uintptr_t kIsBusySites[] = {0x610C1E, 0x65DC0A}; // sRoomControl::move, the up-cut timer
+    constexpr uintptr_t kPauseMenuOpen = 0x600FF0;  // sGamePause: opens the pause menu (__thiscall)
+    constexpr uintptr_t kPauseMenuSites[] = {0x6017E1, 0x601815};
+    constexpr uintptr_t kRoomControl = 0xDCBEB4;    // sRoomControl* (+0xCC the room phase)
+
+    using GameStateFlagsFn = uint32_t*(__thiscall*)(void*);
+    using SetPauseModeFn = void(__thiscall*)(void*, int, int);
+    using BoolThisFn = bool(__thiscall*)(void*);
+    using VoidThisFn = void(__thiscall*)(void*);
+
+    bool s_frozen;
+    uint32_t s_flagsWeSet;
+    uint64_t s_frozenAtMs;
+    bool s_freezeHooks;
+
+    bool __fastcall Hook_IsBusy(void* account, void*)
+    {
+        return s_frozen || reinterpret_cast<BoolThisFn>(kIsBusy)(account);
+    }
+
+    void __fastcall Hook_PauseMenuOpen(void* pause, void*)
+    {
+        if (s_frozen)
+            return; // the pause key does nothing while frozen
+        reinterpret_cast<VoidThisFn>(kPauseMenuOpen)(pause);
+    }
+
+    void InstallFreezeHooks()
+    {
+        if (s_freezeHooks)
+            return;
+        s_freezeHooks = true;
+        int busy = 0, pause = 0;
+        for (auto site : kIsBusySites)
+            busy += PatchCallSite(site, kIsBusy, reinterpret_cast<void*>(&Hook_IsBusy)) ? 1 : 0;
+        for (auto site : kPauseMenuSites)
+            pause += PatchCallSite(site, kPauseMenuOpen, reinterpret_cast<void*>(&Hook_PauseMenuOpen)) ? 1 : 0;
+        Log("coop: freeze: \"is frozen\" call sites hooked %d/2, pause menu sites %d/2", busy, pause);
+    }
+
+    int RoomPhase()
+    {
+        auto rc = Global<uint8_t>(kRoomControl);
+        return rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1;
+    }
+
+    void FreezeGame(const char* why)
+    {
+        if (s_frozen)
+            return;
+        InstallFreezeHooks();
+        auto gs = Global<void>(kGameState);
+        auto unit = Global<void>(kGameUnit);
+        if (gs == nullptr || unit == nullptr)
+        {
+            Log("coop: freeze: no game state (%s); not frozen", why);
+            return;
+        }
+        uint32_t* flags = reinterpret_cast<GameStateFlagsFn>(kGameStateFlags)(gs);
+        uint32_t want = kFlagFreeze | kFlagPlayTime;
+        s_flagsWeSet = want & ~*flags;
+        *flags |= want;
+        // In this frame already, not at sGamePause's next move (it sets the same).
+        reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(unit, 3, 1);
+        s_frozen = true;
+        s_frozenAtMs = NowMs();
+        Log("coop: freeze: on (%s; area %d, room phase %d, flags set 0x%X)", why, SyncArea(), RoomPhase(), s_flagsWeSet);
+    }
+
+    void UnfreezeGame(const char* why)
+    {
+        if (!s_frozen)
+            return;
+        s_frozen = false;
+        auto gs = Global<void>(kGameState);
+        auto unit = Global<void>(kGameUnit);
+        if (gs != nullptr)
+        {
+            uint32_t* flags = reinterpret_cast<GameStateFlagsFn>(kGameStateFlags)(gs);
+            *flags &= ~s_flagsWeSet;
+            if ((*flags & kFlagFreeze) == 0 && unit != nullptr)
+                reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(unit, 3, 0);
+        }
+        s_flagsWeSet = 0;
+        Log("coop: freeze: off after %.2f s (%s)", (NowMs() - s_frozenAtMs) / 1000.0, why);
+    }
+
+    // ---- State --------------------------------------------------------------------------------------
+
+    bool s_on;               // invites wanted (no explicit session, invites=1)
+    bool s_initDone;
+    std::unique_ptr<lobby::ILobby> s_lobby;
+    bool s_local;
+    uint64_t s_connectLobby;  // +connect_lobby, handled once the lobby is ready
+    bool s_callbackRegistered;
+    invite::GuestJoin s_guest;
+    invite::HostLobby s_host;
+    std::unique_ptr<invite::JoinFreeze> s_freeze;
+    uint64_t s_nextMembersMs;
+    struct DelayedLeave
+    {
+        uint64_t lobby = 0;
+        uint64_t atMs = 0;
+    };
+    std::vector<DelayedLeave> s_leaves;
+    std::string s_peerName;   // the other player (sanitized, for the boxes)
+    bool s_wasConnected;
+    uint64_t s_liveAtMs;
+    bool s_guestWaiting;      // guest, live: no hold seen yet on this connection
+    uint64_t s_yesNoAtMs;
+    // The request being handled: the lobby, the friend who invited, the host from the lobby's data.
+    uint64_t s_reqLobby, s_reqFriend, s_reqHost;
+
+    invite::JoinFreeze& Freeze()
+    {
+        sync::Player self = GetConfig().role == net::Role::Host ? sync::Player::Host : sync::Player::Guest;
+        if (s_freeze == nullptr)
+            s_freeze = std::make_unique<invite::JoinFreeze>(self);
+        return *s_freeze;
+    }
+
+    bool SessionOn() { return Enabled() && GetConfig().session; }
+    bool Connected() { return net::GetState() == net::State::Connected; }
+    // The role of the session there is: the armed one's (not live yet) or the game's config.
+    bool IsHostRole() { return RuntimeSessionState() == 1 ? RuntimeSessionHost() : GetConfig().role == net::Role::Host; }
+
+    std::string Sanitized(const std::string& name) { return invite::SanitizeName(name, "Your friend"); }
+
+    std::string NameFor(uint64_t id)
+    {
+        return s_lobby != nullptr ? Sanitized(s_lobby->NameOf(id)) : Sanitized("");
+    }
+
+    // ---- The join freeze's messages -------------------------------------------------------------------
+
+    void ApplyFreeze(const invite::FreezeOut& o)
+    {
+        if (o.log != nullptr)
+            Log("coop: join: %s (serial %u)", o.log, o.message.serial != 0 ? o.message.serial : Freeze().Serial());
+        if (o.freeze)
+            FreezeGame(IsHostRole() ? "the guest joins: the host waits for its load" : "the host's game is loaded: waiting to resume together");
+        if (o.send)
+        {
+            auto bytes = sync::Encode(o.message);
+            if (!net::SendReliable(static_cast<uint16_t>(o.type), bytes.data(), bytes.size()))
+                Log("coop: join: sending 0x%03X failed", static_cast<unsigned>(o.type));
+        }
+        if (o.unfreeze)
+        {
+            UnfreezeGame(o.log != nullptr ? o.log : "resume");
+            if (s_box.box == Box::HostJoining || s_box.box == Box::Joining)
+                CloseBox("resumed");
+        }
+    }
+
+    void FreezeTick(uint64_t now)
+    {
+        if (!SessionOn())
+            return;
+        bool connected = Connected();
+        if (s_wasConnected && !connected)
+        {
+            ApplyFreeze(Freeze().OnDisconnected());
+            if (RuntimeSessionState() == 2)
+                ShowBox(Box::Left, s_peerName);
+            s_guestWaiting = false;
+        }
+        if (!s_wasConnected && connected)
+        {
+            std::string peer = net::PeerName();
+            if (!peer.empty())
+                s_peerName = Sanitized(peer);
+            s_liveAtMs = now;
+            s_guestWaiting = !IsHostRole();
+        }
+        s_wasConnected = connected;
+        ApplyFreeze(Freeze().Update(now));
+        // The joining boxes stay up while the join runs (another box, an area change, may close them).
+        bool hostJoining = IsHostRole() && Freeze().Frozen();
+        bool guestJoining = !IsHostRole() && (Freeze().HoldPending() || Freeze().Frozen() ||
+                                              (s_guestWaiting && RuntimeSessionState() == 2 && now - s_liveAtMs < 6000));
+        if (!IsHostRole() && s_guestWaiting && connected && !Freeze().HoldPending() && !Freeze().Frozen())
+        {
+            int area = SyncArea();
+            if (area == 2 || area == 3)
+            {
+                s_guestWaiting = false; // the host's new game, followed: the opening plays on both
+                if (s_box.box == Box::Joining)
+                    CloseBox("the host's new game starts here too");
+            }
+            else if (now - s_liveAtMs >= 6000)
+            {
+                s_guestWaiting = false;
+                if (RuntimeSessionState() == 2)
+                    ShowBox(Box::Waiting, s_peerName);
+            }
+        }
+        if ((hostJoining || guestJoining) && !OurBoxOpen() && !AnyBoxOpen())
+            ShowBox(hostJoining ? Box::HostJoining : Box::Joining, s_peerName, true);
+    }
+
+    // ---- The guest ----------------------------------------------------------------------------------
+
+    std::string HostName()
+    {
+        if (s_lobby == nullptr)
+            return Sanitized("");
+        if (s_local)
+            return NameFor(s_reqLobby);
+        return NameFor(s_reqFriend != 0 ? s_reqFriend : s_reqHost);
+    }
+
+    void ApplyGuest(const invite::GuestOut& o, uint64_t now)
+    {
+        if (o.log != nullptr)
+            Log("coop: invite: guest: %s (lobby %s)", o.log, s_local ? std::to_string(o.lobby & 0xFFFFFFFF).c_str() : Tag(o.lobby).c_str());
+        std::string host = HostName();
+        if (o.enterLobby)
+        {
+            s_lobby->SetOwnWanted(false); // a guest isn't in a lobby of its own
+            if (RuntimeSessionState() == 1 && IsHostRole())
+                DisarmRuntimeSession("this game joins someone else's");
+            s_host.Forget();
+            s_lobby->Enter(o.lobby);
+        }
+        if (o.setMemberState)
+            s_lobby->SetMemberState(o.lobby, o.memberState);
+        if (o.leaveLobby && o.lobby != 0)
+            s_leaves.push_back({o.lobby, now + o.leaveDelayMs});
+        if (o.freeze)
+            FreezeGame("the invite's question");
+        if (o.unfreeze)
+            UnfreezeGame(o.goTitle ? "leaving our game for the host's" : "answered");
+        if (o.goTitle)
+            SyncGoToTitle("Yes: joining the host's game");
+        if (o.connect)
+        {
+            RuntimeSession rs;
+            rs.host = false;
+            rs.steam = !s_local;
+            std::string self = invite::SanitizeName(s_lobby->SelfName(), "Player", 31);
+            for (auto& c : self)
+                if (c == ';' || c == '#' || c == '=')
+                    c = '_';
+            rs.name = self;
+            if (s_local)
+            {
+                const std::string& udp = s_guest.Info().udp;
+                size_t colon = udp.rfind(':');
+                rs.peerHost = udp.substr(0, colon);
+                rs.port = static_cast<uint16_t>(colon != std::string::npos ? std::atoi(udp.c_str() + colon + 1) : 0);
+            }
+            else
+                rs.peerSteamId = s_guest.Info().host;
+            s_peerName = host;
+            if (!ArmRuntimeSession(rs))
+                Log("coop: invite: guest: the network didn't start");
+        }
+        if (o.disconnect && RuntimeSessionState() == 1)
+            DisarmRuntimeSession("the host never answered");
+        if (o.closeBox)
+            CloseBox("answered");
+        if (o.box != Box::None)
+        {
+            if (o.box == Box::LeaveAndJoin)
+                s_yesNoAtMs = now;
+            ShowBox(o.box, host, o.box == Box::Joining);
+        }
+        // The flow ended without a session: our own lobby opens again.
+        if (s_guest.Stage() == invite::GuestStage::Idle && RuntimeSessionState() != 2)
+            s_lobby->SetOwnWanted(true);
+    }
+
+    void HandleRequest(const lobby::Request& r, uint64_t now)
+    {
+        bool fromSteam = std::strcmp(r.source, "bot (CoopTest 9)") != 0 && std::strcmp(r.source, "+connect_lobby") != 0;
+        Log("coop: invite: join request from %s: lobby %s, friend %s", r.source,
+            s_local ? std::to_string(r.lobby & 0xFFFFFFFF).c_str() : Tag(r.lobby).c_str(), r.friendId != 0 ? Tag(r.friendId).c_str() : "-");
+        if (s_local && fromSteam)
+        {
+            Log("coop: invite: lobby=local: a Steam invite is ignored");
+            return;
+        }
+        invite::GuestContext ctx;
+        ctx.explicitSession = ExplicitSession();
+        int state = RuntimeSessionState();
+        // A live host keeps its role; so does a host whose guest is connecting.
+        ctx.sessionConnected = (state == 2 && (Connected() || IsHostRole())) || (state == 1 && IsHostRole());
+        int area = SyncArea();
+        ctx.inGame = area == 2 || area == 3;
+        auto o = s_guest.OnRequest(r.lobby, r.friendId, ctx, now);
+        if (o.enterLobby)
+        {
+            s_reqLobby = r.lobby;
+            s_reqFriend = r.friendId;
+            s_reqHost = 0;
+        }
+        ApplyGuest(o, now);
+    }
+
+    void PollGuest(uint64_t now)
+    {
+        lobby::EnterResult e;
+        if (s_lobby->PollEnter(e))
+        {
+            invite::GuestContext ctx;
+            int area = SyncArea();
+            ctx.inGame = area == 2 || area == 3;
+            invite::LobbyInfo info = e.ok ? s_lobby->Info(e.lobby) : invite::LobbyInfo{};
+            if (e.lobby == s_reqLobby)
+                s_reqHost = info.host;
+            if (e.ok)
+                Log("coop: invite: guest: lobby data: marker %d, loader %s, protocol %u, host %s", info.marker ? 1 : 0,
+                    info.loader == LoaderVersionText() ? "the same as ours" : info.loader.empty() ? "(none)" : info.loader.c_str(), info.protocol,
+                    s_local ? info.udp.c_str() : info.host != 0 ? Tag(info.host).c_str() : "(none)");
+            ApplyGuest(s_guest.OnLobbyEntered(e.lobby, e.ok, e.full, info, LoaderVersionText(), net::kProtocolVersion, !s_local, ctx, now), now);
+        }
+        if (s_guest.Stage() == invite::GuestStage::Asking)
+        {
+            int r = YesNoResult();
+            if (r == 1 || r == 2)
+            {
+                CloseBox(r == 1 ? "Yes" : "No");
+                ApplyGuest(s_guest.OnAnswer(r == 1, now), now);
+            }
+            else if ((r == 3 || r == 4) && now - s_yesNoAtMs > 500)
+            {
+                Log("coop: invite: guest: the question was closed by something else (result %d): taken as No", r);
+                s_box = {};
+                ApplyGuest(s_guest.OnAnswer(false, now), now);
+            }
+        }
+        ApplyGuest(s_guest.Update(now), now);
+    }
+
+    // ---- The host -----------------------------------------------------------------------------------
+
+    void PollHost(uint64_t now)
+    {
+        if (now < s_nextMembersMs || s_lobby->Own() == 0 || s_guest.Stage() != invite::GuestStage::Idle)
+            return;
+        int state = RuntimeSessionState();
+        if (state != 0 && !IsHostRole() && !(state == 1 && IsHostRole()))
+            return;
+        s_nextMembersMs = now + 500;
+        auto members = s_lobby->Members();
+        invite::HostOut o = s_host.OnMembers(members, state == 2, state != 0 && Connected(), now);
+        if (o.log != nullptr)
+            Log("coop: invite: host: %s (%s)", o.log, s_local ? std::to_string(o.peer & 0xFFFFFFFF).c_str() : Tag(o.peer).c_str());
+        if (o.arm)
+        {
+            RuntimeSession rs;
+            rs.host = true;
+            rs.steam = !s_local;
+            rs.peerSteamId = s_local ? 0 : o.peer;
+            rs.port = s_local ? GetConfig().lobbyPort : 0;
+            std::string self = invite::SanitizeName(s_lobby->SelfName(), "Player", 31);
+            for (auto& c : self)
+                if (c == ';' || c == '#' || c == '=')
+                    c = '_';
+            rs.name = self;
+            s_peerName = NameFor(o.peer);
+            if (!ArmRuntimeSession(rs))
+                Log("coop: invite: host: the network didn't start");
+        }
+        if (o.disarm)
+        {
+            if (state == 1)
+                DisarmRuntimeSession(o.log != nullptr ? o.log : "the guest left");
+            else if (state == 2)
+                Log("coop: invite: host: the live session keeps its network (the guest may come back)");
+        }
+        if (o.box != Box::None)
+            ShowBox(o.box, NameFor(o.peer));
+    }
+
+    // ---- Going live ---------------------------------------------------------------------------------
+
+    void GoLive(uint64_t now)
+    {
+        if (!GoLiveRuntimeSession())
+            return;
+        EnsureCoopRoomHooks();
+        InstallGameHooks();
+        s_freeze.reset();
+        s_wasConnected = false; // FreezeTick sees the connection come up next frame
+        s_liveAtMs = now;
+        if (IsHostRole())
+        {
+            int area = SyncArea();
+            if (area != 3 && area != 2)
+                ShowBox(Box::HostJoined, s_peerName);
+        }
+        else
+            ApplyGuest(s_guest.OnConnected(now), now);
+    }
+
+    void UpdateDebugState()
+    {
+        auto& d = BiorandDebugState;
+        d.version = kDebugStateVersion;
+        d.inviteStage = static_cast<int32_t>(s_guest.Stage());
+        d.runtimeSession = RuntimeSessionState();
+        d.frozen = s_frozen ? 1 : 0;
+        d.freezeSerial = s_freeze != nullptr ? s_freeze->Serial() : 0;
+        d.ownLobby = s_lobby != nullptr ? s_lobby->Own() : 0;
+        d.invitesOn = s_on ? (s_lobby != nullptr && s_lobby->Own() != 0 ? 2 : 1) : 0;
+        d.box = static_cast<int32_t>(s_box.box);
+    }
+}
+
+namespace biorand::coop
+{
+    void InvitesSetCommandLine(const std::vector<std::string>& args)
+    {
+        s_connectLobby = invite::ParseConnectLobby(args);
+        if (s_connectLobby != 0)
+            Log("coop: invite: started by an accepted invite (+connect_lobby %s)", Tag(s_connectLobby).c_str());
+    }
+
+    void InvitesInit()
+    {
+        s_on = InvitesWanted();
+        if (!s_on)
+        {
+            Log("coop: invite: off (%s)", ExplicitSession() ? "a session set up by biorand-coop.ini or the command line" : "invites=0");
+            return;
+        }
+        const CoopConfig& cfg = FileConfig();
+        s_local = cfg.localLobby;
+        if (s_local)
+        {
+            std::wstring dir;
+            if (!cfg.lobbyDir.empty())
+            {
+                int n = MultiByteToWideChar(CP_UTF8, 0, cfg.lobbyDir.c_str(), -1, nullptr, 0);
+                dir.resize(static_cast<size_t>(n > 0 ? n - 1 : 0));
+                if (n > 1)
+                    MultiByteToWideChar(CP_UTF8, 0, cfg.lobbyDir.c_str(), -1, dir.data(), n);
+            }
+            else
+            {
+                wchar_t temp[MAX_PATH];
+                DWORD n = GetTempPathW(MAX_PATH, temp);
+                dir = std::wstring(temp, n) + L"biorand-coop-lobbies";
+            }
+            s_lobby = lobby::CreateLocalLobby(dir, cfg.name, cfg.lobbyPort, LoaderVersionText(), net::kProtocolVersion);
+        }
+        else
+            s_lobby = lobby::CreateSteamLobby(LoaderVersionText(), net::kProtocolVersion);
+        bool hooked = lobby::HookGameJoinHandler();
+        Log("coop: invite: on (lobby=%s); single-player until someone joins. The game's lobby-join handler (0x682680): %s",
+            s_lobby->Kind(), hooked ? "replaced" : "unexpected bytes, left alone");
+        s_initDone = true;
+    }
+
+    bool InvitesOn() { return s_on; }
+
+    void InviteOnLateFrame()
+    {
+        uint64_t now = NowMs();
+        Guarded([&] { FreezeTick(now); });
+        if (!s_on || !s_initDone)
+        {
+            if (SessionOn())
+                UpdateDebugState();
+            return;
+        }
+        Guarded([&] {
+            s_lobby->Update(now);
+            if (!s_lobby->Ready())
+                return;
+            if (!s_local && !s_callbackRegistered)
+                s_callbackRegistered = lobby::RegisterJoinCallback();
+            if (s_connectLobby != 0)
+            {
+                lobby::PushRequest({s_connectLobby, 0, "+connect_lobby"});
+                s_connectLobby = 0;
+            }
+            lobby::Request r;
+            while (lobby::PopRequest(r))
+                HandleRequest(r, now);
+            PollGuest(now);
+            PollHost(now);
+            for (size_t i = 0; i < s_leaves.size();)
+                if (now >= s_leaves[i].atMs)
+                {
+                    s_lobby->Leave(s_leaves[i].lobby);
+                    s_leaves.erase(s_leaves.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+                else
+                    i++;
+            int state = RuntimeSessionState();
+            if (state == 1)
+            {
+                // Armed: only the network runs; its state is adopted here until the session goes live.
+                net::EndFrame();
+                if (Connected())
+                    GoLive(now);
+            }
+            UpdateDebugState();
+        });
+    }
+
+    void InviteDebugRequest(uint64_t lobby, uint64_t friendId)
+    {
+        lobby::PushRequest({lobby, friendId, "bot (CoopTest 9)"});
+    }
+
+    void InviteDebugAnswer(bool yes)
+    {
+        if (s_guest.Stage() != invite::GuestStage::Asking)
+        {
+            Log("coop: invite: bot answer %s: no question is open", yes ? "Yes" : "No");
+            return;
+        }
+        CloseBox(yes ? "Yes (bot)" : "No (bot)");
+        ApplyGuest(s_guest.OnAnswer(yes, NowMs()), NowMs());
+    }
+
+    bool InviteOpenOverlay()
+    {
+        bool ok = s_lobby != nullptr && s_lobby->OpenInviteDialog();
+        Log("coop: invite: Steam's invite dialog: %s", ok ? "opened" : "not available (no Steam lobby)");
+        return ok;
+    }
+
+    void JoinHostBegin()
+    {
+        if (!SessionOn())
+            return;
+        ApplyFreeze(Freeze().HostBegin(NowMs()));
+        ShowBox(Box::HostJoining, s_peerName.empty() ? Sanitized(net::PeerName()) : s_peerName, true);
+    }
+
+    void JoinGuestLoaded()
+    {
+        if (SessionOn())
+            ApplyFreeze(Freeze().GuestLoaded(NowMs()));
+    }
+
+    bool JoinOnMessage(uint16_t type, const std::vector<uint8_t>& payload)
+    {
+        auto t = static_cast<sync::SyncMessage>(type);
+        if (t != sync::SyncMessage::JoinHold && t != sync::SyncMessage::JoinReady && t != sync::SyncMessage::JoinResume)
+            return false;
+        sync::JoinSignal m;
+        if (!sync::Decode(payload, m))
+        {
+            Log("coop: join: message 0x%03X malformed", type);
+            return true;
+        }
+        Guarded([&] {
+            if (t == sync::SyncMessage::JoinHold)
+            {
+                ApplyFreeze(Freeze().OnHold(m));
+                s_guestWaiting = false;
+                if (s_box.box != Box::Joining)
+                    ShowBox(Box::Joining, s_peerName, true);
+            }
+            else if (t == sync::SyncMessage::JoinReady)
+                ApplyFreeze(Freeze().OnReady(m, net::RttMs(), NowMs()));
+            else
+                ApplyFreeze(Freeze().OnResume(m));
+        });
+        return true;
+    }
+
+    bool JoinFrozen() { return s_freeze != nullptr && s_freeze->Frozen(); }
+    bool JoinHoldPending() { return s_freeze != nullptr && s_freeze->HoldPending(); }
+}

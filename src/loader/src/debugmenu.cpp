@@ -991,6 +991,7 @@ namespace
         biorand::debugdraw::TryInstall();
         if (biorand::coop::Enabled())
             biorand::coop::OnLateFrame();
+        biorand::coop::InviteOnLateFrame(); // #176: Steam invites (single-player until someone joins)
         HandleInput();
         if (s_open)
         {
@@ -1158,7 +1159,7 @@ namespace
                           biorand::WriteMemory(&vtable[kGetDeviceDataIndex], &data, sizeof(data));
                 // The bot's input and co-op's skip (StoryInjectingInput) also work in a background
                 // window.
-                if (biorand::BotEnabled() || biorand::coop::Enabled())
+                if (biorand::BotEnabled() || biorand::coop::Enabled() || biorand::coop::InvitesWanted())
                 {
                     void* acquire = reinterpret_cast<void*>(&Hook_Acquire);
                     void* poll = reinterpret_cast<void*>(&Hook_Poll);

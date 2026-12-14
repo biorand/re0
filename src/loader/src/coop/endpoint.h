@@ -65,6 +65,8 @@ namespace biorand::coop::net
         uint32_t timeoutMs = 10000;
         // Our protocol version, exe build, loader version, mods hash and name (role is set from host).
         Hello hello{};
+        // #176: names from Steam stay out of the log.
+        bool hideNames = false;
     };
 
     class Endpoint
@@ -275,7 +277,7 @@ namespace biorand::coop::net
             m_connections++;
             m_state = State::Connected;
             m_link.OnConnected(from);
-            Log("connected to %s at %s (session %08X, epoch %08X, connection #%u)", name, Format(from).text, sessionId,
+            Log("connected to %s at %s (session %08X, epoch %08X, connection #%u)", m_config.hideNames ? "(name hidden)" : name, Format(from).text, sessionId,
                 epoch, static_cast<unsigned>(m_connections));
         }
 
@@ -348,7 +350,7 @@ namespace biorand::coop::net
                 if (m_lastRejectedSession != h.session)
                 {
                     m_lastRejectedSession = h.session;
-                    Log("refused guest \"%s\" at %s: %s (%s)", remote.playerName, Format(from).text, reply.reasonText,
+                    Log("refused guest \"%s\" at %s: %s (%s)", m_config.hideNames ? "(name hidden)" : remote.playerName, Format(from).text, reply.reasonText,
                         RejectReasonName(reply.reason));
                 }
                 return;

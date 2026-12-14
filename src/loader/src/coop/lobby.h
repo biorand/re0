@@ -1,0 +1,81 @@
+#pragma once
+
+// Co-op invites (#176): the lobby behind them (lobby.cpp). Game thread only.
+//
+//   steam  The game's own Steam (its old steam_api.dll): a PRIVATE lobby of two (only invitees can join;
+//          never friends-only or public), its data (invite.h), member data for the guest's answer,
+//          GameLobbyJoinRequested_t (333) for invites accepted while the game runs.
+//   local  Tests on one PC without Steam (biorand-coop.ini lobby=local): the "lobby" is a set of files
+//          in a folder (lobby_dir), the network is UDP on 127.0.0.1. The same join logic runs on top;
+//          only the transport of the lobby data differs. The bot's CoopTest 9 stands in for callback 333.
+
+#include "invite.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace biorand::coop::lobby
+{
+    struct EnterResult
+    {
+        uint64_t lobby = 0;
+        bool ok = false;
+        bool full = false;
+    };
+
+    class ILobby
+    {
+    public:
+        virtual ~ILobby() = default;
+
+        virtual const char* Kind() const = 0;
+        // The backend can be used (Steam: the game has initialised Steam).
+        virtual bool Ready() = 0;
+        virtual uint64_t Self() = 0;
+        // A name for the boxes (Steam: the persona name; never logged).
+        virtual std::string NameOf(uint64_t id) = 0;
+        virtual std::string SelfName() = 0;
+
+        // Our own lobby: created by Update once Ready (and while wanted), 0 before.
+        virtual void Update(uint64_t now) = 0;
+        virtual uint64_t Own() const = 0;
+        // Leave our own lobby (this PC becomes a guest) / allow it again.
+        virtual void SetOwnWanted(bool wanted) = 0;
+        // Its members other than us, with their member state.
+        virtual std::vector<invite::Member> Members() = 0;
+        // Steam's overlay invite dialog for our lobby (never sends anything by itself).
+        virtual bool OpenInviteDialog() = 0;
+
+        // Someone else's lobby.
+        virtual void Enter(uint64_t lobby) = 0;
+        // True once, with the result of the last Enter.
+        virtual bool PollEnter(EnterResult& out) = 0;
+        virtual invite::LobbyInfo Info(uint64_t lobby) = 0;
+        virtual void SetMemberState(uint64_t lobby, invite::MemberState state) = 0;
+        virtual void Leave(uint64_t lobby) = 0;
+    };
+
+    // ourLoader / protocol go into our lobby's data.
+    std::unique_ptr<ILobby> CreateSteamLobby(const std::string& ourLoader, uint32_t protocol);
+    // dir: the shared folder; name: shown to the other player; port: the UDP port a host listens on.
+    std::unique_ptr<ILobby> CreateLocalLobby(const std::wstring& dir, const std::string& name, uint16_t port,
+                                             const std::string& ourLoader, uint32_t protocol);
+
+    // Steam's GameLobbyJoinRequested_t (333): our own callback registration and the game's handler
+    // (0x682680, hooked) both queue here; the glue drains it every frame.
+    struct Request
+    {
+        uint64_t lobby = 0;
+        uint64_t friendId = 0;
+        const char* source = "";
+    };
+    void PushRequest(const Request& r);
+    bool PopRequest(Request& out);
+    // Registers our callback for 333 (once; game thread, after the game's SteamAPI_Init).
+    bool RegisterJoinCallback();
+    // Replaces the game's own 333 handler (0x682680) so it neither requests the lobby's data nor sets its
+    // MT Framework join flags; the request comes here instead.
+    bool HookGameJoinHandler();
+}

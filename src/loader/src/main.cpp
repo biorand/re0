@@ -196,8 +196,10 @@ namespace biorand
         coop::InstallGameHooks();
         LoadAsiFiles();
         InstallItemBox();
+        coop::SetExeBuild(s_build);
         if (s_coopIni[0] != L'\0')
             coop::StartNetwork(s_build);
+        coop::InvitesInit(); // #176: Steam invites (single-player until someone joins)
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }
@@ -246,7 +248,9 @@ static void Init(HMODULE self)
             std::string utf8(static_cast<size_t>(n), '\0');
             WideCharToMultiByte(CP_UTF8, 0, cmd, -1, utf8.data(), n, nullptr, nullptr);
             utf8.resize(static_cast<size_t>(n - 1));
-            coopArgs = biorand::coop::CoopArgsToIni(biorand::coop::SplitCommandLine(utf8), &coopArgWarnings);
+            auto args = biorand::coop::SplitCommandLine(utf8);
+            coopArgs = biorand::coop::CoopArgsToIni(args, &coopArgWarnings);
+            biorand::coop::InvitesSetCommandLine(args); // +connect_lobby <id> (#176)
         }
     }
     if (s_enabled && (haveIni || !coopArgs.empty() || !coopArgWarnings.empty()))

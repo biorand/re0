@@ -502,6 +502,7 @@ namespace biorand::coop::net
         JoinText(ec.hello.loaderVersion, sizeof(ec.hello.loaderVersion), config.loaderVersion);
         JoinText(ec.hello.playerName, sizeof(ec.hello.playerName), m.config.playerName);
         ec.hello.modsHash = config.modsHash;
+        ec.hideNames = config.hideNames;
         m.endpoint = std::make_unique<Endpoint>(*m.impaired, ec, log, &NewSession);
 
         m.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -707,6 +708,7 @@ namespace biorand::coop::net
     float RttMs() { return Game().RttMs(); }
     uint32_t PacketsLost() { return Game().PacketsLost(); }
     uint32_t ConnectionCount() { return Game().ConnectionCount(); }
+    std::string PeerName() { return Game().PeerName(); }
     void SetImpairment(const Impairment& s) { Game().SetImpairment(s); }
     Impairment GetImpairment() { return Game().GetImpairment(); }
     void Blackhole(uint32_t ms) { Game().Blackhole(ms); }

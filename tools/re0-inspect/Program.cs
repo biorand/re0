@@ -734,6 +734,19 @@ internal static class Program
         if (g.CStr(s, 8) != "BRDBG01") return $"coop: unexpected BiorandDebugState at 0x{s:X8}";
         string Name(string[] names, int v) => v >= 0 && v < names.Length ? names[v] : v.ToString();
         int net = g.I32(s + 0x10), join = g.I32(s + 0x1C);
+        // Version 2 (#176): Steam invites, the runtime session and the join freeze.
+        string invite = "";
+        if (g.U32(s + 0x08) >= 2)
+            invite = string.Format(CultureInfo.InvariantCulture, " | invite {0} session {1} frozen {2} serial {3} lobby 0x{4:X16} lobbies {5} box {6}",
+                Name(InviteStages, g.I32(s + 0xE0)), Name(RuntimeStates, g.I32(s + 0xE4)), g.I32(s + 0xE8), g.U32(s + 0xEC),
+                (ulong)g.U32(s + 0xF0) | ((ulong)g.U32(s + 0xF4) << 32), Name(LobbyStates, g.I32(s + 0xF8)), g.I32(s + 0xFC));
+        return invite.Length == 0 ? CoopV1(g, s, net, join, Name) : CoopV1(g, s, net, join, Name) + invite;
+    }
+    static readonly string[] InviteStages = ["idle", "entering", "asking", "connecting", "connected"];
+    static readonly string[] RuntimeStates = ["none", "armed", "live"];
+    static readonly string[] LobbyStates = ["off", "on", "open"];
+    static string CoopV1(Game g, uint s, int net, int join, Func<string[], int, string> Name)
+    {
         return string.Format(CultureInfo.InvariantCulture,
             "coop: frame {0} | net {1} (conn {2}, rtt {3:0} ms) | join {4} | story {5}{6} | barrier {7} kind {8} id {9} | new game {10} | menu {12} | enemy inbox {13} | status \"{11}\"",
             g.U32(s + 0x0C), Name(NetStates, net), g.U32(s + 0x14), g.F32(s + 0x18), Name(JoinStates, join), g.I32(s + 0x20) != 0 ? "on" : "off",

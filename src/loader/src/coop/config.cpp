@@ -1,6 +1,7 @@
 // biorand-coop.ini loading and the network start-up (see config.h and transport.h).
 
 #include "coop.h"
+#include "invite.h"
 #include "transport.h"
 
 #include "../loader.h"
@@ -14,6 +15,12 @@ namespace
 {
     biorand::coop::CoopConfig s_config;
     bool s_loaded;
+    // #176: the file's text (a runtime session is built on it), and the runtime session's state.
+    std::string s_fileIni;
+    biorand::coop::CoopConfig s_pending; // the armed runtime session's config (live: s_config)
+    int s_runtime;                       // 0 none, 1 armed (network only), 2 live
+    char s_exeBuild[64];
+    char s_loaderVersion[16];
 
     std::string ReadTextFile(const wchar_t* path)
     {
@@ -75,8 +82,13 @@ namespace biorand::coop
                     c = ' ';
             Log("coop: command line:%s(after biorand-coop.ini%s)", shown.c_str(), iniPath != nullptr ? "" : ", which isn't there");
         }
-        s_config = ParseCoopIni((iniPath != nullptr ? ReadTextFile(iniPath) : std::string()) + commandLineIni, &warnings);
-        s_loaded = true;
+        s_fileIni = iniPath != nullptr ? ReadTextFile(iniPath) : std::string();
+        s_config = ParseCoopIni(s_fileIni + commandLineIni, &warnings);
+        // #176: a file with only the invite keys (and name=) leaves co-op off until someone joins.
+        s_loaded = s_config.session || s_config.coopKeys;
+        if (!s_loaded)
+            Log("coop: biorand-coop.ini has only invite keys: single-player until someone joins (invites %s, lobby %s)",
+                s_config.invites ? "on" : "off", s_config.localLobby ? "local" : "steam");
         for (const auto& w : warnings)
             Log("coop: biorand-coop.ini: %s", w.c_str());
         const GameOptions& g = s_config.game;
@@ -128,8 +140,62 @@ namespace biorand::coop
         return s_loaded;
     }
 
+    // Starts the network for `cfg`. hideNames: a runtime (invite) session, whose names come from Steam
+    // and never go into the log.
+    bool StartNetworkFor(const CoopConfig& cfg, bool hideNames)
+    {
+        net::Config nc;
+        nc.host = cfg.role == net::Role::Host;
+        net::JoinText(nc.peerHost, sizeof(nc.peerHost), cfg.peer.c_str());
+        nc.port = cfg.port;
+        nc.localPort = cfg.localPort;
+        net::JoinText(nc.bindAddress, sizeof(nc.bindAddress), cfg.bindAddress.c_str());
+        net::JoinText(nc.playerName, sizeof(nc.playerName), cfg.name.c_str());
+        net::JoinText(nc.exeBuild, sizeof(nc.exeBuild), s_exeBuild);
+        net::JoinText(nc.loaderVersion, sizeof(nc.loaderVersion), LoaderVersionText());
+        nc.modsHash = ModsHash();
+        nc.link = cfg.steam ? net::LinkKind::Steam : net::LinkKind::Udp;
+        nc.peerSteamId = cfg.peerSteamId;
+        nc.steamApi = cfg.steamApi == "messages" ? net::SteamApi::Messages
+                      : cfg.steamApi == "p2p"    ? net::SteamApi::P2P
+                                                 : net::SteamApi::Auto;
+        nc.steamChannel = cfg.steamChannel;
+        nc.gameFrames = true;
+        nc.impair = cfg.impair;
+        nc.hideNames = hideNames;
+        const char* shownName = hideNames ? "(hidden)" : nc.playerName;
+        if (cfg.steam)
+        {
+            char peer[8];
+            invite::RedactId(nc.peerSteamId, peer);
+            Log("coop: role=%s transport=steam peer_steamid=%s steam_api=%s steam_channel=%d name=%s",
+                nc.host ? "host" : "guest", nc.peerSteamId != 0 ? peer : "(any)", cfg.steamApi.c_str(), nc.steamChannel, shownName);
+        }
+        else
+            Log("coop: role=%s peer=%s port=%u local_port=%u bind=%s name=%s", nc.host ? "host" : "guest",
+                nc.host ? "-" : nc.peerHost, static_cast<unsigned>(nc.port), static_cast<unsigned>(nc.localPort),
+                nc.bindAddress, shownName);
+        Log("coop: handshake: protocol %u, exe \"%s\", loader %s, mods %016llx",
+            static_cast<unsigned>(net::kProtocolVersion), nc.exeBuild, nc.loaderVersion,
+            static_cast<unsigned long long>(nc.modsHash));
+        if (!net::Start(nc))
+        {
+            Log("coop: error: the network did not start; co-op is off");
+            return false;
+        }
+        return true;
+    }
+
+    const char* LoaderVersionText()
+    {
+        if (s_loaderVersion[0] == '\0')
+            LoaderVersion(s_loaderVersion);
+        return s_loaderVersion;
+    }
+
     void StartNetwork(const char* exeBuild)
     {
+        net::JoinText(s_exeBuild, sizeof(s_exeBuild), exeBuild);
         // A plain [coop] file only enables the multi-instance support and the experiments; the network
         // needs an explicit role.
         if (!s_config.session)
@@ -137,37 +203,96 @@ namespace biorand::coop
             Log("coop: no role= in biorand-coop.ini (or --host / --join); the network is off");
             return;
         }
+        StartNetworkFor(s_config, false);
+    }
 
-        net::Config nc;
-        nc.host = s_config.role == net::Role::Host;
-        net::JoinText(nc.peerHost, sizeof(nc.peerHost), s_config.peer.c_str());
-        nc.port = s_config.port;
-        nc.localPort = s_config.localPort;
-        net::JoinText(nc.bindAddress, sizeof(nc.bindAddress), s_config.bindAddress.c_str());
-        net::JoinText(nc.playerName, sizeof(nc.playerName), s_config.name.c_str());
-        net::JoinText(nc.exeBuild, sizeof(nc.exeBuild), exeBuild);
-        LoaderVersion(nc.loaderVersion);
-        nc.modsHash = ModsHash();
-        nc.link = s_config.steam ? net::LinkKind::Steam : net::LinkKind::Udp;
-        nc.peerSteamId = s_config.peerSteamId;
-        nc.steamApi = s_config.steamApi == "messages" ? net::SteamApi::Messages
-                      : s_config.steamApi == "p2p"    ? net::SteamApi::P2P
-                                                      : net::SteamApi::Auto;
-        nc.steamChannel = s_config.steamChannel;
-        nc.gameFrames = true;
-        nc.impair = s_config.impair;
-        if (s_config.steam)
-            Log("coop: role=%s transport=steam peer_steamid=%llu steam_api=%s steam_channel=%d name=%s",
-                nc.host ? "host" : "guest", static_cast<unsigned long long>(nc.peerSteamId), s_config.steamApi.c_str(),
-                nc.steamChannel, nc.playerName);
+    // ---- #176: a session started at runtime (Steam invites) ----------------------------------------
+
+    void SetExeBuild(const char* exeBuild) { net::JoinText(s_exeBuild, sizeof(s_exeBuild), exeBuild); }
+
+    const CoopConfig& FileConfig() { return s_config; }
+    bool ExplicitSession() { return s_config.session; }
+    bool InvitesWanted() { return !s_config.session && s_config.invites; }
+
+    bool ArmRuntimeSession(const RuntimeSession& rs)
+    {
+        if (s_config.session)
+            return false;
+        std::string ini = s_fileIni + "\n[coop]\n";
+        ini += rs.host ? "role=host\n" : "role=guest\n";
+        if (rs.steam)
+        {
+            ini += "transport=steam\n";
+            ini += "peer_steamid=" + std::to_string(rs.peerSteamId) + "\n";
+        }
         else
-            Log("coop: role=%s peer=%s port=%u local_port=%u bind=%s name=%s", nc.host ? "host" : "guest",
-                nc.host ? "-" : nc.peerHost, static_cast<unsigned>(nc.port), static_cast<unsigned>(nc.localPort),
-                nc.bindAddress, nc.playerName);
-        Log("coop: handshake: protocol %u, exe \"%s\", loader %s, mods %016llx",
-            static_cast<unsigned>(net::kProtocolVersion), nc.exeBuild, nc.loaderVersion,
-            static_cast<unsigned long long>(nc.modsHash));
-        if (!net::Start(nc))
-            Log("coop: error: the network did not start; co-op is off");
+        {
+            ini += "transport=udp\nbind=127.0.0.1\n";
+            ini += "port=" + std::to_string(rs.port) + "\n";
+            if (!rs.host)
+                ini += "peer=" + rs.peerHost + "\n";
+        }
+        if (!rs.name.empty())
+            ini += "name=" + rs.name + "\n";
+        std::vector<std::string> warnings;
+        CoopConfig cfg = ParseCoopIni(ini, &warnings);
+        for (const auto& w : warnings)
+            Log("coop: invite session: %s", w.c_str());
+        if (!cfg.session)
+            return false;
+        if (s_runtime == 2)
+        {
+            // Live already: only the peer changes (the role and the hooks stay).
+            if (cfg.role != s_config.role)
+            {
+                Log("coop: invite: this game is the %s of its co-op session; restart the game to change roles",
+                    s_config.role == net::Role::Host ? "host" : "guest");
+                return false;
+            }
+            net::Stop();
+            s_config.peerSteamId = cfg.peerSteamId;
+            s_config.peer = cfg.peer;
+            s_config.port = cfg.port;
+            Log("coop: invite: the live session's network restarts for a new %s", cfg.role == net::Role::Host ? "guest" : "host");
+            return StartNetworkFor(s_config, rs.steam);
+        }
+        if (s_runtime == 1)
+            net::Stop();
+        s_pending = cfg;
+        s_runtime = 1;
+        Log("coop: invite: network armed as %s (nothing else in the game changes until the other player connects)",
+            cfg.role == net::Role::Host ? "host" : "guest");
+        if (!StartNetworkFor(s_pending, rs.steam))
+        {
+            s_runtime = 0;
+            return false;
+        }
+        return true;
+    }
+
+    void DisarmRuntimeSession(const char* why)
+    {
+        if (s_runtime != 1)
+            return;
+        net::Stop();
+        s_runtime = 0;
+        Log("coop: invite: network stopped (%s); still single-player", why);
+    }
+
+    int RuntimeSessionState() { return s_runtime; }
+    bool RuntimeSessionHost() { return (s_runtime == 1 ? s_pending : s_config).role == net::Role::Host; }
+
+    bool GoLiveRuntimeSession()
+    {
+        if (s_runtime != 1)
+            return false;
+        s_config = s_pending;
+        s_loaded = true;
+        s_runtime = 2;
+        const GameOptions& g = s_config.game;
+        Log("coop: invite: the session is live as %s: co-op hooks go in now (character=%s sync=%d story=%d enemies=%d)",
+            s_config.role == net::Role::Host ? "host" : "guest", g.character == PlayerCharacter::Billy ? "billy" : "rebecca",
+            g.sync ? 1 : 0, g.story ? 1 : 0, g.enemies ? 1 : 0);
+        return true;
     }
 }

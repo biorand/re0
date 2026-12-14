@@ -234,6 +234,125 @@ namespace biorand::coop::steam
         virtual void RunCallbacks() = 0; // 41
     };
 
+    // ---- Lobbies and invites (#176): SDK 1.29 isteammatchmaking.h, isteamfriends.h, isteamutils.h -------
+    // The game's old steam_api.dll exports SteamMatchmaking(), SteamFriends() and SteamUtils(), which
+    // return these versions. CSteamID arguments go by value (u64); methods returning a CSteamID use a
+    // hidden return pointer (declared as an explicit first argument, like ISteamUser017::GetSteamID).
+    // SteamAPICall_t (u64) comes back in edx:eax.
+    using SteamApiCall = uint64_t;
+
+    enum LobbyType : int
+    {
+        kLobbyTypePrivate = 0, // only invitees can join (the only type co-op ever creates)
+        kLobbyTypeFriendsOnly = 1,
+        kLobbyTypePublic = 2,
+        kLobbyTypeInvisible = 3,
+    };
+
+    // ISteamMatchmaking, "SteamMatchMaking009" (methods 0-35; no overloads).
+    class ISteamMatchmaking009
+    {
+    public:
+#define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
+        BIORAND_UNUSED_VIRTUAL(0) BIORAND_UNUSED_VIRTUAL(1) BIORAND_UNUSED_VIRTUAL(2) BIORAND_UNUSED_VIRTUAL(3)
+        BIORAND_UNUSED_VIRTUAL(4) BIORAND_UNUSED_VIRTUAL(5) BIORAND_UNUSED_VIRTUAL(6) BIORAND_UNUSED_VIRTUAL(7)
+        BIORAND_UNUSED_VIRTUAL(8) BIORAND_UNUSED_VIRTUAL(9) BIORAND_UNUSED_VIRTUAL(10) BIORAND_UNUSED_VIRTUAL(11)
+        BIORAND_UNUSED_VIRTUAL(12)
+#undef BIORAND_UNUSED_VIRTUAL
+        virtual SteamApiCall CreateLobby(LobbyType type, int maxMembers) = 0;                              // 13 -> LobbyCreated_t
+        virtual SteamApiCall JoinLobby(uint64_t lobby) = 0;                                                // 14 -> LobbyEnter_t
+        virtual void LeaveLobby(uint64_t lobby) = 0;                                                       // 15
+        virtual bool InviteUserToLobby(uint64_t lobby, uint64_t user) = 0;                                 // 16 (never called)
+        virtual int GetNumLobbyMembers(uint64_t lobby) = 0;                                                // 17
+        virtual uint64_t* GetLobbyMemberByIndex(uint64_t* out, uint64_t lobby, int index) = 0;             // 18
+        virtual const char* GetLobbyData(uint64_t lobby, const char* key) = 0;                             // 19
+        virtual bool SetLobbyData(uint64_t lobby, const char* key, const char* value) = 0;                 // 20
+        virtual int GetLobbyDataCount(uint64_t lobby) = 0;                                                 // 21
+        virtual void Unused22() = 0;                                                                       // 22 GetLobbyDataByIndex
+        virtual bool DeleteLobbyData(uint64_t lobby, const char* key) = 0;                                 // 23
+        virtual const char* GetLobbyMemberData(uint64_t lobby, uint64_t user, const char* key) = 0;        // 24
+        virtual void SetLobbyMemberData(uint64_t lobby, const char* key, const char* value) = 0;           // 25
+        virtual void Unused26() = 0;                                                                       // 26 SendLobbyChatMsg
+        virtual void Unused27() = 0;                                                                       // 27 GetLobbyChatEntry
+        virtual bool RequestLobbyData(uint64_t lobby) = 0;                                                 // 28
+        virtual void Unused29() = 0;                                                                       // 29 SetLobbyGameServer
+        virtual void Unused30() = 0;                                                                       // 30 GetLobbyGameServer
+        virtual bool SetLobbyMemberLimit(uint64_t lobby, int max) = 0;                                     // 31
+        virtual int GetLobbyMemberLimit(uint64_t lobby) = 0;                                               // 32
+        virtual bool SetLobbyType(uint64_t lobby, LobbyType type) = 0;                                     // 33
+        virtual bool SetLobbyJoinable(uint64_t lobby, bool joinable) = 0;                                  // 34
+        virtual uint64_t* GetLobbyOwner(uint64_t* out, uint64_t lobby) = 0;                                // 35
+    };
+
+    // ISteamFriends, "SteamFriends014" (methods 0-27 of SDK 1.29).
+    class ISteamFriends014
+    {
+    public:
+        virtual const char* GetPersonaName() = 0;                       // 0
+#define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
+        BIORAND_UNUSED_VIRTUAL(1) BIORAND_UNUSED_VIRTUAL(2) BIORAND_UNUSED_VIRTUAL(3) BIORAND_UNUSED_VIRTUAL(4)
+        BIORAND_UNUSED_VIRTUAL(5) BIORAND_UNUSED_VIRTUAL(6)
+#undef BIORAND_UNUSED_VIRTUAL
+        virtual const char* GetFriendPersonaName(uint64_t user) = 0;    // 7
+#define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
+        BIORAND_UNUSED_VIRTUAL(8) BIORAND_UNUSED_VIRTUAL(9) BIORAND_UNUSED_VIRTUAL(10) BIORAND_UNUSED_VIRTUAL(11)
+        BIORAND_UNUSED_VIRTUAL(12) BIORAND_UNUSED_VIRTUAL(13) BIORAND_UNUSED_VIRTUAL(14) BIORAND_UNUSED_VIRTUAL(15)
+        BIORAND_UNUSED_VIRTUAL(16) BIORAND_UNUSED_VIRTUAL(17) BIORAND_UNUSED_VIRTUAL(18) BIORAND_UNUSED_VIRTUAL(19)
+        BIORAND_UNUSED_VIRTUAL(20) BIORAND_UNUSED_VIRTUAL(21) BIORAND_UNUSED_VIRTUAL(22) BIORAND_UNUSED_VIRTUAL(23)
+        BIORAND_UNUSED_VIRTUAL(24) BIORAND_UNUSED_VIRTUAL(25) BIORAND_UNUSED_VIRTUAL(26)
+#undef BIORAND_UNUSED_VIRTUAL
+        virtual void ActivateGameOverlayInviteDialog(uint64_t lobby) = 0; // 27
+    };
+
+    // ISteamUtils, "SteamUtils007" (methods 0-17).
+    class ISteamUtils007
+    {
+    public:
+#define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
+        BIORAND_UNUSED_VIRTUAL(0) BIORAND_UNUSED_VIRTUAL(1) BIORAND_UNUSED_VIRTUAL(2) BIORAND_UNUSED_VIRTUAL(3)
+        BIORAND_UNUSED_VIRTUAL(4) BIORAND_UNUSED_VIRTUAL(5) BIORAND_UNUSED_VIRTUAL(6) BIORAND_UNUSED_VIRTUAL(7)
+        BIORAND_UNUSED_VIRTUAL(8)
+#undef BIORAND_UNUSED_VIRTUAL
+        virtual uint32_t GetAppID() = 0;                                                                    // 9
+        virtual void Unused10() = 0;                                                                        // 10
+        virtual bool IsAPICallCompleted(SteamApiCall call, bool* failed) = 0;                               // 11
+        virtual int GetAPICallFailureReason(SteamApiCall call) = 0;                                         // 12
+        virtual bool GetAPICallResult(SteamApiCall call, void* result, int size, int callbackId, bool* failed) = 0; // 13
+        virtual void Unused14() = 0;                                                                        // 14
+        virtual void Unused15() = 0;                                                                        // 15
+        virtual void Unused16() = 0;                                                                        // 16
+        virtual bool IsOverlayEnabled() = 0;                                                                // 17
+    };
+
+    // Callback and call-result structs (Windows packing 8).
+    inline constexpr int kGameLobbyJoinRequestedCallback = 333; // { CSteamID lobby, CSteamID friend }
+    inline constexpr int kLobbyEnterCallback = 504;
+    inline constexpr int kLobbyCreatedCallback = 513;
+    inline constexpr uint32_t kChatRoomEnterSuccess = 1;
+    inline constexpr uint32_t kChatRoomEnterFull = 4;
+#pragma pack(push, 8)
+    struct GameLobbyJoinRequested
+    {
+        uint64_t lobby;
+        uint64_t friendId;
+    };
+    struct LobbyEnter
+    {
+        uint64_t lobby;         // 0x00
+        uint32_t permissions;   // 0x08
+        bool locked;            // 0x0C
+        uint32_t response;      // 0x10 EChatRoomEnterResponse (1 = success)
+    };
+    struct LobbyCreated
+    {
+        int32_t result;         // 0x00 EResult (1 = OK)
+        uint64_t lobby;         // 0x08
+    };
+#pragma pack(pop)
+    static_assert(sizeof(GameLobbyJoinRequested) == 16, "GameLobbyJoinRequested_t layout");
+    static_assert(sizeof(LobbyEnter) == 24 && offsetof(LobbyEnter, response) == 0x10, "LobbyEnter_t layout");
+    static_assert(sizeof(LobbyCreated) == 16 && offsetof(LobbyCreated, lobby) == 8, "LobbyCreated_t layout");
+
     // ---- steam_api.dll callbacks ----------------------------------------------------------
 
     // CCallbackBase as the old steam_api.dll calls it. MSVC puts the two Run overloads of the SDK

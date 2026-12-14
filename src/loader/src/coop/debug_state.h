@@ -9,7 +9,7 @@
 
 namespace biorand::coop
 {
-    constexpr uint32_t kDebugStateVersion = 1;
+    constexpr uint32_t kDebugStateVersion = 2;
 
     struct DebugStateData
     {
@@ -29,8 +29,16 @@ namespace biorand::coop
         int32_t menuState;        // 0x38 M16: 0 no menu, 1 inventory/map paused, 2 running (not paused), 3 closing (an interrupt)
         int32_t enemyInbox;       // 0x3C M16: enemy messages waiting in the inbox
         char status[160];         // 0x40 the status line
+        // Version 2 (#176, invites; written every frame, co-op on or not):
+        int32_t inviteStage;      // 0xE0 invite::GuestStage (0 idle, 1 entering, 2 asking, 3 connecting, 4 connected)
+        int32_t runtimeSession;   // 0xE4 0 none, 1 armed (network only), 2 live
+        int32_t frozen;           // 0xE8 the join freeze is on
+        uint32_t freezeSerial;    // 0xEC the last JoinHold serial
+        uint64_t ownLobby;        // 0xF0 our own lobby (lobby=local: the id a test feeds to the other game's CoopTest 9)
+        int32_t invitesOn;        // 0xF8 0 off, 1 on (no lobby yet), 2 on with our lobby open
+        int32_t box;              // 0xFC our message box (invite::Box)
     };
-    static_assert(sizeof(DebugStateData) == 0xE0);
+    static_assert(sizeof(DebugStateData) == 0x100);
 
     DebugStateData& DebugState();
 }
