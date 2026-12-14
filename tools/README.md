@@ -202,7 +202,7 @@ RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/` `m
 
 ## Item box screen layout (#160)
 
-The item box screen's layout (`Tune` in `src/loader/src/itemboxscreen.cpp`) can be changed while the game runs: with
+The item box screen's layout (`Tune` in `src/loader/src/enhanced/itemboxscreen.cpp`) can be changed while the game runs: with
 `biorand-debug.ini`, the loader reads `<game>\biorand-itembox-layout.ini` again whenever it changes. Boot once, then
 each change is about 2 seconds:
 
@@ -234,9 +234,9 @@ folder as `mods\biorand.zip` with the loader and start a new game (for example `
 ## enhanced-label
 
 `tools/enhanced-label/make_label.py` builds the "Enhanced" label of the Options menu (biorand/re0#138) from glyphs of
-the game's own option labels and writes `src/loader/src/enhanced_label.h`, which the loader draws into the option
+the game's own option labels and writes `src/loader/src/enhanced/enhanced_label.h`, which the loader draws into the option
 textures (`optionstex.cpp`). Needs numpy and Pillow; the game folder is only read.
 
 ```sh
-python tools/enhanced-label/make_label.py <Resident Evil 0 install folder> src/loader/src/enhanced_label.h
+python tools/enhanced-label/make_label.py <Resident Evil 0 install folder> src/loader/src/enhanced/enhanced_label.h
 ```

@@ -76,7 +76,7 @@ public sealed class ItemBoxListTests
         while (dir != null && !File.Exists(Path.Combine(dir.FullName, "biorand-re0.slnx")))
             dir = dir.Parent;
         Assert.NotNull(dir);
-        var src = Path.Combine(dir.FullName, "src", "loader", "src");
+        var src = Path.Combine(dir.FullName, "src", "loader", "src", "enhanced");
         var escaped = ItemBoxList.GuiPath.Replace(@"\", @"\\");
         Assert.Contains($"L\"nativePC\\\\{escaped}.gui\"", File.ReadAllText(Path.Combine(src, "itembox.cpp")));
         Assert.Contains($"\"{escaped}\"", File.ReadAllText(Path.Combine(src, "itemboxscreen.cpp")));

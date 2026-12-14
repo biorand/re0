@@ -9,7 +9,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// The box list of Resident Evil HD Remaster (RE1HD), shown over the inventory's box window while the item
 /// box is open (biorand/re0#133). RE1HD draws its box list with the GUI file <c>other_box</c>: a paper panel
 /// of eight rows (icon, name, count), a page label and page arrows. RE0 has the same GUI engine, so the
-/// loader shows RE1HD's file with a GUI unit of its own (<c>src/loader/src/itemboxscreen.cpp</c>). See the
+/// loader shows RE1HD's file with a GUI unit of its own (<c>src/loader/src/enhanced/itemboxscreen.cpp</c>). See the
 /// Item Box Screen wiki page.
 /// </summary>
 /// <remarks>

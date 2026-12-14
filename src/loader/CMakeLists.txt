@@ -51,6 +51,9 @@ loader_test(bot_format_test)
 loader_test(mod_format_test)
 loader_test(itembox_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+# The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
+loader_test(layout_test)
+target_compile_definitions(layout_test PRIVATE LAYOUT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 if(NOT WIN32)
     return()
@@ -85,33 +88,36 @@ if(NOT EXISTS ${version_rc})
 endif()
 
 add_library(dinput8 SHARED
-    src/main.cpp
-    src/proxy.cpp
-    src/log.cpp
-    src/hook.cpp
-    src/guard.cpp
-    src/overlay.cpp
-    src/mods.cpp
-    src/room.cpp
-    src/doorskip.cpp
-    src/optionsmenu.cpp
-    src/optionstex.cpp
-    src/title.cpp
-    src/patches.cpp
-    src/debugmenu.cpp
-    src/debugdraw.cpp
-    src/debugnames.cpp
-    src/spawn.cpp
-    src/bot.cpp
-    src/itembox.cpp
-    src/itemboxscreen.cpp
+    src/enhanced/main.cpp
+    src/enhanced/proxy.cpp
+    src/enhanced/log.cpp
+    src/enhanced/hook.cpp
+    src/enhanced/guard.cpp
+    src/enhanced/overlay.cpp
+    src/enhanced/mods.cpp
+    src/enhanced/room.cpp
+    src/enhanced/doorskip.cpp
+    src/enhanced/optionsmenu.cpp
+    src/enhanced/optionstex.cpp
+    src/enhanced/title.cpp
+    src/enhanced/patches.cpp
+    src/enhanced/debugmenu.cpp
+    src/enhanced/debugdraw.cpp
+    src/enhanced/debugnames.cpp
+    src/enhanced/spawn.cpp
+    src/enhanced/bot.cpp
+    src/enhanced/itembox.cpp
+    src/enhanced/itemboxscreen.cpp
+    src/game/door/sDoorLoad.cpp
+    src/game/gui/title/uGUITitle.cpp
+    src/mt/cTimer.cpp
     ${version_rc}
     dinput8.def
 )
 add_dependencies(dinput8 loader_version)
-target_include_directories(dinput8 PRIVATE ${version_dir})
+target_include_directories(dinput8 PRIVATE src ${version_dir})
 set_source_files_properties(${version_rc} PROPERTIES GENERATED TRUE)
-set_source_files_properties(src/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
+set_source_files_properties(src/enhanced/main.cpp PROPERTIES OBJECT_DEPENDS ${version_h})
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
@@ -124,5 +130,7 @@ if(MINGW)
     target_link_options(dinput8 PRIVATE -static -s -Wl,--enable-stdcall-fixup)
 endif()
 
-# The SEH guard (src/guard.cpp). Windows only: run it with Wine on Linux.
-loader_test(guard_test src/guard.cpp)
+# The SEH guard (src/enhanced/guard.cpp). Windows only: run it with Wine on Linux.
+loader_test(guard_test src/enhanced/guard.cpp)
+# interop.h's calls (biorand/re0#184): 32-bit Windows calling conventions, so Windows only too.
+loader_test(interop_test)

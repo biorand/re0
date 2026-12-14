@@ -34,7 +34,7 @@ public sealed class ItemBoxModelTests
         while (dir != null && !File.Exists(Path.Combine(dir.FullName, "biorand-re0.slnx")))
             dir = dir.Parent;
         Assert.NotNull(dir);
-        var source = File.ReadAllText(Path.Combine(dir.FullName, "src", "loader", "src", "itembox.cpp"));
+        var source = File.ReadAllText(Path.Combine(dir.FullName, "src", "loader", "src", "enhanced", "itembox.cpp"));
         Assert.Contains($"constexpr int kBoxObstacleSubType = 0x{ItemBoxModel.ObstacleSubType:X2};", source);
     }
 

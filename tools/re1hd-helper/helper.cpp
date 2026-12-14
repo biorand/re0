@@ -21,9 +21,9 @@
 #include <string>
 #include <vector>
 
-#include "../../src/loader/src/x86emit.h"
+#include "../../src/loader/src/enhanced/x86emit.h"
 
-using namespace biorand::x86;
+using namespace enhanced::x86;
 
 namespace
 {

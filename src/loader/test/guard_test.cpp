@@ -1,7 +1,7 @@
 // Tests GuardedCall (src/guard.cpp), the SEH guard around game reads. Windows only; under Linux run
 // it with Wine.
 
-#include "guard.h"
+#include "enhanced/guard.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -95,7 +95,7 @@ namespace
     {
         alignas(16) volatile float outer[4] = {s_one, 2.0f, 3.0f, 4.0f};
         DWORD code = 0;
-        bool ok = biorand::Guarded([&]
+        bool ok = enhanced::Guarded([&]
         {
             alignas(16) volatile float inner[4] = {outer[0], outer[1], outer[2], outer[3]};
             if ((reinterpret_cast<uintptr_t>(&inner) & 15) == 0)
@@ -119,32 +119,32 @@ int main()
     auto chain = ExceptionList();
 
     int value = 0;
-    Check(biorand::Guarded([&] { value = 42; }), "a call that does not fault returns true");
+    Check(enhanced::Guarded([&] { value = 42; }), "a call that does not fault returns true");
     Check(value == 42, "the call runs");
     Check(ExceptionList() == chain, "the chain is restored after a normal return");
 
     DWORD code = 0;
-    Check(!biorand::Guarded([&] { value = Read(s_bad); }, &code), "a null read returns false");
+    Check(!enhanced::Guarded([&] { value = Read(s_bad); }, &code), "a null read returns false");
     Check(code == EXCEPTION_ACCESS_VIOLATION, "the exception code is an access violation");
     Check(ExceptionList() == chain, "the chain is restored after a fault");
 
-    Check(biorand::GuardedOr(-1, [&] { return Read(s_bad); }) == -1, "GuardedOr returns the fallback on a fault");
-    Check(biorand::GuardedOr(-1, [&] { return 7; }) == 7, "GuardedOr returns the result");
+    Check(enhanced::GuardedOr(-1, [&] { return Read(s_bad); }) == -1, "GuardedOr returns the fallback on a fault");
+    Check(enhanced::GuardedOr(-1, [&] { return 7; }) == 7, "GuardedOr returns the result");
 
     bool inner = true;
-    Check(biorand::Guarded([&] { inner = biorand::Guarded([&] { Read(s_bad); }); }), "the outer guard sees no fault");
+    Check(enhanced::Guarded([&] { inner = enhanced::Guarded([&] { Read(s_bad); }); }), "the outer guard sees no fault");
     Check(!inner, "the inner guard catches the fault");
     Check(ExceptionList() == chain, "the chain is restored after nested guards");
 
     code = 0;
-    Check(!biorand::Guarded([&] { RaiseException(0xE0001234, 0, 0, nullptr); }, &code), "RaiseException is caught");
+    Check(!enhanced::Guarded([&] { RaiseException(0xE0001234, 0, 0, nullptr); }, &code), "RaiseException is caught");
     Check(code == 0xE0001234, "the raised code is reported");
 
     // Locals in callee-saved registers survive the jump back.
     int a = 1, b = 2, c = 3;
     for (int i = 0; i < 1000; i++)
     {
-        biorand::Guarded([&] { Read(s_bad); });
+        enhanced::Guarded([&] { Read(s_bad); });
         a += 1;
         b += 2;
         c += 3;
@@ -164,7 +164,7 @@ int main()
     }
 
     s_unwinds = 0;
-    Check(!biorand::Guarded([] { FaultInsideFrame(); }), "a fault inside an inner SEH frame is caught");
+    Check(!enhanced::Guarded([] { FaultInsideFrame(); }), "a fault inside an inner SEH frame is caught");
     Check(s_unwinds == 1, "the inner frame is unwound once");
     Check(ExceptionList() == chain, "the inner frame is popped from the chain");
 #endif
