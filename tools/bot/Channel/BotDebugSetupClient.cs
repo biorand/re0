@@ -191,6 +191,25 @@ public sealed class BotDebugSetupClient : IDisposable, IAsyncDisposable
     public Task<BotAck> OpenItemBoxAsync(CancellationToken cancellationToken = default)
         => SendActionAsync(new BotDebugAction { Kind = BotDebugActionKind.OpenItemBox }, cancellationToken);
 
+    /// <summary>
+    /// Starts a new game from the title main menu or difficulty menu (Title.State 0x20 or 0x22), as the
+    /// title's New Game confirmation does. Rejected on other screens; the result shows in Title.NewGameResult.
+    /// </summary>
+    public Task<BotAck> NewGameAsync(
+        BotDifficulty difficulty = BotDifficulty.Normal,
+        BotNewGameFlags flags = BotNewGameFlags.None,
+        CancellationToken cancellationToken = default)
+        => SendActionAsync(new BotDebugAction
+        {
+            Kind = BotDebugActionKind.NewGame,
+            I0 = (int)difficulty,
+            I1 = (int)flags,
+        }, cancellationToken);
+
+    /// <summary>Taps Esc once while the logos, the title movie, a movie or a skippable event play; rejected otherwise.</summary>
+    public Task<BotAck> SkipMovieAsync(CancellationToken cancellationToken = default)
+        => SendActionAsync(new BotDebugAction { Kind = BotDebugActionKind.SkipMovie }, cancellationToken);
+
     public void Dispose() => _transport.Dispose();
 
     public ValueTask DisposeAsync() => _transport.DisposeAsync();

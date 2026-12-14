@@ -192,6 +192,36 @@ namespace
 
     constexpr uintptr_t kGameState = 0xDCBE9C;     // sGameState*
     constexpr uintptr_t kGameStateSetModeFn = 0xA891F0; // void __thiscall(sGameState*, i32 mode), ret 4
+    // Difficulty 0/1/2: the title's difficulty menu (handler 0x5EC810, writes at 0x5EC9ED/0x5ECA20/0x5ECA53)
+    // stores its cursor through 0x4024C0 (*0xDCBE9C) -> 0x59CEC0 (+0x2C) -> [+8]; the enemy tables read it
+    // the same way (0x4CA889).
+    constexpr size_t kGameStateDifficulty = 0x34;
+    // void __thiscall(sGameState*, bool), ret 4: sGameState+0x60 = arg != 0. The title's New Game confirm
+    // calls it with 0 (0x5ED203), the Extras start with 1 (0x5ED9CE), Load Game with record[+0x08] != 0.
+    constexpr uintptr_t kGameStateSetFlag60Fn = 0x59D530;
+    constexpr int kGameStateModeNewGame = 0; // setMode(0) at 0x5ED22F, the title's New Game confirm
+
+    // Title GUI (uGUITitle). aTitle's init (aTitle vtable +0x18 = 0x4082E0) allocates 0x370 bytes, constructs
+    // it (0x5EA530, which writes this vtable) and stores it at aTitle+0x38; aTitle::move (0x4085C0) reads
+    // its state there too.
+    constexpr size_t kAreaTitleGui = 0x38;
+    constexpr uintptr_t kTitleGuiVtable = 0xCE2A08;
+    // State 0..0x3A: switch at 0x5EBB2B (jmp [eax*4+0x5EBD18]) in uGUITitle vtable +0x20 (0x5EBAD0).
+    constexpr size_t kTitleGuiState = 0x27C;
+    // Main menu cursor: state 0x20 (0x5ED690) switches on it at 0x5ED8A0 (0 New Game, 1 Load Game,
+    // 2 Options, 3 Extras, 4 Exit).
+    constexpr size_t kTitleGuiMainCursor = 0x288;
+    // Difficulty cursor: state 0x22 (0x5EC810) reads it at 0x5EC9BA (0 Easy, 1 Normal, 2 Hard).
+    constexpr size_t kTitleGuiDifficultyCursor = 0x2A0;
+    // Start Game / Quit list (state 0x07, 0x5ECEC0): 0x5ECF62 `mov ecx,[edi+0x300]; call 0x87D640`.
+    // Selected item id = 0x87D640(list) = **(*(list+0xEC)+0x94). Up/Down toggle it between 0xF4245 and 0xF4246
+    // (0x5ECF73..0x5ECF84); confirm (0x5ED00F) goes on to the notice for 0xF4245 = Start Game and calls sMain
+    // 0x759460 (quit) for anything else, so 0xF4246 = Quit.
+    constexpr size_t kTitleGuiPressStartList = 0x300;
+    constexpr size_t kGuiListCurrent = 0xEC;
+    constexpr size_t kGuiListCurrentItem = 0x94;
+    constexpr int32_t kTitleItemStartGame = 0xF4245;
+    constexpr int32_t kTitleItemQuit = 0xF4246;
 
     // DirectInput buffered object layout (DX3 = 16 bytes, DX8 = 20 bytes on x86).
     struct DiObjectDataHeader
@@ -214,6 +244,7 @@ namespace
     using FlagSetFn = void(__thiscall*)(void* sFlag, uint32_t flagId, uint32_t value);
     using SaveReqFn = uint8_t(__thiscall*)(void* sSaveManager, int slot, int mode);
     using GameStateSetModeFn = void(__thiscall*)(void* sGameState, int mode);
+    using GameStateSetFlag60Fn = void(__thiscall*)(void* sGameState, int value);
 
     // --- State ----------------------------------------------------------------------------------
 
@@ -258,6 +289,15 @@ namespace
     std::vector<QueuedAction> s_actionQueue;
     uint32_t s_nextActionId = 1;
     bool s_pendingLoadTransition;
+    bool s_newGameQueued;                      // a NewGame is queued and not yet run (s_lock)
+    NewGameResult s_newGameResult = NewGameResult::None; // reported in TitleInfo (s_lock)
+    // An area change this channel requested (NewGame, or a LoadSlot from the title) that no snapshot has shown
+    // yet: aTitle stays on the stack until it lands, and a second setMode/changeArea would override the first.
+    // Cleared when a snapshot is outside the title, or after kAreaChangeTimeoutMs. (s_lock)
+    bool s_areaChangeInFlight;
+    ULONGLONG s_areaChangeMs;
+    constexpr ULONGLONG kAreaChangeTimeoutMs = 10000;
+    bool s_skipTapActive; // s_input holds SkipMovie's Esc tap (s_lock)
     ULONGLONG s_loadRequestedMs;
     float s_speedMultiplier = 1.0f;
 
@@ -343,6 +383,81 @@ namespace
             }
         }
         return GameArea::Unknown;
+    }
+
+    const uint8_t* FindAreaByVtable(const void* sArea, uintptr_t vtable)
+    {
+        if (sArea == nullptr)
+            return nullptr;
+        uint32_t count = ReadField<uint32_t>(sArea, kAreaCount);
+        if (count == 0 || count > kAreaMaxStack)
+            return nullptr;
+        for (uint32_t i = 0; i < count; i++)
+        {
+            auto area = ReadField<const uint8_t*>(sArea, kAreaArray + static_cast<size_t>(i) * sizeof(void*));
+            if (area != nullptr && ReadField<uintptr_t>(area, 0) == vtable)
+                return area;
+        }
+        return nullptr;
+    }
+
+    // The uGUITitle of the aTitle area on the area stack, or nullptr. Callers are SEH-guarded.
+    const uint8_t* FindTitleGui(const void* sArea)
+    {
+        const uint8_t* title = FindAreaByVtable(sArea, kAreaVtTitle);
+        if (title == nullptr)
+            return nullptr;
+        auto gui = ReadField<const uint8_t*>(title, kAreaTitleGui);
+        if (gui == nullptr || ReadField<uintptr_t>(gui, 0) != kTitleGuiVtable)
+            return nullptr;
+        return gui;
+    }
+
+    // 0 = Start Game, 1 = Quit, -1 = list missing or another item.
+    int32_t ReadPressStartCursor(const uint8_t* gui)
+    {
+        auto list = ReadField<const uint8_t*>(gui, kTitleGuiPressStartList);
+        auto current = list != nullptr ? ReadField<const uint8_t*>(list, kGuiListCurrent) : nullptr;
+        auto item = current != nullptr ? ReadField<const int32_t*>(current, kGuiListCurrentItem) : nullptr;
+        if (item == nullptr)
+            return -1;
+        if (*item == kTitleItemStartGame)
+            return 0;
+        if (*item == kTitleItemQuit)
+            return 1;
+        return -1;
+    }
+
+    // Fills snap->title in its own guard, so a bad title read leaves the rest of the snapshot intact.
+    void CaptureTitleGuarded(Snapshot* snap, NewGameResult newGameResult)
+    {
+        TitleInfo& t = snap->title;
+        t.screen = static_cast<int32_t>(TitleScreen::None);
+        t.state = -1;
+        t.cursor = -1;
+        t.difficulty = -1;
+        t.newGameResult = static_cast<uint8_t>(newGameResult);
+        TitleInfo captured = t;
+        bool ok = biorand::Guarded([&]
+        {
+            auto gameState = SafeReadPtr<const uint8_t*>(kGameState);
+            if (gameState != nullptr)
+                captured.difficulty = ReadField<int32_t>(gameState, kGameStateDifficulty);
+            const uint8_t* gui = FindTitleGui(SafeReadPtr<const void*>(kArea));
+            if (gui == nullptr)
+                return;
+            captured.state = ReadField<int32_t>(gui, kTitleGuiState);
+            auto screen = ClassifyTitleState(captured.state);
+            captured.screen = static_cast<int32_t>(screen);
+            if (captured.state == kTitleStatePressStartInput)
+                captured.cursor = ReadPressStartCursor(gui);
+            else if (screen == TitleScreen::MainMenu)
+                captured.cursor = ReadField<int32_t>(gui, kTitleGuiMainCursor);
+            else if (screen == TitleScreen::Difficulty)
+                captured.cursor = ReadField<int32_t>(gui, kTitleGuiDifficultyCursor);
+        });
+        if (ok)
+            t = captured;
     }
 
     float QuatToYaw(const uint8_t* unit)
@@ -1013,6 +1128,111 @@ namespace
         return *result;
     }
 
+    // NewGame: what the title does from the difficulty menu confirm (0x5EC9E8..0x5ECA53) through the Game Setup
+    // confirm (state 0x31, 0x5ED1DC..0x5ED241), without the menus: sGameState+0x34 = difficulty,
+    // 0x59D530(sGameState, 0), sGameState::setMode(0), sArea::changeArea(aInGameStart). Game Setup itself only
+    // edits profile options (control type, subtitles...), which the confirm does not pass on.
+    NewGameResult ExecuteNewGameGuarded(const DebugAction& a, const char** reason)
+    {
+        *reason = "fault in game memory";
+        auto result = biorand::GuardedResult([&]() -> NewGameResult
+        {
+            auto sArea = SafeReadPtr<void*>(kArea);
+            const uint8_t* gui = FindTitleGui(sArea);
+            if (gui == nullptr || IdentifyGameArea(sArea) != GameArea::Title)
+            {
+                *reason = "no title screen";
+                return NewGameResult::Failed;
+            }
+            int32_t state = ReadField<int32_t>(gui, kTitleGuiState);
+            if (!TitleStateAllowsNewGame(state))
+            {
+                *reason = "title is not at the main menu or difficulty menu";
+                return NewGameResult::Failed;
+            }
+            auto gameState = SafeReadPtr<uint8_t*>(kGameState);
+            if (gameState == nullptr)
+            {
+                *reason = "no sGameState";
+                return NewGameResult::Failed;
+            }
+            if ((static_cast<uint32_t>(a.i1) & kNewGameDryRun) != 0)
+            {
+                *reason = "dry run, nothing changed";
+                return NewGameResult::DryRunOk;
+            }
+            WriteField<int32_t>(gameState, kGameStateDifficulty, a.i0);
+            reinterpret_cast<GameStateSetFlag60Fn>(kGameStateSetFlag60Fn)(gameState, 0);
+            reinterpret_cast<GameStateSetModeFn>(kGameStateSetModeFn)(gameState, kGameStateModeNewGame);
+            auto vtable = *reinterpret_cast<void* const* const*>(sArea);
+            reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(sArea, reinterpret_cast<const void*>(kAreaGameStartDti));
+            // Park the title GUI at its "starting" state so a held Enter/Esc or a key press cannot move it
+            // on before the area change lands. The Extras start (code around 0x5ED9CE, where it calls
+            // setFlag60(1)) sets state 0x3A the same way.
+            WriteField<int32_t>(const_cast<uint8_t*>(gui), kTitleGuiState, kTitleStateMaxKnown);
+            *reason = "aInGameStart requested";
+            return NewGameResult::Started;
+        });
+        return result ? *result : NewGameResult::Failed;
+    }
+
+    // Fresh (this frame) version of the snapshot's CanSkipMovie inputs.
+    bool CanSkipMovieNowGuarded()
+    {
+        return biorand::GuardedOr(false, [&]
+        {
+            auto sArea = SafeReadPtr<const void*>(kArea);
+            GameArea area = IdentifyGameArea(sArea);
+            int32_t phase = -1;
+            auto roomControl = SafeReadPtr<const uint8_t*>(kRoomControl);
+            if (roomControl != nullptr)
+                phase = ReadField<int32_t>(roomControl, kRoomControlPhase);
+            bool eventActive = phase == kPhaseEvent || phase == kPhaseEventDemo || phase == kPhaseUpCut;
+            bool skippable = false;
+            auto evtDemo = SafeReadPtr<const uint8_t*>(kEventDemo);
+            if (evtDemo != nullptr)
+                skippable = (ReadField<uint32_t>(evtDemo, kEventDemoFlags) & kEventDemoSkippable) != 0;
+            TitleScreen screen = TitleScreen::None;
+            if (const uint8_t* gui = FindTitleGui(sArea))
+                screen = ClassifyTitleState(ReadField<int32_t>(gui, kTitleGuiState));
+            return CanSkipMovie(area, phase, eventActive, skippable, screen);
+        });
+    }
+
+    // SkipMovie: the movie player (update 0x5FAB90) skips only on a fresh skip input (keyboard trigger mask
+    // [*0xE2E148+0x160] & 0x8050000, a pad button or a mouse button) and then asks canSkip (0x5FB2D0); there is
+    // no skip call to make. So tap Esc through the bot input for kSkipTapFrames polled frames. The tap is set
+    // in the late hook before its TTL decrement, hence +1. Refused while the client holds input.
+    constexpr uint32_t kSkipTapFrames = 4;
+    constexpr uint8_t kDikEscape = 0x01;
+
+    bool TapSkipLocked(const char** reason)
+    {
+        if (s_inputTtlRemaining > 0)
+        {
+            *reason = "client input active";
+            return false;
+        }
+        std::memset(&s_input, 0, sizeof(s_input));
+        s_input.flags = kInputKeyboard;
+        s_input.keys[kDikEscape] = 0x80;
+        s_inputTtlRemaining = kSkipTapFrames + 1;
+        s_skipTapActive = true;
+        *reason = "Esc tapped";
+        return true;
+    }
+
+    bool AreaChangeInFlightLocked()
+    {
+        return s_areaChangeInFlight && GetTickCount64() - s_areaChangeMs < kAreaChangeTimeoutMs;
+    }
+
+    void MarkAreaChangeLocked()
+    {
+        s_areaChangeInFlight = true;
+        s_areaChangeMs = GetTickCount64();
+    }
+
     void ApplyGlobalSpeedGuarded(float speed)
     {
         biorand::Guarded([&]
@@ -1136,13 +1356,118 @@ namespace
     {
         std::memset(&s_input, 0, sizeof(s_input));
         s_inputTtlRemaining = 0;
+        s_skipTapActive = false;
     }
 
     bool ActionCanRunOutsideRoom(const DebugAction& a)
     {
         auto kind = static_cast<DebugActionKind>(a.kind);
         return kind == DebugActionKind::LoadSlot || kind == DebugActionKind::SetFlag ||
-               kind == DebugActionKind::SetInvincible || kind == DebugActionKind::SetSpeedMultiplier;
+               kind == DebugActionKind::SetInvincible || kind == DebugActionKind::SetSpeedMultiplier ||
+               kind == DebugActionKind::NewGame || kind == DebugActionKind::SkipMovie;
+    }
+
+    const char* NewGameResultName(NewGameResult r)
+    {
+        switch (r)
+        {
+        case NewGameResult::Started:
+            return "started";
+        case NewGameResult::DryRunOk:
+            return "dry run ok";
+        case NewGameResult::Failed:
+            return "failed";
+        default:
+            return "?";
+        }
+    }
+
+    // Pipe thread, s_lock held: early, specific rejections from the last published snapshot (at most a frame
+    // old). The game thread checks NewGame and SkipMovie again before acting.
+    bool AdmitTitleActionLocked(const DebugAction& a, char* msg, size_t msgSize)
+    {
+        auto kind = static_cast<DebugActionKind>(a.kind);
+        const Snapshot& snap = s_latestSnapshot;
+        if (kind == DebugActionKind::LoadSlot || kind == DebugActionKind::NewGame)
+        {
+            TitleAdmission verdict = kind == DebugActionKind::LoadSlot
+                ? AdmitLoadSlot(s_newGameQueued, AreaChangeInFlightLocked())
+                : AdmitNewGame(snap.gameArea, snap.title.state, s_newGameQueued, AreaChangeInFlightLocked(),
+                               s_pendingLoadTransition);
+            switch (verdict)
+            {
+            case TitleAdmission::Ok:
+                break;
+            case TitleAdmission::NewGameQueued:
+                std::snprintf(msg, msgSize, kind == DebugActionKind::NewGame ? "a NewGame is already queued"
+                                                                             : "a NewGame is queued");
+                return false;
+            case TitleAdmission::AreaChange:
+                std::snprintf(msg, msgSize, "an area change is in progress");
+                return false;
+            case TitleAdmission::LoadPending:
+                std::snprintf(msg, msgSize, "a LoadSlot is in progress");
+                return false;
+            case TitleAdmission::NotAtMainMenu:
+                std::snprintf(msg, msgSize, "not at the title main menu (area %d, state %d)",
+                              static_cast<int>(snap.gameArea), static_cast<int>(snap.title.state));
+                return false;
+            }
+        }
+        if (kind == DebugActionKind::SkipMovie)
+        {
+            if (!CanSkipMovie(static_cast<GameArea>(snap.gameArea), snap.gamePhase, snap.ui.eventActive != 0,
+                              snap.ui.eventSkippable != 0, static_cast<TitleScreen>(snap.title.screen)))
+            {
+                std::snprintf(msg, msgSize, "nothing to skip (area %d, phase %d)", static_cast<int>(snap.gameArea),
+                              static_cast<int>(snap.gamePhase));
+                return false;
+            }
+            if (s_inputTtlRemaining > 0)
+            {
+                std::snprintf(msg, msgSize, "client input active");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Runs NewGame / SkipMovie on the game thread. Returns true when a phase transition was requested.
+    bool RunTitleAction(const QueuedAction& item)
+    {
+        auto kind = static_cast<DebugActionKind>(item.action.kind);
+        if (kind == DebugActionKind::SkipMovie)
+        {
+            const char* reason = "nothing to skip";
+            if (CanSkipMovieNowGuarded())
+            {
+                EnterCriticalSection(&s_lock);
+                TapSkipLocked(&reason);
+                LeaveCriticalSection(&s_lock);
+            }
+            biorand::Log("bot: action #%u SkipMovie: %s", item.actionId, reason);
+            return false;
+        }
+
+        EnterCriticalSection(&s_lock);
+        bool loadPending = s_pendingLoadTransition;
+        bool areaChange = AreaChangeInFlightLocked();
+        LeaveCriticalSection(&s_lock);
+
+        const char* reason = loadPending ? "a LoadSlot is in progress" : "an area change is in progress";
+        NewGameResult result = loadPending || areaChange ? NewGameResult::Failed
+                                                         : ExecuteNewGameGuarded(item.action, &reason);
+
+        EnterCriticalSection(&s_lock);
+        s_newGameQueued = false;
+        s_newGameResult = result;
+        if (result == NewGameResult::Started)
+            MarkAreaChangeLocked();
+        LeaveCriticalSection(&s_lock);
+
+        biorand::Log("bot: action #%u NewGame difficulty=%d flags=%d: %s (%s)", item.actionId, item.action.i0,
+                     item.action.i1, NewGameResultName(result), reason);
+        return result == NewGameResult::Started;
     }
 
     void DrainQueuedActions(bool inRoomPlayable)
@@ -1174,6 +1499,14 @@ namespace
             }
             LeaveCriticalSection(&s_lock);
 
+            auto queuedKind = static_cast<DebugActionKind>(item.action.kind);
+            if (queuedKind == DebugActionKind::NewGame || queuedKind == DebugActionKind::SkipMovie)
+            {
+                if (RunTitleAction(item))
+                    return; // aInGameStart requested; stop draining until the next frame.
+                continue;
+            }
+
             bool pendingLoad = false;
             bool ok = ExecuteActionGuarded(item.action, inRoomPlayable, &pendingLoad);
             if (pendingLoad)
@@ -1203,6 +1536,7 @@ namespace
         uint32_t inputTtl = s_inputTtlRemaining;
         bool inputActive = inputTtl > 0 && (s_input.flags & (kInputKeyboard | kInputPad | kInputSuppressHuman)) != 0;
         float speed = s_speedMultiplier;
+        NewGameResult newGameResult = s_newGameResult;
         LeaveCriticalSection(&s_lock);
 
         bool invincible = biorand::IsInvincible();
@@ -1214,12 +1548,15 @@ namespace
         {
             return;
         }
+        CaptureTitleGuarded(&local, newGameResult);
 
         EnterCriticalSection(&s_lock);
         if (advanceFrame)
             s_frameNumber = nextFrame;
         local.frameNumber = s_frameNumber;
         s_latestSnapshot = local;
+        if (local.gameArea != static_cast<int32_t>(GameArea::Title))
+            s_areaChangeInFlight = false;
         if (sourceFlag == kSnapshotFromRoomHook)
             s_publishedInRoomThisFrame = true;
         if (advanceFrame)
@@ -1457,6 +1794,7 @@ namespace
             {
                 s_input = cmd;
                 s_inputTtlRemaining = ttl;
+                s_skipTapActive = false;
                 if ((cmd.flags & kInputPad) != 0)
                     s_virtualPadActive = true;
             }
@@ -1493,8 +1831,19 @@ namespace
                 LeaveCriticalSection(&s_lock);
                 return SendAck(pipe, hdr.seq, Status::QueueFull, frame, 0, "action queue full");
             }
+            char rejectMsg[64] = {};
+            if (!AdmitTitleActionLocked(act, rejectMsg, sizeof(rejectMsg)))
+            {
+                LeaveCriticalSection(&s_lock);
+                return SendAck(pipe, hdr.seq, Status::Rejected, frame, 0, rejectMsg);
+            }
             uint32_t actionId = s_nextActionId++;
             s_actionQueue.push_back(QueuedAction{actionId, act});
+            if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::NewGame)
+            {
+                s_newGameQueued = true;
+                s_newGameResult = NewGameResult::Queued;
+            }
             LeaveCriticalSection(&s_lock);
             return SendAck(pipe, hdr.seq, Status::Ok, frame, actionId, "queued");
         }
@@ -1768,21 +2117,33 @@ namespace biorand
         if (pendingLoad)
         {
             bool stillPending = false;
+            bool changeRequested = false;
             if (GetTickCount64() - loadMs > 15000)
                 stillPending = false;
             else
-                TryCompletePendingLoadGuarded(&stillPending);
+                changeRequested = TryCompletePendingLoadGuarded(&stillPending) && !stillPending;
             if (!stillPending)
             {
                 EnterCriticalSection(&s_lock);
                 s_pendingLoadTransition = false;
+                if (changeRequested)
+                    MarkAreaChangeLocked();
                 LeaveCriticalSection(&s_lock);
             }
         }
 
         DrainQueuedActions(false);
 
+        // Release SkipMovie's Esc as soon as nothing is left to skip, so the rest of the tap cannot reach the
+        // room (pause menu) or the title menu that follows the movie.
         EnterCriticalSection(&s_lock);
+        bool skipTap = s_skipTapActive;
+        LeaveCriticalSection(&s_lock);
+        bool skipStillUseful = skipTap && CanSkipMovieNowGuarded();
+
+        EnterCriticalSection(&s_lock);
+        if (skipTap && !skipStillUseful && s_skipTapActive)
+            ClearInputLocked();
         bool alreadyPublished = s_publishedInRoomThisFrame;
         s_publishedInRoomThisFrame = false;
         if (s_inputTtlRemaining > 0)

@@ -19,6 +19,30 @@ Get-Re0Log -Tail 20
 Stop-Re0
 ```
 
+## How the boot works
+
+With the loader (`dinput8.dll`) in the game folder, `boot-new-game.ps1` adds `bot=1` to `biorand-debug.ini`
+and boots through the bot channel instead of reading screen pixels. It reads the title screen state from the
+pipe snapshot (`Title.State`), skips the logos and movies with the `SkipMovie` action, presses Up if Quit is
+highlighted, presses Enter only on Start Game, the save notice and "Load successful", then sends `NewGame`. The loader then sets the difficulty and starts
+the game itself, so the New Game, difficulty and Game Setup menus are never shown. Each step prints its time.
+A timeout throws with the last snapshot and the last loader log lines.
+
+```powershell
+./tools/boot-new-game.ps1 -Difficulty Hard -Close
+./tools/boot-new-game.ps1 -DryRun     # stop at the main menu; the loader checks NewGame without starting it
+./tools/boot-new-game.ps1 -Pixel      # force the old screen-pixel path
+```
+
+The script falls back to the screen-pixel path (English UI, default keys, 16:9) when `dinput8.dll` is missing,
+the pipe does not open, or the loader is older than the title snapshot. The profile needs save data. Without
+it, the pipe path stops at the save-data dialog rather than answering it. `biorand-debug.ini` is put back as it
+was afterwards. Snapshot fields, actions and the title state table:
+[Bot Channel](https://github.com/biorand/re0/wiki/Bot-Channel).
+
+Tests (no game needed; they drive the script against a fake title screen):
+`Invoke-Pester ./tools/tests` (Pester 5+, PowerShell 7).
+
 Without the Steam client, set `RE0_LAUNCHER` to an exe that starts the game instead (for example gbe_fork's
 `steamclient_loader_x86.exe`). Setup, Defender, DirectX 9 runtime and first-start notes:
 [Workflow § Without the Steam client](https://github.com/biorand/re0/wiki/Workflow#without-the-steam-client-windows).

@@ -598,7 +598,7 @@ namespace Re0Harness
         public const string PipeName = "biorand-re0-bot";
         public const uint Magic = 0x544F4252u;
         public const ushort Version = 1;
-        public const int SnapshotSize = 3564;
+        public const int SnapshotSize = 3584; // 3564 before TitleInfo (#171); see $script:BotLegacySnapshotSize
         public const int AckSize = 80;
 
         private static readonly object _sync = new object();
@@ -765,8 +765,23 @@ $script:BotDikMap = @{
     'Up' = 0xC8; 'Left' = 0xCB; 'Right' = 0xCD; 'Down' = 0xD0
 }
 
+# Snapshot fields are only appended. Loaders before #171 send 3564 bytes and no TitleInfo.
+$script:BotLegacySnapshotSize = 3564
+$script:BotTitleOffset = 3564
+$script:BotTitleSize = 20
+$script:BotTitleScreens = @('None', 'Unknown', 'Intro', 'PressStart', 'Notice', 'LoadDialog', 'MainMenu',
+    'Difficulty', 'GameSetup', 'LoadGame', 'Options', 'Extras', 'Exit', 'Starting')
+$script:BotNewGameResults = @('None', 'Queued', 'Started', 'DryRunOk', 'Failed')
+$script:BotGameAreas = @('Unknown', 'Startup', 'Logo', 'Title', 'InGameStart', 'Game', 'Result', 'Credit',
+    'StaffRoll', 'LeechHunterStartup', 'LeechHunterTitle')
+
 function ConvertFrom-Re0Ack {
-    param([ushort]$ReplyType, [byte[]]$Bytes)
+    <#
+    .SYNOPSIS
+    Decodes an ack reply. Throws on an error status unless -NoThrow (then the caller checks .Status:
+    -1 InvalidRequest, -2 QueueFull, -3 NotReady, -4 Rejected, -5 InternalError).
+    #>
+    param([ushort]$ReplyType, [byte[]]$Bytes, [switch]$NoThrow)
     if ($Bytes.Length -ne [Re0Harness.BotPipe]::AckSize) {
         throw "Unexpected bot ack payload length: $($Bytes.Length)"
     }
@@ -777,7 +792,7 @@ function ConvertFrom-Re0Ack {
     $nul = [Array]::IndexOf($rawMsg, [byte]0)
     $msgLen = if ($nul -lt 0) { 64 } else { $nul }
     $msg = [System.Text.Encoding]::UTF8.GetString($rawMsg, 0, $msgLen)
-    if ($ReplyType -eq 0x80FF -or $status -lt 0) {
+    if (($ReplyType -eq 0x80FF -or $status -lt 0) -and -not $NoThrow) {
         throw "Bot error (status=$status): $msg"
     }
     [pscustomobject]@{
@@ -790,7 +805,7 @@ function ConvertFrom-Re0Ack {
 
 function ConvertFrom-Re0Snapshot {
     param([byte[]]$Bytes)
-    if ($Bytes.Length -ne [Re0Harness.BotPipe]::SnapshotSize) {
+    if ($Bytes.Length -lt $script:BotLegacySnapshotSize) {
         throw "Unexpected snapshot payload length: $($Bytes.Length)"
     }
     $readAscii = {
@@ -910,6 +925,23 @@ function ConvertFrom-Re0Snapshot {
         FadeDone = $Bytes[$uiOff + 62] -ne 0
     }
 
+    # TitleInfo (#171). Older loaders: Screen 'None', State -1, no NewGame support.
+    $title = [pscustomobject]@{ Present = $false; Screen = 'None'; ScreenId = 0; State = -1; Cursor = -1; Difficulty = -1; NewGameResult = 'None' }
+    if ($Bytes.Length -ge $script:BotTitleOffset + $script:BotTitleSize) {
+        $t = $script:BotTitleOffset
+        $screenId = [BitConverter]::ToInt32($Bytes, $t)
+        $resultId = [int]$Bytes[$t + 16]
+        $title = [pscustomobject]@{
+            Present = $true
+            Screen = if ($screenId -ge 0 -and $screenId -lt $script:BotTitleScreens.Count) { $script:BotTitleScreens[$screenId] } else { "$screenId" }
+            ScreenId = $screenId
+            State = [BitConverter]::ToInt32($Bytes, $t + 4)
+            Cursor = [BitConverter]::ToInt32($Bytes, $t + 8)
+            Difficulty = [BitConverter]::ToInt32($Bytes, $t + 12)
+            NewGameResult = if ($resultId -lt $script:BotNewGameResults.Count) { $script:BotNewGameResults[$resultId] } else { "$resultId" }
+        }
+    }
+
     [pscustomobject]@{
         Version = [BitConverter]::ToUInt32($Bytes, 0)
         FrameNumber = [BitConverter]::ToUInt32($Bytes, 4)
@@ -940,7 +972,133 @@ function ConvertFrom-Re0Snapshot {
         FlagWords = $flagWords
         Charas = @($charas)
         Pickups = @($pickups)
+        Title = $title
     }
+}
+
+function Format-Re0Snapshot {
+    <#
+    .SYNOPSIS
+    One line with the fields a boot or a hang is diagnosed from: area, phase, room, flags, title state, UI.
+    #>
+    param([Parameter(Mandatory)]$Snapshot)
+    $s = $Snapshot
+    $area = if ($s.GameArea -ge 0 -and $s.GameArea -lt $script:BotGameAreas.Count) { $script:BotGameAreas[$s.GameArea] } else { "$($s.GameArea)" }
+    $flags = @(
+        if ($s.SnapshotFlags -band 0x10) { 'playable' }
+        if ($s.SnapshotFlags -band 0x20) { 'loading' }
+        if ($s.SnapshotFlags -band 0x40) { 'paused' }
+        if ($s.SnapshotFlags -band 0x80) { 'input' }
+    ) -join ','
+    $t = $s.Title
+    $ui = $s.Ui
+    "frame=$($s.FrameNumber) area=$area phase=$($s.GamePhase) pending=$($s.PendingPhase) room=$($s.SceneCode) flags=[$flags] " +
+    "title=$($t.Screen)/0x$('{0:X}' -f $t.State) cursor=$($t.Cursor) difficulty=$($t.Difficulty) newGame=$($t.NewGameResult) " +
+    "movie=$([int]$ui.MovieActive) event=$([int]$ui.EventActive)/$([int]$ui.EventSkippable) message=$($ui.MessagePhase)"
+}
+
+function Get-Re0TitleBootStep {
+    <#
+    .SYNOPSIS
+    What a boot does next on this snapshot, from the title state (wiki Bot-Channel, title state table):
+    SkipMovie, Enter, Up, Wait, NewGame or Fail. Never Enter on Quit, a Yes/No or an error dialog,
+    and never Esc on a menu.
+
+    .OUTPUTS
+    [pscustomobject] @{ Step; Reason }
+    #>
+    param(
+        [Parameter(Mandatory)]$Snapshot,
+        # How long the title has been in this state (the caller tracks it); only 0x1F uses it.
+        [int]$StateAgeMs = 0
+    )
+    $t = $Snapshot.Title
+    $step = { param($s, $r) [pscustomobject]@{ Step = $s; Reason = $r } }
+    switch ($Snapshot.GameArea) {
+        2 { return & $step 'SkipMovie' 'logos' }                          # Logo
+        3 { }                                                              # Title: below
+        { $_ -in 4, 5 } { return & $step 'Fail' 'the game area is already in game' }
+        default { return & $step 'Wait' "area $($Snapshot.GameArea)" }  # Startup, Unknown
+    }
+    if (-not $t.Present) { return & $step 'Fail' 'the loader sends no TitleInfo (built before #171)' }
+    $state = $t.State
+    if ($state -eq 0x20 -or $state -eq 0x22) { return & $step 'NewGame' "title state 0x$('{0:X}' -f $state)" }
+    switch ($t.Screen) {
+        'None' { return & $step 'Wait' 'no title GUI yet' }
+        'Intro' { return & $step 'SkipMovie' 'title movie' }
+        'PressStart' {
+            if ($state -ne 0x07) { return & $step 'Wait' 'title fading in' }
+            if ($t.Cursor -eq 0) { return & $step 'Enter' 'Start Game' }
+            if ($t.Cursor -eq 1) { return & $step 'Up' 'Quit is highlighted' }
+            return & $step 'Wait' 'Start Game / Quit cursor unknown'
+        }
+        # 0x08..0x10: after Start Game and the save notice (OK only). 0x11/0x12: wait.
+        'Notice' {
+            if ($state -le 0x10) { return & $step 'Enter' 'save notice' }
+            return & $step 'Wait' "notice state 0x$('{0:X}' -f $state)"
+        }
+        # 0x13/0x14 read the file (op 6), 0x19/0x1A read slot data (op 5): wait. The rest are no-save-data,
+        # error and Yes/No dialogs: a person has to decide.
+        'LoadDialog' {
+            if ($state -in 0x13, 0x14, 0x19, 0x1A) { return & $step 'Wait' 'reading the save file' }
+            return & $step 'Fail' "save-data dialog (title state 0x$('{0:X}' -f $state)): start the game once by hand"
+        }
+        # 0x1F: main menu opening with the "Load successful" dialog (OK only), which waits for the player.
+        # Coming back to the title from a menu passes through 0x1F for one frame with no dialog open, and
+        # an Enter there confirms whatever the cursor is on: press only after 0x1F has lasted 1 s.
+        # 0x20 handled above.
+        'MainMenu' {
+            if ($StateAgeMs -lt 1000) { return & $step 'Wait' 'title state 0x1F is younger than 1 s (a Load successful dialog stays open; a menu return does not)' }
+            return & $step 'Enter' 'Load successful'
+        }
+        'Difficulty' { return & $step 'Wait' 'difficulty menu opening' }
+        'Unknown' { return & $step 'Wait' "unclassified title state 0x$('{0:X}' -f $state)" }
+        default { return & $step 'Fail' "unexpected title screen $($t.Screen) (state 0x$('{0:X}' -f $state))" }
+    }
+}
+
+function Wait-Re0Snapshot {
+    <#
+    .SYNOPSIS
+    Polls snapshots until -Until returns true for one, and returns that snapshot. -Every runs on each
+    snapshot that does not match (for example to send SkipMovie). On timeout it throws with the last
+    snapshot (Format-Re0Snapshot) and the last loader log lines, so a hang is diagnosable from the error.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][scriptblock]$Until,
+        [scriptblock]$Every,
+        [int]$TimeoutSec = 60,
+        [int]$PollMs = 100
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $last = $null
+    while ((Get-Date) -lt $deadline) {
+        $last = Get-Re0Snapshot
+        if (& $Until $last) { return $last }
+        if ($Every) { & $Every $last }
+        Start-Sleep -Milliseconds $PollMs
+    }
+    $dump = if ($last) { Format-Re0Snapshot $last } else { 'no snapshot' }
+    $log = @(Get-Re0Log -Tail 8) -join "`n    "
+    throw "Timed out after $TimeoutSec s waiting for: $Name`n  last snapshot: $dump`n  loader log:`n    $log"
+}
+
+function Set-Re0DebugOption {
+    <#
+    .SYNOPSIS
+    Sets one key=value line in <game>\biorand-debug.ini and keeps every other line (Set-Re0Debug
+    rewrites the whole file). Creates the file if needed. Returns $true if the file was created.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Value, [string]$GameDir)
+    $ini = Get-Re0DebugIniPath $GameDir
+    $created = -not (Test-Path -LiteralPath $ini)
+    $lines = if ($created) { @('# BioRand loader debug options (for tests; delete this file to turn them off)') }
+    else { @(Get-Content -LiteralPath $ini | Where-Object { $_ -notmatch "^\s*$([regex]::Escape($Name))\s*=" }) }
+    Set-Content -LiteralPath $ini -Value (@($lines) + "$Name=$Value") -Encoding ascii
+    $created
 }
 
 function Get-Re0Snapshot {
@@ -1050,14 +1208,19 @@ function Send-Re0DebugAction {
     .DESCRIPTION
     Note: Teleport writes raw world coordinates (F0=X, F1=Y, F2=Z) with no floor/collision snapping;
     callers must supply a valid walkable floor position so the unit does not fall below room geometry.
+    NewGame (I0 = difficulty 0 Easy / 1 Normal / 2 Hard, I1 = 1 for a dry run) is accepted only at the title
+    main menu or difficulty menu (snapshot Title.State 0x20 / 0x22). SkipMovie taps Esc once while the logos,
+    the title movie, a movie or a skippable event play. Both reply Rejected (-4) otherwise.
+    With -NoThrow an error status is returned in .Status instead of thrown.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateSet(
             'WarpRoom', 'Teleport', 'GiveItem', 'SetBagSlot', 'EquipSlot', 'ClearBag',
             'SetFlag', 'SaveSlot', 'LoadSlot', 'SwitchCharacter', 'SetHp', 'SetInvincible',
-            'SetTeamMode', 'SetSpeedMultiplier', 'OpenItemBox'
+            'SetTeamMode', 'SetSpeedMultiplier', 'OpenItemBox', 'NewGame', 'SkipMovie'
         )][string]$Action,
+        [switch]$NoThrow,
         [uint32]$Flags = 0,
         [int]$I0 = 0,
         [int]$I1 = 0,
@@ -1073,6 +1236,7 @@ function Send-Re0DebugAction {
         'WarpRoom' = 1; 'Teleport' = 2; 'GiveItem' = 3; 'SetBagSlot' = 4; 'EquipSlot' = 5; 'ClearBag' = 6
         'SetFlag' = 7; 'SaveSlot' = 8; 'LoadSlot' = 9; 'SwitchCharacter' = 10; 'SetHp' = 11
         'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14; 'OpenItemBox' = 16
+        'NewGame' = 17; 'SkipMovie' = 18
     }
     $act = [byte[]]::new(48)
     [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$kinds[$Action]), 0, $act, 0, 4)
@@ -1087,11 +1251,12 @@ function Send-Re0DebugAction {
     [Buffer]::BlockCopy([BitConverter]::GetBytes($F3), 0, $act, 36, 4)
     [ushort]$rt = 0
     $bytes = [Re0Harness.BotPipe]::Request(6, $act, $TimeoutMs, [ref]$rt, 0)
-    ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes
+    ConvertFrom-Re0Ack -ReplyType $rt -Bytes $bytes -NoThrow:$NoThrow
 }
 
 Export-ModuleMember -Function Get-Re0GameDir, Get-Re0Process, Get-Re0Window, Start-Re0, Set-Re0Focus, Send-Re0Key,
     Save-Re0Screenshot, Get-Re0Brightness, Wait-Re0Brightness, Get-Re0RowBrightness, Get-Re0HighlightedRow,
     Wait-Re0Menu, Select-Re0MenuRow, Get-Re0LogPath, Get-Re0Log, Wait-Re0Log, Wait-Re0Room, Stop-Re0,
-    Get-Re0DebugIniPath, Set-Re0Debug, Clear-Re0Debug, Connect-Re0Bot, Disconnect-Re0Bot,
-    Get-Re0Snapshot, Send-Re0Input, Send-Re0DebugAction
+    Get-Re0DebugIniPath, Set-Re0Debug, Set-Re0DebugOption, Clear-Re0Debug, Connect-Re0Bot, Disconnect-Re0Bot,
+    Get-Re0Snapshot, Format-Re0Snapshot, Wait-Re0Snapshot, Get-Re0TitleBootStep, Send-Re0Input, Send-Re0DebugAction,
+    ConvertFrom-Re0Snapshot
