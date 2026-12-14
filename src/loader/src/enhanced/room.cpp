@@ -16,6 +16,7 @@
 //    against the loaded room's entry count before the player is placed.
 
 #include "bot_format.h"
+#include "coop/coop.h"
 #include "guard.h"
 #include "hook.h"
 #include "loader.h"
@@ -355,6 +356,8 @@ namespace
                 enhanced::Log("debug: bot=%s", s_debug.bot.botEnabled ? "1" : "0");
             else if (_stricmp(key, "bot_speed") == 0 && s_debug.bot.speedEnabled)
                 enhanced::Log("debug: bot_speed=%.2fx", s_debug.bot.initialSpeed);
+            else if (_stricmp(key, "bot_pipe") == 0)
+                enhanced::Log("debug: bot_pipe=%s", s_debug.bot.pipeName);
         }
         else
         {
@@ -653,6 +656,8 @@ namespace
             enhanced::Log("room=%s", code);
         }
 
+        enhanced::coop::OnRoomPlayable();
+
         // The seed's start room (door randomizer), on a new game.
         if (OnStartRoom(room))
         {
@@ -777,7 +782,13 @@ namespace
     {
         if (enhanced::BotEnabled())
             enhanced::BotOnRoomTransition(room, entry);
-        return reinterpret_cast<RoomTransitionFn>(kRoomTransition)(self, room, entry, flags);
+        bool coop = enhanced::coop::Enabled();
+        if (coop)
+            enhanced::coop::OnRoomTransition(room, entry, flags);
+        uintptr_t result = reinterpret_cast<RoomTransitionFn>(kRoomTransition)(self, room, entry, flags);
+        if (coop)
+            enhanced::coop::OnRoomTransitionDone();
+        return result;
     }
 
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
@@ -895,6 +906,11 @@ namespace enhanced
     float BotInitialSpeed()
     {
         return s_debug.bot.initialSpeed;
+    }
+
+    const char* BotPipeName()
+    {
+        return s_debug.bot.pipeName;
     }
 
     void FormatRoomCode(int room, char (&out)[16])
@@ -1088,17 +1104,34 @@ namespace enhanced
         // biorand-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
         if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
             Log("debug: entry check in the room transition: ok");
-        if (s_debug.menu)
+        // Co-op runs its per-frame network step from the menu's sGameTool::move hook, so the menu
+        // stays installed in a co-op session even with menu=0.
+        if (s_debug.menu || enhanced::coop::Enabled() || enhanced::coop::InvitesWanted())
+        {
+            if (!s_debug.menu)
+                Log("debug: menu=0 ignored: co-op needs the menu's late-frame hook");
             InstallDebugMenu(s_debug.menuKey);
+        }
         else
             Log("debug: menu off (menu=0)");
 
+        if (BotEnabled() || enhanced::coop::Enabled())
+            EnsureCoopRoomHooks();
         if (BotEnabled())
-        {
-            if (PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
-                Log("bot: hook room transition entry capture (0x%08X): ok",
-                    static_cast<unsigned>(kRoomTransitionCallSite));
             InstallBotChannel();
+        else if (enhanced::coop::Enabled() && enhanced::coop::GetConfig().session)
+            InstallKeyboardFocusHook(); // a passed skip vote's Esc reaches a background window
+    }
+
+    void EnsureCoopRoomHooks()
+    {
+        static bool s_transitionHooked;
+        if (!s_transitionHooked && PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
+        {
+            s_transitionHooked = true;
+            Log("hook room transition (0x%08X, bot entry capture, co-op): ok", static_cast<unsigned>(kRoomTransitionCallSite));
         }
+        if (enhanced::coop::Enabled() && enhanced::coop::GetConfig().session)
+            InstallKeyboardFocusHook(); // a passed skip vote's Esc reaches a background window
     }
 }

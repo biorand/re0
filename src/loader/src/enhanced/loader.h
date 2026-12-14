@@ -77,6 +77,9 @@ namespace enhanced
     void LoadModSettings();
     // True if any mod has a file.
     bool HaveModFiles();
+    // Fingerprint of the loaded mods (names, zip entry CRCs, folder file names and sizes), for the co-op
+    // handshake. Computed on first call, after InitMods.
+    uint64_t ModsHash();
     // Whether the last mod (in load order) that has rel can be read. modName (optional) receives the
     // mod's file or folder name.
     bool HasModFile(const wchar_t* rel, const wchar_t** modName = nullptr);
@@ -194,7 +197,13 @@ namespace enhanced
     bool BotEnabled();
     bool BotSpeedEnabled();
     float BotInitialSpeed();
+    // bot_pipe= (default "biorand-re0-bot"), without the \\.\pipe\ prefix.
+    const char* BotPipeName();
     void InstallBotChannel();
+    void InstallKeyboardFocusHook();
+    // #176: a co-op session that went live at runtime: the room-transition hook and the keyboard focus
+    // hook that a co-op ini installs at boot (both once).
+    void EnsureCoopRoomHooks();
     void ShutdownBotChannel();
     void BotOnRoomPhaseMain(void* phase, bool playable);
     void BotOnLateFrame();
