@@ -558,10 +558,10 @@ namespace
         for (size_t i = 0; i < count; i++)
             if (!WriteHook(hooks[i], true))
             {
-                while (i-- > 0)
-                    WriteHook(hooks[i], false);
                 enhanced::Log("options: could not write 0x%08X; Enhanced entry not installed",
                              static_cast<unsigned>(hooks[i].site));
+                while (i-- > 0)
+                    WriteHook(hooks[i], false);
                 return false;
             }
         return true;

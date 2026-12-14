@@ -322,8 +322,10 @@ namespace enhanced::coop::sync
                 m_stats.blocksReceived++;
                 return ApplyBlock(b, apply, out);
             }
+            default:
+                // The other messages go to their own handlers (the caller routes them).
+                return false;
             }
-            return false;
         }
 
         void Resync(const std::vector<BlockId>& blocks, uint64_t nowMs, SyncApply& apply, Outbox& out)
