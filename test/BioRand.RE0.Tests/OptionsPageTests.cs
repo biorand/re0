@@ -23,13 +23,31 @@ public sealed class OptionsPageTests
         Assert.Equal(["Item Box", "Doors"], general.Groups.Select(x => x.Label).ToArray());
         var doors = general.Groups[1];
         Assert.Null(doors.Warning);
-        Assert.Equal([DoorRandomizerOptions.RandomizeKey, DoorRandomizerOptions.RoomsKey, DoorRandomizerOptions.ModeKey], doors.Items.Select(x => x.Id ?? "").ToArray());
+        Assert.Equal([DoorRandomizerOptions.RandomizeKey, DoorRandomizerOptions.RoomsKey, DoorRandomizerOptions.ModeKey, DoorSkipOptions.Key], doors.Items.Select(x => x.Id ?? "").ToArray());
         var mode = doors.Items[2];
         Assert.Equal(("dropdown", (object)"Coop"), (mode.Type, mode.Default!));
         Assert.Equal(["Coop", "Solo"], mode.Options!);
         Assert.DoesNotContain(doors.Items, x => x.Label!.Contains("xperimental", StringComparison.Ordinal));
         var rooms = doors.Items[1];
         Assert.Equal((0.0, 100.0, 1.0), (rooms.Min, rooms.Max, rooms.Step));
+        var skip = doors.Items[3];
+        Assert.Equal(("dropdown", (object)"Off"), (skip.Type, skip.Default!));
+        Assert.Equal(["Off", "Always", "On press"], skip.Options!);
+    }
+
+    [Fact]
+    public void DoorSkip_ByOptionName_DefaultOff()
+    {
+        Assert.Equal(DoorSkip.Off, DoorSkipOptions.FromConfiguration(TestMaps.DefaultConfig(RealMap)));
+        Assert.Equal(DoorSkip.Off, DoorSkipOptions.FromConfiguration(RandomizerConfiguration.FromJson("{}")));
+        Assert.Equal(DoorSkip.Always, DoorSkipOptions.FromConfiguration(Config("""{"doors/skip": "Always"}""")));
+        Assert.Equal(DoorSkip.OnPress, DoorSkipOptions.FromConfiguration(Config("""{"doors/skip": "On press"}""")));
+        Assert.Equal(DoorSkip.OnPress, DoorSkipOptions.Parse("onpress"));
+        // Every option of the dropdown is understood, in enum order.
+        Assert.Equal(Enum.GetValues<DoorSkip>(), DoorSkipOptions.Options.Select(DoorSkipOptions.Parse).ToArray());
+        // Unknown names and numbers fall back to Off.
+        Assert.Equal(DoorSkip.Off, DoorSkipOptions.Parse("1"));
+        Assert.Equal(DoorSkip.Off, DoorSkipOptions.Parse("sometimes"));
     }
 
     [Fact]

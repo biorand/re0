@@ -93,6 +93,7 @@ add_library(dinput8 SHARED
     src/overlay.cpp
     src/mods.cpp
     src/room.cpp
+    src/doorskip.cpp
     src/patches.cpp
     src/debugmenu.cpp
     src/debugdraw.cpp

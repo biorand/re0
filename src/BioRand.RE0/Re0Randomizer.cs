@@ -79,7 +79,8 @@ public sealed class Re0Randomizer
         var mod = new ModBuilder(options.GameInputPath)
             .AddFile(MetadataFileName, CreateMetadata(input, configuration, options))
             .AddFile(LogFileName, Encoding.UTF8.GetBytes(CreateLogHeader(input, configuration, generatedAt) + generation.SpoilerLog))
-            .AddFile(ModIniFileName, CreateModIni(input.Seed, BuildVersion, generation.DoorResult?.Start, itemBox));
+            .AddFile(ModIniFileName, CreateModIni(input.Seed, BuildVersion, generation.DoorResult?.Start, itemBox,
+                DoorSkipOptions.FromConfiguration(configuration)));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
@@ -166,9 +167,11 @@ public sealed class Re0Randomizer
     /// <c>description</c> name the mod in the loader's log. With door randomization, <c>start=&lt;room&gt;:&lt;entry&gt;</c>:
     /// on a new game the loader brings Billy into the party and warps to this room; Solo (biorand/re0#164) adds
     /// <c>partner=0</c> (straight to the room, Rebecca alone) and <c>partner_join=&lt;room&gt;:&lt;entry&gt;</c> (Billy joins
-    /// there, the end piece's entrance). With an item box, <c>item_box</c> and <c>allow_leave</c>.
+    /// there, the end piece's entrance). With an item box, <c>item_box</c> and <c>allow_leave</c>. With a door skip
+    /// (biorand/re0#138), <c>door_skip=always</c> or <c>door_skip=press</c>.
     /// </summary>
-    internal static byte[] CreateModIni(int seed, string version, DoorStart? start, ItemBoxOptions itemBox)
+    internal static byte[] CreateModIni(int seed, string version, DoorStart? start, ItemBoxOptions itemBox,
+        DoorSkip doorSkip = DoorSkip.Off)
     {
         var text = new StringBuilder();
         text.Append("# BioRand: what the loader needs to know about this mod (see the Loader wiki page)\n");
@@ -186,6 +189,7 @@ public sealed class Re0Randomizer
         }
         if (itemBox.Enabled)
             text.Append(itemBox.ToModIni());
+        text.Append(DoorSkipOptions.ToModIni(doorSkip));
         return Encoding.ASCII.GetBytes(text.ToString());
     }
 

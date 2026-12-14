@@ -26,6 +26,19 @@ public sealed class ModIniTests
         Assert.EndsWith("\nstart=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n", all);
     }
 
+    [Theory]
+    [InlineData(DoorSkip.Off, null)]
+    [InlineData(DoorSkip.Always, "door_skip=always")]
+    [InlineData(DoorSkip.OnPress, "door_skip=press")]
+    public void ModIni_DoorSkip_OnlyWhenOn(DoorSkip skip, string? line)
+    {
+        var text = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(5, "abc1234", null, new ItemBoxOptions(), skip));
+        if (line == null)
+            Assert.DoesNotContain("door_skip", text, StringComparison.Ordinal);
+        else
+            Assert.EndsWith($"\n{line}\n", text);
+    }
+
     [Fact]
     public void LogHeader_HasVersionTimeSeedAndChangedOptions()
     {

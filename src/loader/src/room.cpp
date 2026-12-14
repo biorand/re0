@@ -125,6 +125,8 @@ namespace
         bool boxItemsSet = false;
         bool menu = true;
         int menuKey = VK_F5;
+        std::string doorSkip; // door_skip= (doorskip.cpp), overrides the mod.ini's
+        bool doorSkipSet = false;
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
         biorand::bot::BotIniConfig bot;
@@ -271,6 +273,11 @@ namespace
                 s_debug.warpSet = true;
                 s_debug.warp = warp;
             }
+        }
+        else if (_stricmp(key, "door_skip") == 0)
+        {
+            s_debug.doorSkip = value;
+            s_debug.doorSkipSet = true;
         }
         else if (_stricmp(key, "warp_list") == 0)
         {
@@ -887,6 +894,14 @@ namespace
 
 namespace biorand
 {
+    bool DebugDoorSkip(std::string& value)
+    {
+        if (!s_debug.doorSkipSet)
+            return false;
+        value = s_debug.doorSkip;
+        return true;
+    }
+
     bool DebugEnabled()
     {
         return s_debug.enabled;

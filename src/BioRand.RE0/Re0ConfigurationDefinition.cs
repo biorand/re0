@@ -89,6 +89,15 @@ public static class Re0ConfigurationDefinition
             Options = DoorRandomizerOptions.ModeOptions,
             Default = nameof(DoorMode.Coop)
         });
+        group.Items.Add(new GroupItem()
+        {
+            Id = DoorSkipOptions.Key,
+            Label = "Door skip",
+            Description = "Off plays the door animation between rooms. Always skips it: the screen fades out and the next room fades in, as through a vent. On press plays it, and pressing the action button cuts it short. Works with or without Randomize doors.",
+            Type = "dropdown",
+            Options = DoorSkipOptions.Options,
+            Default = DoorSkipOptions.Options[0]
+        });
     }
 
     private static void AddItemOptions(RandomizerConfigurationDefinition result, Map map)

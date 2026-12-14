@@ -71,6 +71,12 @@ namespace biorand
 
     // True when biorand-debug.ini was found (room.cpp).
     bool DebugEnabled();
+    // door_skip= from biorand-debug.ini, if it has one (room.cpp).
+    bool DebugDoorSkip(std::string& value);
+
+    // Door skip (doorskip.cpp, biorand/re0#138): door_skip= from the mods' mod.ini (or biorand-debug.ini), and the
+    // door timing log. Needs decrypted game code; after InstallRoomHooks, which reads biorand-debug.ini.
+    void InstallDoorSkip();
     // Room code ("tr05") for a room index; "#<index>" if out of range.
     void FormatRoomCode(int room, char (&out)[16]);
     int StageCount();
