@@ -1618,6 +1618,29 @@ void TestNewGameFollow()
     CHECK(!host.OnNewGame(ng, true, h) && h.empty());
 }
 
+// Review O1: the guest's game didn't take the skip (the movie's fade-in): Esc again once a second while
+// it still plays the opening, at most kPresses times; nothing once the opening is over.
+void TestOpeningSkipRetry()
+{
+    OpeningSkipRetry r;
+    CHECK(!r.Active() && !r.Due(5000, true)); // no skip decided: nothing
+    r.OnSkip(1000);
+    CHECK(r.Active());
+    CHECK(!r.Due(1999, true) && r.Due(2000, true) && !r.Due(2001, true));
+    int presses = 1;
+    for (uint32_t t = 3000; t < 60000; t += 100)
+        presses += r.Due(t, true) ? 1 : 0;
+    CHECK(presses == OpeningSkipRetry::kPresses && !r.Active());
+    // It took: the opening is over, no more presses.
+    r.OnSkip(100000);
+    CHECK(!r.Due(101000, false) && !r.Active() && !r.Due(102000, true));
+    // Across the clock's wrap.
+    r.OnSkip(0xFFFFFF00u);
+    CHECK(!r.Due(0xFFFFFFF0u, true) && r.Due(0x000002E8u, true));
+    r.Reset();
+    CHECK(!r.Active());
+}
+
 void TestOpeningSkipVote()
 {
     OpeningSkipVote host(Player::Host), guest(Player::Guest);
@@ -1878,6 +1901,7 @@ int main()
     TestBorrowedSlotReturns();
     TestNewGameFollow();
     TestOpeningSkipVote();
+    TestOpeningSkipRetry();
     TestLoadFollow();
     TestCaptionSync();
     TestSkipJoinCaption();
