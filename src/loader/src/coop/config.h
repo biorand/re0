@@ -22,6 +22,8 @@
 //                        lobby_dir, UDP on 127.0.0.1, the bot's CoopTest 9 stands in for an invite)
 //   lobby_dir=...        local: the shared folder (default %TEMP%\biorand-coop-lobbies)
 //   lobby_port=27350     local: the UDP port a host listens on
+//   invite_key=F6        the key that opens Steam's invite dialog for our lobby (F1-F24, a virtual-key
+//                        code, or 0 for none); the F5 menu has the same entry
 //   A file with only these keys (and name=) doesn't turn co-op on: the game stays single-player until
 //   someone joins through an invite.
 //
@@ -45,6 +47,7 @@
 // key wins. All keys are listed on the Co-op wiki page.
 
 #include "impair.h"
+#include "invite.h"
 #include "menu_pause.h"
 #include "net_format.h"
 
@@ -126,8 +129,9 @@ namespace biorand::coop
         int steamChannel = 0;          // steam_channel
         // role= is set: a network session (the network starts, and the session defaults apply).
         bool session = false;
-        // #176: Steam invites (invites=, lobby=, lobby_dir=, lobby_port=).
+        // #176: Steam invites (invites=, lobby=, lobby_dir=, lobby_port=, invite_key=).
         bool invites = true;
+        int inviteKey = invite::kDefaultInviteKey; // virtual-key code, 0 = no key
         bool localLobby = false;
         std::string lobbyDir;
         uint16_t lobbyPort = net::kDefaultPort;
@@ -312,7 +316,8 @@ namespace biorand::coop
         for (const auto& [key, raw] : cfg.values)
         {
             std::string v = CoopConfig::Lower(raw);
-            if (key == "invites" || key == "lobby" || key == "lobby_dir" || key == "lobby_port")
+            if (key == "invites" || key == "lobby" || key == "lobby_dir" || key == "lobby_port" ||
+                key == "invite_key")
                 continue; // #176, below; they don't turn co-op on
             if (key != "name")
                 cfg.coopKeys = true;
@@ -407,6 +412,14 @@ namespace biorand::coop
             warn("lobby=" + lobbyKind + " is not steam or local; using steam");
         cfg.lobbyDir = cfg.GetString("lobby_dir");
         cfg.lobbyPort = port("lobby_port", net::kDefaultPort, false);
+        if (auto key = cfg.Find("invite_key"))
+        {
+            int vk = invite::ParseHotkey(*key);
+            if (vk < 0)
+                warn("invite_key=" + *key + " is not F1-F24, a key code or 0; using " + invite::HotkeyName(invite::kDefaultInviteKey));
+            else
+                cfg.inviteKey = vk;
+        }
 
         // [debug]: the simulated network. A percentage with up to two decimals, e.g. 2 or 0.5.
         auto percent = [&](const std::string& key, const std::string& v) -> uint32_t {

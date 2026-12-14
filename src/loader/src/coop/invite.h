@@ -143,6 +143,57 @@ namespace biorand::coop::invite
         return lobby;
     }
 
+    // ---- The friends list's "Invite to Play" (rich presence connect_private) ------------------------
+    //
+    // Steam's friends list (steamui sp.js, the friend's context menu) offers a game invite when the
+    // inviter's persona has a game lobby (not set for a private lobby), a `connect` rich presence (which
+    // also gives EVERY friend "Join Game": never set), or a `connect_private` rich presence: "Invite to
+    // Play" -> InviteUserToGame(friend, that string). connect_private shows nothing to other friends, so
+    // only an invited friend gets the string: on the command line when Steam starts their game, else in
+    // GameRichPresenceJoinRequested_t (337).
+
+    inline constexpr const char* kPresenceConnectPrivate = "connect_private";
+    inline constexpr size_t kPresenceMaxValue = 256; // SDK 1.29: k_cchMaxRichPresenceValueLength, with the NUL
+
+    // The string for our lobby: the same as Steam's own lobby invites, so a cold start goes through
+    // ParseConnectLobby.
+    inline std::string BuildPrivateConnect(uint64_t lobby)
+    {
+        return lobby != 0 ? "+connect_lobby " + std::to_string(lobby) : std::string();
+    }
+
+    // A connect string (callback 337) split at spaces and tabs, as Steam adds it to a command line.
+    inline std::vector<std::string> SplitConnectString(std::string_view s)
+    {
+        std::vector<std::string> out;
+        std::string cur;
+        for (char c : s)
+        {
+            if (c == '\0')
+                break;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            {
+                if (!cur.empty())
+                    out.push_back(std::move(cur));
+                cur.clear();
+            }
+            else
+                cur += c;
+        }
+        if (!cur.empty())
+            out.push_back(std::move(cur));
+        return out;
+    }
+
+    inline uint64_t ParseConnectString(std::string_view s) { return ParseConnectLobby(SplitConnectString(s)); }
+
+    // connect_private is set only while a friend can join this game's lobby: it is open, nobody is
+    // connected or connecting, and this game isn't joining (or the guest of) someone else's.
+    inline bool WantPrivateConnect(uint64_t ownLobby, bool sessionBusy, bool joining, bool guest)
+    {
+        return ownLobby != 0 && !sessionBusy && !joining && !guest;
+    }
+
     // ---- Names and ids in text --------------------------------------------------------------------
 
     // A name for the game's message box: printable ASCII only (every language's font has it), no message
@@ -237,6 +288,7 @@ namespace biorand::coop::invite
         HostMismatch,   // host, status for a few seconds: "<name> has a different loader"
         HostJoined,     // host at the title, status for a few seconds: "<name> joined. Start or load a game."
         Left,           // either, status for a few seconds: "<name> left the game"
+        Invite,         // the invite dialog's key: a status box for a few seconds, its text in `name` (InviteDialogText)
     };
 
     // ---- The guest ---------------------------------------------------------------------------------
@@ -783,4 +835,148 @@ namespace biorand::coop::invite
     // The attract demo starts when the idle timer of "Press any key" runs out: its own pause bit stops it
     // while linked.
     inline bool AttractOff(int32_t state, bool guestLinked) { return guestLinked && state == kTitlePressAnyKey; }
+
+    // ---- Steam's invite dialog (the F6 key, the F5 menu) ----------------------------------------------
+    //
+    // A private lobby isn't offered by the friends list's "Invite to Game" (seen: only "Watch Game",
+    // "Community Hub", "Invite to Watch"), so the player opens Steam's own invite dialog for our lobby
+    // (ISteamFriends::ActivateGameOverlayInviteDialog). Sending the invite is the player's choice there.
+
+    inline constexpr int kDefaultInviteKey = 0x75; // VK_F6: free in RE0 HD (the game binds no F key; F5 is the debug menu)
+
+    // biorand-coop.ini invite_key=: F1-F24, a virtual-key code (0x75 or 117), or 0 / off / none for no key.
+    // -1 when it isn't one of those.
+    inline int ParseHotkey(std::string_view text)
+    {
+        std::string t;
+        for (char c : text)
+            if (c != ' ' && c != '\t')
+                t += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        if (t == "0" || t == "off" || t == "none" || t == "no")
+            return 0;
+        if (t.size() >= 2 && t.size() <= 3 && t[0] == 'f')
+        {
+            int n = 0;
+            for (size_t i = 1; i < t.size(); i++)
+            {
+                if (t[i] < '0' || t[i] > '9')
+                    return -1;
+                n = n * 10 + (t[i] - '0');
+            }
+            return n >= 1 && n <= 24 && t[1] != '0' ? 0x70 + n - 1 : -1;
+        }
+        if (t.empty())
+            return -1;
+        char* end = nullptr;
+        long n = std::strtol(t.c_str(), &end, 0);
+        return end != nullptr && *end == '\0' && n > 0 && n < 255 ? static_cast<int>(n) : -1;
+    }
+
+    // "F6", or "0x41" for a key that isn't an F key; "none" for 0.
+    inline std::string HotkeyName(int vk)
+    {
+        char t[8];
+        if (vk >= 0x70 && vk <= 0x87)
+            std::snprintf(t, sizeof(t), "F%d", vk - 0x70 + 1);
+        else if (vk > 0 && vk < 255)
+            std::snprintf(t, sizeof(t), "0x%02X", vk);
+        else
+            return "none";
+        return t;
+    }
+
+    enum class InviteDialog : uint8_t
+    {
+        Open,          // opened for our lobby
+        IniSession,    // biorand-coop.ini role= (or --host / --join): invites are off
+        InvitesOff,    // invites=0
+        InCoop,        // a co-op game is on with the other player connected
+        Joining,       // this game is joining someone else's (the guest flow runs)
+        Guest,         // this game went live as a guest: the role stays until the game restarts
+        LocalLobby,    // lobby=local (tests): there's no Steam lobby
+        NoSteam,       // the game's Steam isn't up
+        Offline,       // Steam isn't logged on: no lobby can be opened
+        LobbyNotOpen,  // our lobby is being created
+        OverlayOff,    // ISteamUtils::IsOverlayEnabled is false (off in Steam, or not hooked yet)
+    };
+
+    struct InviteDialogContext
+    {
+        bool invitesOn = false;      // InvitesWanted()
+        bool iniSession = false;     // ExplicitSession()
+        bool localLobby = false;
+        bool connected = false;      // a session with the other player connected
+        bool joining = false;        // the guest flow runs
+        bool guest = false;          // the runtime session is a guest's (armed or live)
+        bool steamReady = false;
+        bool loggedOn = false;
+        uint64_t ownLobby = 0;
+        bool overlayEnabled = false;
+    };
+
+    inline InviteDialog CheckInviteDialog(const InviteDialogContext& c)
+    {
+        if (c.iniSession)
+            return InviteDialog::IniSession;
+        if (!c.invitesOn)
+            return InviteDialog::InvitesOff;
+        if (c.connected)
+            return InviteDialog::InCoop;
+        if (c.joining)
+            return InviteDialog::Joining;
+        if (c.guest)
+            return InviteDialog::Guest;
+        if (c.localLobby)
+            return InviteDialog::LocalLobby;
+        if (!c.steamReady)
+            return InviteDialog::NoSteam;
+        if (!c.loggedOn)
+            return InviteDialog::Offline;
+        if (c.ownLobby == 0)
+            return InviteDialog::LobbyNotOpen;
+        if (!c.overlayEnabled)
+            return InviteDialog::OverlayOff;
+        return InviteDialog::Open;
+    }
+
+    // The status box's text (lines of at most 45 characters, as the game's own boxes).
+    inline const char* InviteDialogText(InviteDialog d)
+    {
+        switch (d)
+        {
+        case InviteDialog::Open: return "Steam invite: pick a friend\r\nin the Steam overlay.";
+        case InviteDialog::IniSession: return "Steam invites are off:\r\nbiorand-coop.ini sets up the game (role=).";
+        case InviteDialog::InvitesOff: return "Steam invites are off\r\n(invites=0 in biorand-coop.ini).";
+        case InviteDialog::InCoop: return "You are already in a co-op game.";
+        case InviteDialog::Joining: return "Steam invite: you are joining\r\na friend's game.";
+        case InviteDialog::Guest: return "Steam invite: you joined a friend's game.\r\nRestart the game to invite friends.";
+        case InviteDialog::LocalLobby: return "Steam invite: not with lobby=local\r\n(the test lobby on this PC).";
+        case InviteDialog::NoSteam: return "Steam invite: Steam isn't running.";
+        case InviteDialog::Offline: return "Steam invite: Steam is offline.\r\nInvites need Steam to be online.";
+        case InviteDialog::LobbyNotOpen: return "Steam invite: your lobby isn't open yet.\r\nTry again in a few seconds.";
+        case InviteDialog::OverlayOff:
+            return "Steam invite: the Steam overlay isn't on.\r\nTurn it on in Steam (Settings, In Game)\r\nand restart the game.";
+        }
+        return "";
+    }
+
+    // For the log.
+    inline const char* InviteDialogWhy(InviteDialog d)
+    {
+        switch (d)
+        {
+        case InviteDialog::Open: return "opened";
+        case InviteDialog::IniSession: return "not opened: biorand-coop.ini sets up a session (role= or the command line), so invites are off";
+        case InviteDialog::InvitesOff: return "not opened: invites=0";
+        case InviteDialog::InCoop: return "not opened: a co-op game is on and the other player is connected";
+        case InviteDialog::Joining: return "not opened: this game is joining someone else's";
+        case InviteDialog::Guest: return "not opened: this game is a guest (the role stays until the game restarts)";
+        case InviteDialog::LocalLobby: return "not opened: lobby=local has no Steam lobby";
+        case InviteDialog::NoSteam: return "not opened: the game's Steam isn't up";
+        case InviteDialog::Offline: return "not opened: Steam isn't logged on, so there's no lobby";
+        case InviteDialog::LobbyNotOpen: return "not opened: our lobby isn't open yet";
+        case InviteDialog::OverlayOff: return "not opened: IsOverlayEnabled is false (off in Steam, or not hooked into the game yet)";
+        }
+        return "?";
+    }
 }

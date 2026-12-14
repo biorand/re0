@@ -284,7 +284,7 @@ namespace biorand::coop::steam
         virtual uint64_t* GetLobbyOwner(uint64_t* out, uint64_t lobby) = 0;                                // 35
     };
 
-    // ISteamFriends, "SteamFriends014" (methods 0-27 of SDK 1.29).
+    // ISteamFriends, "SteamFriends014" (methods 0-39 of SDK 1.29).
     class ISteamFriends014
     {
     public:
@@ -302,6 +302,14 @@ namespace biorand::coop::steam
         BIORAND_UNUSED_VIRTUAL(24) BIORAND_UNUSED_VIRTUAL(25) BIORAND_UNUSED_VIRTUAL(26)
 #undef BIORAND_UNUSED_VIRTUAL
         virtual void ActivateGameOverlayInviteDialog(uint64_t lobby) = 0; // 27
+#define BIORAND_UNUSED_VIRTUAL(n) virtual void Unused##n() = 0;
+        BIORAND_UNUSED_VIRTUAL(28) BIORAND_UNUSED_VIRTUAL(29) BIORAND_UNUSED_VIRTUAL(30) BIORAND_UNUSED_VIRTUAL(31)
+        BIORAND_UNUSED_VIRTUAL(32) BIORAND_UNUSED_VIRTUAL(33) BIORAND_UNUSED_VIRTUAL(34) BIORAND_UNUSED_VIRTUAL(35)
+        BIORAND_UNUSED_VIRTUAL(36)
+#undef BIORAND_UNUSED_VIRTUAL
+        virtual bool SetRichPresence(const char* key, const char* value) = 0;        // 37 (value "" deletes the key)
+        virtual void Unused38() = 0;                                                 // 38 ClearRichPresence
+        virtual const char* GetFriendRichPresence(uint64_t user, const char* key) = 0; // 39
     };
 
     // ISteamUtils, "SteamUtils007" (methods 0-17).
@@ -325,12 +333,24 @@ namespace biorand::coop::steam
     };
 
     // Callback and call-result structs (Windows packing 8).
+    inline constexpr int kGameOverlayActivatedCallback = 331;   // { u8 active } (SDK 1.29)
     inline constexpr int kGameLobbyJoinRequestedCallback = 333; // { CSteamID lobby, CSteamID friend }
+    inline constexpr int kGameRichPresenceJoinRequestedCallback = 337; // { CSteamID friend; char connect[256] }
     inline constexpr int kLobbyEnterCallback = 504;
     inline constexpr int kLobbyCreatedCallback = 513;
     inline constexpr uint32_t kChatRoomEnterSuccess = 1;
     inline constexpr uint32_t kChatRoomEnterFull = 4;
 #pragma pack(push, 8)
+    struct GameOverlayActivated
+    {
+        uint8_t active;
+    };
+    struct GameRichPresenceJoinRequested
+    {
+        uint64_t friendId;
+        char connect[256];
+    };
+    static_assert(sizeof(GameRichPresenceJoinRequested) == 264, "GameRichPresenceJoinRequested_t is 264 bytes");
     struct GameLobbyJoinRequested
     {
         uint64_t lobby;

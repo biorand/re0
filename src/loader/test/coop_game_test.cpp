@@ -200,6 +200,13 @@ namespace
         CHECK(host.game.sendHz == 30 && host.game.interpDelayMs == 100 && host.game.park);
         CHECK(host.game.enemies && host.game.story && host.game.leechSync);
         CHECK(!ParseCoopIni("[coop]\nrole=host\nleech_sync=0\n").game.leechSync);
+        // #176: invite_key= (the invite dialog's key) doesn't turn co-op on.
+        CHECK(none.inviteKey == 0x75);
+        auto key = ParseCoopIni("[coop]\ninvite_key=F8\n");
+        CHECK(key.inviteKey == 0x77 && !key.coopKeys && !key.session);
+        CHECK(ParseCoopIni("[coop]\ninvite_key=0\n").inviteKey == 0);
+        std::vector<std::string> keyWarnings;
+        CHECK(ParseCoopIni("[coop]\ninvite_key=ctrl\n", &keyWarnings).inviteKey == 0x75 && keyWarnings.size() == 1);
 
         auto guest = ParseCoopIni("[coop]\nrole=guest\npeer=127.0.0.1\n");
         CHECK(guest.session && guest.role == net::Role::Guest);

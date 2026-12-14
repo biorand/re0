@@ -47,6 +47,12 @@ namespace biorand::coop::lobby
         virtual std::vector<invite::Member> Members() = 0;
         // Steam's overlay invite dialog for our lobby (never sends anything by itself).
         virtual bool OpenInviteDialog() = 0;
+        // The friends list's "Invite to Play" for our lobby (rich presence connect_private, invite.h): set
+        // while `on` and our lobby is open, deleted otherwise. Steam calls only on a change. Local: nothing.
+        virtual void SetPrivateConnect(bool on) = 0;
+        // Steam: logged on (checked once a second by Update) / ISteamUtils::IsOverlayEnabled. Local: true / false.
+        virtual bool LoggedOn() = 0;
+        virtual bool OverlayEnabled() = 0;
 
         // Someone else's lobby.
         virtual void Enter(uint64_t lobby) = 0;
@@ -73,8 +79,15 @@ namespace biorand::coop::lobby
     };
     void PushRequest(const Request& r);
     bool PopRequest(Request& out);
-    // Registers our callback for 333 (once; game thread, after the game's SteamAPI_Init).
+    // Registers our callbacks for 333 and GameRichPresenceJoinRequested_t (337: the friends list's
+    // "Invite to Play" accepted while the game runs; its connect string names the lobby). Once; game
+    // thread, after the game's SteamAPI_Init.
     bool RegisterJoinCallback();
+    // Registers our callback for GameOverlayActivated_t (331; the game has none), to log whether Steam's
+    // overlay opened after we asked for the invite dialog. Game thread, once.
+    bool RegisterOverlayCallback();
+    // True once per overlay change, with active = the overlay is open now.
+    bool PopOverlayChange(bool& active);
     // Replaces the game's own 333 handler (0x682680) so it neither requests the lobby's data nor sets its
     // MT Framework join flags; the request comes here instead.
     bool HookGameJoinHandler();

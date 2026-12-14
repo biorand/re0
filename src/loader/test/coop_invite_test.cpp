@@ -417,8 +417,96 @@ namespace
     }
 }
 
+namespace
+{
+    void TestPrivateConnect()
+    {
+        const uint64_t lobby = 109775243123456789ull;
+        std::string c = BuildPrivateConnect(lobby);
+        CHECK(c == "+connect_lobby 109775243123456789");
+        CHECK(c.size() < kPresenceMaxValue);
+        CHECK(BuildPrivateConnect(0).empty());
+        // Round trip: callback 337's string and the command line of a cold start.
+        CHECK(ParseConnectString(c) == lobby);
+        CHECK(ParseConnectLobby({"re0hd.exe", "+connect_lobby", "109775243123456789"}) == lobby);
+        CHECK(ParseConnectString("  +connect_lobby\t109775243123456789 \r\n") == lobby);
+        CHECK(ParseConnectString("-something +connect_lobby 5 +other x") == 5);
+        CHECK(ParseConnectString("") == 0);
+        CHECK(ParseConnectString("+connect_lobby") == 0);
+        CHECK(ParseConnectString("+connect_lobby abc") == 0);
+        CHECK(ParseConnectString("+connect 109775243123456789") == 0);
+        char withNul[] = "+connect_lobby 7\0 +connect_lobby 9";
+        CHECK(ParseConnectString(std::string_view(withNul, sizeof(withNul) - 1)) == 7);
+        auto parts = SplitConnectString(" a  b\tc ");
+        CHECK(parts.size() == 3 && parts[0] == "a" && parts[1] == "b" && parts[2] == "c");
+
+        // Set only while a friend can join our open lobby.
+        CHECK(WantPrivateConnect(lobby, false, false, false));
+        CHECK(!WantPrivateConnect(0, false, false, false));
+        CHECK(!WantPrivateConnect(lobby, true, false, false));  // a guest is connected or connecting
+        CHECK(!WantPrivateConnect(lobby, false, true, false));  // joining someone else's
+        CHECK(!WantPrivateConnect(lobby, false, false, true));  // the guest of someone else's
+    }
+
+    void TestHotkey()
+    {
+        CHECK(ParseHotkey("F6") == 0x75 && ParseHotkey("f6") == 0x75 && ParseHotkey(" F6 ") == 0x75);
+        CHECK(ParseHotkey("F1") == 0x70 && ParseHotkey("F12") == 0x7B && ParseHotkey("F24") == 0x87);
+        CHECK(ParseHotkey("F0") == -1 && ParseHotkey("F25") == -1 && ParseHotkey("F06") == -1 && ParseHotkey("Fx") == -1);
+        CHECK(ParseHotkey("0x75") == 0x75 && ParseHotkey("117") == 0x75 && ParseHotkey("0x41") == 0x41);
+        CHECK(ParseHotkey("0") == 0 && ParseHotkey("off") == 0 && ParseHotkey("None") == 0);
+        CHECK(ParseHotkey("") == -1 && ParseHotkey("255") == -1 && ParseHotkey("-1") == -1 && ParseHotkey("ctrl") == -1);
+        CHECK(HotkeyName(0x75) == "F6" && HotkeyName(0x87) == "F24" && HotkeyName(0x41) == "0x41" && HotkeyName(0) == "none");
+        CHECK(kDefaultInviteKey == 0x75);
+    }
+
+    void TestInviteDialog()
+    {
+        InviteDialogContext ok;
+        ok.invitesOn = true;
+        ok.steamReady = true;
+        ok.loggedOn = true;
+        ok.ownLobby = 42;
+        ok.overlayEnabled = true;
+        CHECK(CheckInviteDialog(ok) == InviteDialog::Open);
+        auto with = [&](auto change) {
+            InviteDialogContext c = ok;
+            change(c);
+            return CheckInviteDialog(c);
+        };
+        CHECK(with([](auto& c) { c.overlayEnabled = false; }) == InviteDialog::OverlayOff);
+        CHECK(with([](auto& c) { c.ownLobby = 0; }) == InviteDialog::LobbyNotOpen);
+        CHECK(with([](auto& c) { c.loggedOn = false; c.ownLobby = 0; }) == InviteDialog::Offline);
+        CHECK(with([](auto& c) { c.steamReady = false; c.loggedOn = false; }) == InviteDialog::NoSteam);
+        CHECK(with([](auto& c) { c.localLobby = true; }) == InviteDialog::LocalLobby);
+        CHECK(with([](auto& c) { c.guest = true; c.ownLobby = 0; }) == InviteDialog::Guest);
+        CHECK(with([](auto& c) { c.joining = true; }) == InviteDialog::Joining);
+        CHECK(with([](auto& c) { c.connected = true; }) == InviteDialog::InCoop);
+        CHECK(with([](auto& c) { c.invitesOn = false; }) == InviteDialog::InvitesOff);
+        CHECK(with([](auto& c) { c.invitesOn = false; c.iniSession = true; }) == InviteDialog::IniSession);
+        // Every outcome has a box text of at most 45 characters a line and a log reason.
+        for (int i = 0; i <= static_cast<int>(InviteDialog::OverlayOff); i++)
+        {
+            auto d = static_cast<InviteDialog>(i);
+            std::string t = InviteDialogText(d);
+            CHECK(!t.empty() && std::string(InviteDialogWhy(d)) != "?");
+            size_t line = 0;
+            for (size_t at = 0; at <= t.size(); at++)
+                if (at == t.size() || t[at] == '\r')
+                {
+                    CHECK(at - line <= 45);
+                    line = at + 2;
+                }
+            CHECK(t.find('<') == std::string::npos && t.find('>') == std::string::npos); // no message tags
+        }
+    }
+}
+
 int main()
 {
+    TestPrivateConnect();
+    TestHotkey();
+    TestInviteDialog();
     TestLobbyData();
     TestConnectLobby();
     TestNames();

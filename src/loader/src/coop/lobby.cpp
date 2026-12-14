@@ -47,6 +47,49 @@ namespace biorand::coop::lobby
         };
         JoinCallback* g_joinCallback; // never freed: steam_api.dll keeps it until the process exits
 
+        // GameRichPresenceJoinRequested_t (337): an "Invite to Play" (InviteUserToGame with our
+        // connect_private string) accepted while the game runs.
+        class PresenceJoinCallback : public CallbackBase
+        {
+        public:
+            void RunCallResult(void* param, bool, uint64_t) override { RunCallback(param); }
+            void RunCallback(void* param) override
+            {
+                if (param == nullptr)
+                    return;
+                GameRichPresenceJoinRequested r;
+                std::memcpy(&r, param, sizeof(r));
+                r.connect[sizeof(r.connect) - 1] = '\0';
+                uint64_t lobby = invite::ParseConnectString(r.connect);
+                if (lobby == 0)
+                {
+                    biorand::Log("coop: invite: a game invite (callback 337) without +connect_lobby (%u characters): ignored",
+                                 static_cast<unsigned>(std::strlen(r.connect)));
+                    return;
+                }
+                PushRequest({lobby, r.friendId, "Steam (callback 337, Invite to Play)"});
+            }
+            int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(GameRichPresenceJoinRequested)); }
+        };
+        PresenceJoinCallback* g_presenceJoinCallback; // never freed, as g_joinCallback
+
+        // GameOverlayActivated_t (331): { u8 active } in SDK 1.29. Runs in the game's SteamAPI_RunCallbacks.
+        volatile LONG g_overlayChanges; // bit 0: a change is waiting, bit 1: active
+        class OverlayCallback : public CallbackBase
+        {
+        public:
+            void RunCallResult(void* param, bool, uint64_t) override { RunCallback(param); }
+            void RunCallback(void* param) override
+            {
+                if (param == nullptr)
+                    return;
+                uint8_t active = *static_cast<const uint8_t*>(param);
+                InterlockedExchange(&g_overlayChanges, active != 0 ? 3 : 1);
+            }
+            int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(GameOverlayActivated)); }
+        };
+        OverlayCallback* g_overlayCallback; // never freed, as g_joinCallback
+
         // The game's GameLobbyJoinRequested_t handler (__thiscall(helper*, param), ret 4): replaced.
         constexpr uintptr_t kGameJoinHandler = 0x682680;
         void __fastcall Hook_GameJoinHandler(void* /*self*/, void* /*edx*/, const GameLobbyJoinRequested* p)
@@ -221,6 +264,35 @@ namespace biorand::coop::lobby
                 return true;
             }
 
+            void SetPrivateConnect(bool on) override
+            {
+                if (!Ready())
+                    return;
+                std::string want = on && m_loggedOn ? invite::BuildPrivateConnect(m_own) : std::string();
+                if (want == m_privateConnect)
+                    return;
+                uint64_t now = GetTickCount64();
+                if (now < m_privateConnectRetryMs)
+                    return;
+                bool ok = m_friends->SetRichPresence(invite::kPresenceConnectPrivate, want.c_str());
+                const char* back = m_friends->GetFriendRichPresence(m_self, invite::kPresenceConnectPrivate);
+                std::string backText = back != nullptr ? back : "";
+                Log("coop: invite: rich presence connect_private %s for the friends list's Invite to Play: SetRichPresence %s; "
+                    "read back: %s",
+                    want.empty() ? "deleted" : ("= +connect_lobby " + Redacted(m_own)).c_str(), ok ? "true" : "FALSE",
+                    backText == want ? (want.empty() ? "empty, as set" : "the same") : backText.empty() ? "empty" : "different");
+                if (ok)
+                {
+                    m_privateConnect = want;
+                    m_privateConnectRetryMs = 0;
+                }
+                else
+                    m_privateConnectRetryMs = now + 10000;
+            }
+
+            bool LoggedOn() override { return Ready() && m_loggedOn; }
+            bool OverlayEnabled() override { return Ready() && m_utils->IsOverlayEnabled(); }
+
             void Enter(uint64_t lobby) override
             {
                 if (!Ready())
@@ -269,6 +341,8 @@ namespace biorand::coop::lobby
         private:
             std::string m_loader;
             uint32_t m_protocol;
+            std::string m_privateConnect; // what connect_private holds ("" = deleted)
+            uint64_t m_privateConnectRetryMs = 0;
             ISteamMatchmaking009* m_mm = nullptr;
             ISteamFriends014* m_friends = nullptr;
             ISteamUtils007* m_utils = nullptr;
@@ -446,6 +520,9 @@ namespace biorand::coop::lobby
             }
 
             bool OpenInviteDialog() override { return false; }
+            void SetPrivateConnect(bool) override {}
+            bool LoggedOn() override { return true; }
+            bool OverlayEnabled() override { return false; }
 
             void Enter(uint64_t lobby) override
             {
@@ -609,8 +686,38 @@ namespace biorand::coop::lobby
         g_joinCallback->callbackFlags |= kCallbackFlagsRegistered;
         g_joinCallback->callbackId = kGameLobbyJoinRequestedCallback;
         registerCallback(g_joinCallback, kGameLobbyJoinRequestedCallback);
-        biorand::Log("coop: invite: our GameLobbyJoinRequested_t (333) callback is registered");
+        g_presenceJoinCallback = new PresenceJoinCallback();
+        g_presenceJoinCallback->callbackFlags |= kCallbackFlagsRegistered;
+        g_presenceJoinCallback->callbackId = kGameRichPresenceJoinRequestedCallback;
+        registerCallback(g_presenceJoinCallback, kGameRichPresenceJoinRequestedCallback);
+        biorand::Log("coop: invite: our GameLobbyJoinRequested_t (333) and GameRichPresenceJoinRequested_t (337) callbacks are registered");
         return true;
+    }
+
+    bool RegisterOverlayCallback()
+    {
+        if (g_overlayCallback != nullptr)
+            return true;
+        HMODULE api = GetModuleHandleW(L"steam_api.dll");
+        if (api == nullptr)
+            return false;
+        auto registerCallback = Export<RegisterCallbackFn>(api, "SteamAPI_RegisterCallback");
+        auto getUser = Export<GetHSteamUserFn>(api, "SteamAPI_GetHSteamUser");
+        if (registerCallback == nullptr || getUser == nullptr || getUser() == 0)
+            return false;
+        g_overlayCallback = new OverlayCallback();
+        g_overlayCallback->callbackFlags |= kCallbackFlagsRegistered;
+        g_overlayCallback->callbackId = kGameOverlayActivatedCallback;
+        registerCallback(g_overlayCallback, kGameOverlayActivatedCallback);
+        biorand::Log("coop: invite: our GameOverlayActivated_t (331) callback is registered");
+        return true;
+    }
+
+    bool PopOverlayChange(bool& active)
+    {
+        LONG v = InterlockedExchange(&g_overlayChanges, 0);
+        active = (v & 2) != 0;
+        return (v & 1) != 0;
     }
 
     bool HookGameJoinHandler()

@@ -133,6 +133,7 @@ namespace
         case Box::HostMismatch: return name + " can't join:\r\ntheir BioRand loader is a different version.";
         case Box::HostJoined: return name + " joined.\r\nStart or load a game to play together.";
         case Box::Left: return name + " left the game.";
+        case Box::Invite: return name; // InviteDialogText
         case Box::None: break;
         }
         return "";
@@ -162,6 +163,7 @@ namespace
         case Box::HostMismatch: return "<name> has a different loader";
         case Box::HostJoined: return "<name> joined";
         case Box::Left: return "<name> left";
+        case Box::Invite: return "Steam invite";
         case Box::None: break;
         }
         return "-";
@@ -261,13 +263,21 @@ namespace
         s_box.persistent = persistent;
         s_box.name = name;
         s_box.openedMs = NowMs();
-        Log("coop: invite: box \"%s\" (0x11/%d, %s)%s", BoxName(b), id, yesNo ? "Yes/No, No first" : persistent ? "until closed" : "5 s",
+        char how[24];
+        std::snprintf(how, sizeof(how), "%.0f s", seconds);
+        Log("coop: invite: box \"%s\" (0x11/%d, %s)%s", BoxName(b), id, yesNo ? "Yes/No, No first" : persistent ? "until closed" : how,
             shown ? "" : ": the game didn't open it");
     }
 
     // Every frame: a waiting box opens once the message box and its texts are there and no box is open.
     void RetryPendingBox(uint64_t now)
     {
+        if (s_pendingBox.box == Box::Invite && now > s_pendingBox.untilMs - 60000 + 3000)
+        {
+            Log("coop: invite: box \"%s\" dropped: no box could open within 3 s", BoxName(s_pendingBox.box));
+            s_pendingBox = {};
+            return;
+        }
         if (s_pendingBox.box == Box::None)
             return;
         if (now > s_pendingBox.untilMs)
@@ -429,6 +439,11 @@ namespace
     int s_steadyFrames;       // frames in a row shorter than 50 ms
     // The request being handled: the lobby, the friend who invited, the host from the lobby's data.
     uint64_t s_reqLobby, s_reqFriend, s_reqHost;
+    // Steam's invite dialog: its key, the last ask (to tell whether the overlay opened), our 331 callback.
+    bool s_inviteKeyDown;
+    uint64_t s_dialogAskedMs;
+    uint64_t s_lastDialogMs;
+    bool s_overlayCallback;
 
     invite::JoinFreeze& Freeze()
     {
@@ -736,6 +751,83 @@ namespace
             ApplyGuest(s_guest.OnConnected(now), now);
     }
 
+    // ---- Steam's invite dialog ----------------------------------------------------------------------
+
+    bool GameHasFocus()
+    {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        return pid == GetCurrentProcessId();
+    }
+
+    bool OpenInviteDialog(const char* from)
+    {
+        uint64_t now = NowMs();
+        if (s_lastDialogMs != 0 && now - s_lastDialogMs < 1000)
+            return false; // a held or bouncing key
+        s_lastDialogMs = now;
+        invite::InviteDialogContext c;
+        c.iniSession = ExplicitSession();
+        c.invitesOn = s_on && s_initDone;
+        c.localLobby = s_local;
+        int state = RuntimeSessionState();
+        c.connected = (state == 2 && Connected()) || (state == 1 && IsHostRole());
+        c.joining = s_guest.Stage() != invite::GuestStage::Idle;
+        c.guest = state != 0 && !IsHostRole();
+        if (s_lobby != nullptr && !s_local)
+        {
+            c.steamReady = s_lobby->Ready();
+            c.loggedOn = c.steamReady && s_lobby->LoggedOn();
+            c.ownLobby = s_lobby->Own();
+            c.overlayEnabled = c.steamReady && s_lobby->OverlayEnabled();
+        }
+        invite::InviteDialog d = invite::CheckInviteDialog(c);
+        bool called = false;
+        if (d == invite::InviteDialog::Open)
+        {
+            Guarded([&] { called = s_lobby->OpenInviteDialog(); });
+            s_dialogAskedMs = called ? now : 0;
+        }
+        if (d == invite::InviteDialog::Open)
+            Log("coop: invite: Steam's invite dialog (%s): ActivateGameOverlayInviteDialog(our lobby %s) %s (overlay enabled, logged on)", from,
+                Tag(c.ownLobby).c_str(), called ? "called" : "not called: the lobby went away");
+        else
+            Log("coop: invite: Steam's invite dialog (%s): %s (steam %s, logged on %d, lobby %s, overlay %d, session %d)", from,
+                invite::InviteDialogWhy(d), s_local ? "local" : c.steamReady ? "up" : "not up", c.loggedOn ? 1 : 0,
+                c.ownLobby != 0 ? Tag(c.ownLobby).c_str() : "none", c.overlayEnabled ? 1 : 0, state);
+        // The box: what happens, or why nothing does (the overlay covers it when it opens).
+        ShowBox(Box::Invite, invite::InviteDialogText(d), false, d == invite::InviteDialog::Open ? 3.0f : 5.0f);
+        return called;
+    }
+
+    // Every frame: the key, and what Steam's overlay did after we asked.
+    void InviteDialogTick(uint64_t now)
+    {
+        int key = FileConfig().inviteKey;
+        if (key > 0)
+        {
+            bool down = (GetAsyncKeyState(key) & 0x8000) != 0 && GameHasFocus();
+            if (down && !s_inviteKeyDown)
+                OpenInviteDialog(invite::HotkeyName(key).c_str());
+            s_inviteKeyDown = down;
+        }
+        bool active = false;
+        if (lobby::PopOverlayChange(active))
+        {
+            if (s_dialogAskedMs != 0)
+                Log("coop: invite: the Steam overlay %s (GameOverlayActivated_t, %llu ms after we asked for the invite dialog)",
+                    active ? "opened" : "closed", static_cast<unsigned long long>(now - s_dialogAskedMs));
+            else
+                Log("coop: invite: the Steam overlay %s (GameOverlayActivated_t)", active ? "opened" : "closed");
+            s_dialogAskedMs = 0;
+        }
+        else if (s_dialogAskedMs != 0 && now - s_dialogAskedMs > 3000)
+        {
+            Log("coop: invite: no GameOverlayActivated_t within 3 s of asking for the invite dialog: the overlay didn't open (or was open already)");
+            s_dialogAskedMs = 0;
+        }
+    }
+
     void UpdateDebugState()
     {
         auto& d = BiorandDebugState;
@@ -805,6 +897,7 @@ namespace biorand::coop
         s_steadyFrames = s_lastFrameMs != 0 && now - s_lastFrameMs < 50 ? s_steadyFrames + 1 : 0;
         s_lastFrameMs = now;
         Guarded([&] { FreezeTick(now); });
+        Guarded([&] { InviteDialogTick(now); });
         RetryPendingBox(now);
         if (!s_on || !s_initDone)
         {
@@ -818,6 +911,8 @@ namespace biorand::coop
                 return;
             if (!s_local && !s_callbackRegistered)
                 s_callbackRegistered = lobby::RegisterJoinCallback();
+            if (!s_local && !s_overlayCallback)
+                s_overlayCallback = lobby::RegisterOverlayCallback();
             if (s_connectLobby != 0)
             {
                 lobby::PushRequest({s_connectLobby, 0, "+connect_lobby"});
@@ -837,6 +932,9 @@ namespace biorand::coop
                 else
                     i++;
             int state = RuntimeSessionState();
+            // The friends list's "Invite to Play" (connect_private) while a friend can join our lobby.
+            s_lobby->SetPrivateConnect(invite::WantPrivateConnect(s_lobby->Own(), state == 1 || (state == 2 && Connected()),
+                                                                  s_guest.Stage() != invite::GuestStage::Idle, state != 0 && !IsHostRole()));
             if (state == 1)
             {
                 // Armed: only the network runs; its state is adopted here until the session goes live.
@@ -872,12 +970,9 @@ namespace biorand::coop
             UnfreezeGame("bot test");
     }
 
-    bool InviteOpenOverlay()
-    {
-        bool ok = s_lobby != nullptr && s_lobby->OpenInviteDialog();
-        Log("coop: invite: Steam's invite dialog: %s", ok ? "opened" : "not available (no Steam lobby)");
-        return ok;
-    }
+    bool InviteOpenOverlay(const char* from) { return OpenInviteDialog(from); }
+
+    int InviteKey() { return FileConfig().inviteKey; }
 
     void JoinHostBegin()
     {
