@@ -2242,7 +2242,7 @@ namespace enhanced::coop
                 // Review O1: the opening's movie (aInGameStart) still plays here after the skip: the press
                 // fell into its fade-in. Again, once a second.
                 if (s_openingRetry.Due(now32, area == Area::InGameStart))
-                    StoryPressEsc("the opening still plays here after its skip; pressing Esc again");
+                    StoryPressEsc("the opening still plays here after its skip (again)");
             }
             else
                 s_openingRetry.Reset();
