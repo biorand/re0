@@ -2239,6 +2239,21 @@ $global:DropMoments['Valve'] = { param($Leaver)
     if (-not (Wait-Log A 'valve 1 \(flag' 3)) { Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; if (-not (Wait-Log A 'valve 1 \(flag' 3)) { throw 'the valve turn did not start' } }
     Start-Sleep 2; $global:DropCtx.Room = 165
 }
+# The host alone in pl18's valve phase (the guest quit): Rebecca turns valve 1 herself. Returns the seconds to the
+# flag, or a failure text. Leaves A alone (B closed).
+function Test-ValveAlone {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $here = (Room A) -eq 165 -and "$(& $Insp -p A 'flags 377')" -match '= 1'
+    if (-not $here) { Start-BossFight QueenLeech2 | Out-Null; End-QueenLeech2 B A | Out-Host; Settle-All 30 | Out-Null }
+    if (Proc B) { Stop-I B; Wait-NetDown A 8 | Out-Null }
+    foreach ($f in 378..381) { Flag A $f 0 }; Start-Sleep -Milliseconds 600
+    Mark A; Tp A 421.6 2700 -5393.5 | Out-Null; Start-Sleep 0.3
+    for ($k = 0; $k -lt 2 -and -not (Wait-Log A 'valve 1 \(flag' 0.01); $k++) { Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Wait-Log A 'valve 1 \(flag' 3 | Out-Null }
+    if (-not (Wait-Log A 'valve 1 \(flag' 0.01)) { return 'FAIL: the turn did not start' }
+    if (-not (Wait-Log A 'valve 1 turned' 20)) { return 'FAIL: not turned in 20 s' }
+    if ("$(& $Insp -p A 'flags 378')" -notmatch '= 1') { return 'FAIL: flag 378 not set' }
+    [math]::Round($sw.Elapsed.TotalSeconds, 1)
+}
 function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'QueenLeech1', 'QueenLeech2', 'Centurion')][string]$Boss) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     switch ($Boss) {
