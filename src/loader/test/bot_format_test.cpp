@@ -220,13 +220,23 @@ void TestDebugActionValidation()
     act.i1 = 200;
     act.i3 = 4;
     CHECK(!ValidateDebugAction(act, false));
-    act.i0 = 17; // keep HP: min, set
+    act.i0 = 17; // keep HP: min, set, struggle
     act.i1 = 100;
     act.i2 = 140;
+    act.i3 = 1;
     CHECK(ValidateDebugAction(act, false));
+    act.i3 = 2;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i3 = 0;
     act.i2 = 10000;
     CHECK(!ValidateDebugAction(act, false));
-    act.i0 = 18;
+    act.i0 = 18; // move an enemy: slot, dy
+    act.i1 = 50;
+    act.i2 = -5000;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 1256;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 19;
     CHECK(!ValidateDebugAction(act, false));
     act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));

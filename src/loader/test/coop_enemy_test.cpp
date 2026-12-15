@@ -4,6 +4,7 @@
 // simulated lossy, reordering link.
 
 #include "enhanced/coop/combat_format.h"
+#include "enhanced/coop/enemy_fall.h"
 #include "enhanced/coop/enemy_format.h"
 #include "enhanced/coop/enemy_sync.h"
 #include "enhanced/coop/enemy_target.h"
@@ -1813,6 +1814,50 @@ void TestAttackerOnThisPc()
     CHECK(!DeathCopyWaits(0x34, 2) && !DeathCopyWaits(0x34, 4) && !DeathCopyWaits(0x10, 1) && !DeathCopyWaits(0x35, 1));
 }
 
+// FallGuard (enemy_fall.h): a dog standing, a spider dropping from the ceiling, a crow diving, a fall into nothing.
+void TestFallGuard()
+{
+    FallGuard g;
+    const float q[4] = {0, 0, 0, 1};
+    auto feed = [&](uint32_t key, float x, float y, float z) {
+        float p[3] = {x, y, z};
+        return g.Check(key, p, q, 1, 1, 0, 0);
+    };
+    // A dog on the floor, running about: never restored.
+    for (int i = 0; i < 300; i++)
+        CHECK(feed(1, static_cast<float>(i), 0.0f, 0.0f) == FallGuard::Verdict::Ok);
+    // A spider on the ceiling (Y 295) drops to the floor (Y 0) and stands: its ground goes down.
+    for (int i = 0; i < 10; i++)
+        feed(2, 0, 295, 0);
+    for (int i = 0; i < 30; i++)
+        feed(2, 0, 295.0f - 10.0f * static_cast<float>(i), 0);
+    for (int i = 0; i < 10; i++)
+        CHECK(feed(2, 0, 0, 0) == FallGuard::Verdict::Ok);
+    CHECK(g.Find(2) != nullptr && g.Find(2)->ground == 0.0f);
+    // A crow spawned at 785 that never stands still, diving 1400 to a floor at -635: no restore.
+    for (int i = 0; i < 100; i++)
+        CHECK(feed(3, 0, 785.0f - 14.2f * static_cast<float>(i) + ((i & 1) ? 1.0f : 0.0f), 0) == FallGuard::Verdict::Ok);
+    // The dog falls through the floor: restored once it is kFallDepth under, then tracked from home again.
+    FallGuard::Verdict v = FallGuard::Verdict::Ok;
+    int frames = 0;
+    for (float y = 0; y > -40000.0f && v == FallGuard::Verdict::Ok; y -= 60.0f, frames++)
+        v = feed(1, 300, y, 0);
+    CHECK(v == FallGuard::Verdict::Restore);
+    CHECK(frames > 40 && frames < 60);
+    CHECK(g.Find(1)->home[0] == 0.0f && g.Find(1)->home[1] == 0.0f && g.Find(1)->restores == 1);
+    CHECK(g.Back(*g.Find(1), 0)->pos[1] < -3000.0f && g.Back(*g.Find(1), 1)->pos[1] > g.Back(*g.Find(1), 0)->pos[1]);
+    CHECK(feed(1, 0, 0, 0) == FallGuard::Verdict::Ok);
+    // A unit that lands on something deep below (a stable Y past kMaxStep) is still out of the world.
+    for (int i = 0; i < 20; i++)
+        feed(4, 0, 0, 0);
+    for (int i = 0; i < 20; i++)
+        feed(4, 0, -700, 0);
+    CHECK(g.Find(4)->ground == 0.0f);
+    CHECK(feed(4, 0, -3100, 0) == FallGuard::Verdict::Restore);
+    g.Forget(4);
+    CHECK(g.Find(4) == nullptr && g.Size() == 3);
+}
+
 // The forced target by character (enemy_target.h): which unit each class forces, and which bits a
 // puppet leaves out while that unit is missing (the guest's Billy during a record's room init).
 void TestForcedTarget()
@@ -1895,6 +1940,7 @@ int main()
     TestForcedTarget();
     TestPuppetRotation();
     TestAttackerOnThisPc();
+    TestFallGuard();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

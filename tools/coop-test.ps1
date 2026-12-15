@@ -1779,7 +1779,8 @@ function Drift([double]$Sec = 6, [string]$Owner = 'A') {
 # Both players' HP floor in the loader (bot CoopTest 17, every playable frame): A below $MinA back to $SetA, B likewise.
 # 999 by default: above every attack's damage, so no instant kill either (the Hunter's lethal blow, index 8 of group 6,
 # comes only when the target's HP <= the blow's damage, 0x448D02).
-function Hp-Floor([int]$MinA = 900, [int]$SetA = 999, [int]$MinB = 900, [int]$SetB = 999) { Act4 A CoopTest 17 $MinA $SetA | Out-Null; Act4 B CoopTest 17 $MinB $SetB | Out-Null }
+# With the floor each PC's player also struggles in a damage state (a dog's pin nobody shakes off kills at any HP); -NoStruggle not.
+function Hp-Floor([int]$MinA = 900, [int]$SetA = 999, [int]$MinB = 900, [int]$SetB = 999, [switch]$NoStruggle) { $s = if ($NoStruggle) { 0 } else { 1 }; Act4 A CoopTest 17 $MinA $SetA $s | Out-Null; Act4 B CoopTest 17 $MinB $SetB $s | Out-Null }
 # A fresh pair with Billy joined, both invincible, HP kept up: stop, deploy, Setup-Tr07, Join-Fast2 (~35 s).
 function Fresh-Pair {
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -2054,3 +2055,82 @@ function Route-Split11([string]$First = 'B') {
     }
     "Route-Split11: {0:N1} s (A '{1}' timer {2}, B '{3}' timer {4})" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (Timer A), (StatusOf B), (Timer B)
 }
+# ==== Floor falls and odd deaths (Dec 2026, night 2) ====================================================
+# Rec-Start: $I's players (last hit group/index, grab phase, attacker) and enemies sampled every $Ms in the background
+# (re0-inspect `sample fight`). Rec-Falls: each enemy or player that went below $MinY (the parked puppet at -100000
+# aside), with its last lines before it; Rec-Player: the controlled player's changes (think, hp, dmg, grab).
+function Rec-Start([string]$I = 'A', [double]$Sec = 60, [int]$Ms = 100) {
+    $d = Join-Path $env:TEMP "re0-rec-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    if ($global:RecProc -and -not $global:RecProc.HasExited -and $global:RecI -eq $I) { $global:RecProc.Kill() }
+    $global:RecI = $I
+    $global:RecProc = Start-Process -FilePath $Insp -ArgumentList '-p', $I, '-t', $Sec, 'sample', 'fight', $Ms -RedirectStandardOutput "$d\$I.txt" -NoNewWindow -PassThru
+}
+function Rec-Lines([string]$I = 'A') { Get-Content (Join-Path $env:TEMP "re0-rec-$CoopTag\$I.txt") }
+function Rec-Falls([string]$I = 'A', [int]$MinY = -150, [int]$Before = 8) {
+    $hist = @{}; $seen = @{}
+    foreach ($l in Rec-Lines $I) {
+        $key = if ($l -match '^\d+ #\d+\s+type .* slot (-?\d+) ') { "s$($Matches[1])" } elseif ($l -match '^\d+ (controlled|partner) ') { $Matches[1] } else { continue }
+        if (-not $hist.ContainsKey($key)) { $hist[$key] = [Collections.Generic.Queue[string]]::new() }
+        $hist[$key].Enqueue($l); if ($hist[$key].Count -gt $Before) { [void]$hist[$key].Dequeue() }
+        if ($l -match 'pos \(([-\d]+),([-\d]+),([-\d]+)\)' -and [int]$Matches[2] -lt $MinY -and [int]$Matches[2] -gt -90000 -and -not $seen[$key]) {
+            $seen[$key] = $true; "--- $key fell:"; $hist[$key] }
+    }
+}
+function Rec-Player([string]$I = 'A', [string]$Who = 'controlled', [int]$Max = 60) {
+    $last = ''; $t0 = 0
+    $(foreach ($l in Rec-Lines $I) {
+        if ($l -notmatch "^(\d+) $Who\s+\S+\s+room \S+\s+pos \(([-\d]+),([-\d]+),([-\d]+)\) hp (-?\d+) motion 0x([0-9A-F]+) .* think (\S+) held .* dmg (\S+) grab (\d+) cond (\d+) attacker 0x([0-9A-F]+)") { continue }
+        if ($t0 -eq 0) { $t0 = [long]$Matches[1] }
+        $k = "hp $($Matches[5]) think $($Matches[7]) dmg $($Matches[8]) grab $($Matches[9]) cond $($Matches[10]) by $($Matches[11])"
+        if ($k -ne $last) { $last = $k; "{0,6:N1} s ({1},{2},{3}) m{4} {5}" -f (([long]$Matches[1] - $t0) / 1000.0), $Matches[2], $Matches[3], $Matches[4], $Matches[6], $k }
+    }) | Select-Object -Last $Max
+}
+# A struggle on $I while its player is pinned (think 2/8, a Cerberus or a zombie on the ground): keys mashed through the bot
+# until it is free, for $Sec. A dog's pin that nobody shakes off ends in its kill (group 1 index 5, life 0 at any HP,
+# vanilla): a fight test without a struggle dies there whatever its HP floor. Returns the pins and the escapes.
+function Struggle([string]$I = 'B', [double]$Sec = 20, [switch]$Never) {
+    Bot $I; $sw = [Diagnostics.Stopwatch]::StartNew(); $n = 0; $pins = 0; $was = $false; $escapes = 0
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+        $th = "$(& $Insp -p $I 'i32 [[[0xDCBF3C]+0x2C]+0x67B8]+0x8 ; i32 [[[0xDCBF3C]+0x2C]+0x67B8]+0xC')" -replace '\s+', ' '
+        $pinned = $th -match '^\s*2\D+8\b'
+        if ($pinned -and -not $was) { $pins++ }; if ($was -and -not $pinned) { $escapes++ }; $was = $pinned
+        if ($pinned -and -not $Never) { Send-Re0Input -Keys @(@('Space'), @('E'), @('Space', 'E'))[$n % 3] -TtlFrames 2 | Out-Null; $n++; Start-Sleep -Milliseconds 60 }
+        else { Start-Sleep -Milliseconds 120 }
+        if ((PhaseNo $I) -ne 1) { break }
+    }
+    "Struggle {0}: {1} pin(s), {2} ended, {3} presses" -f $I, $pins, $escapes, $n
+}
+# One fall-hunt case in a room (both PCs recorded, Rec-Falls on each): $First warps in first; $Mode:
+#   Both     the other one follows (a hand-off to the host when the guest was first), $Sec of fight;
+#   Leave    as Both, then the other one leaves mid-fight to $OutRoom and comes back;
+#   Resync   as Both, then the guest's hard resync mid-fight (CoopTest 14);
+#   Alone    the other one stays out ($OutRoom).
+# Returns a line per case: falls (enemy or player below -150 on either PC), owner, game over.
+function Fall-Case([string]$Code, [string]$First = 'A', [ValidateSet('Both', 'Leave', 'Resync', 'Alone')][string]$Mode = 'Both',
+                   [double]$Sec = 20, [int]$OutRoom = 8) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $other = if ($First -eq 'A') { 'B' } else { 'A' }
+    $id = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId
+    Arm-Room $Code | Out-Null
+    if ((Room $other) -eq $id -or (Room $First) -eq $id) { Warp $other $OutRoom; Warp $First $OutRoom; Wait-Settled 8 | Out-Null; Start-Sleep 1 }
+    MarkBoth
+    $d = Join-Path $env:TEMP "re0-rec-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $recs = foreach ($i in 'A', 'B') { Start-Process -FilePath $Insp -ArgumentList '-p', $i, '-t', ($Sec + 20), 'sample', 'fight', 100 -RedirectStandardOutput "$d\$i.txt" -NoNewWindow -PassThru }
+    Warp $First $id; Wait-Log $First 'room=' 25 | Out-Null; Wait-Settled 8 @($First) | Out-Null
+    if ($Mode -ne 'Alone') { Start-Sleep 1; Warp $other $id; Wait-Log $other 'room=' 25 | Out-Null; Wait-Settled 8 | Out-Null }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    switch ($Mode) {
+        'Leave' { Start-Sleep ($Sec / 2); Warp $other $OutRoom; Wait-Log $other 'room=' 25 | Out-Null; Start-Sleep 3; Warp $other $id; Wait-Log $other 'room=' 25 | Out-Null }
+        'Resync' { Start-Sleep ($Sec / 2); Mark B; Resync B; Wait-Log B 'sync ok|room=' 30 | Out-Null; Wait-Settled 10 | Out-Null }
+    }
+    while ($t.Elapsed.TotalSeconds -lt $Sec) { if ((LogCount A 'game over requested') -gt 0) { break }; Start-Sleep 0.5 }
+    $recs | % { if (-not $_.HasExited) { $_.Kill() } }
+    $owner = if ((& $Insp -p B coop) -match 'AI:me') { 'B' } elseif ((& $Insp -p A coop) -match 'AI:me') { 'A' } else { '-' }
+    $falls = foreach ($i in 'A', 'B') { $global:RecI = $i; $f = @(Rec-Falls $i); if ($f.Count) { "== falls on ${i}:"; $f } }
+    $go = (LogCount A 'game over requested') + (LogCount B 'game over requested')
+    $hand = "{0}/{1}" -f (LogCount A 'enemy: took over'), (LogCount B 'enemy: took over')
+    "Fall-Case {0} first {1} {2}: {3:N0} s, owner {4}, take-overs A/B {5}, falls {6}, game over {7}, asserts {8}/{9}" -f $Code, $First, $Mode, $sw.Elapsed.TotalSeconds, $owner, $hand,
+        @($falls | ? { $_ -like '== *' }).Count, $go, (LogCount A 'CRASH|GAME ASSERT'), (LogCount B 'CRASH|GAME ASSERT')
+    $falls
+}
+# Bot CoopTest 18: enemy slot $Slot of $I's room moved $Dy units (a fall through the floor, for the fall guard).
+function Drop-Enemy([string]$I, [int]$Slot, [int]$Dy = -5000) { Act4 $I CoopTest 18 $Slot $Dy | Out-Null }

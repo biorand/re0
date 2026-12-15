@@ -186,7 +186,8 @@ namespace enhanced::coop
     void EnemyDebugShoot(int slot, int weapon, int level, bool melee, int height);
     // Test (bot CoopTest 17): our player's HP goes back to `set` on every playable frame where it is below `min`,
     // so a long fight never ends in a game over (the hits still show in the log); 0 0 turns it off.
-    void EnemyDebugKeepHp(int min, int set);
+    void EnemyDebugKeepHp(int min, int set, bool struggle);
+    void EnemyDebugDrop(int slot, int dy);
     // Test (bot CoopTest 7): the inventory / map pause policy (0 the co-op rule, 1 always, 2 never).
     void MenuDebugPolicy(int policy);
 

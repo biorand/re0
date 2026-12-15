@@ -133,7 +133,9 @@ namespace enhanced::bot
                                  // 15 door: door skip mode i1 (0 off, 1 always, 2 press, -1 as at start-up)
                                  // 16 enemy: our player hits enemy arrange slot i1 (-1 the nearest) with weapon id
                                  // i2 (HitInfo), level i3 (flags&1 melee, flags>>8 & 0xFF the height above it, 0 = 100), through the enemy's +0x8C
-                                 // 17 test: our player's HP back to i2 whenever it is below i1 (each playable frame; 0 0 off)
+                                 // 17 test: our player's HP back to i2 whenever it is below i1 (each playable frame; 0 0 off),
+                                 // i3 1: it struggles (keys mashed) while in a damage state (a dog's pin)
+                                 // 18 test: enemy arrange slot i1 of our room moved i2 units up (the fall guard's test)
         OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
     };
 
@@ -572,8 +574,10 @@ namespace enhanced::bot
                 return action.i1 >= -1 && action.i1 <= 2;
             case 16: // enemy test shot: arrange slot (-1 the nearest), weapon id, level
                 return action.i1 >= -1 && action.i1 < 1256 && action.i2 >= 0 && action.i2 < 0x40 && action.i3 >= 0 && action.i3 <= 3;
-            case 17: // keep our player's HP: below i1 it goes back to i2 every playable frame (0 0 off)
-                return action.i1 >= 0 && action.i1 <= 9999 && action.i2 >= 0 && action.i2 <= 9999;
+            case 17: // keep our player's HP: below i1 it goes back to i2 every playable frame (0 0 off); i3 1: struggle
+                return action.i1 >= 0 && action.i1 <= 9999 && action.i2 >= 0 && action.i2 <= 9999 && (action.i3 == 0 || action.i3 == 1);
+            case 18: // move enemy arrange slot i1 of our room i2 units up (the fall guard's test)
+                return action.i1 >= 0 && action.i1 < 1256 && action.i2 >= -100000 && action.i2 <= 100000;
             default:
                 return false;
             }
