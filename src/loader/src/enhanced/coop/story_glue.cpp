@@ -1472,12 +1472,15 @@ namespace
 
     // Alone in a co-op session (the other player dropped out or quit): the Rebecca PC still turns the valves itself.
     // The game's turner is the AI partner's job (PlayerEventStart 6), and here Rebecca is the player and Billy the AI:
-    // the host left alone in pl18 during the valve phase had no way to turn a valve until the guest came back.
+    // the host left alone in pl18 during the valve phase had no way to turn a valve until the guest came back. The
+    // story sync is gone then (DropStory), so the driver runs without it: no barrier, no split roles.
     bool ValveAlone()
     {
-        return s_story != nullptr && !Active() && Opt().story && enhanced::coop::GetConfig().session && LocalChar() == story::kRebecca &&
+        return s_story == nullptr && Opt().story && enhanced::coop::GetConfig().session && LocalChar() == story::kRebecca &&
                enhanced::coop::StorySoloCharacter() == 1;
     }
+
+    bool LocalSpectatingNow() { return s_story != nullptr && s_story->Splits().LocalSpectating(); }
 
     // EventProc 24's partner (the valve turner): Rebecca's unit on this PC during a co-op story, and alone.
     ::game::uPlayerBase* __fastcall Hook_ValvePartner(::game::sPlayer* players)
@@ -1605,7 +1608,7 @@ namespace
         {
         case ValveStage::Idle:
         {
-            if (next < 0 || !pressed || local->mLife <= 0 || s_story->Barrier().ShouldHold())
+            if (next < 0 || !pressed || local->mLife <= 0 || (s_story != nullptr && s_story->Barrier().ShouldHold()))
                 return;
             float stand[3];
             if (!ValveStandWorld(local, next, stand) || DistXZ(local, stand) > kValveReach)
@@ -1674,14 +1677,14 @@ namespace
     {
         auto local = LocalUnit();
         bool here = local != nullptr && BaseRoomOfUnit(local) == kRoomPl18;
-        if (s_valve.stage != ValveStage::Idle && (!here || s_story->Splits().LocalSpectating()))
+        if (s_valve.stage != ValveStage::Idle && (!here || LocalSpectatingNow()))
             ValveRelease(local, false);
         if (!here)
         {
             s_valveLastFrame = -1.0f;
             return;
         }
-        if (LocalChar() == story::kRebecca && !s_story->Splits().LocalSpectating())
+        if (LocalChar() == story::kRebecca && !LocalSpectatingNow())
             UpdateValveDriver(local, now);
         // The wheel and the sound, for Rebecca's unit on either PC.
         auto rebecca = RebeccaUnit();
