@@ -3462,6 +3462,34 @@ namespace enhanced::coop
             Log("coop: story: trigger runs in progress sent ahead of the record: %s", n > 0 ? list : "none");
     }
 
+    // A flag from the other player that swaps a room's variant live (story::kLiveBgChangeFlags: every
+    // writer runs CheckBgChange). With both players in one room the writer's trigger is replayed here and
+    // swaps the room itself; with this player elsewhere (tr11 T3's power reached Billy in tr22, whose door
+    // kept the unpowered script until he left and came back, 16 Dec 2026) CheckBgChange runs here, as it
+    // does in single-player for the partner's room.
+    void StoryRemoteBgChangeFlag(uint16_t flag)
+    {
+        if (!Active() || !story::LiveBgChangeFlag(flag))
+            return;
+        auto& ta = s_story->Triggers();
+        auto local = LocalUnit();
+        if (local == nullptr)
+            return;
+        uint16_t self = ta.RoomOf(ta.Self()), other = ta.RoomOf(sync::Other(ta.Self()));
+        char code[16];
+        RoomCode(BaseRoomOfUnit(local), code);
+        if (self == other && self != sync::kNoRoom)
+        {
+            Log("coop: story: flag %u from the other player selects another variant; in the same room (%s) its trigger's replay swaps it", flag, code);
+            return;
+        }
+        if (!s_bgChangePending)
+            s_bgChangeSinceMs = NowMs();
+        s_bgChangePending = true;
+        s_bgChangeRoom = BaseRoomOfUnit(local);
+        Log("coop: story: flag %u from the other player (in another room) selects another variant: CheckBgChange here (%s, pumped)", flag, code);
+    }
+
     void StoryOnPlayable()
     {
         s_playableThisFrame = true;

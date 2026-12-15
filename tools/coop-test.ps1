@@ -3308,4 +3308,67 @@ function Test-Watch([string]$W = 'B', [string]$O = 'A', $Zones = @(@(7739, 250, 
     $r['OwnMoved'] = [math]::Abs($a.X - $b.X) + [math]::Abs($a.Z - $b.Z); $r['PhaseAfterC'] = PhaseNo $W
     K V 4 $W; $r['TargetAfter'] = CamTarget $W; $r['Sec'] = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
+# ==== Doors and room objects (16 Dec 2026): tr15's sliding door, the power's live variant ==================================
+# tr08's powered sliding door (tr15 with flag 92, tr22 with flag 64): object 112/37, the arrange slot 1006 (z 189 shut,
+# 89 open). T9 (somebody in zone 7) starts it, T17 (somebody in zone 8) opens it a step a frame, T10 (nobody in zone 7)
+# closes it a step a frame; flags 103/104 are its state, per PC. Each PC runs them for both characters.
+function DoorZ([string]$I, [int]$Slot = 1006) { $l = Insp $I enemies | ? { $_ -match "slot $Slot\b" }; if ($l -match 'pos \(([-\d]+),([-\d]+),([-\d]+)\)') { [int]$Matches[3] } else { $null } }
+$global:Tr15Zone7 = @{ X = 6541; Z = 150 }   # in zone 7 (and 8), in front of the door
+$global:Tr15Away = @{ A = @{ X = 6245; Z = 91 }; B = @{ X = 6293; Z = 62 } } # the room's west end, out of both zones
+# Both in tr15 (flag 92: power on), settled, away from the door: ~6 s.
+function Setup-Tr15 {
+    Flag A 92 1; Start-Sleep -Milliseconds 300
+    foreach ($i in 'A', 'B') { if ((Room $i) -ne 21) { Warp $i 8 3; Wait-RoomIn $i 21 20 | Out-Null } }
+    Wait-Settled 5 | Out-Null
+    foreach ($i in 'A', 'B') { Tp $i $Tr15Away[$i].X 0 $Tr15Away[$i].Z 90 }
+    Start-Sleep -Milliseconds 1500
+}
+# Samples the door on both PCs for $Sec after $Action; returns the samples and the times both opened / shut.
+function Watch-Door([scriptblock]$Action, [double]$Sec = 2.5, [int]$OpenZ = 100, [int]$ShutZ = 180) {
+    $t = [Diagnostics.Stopwatch]::StartNew(); & $Action
+    $s = @(); $open = @{}; $shut = @{}
+    while ($t.Elapsed.TotalSeconds -lt $Sec) {
+        $za = DoorZ A; $zb = DoorZ B; $now = $t.Elapsed.TotalSeconds
+        $s += '{0:N1}s A {1} B {2}' -f $now, $za, $zb
+        foreach ($p in @(@('A', $za), @('B', $zb))) {
+            if ($p[1] -ne $null -and $p[1] -le $OpenZ -and -not $open[$p[0]]) { $open[$p[0]] = $now }
+            if ($p[1] -ne $null -and $p[1] -ge $ShutZ -and -not $shut[$p[0]]) { $shut[$p[0]] = $now }
+        }
+    }
+    [pscustomobject]@{ Samples = $s; OpenA = $open.A; OpenB = $open.B; ShutA = $shut.A; ShutB = $shut.B; EndA = (DoorZ A); EndB = (DoorZ B) }
+}
+# The cases: each player walks up alone (the other in the room, away), both, then away again; then the guest alone in
+# the room (the host out in tr07). Pass: the door opens (z <= 100) and shuts (z >= 180) on both PCs that have the room.
+function Test-SlidingDoor {
+    $res = @()
+    $go = { param($w) foreach ($i in $w) { Tp $i $Tr15Zone7.X 0 $Tr15Zone7.Z 90 } }
+    $back = { param($w) foreach ($i in $w) { Tp $i $Tr15Away[$i].X 0 $Tr15Away[$i].Z 90 } }
+    foreach ($case in @(@('B'), @('A'), @('A', 'B'))) {
+        $o = Watch-Door { & $go $case } 2.5
+        $c = Watch-Door { & $back $case } 3.0
+        $ok = $o.EndA -le 100 -and $o.EndB -le 100 -and $c.EndA -ge 180 -and $c.EndB -ge 180
+        $res += [pscustomobject]@{ Case = "together, $($case -join '+') walks up"; Open = "A $($o.OpenA) B $($o.OpenB) (end $($o.EndA)/$($o.EndB))"; Shut = "A $($c.ShutA) B $($c.ShutB) (end $($c.EndA)/$($c.EndB))"; Pass = $ok }
+    }
+    # Apart: the host leaves through the west door's room (a warp to tr07), the guest uses the door alone.
+    Warp A 7 0; Wait-RoomIn A 7, 31 20 | Out-Null; Wait-Settled 5 | Out-Null
+    $o = Watch-Door { & $go @('B') } 2.5; $c = Watch-Door { & $back @('B') } 3.0
+    $res += [pscustomobject]@{ Case = 'apart, B alone in tr15'; Open = "B $($o.OpenB) (end $($o.EndB))"; Shut = "B $($c.ShutB) (end $($c.EndB))"; Pass = ($o.EndB -le 100 -and $c.EndB -ge 180) }
+    Warp A 8 3; Wait-RoomIn A 21 20 | Out-Null; Wait-Settled 5 | Out-Null; & $back @('A')
+    $res
+}
+# The power from the roof (bug 3): flag 92 clear, the guest in the kitchen (tr22), the host on the roof (tr11); the host
+# sets 92 (as tr11 T3 does). Pass: the guest's kitchen becomes tr15 in place (no door) and its door works.
+function Test-LivePower([string]$Kitchen = 'B', [string]$Roof = 'A') {
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    # Out of the kitchen first: a warp into the loaded room is refused (with 92 set the kitchen is tr15).
+    Warp $Roof 17 0; Wait-RoomIn $Roof 17 20 | Out-Null; Warp $Kitchen 7 0; Wait-RoomIn $Kitchen 7, 31 20 | Out-Null
+    Flag $Roof 92 0; Start-Sleep -Milliseconds 300
+    Warp $Kitchen 8 3; Wait-RoomIn $Kitchen 34 20 | Out-Null; Wait-Settled 5 | Out-Null
+    $before = Room $Kitchen; MarkBoth
+    $t2 = [Diagnostics.Stopwatch]::StartNew(); Flag $Roof 92 1
+    $swapped = $null; while ($t2.Elapsed.TotalSeconds -lt 10) { if ((Room $Kitchen) -eq 21 -and (PhaseNo $Kitchen) -eq 1) { $swapped = $t2.Elapsed.TotalSeconds; break }; Start-Sleep -Milliseconds 100 }
+    Wait-Settled 5 | Out-Null
+    Tp $Kitchen $Tr15Zone7.X 0 $Tr15Zone7.Z 90; Start-Sleep -Milliseconds 1500; $z = DoorZ $Kitchen
+    Tp $Kitchen $Tr15Away[$Kitchen].X 0 $Tr15Away[$Kitchen].Z 90
+    [pscustomobject]@{ Kitchen = $Kitchen; Before = $before; After = (Room $Kitchen); SwapSec = $swapped; DoorZ = $z; Pass = ($swapped -ne $null -and $z -le 100); Log = @(LogSince $Kitchen | ? { $_ -match 'variant|CheckBgChange|room load' }); Sec = [math]::Round($t.Elapsed.TotalSeconds, 1) }
 }
