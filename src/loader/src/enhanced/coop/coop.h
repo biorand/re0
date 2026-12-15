@@ -141,6 +141,7 @@ namespace enhanced::coop
     void StoryDebugFill(int& on, int& spectating, int& stage, int& kind, int& id);
     // Presses Esc here as a passed skip vote does (also in a background window).
     void StoryPressEsc(const char* why);
+    void StoryPressKey(bool enter, const char* why); // Esc, or Enter (a message or a choice)
     // This PC's character is out of play: its player watches the other one (the controlled unit is
     // the other player's character, driven from its PlayerState; input is ignored).
     bool StorySpectating();
