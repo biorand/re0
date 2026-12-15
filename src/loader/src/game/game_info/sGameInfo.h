@@ -35,7 +35,11 @@ namespace game::game_info
         /// 0x800 BgSePause, 0x4000 the charas outside the current scene are frozen (0x526B30).
         uint32_t mFlags;
         int32_t mEventSkip; ///< +0x54, not 0 while an event is skipped.
-        uint8_t _58[0x74 - 0x58];
+        /// +0x58, whose position picks the camera cut: 0 the controlled character, 1 the partner (cRoomPhaseMain::move
+        /// 0x6099F2 and cRoomPhaseEvent::move; thinkMotSSubChrDie3 sets 1 when the partner dies), 2 a script's camera
+        /// (evCmd_CamChange and the others; evCmd_CamChkTypeReset and aInGameStart::initCommon set 0).
+        int32_t mCameraTarget;
+        uint8_t _5C[0x74 - 0x5C];
         int32_t mMode; ///< +0x74, the start mode aInGameStart runs (0x81BED0): 0 new game, 1 load.
 
         /// The game's state.
@@ -46,5 +50,6 @@ namespace game::game_info
     static_assert(offsetof(sGameInfo, mPlayTime) == 0x3C);
     static_assert(offsetof(sGameInfo, mFlags) == 0x50);
     static_assert(offsetof(sGameInfo, mEventSkip) == 0x54);
+    static_assert(offsetof(sGameInfo, mCameraTarget) == 0x58);
     static_assert(offsetof(sGameInfo, mMode) == 0x74);
 }

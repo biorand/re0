@@ -33,6 +33,23 @@ namespace game::pad
         /// +0xC24, the controls of players 1 and 2. getPlayerPad (0x600630) reads these, but hands out a dummy
         /// (+0xC34) while a door loads.
         Player mPlayers[2];
+        /// +0xC34, the controls getPlayerPad hands out while input is off (vtable 0xCE58B8: nothing is pressed). Its
+        /// first word; noInputPad() is the object.
+        uint32_t mNoInput;
+
+        /// The controls with nothing pressed (what getPlayerPad returns while a door loads or the game is paused).
+        cPlayerPad* noInputPad() { return reinterpret_cast<cPlayerPad*>(&mNoInput); }
+
+        /// The calls of getPlayerPad in the players' own logic: cRoomPhaseMain::move (player 1's Action button at
+        /// 0x608DB5 / 0x608DCF, the inventory 0x609209, the map 0x609292, the switch-character button 0x60934F, the
+        /// partner command 0x609517), cPlayerThink::getPlayerPad (the think's input, vtable +0x50, 0x4F9F18),
+        /// cPlayerSubThink::getPlayerPad (player 2's, the partner's direct control, 0x4F4BE8) and the Action triggers
+        /// (cEventCheck::trig_SCAN_FOOT 0x564014, trig_SCAN_FRONT 0x56412B, trig_SCAN_DOOR 0x566853). Not the pause
+        /// menu (sGamePause reads the pads itself), messages or cutscene skips.
+        static constexpr uintptr_t kPlayerLogicCalls[] = {0x608DB5, 0x608DCF, 0x609209, 0x609292, 0x60934F, 0x609517,
+                                                          0x4F9F18, 0x4F4BE8, 0x564014, 0x56412B, 0x566853};
+        /// What they call (getPlayerPad), for a hook that redirects them.
+        static constexpr uintptr_t kGetPlayerPad = 0x600630;
 
         /// The game's pads.
         /// @address 0xE2D7C8
@@ -40,5 +57,6 @@ namespace game::pad
     };
     static_assert(offsetof(sGamePad, mPadInput) == 0xBCD);
     static_assert(offsetof(sGamePad, mPlayers) == 0xC24);
+    static_assert(offsetof(sGamePad, mNoInput) == 0xC34);
     static_assert(sizeof(sGamePad::Player) == 8);
 }
