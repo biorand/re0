@@ -73,6 +73,7 @@ namespace
         ULONGLONG stateStart[kStateCount];
         ULONGLONG stateMs[kStateCount];
         ULONGLONG moveNextAreaMs;
+        int room, entry, model, direction; // as it started
     } s_door;
 
     int EffectiveState(const game::door::sDoorLoad* self)
@@ -132,6 +133,10 @@ namespace
         s_door.active = true;
         s_door.start = GetTickCount64();
         s_door.stateStart[0] = s_door.start;
+        s_door.room = self->mRoom;
+        s_door.entry = self->mEntry;
+        s_door.model = self->mModel;
+        s_door.direction = self->mDirection;
 
         char from[16], to[16];
         enhanced::FormatRoomCode(enhanced::CurrentRoom(), from);
@@ -263,6 +268,17 @@ namespace enhanced
     bool DoorSkipInstalled()
     {
         return s_installed;
+    }
+
+    bool DoorInProgress(int& room, int& entry, int& model, int& direction)
+    {
+        if (!s_installed || !s_door.active)
+            return false;
+        room = s_door.room;
+        entry = s_door.entry;
+        model = s_door.model;
+        direction = s_door.direction;
+        return true;
     }
 
     void DoorSkipDebugMode(int mode)

@@ -759,6 +759,15 @@ namespace
         using ::game::unit::sGameUnit;
         if (auto gu = sGameUnit::mpInstance; gu != nullptr && gu->lineStopped(sGameUnit::kCharaLine))
             st.flags |= game::kStateFrozen;
+        int doorRoom = -1, doorEntry = 0, doorModel = 0, doorDir = 0;
+        if (enhanced::DoorInProgress(doorRoom, doorEntry, doorModel, doorDir) && doorRoom >= 0 && doorRoom < 0x7FFF)
+        {
+            st.flags |= game::kStateDoor;
+            st.doorRoom = static_cast<int16_t>(doorRoom);
+            st.doorEntry = static_cast<uint8_t>(doorEntry);
+            st.doorModel = static_cast<uint8_t>(doorModel);
+            st.doorDir = static_cast<uint8_t>(doorDir);
+        }
         st.struggles = s_localStruggles;
     }
 
@@ -2556,6 +2565,21 @@ namespace enhanced::coop
             return false;
         state = st.thinkState;
         sub = st.thinkSub;
+        return true;
+    }
+
+    bool RemoteDoor(RemoteDoorInfo& out)
+    {
+        if (!NetAlive() || s_remote.Count() == 0)
+            return false;
+        const auto& st = s_remote.Latest();
+        if (!(st.flags & game::kStateDoor) || st.doorRoom < 0)
+            return false;
+        out.room = st.doorRoom;
+        out.entry = st.doorEntry;
+        out.model = st.doorModel;
+        out.direction = st.doorDir;
+        out.fromRoom = st.listRoom;
         return true;
     }
 

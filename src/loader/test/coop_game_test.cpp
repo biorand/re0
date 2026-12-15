@@ -76,6 +76,10 @@ namespace
         s.thinkSub = 2;
         s.aimDir = 1;
         s.struggles = 0xBEEF;
+        s.doorRoom = 0x1C;
+        s.doorEntry = 3;
+        s.doorModel = 117;
+        s.doorDir = 1;
         return s;
     }
 
@@ -106,6 +110,7 @@ namespace
         std::memcpy(&ox, buf + 0x48, 4);
         CHECK(ox == 3180.0f);                                      // origin[0]
         CHECK(buf[0x54] == 0xEF && buf[0x55] == 0xBE);           // struggles
+        CHECK(buf[0x56] == 0x1C && buf[0x57] == 0 && buf[0x58] == 3 && buf[0x59] == 117 && buf[0x5A] == 1 && buf[0x5B] == 0); // door
 
         PlayerState d;
         CHECK(DecodePlayerState(buf, n, d));
@@ -116,6 +121,11 @@ namespace
         CHECK(d.thinkState == 1 && d.thinkSub == 2 && d.aimDir == 1 && d.condition == 1);
         CHECK(d.listRoom == 6 && d.origin[0] == 3180.0f && d.origin[2] == -12.5f);
         CHECK(d.struggles == 0xBEEF);
+        CHECK(d.doorRoom == 0x1C && d.doorEntry == 3 && d.doorModel == 117 && d.doorDir == 1);
+        // No door: -1 survives.
+        s.doorRoom = -1;
+        n = EncodePlayerState(s, buf, sizeof(buf));
+        CHECK(DecodePlayerState(buf, n, d) && d.doorRoom == -1);
 
         // Negative room and HP survive.
         s.room = -1;

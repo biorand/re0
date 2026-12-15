@@ -41,7 +41,7 @@ namespace enhanced::coop::game
     // A giant spider's surface (+0x6AE8: floor, wall, ceiling), sent in the zombie variant's byte.
     inline bool ValidSpiderSurface(uint8_t surface) { return surface <= 2; }
 
-    inline constexpr uint8_t kPlayerStateVersion = 3; // 3: struggles, kStatePadInput (enemies 3)
+    inline constexpr uint8_t kPlayerStateVersion = 4; // 3: struggles, kStatePadInput (enemies 3); 4: kStateDoor, door*
 
     // PlayerState flags.
     inline constexpr uint16_t kStatePlayable = 0x0001; // the sender's room is playable (cRoomPhaseMain)
@@ -56,10 +56,12 @@ namespace enhanced::coop::game
     inline constexpr uint16_t kStateFrozen = 0x0080;     // the sender's characters don't move this frame (a pause mode
                                                           // stops sGameUnit's chara line 9: a menu, a message, a door,
                                                           // the pause menu): a spectator there stops its own (spectate.h)
+    inline constexpr uint16_t kStateDoor = 0x0100;       // the sender is in a door transition (sDoorLoad, room phase
+                                                          // 4) to doorRoom: its puppet fades out, a spectator follows
 
     // The sender's own character, sent unreliably about 30 times a second.
     //
-    // Wire layout (86 bytes):
+    // Wire layout (92 bytes):
     //   0x00 u8   version       kPlayerStateVersion
     //   0x01 u8   character     1 Rebecca, 2 Billy (playerChange numbers), 0 unknown
     //   0x02 u16  flags         kState*
@@ -88,6 +90,11 @@ namespace enhanced::coop::game
     //   0x54 u16  struggles     frames the sender struggled in a damage state (think +0x34), counting up
     //                           and wrapping: the room owner's enemies that hold the sender's puppet read
     //                           them as its struggles (puppet_struggle.h)
+    //   0x56 i16  doorRoom      kStateDoor: the room the door goes to (sDoorLoad +0x20, a base room), else -1
+    //   0x58 u8   doorEntry     its entry (+0x24)
+    //   0x59 u8   doorModel     the door model (+0x34) as the door started, before door skip made it 0
+    //   0x5A u8   doorDir       its direction (+0x38)
+    //   0x5B u8   (0)
     struct PlayerState
     {
         uint8_t version = kPlayerStateVersion;
@@ -115,8 +122,12 @@ namespace enhanced::coop::game
         int32_t listRoom = -1;
         float origin[3] = {};
         uint16_t struggles = 0;
+        int16_t doorRoom = -1;
+        uint8_t doorEntry = 0;
+        uint8_t doorModel = 0;
+        uint8_t doorDir = 0;
     };
-    inline constexpr size_t kPlayerStateSize = 86;
+    inline constexpr size_t kPlayerStateSize = 92;
 
     inline uint32_t FloatBits(float f)
     {
@@ -160,6 +171,11 @@ namespace enhanced::coop::game
         for (float o : s.origin)
             w.U32(FloatBits(o));
         w.U16(s.struggles);
+        w.U16(static_cast<uint16_t>(s.doorRoom));
+        w.U8(s.doorEntry);
+        w.U8(s.doorModel);
+        w.U8(s.doorDir);
+        w.U8(0);
     }
 
     // False for a short or newer-version message, or a non-finite position (a bad packet must
@@ -193,6 +209,11 @@ namespace enhanced::coop::game
         for (float& o : s.origin)
             o = BitsFloat(r.U32());
         s.struggles = r.U16();
+        s.doorRoom = static_cast<int16_t>(r.U16());
+        s.doorEntry = r.U8();
+        s.doorModel = r.U8();
+        s.doorDir = r.U8();
+        r.U8();
         if (!r.Ok() || s.version != kPlayerStateVersion)
             return false;
         for (float f : {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed0, s.origin[0], s.origin[1], s.origin[2]})
