@@ -49,6 +49,7 @@ namespace enhanced::coop::menu
         None,
         SubScreen,
         Map,
+        Pause, // the pause menu (sGamePause, pause mode 6 instead of 7 and 8)
     };
 
     // The menu the room is in, if it was opened over the room's main phase (by the player or by a
@@ -59,8 +60,15 @@ namespace enhanced::coop::menu
     // closes over several frames: its update turns modes 7 and 8 off when the sub-menu closes, then
     // fades out and pops the phase. A pause turned on again in those frames would outlive the phase
     // (seen in game: phase 1 with modes 7 and 8 on, every chara frozen), so those frames are no menu.
-    inline Kind KindOf(int phase, int below, bool subMenuOpen)
+    //
+    // `pauseMenuOpen`: the pause menu (sGamePause state 1). Before 16 Dec 2026 it paused this PC in co-op whatever the
+    // other player did (pause mode 6): the host's enemies stood still for both, and a guest's enemy messages piled up
+    // (161 after 5 s) and its hits all applied in the frame it closed. It follows the rule over the room's main phase;
+    // over an event or a movie it keeps the event's pause.
+    inline Kind KindOf(int phase, int below, bool subMenuOpen, bool pauseMenuOpen = false)
     {
+        if (pauseMenuOpen)
+            return phase == kPhaseMain ? Kind::Pause : Kind::None;
         if (below != kPhaseMain || !subMenuOpen)
             return Kind::None;
         if (phase == kPhaseSubScreen)

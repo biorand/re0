@@ -55,6 +55,7 @@
 #include "game/room/sRoomControl.h"
 #include "game/scene/sSceneInfo.h"
 #include "game/script/sEventScript.h"
+#include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
 #include "mt/sApp.h"
 #include "mt/sMain.h"
@@ -2037,7 +2038,39 @@ namespace
 
     const char* MenuName(enhanced::coop::menu::Kind k)
     {
-        return k == enhanced::coop::menu::Kind::Map ? "map" : "inventory";
+        return k == enhanced::coop::menu::Kind::Map ? "map" : k == enhanced::coop::menu::Kind::Pause ? "pause menu" : "inventory";
+    }
+
+    // The pause menu running on (menu::Kind::Pause): this code turned pause mode 6 off under it. The game reads mode 6 as
+    // "the pause menu is open" in four places; those calls are hooked so they still see it open:
+    //   * sGamePause::isGamePause at sRoomControl::move (the room's phases stay stopped, as under a running inventory),
+    //     the play time (stops) and the title return (closes the menu);
+    //   * sGamePause::disableGamePause tests mode 6 before it closes anything (the menu's own close, the title return
+    //     and the save screen's): mode 6 goes back on first, and the game's close turns it off.
+    constexpr uintptr_t kIsGamePause = 0x6014B0;
+    constexpr uintptr_t kIsGamePauseSites[] = {0x40230A, 0x59D5A0, 0x610BF0};
+    constexpr uintptr_t kDisableGamePause = 0x600F10;
+    constexpr uintptr_t kDisableGamePauseSites[] = {0x402335, 0x5D3BDE, 0x601778};
+    constexpr int kPauseMenuMode = 6;
+    bool s_pauseMenuRunning;
+
+    bool __fastcall Hook_IsGamePause(::game::pause::sGamePause* pause, void*)
+    {
+        return pause->isGamePause() || s_pauseMenuRunning;
+    }
+
+    void __fastcall Hook_DisableGamePause(::game::pause::sGamePause* pause, void*)
+    {
+        if (s_pauseMenuRunning)
+        {
+            s_pauseMenuRunning = false;
+            enhanced::Guarded([&]
+            {
+                if (auto gu = ::game::unit::sGameUnit::mpInstance)
+                    gu->setPauseType(kPauseMenuMode, 1);
+            });
+        }
+        pause->disableGamePause();
     }
 
     // The menu player's controls (menu::Step::blockPad): channel 0 of sGamePad (the controlled character's, which
@@ -2097,7 +2130,8 @@ namespace
             below = depth >= 1 && depth <= 8 ? phases.mStack[depth - 1] : -1;
             auto subMenu = ::game::gui::sSubMenu::m_instance;
             int subMode = subMenu != nullptr ? subMenu->mMode : menu::kSubMenuClosed;
-            f.menu = menu::KindOf(phase, below, subMode != menu::kSubMenuClosed);
+            auto pauseMenu = ::game::pause::sGamePause::m_instance;
+            f.menu = menu::KindOf(phase, below, subMode != menu::kSubMenuClosed, pauseMenu != nullptr && pauseMenu->isMenuOpen());
             auto local = players->mpControlled;
             if (f.menu == menu::Kind::None || local == nullptr)
             {
@@ -2124,12 +2158,31 @@ namespace
         auto st = s_menuPause.Update(f, now);
         auto kind = f.menu != menu::Kind::None ? f.menu : before;
         SetMenuPadBlock(st.blockPad && enhanced::coop::GetConfig().session);
+        // The pause menu is no running menu of the rule any more (closed by a path that doesn't test mode 6, or the
+        // room left its main phase under it): mode 6 back on if it is still open, so its own close finds it.
+        if (f.menu != menu::Kind::Pause && s_pauseMenuRunning)
+            enhanced::Guarded([&]
+            {
+                s_pauseMenuRunning = false;
+                auto pause = ::game::pause::sGamePause::m_instance;
+                auto gu = ::game::unit::sGameUnit::mpInstance;
+                if (pause != nullptr && pause->isMenuOpen() && gu != nullptr)
+                    gu->setPauseType(kPauseMenuMode, 1);
+            });
         if (st.setPause)
             enhanced::Guarded([&]
             {
                 auto gu = ::game::unit::sGameUnit::mpInstance;
                 if (gu == nullptr)
                     return;
+                if (kind == menu::Kind::Pause)
+                {
+                    bool on = (gu->mPauseModes >> kPauseMenuMode & 1) != 0;
+                    if (on != st.pause)
+                        gu->setPauseType(kPauseMenuMode, st.pause ? 1 : 0);
+                    s_pauseMenuRunning = !st.pause;
+                    return;
+                }
                 for (int mode : kMenuPauseModes)
                 {
                     bool on = (gu->mPauseModes >> mode & 1) != 0;
@@ -2333,6 +2386,12 @@ namespace enhanced::coop
         if (Opt().partner == PartnerMode::Network)
         {
             // The players' push-out (player_push.h): the puppet's own push-out and put-back are off.
+            int paused = 0, closes = 0;
+            for (auto site : kIsGamePauseSites)
+                paused += PatchCallTo(site, kIsGamePause, reinterpret_cast<void*>(&Hook_IsGamePause)) ? 1 : 0;
+            for (auto site : kDisableGamePauseSites)
+                closes += PatchCallTo(site, kDisableGamePause, reinterpret_cast<void*>(&Hook_DisableGamePause)) ? 1 : 0;
+            Log("coop: pause menu (running under the menu rule): isGamePause sites %d/3, disableGamePause sites %d/3", paused, closes);
             bool a = PatchCallTo(kPushOutCall, kPushOut, reinterpret_cast<void*>(&Hook_PushOut));
             bool b = PatchCallTo(kCheckObjAtariCall, kCheckObjAtari, reinterpret_cast<void*>(&Hook_CheckObjAtari));
             Log("coop: chara push-out hook %s, put-back hook %s", a ? "ok" : "failed", b ? "ok" : "failed");

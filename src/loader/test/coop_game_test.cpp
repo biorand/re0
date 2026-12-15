@@ -488,6 +488,23 @@ namespace
             CHECK(m.Update(MenuFrame(Kind::Map, true), 80).blockPad);
             CHECK(!m.Update(MenuFrame(Kind::None, true), 96).blockPad);
         }
+        // 16 Dec 2026: the pause menu over the room's main phase is a menu of the rule (it ran paused whatever the other
+        // player did); over an event or the inventory's phases it is none (the event's pause stays).
+        {
+            CHECK(KindOf(kPhaseMain, 0, false, true) == Kind::Pause);
+            CHECK(KindOf(13, 1, false, true) == Kind::None);
+            CHECK(KindOf(kPhaseMain, 0, false, false) == Kind::None);
+            CHECK(KindOf(kPhaseSubScreen, kPhaseMain, true, false) == Kind::SubScreen);
+            MenuPause m;
+            auto s = m.Update(MenuFrame(Kind::Pause, true), 0);
+            CHECK(s.opened && !s.pause && s.live && s.blockPad);
+            s = m.Update(MenuFrame(Kind::Pause, false), 16);
+            CHECK(s.pause && s.pauseChanged && s.blockPad);
+            s = m.Update(MenuFrame(Kind::Pause, true), 33);
+            CHECK(!s.pause && s.live);
+            s = m.Update(MenuFrame(Kind::Pause, true, 80, 2, 6), 50); // grabbed while it runs: paused and closed
+            CHECK(s.pause && s.pressEsc && m.Latched() == Interrupt::Grab);
+        }
         // The bot's policies (CoopMenu): always / never.
         {
             MenuPause always(Policy::Always), never(Policy::Never);

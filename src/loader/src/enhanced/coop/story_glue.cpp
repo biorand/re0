@@ -39,6 +39,7 @@
 #include "game/scene/sSceneInfo.h"
 #include "game/script/sEventScript.h"
 #include "game/sound/sBH0Sound.h"
+#include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
 #include "mt/sMain.h"
 
@@ -2737,7 +2738,6 @@ namespace
     // while its player is in the inventory, the map or the pause menu: a replayed script can't reach the
     // op, a direct playback waits for a playable frame, and a pull's warp can't start. The menu is closed
     // (Esc, as the player would, once a second) so the event starts with both.
-    constexpr uint32_t kPauseModeMenu = 1u << 3;  // sGamePause (0x601610), the pause menu
     uint32_t s_eventMenuCloseMs;
     uint32_t s_eventMenuSerial;
 
@@ -2751,8 +2751,10 @@ namespace
         }
         auto rc = ::game::room::sRoomControl::m_instance;
         int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
-        auto gu = ::game::unit::sGameUnit::mpInstance;
-        bool pauseMenu = gu != nullptr && (gu->mPauseModes & kPauseModeMenu) != 0;
+        // The pause menu: its state, not a pause mode (it is mode 6, not 3, which is the system-error freeze; and
+        // under the co-op menu rule mode 6 can be off while it is open).
+        auto pauseState = ::game::pause::sGamePause::m_instance;
+        bool pauseMenu = pauseState != nullptr && pauseState->isMenuOpen();
         const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;
         if (what == nullptr || (s_eventMenuCloseMs != 0 && now - s_eventMenuCloseMs < 1000))
             return;
