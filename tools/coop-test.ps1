@@ -1915,7 +1915,7 @@ function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'Qu
     if ($unit) { $unit.Slot }
 }
 
-# ==== Splits night 2 (16 Dec 2026): saves, game over, Load Game, retries ====================================
+# ==== Splits night 2 (15 Dec 2026): saves, game over, Load Game, retries ====================================
 # Save slots as the game's own Save/Load list sees them: 0x5D28C0 (the list's "has data") reads the slot record's
 # save point byte (cSaveManager +0xC8 + n * 0x1C850 + 4) and shows "No Data" when it is 0. Valid only once this PC
 # read data0.bin (the title past "Press any key": the read fills the records from the file; before it every slot
