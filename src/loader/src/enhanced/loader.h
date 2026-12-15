@@ -217,6 +217,8 @@ namespace enhanced
     void BotOnLateFrame();
     void BotOnRoomTransition(int room, int entry);
     bool BotWantsInput();
+    // Test only (co-op CoopTest 17's struggle): presses the given DirectInput keys for ttlFrames frames, as a bot input command would.
+    void BotTestPressKeys(const uint8_t* dik, size_t count, uint32_t ttlFrames);
     bool BotHasVirtualPad(DWORD user);
     bool BotApplyGetDeviceState(DWORD size, void* data, HRESULT& hr);
     bool BotApplyGetDeviceData(DWORD objectSize, void* data, DWORD* count, DWORD flags, HRESULT& hr);

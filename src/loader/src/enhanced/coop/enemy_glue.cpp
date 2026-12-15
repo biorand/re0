@@ -13,6 +13,7 @@
 // Game addresses (Jan 28 2025 build), see the Co-op wiki page "M5: enemies".
 
 #include "../coop/coop.h"
+#include "../coop/enemy_fall.h"
 #include "../coop/enemy_sync.h"
 #include "../coop/enemy_target.h"
 #include "../coop/transport.h"
@@ -567,6 +568,8 @@ namespace
     // The BossState per boss slot, played back as far behind as the puppet's EnemyState.
     std::map<uint16_t, enemy::DelayedLatest<enemy::BossState>> s_boss;
     std::set<uint32_t> s_spiderDeathHeld; // spider puppets reported dead in routine 1, driven until routine 2
+    enemy::FallGuard s_fall;              // the live units this PC runs: out of the world -> back home (enemy_fall.h)
+    uint32_t s_fallRestores;
     uint32_t s_bossLastSendMs, s_bossSent, s_bossReceived, s_bossApplied, s_bossPuppetFrames;
     // The Queen Leech's cosmetic extras (M12): its sub-model motions (vtable +0xC4, the head and
     // tentacle idles) and its spit. Owner: what it chose, per boss slot; puppet: what was applied.
@@ -809,6 +812,7 @@ namespace
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
         s_spiderDeathHeld.clear();
+        s_fall.Clear();
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
@@ -1855,9 +1859,33 @@ namespace enhanced::coop
     int s_selfSpectateOffFrames, s_peerSpectateOffFrames; // playable frames each player hasn't spectated
     bool s_resumeAfterReload; // EnemyHoldForReload kept states: put them back at the next playable frame
 
-    // Test (bot CoopTest 17): our player's HP floor, checked every playable frame.
+    // Test (bot CoopTest 17): our player's HP floor, checked every playable frame, and a struggle.
     int s_keepHpMin, s_keepHpSet;
     uint32_t s_keepHpCount, s_keepHpLogMs;
+    bool s_struggle;
+    uint32_t s_struggleFrame, s_strugglePresses, s_struggleLogMs;
+
+    // Test: while our player is in a damage state (think state 2: a Cerberus's pin, a zombie's grab) the
+    // bot input path mashes Space and E, a key every other frame, as a player shaking the enemy off. A dog's
+    // pin nobody shakes off ends in its kill (group 1 index 5: life 0 at any HP, vanilla), which no HP
+    // floor stops: before this every long fight test ended in a game over.
+    static void Struggle(uint32_t now)
+    {
+        auto local = s_struggle ? LocalUnit() : nullptr;
+        auto think = local != nullptr ? Player(local)->mpThink : nullptr;
+        if (think == nullptr || think->mState != 2)
+            return;
+        if ((s_struggleFrame++ & 1) != 0)
+            return;
+        static const uint8_t kKeys[2] = {0x39, 0x12}; // DIK_SPACE, DIK_E
+        enhanced::BotTestPressKeys(&kKeys[(s_struggleFrame >> 1) & 1], 1, 1);
+        s_strugglePresses++;
+        if (now - s_struggleLogMs >= 2000)
+        {
+            s_struggleLogMs = now;
+            Log("coop: enemy: test: our player struggles (think %d/%d, %u presses so far)", think->mState, think->mSub, s_strugglePresses);
+        }
+    }
 
     static void KeepHp(uint32_t now)
     {
@@ -1876,11 +1904,64 @@ namespace enhanced::coop
         }
     }
 
-    void EnemyDebugKeepHp(int min, int set)
+    // The live units this PC runs (owner, or alone): one that fell out of the world goes back home (enemy_fall.h).
+    static void GuardFalls()
+    {
+        if (s_localRoom == enemy::kNoRoom)
+            return;
+        ForEachEnemy(s_localRoom, [](uint8_t* unit, const EnemyNetId& id, int type)
+        {
+            if (s_es->IsPuppet(id) || Chara(unit)->mLife <= 0)
+                return;
+            uint32_t routine = Enemy(unit)->mRoutine;
+            if (routine == 0 || routine >= 4)
+                return;
+            float quat[4];
+            for (int i = 0; i < 4; i++)
+                quat[i] = Chara(unit)->mQuat[i];
+            int32_t variant = type == kSpiderType ? Spider(unit)->mSurface : -1;
+            auto v = s_fall.Check(id.Key(), Chara(unit)->mPos, quat, variant, static_cast<uint8_t>(routine),
+                                  static_cast<uint8_t>(Enemy(unit)->mSub), Chara(unit)->mMotion0);
+            if (v != enemy::FallGuard::Verdict::Restore)
+                return;
+            const auto* t = s_fall.Find(id.Key());
+            if (t == nullptr)
+                return;
+            char trail[480];
+            size_t n = 0;
+            trail[0] = '\0';
+            for (uint32_t i = 0; i < 8 && n < sizeof(trail) - 64; i++)
+            {
+                const auto* smp = s_fall.Back(*t, i);
+                if (smp == nullptr)
+                    break;
+                n += static_cast<size_t>(std::snprintf(trail + n, sizeof(trail) - n, " (%.0f, %.0f, %.0f) r%u/%u m%04X;", smp->pos[0], smp->pos[1],
+                                                       smp->pos[2], smp->routine, smp->sub, smp->motion));
+            }
+            s_fallRestores++;
+            Log("coop: enemy: slot %u (type 0x%02X, routine %u/%u step %u, hp %d) fell out of the world at (%.0f, %.0f, %.0f), %.0f under "
+                "its ground: back home at (%.0f, %.0f, %.0f) (%u so far); last frames:%s",
+                id.slot, type, routine, Enemy(unit)->mSub, Enemy(unit)->mStep, Chara(unit)->mLife, Chara(unit)->mPos[0], Chara(unit)->mPos[1],
+                Chara(unit)->mPos[2], t->ground - Chara(unit)->mPos[1], t->home[0], t->home[1], t->home[2], s_fallRestores, trail);
+            for (int i = 0; i < 3; i++)
+                Chara(unit)->mPos[i] = t->home[i];
+            for (int i = 0; i < 4; i++)
+                Chara(unit)->mQuat[i] = t->homeQuat[i];
+            if (type == kSpiderType && enhanced::coop::game::ValidSpiderSurface(static_cast<uint8_t>(t->homeVariant)))
+                Spider(unit)->mSurface = t->homeVariant;
+            float zero[4] = {};
+            std::memcpy(Enemy(unit)->mVelocity, zero, sizeof(zero));
+            Enemy(unit)->setAction(1, 0, 0, 0);
+        });
+    }
+
+    void EnemyDebugKeepHp(int min, int set, bool struggle)
     {
         s_keepHpMin = min;
         s_keepHpSet = set;
-        Log("coop: enemy: test: our player's hp %s", set > 0 ? "kept up" : "no longer kept up");
+        s_struggle = struggle;
+        Log("coop: enemy: test: our player's hp %s; %s", set > 0 ? "kept up" : "no longer kept up",
+            struggle ? "it struggles in a damage state" : "no struggle");
         if (set > 0)
             Log("coop: enemy: test: below %d it goes back to %d", min, set);
     }
@@ -1897,6 +1978,7 @@ namespace enhanced::coop
                 Create();
             uint32_t now = NowMs();
             KeepHp(now);
+            Struggle(now);
             // A spectator's PC gives a shared room's AI to the player who plays in it (M10). The order
             // against the room changes matters (M10 review): a player who starts spectating also moves
             // into the watched room, so the flag goes first (or the room would go to it for a frame and
@@ -1949,6 +2031,7 @@ namespace enhanced::coop
                 s_localRoom = localRoom;
                 s_dyingCopied.clear();
                 s_spiderDeathHeld.clear();
+                s_fall.Clear();
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
@@ -1971,6 +2054,7 @@ namespace enhanced::coop
             PopInbox(now);
             s_es->Update(now, s_out, s_apply);
             ApplyAll();
+            GuardFalls();
             if (s_localRoom != enemy::kNoRoom)
                 ForEachEnemy(s_localRoom, [](uint8_t* unit, const EnemyNetId& id, int type)
                 {
@@ -2173,6 +2257,7 @@ namespace enhanced::coop
             s_localRoom = enemy::kNoRoom;
             s_dyingCopied.clear();
             s_spiderDeathHeld.clear();
+            s_fall.Clear();
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
@@ -2301,6 +2386,25 @@ namespace enhanced::coop
             Log("coop: enemy: test shot: slot %d (type 0x%02X) at %.0f units, weapon %d level %d%s: result %u, hp here %d -> %d",
                 Chara(target)->mArrangeSlot, UnitType(target), std::sqrt(bestD), weapon, level, melee ? " (melee)" : "", r,
                 before, Chara(target)->mLife);
+        });
+    }
+
+    // Test (bot CoopTest 18): moves enemy arrange slot `slot` of our room `dy` units up (down when negative), as a
+    // fall through the floor would leave it: the fall guard (GuardFalls) on the PC that runs it must bring it back.
+    void EnemyDebugDrop(int slot, int dy)
+    {
+        Guarded([&]
+        {
+            auto local = LocalUnit();
+            uint8_t* target = local != nullptr ? FindEnemy(static_cast<uint16_t>(UnitRoom(local)), static_cast<uint16_t>(slot)) : nullptr;
+            if (target == nullptr)
+            {
+                Log("coop: enemy: test drop: no enemy %d in our room", slot);
+                return;
+            }
+            Chara(target)->mPos[1] += static_cast<float>(dy);
+            Log("coop: enemy: test drop: slot %d moved %d units to y %.0f (%s here)", slot, dy, Chara(target)->mPos[1],
+                s_es != nullptr && [&] { EnemyNetId id; return EnemyIdOf(target, id) && s_es->IsPuppet(id); }() ? "a puppet" : "run");
         });
     }
 

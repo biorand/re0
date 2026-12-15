@@ -447,6 +447,7 @@ internal static class Program
                 yield break;
             case "players": foreach (var l in Players(g)) yield return l; yield break;
             case "enemies": foreach (var l in Enemies(g)) yield return l; yield break;
+            case "fight": foreach (var l in Views["fight"](g)) yield return l; yield break;
             case "threads": foreach (var l in Threads(g)) yield return l; yield break;
             case "flags": foreach (var l in Flags(g, c.Count > 1 ? c[1] : null)) yield return l; yield break;
             case "bag": foreach (var l in Bags(g)) yield return l; yield break;
@@ -559,7 +560,14 @@ internal static class Program
         ["ui"] = g => [Ui(g)],
         ["coop"] = g => [Coop(g)],
         ["area"] = g => [AreaName(g)],
+        // Players (with the last hit's group/index +0x69C4/+0x69C8 and the grab phase +0x69CC) and enemies: what a fight did.
+        ["fight"] = g => Players(g).Select(l => l.StartsWith("controlled") || l.StartsWith("partner") ? l + PlayerDamage(g, l.StartsWith("controlled") ? 0x2Cu : 0x3Cu) : l).Concat(Enemies(g)),
     };
+    static string PlayerDamage(Game g, uint off)
+    {
+        uint sp = g.P(0xDCBF3C), u = sp != 0 ? g.P(sp + off) : 0;
+        return u == 0 ? "" : $" dmg {g.I32(u + 0x69C4)}/{g.I32(u + 0x69C8)} grab {g.I32(u + 0x69CC)} cond {g.I32(u + 0x68BC)} attacker 0x{g.U32(u + 0x68FC):X8}";
+    }
 
     // --- Views ---------------------------------------------------------------------------------------
 

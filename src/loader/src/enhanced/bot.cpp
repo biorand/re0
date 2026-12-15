@@ -1016,7 +1016,10 @@ namespace
                     enhanced::coop::EnemyDebugShoot(a.i1, a.i2, a.i3, (a.flags & 1) != 0, (a.flags >> 8) & 0xFF ? static_cast<int>((a.flags >> 8) & 0xFF) : 100);
                     break;
                 case 17:
-                    enhanced::coop::EnemyDebugKeepHp(a.i1, a.i2);
+                    enhanced::coop::EnemyDebugKeepHp(a.i1, a.i2, a.i3 != 0);
+                    break;
+                case 18:
+                    enhanced::coop::EnemyDebugDrop(a.i1, a.i2);
                     break;
                 default:
                     enhanced::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
@@ -1883,6 +1886,20 @@ namespace enhanced
                       (s_input.flags & (kInputKeyboard | kInputPad | kInputSuppressHuman)) != 0;
         LeaveCriticalSection(&s_lock);
         return active;
+    }
+
+    void BotTestPressKeys(const uint8_t* dik, size_t count, uint32_t ttlFrames)
+    {
+        if (!s_installed || !BotEnabled() || ttlFrames == 0)
+            return;
+        EnterCriticalSection(&s_lock);
+        std::memset(&s_input, 0, sizeof(s_input));
+        s_input.flags = kInputKeyboard;
+        s_input.ttlFrames = ttlFrames;
+        for (size_t i = 0; i < count; i++)
+            s_input.keys[dik[i]] = 1;
+        s_inputTtlRemaining = ttlFrames;
+        LeaveCriticalSection(&s_lock);
     }
 
     bool BotHasVirtualPad(DWORD user)
