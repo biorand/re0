@@ -131,7 +131,7 @@ foreach ($i in 'A', 'B') {
     $p = "$CoopRoot\$I\enhanced-debug.ini"; $text = ''
     if ($global:DebugBot[$I]) { $text += "bot=1`r`nbot_pipe=re0-enhanced-bot-$CoopTag$I`r`n" }
     foreach ($k in 0, 1) {
-        $lines = @("$((($global:DebugExtra[$I]), ($global:DebugCoop[$I]))[$k])" -split '\r?\n' | ?{ $_.Trim() })
+        $lines = @("$((($global:DebugExtra[$I]), ($global:DebugCoop[$I] + "`r`n" + $global:CoopKeep))[$k])" -split '\r?\n' | ?{ $_.Trim() })
         if ($lines.Count -eq 0) { continue }
         if ($k -eq 1) { $text += "[coop]`r`n" }
         $text += ($lines -join "`r`n") + "`r`n"
@@ -141,7 +141,10 @@ foreach ($i in 'A', 'B') {
 function Set-Bot([string]$I, [bool]$On) { $global:DebugBot[$I] = $On; Write-DebugIni $I }
 # $I's co-op test switches: lines of enhanced-debug.ini's [coop] section ('' = none).
 function Set-CoopDebug([string]$I, [string]$Body) { $global:DebugCoop[$I] = $Body; Write-DebugIni $I }
-function Restore-DebugIni([string]$I) { $global:DebugBot[$I] = $true; $global:DebugExtra[$I] = ''; $global:DebugCoop[$I] = ''; Write-DebugIni $I }
+# [coop] lines for both instances that Set-Roles / Set-CoopDebug keep (Set-CoopKeep 'effect_log=1'); Restore-Inis drops them.
+if ($null -eq $global:CoopKeep) { $global:CoopKeep = '' }
+function Set-CoopKeep([string]$Body) { $global:CoopKeep = $Body; Write-DebugIni A; Write-DebugIni B }
+function Restore-DebugIni([string]$I) { $global:DebugBot[$I] = $true; $global:DebugExtra[$I] = ''; $global:DebugCoop[$I] = ''; $global:CoopKeep = ''; Write-DebugIni $I }
 # Plain: the bot on A only (keys), none on B. Restore-Inis: both bot-only again.
 function Set-Plain { Set-Bot A $true; Set-Bot B $false }
 function Restore-Inis { Restore-DebugIni A; Restore-DebugIni B }
