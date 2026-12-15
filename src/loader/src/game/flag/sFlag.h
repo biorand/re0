@@ -22,9 +22,9 @@ namespace game
 
         /// Sets an enemy flag (0x312..0x411) the way op SetEnemyFlag (0x27) does: it first asks for the enemy's
         /// resources (mLoadState 1) and sets the flag, spawning the enemy, on a later call once they have loaded.
-        /// @return true once the flag is set.
+        /// @return not 0 (al) once the flag is set.
         /// @address 0x59C320
-        bool setEnemyFlag(uint32_t id, uint32_t value);
+        uint8_t setEnemyFlag(uint32_t id, uint32_t value);
 
         /// Sets the bit only, without side effects.
         /// @address 0x59CD20

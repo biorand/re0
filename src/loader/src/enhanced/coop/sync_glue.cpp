@@ -20,7 +20,11 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
+#include "game/item/sItem.h"
+#include "game/item/sItemPut.h"
+#include "game/item/uItem.h"
 #include "mt/sSound.h"
 
 #include <cstdarg>
@@ -35,7 +39,7 @@
 
 namespace enhanced::coop
 {
-    void* __fastcall Hook_ItemPut(void* self, void* edx, int32_t* item, float* pos, float* rot);
+    ::game::uItem* __fastcall Hook_ItemPut(::game::sItemPut* self, void* edx, int32_t* item, float* pos, float* rot);
     void __fastcall Hook_TitleUpdate(uint8_t* title);
 }
 
@@ -46,27 +50,22 @@ namespace
     namespace combat = enhanced::coop::combat;
     using enhanced::coop::PlayerCharacter;
 
-    constexpr uintptr_t kItemManager = 0xDCBF44;     // sItem*
-    constexpr size_t kBagBase = 0x20;                // Bag[2] (0x40 each): Rebecca, Billy
-    constexpr size_t kBagByte = 0xA0;                // u8 per character
-    constexpr uintptr_t kBagRemoveItem = 0x4DB910;   // __thiscall(Bag*, id, count) -> slot or -1, ret 8
-    constexpr uintptr_t kBagAddItem = 0x4DB4C0;      // __thiscall(Bag*, id, count) -> slot, 7 (file), -1 full, ret 8
     constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
     constexpr size_t kArrangeFreeLoc = 0x24FA4;      // free list head (i32 slot, linked through node +0x00)
     constexpr size_t kArrangeFreeFix = 0x24FA8;      // free list head of the slots from 1000
     constexpr size_t kArrangeLoctblCount = 0x24FAC;  // first dynamic slot (0x410130)
     constexpr uintptr_t kArrangeAlloc = 0x40FB10;    // __thiscall(sArrange*, room) -> slot or -1, ret 4
-    constexpr uintptr_t kItemPickup = 0x4DE730;      // __thiscall(?, uItem*), ret 4: takes the item off the floor
+    // Hook sites: the calls of sItemPut::pickup and sItemPut::put.
+    constexpr uintptr_t kItemPickup = 0x4DE730;      // sItemPut::pickup
     constexpr uintptr_t kItemPickupSites[] = {0x5D85C6, 0x5D8CB0, 0x5E67A0, 0x5E69B8};
-    constexpr uintptr_t kItemPut = 0x4DE500;         // __thiscall(sItemPut*, Item*, float* pos, float* rot) -> uItem*, ret 0xC
+    constexpr uintptr_t kItemPut = 0x4DE500;         // sItemPut::put
     constexpr uintptr_t kItemPutSites[] = {0x5E4B84, 0x581B53};
-    constexpr uintptr_t kItemVtable = 0xCC7CE0;      // uItem
     constexpr int32_t kDropTestItem = 38;             // F5 drop test (what B picked up in sh02)
     constexpr size_t kUnitArrangeSlot = 0xFF0;       // i32
     constexpr size_t kUnitScene = 0xFF4;             // cScene*
     constexpr size_t kUnitHealth = 0x1030;
     constexpr size_t kSceneRoom = 0x0C;
-    constexpr uintptr_t kGameChara = 0xDCC0D0;       // sGameChara*: units at +0x2C, stride 0x10, 90 entries
+
     constexpr uintptr_t kSceneInfo = 0xDCBF40;       // sSceneInfo*
     constexpr size_t kSceneSlots = 0x2DC70;          // cScene*[4]
     constexpr uintptr_t kStoreScenes = 0x61D460;     // __thiscall(sSceneInfo*, 1): live units -> sArrange (as a save does)
@@ -97,11 +96,9 @@ namespace
     constexpr uintptr_t kAreaVtTitle = 0xCB5DA0, kAreaVtInGameStart = 0xCB5A68, kAreaVtGame = 0xCB5968;
 
 
-    using BagRemoveFn = int(__thiscall*)(void* bag, int id, int count);
-    using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
+
     using AllocFn = int(__thiscall*)(void* arrange, int room);
-    using PickupFn = void(__thiscall*)(void* self, void* unit);
-    using PutFn = void*(__thiscall*)(void* self, void* item, float* pos, float* rot);
+
     using StoreScenesFn = void(__thiscall*)(void* sceneInfo, uint32_t all);
     using CaptureFn = void(__thiscall*)(void* save, int slot);
     using SetModeFn = void(__thiscall*)(void* gameState, int mode);
@@ -110,12 +107,11 @@ namespace
     using SetWeaponFn = void(__thiscall*)(void* unit, uint32_t item);
     constexpr uintptr_t kSetWeaponFn = 0x50D870;     // __thiscall(uPlayer*, item), ret 4
     constexpr size_t kUnitWeapon = 0x6950;           // u32 weapon id (0x4DD580 of the equipped item)
-    using WeaponOfFn = int32_t(__thiscall*)(void* items, int32_t charId, int32_t item);
-    constexpr uintptr_t kWeaponOf = 0x4DD580;        // __thiscall(sItem*, charId, item) -> weapon id or -1
+
     using SpawnUnitFn = void*(__thiscall*)(void* arrange, void* scene, uint32_t slot, uint32_t extra);
     constexpr uintptr_t kSpawnUnit = 0x410BB0;      // sArrange::spawnUnit(cScene*, slot, *0xDCF2E4), ret 0xC
     constexpr uintptr_t kSpawnExtra = 0xDCF2E4;     // its third argument (as 0x4109F0 passes it)
-    constexpr uintptr_t kItemPutManager = 0xDCE0A8; // sItemPut*
+
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
     using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
     constexpr size_t kUnitCollision = 0x16EC;         // u32: bit 0x1 not solid
@@ -181,11 +177,12 @@ namespace
         return Area::Other;
     }
 
-    int RoomOfUnit(const uint8_t* unit)
+    int RoomOfUnit(const ::game::uCharaBase* unit)
     {
-        auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
-        return scene != nullptr ? ReadAt<int32_t>(scene, kSceneRoom) : -1;
+        auto scene = unit->mpScene;
+        return scene != nullptr ? scene->mRoom : -1;
     }
+    int RoomOfUnit(const uint8_t* unit) { return RoomOfUnit(reinterpret_cast<const ::game::uCharaBase*>(unit)); }
 
     // The loaded scene of `room` (in-use bit +0x04 set), or null.
     uint8_t* LoadedScene(int room)
@@ -217,18 +214,18 @@ namespace
     }
 
     // A loaded uItem of `room` whose node is `slot`.
-    uint8_t* FindItemUnit(int room, int slot)
+    ::game::uItem* FindItemUnit(int room, int slot)
     {
-        auto gc = Global<uint8_t>(kGameChara);
+        auto gc = ::game::sGameChara::instance;
         if (gc == nullptr)
             return nullptr;
-        for (int i = 0; i < 0x5A; i++)
+        for (const auto& e : gc->mUnits)
         {
-            auto unit = ReadAt<uint8_t*>(gc, 0x2C + i * 0x10);
-            if (unit == nullptr || ReadAt<uintptr_t>(unit, 0) != kItemVtable)
+            auto unit = e.mpUnit;
+            if (unit == nullptr || ReadAt<uintptr_t>(unit, 0) != ::game::uItem::kVtable)
                 continue;
-            if (ReadAt<int32_t>(unit, kUnitArrangeSlot) == slot && RoomOfUnit(unit) == room)
-                return unit;
+            if (unit->mArrangeSlot == slot && RoomOfUnit(unit) == room)
+                return static_cast<::game::uItem*>(unit);
         }
         return nullptr;
     }
@@ -420,7 +417,7 @@ namespace
     bool ReadFrame(sync::GameFrame& g)
     {
         auto flags = ::game::sFlag::instance;
-        auto items = Global<uint8_t>(kItemManager);
+        auto items = ::game::sItem::instance;
         if (flags == nullptr || items == nullptr)
             return false;
         // While an enemy flag waits for its resources (PumpSpawns), the session's shadow already
@@ -433,7 +430,7 @@ namespace
             sync::SetBit(s_frameFlags, p.id, p.value != 0);
         g.flags = s_frameFlags;
         for (int c = 0; c < 2; c++)
-            g.bags[c] = sync::BagData::From(items + kBagBase + c * 0x40, items[kBagByte + c]);
+            g.bags[c] = sync::BagData::From(reinterpret_cast<const uint8_t*>(&items->mBags[c]), items->mToggle[c]);
         // HP isn't compared: the puppet's HP is the remote HP shown with a delay, so it would
         // always differ for a moment. PlayerState carries HP.
         g.hp[0] = g.hp[1] = 0;
@@ -583,16 +580,15 @@ namespace
         // re-equip 0x4DB430 -> setWeapon). So the partner gets its bag's weapon for the capture.
         if (auto players = Global<uint8_t>(kPlayerManager))
             if (auto partner = ReadAt<uint8_t*>(players, kPlayerPartner))
-                if (auto items = Global<uint8_t>(kItemManager))
+                if (auto items = ::game::sItem::instance)
                 {
                     auto vt = ReadAt<uintptr_t>(partner, 0);
                     int c = vt == kBillyVtMain || vt == kBillyVtDemo ? 1 : 0;
-                    const uint8_t* bag = items + kBagBase + c * 0x40;
-                    int32_t equipped = ReadAt<int32_t>(bag, 0x3C);
+                    const auto& bag = items->mBags[c];
+                    int32_t equipped = bag.mEquipped;
                     int32_t weapon = 0;
                     if (equipped >= 0 && equipped < 6)
-                        weapon = reinterpret_cast<WeaponOfFn>(kWeaponOf)(items, ReadAt<int32_t>(bag, 0),
-                                                                         ReadAt<int32_t>(bag, 0x04 + equipped * 8));
+                        weapon = items->weaponOf(bag.mCharId, bag.mSlots[equipped].mId);
                     if (weapon < 0)
                         weapon = 0;
                     uint32_t worn = ReadAt<uint32_t>(partner, kUnitWeapon);
@@ -743,7 +739,7 @@ namespace
         }
         if (!s_spawnOwnsLoad && flags->mLoadState != 0)
             return; // a script's SetEnemyFlag is loading: ours goes after it
-        bool done = flags->setEnemyFlag(p.id, p.value);
+        bool done = flags->setEnemyFlag(p.id, p.value) != 0;
         s_spawnOwnsLoad = !done && flags->mLoadState != 0;
         if (done)
         {
@@ -770,7 +766,7 @@ namespace
             else if (IsEnemyFlag(op.id) && op.value != 0)
             {
                 bool idle = s_pendingSpawns.empty() && flags->mLoadState == 0;
-                bool done = idle && flags->setEnemyFlag(op.id, op.value);
+                bool done = idle && flags->setEnemyFlag(op.id, op.value) != 0;
                 if (idle)
                     s_spawnOwnsLoad = !done && flags->mLoadState != 0;
                 if (!done)
@@ -812,11 +808,11 @@ namespace
 
     void ApplyBag(const sync::BagWrite& w)
     {
-        auto items = Global<uint8_t>(kItemManager);
+        auto items = ::game::sItem::instance;
         if (items == nullptr || w.character > 1)
             return;
-        std::memcpy(items + kBagBase + w.character * 0x40, w.bag.bytes.data(), 0x40);
-        items[kBagByte + w.character] = static_cast<uint8_t>(w.bag.Word(16));
+        std::memcpy(&items->mBags[w.character], w.bag.bytes.data(), sizeof(::game::sItem::Bag));
+        items->mToggle[w.character] = static_cast<uint8_t>(w.bag.Word(16));
         s_bagWrites++;
         LogBag("wrote", w.character, w.bag);
     }
@@ -827,20 +823,20 @@ namespace
     // inventory's drop (sItemPut::put via Hook_ItemPut, so the peer gets the drop too).
     void UndoBag(const sync::BagUndo& u)
     {
-        auto items = Global<uint8_t>(kItemManager);
+        auto items = ::game::sItem::instance;
         if (items == nullptr || u.character > 1)
             return;
         const char* who = u.character == 0 ? "Rebecca" : "Billy";
-        void* bag = items + kBagBase + u.character * 0x40;
+        auto& bag = items->mBags[u.character];
         for (const auto& it : u.remove)
         {
-            int r = reinterpret_cast<BagRemoveFn>(kBagRemoveItem)(bag, it.id, it.count);
+            int r = bag.removeItem(it.id, it.count);
             enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d taken back out of %s's bag (slot %d)", u.proposal,
                          it.id, it.count, who, r);
         }
         for (const auto& it : u.add)
         {
-            int r = reinterpret_cast<BagAddFn>(kBagAddItem)(bag, it.id, it.count);
+            int r = bag.addItem(it.id, it.count);
             if (r >= 0)
             {
                 enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d put back into %s's bag (slot %d)", u.proposal,
@@ -849,7 +845,7 @@ namespace
             }
             auto players = Global<uint8_t>(kPlayerManager);
             auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
-            auto put = Global<void>(kItemPutManager);
+            auto put = ::game::sItemPut::instance;
             if (local == nullptr || put == nullptr)
             {
                 enhanced::Log("coop: sync: bag proposal %u undone: %s's bag is full and there is no player to drop "
@@ -897,7 +893,7 @@ namespace
             if (auto unit = FindItemUnit(op.room, op.slot))
             {
                 s_applyingRemote = true;
-                reinterpret_cast<PickupFn>(kItemPickup)(nullptr, unit);
+                ::game::sItemPut::instance->pickup(unit);
                 s_applyingRemote = false;
                 enhanced::Log("coop: sync: remote pickup %s slot %u (item %d x%d): item taken off the floor here", code, op.slot,
                              op.item, op.amount);
@@ -920,7 +916,7 @@ namespace
             if (auto unit = FindItemUnit(op.room, op.slot))
             {
                 s_applyingRemote = true;
-                reinterpret_cast<PickupFn>(kItemPickup)(nullptr, unit);
+                ::game::sItemPut::instance->pickup(unit);
                 s_applyingRemote = false;
             }
             else
@@ -947,17 +943,17 @@ namespace
             if (op.freeFrom)
                 view->FreeNode(op.room, op.fromSlot, free);
             if (auto unit = FindItemUnit(op.room, op.fromSlot))
-                WriteAt<int32_t>(unit, kUnitArrangeSlot, op.slot);
+                unit->mArrangeSlot = op.slot;
             enhanced::Log("coop: sync: our drop in %s moved from slot %u to %u", code, op.fromSlot, op.slot);
             break;
         case sync::NodeOpKind::UndoPickup:
         {
-            auto items = Global<uint8_t>(kItemManager);
+            auto items = ::game::sItem::instance;
             uint8_t c = Opt().character == enhanced::coop::PlayerCharacter::Billy ? 1 : 0;
             if (items != nullptr)
             {
                 s_applyingRemote = true;
-                int r = reinterpret_cast<BagRemoveFn>(kBagRemoveItem)(items + kBagBase + c * 0x40, op.item, op.amount);
+                int r = items->mBags[c].removeItem(op.item, op.amount);
                 s_applyingRemote = false;
                 s_ownBagEdited = true;
                 enhanced::Log("coop: sync: pickup of item %d x%d in %s refused by the owner: removed from the bag (%d)", op.item,
@@ -984,7 +980,7 @@ namespace
                     if (auto unit = FindItemUnit(r.room, e.slot))
                     {
                         s_applyingRemote = true;
-                        reinterpret_cast<PickupFn>(kItemPickup)(nullptr, unit);
+                        ::game::sItemPut::instance->pickup(unit);
                         s_applyingRemote = false;
                         removed++;
                     }
@@ -1263,7 +1259,7 @@ namespace
 namespace enhanced::coop
 {
     // Pickup / drop call sites: local node events.
-    void __fastcall Hook_ItemPickup(void* self, void* /*edx*/, uint8_t* unit)
+    void __fastcall Hook_ItemPickup(::game::sItemPut* self, void* /*edx*/, ::game::uItem* unit)
     {
         int room = -1, slot = -1, item = 0, amount = 0;
         bool active = !s_applyingRemote && s_session != nullptr && s_join == Join::Synced && unit != nullptr;
@@ -1271,14 +1267,14 @@ namespace enhanced::coop
             Guarded([&]
             {
                 room = RoomOfUnit(unit);
-                slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
-                if (auto put = ReadAt<const uint8_t*>(unit, 0x67A0)) // sItemPut slot: +4 id, +8 amount
+                slot = unit->mArrangeSlot;
+                if (auto put = unit->mpItem)
                 {
-                    item = ReadAt<int32_t>(put, 4);
-                    amount = ReadAt<int32_t>(put, 8);
+                    item = put->mId;
+                    amount = put->mAmount;
                 }
             });
-        reinterpret_cast<PickupFn>(kItemPickup)(self, unit);
+        self->pickup(unit);
         if (!active || room < 0 || room >= sync::kRoomCount || slot < 0)
             return;
         char code[16];
@@ -1289,15 +1285,15 @@ namespace enhanced::coop
         Send(s_out);
     }
 
-    void* __fastcall Hook_ItemPut(void* self, void* /*edx*/, int32_t* item, float* pos, float* rot)
+    ::game::uItem* __fastcall Hook_ItemPut(::game::sItemPut* self, void* /*edx*/, int32_t* item, float* pos, float* rot)
     {
-        auto unit = static_cast<uint8_t*>(reinterpret_cast<PutFn>(kItemPut)(self, item, pos, rot));
+        auto unit = self->put(item, pos, rot);
         if (s_applyingRemote || s_session == nullptr || s_join != Join::Synced || unit == nullptr)
             return unit;
         Guarded([&]
         {
             int room = RoomOfUnit(unit);
-            int slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
+            int slot = unit->mArrangeSlot;
             auto view = View();
             if (view == nullptr || room < 0 || room >= sync::kRoomCount || slot < 0 || slot >= sync::kArrangeNodes)
                 return;
@@ -2521,7 +2517,7 @@ namespace enhanced::coop
             s_dropTestWanted = false;
             auto players = Global<uint8_t>(kPlayerManager);
             auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
-            auto put = Global<void>(kItemPutManager);
+            auto put = ::game::sItemPut::instance;
             if (local != nullptr && put != nullptr)
             {
                 // What the inventory's drop does (0x5E4B84): sItemPut::put through the same hook.
