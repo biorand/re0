@@ -2615,6 +2615,21 @@ function Set-SimBoth([int]$Delay, [int]$Jitter, [double]$LossPct) { foreach ($i 
 function Bottles([string]$I) {
     $n = 0; & $Insp -p $I bag | % { foreach ($m in [regex]::Matches($_, '(\d+)x(\d+)')) { if ($m.Groups[1].Value -eq '38') { $n += [int]$m.Groups[2].Value } } }; $n
 }
+# Empty Bottles on $I's floor of arrange list $List (tr07's 7: tr1f keeps its nodes there): the type 0x71 nodes with
+# id 38 among the drop slots 560..659 (sArrange *0xDCC010, node i at +0x28 + 0x5C i: +4 list, +0xC type, +0x10 id).
+function FloorBottles([string]$I, [int]$List = 7, [int]$From = 560, [int]$Count = 100) {
+    $l = "$(& $Insp -p $I 'u32 0xDCC010')"; $base = [Convert]::ToInt64(($l -replace '.*\(0x([0-9A-Fa-f]+)\).*', '$1'), 16)
+    $bytes = [Collections.Generic.List[byte]]::new()
+    foreach ($line in (& $Insp -p $I ("read 0x{0:X} 0x{1:X}" -f ($base + 0x28 + $From * 0x5C), ($Count * 0x5C)))) {
+        foreach ($m in [regex]::Matches(($line -replace '^\S+\s+', '').Substring(0, [Math]::Min(48, ($line -replace '^\S+\s+', '').Length)), '\b[0-9A-F]{2}\b')) { $bytes.Add([Convert]::ToByte($m.Value, 16)) }
+    }
+    $a = $bytes.ToArray(); $n = 0
+    for ($k = 0; ($k + 1) * 0x5C -le $a.Length; $k++) {
+        $o = $k * 0x5C
+        if ([BitConverter]::ToInt32($a, $o + 4) -eq $List -and [BitConverter]::ToInt32($a, $o + 0xC) -eq 0x71 -and [BitConverter]::ToInt32($a, $o + 0x10) -eq 38) { $n++ }
+    }
+    $n
+}
 # Takes every Empty Bottle out of both bags (bottles don't stack: 4 pickups fill a bag), each character's on its own
 # player's PC (Rebecca on A, Billy on B) so the bag sync carries it.
 function Clear-Bottles {
@@ -2631,9 +2646,27 @@ function Clear-Bottles {
 # screen). Returns the bottles in both bags before/after on both PCs: exactly one more on each PC = the pickup counted once.
 # $Spot >= 0: $Who goes to tr07's spot first (x 4900 + 150 * ($Spot % 8), z 189; the floor is x 4744-6000, z 149-229
 # there; west of it is the door's void), so a pickup never meets an earlier case's leftover bottle.
-function Pickup-Case([string]$Who, [string[]]$Takers, [int]$Spot = -1) {
+# $Takers press Action (standing in front of an item), then Enter on every item screen until all are closed. The screen
+# opens ~0.5-0.9 s after the press; about 1 press in 6 opened none (the item stayed on both floors): one more press then.
+# Returns the presses made (1 or 2).
+function Press-Take([string[]]$Takers) {
+    foreach ($t in $Takers) { Bot $t; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
+    $start = Get-Date; $d = $start.AddSeconds(10); $seen = $false; $again = $false
+    while ((Get-Date) -lt $d) {
+        $busy = $false
+        foreach ($t in 'A', 'B') { $ph = PhaseNo $t; if ($ph -in 2, 5) { $busy = $true; K Enter 4 $t } }
+        if ($busy) { $seen = $true }
+        elseif ($seen) { break }
+        elseif (((Get-Date) - $start).TotalSeconds -gt 2.5) {
+            if ($again) { break }
+            $again = $true; $start = Get-Date; foreach ($t in $Takers) { Bot $t; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($again) { 2 } else { 1 }
+}function Pickup-Case([string]$Who, [string[]]$Takers, [int]$Spot = -1) {
     if ($Spot -ge 0) { Tp $Who (4900 + 150 * ($Spot % 8)) 0 189 0; Start-Sleep -Milliseconds 500 }
-    $b0 = @{ A = (Bottles A); B = (Bottles B) }
+    $b0 = @{ A = (Bottles A); B = (Bottles B) }; $f0 = @{ A = (FloorBottles A); B = (FloorBottles B) }
     Act4 $Who CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700
     # The item lands at $Who's feet; Action takes it only from in front: the first taker 40 units on -z facing +z
     # (yaw 0), the second 40 units on +z facing -z (yaw 180).
@@ -2641,18 +2674,14 @@ function Pickup-Case([string]$Who, [string[]]$Takers, [int]$Spot = -1) {
     if ($Takers -notcontains $Who) { Tp $Who ($p.X + 120) $p.Y $p.Z 0 } # off the item: a taker's Action met the dropper
     foreach ($t in $Takers) { if ($k -eq 0) { Tp $t $p.X $p.Y ($p.Z - 40) 0 } else { Tp $t $p.X $p.Y ($p.Z + 40) 180 }; $k++ }
     Start-Sleep -Milliseconds 500
-    foreach ($t in $Takers) { Bot $t; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
-    # The item screen opens ~0.5-0.9 s after the press: wait for it (2.5 s at most), then Enter until all are closed.
-    $start = Get-Date; $d = $start.AddSeconds(8); $seen = $false
-    while ((Get-Date) -lt $d) {
-        $busy = $false
-        foreach ($t in 'A', 'B') { $ph = PhaseNo $t; if ($ph -in 2, 5) { $busy = $true; K Enter 4 $t } }
-        if ($busy) { $seen = $true } elseif ($seen -or ((Get-Date) - $start).TotalSeconds -gt 2.5) { break }
-        Start-Sleep -Milliseconds 250
-    }
-    Start-Sleep -Milliseconds 1500
-    $b1 = @{ A = (Bottles A); B = (Bottles B) }
-    [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1 }
+    $presses = Press-Take $Takers; $again = $presses -gt 1
+    # 1.5 s for the bags to cross, and the pickup guard's take-back (0.5 s after normal play) under the simulator.
+    Start-Sleep -Milliseconds 2000
+    $b1 = @{ A = (Bottles A); B = (Bottles B) }; $f1 = @{ A = (FloorBottles A); B = (FloorBottles B) }
+    # Kept: bags + floor grew by exactly the one drop on each PC (0: an item lost, 2: one doubled).
+    $kept = @('A', 'B' | % { ($b1[$_] + $f1[$_]) - ($b0[$_] + $f0[$_]) })
+    [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1
+        Floor = "$($f0.A)->$($f1.A)/$($f0.B)->$($f1.B)"; Kept = ($kept -join '/'); Conserved = ($kept[0] -eq 1 -and $kept[1] -eq 1); Pressed = $(if ($again) { 2 } else { 1 }) }
 }
 # $I's log from line $From on (Get-Content -ReadCount 0 gives the whole file as one pipeline object: piped into
 # Select-Object -Skip it was skipped whole).
@@ -2762,11 +2791,66 @@ function Items-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
     Settle-All 10 | Out-Null; $k = 0
     foreach ($c in @(@('A', 'A'), @('B', 'B'), @('A', 'A', 'B'), @('B', 'B', 'A'), @('A', 'B'), @('B', 'A'))) {
         Clear-Bottles; $p = Pickup-Case $c[0] @($c[1..($c.Count - 1)]) $k; $k++
-        $out += "pickup $($p.Who) by $($p.Takers): A $($p.A) B $($p.B) $(if ($p.Ok) { 'ok' } else { 'FAIL' })"
+        $out += "pickup $($p.Who) by $($p.Takers): A $($p.A) B $($p.B) floor $($p.Floor) $(if ($p.Ok) { 'ok' } elseif ($p.Conserved) { 'miss (on the floor)' } else { "FAIL (kept $($p.Kept))" })$(if ($p.Pressed -gt 1) { ' (pressed twice)' })"
     }
     $sw = [Diagnostics.Stopwatch]::StartNew(); $ok = Soak-Doors; $out += "doors (A full, B skipped): $ok, $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
     $d = @(); for ($j = 0; $j -lt 6; $j++) { $d = @(Compare-State); if (-not $d) { break }; Start-Sleep -Milliseconds 500 }
     $out += "after: diff '$($d -join '; ')' status A '$((StateOf A).Status)' B '$((StateOf B).Status)'"
     Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
+    $out
+}
+
+# ==== Room variants (15 Dec 2026, protocol 12) ================================================================
+# The shared room state (ownership, PlayerRoom, node events, snapshots, hashes) is keyed by the arrange list room: tr1f
+# (31) -> tr07 (7), tr1e (30) -> tr06 (6), tr21 (33) -> tr0f (15). Drops, pickups and hand-offs in variants with the
+# players moving between them: the guest alone in tr1f (it owns list 7) drops and takes, drops one and leaves (its
+# hand-off carries the bottle), the host comes back alone and takes it; in tr1e the host leaves (the guest runs the AI
+# and owns list 6), the guest kills and drops, leaves, the host comes back alone, then the guest. One line per step.
+function Variant-Items {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $out = @()
+    $m0 = @{}; foreach ($i in 'A', 'B') { $m0[$i] = (Get-Content "$CoopRoot\$i\biorand.log" -ReadCount 0).Count }
+    $mark = { param($I) (Get-Content "$CoopRoot\$I\biorand.log" -ReadCount 0).Count }
+    $go = { param($I, $Room, $Ids) Warp $I $Room 0; Wait-RoomIn $I $Ids 20 | Out-Null; Settle-All 10 | Out-Null }
+    foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { & $go $i 7 @(7, 31) } }
+    Settle-All 10 | Out-Null; Clear-Bottles
+    # 1. The host leaves for tr21: the guest owns tr07's list; its drop and pickup are facts.
+    & $go A 33 @(33, 15)
+    $p = Pickup-Case B @('B') 1
+    $out += "1 guest alone in tr1f, own drop+take: bags A $($p.A) B $($p.B), floor $($p.Floor), kept $($p.Kept) $(if ($p.Conserved -and $p.Ok) { 'ok' } else { 'FAIL' })"
+    # 2. It drops one and leaves: the hand-off of list 7 carries the bottle.
+    Tp B 5350 0 189 0; Start-Sleep -Milliseconds 400; $fa0 = FloorBottles A; Act4 B CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 1200
+    $fa1 = FloorBottles A; $fb1 = FloorBottles B; $ma = & $mark A
+    & $go B 33 @(33, 15)
+    $h = @(LinesFrom A $ma | ? { $_ -match 'room (tr\w+) applied \((\d+) nodes, reason 1\)' } | % { "$($Matches[1]) $($Matches[2]) nodes" })
+    $out += "2 guest drops in tr1f and leaves: floor A $fa0->$fa1 (B $fb1); host applied the hand-off: $($h -join ', ') $(if ($fa1 -eq $fa0 + 1 -and $fb1 -eq $fa1 -and ($h -match 'tr07 [1-9]')) { 'ok' } else { 'FAIL' })"
+    # 3. The host comes back alone and takes it.
+    & $go A 7 @(7, 31)
+    $b0 = Bottles A; $f0 = FloorBottles A; Tp A 5350 0 149 0; Start-Sleep -Milliseconds 500; $n = Press-Take @('A'); Start-Sleep -Milliseconds 2000
+    $b1 = Bottles A; $f1 = FloorBottles A; $bb = Bottles B; $fb = FloorBottles B
+    $out += "3 host alone takes it: A bags $b0->$b1 floor $f0->$f1; B bags $bb floor $fb (presses $n) $(if ($b1 -eq $b0 + 1 -and $f1 -eq $f0 - 1 -and $bb -eq $b1 -and $fb -eq $f1) { 'ok' } else { 'FAIL' })"
+    # 4. tr1e: both in (the host first: it runs the AI), then the host leaves for tr1f: the guest takes over.
+    Invincible A 1; Invincible B 1
+    & $go A 30 @(30, 6); & $go B 30 @(30, 6)
+    $alive0 = @(Enemies A | ? { $_.Hp -gt 0 }).Count; $ma = & $mark A; $mb = & $mark B
+    & $go A 7 @(7, 31); Start-Sleep 1
+    $own = @(LinesFrom B $mb | ? { $_ -match 'room tr06 owner host -> guest' }).Count
+    $k = Kill-All B 10; Start-Sleep 1
+    $aliveB = @(Enemies B | ? { $_.Hp -gt 0 }).Count
+    $fb0 = FloorBottles B 6; Act4 B CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 1200; $fb1 = FloorBottles B 6; $fa1 = FloorBottles A 6
+    $out += "4 tr1e, host left: guest owns tr06 ($own), zombies $alive0 -> $aliveB on B ($k); guest's drop: floor B $fb0->$fb1, A $fa1"
+    # 5. The guest leaves for tr1f (hand-off of list 6), the host comes back alone: the dead stay dead, the bottle lies there.
+    $ma = & $mark A; & $go B 7 @(7, 31)
+    $h = @(LinesFrom A $ma | ? { $_ -match 'room (tr\w+) applied \((\d+) nodes, reason 1\)' } | % { "$($Matches[1]) $($Matches[2]) nodes" })
+    & $go A 30 @(30, 6); Start-Sleep 1
+    $aliveA = @(Enemies A | ? { $_.Hp -gt 0 }).Count; $faBack = FloorBottles A 6
+    $out += "5 guest left, host back alone: hand-off on A: $($h -join ', '); zombies alive on A $aliveA (B left $aliveB), bottle floor A $faBack (B had $fb1) $(if ($aliveA -eq $aliveB -and $faBack -eq $fb1 -and ($h -match 'tr06 [1-9]')) { 'ok' } else { 'FAIL' })"
+    # 6. The guest comes back too: both agree.
+    & $go B 30 @(30, 6); Start-Sleep 2
+    $d = @(); for ($j = 0; $j -lt 6; $j++) { $d = @(Compare-State); if (-not $d) { break }; Start-Sleep -Milliseconds 500 }
+    $aliveB2 = @(Enemies B | ? { $_.Hp -gt 0 }).Count; $fbBack = FloorBottles B 6
+    $out += "6 both in tr1e: zombies A $aliveA B $aliveB2, floor A $(FloorBottles A 6) B $fbBack, diff '$($d -join '; ')' $(if (-not $d -and $aliveB2 -eq $aliveA) { 'ok' } else { 'FAIL' })"
+    $rs = foreach ($i in 'A', 'B') { LinesFrom $i $m0[$i] | ? { $_ -match 'room (tr\w+) (resync:|applied \(\d+ nodes, reason 2)' } | % { "$i $($Matches[1])" } }
+    $crash = foreach ($i in 'A', 'B') { LinesFrom $i $m0[$i] | ? { $_ -cmatch 'ASSERT|CRASH' } }
+    $out += "room resyncs: $(@($rs).Count) ($(($rs | Group-Object | % { "$($_.Name) x$($_.Count)" }) -join ', ')); crashes/asserts: $(@($crash).Count); $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
     $out
 }
