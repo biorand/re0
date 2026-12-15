@@ -259,6 +259,84 @@ namespace enhanced::coop::sync
         uint16_t m_firstDynamic;
     };
 
+    // ---- The players in a save record ---------------------------------------------------------
+    //
+    // A cSaveManager slot record (0x1C850 bytes) holds sArrange from +0x154 (serialiser 0x4115D0):
+    // node i (i < 1000) at +i * 0x5C (next, room, then the 0x54-byte record), the room heads at +0x1C360, and the players' last rooms
+    // from 0x4124A0 at +0x1C624: i32 controlled room, partner room (scene +8, the base room), then
+    // their node slots. A record's room init (0x60EC90) spawns the lists of those two rooms, builds
+    // the controlled one's room as the current one, and picks the controlled character by its
+    // node's type (0x60F0C5: type 5 Billy -> swapPlayer(2)).
+
+    inline constexpr size_t kRecordArrange = 0x154;
+    inline constexpr size_t kRecordArrangeNodes = 0x00;
+    inline constexpr size_t kRecordPlayerRooms = 0x1C624; // from kRecordArrange
+    inline constexpr uint16_t kRecordNodes = 1000;
+    inline constexpr size_t kRecordNodePos = 0x08 + 0x20; // node + record +0x20: f32 pos[3], room-relative
+    inline constexpr size_t kRecordNodeYaw = 0x08 + 0x30; // node + record +0x2C rot[3]: rot[1]
+
+    struct RecordPlayers
+    {
+        int32_t controlledRoom = -1, partnerRoom = -1, controlledSlot = -1, partnerSlot = -1;
+    };
+
+    inline bool ReadRecordPlayers(const uint8_t* record, size_t size, RecordPlayers& out)
+    {
+        if (size < kRecordArrange + kRecordPlayerRooms + 16)
+            return false;
+        const uint8_t* p = record + kRecordArrange + kRecordPlayerRooms;
+        out.controlledRoom = LoadI32(p);
+        out.partnerRoom = LoadI32(p + 4);
+        out.controlledSlot = LoadI32(p + 8);
+        out.partnerSlot = LoadI32(p + 12);
+        return true;
+    }
+
+    inline void WriteRecordPlayers(uint8_t* record, const RecordPlayers& r)
+    {
+        uint8_t* p = record + kRecordArrange + kRecordPlayerRooms;
+        StoreI32(p, r.controlledRoom);
+        StoreI32(p + 4, r.partnerRoom);
+        StoreI32(p + 8, r.controlledSlot);
+        StoreI32(p + 12, r.partnerSlot);
+    }
+
+    // The partner's node and room in a record: the room (base room) it is really in, at `pos`
+    // (relative to that room's origin) facing `yaw`. Its node must already be in that room's list
+    // (the capture serialises the lists). False if the record has no partner node below 1000.
+    inline bool PlaceRecordPartner(uint8_t* record, size_t size, int32_t listRoom, const float pos[3], float yaw)
+    {
+        RecordPlayers r;
+        if (!ReadRecordPlayers(record, size, r) || r.partnerSlot < 0 || r.partnerSlot >= kRecordNodes || listRoom < 0)
+            return false;
+        uint8_t* node = record + kRecordArrange + kRecordArrangeNodes + static_cast<size_t>(r.partnerSlot) * kNodeSize;
+        for (int i = 0; i < 3; i++)
+        {
+            uint32_t bits;
+            std::memcpy(&bits, &pos[i], 4);
+            StoreI32(node + kRecordNodePos + i * 4, static_cast<int32_t>(bits));
+        }
+        uint32_t yawBits;
+        std::memcpy(&yawBits, &yaw, 4);
+        StoreI32(node + kRecordNodeYaw, static_cast<int32_t>(yawBits));
+        r.partnerRoom = listRoom;
+        WriteRecordPlayers(record, r);
+        return true;
+    }
+
+    // A record for the other player when the two characters are in different rooms: their places
+    // swap, so that player's load builds its own character's room and controls it (as a save made
+    // while controlling that character). False (unchanged) when they share a room or one is unknown.
+    inline bool SwapRecordPlayers(uint8_t* record, size_t size)
+    {
+        RecordPlayers r;
+        if (!ReadRecordPlayers(record, size, r) || r.controlledRoom < 0 || r.partnerRoom < 0 || r.controlledRoom == r.partnerRoom ||
+            r.controlledSlot < 0 || r.partnerSlot < 0)
+            return false;
+        WriteRecordPlayers(record, RecordPlayers{r.partnerRoom, r.controlledRoom, r.partnerSlot, r.controlledSlot});
+        return true;
+    }
+
     // ---- Room ownership -----------------------------------------------------------------------
 
     struct Handoff

@@ -38,7 +38,7 @@ namespace enhanced::coop::game
     // A zombie's variant (+0x6AB0), rolled 0..2 at its first spawn.
     inline bool ValidZombieVariant(uint8_t variant) { return variant <= 2; }
 
-    inline constexpr uint8_t kPlayerStateVersion = 1;
+    inline constexpr uint8_t kPlayerStateVersion = 2;
 
     // PlayerState flags.
     inline constexpr uint16_t kStatePlayable = 0x0001; // the sender's room is playable (cRoomPhaseMain)
@@ -51,7 +51,7 @@ namespace enhanced::coop::game
 
     // The sender's own character, sent unreliably about 30 times a second.
     //
-    // Wire layout (72 bytes):
+    // Wire layout (84 bytes):
     //   0x00 u8   version       kPlayerStateVersion
     //   0x01 u8   character     1 Rebecca, 2 Billy (swapPlayer numbers), 0 unknown
     //   0x02 u16  flags         kState*
@@ -74,7 +74,9 @@ namespace enhanced::coop::game
     //   0x41 u8   thinkState    think +0x08 (0 move, 1 weapon, 2 damage, 3 death)
     //   0x42 u8   thinkSub      think +0x0C
     //   0x43 u8   aimDir        unit +0x6954
-    //   0x44 u32  reserved      0
+    //   0x44 i32  listRoom      cScene +0x08: the base room, the sArrange room list the character's
+    //                           node belongs in (tr06 = 6 while room is its variant tr1e = 0x1E); -1 none
+    //   0x48 f32  origin[3]     cScene +0x20: the room's origin (arrange records are relative to it)
     struct PlayerState
     {
         uint8_t version = kPlayerStateVersion;
@@ -99,8 +101,10 @@ namespace enhanced::coop::game
         uint8_t thinkState = 0;
         uint8_t thinkSub = 0;
         uint8_t aimDir = 0;
+        int32_t listRoom = -1;
+        float origin[3] = {};
     };
-    inline constexpr size_t kPlayerStateSize = 72;
+    inline constexpr size_t kPlayerStateSize = 84;
 
     inline uint32_t FloatBits(float f)
     {
@@ -140,7 +144,9 @@ namespace enhanced::coop::game
         w.U8(s.thinkState);
         w.U8(s.thinkSub);
         w.U8(s.aimDir);
-        w.U32(0);
+        w.U32(static_cast<uint32_t>(s.listRoom));
+        for (float o : s.origin)
+            w.U32(FloatBits(o));
     }
 
     // False for a short or newer-version message, or a non-finite position (a bad packet must
@@ -170,10 +176,12 @@ namespace enhanced::coop::game
         s.thinkState = r.U8();
         s.thinkSub = r.U8();
         s.aimDir = r.U8();
-        r.U32();
+        s.listRoom = static_cast<int32_t>(r.U32());
+        for (float& o : s.origin)
+            o = BitsFloat(r.U32());
         if (!r.Ok() || s.version != kPlayerStateVersion)
             return false;
-        for (float f : {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed0})
+        for (float f : {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed0, s.origin[0], s.origin[1], s.origin[2]})
             if (!std::isfinite(f))
                 return false;
         return true;

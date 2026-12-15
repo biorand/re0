@@ -1906,10 +1906,58 @@ void TestMoveToRoom()
     CHECK((view.Slots(6) == std::vector<uint16_t>{24, 43, 46, 60}));
 }
 
+// The players in a captured record (15 Dec 2026): Rebecca (host) in tr1e (list 6, node 43), the
+// puppet Billy parked there while the guest's Billy is in tr21 (list 15, node 46). The host puts the
+// partner's node where the guest is, then swaps the players so the guest's load builds tr21.
+void TestRecordPlayers()
+{
+    std::vector<uint8_t> record(0x1C850);
+    uint8_t* fields = record.data() + kRecordArrange + kRecordPlayerRooms;
+    StoreI32(fields, 6);
+    StoreI32(fields + 4, 6);
+    StoreI32(fields + 8, 43);
+    StoreI32(fields + 12, 46);
+    CHECK(!SwapRecordPlayers(record.data(), record.size())); // one room: nothing to swap
+    const float pos[3] = {297.0f, 250.0f, 180.0f};
+    CHECK(PlaceRecordPartner(record.data(), record.size(), 15, pos, -2.32f));
+    RecordPlayers r;
+    CHECK(ReadRecordPlayers(record.data(), record.size(), r));
+    CHECK(r.controlledRoom == 6 && r.partnerRoom == 15 && r.controlledSlot == 43 && r.partnerSlot == 46);
+    // Node 46's record: pos at node +0x28 (record +0x20), rot[1] at node +0x38. The record's node 0
+    // is at +0x154 (0x4115D0 writes next and room at +0/+4 of each node, the record from +8); the
+    // scale and removed bytes at node +0x40 stay (a yaw written there 8 bytes late hid Billy).
+    uint8_t* nodeW = record.data() + 0x154 + 46 * 0x5C;
+    nodeW[0x40] = 100;
+    nodeW[0x41] = 0;
+    CHECK(PlaceRecordPartner(record.data(), record.size(), 15, pos, -2.32f));
+    CHECK(nodeW[0x40] == 100 && nodeW[0x41] == 0);
+    const uint8_t* node = nodeW;
+    float x, z, yaw;
+    std::memcpy(&x, node + 0x28, 4);
+    std::memcpy(&z, node + 0x30, 4);
+    std::memcpy(&yaw, node + 0x38, 4);
+    CHECK(x == 297.0f && z == 180.0f && yaw == -2.32f);
+    CHECK(LoadI32(record.data() + 0x154 + 0x1C628) == 15);
+
+    CHECK(SwapRecordPlayers(record.data(), record.size()));
+    CHECK(ReadRecordPlayers(record.data(), record.size(), r));
+    CHECK(r.controlledRoom == 15 && r.partnerRoom == 6 && r.controlledSlot == 46 && r.partnerSlot == 43);
+
+    // No partner node (-1), or one past the record's 1000 nodes: nothing placed.
+    StoreI32(fields + 12, -1);
+    CHECK(!PlaceRecordPartner(record.data(), record.size(), 15, pos, 0.0f));
+    StoreI32(fields + 12, 1000);
+    CHECK(!PlaceRecordPartner(record.data(), record.size(), 15, pos, 0.0f));
+    StoreI32(fields + 4, -1);
+    CHECK(!SwapRecordPlayers(record.data(), record.size()));
+    CHECK(!ReadRecordPlayers(record.data(), 0x1C700, r)); // too short
+}
+
 int main()
 {
     TestFormat();
     TestMoveToRoom();
+    TestRecordPlayers();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();
