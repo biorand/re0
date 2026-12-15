@@ -3372,3 +3372,40 @@ function Test-LivePower([string]$Kitchen = 'B', [string]$Roof = 'A') {
     Tp $Kitchen $Tr15Away[$Kitchen].X 0 $Tr15Away[$Kitchen].Z 90
     [pscustomobject]@{ Kitchen = $Kitchen; Before = $before; After = (Room $Kitchen); SwapSec = $swapped; DoorZ = $z; Pass = ($swapped -ne $null -and $z -le 100); Log = @(LogSince $Kitchen | ? { $_ -match 'variant|CheckBgChange|room load' }); Sec = [math]::Round($t.Elapsed.TotalSeconds, 1) }
 }
+
+# ==== Doors together (16 Dec 2026): the spectator follows at the other player's door start; the puppet fades ===========
+# Polls both PCs' room phase (Insp, ~70 ms a sample) from $Action on: when each leaves phase 1 (its door or warp starts).
+function DoorStarts([scriptblock]$Action, [double]$Sec = 6) {
+    $t = [Diagnostics.Stopwatch]::StartNew(); & $Action; $left = @{}
+    while ($t.Elapsed.TotalSeconds -lt $Sec -and -not ($left.A -and $left.B)) { foreach ($i in 'A', 'B') { if (-not $left[$i] -and (PhaseNo $i) -ne 1) { $left[$i] = $t.Elapsed.TotalSeconds } } }
+    [pscustomobject]@{ A = $left.A; B = $left.B; Skew = if ($left.A -and $left.B) { [math]::Round($left.B - $left.A, 2) } else { $null } }
+}
+# Before the join (B spectates Rebecca): A takes the tr07 west door (tr06, model 117; Movie 2 seen, flag 73) in door skip
+# $Mode on both. Pass: B's transition starts within 0.5 s of A's (it was 1.7-2.2 s after). Both back in tr07 after.
+function Test-SpectatorFollow([ValidateSet('always', 'off')][string]$Mode = 'always') {
+    foreach ($i in 'A', 'B') { Set-DoorSkip $i $Mode }
+    Flag A 73 1; Tp A 4700 0 175 -90; Start-Sleep -Milliseconds 800; MarkBoth
+    $r = DoorStarts { Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null } 8
+    Wait-RoomIn A 6, 30 30 | Out-Null; Wait-RoomIn B 6, 30 30 | Out-Null; Wait-Settled 8 | Out-Null
+    $log = @(LogSince B | ? { $_ -match "spectating: (the other player's door|following)|door: tr" })
+    $res = [pscustomobject]@{ Mode = $Mode; AStart = $r.A; BStart = $r.B; Skew = $r.Skew; RoomA = (Room A); RoomB = (Room B); Pass = ($r.Skew -ne $null -and [math]::Abs($r.Skew) -le 0.5 -and (Room B) -eq (Room A)); Log = $log }
+    Warp A 7 0; Wait-RoomIn A 7, 31 20 | Out-Null; Wait-RoomIn B 7, 31 20 | Out-Null; Wait-Settled 8 | Out-Null
+    $res
+}
+# The other player's puppet as $I sees it: alpha (uBaseModel +0x158) and drawn (no hide bit but bit 0 in uGameModel +0xFC8,
+# setModelVisible 0x6534F0).
+function PuppetAlpha([string]$I) { $l = @(& $Insp -p $I 'f32 partner+0x158 ; u32 partner+0xFC8'); $a = if ("$($l[0])" -match '^\s*(-?[\d.]+)') { [double]$Matches[1] } else { $null }; $h = if ("$($l[1])" -match '^(\d+)') { [uint32]$Matches[1] } else { 0 }; [pscustomobject]@{ Alpha = $a; Drawn = (($h -band 0xFFFFFFFE) -eq 0) } }
+# After the join, both in tr1f: A goes through the west door (fade out on B), then comes back (fade in on B). Samples B's view.
+function Test-PuppetFade([string]$Mover = 'A', [string]$Watcher = 'B', [ValidateSet('always', 'off')][string]$Mode = 'always') {
+    foreach ($i in 'A', 'B') { Set-DoorSkip $i $Mode; Invincible $i 1 }
+    if ((Room A) -in 7, 31) { Clear-Enemies }
+    Flag A 73 1; Tp $Watcher 4900 0 175 -90; Tp $Mover 4700 0 175 -90; Start-Sleep -Milliseconds 1500; MarkBoth
+    $out = @(); $t = [Diagnostics.Stopwatch]::StartNew(); Bot $Mover; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    while ($t.Elapsed.TotalSeconds -lt 4) { $p = PuppetAlpha $Watcher; $out += '{0:N2}s {1:N2} {2}' -f $t.Elapsed.TotalSeconds, $p.Alpha, $(if ($p.Drawn) { 'drawn' } else { 'hidden' }); if (-not $p.Drawn -and $t.Elapsed.TotalSeconds -gt 0.3) { break } }
+    Wait-RoomIn $Mover 6, 30 30 | Out-Null; Wait-Settled 8 | Out-Null; Start-Sleep -Milliseconds 1200
+    $in = @(); $t = [Diagnostics.Stopwatch]::StartNew(); Warp $Mover 7 0
+    $seen = -1; while ($t.Elapsed.TotalSeconds -lt 6) { $p = PuppetAlpha $Watcher; if ($p.Drawn -and $seen -lt 0) { $seen = $t.Elapsed.TotalSeconds }; if ($seen -ge 0) { $in += '{0:N2}s {1:N2} {2}' -f $t.Elapsed.TotalSeconds, $p.Alpha, $(if ($p.Drawn) { 'drawn' } else { 'hidden' }) }; if ($seen -ge 0 -and $t.Elapsed.TotalSeconds - $seen -gt 1) { break } }
+    Wait-Settled 8 | Out-Null
+    $fadeLog = @(LogSince $Watcher | ? { $_ -match 'puppet (fades|parked|shown)' })
+    [pscustomobject]@{ Mode = $Mode; Mover = $Mover; Out = $out; In = $in; Log = $fadeLog }
+}
