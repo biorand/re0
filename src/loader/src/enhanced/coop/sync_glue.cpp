@@ -1135,6 +1135,8 @@ namespace
             if (area == nullptr)
                 return;
             enhanced::Log("coop: sync: going to the title screen to load the host's save record: %s", why);
+            if (s_join == Join::Synced)
+                enhanced::coop::EnemyHoldForReload();
             area->changeArea(&::game::aTitle::DTI);
             s_join = Join::ToTitle;
             return;

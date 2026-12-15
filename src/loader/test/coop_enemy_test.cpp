@@ -1523,6 +1523,73 @@ void TestSpectatorHandsOver()
     CHECK(w.host.es.Stats().spectateMoves == 2 && w.guest.es.Stats().spectateMoves == 2);
 }
 
+// The guest runs the shared room's AI (the host spectates) and reloads its game from the host's save
+// record (a hard resync): its units come back in their spawn state, and take the live states it kept.
+void TestReloadKeepsLiveStates()
+{
+    World w(11);
+    w.host.SpawnRoom(10, 3, 1);
+    w.guest.SpawnRoom(10, 3, 2);
+    w.Move(Player::Host, 10);
+    w.Move(Player::Guest, 10);
+    w.Run(500);
+    for (auto* p : {&w.host, &w.guest})
+    {
+        EnemyApply a;
+        p->es.SetSpectating(Player::Host, true, w.Now(), p->out, a);
+        p->Apply(a);
+        w.Flush(p == &w.host ? 0 : 1);
+    }
+    w.Run(1000);
+    CHECK(w.guest.es.Mode() == RoomMode::Owner);
+    for (auto& [k, u] : w.guest.units)
+    {
+        u.s.routine = 1;
+        u.s.sub = 2;
+    }
+    std::map<uint32_t, float> live;
+    for (auto& [k, u] : w.guest.units)
+        live[k] = u.s.pos[0];
+    CHECK(w.guest.es.HoldForReload() == 3);
+    // The load: units rebuilt from the record (routine 0, spawn position).
+    for (auto& [k, u] : w.guest.units)
+    {
+        u.s.routine = 0;
+        u.s.sub = 0;
+        u.s.pos[0] = 0;
+    }
+    int before = w.guest.takeoversFromHandoff;
+    {
+        EnemyApply a;
+        CHECK(w.guest.es.ResumeAfterReload(w.Now(), a));
+        w.guest.Apply(a);
+    }
+    CHECK(w.guest.takeoversFromHandoff == before + 1);
+    CHECK(w.guest.es.Mode() == RoomMode::Owner);
+    for (auto& [k, u] : w.guest.units)
+    {
+        CHECK(u.s.routine == 1 && u.s.sub == 2);
+        CHECK(u.s.pos[0] == live[k]);
+        CHECK(ChooseTakeoverAction(u.s).setAction);
+    }
+    // Once only.
+    {
+        EnemyApply a;
+        CHECK(!w.guest.es.ResumeAfterReload(w.Now(), a));
+        CHECK(a.takeovers.empty());
+    }
+    // A puppet keeps nothing (the owner's batches drive its units), and kept states of another room
+    // are dropped.
+    CHECK(w.host.es.HoldForReload() == 0);
+    CHECK(w.guest.es.HoldForReload() == 3);
+    w.Move(Player::Guest, 11);
+    {
+        EnemyApply a;
+        CHECK(!w.guest.es.ResumeAfterReload(w.Now(), a));
+        CHECK(a.takeovers.empty());
+    }
+}
+
 // LeechPieces / BossState are played back on the owner's clock with the puppets' delay (M11, M12).
 void TestDelayedLatest()
 {
@@ -1770,6 +1837,7 @@ int main()
     TestFormat();
     TestBossState();
     TestSpectatorHandsOver();
+    TestReloadKeepsLiveStates();
     TestBatchSplit();
     TestRouting();
     TestTakeoverAction();
