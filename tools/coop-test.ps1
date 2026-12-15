@@ -1880,3 +1880,26 @@ function Sweep-Rooms([object[]]$Cases, [string]$Out = (Join-Path $env:TEMP "re0-
         $r | Format-List | Out-String -Width 300 | Out-Host
     }
 }
+# A boss fight from a warp (Dec 2026): the flags and the spot that start its script, then the intro skipped.
+# Stinger: tr0b T6 (zone 4, flag 120 set and 78 clear) -> Movie 11. Giant Bat: ch01 T4's flags 214/404 and EF83,
+# then a re-entry (the bat flies at once). Proto-Tyrant 2: pl13 T5 (camera 4/5 with local flag 2, which the other
+# player in zone 3/6 sets) -> Demo 112. Queen Leech 1: pl17, its intro (Demo 33) at the warp. Centurion: sh1d EF111
+# (no story context: its death trigger T9 needs flag 178). Returns the boss's slot, or $null.
+function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'QueenLeech1', 'Centurion')][string]$Boss) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    switch ($Boss) {
+        'Stinger' { foreach ($i in 'A', 'B') { Flag $i 120 1 }; Warp-Both 11 | Out-Null; Set-Pos A 2540 250 190 }
+        'GiantBat' { Arm-Room ch01 | Out-Null; foreach ($i in 'A', 'B') { Flag $i 214 1; Flag $i 404 1 }; Warp-Both 99 | Out-Null; Warp-Both 100 | Out-Null }
+        'ProtoTyrant2' { Arm-Room pl13 -NoAct | Out-Null; Warp-Both 160 | Out-Null; Set-Pos B 5950 0 4550; Set-Pos A 5950 0 4560; Start-Sleep 1.5; Set-Pos A 6000 0 5000; Set-Pos B 5940 0 5000 }
+        'QueenLeech1' { Warp-Both 164 | Out-Null }
+        'Centurion' { Arm-Room sh1d -Types 0x3A | Out-Null; Warp-Both 65 | Out-Null }
+    }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    while ($t.Elapsed.TotalSeconds -lt 4 -and -not ((EventOf A).InEvent -or (EventOf B).InEvent)) { Start-Sleep 0.3 }
+    $t.Restart()
+    while (((EventOf A).InEvent -or (EventOf B).InEvent) -and $t.Elapsed.TotalSeconds -lt 25) { Skip-Event | Out-Null; Start-Sleep 0.5 }
+    $types = @{ Stinger = 0x31; GiantBat = 0x3C; ProtoTyrant2 = 0x38; QueenLeech1 = 0x46; Centurion = 0x3A }
+    $unit = Ens A | ? Type -eq $types[$Boss] | Select-Object -First 1 # not $boss: names ignore case
+    "Start-BossFight {0}: {1:N1} s, slot {2} routine {3}/{4} hp {5}; events A {6} B {7}" -f $Boss, $sw.Elapsed.TotalSeconds, $unit.Slot, $unit.R, $unit.Sub, $unit.Hp, (EventOf A).Key, (EventOf B).Key | Out-Host
+    if ($unit) { $unit.Slot }
+}
