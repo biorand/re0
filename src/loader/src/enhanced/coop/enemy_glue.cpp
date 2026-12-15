@@ -2161,7 +2161,18 @@ namespace enhanced::coop
                 Log("coop: enemy: test hit: no live enemy in the room");
                 return;
             }
-            float pos[4] = {Chara(target)->mPos[0], Chara(target)->mPos[1] + 150.0f, Chara(target)->mPos[2], 0};
+            // A grab row (kinds 5..9) starts a damage state that its enemy drives (setGrabPhase, the HP it
+            // takes, the release); an enemy that isn't grabbing never does, and the player stayed held at
+            // its HP (think 2/6, motion 0xC0, coll 0x100) until a room change. The test plays the group's
+            // plain hit instead (group 3 index 0). Group 3 index 7 (kind 17) is a death.
+            int32_t kind = ::game::uPlayerBase::reactionKind(static_cast<uint32_t>(group), static_cast<uint32_t>(index));
+            if (kind < 0 || (kind >= 5 && kind <= 9))
+            {
+                Log("coop: enemy: test hit: group %d index %d is %s: a plain hit (group 3 index 0) instead", group, index,
+                    kind < 0 ? "not in the reaction table" : "a grab, which only its enemy can drive");
+                group = 3;
+                index = 0;
+            }            float pos[4] = {Chara(target)->mPos[0], Chara(target)->mPos[1] + 150.0f, Chara(target)->mPos[2], 0};
             uint32_t r = Player(target)->hit(best, pos, static_cast<uint32_t>(group), static_cast<uint32_t>(index),
                                              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(best)));
             Log("coop: enemy: test hit: enemy at %.0f units hits %s (group %d index %d): result %u", std::sqrt(bestD),
