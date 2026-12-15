@@ -746,6 +746,7 @@ namespace enhanced::coop::story
         uint32_t hostStartTimeouts = 0; // the host itself never got ready: the guest played alone (S2)
         uint32_t endTimeouts = 0;
         uint32_t skips = 0;
+        uint32_t soloSkips = 0; // skips decided by the only player who watched the event
         uint32_t pulls = 0;
         uint32_t directPlays = 0;
         uint32_t cancels = 0;
@@ -910,6 +911,20 @@ namespace enhanced::coop::story
         bool LocalPlays() const { return m_ev.stage == BarrierStage::Playing && !m_ev.missed; }
         bool Skipped() const { return m_ev.skipped; }
         bool Voted(Player p) const { return m_ev.votes[static_cast<int>(p)]; }
+        // Whether `p` watches the current event: it plays it and hasn't finished it. A player who sits it
+        // out (another room, not needed there) or was released without it doesn't take part in the skip
+        // vote, nor one who finished first. The host knows both (the guest's ready, its done); the guest
+        // reads the host's the way the host excuses itself: in another room the event doesn't need it in.
+        bool Watches(Player p) const
+        {
+            if (m_ev.stage != BarrierStage::Playing && m_ev.stage != BarrierStage::WaitEnd)
+                return false;
+            if (p == m_cfg.self)
+                return m_ev.stage == BarrierStage::Playing && !m_ev.missed;
+            if (IsHost())
+                return m_ev.peerPlays && !m_ev.peerDone;
+            return RoomOf(p) == m_ev.start.room || NeedsIn(p, m_ev.start);
+        }
 
         // True while the local player must stay paused: an event is waiting to start, or this PC
         // finished and waits for the other one. The glue returns 0 from the op handler while a
@@ -1045,14 +1060,22 @@ namespace enhanced::coop::story
             case BarrierStage::Playing:
             case BarrierStage::WaitEnd:
             {
-                if (!m_ev.skipped && m_ev.stage == BarrierStage::Playing)
+                // The vote is among the players who watch the event (Watches): one watching alone skips
+                // with its own Esc. Before, the host only looked at votes while it played the event
+                // itself, so a guest alone in a cutscene (tr0b's Demo 4 and Movie 11, the host in tr11)
+                // voted and nothing happened; and a lone host waited the 5 s.
+                if (!m_ev.skipped)
                 {
-                    bool both = m_ev.votes[0] && m_ev.votes[1];
-                    bool hostDecides = m_cfg.skipTimeoutMs != 0 && m_ev.votes[0] && nowMs - m_ev.voteMs[0] >= m_cfg.skipTimeoutMs;
-                    if (both || hostDecides)
+                    bool hostWatches = Watches(Player::Host), guestWatches = Watches(Player::Guest);
+                    bool all = (hostWatches || guestWatches) && (!hostWatches || m_ev.votes[0]) && (!guestWatches || m_ev.votes[1]);
+                    bool hostDecides = hostWatches && m_cfg.skipTimeoutMs != 0 && m_ev.votes[0] && nowMs - m_ev.voteMs[0] >= m_cfg.skipTimeoutMs;
+                    if (all || hostDecides)
                     {
                         m_stats.skips++;
+                        if (!hostWatches || !guestWatches)
+                            m_stats.soloSkips++;
                         Release(ReleasePhase::Skip, false, nowMs, out, apply);
+                        m_ev.skipped = true; // also when the host isn't playing it (its ApplyRelease ignores the skip)
                         break;
                     }
                 }
@@ -1217,6 +1240,7 @@ namespace enhanced::coop::story
             uint32_t localDoneMs = 0;
             bool peerReady = false; // host only
             bool peerDone = false;  // host only
+            bool peerPlays = false; // host only: the guest was ready at the start's release (it plays the event)
             bool peerMissed = false;
             bool missed = false; // released before this PC was ready: it doesn't play the event
             bool selfExcused = false;
@@ -1404,6 +1428,8 @@ namespace enhanced::coop::story
             EventRelease r{m_ev.start.serial, phase, timedOut};
             if (phase == ReleasePhase::Start && timedOut)
                 m_ev.peerMissed = true;
+            if (phase == ReleasePhase::Start)
+                m_ev.peerPlays = m_ev.peerReady && !timedOut; // the guest's ApplyRelease: missed unless ready
             Post(out, StoryMessage::EventRelease, r);
             ApplyRelease(r, nowMs, out, apply);
         }
