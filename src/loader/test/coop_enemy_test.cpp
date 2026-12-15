@@ -10,6 +10,7 @@
 #include "enhanced/coop/enemy_target.h"
 #include "enhanced/coop/net_format.h"
 #include "enhanced/coop/reliable.h"
+#include "enhanced/coop/shot_replay.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1866,6 +1867,64 @@ void TestHoldAiWithoutPlayer()
     CHECK(!HoldAiWithoutPlayer(false, true, true, true));
 }
 // FallGuard (enemy_fall.h): a dog standing, a spider dropping from the ceiling, a crow diving, a fall into nothing.
+// The other player's shots replayed here: one at a time, paced, ended by the shooter's state.
+void TestShotReplay()
+{
+    using combat::ShotReplay;
+    using Action = ShotReplay::Action;
+    ShotReplay r;
+    combat::ShotFired s, out;
+    s.weapon = 3;
+    uint32_t f = 1000;
+    CHECK(r.Update(f, 0, 0, out) == Action::None);
+
+    // A pistol shot: starts at once, runs at least kMinFrames while the shooter's state still shows aiming
+    // (the event came first), then ends once the shooter is out of (1, 5).
+    r.Push(s, 1);
+    CHECK(r.Update(f, 1, 0, out) == Action::Start && out.weapon == 3 && r.Active());
+    for (uint32_t i = 1; i < ShotReplay::kMinFrames; i++)
+        CHECK(r.Update(f + i, 1, 0, out) == Action::None);
+    CHECK(r.Update(f + ShotReplay::kMinFrames, 1, 5, out) == Action::None); // still firing there
+    CHECK(r.Update(f + ShotReplay::kMinFrames + 1, 1, 0, out) == Action::End && !r.Active());
+    CHECK(r.Update(f + ShotReplay::kMinFrames + 2, 1, 0, out) == Action::None);
+
+    // An automatic weapon held for 2 s: one event, the replay goes on while the shooter's state is (1, 5).
+    f = 2000;
+    r.Push(s, 1);
+    CHECK(r.Update(f, 1, 5, out) == Action::Start);
+    for (uint32_t i = 1; i < 120; i++)
+        CHECK(r.Update(f + i, 1, 5, out) == Action::None);
+    CHECK(r.Update(f + 120, 0, 0, out) == Action::End);
+
+    // A reload (1, 6) keeps it going too.
+    f = 3000;
+    r.Push(s, 1);
+    CHECK(r.Update(f, 1, 6, out) == Action::Start);
+    CHECK(r.Update(f + 40, 1, 6, out) == Action::None);
+    CHECK(r.Update(f + 41, 1, 0, out) == Action::End);
+
+    // Seven events at once (a stall): only kMaxQueued are kept, started kGapFrames apart, not in one frame.
+    f = 4000;
+    r.Push(s, 7);
+    CHECK(r.Queued() == ShotReplay::kMaxQueued && r.Dropped() == 5);
+    CHECK(r.Update(f, 1, 5, out) == Action::Start);
+    for (uint32_t i = 1; i < ShotReplay::kGapFrames; i++)
+        CHECK(r.Update(f + i, 1, 5, out) == Action::None);
+    CHECK(r.Update(f + ShotReplay::kGapFrames, 1, 5, out) == Action::Start && r.Queued() == 0);
+    CHECK(r.Update(f + ShotReplay::kGapFrames + ShotReplay::kMinFrames, 1, 0, out) == Action::End);
+
+    // The unit gone: nothing queued, nothing to end.
+    r.Push(s, 1);
+    r.Clear();
+    CHECK(r.Update(f + 500, 0, 0, out) == Action::None && !r.Active());
+
+    // Frame counters wrap.
+    f = 0xFFFFFFF0u;
+    r.Push(s, 1);
+    CHECK(r.Update(f, 1, 5, out) == Action::Start);
+    CHECK(r.Update(f + ShotReplay::kMinFrames, 0, 0, out) == Action::End);
+}
+
 void TestFallGuard()
 {
     FallGuard g;
@@ -1993,6 +2052,7 @@ int main()
     TestAttackerOnThisPc();
     TestHoldAiWithoutPlayer();
     TestFallGuard();
+    TestShotReplay();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
