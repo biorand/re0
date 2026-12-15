@@ -103,7 +103,10 @@ namespace enhanced::coop
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).
-    bool RemotePlayerSpectating();    // Owner: an enemy here asks whether the other player's puppet struggles this frame (puppet_struggle.h):
+    bool RemotePlayerSpectating();
+    // The remote player's think state and action in its last state (PlayerState); false (0, 0) without one.
+    bool RemotePlayerThink(uint8_t& state, uint8_t& sub);
+    // Owner: an enemy here asks whether the other player's puppet struggles this frame (puppet_struggle.h):
     // one of the remote player's struggle presses, if one waits.
     bool PuppetStruggles();
     // The weight of the puppet's struggle (uEnemyBase::getLeverCheckConutBias for the remote player); `cerberusPin`:
@@ -237,6 +240,9 @@ namespace enhanced::coop
     // so a long fight never ends in a game over (the hits still show in the log); 0 0 turns it off.
     void EnemyDebugKeepHp(int min, int set, bool struggle);
     void EnemyDebugDrop(int slot, int dy);
+    // Test (bot CoopTest 41): our player wears the weapon of `item` (sItem::ItemtoWeapon), as closing the inventory
+    // does after an Equip (the bot's EquipSlot changes only the bag's equipped slot, not the weapon in the hand).
+    void EffectDebugWear(int item);
     // Test (bot CoopTest 7): the inventory / map pause policy (0 the co-op rule, 1 always, 2 never).
     void MenuDebugPolicy(int policy);
 

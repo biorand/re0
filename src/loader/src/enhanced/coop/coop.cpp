@@ -2532,6 +2532,16 @@ namespace enhanced::coop
     {
         return NetAlive() && (s_remote.Latest().flags & game::kStateSpectating) != 0;
     }
+
+    bool RemotePlayerThink(uint8_t& state, uint8_t& sub)
+    {
+        state = sub = 0;
+        if (!NetAlive() || s_remote.Count() == 0)
+            return false;
+        state = s_remote.Latest().thinkState;
+        sub = s_remote.Latest().thinkSub;
+        return true;
+    }
     bool PuppetStruggles()
     {
         return NetAlive() && s_struggleRelay.Take(NowMs());

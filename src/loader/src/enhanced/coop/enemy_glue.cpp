@@ -16,6 +16,7 @@
 #include "../coop/enemy_fall.h"
 #include "../coop/enemy_sync.h"
 #include "../coop/enemy_target.h"
+#include "../coop/shot_replay.h"
 #include "../coop/transport.h"
 #include "../guard.h"
 #include "../hook.h"
@@ -638,12 +639,16 @@ namespace
         return "?";
     }
 
+    // Our player's hits. While this player spectates, the controlled unit is the other player's character, and
+    // its shots are replays of the other player's (UpdateShotReplay): its hits are a puppet's (dropped).
+    enemy::Actor LocalOrSpectated() { return enhanced::coop::StorySpectating() ? enemy::Actor::Puppet : enemy::Actor::LocalPlayer; }
+
     enemy::Actor Classify(const uint8_t* unit)
     {
         if (unit == nullptr)
             return enemy::Actor::Other;
         if (unit == LocalUnit())
-            return enemy::Actor::LocalPlayer;
+            return LocalOrSpectated();
         auto puppet = PuppetUnit();
         if (puppet != nullptr && unit == puppet)
             return enemy::Actor::Puppet;
@@ -654,7 +659,7 @@ namespace
             const uint8_t* shooter = nullptr;
             enhanced::Guarded([&] { shooter = ReadAt<const uint8_t*>(unit, kProjectileShooter); });
             if (shooter != nullptr && shooter == LocalUnit())
-                return enemy::Actor::LocalPlayer;
+                return LocalOrSpectated();
             if (shooter != nullptr && puppet != nullptr && shooter == puppet)
                 return enemy::Actor::Puppet;
         }
@@ -765,21 +770,73 @@ namespace
             enhanced::Log("coop: enemy: grab #%u from slot %u: phase %u damage %d", g.seq, g.enemy.slot, g.phase, g.damage);
     }
 
+    // The unit that shows the other player here, in our room: its puppet, or while this player spectates the
+    // controlled unit (the other player's character, driven from its states).
+    uint8_t* ReplayUnit()
+    {
+        auto local = LocalUnit();
+        if (local == nullptr)
+            return nullptr;
+        if (auto puppet = PuppetUnit())
+            return UnitRoom(puppet) == UnitRoom(local) ? puppet : nullptr;
+        return enhanced::coop::StorySpectating() ? local : nullptr;
+    }
+    uint8_t UnitChar(uint8_t* unit)
+    {
+        uint32_t id = LocalCharId(unit);
+        return id >= 1 && id <= 3 ? enemy::kRebecca : id == 5 || id == 7 ? enemy::kBilly : enemy::kNoCharacter;
+    }
+
+    // The other player's shots and reloads: queued here, replayed by UpdateShotReplay (combat::ShotReplay).
+    combat::ShotReplay s_shotReplay;
+    uint8_t* s_replayUnit;
+    uint32_t s_replayFrame, s_replayLogged;
+
     void PlayShots(const enemy::ShotReplay& r)
     {
-        auto puppet = PuppetUnit();
-        auto local = LocalUnit();
-        if (puppet == nullptr || local == nullptr || UnitRoom(puppet) != UnitRoom(local) || r.shot.room != UnitRoom(local))
+        auto unit = ReplayUnit();
+        if (unit == nullptr || r.shot.room != UnitRoom(unit) || r.shot.character != UnitChar(unit))
             return;
-        auto think = Player(puppet)->mpThink;
+        s_shotReplay.Push(r.shot, r.count);
+    }
+
+    void UpdateShotReplay()
+    {
+        s_replayFrame++;
+        auto unit = ReplayUnit();
+        if (unit != s_replayUnit)
+        {
+            s_shotReplay.Clear();
+            s_replayUnit = unit;
+        }
+        auto think = unit != nullptr ? Player(unit)->mpThink : nullptr;
         if (think == nullptr)
             return;
-        int sub = r.shot.kind == combat::ShotKind::Reload ? 6 : 5;
-        Player(puppet)->mAimDir = r.shot.aimDir;
-        for (int i = 0; i < r.count; i++)
+        uint8_t remoteState = 0, remoteSub = 0;
+        enhanced::coop::RemotePlayerThink(remoteState, remoteSub);
+        combat::ShotFired shot;
+        switch (s_shotReplay.Update(s_replayFrame, remoteState, remoteSub, shot))
+        {
+        case combat::ShotReplay::Action::Start:
+        {
+            int sub = shot.kind == combat::ShotKind::Reload ? 6 : 5;
+            Player(unit)->mAimDir = shot.aimDir;
             think->setRoutine(1, sub, 0);
-        s_shotsPlayed += static_cast<uint32_t>(r.count);
-        enhanced::Log("coop: enemy: puppet %s x%d (weapon %u)", sub == 5 ? "fires" : "reloads", r.count, r.shot.weapon);
+            s_shotsPlayed++;
+            if (s_replayLogged++ < 300)
+                enhanced::Log("coop: enemy: %s %s (weapon %u, ours %u)", unit == LocalUnit() ? "spectated player" : "puppet",
+                              sub == 5 ? "fires" : "reloads", shot.weapon, Player(unit)->mWeapon);
+            break;
+        }
+        case combat::ShotReplay::Action::End:
+            // As the controls' fn0 would: back to the aim pose, or to state 0 (an automatic weapon fires for as long
+            // as the state stays (1, 5)).
+            if (think->mState == 1 && (think->mSub == 5 || think->mSub == 6))
+                think->setRoutine(remoteState == 1 ? 1 : 0, 0, remoteState == 1 ? 2 : 0);
+            break;
+        case combat::ShotReplay::Action::None:
+            break;
+        }
     }
 
     void QlOwnerPlayers(uint8_t* unit, uint16_t slot);
@@ -873,6 +930,8 @@ namespace
         s_qlPuppetUpdate = s_qlPuppetSpit = false;
         s_bindFailed.clear();
         s_lastThinkState = s_lastThinkSub = 0xFF;
+        s_shotReplay.Clear();
+        s_replayUnit = nullptr;
         s_status[0] = '\0';
     }
 
@@ -1647,10 +1706,13 @@ namespace
         return 0;
     }
 
-    // Ammo and reloads of the puppet's bag are the other PC's (BagState brings them).
+    // Ammo and reloads of the puppet's bag are the other PC's (BagState brings them); while this player
+    // spectates, the spectated unit's (its shots are replays too).
     ::game::chara::cBaggage* PuppetBag()
     {
         auto puppet = PuppetUnit();
+        if (puppet == nullptr && enhanced::coop::StorySpectating())
+            puppet = LocalUnit();
         auto items = ::game::chara::sItem::m_instance;
         if (puppet == nullptr || items == nullptr)
             return nullptr;
@@ -2352,6 +2414,7 @@ namespace enhanced::coop
             PopInbox(now);
             s_es->Update(now, s_out, s_apply);
             ApplyAll();
+            UpdateShotReplay();
             GuardFalls();
             if (s_localRoom != enemy::kNoRoom)
                 ForEachEnemy(s_localRoom, [](uint8_t* unit, const EnemyNetId& id, int type)
