@@ -401,6 +401,28 @@ namespace
             auto s = m.Update(MenuFrame(Kind::Map, false, 100, 0, 0, true), 16);
             CHECK(s.interrupted && s.pause && s.pressEsc && m.Latched() == Interrupt::GameOver);
         }
+        // A spectator's inventory or map (its controlled unit is the other player's character, and its Esc
+        // is held back): closed at once, every kCloseRetryMs; it doesn't pause the game for it.
+        {
+            MenuPause m;
+            auto f = MenuFrame(Kind::SubScreen, true);
+            f.spectating = true;
+            auto s = m.Update(f, 0);
+            CHECK(s.opened && s.interrupted && s.pressEsc && !s.pause && s.live && m.Latched() == Interrupt::Spectating);
+            s = m.Update(f, 100);
+            CHECK(!s.pressEsc && !s.pause);
+            s = m.Update(f, 1 + MenuPause::kCloseRetryMs);
+            CHECK(s.pressEsc && m.ClosePresses() == 2);
+            f.menu = Kind::None;
+            CHECK(m.Update(f, 400).closed && m.Latched() == Interrupt::None);
+            // Alone in the room (the watched player elsewhere is impossible, but paused anyway by the rule).
+            MenuPause alone;
+            f = MenuFrame(Kind::Map, false);
+            f.spectating = true;
+            s = alone.Update(f, 0);
+            CHECK(s.interrupted && s.pressEsc && s.pause && alone.Latched() == Interrupt::Spectating);
+            CHECK(InterruptOf(100, 0, 0, false, true) == Interrupt::Spectating && InterruptOf(100, 0, 0, false, false) == Interrupt::None);
+        }
         // The bot's policies (CoopMenu): always / never.
         {
             MenuPause always(Policy::Always), never(Policy::Never);

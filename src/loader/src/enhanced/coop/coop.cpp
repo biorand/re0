@@ -1743,6 +1743,7 @@ namespace
             f.otherHere = session && NetPartner() &&
                           menu::OtherPlayerHere(NetAlive(), localRoom, NetAlive() ? s_remote.Latest().room : -1, enhanced::coop::RemotePlayerSpectating());
             f.gameOverPending = session && enhanced::coop::SyncRemoteGameOverPending();
+            f.spectating = session && enhanced::coop::StorySpectating();
         });
         if (!ok)
             return;
@@ -1818,7 +1819,9 @@ namespace
         if (st.pauseChanged && !st.opened && !st.interrupted)
             enhanced::Log("coop: menu: %s: %s", MenuName(kind),
                 st.pause ? "the other player left this room: paused" : "the other player came into this room: the game runs on");
-        if (st.interrupted)
+        if (st.interrupted && s_menuPause.Latched() == menu::Interrupt::Spectating)
+            enhanced::Log("coop: menu: %s: this player spectates (the controlled character is the other player's, its bag and map): closing it (Esc)", MenuName(kind));
+        else if (st.interrupted)
         {
             auto why = s_menuPause.Latched();
             enhanced::Log("coop: menu: %s: %s (life %d, think %d/%d): paused, closing it (Esc); the %s plays once it is closed", MenuName(kind),
