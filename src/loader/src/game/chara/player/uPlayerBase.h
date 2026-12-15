@@ -1,0 +1,81 @@
+#pragma once
+
+// prog\game\chara\player\uPlayerBase.cpp
+
+#include "game/chara/player/think/cPlayerThink.h"
+#include "game/chara/uCharaBase.h"
+
+#include <cstddef>
+#include <cstdint>
+
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
+#endif
+
+namespace game
+{
+    /// A player: Rebecca or Billy, each with a main and a demo vtable (see the Co-op wiki page, Player unit layout).
+    /// @address vtable 0xCCFD10
+    class uPlayerBase : public uCharaBase
+    {
+    public:
+        static constexpr uintptr_t kRebeccaVtable = 0xCCFD10, kRebeccaDemoVtable = 0xCCF900;
+        static constexpr uintptr_t kBillyVtable = 0xCCF5A0, kBillyDemoVtable = 0xCCFA50;
+
+        /// Plays player motion with the AI's flags (what the partner AI calls).
+        /// @address 0x509730
+        void playMotion(uint32_t motion, uint32_t flags, float interp, float start);
+
+        /// Wears weapon (an item id: what sItem::weaponOf gives).
+        /// @address 0x50D870
+        void setWeapon(uint32_t weapon);
+
+        /// mStatus &= ~bits, under the lock (+0x67A0).
+        /// @address 0x512050
+        void clearStatus(uint32_t bits);
+
+        /// A hit (vtable +0x88): routes it through pl_damage.inl's table by group and index.
+        /// @address 0x512570
+        uint32_t damage(void* attacker, float* hitPos, uint32_t group, uint32_t index, uint32_t extra);
+
+        /// Sets the grab phase (mGrabPhase) and what goes with it.
+        /// @address 0x517340
+        void setGrabPhase(uint32_t phase);
+
+        /// A hit through the vtable (+0x88; 0x512570 in all four player vtables), so a hook on the slot runs.
+        /// @address vtable +0x88
+        uint32_t hit(void* attacker, float* hitPos, uint32_t group, uint32_t index, uint32_t extra)
+        {
+            return interop::vcall<0x88, &uPlayerBase::hit>(this, attacker, hitPos, group, index, extra);
+        }
+
+        uint8_t _67A0[0x67B8 - 0x67A0]; // +0x67A0 the lock of mStatus
+        cPlayerThink* mpThink;          ///< +0x67B8
+        uint8_t _67BC[0x68BC - 0x67BC];
+        uint32_t mCondition; ///< +0x68BC
+        uint8_t _68C0[0x68C4 - 0x68C0];
+        uint32_t mStatus; ///< +0x68C4, 0x1 poison, 0x100 a hit only takes life, 0x1C0 cleared by the release (0x516440).
+        uint8_t _68C8[0x68FC - 0x68C8];
+        uCharaBase* mpAttacker; ///< +0x68FC, the enemy attacking this player.
+        uint8_t _6900[0x6950 - 0x6900];
+        uint32_t mWeapon; ///< +0x6950, the weapon worn.
+        uint32_t mAimDir; ///< +0x6954
+        uint8_t _6958[0x69CC - 0x6958];
+        uint32_t mGrabPhase; ///< +0x69CC, written by setGrabPhase.
+        uint8_t _69D0[0x6A00 - 0x69D0];
+        uCharaBase* mpHeld; ///< +0x6A00, the object the player holds (0x5175C0 / 0x516600).
+    };
+    static_assert(offsetof(uPlayerBase, mpThink) == 0x67B8);
+    static_assert(offsetof(uPlayerBase, mCondition) == 0x68BC);
+    static_assert(offsetof(uPlayerBase, mStatus) == 0x68C4);
+    static_assert(offsetof(uPlayerBase, mpAttacker) == 0x68FC);
+    static_assert(offsetof(uPlayerBase, mWeapon) == 0x6950);
+    static_assert(offsetof(uPlayerBase, mAimDir) == 0x6954);
+    static_assert(offsetof(uPlayerBase, mGrabPhase) == 0x69CC);
+    static_assert(offsetof(uPlayerBase, mpHeld) == 0x6A00);
+}
+
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif

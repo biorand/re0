@@ -125,8 +125,12 @@ add_library(dinput8 SHARED
     src/enhanced/coop/lobby.cpp
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/chara/player/sPlayer.cpp
+    src/game/chara/player/think/cPlayerThink.cpp
+    src/game/chara/player/uPlayerBase.cpp
     src/game/chara/sGameChara.cpp
     src/game/chara/uCharaBase.cpp
+    src/game/collision/sEventCollision.cpp
     src/game/door/sDoorLoad.cpp
     src/game/flag/sFlag.cpp
     src/game/gui/save/uGUISave.cpp
@@ -137,6 +141,7 @@ add_library(dinput8 SHARED
     src/game/scene/sSceneInfo.cpp
     src/game/state/sGameState.cpp
     src/game/unit/sGameUnit.cpp
+    src/game/unit/uGameModel.cpp
     src/mt/cTimer.cpp
     src/mt/sSound.cpp
     ${version_rc}

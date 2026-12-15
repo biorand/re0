@@ -24,6 +24,8 @@
 #include "game/area/aInGameStart.h"
 #include "game/area/aTitle.h"
 #include "game/chara/sGameChara.h"
+#include "game/chara/player/sPlayer.h"
+#include "game/chara/player/think/cPlayerThink.h"
 #include "game/flag/sFlag.h"
 #include "game/gui/save/uGUISave.h"
 #include "game/item/sItem.h"
@@ -69,16 +71,8 @@ namespace
     constexpr uintptr_t kItemPut = 0x4DE500;         // sItemPut::put
     constexpr uintptr_t kItemPutSites[] = {0x5E4B84, 0x581B53};
     constexpr int32_t kDropTestItem = 38;             // F5 drop test (what B picked up in sh02)
-    constexpr size_t kUnitArrangeSlot = 0xFF0;       // i32
-    constexpr size_t kUnitScene = 0xFF4;             // cScene*
-    constexpr size_t kUnitHealth = 0x1030;
-    constexpr size_t kSceneRoom = 0x0C;
 
 
-    constexpr uintptr_t kPlayerManager = 0xDCBF3C;
-    constexpr size_t kPlayerControlled = 0x2C;
-    constexpr size_t kPlayerPartner = 0x3C;
-    constexpr uintptr_t kBillyVtMain = 0xCCF5A0, kBillyVtDemo = 0xCCFA50;
     // Save records.
     constexpr uintptr_t kCapture = 0x6136D0;         // hooked: cSaveManager::capture
     constexpr size_t kRecordSize = ::game::cSaveManager::kRecordSize;
@@ -88,22 +82,14 @@ namespace
     using AllocFn = int(__thiscall*)(void* arrange, int room);
 
 
-    using SetWeaponFn = void(__thiscall*)(void* unit, uint32_t item);
-    constexpr uintptr_t kSetWeaponFn = 0x50D870;     // __thiscall(uPlayer*, item), ret 4
-    constexpr size_t kUnitWeapon = 0x6950;           // u32 weapon id (0x4DD580 of the equipped item)
 
     using SpawnUnitFn = void*(__thiscall*)(void* arrange, void* scene, uint32_t slot, uint32_t extra);
     constexpr uintptr_t kSpawnUnit = 0x410BB0;      // sArrange::spawnUnit(cScene*, slot, *0xDCF2E4), ret 0xC
     constexpr uintptr_t kSpawnExtra = 0xDCF2E4;     // its third argument (as 0x4109F0 passes it)
 
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
-    using BitsFn = void(__thiscall*)(void* unit, uint32_t bits);
-    constexpr size_t kUnitCollision = 0x16EC;         // u32: bit 0x1 not solid
     constexpr uint32_t kCollisionHeld = 0x300;        // +0x16EC 0x100 / 0x200: the damage and grab states
-    constexpr size_t kUnitStatus = 0x68C4;            // u32 status (lock +0x67A0)
     constexpr uint32_t kStatusHeld = 0x1C0;           // what the damage states' release 0x516440 clears (puppet_held.h)
-    constexpr uintptr_t kClearStatus = 0x512050;      // __thiscall(unit, bits), ret 4: +0x68C4 &= ~bits (locked)
-    constexpr uintptr_t kSetSolid = 0x528EC0;         // __thiscall(unit, bits): +0x16EC &= ~bits
 
     // Shared death (M6 groundwork): combat_format.h GameOver 0x1D5 (reason PlayerDied, the
     // character), reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
@@ -159,6 +145,12 @@ namespace
             }
         }
         return Area::Other;
+    }
+
+    bool IsBilly(const ::game::uPlayerBase* unit)
+    {
+        auto vt = *reinterpret_cast<const uintptr_t*>(unit);
+        return vt == ::game::uPlayerBase::kBillyVtable || vt == ::game::uPlayerBase::kBillyDemoVtable;
     }
 
     int RoomOfUnit(const ::game::uCharaBase* unit)
@@ -408,8 +400,8 @@ namespace
 
     uint16_t LocalRoom()
     {
-        auto players = Global<uint8_t>(kPlayerManager);
-        auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+        auto players = ::game::sPlayer::instance;
+        auto local = players != nullptr ? players->mpControlled : nullptr;
         int room = local != nullptr ? RoomOfUnit(local) : -1;
         return room >= 0 && room < sync::kRoomCount ? static_cast<uint16_t>(room) : sync::kNoRoom;
     }
@@ -512,27 +504,25 @@ namespace
     // room its unit is in. A unit the loader hides (parked or spectating) is left as it is.
     void FixPlayerNodes(const char* why)
     {
-        auto players = Global<uint8_t>(kPlayerManager);
+        auto players = ::game::sPlayer::instance;
         auto view = View();
         if (players == nullptr || view == nullptr || !view->Valid())
             return;
-        for (size_t at : {kPlayerControlled, kPlayerPartner})
+        for (bool controlled : {true, false})
         {
-            auto unit = ReadAt<uint8_t*>(players, at);
+            auto unit = controlled ? players->mpControlled : players->mpPartner;
             if (unit == nullptr || enhanced::coop::PlayerUnitParked(unit))
                 continue;
-            auto scene = ReadAt<const uint8_t*>(unit, kUnitScene);
-            int32_t slot = ReadAt<int32_t>(unit, kUnitArrangeSlot);
-            int32_t room = scene != nullptr ? ReadAt<int32_t>(scene, 8) : -1;
+            auto scene = unit->mpScene;
+            int32_t slot = unit->mArrangeSlot;
+            int32_t room = scene != nullptr ? static_cast<int32_t>(scene->mBaseRoom) : -1;
             if (slot < 0 || slot >= sync::kArrangeNodes || room < 0 || room >= sync::kRoomCount)
                 continue;
             int32_t from = view->NodeRoom(static_cast<uint16_t>(slot));
             if (view->MoveToRoom(static_cast<uint16_t>(slot), static_cast<uint16_t>(room)))
             {
-                auto vt = ReadAt<uintptr_t>(unit, 0);
                 enhanced::Log("coop: sync: %s: %s's arrange node %d moved from room list %d to %d, the room it is in (%s)", why,
-                             vt == kBillyVtMain || vt == kBillyVtDemo ? "Billy" : "Rebecca", slot, from, room,
-                             at == kPlayerControlled ? "controlled" : "partner");
+                             IsBilly(unit) ? "Billy" : "Rebecca", slot, from, room, controlled ? "controlled" : "partner");
             }
         }
     }
@@ -547,12 +537,11 @@ namespace
         // before the join comes from the guest's own save and needn't be in that character's bag
         // here. A record with such a partner crashed the guest's load at 0x5120B2 (room init ->
         // re-equip 0x4DB430 -> setWeapon). So the partner gets its bag's weapon for the capture.
-        if (auto players = Global<uint8_t>(kPlayerManager))
-            if (auto partner = ReadAt<uint8_t*>(players, kPlayerPartner))
+        if (auto players = ::game::sPlayer::instance)
+            if (auto partner = players->mpPartner)
                 if (auto items = ::game::sItem::instance)
                 {
-                    auto vt = ReadAt<uintptr_t>(partner, 0);
-                    int c = vt == kBillyVtMain || vt == kBillyVtDemo ? 1 : 0;
+                    int c = IsBilly(partner) ? 1 : 0;
                     const auto& bag = items->mBags[c];
                     int32_t equipped = bag.mEquipped;
                     int32_t weapon = 0;
@@ -560,22 +549,22 @@ namespace
                         weapon = items->weaponOf(bag.mCharId, bag.mSlots[equipped].mId);
                     if (weapon < 0)
                         weapon = 0;
-                    uint32_t worn = ReadAt<uint32_t>(partner, kUnitWeapon);
+                    uint32_t worn = partner->mWeapon;
                     if (worn != static_cast<uint32_t>(weapon))
                     {
-                        reinterpret_cast<SetWeaponFn>(kSetWeaponFn)(partner, static_cast<uint32_t>(weapon));
+                        partner->setWeapon(static_cast<uint32_t>(weapon));
                         enhanced::coop::PuppetWeaponReset();
                         enhanced::Log("coop: sync: capture: partner weapon %u -> %d (its bag's) for the record", worn, weapon);
                     }
                 }
         // The puppet is not solid while the network drives it (+0x16EC bit 0x1, which the player's
         // record keeps): clear it for the capture; the next driven frame sets it again.
-        if (auto players = Global<uint8_t>(kPlayerManager))
-            if (auto partner = ReadAt<uint8_t*>(players, kPlayerPartner))
+        if (auto players = ::game::sPlayer::instance)
+            if (auto partner = players->mpPartner)
             {
-                if (ReadAt<uint32_t>(partner, kUnitCollision) & 1)
+                if (partner->mCollision & 1)
                 {
-                    reinterpret_cast<BitsFn>(kSetSolid)(partner, 1);
+                    partner->clearCollision(1);
                     enhanced::Log("coop: sync: capture: puppet made solid again for the record");
                 }
                 // The damage and grab bits 0x100 / 0x200 and the status 0x100 go into the record too (record
@@ -584,12 +573,12 @@ namespace
                 // zombie attacks. The next driven frame sets the bits again if the remote player is held.
                 if (enhanced::coop::PuppetDriven())
                 {
-                    uint32_t bits = ReadAt<uint32_t>(partner, kUnitCollision) & kCollisionHeld;
-                    uint32_t status = ReadAt<uint32_t>(partner, kUnitStatus) & kStatusHeld;
+                    uint32_t bits = partner->mCollision & kCollisionHeld;
+                    uint32_t status = partner->mStatus & kStatusHeld;
                     if (bits != 0)
-                        reinterpret_cast<BitsFn>(kSetSolid)(partner, kCollisionHeld);
+                        partner->clearCollision(kCollisionHeld);
                     if (status != 0)
-                        reinterpret_cast<BitsFn>(kClearStatus)(partner, kStatusHeld);
+                        partner->clearStatus(kStatusHeld);
                     if (bits != 0 || status != 0)
                         enhanced::Log("coop: sync: capture: the puppet's damage bits 0x%X and status 0x%X cleared for the record", bits,
                                      status);
@@ -812,8 +801,8 @@ namespace
                              it.id, it.count, who, r);
                 continue;
             }
-            auto players = Global<uint8_t>(kPlayerManager);
-            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto players = ::game::sPlayer::instance;
+            auto local = players != nullptr ? players->mpControlled : nullptr;
             auto put = ::game::sItemPut::instance;
             if (local == nullptr || put == nullptr)
             {
@@ -822,7 +811,7 @@ namespace
                 continue;
             }
             int32_t item[2] = {it.id, it.count};
-            float pos[3] = {ReadAt<float>(local, 0x40), ReadAt<float>(local, 0x44), ReadAt<float>(local, 0x48)};
+            float pos[3] = {local->mPos[0], local->mPos[1], local->mPos[2]};
             float rot[3] = {0, 0, 0};
             void* unit = enhanced::coop::Hook_ItemPut(put, nullptr, item, pos, rot);
             enhanced::Log("coop: sync: bag proposal %u undone: %s's bag is full: item %d x%d dropped at %.0f %.0f %.0f%s",
@@ -1352,25 +1341,27 @@ namespace enhanced::coop
             static_cast<unsigned>(from - 5), stack);
         Guarded([&]
         {
-            auto obj = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(s_assertEsi));
-            auto owner = ReadAt<uint8_t*>(obj, 4);
-            Log("coop:   esi %p (vt %08X, +4 %p: vt %08X think %p scene %p)", obj, ReadAt<uint32_t>(obj, 0), owner,
-                owner != nullptr ? ReadAt<uint32_t>(owner, 0) : 0, owner != nullptr ? ReadAt<void*>(owner, 0x67B8) : nullptr,
-                owner != nullptr ? ReadAt<void*>(owner, kUnitScene) : nullptr);
+            // Read as a think (fatalAssert's esi is one in cPlayerThink.cpp's asserts): +4 its owner.
+            auto obj = reinterpret_cast<::game::cPlayerThink*>(static_cast<uintptr_t>(s_assertEsi));
+            auto owner = obj->mpOwner;
+            Log("coop:   esi %p (vt %08X, +4 %p: vt %08X think %p scene %p)", static_cast<void*>(obj), ReadAt<uint32_t>(obj, 0),
+                static_cast<void*>(owner), owner != nullptr ? ReadAt<uint32_t>(owner, 0) : 0,
+                owner != nullptr ? static_cast<void*>(owner->mpThink) : nullptr, owner != nullptr ? static_cast<void*>(owner->mpScene) : nullptr);
         });
         Guarded([&]
         {
-            auto players = *reinterpret_cast<uint8_t**>(kPlayerManager);
+            auto players = ::game::sPlayer::instance;
             if (players == nullptr)
                 return;
-            for (size_t slot : {kPlayerControlled, kPlayerPartner})
+            for (bool controlled : {true, false})
             {
-                auto unit = ReadAt<uint8_t*>(players, slot);
-                auto think = unit != nullptr ? ReadAt<uint8_t*>(unit, 0x67B8) : nullptr;
-                auto owner = think != nullptr ? ReadAt<uint8_t*>(think, 4) : nullptr;
-                Log("coop:   sPlayer+0x%02X unit %p vt %08X think %p (vt %08X, owner %p, state %d)", static_cast<unsigned>(slot), unit,
-                    unit != nullptr ? ReadAt<uint32_t>(unit, 0) : 0, think, think != nullptr ? ReadAt<uint32_t>(think, 0) : 0, owner,
-                    think != nullptr ? ReadAt<int32_t>(think, 8) : -1);
+                auto unit = controlled ? players->mpControlled : players->mpPartner;
+                auto think = unit != nullptr ? unit->mpThink : nullptr;
+                auto owner = think != nullptr ? think->mpOwner : nullptr;
+                Log("coop:   sPlayer+0x%02X unit %p vt %08X think %p (vt %08X, owner %p, state %d)",
+                    static_cast<unsigned>(controlled ? offsetof(::game::sPlayer, mpControlled) : offsetof(::game::sPlayer, mpPartner)),
+                    static_cast<void*>(unit), unit != nullptr ? ReadAt<uint32_t>(unit, 0) : 0, static_cast<void*>(think),
+                    think != nullptr ? ReadAt<uint32_t>(think, 0) : 0, static_cast<void*>(owner), think != nullptr ? think->mState : -1);
             }
         });
         *static_cast<volatile int*>(nullptr) = 1234;
@@ -1425,11 +1416,11 @@ namespace enhanced::coop
 #else
         auto site = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - 5;
 #endif
-        auto players = Global<uint8_t>(kPlayerManager);
+        auto players = ::game::sPlayer::instance;
         const char* who = "another unit";
-        if (players != nullptr && unit == ReadAt<void*>(players, kPlayerControlled))
+        if (players != nullptr && unit == players->mpControlled)
             who = "the controlled player";
-        else if (players != nullptr && unit == ReadAt<void*>(players, kPlayerPartner))
+        else if (players != nullptr && unit == players->mpPartner)
             who = "the partner";
         // The up-cut panel's own timeout (0x65D3E0): on the guest the TimeAttack timer only shows the
         // host's, whose running out ends the game on both PCs (M8).
@@ -2358,8 +2349,8 @@ namespace enhanced::coop
         if (s_remoteGameOver)
         {
             s_remoteGameOver = false;
-            auto players = Global<uint8_t>(kPlayerManager);
-            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto players = ::game::sPlayer::instance;
+            auto local = players != nullptr ? players->mpControlled : nullptr;
             auto mgr = Global<void>(kGameOverManager);
             if (local != nullptr && mgr != nullptr && !s_gameOverSent)
             {
@@ -2476,14 +2467,14 @@ namespace enhanced::coop
         if (s_dropTestWanted)
         {
             s_dropTestWanted = false;
-            auto players = Global<uint8_t>(kPlayerManager);
-            auto local = players != nullptr ? ReadAt<uint8_t*>(players, kPlayerControlled) : nullptr;
+            auto players = ::game::sPlayer::instance;
+            auto local = players != nullptr ? players->mpControlled : nullptr;
             auto put = ::game::sItemPut::instance;
             if (local != nullptr && put != nullptr)
             {
                 // What the inventory's drop does (0x5E4B84): sItemPut::put through the same hook.
                 int32_t item[2] = {kDropTestItem, 1};
-                float pos[3] = {ReadAt<float>(local, 0x40), ReadAt<float>(local, 0x44), ReadAt<float>(local, 0x48)};
+                float pos[3] = {local->mPos[0], local->mPos[1], local->mPos[2]};
                 float rot[3] = {0, 0, 0};
                 Hook_ItemPut(put, nullptr, item, pos, rot);
             }

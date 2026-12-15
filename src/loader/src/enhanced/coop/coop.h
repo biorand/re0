@@ -8,6 +8,11 @@
 #include <string>
 #include <vector>
 
+namespace game
+{
+    class uCharaBase;
+}
+
 namespace enhanced::coop
 {
     // Multi-instance support (instance.cpp): installed from DllMain for a session from the command
@@ -79,7 +84,7 @@ namespace enhanced::coop
     bool PuppetDriven();
     // `unit` is hidden by the loader: the puppet while the remote player is in another room, or this
     // player's own character while it spectates (coop.cpp).
-    bool PlayerUnitParked(const void* unit);
+    bool PlayerUnitParked(const ::game::uCharaBase* unit);
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).
@@ -199,7 +204,7 @@ namespace enhanced::coop
     // Review finding 3: whether `unit` can play the remote packed motion (bank loaded, index below the
     // bank's count: the check of the game's own script op 0x579A90). False is logged (a few times per
     // `who`); 0xFFFF is never playable (callers skip it, or pass it on for layer 1, which it clears).
-    bool RemoteMotionOk(const void* unit, uint16_t packed, const char* who);
+    bool RemoteMotionOk(const ::game::uCharaBase* unit, uint16_t packed, const char* who);
     // The same for a weapon id (setWeapon 0x50D870): 0..24.
     bool RemoteWeaponOk(uint32_t weapon, const char* who);
     // sync_glue.cpp, M19: the session ended: the role-bound state (the new-game follow) is made again.

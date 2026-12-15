@@ -21,6 +21,7 @@
 #include "../loader.h"
 #include "../log.h"
 #include "../x86emit.h"
+#include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/item/sItem.h"
 
@@ -43,11 +44,8 @@ namespace
     using enemy::EnemyState;
 
     // Managers.
-    constexpr uintptr_t kPlayerManager = 0xDCBF3C;   // sPlayer*: +0x2C controlled, +0x3C partner
-
     constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*: nodes at +0x28, 0x5C each (record at +8)
 
-    constexpr uintptr_t kBillyVtMain = 0xCCF5A0, kBillyVtDemo = 0xCCFA50;
 
     // Unit fields (uCharaBase / uEnemyBase).
     constexpr size_t kUnitPos = 0x40, kUnitQuat = 0x50;
@@ -123,9 +121,6 @@ namespace
     constexpr size_t kZombieVariant = 0x6AB0, kZombieTarget = 0x6B80;
     constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900)
     constexpr size_t kSceneRoom = 0x0C;
-    // Player fields.
-    constexpr size_t kPlayerThink = 0x67B8;          // cPlayerThinkBase*: +0x08 state, +0x0C sub, +0x10 step
-    constexpr size_t kPlayerWeapon = 0x6950, kPlayerAimDir = 0x6954;
 
     // Functions.
     constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float), ret 4
@@ -133,9 +128,6 @@ namespace
     constexpr uintptr_t kSetMotionLayer = 0x521B00;  // __thiscall(unit, layer, packed, flags, interp, start), ret 0x14
     constexpr uintptr_t kSetSolidOff = 0x528EE0;     // __thiscall(unit, bits): +0x16EC |= bits
     constexpr uintptr_t kSetSolidOn = 0x528EC0;      // __thiscall(unit, bits): +0x16EC &= ~bits
-    constexpr uintptr_t kPlayerDamage = 0x512570;    // uPlayerBase::damage (vtable +0x88)
-    constexpr uintptr_t kChangeState = 0x4FB2A0;     // __thiscall(think, state, sub, step), ret 0xC
-    constexpr uintptr_t kGrabPhase = 0x517340;       // __thiscall(player, phase), ret 4: +0x69CC = phase
     constexpr uintptr_t kBagUseAmmo = 0x4DB9C0;      // hooked: sItem::Bag::useAmmo
     constexpr uintptr_t kBagReload = 0x4DB6B0;       // hooked: sItem::Bag::reload
     constexpr size_t kVtSetAction = 0xFC;            // __thiscall(unit, routine, sub, step, arg), ret 0x10
@@ -177,10 +169,6 @@ namespace
     using ApplyResourceFn = void(__thiscall*)(void* unit, void* res);
     using SetActionFn = void(__thiscall*)(void* unit, uint32_t routine, uint32_t sub, uint32_t step, uint32_t arg);
     using EnemyDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, void* info);
-    using PlayerDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, uint32_t group, uint32_t index,
-                                                 uint32_t extra);
-    using ChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
-    using GrabPhaseFn = void(__thiscall*)(void* unit, uint32_t phase);
 
     using BloodFn = void(__thiscall*)(void* enemy, float* hitPos, int part, uint32_t weapon);
     constexpr uintptr_t kHitBlood = 0x4C8B80;        // __thiscall(enemy, vec4* hitPos, part, weapon), ret 0xC: hit effect by weapon
@@ -218,17 +206,21 @@ namespace
         return static_cast<uint32_t>(now.QuadPart * 1000 / s_qpcFreq.QuadPart);
     }
 
-    uint8_t* PlayerUnit(size_t slot)
+    // A player as this file's raw unit pointers (enemy units are still raw here).
+    uint8_t* PlayerUnit(bool controlled)
     {
-        auto players = Global<uint8_t>(kPlayerManager);
-        return players != nullptr ? ReadAt<uint8_t*>(players, slot) : nullptr;
+        auto players = ::game::sPlayer::instance;
+        auto unit = players == nullptr ? nullptr : controlled ? players->mpControlled : players->mpPartner;
+        return reinterpret_cast<uint8_t*>(unit);
     }
-    uint8_t* LocalUnit() { return PlayerUnit(0x2C); }
+    ::game::uPlayerBase* Player(void* unit) { return static_cast<::game::uPlayerBase*>(unit); }
+    const ::game::uPlayerBase* Player(const void* unit) { return static_cast<const ::game::uPlayerBase*>(unit); }
+    uint8_t* LocalUnit() { return PlayerUnit(true); }
     constexpr uintptr_t kCharIdOf = 0x522AF0;        // __thiscall(unit) -> char id: 1..3 Rebecca, 5 and 7 Billy
     using CharIdFn = uint32_t(__thiscall*)(void* unit);
     uint32_t LocalCharId(uint8_t* unit) { return reinterpret_cast<CharIdFn>(kCharIdOf)(unit); }
     // The remote player's puppet (the partner, while the network drives it).
-    uint8_t* PuppetUnit() { return enhanced::coop::PuppetDriven() ? PlayerUnit(0x3C) : nullptr; }
+    uint8_t* PuppetUnit() { return enhanced::coop::PuppetDriven() ? PlayerUnit(false) : nullptr; }
 
     int UnitRoom(const uint8_t* unit)
     {
@@ -375,7 +367,7 @@ namespace
             return enemy::kNoCharacter;
         if (p == LocalUnit())
             return LocalChar();
-        if (p == PlayerUnit(0x3C))
+        if (p == PlayerUnit(false))
             return PeerChar();
         return enemy::kOtherAttacker;
     }
@@ -434,7 +426,7 @@ namespace
             return;
         if (ReadAt<uint16_t>(unit, kUnitMotion0) != motion)
         {
-            if (enhanced::coop::RemoteMotionOk(unit, motion, "enemy puppet"))
+            if (enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::uCharaBase*>(unit), motion, "enemy puppet"))
                 reinterpret_cast<SetMotion0Fn>(kSetMotion0)(unit, motion, 0, 4.0f, frame);
             return;
         }
@@ -460,7 +452,7 @@ namespace
         if (!enemy::TargetRuleOf(s.type, rule) || (s.attr[rule.word] & rule.forced) == 0)
             return;
         uint8_t* controlled = LocalUnit();
-        uint8_t* partner = PlayerUnit(0x3C);
+        uint8_t* partner = PlayerUnit(false);
         uint32_t charId = controlled != nullptr ? LocalCharId(controlled) : 0;
         uint32_t attr = s.attr[rule.word];
         uint32_t drop = enemy::ForcedBitsToDrop(rule, attr, charId, controlled != nullptr, partner != nullptr);
@@ -497,7 +489,7 @@ namespace
             }
         }
         else if (s.motion1 != 0xFFFF && ReadAt<uint16_t>(unit, kUnitMotion1) != s.motion1 &&
-                 enhanced::coop::RemoteMotionOk(unit, s.motion1, "enemy puppet layer 1"))
+                 enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::uCharaBase*>(unit), s.motion1, "enemy puppet layer 1"))
             reinterpret_cast<SetMotionLayerFn>(kSetMotionLayer)(unit, 1, s.motion1, 0, 4.0f, s.frame1);
         WriteAt<int32_t>(unit, kUnitLife, s.hp);
         // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
@@ -690,7 +682,7 @@ namespace
             enhanced::Log("coop: enemy: hit on slot %u: no such unit here; dropped", h.target.slot);
             return;
         }
-        auto attacker = PlayerUnit(0x3C);
+        auto attacker = PlayerUnit(false);
         uint8_t info[0x18] = {};
         WriteAt<int32_t>(info, 0x00, h.level);
         WriteAt<uint32_t>(info, 0x04, h.weapon);
@@ -722,8 +714,7 @@ namespace
         float pos[4] = {h.hitPos[0], h.hitPos[1], h.hitPos[2], h.hitPos[3]};
         int32_t before = ReadAt<int32_t>(local, kUnitLife);
         s_fromNetwork = true;
-        reinterpret_cast<PlayerDamageFn>(kPlayerDamage)(local, enemyUnit, pos, h.group, h.index,
-                                                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(enemyUnit)));
+        Player(local)->damage(enemyUnit, pos, h.group, h.index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(enemyUnit)));
         s_fromNetwork = false;
         s_playerHitsApplied++;
         enhanced::Log("coop: enemy: hit #%u from slot %u (type 0x%02X) applied to our player: group %u index %u hp %d -> %d", h.seq,
@@ -735,7 +726,7 @@ namespace
         auto local = LocalUnit();
         if (local == nullptr)
             return;
-        reinterpret_cast<GrabPhaseFn>(kGrabPhase)(local, g.phase);
+        Player(local)->setGrabPhase(g.phase);
         if (g.damage != 0)
             WriteAt<int32_t>(local, kUnitLife, ReadAt<int32_t>(local, kUnitLife) - g.damage);
         enhanced::Log("coop: enemy: grab #%u from slot %u: phase %u damage %d", g.seq, g.enemy.slot, g.phase, g.damage);
@@ -747,13 +738,13 @@ namespace
         auto local = LocalUnit();
         if (puppet == nullptr || local == nullptr || UnitRoom(puppet) != UnitRoom(local) || r.shot.room != UnitRoom(local))
             return;
-        auto think = ReadAt<uint8_t*>(puppet, kPlayerThink);
+        auto think = Player(puppet)->mpThink;
         if (think == nullptr)
             return;
         int sub = r.shot.kind == combat::ShotKind::Reload ? 6 : 5;
-        WriteAt<uint32_t>(puppet, kPlayerAimDir, r.shot.aimDir);
+        Player(puppet)->mAimDir = r.shot.aimDir;
         for (int i = 0; i < r.count; i++)
-            reinterpret_cast<ChangeStateFn>(kChangeState)(think, 1, sub, 0);
+            think->changeState(1, sub, 0);
         s_shotsPlayed += static_cast<uint32_t>(r.count);
         enhanced::Log("coop: enemy: puppet %s x%d (weapon %u)", sub == 5 ? "fires" : "reloads", r.count, r.shot.weapon);
     }
@@ -866,12 +857,12 @@ namespace
     void PollShots()
     {
         auto local = LocalUnit();
-        auto think = local != nullptr ? ReadAt<const uint8_t*>(local, kPlayerThink) : nullptr;
+        const ::game::cPlayerThink* think = local != nullptr ? Player(local)->mpThink : nullptr;
         if (think == nullptr)
             return;
-        auto state = static_cast<uint8_t>(ReadAt<int32_t>(think, 0x08));
-        auto sub = static_cast<uint8_t>(ReadAt<int32_t>(think, 0x0C));
-        uint32_t step = ReadAt<uint32_t>(think, 0x10);
+        auto state = static_cast<uint8_t>(think->mState);
+        auto sub = static_cast<uint8_t>(think->mSub);
+        uint32_t step = static_cast<uint32_t>(think->mStep);
         bool entered = state == 1 && (sub == 5 || sub == 6) &&
                        (s_lastThinkState != 1 || s_lastThinkSub != sub || step < s_lastThinkStep);
         s_lastThinkState = state;
@@ -881,10 +872,10 @@ namespace
             return;
         combat::ShotFired shot;
         shot.kind = sub == 5 ? combat::ShotKind::Fire : combat::ShotKind::Reload;
-        shot.aimDir = static_cast<uint8_t>(ReadAt<uint32_t>(local, kPlayerAimDir));
+        shot.aimDir = static_cast<uint8_t>(Player(local)->mAimDir);
         int room = UnitRoom(local);
         shot.room = room >= 0 ? static_cast<uint16_t>(room) : enemy::kNoRoom;
-        shot.weapon = ReadAt<uint32_t>(local, kPlayerWeapon);
+        shot.weapon = Player(local)->mWeapon;
         for (int i = 0; i < 3; i++)
             shot.pos[i] = ReadAt<float>(local, kUnitPos + i * 4);
         shot.yaw = YawOf(local);
@@ -967,7 +958,7 @@ namespace
         if (c == LocalChar())
             return LocalUnit();
         if (c == PeerChar())
-            return PlayerUnit(0x3C);
+            return PlayerUnit(false);
         return nullptr;
     }
 
@@ -1464,7 +1455,7 @@ namespace
         if (puppet == nullptr || items == nullptr)
             return nullptr;
         auto vt = ReadAt<uintptr_t>(puppet, 0);
-        int c = vt == kBillyVtMain || vt == kBillyVtDemo ? 1 : 0;
+        int c = vt == ::game::uPlayerBase::kBillyVtable || vt == ::game::uPlayerBase::kBillyDemoVtable ? 1 : 0;
         return &items->mBags[c];
     }
 
@@ -1538,8 +1529,8 @@ namespace
     void __fastcall Hook_TargetChoice(uint8_t* unit)
     {
         constexpr TargetGuard g = kTargetGuards[I];
-        uint8_t* controlled = PlayerUnit(0x2C);
-        uint8_t* partner = PlayerUnit(0x3C);
+        uint8_t* controlled = PlayerUnit(true);
+        uint8_t* partner = PlayerUnit(false);
         int type = unit != nullptr ? UnitType(unit) : -1;
         enemy::TargetRule rule;
         if (unit == nullptr || controlled == nullptr || partner != nullptr || !enemy::TargetRuleOf(type, rule))
@@ -2006,18 +1997,21 @@ namespace enhanced::coop
             // remote player, and pl_damage.inl read a null pointer (0x4FD370 from 0x513570) when
             // the zombie let go of a puppet that was parked. So the think state goes back at once.
             int32_t hp = ReadAt<int32_t>(u, kUnitLife);
-            auto think = ReadAt<uint8_t*>(u, kPlayerThink);
+            auto think = Player(u)->mpThink;
             int32_t st[3] = {};
             if (think != nullptr)
-                for (int i = 0; i < 3; i++)
-                    st[i] = ReadAt<int32_t>(think, 0x08 + i * 4);
+            {
+                st[0] = think->mState;
+                st[1] = think->mSub;
+                st[2] = think->mStep;
+            }
             s_fromNetwork = true;
-            result = static_cast<int>(reinterpret_cast<PlayerDamageFn>(kPlayerDamage)(
-                u, attacker, hitPos, group, index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(attacker))));
+            result = static_cast<int>(
+                Player(u)->damage(attacker, hitPos, group, index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(attacker))));
             s_fromNetwork = false;
             WriteAt<int32_t>(u, kUnitLife, hp);
-            if (think != nullptr && (ReadAt<int32_t>(think, 0x08) != st[0] || ReadAt<int32_t>(think, 0x0C) != st[1]))
-                reinterpret_cast<ChangeStateFn>(kChangeState)(think, st[0], st[1], st[2]);
+            if (think != nullptr && (think->mState != st[0] || think->mSub != st[1]))
+                think->changeState(st[0], st[1], st[2]);
             Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u, puppet result %d): sent to its PC", id.slot,
                 type, group, index, result);
         });
@@ -2083,7 +2077,7 @@ namespace enhanced::coop
     {
         Guarded([&]
         {
-            auto target = ownPlayer ? LocalUnit() : PlayerUnit(0x3C);
+            auto target = ownPlayer ? LocalUnit() : PlayerUnit(false);
             if (target == nullptr)
             {
                 Log("coop: enemy: test hit: no %s", ownPlayer ? "player" : "partner");
@@ -2110,9 +2104,8 @@ namespace enhanced::coop
                 return;
             }
             float pos[4] = {ReadAt<float>(target, kUnitPos), ReadAt<float>(target, kUnitPos + 4) + 150.0f, ReadAt<float>(target, kUnitPos + 8), 0};
-            auto vt = ReadAt<void**>(target, 0);
-            uint32_t r = reinterpret_cast<PlayerDamageFn>(vt[0x88 / 4])(target, best, pos, static_cast<uint32_t>(group), static_cast<uint32_t>(index),
-                                                                     static_cast<uint32_t>(reinterpret_cast<uintptr_t>(best)));
+            uint32_t r = Player(target)->hit(best, pos, static_cast<uint32_t>(group), static_cast<uint32_t>(index),
+                                             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(best)));
             Log("coop: enemy: test hit: enemy at %.0f units hits %s (group %d index %d): result %u", std::sqrt(bestD),
                 ownPlayer ? "our player" : "the partner", group, index, r);
         });
