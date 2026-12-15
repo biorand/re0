@@ -1997,3 +1997,31 @@ function Start-FromSave {
     Continue-Host 16 | Out-Host
     "Start-FromSave: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
+# Split 5 (sh1d T8 / T15) from a joined session: flags 185/178/177 = 0, both into sh1d, Billy ($BilI) at the winch
+# (zone 4, facing +x) works it (F through the messages and the up-cut), then Rebecca ($RebI) takes the Facility Key
+# (pickup 5, Enter on the item screen): Demo 51, Rebecca spectates and Billy plays in sh2a with the Centurion.
+function Route-Split5 {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($f in 185, 178, 177) { Flag $RebI $f 0 }
+    Invincible A; Invincible B; MarkBoth
+    Warp $RebI 65 0; Warp $BilI 65 0; Wait-Room $RebI 65 30 | Out-Null; Wait-Room $BilI 65 30 | Out-Null; Skip-All 20 1.5 | Out-Null
+    Tp $BilI 3350 1200 3180 90; Start-Sleep -Milliseconds 400
+    $d = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $d -and -not ((& $Insp -p $RebI 'flags 185') -match '= 1' -and (PhaseNo $BilI) -eq 1 -and (PhaseNo $RebI) -eq 1)) {
+        if ((PhaseNo $BilI) -in 7, 1, 2 -and -not ((EventOf $BilI).InEvent)) { if ((PhaseNo $BilI) -eq 1 -and -not ((Thr $BilI) -match 'room 65 T8')) { Tp $BilI 3350 1200 3180 90; Start-Sleep -Milliseconds 300 }; K F 4 $BilI }
+        else { try { Skip-Event | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 300
+    }
+    Skip-All 20 1.5 | Out-Null
+    "winch {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
+    $d = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $d -and -not (Wait-Log $RebI 'Rebecca is out of play: spectating|roles \(CharChange2\): Rebecca spectate' 0.05)) {
+        $ph = PhaseNo $RebI
+        if ($ph -eq 5) { K Enter 4 $RebI }
+        elseif ($ph -eq 1 -and -not ((EventOf $RebI).InEvent -or (EventOf $BilI).InEvent)) { Tp $RebI 2248 1000 2344 0; Start-Sleep -Milliseconds 400; K F 4 $RebI }
+        else { try { Skip-Event | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 300
+    }
+    Skip-All 20 1.5 | Out-Null
+    "Route-Split5: {0:N1} s (A '{1}', B '{2}')" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (StatusOf B)
+}
