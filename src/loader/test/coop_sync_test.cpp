@@ -94,6 +94,7 @@ namespace
         uint16_t room = kNoRoom;
         std::vector<uint8_t> saveRecord;
         int undoPickups = 0;
+        int pickupsSent = 0, claimsKept = 0, claimsRepeated = 0;
         int rejectedProposals = 0;
         int retried = 0;
         int undone = 0;
@@ -175,11 +176,14 @@ namespace
                     s.SendRoomSnapshot(h.room, out);
         }
 
-        // The game picked up (room, slot) locally.
-        void Pickup(uint16_t r, uint16_t slot)
+        // The game picked up (room, slot) locally (the item id from its record). Returns OnLocalPickup's answer.
+        bool Pickup(uint16_t r, uint16_t slot)
         {
+            int32_t id = LoadI32(view.NodePtr(slot) + kNodeRecordId);
             view.RemovePickup(r, slot, freeList);
-            s.LocalEvent(out, [&](RoomSync& rs, Outbox& o) { rs.OnLocalPickup(r, slot, 10, 1, o); });
+            bool sent = true;
+            s.LocalEvent(out, [&](RoomSync& rs, Outbox& o) { sent = rs.OnLocalPickup(r, slot, id, 1, o); });
+            return sent;
         }
 
         // The game dropped an item locally (allocating from its own free list).
@@ -228,6 +232,15 @@ namespace
                     break;
                 case NodeOpKind::UndoPickup:
                     undoPickups++;
+                    break;
+                case NodeOpKind::PickupSent:
+                    pickupsSent++;
+                    break;
+                case NodeOpKind::ClaimKept:
+                    claimsKept++;
+                    break;
+                case NodeOpKind::ClaimRepeated:
+                    claimsRepeated++;
                     break;
                 }
             }
@@ -2007,33 +2020,108 @@ void TestVariantRoomItems()
     CHECK(!v.HasItem(31, 589));
 }
 
-// The other player took the item while this PC's take screen was open: the screen's late confirm is taken back out.
+// The other player took the item while this PC's take screen was open: the screen's late confirm is taken back out,
+// once the game is back in normal play and kSettleMs after the rise; this PC's own pickups of the item are not.
 void TestPickupGuard()
 {
+    constexpr uint64_t kSettle = PickupGuard::kSettleMs;
     PickupGuard g;
-    CHECK(g.Check(5, 0) == 0); // not armed
+    CHECK(g.Check(5, true, 0) == 0); // not armed
     g.Arm(38, 1, 0, 1000);
     CHECK(g.Armed() && g.Item() == 38);
-    CHECK(g.Check(0, 1500) == 0 && g.Armed()); // the screen still open
-    CHECK(g.Check(1, 2000) == 1 && !g.Armed()); // the late confirm: one back out, then disarmed
-    CHECK(g.Check(2, 2100) == 0);
-    // A local pickup of the item (another unit of it) disarms it.
-    g.Arm(38, 1, 1, 3000);
-    g.OnLocalPickup(9);
-    CHECK(g.Armed());
-    g.OnLocalPickup(38);
-    CHECK(!g.Armed() && g.Check(2, 3100) == 0);
-    // Expired: nothing.
-    g.Arm(38, 1, 0, 4000);
-    CHECK(g.Check(1, 4000 + PickupGuard::kWindowMs + 1) == 0 && !g.Armed());
+    CHECK(g.Check(0, false, 1500) == 0 && g.Armed()); // the screen still open
+    CHECK(g.Check(1, false, 2000) == 0 && g.Armed()); // the late confirm: waits for normal play
+    CHECK(g.Check(1, true, 2100) == 0 && g.Armed());  // in play, not settled
+    CHECK(g.Check(1, true, 2000 + kSettle) == 1 && !g.Armed()); // one back out, then disarmed
+    CHECK(g.Check(2, true, 9000) == 0);
+    // A pickup of the item here (another unit of it: this player's own fresh drop) is no late confirm, whether its
+    // pickup event comes before the bag's rise or (as in the game, ~1.5 s after the confirm) after it.
+    g.Arm(38, 1, 1, 10000);
+    g.OnLocalPickup(9, 1);
+    CHECK(g.Check(2, false, 10100) == 0); // its confirm
+    g.OnLocalPickup(38, 1);               // its pickup event
+    CHECK(g.Check(2, true, 10100 + kSettle + 1000) == 0 && g.Armed());
+    // ...and the late confirm of the taken one on top of it: one back out.
+    CHECK(g.Check(3, true, 14000) == 0);
+    CHECK(g.Check(3, true, 14000 + kSettle) == 1 && !g.Armed());
+    // Expired with no rise: disarmed. A rise only after the window: not the confirm.
+    g.Arm(38, 1, 0, 20000);
+    CHECK(g.Check(0, true, 20000 + PickupGuard::kWindowMs + 1) == 0 && !g.Armed());
+    g.Arm(38, 1, 0, 30000);
+    CHECK(g.Check(1, true, 30000 + PickupGuard::kWindowMs + 1) == 0 && !g.Armed());
+    // A rise inside the window is judged after it too.
+    g.Arm(38, 1, 0, 35000);
+    CHECK(g.Check(1, false, 35000 + PickupGuard::kWindowMs - 10) == 0);
+    CHECK(g.Check(1, true, 35000 + PickupGuard::kWindowMs - 10 + kSettle) == 1);
     // Used meanwhile, then the confirm: counts from the lower base; at most the item's amount.
-    g.Arm(38, 1, 2, 5000);
-    CHECK(g.Check(1, 5100) == 0);
-    CHECK(g.Check(3, 5200) == 1);
-    g.Arm(15, 0, 0, 6000);
-    CHECK(g.Check(4, 6100) == 1);
+    g.Arm(38, 1, 2, 40000);
+    CHECK(g.Check(1, true, 40100) == 0);
+    CHECK(g.Check(3, true, 40200) == 0);
+    CHECK(g.Check(3, true, 40200 + kSettle) == 1);
+    g.Arm(15, 0, 0, 50000);
+    CHECK(g.Check(4, true, 50100) == 0 && g.Check(4, true, 50100 + kSettle) == 1);
 }
 
+// The guest drops an item in the host's room and takes it back before the host's answer (its slot) arrives, with the
+// host's answer on another slot: the pickup goes out for the host's slot. Claimed by the guest's temp slot, the host
+// refused it (nothing there) and the guest's bag gave it back: the item was in neither bag.
+void TestOwnDropTakenBeforeAnswer()
+{
+    World w(21);
+    w.latencyMs = 300;
+    w.Start();
+    w.host.MoveTo(1);
+    w.guest.MoveTo(1);
+    w.Run(1000);
+    // The host's game holds dynamic slot 1000 for something of its own: it puts the guest's drop at 1001.
+    w.host.freeDynamic.erase(1000);
+    uint16_t temp = w.guest.Drop(1, 0x60);
+    CHECK(temp == 1000);
+    CHECK(!w.guest.Pickup(1, temp)); // waits for the owner's slot
+    w.Run(2000);
+    CHECK(w.guest.pickupsSent == 1 && w.guest.undoPickups == 0 && w.host.claimsKept == 0);
+    CHECK(w.guest.s.Rooms().PendingDrops() == 0);
+    bool onFloor = false;
+    for (auto s : w.host.view.Slots(1))
+        onFloor = onFloor || LoadI32(w.host.view.NodePtr(s) + kNodeRecordId) == 0x60;
+    CHECK(!onFloor);
+    w.host.freeDynamic.insert(1000);
+    CHECK(w.RoomsEqual());
+    // The answer first (the usual order): the pickup goes out at once for the slot it got.
+    uint16_t again = w.guest.Drop(1, 0x61);
+    w.Run(1000);
+    CHECK(w.guest.Pickup(1, again));
+    w.Run(1000);
+    CHECK(w.guest.undoPickups == 0 && w.RoomsEqual());
+}
+
+// The owner refuses a claim only for an item in its own bag.
+void TestPickupClaims()
+{
+    World w(22);
+    w.latencyMs = 40;
+    w.Start();
+    w.host.MoveTo(1);
+    w.guest.MoveTo(1);
+    w.Run(500);
+    // The host took it first: refused, the guest takes it back out.
+    w.host.Pickup(1, 5);
+    w.guest.Pickup(1, 5);
+    w.Run(500);
+    CHECK(w.guest.undoPickups == 1 && w.host.claimsKept == 0);
+    // The same pickup claimed twice: accepted once, the second changes nothing.
+    w.guest.Pickup(1, 6);
+    w.guest.s.LocalEvent(w.guest.out, [&](RoomSync& rs, Outbox& o) { rs.SendPickup(1, 6, 11, 1, o); });
+    w.Run(500);
+    CHECK(w.guest.undoPickups == 1 && w.host.claimsRepeated == 1 && !w.host.view.HasItem(1, 6));
+    // A claim for an item the host doesn't have at that slot (another item there, nobody took it here): not
+    // refused, and the host's own item there stays.
+    StoreI32(w.guest.view.NodePtr(7) + kNodeRecordId, 0x77);
+    w.guest.Pickup(1, 7);
+    w.Run(500);
+    CHECK(w.guest.undoPickups == 1 && w.host.claimsKept == 1 && w.host.view.HasItem(1, 7, 12));
+    CHECK(!w.host.view.HasItem(1, 7, 0x77) && w.host.view.HasItem(1, 7));
+}
 void TestPlayerNodesStayOut()
 {
     auto fresh = [](std::vector<uint8_t>& a) {
@@ -2111,6 +2199,8 @@ int main()
     TestPlayerNodesStayOut();
     TestVariantRoomItems();
     TestPickupGuard();
+    TestOwnDropTakenBeforeAnswer();
+    TestPickupClaims();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();
