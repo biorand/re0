@@ -28,7 +28,10 @@
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/player/think/cPlayerThink.h"
 #include "game/flag/sFlag.h"
+#include "game/gui/GuiSound.h"
+#include "game/gui/message/sGUIMessage.h"
 #include "game/gui/save/uGUISave.h"
+#include "game/gui/title/uGUITitle.h"
 #include "game/item/sItem.h"
 #include "game/item/sItemPut.h"
 #include "game/item/uItem.h"
@@ -37,6 +40,7 @@
 #include "game/scene/sSceneInfo.h"
 #include "game/script/sTrigger.h"
 #include "game/state/sGameState.h"
+#include "game/system/sGameOver.h"
 #include "mt/sArea.h"
 #include "mt/sSound.h"
 
@@ -53,7 +57,7 @@
 namespace enhanced::coop
 {
     ::game::uItem* __fastcall Hook_ItemPut(::game::sItemPut* self, void* edx, int32_t* item, float* pos, float* rot);
-    void __fastcall Hook_TitleUpdate(uint8_t* title);
+    void __fastcall Hook_TitleUpdate(::game::uGUITitle* title);
 }
 
 namespace
@@ -81,7 +85,6 @@ namespace
 
 
 
-    using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
     constexpr uint32_t kCollisionHeld = 0x300;        // +0x16EC 0x100 / 0x200: the damage and grab states
     constexpr uint32_t kStatusHeld = 0x1C0;           // what the damage states' release 0x516440 clears (puppet_held.h)
 
@@ -89,8 +92,7 @@ namespace
     // character), reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
     // the other PC then starts its game over the way the player's death does.
     constexpr int kPhaseDead = 14;
-    constexpr uintptr_t kGameOverManager = 0xDCE11C;  // ecx of startGameOver (player think 0x5037C9)
-    constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // __thiscall(mgr, uPlayer*, cause), ret 8
+    constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // hooked at its call sites: sGameOver::start
 
     template <class T>
     T ReadAt(const void* base, size_t offset)
@@ -251,9 +253,9 @@ namespace
     // The title screen object (vtable 0xCE2A08): its update (+0x20, 0x5EBAD0) is hooked to know it.
     // +0x27C its state: below 7 the logos and the attract demo (3, 5), 7 "Start Game", 0x20 the main
     // menu, 0x22 the difficulty.
-    constexpr uintptr_t kTitleUpdateSlot = 0xCE2A28, kTitleUpdate = 0x5EBAD0;
+    constexpr uintptr_t kTitleUpdateSlot = 0xCE2A28, kTitleUpdate = 0x5EBAD0; // hooked: uGUITitle::update
     constexpr int32_t kTitleStart = 7, kTitleMainMenu = 0x20;
-    uint8_t* s_titleObject;
+    ::game::uGUITitle* s_titleObject;
 
     sync::NewGameFollow& Follow()
     {
@@ -1062,7 +1064,7 @@ namespace
     {
         if (s_titleObject == nullptr || CurrentArea() != Area::Title)
             return true;
-        int32_t state = ReadAt<int32_t>(s_titleObject, 0x27C);
+        int32_t state = s_titleObject->mState;
         if (state >= 6)
         {
             s_loadWaitLogged = false;
@@ -1402,7 +1404,7 @@ namespace enhanced::coop
     // guest entering sh1e after the train crash) says where it came from.
     constexpr uintptr_t kStartGameOverSites[] = {0x48278E, 0x4FED6D, 0x5037F1, 0x503A31, 0x503B98, 0x56F264, 0x57FD50, 0x65DD58};
     constexpr uintptr_t kUpCutTimeoutSite = 0x65DD58;
-    void __fastcall Hook_StartGameOver(void* mgr, void* /*edx*/, void* unit, int cause)
+    void __fastcall Hook_StartGameOver(::game::sGameOver* mgr, void* /*edx*/, ::game::uCharaBase* unit, int cause)
     {
 #ifdef _MSC_VER
         auto site = reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5;
@@ -1423,7 +1425,7 @@ namespace enhanced::coop
             return;
         }
         Log("coop: game over requested by 0x%08X for %s (cause %d)", static_cast<unsigned>(site), who, cause);
-        reinterpret_cast<StartGameOverFn>(kStartGameOver)(mgr, unit, cause);
+        mgr->start(unit, cause);
     }
 
     // Script op 0x27 SetEnemyFlag (0x577970): yields (0 = run again next frame) while our spawn owns
@@ -1529,22 +1531,19 @@ namespace enhanced::coop
     // player: the "No" path of 0x16 (0x5EC388: the title menu's 0x881860(0x0B, 0) on +0x360, state 6),
     // with no message and no write. (Not reached in game here: both instances share one data0.bin.)
     // The site is the title switch's tail jump (`pop esi; jmp 0x5EAB80`).
-    constexpr uintptr_t kTitleCreatePrompt = 0x5EAB80, kTitleCreatePromptSite = 0x5EBBE9;
-    constexpr uintptr_t kTitleMenuSet = 0x881860; // __thiscall(menu, 0x0B, 0), ret 8
-    constexpr size_t kTitleState = 0x27C, kTitleMenu = 0x360;
-    using TitleFn = void(__fastcall*)(uint8_t* title);
+    constexpr uintptr_t kTitleCreatePrompt = 0x5EAB80, kTitleCreatePromptSite = 0x5EBBE9; // uGUITitle::createPrompt
 
-    void __fastcall Hook_TitleCreatePrompt(uint8_t* title)
+    void __fastcall Hook_TitleCreatePrompt(::game::uGUITitle* title)
     {
         if (!GuestNoSave())
         {
-            reinterpret_cast<TitleFn>(kTitleCreatePrompt)(title);
+            title->createPrompt();
             return;
         }
         Log("coop: sync: no save file on this PC: not created (the co-op guest never writes the save file)");
-        if (auto menu = ReadAt<void*>(title, kTitleMenu))
-            reinterpret_cast<void(__thiscall*)(void*, uint32_t, uint32_t)>(kTitleMenuSet)(menu, 0x0B, 0);
-        WriteAt<int32_t>(title, kTitleState, 6);
+        if (auto menu = title->mpMenu)
+            menu->playSequence(0x0B, 0);
+        title->mState = 6;
     }
 
     void InstallSaveGuard()
@@ -1574,10 +1573,7 @@ namespace enhanced::coop
     // the room plays (states 2..6). The hook holds state 0 (returns false: the step runs again next frame)
     // until both games are there.
     constexpr uintptr_t kRoomStartCaptionSite = 0x60EA2F, kRoomStartCaption = 0x60F710; // sRoomControl::startCaption
-    // uGUIInGameMessage at *(sGUIMessage +0x3B0): +0x284 phase (0 the text typing, 5 the full text held for
-    // +0x294 s, 6/7 closed), +0x2AF "show again" (0 = phase 5's end closes it).
-    constexpr uintptr_t kGuiMessage = 0xE2DAA4;
-    constexpr size_t kGuiInGameMessage = 0x3B0, kMsgPhase = 0x284, kMsgHoldLeft = 0x294, kMsgAgain = 0x2AF;
+    // The caption is sGUIMessage's uGUIInGameMessage.
 
     uint64_t s_lastLateMs;
     float s_lateFrameMs = 16.7f; // the late frame's time (a moving average): the guest's take-in time
@@ -1593,10 +1589,10 @@ namespace enhanced::coop
         return s_loadFollow;
     }
 
-    uint8_t* CaptionMessage()
+    ::game::uGUIInGameMessage* CaptionMessage()
     {
-        auto gui = Global<uint8_t>(kGuiMessage);
-        return gui != nullptr ? ReadAt<uint8_t*>(gui, kGuiInGameMessage) : nullptr;
+        auto gui = ::game::sGUIMessage::instance;
+        return gui != nullptr ? gui->mpInGameMessage : nullptr;
     }
 
     int RoomStartState()
@@ -1613,12 +1609,12 @@ namespace enhanced::coop
         auto msg = CaptionMessage();
         if (msg == nullptr || RoomStartState() != 1)
             return false;
-        int32_t phase = ReadAt<int32_t>(msg, kMsgPhase);
+        int32_t phase = msg->mPhase;
         if (phase != 0 && phase != 5)
             return false;
-        WriteAt<uint8_t>(msg, kMsgAgain, 0);
-        WriteAt<float>(msg, kMsgHoldLeft, 0.0f);
-        WriteAt<int32_t>(msg, kMsgPhase, 5);
+        msg->mAgain = 0;
+        msg->mHoldLeft = 0.0f;
+        msg->mPhase = 5;
         Log("coop: sync: start caption closed (it was in phase %d)", phase);
         return true;
     }
@@ -1931,7 +1927,7 @@ namespace enhanced::coop
         sync::Outbox out;
         auto& p = s_pendingFollow;
         uint64_t now = NowMs64();
-        int32_t state = area == Area::Title && s_titleObject != nullptr ? ReadAt<int32_t>(s_titleObject, kTitleState) : -1;
+        int32_t state = area == Area::Title && s_titleObject != nullptr ? s_titleObject->mState : -1;
         if (area != Area::Title || now - p.sinceMs > 20000 || s_join == Join::Loading || s_join == Join::ToTitle)
         {
             p.active = false;
@@ -1974,30 +1970,28 @@ namespace enhanced::coop
     // #176: a guest linked to a host follows the host's game: its own New Game and Load Game are refused
     // (the fail sound), and the attract demo doesn't start (the idle timer's own pause bit). All of it
     // comes back when the connection drops.
-    constexpr size_t kTitleIdleTimerFlags = 0x29C; // cTimer +0x10 at title +0x28C: 1 running, 2 expired, 4 paused
-    constexpr uint32_t kTimerPaused = 4;
-    constexpr uintptr_t kPlaySound = 0x5EECC0;     // int __cdecl(int id)
+    constexpr uint32_t kTimerPaused = 4;           // mt::cTimer::mFlags
     constexpr int kFailSound = 0x805;
     bool s_attractPausedByUs;
 
-    void __fastcall Hook_TitleUpdate(uint8_t* title)
+    void __fastcall Hook_TitleUpdate(::game::uGUITitle* title)
     {
         s_titleObject = title;
-        int32_t before = ReadAt<int32_t>(title, kTitleState);
-        reinterpret_cast<TitleFn>(kTitleUpdate)(title);
-        int32_t after = ReadAt<int32_t>(title, kTitleState);
+        int32_t before = title->mState;
+        title->update();
+        int32_t after = title->mState;
         bool linked = !IsHost() && net::GetState() == net::State::Connected;
         if (invite::TitleRefusesChoice(before, after, linked))
         {
-            WriteAt<int32_t>(title, kTitleState, before);
-            reinterpret_cast<int(__cdecl*)(int)>(kPlaySound)(kFailSound);
+            title->mState = before;
+            ::game::playGuiSound(kFailSound);
             Log("coop: title: %s refused: this game follows the host's (it comes back when the connection drops)",
                 after == invite::kTitleNewGame ? "New Game" : "Load Game");
         }
-        uint32_t timer = ReadAt<uint32_t>(title, kTitleIdleTimerFlags);
+        uint32_t timer = title->mIdleTimer.mFlags;
         if (invite::AttractOff(after, linked) && (timer & kTimerPaused) == 0)
         {
-            WriteAt<uint32_t>(title, kTitleIdleTimerFlags, timer | kTimerPaused);
+            title->mIdleTimer.mFlags = timer | kTimerPaused;
             s_attractPausedByUs = true;
             Log("coop: title: the attract demo is off while linked to the host");
         }
@@ -2005,7 +1999,7 @@ namespace enhanced::coop
         {
             // In any title state: the bit is only ours (the game leaves it clear), and the link can drop
             // while the guest is in the main menu.
-            WriteAt<uint32_t>(title, kTitleIdleTimerFlags, timer & ~kTimerPaused);
+            title->mIdleTimer.mFlags = timer & ~kTimerPaused;
             s_attractPausedByUs = false;
             Log("coop: title: the attract demo is back (not linked)");
         }
@@ -2085,7 +2079,7 @@ namespace enhanced::coop
             Log("coop: debug new game: not on the title screen");
             return;
         }
-        int32_t state = s_titleObject != nullptr ? ReadAt<int32_t>(s_titleObject, kTitleState) : kTitleStart;
+        int32_t state = s_titleObject != nullptr ? s_titleObject->mState : kTitleStart;
         if (state != kTitleStart && state != kTitleMainMenu)
         {
             Log("coop: debug new game: the title isn't idle (state 0x%X)", state);
@@ -2341,11 +2335,11 @@ namespace enhanced::coop
             s_remoteGameOver = false;
             auto players = ::game::sPlayer::instance;
             auto local = players != nullptr ? players->mpControlled : nullptr;
-            auto mgr = Global<void>(kGameOverManager);
+            auto mgr = ::game::sGameOver::instance;
             if (local != nullptr && mgr != nullptr && !s_gameOverSent)
             {
                 s_gameOverSent = true; // don't send it back
-                reinterpret_cast<StartGameOverFn>(kStartGameOver)(mgr, local, 0);
+                mgr->start(local, 0);
                 Log("coop: game over started (the other player died)");
             }
         }

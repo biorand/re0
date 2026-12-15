@@ -136,6 +136,8 @@ add_library(dinput8 SHARED
     src/game/collision/sEventCollision.cpp
     src/game/door/sDoorLoad.cpp
     src/game/flag/sFlag.cpp
+    src/game/gui/GuiSound.cpp
+    src/game/gui/dialog/sDialog.cpp
     src/game/gui/save/uGUISave.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/item/sItem.cpp
@@ -146,6 +148,9 @@ add_library(dinput8 SHARED
     src/game/scene/sSceneInfo.cpp
     src/game/script/sTrigger.cpp
     src/game/state/sGameState.cpp
+    src/game/system/sAccountManager.cpp
+    src/game/system/sGameOver.cpp
+    src/game/system/sGamePause.cpp
     src/game/unit/sGameUnit.cpp
     src/game/unit/uGameModel.cpp
     src/mt/cTimer.cpp

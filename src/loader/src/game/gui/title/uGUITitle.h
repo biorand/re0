@@ -2,6 +2,8 @@
 
 // prog\game\gui\title\uGUITitle.cpp: the path is a guess, after gui\save\uGUISave and gui\file\uGUIFile.
 
+#include "mt/cTimer.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -25,10 +27,27 @@ namespace game
     class uGUITitle
     {
     public:
+        /// The title menu's GUI item.
+        struct Menu
+        {
+            /// Plays animation sequence seq: 0 normal, 1 cursor arrives, 2 selected, 3 cursor leaves (inferred from
+            /// use; 0x5F0620 calls it), 0x0B the menu's own.
+            /// @address 0x881860
+            void playSequence(uint32_t seq, uint32_t restart);
+        };
+
+        /// Makes the "Press any key" prompt (state 6, called at 0x5EBBE9).
+        /// @address 0x5EAB80
+        void createPrompt();
+
         /// State 4: waits for the fade (sFade's uGUIFade, mFadeDone == 1), then plays the intro movie (mt10) and
         /// moves to state 5.
         /// @address 0x5EB280
         void intro();
+
+        /// Its update (vtable +0x20).
+        /// @address 0x5EBAD0
+        void update();
 
         /// Fades in over 0.5 s, turns the title's GUI on and moves to state 6.
         /// @address 0x5EDA00
@@ -36,6 +55,12 @@ namespace game
 
         uint8_t _00[0x27C];
         int mState; ///< +0x27C, 0..0x3A: see the class.
+        uint8_t _280[0x28C - 0x280];
+        mt::cTimer mIdleTimer; ///< +0x28C, 15 s in state 7, then the attract.
+        uint8_t _2A0[0x360 - 0x2A0];
+        Menu* mpMenu; ///< +0x360
     };
     static_assert(offsetof(uGUITitle, mState) == 0x27C);
+    static_assert(offsetof(uGUITitle, mIdleTimer) == 0x28C);
+    static_assert(offsetof(uGUITitle, mpMenu) == 0x360);
 }

@@ -5,6 +5,7 @@
 #include "game/scene/cScene.h"
 #include "game/unit/uGameModel.h"
 #include "interop/interop.h"
+#include "mt/rMotionList.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -116,7 +117,7 @@ namespace game
         uint8_t _5E6[0x62C - 0x5E6];
         float mFrame1;     ///< +0x62C, layer 1's frame.
         uint8_t _630[0xEF4 - 0x630];
-        void* mpMotionBanks[16]; ///< +0xEF4, rMotionList* by bank.
+        mt::rMotionList* mpMotionBanks[16]; ///< +0xEF4, by bank.
         uint8_t _F34[0xFE8 - 0xF34];
         uint32_t mResourceId; ///< +0xFE8, the id passed to sGameChara's create (0x529110).
         uint8_t _FEC[0xFF0 - 0xFEC];

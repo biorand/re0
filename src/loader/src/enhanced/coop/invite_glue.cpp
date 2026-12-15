@@ -23,8 +23,12 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/gui/dialog/sDialog.h"
+#include "game/gui/message/sGUIMessage.h"
 #include "game/room/sRoomControl.h"
 #include "game/state/sGameState.h"
+#include "game/system/sAccountManager.h"
+#include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
 
 #include <cstdio>
@@ -40,24 +44,6 @@ namespace
     using namespace enhanced;
     using namespace enhanced::coop;
     using invite::Box;
-
-    template <class T>
-    T ReadAt(const void* base, size_t offset)
-    {
-        T v;
-        std::memcpy(&v, static_cast<const uint8_t*>(base) + offset, sizeof(T));
-        return v;
-    }
-    template <class T>
-    void WriteAt(void* base, size_t offset, T v)
-    {
-        std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(T));
-    }
-    template <class T>
-    T* Global(uintptr_t address)
-    {
-        return *reinterpret_cast<T**>(address);
-    }
 
     uint64_t NowMs() { return GetTickCount64(); }
 
@@ -85,24 +71,10 @@ namespace
 
     // ---- The message box (sDialog / uGUIDialog) ------------------------------------------------------
 
-    constexpr uintptr_t kDialog = 0xDCBEA0;          // sDialog*
-    constexpr uintptr_t kDialogOpen = 0x5A77F0;      // __thiscall(group, msgId, type, float seconds, priority, u8 flag) -> al, ret 0x18
-    constexpr uintptr_t kDialogOpenYesNo = 0x5A78F0; // __thiscall(group, msgId, u8 defaultNo, priority, u8 flag), ret 0x14
-    constexpr uintptr_t kDialogClose = 0x5A7130;     // __thiscall()
-    constexpr uintptr_t kDialogResult = 0x5A74D0;    // __thiscall() -> 0 waiting, 1 Yes/OK, 2 No, 3 replaced, 4 nothing open
-    constexpr size_t kDialogGui = 0x20;              // uGUIDialog*
-    constexpr size_t kGuiOpen = 0x280, kGuiGroup = 0x290, kGuiId = 0x294, kGuiMessage = 0x29C;
-    constexpr size_t kMessageText = 0x260, kTextGroup = 0x1A4, kTextId = 0x1A8; // uGUIDialogMessage -> its text's (group, id) cache
-    constexpr uintptr_t kGuiMessageManager = 0xE2DAA4; // sGUIMessage*
-    constexpr size_t kGroupResources = 0x158, kGroupRefs = 0x1A4, kResCount = 0x88, kResTable = 0x98;
     constexpr int kTextGroupId = 0x11;               // win\hd_saveload
     constexpr int kFreeIds[] = {6, 7, 8, 9, 10, 11, 23, 24, 25, 26}; // HARDUMMY in all eight languages
     constexpr int kStatusBox = 1;
 
-    using DialogOpenFn = bool(__thiscall*)(void*, int, int, int, float, int, uint8_t);
-    using DialogYesNoFn = bool(__thiscall*)(void*, int, int, uint8_t, int, uint8_t);
-    using DialogVoidFn = void(__thiscall*)(void*);
-    using DialogResultFn = int(__thiscall*)(void*);
 
     // Our texts live here (the game's message table points into it); one buffer per id.
     char s_texts[sizeof(kFreeIds) / sizeof(kFreeIds[0])][256];
@@ -175,36 +147,35 @@ namespace
         return "-";
     }
 
-    uint8_t* DialogGui()
+    ::game::uGUIDialog* DialogGui()
     {
-        auto d = Global<uint8_t>(kDialog);
-        return d != nullptr ? ReadAt<uint8_t*>(d, kDialogGui) : nullptr;
+        auto d = ::game::sDialog::instance;
+        return d != nullptr ? d->mpGui : nullptr;
     }
 
     bool AnyBoxOpen()
     {
         auto gui = DialogGui();
-        return gui != nullptr && ReadAt<uint8_t>(gui, kGuiOpen) != 0;
+        return gui != nullptr && gui->mOpen != 0;
     }
 
     bool OurBoxOpen()
     {
         auto gui = DialogGui();
-        return gui != nullptr && s_box.id >= 0 && ReadAt<uint8_t>(gui, kGuiOpen) != 0 && ReadAt<int32_t>(gui, kGuiGroup) == kTextGroupId &&
-               ReadAt<int32_t>(gui, kGuiId) == s_box.id;
+        return gui != nullptr && s_box.id >= 0 && gui->mOpen != 0 && gui->mGroup == kTextGroupId && gui->mId == s_box.id;
     }
 
     // Points message (group 0x11, id) at `text`. False when the group isn't loaded or has no such id.
     bool PutText(int id, const char* text)
     {
-        auto mgr = Global<uint8_t>(kGuiMessageManager);
+        auto mgr = ::game::sGUIMessage::instance;
         if (mgr == nullptr)
             return false;
-        auto res = ReadAt<uint8_t*>(mgr, kGroupResources + kTextGroupId * 4);
-        if (res == nullptr || ReadAt<int32_t>(mgr, kGroupRefs + kTextGroupId * 4) == 0)
+        auto res = mgr->mpGroups[kTextGroupId];
+        if (res == nullptr || mgr->mGroupRefs[kTextGroupId] == 0)
             return false;
-        auto table = ReadAt<const char**>(res, kResTable);
-        if (table == nullptr || static_cast<uint32_t>(id) >= ReadAt<uint32_t>(res, kResCount))
+        auto table = res->mpTexts;
+        if (table == nullptr || static_cast<uint32_t>(id) >= res->mCount)
             return false;
         table[id] = text;
         return true;
@@ -235,7 +206,7 @@ namespace
                 Log("coop: invite: box \"%s\" waits: %s", BoxName(b), why);
             s_pendingBox = {b, name, persistent, until};
         };
-        auto dialog = Global<void>(kDialog);
+        auto dialog = ::game::sDialog::instance;
         if (dialog == nullptr || DialogGui() == nullptr)
         {
             keep("the message box isn't there yet");
@@ -253,15 +224,15 @@ namespace
         }
         // The text object caches (group, id): make it read ours again.
         Guarded([&] {
-            if (auto msg = ReadAt<uint8_t*>(DialogGui(), kGuiMessage))
-                if (auto text = ReadAt<uint8_t*>(msg, kMessageText))
-                    WriteAt<int32_t>(text, kTextId, -1);
+            if (auto msg = DialogGui()->mpMessage)
+                if (auto text = msg->mpText)
+                    text->mId = -1;
         });
         bool yesNo = b == Box::LeaveAndJoin || b == Box::HostKnock;
         bool shown = false;
         Guarded([&] {
-            shown = yesNo ? reinterpret_cast<DialogYesNoFn>(kDialogOpenYesNo)(dialog, kTextGroupId, id, 1, 0, 1)
-                          : reinterpret_cast<DialogOpenFn>(kDialogOpen)(dialog, kTextGroupId, id, kStatusBox, persistent ? 0.0f : seconds, 0, 1);
+            shown = yesNo ? dialog->openYesNo(kTextGroupId, id, 1, 0, 1)
+                          : dialog->open(kTextGroupId, id, kStatusBox, persistent ? 0.0f : seconds, 0, 1);
         });
         s_box.box = b;
         s_box.id = id;
@@ -305,7 +276,7 @@ namespace
             return;
         if (OurBoxOpen())
         {
-            Guarded([&] { reinterpret_cast<DialogVoidFn>(kDialogClose)(Global<void>(kDialog)); });
+            Guarded([&] { ::game::sDialog::instance->close(); });
             Log("coop: invite: box \"%s\" closed (%s)", BoxName(s_box.box), why);
         }
         s_box = {};
@@ -314,7 +285,7 @@ namespace
     int YesNoResult()
     {
         int r = 0;
-        Guarded([&] { r = reinterpret_cast<DialogResultFn>(kDialogResult)(Global<void>(kDialog)); });
+        Guarded([&] { r = ::game::sDialog::instance->result(); });
         return r;
     }
 
@@ -322,29 +293,27 @@ namespace
 
     constexpr uint32_t kFlagFreeze = 0x8000;        // sGamePause: pause mode 3 (every move line but 30)
     constexpr uint32_t kFlagPlayTime = 0x10;        // play time stops (0x59D540)
-    constexpr uintptr_t kIsBusy = 0x402550;         // sAccountManager::isBusy (__thiscall)
+    constexpr uintptr_t kIsBusy = 0x402550;         // hooked at its call sites: sAccountManager::isBusy
     constexpr uintptr_t kIsBusySites[] = {0x610C1E, 0x65DC0A}; // sRoomControl::move, the up-cut timer
-    constexpr uintptr_t kPauseMenuOpen = 0x600FF0;  // sGamePause: opens the pause menu (__thiscall)
+    constexpr uintptr_t kPauseMenuOpen = 0x600FF0;  // hooked at its call sites: sGamePause::openMenu
     constexpr uintptr_t kPauseMenuSites[] = {0x6017E1, 0x601815};
 
-    using BoolThisFn = bool(__thiscall*)(void*);
-    using VoidThisFn = void(__thiscall*)(void*);
 
     bool s_frozen;
     uint32_t s_flagsWeSet;
     uint64_t s_frozenAtMs;
     bool s_freezeHooks;
 
-    bool __fastcall Hook_IsBusy(void* account, void*)
+    bool __fastcall Hook_IsBusy(::game::sAccountManager* account, void*)
     {
-        return s_frozen || reinterpret_cast<BoolThisFn>(kIsBusy)(account);
+        return s_frozen || account->isBusy();
     }
 
-    void __fastcall Hook_PauseMenuOpen(void* pause, void*)
+    void __fastcall Hook_PauseMenuOpen(::game::sGamePause* pause, void*)
     {
         if (s_frozen)
             return; // the pause key does nothing while frozen
-        reinterpret_cast<VoidThisFn>(kPauseMenuOpen)(pause);
+        pause->openMenu();
     }
 
     void InstallFreezeHooks()

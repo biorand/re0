@@ -846,7 +846,7 @@ namespace
             return;
         int type = 0;
         if (auto rec = trig->record(e.triggerRoom, e.triggerIndex))
-            type = ReadAt<int32_t>(rec, 0);
+            type = static_cast<int32_t>(rec->mType);
         auto t = reinterpret_cast<uint8_t*>(
             static_cast<uintptr_t>(trig->start(e.triggerRoom, e.triggerIndex, type)));
         if (t == nullptr)
@@ -860,7 +860,7 @@ namespace
             int32_t from = FindCallerGosub(script, entry, pos, sub) >= 0 ? sub : entry;
             n = RunPreEventOps(t, script, from, pos);
         }
-        WriteAt<uint8_t>(t, 0, 0); // free the thread again
+        ThreadAt(t)->mActive = 0; // free the thread again
         if (n > 0)
         {
             char code[16];
@@ -925,7 +925,7 @@ namespace
         }
         int type = 0;
         if (auto rec = trig->record(s_direct.triggerRoom, s_direct.triggerIndex))
-            type = ReadAt<int32_t>(rec, 0);
+            type = static_cast<int32_t>(rec->mType);
         auto t = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(
             trig->start(s_direct.triggerRoom, s_direct.triggerIndex, type)));
         if (t == nullptr)
@@ -938,7 +938,7 @@ namespace
         uint8_t want = s_direct.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
         if (script == nullptr || script[pos] != 0x00 || script[pos + 1] != want)
         {
-            WriteAt<uint8_t>(t, 0, 0); // not the op we played: free the thread again
+            ThreadAt(t)->mActive = 0; // not the op we played: free the thread again
             Log("coop: story: rest of %s T%d not run here: no %s op at 0x%X in this PC's script", code, s_direct.triggerIndex,
                 KindName(s_direct.kind), pos);
             return;
@@ -2356,7 +2356,7 @@ namespace
             // End this copy of the script: the thread slot is freed (0x57F6F0 takes a slot whose
             // first byte is 0). What it paused before the op is undone first.
             ResumeAfterEnd(t, code, trig);
-            WriteAt<uint8_t>(t, 0, 0);
+            ThreadAt(t)->mActive = 0;
             return 0;
         }
         if (!o.runOriginal && !runSubMove)
@@ -2472,7 +2472,7 @@ namespace
         Log("coop: story: %s in the replay of %s T%d skipped here: it takes %s through, the other player's character (script ends)", kDoorOps[i].name,
             code, trig, CharName(PeerChar()));
         ResumeAfterEnd(t, code, trig);
-        WriteAt<uint8_t>(t, 0, 0);
+        ThreadAt(t)->mActive = 0;
         return 0;
     }
     template <size_t I>
@@ -2690,7 +2690,7 @@ namespace
         bool automatic = false;
         if (auto rec = ::game::sTrigger::instance->record(room, trig))
         {
-            story::TriggerClass cls = s_story->Triggers().Classify(room, trig, static_cast<uint8_t>(ReadAt<int32_t>(rec, 0)), ReadAt<uint32_t>(rec, 0x0C));
+            story::TriggerClass cls = s_story->Triggers().Classify(room, trig, static_cast<uint8_t>(rec->mType), rec->mSubject);
             automatic = cls == story::TriggerClass::PlayerAuto || cls == story::TriggerClass::RoomAuto;
         }
         bool decides = choices.Decides(replay, automatic, s_story->Triggers().Owner(room)) && !passiveCopy;
