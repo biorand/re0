@@ -115,6 +115,9 @@ namespace enhanced::coop
     // EventProc 30 on the PC whose enemies are puppets: 1 = the owner has the room's first three arranged
     // enemies dead, 0 = not yet, -1 = not ours to say (no puppets there: the game's own test).
     int EnemyEventProcDead(uint16_t room);
+    // EventProcWait 23 (pl18 T2) on the PC whose Queen Leech is a puppet: 1 = the owner's leech has HP < 2,
+    // 0 = not (or no owner state yet), -1 = not ours to say (owner, or no leech: the game's own test).
+    int EnemyEventProcLeechLow(uint16_t room);
     // The sync session ended (disconnect, new connection, a load): puppets become AI again.
     void EnemyReset(const char* why);
     // Player damage (+0x88): -1 = not decided here, else the value to return.
@@ -165,6 +168,10 @@ namespace enhanced::coop
     // This player spectates a split in which single-player keeps its character at a fixed place in
     // `baseRoom` (the Centurion's cage): that place and facing.
     bool StorySpectatorPlace(int baseRoom, float pos[3], float& yaw);
+    // Host, right after capturing a record for the guest (join or resync): sends the trigger runs it is in
+    // and the event ops they reached (RunsInProgress), ahead of the record, so the guest's load doesn't
+    // play them again.
+    void StorySendRunsInProgress();
     // True once after a replayed trigger: the shared-state inbox waits a frame.
     bool StoryDeferSyncInbox();
     // Our player died: true if the story's GameOverPolicy sent it.

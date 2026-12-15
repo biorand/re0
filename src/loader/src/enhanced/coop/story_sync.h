@@ -762,6 +762,88 @@ namespace enhanced::coop::story
         std::vector<SkipVote> peerVotes;    // the other player voted (UI)
     };
 
+    // Guest: the host's trigger runs in progress when it captured the record this PC loads
+    // (RunsInProgress, story_format.h). The load starts those triggers again here; their event ops up
+    // to the number the host's run had reached were shown already in this session, so they are
+    // skipped. Kept from the message (it comes before the record, while no story session runs) until
+    // the next record, the end of the session, a run's last shown event, or kMemoryMs.
+    class ReloadedRuns
+    {
+    public:
+        static constexpr uint32_t kMemoryMs = 60000;
+        void Set(const RunsInProgress& m, uint32_t nowMs)
+        {
+            m_runs.clear();
+            for (const auto& r : m.runs)
+                if (r.events > 0)
+                    m_runs.push_back(r);
+            m_sinceMs = nowMs;
+        }
+        void Clear() { m_runs.clear(); }
+        bool Empty() const { return m_runs.empty(); }
+
+        // Where this PC's run goes on from: the host's thread's op (the run's ops in between are the ones
+        // the host's run did before the record: its events, Demo_EntryPos putting the players at the start,
+        // the timer), the run's event count there, and the pc of an event op there the host had counted
+        // already (still to skip; -1 for none).
+        struct Jump
+        {
+            uint32_t pc = kNoPc;
+            uint8_t events = 0;
+            int32_t countedAt = -1;
+        };
+        // This PC's run of (room, trigger), outside any subroutine (`depth` 0), reached its first event op
+        // at `pc`: true and `out` if it can go on where the host's thread is (also outside a subroutine,
+        // and further on). The run is forgotten unless an event op at that pc is still to skip.
+        bool TakeJump(uint16_t room, uint8_t trigger, uint32_t pc, int32_t depth, uint32_t nowMs, Jump& out)
+        {
+            Expire(nowMs);
+            for (size_t i = 0; i < m_runs.size(); i++)
+            {
+                const RunInProgress& r = m_runs[i];
+                if (r.room != room || r.trigger != trigger)
+                    continue;
+                if (depth != 0 || r.pc == kNoPc || r.pc <= pc)
+                    return false;
+                out.pc = r.pc;
+                out.events = r.events;
+                out.countedAt = r.lastEventPc == r.pc ? static_cast<int32_t>(r.pc) : -1;
+                if (out.countedAt < 0)
+                    m_runs.erase(m_runs.begin() + static_cast<std::ptrdiff_t>(i));
+                return true;
+            }
+            return false;
+        }
+
+        // This PC's run of (room, trigger) reached its event op number `ordinal` (1 = the first; 0 =
+        // not known): true if the host's run had shown it.
+        bool Skip(uint16_t room, uint8_t trigger, uint8_t ordinal, uint32_t nowMs)
+        {
+            Expire(nowMs);
+            for (size_t i = 0; i < m_runs.size(); i++)
+            {
+                const RunInProgress& r = m_runs[i];
+                if (r.room != room || r.trigger != trigger)
+                    continue;
+                if (ordinal == 0 || ordinal > r.events)
+                    return false;
+                if (ordinal == r.events)
+                    m_runs.erase(m_runs.begin() + static_cast<std::ptrdiff_t>(i));
+                return true;
+            }
+            return false;
+        }
+
+    private:
+        void Expire(uint32_t nowMs)
+        {
+            if (!m_runs.empty() && nowMs - m_sinceMs > kMemoryMs)
+                m_runs.clear();
+        }
+        std::vector<RunInProgress> m_runs;
+        uint32_t m_sinceMs = 0;
+    };
+
     class EventBarrier
     {
     public:
