@@ -1590,6 +1590,41 @@ void TestReloadKeepsLiveStates()
     }
 }
 
+// A guest rejoins while the host spectates in a room whose AI the host ran alone: the guest's new sync
+// learns the host's room before its own (EnemyOnPlayable), so it waits for the host's hand-off and its
+// record-built units take the host's live states.
+void TestRejoinTakesHostUnits()
+{
+    World w(13);
+    w.host.SpawnRoom(10, 2, 1);
+    w.guest.SpawnRoom(10, 2, 2);
+    for (auto* p : {&w.host, &w.guest})
+    {
+        EnemyApply a;
+        p->es.SetSpectating(Player::Host, true, w.Now(), p->out, a);
+        p->Apply(a);
+    }
+    w.host.SetRoom(Player::Host, 10, w.Now());
+    w.Run(200);
+    CHECK(w.host.es.Mode() == RoomMode::Owner);
+    for (auto& [k, u] : w.host.units)
+        u.s.routine = 1;
+    // The guest's first frame: the host's room first, then its own.
+    w.guest.SetRoom(Player::Host, 10, w.Now());
+    w.guest.SetRoom(Player::Guest, 10, w.Now());
+    CHECK(w.guest.es.Mode() == RoomMode::AwaitingHandoff);
+    w.Flush(1);
+    w.Run(50);
+    w.host.SetRoom(Player::Guest, 10, w.Now());
+    CHECK(w.host.es.Mode() == RoomMode::Puppet);
+    w.Flush(0);
+    w.Run(300);
+    CHECK(w.guest.es.Mode() == RoomMode::Owner);
+    CHECK(w.guest.takeoversFromHandoff == 1);
+    for (auto& [k, u] : w.guest.units)
+        CHECK(u.s.routine == 1);
+}
+
 // LeechPieces / BossState are played back on the owner's clock with the puppets' delay (M11, M12).
 void TestDelayedLatest()
 {
@@ -1838,6 +1873,7 @@ int main()
     TestBossState();
     TestSpectatorHandsOver();
     TestReloadKeepsLiveStates();
+    TestRejoinTakesHostUnits();
     TestBatchSplit();
     TestRouting();
     TestTakeoverAction();
