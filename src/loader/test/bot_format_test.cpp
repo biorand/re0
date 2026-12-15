@@ -242,6 +242,26 @@ void TestDebugActionValidation()
     CHECK(!ValidateDebugAction(act, false));
 
     act = {};
+    act.kind = static_cast<uint32_t>(DebugActionKind::AudioTest);
+    CHECK(act.kind == 19); // 17 and 18 are NewGame and SkipMovie (#171)
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 1;
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 2;
+    act.i1 = 1;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = -1;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 3;
+    act.i1 = 0;
+    CHECK(!ValidateDebugAction(act, false));
+
+    act = {};
+    act.kind = static_cast<uint32_t>(DebugActionKind::SaveGame);
+    CHECK(act.kind == 20);
+    CHECK(ValidateDebugAction(act, false));
+
+    act = {};
     act.kind = 9999;
     CHECK(!ValidateDebugAction(act, true));
 }

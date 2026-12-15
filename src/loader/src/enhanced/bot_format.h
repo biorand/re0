@@ -136,7 +136,12 @@ namespace enhanced::bot
                                  // 17 test: our player's HP back to i2 whenever it is below i1 (each playable frame; 0 0 off),
                                  // i3 1: it struggles (keys mashed) while in a damage state (a dog's pin)
                                  // 18 test: enemy arrange slot i1 of our room moved i2 units up (the fall guard's test)
-        OpenItemBox = 16         // no arguments: opens the item box screen (a mod with an item box)
+        OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
+        // 17 and 18 are NewGame and SkipMovie (#171).
+        AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
+                                 // XAudio2 device i1. Answered at once: the ack's message is the state (audio.cpp)
+        SaveGame = 20            // no arguments: the debug menu's Save game (the save screen, no Ink Ribbon). Refused
+                                 // at once with the reason when saving makes no sense (title, door, event, game over)
     };
 
 #pragma pack(push, 1)
@@ -537,7 +542,10 @@ namespace enhanced::bot
         case DebugActionKind::SetTeamMode:
             return action.i0 == 0 || action.i0 == 1;
         case DebugActionKind::OpenItemBox:
+        case DebugActionKind::SaveGame:
             return true;
+        case DebugActionKind::AudioTest:
+            return (action.i0 >= 0 && action.i0 <= 1) || (action.i0 == 2 && action.i1 >= 0 && action.i1 < 64);
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;
