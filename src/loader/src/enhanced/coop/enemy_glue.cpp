@@ -576,6 +576,7 @@ namespace
         uint16_t sub[kQlSubLayers] = {};
         uint8_t seq[kQlSubLayers] = {};
         uint32_t spitSeq = 0;
+        bool alone = false; // one player in its room: both player slots point at that one (QlOwnerPlayers)
     };
     struct QlPuppetSync
     {
@@ -1043,6 +1044,43 @@ namespace
         }
     }
 
+    // Owner Queen Leech, before its update: its AI fills its two player slots (mpBilly / mpRebecca,
+    // 0x4C1540) only with players in its room and only while it has no target, and its target choice
+    // (0x4C43B0) then reads the other slot's position with no NULL check (0x4C4415: 0x4C1380 read
+    // [0x44] at 0x4C13AE). Single-player has both characters in pl18; in co-op one player can be there
+    // first (the guest's Rebecca entered pl18 a door ahead of Billy: crash). While only one player is in
+    // its room, both slots and the target are that player; once both are, the slots are the two again.
+    void QlOwnerPlayers(uint8_t* unit, uint16_t slot)
+    {
+        auto ql = QueenLeech(unit);
+        int room = UnitRoom(unit);
+        uint8_t* billy = CharUnit(enemy::kBilly);
+        uint8_t* rebecca = CharUnit(enemy::kRebecca);
+        // A parked unit (the other player elsewhere, kept hidden below the floor) is not there either.
+        auto here = [&](uint8_t* u) { return u != nullptr && room >= 0 && UnitRoom(u) == room && !enhanced::coop::PlayerUnitParked(Chara(u)); };
+        bool billyHere = here(billy);
+        bool rebeccaHere = here(rebecca);
+        QlOwnerSync& q = s_qlOwner[slot];
+        if (billyHere != rebeccaHere)
+        {
+            auto one = reinterpret_cast<::game::uCharaBase*>(billyHere ? billy : rebecca);
+            if (!q.alone)
+                enhanced::Log("coop: enemy: Queen Leech slot %u: only %s is in its room: both its player slots are %s until the other comes",
+                              slot, billyHere ? "Billy" : "Rebecca", billyHere ? "Billy" : "Rebecca");
+            q.alone = true;
+            ql->mpBilly = one;
+            ql->mpRebecca = one;
+            ql->mpTarget = one;
+        }
+        else if (q.alone && billyHere && rebeccaHere)
+        {
+            q.alone = false;
+            ql->mpBilly = reinterpret_cast<::game::uCharaBase*>(billy);
+            ql->mpRebecca = reinterpret_cast<::game::uCharaBase*>(rebecca);
+            enhanced::Log("coop: enemy: Queen Leech slot %u: both players in its room again", slot);
+        }
+    }
+
     // --- Hooks ----------------------------------------------------------------------------------
 
     int __cdecl PuppetRoutine(uint8_t* unit, int r);
@@ -1085,6 +1123,7 @@ namespace
                     owner = true;
                     spitBefore[0] = QueenLeech(unit)->mSpitState;
                     spitBefore[1] = QueenLeech(unit)->mSpitSub;
+                    QlOwnerPlayers(unit, slot);
                     return;
                 }
                 // Read first: a fault below (caught by Guarded) must restore the real routine, not 0.
