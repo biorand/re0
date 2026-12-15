@@ -1156,20 +1156,29 @@ namespace
         {
             // Which node bytes differed (diagnostics for the hash mismatches right after a join).
             s_roomDiffLogs++;
-            char list[200];
+            char list[320];
             size_t n = 0;
             list[0] = '\0';
             for (const auto& e : r.nodes)
             {
+                // The first byte whose hashed form differs (the one behind the mismatch), else the first raw one with a '~'.
                 const uint8_t* local = view->NodePtr(e.slot);
-                for (size_t o = 0; o < sync::kNodeSize && n + 24 < sizeof(list); o++)
-                    if (o >= 4 && local[o] != e.node.bytes[o])
-                    {
-                        n += std::snprintf(list + n, sizeof(list) - n, " %u+%02zX:%02X>%02X", e.slot, o, local[o], e.node.bytes[o]);
-                        break;
-                    }
+                uint8_t hl[sync::kNodeSize], hr[sync::kNodeSize];
+                sync::HashedNode(local, hl);
+                sync::HashedNode(e.node.bytes.data(), hr);
+                size_t at = sync::kNodeSize;
+                for (size_t o = 4; o < sync::kNodeSize && at == sync::kNodeSize; o++)
+                    if (hl[o] != hr[o])
+                        at = o;
+                bool hashed = at < sync::kNodeSize;
+                for (size_t o = 4; o < sync::kNodeSize && at == sync::kNodeSize; o++)
+                    if (local[o] != e.node.bytes[o])
+                        at = o;
+                if (at < sync::kNodeSize && n + 24 < sizeof(list))
+                    n += std::snprintf(list + n, sizeof(list) - n, " %s%u+%02zX:%02X>%02X", hashed ? "" : "~", e.slot, at, local[at],
+                                       e.node.bytes[at]);
             }
-            enhanced::Log("coop: sync: room %s resync: %zu nodes here, %zu from the peer; first differing byte per node:%s",
+            enhanced::Log("coop: sync: room %s resync: %zu nodes here, %zu from the peer; first differing hashed byte per node (~: raw only):%s",
                          code, view->Slots(r.room).size(), r.nodes.size(), list);
         }
         view->ApplyRoom(r, GameFreeList());

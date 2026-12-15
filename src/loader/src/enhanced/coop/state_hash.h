@@ -64,6 +64,20 @@ namespace enhanced::coop::sync
         return (bits + 0x80u) & ~0xFFu;
     }
 
+    // A node as the room hash sees it: the rounded floats rounded, the unhashed bytes zeroed.
+    inline void HashedNode(const uint8_t* in, uint8_t* out)
+    {
+        std::memcpy(out, in, kNodeSize);
+        for (size_t o = kNodeRoundedBegin; o < kNodeRoundedEnd; o += 4)
+        {
+            uint32_t bits;
+            std::memcpy(&bits, out + o, 4);
+            bits = HashedFloatBits(bits);
+            std::memcpy(out + o, &bits, 4);
+        }
+        std::memset(out + kNodeUnhashedBegin, 0, kNodeUnhashedEnd - kNodeUnhashedBegin);
+    }
+
     // A room's state: its (slot, node) list in list order. An empty room hashes to a constant.
     inline uint64_t HashRoom(const RoomNodes& r)
     {
@@ -76,14 +90,7 @@ namespace enhanced::coop::sync
             uint8_t s[2] = {static_cast<uint8_t>(e.slot), static_cast<uint8_t>(e.slot >> 8)};
             h = net::Fnv1a64(s, 2, h);
             uint8_t node[kNodeSize];
-            std::memcpy(node, e.node.bytes.data(), kNodeSize);
-            for (size_t o = kNodeRoundedBegin; o < kNodeRoundedEnd; o += 4)
-            {
-                uint32_t bits;
-                std::memcpy(&bits, node + o, 4);
-                bits = HashedFloatBits(bits);
-                std::memcpy(node + o, &bits, 4);
-            }
+            HashedNode(e.node.bytes.data(), node);
             h = net::Fnv1a64(node, kNodeUnhashedBegin, h);
             h = net::Fnv1a64(node + kNodeUnhashedEnd, kNodeSize - kNodeUnhashedEnd, h);
         }
