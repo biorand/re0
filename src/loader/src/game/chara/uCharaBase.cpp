@@ -18,6 +18,10 @@ namespace game
 
     cScene* uCharaBase::getScene() { return interop::call<0x526490, &uCharaBase::getScene>(this); }
 
+    const float* uCharaBase::stageSphere(uint32_t i) { return interop::call<0x5264A0, &uCharaBase::stageSphere>(this, i); }
+
+    void uCharaBase::collisionMove(float* move) { interop::call<0x526DB0, &uCharaBase::collisionMove>(this, move); }
+
     bool uCharaBase::pushOut(float* move) { return interop::call<0x528760, &uCharaBase::pushOut>(this, move); }
 
     void uCharaBase::clearCollision(uint32_t bits) { interop::call<0x528EC0, &uCharaBase::clearCollision>(this, bits); }

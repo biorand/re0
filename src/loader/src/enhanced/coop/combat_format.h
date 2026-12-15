@@ -267,8 +267,9 @@ namespace enhanced::coop::combat
     // ---- Grab (0x1D3) -----------------------------------------------------------------------------
 
     // The owner's enemy wrote grabPhase (0x517340, `__thiscall(player, u32)`) on the puppet, or
-    // took life from it with setLife during a grab: the target's PC does the same to its own unit
-    // (Co-op "Enemy → player", option (a): one owner per enemy). Same sequence as PlayerHit.
+    // took life from it with setLife during a grab, or pulled it (the Lurker reels in a swallowed
+    // player: uEnemy30::pull): the target's PC does the same to its own unit (Co-op "Enemy → player",
+    // option (a): one owner per enemy). Same sequence as PlayerHit.
     //
     // Wire layout (20 bytes):
     //   0x00 u32 seq
@@ -276,9 +277,10 @@ namespace enhanced::coop::combat
     //   0x05 u8  enemyType
     //   0x06 u16 room
     //   0x08 u16 slot, u8 childType, u8 childIndex
-    //   0x0C u32 phase          the 0x517340 argument
+    //   0x0C u32 phase          the 0x517340 argument; kGrabNoPhase: no phase change
     //   0x10 i16 damage         life to take (0 for a phase change only)
-    //   0x12 u16 reserved
+    //   0x12 u16 pull           forward move in tenths of a unit (uEnemy30::pull), 0 none
+    inline constexpr uint32_t kGrabNoPhase = 0xFFFFFFFFu;
     struct GrabEvent
     {
         uint32_t seq = 0;
@@ -287,6 +289,7 @@ namespace enhanced::coop::combat
         EnemyNetId enemy;
         uint32_t phase = 0;
         int16_t damage = 0;
+        uint16_t pull = 0;
     };
     inline size_t EncodedSize(const GrabEvent&) { return 20; }
     inline void Write(Writer& w, const GrabEvent& m)
@@ -298,7 +301,7 @@ namespace enhanced::coop::combat
         WriteNetId(w, m.enemy);
         w.U32(m.phase);
         w.U16(static_cast<uint16_t>(m.damage));
-        w.U16(0);
+        w.U16(m.pull);
     }
     inline bool Read(Reader& r, GrabEvent& m)
     {
@@ -309,7 +312,7 @@ namespace enhanced::coop::combat
         ReadNetId(r, m.enemy, room);
         m.phase = r.U32();
         m.damage = static_cast<int16_t>(r.U16());
-        r.U16();
+        m.pull = r.U16();
         return r.Ok() && m.seq != 0 && (m.target == enemy::kRebecca || m.target == enemy::kBilly);
     }
 

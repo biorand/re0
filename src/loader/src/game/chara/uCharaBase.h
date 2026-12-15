@@ -62,6 +62,16 @@ namespace game
         /// @address 0x526490
         cScene* getScene();
 
+        /// Stage collision sphere i (0 or 1, at +0x1070 + i * 0x20): the centre's offset (x, y, z), then the radius.
+        /// A collision move goes in steps no longer than sphere 0's radius (0x4554C0).
+        /// @address 0x5264A0
+        const float* stageSphere(uint32_t i);
+
+        /// Moves the unit by move (x, y, z, 0) in its own frame (z forward) through the push-out and the stage
+        /// collision (0x528760 is called from it).
+        /// @address 0x526DB0
+        void collisionMove(float* move);
+
         /// Pushes the unit out of the other units by move (called at 0x527A53 from uCharaBase::move).
         /// @address 0x528760
         bool pushOut(float* move);
@@ -86,6 +96,12 @@ namespace game
         /// Binds a chara resource: the model (vtable +0x54) and the motion banks.
         /// @address vtable +0xB0
         void applyResource(cCharaResource* resource) { interop::vcall<0xB0, &uCharaBase::applyResource>(this, resource); }
+
+        /// Turns the unit toward pos (XZ) by at most maxAngle radians, scaled by the frame's time step when it is
+        /// under pi (0x5295F0 in the base vtable and the player's). The Lurker turns its swallowed target toward
+        /// itself with it every frame (0x44F6C9).
+        /// @address vtable +0xE4
+        void turnTo(const float* pos, float maxAngle) { interop::vcall<0xE4, &uCharaBase::turnTo>(this, pos, maxAngle); }
 
         /// The motion flags word the AIs pass with their motions (the partner AI's playMotion, the Queen Leech's
         /// sub-model idles).
