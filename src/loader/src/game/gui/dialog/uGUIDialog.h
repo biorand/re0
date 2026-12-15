@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::gui
 {
     /// The message box's text unit.
     class uGUIDialogMessage

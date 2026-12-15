@@ -18,7 +18,7 @@ namespace mt
 
         /// The application.
         /// @address 0xE2D82C
-        static inline sApp*& instance = interop::ref<sApp*>(0xE2D82C);
+        static inline sApp*& mpInstance = interop::ref<sApp*>(0xE2D82C);
     };
     static_assert(offsetof(sApp, mRunInBackground) == 0x20);
 }

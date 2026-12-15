@@ -2,9 +2,9 @@
 
 #include "game/chara/sGameChara.h"
 
-namespace game
+namespace game::chara
 {
-    void sGameChara::deleteUnit(uCharaBase* unit) { interop::call<0x51F460, &sGameChara::deleteUnit>(this, unit); }
+    void sGameChara::charDelete(uCharaBase* unit) { interop::call<0x51F460, &sGameChara::charDelete>(this, unit); }
 
-    uCharaBase* sGameChara::unitOfSlot(int slot) { return interop::call<0x51FED0, &sGameChara::unitOfSlot>(this, slot); }
+    uCharaBase* sGameChara::getInfoUID(int slot) { return interop::call<0x51FED0, &sGameChara::getInfoUID>(this, slot); }
 }

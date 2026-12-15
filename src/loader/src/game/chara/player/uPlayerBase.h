@@ -13,7 +13,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// A player: Rebecca or Billy, each with a main and a demo vtable (see the Co-op wiki page, Player unit layout).
     /// @address vtable 0xCCFD10
@@ -38,7 +38,7 @@ namespace game
         };
         static constexpr int kReactionGroups = 4;
 
-        /// The reaction table damage() reads by group and index.
+        /// The reaction table onHit() reads by group and index.
         /// @address 0xD8D6F8
         static inline ReactionGroup (&sReactions)[kReactionGroups] = interop::ref<ReactionGroup[kReactionGroups]>(0xD8D6F8);
 
@@ -53,25 +53,25 @@ namespace game
 
         /// Plays player motion with the AI's flags (what the partner AI calls).
         /// @address 0x509730
-        void playMotion(uint32_t motion, uint32_t flags, float interp, float start);
+        void animSet(uint32_t motion, uint32_t flags, float interp, float start);
 
-        /// Wears weapon (an item id: what sItem::weaponOf gives).
+        /// Wears weapon (an item id: what sItem::ItemtoWeapon gives).
         /// @address 0x50D870
-        void setWeapon(uint32_t weapon);
+        void equipWeapon(uint32_t weapon);
 
         /// mStatus &= ~bits, under the lock (+0x67A0).
         /// @address 0x512050
-        void clearStatus(uint32_t bits);
+        void offPlayerFlag(uint32_t bits);
 
         /// A hit (vtable +0x88): routes it through pl_damage.inl's table by group and index.
         /// @address 0x512570
-        uint32_t damage(void* attacker, float* hitPos, uint32_t group, uint32_t index, uint32_t extra);
+        uint32_t onHit(void* attacker, float* hitPos, uint32_t group, uint32_t index, uint32_t extra);
 
         /// Sets the grab phase (mGrabPhase) and what goes with it.
         /// @address 0x517340
-        void setGrabPhase(uint32_t phase);
+        void setLeverFlag(uint32_t phase);
 
-        /// A hit through the vtable (+0x88; 0x512570 in all four player vtables), so a hook on the slot runs.
+        /// onHit through the vtable (+0x88; 0x512570 in all four player vtables), so a hook on the slot runs.
         /// @address vtable +0x88
         uint32_t hit(void* attacker, float* hitPos, uint32_t group, uint32_t index, uint32_t extra)
         {
@@ -90,7 +90,7 @@ namespace game
         uint32_t mWeapon; ///< +0x6950, the weapon worn.
         uint32_t mAimDir; ///< +0x6954
         uint8_t _6958[0x69CC - 0x6958];
-        uint32_t mGrabPhase; ///< +0x69CC, written by setGrabPhase.
+        uint32_t mGrabPhase; ///< +0x69CC, written by setLeverFlag.
         uint8_t _69D0[0x6A00 - 0x69D0];
         uCharaBase* mpHeld; ///< +0x6A00, the object the player holds (0x5175C0 / 0x516600).
     };

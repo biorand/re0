@@ -160,9 +160,9 @@ static Cat Categorize(EventScriptInstruction i)
         case 35:
             // 0x582310 / 0x583F90 / 0x582870: if the partner was left in room 65 (sh1d) / 10 (tr0a) /
             // 164 (pl17) with flags (0xB9 set, 0xB2 clear / 0x6F / 0x11D or 0x11E) and doesn't play
-            // motion 0x73 / 0x71 / 0x78: swapPlayer(0), PlayerEventStart 4 / 1 / 8 (cPlayerThink: that
-            // motion, think state 15), swapPlayer(0): poses the partner. 34 also sets tr0a's objects
-            // 0x28/0x29 to the end of motion 2. In co-op zap=0 blocks swapPlayer(0) at their call
+            // motion 0x73 / 0x71 / 0x78: playerChange(0), PlayerEventStart 4 / 1 / 8 (cPlayerThink: that
+            // motion, think state 15), playerChange(0): poses the partner. 34 also sets tr0a's objects
+            // 0x28/0x29 to the end of motion 2. In co-op zap=0 blocks playerChange(0) at their call
             // sites, so they would pose this PC's own player.
             return Cat.Partner;
         case 39:

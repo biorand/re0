@@ -1,15 +1,15 @@
 #pragma once
 
-// cScene: the exe has no path for it; the folder is a guess, next to prog\game\scene\sSceneInfo.cpp.
+// SceneInfo: the exe has no path for it; the folder is a guess, next to prog\game\scene\sSceneInfo.cpp.
 
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::scene
 {
     /// One of the four scenes sSceneInfo holds (a room, its camera and its units). A unit's scene is
     /// uCharaBase::mpScene.
-    class cScene
+    class SceneInfo
     {
     public:
         uint8_t _00[0x04];
@@ -22,10 +22,10 @@ namespace game
         uint8_t _2C[0x9908 - 0x2C];
         void* mpCameraData; ///< +0x9908, a ResourcePtr: the camera zones the camera follow (0x53F7A0) searches.
     };
-    static_assert(offsetof(cScene, mFlags) == 0x04);
-    static_assert(offsetof(cScene, mBaseRoom) == 0x08);
-    static_assert(offsetof(cScene, mRoom) == 0x0C);
-    static_assert(offsetof(cScene, mCut) == 0x10);
-    static_assert(offsetof(cScene, mOrigin) == 0x20);
-    static_assert(offsetof(cScene, mpCameraData) == 0x9908);
+    static_assert(offsetof(SceneInfo, mFlags) == 0x04);
+    static_assert(offsetof(SceneInfo, mBaseRoom) == 0x08);
+    static_assert(offsetof(SceneInfo, mRoom) == 0x0C);
+    static_assert(offsetof(SceneInfo, mCut) == 0x10);
+    static_assert(offsetof(SceneInfo, mOrigin) == 0x20);
+    static_assert(offsetof(SceneInfo, mpCameraData) == 0x9908);
 }

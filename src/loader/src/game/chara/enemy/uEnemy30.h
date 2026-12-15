@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-namespace game
+namespace game::chara
 {
     /// The Lurker (chara type 0x30, the giant frog).
     /// @address vtable 0xCBFBC8

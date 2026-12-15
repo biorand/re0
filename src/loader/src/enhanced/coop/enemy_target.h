@@ -75,7 +75,7 @@ namespace enhanced::coop::enemy
     // A puppet's last attacker (+0x6860) on this PC, from the owner's lastAttacker character (1 Rebecca,
     // 2 Billy; 0 none, 3 something else). The death report (0x4C81B0, from the update's base 0x4CBFD0
     // once the owner's state & 8 arrives) passes it to the kill statistics 0x417BF0, which count a kill
-    // (u16 sGameState+0x38+0x12) only when it is the controlled unit: so the player who killed it counts
+    // (u16 sGameInfo+0x38+0x12) only when it is the controlled unit: so the player who killed it counts
     // it on its own PC, and the owner, whose attacker was that player's puppet, doesn't.
     enum class AttackerUnit : uint8_t
     {

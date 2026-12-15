@@ -5,13 +5,13 @@
 // With role= (a session), the partner is the other player's character: a network puppet driven by
 // the PlayerState messages of game_format.h.
 //   * Each PC sends its own character ~30 times a second (OnLateFrame -> SendState).
-//   * The partner's AI think (cPlayerSubThink vtable +0x14) is replaced (Hook_SubThink). While a
+//   * The partner's AI think (cPlayerSubThink vtable +0x14) is replaced (Hook_SubThinkUpdatePad). While a
 //     remote state is there, the hook places the partner at the remote position (interpolated
 //     interp_delay ms behind), plays the remote motion and weapon, and keeps its HP at the remote
 //     HP. Without a connection (or after a disconnect) the hook runs the AI again.
 //   * When the remote player is in another room, the puppet is parked: out of every scene
 //     (vtable +0xD4(NULL)) and hidden (hide reason 8), so nothing updates, draws or targets it.
-//     When the rooms match again it is added to the current scene (sSceneInfo::addChara) at the
+//     When the rooms match again it is added to the current scene (sSceneInfo::entryChara) at the
 //     remote position. A local door parks it first, so it is never carried along and never keeps
 //     the old room loaded.
 //   * The puppet is solid for the local player (player_push.h): its own push-out and put-back
@@ -43,14 +43,16 @@
 #include "../log.h"
 #include "game/arrange/sArrange.h"
 #include "game/chara/player/sPlayer.h"
+#include "game/chara/player/think/cPlayerSubThink.h"
 #include "game/chara/sGameChara.h"
 #include "game/collision/sEventCollision.h"
-#include "game/gui/submenu/sSubMenu.h"
+#include "game/event/cEventCmd.h"
+#include "game/game_info/sGameInfo.h"
+#include "game/gui/sub/sSubMenu.h"
 #include "game/pad/sGamePad.h"
 #include "game/room/sRoomControl.h"
 #include "game/scene/sSceneInfo.h"
-#include "game/script/sTrigger.h"
-#include "game/state/sGameState.h"
+#include "game/script/sEventScript.h"
 #include "game/unit/sGameUnit.h"
 #include "mt/sApp.h"
 #include "mt/sMain.h"
@@ -81,27 +83,27 @@ extern "C"
 namespace
 {
     // sPlayer
-    constexpr uintptr_t kSwapPlayer = 0x4ECC30;      // __thiscall(sPlayer*, int mode), ret 4
-    constexpr uintptr_t kSwapPlayerCallSites[] = {0x569869, 0x58242B, 0x5824E8, 0x582964, 0x5829E6, 0x58404B,
+    constexpr uintptr_t kPlayerChange = 0x4ECC30;      // __thiscall(sPlayer*, int mode), ret 4
+    constexpr uintptr_t kPlayerChangeCallSites[] = {0x569869, 0x58242B, 0x5824E8, 0x582964, 0x5829E6, 0x58404B,
                                                   0x5840CD, 0x5E6162, 0x607304, 0x60F115, 0x60FC71};
-    constexpr uintptr_t kSetTeamMode = 0x4ECDF0;     // __thiscall(sPlayer*, u8 follow), ret 4
-    constexpr uintptr_t kSetTeamModeCallSites[] = {0x512BFB, 0x569EAB, 0x569F2B, 0x5737DA, 0x59D084,
+    constexpr uintptr_t kSetPlayerTrace = 0x4ECDF0;     // __thiscall(sPlayer*, u8 follow), ret 4
+    constexpr uintptr_t kSetPlayerTraceCallSites[] = {0x512BFB, 0x569EAB, 0x569F2B, 0x5737DA, 0x59D084,
                                                    0x5E1BB3, 0x5E9255, 0x60FCCB, 0x61E43B};
 
-    // sRoomControl::requestPhase(9) = Change (zap). 0x50395E: player think (the change key);
+    // sRoomControl::pushPhase(9) = Change (zap). 0x50395E: player think (the change key);
     // 0x4FED48: player think; 0x57FCA8: a script op. CharChange (0x5696F7) and the CharChange2 room
     // change path (0x56977C) also request it.
-    constexpr uintptr_t kRequestPhase = 0x610E00;    // hooked at its call sites: sRoomControl::requestPhase
-    constexpr uintptr_t kRequestChangeCallSites[] = {0x50395E, 0x4FED48, 0x57FCA8, 0x5696F7, 0x56977C};
+    constexpr uintptr_t kPushPhase = 0x610E00;    // hooked at its call sites: sRoomControl::pushPhase
+    constexpr uintptr_t kPushPhaseChangeCallSites[] = {0x50395E, 0x4FED48, 0x57FCA8, 0x5696F7, 0x56977C};
     constexpr int kPhaseChange = 9;
 
     // Partner AI: cPlayerSubThink vtable 0xCC99B8, slot +0x14 = think (0x4F7E30), called from the
     // uPlayer update (0x513190) as think->vtbl[+0x14](unit).
-    constexpr uintptr_t kSubThinkSlot = 0xCC99B8 + 0x14;
-    constexpr uintptr_t kSubThink = 0x4F7E30;        // __thiscall(cPlayerSubThink*, uPlayer*), ret 4
+    constexpr uintptr_t kSubThinkUpdatePadSlot = 0xCC99B8 + 0x14;
+    constexpr uintptr_t kSubThinkUpdatePad = 0x4F7E30;        // __thiscall(cPlayerSubThink*, uPlayer*), ret 4
 
     // Camera: CharChange2 calls this after a swap within one scene (0x569B36).
-    constexpr uintptr_t kCameraFollow = 0x53F7A0;    // __thiscall(cam*, cScene*, float* pos), ret 8
+    constexpr uintptr_t kCheckCameraAtari = 0x53F7A0;    // __thiscall(cam*, SceneInfo*, float* pos), ret 8
 
     // Menu pause (M16, menu_pause.h): the inventory's enter (cRoomPhaseSubScreen 0x60BF20) and the
     // map's (cRoomPhaseMap 0x60A530) turn sGameUnit pause modes 7 and 8 on; cRoomPhaseMain's update
@@ -109,7 +111,7 @@ namespace
     // map's update 0x60A6E9/0x60A6F8) and stays as it is. Each late frame in such a menu sets the two
     // modes to the co-op rule's answer.
     constexpr int kMenuPauseModes[] = {7, 8};
-    // The menu is read from sRoomControl's phases (game::cRoomPhaseManager) and sSubMenu's mode (13
+    // The menu is read from sRoomControl's phases (game::room::cRoomPhaseManager) and sSubMenu's mode (13
     // closed: 0x5D7E70 tests 13).
 
     // Units
@@ -159,18 +161,18 @@ namespace
         std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(T));
     }
 
-    ::game::sPlayer* Players()
+    ::game::chara::sPlayer* Players()
     {
-        return ::game::sPlayer::instance;
+        return ::game::chara::sPlayer::m_instance;
     }
 
-    // 1 Rebecca, 2 Billy, 0 unknown (swapPlayer's mode numbers).
-    int CharacterOf(const ::game::uPlayerBase* unit)
+    // 1 Rebecca, 2 Billy, 0 unknown (playerChange's mode numbers).
+    int CharacterOf(const ::game::chara::uPlayerBase* unit)
     {
         if (unit == nullptr)
             return 0;
         auto vt = *reinterpret_cast<const uintptr_t*>(unit);
-        using ::game::uPlayerBase;
+        using ::game::chara::uPlayerBase;
         if (vt == uPlayerBase::kBillyVtable || vt == uPlayerBase::kBillyDemoVtable)
             return 2;
         if (vt == uPlayerBase::kRebeccaVtable || vt == uPlayerBase::kRebeccaDemoVtable)
@@ -178,12 +180,12 @@ namespace
         return 0;
     }
 
-    float YawOf(const ::game::uPlayerBase* unit)
+    float YawOf(const ::game::chara::uPlayerBase* unit)
     {
         return 2.0f * std::atan2(unit->mQuat[1], unit->mQuat[3]);
     }
 
-    int RoomOf(const ::game::uPlayerBase* unit)
+    int RoomOf(const ::game::chara::uPlayerBase* unit)
     {
         auto scene = unit->mpScene;
         return scene != nullptr ? static_cast<int>(scene->mRoom) : -1;
@@ -238,7 +240,7 @@ namespace
         }
     }
 
-    void __fastcall Hook_SwapPlayer(::game::sPlayer* players, void* /*edx*/, int mode)
+    void __fastcall Hook_PlayerChange(::game::chara::sPlayer* players, void* /*edx*/, int mode)
     {
         uintptr_t from = COOP_RETURN_ADDRESS() - 5;
         int desired = DesiredMode();
@@ -251,33 +253,33 @@ namespace
             {
                 enhanced::Log("coop: alone: the game's zap from 0x%08X passes (to %s, the character the story has in play)",
                              static_cast<unsigned>(from), solo == 2 ? "billy" : "rebecca");
-                players->swapPlayer(0);
+                players->playerChange(0);
                 return;
             }
-            enhanced::Log("coop: blocked swapPlayer(0) (zap) from 0x%08X", static_cast<unsigned>(from));
+            enhanced::Log("coop: blocked playerChange(0) (zap) from 0x%08X", static_cast<unsigned>(from));
             return;
         }
         if ((mode == 1 || mode == 2) && desired > 0 && mode != desired && Opt().characterOnLoad)
         {
-            enhanced::Log("coop: swapPlayer(%d) from 0x%08X -> swapPlayer(%d) (character=%s)", mode,
+            enhanced::Log("coop: playerChange(%d) from 0x%08X -> playerChange(%d) (character=%s)", mode,
                          static_cast<unsigned>(from), desired, desired == 2 ? "billy" : "rebecca");
             mode = desired;
         }
-        players->swapPlayer(mode);
+        players->playerChange(mode);
     }
 
-    void __fastcall Hook_SetTeamMode(::game::sPlayer* players, void* /*edx*/, uint8_t follow)
+    void __fastcall Hook_SetPlayerTrace(::game::chara::sPlayer* players, void* /*edx*/, uint8_t follow)
     {
         if (Opt().blockZap && follow != 0)
         {
-            enhanced::Log("coop: blocked setTeamMode(follow) from 0x%08X",
+            enhanced::Log("coop: blocked setPlayerTrace(follow) from 0x%08X",
                          static_cast<unsigned>(COOP_RETURN_ADDRESS() - 5));
             follow = 0;
         }
-        players->setTeamMode(follow);
+        players->setPlayerTrace(follow);
     }
 
-    void __fastcall Hook_RequestChange(::game::sRoomControl* roomControl, void* /*edx*/, int phase)
+    void __fastcall Hook_PushPhaseChange(::game::room::sRoomControl* roomControl, void* /*edx*/, int phase)
     {
         if (phase == kPhaseChange && Opt().blockZap)
         {
@@ -285,7 +287,7 @@ namespace
                          static_cast<unsigned>(COOP_RETURN_ADDRESS() - 5));
             return;
         }
-        roomControl->requestPhase(phase);
+        roomControl->pushPhase(phase);
     }
 
     // Local player history for puppet_source=trail.
@@ -303,7 +305,7 @@ namespace
     uint32_t s_frame;
     uint32_t s_puppetLogFrame;
 
-    void RecordTrail(const ::game::uPlayerBase* local)
+    void RecordTrail(const ::game::chara::uPlayerBase* local)
     {
         Sample& s = s_trail[s_trailHead];
         s.x = local->mPos[0];
@@ -318,7 +320,7 @@ namespace
             s_trailCount++;
     }
 
-    bool PuppetTarget(const ::game::uPlayerBase* local, Sample& out)
+    bool PuppetTarget(const ::game::chara::uPlayerBase* local, Sample& out)
     {
         switch (Opt().source)
         {
@@ -405,7 +407,7 @@ namespace
     uint32_t s_appliedWeapon = 0xFFFFFFFF;
     bool s_parkedByUs;
     float s_parkPos[3];
-    ::game::uPlayerBase* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
+    ::game::chara::uPlayerBase* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
     float s_spectateParkPos[3]; // where the last spectating frame put it (a script op may move it after)
     bool s_spectateParkKnown;
     bool s_handBackPending;    // the session ended with a unit parked or driven: hand it back on the next playable frame
@@ -418,12 +420,12 @@ namespace
 
     // What the game's release 0x516440 resets besides the +0x16EC bits and the think state: the status
     // 0x1C0, the grab phase and the attacker. Returns the status bits and phase it found.
-    void ReleaseDamageState(::game::uPlayerBase* unit, uint32_t& status, uint32_t& phase)
+    void ReleaseDamageState(::game::chara::uPlayerBase* unit, uint32_t& status, uint32_t& phase)
     {
         status = unit->mStatus & enhanced::coop::held::kHeldStatus;
         phase = unit->mGrabPhase;
         if (status != 0)
-            unit->clearStatus(enhanced::coop::held::kHeldStatus);
+            unit->offPlayerFlag(enhanced::coop::held::kHeldStatus);
         if (phase != 0)
             unit->mGrabPhase = 0;
         unit->mpAttacker = nullptr;
@@ -432,7 +434,7 @@ namespace
     // A unit the network no longer drives (the AI takes it, the session ended): the damage bits, status
     // and grab phase the held mirror (or a hit while driven) left, unless its own think is in a damage
     // or death state, which clears them itself.
-    void ReleaseHeld(::game::uPlayerBase* unit, const char* why)
+    void ReleaseHeld(::game::chara::uPlayerBase* unit, const char* why)
     {
         auto think = unit->mpThink;
         int32_t state = think != nullptr ? think->mState : 0;
@@ -440,7 +442,7 @@ namespace
             return;
         uint32_t bits = unit->mCollision & kCollisionHeld;
         if (bits != 0)
-            unit->clearCollision(kCollisionHeld);
+            unit->offCommonFlag(kCollisionHeld);
         uint32_t status = 0, phase = 0;
         ReleaseDamageState(unit, status, phase);
         if (bits != 0 || status != 0 || phase != 0)
@@ -449,10 +451,10 @@ namespace
         // reads the attacker at step 6 with no null check: a crash at 0x4EF702 0.6 s after a takeover, when the guest
         // came back from a suspend during a grab) starts again from routine 0, as the routine's own way out does.
         // Other routines (the story's waits) stay.
-        if (think != nullptr && *reinterpret_cast<const uintptr_t*>(think) == ::game::cPlayerSubThink::kVtable)
+        if (think != nullptr && *reinterpret_cast<const uintptr_t*>(think) == ::game::chara::cPlayerSubThink::kVtable)
         {
-            auto sub = static_cast<::game::cPlayerSubThink*>(think);
-            if (sub->mAiType == ::game::cPlayerSubThink::kAiFight)
+            auto sub = static_cast<::game::chara::cPlayerSubThink*>(think);
+            if (sub->mAiType == ::game::chara::cPlayerSubThink::kAiFight)
             {
                 enhanced::Log("coop: %s: the partner AI's routine %d (step %d) starts again from routine 0", why, sub->mAiType, sub->mAiStep);
                 sub->mAiType = 0;
@@ -492,7 +494,7 @@ namespace
         return partner == nullptr || own == 0 || CharacterOf(partner) != own;
     }
 
-    ::game::cScene* SceneOf(const ::game::uPlayerBase* unit)
+    ::game::scene::SceneInfo* SceneOf(const ::game::chara::uPlayerBase* unit)
     {
         return unit->mpScene;
     }
@@ -502,7 +504,7 @@ namespace
     // with the network's motions: the grab state 6 (0x4FD160) with grab phase 1 (0x50DFC0) looks the
     // unit's current motion (+0x4A4) up in its character's grab motion table (0x4F9700: 0xCCB788
     // Rebecca, 0xCCB7E0 Billy) and reads +8 of the result, NULL for any other motion (0x4FD370).
-    void ResetDamageThink(::game::uPlayerBase* unit, const char* why)
+    void ResetDamageThink(::game::chara::uPlayerBase* unit, const char* why)
     {
         if (auto think = unit->mpThink)
         {
@@ -510,7 +512,7 @@ namespace
             if (state == 2 || state == 3)
             {
                 int32_t sub = think->mSub;
-                think->changeState(0, 0, 0);
+                think->setRoutine(0, 0, 0);
                 enhanced::Log("coop: puppet think state %d/%d reset to 0 %s", state, sub, why);
             }
         }
@@ -521,13 +523,13 @@ namespace
     // NULL check (e.g. the zombie update at 0x421BFE). In the current room it is also moved far
     // below the floor every frame (DrivePuppet), so no enemy finds it near; in a room this PC no
     // longer shows (the partner stayed behind at a door, as in vanilla) it just stays there.
-    void Park(::game::uPlayerBase* unit, const char* why)
+    void Park(::game::chara::uPlayerBase* unit, const char* why)
     {
         if (s_parkedByUs)
             return;
         char room[16];
         enhanced::FormatRoomCode(RoomOf(unit), room);
-        unit->setHideReason(kHideParked, false);
+        unit->setModelVisible(kHideParked, false);
         // A parked puppet in a damage or dying think state would run pl_damage.inl against an
         // enemy that has let go (null read at 0x4FD370): back to state 0.
         ResetDamageThink(unit, "for parking");
@@ -540,15 +542,15 @@ namespace
     }
 
     // Puts the puppet into the local player's scene at pos / yaw and shows it.
-    void Unpark(::game::uPlayerBase* unit, ::game::cScene* scene, const float* pos, float yaw, const char* why)
+    void Unpark(::game::chara::uPlayerBase* unit, ::game::scene::SceneInfo* scene, const float* pos, float yaw, const char* why)
     {
-        auto sceneInfo = ::game::sSceneInfo::instance;
+        auto sceneInfo = ::game::scene::sSceneInfo::m_instance;
         if (sceneInfo == nullptr || scene == nullptr)
             return;
         auto oldScene = SceneOf(unit);
         if (oldScene != scene)
         {
-            sceneInfo->addChara(scene, unit);
+            sceneInfo->entryChara(scene, unit);
             // The room the puppet stayed behind in is now empty here (e.g. after a warp into the
             // room the remote player is already in): tear it down like the transition does, or it
             // stays loaded, its units are never stored and the room hash keeps differing.
@@ -557,15 +559,15 @@ namespace
                 char old[16];
                 enhanced::FormatRoomCode(oldScene->mRoom, old);
                 enhanced::Log("coop: tearing down %s: the puppet left it and no player is in it", old);
-                sceneInfo->teardownScene(oldScene);
+                sceneInfo->sceneDelete(oldScene);
             }
         }
         unit->mPos[0] = pos[0];
         unit->mPos[1] = pos[1];
         unit->mPos[2] = pos[2];
-        unit->setYaw(yaw);
-        unit->setHideReason(kHideSceneChange, true);
-        unit->setHideReason(kHideParked, true);
+        unit->setAngle(yaw);
+        unit->setModelVisible(kHideSceneChange, true);
+        unit->setModelVisible(kHideParked, true);
         s_parkedByUs = false;
         s_appliedMotion1 = 0xFFFF;
         s_appliedWeapon = 0xFFFFFFFF;
@@ -577,14 +579,14 @@ namespace
     }
 
     // --- Camera zones (coop/unpark.h) ------------------------------------------------------------
-    // 0x53F7A0 (kCameraFollow): with the scene's cut at -1 it searches every camera zone for pos and
+    // 0x53F7A0 (kCheckCameraAtari): with the scene's cut at -1 it searches every camera zone for pos and
     // sets the cut to the nearest that holds it; returns whether it found one. Its `this` is unused.
 
     // Whether one of the scene's camera zones holds pos: 1 yes, 0 no, -1 can't tell (no camera
     // data, or the search faulted). The scene's cut is left as it was.
-    int InCameraZone(::game::cScene* scene, const float* pos)
+    int InCameraZone(::game::scene::SceneInfo* scene, const float* pos)
     {
-        auto camera = ::game::sEventCollision::instance;
+        auto camera = ::game::collision::sEventCollision::m_instance;
         if (scene == nullptr || camera == nullptr || scene->mpCameraData == nullptr)
             return -1;
         int32_t saved = scene->mCut;
@@ -593,16 +595,16 @@ namespace
         enhanced::Guarded([&]
         {
             scene->mCut = -1;
-            r = camera->followCamera(scene, p) ? 1 : 0;
+            r = camera->checkCameraAtari(scene, p) ? 1 : 0;
         });
         scene->mCut = saved;
         return r;
     }
 
     // The cut of the scene's camera zone that holds pos, or -1.
-    int32_t CameraCutAt(::game::cScene* scene, const float* pos)
+    int32_t CameraCutAt(::game::scene::SceneInfo* scene, const float* pos)
     {
-        auto camera = ::game::sEventCollision::instance;
+        auto camera = ::game::collision::sEventCollision::m_instance;
         if (scene == nullptr || camera == nullptr || scene->mpCameraData == nullptr)
             return -1;
         int32_t saved = scene->mCut, cut = -1;
@@ -610,7 +612,7 @@ namespace
         enhanced::Guarded([&]
         {
             scene->mCut = -1;
-            if (camera->followCamera(scene, p))
+            if (camera->checkCameraAtari(scene, p))
                 cut = scene->mCut;
         });
         scene->mCut = saved;
@@ -622,10 +624,10 @@ namespace
     // unit outside every camera zone the cut is -1 and 0x618C10 asserts (tsl/array.h:50 at 0x618C94,
     // the Demo 26 crash on the guest). Both of its calls go through this hook, which only changes a cut
     // the game would assert on: to the cut at the partner's position, else 0.
-    constexpr uintptr_t kSetCameraCut = 0x618C10; // __thiscall(sSceneInfo*, u32 cut, bool), ret 8
+    constexpr uintptr_t kChangeCamera = 0x618C10; // __thiscall(sSceneInfo*, u32 cut, bool), ret 8
     constexpr uintptr_t kDemoEndCutCallSites[] = {0x608596, 0x60864F};
 
-    void __fastcall Hook_DemoEndCameraCut(::game::sSceneInfo* sceneInfo, void* /*edx*/, uint32_t cut, uint32_t flag)
+    void __fastcall Hook_DemoEndCameraCut(::game::scene::sSceneInfo* sceneInfo, void* /*edx*/, uint32_t cut, uint32_t flag)
     {
         if (cut >= enhanced::coop::unpark::kCameraCuts)
         {
@@ -650,7 +652,7 @@ namespace
             if (cut >= enhanced::coop::unpark::kCameraCuts)
                 cut = 0;
         }
-        sceneInfo->setCameraCut(cut, flag);
+        sceneInfo->changeCamera(cut, flag);
     }
 
     // The room's start (0x60E290, called only at 0x60E0DF) takes the current scene's cut (+0x10) once
@@ -660,13 +662,13 @@ namespace
     // at tr1e's west end, in no camera zone. (Before the players' nodes were put right, the record
     // spawned no Billy, and the camera followed Rebecca.) A cut the game would assert on becomes the
     // cut at the controlled unit's position, else at the partner's, else 0, before the call.
-    constexpr uintptr_t kRoomStartCamera = 0x60E290, kRoomStartCameraCall = 0x60E0DF; // sRoomControl::startCamera
+    constexpr uintptr_t kLoadCutAfter = 0x60E290, kLoadCutAfterCall = 0x60E0DF; // sRoomControl::loadCutAfter
 
-    uint32_t __fastcall Hook_RoomStartCamera(::game::sRoomControl* roomControl)
+    uint32_t __fastcall Hook_LoadCutAfter(::game::room::sRoomControl* roomControl)
     {
         enhanced::Guarded([&]
         {
-            auto sceneInfo = ::game::sSceneInfo::instance;
+            auto sceneInfo = ::game::scene::sSceneInfo::m_instance;
             auto scene = sceneInfo != nullptr ? sceneInfo->mpCurrent : nullptr;
             if (scene == nullptr)
                 return;
@@ -695,10 +697,10 @@ namespace
                          ctrl != nullptr ? ctrl->mPos[2] : 0.0f, static_cast<int>(safe), found >= 0 ? whose : "the first",
                          static_cast<int>(cut));
         });
-        return roomControl->startCamera();
+        return roomControl->loadCutAfter();
     }
 
-    void FillState(const ::game::uPlayerBase* unit, game::PlayerState& st)
+    void FillState(const ::game::chara::uPlayerBase* unit, game::PlayerState& st)
     {
         st.character = static_cast<uint8_t>(CharacterOf(unit));
         // M6: a spectator's controlled unit is the other player's character; the state still says
@@ -979,8 +981,8 @@ namespace
     // result in al) that runs after the stage collision.
     constexpr uintptr_t kPushOutCall = 0x527A53;
     constexpr uintptr_t kPushOut = 0x528760;
-    constexpr uintptr_t kShapeOverlapCall = 0x5285E8;
-    constexpr uintptr_t kShapeOverlap = 0x521D20;
+    constexpr uintptr_t kCheckObjAtariCall = 0x5285E8;
+    constexpr uintptr_t kCheckObjAtari = 0x521D20;
     constexpr int kShapeCount = 20;                  // uCharaBase::mShapes
     enhanced::coop::push::Policy s_push;
     float s_pushMove[2];                             // the local player's own move, last push-out
@@ -989,7 +991,7 @@ namespace
     bool s_pushPresent;                              // the puppet was here last frame
 
     // The network drives `unit` as the partner puppet (its position is written every frame).
-    bool IsDrivenPuppet(const ::game::uPlayerBase* unit)
+    bool IsDrivenPuppet(const ::game::chara::uPlayerBase* unit)
     {
         if (!s_driven || unit == nullptr || !NetPartner() || enhanced::coop::StorySpectating())
             return false;
@@ -997,7 +999,7 @@ namespace
         return players != nullptr && players->mpPartner == unit;
     }
 
-    float HitRadius(const ::game::uPlayerBase* unit)
+    float HitRadius(const ::game::chara::uPlayerBase* unit)
     {
         float r = 0.0f;
         for (int i = 0; i < kShapeCount; ++i)
@@ -1012,7 +1014,7 @@ namespace
         return r;
     }
 
-    bool __fastcall Hook_PushOut(::game::uPlayerBase* unit, void* /*edx*/, float* move)
+    bool __fastcall Hook_PushOut(::game::chara::uPlayerBase* unit, void* /*edx*/, float* move)
     {
         // The puppet's own push-out: its position comes from the network, a push would only make it
         // jitter (and with the controlled player it takes the whole overlap).
@@ -1027,7 +1029,7 @@ namespace
         if (s_push.Current() == enhanced::coop::push::Mode::GiveWay)
         {
             // Stepping away from the puppet, through the stage collision that follows.
-            auto main = ::mt::sMain::instance;
+            auto main = ::mt::sMain::mpInstance;
             float delta = main != nullptr ? main->mDelta : 1.0f;
             delta = delta > 0.0f && delta < 4.0f ? delta : 1.0f;
             move[0] += s_push.Step()[0] * delta;
@@ -1037,16 +1039,16 @@ namespace
         return pushed;
     }
 
-    uint32_t __fastcall Hook_ShapeOverlap(::game::uPlayerBase* unit, void* /*edx*/, void* shape)
+    uint32_t __fastcall Hook_CheckObjAtari(::game::chara::uPlayerBase* unit, void* /*edx*/, void* shape)
     {
         // The put-back after the stage collision: not for the puppet (its position is the remote's).
         if (IsDrivenPuppet(unit))
             return 0;
-        return unit->shapeOverlap(shape);
+        return unit->checkObjAtari(shape);
     }
 
     // Every driven frame (DrivePuppet): whether the puppet is solid for the local player.
-    void UpdatePlayerPush(::game::uPlayerBase* puppet, bool present, const game::PlayerState& remote)
+    void UpdatePlayerPush(::game::chara::uPlayerBase* puppet, bool present, const game::PlayerState& remote)
     {
         auto players = Players();
         auto local = players != nullptr ? players->mpControlled : nullptr;
@@ -1101,13 +1103,13 @@ namespace
         }
         bool solid = mode == enhanced::coop::push::Mode::Solid;
         if (solid && (bits & 1))
-            puppet->clearCollision(1);
+            puppet->offCommonFlag(1);
         else if (!solid && !(bits & 1))
-            puppet->setCollision(1);
+            puppet->onCommonFlag(1);
     }
 
     // Drives the partner from the remote state (think hook, the unit is in a scene).
-    void DrivePuppet(::game::uPlayerBase* unit)
+    void DrivePuppet(::game::chara::uPlayerBase* unit)
     {
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
@@ -1135,9 +1137,9 @@ namespace
             hf.nowMs = NowMs();
             auto a = s_held.Update(hf);
             if (a.setBits)
-                unit->setCollision(enhanced::coop::held::kHeldBits);
+                unit->onCommonFlag(enhanced::coop::held::kHeldBits);
             else if (a.clearBits)
-                unit->clearCollision(enhanced::coop::held::kHeldBits);
+                unit->offCommonFlag(enhanced::coop::held::kHeldBits);
             uint32_t status = 0, phase = 0;
             if (a.release)
             {
@@ -1172,7 +1174,7 @@ namespace
         unit->mPos[0] = t.pos[0];
         unit->mPos[1] = t.pos[1];
         unit->mPos[2] = t.pos[2];
-        unit->setYaw(t.yaw);
+        unit->setAngle(t.yaw);
         UpdatePlayerPush(unit, true, t);
         if (Opt().puppetMotion != 0 && t.motion0 != 0xFFFF)
         {
@@ -1182,7 +1184,7 @@ namespace
             {
                 if (enhanced::coop::RemoteMotionOk(unit, want, "puppet"))
                 {
-                    unit->setMotion(want, 0, 4.0f, t.frame0);
+                    unit->::game::chara::uCharaBase::animSet(want, 0, 4.0f, t.frame0);
                     s_motionSets++;
                 }
             }
@@ -1191,15 +1193,15 @@ namespace
                 float length = unit->mLastFrame0 + 1.0f;
                 if (game::FrameDistance(unit->mFrame0, t.frame0, length) > 8.0f)
                 {
-                    unit->setMotion(want, 0, 2.0f, t.frame0);
+                    unit->::game::chara::uCharaBase::animSet(want, 0, 2.0f, t.frame0);
                     s_resyncs++;
                 }
             }
             if (Opt().puppetMotion == 1 && t.motion1 != s_appliedMotion1)
             {
-                // 0xFFFF clears layer 1 (as the game's setMotion does).
+                // 0xFFFF clears layer 1 (as the game's animSet does).
                 if (t.motion1 == game::kNoMotion || enhanced::coop::RemoteMotionOk(unit, t.motion1, "puppet layer 1"))
-                    unit->setMotionLayer(1, t.motion1, 0, 4.0f, t.frame1);
+                    unit->animSetType(1, t.motion1, 0, 4.0f, t.frame1);
                 s_appliedMotion1 = t.motion1;
             }
         }
@@ -1208,7 +1210,7 @@ namespace
             if (t.weapon != unit->mWeapon && enhanced::coop::RemoteWeaponOk(t.weapon, "puppet"))
             {
                 enhanced::Log("coop: puppet weapon %u -> %u", unit->mWeapon, t.weapon);
-                unit->setWeapon(t.weapon);
+                unit->equipWeapon(t.weapon);
             }
             s_appliedWeapon = t.weapon;
         }
@@ -1225,7 +1227,7 @@ namespace
 
     // Playable frames: parks the puppet while the remote player is in another room, brings it in
     // when they are in the same room, and gives a parked partner back when the AI takes over.
-    void ReconcilePuppet(::game::sPlayer* players)
+    void ReconcilePuppet(::game::chara::sPlayer* players)
     {
         auto local = players->mpControlled;
         auto partner = players->mpPartner;
@@ -1241,7 +1243,7 @@ namespace
             s_pushPresent = false;
             s_held.Reset();
             if (!driven && (partner->mCollision & 1))
-                partner->clearCollision(1); // the AI's partner is solid again
+                partner->offCommonFlag(1); // the AI's partner is solid again
             if (!driven)
                 ReleaseHeld(partner, "the AI takes over");
             // The AI's partner may be in an enemy's grab or a hit (the other player dropped and came back,
@@ -1256,7 +1258,7 @@ namespace
         if (!driven)
         {
             // The other player spectates while its character is out of the world (the basement fall):
-            // the unit stays parked, and Hook_SubThink runs no AI on it, until the split ends.
+            // the unit stays parked, and Hook_SubThinkUpdatePad runs no AI on it, until the split ends.
             if (NetAlive() && enhanced::coop::StoryPeerOutOfWorld())
             {
                 if (!s_parkedByUs)
@@ -1284,7 +1286,7 @@ namespace
                     partner->mPos[0] = s_parkPos[0];
                     partner->mPos[1] = s_parkPos[1] + kParkDepth;
                     partner->mPos[2] = s_parkPos[2];
-                    partner->setHideReason(kHideParked, true);
+                    partner->setModelVisible(kHideParked, true);
                     s_parkedByUs = false;
                     enhanced::Log("coop: puppet unhidden in its own room: the AI takes over");
                 }
@@ -1311,12 +1313,12 @@ namespace
 
 
     // uPlayerBase::damage(attacker, hitPos, group, index, u32), vtable +0x88 of the four player vtables.
-    constexpr uintptr_t kDamage = 0x512570;
-    constexpr uintptr_t kDamageSlots[] = {0xCCFD10 + 0x88, 0xCCF900 + 0x88, 0xCCF5A0 + 0x88, 0xCCFA50 + 0x88};
+    constexpr uintptr_t kOnHit = 0x512570;
+    constexpr uintptr_t kOnHitSlots[] = {0xCCFD10 + 0x88, 0xCCF900 + 0x88, 0xCCF5A0 + 0x88, 0xCCFA50 + 0x88};
     int32_t s_puppetHp = -1;
     void* s_puppetHpUnit;
 
-    uint32_t __fastcall Hook_Damage(::game::uPlayerBase* unit, void* /*edx*/, void* attacker, float* hitPos, uint32_t group,
+    uint32_t __fastcall Hook_OnHit(::game::chara::uPlayerBase* unit, void* /*edx*/, void* attacker, float* hitPos, uint32_t group,
                                     uint32_t index, uint32_t extra)
     {
         int routed = enhanced::coop::EnemyPlayerDamage(unit, attacker, hitPos, group, index);
@@ -1331,12 +1333,12 @@ namespace
                          unit->mLife);
             return 0;
         }
-        return unit->damage(attacker, hitPos, group, index, extra);
+        return unit->onHit(attacker, hitPos, group, index, extra);
     }
 
     // The partner's think. With partner=network (while connected) or partner=puppet the AI does not
     // run and the unit is placed instead.
-    void __fastcall Hook_SubThink(::game::cPlayerThink* think, void* /*edx*/, ::game::uPlayerBase* unit)
+    void __fastcall Hook_SubThinkUpdatePad(::game::chara::cPlayerSubThink* think, void* /*edx*/, ::game::chara::uPlayerBase* unit)
     {
         auto players = Players();
         bool partner = players != nullptr && players->mpPartner == unit;
@@ -1347,7 +1349,7 @@ namespace
                 // A parked unit out of the world (ReconcilePuppet) gets no AI: it would walk off from
                 // below the floor towards this player.
                 if (!(s_parkedByUs && NetAlive() && enhanced::coop::StoryPeerOutOfWorld()))
-                    think->subThink(unit);
+                    think->updatePad(unit);
                 return;
             }
             enhanced::Guarded([&] { DrivePuppet(unit); });
@@ -1355,7 +1357,7 @@ namespace
         }
         if (Opt().partner != PartnerMode::Puppet || !partner)
         {
-            think->subThink(unit);
+            think->updatePad(unit);
             return;
         }
         enhanced::Guarded([&]
@@ -1386,7 +1388,7 @@ namespace
             unit->mPos[0] = t.x;
             unit->mPos[1] = t.y;
             unit->mPos[2] = t.z;
-            unit->setYaw(t.yaw);
+            unit->setAngle(t.yaw);
             if (Opt().puppetMotion != 0 && t.motion != 0xFFFF)
             {
                 uint16_t cur = unit->mMotion0;
@@ -1394,7 +1396,7 @@ namespace
                                                         : static_cast<uint16_t>((cur & 0xFF00) | (t.motion & 0xFF));
                 if (want != cur)
                 {
-                    unit->setMotion(want, 0, 4.0f, t.frame);
+                    unit->::game::chara::uCharaBase::animSet(want, 0, 4.0f, t.frame);
                     enhanced::Log("coop: puppet motion 0x%04X -> 0x%04X (local 0x%04X frame %.1f) now 0x%04X", cur, want,
                                  t.motion, t.frame, unit->mMotion0);
                 }
@@ -1412,13 +1414,13 @@ namespace
     // the controlled unit here is the other player's character. Its think's per-frame state
     // function (cPlayerThink vtable +0x14, which reads the pad) is skipped and the unit is placed
     // from the other player's states instead, as the partner puppet is (DrivePuppet).
-    constexpr uintptr_t kThinkSlot = 0xCCBBE8 + 0x14;
-    constexpr uintptr_t kThink = 0x5077E0;           // __thiscall(cPlayerThink*, uPlayer*), ret 4
+    constexpr uintptr_t kThinkUpdatePadSlot = 0xCCBBE8 + 0x14;
+    constexpr uintptr_t kThinkUpdatePad = 0x5077E0;           // __thiscall(cPlayerThink*, uPlayer*), ret 4
     uint16_t s_specMotion1 = 0xFFFF;
     uint32_t s_specWeapon = 0xFFFFFFFF;
     uint32_t s_specLogFrame;
 
-    void DriveSpectated(::game::uPlayerBase* unit)
+    void DriveSpectated(::game::chara::uPlayerBase* unit)
     {
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t) || t.room != RoomOf(unit))
@@ -1429,32 +1431,32 @@ namespace
         unit->mPos[0] = t.pos[0];
         unit->mPos[1] = t.pos[1];
         unit->mPos[2] = t.pos[2];
-        unit->setYaw(t.yaw);
+        unit->setAngle(t.yaw);
         if (t.motion0 != 0xFFFF)
         {
             uint16_t cur = unit->mMotion0;
             if (t.motion0 != cur)
             {
                 if (enhanced::coop::RemoteMotionOk(unit, t.motion0, "spectating"))
-                    unit->setMotion(t.motion0, 0, 4.0f, t.frame0);
+                    unit->::game::chara::uCharaBase::animSet(t.motion0, 0, 4.0f, t.frame0);
             }
             else
             {
                 float length = unit->mLastFrame0 + 1.0f;
                 if (game::FrameDistance(unit->mFrame0, t.frame0, length) > 8.0f)
-                    unit->setMotion(t.motion0, 0, 2.0f, t.frame0);
+                    unit->::game::chara::uCharaBase::animSet(t.motion0, 0, 2.0f, t.frame0);
             }
             if (t.motion1 != s_specMotion1)
             {
                 if (t.motion1 == game::kNoMotion || enhanced::coop::RemoteMotionOk(unit, t.motion1, "spectating layer 1"))
-                    unit->setMotionLayer(1, t.motion1, 0, 4.0f, t.frame1);
+                    unit->animSetType(1, t.motion1, 0, 4.0f, t.frame1);
                 s_specMotion1 = t.motion1;
             }
         }
         if (t.weapon != s_specWeapon)
         {
             if (t.weapon != unit->mWeapon && enhanced::coop::RemoteWeaponOk(t.weapon, "spectating"))
-                unit->setWeapon(t.weapon);
+                unit->equipWeapon(t.weapon);
             s_specWeapon = t.weapon;
         }
         if (s_frame - s_specLogFrame >= 300)
@@ -1465,7 +1467,7 @@ namespace
         }
     }
 
-    void __fastcall Hook_ControlledThink(::game::cPlayerThink* think, void* /*edx*/, ::game::uPlayerBase* unit)
+    void __fastcall Hook_ThinkUpdatePad(::game::chara::cPlayerThink* think, void* /*edx*/, ::game::chara::uPlayerBase* unit)
     {
         auto players = Players();
         if (enhanced::coop::StorySpectating() && players != nullptr && players->mpControlled == unit && NetAlive())
@@ -1473,7 +1475,7 @@ namespace
             enhanced::Guarded([&] { DriveSpectated(unit); });
             return;
         }
-        think->think(unit);
+        think->updatePad(unit);
     }
 
     // sApp: the main loop skips frames while mRunInBackground is 0 and the window is not focused.
@@ -1486,7 +1488,7 @@ namespace
         {
             enhanced::Guarded([&]
             {
-                auto app = ::mt::sApp::instance;
+                auto app = ::mt::sApp::mpInstance;
                 // M19: a session that ended gives the game back its own rule (pause while unfocused).
                 if (!Opt().background)
                 {
@@ -1510,7 +1512,7 @@ namespace
         }
     }
 
-    // Read-only poll of the game-state flags (sGameState +0x50) and the room phase (sRoomControl +0xCC).
+    // Read-only poll of the game-state flags (sGameInfo +0x50) and the room phase (sRoomControl +0xCC).
     DWORD WINAPI FlagWatchThread(LPVOID)
     {
         uint32_t last = 0xFFFFFFFF;
@@ -1519,10 +1521,10 @@ namespace
             uint32_t flags = 0, phase = 0xFFFFFFFF;
             bool ok = enhanced::Guarded([&]
             {
-                auto gs = ::game::sGameState::instance;
+                auto gs = ::game::game_info::sGameInfo::m_instance;
                 if (gs != nullptr)
                     flags = gs->mFlags;
-                auto rc = ::game::sRoomControl::instance;
+                auto rc = ::game::room::sRoomControl::m_instance;
                 if (rc != nullptr)
                     phase = static_cast<uint32_t>(rc->mPhases.mPhase);
             });
@@ -1551,24 +1553,24 @@ namespace
     // the respawn is the only unit of that character. If the shared state already moved the node
     // (no free pl0f node), only the unit is taken out and deleted.
 
-    void DeleteOwnCharacter(::game::uPlayerBase* unit)
+    void DeleteOwnCharacter(::game::chara::uPlayerBase* unit)
     {
-        auto arrange = ::game::sArrange::instance;
-        int node = arrange != nullptr ? arrange->findNode(0x9C, 5, 0xFF) : -1;
+        auto arrange = ::game::arrange::sArrange::m_instance;
+        int node = arrange != nullptr ? arrange->getUID_AreaType(0x9C, 5, 0xFF) : -1;
         char room[16];
         enhanced::FormatRoomCode(RoomOf(unit), room);
         if (node >= 0)
         {
             enhanced::Log("coop: story: %s is deleted here as in single-player (SubDelete; in %s, respawn node %d)",
                          CharacterOf(unit) == 2 ? "Billy" : "Rebecca", room, node);
-            ::game::sTrigger::opSubDelete(nullptr);
+            ::game::script::cEventCmd::evCmd_SubDelete(nullptr);
         }
         else
         {
             enhanced::Log("coop: story: %s is deleted here as in single-player (in %s; the arrange came by shared state)",
                          CharacterOf(unit) == 2 ? "Billy" : "Rebecca", room);
-            ::game::sSceneInfo::instance->removeChara(unit);
-            ::game::sGameChara::instance->deleteUnit(unit);
+            ::game::scene::sSceneInfo::m_instance->leaveChara(unit);
+            ::game::chara::sGameChara::m_instance->charDelete(unit);
         }
         auto players = Players();
         enhanced::Log("coop: story: after the delete: controlled %p, partner %p", players->mpControlled,
@@ -1612,7 +1614,7 @@ namespace
     // below the floor, so neither the AI nor an enemy moves it. When the player plays again it is
     // the controlled unit again (ApplyCharacter) and is put next to the character it watched.
     // Returns true when it unparked this player's unit this frame (the swap back waits a frame).
-    bool UpdateSpectatorOwnUnit(::game::sPlayer* players, bool spectating)
+    bool UpdateSpectatorOwnUnit(::game::chara::sPlayer* players, bool spectating)
     {
         auto ctrl = players->mpControlled;
         auto partner = players->mpPartner;
@@ -1641,7 +1643,7 @@ namespace
                     s_parkPos[0] = place[0];
                     s_parkPos[1] = place[1] - kParkDepth;
                     s_parkPos[2] = place[2];
-                    partner->setYaw(yaw);
+                    partner->setAngle(yaw);
                     enhanced::Log("coop: this player's character parked below its place in the split, (%.1f, %.1f, %.1f)", place[0], place[1],
                                  place[2]);
                 }
@@ -1660,8 +1662,8 @@ namespace
         // the parked unit may have stayed behind in an older room (ch03 when the players met again
         // in pl0f). The swap back comes a frame later. Known: after the ch03 split the swap back
         // at pl0f T4 still asserts at cPlayerThink.cpp:1022 (0x4FADD0), the tr0f join's does not.
-        ::game::uPlayerBase* ownUnit = partner == s_spectateParked ? partner : ctrl == s_spectateParked ? ctrl : nullptr;
-        ::game::uPlayerBase* other = ownUnit == partner ? ctrl : partner;
+        ::game::chara::uPlayerBase* ownUnit = partner == s_spectateParked ? partner : ctrl == s_spectateParked ? ctrl : nullptr;
+        ::game::chara::uPlayerBase* other = ownUnit == partner ? ctrl : partner;
         if (ownUnit != nullptr && ownUnit == partner && other != nullptr && SceneOf(other) != nullptr && SceneOf(ownUnit) == SceneOf(other) &&
             enhanced::coop::StorySoloPlaysOther())
         {
@@ -1699,7 +1701,7 @@ namespace
     // Diagnostics: each player unit's think must name the unit as its owner (cPlayerThink.cpp:1022
     // asserts otherwise). Logs the first frame that breaks it, and when it heals.
     bool s_thinksBad;
-    void CheckThinks(::game::sPlayer* players, const char* when)
+    void CheckThinks(::game::chara::sPlayer* players, const char* when)
     {
         bool bad = false;
         char line[256];
@@ -1721,7 +1723,7 @@ namespace
     }
 
     // Makes the configured character the controlled one, the way CharChange2 does within one scene.
-    void ApplyCharacter(::game::sPlayer* players)
+    void ApplyCharacter(::game::chara::sPlayer* players)
     {
         int desired = DesiredMode();
         auto ctrl = players->mpControlled;
@@ -1738,23 +1740,23 @@ namespace
                 enhanced::Log("coop: alone: %s plays in this split, but is in another room: no swap", desired == 2 ? "billy" : "rebecca");
             return;
         }
-        enhanced::Log("coop: swapPlayer(%d): controlled %s -> %s%s", desired, CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
+        enhanced::Log("coop: playerChange(%d): controlled %s -> %s%s", desired, CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
                      desired == 2 ? "billy" : "rebecca", solo ? " (alone: the character the story has in play)" : "");
-        players->swapPlayer(desired);
-        players->refresh();
+        players->playerChange(desired);
+        players->resetAfterChg();
         ctrl = players->mpControlled;
         partner = players->mpPartner;
-        auto camera = ::game::sEventCollision::instance;
+        auto camera = ::game::collision::sEventCollision::m_instance;
         if (camera != nullptr && ctrl != nullptr && partner != nullptr && ctrl->getScene() == partner->getScene())
-            camera->followCamera(ctrl->getScene(), ctrl->mPos);
+            camera->checkCameraAtari(ctrl->getScene(), ctrl->mPos);
         enhanced::Log("coop: controlled is now %s (unit %p), partner %p", CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
                      ctrl, partner);
         CheckThinks(players, "after the swap");
     }
 
-    void LogState(::game::sPlayer* players)
+    void LogState(::game::chara::sPlayer* players)
     {
-        auto gs = ::game::sGameState::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
         uint32_t flags = gs != nullptr ? gs->mFlags : 0;
         if (flags != s_lastGameFlags)
         {
@@ -1769,7 +1771,7 @@ namespace
             return;
         char room[16];
         enhanced::FormatRoomCode(RoomOf(ctrl), room);
-        auto gameUnit = ::game::sGameUnit::instance;
+        auto gameUnit = ::game::unit::sGameUnit::mpInstance;
         enhanced::Log("coop: state f=%u pause=0x%04X %s %s pos=(%.1f,%.1f,%.1f) yaw=%.1f motion=0x%04X m+4=%.3f hp=%d team=%u"
                      " partner=%s pos=(%.1f,%.1f,%.1f) motion=0x%04X",
                      s_frame, gameUnit != nullptr ? gameUnit->mPauseModes : 0xFFFFu,
@@ -1798,11 +1800,11 @@ namespace
     {
         namespace menu = enhanced::coop::menu;
         menu::Frame f;
-        ::game::sPlayer* players = nullptr;
+        ::game::chara::sPlayer* players = nullptr;
         int localRoom = -1, depth = -1, below = -1, phase = -1;
         bool ok = enhanced::Guarded([&]
         {
-            auto rc = ::game::sRoomControl::instance;
+            auto rc = ::game::room::sRoomControl::m_instance;
             players = Players();
             if (rc == nullptr || players == nullptr)
                 return;
@@ -1810,7 +1812,7 @@ namespace
             phase = phases.mPhase;
             depth = phases.mDepth;
             below = depth >= 1 && depth <= 8 ? phases.mStack[depth - 1] : -1;
-            auto subMenu = ::game::sSubMenu::instance;
+            auto subMenu = ::game::gui::sSubMenu::m_instance;
             int subMode = subMenu != nullptr ? subMenu->mMode : menu::kSubMenuClosed;
             f.menu = menu::KindOf(phase, below, subMode != menu::kSubMenuClosed);
             auto local = players->mpControlled;
@@ -1841,7 +1843,7 @@ namespace
         if (st.setPause)
             enhanced::Guarded([&]
             {
-                auto gu = ::game::sGameUnit::instance;
+                auto gu = ::game::unit::sGameUnit::mpInstance;
                 if (gu == nullptr)
                     return;
                 for (int mode : kMenuPauseModes)
@@ -1849,7 +1851,7 @@ namespace
                     bool on = (gu->mPauseModes >> mode & 1) != 0;
                     if (on != st.pause)
                     {
-                        gu->setPauseMode(mode, st.pause ? 1 : 0);
+                        gu->setPauseType(mode, st.pause ? 1 : 0);
                         s_menuPausedByUs = st.pause;
                     }
                 }
@@ -1860,7 +1862,7 @@ namespace
         if (f.menu == menu::Kind::None && s_menuPausedByUs)
             enhanced::Guarded([&]
             {
-                auto gu = ::game::sGameUnit::instance;
+                auto gu = ::game::unit::sGameUnit::mpInstance;
                 uint32_t mask = gu != nullptr ? gu->mPauseModes : 0;
                 if ((mask & ((1u << 7) | (1u << 8))) == 0 || phase != menu::kPhaseMain)
                 {
@@ -1872,7 +1874,7 @@ namespace
                 if (++s_menuStaleFrames < 2)
                     return;
                 for (int mode : kMenuPauseModes)
-                    gu->setPauseMode(mode, 0);
+                    gu->setPauseType(mode, 0);
                 s_menuPausedByUs = false;
                 s_menuStaleFrames = 0;
                 enhanced::Log("coop: menu: pause modes 7/8 were still on in the main phase after the menu (mask 0x%X): turned off", mask);
@@ -1986,37 +1988,37 @@ namespace enhanced::coop
         {
             int n = 0;
             for (auto site : kDemoEndCutCallSites)
-                n += PatchCallTo(site, kSetCameraCut, reinterpret_cast<void*>(&Hook_DemoEndCameraCut)) ? 1 : 0;
-            int start = PatchCallTo(kRoomStartCameraCall, kRoomStartCamera, reinterpret_cast<void*>(&Hook_RoomStartCamera)) ? 1 : 0;
+                n += PatchCallTo(site, kChangeCamera, reinterpret_cast<void*>(&Hook_DemoEndCameraCut)) ? 1 : 0;
+            int start = PatchCallTo(kLoadCutAfterCall, kLoadCutAfter, reinterpret_cast<void*>(&Hook_LoadCutAfter)) ? 1 : 0;
             Log("coop: demo end camera cut call sites hooked: %d/%zu, the room start's %d/1", n, sizeof(kDemoEndCutCallSites) / sizeof(uintptr_t),
                 start);
         }
         if (Opt().character != PlayerCharacter::Keep || Opt().blockZap)
         {
             int n = 0;
-            for (auto site : kSwapPlayerCallSites)
-                n += PatchCallTo(site, kSwapPlayer, reinterpret_cast<void*>(&Hook_SwapPlayer)) ? 1 : 0;
-            Log("coop: swapPlayer call sites hooked: %d/%zu", n, sizeof(kSwapPlayerCallSites) / sizeof(uintptr_t));
+            for (auto site : kPlayerChangeCallSites)
+                n += PatchCallTo(site, kPlayerChange, reinterpret_cast<void*>(&Hook_PlayerChange)) ? 1 : 0;
+            Log("coop: playerChange call sites hooked: %d/%zu", n, sizeof(kPlayerChangeCallSites) / sizeof(uintptr_t));
         }
         if (Opt().blockZap)
         {
             int n = 0;
-            for (auto site : kRequestChangeCallSites)
-                n += PatchCallTo(site, kRequestPhase, reinterpret_cast<void*>(&Hook_RequestChange)) ? 1 : 0;
+            for (auto site : kPushPhaseChangeCallSites)
+                n += PatchCallTo(site, kPushPhase, reinterpret_cast<void*>(&Hook_PushPhaseChange)) ? 1 : 0;
             Log("coop: phase 9 (Change) call sites hooked: %d/%zu", n,
-                sizeof(kRequestChangeCallSites) / sizeof(uintptr_t));
+                sizeof(kPushPhaseChangeCallSites) / sizeof(uintptr_t));
             n = 0;
-            for (auto site : kSetTeamModeCallSites)
-                n += PatchCallTo(site, kSetTeamMode, reinterpret_cast<void*>(&Hook_SetTeamMode)) ? 1 : 0;
-            Log("coop: setTeamMode call sites hooked: %d/%zu", n, sizeof(kSetTeamModeCallSites) / sizeof(uintptr_t));
+            for (auto site : kSetPlayerTraceCallSites)
+                n += PatchCallTo(site, kSetPlayerTrace, reinterpret_cast<void*>(&Hook_SetPlayerTrace)) ? 1 : 0;
+            Log("coop: setPlayerTrace call sites hooked: %d/%zu", n, sizeof(kSetPlayerTraceCallSites) / sizeof(uintptr_t));
             ApplySessionPatches(true);
         }
         if (Opt().partner != PartnerMode::Ai)
         {
-            auto slot = reinterpret_cast<void**>(kSubThinkSlot);
-            if (reinterpret_cast<uintptr_t>(*slot) == kSubThink)
+            auto slot = reinterpret_cast<void**>(kSubThinkUpdatePadSlot);
+            if (reinterpret_cast<uintptr_t>(*slot) == kSubThinkUpdatePad)
             {
-                void* hook = reinterpret_cast<void*>(&Hook_SubThink);
+                void* hook = reinterpret_cast<void*>(&Hook_SubThinkUpdatePad);
                 Log("coop: cPlayerSubThink think hook: %s", WriteMemory(slot, &hook, sizeof(hook)) ? "ok" : "failed");
             }
             else
@@ -2024,12 +2026,12 @@ namespace enhanced::coop
             if (Opt().puppetNoDamage)
             {
                 int n = 0;
-                for (auto slotAddr : kDamageSlots)
+                for (auto slotAddr : kOnHitSlots)
                 {
                     auto dslot = reinterpret_cast<void**>(slotAddr);
-                    if (reinterpret_cast<uintptr_t>(*dslot) != kDamage)
+                    if (reinterpret_cast<uintptr_t>(*dslot) != kOnHit)
                         continue;
-                    void* hook = reinterpret_cast<void*>(&Hook_Damage);
+                    void* hook = reinterpret_cast<void*>(&Hook_OnHit);
                     n += WriteMemory(dslot, &hook, sizeof(hook)) ? 1 : 0;
                 }
                 Log("coop: player damage slots hooked: %d/4", n);
@@ -2039,15 +2041,15 @@ namespace enhanced::coop
         {
             // The players' push-out (player_push.h): the puppet's own push-out and put-back are off.
             bool a = PatchCallTo(kPushOutCall, kPushOut, reinterpret_cast<void*>(&Hook_PushOut));
-            bool b = PatchCallTo(kShapeOverlapCall, kShapeOverlap, reinterpret_cast<void*>(&Hook_ShapeOverlap));
+            bool b = PatchCallTo(kCheckObjAtariCall, kCheckObjAtari, reinterpret_cast<void*>(&Hook_CheckObjAtari));
             Log("coop: chara push-out hook %s, put-back hook %s", a ? "ok" : "failed", b ? "ok" : "failed");
         }
         if (Opt().partner == PartnerMode::Network && Opt().story)
         {
-            auto slot = reinterpret_cast<void**>(kThinkSlot);
-            if (reinterpret_cast<uintptr_t>(*slot) == kThink)
+            auto slot = reinterpret_cast<void**>(kThinkUpdatePadSlot);
+            if (reinterpret_cast<uintptr_t>(*slot) == kThinkUpdatePad)
             {
-                void* hook = reinterpret_cast<void*>(&Hook_ControlledThink);
+                void* hook = reinterpret_cast<void*>(&Hook_ThinkUpdatePad);
                 Log("coop: cPlayerThink think hook (spectating): %s", WriteMemory(slot, &hook, sizeof(hook)) ? "ok" : "failed");
             }
             else
@@ -2073,19 +2075,19 @@ namespace enhanced::coop
     // with the partner puppet parked below the floor, this player's own character parked while it
     // spectated, or the puppet not solid. Without a session nothing runs ReconcilePuppet or
     // UpdateSpectatorOwnUnit again, so the first playable frame after it puts things back here.
-    void HandBackAfterSession(::game::sPlayer* players)
+    void HandBackAfterSession(::game::chara::sPlayer* players)
     {
         auto ctrl = players->mpControlled;
         auto partner = players->mpPartner;
         if (ctrl == nullptr)
             return;
         // A spectator's own unit, or the parked puppet: whichever is parked, next to the other one.
-        ::game::uPlayerBase* parked = s_spectateParked != nullptr ? s_spectateParked : s_parkedByUs ? partner : nullptr;
+        ::game::chara::uPlayerBase* parked = s_spectateParked != nullptr ? s_spectateParked : s_parkedByUs ? partner : nullptr;
         if (parked != nullptr && parked != ctrl && parked != partner)
             parked = nullptr; // no longer one of sPlayer's characters (deleted): nothing to show
         if (parked != nullptr)
         {
-            ::game::uPlayerBase* other = parked == ctrl ? partner : ctrl;
+            ::game::chara::uPlayerBase* other = parked == ctrl ? partner : ctrl;
             if (other != nullptr && SceneOf(other) != nullptr && (s_spectateParked != nullptr || SceneOf(parked) == SceneOf(other)))
             {
                 // A spot in one of the scene's camera zones, as UpdateSpectatorOwnUnit (coop/unpark.h).
@@ -2103,7 +2105,7 @@ namespace enhanced::coop
                 parked->mPos[0] = s_parkPos[0];
                 parked->mPos[1] = s_parkPos[1] + kParkDepth;
                 parked->mPos[2] = s_parkPos[2];
-                parked->setHideReason(kHideParked, true);
+                parked->setModelVisible(kHideParked, true);
                 enhanced::Log("coop: the session ended: the parked unit is shown again in its own room");
             }
         }
@@ -2113,7 +2115,7 @@ namespace enhanced::coop
         // The puppet is not solid while driven (DrivePuppet); the AI's partner is.
         if (partner != nullptr && (partner->mCollision & 1))
         {
-            partner->clearCollision(1);
+            partner->offCommonFlag(1);
             enhanced::Log("coop: the session ended: the partner is solid again");
         }
         if (partner != nullptr)
@@ -2157,9 +2159,9 @@ namespace enhanced::coop
             {
                 RecordTrail(local);
                 // What an enemy grabbing us on the other PC (the room owner) reads as our struggles: the
-                // frames our think says we struggle (uEnemyBase::targetStruggles asks the same) while held.
+                // frames our think says we struggle (uEnemyBase::enemyLeverCheck asks the same) while held.
                 auto think = local->mpThink;
-                if (!spectating && think != nullptr && think->mState == 2 && think->struggles())
+                if (!spectating && think != nullptr && think->mState == 2 && think->reverCheck())
                     s_localStruggles++;
             }
             s_playableThisFrame = true;
@@ -2210,7 +2212,7 @@ namespace enhanced::coop
 
     DebugStateData& DebugState() { return EnhancedDebugState; }
 
-    bool RemoteMotionOk(const ::game::uCharaBase* unit, uint16_t packed, const char* who)
+    bool RemoteMotionOk(const ::game::chara::uCharaBase* unit, uint16_t packed, const char* who)
     {
         bool ok = false;
         uint32_t count = 0;
@@ -2297,7 +2299,7 @@ namespace enhanced::coop
         return NetPartner() && s_driven && NetDriven();
     }
 
-    bool PlayerUnitParked(const ::game::uCharaBase* unit)
+    bool PlayerUnitParked(const ::game::chara::uCharaBase* unit)
     {
         if (unit == nullptr)
             return false;
@@ -2415,7 +2417,7 @@ namespace enhanced::coop
             // room loaded with nobody in it (vanilla never does that: the transition only tears
             // down the room it leaves, and only when the partner is not in it). Tear such rooms
             // down here, right after the transition, the way the transition does (0x61E4E5).
-            auto sceneInfo = ::game::sSceneInfo::instance;
+            auto sceneInfo = ::game::scene::sSceneInfo::m_instance;
             // With shared state, a room the remote player owns must not stay loaded here (its live
             // units would never be stored, and the owner's hand-off couldn't be applied). If the
             // remote player isn't in the new room, the puppet moves into it hidden, so the room it
@@ -2426,7 +2428,7 @@ namespace enhanced::coop
             {
                 if (!s_parkedByUs)
                     Park(partner, "the local player went through a door");
-                sceneInfo->addChara(SceneOf(local), partner);
+                sceneInfo->entryChara(SceneOf(local), partner);
                 s_parkPos[0] = local->mPos[0];
                 s_parkPos[1] = local->mPos[1] - kParkDepth;
                 s_parkPos[2] = local->mPos[2];
@@ -2445,7 +2447,7 @@ namespace enhanced::coop
                     char code[16];
                     FormatRoomCode(scene->mRoom, code);
                     Log("coop: tearing down %s (slot %d): no player is in it", code, i);
-                    sceneInfo->teardownScene(scene);
+                    sceneInfo->sceneDelete(scene);
                 }
             // The four scene slots (sSceneInfo +0x2DC70), to see which rooms stay loaded.
             char slots[4][16] = {"-", "-", "-", "-"};

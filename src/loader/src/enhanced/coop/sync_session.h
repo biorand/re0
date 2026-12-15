@@ -8,7 +8,7 @@
 //      session.OnLocalFrame(g, nowMs, out)      diff + send local changes, StateHashes every 2 s
 //   2. for each received message with IsSyncMessage(type):
 //      session.OnMessage(type, payload, nowMs, apply, out)
-//      then apply `apply` to the game (flags via setFlag/raw, bags, node ops, rooms, ...)
+//      then apply `apply` to the game (flags via sFlagManager::set/raw, bags, node ops, rooms, ...)
 //      before the next OnLocalFrame, so the next diff doesn't see them as local changes.
 //   3. send every OutMessage in `out` with net::SendReliable, in order.
 // On a room change (after the old room was stored into sArrange): session.OnLocalRoom(room, out)
@@ -55,7 +55,7 @@ namespace enhanced::coop::sync
         std::optional<std::vector<uint8_t>> saveRecord; // hard resync record received (guest)
         bool saveRequested = false;         // host: capture a save record and call SendSave
         std::vector<RejectedProposal> rejectedProposals; // for the log (what was done is in outcome)
-        std::vector<BagUndo> bagUndos;      // after `bags`: remove/add in our own bag (addItem; floor if full)
+        std::vector<BagUndo> bagUndos;      // after `bags`: remove/add in our own bag (GetItem; floor if full)
 
         bool Empty() const
         {

@@ -2,15 +2,15 @@
 
 #include "game/save/cSaveManager.h"
 
-namespace game
+namespace game::save
 {
-    void cSaveManager::applySlot(int slot) { interop::call<0x6127D0, &cSaveManager::applySlot>(this, slot); }
+    void cSaveManager::applyGameData(int slot) { interop::call<0x6127D0, &cSaveManager::applyGameData>(this, slot); }
 
-    void cSaveManager::opCreate() { interop::call<0x612AD0, &cSaveManager::opCreate>(this); }
+    void cSaveManager::execCreate() { interop::call<0x612AD0, &cSaveManager::execCreate>(this); }
 
-    void cSaveManager::opDelete() { interop::call<0x612C40, &cSaveManager::opDelete>(this); }
+    void cSaveManager::execDestroy() { interop::call<0x612C40, &cSaveManager::execDestroy>(this); }
 
-    void cSaveManager::opSave() { interop::call<0x613080, &cSaveManager::opSave>(this); }
+    void cSaveManager::execSave() { interop::call<0x613080, &cSaveManager::execSave>(this); }
 
-    void cSaveManager::capture(int slot) { interop::call<0x6136D0, &cSaveManager::capture>(this, slot); }
+    void cSaveManager::storeGameData(int slot) { interop::call<0x6136D0, &cSaveManager::storeGameData>(this, slot); }
 }

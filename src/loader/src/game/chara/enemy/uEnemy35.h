@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::chara
 {
     /// The small bat (chara type 0x35; ch00, and the Infected Bat's summons in ch01). Its routines are
     /// all empty (0x9E2AC0): its update flies it itself, so the five routine thunks never see it.
@@ -21,8 +21,8 @@ namespace game
         /// What its vtable +0xA4 holds: update below.
         static constexpr uintptr_t kUpdate = 0x46CFF0;
 
-        /// Its update (vtable +0xA4, hides uCharaBase::update): the flight and the attacks.
+        /// Its update (vtable +0xA4, hides uCharaBase::onUpdate): the flight and the attacks.
         /// @address 0x46CFF0
-        void update();
+        void onUpdate();
     };
 }

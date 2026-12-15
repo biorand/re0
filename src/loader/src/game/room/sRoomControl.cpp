@@ -2,11 +2,11 @@
 
 #include "game/room/sRoomControl.h"
 
-namespace game
+namespace game::room
 {
-    uint32_t sRoomControl::startCamera() { return interop::call<0x60E290, &sRoomControl::startCamera>(this); }
+    uint32_t sRoomControl::loadCutAfter() { return interop::call<0x60E290, &sRoomControl::loadCutAfter>(this); }
 
-    bool sRoomControl::startCaption() { return interop::call<0x60F710, &sRoomControl::startCaption>(this); }
+    bool sRoomControl::loadRoomFirstInit() { return interop::call<0x60F710, &sRoomControl::loadRoomFirstInit>(this); }
 
-    void sRoomControl::requestPhase(int phase) { interop::call<0x610E00, &sRoomControl::requestPhase>(this, phase); }
+    void sRoomControl::pushPhase(int phase) { interop::call<0x610E00, &sRoomControl::pushPhase>(this, phase); }
 }

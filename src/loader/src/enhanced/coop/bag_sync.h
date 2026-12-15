@@ -23,7 +23,7 @@
 //    against that bag (an item given goes to another free slot, an item taken must still be
 //    there), as a new proposal, at most kMaxBagRetries times; if that's impossible, our own half
 //    is undone (BagUndo: put the given items back into our bag, take the taken ones out). The
-//    glue runs a BagUndo with the game's addItem/removeItem on its own bag, and drops what
+//    glue runs a BagUndo with the game's GetItem/SubItem on its own bag, and drops what
 //    doesn't fit on the floor; the next diff sends the result (our bag, so it's an owner change).
 //    Each action is retried or undone as a whole, so an exchange never duplicates an item.
 //    Proposal changes that aren't moves (a script on the wrong PC) are only reported.
@@ -86,7 +86,7 @@ namespace enhanced::coop::sync
     };
 
     // Undo our half of a rejected action in our own bag (`character` = the bag we own): remove
-    // `remove` first, then add `add` (game addItem; what doesn't fit goes on the floor).
+    // `remove` first, then add `add` (game GetItem; what doesn't fit goes on the floor).
     struct BagUndo
     {
         uint8_t character = 0;

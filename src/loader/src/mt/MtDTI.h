@@ -4,6 +4,6 @@
 
 namespace mt
 {
-    /// A class's type information. An area is changed to by its type (mt::sArea::changeArea).
+    /// A class's type information. An area is changed to by its type (mt::sArea::jump).
     class MtDTI;
 }

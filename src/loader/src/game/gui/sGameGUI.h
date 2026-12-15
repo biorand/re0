@@ -1,26 +1,15 @@
 #pragma once
 
-// prog\game\gui\message\sGUIMessage.cpp
+// prog\game\gui\sGameGUI.cpp
 
 #include "interop/interop.h"
+#include "mt/rGUIMessage.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::gui
 {
-    /// A message group's resource: its texts by id.
-    class rGUIMessage
-    {
-    public:
-        uint8_t _00[0x88];
-        uint32_t mCount; ///< +0x88
-        uint8_t _8C[0x98 - 0x8C];
-        const char** mpTexts; ///< +0x98
-    };
-    static_assert(offsetof(rGUIMessage, mCount) == 0x88);
-    static_assert(offsetof(rGUIMessage, mpTexts) == 0x98);
-
     /// The in-game message (the room's start caption and the like).
     class uGUIInGameMessage
     {
@@ -36,23 +25,23 @@ namespace game
     static_assert(offsetof(uGUIInGameMessage, mHoldLeft) == 0x294);
     static_assert(offsetof(uGUIInGameMessage, mAgain) == 0x2AF);
 
-    /// The game's messages: the loaded message groups and the in-game message.
-    class sGUIMessage
+    /// The game's GUI system; co-op uses its messages: the loaded message groups and the in-game message.
+    class sGameGUI
     {
     public:
         static constexpr int kGroupCount = 19;
 
         uint8_t _00[0x158];
-        rGUIMessage* mpGroups[kGroupCount]; ///< +0x158, by group (0x11 win\hd_saveload).
+        mt::rGUIMessage* mpGroups[kGroupCount]; ///< +0x158, by group (0x11 win\hd_saveload).
         int32_t mGroupRefs[kGroupCount];    ///< +0x1A4, 0: the group isn't loaded.
         uint8_t _1F0[0x3B0 - 0x1F0];
         uGUIInGameMessage* mpInGameMessage; ///< +0x3B0
 
-        /// The game's messages.
+        /// The game's GUI system: MT Framework's sGUI singleton (sGUI::mpInstance), which is an sGameGUI.
         /// @address 0xE2DAA4
-        static inline sGUIMessage*& instance = interop::ref<sGUIMessage*>(0xE2DAA4);
+        static inline sGameGUI*& mpInstance = interop::ref<sGameGUI*>(0xE2DAA4);
     };
-    static_assert(offsetof(sGUIMessage, mpGroups) == 0x158);
-    static_assert(offsetof(sGUIMessage, mGroupRefs) == 0x1A4);
-    static_assert(offsetof(sGUIMessage, mpInGameMessage) == 0x3B0);
+    static_assert(offsetof(sGameGUI, mpGroups) == 0x158);
+    static_assert(offsetof(sGameGUI, mGroupRefs) == 0x1A4);
+    static_assert(offsetof(sGameGUI, mpInGameMessage) == 0x3B0);
 }

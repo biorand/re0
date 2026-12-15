@@ -1,0 +1,10 @@
+// prog\game\sound\sBH0Sound.cpp: the path is a guess (see the header).
+
+#include "game/sound/sBH0Sound.h"
+
+namespace game::sound
+{
+    void sBH0Sound::BgmPlay() { interop::call<0x643490, &sBH0Sound::BgmPlay>(this); }
+
+    void sBH0Sound::FXReq3D(const float* pos, uint32_t se, uint32_t volume, uint32_t flags) { interop::call<0x644740, &sBH0Sound::FXReq3D>(this, pos, se, volume, flags); }
+}

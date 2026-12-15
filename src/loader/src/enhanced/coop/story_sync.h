@@ -192,9 +192,9 @@ namespace enhanced::coop::story
     //     sPlayer units, and only cPlayerSubThink (0x4F4550, the partner AI) acts on 0, 2, 6
     //     (cPlayerThink 0x4F9A20 only on 1, 4, 8);
     //   - EventProc 33 / 34 / 35 (0x582310 / 0x583F90 / 0x582870): if the partner was left in sh1d /
-    //     tr0a / pl17 with the puzzle's flags, swapPlayer(0), PlayerEventStart 4 / 1 / 8, swapPlayer(0)
+    //     tr0a / pl17 with the puzzle's flags, playerChange(0), PlayerEventStart 4 / 1 / 8, playerChange(0)
     //     poses it (motion 0x73 / 0x71 / 0x78, think state 15; 34 also poses tr0a's objects 0x28/0x29
-    //     with it). zap=0 blocks those swapPlayer(0) calls, so in co-op they would pose this PC's own
+    //     with it). zap=0 blocks those playerChange(0) calls, so in co-op they would pose this PC's own
     //     player. tr00 T4 restarted every second and moved the other player back to the brake panel.
     // Local (every PC runs its own, never sent):
     //   - partner-subject zone triggers (types 4/5, 0x30000) that only set a room local flag
@@ -1973,7 +1973,7 @@ namespace enhanced::coop::story
     enum class GameOverAction : uint8_t
     {
         None,
-        StartGameOver, // start the local game over (requestPhase 0xE / 0x5ADCA0 on the local unit)
+        StartGameOver, // start the local game over (pushPhase 0xE / 0x5ADCA0 on the local unit)
         Retry,         // the host chose retry: load the host's save (hard resync), then Reset()
         Quit,          // the host quit to the title
         PeerChoice,    // the guest chose retry / quit: show it; the host decides
@@ -2078,7 +2078,7 @@ namespace enhanced::coop::story
     // the script manager (*0xDCBEBC +0x2C, 30 ticks a second, -1.0 stopped; +0x64 mode). The game
     // counts it down in the condition of the rooms' cond-18 trigger (0x5653C0, T0 of every tr / sh /
     // dm / pl room) and in the up-cut panel (0x65D3E0); running out starts that T0 (GameOver) or,
-    // in the panel, startGameOver (0x65DD58). Each PC would run its own: a menu or a room load pauses
+    // in the panel, initGameOver (0x65DD58). Each PC would run its own: a menu or a room load pauses
     // only that PC's, so the two drift, and each can end the game.
     //
     // The host's timer is the real one. The host sends its state when it starts, stops or jumps, and

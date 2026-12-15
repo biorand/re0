@@ -75,7 +75,7 @@ namespace enhanced::coop::enemy
 
     // ---- Net id ---------------------------------------------------------------------------------
 
-    // Which enemy. Units spawned from the arrange table (sArrange::spawnUnit 0x410BB0) are their
+    // Which enemy. Units spawned from the arrange table (sArrange::loadCharRaw 0x410BB0) are their
     // arrange slot (+0xFF0, 0..1255): the same table and save give the same slots on both PCs.
     // Children (arrangeSlot -1, created by their parent with sGameChara::create 0x51FA40/0x51FA20)
     // are (parent's slot, child type, index in the parent's array), e.g. Marcus 0x43 -> 0x45 at
@@ -573,7 +573,7 @@ namespace enhanced::coop::enemy
     // An enemy of a room this PC owns died (life <= 0 or state & 8), seen at a sample. The puppet
     // copies routine/sub/attr/state/meshBits once and then runs its own death routines (Co-op,
     // "Death on a puppet"). `state.lastAttacker`/`lastWeapon` name the killer, so the shooter's PC
-    // can count the kill (sGameState +0x12 counts only the controlled player's kills).
+    // can count the kill (sGameInfo +0x12 counts only the controlled player's kills).
     //
     // Wire layout (88 bytes): 0x00 u16 room, 0x02 u16 reserved, 0x04 u32 seq (the owner's sample, as
     // EnemyRoomBatch.seq: protocol 9), 0x08 EnemyState. The receiver drops a death older than the

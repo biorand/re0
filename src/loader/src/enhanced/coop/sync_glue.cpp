@@ -24,25 +24,26 @@
 #include "game/area/aInGameStart.h"
 #include "game/area/aTitle.h"
 #include "game/arrange/sArrange.h"
-#include "game/chara/sGameChara.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/player/think/cPlayerThink.h"
-#include "game/flag/sFlag.h"
-#include "game/gui/GuiSound.h"
-#include "game/gui/message/sGUIMessage.h"
+#include "game/chara/sGameChara.h"
+#include "game/event/cEventCmd.h"
+#include "game/flag/sFlagManager.h"
+#include "game/game_info/sGameInfo.h"
 #include "game/gui/save/uGUISave.h"
+#include "game/gui/sGameGUI.h"
 #include "game/gui/title/uGUITitle.h"
+#include "game/gui/uGameGUI.h"
 #include "game/item/sItem.h"
 #include "game/item/sItemPut.h"
 #include "game/item/uItem.h"
 #include "game/room/sRoomControl.h"
 #include "game/save/sSaveManager.h"
 #include "game/scene/sSceneInfo.h"
-#include "game/script/sTrigger.h"
-#include "game/state/sGameState.h"
+#include "game/script/sEventScript.h"
+#include "game/sound/sBH0Sound.h"
 #include "game/system/sGameOver.h"
 #include "mt/sArea.h"
-#include "mt/sSound.h"
 
 #include <cstdarg>
 #ifdef _MSC_VER
@@ -56,8 +57,8 @@
 
 namespace enhanced::coop
 {
-    ::game::uItem* __fastcall Hook_ItemPut(::game::sItemPut* self, void* edx, int32_t* item, float* pos, float* rot);
-    void __fastcall Hook_TitleUpdate(::game::gui::uGUITitle* title);
+    ::game::chara::uItem* __fastcall Hook_CreateItem(::game::chara::sItemPut* self, void* edx, int32_t* item, float* pos, float* rot);
+    void __fastcall Hook_TitleMove(::game::gui::uGUITitle* title);
 }
 
 namespace
@@ -67,17 +68,17 @@ namespace
     namespace combat = enhanced::coop::combat;
     using enhanced::coop::PlayerCharacter;
 
-    // Hook sites: the calls of sItemPut::pickup and sItemPut::put.
-    constexpr uintptr_t kItemPickup = 0x4DE730;      // sItemPut::pickup
-    constexpr uintptr_t kItemPickupSites[] = {0x5D85C6, 0x5D8CB0, 0x5E67A0, 0x5E69B8};
-    constexpr uintptr_t kItemPut = 0x4DE500;         // sItemPut::put
-    constexpr uintptr_t kItemPutSites[] = {0x5E4B84, 0x581B53};
+    // Hook sites: the calls of sItemPut::DeleteItem and sItemPut::CreateItem.
+    constexpr uintptr_t kDeleteItem = 0x4DE730;      // sItemPut::DeleteItem
+    constexpr uintptr_t kDeleteItemSites[] = {0x5D85C6, 0x5D8CB0, 0x5E67A0, 0x5E69B8};
+    constexpr uintptr_t kCreateItem = 0x4DE500;         // sItemPut::CreateItem
+    constexpr uintptr_t kCreateItemSites[] = {0x5E4B84, 0x581B53};
     constexpr int32_t kDropTestItem = 38;             // F5 drop test (what B picked up in sh02)
 
 
     // Save records.
-    constexpr uintptr_t kCapture = 0x6136D0;         // hooked: cSaveManager::capture
-    constexpr size_t kRecordSize = ::game::cSaveManager::kRecordSize;
+    constexpr uintptr_t kStoreGameData = 0x6136D0;         // hooked: cSaveManager::storeGameData
+    constexpr size_t kRecordSize = ::game::save::cSaveManager::kRecordSize;
 
 
 
@@ -94,7 +95,7 @@ namespace
     constexpr int kPhaseDead = 14;
     constexpr int kPhaseMessage = 2;                  // cRoomPhaseMessage: a message or a choice
     constexpr int kPhaseSubScreen = 5;                // the item screen (a take prompt) or the inventory
-    constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // hooked at its call sites: sGameOver::start
+    constexpr uintptr_t kInitGameOver = 0x5ADCA0;    // hooked at its call sites: sGameOver::initGameOver
 
     template <class T>
     T ReadAt(const void* base, size_t offset)
@@ -122,7 +123,7 @@ namespace
     enum class Area { Other, Title, InGameStart, Game };
     Area CurrentArea()
     {
-        auto area = ::mt::sArea::instance;
+        auto area = ::mt::sArea::mpInstance;
         if (area == nullptr)
             return Area::Other;
         uint32_t count = area->mCount;
@@ -135,22 +136,22 @@ namespace
                 continue;
             switch (ReadAt<uintptr_t>(a, 0))
             {
-            case ::game::aTitle::kVtable: return Area::Title;
-            case ::game::aInGameStart::kVtable: return Area::InGameStart;
-            case ::game::aGame::kVtable: return Area::Game;
+            case ::game::area::aTitle::kVtable: return Area::Title;
+            case ::game::area::aInGameStart::kVtable: return Area::InGameStart;
+            case ::game::area::aGame::kVtable: return Area::Game;
             default: break;
             }
         }
         return Area::Other;
     }
 
-    bool IsBilly(const ::game::uPlayerBase* unit)
+    bool IsBilly(const ::game::chara::uPlayerBase* unit)
     {
         auto vt = *reinterpret_cast<const uintptr_t*>(unit);
-        return vt == ::game::uPlayerBase::kBillyVtable || vt == ::game::uPlayerBase::kBillyDemoVtable;
+        return vt == ::game::chara::uPlayerBase::kBillyVtable || vt == ::game::chara::uPlayerBase::kBillyDemoVtable;
     }
 
-    int RoomOfUnit(const ::game::uCharaBase* unit)
+    int RoomOfUnit(const ::game::chara::uCharaBase* unit)
     {
         auto scene = unit->mpScene;
         return scene != nullptr ? scene->mRoom : -1;
@@ -158,12 +159,12 @@ namespace
 
     // The loaded scene of `room` (in-use bit +0x04 set): the scene of that room, else one whose base room (arrange
     // list) it is (the shared state names rooms by their list: tr07 for tr1f), or null.
-    ::game::cScene* LoadedScene(int room)
+    ::game::scene::SceneInfo* LoadedScene(int room)
     {
-        auto si = ::game::sSceneInfo::instance;
+        auto si = ::game::scene::sSceneInfo::m_instance;
         if (si == nullptr)
             return nullptr;
-        ::game::cScene* byBase = nullptr;
+        ::game::scene::SceneInfo* byBase = nullptr;
         for (auto scene : si->mpScenes)
             if (scene != nullptr && (scene->mFlags & 1) != 0)
             {
@@ -192,7 +193,7 @@ namespace
     // arrange list the unit's room keeps its nodes in. Ownership used to go by the room a player stands in (tr1e 30)
     // and the lists by the base room (tr06 6): a variant's hand-off sent its own empty list, the players' list room
     // was hashed (its nodes lag the live units: resyncs), and a node event's owner check named the variant.
-    uint16_t ListRoomOfUnit(const ::game::uCharaBase* unit)
+    uint16_t ListRoomOfUnit(const ::game::chara::uCharaBase* unit)
     {
         auto scene = unit != nullptr ? unit->mpScene : nullptr;
         if (scene == nullptr || scene->mRoom < 0 || scene->mRoom >= sync::kRoomCount)
@@ -209,19 +210,19 @@ namespace
     }
 
     // A loaded uItem of `room` whose node is `slot`.
-    ::game::uItem* FindItemUnit(int room, int slot)
+    ::game::chara::uItem* FindItemUnit(int room, int slot)
     {
-        auto gc = ::game::sGameChara::instance;
+        auto gc = ::game::chara::sGameChara::m_instance;
         if (gc == nullptr)
             return nullptr;
         for (const auto& e : gc->mUnits)
         {
             auto unit = e.mpUnit;
-            if (unit == nullptr || ReadAt<uintptr_t>(unit, 0) != ::game::uItem::kVtable)
+            if (unit == nullptr || ReadAt<uintptr_t>(unit, 0) != ::game::chara::uItem::kVtable)
                 continue;
             auto scene = unit->mpScene;
             if (unit->mArrangeSlot == slot && scene != nullptr && (scene->mRoom == room || scene->mBaseRoom == room))
-                return static_cast<::game::uItem*>(unit);
+                return static_cast<::game::chara::uItem*>(unit);
         }
         return nullptr;
     }
@@ -254,7 +255,7 @@ namespace
     bool s_dropTestWanted;       // F5 "Co-op: drop test"
     uint64_t s_recordEscMs;      // guest: the last Esc while the host's record waits for a playable frame
     sync::PickupGuard s_pickupGuard; // the other player took an item while our take screen was open (room_sync.h)
-    ::game::sItem::Bag::Slot s_playBag[7]; // our own bag on the last frame of normal play (room phase 1)
+    ::game::chara::cBaggage::Slot s_playBag[7]; // our own bag on the last frame of normal play (room phase 1)
     bool s_recordEscLogged;
     bool s_loadSawOtherArea;
     std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
@@ -297,7 +298,7 @@ namespace
     // The title screen object (vtable 0xCE2A08): its update (+0x20, 0x5EBAD0) is hooked to know it.
     // +0x27C its state: below 7 the logos and the attract demo (3, 5), 7 "Start Game", 0x20 the main
     // menu, 0x22 the difficulty.
-    constexpr uintptr_t kTitleUpdateSlot = 0xCE2A28, kTitleUpdate = 0x5EBAD0; // hooked: uGUITitle::update
+    constexpr uintptr_t kTitleMoveSlot = 0xCE2A28, kTitleMove = 0x5EBAD0; // hooked: uGUITitle::move
     constexpr int32_t kTitleStart = 7, kTitleMainMenu = 0x20;
     ::game::gui::uGUITitle* s_titleObject;
 
@@ -325,10 +326,10 @@ namespace
         uint64_t startMs = 0;
     };
     std::vector<PendingSpawn> s_pendingSpawns;
-    // setEnemyFlag keeps one load state for every caller (sFlag::mLoadState) and, once the loads it
+    // setEnemyAsync keeps one load state for every caller (sFlagManager::mLoadState) and, once the loads it
     // asked for are done, sets the flag of whichever call comes next. So our spawn and a script's
     // SetEnemyFlag (op 0x27) must not overlap: ours waits while the state is the script's, and the op
-    // yields while it is ours (Hook_SetEnemyFlagOp). M10 review.
+    // yields while it is ours (Hook_EvCmdSetEnemyFlag). M10 review.
     bool s_spawnOwnsLoad;
 
     // Drops the waiting spawns. A load we started is given up: its state goes back to idle, so a
@@ -337,7 +338,7 @@ namespace
     {
         if (s_spawnOwnsLoad)
         {
-            if (auto flags = ::game::sFlag::instance)
+            if (auto flags = ::game::flag::sFlagManager::m_instance)
                 flags->mLoadState = 0;
             s_spawnOwnsLoad = false;
         }
@@ -370,7 +371,7 @@ namespace
 
     sync::ArrangeView* View()
     {
-        auto arr = ::game::sArrange::instance;
+        auto arr = ::game::arrange::sArrange::m_instance;
         if (arr == nullptr)
             return nullptr;
         auto arrange = reinterpret_cast<uint8_t*>(arr); // ArrangeView reads the nodes as bytes
@@ -382,7 +383,7 @@ namespace
         }
         // The players' own nodes stay out of every room sent and taken (ArrangeView::SetPlayerSlots).
         int32_t slots[2] = {-1, -1};
-        if (auto players = ::game::sPlayer::instance)
+        if (auto players = ::game::chara::sPlayer::m_instance)
         {
             if (players->mpControlled != nullptr)
                 slots[0] = players->mpControlled->mArrangeSlot;
@@ -399,7 +400,7 @@ namespace
         sync::FreeList f;
         f.take = [](uint16_t slot)
         {
-            auto a = ::game::sArrange::instance;
+            auto a = ::game::arrange::sArrange::m_instance;
             int32_t& head = slot < 1000 ? a->mFreeLoc : a->mFreeFix;
             int32_t prev = -1, s = head;
             for (int guard = 0; s >= 0 && s < sync::kArrangeNodes && guard < sync::kArrangeNodes; guard++)
@@ -420,7 +421,7 @@ namespace
         };
         f.release = [](uint16_t slot)
         {
-            auto a = ::game::sArrange::instance;
+            auto a = ::game::arrange::sArrange::m_instance;
             int32_t& head = slot < 1000 ? a->mFreeLoc : a->mFreeFix;
             a->mNodes[slot].mNext = head;
             head = slot;
@@ -430,8 +431,8 @@ namespace
 
     bool ReadFrame(sync::GameFrame& g)
     {
-        auto flags = ::game::sFlag::instance;
-        auto items = ::game::sItem::instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
+        auto items = ::game::chara::sItem::m_instance;
         if (flags == nullptr || items == nullptr)
             return false;
         // While an enemy flag waits for its resources (PumpSpawns), the session's shadow already
@@ -453,7 +454,7 @@ namespace
 
     uint16_t LocalRoom()
     {
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         auto local = players != nullptr ? players->mpControlled : nullptr;
         int room = local != nullptr ? RoomOfUnit(local) : -1;
         return room >= 0 && room < sync::kRoomCount ? static_cast<uint16_t>(room) : sync::kNoRoom;
@@ -461,7 +462,7 @@ namespace
     // The shared room state's key of this player's room (ListRoomOfUnit).
     uint16_t LocalListRoom()
     {
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         return ListRoomOfUnit(players != nullptr ? players->mpControlled : nullptr);
     }
 
@@ -496,13 +497,13 @@ namespace
 
     // --- Save record capture / load (hard resync) -------------------------------------------------
 
-    ::game::cSaveManager* SaveObject()
+    ::game::save::cSaveManager* SaveObject()
     {
-        auto mgr = ::game::sSaveManager::instance;
+        auto mgr = ::game::save::sSaveManager::m_instance;
         return mgr != nullptr ? mgr->mpSave : nullptr;
     }
 
-    void BorrowSlot(::game::cSaveManager* save, int slot)
+    void BorrowSlot(::game::save::cSaveManager* save, int slot)
     {
         // Borrowed already (a second join record arrived before the first load finished): keep the
         // first backup, which holds the user's real slot.
@@ -514,7 +515,7 @@ namespace
         s_slotBackup.resize(2 * kRecordSize);
         std::memcpy(s_slotBackup.data(), save->mRecords[slot], kRecordSize);
         std::memcpy(s_slotBackup.data() + kRecordSize, save->mMirror[slot], kRecordSize);
-        s_slotBackupIndex = ::game::sSaveManager::instance->mSlot;
+        s_slotBackupIndex = ::game::save::sSaveManager::m_instance->mSlot;
         s_borrowedSlot = slot;
         s_slotBorrowed = true;
     }
@@ -529,7 +530,7 @@ namespace
         int slot = s_borrowedSlot;
         std::memcpy(save->mRecords[slot], s_slotBackup.data(), kRecordSize);
         std::memcpy(save->mMirror[slot], s_slotBackup.data() + kRecordSize, kRecordSize);
-        ::game::sSaveManager::instance->mSlot = s_slotBackupIndex;
+        ::game::save::sSaveManager::m_instance->mSlot = s_slotBackupIndex;
         s_slotBorrowed = false;
         enhanced::Log("coop: sync: borrowed save slot %d restored (current slot %d)", slot + 1, s_slotBackupIndex);
     }
@@ -556,7 +557,7 @@ namespace
     // player's node is in the list of the room it was last moved into, and a record's room init
     // (0x60EC90) spawns only the lists of the two rooms 0x4124A0 stores in the capture: the rooms the
     // players' scenes are in (scene +8). The game moves a player's node when it changes rooms, but
-    // the loader moves the puppet itself (Unpark, addChara), and a bot warp doesn't move it either:
+    // the loader moves the puppet itself (Unpark, entryChara), and a bot warp doesn't move it either:
     // the puppet's node stayed in the list of the room it was in before (tr21 after Join-Fast2 and a
     // warp into tr1e). A resync or mid-game join then loaded the host's record with no Billy (the
     // guest's controlled unit stayed Rebecca, partner NULL), and a zombie forced onto Billy read
@@ -569,7 +570,7 @@ namespace
     // gives the captured node that player's place (PlacePartner). Returns true then.
     bool FixPlayerNodes(const char* why, enhanced::coop::RemotePlace* elsewhere = nullptr)
     {
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         auto view = View();
         if (players == nullptr || view == nullptr || !view->Valid())
             return false;
@@ -622,38 +623,38 @@ namespace
         auto save = SaveObject();
         if (save == nullptr || save->mOp != 0 || save->mStep != 0)
             return false;
-        // The puppet partner wears the remote player's weapon (M1 copies it with setWeapon), which
+        // The puppet partner wears the remote player's weapon (M1 copies it with equipWeapon), which
         // before the join comes from the guest's own save and needn't be in that character's bag
         // here. A record with such a partner crashed the guest's load at 0x5120B2 (room init ->
-        // re-equip 0x4DB430 -> setWeapon). So the partner gets its bag's weapon for the capture.
-        if (auto players = ::game::sPlayer::instance)
+        // re-equip 0x4DB430 -> equipWeapon). So the partner gets its bag's weapon for the capture.
+        if (auto players = ::game::chara::sPlayer::m_instance)
             if (auto partner = players->mpPartner)
-                if (auto items = ::game::sItem::instance)
+                if (auto items = ::game::chara::sItem::m_instance)
                 {
                     int c = IsBilly(partner) ? 1 : 0;
                     const auto& bag = items->mBags[c];
                     int32_t equipped = bag.mEquipped;
                     int32_t weapon = 0;
                     if (equipped >= 0 && equipped < 6)
-                        weapon = items->weaponOf(bag.mCharId, bag.mSlots[equipped].mId);
+                        weapon = items->ItemtoWeapon(bag.mCharId, bag.mSlots[equipped].mId);
                     if (weapon < 0)
                         weapon = 0;
                     uint32_t worn = partner->mWeapon;
                     if (worn != static_cast<uint32_t>(weapon))
                     {
-                        partner->setWeapon(static_cast<uint32_t>(weapon));
+                        partner->equipWeapon(static_cast<uint32_t>(weapon));
                         enhanced::coop::PuppetWeaponReset();
                         enhanced::Log("coop: sync: capture: partner weapon %u -> %d (its bag's) for the record", worn, weapon);
                     }
                 }
         // The puppet is not solid while the network drives it (+0x16EC bit 0x1, which the player's
         // record keeps): clear it for the capture; the next driven frame sets it again.
-        if (auto players = ::game::sPlayer::instance)
+        if (auto players = ::game::chara::sPlayer::m_instance)
             if (auto partner = players->mpPartner)
             {
                 if (partner->mCollision & 1)
                 {
-                    partner->clearCollision(1);
+                    partner->offCommonFlag(1);
                     enhanced::Log("coop: sync: capture: puppet made solid again for the record");
                 }
                 // The damage and grab bits 0x100 / 0x200 and the status 0x100 go into the record too (record
@@ -665,9 +666,9 @@ namespace
                     uint32_t bits = partner->mCollision & kCollisionHeld;
                     uint32_t status = partner->mStatus & kStatusHeld;
                     if (bits != 0)
-                        partner->clearCollision(kCollisionHeld);
+                        partner->offCommonFlag(kCollisionHeld);
                     if (status != 0)
-                        partner->clearStatus(kStatusHeld);
+                        partner->offPlayerFlag(kStatusHeld);
                     if (bits != 0 || status != 0)
                         enhanced::Log("coop: sync: capture: the puppet's damage bits 0x%X and status 0x%X cleared for the record", bits,
                                      status);
@@ -680,9 +681,9 @@ namespace
         {
             size_t at, size;
         };
-        constexpr size_t kRecords = offsetof(::game::cSaveManager, mRecords), kMirror = offsetof(::game::cSaveManager, mMirror);
+        constexpr size_t kRecords = offsetof(::game::save::cSaveManager, mRecords), kMirror = offsetof(::game::save::cSaveManager, mMirror);
         constexpr Range kOutside[] = {{0x00, kRecords}, {kRecords + 20 * kRecordSize, kMirror - (kRecords + 20 * kRecordSize)},
-                                      {kMirror + 20 * kRecordSize, sizeof(::game::cSaveManager) - (kMirror + 20 * kRecordSize)}};
+                                      {kMirror + 20 * kRecordSize, sizeof(::game::save::cSaveManager) - (kMirror + 20 * kRecordSize)}};
         std::vector<uint8_t> before;
         const auto* bytes = reinterpret_cast<const uint8_t*>(save);
         for (const auto& r : kOutside)
@@ -695,7 +696,7 @@ namespace
         bool lifted = enhanced::coop::SpectatorParkForCapture(true);
         BorrowSlot(save, slot);
         s_applyingRemote = true;
-        save->capture(slot);
+        save->storeGameData(slot);
         s_applyingRemote = false;
         if (lifted)
         {
@@ -735,45 +736,45 @@ namespace
         return true;
     }
 
-    // Guest: loads a record the way the title screen does (aInGameStart mode 1 -> applySlot).
+    // Guest: loads a record the way the title screen does (aInGameStart mode 1 -> applyGameData).
     bool LoadRecord(const std::vector<uint8_t>& record)
     {
         auto save = SaveObject();
-        auto gameState = ::game::sGameState::instance;
-        auto area = ::mt::sArea::instance;
+        auto gameState = ::game::game_info::sGameInfo::m_instance;
+        auto area = ::mt::sArea::mpInstance;
         if (save == nullptr || gameState == nullptr || area == nullptr || record.size() != kRecordSize || save->mOp != 0 ||
             save->mStep != 0)
             return false;
         int slot = Opt().spareSlot;
         BorrowSlot(save, slot);
         std::memcpy(save->mMirror[slot], record.data(), kRecordSize);
-        ::game::sSaveManager::instance->mSlot = slot;
+        ::game::save::sSaveManager::m_instance->mSlot = slot;
         // As the title's Load Game: its load op applies the slot right after the disk read
         // (0x6127D0); then 0x5ECAFA restores the +0x60 flag and starts mode 1 (0x405460 applies
         // the slot sSaveManager+0x24 again and starts its room).
         s_guestLoadPending = true;
         s_loadSawOtherArea = false;
-        save->applySlot(slot);
-        gameState->restore(record[8] != 0);
-        gameState->setMode(1);
-        area->changeArea(&::game::aInGameStart::DTI);
+        save->applyGameData(slot);
+        gameState->setWeskerMode(record[8] != 0);
+        gameState->setGameStartMode(1);
+        area->jump(&::game::area::aInGameStart::DTI);
         return true;
     }
 
     // Guest: the host's New Game, started the way the title's New Game does (0x5ED170 after the Game
-    // Setup screen): the difficulty (title state 0x22 writes sGameState +0x34), 0x59D530(false),
-    // setMode(0), changeArea(aInGameStart). aInGameStart's mode 0 (0x4057A0) then sets up the new game
+    // Setup screen): the difficulty (title state 0x22 writes sGameInfo +0x34), 0x59D530(false),
+    // setGameStartMode(0), jump(aInGameStart). aInGameStart's mode 0 (0x4057A0) then sets up the new game
     // and the opening plays.
     bool StartFollowedNewGame(uint8_t difficulty)
     {
-        auto gameState = ::game::sGameState::instance;
-        auto area = ::mt::sArea::instance;
+        auto gameState = ::game::game_info::sGameInfo::m_instance;
+        auto area = ::mt::sArea::mpInstance;
         if (gameState == nullptr || area == nullptr)
             return false;
         gameState->mDifficulty = difficulty;
-        gameState->restore(false);
-        gameState->setMode(0);
-        area->changeArea(&::game::aInGameStart::DTI);
+        gameState->setWeskerMode(false);
+        gameState->setGameStartMode(0);
+        area->jump(&::game::area::aInGameStart::DTI);
         return true;
     }
 
@@ -781,15 +782,15 @@ namespace
 
     // An enemy flag set in this room spawns its records the way the script's SetEnemyFlag (op
     // 0x27, 0x577970) does: through 0x59C320, which first loads the chara resources the records
-    // need (0x59C680 asks; sFlag +0x13C is its state) and returns 1 only once it has set the flag
-    // and spawned them, so it runs again on later frames. setFlag (0x59BD50) spawns at once: sh1d
+    // need (0x59C680 asks; sFlagManager +0x13C is its state) and returns 1 only once it has set the flag
+    // and spawned them, so it runs again on later frames. sFlagManager::set (0x59BD50) spawns at once: sh1d
     // T15 sets enemy flag 111 right after Demo 51, and the guest's Centurion came without its
     // model or motions (motion 0xFFFF, child scene null) and stayed invisible.
     bool IsEnemyFlag(uint16_t id) { return id >= 0x312 && id < 0x412; }
 
     void PumpSpawns()
     {
-        auto flags = ::game::sFlag::instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
         if (flags == nullptr)
             return;
         if (s_pendingSpawns.empty())
@@ -802,7 +803,7 @@ namespace
         if (LocalRoom() != p.room || now - p.startMs > 30000)
         {
             ReleaseSpawnLoad();
-            flags->setFlagRaw(p.id, p.value);
+            flags->setWithoutCheck(p.id, p.value);
             enhanced::Log("coop: sync: enemy flag 0x%03X=%u: %s; set raw", p.id, p.value,
                          LocalRoom() != p.room ? "this player left the room before its resources loaded" : "its resources didn't load in 30 s");
             s_pendingSpawns.erase(s_pendingSpawns.begin());
@@ -810,7 +811,7 @@ namespace
         }
         if (!s_spawnOwnsLoad && flags->mLoadState != 0)
             return; // a script's SetEnemyFlag is loading: ours goes after it
-        bool done = flags->setEnemyFlag(p.id, p.value) != 0;
+        bool done = flags->setEnemyAsync(p.id, p.value) != 0;
         s_spawnOwnsLoad = !done && flags->mLoadState != 0;
         if (done)
         {
@@ -822,7 +823,7 @@ namespace
 
     void ApplyFlags(const sync::FlagApply& f)
     {
-        auto flags = ::game::sFlag::instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
         if (flags == nullptr)
             return;
         for (const auto& op : f.ops)
@@ -833,11 +834,11 @@ namespace
                 ReleaseSpawnLoad();
             std::erase_if(s_pendingSpawns, [&](const PendingSpawn& p) { return p.id == op.id; });
             if (op.method == sync::FlagApplyMethod::Raw)
-                flags->setFlagRaw(op.id, op.value);
+                flags->setWithoutCheck(op.id, op.value);
             else if (IsEnemyFlag(op.id) && op.value != 0)
             {
                 bool idle = s_pendingSpawns.empty() && flags->mLoadState == 0;
-                bool done = idle && flags->setEnemyFlag(op.id, op.value) != 0;
+                bool done = idle && flags->setEnemyAsync(op.id, op.value) != 0;
                 if (idle)
                     s_spawnOwnsLoad = !done && flags->mLoadState != 0;
                 if (!done)
@@ -847,7 +848,7 @@ namespace
                 }
             }
             else
-                flags->setFlag(op.id, op.value);
+                flags->set(op.id, op.value);
             s_flagOpsApplied++;
         }
         if (!f.ops.empty())
@@ -861,8 +862,8 @@ namespace
             enhanced::Log("coop: sync: applied %zu remote flag(s): %s%s", f.ops.size(), list, f.bgmRefresh ? " + BGM refresh" : "");
         }
         if (f.bgmRefresh)
-            if (auto sound = ::mt::sSound::instance)
-                sound->refreshBgm();
+            if (auto sound = ::game::sound::sBH0Sound::mpInstance)
+                sound->BgmPlay();
     }
 
     void LogBag(const char* what, uint8_t c, const sync::BagData& b)
@@ -879,44 +880,44 @@ namespace
 
     void ApplyBag(const sync::BagWrite& w)
     {
-        auto items = ::game::sItem::instance;
+        auto items = ::game::chara::sItem::m_instance;
         if (items == nullptr || w.character > 1)
             return;
-        std::memcpy(&items->mBags[w.character], w.bag.bytes.data(), sizeof(::game::sItem::Bag));
+        std::memcpy(&items->mBags[w.character], w.bag.bytes.data(), sizeof(::game::chara::cBaggage));
         items->mToggle[w.character] = static_cast<uint8_t>(w.bag.Word(16));
         s_bagWrites++;
         LogBag("wrote", w.character, w.bag);
     }
 
     // Our half of a rejected bag action (the owner refused the other half and no retry fits):
-    // with the game's removeItem/addItem on our own bag, so the next diff sends it (our bag: an
+    // with the game's SubItem/GetItem on our own bag, so the next diff sends it (our bag: an
     // owner change, not an echo). What doesn't fit goes on the floor at our feet through the
-    // inventory's drop (sItemPut::put via Hook_ItemPut, so the peer gets the drop too).
+    // inventory's drop (sItemPut::CreateItem via Hook_CreateItem, so the peer gets the drop too).
     void UndoBag(const sync::BagUndo& u)
     {
-        auto items = ::game::sItem::instance;
+        auto items = ::game::chara::sItem::m_instance;
         if (items == nullptr || u.character > 1)
             return;
         const char* who = u.character == 0 ? "Rebecca" : "Billy";
         auto& bag = items->mBags[u.character];
         for (const auto& it : u.remove)
         {
-            int r = bag.removeItem(it.id, it.count);
+            int r = bag.SubItem(it.id, it.count);
             enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d taken back out of %s's bag (slot %d)", u.proposal,
                          it.id, it.count, who, r);
         }
         for (const auto& it : u.add)
         {
-            int r = bag.addItem(it.id, it.count);
+            int r = bag.GetItem(it.id, it.count);
             if (r >= 0)
             {
                 enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d put back into %s's bag (slot %d)", u.proposal,
                              it.id, it.count, who, r);
                 continue;
             }
-            auto players = ::game::sPlayer::instance;
+            auto players = ::game::chara::sPlayer::m_instance;
             auto local = players != nullptr ? players->mpControlled : nullptr;
-            auto put = ::game::sItemPut::instance;
+            auto put = ::game::chara::sItemPut::m_instance;
             if (local == nullptr || put == nullptr)
             {
                 enhanced::Log("coop: sync: bag proposal %u undone: %s's bag is full and there is no player to drop "
@@ -926,7 +927,7 @@ namespace
             int32_t item[2] = {it.id, it.count};
             float pos[3] = {local->mPos[0], local->mPos[1], local->mPos[2]};
             float rot[3] = {0, 0, 0};
-            void* unit = enhanced::coop::Hook_ItemPut(put, nullptr, item, pos, rot);
+            void* unit = enhanced::coop::Hook_CreateItem(put, nullptr, item, pos, rot);
             enhanced::Log("coop: sync: bag proposal %u undone: %s's bag is full: item %d x%d dropped at %.0f %.0f %.0f%s",
                          u.proposal, who, it.id, it.count, pos[0], pos[1], pos[2], unit != nullptr ? "" : " (put FAILED: item lost)");
         }
@@ -939,12 +940,12 @@ namespace
         if (scene == nullptr || FindItemUnit(room, slot) != nullptr)
             return nullptr;
         s_applyingRemote = true;
-        auto unit = ::game::sArrange::instance->spawnUnit(scene, slot, ::game::sArrange::sSpawnFlags);
-        // spawnUnit leaves the unit with no scene (room entry puts its units in later): without one, the peer's
+        auto unit = ::game::arrange::sArrange::m_instance->loadCharRaw(scene, slot, ::game::arrange::sArrange::sSpawnFlags);
+        // loadCharRaw leaves the unit with no scene (room entry puts its units in later): without one, the peer's
         // later pickup didn't find it (the bottle stayed on this floor) and it belonged to no room.
         if (unit != nullptr && unit->mpScene == nullptr)
-            if (auto si = ::game::sSceneInfo::instance)
-                si->addChara(scene, unit);
+            if (auto si = ::game::scene::sSceneInfo::m_instance)
+                si->entryChara(scene, unit);
         s_applyingRemote = false;
         // Records are scene-relative (saveRoomOnExit subtracts the scene's origin); the unit is in world space.
         if (unit != nullptr)
@@ -954,12 +955,12 @@ namespace
     }
 
     // This player's own bag: its count of `item` (PickupGuard).
-    ::game::sItem::Bag* OwnBag()
+    ::game::chara::cBaggage* OwnBag()
     {
-        auto items = ::game::sItem::instance;
+        auto items = ::game::chara::sItem::m_instance;
         return items != nullptr ? &items->mBags[Opt().character == enhanced::coop::PlayerCharacter::Billy ? 1 : 0] : nullptr;
     }
-    int32_t CountIn(const ::game::sItem::Bag::Slot* slots, int32_t item)
+    int32_t CountIn(const ::game::chara::cBaggage::Slot* slots, int32_t item)
     {
         int32_t n = 0;
         for (int i = 0; i < 7; i++)
@@ -977,10 +978,10 @@ namespace
     // open next to it (within 150 units), its confirm puts (or already put) the item into this bag too, and its pickup
     // event never comes (the unit is gone). The bag's count before the screen opened is the last normal-play frame's
     // (the confirm sends the bag ~1.5 s before the pickup event). PickupGuard.
-    void ArmPickupGuard(const ::game::uItem* unit, int32_t item, int32_t amount)
+    void ArmPickupGuard(const ::game::chara::uItem* unit, int32_t item, int32_t amount)
     {
-        auto rc = ::game::sRoomControl::instance;
-        auto players = ::game::sPlayer::instance;
+        auto rc = ::game::room::sRoomControl::m_instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         auto local = players != nullptr ? players->mpControlled : nullptr;
         int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
         if (local == nullptr || (phase != kPhaseSubScreen && phase != kPhaseMessage))
@@ -1024,7 +1025,7 @@ namespace
             {
                 ArmPickupGuard(unit, op.item, op.amount);
                 s_applyingRemote = true;
-                ::game::sItemPut::instance->pickup(unit);
+                ::game::chara::sItemPut::m_instance->DeleteItem(unit);
                 s_applyingRemote = false;
                 enhanced::Log("coop: sync: remote pickup %s slot %u (item %d x%d): item taken off the floor here", code, op.slot,
                              op.item, op.amount);
@@ -1034,7 +1035,7 @@ namespace
                 // Diagnostics: the item units this PC has (the unit of a written node wasn't found).
                 static uint32_t s_missLogs;
                 if (s_missLogs++ < 6)
-                    if (auto gc = ::game::sGameChara::instance)
+                    if (auto gc = ::game::chara::sGameChara::m_instance)
                     {
                         char list[240];
                         size_t n = 0;
@@ -1045,10 +1046,10 @@ namespace
                             if (u == nullptr || n + 32 >= sizeof(list))
                                 continue;
                             uintptr_t vt = ReadAt<uintptr_t>(u, 0);
-                            if (vt != ::game::uItem::kVtable && u->mArrangeSlot != op.slot)
+                            if (vt != ::game::chara::uItem::kVtable && u->mArrangeSlot != op.slot)
                                 continue;
                             n += std::snprintf(list + n, sizeof(list) - n, " %d/%d/%d%s", u->mArrangeSlot, u->mpScene != nullptr ? u->mpScene->mRoom : -1,
-                                               u->mpScene != nullptr ? u->mpScene->mBaseRoom : -1, vt == ::game::uItem::kVtable ? "" : "(not uItem)");
+                                               u->mpScene != nullptr ? u->mpScene->mBaseRoom : -1, vt == ::game::chara::uItem::kVtable ? "" : "(not uItem)");
                         }
                         enhanced::Log("coop: sync: remote pickup: no unit for slot %u; item units (slot/room/base):%s", op.slot, list);
                     }
@@ -1068,7 +1069,7 @@ namespace
             if (auto unit = FindItemUnit(op.room, op.slot))
             {
                 s_applyingRemote = true;
-                ::game::sItemPut::instance->pickup(unit);
+                ::game::chara::sItemPut::m_instance->DeleteItem(unit);
                 s_applyingRemote = false;
             }
             else
@@ -1077,7 +1078,7 @@ namespace
             break;
         case sync::NodeOpKind::AllocateForPeer:
         {
-            int slot = ::game::sArrange::instance->alloc(NodeListRoom(op));
+            int slot = ::game::arrange::sArrange::m_instance->createUID(NodeListRoom(op));
             if (slot < 0)
             {
                 enhanced::Log("coop: sync: no free node for the peer's drop in %s", code);
@@ -1100,12 +1101,12 @@ namespace
             break;
         case sync::NodeOpKind::UndoPickup:
         {
-            auto items = ::game::sItem::instance;
+            auto items = ::game::chara::sItem::m_instance;
             uint8_t c = Opt().character == enhanced::coop::PlayerCharacter::Billy ? 1 : 0;
             if (items != nullptr)
             {
                 s_applyingRemote = true;
-                int r = items->mBags[c].removeItem(op.item, op.amount);
+                int r = items->mBags[c].SubItem(op.item, op.amount);
                 s_applyingRemote = false;
                 s_ownBagEdited = true;
                 enhanced::Log("coop: sync: pickup of item %d x%d in %s refused by the owner: removed from the bag (%d)", op.item,
@@ -1144,7 +1145,7 @@ namespace
                     if (auto unit = FindItemUnit(r.room, e.slot))
                     {
                         s_applyingRemote = true;
-                        ::game::sItemPut::instance->pickup(unit);
+                        ::game::chara::sItemPut::m_instance->DeleteItem(unit);
                         s_applyingRemote = false;
                         removed++;
                     }
@@ -1189,8 +1190,8 @@ namespace
     // Stores the live units of every loaded scene into sArrange (what a save does first).
     void StoreLiveRooms()
     {
-        if (auto si = ::game::sSceneInfo::instance)
-            si->storeScenes(1);
+        if (auto si = ::game::scene::sSceneInfo::m_instance)
+            si->saveLocateAll(1);
     }
 
     void SendSnapshotsFor(const std::vector<sync::Handoff>& handoffs, sync::Outbox& out)
@@ -1311,13 +1312,13 @@ namespace
         // from there like the title's Load Game (SyncOnLateFrame).
         if (CurrentArea() == Area::Game)
         {
-            auto area = ::mt::sArea::instance;
+            auto area = ::mt::sArea::mpInstance;
             if (area == nullptr)
                 return;
             enhanced::Log("coop: sync: going to the title screen to load the host's save record: %s", why);
             if (s_join == Join::Synced)
                 enhanced::coop::EnemyHoldForReload();
-            area->changeArea(&::game::aTitle::DTI);
+            area->jump(&::game::area::aTitle::DTI);
             s_join = Join::ToTitle;
             return;
         }
@@ -1434,7 +1435,7 @@ namespace
 namespace enhanced::coop
 {
     // Pickup / drop call sites: local node events.
-    void __fastcall Hook_ItemPickup(::game::sItemPut* self, void* /*edx*/, ::game::uItem* unit)
+    void __fastcall Hook_DeleteItem(::game::chara::sItemPut* self, void* /*edx*/, ::game::chara::uItem* unit)
     {
         int room = -1, slot = -1, item = 0, amount = 0;
         bool active = !s_applyingRemote && s_session != nullptr && s_join == Join::Synced && unit != nullptr;
@@ -1449,7 +1450,7 @@ namespace enhanced::coop
                     amount = put->mAmount;
                 }
             });
-        self->pickup(unit);
+        self->DeleteItem(unit);
         if (active)
             s_pickupGuard.OnLocalPickup(item, amount);
         if (!active || room < 0 || room >= sync::kRoomCount || slot < 0)
@@ -1459,15 +1460,15 @@ namespace enhanced::coop
         bool sent = true;
         s_session->LocalEvent(s_out, [&](sync::RoomSync& r, sync::Outbox& o)
                               { sent = r.OnLocalPickup(static_cast<uint16_t>(room), static_cast<uint16_t>(slot), item, amount, o); });
-        auto rc = ::game::sRoomControl::instance;
+        auto rc = ::game::room::sRoomControl::m_instance;
         Log("coop: sync: local pickup %s slot %d (item %d x%d, phase %d)%s", code, slot, item, amount, rc != nullptr ? rc->mPhases.mPhase : -1,
             sent ? "" : ": our drop, sent once the owner has given it its slot");
         Send(s_out);
     }
 
-    ::game::uItem* __fastcall Hook_ItemPut(::game::sItemPut* self, void* /*edx*/, int32_t* item, float* pos, float* rot)
+    ::game::chara::uItem* __fastcall Hook_CreateItem(::game::chara::sItemPut* self, void* /*edx*/, int32_t* item, float* pos, float* rot)
     {
-        auto unit = self->put(item, pos, rot);
+        auto unit = self->CreateItem(item, pos, rot);
         if (s_applyingRemote || s_session == nullptr || s_join != Join::Synced || unit == nullptr)
             return unit;
         Guarded([&]
@@ -1537,12 +1538,12 @@ namespace enhanced::coop
 #ifdef _MSC_VER
     uint32_t s_assertEsi; // ESI at the fatalAssert call: the asserting object in cPlayerThink's checks (0x4FADD0)
 #else
-    // Named for Hook_FatalAssertEntry's asm, which only basic asm may reference in a naked function.
+    // Named for Hook_ReleaseAssertEntry's asm, which only basic asm may reference in a naked function.
     __attribute__((used)) uint32_t s_assertEsi asm("enhanced_coop_assertEsi");
-    __attribute__((used)) void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...) asm("enhanced_coop_fatalAssert");
+    __attribute__((used)) void __cdecl Hook_ReleaseAssert(const char* file, int line, const char* fmt, ...) asm("enhanced_coop_fatalAssert");
 #endif
 
-    void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...)
+    void __cdecl Hook_ReleaseAssert(const char* file, int line, const char* fmt, ...)
     {
         char msg[512];
         va_list args;
@@ -1565,7 +1566,7 @@ namespace enhanced::coop
         Guarded([&]
         {
             // Read as a think (fatalAssert's esi is one in cPlayerThink.cpp's asserts): +4 its owner.
-            auto obj = reinterpret_cast<::game::cPlayerThink*>(static_cast<uintptr_t>(s_assertEsi));
+            auto obj = reinterpret_cast<::game::chara::cPlayerThink*>(static_cast<uintptr_t>(s_assertEsi));
             auto owner = obj->mpOwner;
             Log("coop:   esi %p (vt %08X, +4 %p: vt %08X think %p scene %p)", static_cast<void*>(obj), ReadAt<uint32_t>(obj, 0),
                 static_cast<void*>(owner), owner != nullptr ? ReadAt<uint32_t>(owner, 0) : 0,
@@ -1573,7 +1574,7 @@ namespace enhanced::coop
         });
         Guarded([&]
         {
-            auto players = ::game::sPlayer::instance;
+            auto players = ::game::chara::sPlayer::m_instance;
             if (players == nullptr)
                 return;
             for (bool controlled : {true, false})
@@ -1582,7 +1583,7 @@ namespace enhanced::coop
                 auto think = unit != nullptr ? unit->mpThink : nullptr;
                 auto owner = think != nullptr ? think->mpOwner : nullptr;
                 Log("coop:   sPlayer+0x%02X unit %p vt %08X think %p (vt %08X, owner %p, state %d)",
-                    static_cast<unsigned>(controlled ? offsetof(::game::sPlayer, mpControlled) : offsetof(::game::sPlayer, mpPartner)),
+                    static_cast<unsigned>(controlled ? offsetof(::game::chara::sPlayer, mpControlled) : offsetof(::game::chara::sPlayer, mpPartner)),
                     static_cast<void*>(unit), unit != nullptr ? ReadAt<uint32_t>(unit, 0) : 0, static_cast<void*>(think),
                     think != nullptr ? ReadAt<uint32_t>(think, 0) : 0, static_cast<void*>(owner), think != nullptr ? think->mState : -1);
             }
@@ -1592,15 +1593,15 @@ namespace enhanced::coop
 
     // fatalAssert's entry jumps here: keeps ESI, then the logger.
 #ifdef _MSC_VER
-    __declspec(naked) void Hook_FatalAssertEntry()
+    __declspec(naked) void Hook_ReleaseAssertEntry()
     {
         __asm {
             mov s_assertEsi, esi
-            jmp Hook_FatalAssert
+            jmp Hook_ReleaseAssert
         }
     }
 #else
-    __attribute__((naked)) void Hook_FatalAssertEntry()
+    __attribute__((naked)) void Hook_ReleaseAssertEntry()
     {
         asm("movl %esi, enhanced_coop_assertEsi\n\t"
             "jmp enhanced_coop_fatalAssert");
@@ -1629,20 +1630,20 @@ namespace enhanced::coop
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    // Every call of startGameOver (0x5ADCA0) in the game: the player think's deaths (0x4FED6D,
+    // Every call of initGameOver (0x5ADCA0) in the game: the player think's deaths (0x4FED6D,
     // 0x5037F1, 0x503A31, 0x503B98), the script's GameOver op (0x56F264), 0x57FD50, the up-cut
     // (0x65DD58) and 0x48278E. Logged with the caller, so a game over that nobody expects (M7: the
     // guest entering sh1e after the train crash) says where it came from.
     constexpr uintptr_t kStartGameOverSites[] = {0x48278E, 0x4FED6D, 0x5037F1, 0x503A31, 0x503B98, 0x56F264, 0x57FD50, 0x65DD58};
     constexpr uintptr_t kUpCutTimeoutSite = 0x65DD58;
-    void __fastcall Hook_StartGameOver(::game::sGameOver* mgr, void* /*edx*/, ::game::uCharaBase* unit, int cause)
+    void __fastcall Hook_InitGameOver(::game::gui::sGameOver* mgr, void* /*edx*/, ::game::chara::uCharaBase* unit, int cause)
     {
 #ifdef _MSC_VER
         auto site = reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5;
 #else
         auto site = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - 5;
 #endif
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         const char* who = "another unit";
         if (players != nullptr && unit == players->mpControlled)
             who = "the controlled player";
@@ -1656,15 +1657,15 @@ namespace enhanced::coop
             return;
         }
         Log("coop: game over requested by 0x%08X for %s (cause %d)", static_cast<unsigned>(site), who, cause);
-        mgr->start(unit, cause);
+        mgr->initGameOver(unit, cause);
     }
 
     // Script op 0x27 SetEnemyFlag (0x577970): yields (0 = run again next frame) while our spawn owns
     // 0x59C320's load state, so it can't finish with our resources and set its own flag.
-    constexpr uintptr_t kOpSetEnemyFlag = 0x577970; // hooked: sTrigger::opSetEnemyFlag, in the op table
-    constexpr int kOpSetEnemyFlagIndex = 0x27;
+    constexpr uintptr_t kEvCmdSetEnemyFlag = 0x577970; // hooked: cEventCmd::evCmd_SetEnemyFlag, in the op table
+    constexpr int kEvCmdSetEnemyFlagIndex = 0x27;
     uint32_t s_setEnemyFlagYields;
-    int __cdecl Hook_SetEnemyFlagOp(::game::sTrigger::Thread* t)
+    int __cdecl Hook_EvCmdSetEnemyFlag(::game::script::EV_CONTEXT* t)
     {
         if (s_spawnOwnsLoad && !s_pendingSpawns.empty())
         {
@@ -1672,29 +1673,29 @@ namespace enhanced::coop
                 Log("coop: sync: script SetEnemyFlag waits: a synced enemy flag is loading its resources");
             return 0;
         }
-        return ::game::sTrigger::opSetEnemyFlag(t);
+        return ::game::script::cEventCmd::evCmd_SetEnemyFlag(t);
     }
 
     // --- Only the host writes the save file (M9 policy; M11: the clear save and every other write) ------
     // cSaveManager (*0xDCC018 + 0x20) runs one op at a time from its dispatch 0x6133D0: op 1 0x612AD0
     // (a new, empty file: all 20 slots blank), op 2 0x612C40 (deletes the file: 0x8B3170 -> 0x8B35C0,
-    // ISteamRemoteStorage vtable +0xC FileDelete), ops 3/4 0x613080 (opSave: a slot, a copy, the whole
+    // ISteamRemoteStorage vtable +0xC FileDelete), ops 3/4 0x613080 (execSave: a slot, a copy, the whole
     // file 0x15 for the options, 0x18 all slots) and op 5/6 (load). Ops 1, 3 and 4 write the whole save
     // file (0x8B3280) from this PC's mirror at +0x23A7C8, op 2 deletes it. A guest that joined from
     // the title screen never read the file, so its mirror shows every slot as "No Data" (seen after the
     // ending, M11); a write from there would replace the shared save with blanks. On one PC both
-    // instances share the Steam account's data0.bin. opSave itself only writes while the save header's
+    // instances share the Steam account's data0.bin. execSave itself only writes while the save header's
     // owner (+0xA0/+0xA4) is this Steam user (0x612600), else result 5 and no write. On the guest the
     // three dispatch calls refuse every write op the same way: result (+0x0C) 5, step (+0x08) 0, so the
     // op ends next frame and the screen shows its own failure.
-    // Hook sites: the dispatch's calls of opCreate, opDelete and opSave.
-    constexpr uintptr_t kSaveOpCreate = 0x612AD0, kSaveOp2 = 0x612C40, kSaveOpSave = 0x613080;
-    constexpr uintptr_t kSaveOpCreateSite = 0x6133E0, kSaveOp2Site = 0x6133E8, kSaveOpSaveSite = 0x6133F0;
-    constexpr int32_t kSaveResultRefused = 5; // as opSave's owner check (0x612600)
+    // Hook sites: the dispatch's calls of execCreate, execDestroy and execSave.
+    constexpr uintptr_t kExecCreate = 0x612AD0, kExecDestroy = 0x612C40, kExecSave = 0x613080;
+    constexpr uintptr_t kExecCreateSite = 0x6133E0, kExecDestroySite = 0x6133E8, kExecSaveSite = 0x6133F0;
+    constexpr int32_t kSaveResultRefused = 5; // as execSave's owner check (0x612600)
 
     bool GuestNoSave() { return GetConfig().session && !IsHost(); }
 
-    void RefusedSaveOp(::game::cSaveManager* mgr, void (::game::cSaveManager::*orig)())
+    void RefusedSaveOp(::game::save::cSaveManager* mgr, void (::game::save::cSaveManager::*orig)())
     {
         if (!GuestNoSave() || mgr->mStep != 1)
         {
@@ -1706,20 +1707,20 @@ namespace enhanced::coop
         mgr->mStep = 0;
         StoryNoteOnlyHostSaves();
     }
-    void __fastcall Hook_SaveOpCreate(::game::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::cSaveManager::opCreate); }
-    void __fastcall Hook_SaveOp2(::game::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::cSaveManager::opDelete); }
-    void __fastcall Hook_SaveOpSave(::game::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::cSaveManager::opSave); }
+    void __fastcall Hook_ExecCreate(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execCreate); }
+    void __fastcall Hook_ExecDestroy(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execDestroy); }
+    void __fastcall Hook_ExecSave(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execSave); }
 
     // The game's own save captures the game with 0x6136D0 too (its only callers, in the save op
     // 0x613080): the players' nodes are put right first (FixPlayerNodes), or the save has the same
     // partner missing as a resync had.
     constexpr uintptr_t kSaveCaptureSites[] = {0x6131E1, 0x6131F9};
-    void __fastcall Hook_SaveCapture(::game::cSaveManager* mgr, void* /*edx*/, int slot)
+    void __fastcall Hook_StoreGameData(::game::save::cSaveManager* mgr, void* /*edx*/, int slot)
     {
         enhanced::coop::RemotePlace elsewhere;
         bool apart = false;
         Guarded([&] { apart = FixPlayerNodes("save", &elsewhere); });
-        mgr->capture(slot);
+        mgr->storeGameData(slot);
         if (apart && slot >= 0 && slot < 20)
             Guarded([&]
             {
@@ -1740,18 +1741,18 @@ namespace enhanced::coop
     // save point sSaveManager +0x28 == 0x0C is the clear save), 2 fade in (0x5D3400), 3 the first page
     // (0x5D2E00), 4 the list, 6 the save worker (0x5D3C00 -> 0x5D1D00), 9 "Return to title screen
     // without saving?" (0x5D3010: Yes -> 10), 10 fade out (0x5D3100: then 0x0B when +0x3E4 is set,
-    // else 0x0C, close), 0x0B to the title (0x5D3B50: sArea +0x28 changeArea(0xDCC140)). On the guest
+    // else 0x0C, close), 0x0B to the title (0x5D3B50: sArea +0x28 jump(0xDCC140)). On the guest
     // the clear save's screen goes from page 3 straight to page 10 with +0x3E4 set: the game's own
     // "return to title without saving", without showing the list. Only a save screen reaches page 3
     // (the title's Load Game goes 2 -> 7), and the save point 0x0C is set only for the clear save.
-    constexpr uintptr_t kSaveScreenUpdateSlot = 0xCE0800, kSaveScreenUpdate = 0x5D2A70; // uGUISave's vtable +0x20: update
+    constexpr uintptr_t kSaveScreenMoveSlot = 0xCE0800, kSaveScreenMove = 0x5D2A70; // uGUISave's vtable +0x20: update
     constexpr uint8_t kSavePointClear = 0x0C;
 
-    void __fastcall Hook_SaveScreen(::game::uGUISave* screen)
+    void __fastcall Hook_SaveScreen(::game::gui::uGUISave* screen)
     {
         Guarded([&]
         {
-            auto mgr = ::game::sSaveManager::instance;
+            auto mgr = ::game::save::sSaveManager::m_instance;
             if (!GuestNoSave() || mgr == nullptr || mgr->mSavePoint != kSavePointClear || screen->mMode != 3 || screen->mStep != 0)
                 return;
             screen->mToTitle = 1;
@@ -1760,7 +1761,7 @@ namespace enhanced::coop
             Log("coop: sync: the clear save's Save Game list: only the host saves in co-op; to the title without saving here");
             StoryNoteOnlyHostSaves();
         });
-        screen->update();
+        screen->move();
     }
 
     // The title at boot (0x5EBAD0, state +0x27C): state 0x14 reads the save file (op 6); result 3 (no
@@ -1781,24 +1782,24 @@ namespace enhanced::coop
         }
         Log("coop: sync: no save file on this PC: not created (the co-op guest never writes the save file)");
         if (auto menu = title->mpMenu)
-            menu->playSequence(0x0B, 0);
+            menu->set(0x0B, false);
         title->mState = 6;
     }
 
     void InstallSaveGuard()
     {
         int n = 0;
-        n += PatchCall(kSaveOpCreateSite, kSaveOpCreate, reinterpret_cast<void*>(&Hook_SaveOpCreate)) ? 1 : 0;
-        n += PatchCall(kSaveOp2Site, kSaveOp2, reinterpret_cast<void*>(&Hook_SaveOp2)) ? 1 : 0;
-        n += PatchCall(kSaveOpSaveSite, kSaveOpSave, reinterpret_cast<void*>(&Hook_SaveOpSave)) ? 1 : 0;
+        n += PatchCall(kExecCreateSite, kExecCreate, reinterpret_cast<void*>(&Hook_ExecCreate)) ? 1 : 0;
+        n += PatchCall(kExecDestroySite, kExecDestroy, reinterpret_cast<void*>(&Hook_ExecDestroy)) ? 1 : 0;
+        n += PatchCall(kExecSaveSite, kExecSave, reinterpret_cast<void*>(&Hook_ExecSave)) ? 1 : 0;
         int captures = 0;
         for (auto site : kSaveCaptureSites)
-            captures += PatchCall(site, kCapture, reinterpret_cast<void*>(&Hook_SaveCapture)) ? 1 : 0;
+            captures += PatchCall(site, kStoreGameData, reinterpret_cast<void*>(&Hook_StoreGameData)) ? 1 : 0;
         int screens = PatchCall(kTitleCreatePromptSite, kTitleCreatePrompt, reinterpret_cast<void*>(&Hook_TitleCreatePrompt), 0xE9) ? 1 : 0;
         {
-            auto slot = reinterpret_cast<uintptr_t*>(kSaveScreenUpdateSlot);
+            auto slot = reinterpret_cast<uintptr_t*>(kSaveScreenMoveSlot);
             void* hook = reinterpret_cast<void*>(&Hook_SaveScreen);
-            if (*slot == kSaveScreenUpdate && WriteMemory(slot, &hook, sizeof(hook)))
+            if (*slot == kSaveScreenMove && WriteMemory(slot, &hook, sizeof(hook)))
                 screens++;
         }
         Log("coop: save guard (%s): write ops %d/3, clear-save list and create prompt %d/2, the players' nodes before a save %d/2",
@@ -1807,12 +1808,12 @@ namespace enhanced::coop
 
     // ---- M19: the start caption together, Load Game in step (caption_sync.h) ---------------------------
     // sRoomControl's start step (0x60EA10, state +0x120): state 0 calls 0x60F710 (from 0x60EA2F), which sets
-    // up the room's start and opens the start caption (0x60F760: sGUIMessage::openTimed 0x5D5080 at 0x60F8E0,
+    // up the room's start and opens the start caption (0x60F760: sGameGUI::openTimed 0x5D5080 at 0x60F8E0,
     // id sRoomControl +0x138) and returns true; state 1 (0x60FCE0) waits until the caption is closed, then
     // the room plays (states 2..6). The hook holds state 0 (returns false: the step runs again next frame)
     // until both games are there.
-    constexpr uintptr_t kRoomStartCaptionSite = 0x60EA2F, kRoomStartCaption = 0x60F710; // sRoomControl::startCaption
-    // The caption is sGUIMessage's uGUIInGameMessage.
+    constexpr uintptr_t kLoadRoomFirstInitSite = 0x60EA2F, kLoadRoomFirstInit = 0x60F710; // sRoomControl::loadRoomFirstInit
+    // The caption is sGameGUI's uGUIInGameMessage.
 
     uint64_t s_lastLateMs;
     float s_lateFrameMs = 16.7f; // the late frame's time (a moving average): the guest's take-in time
@@ -1828,15 +1829,15 @@ namespace enhanced::coop
         return s_loadFollow;
     }
 
-    ::game::uGUIInGameMessage* CaptionMessage()
+    ::game::gui::uGUIInGameMessage* CaptionMessage()
     {
-        auto gui = ::game::sGUIMessage::instance;
+        auto gui = ::game::gui::sGameGUI::mpInstance;
         return gui != nullptr ? gui->mpInGameMessage : nullptr;
     }
 
     int RoomStartState()
     {
-        auto rc = ::game::sRoomControl::instance;
+        auto rc = ::game::room::sRoomControl::m_instance;
         return rc != nullptr && CurrentArea() == Area::Game ? static_cast<int32_t>(rc->mStartState) : -1;
     }
 
@@ -1889,12 +1890,12 @@ namespace enhanced::coop
     }
 
     // Host, aInGameStart mode 1: the record being loaded, from the save mirror slot the title's load chose
-    // (sSaveManager +0x24, the slot applySlot loads). Not a capture: the game isn't set up for one before
+    // (sSaveManager +0x24, the slot applyGameData loads). Not a capture: the game isn't set up for one before
     // its first playable frame (the save function crashed at 0x522AF0 from the room start's step).
     bool TakeLoadRecord()
     {
         auto save = SaveObject();
-        auto mgr = ::game::sSaveManager::instance;
+        auto mgr = ::game::save::sSaveManager::m_instance;
         s_loadRecord.clear();
         if (save == nullptr || mgr == nullptr)
             return false;
@@ -1967,7 +1968,7 @@ namespace enhanced::coop
             static_cast<unsigned long long>(NowMs64()));
     }
 
-    bool __fastcall Hook_RoomStartCaption(::game::sRoomControl* roomControl, void* /*edx*/)
+    bool __fastcall Hook_LoadRoomFirstInit(::game::room::sRoomControl* roomControl, void* /*edx*/)
     {
         bool hold = false;
         Guarded([&] {
@@ -1977,7 +1978,7 @@ namespace enhanced::coop
         });
         if (hold)
             return false;
-        bool opened = roomControl->startCaption();
+        bool opened = roomControl->loadRoomFirstInit();
         if (opened)
             Guarded([] { JoinCaptionOpened(); });
         return opened;
@@ -2026,43 +2027,43 @@ namespace enhanced::coop
         InstallSaveGuard();
         AddVectoredExceptionHandler(1, CrashLogger);
         {
-            constexpr uintptr_t kFatalAssert = 0x401F50;
+            constexpr uintptr_t kReleaseAssert = 0x401F50;
             const uint8_t expected[] = {0x81, 0xEC, 0x80, 0x03, 0x00, 0x00};
-            if (std::memcmp(reinterpret_cast<const void*>(kFatalAssert), expected, sizeof(expected)) == 0)
+            if (std::memcmp(reinterpret_cast<const void*>(kReleaseAssert), expected, sizeof(expected)) == 0)
             {
                 uint8_t jump[5] = {0xE9};
-                int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_FatalAssertEntry) - (kFatalAssert + 5));
+                int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_ReleaseAssertEntry) - (kReleaseAssert + 5));
                 std::memcpy(jump + 1, &rel, 4);
-                Log("coop: fatalAssert logger: %s", WriteMemory(reinterpret_cast<void*>(kFatalAssert), jump, 5) ? "ok" : "failed");
+                Log("coop: fatalAssert logger: %s", WriteMemory(reinterpret_cast<void*>(kReleaseAssert), jump, 5) ? "ok" : "failed");
             }
         }
         if (!Opt().sync)
             return;
         int n = 0;
-        for (auto site : kItemPickupSites)
-            n += PatchCall(site, kItemPickup, reinterpret_cast<void*>(&Hook_ItemPickup)) ? 1 : 0;
+        for (auto site : kDeleteItemSites)
+            n += PatchCall(site, kDeleteItem, reinterpret_cast<void*>(&Hook_DeleteItem)) ? 1 : 0;
         int m = 0;
-        for (auto site : kItemPutSites)
-            m += PatchCall(site, kItemPut, reinterpret_cast<void*>(&Hook_ItemPut)) ? 1 : 0;
+        for (auto site : kCreateItemSites)
+            m += PatchCall(site, kCreateItem, reinterpret_cast<void*>(&Hook_CreateItem)) ? 1 : 0;
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
         {
-            auto slot = reinterpret_cast<uintptr_t*>(kTitleUpdateSlot);
-            void* hook = reinterpret_cast<void*>(&Hook_TitleUpdate);
-            bool ok = *slot == kTitleUpdate && WriteMemory(slot, &hook, sizeof(hook));
+            auto slot = reinterpret_cast<uintptr_t*>(kTitleMoveSlot);
+            void* hook = reinterpret_cast<void*>(&Hook_TitleMove);
+            bool ok = *slot == kTitleMove && WriteMemory(slot, &hook, sizeof(hook));
             Log("coop: sync: title screen update hooked (the new-game follow): %s", ok ? "ok" : "FAILED");
         }
         Log("coop: sync: room start hooked (the start caption together, M19): %s",
-            PatchCall(kRoomStartCaptionSite, kRoomStartCaption, reinterpret_cast<void*>(&Hook_RoomStartCaption)) ? "ok" : "FAILED");
+            PatchCall(kLoadRoomFirstInitSite, kLoadRoomFirstInit, reinterpret_cast<void*>(&Hook_LoadRoomFirstInit)) ? "ok" : "FAILED");
         int g = 0;
         for (auto site : kStartGameOverSites)
-            g += PatchCall(site, kStartGameOver, reinterpret_cast<void*>(&Hook_StartGameOver)) ? 1 : 0;
+            g += PatchCall(site, kInitGameOver, reinterpret_cast<void*>(&Hook_InitGameOver)) ? 1 : 0;
         Log("coop: game over call sites hooked %d/%zu", g, sizeof(kStartGameOverSites) / sizeof(kStartGameOverSites[0]));
         {
-            auto slot = reinterpret_cast<void**>(&::game::sTrigger::sOps[kOpSetEnemyFlagIndex].mpHandler);
+            auto slot = reinterpret_cast<void**>(&::game::script::sEventScript::sOps[kEvCmdSetEnemyFlagIndex].mpHandler);
             int ok = 0;
-            if (reinterpret_cast<uintptr_t>(*slot) == kOpSetEnemyFlag)
+            if (reinterpret_cast<uintptr_t>(*slot) == kEvCmdSetEnemyFlag)
             {
-                void* hook = reinterpret_cast<void*>(&Hook_SetEnemyFlagOp);
+                void* hook = reinterpret_cast<void*>(&Hook_EvCmdSetEnemyFlag);
                 ok = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
             }
             Log("coop: sync: SetEnemyFlag op serialized with the enemy flag spawns: %d/1", ok);
@@ -2220,17 +2221,17 @@ namespace enhanced::coop
     constexpr int kFailSound = 0x805;
     bool s_attractPausedByUs;
 
-    void __fastcall Hook_TitleUpdate(::game::gui::uGUITitle* title)
+    void __fastcall Hook_TitleMove(::game::gui::uGUITitle* title)
     {
         s_titleObject = title;
         int32_t before = title->mState;
-        title->update();
+        title->move();
         int32_t after = title->mState;
         bool linked = !IsHost() && net::GetState() == net::State::Connected;
         if (invite::TitleRefusesChoice(before, after, linked))
         {
             title->mState = before;
-            ::game::playGuiSound(kFailSound);
+            ::game::gui::uGameGUI::SC_FXReq(kFailSound);
             Log("coop: title: %s refused: this game follows the host's (it comes back when the connection drops)",
                 after == invite::kTitleNewGame ? "New Game" : "Load Game");
         }
@@ -2348,12 +2349,12 @@ namespace enhanced::coop
 
     void SyncGoToTitle(const char* why)
     {
-        auto area = ::mt::sArea::instance;
+        auto area = ::mt::sArea::mpInstance;
         Area a = CurrentArea();
         if (area == nullptr || (a != Area::Game && a != Area::InGameStart))
             return;
         Log("coop: going to the title screen: %s", why);
-        area->changeArea(&::game::aTitle::DTI);
+        area->jump(&::game::area::aTitle::DTI);
     }
     int SyncNewGameState() { return s_followInit ? static_cast<int>(Follow().Stage()) : 0; }
 
@@ -2432,7 +2433,7 @@ namespace enhanced::coop
             {
                 // Host: a New Game starts (aInGameStart, mode 0): offer it to the guest. A load (mode 1)
                 // joins by the save record, as before.
-                auto gameState = ::game::sGameState::instance;
+                auto gameState = ::game::game_info::sGameInfo::m_instance;
                 if (IsHost() && area == Area::InGameStart && gameState != nullptr)
                 {
                     int32_t mode = gameState->mMode;
@@ -2498,7 +2499,7 @@ namespace enhanced::coop
             // Shared death: our room phase went to 14 by itself (our player died).
             if (Opt().sharedDeath)
             {
-                auto rc = ::game::sRoomControl::instance;
+                auto rc = ::game::room::sRoomControl::m_instance;
                 int phase = area == Area::Game && rc != nullptr ? rc->mPhases.mPhase : -1;
                 if (phase != kPhaseDead)
                 {
@@ -2579,7 +2580,7 @@ namespace enhanced::coop
                     if (!s_recordEscLogged)
                         enhanced::Log("coop: sync: the host's record waits for a playable frame here (the host is frozen for it): Esc / Enter");
                     s_recordEscLogged = true;
-                    auto rc = ::game::sRoomControl::instance;
+                    auto rc = ::game::room::sRoomControl::m_instance;
                     bool message = rc != nullptr && rc->mPhases.mPhase == kPhaseMessage;
                     enhanced::coop::StoryPressKey(message, "the host's record waits for a playable frame");
                 }
@@ -2590,7 +2591,7 @@ namespace enhanced::coop
             // states and deaths still go across (a kill can start the event that waits for it).
             if (!s_playableFrame && s_join == Join::Synced && s_session != nullptr && area == Area::Game)
             {
-                auto rc = ::game::sRoomControl::instance;
+                auto rc = ::game::room::sRoomControl::m_instance;
                 EnemyOnEventFrame(rc != nullptr ? rc->mPhases.mPhase : -1, LocalRoom());
             }
             s_playableFrame = false;
@@ -2608,13 +2609,13 @@ namespace enhanced::coop
         if (s_remoteGameOver)
         {
             s_remoteGameOver = false;
-            auto players = ::game::sPlayer::instance;
+            auto players = ::game::chara::sPlayer::m_instance;
             auto local = players != nullptr ? players->mpControlled : nullptr;
-            auto mgr = ::game::sGameOver::instance;
+            auto mgr = ::game::gui::sGameOver::m_instance;
             if (local != nullptr && mgr != nullptr && !s_gameOverSent)
             {
                 s_gameOverSent = true; // don't send it back
-                mgr->start(local, 0);
+                mgr->initGameOver(local, 0);
                 Log("coop: game over started (the other player died)");
             }
         }
@@ -2716,19 +2717,19 @@ namespace enhanced::coop
     // The synced part of a playable frame (SyncOnPlayable) or of a running menu's frame (SyncOnLiveMenu).
     void SyncedStep(const sync::GameFrame& g, uint64_t now)
     {
-        if (auto rc = ::game::sRoomControl::instance; rc != nullptr && rc->mPhases.mPhase == 1 && !s_pickupGuard.Armed())
+        if (auto rc = ::game::room::sRoomControl::m_instance; rc != nullptr && rc->mPhases.mPhase == 1 && !s_pickupGuard.Armed())
             if (auto bag = OwnBag())
                 std::memcpy(s_playBag, bag->mSlots, sizeof(s_playBag));
         if (s_pickupGuard.Armed())
         {
             int32_t item = s_pickupGuard.Item();
-            auto rc = ::game::sRoomControl::instance;
+            auto rc = ::game::room::sRoomControl::m_instance;
             bool playing = rc != nullptr && rc->mPhases.mPhase == 1;
             if (int32_t n = s_pickupGuard.Check(OwnItemCount(item), playing, now); n > 0)
-                if (auto items = ::game::sItem::instance)
+                if (auto items = ::game::chara::sItem::m_instance)
                 {
                     s_applyingRemote = true;
-                    int r = items->mBags[Opt().character == PlayerCharacter::Billy ? 1 : 0].removeItem(item, n);
+                    int r = items->mBags[Opt().character == PlayerCharacter::Billy ? 1 : 0].SubItem(item, n);
                     s_applyingRemote = false;
                     s_ownBagEdited = true;
                     enhanced::Log("coop: sync: item %d x%d came into our bag after the other player took it: taken back out (%d)", item, n, r);
@@ -2745,16 +2746,16 @@ namespace enhanced::coop
         if (s_dropTestWanted)
         {
             s_dropTestWanted = false;
-            auto players = ::game::sPlayer::instance;
+            auto players = ::game::chara::sPlayer::m_instance;
             auto local = players != nullptr ? players->mpControlled : nullptr;
-            auto put = ::game::sItemPut::instance;
+            auto put = ::game::chara::sItemPut::m_instance;
             if (local != nullptr && put != nullptr)
             {
-                // What the inventory's drop does (0x5E4B84): sItemPut::put through the same hook.
+                // What the inventory's drop does (0x5E4B84): sItemPut::CreateItem through the same hook.
                 int32_t item[2] = {kDropTestItem, 1};
                 float pos[3] = {local->mPos[0], local->mPos[1], local->mPos[2]};
                 float rot[3] = {0, 0, 0};
-                Hook_ItemPut(put, nullptr, item, pos, rot);
+                Hook_CreateItem(put, nullptr, item, pos, rot);
             }
         }
         if (s_resyncWanted)
@@ -2827,11 +2828,11 @@ namespace enhanced::coop
     // so only this PC has it: a desync that the hash exchange must find and heal.
     void SyncDesyncTest(int flag)
     {
-        auto flags = ::game::sFlag::instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
         if (flags == nullptr || s_session == nullptr)
             return;
         bool value = !sync::GetBit(reinterpret_cast<const uint8_t*>(flags->mBits), static_cast<uint16_t>(flag));
-        flags->setFlagRaw(static_cast<uint32_t>(flag), value ? 1 : 0);
+        flags->setWithoutCheck(static_cast<uint32_t>(flag), value ? 1 : 0);
         sync::GameFrame g;
         if (ReadFrame(g))
             s_session->Rebase(g);

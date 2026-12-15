@@ -3,7 +3,7 @@
 #include "game/system/sGamePause.h"
 #include "interop/interop.h"
 
-namespace game
+namespace game::pause
 {
-    void sGamePause::openMenu() { interop::call<0x600FF0, &sGamePause::openMenu>(this); }
+    void sGamePause::enableGamePause() { interop::call<0x600FF0, &sGamePause::enableGamePause>(this); }
 }

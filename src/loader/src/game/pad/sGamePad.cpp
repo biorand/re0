@@ -4,5 +4,5 @@
 
 namespace game::pad
 {
-    cPlayerPad* sGamePad::getPlayerInput(int ch) { return interop::call<0x600630, &sGamePad::getPlayerInput>(this, ch); }
+    cPlayerPad* sGamePad::getPlayerPad(int ch) { return interop::call<0x600630, &sGamePad::getPlayerPad>(this, ch); }
 }

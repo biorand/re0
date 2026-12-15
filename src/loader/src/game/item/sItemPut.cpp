@@ -2,9 +2,9 @@
 
 #include "game/item/sItemPut.h"
 
-namespace game
+namespace game::chara
 {
-    uItem* sItemPut::put(int32_t* item, float* pos, float* rot) { return interop::call<0x4DE500, &sItemPut::put>(this, item, pos, rot); }
+    uItem* sItemPut::CreateItem(int32_t* item, float* pos, float* rot) { return interop::call<0x4DE500, &sItemPut::CreateItem>(this, item, pos, rot); }
 
-    void sItemPut::pickup(uItem* item) { interop::call<0x4DE730, &sItemPut::pickup>(this, item); }
+    void sItemPut::DeleteItem(uItem* item) { interop::call<0x4DE730, &sItemPut::DeleteItem>(this, item); }
 }

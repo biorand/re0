@@ -16,7 +16,7 @@ namespace mt
     public:
         /// Changes to the area of type dti.
         /// @address vtable +0x28
-        void changeArea(const MtDTI* dti) { interop::vcall<0x28, &sArea::changeArea>(this, dti); }
+        void jump(const MtDTI* dti) { interop::vcall<0x28, &sArea::jump>(this, dti); }
 
         uint8_t _00[0x3824];
         uint32_t mCount; ///< +0x3824, the areas on the stack.
@@ -25,7 +25,7 @@ namespace mt
 
         /// The areas.
         /// @address 0xE2D8C0
-        static inline sArea*& instance = interop::ref<sArea*>(0xE2D8C0);
+        static inline sArea*& mpInstance = interop::ref<sArea*>(0xE2D8C0);
     };
     static_assert(offsetof(sArea, mCount) == 0x3824);
     static_assert(offsetof(sArea, mpAreas) == 0x382C);

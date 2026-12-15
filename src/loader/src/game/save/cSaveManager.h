@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::save
 {
     /// The save file: 20 save records and a mirror of the file's 20 slots, and the ops that read and write it, one
     /// at a time from its dispatch 0x6133D0 (see the Co-op wiki page, M2 and M11). sSaveManager::mpSave.
@@ -20,25 +20,25 @@ namespace game
         /// Applies slot's record from the mirror to the game (what the title's Load Game does after reading the
         /// file).
         /// @address 0x6127D0
-        void applySlot(int slot);
+        void applyGameData(int slot);
 
         /// Op 1: a new, empty save file (all 20 slots blank). __fastcall with this in ecx, which is __thiscall
         /// without arguments.
         /// @address 0x612AD0
-        void opCreate();
+        void execCreate();
 
-        /// Op 2: deletes the save file (ISteamRemoteStorage FileDelete). __fastcall, as opCreate.
+        /// Op 2: deletes the save file (ISteamRemoteStorage FileDelete). __fastcall, as execCreate.
         /// @address 0x612C40
-        void opDelete();
+        void execDestroy();
 
         /// Ops 3 and 4: writes a slot, a copy, the options (0x15) or all slots (0x18) to the file, while the
-        /// file's owner (+0xA0 / +0xA4) is this Steam user (0x612600; else mResult 5). __fastcall, as opCreate.
+        /// file's owner (+0xA0 / +0xA4) is this Steam user (0x612600; else mResult 5). __fastcall, as execCreate.
         /// @address 0x613080
-        void opSave();
+        void execSave();
 
-        /// Captures the game into slot's mirror record (opSave's only callers: 0x6131E1, 0x6131F9).
+        /// Captures the game into slot's mirror record (execSave's only callers: 0x6131E1, 0x6131F9).
         /// @address 0x6136D0
-        void capture(int slot);
+        void storeGameData(int slot);
 
         uint8_t _00[0x04];
         int32_t mOp;     ///< +0x04, the op running (0 none).

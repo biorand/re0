@@ -31,15 +31,16 @@
 #include "game/arrange/sArrange.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
-#include "game/flag/sFlag.h"
+#include "game/event/cEventCmd.h"
+#include "game/flag/sFlagManager.h"
+#include "game/game_info/sGameInfo.h"
 #include "game/pad/sGamePad.h"
-#include "game/scene/sSceneInfo.h"
 #include "game/room/sRoomControl.h"
-#include "game/script/sTrigger.h"
-#include "game/state/sGameState.h"
+#include "game/scene/sSceneInfo.h"
+#include "game/script/sEventScript.h"
+#include "game/sound/sBH0Sound.h"
 #include "game/unit/sGameUnit.h"
 #include "mt/sMain.h"
-#include "mt/sSound.h"
 
 #include <algorithm>
 #include <atomic>
@@ -79,8 +80,8 @@ namespace
     }
 
     // Typed views of the script objects this file holds as raw pointers (game/).
-    ::game::sTrigger::Thread* ThreadAt(void* p) { return static_cast<::game::sTrigger::Thread*>(p); }
-    const ::game::sTrigger::Thread* ThreadAt(const void* p) { return static_cast<const ::game::sTrigger::Thread*>(p); }
+    ::game::script::EV_CONTEXT* ThreadAt(void* p) { return static_cast<::game::script::EV_CONTEXT*>(p); }
+    const ::game::script::EV_CONTEXT* ThreadAt(const void* p) { return static_cast<const ::game::script::EV_CONTEXT*>(p); }
 
     const enhanced::coop::GameOptions& Opt() { return enhanced::coop::GetConfig().game; }
     bool IsHost() { return enhanced::coop::GetConfig().role == net::Role::Host; }
@@ -104,27 +105,27 @@ namespace
 
     constexpr uint32_t kPlayerPause = 0x2;
 
-    // Room scripts. sTrigger (*0xDCBEBC): 8 script threads at +0x114, 0x88 each.
-    constexpr uintptr_t kTriggerStart = 0x57F800;    // __thiscall(sTrigger*, room, index, type) -> thread or 0, ret 0xC
-    constexpr uintptr_t kTriggerStartSites[] = {0x567F9C, 0x56818E, 0x56852B};
+    // Room scripts. sEventScript (*0xDCBEBC): 8 script threads at +0x114, 0x88 each.
+    constexpr uintptr_t kEventScriptExec = 0x57F800;    // __thiscall(sEventScript*, room, index, type) -> thread or 0, ret 0xC
+    constexpr uintptr_t kEventScriptExecSites[] = {0x567F9C, 0x56818E, 0x56852B};
     // Op table: 314 x {handler cdecl(thread*) -> 0 yield / 1 next op, arg signature, name}.
-    constexpr int kOpCount = ::game::sTrigger::kOpCount;
+    constexpr int kOpCount = ::game::script::sEventScript::kOpCount;
     constexpr int32_t kStepEndHold = 0x7E570E5D;     // ours: the script waits at a finished event op (end barrier)
 
     using OpFn = int(__cdecl*)(uint8_t* thread);
 
-    ::game::uPlayerBase* LocalUnit()
+    ::game::chara::uPlayerBase* LocalUnit()
     {
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         return players != nullptr ? players->mpControlled : nullptr;
     }
-    ::game::uPlayerBase* PartnerUnit()
+    ::game::chara::uPlayerBase* PartnerUnit()
     {
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         return players != nullptr ? players->mpPartner : nullptr;
     }
 
-    uint16_t BaseRoomOfUnit(const ::game::uCharaBase* unit)
+    uint16_t BaseRoomOfUnit(const ::game::chara::uCharaBase* unit)
     {
         auto scene = unit != nullptr ? unit->mpScene : nullptr;
         int room = scene != nullptr ? scene->mBaseRoom : -1;
@@ -133,7 +134,7 @@ namespace
 
     bool GetFlag(uint16_t id)
     {
-        auto flags = ::game::sFlag::instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
         return flags != nullptr && sync::GetBit(reinterpret_cast<const uint8_t*>(flags->mBits), id);
     }
 
@@ -306,7 +307,7 @@ namespace
         unsigned op = (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1];
         if (op >= kOpCount)
             return 0;
-        return ::game::sTrigger::argSize(::game::sTrigger::sOps[op].mpSignature) + 2;
+        return ::game::script::cEventCmd::argSize(::game::script::sEventScript::sOps[op].mpSignature) + 2;
     }
 
     void AdvanceOp(uint8_t* t)
@@ -387,7 +388,7 @@ namespace
                 return false;
             if (OpAt(script, pc) == kOpTimeAttackEnd)
             {
-                ::game::sTrigger::opTimeAttackEnd(nullptr);
+                ::game::script::cEventCmd::evCmd_TimeAttackEnd(nullptr);
                 return true;
             }
             pc += size;
@@ -458,7 +459,7 @@ namespace
                 {
                     ThreadAt(t)->mPc = pc;
                     ThreadAt(t)->mStep = 0;
-                    ::game::sTrigger::sOps[op].mpHandler(ThreadAt(t));
+                    ::game::script::sEventScript::sOps[op].mpHandler(ThreadAt(t));
                     n++;
                 }
             pc += size;
@@ -532,12 +533,12 @@ namespace
     // The trigger a script thread runs, if it is one of the 8 trigger threads.
     bool ThreadTrigger(const uint8_t* t, uint16_t& room, uint8_t& index)
     {
-        auto trig = ::game::sTrigger::instance;
+        auto trig = ::game::script::sEventScript::m_instance;
         room = sync::kNoRoom;
         index = story::kNoTrigger;
         auto threads = trig != nullptr ? reinterpret_cast<const uint8_t*>(trig->mThreads) : nullptr;
-        constexpr size_t kThreadSize = sizeof(::game::sTrigger::Thread);
-        if (trig == nullptr || t < threads || t >= threads + ::game::sTrigger::kThreadCount * kThreadSize || (t - threads) % kThreadSize != 0)
+        constexpr size_t kThreadSize = sizeof(::game::script::EV_CONTEXT);
+        if (trig == nullptr || t < threads || t >= threads + ::game::script::sEventScript::kThreadCount * kThreadSize || (t - threads) % kThreadSize != 0)
             return false;
         int32_t r = ThreadAt(t)->mRoom;
         int16_t i = ThreadAt(t)->mTrigger;
@@ -560,10 +561,10 @@ namespace
 
     ThreadOrdinal* OrdinalOf(uint8_t* t)
     {
-        auto trig = ::game::sTrigger::instance;
+        auto trig = ::game::script::sEventScript::m_instance;
         auto threads = trig != nullptr ? reinterpret_cast<const uint8_t*>(trig->mThreads) : nullptr;
-        constexpr size_t kThreadSize = sizeof(::game::sTrigger::Thread);
-        if (trig == nullptr || t < threads || t >= threads + ::game::sTrigger::kThreadCount * kThreadSize)
+        constexpr size_t kThreadSize = sizeof(::game::script::EV_CONTEXT);
+        if (trig == nullptr || t < threads || t >= threads + ::game::script::sEventScript::kThreadCount * kThreadSize)
             return nullptr;
         ThreadOrdinal& o = s_ordinals[(t - threads) / kThreadSize];
         if (o.thread != t)
@@ -607,9 +608,9 @@ namespace
     // door was skipped (M15).
     void ForgetCopy(uint32_t thread);
 
-    uint32_t __fastcall Hook_TriggerStart(::game::sTrigger* trig, void* /*edx*/, int room, int index, int type)
+    uint32_t __fastcall Hook_EventScriptExec(::game::script::sEventScript* trig, void* /*edx*/, int room, int index, int type)
     {
-        auto orig = [trig](int room, int index, int type) { return trig->start(room, index, type); };
+        auto orig = [trig](int room, int index, int type) { return trig->exec(room, index, type); };
         if (!Active() || room < 0 || room >= sync::kRoomCount || index < 0 || index >= 0xFF || type < 0 || type >= story::kTriggerTypeCount)
         {
             uint32_t r = orig(room, index, type);
@@ -621,7 +622,7 @@ namespace
         if (trig->running(room, index) != nullptr)
             return orig(room, index, type);
         uint32_t subject = 0, p1 = 0;
-        if (auto rec = trig->record(room, index))
+        if (auto rec = trig->getTrigInfo(room, index))
         {
             p1 = rec->mParam1;
             subject = rec->mSubject;
@@ -678,14 +679,14 @@ namespace
     uint32_t EventId(uint8_t* t, story::EventKind kind)
     {
         uint32_t a = 0, b = 0;
-        ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
+        ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
         // Demo_Start: S2 demo id. PlayMovie: U2 movie id, U1 flag.
         return kind == story::EventKind::Demo ? static_cast<uint32_t>(static_cast<int16_t>(a & 0xFFFF)) & 0xFFFF : (a & 0xFFFF);
     }
 
     void SetPause(bool on)
     {
-        auto gs = ::game::sGameState::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
         if (gs == nullptr)
             return;
         uint32_t f = gs->mFlags;
@@ -777,7 +778,7 @@ namespace
         }
         if (!Active())
             return orig(t);
-        auto gs = ::game::sGameState::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
         if (gs != nullptr && gs->mEventSkip != 0)
             return orig(t); // the game's event skip fast-forwards the script: let it
         int32_t pc = ThreadAt(t)->mPc;
@@ -894,15 +895,15 @@ namespace
     // the trigger's thread (started and freed again, as StartDirectTail does with a mismatch).
     void RunPreEventOpsHere(const story::EventStart& e)
     {
-        auto trig = ::game::sTrigger::instance;
+        auto trig = ::game::script::sEventScript::m_instance;
         if (trig == nullptr || e.triggerRoom == sync::kNoRoom || e.triggerIndex == story::kNoTrigger || e.triggerRoom != s_localRoom ||
             trig->running(e.triggerRoom, e.triggerIndex) != nullptr)
             return;
         int type = 0;
-        if (auto rec = trig->record(e.triggerRoom, e.triggerIndex))
+        if (auto rec = trig->getTrigInfo(e.triggerRoom, e.triggerIndex))
             type = static_cast<int32_t>(rec->mType);
         auto t = reinterpret_cast<uint8_t*>(
-            static_cast<uintptr_t>(trig->start(e.triggerRoom, e.triggerIndex, type)));
+            static_cast<uintptr_t>(trig->exec(e.triggerRoom, e.triggerIndex, type)));
         if (t == nullptr)
             return;
         auto script = ThreadAt(t)->mpScript;
@@ -964,7 +965,7 @@ namespace
     {
         char code[16];
         RoomCode(s_direct.triggerRoom, code);
-        auto trig = ::game::sTrigger::instance;
+        auto trig = ::game::script::sEventScript::m_instance;
         if (trig == nullptr || s_direct.triggerRoom == sync::kNoRoom || s_direct.triggerIndex == story::kNoTrigger)
             return;
         if (s_direct.triggerRoom != s_localRoom)
@@ -978,10 +979,10 @@ namespace
             return;
         }
         int type = 0;
-        if (auto rec = trig->record(s_direct.triggerRoom, s_direct.triggerIndex))
+        if (auto rec = trig->getTrigInfo(s_direct.triggerRoom, s_direct.triggerIndex))
             type = static_cast<int32_t>(rec->mType);
         auto t = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(
-            trig->start(s_direct.triggerRoom, s_direct.triggerIndex, type)));
+            trig->exec(s_direct.triggerRoom, s_direct.triggerIndex, type)));
         if (t == nullptr)
         {
             Log("coop: story: rest of %s T%d not run here: no free script thread", code, s_direct.triggerIndex);
@@ -1124,7 +1125,7 @@ namespace
             char code[16];
             RoomCode(room, code);
             uint32_t a = 0, b = 0;
-            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
+            ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
             Log("coop: story: %s %u, %d in the replay of %s T%d skipped here (the other player's run gives it)", kItemOps[i].name, a & 0xFFFF,
                 static_cast<int16_t>(b & 0xFFFF), code, index);
             AdvanceOp(t);
@@ -1284,7 +1285,7 @@ namespace
     // player follows him as a spectator until dm05 T5.
     //
     // T1 after the fall (story::WaitsForRebeccaOut) shows Billy's map with EventProcWait 31 (0x57D780:
-    // requestPhase 11), then turns the screen back on (scene_disp_on, cineout2). The spectating Rebecca
+    // pushPhase 11), then turns the screen back on (scene_disp_on, cineout2). The spectating Rebecca
     // PC replays it for those, without the map: a spectator's Esc is ignored, so the map stayed open.
     constexpr uint16_t kEventProcFall = 44, kEventProcMap = 31;
     OpFn s_origEventProc, s_origEventProcWait;
@@ -1297,7 +1298,7 @@ namespace
         if (t != nullptr && Active() && s_story->Splits().LocalSpectating() && ThreadAt(t)->mStep == 0 && IsReplayThread(t))
         {
             uint32_t a = 0, b = 0;
-            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
+            ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
             if ((a & 0xFFFF) == kEventProcMap)
             {
                 uint16_t room;
@@ -1313,7 +1314,7 @@ namespace
         if (t != nullptr && Active() && s_story->Splits().RoleOf(story::kRebecca) == story::Role::Spectate)
         {
             uint32_t a = 0, b = 0;
-            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
+            ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
             uint16_t n = static_cast<uint16_t>(a & 0xFFFF);
             bool skip = (n == kEventProcFall && LocalChar() == story::kBilly) || (n == kEventProcMap && LocalChar() == story::kRebecca);
             if (skip)
@@ -1356,7 +1357,7 @@ namespace
         if (t == nullptr)
             return EventProcOp(t, s_origEventProcWait, "EventProcWait");
         uint32_t a = 0, b = 0;
-        ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
+        ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
         if ((a & 0xFFFF) == kEventProcEnemiesDead)
         {
             int dead = enhanced::coop::EnemyEventProcDead(static_cast<uint16_t>(ThreadAt(t)->mRoom));
@@ -1441,8 +1442,8 @@ namespace
     // From 0x4F1520 state 1 (its stack table) and state 6 (indexes 0, 3, 1, 2).
     constexpr ValveStand kValveStands[4] = {
         {421.615f, 1956.454f, 3.141593f, 0}, {217.712f, 571.806f, -1.570796f, 3}, {2279.074f, 1946.187f, 1.570796f, 1}, {123.692f, 1323.769f, -1.570796f, 2}};
-    constexpr uintptr_t kValvePartnerCall = 0x5839D5; // call 0x96CD30 (sPlayer partner getter) in EventProc 24
-    constexpr uintptr_t kPartnerGetter = 0x96CD30;    // sPlayer::getPartner: the call's target, checked before the patch
+    constexpr uintptr_t kValveGetSubCall = 0x5839D5; // call 0x96CD30 (sPlayer partner getter) in EventProc 24
+    constexpr uintptr_t kGetSub = 0x96CD30;    // sPlayer::getSub: the call's target, checked before the patch
 
 
     constexpr uint32_t kSolidValve = 0x200;
@@ -1455,7 +1456,7 @@ namespace
         ValveStage stage = ValveStage::Idle;
         int valve = -1;
         int turnsLeft = 0;
-        ::game::uCharaBase* obj = nullptr;
+        ::game::chara::uCharaBase* obj = nullptr;
         float from[3] = {}, to[3] = {};
         uint32_t sinceMs = 0;
         bool actionWas = false;
@@ -1466,9 +1467,9 @@ namespace
     int s_valveObserved = -1;
 
     // A player's motion id without its bank (0x50E0A0: +0x4A4 & 0xFF), as EventProc 24 compares it.
-    uint16_t PlayerMotionId(const ::game::uPlayerBase* unit) { return static_cast<uint16_t>(unit->mMotion0 & 0xFF); }
+    uint16_t PlayerMotionId(const ::game::chara::uPlayerBase* unit) { return static_cast<uint16_t>(unit->mMotion0 & 0xFF); }
 
-    ::game::uPlayerBase* RebeccaUnit() { return LocalChar() == story::kRebecca ? LocalUnit() : PartnerUnit(); }
+    ::game::chara::uPlayerBase* RebeccaUnit() { return LocalChar() == story::kRebecca ? LocalUnit() : PartnerUnit(); }
 
     // Alone in a co-op session (the other player dropped out or quit): the Rebecca PC still turns the valves itself.
     // The game's turner is the AI partner's job (PlayerEventStart 6), and here Rebecca is the player and Billy the AI:
@@ -1483,11 +1484,11 @@ namespace
     bool LocalSpectatingNow() { return s_story != nullptr && s_story->Splits().LocalSpectating(); }
 
     // EventProc 24's partner (the valve turner): Rebecca's unit on this PC during a co-op story, and alone.
-    ::game::uPlayerBase* __fastcall Hook_ValvePartner(::game::sPlayer* players)
+    ::game::chara::uPlayerBase* __fastcall Hook_ValvePartner(::game::chara::sPlayer* players)
     {
         if ((Active() || ValveAlone()) && players != nullptr && LocalChar() == story::kRebecca)
             return players->mpControlled;
-        return players->getPartner();
+        return players->getSub();
     }
 
     // How many valves are turned (they go in order), or -1 when the valve phase isn't on.
@@ -1512,7 +1513,7 @@ namespace
         return -1;
     }
 
-    bool ValveStandWorld(const ::game::uPlayerBase* unit, int n, float (&out)[3])
+    bool ValveStandWorld(const ::game::chara::uPlayerBase* unit, int n, float (&out)[3])
     {
         auto scene = unit != nullptr ? unit->mpScene : nullptr;
         if (scene == nullptr || n < 0 || n > 3)
@@ -1523,20 +1524,20 @@ namespace
         return true;
     }
 
-    float DistXZ(const ::game::uPlayerBase* unit, const float (&p)[3])
+    float DistXZ(const ::game::chara::uPlayerBase* unit, const float (&p)[3])
     {
         float dx = unit->mPos[0] - p[0], dz = unit->mPos[2] - p[2];
         return std::sqrt(dx * dx + dz * dz);
     }
 
-    ::game::uCharaBase* ValveObject(int n)
+    ::game::chara::uCharaBase* ValveObject(int n)
     {
-        auto arrange = ::game::sArrange::instance;
-        auto gc = ::game::sGameChara::instance;
+        auto arrange = ::game::arrange::sArrange::m_instance;
+        auto gc = ::game::chara::sGameChara::m_instance;
         if (arrange == nullptr || gc == nullptr || n < 0 || n > 3)
             return nullptr;
-        int slot = arrange->find(kRoomPl18, 0x70, 0x5D, kValveStands[n].objectIndex);
-        return slot >= 0 ? gc->unitOfSlot(slot) : nullptr;
+        int slot = arrange->getUID_AreaTypeOffset(kRoomPl18, 0x70, 0x5D, kValveStands[n].objectIndex);
+        return slot >= 0 ? gc->getInfoUID(slot) : nullptr;
     }
 
     // The yaw (setYaw, forward (sin y, 0, cos y)) that faces the AI's direction (cos a, 0, -sin a).
@@ -1547,13 +1548,13 @@ namespace
         auto pad = ::game::pad::sGamePad::mpInstance;
         if (pad == nullptr)
             return false;
-        auto in = pad->getPlayerInput(0);
+        auto in = pad->getPlayerPad(0);
         if (in == nullptr)
             return false;
         return in->actionPressed();
     }
 
-    void ThinkState(const ::game::uPlayerBase* unit, int& state, int& sub)
+    void ThinkState(const ::game::chara::uPlayerBase* unit, int& state, int& sub)
     {
         auto think = unit->mpThink;
         state = think != nullptr ? think->mState : -1;
@@ -1561,44 +1562,44 @@ namespace
     }
 
     // The wheel's motion and the turn's sound for Rebecca's unit at valve n (the AI's state 8 rules).
-    void AnimateValve(::game::uPlayerBase* rebecca, ::game::uCharaBase* obj, float last, float frame)
+    void AnimateValve(::game::chara::uPlayerBase* rebecca, ::game::chara::uCharaBase* obj, float last, float frame)
     {
-        auto sound = ::mt::sSound::instance;
+        auto sound = ::game::sound::sBH0Sound::mpInstance;
         bool looped = frame < last;
         if (sound != nullptr && frame >= kValveSeFrame && (last < kValveSeFrame || looped))
-            sound->playSe(rebecca->mPos, kValveSe, 0xFF, 0x40);
+            sound->FXReq3D(rebecca->mPos, kValveSe, 0xFF, 0x40);
         if (obj == nullptr)
             return;
         bool idle = obj->motionEnded(0) || (obj->mMotionState0 & 0x10) != 0;
         bool window = frame < kValveWheelHi ? frame >= kValveWheelLo : frame >= kValveWheelLate;
         if (idle && window)
-            obj->setMotion(1, ::game::uCharaBase::sMotionFlags, 0.0f, 0.0f);
+            obj->animSet(1, ::game::chara::uCharaBase::sMotionFlags, 0.0f, 0.0f);
     }
 
-    void ValveRelease(::game::uPlayerBase* local, bool done)
+    void ValveRelease(::game::chara::uPlayerBase* local, bool done)
     {
         if (local != nullptr)
         {
             local->mpHeld = nullptr;
-            local->clearCollision(kSolidValve);
+            local->offCommonFlag(kSolidValve);
             int state = 0, sub = 0;
             ThinkState(local, state, sub);
             if (state == 0 && sub == 0xE)
-                local->mpThink->changeState(0, 0, 0);
+                local->mpThink->setRoutine(0, 0, 0);
         }
         // Looked up again: the release can come after a movie, a game over or a reload into pl18, and
         // the wheel object of the turn's start may be gone by then.
         if (done && local != nullptr && BaseRoomOfUnit(local) == kRoomPl18)
         {
             if (auto obj = ValveObject(s_valve.valve))
-                obj->setMotion(0, ::game::uCharaBase::sMotionFlags, 0.0f, 0.0f);
+                obj->animSet(0, ::game::chara::uCharaBase::sMotionFlags, 0.0f, 0.0f);
         }
         s_valve.stage = ValveStage::Idle;
         s_valve.obj = nullptr;
     }
 
     // Rebecca's PC: Action at the next valve turns it.
-    void UpdateValveDriver(::game::uPlayerBase* local, uint32_t now)
+    void UpdateValveDriver(::game::chara::uPlayerBase* local, uint32_t now)
     {
         bool action = ActionPressed();
         bool pressed = action && !s_valve.actionWas;
@@ -1627,11 +1628,11 @@ namespace
                 s_valve.to[i] = stand[i];
             }
             s_valve.to[1] = s_valve.from[1];
-            local->mpThink->changeState(0, 0xE, 0);
+            local->mpThink->setRoutine(0, 0xE, 0);
             local->mpHeld = s_valve.obj;
-            local->setCollision(kSolidValve);
-            local->setYaw(ValveYaw(next));
-            local->playMotion(kValveMotion, ::game::uCharaBase::sMotionFlags, 10.0f, 0.0f);
+            local->onCommonFlag(kSolidValve);
+            local->setAngle(ValveYaw(next));
+            local->animSet(kValveMotion, ::game::chara::uCharaBase::sMotionFlags, 10.0f, 0.0f);
             s_valve.stage = ValveStage::Turning;
             Log("coop: story: valve %d (flag %u): Rebecca turns it here (from %.0f units; wheel object %s)", next + 1, kFlagValve0 + next,
                 DistXZ(local, stand), s_valve.obj != nullptr ? "found" : "not found");
@@ -1656,11 +1657,11 @@ namespace
                 return;
             if (--s_valve.turnsLeft > 0)
             {
-                local->playMotion(kValveMotion, ::game::uCharaBase::sMotionFlags, 0.0f, kValveRepeatStart);
+                local->animSet(kValveMotion, ::game::chara::uCharaBase::sMotionFlags, 0.0f, kValveRepeatStart);
                 return;
             }
-            if (auto flags = ::game::sFlag::instance)
-                flags->setFlag(kFlagValve0 + s_valve.valve, 1);
+            if (auto flags = ::game::flag::sFlagManager::m_instance)
+                flags->set(kFlagValve0 + s_valve.valve, 1);
             Log("coop: story: valve %d turned: flag %u set", s_valve.valve + 1, kFlagValve0 + s_valve.valve);
             s_valve.stage = ValveStage::Releasing;
             s_valve.sinceMs = now;
@@ -1756,7 +1757,7 @@ namespace
         if (t != nullptr && Active() && !IsHost() && ThreadAt(t)->mStep == 0)
         {
             uint32_t a = 0, b = 0;
-            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
+            ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
             if ((a & kSavePointItemBox) != 0)
                 return s_origSavePoint(t);
             uint16_t room;
@@ -1851,9 +1852,9 @@ namespace
     }
 
     // The character of a player unit (its vtable), or -1.
-    int UnitChar(const ::game::uPlayerBase* unit)
+    int UnitChar(const ::game::chara::uPlayerBase* unit)
     {
-        using ::game::uPlayerBase;
+        using ::game::chara::uPlayerBase;
         if (unit == nullptr)
             return -1;
         auto vt = ReadAt<uintptr_t>(unit, 0);
@@ -1930,7 +1931,7 @@ namespace
     }
 
     // --- EventPhaseOut without its EventPhaseIn (M9) ----------------------------------------------------------
-    // sRoomControl keeps a stack of phases: requestPhase (0x610E00 -> 0x60A340) pushes the current one
+    // sRoomControl keeps a stack of phases: pushPhase (0x610E00 -> 0x60A340) pushes the current one
     // (+0xCC, or the pending +0xD0) at +0xD4 + depth*4 (depth +0xF4) and sets the pending phase; EventPhaseIn (0xA5)
     // requests 13 (Event) and EventPhaseOut (0xA6, 0x56CD10 -> 0x60A330) pops. The rest of the other
     // player's run starts at its event op and can skip the EventPhaseIn while it still has the
@@ -1943,7 +1944,7 @@ namespace
 
     bool EventPhasePushed()
     {
-        auto rc = ::game::sRoomControl::instance;
+        auto rc = ::game::room::sRoomControl::m_instance;
         if (rc == nullptr)
             return true;
         const auto& phases = rc->mPhases;
@@ -1976,9 +1977,9 @@ namespace
     // The countdown is the script manager's (*0xDCBEBC) +0x2C (f32, 30 ticks a second, -1.0 stopped)
     // and +0x64 (mode; 1 = not drawn, 0x5BF070). The cond-18 trigger condition (0x5653C0, table
     // 0xD97368[18], cdecl(room, record) -> al) counts it down and fires the room's T0 (GameOver) when
-    // it runs out; the up-cut panel (0x65D3E0) counts it down too and calls startGameOver (0x65DD58).
+    // it runs out; the up-cut panel (0x65D3E0) counts it down too and calls initGameOver (0x65DD58).
     constexpr int kCondTimer = 18;
-    constexpr uintptr_t kCondTimerFn = 0x5653C0;
+    constexpr uintptr_t kTrigTimeOut = 0x5653C0;
     using CondFn = uint32_t(__cdecl*)(int room, void* record);
     CondFn s_origTimerCond;
     uint32_t s_timerSwallowLogMs;
@@ -1994,7 +1995,7 @@ namespace
 
     bool ReadTimer(float& ticks, uint8_t& mode)
     {
-        auto trig = ::game::sTrigger::instance;
+        auto trig = ::game::script::sEventScript::m_instance;
         if (trig == nullptr)
             return false;
         ticks = trig->mTimer;
@@ -2004,7 +2005,7 @@ namespace
 
     void WriteTimer(float ticks, uint8_t mode)
     {
-        if (auto trig = ::game::sTrigger::instance)
+        if (auto trig = ::game::script::sEventScript::m_instance)
         {
             trig->mTimer = ticks;
             trig->mTimerMode = mode;
@@ -2020,13 +2021,13 @@ namespace
 
     // The guest's timer never runs out by itself: only the host's ends the game (its T0 GameOver
     // reaches this PC through GameOverPolicy). Its cond 18 is swallowed and the timer put back.
-    uint32_t __cdecl Hook_TimerCond(int room, void* record)
+    uint32_t __cdecl Hook_TrigTimeOut(int room, void* record)
     {
         uint32_t r = s_origTimerCond(room, record);
         s_timerCondRan = true;
         if ((r & 0xFF) == 0 || !TimerFollows())
             return r;
-        if (auto trig = ::game::sTrigger::instance)
+        if (auto trig = ::game::script::sEventScript::m_instance)
             trig->mTimer = story::TimerSync::kFloorTicks;
         s_timerSwallowed = true;
         uint32_t now = NowMs();
@@ -2044,7 +2045,7 @@ namespace
     // Cond 4 (0x564200, "subject inside b-zone p1") and cond 5 (0x564410, "subject in this room,
     // outside it"), cdecl(room, record) -> al, read the subject at record +0x0C. For the listed
     // triggers both characters are tested (the subject swapped for the call, then put back).
-    constexpr uintptr_t kCondZoneInFn = 0x564200, kCondZoneOutFn = 0x564410;
+    constexpr uintptr_t kTrigOnSurf = 0x564200, kTrigNotOnSurf = 0x564410;
     CondFn s_origCondIn, s_origCondOut;
     uint32_t s_eitherZoneLogMs;
 
@@ -2052,14 +2053,14 @@ namespace
     {
         CondFn orig = type == 4 ? s_origCondIn : s_origCondOut;
         uint32_t r = orig(room, record);
-        auto rec = static_cast<::game::sTrigger::Record*>(record);
-        auto trig = ::game::sTrigger::instance;
+        auto rec = static_cast<::game::script::sEventScript::Record*>(record);
+        auto trig = ::game::script::sEventScript::m_instance;
         if (!Active() || s_origCondIn == nullptr || s_origCondOut == nullptr || rec == nullptr || trig == nullptr || room < 0 || room >= sync::kRoomCount ||
             rec->mSubject != story::kSubjectPartner)
             return r;
         uint8_t index = story::kNoTrigger;
         for (const auto& z : story::kEitherCharacterZones)
-            if (z.room == room && trig->record(room, z.index) == rec)
+            if (z.room == room && trig->getTrigInfo(room, z.index) == rec)
                 index = z.index;
         if (index == story::kNoTrigger)
             return r;
@@ -2083,8 +2084,8 @@ namespace
         }
         return (r & 0xFFFFFF00u) | (v ? 1u : 0u);
     }
-    uint32_t __cdecl Hook_CondZoneIn(int room, void* record) { return EitherZoneCond(4, room, record); }
-    uint32_t __cdecl Hook_CondZoneOut(int room, void* record) { return EitherZoneCond(5, room, record); }
+    uint32_t __cdecl Hook_TrigOnSurf(int room, void* record) { return EitherZoneCond(4, room, record); }
+    uint32_t __cdecl Hook_TrigNotOnSurf(int room, void* record) { return EitherZoneCond(5, room, record); }
 
     struct TimerLog
     {
@@ -2128,8 +2129,8 @@ namespace
         bool menuCounted = false;
         if (running && !condRan && (IsHost() || tm.Follows()))
         {
-            auto rc = ::game::sRoomControl::instance;
-            auto main = ::mt::sMain::instance;
+            auto rc = ::game::room::sRoomControl::m_instance;
+            auto main = ::mt::sMain::mpInstance;
             int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
             bool menu = false;
             for (int p : kMenuPhases)
@@ -2152,7 +2153,7 @@ namespace
                 // other player's world goes on. The room's cond-18 trigger (T0: GameOver, after
                 // dm02's Demo 63 or pl18's Movie 39) runs only once the menu is closed, so the
                 // inventory and the map are closed here with Esc, as the player would (once a second
-                // until they are). Starting the game over inside the inventory instead (startGameOver
+                // until they are). Starting the game over inside the inventory instead (initGameOver
                 // 0x5ADCA0, which the GameOver op calls) crashed its screen (0x522AF0 from 0x4DC917). A
                 // message (phase 2) belongs to a script and closes with the player's key.
                 if (IsHost() && t <= story::TimerSync::kMenuFloorTicks && (phase == 5 || phase == 11) && now - s_menuCloseMs >= 1000)
@@ -2312,7 +2313,7 @@ namespace
                 }
             pc += size;
         }
-        auto gs = ::game::sGameState::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
         bool eventPhase = gs != nullptr && (gs->mFlags & kEventPhaseBit) != 0;
         char names[200] = "";
         size_t len = 0;
@@ -2323,7 +2324,7 @@ namespace
                 continue;
             ThreadAt(t)->mPc = f.pc;
             ThreadAt(t)->mStep = 0;
-            enhanced::Guarded([&] { ::game::sTrigger::sOps[f.def->runAs].mpHandler(ThreadAt(t)); });
+            enhanced::Guarded([&] { ::game::script::sEventScript::sOps[f.def->runAs].mpHandler(ThreadAt(t)); });
             ran++;
             if (len + 24 < sizeof(names))
                 len += static_cast<size_t>(std::snprintf(names + len, sizeof(names) - len, "%s%s", ran > 1 ? ", " : "", f.def->name));
@@ -2350,7 +2351,7 @@ namespace
     // thread (their handlers read their arguments from it), outside an event phase.
     void ResumeSpectatorPauses(int32_t threadRoom, const char* roomCode, uint8_t trig)
     {
-        auto gs = ::game::sGameState::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
         if (gs == nullptr)
             return;
         uint32_t f = gs->mFlags;
@@ -2373,14 +2374,14 @@ namespace
         {
             if (!(f & c.bit))
                 continue;
-            ::game::sTrigger::Thread thread = {};
+            ::game::script::EV_CONTEXT thread = {};
             alignas(4) uint8_t script[8] = {};
             std::memcpy(script, c.script, sizeof(c.script));
             thread.mpScript = script;
             thread.mPc = 0;
             thread.mRoom = threadRoom; // anim_continue (0x57E040) works on the units of the thread's room
             unsigned op = (static_cast<unsigned>(script[0]) << 8) | script[1];
-            enhanced::Guarded([&] { ::game::sTrigger::sOps[op].mpHandler(&thread); });
+            enhanced::Guarded([&] { ::game::script::sEventScript::sOps[op].mpHandler(&thread); });
             ran++;
             if (len + 24 < sizeof(names))
                 len += static_cast<size_t>(std::snprintf(names + len, sizeof(names) - len, "%s%s", ran > 1 ? ", " : "", c.name));
@@ -2410,7 +2411,7 @@ namespace
             return;
         int r = 0;
         if (now - s_bgChangeSinceMs <= 10000)
-            enhanced::Guarded([&] { r = ::game::sTrigger::opCheckBgChange(nullptr); });
+            enhanced::Guarded([&] { r = ::game::script::cEventCmd::evCmd_CheckBgChange(nullptr); });
         if (r != 0 || now - s_bgChangeSinceMs > 10000)
         {
             s_bgChangePending = false;
@@ -2421,24 +2422,24 @@ namespace
     }
 
     // SubDelete (0x56FDD0, the ch03 cable car) moves the partner's arrange node into pl0f's spare node (type 5,
-    // id 0xFF: findNode 0x40FFC0) and writes through it with no check (0x56FF02). A second SubDelete in the
+    // id 0xFF: getUID_AreaType 0x40FFC0) and writes through it with no check (0x56FF02). A second SubDelete in the
     // same arrange finds none: with flag 217 cleared but the arrange kept (the harness's re-arm in one game),
     // both games faulted there. Single-player and a load always bring the node back with the flag, so this
     // is a guard: without a spare node only the partner unit goes (as on the spectator's PC when the shared
     // state moved the node first, coop.cpp DeleteOwnCharacter) and the op ends.
     bool SubDeleteHasSpareNode()
     {
-        auto arrange = ::game::sArrange::instance;
-        if (arrange == nullptr || arrange->findNode(0x9C, 5, 0xFF) >= 0)
+        auto arrange = ::game::arrange::sArrange::m_instance;
+        if (arrange == nullptr || arrange->getUID_AreaType(0x9C, 5, 0xFF) >= 0)
             return true;
         auto partner = PartnerUnit();
         Log("coop: story: SubDelete: no free pl0f spare node in the arrange (used by an earlier SubDelete); %s",
             partner != nullptr ? "only the partner unit is deleted" : "no partner unit either");
-        if (partner != nullptr && ::game::sSceneInfo::instance != nullptr && ::game::sGameChara::instance != nullptr)
+        if (partner != nullptr && ::game::scene::sSceneInfo::m_instance != nullptr && ::game::chara::sGameChara::m_instance != nullptr)
             enhanced::Guarded([&]
             {
-                ::game::sSceneInfo::instance->removeChara(partner);
-                ::game::sGameChara::instance->deleteUnit(partner);
+                ::game::scene::sSceneInfo::m_instance->leaveChara(partner);
+                ::game::chara::sGameChara::m_instance->charDelete(partner);
             });
         return false;
     }
@@ -2528,7 +2529,7 @@ namespace
         {
             int32_t n = 0, k = 0;
             if (def.op == story::SplitOp::TimeAttack)
-                ::game::sTrigger::readArgs(ThreadAt(t), &n, &k);
+                ::game::script::cEventCmd::argLoad(ThreadAt(t), &n, &k);
             int r = orig(t);
             if (def.op == story::SplitOp::TimeAttack && (n <= 0 || n > static_cast<int32_t>(story::kTimerMaxTicks)))
                 return r;
@@ -2565,7 +2566,7 @@ namespace
     // run. What that run shows its player, or does to its player's character, isn't this player's:
     //   * a message waits for this player's key: on a spectator it isn't shown (a choice waits for the
     //     other player's answer, see ChoiceOp);
-    //   * Sub (0x73, 0x568980: requestPhase 5, the item-get / select screen) is the runner's: not opened
+    //   * Sub (0x73, 0x568980: pushPhase 5, the item-get / select screen) is the runner's: not opened
     //     here (tr02 T6, the key by the body, opened the pickup screen on the spectating guest);
     //   * Sub_GetResult (0x78, 0x568E30: +0x30 = 0x5D74E0, what the screen gave) and UpCutProc (0x58,
     //     0x57B3C0: a close-up puzzle's result, +0x30 = -1 until it is done) are answered by the runner's
@@ -2747,9 +2748,9 @@ namespace
             s_eventMenuCloseMs = 0;
             return;
         }
-        auto rc = ::game::sRoomControl::instance;
+        auto rc = ::game::room::sRoomControl::m_instance;
         int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
-        auto gu = ::game::sGameUnit::instance;
+        auto gu = ::game::unit::sGameUnit::mpInstance;
         bool pauseMenu = gu != nullptr && (gu->mPauseModes & kPauseModeMenu) != 0;
         const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;
         if (what == nullptr || (s_eventMenuCloseMs != 0 && now - s_eventMenuCloseMs < 1000))
@@ -2779,7 +2780,7 @@ namespace
         const char* name;
     };
     // M15: mes_common (0x33, "Use the key?" in door scripts), mes_commonSE (0x35) and mes_blend (0xD5) show a
-    // message the same way (requestPhase 2, the result at +0x30 when it closes).
+    // message the same way (pushPhase 2, the result at +0x30 when it closes).
     constexpr ChoiceOpDef kChoiceOps[] = {{0x31, 0x5780B0, "mes"},          {0x32, 0x578320, "mesSel"},       {0x34, 0x5787B0, "mesSE"},
                                           {0x33, 0x578580, "mes_common"},   {0x35, 0x578B20, "mes_commonSE"}, {0xD5, 0x570800, "mes_blend"}};
     constexpr size_t kChoiceOpCount = sizeof(kChoiceOps) / sizeof(kChoiceOps[0]);
@@ -2799,7 +2800,7 @@ namespace
         unsigned op = OpAt(script, pc);
         if (op >= kOpCount)
             return false;
-        int32_t next = pc + 2 + ::game::sTrigger::argSize(::game::sTrigger::sOps[op].mpSignature);
+        int32_t next = pc + 2 + ::game::script::cEventCmd::argSize(::game::script::sEventScript::sOps[op].mpSignature);
         unsigned nextOp = OpAt(script, next);
         if (nextOp == kOpRegRes)
             return true;
@@ -2847,7 +2848,7 @@ namespace
             return 1;
         }
         bool automatic = false;
-        if (auto rec = ::game::sTrigger::instance->record(room, trig))
+        if (auto rec = ::game::script::sEventScript::m_instance->getTrigInfo(room, trig))
         {
             story::TriggerClass cls = s_story->Triggers().Classify(room, trig, static_cast<uint8_t>(rec->mType), rec->mSubject);
             automatic = cls == story::TriggerClass::PlayerAuto || cls == story::TriggerClass::RoomAuto;
@@ -3033,7 +3034,7 @@ namespace
         // Replays run on a playable frame in their room (one that arrives during the door or room
         // load into it waits for its end, however long the door takes on this PC), straight
         // through 0x57F800: the authority already accepted them.
-        auto trig = ::game::sTrigger::instance;
+        auto trig = ::game::script::sEventScript::m_instance;
         std::vector<story::ReadyReplay> ready;
         std::vector<story::DroppedReplay> dropped;
         s_replayQueue.Update(s_localRoom, trig != nullptr && s_playableThisFrame, now, ready, dropped);
@@ -3075,7 +3076,7 @@ namespace
             RoomCode(r.room, code);
             if (trig->running(r.room, r.index) == nullptr)
             {
-                uint32_t res = trig->start(r.room, r.index, r.type);
+                uint32_t res = trig->exec(r.room, r.index, r.type);
                 ResetOrdinal(res);
                 auto rt = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(res));
                 NoteReplayThread(rt, r.room, r.index);
@@ -3268,22 +3269,22 @@ namespace enhanced::coop
         if (!Opt().story || !Opt().sync)
             return;
         int n = 0;
-        for (auto site : kTriggerStartSites)
+        for (auto site : kEventScriptExecSites)
         {
             auto p = reinterpret_cast<const uint8_t*>(site);
             int32_t rel;
             std::memcpy(&rel, p + 1, sizeof(rel));
-            if (p[0] != 0xE8 || site + 5 + rel != kTriggerStart)
+            if (p[0] != 0xE8 || site + 5 + rel != kEventScriptExec)
             {
                 Log("coop: story: unexpected code at 0x%08X; not patched", static_cast<unsigned>(site));
                 continue;
             }
             uint8_t code[5] = {0xE8};
-            int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_TriggerStart) - (site + 5));
+            int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_EventScriptExec) - (site + 5));
             std::memcpy(code + 1, &newRel, sizeof(newRel));
             n += WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code)) ? 1 : 0;
         }
-        auto slot = [](int op) { return reinterpret_cast<void**>(&::game::sTrigger::sOps[op].mpHandler); };
+        auto slot = [](int op) { return reinterpret_cast<void**>(&::game::script::sEventScript::sOps[op].mpHandler); };
         auto hookOp = [&](int op, uintptr_t expected, void* hook, OpFn& orig) {
             if (reinterpret_cast<uintptr_t>(*slot(op)) != expected)
             {
@@ -3311,18 +3312,18 @@ namespace enhanced::coop
         int sv = hookOp(kOpSavePoint, 0x57A9D0, reinterpret_cast<void*>(&Hook_SavePoint), s_origSavePoint);
         int vp = 0;
         {
-            auto p = reinterpret_cast<const uint8_t*>(kValvePartnerCall);
+            auto p = reinterpret_cast<const uint8_t*>(kValveGetSubCall);
             int32_t rel;
             std::memcpy(&rel, p + 1, sizeof(rel));
-            if (p[0] == 0xE8 && kValvePartnerCall + 5 + rel == kPartnerGetter)
+            if (p[0] == 0xE8 && kValveGetSubCall + 5 + rel == kGetSub)
             {
                 uint8_t code[5] = {0xE8};
-                int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_ValvePartner) - (kValvePartnerCall + 5));
+                int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_ValvePartner) - (kValveGetSubCall + 5));
                 std::memcpy(code + 1, &newRel, sizeof(newRel));
-                vp = WriteMemory(reinterpret_cast<void*>(kValvePartnerCall), code, sizeof(code)) ? 1 : 0;
+                vp = WriteMemory(reinterpret_cast<void*>(kValveGetSubCall), code, sizeof(code)) ? 1 : 0;
             }
             else
-                Log("coop: story: unexpected code at 0x%08X; EventProc 24 keeps the partner", static_cast<unsigned>(kValvePartnerCall));
+                Log("coop: story: unexpected code at 0x%08X; EventProc 24 keeps the partner", static_cast<unsigned>(kValveGetSubCall));
         }
         pc += hookOp(kOpParamFlagMB, 0x577220, reinterpret_cast<void*>(&Hook_ParamFlagMB), s_origParamFlagMB);
         int it = 0;
@@ -3359,7 +3360,7 @@ namespace enhanced::coop
         m15 += hookOp(0x73, 0x568980, reinterpret_cast<void*>(&Hook_Sub), s_origSub);
         int tc = 0;
         auto hookCond = [&](int type, uintptr_t expected, void* hook, CondFn& orig) {
-            auto entry = reinterpret_cast<void**>(&::game::sTrigger::sConditions[type]);
+            auto entry = reinterpret_cast<void**>(&::game::script::sEventScript::sConditions[type]);
             if (reinterpret_cast<uintptr_t>(*entry) != expected)
             {
                 Log("coop: story: condition %d is 0x%08X, not 0x%08X; not hooked", type, static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
@@ -3369,19 +3370,19 @@ namespace enhanced::coop
             orig = reinterpret_cast<CondFn>(*entry);
             return WriteMemory(entry, &hook, sizeof(hook)) ? 1 : 0;
         };
-        int zc = hookCond(4, kCondZoneInFn, reinterpret_cast<void*>(&Hook_CondZoneIn), s_origCondIn);
-        zc += hookCond(5, kCondZoneOutFn, reinterpret_cast<void*>(&Hook_CondZoneOut), s_origCondOut);
+        int zc = hookCond(4, kTrigOnSurf, reinterpret_cast<void*>(&Hook_TrigOnSurf), s_origCondIn);
+        zc += hookCond(5, kTrigNotOnSurf, reinterpret_cast<void*>(&Hook_TrigNotOnSurf), s_origCondOut);
         {
-            auto entry = reinterpret_cast<void**>(&::game::sTrigger::sConditions[kCondTimer]);
-            if (reinterpret_cast<uintptr_t>(*entry) == kCondTimerFn)
+            auto entry = reinterpret_cast<void**>(&::game::script::sEventScript::sConditions[kCondTimer]);
+            if (reinterpret_cast<uintptr_t>(*entry) == kTrigTimeOut)
             {
                 s_origTimerCond = reinterpret_cast<CondFn>(*entry);
-                void* hook = reinterpret_cast<void*>(&Hook_TimerCond);
+                void* hook = reinterpret_cast<void*>(&Hook_TrigTimeOut);
                 tc = WriteMemory(entry, &hook, sizeof(hook)) ? 1 : 0;
             }
             else
                 Log("coop: story: condition 18 is 0x%08X, not 0x%08X; not hooked", static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
-                    static_cast<unsigned>(kCondTimerFn));
+                    static_cast<unsigned>(kTrigTimeOut));
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
             "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3, save_point %d, valve turner %d, "
@@ -3429,10 +3430,10 @@ namespace enhanced::coop
         size_t n = 0;
         Guarded([&]
         {
-            auto trig = ::game::sTrigger::instance;
+            auto trig = ::game::script::sEventScript::m_instance;
             if (trig == nullptr)
                 return;
-            for (int i = 0; i < ::game::sTrigger::kThreadCount && m.runs.size() < story::kMaxRunsInProgress; i++)
+            for (int i = 0; i < ::game::script::sEventScript::kThreadCount && m.runs.size() < story::kMaxRunsInProgress; i++)
             {
                 auto t = reinterpret_cast<uint8_t*>(&trig->mThreads[i]);
                 uint16_t room = sync::kNoRoom;
@@ -3483,7 +3484,7 @@ namespace enhanced::coop
                 local->mPos[0] = s_pull.pos[0];
                 local->mPos[1] = s_pull.pos[1];
                 local->mPos[2] = s_pull.pos[2];
-                local->setYaw(s_pull.yaw);
+                local->setAngle(s_pull.yaw);
                 char code[16];
                 RoomCode(s_pull.room, code);
                 Log("coop: story: pulled player placed in %s at (%.0f, %.0f, %.0f)", code, s_pull.pos[0], s_pull.pos[1], s_pull.pos[2]);

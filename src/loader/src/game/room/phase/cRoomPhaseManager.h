@@ -1,14 +1,14 @@
 #pragma once
 
-// prog\game\room\cRoomPhaseManager.cpp
+// prog\game\room\phase\cRoomPhaseManager.cpp
 
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::room
 {
     /// The room's phases (main, message, inventory, map, event, door...): the current one and a stack of the ones
-    /// under it. sRoomControl runs it (0x60A230 on +0xB8); requestPhase pushes (0x60A340), 0x610DF0 pops (0x60A330).
+    /// under it. sRoomControl runs it (0x60A230 on +0xB8); pushPhase pushes (0x60A340), 0x610DF0 pops (0x60A330).
     class cRoomPhaseManager
     {
     public:

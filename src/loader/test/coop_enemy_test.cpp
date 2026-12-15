@@ -591,7 +591,7 @@ namespace
             });
         }
 
-        // Builds the room's units the way spawnUnit would: same slots and types on both PCs, but
+        // Builds the room's units the way loadCharRaw would: same slots and types on both PCs, but
         // HP, variant and pose rolled locally (`roll` differs per PC).
         void SpawnRoom(uint16_t r, int count, int roll)
         {

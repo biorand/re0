@@ -13,7 +13,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// The Queen Leech (chara type 0x47). Its update runs its AI itself (routine 1: 16 subs from 0xD85338, after
     /// 0x4C43B0 picks the target), not through the routine thunks; its spit attack is a second state machine, outside
@@ -46,15 +46,15 @@ namespace game
 
         /// Its sub-model motions (vtable +0xC4): flags is what its update passes for the idles.
         /// @address 0x4C05F0
-        void subMotion(uint32_t layer, uint32_t motion, uint32_t flags, float interp, uint32_t a5);
+        void animSetSub(uint32_t layer, uint32_t motion, uint32_t flags, float interp, uint32_t a5);
 
         /// The spit globs' hit test (vtable +0x100) on player.
         /// @address 0x4C0C80
-        uint32_t hitTest(void* player, float* pos, float radius);
+        uint32_t checkObjAtari(void* player, float* pos, float radius);
 
-        /// Its update (vtable +0xA4, hides uCharaBase::update): the AI, the spit machine, the motions.
+        /// Its update (vtable +0xA4, hides uCharaBase::onUpdate): the AI, the spit machine, the motions.
         /// @address 0x4C21E0
-        void update();
+        void onUpdate();
 
         /// The spit machine, called by the update. Returns at once unless both players (mpRebecca, mpBilly) are set.
         /// @address 0x4C2D20

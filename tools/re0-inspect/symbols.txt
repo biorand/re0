@@ -4,16 +4,16 @@
 # the wiki's Executable.md.
 
 # Managers (globals hold a pointer to the object).
-sFlag = [0xDCC014]
+sFlagManager = [0xDCC014]
 sItem = [0xDCBF44]
 sPlayer = [0xDCBF3C]
 sArrange = [0xDCC010]
 sGameChara = [0xDCC0D0]
 sRoomControl = [0xDCBEB4]
-sTrigger = [0xDCBEBC]
+sEventScript = [0xDCBEBC]
 sSaveManager = [0xDCC018]
 cSaveManager = [sSaveManager+0x20]
-sGameState = [0xDCBE9C]
+sGameInfo = [0xDCBE9C]
 sSceneInfo = [0xDCBF40]
 sArea = [0xE2D8C0]
 sApp = [0xE2D82C]
@@ -26,8 +26,8 @@ sDoorLoad = [0xDCBEB8]
 sItemPut = [0xDCE0A8]
 
 # Flags: u32[0x47] bit set (flag n = bit n%32 of word n/32).
-flags = sFlag+0x20
-flags.loadstate = sFlag+0x13C i32
+flags = sFlagManager+0x20
+flags.loadstate = sFlagManager+0x13C i32
 
 # Players (unit fields: +0x40 pos, +0x50 quat, +0x4A4 motion u16, +0x4EC frame, +0xFF4 scene, +0x1030 hp,
 # +0x67B8 think (+0x08 state), +0x6950 weapon, +0x6A00 held, +0x16EC collision, +0x68C4 flags).
@@ -58,8 +58,8 @@ scene.base = scene+0x08 i32
 scene.cut = scene+0x10 i32
 
 # Game state: +0x50 flags (0x2 player pause, 0x100/0x200 loading/zap), +0x54 event skip.
-state.flags = sGameState+0x50 u32
-state.skip = sGameState+0x54 u32
+state.flags = sGameInfo+0x50 u32
+state.skip = sGameInfo+0x54 u32
 eventdemo.flags = sEventDemo+0x38 u32
 app.bg = sApp+0x20 u8
 app.focused = sApp+0x2551 u8

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace game
+namespace game::chara
 {
     class uCharaBase;
 }
@@ -77,14 +77,14 @@ namespace enhanced::coop
     // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
     void SyncRequestResync();
     void SyncDesyncTest(int flag);
-    // Debug menu: drops a test item at the player's feet through the hooked sItemPut::put.
+    // Debug menu: drops a test item at the player's feet through the hooked sItemPut::CreateItem.
     void SyncDropTest();
 
     // The remote player's partner unit is driven by the network now (coop.cpp).
     bool PuppetDriven();
     // `unit` is hidden by the loader: the puppet while the remote player is in another room, or this
     // player's own character while it spectates (coop.cpp).
-    bool PlayerUnitParked(const ::game::uCharaBase* unit);
+    bool PlayerUnitParked(const ::game::chara::uCharaBase* unit);
     // Where the other player really is while the puppet is parked because that player is in
     // another room (not spectating, not out of play): its room, base room (the sArrange list) and
     // its position relative to that room's origin, the way an arrange record stores it. False
@@ -106,7 +106,7 @@ namespace enhanced::coop
     bool RemotePlayerSpectating();    // Owner: an enemy here asks whether the other player's puppet struggles this frame (puppet_struggle.h):
     // one of the remote player's struggle presses, if one waits.
     bool PuppetStruggles();
-    // The weight of the puppet's struggle (uEnemyBase::struggleWeight for the remote player); `cerberusPin`:
+    // The weight of the puppet's struggle (uEnemyBase::getLeverCheckConutBias for the remote player); `cerberusPin`:
     // asked from a Cerberus pin's other-target path (halved in Danger).
     float PuppetStruggleWeight(float padWeight, bool cerberusPin);
     // The remote player's struggle presses received so far.
@@ -262,8 +262,8 @@ namespace enhanced::coop
     // Review finding 3: whether `unit` can play the remote packed motion (bank loaded, index below the
     // bank's count: the check of the game's own script op 0x579A90). False is logged (a few times per
     // `who`); 0xFFFF is never playable (callers skip it, or pass it on for layer 1, which it clears).
-    bool RemoteMotionOk(const ::game::uCharaBase* unit, uint16_t packed, const char* who);
-    // The same for a weapon id (setWeapon 0x50D870): 0..24.
+    bool RemoteMotionOk(const ::game::chara::uCharaBase* unit, uint16_t packed, const char* who);
+    // The same for a weapon id (equipWeapon 0x50D870): 0..24.
     bool RemoteWeaponOk(uint32_t weapon, const char* who);
     // sync_glue.cpp, M19: the session ended: the role-bound state (the new-game follow) is made again.
     void SyncSessionEnded();

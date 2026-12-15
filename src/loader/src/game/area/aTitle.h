@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace game
+namespace game::area
 {
     /// The title screen's area.
     /// @address vtable 0xCB5DA0
@@ -17,7 +17,7 @@ namespace game
         /// Its vtable: an area's first word.
         static constexpr uintptr_t kVtable = 0xCB5DA0;
 
-        /// Its type, to change to it (mt::sArea::changeArea).
+        /// Its type, to change to it (mt::sArea::jump).
         /// @address 0xDCC140
         static inline mt::MtDTI& DTI = interop::ref<mt::MtDTI>(0xDCC140);
     };

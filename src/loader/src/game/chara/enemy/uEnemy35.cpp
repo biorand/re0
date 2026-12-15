@@ -2,7 +2,7 @@
 
 #include "game/chara/enemy/uEnemy35.h"
 
-namespace game
+namespace game::chara
 {
-    void uEnemy35::update() { interop::call<0x46CFF0, &uEnemy35::update>(this); }
+    void uEnemy35::onUpdate() { interop::call<0x46CFF0, &uEnemy35::onUpdate>(this); }
 }

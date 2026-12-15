@@ -20,7 +20,7 @@ namespace mt
 
         /// The main loop.
         /// @address 0xE2D904
-        static inline sMain*& instance = interop::ref<sMain*>(0xE2D904);
+        static inline sMain*& mpInstance = interop::ref<sMain*>(0xE2D904);
     };
     static_assert(offsetof(sMain, mFps) == 0x38);
     static_assert(offsetof(sMain, mDelta) == 0x68);

@@ -12,7 +12,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// The zombie (chara types 0x10, 0x11..0x1A and 0x50.. share its damage entry 0x4200C0).
     /// @address vtable 0xCBDCD8

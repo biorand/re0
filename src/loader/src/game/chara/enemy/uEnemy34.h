@@ -12,7 +12,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// The giant spider (chara type 0x34).
     /// @address vtable 0xCC01A8

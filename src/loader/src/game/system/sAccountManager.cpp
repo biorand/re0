@@ -3,7 +3,7 @@
 #include "game/system/sAccountManager.h"
 #include "interop/interop.h"
 
-namespace game
+namespace game::account
 {
-    bool sAccountManager::isBusy() { return interop::call<0x402550, &sAccountManager::isBusy>(this); }
+    bool sAccountManager::isExecTitleReturn() { return interop::call<0x402550, &sAccountManager::isExecTitleReturn>(this); }
 }

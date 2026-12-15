@@ -2,7 +2,7 @@
 
 #include "game/unit/sGameUnit.h"
 
-namespace game
+namespace game::unit
 {
-    void sGameUnit::setPauseMode(int mode, int on) { interop::call<0x652CE0, &sGameUnit::setPauseMode>(this, mode, on); }
+    void sGameUnit::setPauseType(int mode, int on) { interop::call<0x652CE0, &sGameUnit::setPauseType>(this, mode, on); }
 }

@@ -18,7 +18,7 @@
 //    0x552E10), and makes the door motion count as over.
 //  * The hooks: sDoorLoad's update in its vtable, and the calls to motionDone (at 0x552629, in state 5) and
 //    changeRoom (at 0x552548, in state 4).
-//  * Action: player 1's controls (game::pad::cPlayerPad) are read from sGamePad directly: getPlayerInput (0x600630), the
+//  * Action: player 1's controls (game::pad::cPlayerPad) are read from sGamePad directly: getPlayerPad (0x600630), the
 //    usual way to them, hands out a dummy while a door loads.
 
 #include "game/door/sDoorLoad.h"

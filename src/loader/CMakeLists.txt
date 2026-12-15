@@ -131,32 +131,35 @@ add_library(dinput8 SHARED
     src/game/chara/enemy/uEnemy47.cpp
     src/game/chara/enemy/uEnemyBase.cpp
     src/game/chara/player/sPlayer.cpp
+    src/game/chara/player/think/cPlayerSubThink.cpp
     src/game/chara/player/think/cPlayerThink.cpp
     src/game/chara/player/uPlayerBase.cpp
     src/game/chara/sGameChara.cpp
     src/game/chara/uCharaBase.cpp
     src/game/collision/sEventCollision.cpp
     src/game/door/sDoorLoad.cpp
-    src/game/flag/sFlag.cpp
-    src/game/gui/GuiSound.cpp
+    src/game/event/cEventCmd.cpp
+    src/game/flag/sFlagManager.cpp
+    src/game/game_info/sGameInfo.cpp
     src/game/gui/dialog/sDialog.cpp
     src/game/gui/save/uGUISave.cpp
     src/game/gui/title/uGUITitle.cpp
+    src/game/gui/uGameGUI.cpp
     src/game/item/sItem.cpp
     src/game/item/sItemPut.cpp
     src/game/pad/sGamePad.cpp
     src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
     src/game/scene/sSceneInfo.cpp
-    src/game/script/sTrigger.cpp
-    src/game/state/sGameState.cpp
+    src/game/script/sEventScript.cpp
+    src/game/sound/sBH0Sound.cpp
     src/game/system/sAccountManager.cpp
     src/game/system/sGameOver.cpp
     src/game/system/sGamePause.cpp
     src/game/unit/sGameUnit.cpp
     src/game/unit/uGameModel.cpp
     src/game/utility/GameTimer.cpp
-    src/mt/sSound.cpp
+    src/mt/cGUIVarInt.cpp
     ${version_rc}
     dinput8.def
 )

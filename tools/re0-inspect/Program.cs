@@ -745,7 +745,7 @@ internal static class Program
     static IEnumerable<string> Threads(Game g)
     {
         uint trig = g.P(0xDCBEBC);
-        if (trig == 0) { yield return "threads: no sTrigger"; yield break; }
+        if (trig == 0) { yield return "threads: no sEventScript"; yield break; }
         int n = 0;
         for (uint i = 0; i < 8; i++)
         {
@@ -769,7 +769,7 @@ internal static class Program
     static IEnumerable<string> Flags(Game g, string? which)
     {
         uint f = g.P(0xDCC014);
-        if (f == 0) { yield return "flags: no sFlag"; yield break; }
+        if (f == 0) { yield return "flags: no sFlagManager"; yield break; }
         var words = g.Read(f + 0x20, 0x47 * 4);
         bool Bit(int id) => (BitConverter.ToUInt32(words, id / 32 * 4) & (1u << (id % 32))) != 0;
         if (which != null)

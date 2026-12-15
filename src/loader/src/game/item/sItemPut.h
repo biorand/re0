@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::chara
 {
     class uItem;
 
@@ -28,16 +28,16 @@ namespace game
         /// What the inventory's drop (0x5E4B84) and the ItemPut op (0x581B53) call.
         /// @return the unit, or null.
         /// @address 0x4DE500
-        uItem* put(int32_t* item, float* pos, float* rot);
+        uItem* CreateItem(int32_t* item, float* pos, float* rot);
 
         /// Picks item up: removes it from the scene, clears or frees its sArrange node, deletes the unit. The
         /// object (ecx) isn't used; the class is a guess.
         /// @address 0x4DE730
-        void pickup(uItem* item);
+        void DeleteItem(uItem* item);
 
         /// The floor items.
         /// @address 0xDCE0A8
-        static inline sItemPut*& instance = interop::ref<sItemPut*>(0xDCE0A8);
+        static inline sItemPut*& m_instance = interop::ref<sItemPut*>(0xDCE0A8);
     };
     static_assert(offsetof(sItemPut::Item, mId) == 0x04);
     static_assert(offsetof(sItemPut::Item, mAmount) == 0x08);

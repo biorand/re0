@@ -2,7 +2,7 @@
 
 #include "game/gui/save/uGUISave.h"
 
-namespace game
+namespace game::gui
 {
-    void uGUISave::update() { interop::call<0x5D2A70, &uGUISave::update>(this); }
+    void uGUISave::move() { interop::call<0x5D2A70, &uGUISave::move>(this); }
 }

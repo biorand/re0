@@ -714,7 +714,7 @@ namespace enhanced::coop::story
     // Wire layout: u8 count (0..kMaxRunsInProgress), then per run (12 bytes): u16 room, u8 trigger index,
     // u8 events, u32 pc (the op the host's thread is at; kNoPc when it is in a subroutine), u32 lastEventPc
     // (the pc of the last event op it counted; kNoPc for none).
-    inline constexpr size_t kMaxRunsInProgress = 8; // sTrigger's thread count
+    inline constexpr size_t kMaxRunsInProgress = 8; // sEventScript's thread count
     inline constexpr uint32_t kNoPc = 0xFFFFFFFFu;
     struct RunInProgress
     {

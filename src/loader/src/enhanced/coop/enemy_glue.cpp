@@ -57,7 +57,7 @@ namespace
     // Managers.
 
 
-    // Unit fields: game::uCharaBase, uEnemyBase and the uEnemy* classes.
+    // Unit fields: game::chara::uCharaBase, uEnemyBase and the uEnemy* classes.
     constexpr uint32_t kCollisionNoPush = 0x8;       // +0x16EC bit 3: no push with the characters (Marcus's grab)
     // Marcus's leech form (uEnemy43): the visible body is a child unit (type 0x44, made in the
     // start 0x4B05B0). Its motions are set by the parent's routines only (e.g. 0x4A0ABD: motion 0x24
@@ -71,7 +71,7 @@ namespace
     constexpr int kSmallBatType = 0x35;
     constexpr int kMarcusBodyType = 0x44, kMarcusPieceType = 0x45, kMarcusLeechType = 0x41;
     // A chara's model and motion banks come from its chara resource: sGameChara::create (0x51FA40)
-    // binds it through 0x51F570, which calls uCharaBase::applyResource (vtable +0xB0, 0x5291A0).
+    // binds it through 0x51F570, which calls uCharaBase::setCharaResource (vtable +0xB0, 0x5291A0).
     // That takes the resource's model and motion lists only once they are loaded, and nothing binds
     // them again later. Marcus's children (0x41/0x44/0x45) are dependencies of the 0x43 resource, so
     // they are in sGameChara's dependency vector, not its map.
@@ -81,18 +81,18 @@ namespace
     // EventProcWait 23 (0x583ED0) waits for HP < 2. Its spit machine returns at once while the
     // players, which only the AI fills (0x4C1540), are null. Co-op M10 and M12.
     constexpr int kQueenLeechType = 0x47;
-    constexpr uintptr_t kQueenLeechVtable = 0xCC3710, kQueenLeechUpdate = 0x4C21E0; // hooked: uEnemy47::update
-    constexpr size_t kVtUpdate = 0xA4;
-    constexpr uintptr_t kQlSubMotion = 0x4C05F0, kQlHitTest = 0x4C0C80; // hooked: uEnemy47::subMotion, hitTest
-    constexpr size_t kVtSubMotion = 0xC4, kVtHitTest = 0x100;
+    constexpr uintptr_t kQueenLeechVtable = 0xCC3710, kQueenLeechOnUpdate = 0x4C21E0; // hooked: uEnemy47::onUpdate
+    constexpr size_t kVtOnUpdate = 0xA4;
+    constexpr uintptr_t kQlAnimSetSub = 0x4C05F0, kQlCheckObjAtari = 0x4C0C80; // hooked: uEnemy47::animSetSub, checkObjAtari
+    constexpr size_t kVtAnimSetSub = 0xC4, kVtCheckObjAtari = 0x100;
     constexpr uint32_t kQlLocalFlags = 0x1 | 0x10 | 0x200; // mBossFlags: a pending motion; bits the update works out
-    constexpr uint32_t kQlMotionCount = ::game::uEnemy47::kMotionCount;
+    constexpr uint32_t kQlMotionCount = ::game::chara::uEnemy47::kMotionCount;
     constexpr size_t kProjectileShooter = 0x67B4;    // chara 0x72 (getShooter 0x533900): no class for it yet
 
     // Functions.
-    constexpr uintptr_t kBagUseAmmo = 0x4DB9C0;      // hooked: sItem::Bag::useAmmo
-    constexpr uintptr_t kBagReload = 0x4DB6B0;       // hooked: sItem::Bag::reload
-    constexpr size_t kVtDamage = 0x8C;               // __thiscall(unit, attacker, vec4* hitPos, HitInfo*), ret 0xC
+    constexpr uintptr_t kUseBulletNum = 0x4DB9C0;      // hooked: cBaggage::UseBulletNum
+    constexpr uintptr_t kReloadBullet = 0x4DB6B0;       // hooked: cBaggage::ReloadBullet
+    constexpr size_t kVtOnHit2 = 0x8C;               // __thiscall(unit, attacker, vec4* hitPos, HitInfo*), ret 0xC
 
     // The five AI routine thunks every enemy update calls through its routine table
     // (`mov eax,[ecx]; jmp [eax+0x104+r*4]`).
@@ -121,7 +121,7 @@ namespace
         return v;
     }
 
-    using HitInfo = ::game::uEnemyBase::HitInfo;
+    using HitInfo = ::game::chara::uEnemyBase::HitInfo;
     using EnemyDamageFn = uint32_t(__thiscall*)(void* unit, void* attacker, float* hitPos, HitInfo* info);
 
 
@@ -144,17 +144,17 @@ namespace
     }
 
     // Typed views of the units this file holds as raw pointers (game/).
-    ::game::uCharaBase* Chara(void* p) { return static_cast<::game::uCharaBase*>(p); }
-    const ::game::uCharaBase* Chara(const void* p) { return static_cast<const ::game::uCharaBase*>(p); }
-    ::game::uEnemyBase* Enemy(void* p) { return static_cast<::game::uEnemyBase*>(p); }
-    const ::game::uEnemyBase* Enemy(const void* p) { return static_cast<const ::game::uEnemyBase*>(p); }
-    ::game::uEnemy10* Zombie(void* p) { return static_cast<::game::uEnemy10*>(p); }
-    const ::game::uEnemy10* Zombie(const void* p) { return static_cast<const ::game::uEnemy10*>(p); }
-    ::game::uEnemy34* Spider(void* p) { return static_cast<::game::uEnemy34*>(p); }
-    const ::game::uEnemy34* Spider(const void* p) { return static_cast<const ::game::uEnemy34*>(p); }
-    ::game::uEnemy43* Marcus(void* p) { return static_cast<::game::uEnemy43*>(p); }
-    const ::game::uEnemy43* Marcus(const void* p) { return static_cast<const ::game::uEnemy43*>(p); }
-    ::game::uEnemy47* QueenLeech(void* p) { return static_cast<::game::uEnemy47*>(p); }
+    ::game::chara::uCharaBase* Chara(void* p) { return static_cast<::game::chara::uCharaBase*>(p); }
+    const ::game::chara::uCharaBase* Chara(const void* p) { return static_cast<const ::game::chara::uCharaBase*>(p); }
+    ::game::chara::uEnemyBase* Enemy(void* p) { return static_cast<::game::chara::uEnemyBase*>(p); }
+    const ::game::chara::uEnemyBase* Enemy(const void* p) { return static_cast<const ::game::chara::uEnemyBase*>(p); }
+    ::game::chara::uEnemy10* Zombie(void* p) { return static_cast<::game::chara::uEnemy10*>(p); }
+    const ::game::chara::uEnemy10* Zombie(const void* p) { return static_cast<const ::game::chara::uEnemy10*>(p); }
+    ::game::chara::uEnemy34* Spider(void* p) { return static_cast<::game::chara::uEnemy34*>(p); }
+    const ::game::chara::uEnemy34* Spider(const void* p) { return static_cast<const ::game::chara::uEnemy34*>(p); }
+    ::game::chara::uEnemy43* Marcus(void* p) { return static_cast<::game::chara::uEnemy43*>(p); }
+    const ::game::chara::uEnemy43* Marcus(const void* p) { return static_cast<const ::game::chara::uEnemy43*>(p); }
+    ::game::chara::uEnemy47* QueenLeech(void* p) { return static_cast<::game::chara::uEnemy47*>(p); }
 
     const enhanced::coop::GameOptions& Opt() { return enhanced::coop::GetConfig().game; }
     bool IsHost() { return enhanced::coop::GetConfig().role == net::Role::Host; }
@@ -174,13 +174,13 @@ namespace
     // A player as this file's raw unit pointers (enemy units are still raw here).
     uint8_t* PlayerUnit(bool controlled)
     {
-        auto players = ::game::sPlayer::instance;
+        auto players = ::game::chara::sPlayer::m_instance;
         auto unit = players == nullptr ? nullptr : controlled ? players->mpControlled : players->mpPartner;
         return reinterpret_cast<uint8_t*>(unit);
     }
-    ::game::uPlayerBase* Player(void* unit) { return static_cast<::game::uPlayerBase*>(unit); }
+    ::game::chara::uPlayerBase* Player(void* unit) { return static_cast<::game::chara::uPlayerBase*>(unit); }
     uint8_t* LocalUnit() { return PlayerUnit(true); }
-    uint32_t LocalCharId(uint8_t* unit) { return Chara(unit)->charId(); }
+    uint32_t LocalCharId(uint8_t* unit) { return Chara(unit)->getCharaID(); }
     // The remote player's puppet (the partner, while the network drives it).
     uint8_t* PuppetUnit() { return enhanced::coop::PuppetDriven() ? PlayerUnit(false) : nullptr; }
 
@@ -194,7 +194,7 @@ namespace
     int UnitType(const uint8_t* unit)
     {
         int32_t slot = Chara(unit)->mArrangeSlot;
-        auto arrange = ::game::sArrange::instance;
+        auto arrange = ::game::arrange::sArrange::m_instance;
         if (arrange == nullptr || slot < 0 || slot >= enemy::kArrangeSlots)
             return -1;
         return arrange->mNodes[slot].mType;
@@ -220,7 +220,7 @@ namespace
     template <class F>
     void ForEachEnemy(int room, F f)
     {
-        auto gc = ::game::sGameChara::instance;
+        auto gc = ::game::chara::sGameChara::m_instance;
         if (gc == nullptr)
             return;
         for (const auto& e : gc->mUnits)
@@ -236,12 +236,12 @@ namespace
 
     // The loaded chara resource of (type, id), as 0x51F570 finds it: the map entry's, else the
     // dependency whose type and id match. Null while it isn't there or its model isn't loaded.
-    ::game::cCharaResource* FindCharaResource(int type, uint32_t id)
+    ::game::chara::cCharaResource* FindCharaResource(int type, uint32_t id)
     {
-        auto gc = ::game::sGameChara::instance;
+        auto gc = ::game::chara::sGameChara::m_instance;
         if (gc == nullptr)
             return nullptr;
-        ::game::cCharaResource* res = nullptr;
+        ::game::chara::cCharaResource* res = nullptr;
         auto head = gc->mpResourceMap;
         auto node = head != nullptr ? head->mpParent : nullptr; // the root
         for (int depth = 0; node != nullptr && node != head && node->mIsNil == 0 && depth < 64; depth++)
@@ -265,7 +265,7 @@ namespace
                 auto r = *it;
                 if (r == nullptr || r->mId != id)
                     continue;
-                if (r->type() == type)
+                if (r->getCharaID() == type)
                 {
                     res = r;
                     break;
@@ -287,14 +287,14 @@ namespace
     void BindMarcusChildren(uint8_t* unit, uint16_t slot)
     {
         auto marcus = Marcus(unit);
-        auto bind = [&](::game::uCharaBase* child, int type, int index)
+        auto bind = [&](::game::chara::uCharaBase* child, int type, int index)
         {
             if (child == nullptr || child->mpModel != nullptr || s_bindFailed.count(child) != 0)
                 return;
             auto res = FindCharaResource(type, child->mResourceId);
             if (res == nullptr)
                 return;
-            child->applyResource(res);
+            child->setCharaResource(res);
             s_childBinds++;
             bool ok = child->mpModel != nullptr;
             if (!ok)
@@ -304,7 +304,7 @@ namespace
         };
         bind(marcus->mpBody, kMarcusBodyType, 0);
         bind(marcus->mpPiece0, kMarcusPieceType, 0);
-        for (int i = 0; i < ::game::uEnemy43::kPieceCount - 1; i++)
+        for (int i = 0; i < ::game::chara::uEnemy43::kPieceCount - 1; i++)
             bind(marcus->mPieces[i].mpUnit, kMarcusPieceType, i + 1);
         bind(marcus->mpLeech, kMarcusLeechType, 0);
     }
@@ -395,8 +395,8 @@ namespace
             return;
         if (Chara(unit)->mMotion0 != motion)
         {
-            if (enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::uCharaBase*>(unit), motion, "enemy puppet"))
-                Chara(unit)->setMotion(motion, 0, 4.0f, frame);
+            if (enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::chara::uCharaBase*>(unit), motion, "enemy puppet"))
+                Chara(unit)->animSet(motion, 0, 4.0f, frame);
             return;
         }
         float length = Chara(unit)->mLastFrame0 + 1.0f;
@@ -404,7 +404,7 @@ namespace
         if (length > 1.0f && d > length * 0.5f)
             d = length - d; // the shorter way round a looping motion
         if (d > 8.0f)
-            Chara(unit)->setMotion(motion, 0, 2.0f, frame);
+            Chara(unit)->animSet(motion, 0, 2.0f, frame);
     }
 
     // The owner's attr words can force a target by character (a grab or an attack, enemy_target.h).
@@ -467,8 +467,8 @@ namespace
             }
         }
         else if (s.motion1 != 0xFFFF && Chara(unit)->mMotion1 != s.motion1 &&
-                 enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::uCharaBase*>(unit), s.motion1, "enemy puppet layer 1"))
-            Chara(unit)->setMotionLayer(1, s.motion1, 0, 4.0f, s.frame1);
+                 enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::chara::uCharaBase*>(unit), s.motion1, "enemy puppet layer 1"))
+            Chara(unit)->animSetType(1, s.motion1, 0, 4.0f, s.frame1);
         Chara(unit)->mLife = s.hp;
         // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
         // so the room node saved when this PC leaves matches the owner's (tr08 node 45 was 2 vs 1).
@@ -492,7 +492,7 @@ namespace
         case enemy::AttackerUnit::Partner: killer = PlayerUnit(false); break;
         case enemy::AttackerUnit::None: break;
         }
-        Enemy(unit)->mpLastAttacker = reinterpret_cast<::game::uCharaBase*>(killer);
+        Enemy(unit)->mpLastAttacker = reinterpret_cast<::game::chara::uCharaBase*>(killer);
         Enemy(unit)->mLastWeapon = s.lastWeapon;
         uint32_t st = Enemy(unit)->mState;
         Enemy(unit)->mState = (st & enemy::kStateNoCopy) | (s.state & ~enemy::kStateNoCopy);
@@ -503,16 +503,16 @@ namespace
         uint32_t collision = Chara(unit)->mCollision;
         bool notSolid = (collision & 1) != 0;
         if ((s.flags & enemy::kEnemyNoCollision) && !notSolid)
-            Chara(unit)->setCollision(1);
+            Chara(unit)->onCommonFlag(1);
         else if (!(s.flags & enemy::kEnemyNoCollision) && notSolid)
-            Chara(unit)->clearCollision(1); // the owner's unit got back up
+            Chara(unit)->offCommonFlag(1); // the owner's unit got back up
         // The owner's no-push bit (Marcus's grab): without it the puppet was pushed out of the
         // grabbed character after every write (M12: 8-13 units, the "~8 units off" of M7/M11).
         bool noPush = (collision & kCollisionNoPush) != 0;
         if ((s.flags & enemy::kEnemyNoCharaPush) && !noPush)
-            Chara(unit)->setCollision(kCollisionNoPush);
+            Chara(unit)->onCommonFlag(kCollisionNoPush);
         else if (!(s.flags & enemy::kEnemyNoCharaPush) && noPush)
-            Chara(unit)->clearCollision(kCollisionNoPush);
+            Chara(unit)->offCommonFlag(kCollisionNoPush);
         float zero[4] = {};
         std::memcpy(Enemy(unit)->mVelocity, zero, sizeof(zero));
         if (takeover)
@@ -710,7 +710,7 @@ namespace
         float pos[4] = {h.hitPos[0], h.hitPos[1], h.hitPos[2], h.hitPos[3]};
         int32_t before = Chara(local)->mLife;
         s_fromNetwork = true;
-        Player(local)->damage(enemyUnit, pos, h.group, h.index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(enemyUnit)));
+        Player(local)->onHit(enemyUnit, pos, h.group, h.index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(enemyUnit)));
         s_fromNetwork = false;
         s_playerHitsApplied++;
         enhanced::Log("coop: enemy: hit #%u from slot %u (type 0x%02X) applied to our player: group %u index %u hp %d -> %d", h.seq,
@@ -719,19 +719,19 @@ namespace
 
     // What uEnemy30::pull does to its target: forward by distance (scaled by the frame's delta) through the
     // collision move, in steps no longer than the unit's stage sphere.
-    void PullForward(::game::uCharaBase* unit, float distance)
+    void PullForward(::game::chara::uCharaBase* unit, float distance)
     {
-        auto main = ::mt::sMain::instance;
+        auto main = ::mt::sMain::mpInstance;
         float delta = main != nullptr ? main->mDelta : 1.0f;
         for (int i = 0; distance > 0.0f && i < 16; i++)
         {
-            float step = unit->stageSphere(0)[3];
+            float step = unit->getScrAtari(0)[3];
             if (!(step > 0.0f))
                 break;
             float chunk = distance > step ? step : distance;
             distance -= chunk;
             float move[4] = {0.0f, 0.0f, delta * chunk, 0.0f};
-            unit->collisionMove(move);
+            unit->moveCommon(move);
         }
     }
 
@@ -743,7 +743,7 @@ namespace
         if (local == nullptr)
             return;
         if (g.phase != combat::kGrabNoPhase)
-            Player(local)->setGrabPhase(g.phase);
+            Player(local)->setLeverFlag(g.phase);
         if (g.damage != 0)
             Chara(local)->mLife = Chara(local)->mLife - g.damage;
         if (g.pull != 0)
@@ -777,7 +777,7 @@ namespace
         int sub = r.shot.kind == combat::ShotKind::Reload ? 6 : 5;
         Player(puppet)->mAimDir = r.shot.aimDir;
         for (int i = 0; i < r.count; i++)
-            think->changeState(1, sub, 0);
+            think->setRoutine(1, sub, 0);
         s_shotsPlayed += static_cast<uint32_t>(r.count);
         enhanced::Log("coop: enemy: puppet %s x%d (weapon %u)", sub == 5 ? "fires" : "reloads", r.count, r.shot.weapon);
     }
@@ -802,7 +802,7 @@ namespace
                 auto a = enemy::ChooseTakeoverAction(s);
                 if (a.setAction)
                 {
-                    Enemy(unit)->setAction(a.routine, a.sub, 0, a.arg);
+                    Enemy(unit)->setRoutine(a.routine, a.sub, 0, a.arg);
                     actions++;
                 }
                 // A Queen Leech's AI runs before its update hook in the frame: its player slots now, not there.
@@ -898,7 +898,7 @@ namespace
     void PollShots()
     {
         auto local = LocalUnit();
-        const ::game::cPlayerThink* think = local != nullptr ? Player(local)->mpThink : nullptr;
+        const ::game::chara::cPlayerThink* think = local != nullptr ? Player(local)->mpThink : nullptr;
         if (think == nullptr)
             return;
         auto state = static_cast<uint8_t>(think->mState);
@@ -1016,17 +1016,17 @@ namespace
         {
             QueenLeech(unit)->mMotionIndex = motion;
             float frame = Chara(unit)->mFrame0;
-            uint32_t base = ::game::uEnemy47::sSoundStart[motion];
+            uint32_t base = ::game::chara::uEnemy47::sSoundStart[motion];
             uint32_t i = 0;
             for (; i < 32; i++)
             {
-                float at = ::game::uEnemy47::sSoundEvents[base + i].mFrame;
+                float at = ::game::chara::uEnemy47::sSoundEvents[base + i].mFrame;
                 if (at <= -1.0f || at > frame)
                     break;
             }
             QueenLeech(unit)->mSoundIndex = i;
         }
-        QueenLeech(unit)->mpTarget = reinterpret_cast<::game::uCharaBase*>(CharUnit(m.words[2]));
+        QueenLeech(unit)->mpTarget = reinterpret_cast<::game::chara::uCharaBase*>(CharUnit(m.words[2]));
     }
 
     // Puppet Queen Leech, before its update: the owner's sub-model motions (BossState words 3..6, two
@@ -1037,7 +1037,7 @@ namespace
         if (m.words.size() < 8)
             return; // an M11 peer
         QlPuppetSync& q = s_qlPuppet[slot];
-        uint32_t a3 = ::game::uCharaBase::sMotionFlags;
+        uint32_t a3 = ::game::chara::uCharaBase::sMotionFlags;
         for (int layer = 0; layer < kQlSubLayers; layer++)
         {
             uint32_t w = m.words[3 + layer / 2];
@@ -1045,7 +1045,7 @@ namespace
             if (pack == 0 || pack == q.sub[layer])
                 continue;
             q.sub[layer] = pack;
-            QueenLeech(unit)->subMotion(static_cast<uint32_t>(layer), pack & 0x3FFu, a3, 5.0f, 0);
+            QueenLeech(unit)->animSetSub(static_cast<uint32_t>(layer), pack & 0x3FFu, a3, 5.0f, 0);
             s_qlSubsApplied++;
         }
         uint32_t spit = m.words[7];
@@ -1059,7 +1059,7 @@ namespace
     // (0x4C2D20) with this PC's players lent for the call. A new spit runs its state 1 sub 2 (the
     // mouth effects, SE 0x1D19, four globs aimed at the players); the globs then fly in the machine's
     // last part, which state 0 with an unused sub (7) reaches without deciding anything. Its hit test
-    // is off (Hook_QlHitTest), the globs burst on the floor or when their time runs out, and the
+    // is off (Hook_QlCheckObjAtari), the globs burst on the floor or when their time runs out, and the
     // puppet's own spit words are put back, so its AI decides nothing.
     void ReplayQueenLeechSpit(uint8_t* unit, uint16_t slot)
     {
@@ -1079,8 +1079,8 @@ namespace
         uint32_t saved[3] = {QueenLeech(unit)->mSpitState, QueenLeech(unit)->mSpitSub, QueenLeech(unit)->mSpitTimer};
         QueenLeech(unit)->mSpitState = pending ? 1u : 0u;
         QueenLeech(unit)->mSpitSub = pending ? 2u : 7u;
-        QueenLeech(unit)->mpBilly = reinterpret_cast<::game::uCharaBase*>(billy);
-        QueenLeech(unit)->mpRebecca = reinterpret_cast<::game::uCharaBase*>(rebecca);
+        QueenLeech(unit)->mpBilly = reinterpret_cast<::game::chara::uCharaBase*>(billy);
+        QueenLeech(unit)->mpRebecca = reinterpret_cast<::game::chara::uCharaBase*>(rebecca);
         s_qlPuppetSpit = true;
         QueenLeech(unit)->spitMachine();
         s_qlPuppetSpit = false;
@@ -1148,7 +1148,7 @@ namespace
         QlOwnerSync& q = s_qlOwner[slot];
         if (billyHere != rebeccaHere)
         {
-            auto one = reinterpret_cast<::game::uCharaBase*>(billyHere ? billy : rebecca);
+            auto one = reinterpret_cast<::game::chara::uCharaBase*>(billyHere ? billy : rebecca);
             if (!q.alone)
                 enhanced::Log("coop: enemy: Queen Leech slot %u: only %s is in its room: both its player slots are %s until the other comes",
                               slot, billyHere ? "Billy" : "Rebecca", billyHere ? "Billy" : "Rebecca");
@@ -1162,8 +1162,8 @@ namespace
             enhanced::Log("coop: enemy: Queen Leech slot %u: %s", slot,
                           q.alone ? "both players in its room again" : "its player slots were empty (a puppet until now): both players set");
             q.alone = false;
-            ql->mpBilly = reinterpret_cast<::game::uCharaBase*>(billy);
-            ql->mpRebecca = reinterpret_cast<::game::uCharaBase*>(rebecca);
+            ql->mpBilly = reinterpret_cast<::game::chara::uCharaBase*>(billy);
+            ql->mpRebecca = reinterpret_cast<::game::chara::uCharaBase*>(rebecca);
         }
     }
 
@@ -1179,7 +1179,7 @@ namespace
     {
         if (PuppetRoutine(unit, static_cast<int>(Enemy(unit)->mRoutine)) != 0)
             return;
-        static_cast<::game::uEnemy35*>(static_cast<void*>(unit))->update();
+        static_cast<::game::chara::uEnemy35*>(static_cast<void*>(unit))->onUpdate();
     }
 
     // The Queen Leech's update (vtable 0xCC3710 +0xA4). A puppet gets the owner's state, and its
@@ -1187,9 +1187,9 @@ namespace
     // the update (timers, effects, sounds, motion advance) runs. Its players are kept null, so the
     // spit machine (0x4C2D20) and the effects that need both players stay off: the owner's spit
     // hits come as PlayerHit, and the head's motions as layer 1 of the EnemyState. Its own random
-    // sub-model motions are swallowed (Hook_QlSubMotion) and the owner's applied instead, and the
+    // sub-model motions are swallowed (Hook_QlAnimSetSub) and the owner's applied instead, and the
     // owner's spit is replayed after the update without hits (ReplayQueenLeechSpit). M12.
-    void __fastcall Hook_QueenLeechUpdate(uint8_t* unit)
+    void __fastcall Hook_QueenLeechOnUpdate(uint8_t* unit)
     {
         bool puppet = false, owner = false, held = false;
         uint32_t routine = 0;
@@ -1263,7 +1263,7 @@ namespace
             });
         }
         s_qlPuppetUpdate = puppet;
-        QueenLeech(unit)->update();
+        QueenLeech(unit)->onUpdate();
         s_qlPuppetUpdate = false;
         if (held)
             Enemy(unit)->mRoutine = routine;
@@ -1290,7 +1290,7 @@ namespace
     // the others every 1..3 s, each a random motion 0..2), so the head and tentacles moved differently
     // on the two PCs (M10/M11). The owner's choices are recorded and sent in BossState; a puppet's own
     // calls from its update are swallowed and the owner's applied (ApplyQueenLeechExtras).
-    void __fastcall Hook_QlSubMotion(uint8_t* unit, void* /*edx*/, uint32_t layer, uint32_t motion, uint32_t a3, float interp, uint32_t a5)
+    void __fastcall Hook_QlAnimSetSub(uint8_t* unit, void* /*edx*/, uint32_t layer, uint32_t motion, uint32_t a3, float interp, uint32_t a5)
     {
         if (s_qlPuppetUpdate)
         {
@@ -1313,17 +1313,17 @@ namespace
                 s_qlSubsSent++;
             });
         }
-        QueenLeech(unit)->subMotion(layer, motion, a3, interp, a5);
+        QueenLeech(unit)->animSetSub(layer, motion, a3, interp, a5);
     }
 
     // vtable 0xCC3710 +0x100 (0x4C0C80, __thiscall(ql, player, float* pos, float radius) -> hit part or
     // -1, ret 0xC): the spit glob's hit test (0x4C2D20). In our replay of the owner's spit nothing is
     // hit: the owner's globs hit, and those hits come as PlayerHit.
-    uint32_t __fastcall Hook_QlHitTest(uint8_t* unit, void* /*edx*/, void* player, float* pos, float radius)
+    uint32_t __fastcall Hook_QlCheckObjAtari(uint8_t* unit, void* /*edx*/, void* player, float* pos, float radius)
     {
         if (s_qlPuppetSpit)
             return 0xFFFFFFFFu;
-        return QueenLeech(unit)->hitTest(player, pos, radius);
+        return QueenLeech(unit)->checkObjAtari(player, pos, radius);
     }
 
     // M12 measurement: where a leech-form Marcus is when its next routine runs, against where the
@@ -1386,13 +1386,13 @@ namespace
     void TurnSwallowed(uint8_t* unit, const EnemyState& st)
     {
         auto local = LocalUnit();
-        if (local == nullptr || st.routine != ::game::uEnemy30::kSwallowRoutine || st.sub != ::game::uEnemy30::kSwallowSub ||
+        if (local == nullptr || st.routine != ::game::chara::uEnemy30::kSwallowRoutine || st.sub != ::game::chara::uEnemy30::kSwallowSub ||
             reinterpret_cast<uint8_t*>(Player(local)->mpAttacker) != unit)
             return;
         auto think = Player(local)->mpThink;
         if (think == nullptr || think->mState != 2 || think->mSub != 10 || think->mStep != 2)
             return;
-        Chara(local)->turnTo(Chara(unit)->mPos, ::game::uEnemy30::kSwallowTurn);
+        Chara(local)->turnToDest(Chara(unit)->mPos, ::game::chara::uEnemy30::kSwallowTurn);
         uint32_t now = NowMs();
         if (now - s_swallowTurnMs > 3000)
             enhanced::Log("coop: enemy: a puppet Lurker (slot %u) swallows our player: turned toward it", st.id.slot);
@@ -1450,7 +1450,7 @@ namespace
                 if (type == kMarcusType && !id.IsChild())
                     MarcusDiagLog(unit, id.slot, true);
                 WriteState(unit, st, false);
-                if (type == ::game::uEnemy30::kType && !id.IsChild())
+                if (type == ::game::chara::uEnemy30::kType && !id.IsChild())
                     TurnSwallowed(unit, st);
                 if (type == kMarcusType && !id.IsChild())
                 {
@@ -1595,7 +1595,7 @@ namespace
         return skip;
     }
 
-    uint32_t __fastcall Hook_EnemyDamage(uint8_t* unit, void* /*edx*/, uint8_t* attacker, float* hitPos, HitInfo* info)
+    uint32_t __fastcall Hook_EnemyOnHit2(uint8_t* unit, void* /*edx*/, uint8_t* attacker, float* hitPos, HitInfo* info)
     {
         // HitInfo +0x14 is set by 0x528F50 (a +0x88 hit such as the knife, 0x52EF90) and the enemy
         // still takes it, so it's routed like any other hit (and sent as source Melee).
@@ -1637,7 +1637,7 @@ namespace
             // The owner decides the damage; the shooter still sees blood where the shot landed
             // (the zombie's +0x8C does the same, 0x4203D6).
             if (hitPos != nullptr)
-                Enemy(unit)->hitEffect(hitPos, 0, h.weapon);
+                Enemy(unit)->enemyDispEffectDamage(hitPos, 0, h.weapon);
             enhanced::Log("coop: enemy: our hit on slot %u (weapon %u level %d) sent to the room owner", id.slot, h.weapon, h.level);
         });
         if (route == enemy::HitRoute::ApplyLocal)
@@ -1646,18 +1646,18 @@ namespace
     }
 
     // Ammo and reloads of the puppet's bag are the other PC's (BagState brings them).
-    ::game::sItem::Bag* PuppetBag()
+    ::game::chara::cBaggage* PuppetBag()
     {
         auto puppet = PuppetUnit();
-        auto items = ::game::sItem::instance;
+        auto items = ::game::chara::sItem::m_instance;
         if (puppet == nullptr || items == nullptr)
             return nullptr;
         auto vt = ReadAt<uintptr_t>(puppet, 0);
-        int c = vt == ::game::uPlayerBase::kBillyVtable || vt == ::game::uPlayerBase::kBillyDemoVtable ? 1 : 0;
+        int c = vt == ::game::chara::uPlayerBase::kBillyVtable || vt == ::game::chara::uPlayerBase::kBillyDemoVtable ? 1 : 0;
         return &items->mBags[c];
     }
 
-    uint32_t __fastcall Hook_BagUseAmmo(::game::sItem::Bag* bag, void* /*edx*/, ::game::uCharaBase* unit, uint32_t n)
+    uint32_t __fastcall Hook_UseBulletNum(::game::chara::cBaggage* bag, void* /*edx*/, ::game::chara::uCharaBase* unit, uint32_t n)
     {
         if (s_es != nullptr && bag != nullptr && bag == PuppetBag())
         {
@@ -1665,17 +1665,17 @@ namespace
             int32_t eq = bag->mEquipped;
             return eq >= 0 && eq < 6 ? static_cast<uint16_t>(bag->mSlots[eq].mAmount) : 0xFFFF;
         }
-        return bag->useAmmo(unit, n);
+        return bag->UseBulletNum(unit, n);
     }
 
-    uint32_t __fastcall Hook_BagReload(::game::sItem::Bag* bag, void* /*edx*/)
+    uint32_t __fastcall Hook_ReloadBullet(::game::chara::cBaggage* bag, void* /*edx*/)
     {
         if (s_es != nullptr && bag != nullptr && bag == PuppetBag())
         {
             s_ammoBlocked++;
             return 1;
         }
-        return bag->reload();
+        return bag->ReloadBullet();
     }
 
     // The Centurion's (0x3A) update (0x487CE0) calls 0x4861C0 at 0x487F8E, which reads its motion
@@ -1684,12 +1684,12 @@ namespace
     // 0x521AC0 refuses one while the unit has no model, M6e), and the update reads the table there:
     // the Billy PC crashed there at the Centurion's spawn after sh1d T15 (M9, read 0x3E318000 at
     // 0x4862DD). The owner always plays a motion from its routines. Outside the table nothing is read.
-    constexpr uintptr_t kCenturionEvents = 0x4861C0, kCenturionEventsCall = 0x487F8E;
+    constexpr uintptr_t kDispMotionEffect = 0x4861C0, kDispMotionEffectCall = 0x487F8E;
     constexpr uint16_t kCenturionMotionCount = 20;
     using UnitFastFn = void(__fastcall*)(void* unit);
     uint32_t s_centurionGuardLogMs;
 
-    void __fastcall Hook_CenturionEvents(uint8_t* unit)
+    void __fastcall Hook_DispMotionEffect(uint8_t* unit)
     {
         uint16_t motion = unit != nullptr ? Chara(unit)->mMotion0 : 0xFFFF;
         if (motion >= kCenturionMotionCount)
@@ -1703,7 +1703,7 @@ namespace
             }
             return;
         }
-        reinterpret_cast<UnitFastFn>(kCenturionEvents)(unit);
+        reinterpret_cast<UnitFastFn>(kDispMotionEffect)(unit);
     }
 
     // Last-resort guard for the two target choices that read a forced target without a NULL check
@@ -1780,17 +1780,17 @@ namespace
         return enhanced::WriteMemory(reinterpret_cast<void*>(g.call), code, 5) ? 1 : 0;
     }
 
-    // A grabbing enemy this PC runs asks each frame whether its target struggles (uEnemyBase::targetStruggles;
+    // A grabbing enemy this PC runs asks each frame whether its target struggles (uEnemyBase::enemyLeverCheck;
     // every call site is patched). For the other player's puppet the game rolls the AI partner's struggle by
     // HP (one frame in 4 above 100 HP), so a dog let that player go after ~1.8 s and a pin could never kill
     // it. Now the answer is that player's own presses (puppet_struggle.h): a pin holds the remote player until
     // it struggles free, or the pin's end bites it dead on its own PC, as in single player.
     uint32_t s_struggleAsks, s_struggleYes, s_struggleLastAskMs;
 
-    bool __fastcall Hook_TargetStruggles(::game::uEnemyBase* enemy, void* /*edx*/, ::game::uCharaBase* target)
+    bool __fastcall Hook_EnemyLeverCheck(::game::chara::uEnemyBase* enemy, void* /*edx*/, ::game::chara::uCharaBase* target)
     {
         if (s_es == nullptr || target == nullptr || reinterpret_cast<uint8_t*>(target) != PuppetUnit())
-            return enemy->targetStruggles(target);
+            return enemy->enemyLeverCheck(target);
         bool yes = enhanced::coop::PuppetStruggles();
         s_struggleAsks++;
         s_struggleYes += yes ? 1 : 0;
@@ -1808,30 +1808,30 @@ namespace
         return yes;
     }
 
-    // The weight of a struggle (uEnemyBase::struggleWeight): for the puppet, the remote player's own (a gamepad's,
+    // The weight of a struggle (uEnemyBase::getLeverCheckConutBias): for the puppet, the remote player's own (a gamepad's,
     // and the Cerberus pin's half in Danger, which the game gives only the controlled player).
-    float __fastcall Hook_StruggleWeight(::game::uEnemyBase* enemy, void* /*edx*/, ::game::uCharaBase* target)
+    float __fastcall Hook_GetLeverCheckConutBias(::game::chara::uEnemyBase* enemy, void* /*edx*/, ::game::chara::uCharaBase* target)
     {
         if (s_es == nullptr || target == nullptr || reinterpret_cast<uint8_t*>(target) != PuppetUnit())
-            return enemy->struggleWeight(target);
-        bool pin = reinterpret_cast<uintptr_t>(_ReturnAddress()) == ::game::uEnemy2a::kPinOtherWeightReturn;
-        return enhanced::coop::PuppetStruggleWeight(::game::uEnemyBase::padStruggleWeight, pin);
+            return enemy->getLeverCheckConutBias(target);
+        bool pin = reinterpret_cast<uintptr_t>(_ReturnAddress()) == ::game::chara::uEnemy2a::kPinOtherWeightReturn;
+        return enhanced::coop::PuppetStruggleWeight(::game::chara::uEnemyBase::padStruggleWeight, pin);
     }
 
-    // An enemy this PC runs reads its target's think state or sub (cPlayerThink::state / sub through the
+    // An enemy this PC runs reads its target's think state or sub (cPlayerThink::getStatus / sub through the
     // target's think; every call in the enemy code is patched): a Hunter's follow-up blow wants the player in a
     // damage state, a zombie leaves a player another zombie holds (2/6) alone, a Lurker swallows only a player
     // not in one. The puppet's own think state is put back after every hit (EnemyPlayerDamage), so it always
     // read 0 here: for the puppet the answer is the remote player's state from its last PlayerState.
     uint32_t s_thinkReads, s_thinkLogMs;
 
-    ::game::cPlayerThink* PuppetThink()
+    ::game::chara::cPlayerThink* PuppetThink()
     {
         auto u = PuppetUnit();
         return u != nullptr ? Player(u)->mpThink : nullptr;
     }
 
-    bool RemoteThinkFor(const ::game::cPlayerThink* think, int& state, int& sub)
+    bool RemoteThinkFor(const ::game::chara::cPlayerThink* think, int& state, int& sub)
     {
         if (s_es == nullptr || think == nullptr || think != PuppetThink() || !enhanced::coop::RemoteThinkState(state, sub))
             return false;
@@ -1846,16 +1846,16 @@ namespace
         return true;
     }
 
-    int __fastcall Hook_ThinkState(::game::cPlayerThink* think)
+    int __fastcall Hook_GetStatus(::game::chara::cPlayerThink* think)
     {
         int state, sub;
-        return RemoteThinkFor(think, state, sub) ? state : think->state();
+        return RemoteThinkFor(think, state, sub) ? state : think->getStatus();
     }
 
-    int __fastcall Hook_ThinkSub(::game::cPlayerThink* think)
+    int __fastcall Hook_GetAction(::game::chara::cPlayerThink* think)
     {
         int state, sub;
-        return RemoteThinkFor(think, state, sub) ? sub : think->sub();
+        return RemoteThinkFor(think, state, sub) ? sub : think->getAction();
     }
 
     // A Lurker this PC runs reels in its target with uEnemy30::pull (7 a frame while its tongue is out of reach).
@@ -1865,7 +1865,7 @@ namespace
     // sites with the arguments in place (the reference is the caller's, which the game releases).
     uint32_t s_pullsSent, s_pullSendLogMs;
 
-    void __cdecl ObserveLurkerPull(uint8_t* frog, const ::game::uEnemy30::UnitRef* target, float distance)
+    void __cdecl ObserveLurkerPull(uint8_t* frog, const ::game::chara::uEnemy30::UnitRef* target, float distance)
     {
         if (s_es == nullptr || target == nullptr || distance <= 0.0f || reinterpret_cast<uint8_t*>(target->mpUnit) != PuppetUnit())
             return;
@@ -1968,7 +1968,7 @@ namespace enhanced::coop
         for (const auto& d : EnemyDamageSlots())
         {
             total++;
-            auto slot = reinterpret_cast<uintptr_t*>(d.vtable + kVtDamage);
+            auto slot = reinterpret_cast<uintptr_t*>(d.vtable + kVtOnHit2);
             if (*slot != d.damage)
             {
                 Log("coop: enemy: vtable 0x%08X +0x8C is 0x%08X, not 0x%08X; not hooked", static_cast<unsigned>(d.vtable),
@@ -1976,52 +1976,52 @@ namespace enhanced::coop
                 continue;
             }
             s_damageOrig[d.vtable] = reinterpret_cast<EnemyDamageFn>(d.damage);
-            void* hook = reinterpret_cast<void*>(&Hook_EnemyDamage);
+            void* hook = reinterpret_cast<void*>(&Hook_EnemyOnHit2);
             slots += WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
         }
         int centurion = 0;
         {
-            auto p = reinterpret_cast<const uint8_t*>(kCenturionEventsCall);
+            auto p = reinterpret_cast<const uint8_t*>(kDispMotionEffectCall);
             int32_t rel;
             std::memcpy(&rel, p + 1, 4);
-            if (p[0] == 0xE8 && kCenturionEventsCall + 5 + rel == kCenturionEvents)
+            if (p[0] == 0xE8 && kDispMotionEffectCall + 5 + rel == kDispMotionEffect)
             {
                 uint8_t code[5] = {0xE8};
-                int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_CenturionEvents) - (kCenturionEventsCall + 5));
+                int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Hook_DispMotionEffect) - (kDispMotionEffectCall + 5));
                 std::memcpy(code + 1, &newRel, 4);
-                centurion = WriteMemory(reinterpret_cast<void*>(kCenturionEventsCall), code, 5) ? 1 : 0;
+                centurion = WriteMemory(reinterpret_cast<void*>(kDispMotionEffectCall), code, 5) ? 1 : 0;
             }
             else
-                Log("coop: enemy: unexpected code at 0x%08X; the Centurion's motion events not guarded", static_cast<unsigned>(kCenturionEventsCall));
+                Log("coop: enemy: unexpected code at 0x%08X; the Centurion's motion events not guarded", static_cast<unsigned>(kDispMotionEffectCall));
         }
         int queenLeech = 0;
         {
-            auto slot = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtUpdate);
-            if (*slot == kQueenLeechUpdate)
+            auto slot = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtOnUpdate);
+            if (*slot == kQueenLeechOnUpdate)
             {
-                void* hook = reinterpret_cast<void*>(&Hook_QueenLeechUpdate);
+                void* hook = reinterpret_cast<void*>(&Hook_QueenLeechOnUpdate);
                 queenLeech = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
-                auto sub = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtSubMotion);
-                auto hit = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtHitTest);
-                if (*sub == kQlSubMotion && *hit == kQlHitTest)
+                auto sub = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtAnimSetSub);
+                auto hit = reinterpret_cast<uintptr_t*>(kQueenLeechVtable + kVtCheckObjAtari);
+                if (*sub == kQlAnimSetSub && *hit == kQlCheckObjAtari)
                 {
-                    void* h1 = reinterpret_cast<void*>(&Hook_QlSubMotion);
-                    void* h2 = reinterpret_cast<void*>(&Hook_QlHitTest);
+                    void* h1 = reinterpret_cast<void*>(&Hook_QlAnimSetSub);
+                    void* h2 = reinterpret_cast<void*>(&Hook_QlCheckObjAtari);
                     queenLeech += (WriteMemory(sub, &h1, sizeof(h1)) ? 1 : 0) + (WriteMemory(hit, &h2, sizeof(h2)) ? 1 : 0);
                 }
             }
             else
                 Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X, not 0x%08X; the Queen Leech isn't puppeted", static_cast<unsigned>(kQueenLeechVtable),
-                    static_cast<unsigned>(*slot), static_cast<unsigned>(kQueenLeechUpdate));
+                    static_cast<unsigned>(*slot), static_cast<unsigned>(kQueenLeechOnUpdate));
         }
         int bat = 0;
         {
-            auto slot = reinterpret_cast<uintptr_t*>(::game::uEnemy35::kVtable + kVtUpdate);
+            auto slot = reinterpret_cast<uintptr_t*>(::game::chara::uEnemy35::kVtable + kVtOnUpdate);
             void* hook = reinterpret_cast<void*>(&Hook_BatUpdate);
-            if (*slot == ::game::uEnemy35::kUpdate)
+            if (*slot == ::game::chara::uEnemy35::kUpdate)
                 bat = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
             else
-                Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X; the small bats aren't puppeted", static_cast<unsigned>(::game::uEnemy35::kVtable),
+                Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X; the small bats aren't puppeted", static_cast<unsigned>(::game::chara::uEnemy35::kVtable),
                     static_cast<unsigned>(*slot));
         }
         // The Lurker's pulls (ObserveLurkerPull): push ecx; push [esp+0x18] (distance); lea eax,[esp+0xC] (the
@@ -2038,18 +2038,18 @@ namespace enhanced::coop
             e.Call(reinterpret_cast<uintptr_t>(&ObserveLurkerPull));
             e.AddEsp(0xC);
             e.Pop(enhanced::x86::Ecx);
-            e.Jmp(::game::uEnemy30::kPull);
+            e.Jmp(::game::chara::uEnemy30::kPull);
             if (!e.Overflowed())
             {
                 uintptr_t tramp = e.Start();
                 s_arenaUsed += (e.Size() + 15) & ~static_cast<size_t>(15);
                 FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(tramp), e.Size());
-                for (uintptr_t call : ::game::uEnemy30::kPullCalls)
+                for (uintptr_t call : ::game::chara::uEnemy30::kPullCalls)
                 {
                     auto p = reinterpret_cast<const uint8_t*>(call);
                     int32_t rel;
                     std::memcpy(&rel, p + 1, 4);
-                    if (p[0] != 0xE8 || call + 5 + rel != ::game::uEnemy30::kPull)
+                    if (p[0] != 0xE8 || call + 5 + rel != ::game::chara::uEnemy30::kPull)
                     {
                         Log("coop: enemy: unexpected code at 0x%08X; the Lurker's pull there isn't sent", static_cast<unsigned>(call));
                         continue;
@@ -2062,14 +2062,14 @@ namespace enhanced::coop
             }
         }
         int target = PatchTargetGuard<0>() + PatchTargetGuard<1>();
-        int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
-        int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
-        int struggles = PatchAllCalls(::game::uEnemyBase::kTargetStruggles, reinterpret_cast<void*>(&Hook_TargetStruggles));
-        int weights = PatchAllCalls(::game::uEnemyBase::kStruggleWeight, reinterpret_cast<void*>(&Hook_StruggleWeight));
-        int states = PatchAllCalls(::game::cPlayerThink::kState, reinterpret_cast<void*>(&Hook_ThinkState), ::game::uEnemyBase::kCodeBegin,
-                                   ::game::uEnemyBase::kCodeEnd);
-        int subs = PatchAllCalls(::game::cPlayerThink::kSub, reinterpret_cast<void*>(&Hook_ThinkSub), ::game::uEnemyBase::kCodeBegin,
-                                 ::game::uEnemyBase::kCodeEnd);
+        int ammo = PatchAllCalls(kUseBulletNum, reinterpret_cast<void*>(&Hook_UseBulletNum));
+        int reload = PatchAllCalls(kReloadBullet, reinterpret_cast<void*>(&Hook_ReloadBullet));
+        int struggles = PatchAllCalls(::game::chara::uEnemyBase::kTargetStruggles, reinterpret_cast<void*>(&Hook_EnemyLeverCheck));
+        int weights = PatchAllCalls(::game::chara::uEnemyBase::kStruggleWeight, reinterpret_cast<void*>(&Hook_GetLeverCheckConutBias));
+        int states = PatchAllCalls(::game::chara::cPlayerThink::kGetStatus, reinterpret_cast<void*>(&Hook_GetStatus), ::game::chara::uEnemyBase::kCodeBegin,
+                                   ::game::chara::uEnemyBase::kCodeEnd);
+        int subs = PatchAllCalls(::game::chara::cPlayerThink::kGetAction, reinterpret_cast<void*>(&Hook_GetAction), ::game::chara::uEnemyBase::kCodeBegin,
+                                 ::game::chara::uEnemyBase::kCodeEnd);
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
             "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2, struggle checks %d/22, "
             "struggle weights %d/27, target think state reads %d/32 and sub reads %d/15, Lurker pulls %d/3",
@@ -2242,7 +2242,7 @@ namespace enhanced::coop
                 Spider(unit)->mSurface = t->homeVariant;
             float zero[4] = {};
             std::memcpy(Enemy(unit)->mVelocity, zero, sizeof(zero));
-            Enemy(unit)->setAction(1, 0, 0, 0);
+            Enemy(unit)->setRoutine(1, 0, 0, 0);
         });
     }
 
@@ -2421,17 +2421,17 @@ namespace enhanced::coop
         int result = -1;
         Guarded([&]
         {
-            auto arrange = ::game::sArrange::instance;
-            auto gc = ::game::sGameChara::instance;
+            auto arrange = ::game::arrange::sArrange::m_instance;
+            auto gc = ::game::chara::sGameChara::m_instance;
             if (arrange == nullptr || gc == nullptr)
                 return;
             bool anyPuppet = false, allDead = true;
             for (int i = 0; i < 3; i++)
             {
-                int node = arrange->enemyNode(room, i);
+                int node = arrange->getUID_AreaEnemyOffset(room, i);
                 if (node < 0)
                     continue;
-                auto unit = reinterpret_cast<uint8_t*>(gc->unitOfSlot(node));
+                auto unit = reinterpret_cast<uint8_t*>(gc->getInfoUID(node));
                 EnemyNetId id;
                 if (unit == nullptr || !EnemyIdOf(unit, id))
                     continue;
@@ -2443,7 +2443,7 @@ namespace enhanced::coop
                     alive = !st.Dead();
                 }
                 else
-                    alive = Chara(unit)->alive() != 0;
+                    alive = Chara(unit)->animIsPlaying() != 0;
                 if (alive)
                     allDead = false;
             }
@@ -2469,12 +2469,12 @@ namespace enhanced::coop
         int result = -1;
         Guarded([&]
         {
-            auto arrange = ::game::sArrange::instance;
-            auto gc = ::game::sGameChara::instance;
+            auto arrange = ::game::arrange::sArrange::m_instance;
+            auto gc = ::game::chara::sGameChara::m_instance;
             if (arrange == nullptr || gc == nullptr)
                 return;
-            int node = arrange->findNode(room, static_cast<uint8_t>(kQueenLeechType), 0);
-            auto unit = node >= 0 ? reinterpret_cast<uint8_t*>(gc->unitOfSlot(node)) : nullptr;
+            int node = arrange->getUID_AreaType(room, static_cast<uint8_t>(kQueenLeechType), 0);
+            auto unit = node >= 0 ? reinterpret_cast<uint8_t*>(gc->getInfoUID(node)) : nullptr;
             EnemyNetId id;
             if (unit == nullptr || !EnemyIdOf(unit, id) || !s_es->IsPuppet(id))
                 return;
@@ -2540,11 +2540,11 @@ namespace enhanced::coop
             }
             s_fromNetwork = true;
             result = static_cast<int>(
-                Player(u)->damage(attacker, hitPos, group, index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(attacker))));
+                Player(u)->onHit(attacker, hitPos, group, index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(attacker))));
             s_fromNetwork = false;
             Chara(u)->mLife = hp;
             if (think != nullptr && (think->mState != st[0] || think->mSub != st[1]))
-                think->changeState(st[0], st[1], st[2]);
+                think->setRoutine(st[0], st[1], st[2]);
             Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u, puppet result %d): sent to its PC", id.slot,
                 type, group, index, result);
         });
@@ -2655,11 +2655,11 @@ namespace enhanced::coop
                 Log("coop: enemy: test hit: no live enemy in the room");
                 return;
             }
-            // A grab row (kinds 5..9) starts a damage state that its enemy drives (setGrabPhase, the HP it
+            // A grab row (kinds 5..9) starts a damage state that its enemy drives (setLeverFlag, the HP it
             // takes, the release); an enemy that isn't grabbing never does, and the player stayed held at
             // its HP (think 2/6, motion 0xC0, coll 0x100) until a room change. The test plays the group's
             // plain hit instead (group 3 index 0). Group 3 index 7 (kind 17) is a death.
-            int32_t kind = ::game::uPlayerBase::reactionKind(static_cast<uint32_t>(group), static_cast<uint32_t>(index));
+            int32_t kind = ::game::chara::uPlayerBase::reactionKind(static_cast<uint32_t>(group), static_cast<uint32_t>(index));
             if (kind < 0 || (kind >= 5 && kind <= 9))
             {
                 Log("coop: enemy: test hit: group %d index %d is %s: a plain hit (group 3 index 0) instead", group, index,
@@ -2675,7 +2675,7 @@ namespace enhanced::coop
     }
 
     // Test (bot CoopTest 16): our player's hit on an enemy, through the enemy's damage entry (vtable +0x8C,
-    // Hook_EnemyDamage) with the 0x18-byte HitInfo sWeapon::hit builds: on the owner it applies here, on the
+    // Hook_EnemyOnHit2) with the 0x18-byte HitInfo sWeapon::hit builds: on the owner it applies here, on the
     // other PC it goes to the owner as EnemyHit. The hit lands `height` units above the enemy's origin.
     void EnemyDebugShoot(int slot, int weapon, int level, bool melee, int height)
     {
@@ -2712,7 +2712,7 @@ namespace enhanced::coop
             float pos[4] = {Chara(target)->mPos[0], Chara(target)->mPos[1] + static_cast<float>(height), Chara(target)->mPos[2], 0};
             int32_t before = Chara(target)->mLife;
             auto vt = ReadAt<void**>(target, 0);
-            uint32_t r = reinterpret_cast<EnemyDamageFn>(vt[kVtDamage / 4])(target, local, pos, &info);
+            uint32_t r = reinterpret_cast<EnemyDamageFn>(vt[kVtOnHit2 / 4])(target, local, pos, &info);
             Log("coop: enemy: test shot: slot %d (type 0x%02X) at %.0f units, weapon %d level %d%s: result %u, hp here %d -> %d",
                 Chara(target)->mArrangeSlot, UnitType(target), std::sqrt(bestD), weapon, level, melee ? " (melee)" : "", r,
                 before, Chara(target)->mLife);

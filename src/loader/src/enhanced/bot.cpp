@@ -86,7 +86,7 @@ namespace
     constexpr size_t kDoorLoadEntry = 0x24;
 
     constexpr uintptr_t kSceneInfo = 0xDCBF40;   // sSceneInfo*
-    constexpr size_t kSceneInfoActive = 0x20;    // cScene*
+    constexpr size_t kSceneInfoActive = 0x20;    // SceneInfo*
     constexpr size_t kSceneBaseRoom = 0x08;
     constexpr size_t kSceneRoom = 0x0C;
     constexpr size_t kSceneCameraCut = 0x10;
@@ -108,7 +108,7 @@ namespace
     constexpr size_t kUnitPos = 0x40;            // float[3]
     constexpr size_t kUnitQuat = 0x50;           // float[4] (x, y, z, w)
     constexpr size_t kUnitArrangeSlot = 0xFF0;
-    constexpr size_t kUnitScene = 0xFF4;         // cScene*
+    constexpr size_t kUnitScene = 0xFF4;         // SceneInfo*
     constexpr size_t kUnitHealth = 0x1030;
     constexpr size_t kUnitFlags = 0x68C4;
     constexpr size_t kEnemyState = 0x67C8;
@@ -149,7 +149,7 @@ namespace
     constexpr int kItemPutCount = 0x1C;           // 28
     constexpr uintptr_t kItemVtable = 0xCC7CE0;
 
-    constexpr uintptr_t kGuiMessage = 0xE2DAA4;   // sGUI::mpInstance (the game's sGUIMessage)
+    constexpr uintptr_t kGuiMessage = 0xE2DAA4;   // sGUI::mpInstance (the game's sGameGUI)
     constexpr size_t kGuiInGameMessage = 0x3B0;   // uGUIInGameMessage*
     constexpr size_t kMsgChoiceType = 0x278;
     constexpr size_t kMsgRequestChoice = 0x27C;

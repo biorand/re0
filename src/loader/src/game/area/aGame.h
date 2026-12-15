@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace game
+namespace game::area
 {
     /// The game's area (the rooms).
     /// @address vtable 0xCB5968

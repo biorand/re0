@@ -2,10 +2,10 @@
 
 // prog\game\collision\sEventCollision.cpp
 
-#include "game/scene/cScene.h"
+#include "game/scene/SceneInfo.h"
 #include "interop/interop.h"
 
-namespace game
+namespace game::collision
 {
     /// The event collision: the trigger zones and the camera zones (it loads all four file suffixes,
     /// 0x61CF30..0x61D0DF).
@@ -18,10 +18,10 @@ namespace game
         /// (0x569B36). The object isn't used.
         /// @return whether a zone holds pos.
         /// @address 0x53F7A0
-        bool followCamera(cScene* scene, float* pos);
+        bool checkCameraAtari(scene::SceneInfo* scene, float* pos);
 
         /// The event collision.
         /// @address 0xDCE9DC
-        static inline sEventCollision*& instance = interop::ref<sEventCollision*>(0xDCE9DC);
+        static inline sEventCollision*& m_instance = interop::ref<sEventCollision*>(0xDCE9DC);
     };
 }

@@ -704,7 +704,7 @@ function Quit-HostMidLoad([string]$HostI = 'A', [string]$GuestI = 'B', [double]$
 # Review finding 6: one more line in $I's enhanced-debug.ini (e.g. 'menu=0', before its [coop]); Restore-DebugIni puts the
 # bot-only file back.
 function Set-DebugLine([string]$I, [string]$Line) { $global:DebugExtra[$I] = ($global:DebugExtra[$I] + "`r`n" + $Line).Trim(); Write-DebugIni $I }
-# Game-state flags (sGameState +0x50): 0x8000 = the freeze, 0x10 = play time stopped.
+# Game-state flags (sGameInfo +0x50): 0x8000 = the freeze, 0x10 = play time stopped.
 function GsFlags([string]$I) { $l = & $Insp -p $I 'u32 [0xDCBE9C]+0x50'; if ($l -match '0x([0-9A-F]+)') { [Convert]::ToUInt32($Matches[1], 16) } else { -1 } }
 function PlayTime([string]$I) { $l = & $Insp -p $I 'f32 [0xDCBE9C]+0x3C'; if ("$l" -match '([-\d.]+)') { [double]$Matches[1] } else { -1 } }
 function Wait-Invite([string]$I, [scriptblock]$Cond, [double]$TimeoutSec = 30) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { $s = InviteState $I; if (& $Cond $s) { return $s }; Start-Sleep -Milliseconds 150 }; $null }
@@ -2002,7 +2002,7 @@ function Run-Drops([string[]]$Cases) {
 # Warp-Both (owner first), Keep-Hp (a background job that tops both players' HP up), Ens (enemies with their
 # arrange slot, the co-op net id), Drift (both PCs sampled at once: the puppets against the owner's units, raw
 # and at the best playback lag), Shoot (bot CoopTest 16: our player's hit on an enemy slot through its +0x8C,
-# the co-op routing included), Kills (sGameState +0x12), LogCount. See the Co-op wiki page, "Enemy sweep".
+# the co-op routing included), Kills (sGameInfo +0x12), LogCount. See the Co-op wiki page, "Enemy sweep".
 function Ens([string]$I) {
     Insp $I enemies | % {
         if ($_ -match '^#(\d+)\s+type 0x([0-9A-F]+) room (\S+)\s+routine (-?\d+)/(-?\d+)/(-?\d+) state (-?\d+) hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) motion 0x([0-9A-F]+) f ([-\d.]+) unit 0x([0-9A-F]+) slot (-?\d+) yaw (-?\d+) attr (\S+) coll 0x([0-9A-F]+)') {
@@ -2022,7 +2022,7 @@ function Warp-Both([int]$RoomId, [string]$Owner = 'A', [int]$Entry = 0, [int]$Ot
     Wait-Settled 8 | Out-Null
     "Warp-Both {0} (owner {1}): {2:N1} s ({3}/{4})" -f $RoomId, $Owner, $sw.Elapsed.TotalSeconds, $ok1, $ok2
 }
-# (Kills: the kill count, u16 sGameState+0x38+0x12, 0x59CF40 / 0x417CD9.)
+# (Kills: the kill count, u16 sGameInfo+0x38+0x12, 0x59CF40 / 0x417CD9.)
 # Both players' HP back to $Set whenever it drops below $Min (every 250 ms), so a fight never ends in a game over;
 # the damage itself still shows in the logs and in a dip. A detached hidden pwsh (it outlives this shell, ends
 # with the games or Stop-Hp; pid in %TEMP%\re0-hp-<pair>.pid, log beside it).

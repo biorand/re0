@@ -315,7 +315,7 @@ namespace enhanced::coop::sync
     // from 0x4124A0 at +0x1C624: i32 controlled room, partner room (scene +8, the base room), then
     // their node slots. A record's room init (0x60EC90) spawns the lists of those two rooms, builds
     // the controlled one's room as the current one, and picks the controlled character by its
-    // node's type (0x60F0C5: type 5 Billy -> swapPlayer(2)).
+    // node's type (0x60F0C5: type 5 Billy -> playerChange(2)).
 
     inline constexpr size_t kRecordArrange = 0x154;
     inline constexpr size_t kRecordArrangeNodes = 0x00;
@@ -387,7 +387,7 @@ namespace enhanced::coop::sync
     }
 
     // The type of a record node (node + record +4; 0x60F0C5 reads it through getNode 0x40FD70): 5 and up is
-    // Billy (swapPlayer(2)), below is Rebecca.
+    // Billy (playerChange(2)), below is Rebecca.
     inline constexpr size_t kRecordNodeType = 0x08 + 0x04;
 
     // The character of a record's controlled node: 1 Rebecca, 2 Billy, 0 unknown.

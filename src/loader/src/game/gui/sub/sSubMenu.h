@@ -1,13 +1,13 @@
 #pragma once
 
-// prog\game\gui\submenu\sSubMenu.cpp
+// prog\game\gui\sub\sSubMenu.cpp
 
 #include "interop/interop.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::gui
 {
     /// The inventory screen and what it opens (its update 0x5D8040).
     class sSubMenu
@@ -18,7 +18,7 @@ namespace game
 
         /// The inventory screen.
         /// @address 0xDCEBD0
-        static inline sSubMenu*& instance = interop::ref<sSubMenu*>(0xDCEBD0);
+        static inline sSubMenu*& m_instance = interop::ref<sSubMenu*>(0xDCEBD0);
     };
     static_assert(offsetof(sSubMenu, mMode) == 0x2C);
 }

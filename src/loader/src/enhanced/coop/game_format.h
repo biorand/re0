@@ -20,7 +20,7 @@ namespace enhanced::coop::game
     // Checked right before a value reaches a game function; out of range, that one call is skipped and
     // logged. Jan 28 2025 build; the wiki (Co-op, Item IDs, Executable) has the sources.
 
-    // Weapon ids (unit +0x6950, setWeapon 0x50D870): the weapon item ids 0..24, which WeaponDataTable
+    // Weapon ids (unit +0x6950, equipWeapon 0x50D870): the weapon item ids 0..24, which WeaponDataTable
     // (0xD90B38, 0x20 bytes per id 0..0x18) covers.
     inline constexpr uint32_t kMaxWeaponId = 24;
     inline bool ValidWeapon(uint32_t weapon) { return weapon <= kMaxWeaponId; }
@@ -52,18 +52,18 @@ namespace enhanced::coop::game
     inline constexpr uint16_t kStateSpectating = 0x0020; // M6: the sender's character is out of play (it
                                                           // watches ours); don't drive the puppet from it
     inline constexpr uint16_t kStatePadInput = 0x0040;   // the sender plays on a gamepad (sGamePad +0xBCD): its
-                                                          // struggles weigh more (uEnemyBase::struggleWeight)
+                                                          // struggles weigh more (uEnemyBase::getLeverCheckConutBias)
 
     // The sender's own character, sent unreliably about 30 times a second.
     //
     // Wire layout (86 bytes):
     //   0x00 u8   version       kPlayerStateVersion
-    //   0x01 u8   character     1 Rebecca, 2 Billy (swapPlayer numbers), 0 unknown
+    //   0x01 u8   character     1 Rebecca, 2 Billy (playerChange numbers), 0 unknown
     //   0x02 u16  flags         kState*
     //   0x04 u32  frame         the sender's frame counter (playable frames)
     //   0x08 u32  timeMs        the sender's clock in ms (any origin; only differences count)
-    //   0x0C i32  room          scene room (cScene +0x0C: stage << 8 | room, after bgchange), -1 none
-    //   0x10 i32  cameraCut     cScene +0x10
+    //   0x0C i32  room          scene room (SceneInfo +0x0C: stage << 8 | room, after bgchange), -1 none
+    //   0x10 i32  cameraCut     SceneInfo +0x10
     //   0x14 f32  pos[3]        unit +0x40
     //   0x20 f32  yaw           radians, 2 * atan2(qy, qw) of unit +0x50
     //   0x24 u16  motion0       layer 0 packed motion (bank << 8 | index), unit +0x4A4; 0xFFFF none
@@ -79,9 +79,9 @@ namespace enhanced::coop::game
     //   0x41 u8   thinkState    think +0x08 (0 move, 1 weapon, 2 damage, 3 death)
     //   0x42 u8   thinkSub      think +0x0C
     //   0x43 u8   aimDir        unit +0x6954
-    //   0x44 i32  listRoom      cScene +0x08: the base room, the sArrange room list the character's
+    //   0x44 i32  listRoom      SceneInfo +0x08: the base room, the sArrange room list the character's
     //                           node belongs in (tr06 = 6 while room is its variant tr1e = 0x1E); -1 none
-    //   0x48 f32  origin[3]     cScene +0x20: the room's origin (arrange records are relative to it)
+    //   0x48 f32  origin[3]     SceneInfo +0x20: the room's origin (arrange records are relative to it)
     //   0x54 u16  struggles     frames the sender struggled in a damage state (think +0x34), counting up
     //                           and wrapping: the room owner's enemies that hold the sender's puppet read
     //                           them as its struggles (puppet_struggle.h)

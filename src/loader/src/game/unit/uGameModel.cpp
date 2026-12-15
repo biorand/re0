@@ -2,7 +2,7 @@
 
 #include "game/unit/uGameModel.h"
 
-namespace game
+namespace game::unit
 {
-    void uGameModel::setHideReason(uint32_t bit, bool visible) { interop::call<0x6534F0, &uGameModel::setHideReason>(this, bit, visible); }
+    void uGameModel::setModelVisible(uint32_t bit, bool visible) { interop::call<0x6534F0, &uGameModel::setModelVisible>(this, bit, visible); }
 }

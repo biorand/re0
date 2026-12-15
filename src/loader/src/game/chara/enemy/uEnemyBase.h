@@ -13,7 +13,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// The base of the enemies (DTI 0xDCE4A0, size 0x6A10). Every enemy's update runs its AI as routine, sub and
     /// step (see the Co-op wiki page, Enemy puppets).
@@ -35,7 +35,7 @@ namespace game
 
         /// The hit effect for weapon at hitPos (what the zombie's damage entry shows, 0x4203D6).
         /// @address 0x4C8B80
-        void hitEffect(float* hitPos, int part, uint32_t weapon);
+        void enemyDispEffectDamage(float* hitPos, int part, uint32_t weapon);
 
         /// Whether `target` struggles this frame, which runs a grab's or a pin's timer down faster (every grabbing
         /// enemy asks it each frame: zombies, Cerberus, crows, Plague Crawlers, Hunters, Eliminators, leeches, Marcus).
@@ -43,16 +43,16 @@ namespace game
         /// other player (the AI partner) rolls one by its HP: above 100 one frame in 4, above 70 one in 8, above 30
         /// one in 32, else one in 64.
         /// @address 0x4C8ED0
-        bool targetStruggles(uCharaBase* target);
+        bool enemyLeverCheck(uCharaBase* target);
         static constexpr uintptr_t kTargetStruggles = 0x4C8ED0;
 
         /// How much one struggle of `target` counts: padStruggleWeight for the controlled player while it plays
         /// on a gamepad (sGamePad::mPadInput), else 1. The callers multiply it by their own factor.
         /// @address 0x4CAAE0
-        float struggleWeight(uCharaBase* target);
+        float getLeverCheckConutBias(uCharaBase* target);
         static constexpr uintptr_t kStruggleWeight = 0x4CAAE0;
 
-        /// 1.5: a struggle's weight on a gamepad (struggleWeight).
+        /// 1.5: a struggle's weight on a gamepad (getLeverCheckConutBias).
         /// @address 0xD85B3C
         static inline const float& padStruggleWeight = interop::ref<const float>(0xD85B3C);
 
@@ -62,16 +62,16 @@ namespace game
 
         /// A hit (vtable +0x8C).
         /// @address vtable +0x8C
-        uint32_t damage(void* attacker, float* hitPos, HitInfo* info)
+        uint32_t onHit2(void* attacker, float* hitPos, HitInfo* info)
         {
-            return interop::vcall<0x8C, &uEnemyBase::damage>(this, attacker, hitPos, info);
+            return interop::vcall<0x8C, &uEnemyBase::onHit2>(this, attacker, hitPos, info);
         }
 
         /// Starts an AI action: routine, sub and step, with its argument.
         /// @address vtable +0xFC
-        void setAction(uint32_t routine, uint32_t sub, uint32_t step, uint32_t arg)
+        void setRoutine(uint32_t routine, uint32_t sub, uint32_t step, uint32_t arg)
         {
-            interop::vcall<0xFC, &uEnemyBase::setAction>(this, routine, sub, step, arg);
+            interop::vcall<0xFC, &uEnemyBase::setRoutine>(this, routine, sub, step, arg);
         }
 
         uint8_t _67A0[0x67A4 - 0x67A0];

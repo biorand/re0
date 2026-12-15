@@ -1,30 +1,30 @@
 #pragma once
 
-// sGameState: the exe has no path for it; the folder is a guess.
+// prog\game\game_info\sGameInfo.cpp: the exe has no path for it; the path is a guess (its namespace is game::game_info).
 
 #include "interop/interop.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::game_info
 {
     /// The game's state: the difficulty, the play time, the game-state flags and the start mode.
-    class sGameState
+    class sGameInfo
     {
     public:
         /// Sets a game up the way the title's Load Game (0x5ECAFA) and New Game (0x5ED170) do before they start
         /// aInGameStart.
         /// @address 0x59D530
-        void restore(bool flag);
+        void setWeskerMode(bool flag);
 
         /// The game-state flags (&mFlags).
         /// @address 0xA885B0
-        uint32_t* flags();
+        uint32_t* getGameState2();
 
         /// Sets the mode aInGameStart starts with (mMode).
         /// @address 0xA891F0
-        void setMode(int mode);
+        void setGameStartMode(int mode);
 
         uint8_t _00[0x34];
         int32_t mDifficulty; ///< +0x34, 0 Easy, 1 Normal, 2 Hard (title state 0x22 writes it, 0x5EC810).
@@ -40,11 +40,11 @@ namespace game
 
         /// The game's state.
         /// @address 0xDCBE9C
-        static inline sGameState*& instance = interop::ref<sGameState*>(0xDCBE9C);
+        static inline sGameInfo*& m_instance = interop::ref<sGameInfo*>(0xDCBE9C);
     };
-    static_assert(offsetof(sGameState, mDifficulty) == 0x34);
-    static_assert(offsetof(sGameState, mPlayTime) == 0x3C);
-    static_assert(offsetof(sGameState, mFlags) == 0x50);
-    static_assert(offsetof(sGameState, mEventSkip) == 0x54);
-    static_assert(offsetof(sGameState, mMode) == 0x74);
+    static_assert(offsetof(sGameInfo, mDifficulty) == 0x34);
+    static_assert(offsetof(sGameInfo, mPlayTime) == 0x3C);
+    static_assert(offsetof(sGameInfo, mFlags) == 0x50);
+    static_assert(offsetof(sGameInfo, mEventSkip) == 0x54);
+    static_assert(offsetof(sGameInfo, mMode) == 0x74);
 }

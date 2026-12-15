@@ -23,10 +23,10 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/game_info/sGameInfo.h"
 #include "game/gui/dialog/sDialog.h"
-#include "game/gui/message/sGUIMessage.h"
+#include "game/gui/sGameGUI.h"
 #include "game/room/sRoomControl.h"
-#include "game/state/sGameState.h"
 #include "game/system/sAccountManager.h"
 #include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
@@ -147,9 +147,9 @@ namespace
         return "-";
     }
 
-    ::game::uGUIDialog* DialogGui()
+    ::game::gui::uGUIDialog* DialogGui()
     {
-        auto d = ::game::sDialog::instance;
+        auto d = ::game::gui::sDialog::m_instance;
         return d != nullptr ? d->mpGui : nullptr;
     }
 
@@ -168,7 +168,7 @@ namespace
     // Points message (group 0x11, id) at `text`. False when the group isn't loaded or has no such id.
     bool PutText(int id, const char* text)
     {
-        auto mgr = ::game::sGUIMessage::instance;
+        auto mgr = ::game::gui::sGameGUI::mpInstance;
         if (mgr == nullptr)
             return false;
         auto res = mgr->mpGroups[kTextGroupId];
@@ -206,7 +206,7 @@ namespace
                 Log("coop: invite: box \"%s\" waits: %s", BoxName(b), why);
             s_pendingBox = {b, name, persistent, until};
         };
-        auto dialog = ::game::sDialog::instance;
+        auto dialog = ::game::gui::sDialog::m_instance;
         if (dialog == nullptr || DialogGui() == nullptr)
         {
             keep("the message box isn't there yet");
@@ -231,8 +231,8 @@ namespace
         bool yesNo = b == Box::LeaveAndJoin || b == Box::HostKnock;
         bool shown = false;
         Guarded([&] {
-            shown = yesNo ? dialog->openYesNo(kTextGroupId, id, 1, 0, 1)
-                          : dialog->open(kTextGroupId, id, kStatusBox, persistent ? 0.0f : seconds, 0, 1);
+            shown = yesNo ? dialog->openSelectYesNoDialog(kTextGroupId, id, 1, 0, 1)
+                          : dialog->openMessageDialog(kTextGroupId, id, kStatusBox, persistent ? 0.0f : seconds, 0, 1);
         });
         s_box.box = b;
         s_box.id = id;
@@ -276,7 +276,7 @@ namespace
             return;
         if (OurBoxOpen())
         {
-            Guarded([&] { ::game::sDialog::instance->close(); });
+            Guarded([&] { ::game::gui::sDialog::m_instance->closeDialog(); });
             Log("coop: invite: box \"%s\" closed (%s)", BoxName(s_box.box), why);
         }
         s_box = {};
@@ -285,7 +285,7 @@ namespace
     int YesNoResult()
     {
         int r = 0;
-        Guarded([&] { r = ::game::sDialog::instance->result(); });
+        Guarded([&] { r = ::game::gui::sDialog::m_instance->getSelectMessageResult(); });
         return r;
     }
 
@@ -293,10 +293,10 @@ namespace
 
     constexpr uint32_t kFlagFreeze = 0x8000;        // sGamePause: pause mode 3 (every move line but 30)
     constexpr uint32_t kFlagPlayTime = 0x10;        // play time stops (0x59D540)
-    constexpr uintptr_t kIsBusy = 0x402550;         // hooked at its call sites: sAccountManager::isBusy
-    constexpr uintptr_t kIsBusySites[] = {0x610C1E, 0x65DC0A}; // sRoomControl::move, the up-cut timer
-    constexpr uintptr_t kPauseMenuOpen = 0x600FF0;  // hooked at its call sites: sGamePause::openMenu
-    constexpr uintptr_t kPauseMenuSites[] = {0x6017E1, 0x601815};
+    constexpr uintptr_t kIsExecTitleReturn = 0x402550;         // hooked at its call sites: sAccountManager::isExecTitleReturn
+    constexpr uintptr_t kIsExecTitleReturnSites[] = {0x610C1E, 0x65DC0A}; // sRoomControl::move, the up-cut timer
+    constexpr uintptr_t kEnableGamePause = 0x600FF0;  // hooked at its call sites: sGamePause::enableGamePause
+    constexpr uintptr_t kEnableGamePauseSites[] = {0x6017E1, 0x601815};
 
 
     bool s_frozen;
@@ -304,16 +304,16 @@ namespace
     uint64_t s_frozenAtMs;
     bool s_freezeHooks;
 
-    bool __fastcall Hook_IsBusy(::game::sAccountManager* account, void*)
+    bool __fastcall Hook_IsExecTitleReturn(::game::account::sAccountManager* account, void*)
     {
-        return s_frozen || account->isBusy();
+        return s_frozen || account->isExecTitleReturn();
     }
 
-    void __fastcall Hook_PauseMenuOpen(::game::sGamePause* pause, void*)
+    void __fastcall Hook_EnableGamePause(::game::pause::sGamePause* pause, void*)
     {
         if (s_frozen)
             return; // the pause key does nothing while frozen
-        pause->openMenu();
+        pause->enableGamePause();
     }
 
     void InstallFreezeHooks()
@@ -322,16 +322,16 @@ namespace
             return;
         s_freezeHooks = true;
         int busy = 0, pause = 0;
-        for (auto site : kIsBusySites)
-            busy += PatchCallSite(site, kIsBusy, reinterpret_cast<void*>(&Hook_IsBusy)) ? 1 : 0;
-        for (auto site : kPauseMenuSites)
-            pause += PatchCallSite(site, kPauseMenuOpen, reinterpret_cast<void*>(&Hook_PauseMenuOpen)) ? 1 : 0;
+        for (auto site : kIsExecTitleReturnSites)
+            busy += PatchCallSite(site, kIsExecTitleReturn, reinterpret_cast<void*>(&Hook_IsExecTitleReturn)) ? 1 : 0;
+        for (auto site : kEnableGamePauseSites)
+            pause += PatchCallSite(site, kEnableGamePause, reinterpret_cast<void*>(&Hook_EnableGamePause)) ? 1 : 0;
         Log("coop: freeze: \"is frozen\" call sites hooked %d/2, pause menu sites %d/2", busy, pause);
     }
 
     int RoomPhase()
     {
-        auto rc = ::game::sRoomControl::instance;
+        auto rc = ::game::room::sRoomControl::m_instance;
         return rc != nullptr ? rc->mPhases.mPhase : -1;
     }
 
@@ -340,19 +340,19 @@ namespace
         if (s_frozen)
             return;
         InstallFreezeHooks();
-        auto gs = ::game::sGameState::instance;
-        auto unit = ::game::sGameUnit::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
+        auto unit = ::game::unit::sGameUnit::mpInstance;
         if (gs == nullptr || unit == nullptr)
         {
             Log("coop: freeze: no game state (%s); not frozen", why);
             return;
         }
-        uint32_t* flags = gs->flags();
+        uint32_t* flags = gs->getGameState2();
         uint32_t want = kFlagFreeze | kFlagPlayTime;
         s_flagsWeSet = want & ~*flags;
         *flags |= want;
         // In this frame already, not at sGamePause's next move (it sets the same).
-        unit->setPauseMode(3, 1);
+        unit->setPauseType(3, 1);
         s_frozen = true;
         s_frozenAtMs = NowMs();
         Log("coop: freeze: on (%s; area %d, room phase %d, flags set 0x%X; tick %llu)", why, SyncArea(), RoomPhase(), s_flagsWeSet,
@@ -364,14 +364,14 @@ namespace
         if (!s_frozen)
             return;
         s_frozen = false;
-        auto gs = ::game::sGameState::instance;
-        auto unit = ::game::sGameUnit::instance;
+        auto gs = ::game::game_info::sGameInfo::m_instance;
+        auto unit = ::game::unit::sGameUnit::mpInstance;
         if (gs != nullptr)
         {
-            uint32_t* flags = gs->flags();
+            uint32_t* flags = gs->getGameState2();
             *flags &= ~s_flagsWeSet;
             if ((*flags & kFlagFreeze) == 0 && unit != nullptr)
-                unit->setPauseMode(3, 0);
+                unit->setPauseType(3, 0);
         }
         s_flagsWeSet = 0;
         uint64_t now = NowMs();

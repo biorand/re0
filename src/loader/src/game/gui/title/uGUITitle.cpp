@@ -10,9 +10,7 @@ namespace game::gui
 
     void uGUITitle::initMovie() { interop::call<0x5EB280, &uGUITitle::initMovie>(this); }
 
-    void uGUITitle::update() { interop::call<0x5EBAD0, &uGUITitle::update>(this); }
+    void uGUITitle::move() { interop::call<0x5EBAD0, &uGUITitle::move>(this); }
 
     void uGUITitle::movieToPressStart() { interop::call<0x5EDA00, &uGUITitle::movieToPressStart>(this); }
-
-    void uGUITitle::Menu::playSequence(uint32_t seq, uint32_t restart) { interop::call<0x881860, &uGUITitle::Menu::playSequence>(this, seq, restart); }
 }

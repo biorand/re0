@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::chara
 {
     /// The two players: the controlled one and the partner (see the Co-op wiki page).
     /// @address vtable 0xCC98BC
@@ -17,19 +17,19 @@ namespace game
     public:
         /// Swaps the players: 0 the other one (zapping), 1 Rebecca, 2 Billy controlled.
         /// @address 0x4ECC30
-        void swapPlayer(int mode);
+        void playerChange(int mode);
 
         /// Refreshes both units (their vtable +0x104), as CharChange2 does after a swap.
         /// @address 0x4ECCF0
-        void refresh();
+        void resetAfterChg();
 
         /// Sets the team mode: follow (1) or stay (0).
         /// @address 0x4ECDF0
-        void setTeamMode(uint8_t follow);
+        void setPlayerTrace(uint8_t follow);
 
         /// The partner. EventProc 24 asks it for the valve turner (0x5839D5).
         /// @address 0x96CD30
-        uPlayerBase* getPartner();
+        uPlayerBase* getSub();
 
         uint8_t _00[0x2C];
         uPlayerBase* mpControlled; ///< +0x2C, slot 0.
@@ -39,7 +39,7 @@ namespace game
 
         /// The players.
         /// @address 0xDCBF3C
-        static inline sPlayer*& instance = interop::ref<sPlayer*>(0xDCBF3C);
+        static inline sPlayer*& m_instance = interop::ref<sPlayer*>(0xDCBF3C);
     };
     static_assert(offsetof(sPlayer, mpControlled) == 0x2C);
     static_assert(offsetof(sPlayer, mpPartner) == 0x3C);

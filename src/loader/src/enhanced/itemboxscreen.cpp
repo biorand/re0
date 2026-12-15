@@ -121,7 +121,7 @@ namespace
     constexpr size_t kUnitGui = 0xF0;                  // rGUI*
     constexpr size_t kResourceFlags = 0x50;            // bit 0: loaded
 
-    constexpr int kMessageItemName = 2;                // sGUIMessage file: message_item_name (index = item id)
+    constexpr int kMessageItemName = 2;                // sGameGUI file: message_item_name (index = item id)
 
     // A little above the inventory (uGUISubMenu sets 0x2625A00).
     constexpr uint32_t kPriority = 0x2625A10;

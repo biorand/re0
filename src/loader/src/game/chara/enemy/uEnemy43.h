@@ -12,7 +12,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// Marcus's leech form (chara type 0x43). The visible body is a child unit (0x44) whose motions only the parent's
     /// routines set; its 18 leech pieces (0x45) are placed by 0x4A8CC0 from a per-piece state machine (see the

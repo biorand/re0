@@ -12,7 +12,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
 #endif
 
-namespace game
+namespace game::chara
 {
     /// A floor item (chara type 0x71, 0x78 for a script's item). Its vtable +0x90 (0x4E0180) fills its sItemPut
     /// data from the sArrange record, +0x94 (0x4E01E0) writes it back.

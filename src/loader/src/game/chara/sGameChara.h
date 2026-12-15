@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::chara
 {
     /// Creates, binds and deletes the character units (players, enemies, floor items) and keeps their resources.
     class sGameChara
@@ -39,11 +39,11 @@ namespace game
 
         /// Deletes unit.
         /// @address 0x51F460
-        void deleteUnit(uCharaBase* unit);
+        void charDelete(uCharaBase* unit);
 
         /// The unit of sArrange node slot, or null.
         /// @address 0x51FED0
-        uCharaBase* unitOfSlot(int slot);
+        uCharaBase* getInfoUID(int slot);
 
         uint8_t _00[0x20];
         Entry mUnits[0x5A]; ///< +0x20
@@ -53,7 +53,7 @@ namespace game
 
         /// The character units.
         /// @address 0xDCC0D0
-        static inline sGameChara*& instance = interop::ref<sGameChara*>(0xDCC0D0);
+        static inline sGameChara*& m_instance = interop::ref<sGameChara*>(0xDCC0D0);
     };
     static_assert(sizeof(sGameChara::Entry) == 0x10);
     static_assert(offsetof(sGameChara, mUnits) == 0x20);

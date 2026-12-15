@@ -9,7 +9,7 @@
 // Co-op-Network ("State sync (design)") documents the same layout.
 //
 // Game constants (Jan 28 2025 build):
-//   sFlag bitset   *0xDCC014 + 0x20, 0x11C bytes, flag n = bit (n & 31) of dword (n >> 5)
+//   sFlagManager bitset   *0xDCC014 + 0x20, 0x11C bytes, flag n = bit (n & 31) of dword (n >> 5)
 //   Bag            sItem + 0x20 (Rebecca) / + 0x60 (Billy), 0x40 bytes; per-character byte at
 //                  sItem + 0xA0 / + 0xA1 (carried as a 17th word, see BagData)
 //   sArrange node  0x5C bytes at sArrange + 0x28 + slot * 0x5C; room heads at sArrange + 0x24CE8
@@ -127,7 +127,7 @@ namespace enhanced::coop::sync
                    (static_cast<uint32_t>(bytes[at + 2]) << 16) | (static_cast<uint32_t>(bytes[at + 3]) << 24);
         }
         // Review finding 3: a node from the other PC holds a record type sArrange can hold, so
-        // sArrange::spawnUnit (0x410BB0) never creates a unit of a class that doesn't exist: 0 (a removed
+        // sArrange::loadCharRaw (0x410BB0) never creates a unit of a class that doesn't exist: 0 (a removed
         // pickup), 0x02 / 0x05 (Rebecca's / Billy's spawn), 0x10..0x6F (enemies), 0x70 (fixed objects),
         // 0x71 (items) and 0x78 (script items). Items carry an item id (record +0x08, node +0x10).
         bool Valid() const
@@ -734,7 +734,7 @@ namespace enhanced::coop::sync
     // ---- NewGame (0x18A), NewGameAck (0x18B), OpeningSkip (0x18C) -------------------------------------
     // M14: the guest follows the host's New Game from its own title screen, so both play the opening
     // together and the shared state starts from two fresh games (no save record, no reload).
-    //   NewGame:     0x00 u32 serial (+1 per new game on the host)  0x04 u8 difficulty (sGameState +0x34)  0x05 u8[3] 0
+    //   NewGame:     0x00 u32 serial (+1 per new game on the host)  0x04 u8 difficulty (sGameInfo +0x34)  0x05 u8[3] 0
     //   NewGameAck:  0x00 u32 serial  0x04 u8 following (1 = started it, 0 = can't: the host sends its save record)  0x05 u8[3] 0
     //   OpeningSkip: 0x00 u32 serial  0x04 u8 kind (0 = this player's vote, 1 = skip now: from the host)  0x05 u8 round  0x06 u8[2] 0
     struct NewGame

@@ -9,7 +9,7 @@
 //    actFlag, displayFlag, param/amount, state, pos[3], ... }.
 //  * sGameChara (*0xDCC0D0): the live units. 90 entries of 0x10 bytes at +0x2C, unit pointer first.
 //    A unit's sArrange slot is at unit+0xFF0 (0x526510), -1 when it was not spawned from the table.
-//    sArrange::spawnUnit (0x410BB0) uses the same list (0x51FED0) to skip records already spawned.
+//    sArrange::loadCharRaw (0x410BB0) uses the same list (0x51FED0) to skip records already spawned.
 //  * uItem (record type 0x71, vtable 0xCC7CE0): +0x67A0 points 4 bytes into its sItemPut slot (*0xDCE0A8, 28 slots of
 //    0x24 at +0x20). From there, +0x04 is the item id and +0x08 the amount the pickup gives (0x4E0180).
 //  * uEnemy (record types 0x10..0x6F): state at +0x67C8 (0x4CC1E0).

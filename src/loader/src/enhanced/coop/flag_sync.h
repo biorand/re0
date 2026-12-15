@@ -1,6 +1,6 @@
 #pragma once
 
-// Co-op flag sync (sFlag bitset, 0x11C bytes at *0xDCC014 + 0x20). Pure: works on a copy of the
+// Co-op flag sync (sFlagManager bitset, 0x11C bytes at *0xDCC014 + 0x20). Pure: works on a copy of the
 // bitset handed in each frame and returns what the game glue must apply.
 //
 // Model: one shared bitset, host-authoritative order.
@@ -18,12 +18,12 @@
 //  * No echo: applied remote changes are written into the shadow at once, so the next diff
 //    doesn't see them as local. The glue must apply all returned ops before the next OnLocalFrame.
 //
-// Apply method by flag range (see wiki Co-op "Flags (sFlag)"):
-//   0x312..0x411 enemy:  setFlag (0x59BD50) when the flag's records are in the receiver's current
+// Apply method by flag range (see wiki Co-op "Flags (sFlagManager)"):
+//   0x312..0x411 enemy:  sFlagManager::set (0x59BD50) when the flag's records are in the receiver's current
 //                        room (the glue answers via the callback), else a raw bit write (0x59CD20),
-//                        since setFlag would spawn/despawn units of the wrong room.
-//   0x812..0x8DF BGM:    setFlag, then one BGM refresh (0x643490) after the batch.
-//   everything else:     setFlag (runs the side effects: effects, display, ...).
+//                        since sFlagManager::set would spawn/despawn units of the wrong room.
+//   0x812..0x8DF BGM:    sFlagManager::set, then one BGM refresh (0x643490) after the batch.
+//   everything else:     sFlagManager::set (runs the side effects: effects, display, ...).
 
 #include "state_hash.h"
 #include "sync_format.h"
@@ -64,9 +64,9 @@ namespace enhanced::coop::sync
 
     enum class FlagApplyMethod : uint8_t
     {
-        SetFlag,    // sFlag::setFlag 0x59BD50 (side effects)
-        Raw,        // sFlag::setRaw 0x59CD20 (bit only)
-        SetFlagBgm, // setFlag; FlagApply::bgmRefresh is set so the glue calls 0x643490 once
+        SetFlag,    // sFlagManager::set 0x59BD50 (side effects)
+        Raw,        // sFlagManager::setRaw 0x59CD20 (bit only)
+        SetFlagBgm, // sFlagManager::set; FlagApply::bgmRefresh is set so the glue calls 0x643490 once
     };
 
     struct FlagOp
@@ -82,7 +82,7 @@ namespace enhanced::coop::sync
         bool bgmRefresh = false; // call 0x643490 after applying ops
     };
 
-    // Answers "are the records gated by this enemy flag in my current room" (so setFlag spawns
+    // Answers "are the records gated by this enemy flag in my current room" (so sFlagManager::set spawns
     // them where they belong). Empty: always raw.
     using EnemyFlagInRoom = std::function<bool(uint16_t flagId)>;
 

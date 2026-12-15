@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-namespace game
+namespace game::unit
 {
     /// A game model: the units drawn. Its fields aren't laid out yet (uCharaBase has the ones co-op reads), so it
     /// is an empty base here.
@@ -16,6 +16,6 @@ namespace game
         /// Hides the model for reason bit (visible = false), or takes that reason back. The model is drawn while
         /// no reason is left: 2 a scene change (setCurrentScene), 8 is co-op's (the other player is elsewhere).
         /// @address 0x6534F0
-        void setHideReason(uint32_t bit, bool visible);
+        void setModelVisible(uint32_t bit, bool visible);
     };
 }

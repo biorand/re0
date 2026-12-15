@@ -2,7 +2,7 @@
 
 #include "game/collision/sEventCollision.h"
 
-namespace game
+namespace game::collision
 {
-    bool sEventCollision::followCamera(cScene* scene, float* pos) { return interop::call<0x53F7A0, &sEventCollision::followCamera>(this, scene, pos); }
+    bool sEventCollision::checkCameraAtari(scene::SceneInfo* scene, float* pos) { return interop::call<0x53F7A0, &sEventCollision::checkCameraAtari>(this, scene, pos); }
 }
