@@ -2294,11 +2294,44 @@ function Die([string]$V, [double]$TimeoutSec = 30) {
     $a = Wait-Area A title $TimeoutSec; $b = Wait-Area B title $TimeoutSec
     "Die ${V}: both titles {0} in {1:N1} s" -f ($a -and $b), $sw.Elapsed.TotalSeconds
 }
+# A game over from a real enemy: $Room's enemy records armed on both PCs (Arm-Room; dm0b: two eliminators), the
+# other player warped to $OtherRoom (default tr21) and $V into $Room at $Hp with invincibility off; $V is put next to
+# the first live enemy until it dies (~5 s in dm0b), then both titles. ~25 s with the titles.
+function Die-Real([string]$V, [string]$Room = 'dm0b', [int]$OtherRoom = 33, [int]$Hp = 15, [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = if ($V -eq 'A') { 'B' } else { 'A' }
+    $id = [int](Get-Content "$repo\data\rooms\$Room.json" -Raw | ConvertFrom-Json).roomId
+    Arm-Room $Room | Out-Null; Warp $o $OtherRoom; Warp $V $id
+    if (-not ((Wait-Room $V $id 20) -and (Wait-Room $o $OtherRoom 20))) { return "Die-Real ${V}: warps didn't settle (A $(Room A), B $(Room B))" }
+    MarkBoth; Invincible $V 0; SetHp $V $Hp; $d = (Get-Date).AddSeconds($TimeoutSec); $died = $false
+    while ((Get-Date) -lt $d) {
+        if (Wait-Log $V 'died' 0.1) { $died = $true; break }
+        $z = Ens $V | ? { $_.Hp -gt 0 } | Select-Object -First 1; $me = (PlayersXZ $V).controlled
+        if ($z -and $me -and [math]::Abs($me.X - $z.X) + [math]::Abs($me.Z - $z.Z) -gt 300) { Tp $V ($z.X + 100) $me.Y $z.Z -90 }
+        Start-Sleep -Milliseconds 500
+    }
+    if (-not $died) { return "Die-Real ${V}: no death in $TimeoutSec s (HP $Hp, enemies: $(@(Ens $V | ? { $_.Hp -gt 0 }).Count) live)" }
+    $other = [bool](LogAfter $o 'game over started')
+    $a = Wait-Area A title 30; $b = Wait-Area B title 30
+    "Die-Real ${V}: died in {0}, game over on $o {1}, both titles {2} in {3:N1} s" -f $Room, $other, ($a -and $b), $sw.Elapsed.TotalSeconds
+}
+# After a load: both PCs' players, flagged BAD at the (40, y, 40) spawn seen once after a Continue or below the floor
+# (but not parked, y > -90000).
+function Check-Spawn([string]$Tag = '') {
+    $out = foreach ($i in 'A', 'B') {
+        $p = PlayersXZ $i
+        $bad = @($p.controlled, $p.partner | ? { $_ -and (([math]::Abs($_.X - 40) -lt 5 -and [math]::Abs($_.Z - 40) -lt 5) -or ($_.Y -lt -60 -and $_.Y -gt -90000)) })
+        "$i room $(Room $i) ctl $($p.controlled.Name) ($($p.controlled.X),$($p.controlled.Y),$($p.controlled.Z)) par $($p.partner.Name) ($($p.partner.X),$($p.partner.Y),$($p.partner.Z))$(if ($bad) { ' <<< BAD' })"
+    }
+    "[$Tag] " + ($out -join ' || ')
+}
 # The host's title: Load Game -> Continue (the most recent save; the guest follows by M19's Load Game in step), both
 # playable. Main menu item 0 is Load Game, state 0x25 item 0 Continue.
 # -Slot (1..20): the list opens on sSaveManager +0x24 (the last slot saved or loaded; 0 in a fresh game), so that is
 # written first; the log's "loads slot N's record" (0-based) tells which one loaded.
 function Continue-Host([int]$Slot = 0, [double]$TimeoutSec = 40) {
+    # A process that went from the title straight into a new game (Setup-Tr07) never read data0.bin: its Continue list
+    # ignores Enter (40 s lost). Start-FromSave's processes have read it.
+    if (-not (SaveRead A)) { return "Continue-Host: A's title hasn't read the save file (a Setup-Tr07 process): use Start-FromSave" }
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $d = (Get-Date).AddSeconds($TimeoutSec)
     if ($Slot -gt 0) { $hex = ([BitConverter]::GetBytes([int32]($Slot - 1)) | % { $_.ToString('X2') }) -join ''; & $Insp -p A --write write '[0xDCC018]+0x24' $hex | Out-Null }
     while ((Get-Date) -lt $d -and (AreaOf A) -eq 'title') {
