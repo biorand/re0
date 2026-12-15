@@ -81,6 +81,19 @@ namespace enhanced::coop::sync
         bool Valid() const { return m_base != nullptr; }
         uint16_t FirstDynamicSlot() const { return m_firstDynamic; }
 
+        // The players' own nodes (the live units' arrange slots; -1 = none). Each PC's game moves them
+        // with its own players (and FixPlayerNodes before a capture), and they sit in a different room's
+        // list on each PC (a bot warp or the loader's puppet moves don't move them), so a room as one PC
+        // sends it (Snapshot, and its hash) leaves them out, and ApplyRoom leaves this PC's alone. Before,
+        // a hand-off snapshot of tr00 from the guest, whose list lacked Billy's node 46, freed the host's
+        // (room -1): the next capture had no Billy, and the rejoined guest played Rebecca with no partner.
+        void SetPlayerSlots(int32_t a, int32_t b)
+        {
+            m_player[0] = a;
+            m_player[1] = b;
+        }
+        bool IsPlayerSlot(uint16_t slot) const { return slot == m_player[0] || slot == m_player[1]; }
+
         uint8_t* NodePtr(uint16_t slot) const { return m_base + kArrangeNodeBase + slot * kNodeSize; }
         int32_t Head(uint16_t room) const { return LoadI32(m_base + kArrangeRoomHeads + room * 4); }
         void SetHead(uint16_t room, int32_t slot) { StoreI32(m_base + kArrangeRoomHeads + room * 4, slot); }
@@ -111,6 +124,8 @@ namespace enhanced::coop::sync
             std::sort(slots.begin(), slots.end());
             for (auto s : slots)
             {
+                if (IsPlayerSlot(s))
+                    continue; // each PC's own (SetPlayerSlots)
                 RoomNodeEntry e;
                 e.slot = s;
                 std::memcpy(e.node.bytes.data(), NodePtr(s), kNodeSize);
@@ -132,17 +147,20 @@ namespace enhanced::coop::sync
             return out;
         }
 
-        // Makes the room's list exactly `r`: frees nodes not in it, takes/relinks the others.
+        // Makes the room's list exactly `r`: frees nodes not in it, takes/relinks the others. The
+        // players' own nodes (SetPlayerSlots) stay as they are, wherever they are.
         void ApplyRoom(const RoomNodes& r, const FreeList& free)
         {
             for (auto s : Slots(r.room))
             {
-                bool keep = std::any_of(r.nodes.begin(), r.nodes.end(), [&](const RoomNodeEntry& e) { return e.slot == s; });
+                bool keep = IsPlayerSlot(s) ||
+                            std::any_of(r.nodes.begin(), r.nodes.end(), [&](const RoomNodeEntry& e) { return e.slot == s; });
                 if (!keep)
                     FreeNode(r.room, s, free);
             }
             for (const auto& e : r.nodes)
-                WriteNode(r.room, e.slot, e.node, free);
+                if (!IsPlayerSlot(e.slot))
+                    WriteNode(r.room, e.slot, e.node, free);
         }
 
         // Puts `node` at `slot` in `room`'s list (taking it off the free list or out of another
@@ -197,12 +215,21 @@ namespace enhanced::coop::sync
 
         // Moves the node at `slot` out of its room's list into `room`'s (slot order), as the game
         // does for a player who changes rooms. Its contents stay. False (nothing changed) for a
-        // free node, a room out of range or a node already in `room`.
-        bool MoveToRoom(uint16_t slot, uint16_t room)
+        // free node (unless `free` is given: it is taken off the free list and linked, for a player's
+        // node that something freed), a room out of range or a node already in `room`.
+        bool MoveToRoom(uint16_t slot, uint16_t room, const FreeList* free = nullptr)
         {
             if (slot >= kArrangeNodes || room >= kRoomCount)
                 return false;
             int32_t current = NodeRoom(slot);
+            if (current < 0 && free != nullptr)
+            {
+                if (free->take)
+                    free->take(slot);
+                StoreI32(NodePtr(slot) + kNodeRoom, room);
+                Link(room, slot);
+                return true;
+            }
             if (current < 0 || current >= kRoomCount || current == room)
                 return false;
             Unlink(static_cast<uint16_t>(current), slot);
@@ -257,6 +284,7 @@ namespace enhanced::coop::sync
 
         uint8_t* m_base;
         uint16_t m_firstDynamic;
+        int32_t m_player[2] = {-1, -1};
     };
 
     // ---- The players in a save record ---------------------------------------------------------

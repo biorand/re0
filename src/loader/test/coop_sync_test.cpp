@@ -1979,11 +1979,84 @@ void TestRecordPlayers()
     CHECK(!ReadRecordPlayers(record.data(), 0x1C700, r)); // too short
 }
 
+// The players' own nodes stay out of a room as sent (Snapshot, its hash) and as taken (ApplyRoom): the
+// host's tr00 list had Billy's node 46, the guest's didn't (its Billy's node was in another list), and the
+// guest's hand-off snapshot of tr00 freed the host's node 46; the next capture had no Billy.
+void TestPlayerNodesStayOut()
+{
+    auto fresh = [](std::vector<uint8_t>& a) {
+        ArrangeView v(a.data(), a.size());
+        for (uint16_t r = 0; r < kRoomCount; r++)
+            v.SetHead(r, -1);
+        for (uint16_t slot = 0; slot < kArrangeNodes; slot++)
+        {
+            StoreI32(v.NodePtr(slot) + kNodeNext, -1);
+            StoreI32(v.NodePtr(slot) + kNodeRoom, -1);
+        }
+    };
+    auto node = [](uint32_t type, int32_t extra) {
+        Node n;
+        StoreI32(n.bytes.data() + kNodeRecordType, static_cast<int32_t>(type));
+        StoreI32(n.bytes.data() + 0x40, extra);
+        return n;
+    };
+    FreeList none;
+    std::vector<uint8_t> hostMem(kArrangeSize), guestMem(kArrangeSize);
+    fresh(hostMem);
+    fresh(guestMem);
+    ArrangeView host(hostMem.data(), hostMem.size()), guest(guestMem.data(), guestMem.size());
+    host.SetPlayerSlots(43, 46);
+    guest.SetPlayerSlots(46, 43); // the guest controls Billy
+    host.WriteNode(0, 10, node(0x71, 1), none);
+    host.WriteNode(0, 43, node(2, 150), none);
+    host.WriteNode(0, 46, node(5, 250), none);
+    guest.WriteNode(0, 10, node(0x71, 1), none);
+    guest.WriteNode(0, 43, node(2, 113), none); // Rebecca's node with other contents
+    guest.WriteNode(15, 46, node(5, 250), none); // the guest's Billy node in another room's list
+    // Sent without the players' nodes: the same room hashes the same on both PCs.
+    auto snap = guest.Snapshot(0);
+    CHECK(snap.nodes.size() == 1 && snap.nodes[0].slot == 10);
+    CHECK(host.HashOf(0) == guest.HashOf(0));
+    // Taken: a changed item and a new one; the host's players' nodes stay where they are.
+    guest.WriteNode(0, 10, node(0x71, 2), none);
+    guest.WriteNode(0, 77, node(0x71, 3), none);
+    host.ApplyRoom(guest.Snapshot(0), none);
+    CHECK((host.Slots(0) == std::vector<uint16_t>{10, 43, 46, 77}));
+    CHECK(host.NodeRoom(46) == 0 && LoadI32(host.NodePtr(46) + 0x40) == 250 && LoadI32(host.NodePtr(43) + 0x40) == 150);
+    CHECK(LoadI32(host.NodePtr(10) + 0x40) == 2);
+    // A room from an older build that still has a player's node: that entry isn't written.
+    RoomNodes old = guest.Snapshot(0);
+    RoomNodeEntry e;
+    e.slot = 46;
+    e.node = node(5, 1);
+    old.nodes.push_back(e);
+    host.ApplyRoom(old, none);
+    CHECK(LoadI32(host.NodePtr(46) + 0x40) == 250 && host.NodeRoom(46) == 0);
+    // Without player slots (before SetPlayerSlots) the old rule: the node missing from the room is freed.
+    std::vector<uint8_t> plainMem(kArrangeSize);
+    fresh(plainMem);
+    ArrangeView plain(plainMem.data(), plainMem.size());
+    plain.WriteNode(0, 10, node(0x71, 1), none);
+    plain.WriteNode(0, 46, node(5, 250), none);
+    plain.ApplyRoom(snap, none);
+    CHECK(plain.NodeRoom(46) == -1 && (plain.Slots(0) == std::vector<uint16_t>{10}));
+    // FixPlayerNodes takes a freed player node back (off the free list) into its unit's room.
+    std::vector<uint16_t> taken;
+    FreeList track;
+    track.take = [&](uint16_t slot) { taken.push_back(slot); };
+    CHECK(!plain.MoveToRoom(46, 6));         // free, no free list: nothing
+    CHECK(plain.MoveToRoom(46, 6, &track));  // taken back
+    CHECK((taken == std::vector<uint16_t>{46}) && plain.NodeRoom(46) == 6 && (plain.Slots(6) == std::vector<uint16_t>{46}));
+    CHECK(LoadI32(plain.NodePtr(46) + kNodeRecordType) == 5 && LoadI32(plain.NodePtr(46) + 0x40) == 250);
+    CHECK(!plain.MoveToRoom(46, 6, &track)); // already there
+}
+
 int main()
 {
     TestFormat();
     TestMoveToRoom();
     TestRecordPlayers();
+    TestPlayerNodesStayOut();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();
