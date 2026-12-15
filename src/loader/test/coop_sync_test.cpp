@@ -1582,6 +1582,28 @@ void TestBorrowedSlotReturns()
     CHECK(returnedAt == 3);
 }
 
+// Failed-to-save on the guest's Options: only the options save (op 3, slot 0x15) goes through, and only from its own file.
+void TestGuestMayWriteSave()
+{
+    CHECK(GuestMayWriteSave(3, 0x15, false, false));
+    CHECK(!GuestMayWriteSave(3, 0, false, false));    // a slot save: only the host saves the game
+    CHECK(!GuestMayWriteSave(3, 0x18, false, false)); // all slots (the clear save)
+    CHECK(!GuestMayWriteSave(4, 0x15, false, false)); // op 4 (a copy) writes slots too
+    CHECK(!GuestMayWriteSave(1, 0x15, false, false)); // create a blank file
+    CHECK(!GuestMayWriteSave(3, 0x15, true, false));  // the host's record is in the borrowed slot's mirror
+    CHECK(!GuestMayWriteSave(3, 0x15, false, true));  // one PC, one data0.bin: the mirror may be stale
+    CHECK(IsLoopbackPeer("127.0.0.1"));
+    CHECK(IsLoopbackPeer("127.0.0.1:27350"));
+    CHECK(IsLoopbackPeer("LocalHost"));
+    CHECK(IsLoopbackPeer("localhost:27350"));
+    CHECK(IsLoopbackPeer("::1"));
+    CHECK(!IsLoopbackPeer("192.168.1.20"));
+    CHECK(!IsLoopbackPeer("localhost.example"));
+    CHECK(!IsLoopbackPeer("12.7.0.1"));
+    CHECK(!IsLoopbackPeer(""));
+    CHECK(!IsLoopbackPeer(nullptr));
+}
+
 void TestNewGameFollow()
 {
     NewGameFollow host(Player::Host), guest(Player::Guest);
@@ -2272,6 +2294,7 @@ int main()
     TestTwoDropsInFlight();
     TestBetweenGames();
     TestBorrowedSlotReturns();
+    TestGuestMayWriteSave();
     TestNewGameFollow();
     TestOpeningSkipVote();
     TestOpeningSkipRetry();

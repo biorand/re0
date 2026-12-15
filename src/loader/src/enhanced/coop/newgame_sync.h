@@ -20,6 +20,7 @@
 #include "sync_format.h"
 
 #include <cstdint>
+#include <string>
 
 namespace enhanced::coop::sync
 {
@@ -37,6 +38,39 @@ namespace enhanced::coop::sync
     inline bool BorrowedSlotReturns(bool borrowed, bool loadPending, bool loadSawOtherArea, bool inGame)
     {
         return borrowed && inGame && (!loadPending || loadSawOtherArea);
+    }
+
+    // The guest never writes the save file (sync_glue.cpp's save guard), except the Options menu's own save: op 3
+    // (save) for slot 0x15, which writes this PC's options (control type, subtitles, brightness...) into the file with
+    // the mirror's 20 slots as they are. Refusing it made the game say "Failed to save" and forget the options at the
+    // next start. It is still refused when the mirror may not be this PC's file: a join load borrowed a slot (the
+    // host's record is in it), or both instances share one data0.bin (the one-PC test rig: UDP to the loopback, where
+    // the guest's mirror may be older than the host's saves). A mirror never read from the file needs no rule: the
+    // game's own owner check (0x612600) refuses it.
+    inline constexpr int32_t kSaveOpSave = 3;
+    inline constexpr int32_t kSaveSlotOptions = 0x15;
+
+    inline bool GuestMayWriteSave(int32_t op, int32_t slot, bool slotBorrowed, bool saveFileShared)
+    {
+        return op == kSaveOpSave && slot == kSaveSlotOptions && !slotBorrowed && !saveFileShared;
+    }
+
+    // Whether a guest's UDP peer address is this PC (127.x.x.x, localhost or ::1): both instances then use the same
+    // Steam account's data0.bin.
+    inline bool IsLoopbackPeer(const char* address)
+    {
+        if (address == nullptr)
+            return false;
+        auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+        auto starts = [&](const char* prefix) {
+            for (size_t i = 0; prefix[i] != '\0'; i++)
+                if (lower(address[i]) != prefix[i])
+                    return false;
+            return true;
+        };
+        auto is = [&](const char* name) { return starts(name) && (address[std::char_traits<char>::length(name)] == '\0' ||
+                                                                  address[std::char_traits<char>::length(name)] == ':'); };
+        return starts("127.") || is("localhost") || is("::1") || is("[::1]");
     }
 
     enum class FollowStage : uint8_t

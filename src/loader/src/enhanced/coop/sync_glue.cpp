@@ -1687,7 +1687,9 @@ namespace enhanced::coop
     // instances share the Steam account's data0.bin. execSave itself only writes while the save header's
     // owner (+0xA0/+0xA4) is this Steam user (0x612600), else result 5 and no write. On the guest the
     // three dispatch calls refuse every write op the same way: result (+0x0C) 5, step (+0x08) 0, so the
-    // op ends next frame and the screen shows its own failure.
+    // op ends next frame and the screen shows its own failure. The exception is the Options menu's save (op 3,
+    // slot 0x15, uGUIOptionTop::move 0x5C7E42): refused, it showed "Failed to save" (message 0x11/0x11) and the
+    // options in data0.bin were lost at the next start; it goes through unless sync::GuestMayWriteSave says no.
     // Hook sites: the dispatch's calls of execCreate, execDestroy and execSave.
     constexpr uintptr_t kExecCreate = 0x612AD0, kExecDestroy = 0x612C40, kExecSave = 0x613080;
     constexpr uintptr_t kExecCreateSite = 0x6133E0, kExecDestroySite = 0x6133E8, kExecSaveSite = 0x6133F0;
@@ -1695,10 +1697,24 @@ namespace enhanced::coop
 
     bool GuestNoSave() { return GetConfig().session && !IsHost(); }
 
+    // Both instances use one data0.bin: a UDP session to this PC (the one-PC test rig, or lobby=local).
+    bool SaveFileShared()
+    {
+        const auto& cfg = GetConfig();
+        return !cfg.steam && sync::IsLoopbackPeer(cfg.peer.c_str());
+    }
+
     void RefusedSaveOp(::game::save::cSaveManager* mgr, void (::game::save::cSaveManager::*orig)())
     {
         if (!GuestNoSave() || mgr->mStep != 1)
         {
+            (mgr->*orig)();
+            return;
+        }
+        // The Options menu's save (op 3, slot 0x15): this PC's options, written into its own file.
+        if (sync::GuestMayWriteSave(mgr->mOp, mgr->mSlot, s_slotBorrowed, SaveFileShared()))
+        {
+            Log("coop: sync: the options are saved on the guest (op %d, slot 0x%X)", mgr->mOp, mgr->mSlot);
             (mgr->*orig)();
             return;
         }
