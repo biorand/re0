@@ -28,10 +28,12 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/arrange/sArrange.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
 #include "game/pad/sGamePad.h"
+#include "game/room/sRoomControl.h"
 #include "game/script/sTrigger.h"
 #include "game/state/sGameState.h"
 #include "game/unit/sGameUnit.h"
@@ -1380,12 +1382,9 @@ namespace
         {421.615f, 1956.454f, 3.141593f, 0}, {217.712f, 571.806f, -1.570796f, 3}, {2279.074f, 1946.187f, 1.570796f, 1}, {123.692f, 1323.769f, -1.570796f, 2}};
     constexpr uintptr_t kValvePartnerCall = 0x5839D5; // call 0x96CD30 (sPlayer partner getter) in EventProc 24
     constexpr uintptr_t kPartnerGetter = 0x96CD30;    // sPlayer::getPartner: the call's target, checked before the patch
-    constexpr uintptr_t kArrangeManager = 0xDCC010;
-    constexpr uintptr_t kArrangeFind = 0x410070;  // __thiscall(sArrange*, room, type, id, nth) -> slot or -1, ret 0x10
 
 
     constexpr uint32_t kSolidValve = 0x200;
-    using ArrangeFindFn = int(__thiscall*)(void* arrange, uint32_t room, uint32_t type, uint32_t id, int nth);
 
 
 
@@ -1459,11 +1458,11 @@ namespace
 
     ::game::uCharaBase* ValveObject(int n)
     {
-        auto arrange = Global<uint8_t>(kArrangeManager);
+        auto arrange = ::game::sArrange::instance;
         auto gc = ::game::sGameChara::instance;
         if (arrange == nullptr || gc == nullptr || n < 0 || n > 3)
             return nullptr;
-        int slot = reinterpret_cast<ArrangeFindFn>(kArrangeFind)(arrange, kRoomPl18, 0x70, 0x5D, kValveStands[n].objectIndex);
+        int slot = arrange->find(kRoomPl18, 0x70, 0x5D, kValveStands[n].objectIndex);
         return slot >= 0 ? gc->unitOfSlot(slot) : nullptr;
     }
 
@@ -1867,22 +1866,19 @@ namespace
     // (EventPhaseIn, the map, EventPhaseOut) its room stayed in phase 13 with nothing to end it. In a
     // tail or a replay the op is skipped when no Event phase is current, pending or stacked.
     constexpr int kPhaseEvent = 13;
-    constexpr uintptr_t kRoomControlMgr = 0xDCBEB4; // sRoomControl*
-    // The phase manager is sRoomControl +0xB8 (requestPhase 0x610E00 and the pop 0x610DF0 add it to ecx).
-    constexpr size_t kRoomControlCurrent = 0xB8 + 0x14, kRoomControlPending = 0xB8 + 0x18, kRoomControlStack = 0xB8 + 0x1C,
-                     kRoomControlDepth = 0xB8 + 0x3C;
     OpFn s_origEventPhaseOut;
 
     bool EventPhasePushed()
     {
-        auto rc = Global<uint8_t>(kRoomControlMgr);
+        auto rc = ::game::sRoomControl::instance;
         if (rc == nullptr)
             return true;
-        if (ReadAt<int32_t>(rc, kRoomControlCurrent) == kPhaseEvent || ReadAt<int32_t>(rc, kRoomControlPending) == kPhaseEvent)
+        const auto& phases = rc->mPhases;
+        if (phases.mPhase == kPhaseEvent || phases.mPending == kPhaseEvent)
             return true;
-        int32_t depth = ReadAt<int32_t>(rc, kRoomControlDepth);
+        int32_t depth = phases.mDepth;
         for (int32_t i = 0; i < depth && i < 8; i++)
-            if (ReadAt<int32_t>(rc, kRoomControlStack + i * 4) == kPhaseEvent)
+            if (phases.mStack[i] == kPhaseEvent)
                 return true;
         return depth < 0 || depth > 8; // unknown layout: let the op run
     }
@@ -1917,8 +1913,6 @@ namespace
     bool s_timerCondRan; // this frame (reset late)
     // The host counts the timer itself while its player is in a message (2), the inventory (5) or
     // the map (11): cRoomPhaseMain, and so cond 18, waits there, but in co-op the world doesn't.
-    constexpr uintptr_t kRoomControl = 0xDCBEB4; // sRoomControl*: +0xCC current phase
-    constexpr size_t kRoomControlPhase = 0xCC;
     constexpr int kMenuPhases[] = {2, 5, 11};
 
     uint32_t s_menuCloseMs; // the host's timer ran out in a menu: when Esc was last pressed (0: not)
@@ -2068,9 +2062,9 @@ namespace
         bool menuCounted = false;
         if (running && !condRan && (IsHost() || tm.Follows()))
         {
-            auto rc = Global<uint8_t>(kRoomControl);
+            auto rc = ::game::sRoomControl::instance;
             auto main = ::mt::sMain::instance;
-            int phase = rc != nullptr ? ReadAt<int32_t>(rc, kRoomControlPhase) : -1;
+            int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
             bool menu = false;
             for (int p : kMenuPhases)
                 menu = menu || phase == p;
@@ -2595,8 +2589,8 @@ namespace
             s_eventMenuCloseMs = 0;
             return;
         }
-        auto rc = Global<uint8_t>(kRoomControl);
-        int phase = rc != nullptr ? ReadAt<int32_t>(rc, kRoomControlPhase) : -1;
+        auto rc = ::game::sRoomControl::instance;
+        int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
         auto gu = ::game::sGameUnit::instance;
         bool pauseMenu = gu != nullptr && (gu->mPauseModes & kPauseModeMenu) != 0;
         const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;

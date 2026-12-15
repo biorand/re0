@@ -23,6 +23,7 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/room/sRoomControl.h"
 #include "game/state/sGameState.h"
 #include "game/unit/sGameUnit.h"
 
@@ -325,7 +326,6 @@ namespace
     constexpr uintptr_t kIsBusySites[] = {0x610C1E, 0x65DC0A}; // sRoomControl::move, the up-cut timer
     constexpr uintptr_t kPauseMenuOpen = 0x600FF0;  // sGamePause: opens the pause menu (__thiscall)
     constexpr uintptr_t kPauseMenuSites[] = {0x6017E1, 0x601815};
-    constexpr uintptr_t kRoomControl = 0xDCBEB4;    // sRoomControl* (+0xCC the room phase)
 
     using BoolThisFn = bool(__thiscall*)(void*);
     using VoidThisFn = void(__thiscall*)(void*);
@@ -362,8 +362,8 @@ namespace
 
     int RoomPhase()
     {
-        auto rc = Global<uint8_t>(kRoomControl);
-        return rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1;
+        auto rc = ::game::sRoomControl::instance;
+        return rc != nullptr ? rc->mPhases.mPhase : -1;
     }
 
     void FreezeGame(const char* why)

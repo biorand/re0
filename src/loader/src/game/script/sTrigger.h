@@ -70,6 +70,11 @@ namespace game
         /// @address 0x56AC60
         static int opTimeAttackEnd(Thread* thread);
 
+        /// SubDelete (the ch03 cable car): takes the partner out of its scene, moves its arrange node to pl0f and
+        /// deletes it. A null thread runs it outside a script.
+        /// @address 0x56FDD0
+        static int opSubDelete(Thread* thread);
+
         /// SetEnemyFlag (op 0x27): loads the flag's enemy resources, then sets it (sFlag::setEnemyFlag).
         /// @address 0x577970
         static int opSetEnemyFlag(Thread* thread);
