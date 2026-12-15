@@ -27,6 +27,7 @@
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/uCharaBase.h"
 #include "game/effect/sGameEffect.h"
+#include "game/item/sItem.h"
 
 #include <intrin.h>
 #include <cstdint>
@@ -331,6 +332,21 @@ namespace enhanced::coop
         int b = RedirectCalls(sGameEffect::kCallEffectSet, reinterpret_cast<void*>(&Hook_CallEffectSet), sGameEffect::kCallEffectSetInCallEffect);
         int c = RedirectCalls(sGameEffect::kCallEffectCommon, reinterpret_cast<void*>(&Hook_CallEffectCommon));
         Log("coop: fx: effect_log on: callEffect %d call sites, the effect-set spawn %d, the common-provider callEffect %d", a, b, c);
+    }
+
+    void EffectDebugWear(int item)
+    {
+        Guarded([&] {
+            auto players = chara::sPlayer::m_instance;
+            auto items = chara::sItem::m_instance;
+            auto unit = players != nullptr ? players->mpControlled : nullptr;
+            if (unit == nullptr || items == nullptr)
+                return;
+            int32_t weapon = items->ItemtoWeapon(static_cast<int32_t>(static_cast<chara::uCharaBase*>(unit)->getCharaID()), item);
+            Log("coop: fx: test: item %d is weapon %d; wearing it (was %u)", item, weapon, unit->mWeapon);
+            if (weapon >= 0)
+                unit->equipWeapon(static_cast<uint32_t>(weapon));
+        });
     }
 
     void EffectOnHitEffect(const std::vector<uint8_t>& payload)

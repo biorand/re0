@@ -3312,3 +3312,24 @@ function Test-Watch([string]$W = 'B', [string]$O = 'A', $Zones = @(@(7739, 250, 
     K V 4 $W; $r['TargetAfter'] = CamTarget $W; $r['Sec'] = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
 }
+
+# ==== Combat effects (16 Dec 2026): weapons in hand, bursts, effect spawn counts ======================
+# Wear <I> <item> [amount]: the controlled player's bag slot 0 gets the item and is equipped, and the weapon goes in the
+# hand (bot CoopTest 41: the bot's EquipSlot alone leaves the old weapon in the hand). Items (Item IDs): 2 knife, 3/4
+# handguns, 5 hunting gun, 6 shotgun, 7/8/9 grenade launcher (grenade / napalm / acid), 10 magnum, 11 sub-machine gun,
+# 14 molotov, 22 magnum revolver, 23 rocket launcher.
+function Wear([string]$I, [int]$Item, [int]$Amount = 100) {
+    $c = if ($I -eq $global:BilI) { 1 } else { 0 }
+    Act4 $I SetBagSlot $c 0 $Item $Amount | Out-Null; Act4 $I EquipSlot $c 0 | Out-Null; Act4 $I CoopTest 41 $Item | Out-Null
+    Start-Sleep -Milliseconds 300
+    $w = & $Insp -p $I 'u32 [[0xDCBF3C]+0x2C]+0x6950'; "Wear ${I}: item $Item -> weapon $w"
+}
+# Aim, then hold fire for $Ms (an automatic weapon's burst), then lower the weapon.
+function Burst([string]$I, [int]$Ms = 1500, [int]$AimMs = 400) {
+    Bot $I; Send-Re0Hold -Keys @('Shift') -Ms $AimMs | Out-Null; Send-Re0Hold -Keys @('Shift', 'Space') -Ms $Ms | Out-Null; Send-Re0Hold -Keys @('Shift') -Ms 300 | Out-Null
+}
+# effect_log lines of $I after its mark, counted by caller and unit ("0x50CEEE puppet" = the puppet's muzzle flash).
+function FxCount([string]$I) {
+    LogAfter $I 'coop: fx: from ' 100000 | % { if ($_ -match 'from (0x[0-9A-F]+) (us|puppet|partner|enemy|other|none)') { "$($Matches[1]) $($Matches[2])" } } |
+        Group-Object | Sort-Object Name | % { "{0} x{1}" -f $_.Name, $_.Count }
+}
