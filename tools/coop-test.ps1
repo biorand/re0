@@ -2197,10 +2197,10 @@ function Test-EnemyRoom([int]$Room, [string]$Owner = 'A', [int]$FightSec = 20, [
 function RoomEnemies([string]$Code) { $j = Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json; $j.enemies | % { [pscustomobject]@{ Room = $Code; RoomId = $j.roomId; Id = $_.id; Type = '0x{0:X2}' -f $_.type; Name = $_.typeName; EF = $_.enemyFlag; AF = $_.actFlag; State = $_.state } } }
 # Sets the enemy flags (and act flags unless -NoAct) of a room's records on both PCs (bot SetFlag), so a warp in
 # spawns them armed, as the story would. -Types limits it to some types (e.g. 0x2F, 0x39).
-function Arm-Room([string]$Code, [int[]]$Types = @(), [switch]$NoAct) {
+function Arm-Room([string]$Code, [int[]]$Types = @(), [switch]$NoAct, [string[]]$On = @('A', 'B')) {
     $recs = @(RoomEnemies $Code | ? { $Types.Count -eq 0 -or $Types -contains [Convert]::ToInt32($_.Type.Substring(2), 16) })
     $flags = @($recs | ? { $_.EF -gt 0 } | % { 0x312 + $_.EF }) + @(if (-not $NoAct) { $recs | ? { $_.AF -gt 0 } | % { 0x612 + $_.AF } }) | Sort-Object -Unique
-    foreach ($i in 'A', 'B') { foreach ($f in $flags) { Flag $i $f 1 } }
+    foreach ($i in $On) { foreach ($f in $flags) { Flag $i $f 1 } }
     "Arm-Room {0}: {1} record(s) {2}, flags {3}" -f $Code, $recs.Count, (($recs | % { "$($_.Type)/EF$($_.EF)/AF$($_.AF)" }) -join ' '), (($flags | % { '0x{0:X}' -f $_ }) -join ' ')
 }
 # Test-EnemyRoom over a list of cases (@{ Code = 'sh0e'; Types = @(0x2C); ... }), each armed first (Arm-Room); a fresh
@@ -2974,7 +2974,34 @@ function Variant-Items {
     $out += "room resyncs: $(@($rs).Count) ($(($rs | Group-Object | % { "$($_.Name) x$($_.Count)" }) -join ', ')); crashes/asserts: $(@($crash).Count); $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
     $out
 }
-# Each enemy's stretches in routine $R sub $Sub in a `sample fight` / `sample enemies` recording (an attack or a grab), in s.
+# The single-player reference for Test-Pin: one instance with no session (Start-I $I ''; Solo-NewGame $I), its player
+# kept near the nearest live enemy of $Types for $Sec (HP floor, struggling or not), its grab episodes.
+function Solo-Pin([string]$I = 'A', [string]$Code = 'tr09', [switch]$NoStruggle, [double]$Sec = 20, [int[]]$Types = @(), [double]$Near = 70,
+                  [double]$VY = [double]::NaN, [double]$ReplaceSec = 6, [switch]$NoWarp) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $NoWarp) { Arm-Room $Code -On $I | Out-Null; Warp $I (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId; Wait-Log $I 'room=' 25 | Out-Null; Wait-Settled 8 @($I) | Out-Null }
+    Invincible $I 0; Act4 $I CoopTest 17 900 999 $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; SetHp $I 999
+    $place = {
+        $p = (PlayersXZ $I).controlled
+        $en = @(Ens $I | ? { $_.Hp -gt 0 -and ($Types.Count -eq 0 -or $Types -contains $_.Type) } | Sort-Object { ($_.X - $p.X) * ($_.X - $p.X) + ($_.Z - $p.Z) * ($_.Z - $p.Z) })
+        if (-not $en) { return }
+        $e = $en[0]; $dx = $p.X - $e.X; $dz = $p.Z - $e.Z; $l = [math]::Max(1, [math]::Sqrt($dx * $dx + $dz * $dz))
+        Tp $I ($e.X + $dx / $l * $Near) $(if ([double]::IsNaN($VY)) { $e.Y } else { $VY }) ($e.Z + $dz / $l * $Near)
+    }
+    & $place; Mark $I
+    $d = Join-Path $env:TEMP "re0-pin-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $rec = Start-Process -FilePath $Insp -ArgumentList '-p', $I, '-t', $Sec, 'sample', 'fight', 33 -RedirectStandardOutput "$d\solo-$I.txt" -NoNewWindow -PassThru
+    $t = [Diagnostics.Stopwatch]::StartNew(); $last = 0
+    while ($t.Elapsed.TotalSeconds -lt $Sec) {
+        if ((PhaseNo $I) -ne 1) { Start-Sleep 1; break }
+        if ($t.Elapsed.TotalSeconds - $last -ge $ReplaceSec) { if ("$(Think $I)" -notmatch '^\s*2\b') { & $place }; $last = $t.Elapsed.TotalSeconds }
+        Start-Sleep 0.5
+    }
+    if (-not $rec.HasExited) { $rec.Kill() }
+    $eps = @(Grab-Episodes "$d\solo-$I.txt" 'controlled')
+    "Solo-Pin {0} {1} struggle {2}: {3:N0} s, {4} episode(s), game over {5}" -f $Code, $I, (-not $NoStruggle), $sw.Elapsed.TotalSeconds, $eps.Count, (LogCount $I 'game over requested')
+    $eps | ft -AutoSize | Out-String -Width 200
+}# Each enemy's stretches in routine $R sub $Sub in a `sample fight` / `sample enemies` recording (an attack or a grab), in s.
 function Sub-Episodes([string]$File, [int]$R = 1, [int]$Sub = 13) {
     $open = @{}; $out = @()
     foreach ($l in Get-Content $File) {
