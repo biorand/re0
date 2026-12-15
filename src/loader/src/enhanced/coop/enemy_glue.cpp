@@ -450,6 +450,25 @@ namespace
             Chara(unit)->mQuat[i] = q[i];
     }
 
+    // Diagnostics of the speed write in WriteState: each time a puppet's motion speed wasn't the owner's
+    // (before the fix the puppet kept it: frozen motions at 0). Logged once per unit and speed, 200 at most.
+    uint32_t s_speedWrites, s_speedLogged;
+    std::set<uint64_t> s_speedSeen;
+    void NoteSpeedChange(uint8_t* unit, const EnemyState& s, bool takeover)
+    {
+        s_speedWrites++;
+        uint32_t bits;
+        std::memcpy(&bits, &s.speed, sizeof(bits));
+        uint64_t key = (static_cast<uint64_t>(s.id.Key()) << 32) ^ bits;
+        if (s_speedLogged >= 200 || !s_speedSeen.insert(key).second)
+            return;
+        s_speedLogged++;
+        char room[16];
+        enhanced::FormatRoomCode(s.id.room, room);
+        enhanced::Log("coop: enemy: %s slot %u (type 0x%02X, routine %u/%u, motion 0x%04X) in %s: the owner's motion speed %.2f (was %.2f here)",
+                     takeover ? "taken-over" : "puppet", s.id.slot, s.type, s.routine, s.sub, s.motion0, room, s.speed, Chara(unit)->mSpeed);
+    }
+
     // Writes an owner state into a unit. `takeover`: also the fields only a takeover needs.
     void WriteState(uint8_t* unit, const EnemyState& s, bool takeover)
     {
@@ -474,7 +493,10 @@ namespace
         // sets 1 for the jump: the puppet kept 0, so its motions stood still and only moved by PlayLayer0's
         // 8-frame corrections, about 7 times a second, for the rest of its life (Dec 2026, the guest's dogs).
         if (Chara(unit)->mSpeed != s.speed && enhanced::coop::game::ValidMotionSpeed(s.speed))
+        {
+            NoteSpeedChange(unit, s, takeover);
             Chara(unit)->animSetSpeed(s.speed);
+        }
         Chara(unit)->mLife = s.hp;
         // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
         // so the room node saved when this PC leaves matches the owner's (tr08 node 45 was 2 vs 1).
@@ -2369,10 +2391,10 @@ namespace enhanced::coop
                 const auto& st = s_es->Stats();
                 Log("coop: enemy: AI %s | batches sent %u received %u stale %u | puppet frames %u hold %u dying %u (again %u, corpses moved %u) | "
                     "settled %u | hits to owner %u applied %u dropped %u | player hits sent %u applied %u | shots sent %u played %u ammo blocked %u | "
-                    "takeovers %u (timeouts %u) hand-offs %u | event frames %u",
+                    "takeovers %u (timeouts %u) hand-offs %u | event frames %u | speeds %u",
                     ModeName(s_es->Mode()), st.batchesSent, st.statesReceived, st.statesStale, s_puppetFrames, s_holdFrames,
                     s_dyingCopies, s_dyingRecopies, s_corpseSnaps, s_corpsesSettled, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
-                    s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent, s_eventFrames);
+                    s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent, s_eventFrames, s_speedWrites);
                 if (s_leechSent + s_leechReceived != 0)
                     Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
                 if (s_bossSent + s_bossReceived + s_bossPuppetFrames != 0)
