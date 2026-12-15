@@ -566,7 +566,7 @@ internal static class Program
     static string PlayerDamage(Game g, uint off)
     {
         uint sp = g.P(0xDCBF3C), u = sp != 0 ? g.P(sp + off) : 0;
-        return u == 0 ? "" : $" dmg {g.I32(u + 0x69C4)}/{g.I32(u + 0x69C8)} grab {g.I32(u + 0x69CC)} cond {g.I32(u + 0x68BC)} attacker 0x{g.U32(u + 0x68FC):X8}";
+        return u == 0 ? "" : $" dmg {g.I32(u + 0x69C4)}/{g.I32(u + 0x69C8)} grab {g.I32(u + 0x69CC)} cond {g.I32(u + 0x68BC)} attacker 0x{g.U32(u + 0x68FC):X8} yaw {2 * Math.Atan2(g.F32(u + 0x54), g.F32(u + 0x5C)) * 180 / Math.PI:0}";
     }
 
     // --- Views ---------------------------------------------------------------------------------------
