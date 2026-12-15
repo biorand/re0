@@ -11,6 +11,8 @@
 
 namespace game
 {
+    class cCharaResource;
+
     /// The base of every character unit: the players, the enemies, the floor items. The subclasses' own fields start
     /// at +0x67A0 (inferred: uItem's are there, a player's lock and an enemy's routine right after), so that is
     /// taken as its size. The fields below are what co-op reads (see the Co-op wiki page). uGameModel is an empty
@@ -82,7 +84,12 @@ namespace game
 
         /// Binds a chara resource: the model (vtable +0x54) and the motion banks.
         /// @address vtable +0xB0
-        void applyResource(void* resource) { interop::vcall<0xB0, &uCharaBase::applyResource>(this, resource); }
+        void applyResource(cCharaResource* resource) { interop::vcall<0xB0, &uCharaBase::applyResource>(this, resource); }
+
+        /// The motion flags word the AIs pass with their motions (the partner AI's playMotion, the Queen Leech's
+        /// sub-model idles).
+        /// @address 0xDCF33C
+        static inline uint32_t& sMotionFlags = interop::ref<uint32_t>(0xDCF33C);
 
         uint8_t _00[0x0C];
         uint32_t mFlags; ///< +0x0C, 0x4000 drawn.

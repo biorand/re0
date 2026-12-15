@@ -125,6 +125,8 @@ add_library(dinput8 SHARED
     src/enhanced/coop/lobby.cpp
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/chara/enemy/uEnemy47.cpp
+    src/game/chara/enemy/uEnemyBase.cpp
     src/game/chara/player/sPlayer.cpp
     src/game/chara/player/think/cPlayerThink.cpp
     src/game/chara/player/uPlayerBase.cpp

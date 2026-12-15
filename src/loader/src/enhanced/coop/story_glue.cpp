@@ -1393,7 +1393,6 @@ namespace
 
     constexpr uintptr_t kPadManager = 0xE2D7C8;   // sPad*
     constexpr uintptr_t kPadChannel = 0x600630;   // __thiscall(sPad*, ch) -> input; vtable +0x48: action pressed (0x563F40)
-    constexpr uintptr_t kMotionFlags = 0xDCF33C;  // the flags word the AI passes with its motions
     constexpr uint32_t kSolidValve = 0x200;
     using ArrangeFindFn = int(__thiscall*)(void* arrange, uint32_t room, uint32_t type, uint32_t id, int nth);
 
@@ -1513,7 +1512,7 @@ namespace
         bool idle = obj->motionEnded(0) || (obj->mMotionState0 & 0x10) != 0;
         bool window = frame < kValveWheelHi ? frame >= kValveWheelLo : frame >= kValveWheelLate;
         if (idle && window)
-            obj->setMotion(1, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
+            obj->setMotion(1, ::game::uCharaBase::sMotionFlags, 0.0f, 0.0f);
     }
 
     void ValveRelease(::game::uPlayerBase* local, bool done)
@@ -1532,7 +1531,7 @@ namespace
         if (done && local != nullptr && BaseRoomOfUnit(local) == kRoomPl18)
         {
             if (auto obj = ValveObject(s_valve.valve))
-                obj->setMotion(0, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
+                obj->setMotion(0, ::game::uCharaBase::sMotionFlags, 0.0f, 0.0f);
         }
         s_valve.stage = ValveStage::Idle;
         s_valve.obj = nullptr;
@@ -1572,7 +1571,7 @@ namespace
             local->mpHeld = s_valve.obj;
             local->setCollision(kSolidValve);
             local->setYaw(ValveYaw(next));
-            local->playMotion(kValveMotion, *reinterpret_cast<const uint32_t*>(kMotionFlags), 10.0f, 0.0f);
+            local->playMotion(kValveMotion, ::game::uCharaBase::sMotionFlags, 10.0f, 0.0f);
             s_valve.stage = ValveStage::Turning;
             Log("coop: story: valve %d (flag %u): Rebecca turns it here (from %.0f units; wheel object %s)", next + 1, kFlagValve0 + next,
                 DistXZ(local, stand), s_valve.obj != nullptr ? "found" : "not found");
@@ -1597,7 +1596,7 @@ namespace
                 return;
             if (--s_valve.turnsLeft > 0)
             {
-                local->playMotion(kValveMotion, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, kValveRepeatStart);
+                local->playMotion(kValveMotion, ::game::uCharaBase::sMotionFlags, 0.0f, kValveRepeatStart);
                 return;
             }
             if (auto flags = ::game::sFlag::instance)
