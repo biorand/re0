@@ -2857,30 +2857,65 @@ function Grab-Episodes([string]$File, [string]$Who = 'controlled') {
     $eps | % { [pscustomobject]@{ Sec = [math]::Round(($_.End - $_.Start) / 1000, 2); Subs = ($_.Subs -join ','); Rows = ($_.Rows -join ' '); Phases = ($_.Phases -join ','); MinHp = $_.MinHp
             End = $(if ($_.Dead) { 'dead' } elseif ($_.Open) { 'held' } else { 'free' }) } }
 }
-# One player ($Victim) beside the enemies of room $Code (armed; both in it, $Owner first so it runs the AI), the other one
-# ($Far) at ($FX, $FZ). The victim struggles (bot keys, CoopTest 17 i3=1) unless -NoStruggle; HP floor 999 on both.
-# Both PCs' fight views are recorded for $Sec seconds; returns the victim's damage episodes on its own PC
+# One player ($Victim) beside the enemies of room $Code (armed; both in it, $Owner first so it runs the AI), the
+# other one ($Far) where the warp put it, or at ($FX, $FZ). The victim stands $Near units from the nearest live enemy
+# of $Types (all types if empty) on the way to the warp spot, placed again every $ReplaceSec while not in a damage
+# state; or at ($VX, $VZ). The victim struggles (bot keys, CoopTest 17 i3=1) unless -NoStruggle; HP floor 999 on
+# both. Both PCs' fight views are recorded for $Sec seconds; returns the victim's damage episodes on its own PC
 # (Grab-Episodes) and the owner's grab/hit lines. Stops early once the victim is dead (a game over).
-function Test-Pin([string]$Victim = 'B', [string]$Owner = 'A', [switch]$NoStruggle, [double]$Sec = 20, [string]$Code = 'tr09',
-                  [double]$VX = 7420, [double]$VZ = 210, [double]$FX = 6700, [double]$FZ = 190, [switch]$NoWarp) {
+function Test-Pin([string]$Victim = 'B', [string]$Owner = 'A', [switch]$NoStruggle, [double]$Sec = 20, [string]$Code = 'tr09', [int[]]$Types = @(),
+                  [double]$VX = [double]::NaN, [double]$VZ = 0, [double]$VY = [double]::NaN, [double]$FX = [double]::NaN, [double]$FZ = 0,
+                  [double]$Near = 70, [double]$ReplaceSec = 6, [switch]$NoWarp, [int]$Entry = 0, [switch]$FarEntry) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); $far = if ($Victim -eq 'A') { 'B' } else { 'A' }
-    if (-not $NoWarp) { Arm-Room $Code | Out-Null; Warp-Both (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId $Owner | Out-Null }
+    if (-not $NoWarp) { Arm-Room $Code | Out-Null; Warp-Both (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId $Owner $Entry | Out-Null }
     Act4 $Victim CoopTest 17 900 999 $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; Act4 $far CoopTest 17 900 999 1 | Out-Null
     SetHp $Victim 999; SetHp $far 999
-    Tp $far $FX 0 $FZ; Tp $Victim $VX 0 $VZ
+    if (-not [double]::IsNaN($FX)) { Tp $far $FX $(if ([double]::IsNaN($VY)) { 0 } else { $VY }) $FZ }
+    elseif ($FarEntry) {
+        # The room entry (walkable) farthest from the live enemies: the other player out of their way.
+        $o = @(& $Insp -p $Owner 'f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x20 ; f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x24 ; f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x28' | % { [double](("$_" -split '\s+')[0]) })
+        $en = @(Ens $Owner | ? { $_.Hp -gt 0 })
+        $best = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).entries | ? { $_.walkable } | % {
+            $x = $_.pos[0] + $o[0]; $y = $_.pos[1] + $o[1]; $z = $_.pos[2] + $o[2]
+            $m = ($en | % { ($_.X - $x) * ($_.X - $x) + ($_.Z - $z) * ($_.Z - $z) } | Measure-Object -Minimum).Minimum
+            [pscustomobject]@{ X = $x; Y = $y; Z = $z; D = $m } } | Sort-Object D -Descending | Select-Object -First 1
+        if ($best) { Tp $far $best.X $best.Y $best.Z; "far player $far at entry ($([int]$best.X), $([int]$best.Y), $([int]$best.Z)), $([int][math]::Sqrt($best.D)) from the nearest enemy" }
+    }
+    $place = {
+        if (-not [double]::IsNaN($VX)) { Tp $Victim $VX $(if ([double]::IsNaN($VY)) { 0 } else { $VY }) $VZ; return }
+        $f = (PlayersXZ $Owner); $fp = if ($Owner -eq $far) { $f.controlled } else { $f.partner }
+        $en = @(Ens $Owner | ? { $_.Hp -gt 0 -and ($Types.Count -eq 0 -or $Types -contains $_.Type) } | Sort-Object { ($_.X - $fp.X) * ($_.X - $fp.X) + ($_.Z - $fp.Z) * ($_.Z - $fp.Z) })
+        if (-not $en) { return }
+        $e = $en[0]; $dx = $fp.X - $e.X; $dz = $fp.Z - $e.Z; $l = [math]::Max(1, [math]::Sqrt($dx * $dx + $dz * $dz))
+        Tp $Victim ($e.X + $dx / $l * $Near) $(if ([double]::IsNaN($VY)) { $e.Y } else { $VY }) ($e.Z + $dz / $l * $Near)
+    }
+    & $place
     MarkBoth
     $d = Join-Path $env:TEMP "re0-pin-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
     $recs = foreach ($i in 'A', 'B') { Start-Process -FilePath $Insp -ArgumentList '-p', $i, '-t', $Sec, 'sample', 'fight', 33 -RedirectStandardOutput "$d\$i.txt" -NoNewWindow -PassThru }
-    $t = [Diagnostics.Stopwatch]::StartNew()
-    while ($t.Elapsed.TotalSeconds -lt $Sec) { if ((LogCount $Victim 'game over requested') -gt 0) { Start-Sleep 1; break }; Start-Sleep 0.5 }
+    $t = [Diagnostics.Stopwatch]::StartNew(); $lastPlace = 0
+    while ($t.Elapsed.TotalSeconds -lt $Sec) {
+        if ((LogCount $Victim 'game over requested') -gt 0 -or (PhaseNo $Victim) -ne 1) { Start-Sleep 1; break }
+        if ($t.Elapsed.TotalSeconds - $lastPlace -ge $ReplaceSec) { $th = "$(Think $Victim)"; if ($th -notmatch '^\s*2\b') { & $place }; $lastPlace = $t.Elapsed.TotalSeconds }
+        Start-Sleep 0.5
+    }
     $recs | % { if (-not $_.HasExited) { $_.Kill() } }
     $eps = @(Grab-Episodes "$d\$Victim.txt" 'controlled')
     $go = (LogCount A 'game over requested') + (LogCount B 'game over requested')
-    "Test-Pin victim {0} owner {1} struggle {2}: {3:N0} s, {4} episode(s), game over {5}, asserts {6}/{7}" -f $Victim, $Owner, (-not $NoStruggle), $sw.Elapsed.TotalSeconds, $eps.Count, $go,
+    "Test-Pin {0} victim {1} owner {2} struggle {3}: {4:N0} s, {5} episode(s), game over {6}, asserts {7}/{8}" -f $Code, $Victim, $Owner, (-not $NoStruggle), $sw.Elapsed.TotalSeconds, $eps.Count, $go,
         (LogCount A 'CRASH|GAME ASSERT'), (LogCount B 'CRASH|GAME ASSERT')
     $eps | ft -AutoSize | Out-String -Width 200
-    LogAfter $Owner 'hit the remote player|grab phase|struggl' 12
-    LogAfter $Victim 'applied to our player|grab #|struggl' 12
+    if ($Victim -ne $Owner) { LogAfter $Owner 'holds the remote player|grab phase' 6; LogAfter $Victim 'grab #' 6 }
+}
+# Test-Pin for each of: the other player (non-owner) and the owner as the victim, each struggling and not. One room.
+function Sweep-Pins([string]$Code, [int[]]$Types = @(), [double]$Sec = 20, [double]$VY = [double]::NaN, [string[]]$Combos = @('B+', 'A+', 'B-', 'A-'), [switch]$FarEntry) {
+    $first = $true
+    foreach ($k in $Combos) {
+        $v = $k.Substring(0, 1); $ns = $k.EndsWith('-')
+        if ((PhaseNo A) -ne 1 -or (PhaseNo B) -ne 1) { "pair not playable: Fresh-Pair"; Fresh-Pair | Select-Object -Last 1; $first = $true }
+        Test-Pin $v A -NoStruggle:$ns -Sec $Sec -Code $Code -Types $Types -VY $VY -NoWarp:(-not $first) -FarEntry:$FarEntry
+        $first = $false
+    }
 }
 
 # ==== Room variants (15 Dec 2026, protocol 12) ================================================================
@@ -2935,5 +2970,16 @@ function Variant-Items {
     $rs = foreach ($i in 'A', 'B') { LinesFrom $i $m0[$i] | ? { $_ -match 'room (tr\w+) (resync:|applied \(\d+ nodes, reason 2)' } | % { "$i $($Matches[1])" } }
     $crash = foreach ($i in 'A', 'B') { LinesFrom $i $m0[$i] | ? { $_ -cmatch 'ASSERT|CRASH' } }
     $out += "room resyncs: $(@($rs).Count) ($(($rs | Group-Object | % { "$($_.Name) x$($_.Count)" }) -join ', ')); crashes/asserts: $(@($crash).Count); $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
+    $out
+}
+# Each enemy's stretches in routine $R sub $Sub in a `sample fight` / `sample enemies` recording (an attack or a grab), in s.
+function Sub-Episodes([string]$File, [int]$R = 1, [int]$Sub = 13) {
+    $open = @{}; $out = @()
+    foreach ($l in Get-Content $File) {
+        if ($l -notmatch '^(\d+) #\d+\s+type 0x([0-9A-F]+) .* routine (-?\d+)/(-?\d+)/(-?\d+) .* slot (-?\d+)') { continue }
+        $t = [long]$Matches[1]; $s = [int]$Matches[6]; $in = [int]$Matches[3] -eq $R -and [int]$Matches[4] -eq $Sub
+        if ($in -and -not $open.ContainsKey($s)) { $open[$s] = $t }
+        elseif (-not $in -and $open.ContainsKey($s)) { $out += [pscustomobject]@{ Slot = $s; Type = $Matches[2]; Sec = [math]::Round(($t - $open[$s]) / 1000, 2) }; $open.Remove($s) }
+    }
     $out
 }
