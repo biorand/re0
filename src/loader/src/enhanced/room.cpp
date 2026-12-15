@@ -1002,7 +1002,7 @@ namespace enhanced
     // always base rooms, so a bgchange variant id is mapped back to its base room first (#83). Then
     // the active variant is resolved, and WarpRoomProblem and SceneEntryCount are checked against
     // it: an entry the resolved room doesn't have would end the game (including on the same-room path).
-    bool RequestRoomWarp(int room, int entry)
+    bool RequestRoomWarp(int room, int entry, int model, int direction)
     {
         void* roomControl = Read<void*>(kRoomControl);
         void* doorLoad = Read<void*>(kDoorLoad);
@@ -1084,12 +1084,12 @@ namespace enhanced
             entry = 0;
         }
         if (hasVariant)
-            Log("debug: warp to %s:%d (variant %s)", code, entry, resolvedCode);
+            Log("debug: warp to %s:%d (variant %s)%s", code, entry, resolvedCode, model != 0 ? " with its door" : "");
         else
-            Log("debug: warp to %s:%d", code, entry);
+            Log("debug: warp to %s:%d%s", code, entry, model != 0 ? " with its door" : "");
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
         // Pass the canonical room so sRoomControl::moveRoom resolves bgchange as normal.
-        reinterpret_cast<DoorLoadRequestFn>(kStartLoad)(doorLoad, room, entry, 0, 0);
+        reinterpret_cast<DoorLoadRequestFn>(kStartLoad)(doorLoad, room, entry, model, direction);
         // The next room load is this warp's: the mod's start tells a warp into tr07 from a new game.
         s_warpLoad = s_loadCount + 1;
         return true;

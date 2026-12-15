@@ -97,6 +97,17 @@ namespace enhanced::coop
         float yaw = 0;
     };
     bool RemotePlayerElsewhere(RemotePlace& out);
+    // The other player is in a door transition (PlayerState kStateDoor): where it goes (a base room), its model and
+    // direction as it started, and the base room it leaves.
+    struct RemoteDoorInfo
+    {
+        int room = -1;
+        int entry = 0;
+        int model = 0;
+        int direction = 0;
+        int fromRoom = -1;
+    };
+    bool RemoteDoor(RemoteDoorInfo& out);
     // This player's own character, parked below the floor while it spectates: true puts it at its place
     // (above the park) for a capture, false back below. False if none is parked.
     bool SpectatorParkForCapture(bool atPlace);

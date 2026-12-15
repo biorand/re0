@@ -164,6 +164,7 @@ namespace
     uint32_t s_dropReplaysUntil;
     uint16_t s_followRoom = sync::kNoRoom;
     uint32_t s_followSinceMs;
+    bool s_doorFollowed; // the other player's current door was followed already (spectating)
     char s_status[96];
 
     // Skip vote. The input hooks run on the game thread too, but the flags are atomics anyway.
@@ -3155,6 +3156,29 @@ namespace
             Log("coop: story: the other player %s skipping event %u", v.skip ? "votes for" : "withdraws from", v.serial);
         if (!a.directives.empty())
             OnRolesChanged("the other player's directive");
+        // Spectating: go through the other player's door with it, as it starts (its PlayerState says so,
+        // kStateDoor), with the same door (model, direction, entry) and this PC's door skip. Waiting for its
+        // room to change and stay (below) started this transition 1.7-2.2 s after the other PC's, the whole
+        // door with door skip on (Ted/Emily 15 Dec 2026; 16 Dec 2026 fix).
+        enhanced::coop::RemoteDoorInfo door;
+        bool remoteDoor = s_story->Splits().LocalSpectating() && enhanced::coop::RemoteDoor(door);
+        if (!remoteDoor)
+            s_doorFollowed = false;
+        else if (!s_doorFollowed && s_playableThisFrame && !s_story->Barrier().Active() && enhanced::CanRequestWarp())
+        {
+            auto local = LocalUnit();
+            s_doorFollowed = true;
+            if (local != nullptr && door.fromRoom == BaseRoomOfUnit(local) && door.room != door.fromRoom)
+            {
+                char code[16];
+                RoomCode(door.room, code);
+                bool ok = enhanced::RequestRoomWarp(door.room, door.entry, door.model, door.direction);
+                Log("coop: story: spectating: the other player's door to %s:%d started; through it here too (model %d, %s)", code,
+                    door.entry, door.model, ok ? "door requested" : "refused");
+                if (ok)
+                    s_lastWarpMs = now;
+            }
+        }
         // Spectating: follow the other player once its room has been stable for a moment (a door it
         // just went through may still be loading there) and no event is on (events pull).
         if (a.spectatorWarp != s_followRoom)

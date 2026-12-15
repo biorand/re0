@@ -150,6 +150,9 @@ namespace enhanced
     // 1 always, 2 press; -1 back to enhanced-debug.ini's door_skip= (or the setting) as at start-up. Lets one game
     // session switch which PC skips (the co-op mixed door skip cases) without a restart.
     void DoorSkipDebugMode(int mode);
+    // A door transition (sDoorLoad) is running: where it goes, and its model and direction as it started (before door
+    // skip made them 0). Game thread only.
+    bool DoorInProgress(int& room, int& entry, int& model, int& direction);
     // Title screen (title.cpp): skips the intro movie at boot and keeps the attract demo off, by the settings above.
     // Needs decrypted game code; after InstallOptionsMenu (which reads the settings).
     void InstallTitleHooks();
@@ -188,8 +191,9 @@ namespace enhanced
     // room, then the active variant is resolved before checking WarpRoomProblem and SceneEntryCount;
     // a room WarpRoomProblem rejects, or the room being played when a flag change since it loaded
     // selects another variant, is skipped (returns false), and an entry the resolved room doesn't
-    // have is replaced with entry 0. All are logged. Game thread only.
-    bool RequestRoomWarp(int room, int entry);
+    // have is replaced with entry 0. All are logged. Game thread only. model / direction: a door's animation
+    // (the co-op spectator follows the other player through its door with it); 0 is the plain fade.
+    bool RequestRoomWarp(int room, int entry, int model = 0, int direction = 0);
 
     // Debug menu (debugmenu.cpp), installed unless menu=0 (F5). menu=false hooks only the late frame
     // (sGameTool::move) for co-op and invites, with no menu key, invincibility or menu drawing.
