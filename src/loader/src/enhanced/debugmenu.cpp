@@ -13,9 +13,16 @@
 #include "coop/coop.h"
 #include "debugdraw.h"
 #include "debugnames.h"
+#include "game/area/aGame.h"
+#include "game/area/aInGameStart.h"
+#include "game/area/aTitle.h"
+#include "game/room/sRoomControl.h"
+#include "game/save/sSaveManager.h"
+#include "guard.h"
 #include "hook.h"
 #include "loader.h"
 #include "log.h"
+#include "mt/sArea.h"
 
 #include <objbase.h>
 #include <xinput.h>
@@ -24,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <vector>
 
 namespace
@@ -64,16 +72,11 @@ namespace
     constexpr int kMinItem = 2;
     constexpr int kMaxItem = 179;
     constexpr int kMaxAmount = 999;
-    constexpr uintptr_t kSaveManager = 0xDCC018;    // sSaveManager*
-    constexpr size_t kSaveManagerSavePoint = 0x28;  // u8, set by the typewriter opcode (0x57A9D0)
-    constexpr uintptr_t kRoomControl = 0xDCBEB4;    // sRoomControl*
-    constexpr uintptr_t kPushPhase = 0x610E00;      // __thiscall(sRoomControl*, phase), ret 4
     constexpr int kPhaseSave = 6;
 
     using VoidFn = void(__thiscall*)(void* self);
     using UnitFlagsFn = void(__thiscall*)(void* unit, uint32_t bits);
     using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
-    using RequestPhaseFn = void(__thiscall*)(void* roomControl, int phase);
 
     const char* const kCharacters[] = {"Rebecca", "Billy"};
     // Co-op desync test: a flag no setter or script is known to use (gap 0x2CF..0x2D1).
@@ -105,7 +108,12 @@ namespace
         Action action = Action::None;
         int room = 0, entry = 0;
         int character = 0, slot = 0, item = 0, count = 0;
+        ULONGLONG queuedAt = 0;
     };
+
+    // How long a save waits for the room to be playable (the menu closing, a message) before it is dropped: a save
+    // the player asked for in one place must not open seconds later somewhere else.
+    constexpr ULONGLONG kSaveWaitMs = 3000;
 
     struct Key
     {
@@ -489,21 +497,90 @@ namespace
         SetStatus("Set %s's slot %d to %s x%d", who, slot + 1, ItemName(p.item), p.count);
     }
 
+    // Room phases (sRoomControl's cRoomPhaseManager; the Bot Channel wiki page lists them).
+    constexpr int kPhaseMain = 1;
+    constexpr int kPhaseDoorLoad = 4;
+    constexpr int kPhaseSubScreen = 5;
+    constexpr int kPhaseUpCut = 7;
+    constexpr int kPhaseChange = 9;
+    constexpr int kPhaseEventDemo = 10;
+    constexpr int kPhaseMap = 11;
+    constexpr int kPhaseMovie = 12;
+    constexpr int kPhaseEvent = 13;
+    constexpr int kPhaseDead = 14;
+
+    // Why the save screen can't be opened now, or nullptr. Reads only; game thread, or any thread under Guarded.
+    const char* SaveRefusalNow()
+    {
+        // The game's areas, from the top of the stack: system areas sit above aGame (seen: two of them), so the first
+        // of aGame, aInGameStart and aTitle decides.
+        auto areas = mt::sArea::mpInstance;
+        uint32_t count = areas != nullptr && areas->mCount <= 8 ? areas->mCount : 0;
+        uintptr_t found = 0;
+        for (uint32_t i = count; i-- > 0 && found == 0;)
+        {
+            void* area = areas->mpAreas[i];
+            uintptr_t vt = area != nullptr ? *static_cast<uintptr_t*>(area) : 0;
+            if (vt == game::area::aGame::kVtable || vt == game::area::aInGameStart::kVtable ||
+                vt == game::area::aTitle::kVtable)
+                found = vt;
+        }
+        if (found != game::area::aGame::kVtable)
+            return "not in a game";
+        auto room = game::room::sRoomControl::m_instance;
+        auto saves = game::save::sSaveManager::m_instance;
+        if (room == nullptr || saves == nullptr || saves->mpSave == nullptr || enhanced::CurrentRoom() < 0)
+            return "not in a game";
+        int phase = room->mPhases.mPhase, pending = room->mPhases.mPending;
+        auto either = [&](std::initializer_list<int> phases) {
+            for (int x : phases)
+                if (phase == x || pending == x)
+                    return true;
+            return false;
+        };
+        if (either({kPhaseDead}))
+            return "game over";
+        if (either({kPhaseDoorLoad, kPhaseChange}))
+            return "during a door or room change";
+        if (either({kPhaseUpCut, kPhaseEventDemo, kPhaseMovie, kPhaseEvent}))
+            return "during an event";
+        if (either({kPhaseSave}))
+            return "the save screen is already open";
+        if (either({kPhaseSubScreen, kPhaseMap}))
+            return "close the inventory or map first";
+        if (phase != kPhaseMain || pending != -1)
+            return "the room is not playable";
+        if (saves->mpSave->mOp != 0 || saves->mpSave->mStep != 0)
+            return "a save or load is running";
+        auto players = Read<uint8_t*>(kPlayerManager);
+        auto unit = players != nullptr ? *reinterpret_cast<const uint8_t**>(players + kPlayerControlled) : nullptr;
+        if (unit == nullptr)
+            return "no player";
+        if (*reinterpret_cast<const int32_t*>(unit + kUnitHealth) <= 0)
+            return "game over";
+        return nullptr;
+    }
+
+    const char* SaveRefusal()
+    {
+        return enhanced::GuardedOr<const char*>("the game state could not be read", [] { return SaveRefusalNow(); });
+    }
+
+    // Opens the game's save screen without an Ink Ribbon: what the typewriter opcode (0x57A9D0) does after its
+    // "use an Ink Ribbon?" prompt. Only from the cRoomPhaseMain hook (DebugMenuOnPlayable), with the room playable.
     bool RunSave()
     {
-        void* roomControl = Read<void*>(kRoomControl);
-        auto saveManager = Read<uint8_t*>(kSaveManager);
-        if (roomControl == nullptr || saveManager == nullptr)
+        if (const char* why = SaveRefusal())
         {
-            SetStatus("Save not possible here (no sRoomControl/sSaveManager)");
+            SetStatus("Save not possible: %s", why);
             return false;
         }
-        int room = enhanced::CurrentRoom();
-        int savePoint = SavePointFor(room);
-        // What the typewriter opcode does after the "use an Ink Ribbon?" prompt, without the ribbon.
-        saveManager[kSaveManagerSavePoint] = static_cast<uint8_t>(savePoint);
-        reinterpret_cast<RequestPhaseFn>(kPushPhase)(roomControl, kPhaseSave);
-        SetStatus("Opened the save screen (save point %d)", savePoint);
+        auto room = game::room::sRoomControl::m_instance;
+        auto saves = game::save::sSaveManager::m_instance;
+        int savePoint = SavePointFor(enhanced::CurrentRoom());
+        saves->mSavePoint = static_cast<uint8_t>(savePoint);
+        room->pushPhase(kPhaseSave);
+        SetStatus("Opened the save screen in room %d (save point %d)", enhanced::CurrentRoom(), savePoint);
         return true;
     }
 
@@ -683,9 +760,17 @@ namespace
                 OpenRoomPage();
             else if (r == MainRow::Save)
             {
-                p.action = Action::Save;
-                Queue(p);
-                s_open = false;
+                if (const char* why = SaveRefusal())
+                {
+                    SetStatus("Save not possible: %s", why);
+                }
+                else
+                {
+                    p.action = Action::Save;
+                    p.queuedAt = GetTickCount64();
+                    Queue(p);
+                    s_open = false;
+                }
             }
             else if (r == MainRow::Invincible)
             {
@@ -1020,6 +1105,25 @@ namespace
         enhanced::debugdraw::SetLines(b.lines, b.count);
     }
 
+    // A save that waited too long for a playable room is dropped (see kSaveWaitMs).
+    void DropStaleSave()
+    {
+        bool dropped = false;
+        EnterCriticalSection(&s_lock);
+        if (!s_pending.empty() && s_pending.front().action == Action::Save &&
+            GetTickCount64() - s_pending.front().queuedAt > kSaveWaitMs)
+        {
+            s_pending.erase(s_pending.begin());
+            dropped = true;
+        }
+        LeaveCriticalSection(&s_lock);
+        if (dropped)
+        {
+            const char* why = SaveRefusal();
+            SetStatus("Save cancelled: %s", why != nullptr ? why : "the room did not become playable");
+        }
+    }
+
     void __fastcall Hook_GameToolMove(void* self, void* /*edx*/)
     {
         s_realMove(self);
@@ -1032,6 +1136,7 @@ namespace
         enhanced::coop::SyncSlotTick();      // a save slot a join load borrowed goes back, session or not
         if (!s_installed)
             return; // menu=0: only co-op's late-frame step uses this hook
+        DropStaleSave();
         HandleInput();
         if (s_open)
         {
@@ -1372,6 +1477,16 @@ namespace enhanced
             bool ok = WriteMemory(&vtable[kCreateDeviceIndex], &hook, sizeof(hook));
             Log("debug menu: hook IDirectInput8::CreateDevice: %s", ok ? "ok" : "failed");
         }
+    }
+
+    const char* DebugSaveRefusal()
+    {
+        return SaveRefusal();
+    }
+
+    bool DebugOpenSaveScreen()
+    {
+        return RunSave();
     }
 
     bool DebugMenuOnPlayable()
