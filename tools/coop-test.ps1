@@ -1670,6 +1670,8 @@ function Test-ResyncApart([string]$Away = $RebI) {
     $own = if ($BilI -eq 'B') { 'Billy' } else { 'Rebecca' }
     $ctl = (PlayersXZ B).controlled
     "Test-ResyncApart: {0:N1} s, B controls {1} in room {2} ({3}), status A '{4}' B '{5}'" -f $t.Elapsed.TotalSeconds, $ctl.Name, (Room B), $(if ($ctl.Name -eq $own) { 'ok' } else { 'WRONG' }), (StatusOf A), (StatusOf B)
+}
+
 # ==== Disconnects at bad moments (M13 goal 2, night of 15 Dec 2026) ========================================
 # One PC leaves (or its link dies) at a bad moment; the other must play on (AI partner, no held barrier / vote /
 # choice / timer, playable, moving), the guest joins again (Rejoin-BLan, or the automatic reconnect after a cut
