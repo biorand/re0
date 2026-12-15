@@ -467,7 +467,7 @@ namespace
         switch (enemy::AttackerOnThisPc(s.lastAttacker, LocalChar()))
         {
         case enemy::AttackerUnit::Local: killer = LocalUnit(); break;
-        case enemy::AttackerUnit::Partner: killer = PlayerUnit(0x3C); break;
+        case enemy::AttackerUnit::Partner: killer = PlayerUnit(false); break;
         case enemy::AttackerUnit::None: break;
         }
         Enemy(unit)->mpLastAttacker = reinterpret_cast<::game::uCharaBase*>(killer);
@@ -1763,10 +1763,10 @@ namespace enhanced::coop
         auto local = s_keepHpSet > 0 ? LocalUnit() : nullptr;
         if (local == nullptr)
             return;
-        int32_t hp = ReadAt<int32_t>(local, kUnitLife);
+        int32_t hp = Chara(local)->mLife;
         if (hp <= 0 || hp >= s_keepHpMin)
             return; // a dying player is left to its death
-        WriteAt<int32_t>(local, kUnitLife, s_keepHpSet);
+        Chara(local)->mLife = s_keepHpSet;
         s_keepHpCount++;
         if (now - s_keepHpLogMs >= 1000)
         {
@@ -2120,10 +2120,10 @@ namespace enhanced::coop
             float bestD = 0;
             ForEachEnemy(UnitRoom(local), [&](uint8_t* unit, const EnemyNetId& id, int)
             {
-                if (slot >= 0 ? id.slot != slot : ReadAt<int32_t>(unit, kUnitLife) <= 0)
+                if (slot >= 0 ? id.slot != slot : Chara(unit)->mLife <= 0)
                     return;
-                float dx = ReadAt<float>(unit, kUnitPos) - ReadAt<float>(local, kUnitPos);
-                float dz = ReadAt<float>(unit, kUnitPos + 8) - ReadAt<float>(local, kUnitPos + 8);
+                float dx = Chara(unit)->mPos[0] - Chara(local)->mPos[0];
+                float dz = Chara(unit)->mPos[2] - Chara(local)->mPos[2];
                 float d = dx * dx + dz * dz;
                 if (target == nullptr || d < bestD)
                 {
@@ -2136,19 +2136,18 @@ namespace enhanced::coop
                 Log("coop: enemy: test shot: no enemy %d in our room", slot);
                 return;
             }
-            uint8_t info[0x18] = {};
-            WriteAt<int32_t>(info, 0x00, level);
-            WriteAt<uint32_t>(info, 0x04, static_cast<uint32_t>(weapon));
-            WriteAt<void*>(info, 0x10, local);
-            WriteAt<uint8_t>(info, 0x14, melee ? 1 : 0);
-            float pos[4] = {ReadAt<float>(target, kUnitPos), ReadAt<float>(target, kUnitPos + 4) + static_cast<float>(height),
-                            ReadAt<float>(target, kUnitPos + 8), 0};
-            int32_t before = ReadAt<int32_t>(target, kUnitLife);
+            HitInfo info = {};
+            info.mLevel = level;
+            info.mWeapon = static_cast<uint32_t>(weapon);
+            info.mpAttacker = local;
+            info.mMelee = melee ? 1 : 0;
+            float pos[4] = {Chara(target)->mPos[0], Chara(target)->mPos[1] + static_cast<float>(height), Chara(target)->mPos[2], 0};
+            int32_t before = Chara(target)->mLife;
             auto vt = ReadAt<void**>(target, 0);
-            uint32_t r = reinterpret_cast<EnemyDamageFn>(vt[kVtDamage / 4])(target, local, pos, info);
+            uint32_t r = reinterpret_cast<EnemyDamageFn>(vt[kVtDamage / 4])(target, local, pos, &info);
             Log("coop: enemy: test shot: slot %d (type 0x%02X) at %.0f units, weapon %d level %d%s: result %u, hp here %d -> %d",
-                ReadAt<int32_t>(target, kUnitArrangeSlot), UnitType(target), std::sqrt(bestD), weapon, level, melee ? " (melee)" : "", r,
-                before, ReadAt<int32_t>(target, kUnitLife));
+                Chara(target)->mArrangeSlot, UnitType(target), std::sqrt(bestD), weapon, level, melee ? " (melee)" : "", r,
+                before, Chara(target)->mLife);
         });
     }
 
