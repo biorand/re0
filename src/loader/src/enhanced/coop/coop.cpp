@@ -409,6 +409,7 @@ namespace
     bool s_parkedByUs;
     float s_parkPos[3];
     ::game::chara::uPlayerBase* s_spectateParked; // this player's own character, hidden while it spectates (a mid-game split)
+    const void* s_storyNpcLogged;                 // the story's NPC (before the join) logged as not parked
     float s_spectateParkPos[3]; // where the last spectating frame put it (a script op may move it after)
     bool s_spectateParkKnown;
     bool s_handBackPending;    // the session ended with a unit parked or driven: hand it back on the next playable frame
@@ -1810,6 +1811,20 @@ namespace
             if (enhanced::coop::StorySpectatorDeleted())
             {
                 DeleteOwnCharacter(partner);
+                return false;
+            }
+            // Before the join the unit is the story's NPC (tr08 after Demo 2): shown and moved by the
+            // game as on the other PC, which runs the same script; the join swaps to it from there.
+            if (s_spectateParked == nullptr && enhanced::coop::StorySpectatorIsStoryNpc())
+            {
+                if (s_storyNpcLogged != partner)
+                {
+                    char room[16];
+                    enhanced::FormatRoomCode(RoomOf(partner), room);
+                    enhanced::Log("coop: this player's character is the story's NPC in %s at (%.1f, %.1f, %.1f) until it joins: "
+                                 "shown as in single-player, not parked", room, partner->mPos[0], partner->mPos[1], partner->mPos[2]);
+                    s_storyNpcLogged = partner;
+                }
                 return false;
             }
             if (s_spectateParked != partner)

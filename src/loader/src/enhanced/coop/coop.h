@@ -166,6 +166,9 @@ namespace enhanced::coop
     // This PC spectates a split that deleted its character in single-player (SubDelete): the
     // character is deleted here too, and the split's end respawns it.
     bool StorySpectatorDeleted();
+    // This PC spectates before Billy's join: its character, once the story created it (tr08 T11 after
+    // Demo 2), is the story's NPC there and stays where the game puts it (not parked).
+    bool StorySpectatorIsStoryNpc();
     // The other player spectates while its character is out of the world (the basement fall: Rebecca is in
     // dm05 until Billy's rescue): its unit here stays hidden, with no AI.
     bool StoryPeerOutOfWorld();

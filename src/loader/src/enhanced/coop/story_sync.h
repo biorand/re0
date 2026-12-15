@@ -1772,6 +1772,13 @@ namespace enhanced::coop::story
         // cable car) or not in the game yet (before the join). Read from a policy made FromFlags.
         bool SoloPlaysOther() const { return LocalSpectating() && m_split == SplitId::Centurion; }
 
+        // Before Billy's join (#1, PreJoin, until TrainPartner) the spectator's character isn't a player
+        // character yet: once tr08 T11 created it after Demo 2 (PlayerEquip 0x30000, PlayerEventStart 0) it
+        // is the story's NPC, idle in tr08 until the join, and both PCs run that script. The spectator's PC
+        // shows it where the game puts it, as the host does, instead of parking it (the guest saw no Billy
+        // in tr08, Dec 2026).
+        bool LocalIsStoryNpc() const { return LocalSpectating() && m_split == SplitId::PreJoin; }
+
         // Where single-player keeps the spectator's character during the split, if it stays in a room of
         // the playing character: the Centurion's cage in sh1d / sh2a (base room 65), where sh1d T15's
         // CheckBgChange carries the caged Rebecca on the PC that plays (read there in game, Dec 2026).

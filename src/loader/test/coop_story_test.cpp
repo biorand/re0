@@ -1601,6 +1601,21 @@ namespace
         CHECK(!bil.SoloPlaysOther());
         bil.FromFlags([](uint16_t) { return false; });
         CHECK(!bil.SoloPlaysOther());
+
+        // Before the join the spectator's character is the story's NPC (tr08 after Demo 2): not parked. Only
+        // the spectator's own PC, only that split (not the cable car's, the fall's or the cage's).
+        CHECK(bil.LocalIsStoryNpc());
+        SplitPolicy rebNew(Player::Host, kRebecca);
+        rebNew.FromFlags([](uint16_t) { return false; });
+        CHECK(!rebNew.LocalIsStoryNpc());
+        bil.FromFlags([](uint16_t f) { return f == 99; });
+        CHECK(!bil.LocalIsStoryNpc());
+        bil.FromFlags([](uint16_t f) { return f == 99 || f == 217; });
+        CHECK(bil.LocalSpectating() && !bil.LocalIsStoryNpc());
+        reb.FromFlags(caged);
+        CHECK(reb.LocalSpectating() && !reb.LocalIsStoryNpc());
+        reb.FromFlags([](uint16_t f) { return f == 99 || f == 192; });
+        CHECK(reb.LocalSpectating() && !reb.LocalIsStoryNpc());
     }
 
     // ---- Game over --------------------------------------------------------------------------------
