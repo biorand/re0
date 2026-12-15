@@ -156,26 +156,56 @@ namespace
         return scene != nullptr ? scene->mRoom : -1;
     }
 
-    // The loaded scene of `room` (in-use bit +0x04 set), or null.
+    // The loaded scene of `room` (in-use bit +0x04 set): the scene of that room, else one whose base room (arrange
+    // list) it is (the shared state names rooms by their list: tr07 for tr1f), or null.
     ::game::cScene* LoadedScene(int room)
     {
         auto si = ::game::sSceneInfo::instance;
         if (si == nullptr)
             return nullptr;
+        ::game::cScene* byBase = nullptr;
         for (auto scene : si->mpScenes)
-            if (scene != nullptr && (scene->mFlags & 1) != 0 && scene->mRoom == room)
-                return scene;
-        return nullptr;
+            if (scene != nullptr && (scene->mFlags & 1) != 0)
+            {
+                if (scene->mRoom == room)
+                    return scene;
+                if (scene->mBaseRoom == room && byBase == nullptr)
+                    byBase = scene;
+            }
+        return byBase;
     }
 
     bool RoomLoaded(int room) { return LoadedScene(room) != nullptr; }
 
-    // The arrange list of `room`: its loaded scene's base room (a variant's nodes are in its base room's list), else
-    // the room itself (ArrangeView::SetListRoom).
+    // The arrange list of `room`: a variant's nodes are in its base room's list (tr1e 30 -> tr06 6, tr1f 31 -> tr07
+    // 7, tr21 33 -> tr0f 15). The loaded scene's base room, else the room table's (ArrangeView::SetListRoom).
     uint16_t ListRoomOf(uint16_t room)
     {
         auto scene = LoadedScene(room);
-        return scene != nullptr && scene->mBaseRoom >= 0 && scene->mBaseRoom < sync::kRoomCount ? static_cast<uint16_t>(scene->mBaseRoom) : room;
+        if (scene != nullptr && scene->mBaseRoom >= 0 && scene->mBaseRoom < sync::kRoomCount)
+            return static_cast<uint16_t>(scene->mBaseRoom);
+        int base = room < sync::kRoomCount ? enhanced::BaseRoom(room) : -1;
+        return base >= 0 && base < sync::kRoomCount ? static_cast<uint16_t>(base) : room;
+    }
+
+    // The room key of the shared room state (ownership, PlayerRoom, node events, room snapshots and hashes): the
+    // arrange list the unit's room keeps its nodes in. Ownership used to go by the room a player stands in (tr1e 30)
+    // and the lists by the base room (tr06 6): a variant's hand-off sent its own empty list, the players' list room
+    // was hashed (its nodes lag the live units: resyncs), and a node event's owner check named the variant.
+    uint16_t ListRoomOfUnit(const ::game::uCharaBase* unit)
+    {
+        auto scene = unit != nullptr ? unit->mpScene : nullptr;
+        if (scene == nullptr || scene->mRoom < 0 || scene->mRoom >= sync::kRoomCount)
+            return sync::kNoRoom;
+        if (scene->mBaseRoom >= 0 && scene->mBaseRoom < sync::kRoomCount)
+        {
+            static int s_mismatchLogs;
+            if (enhanced::BaseRoom(scene->mRoom) != scene->mBaseRoom && s_mismatchLogs++ < 4)
+                enhanced::Log("coop: sync: room %d's scene keeps its nodes in list %d, the room table says %d", scene->mRoom,
+                             scene->mBaseRoom, enhanced::BaseRoom(scene->mRoom));
+            return static_cast<uint16_t>(scene->mBaseRoom);
+        }
+        return static_cast<uint16_t>(scene->mRoom);
     }
 
     // A loaded uItem of `room` whose node is `slot`.
@@ -428,17 +458,24 @@ namespace
         int room = local != nullptr ? RoomOfUnit(local) : -1;
         return room >= 0 && room < sync::kRoomCount ? static_cast<uint16_t>(room) : sync::kNoRoom;
     }
+    // The shared room state's key of this player's room (ListRoomOfUnit).
+    uint16_t LocalListRoom()
+    {
+        auto players = ::game::sPlayer::instance;
+        return ListRoomOfUnit(players != nullptr ? players->mpControlled : nullptr);
+    }
 
     sync::SyncConfig MakeConfig()
     {
         sync::SyncConfig c;
         c.self = IsHost() ? sync::Player::Host : sync::Player::Guest;
         c.local = Opt().character == enhanced::coop::PlayerCharacter::Billy ? net::Character::Billy : net::Character::Rebecca;
-        // Enemy flag n gates the records of a room whose flagA (record +0x0C) is n - 0x312.
+        // Enemy flag n gates the records of a room whose flagA (record +0x0C) is n - 0x312. In a variant (tr1e) the
+        // records are in the base room's list (before, the variant's empty list: always a raw write there).
         c.enemyFlagInRoom = [](uint16_t flag)
         {
             auto view = View();
-            uint16_t room = LocalRoom();
+            uint16_t room = LocalListRoom();
             if (view == nullptr || room == sync::kNoRoom)
                 return false;
             for (auto s : view->Slots(room))
@@ -1395,7 +1432,7 @@ namespace enhanced::coop
         if (active)
             Guarded([&]
             {
-                room = RoomOfUnit(unit);
+                room = ListRoomOfUnit(unit);
                 slot = unit->mArrangeSlot;
                 if (auto put = unit->mpItem)
                 {
@@ -1426,7 +1463,7 @@ namespace enhanced::coop
             return unit;
         Guarded([&]
         {
-            int room = RoomOfUnit(unit);
+            int room = ListRoomOfUnit(unit);
             int slot = unit->mArrangeSlot;
             auto view = View();
             if (view == nullptr || room < 0 || room >= sync::kRoomCount || slot < 0 || slot >= sync::kArrangeNodes)
@@ -2690,7 +2727,7 @@ namespace enhanced::coop
         }
         s_session->SetArrange(View());
         s_session->OnLocalFrame(g, now, s_out);
-        uint16_t room = LocalRoom();
+        uint16_t room = LocalListRoom();
         if (room != s_lastRoom && room != sync::kNoRoom)
         {
             s_lastRoom = room;
