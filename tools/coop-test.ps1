@@ -151,6 +151,7 @@ function Clear-SimIni { foreach ($i in 'A','B') { Set-CoopDebug $i '' } }
 
 function Start-I([string]$I, [string]$CmdArgs) {
     if (Proc $I) { throw "$I already running" }
+    try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {} # a session of the game before (it quit or was killed)
     $dir = "$CoopRoot\$I"
     if (Test-Path "$dir\enhanced.log") { Move-Item "$dir\enhanced.log" "$dir\biorand-prev.log" -Force }
     Start-Process -FilePath "$dir\re0hd.exe" -ArgumentList $CmdArgs -WorkingDirectory $dir | Out-Null
@@ -166,7 +167,8 @@ function Start-Both([string]$HostArgs = "--host 127.0.0.1:$CoopPort --name A", [
 function Stop-I([string]$I) {
     $p = Proc $I; if (-not $p) { return }
     if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
-    if ($I -eq 'A') { try { Use-Re0Instance -Instance A; Disconnect-Re0Bot } catch {} }
+    # Every instance's bot session is closed: a restarted game's first call on a kept session failed ("Pipe is broken").
+    try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {}
     [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(15000)) { $p.Kill(); [void]$p.WaitForExit(10000) }
 }
 function Stop-Both { Stop-I B; Stop-I A }
@@ -1744,7 +1746,7 @@ function Drop-I([string]$I, [ValidateSet('Quit', 'Kill', 'Suspend', 'Cut')][stri
     $p = Proc $I; if (-not $p) { throw "$I not running" }; if ($p.Path -notlike "$CoopRoot\*") { throw 'refusing' }
     switch ($How) {
         'Quit' { try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {}; [void]$p.CloseMainWindow() }
-        'Kill' { $p.Kill() }
+        'Kill' { try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {}; $p.Kill() }
         'Suspend' { Suspend-I $I }
         'Cut' { Act4 $I CoopTest 3 $CutMs | Out-Null }
     }
@@ -1945,7 +1947,8 @@ $global:DropMoments['JoinLoad'] = { param($Leaver) Stop-Timer; $global:DropCtx.R
     Stop-I B; Set-Bot B $true; Start-I B "--join 127.0.0.1:$CoopPort --name B"; $global:M14Marks['B'] = 0
     $p = "$CoopRoot\B\enhanced.log"; $d = (Get-Date).AddSeconds(40); $skipAt = Get-Date
     while ((Get-Date) -lt $d) {
-        if ((Get-Content $p -Tail 8) -match 'loading the host''s save record') { return }
+        # The whole (fresh) log: the line is followed at once by a burst of spawn lines, past any -Tail.
+        if ((Test-Path $p) -and ((Get-Content $p -ReadCount 0) -match 'loading the host''s save record')) { return }
         if ((Get-Date) -ge $skipAt) { $t = TitleState B; if ($t -and $t.State -lt 7) { try { CoopSkip B 1 } catch {} }; $skipAt = (Get-Date).AddMilliseconds(300) }
         Start-Sleep -Milliseconds 20
     }
@@ -2560,4 +2563,33 @@ function Sweep-Guest([object[]]$Cases, [string]$Out = (Join-Path $env:TEMP "re0-
         ($r | ConvertTo-Json -Compress) | Add-Content $Out
         $r | Format-List | Out-String -Width 300 | Out-Host
     }
+}
+
+
+# ==== A long session under the simulator (M13 goal 3) ======================================================
+# The simulator on both at run time (CoopTest 2: one-way delay, jitter, loss in %); 0 0 0 = off.
+function Set-SimBoth([int]$Delay, [int]$Jitter, [double]$LossPct) { foreach ($i in 'A', 'B') { Act4 $i CoopTest 2 $Delay $Jitter ([int]($LossPct * 100)) | Out-Null } }
+# Empty Bottles (item 38, the drop test's item) in both bags as $I sees them.
+function Bottles([string]$I) {
+    $n = 0; & $Insp -p $I bag | % { foreach ($m in [regex]::Matches($_, '(\d+)x(\d+)')) { if ($m.Groups[1].Value -eq '38') { $n += [int]$m.Groups[2].Value } } }; $n
+}
+# The floor items (type 0x71 nodes with item 38) of $I's room as re0-inspect's arrange can't list them: the units.
+# $Who drops a bottle at its feet (CoopTest 5) and $Takers press Action there at once (Enter takes it on the item
+# screen). Returns the bottles in both bags before/after on both PCs: exactly one more on each PC = the pickup counted once.
+function Pickup-Case([string]$Who, [string[]]$Takers) {
+    $b0 = @{ A = (Bottles A); B = (Bottles B) }
+    Act4 $Who CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700
+    $p = (PlayersXZ $Who).controlled
+    foreach ($t in $Takers) { if ($t -ne $Who) { Tp $t ($p.X + 25) $p.Y $p.Z } }
+    Start-Sleep -Milliseconds 300
+    foreach ($t in $Takers) { Bot $t; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
+    $d = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $d) {
+        $busy = $false
+        foreach ($t in 'A', 'B') { $ph = PhaseNo $t; if ($ph -in 2, 5) { $busy = $true; K Enter 4 $t } }
+        if (-not $busy) { Start-Sleep -Milliseconds 300; if (-not (@('A', 'B') | ? { (PhaseNo $_) -in 2, 5 })) { break } }
+    }
+    Start-Sleep -Milliseconds 1500
+    $b1 = @{ A = (Bottles A); B = (Bottles B) }
+    [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1 }
 }
