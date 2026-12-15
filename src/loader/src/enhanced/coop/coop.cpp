@@ -431,6 +431,21 @@ namespace
         ReleaseDamageState(unit, status, phase);
         if (bits != 0 || status != 0 || phase != 0)
             enhanced::Log("coop: %s: the partner's damage bits 0x%X, status 0x%X and grab phase %u cleared", why, bits, status, phase);
+        // The attacker is gone now: an AI still in its fight routine from before the network drove it (routine 5
+        // reads the attacker at step 6 with no null check: a crash at 0x4EF702 0.6 s after a takeover, when the guest
+        // came back from a suspend during a grab) starts again from routine 0, as the routine's own way out does.
+        // Other routines (the story's waits) stay.
+        if (think != nullptr && *reinterpret_cast<const uintptr_t*>(think) == ::game::cPlayerSubThink::kVtable)
+        {
+            auto sub = static_cast<::game::cPlayerSubThink*>(think);
+            if (sub->mAiType == ::game::cPlayerSubThink::kAiFight)
+            {
+                enhanced::Log("coop: %s: the partner AI's routine %d (step %d) starts again from routine 0", why, sub->mAiType, sub->mAiStep);
+                sub->mAiType = 0;
+                sub->mAiStep = 0;
+                sub->mAiFC = 0;
+            }
+        }
     }
     constexpr float kParkDepth = 100000.0f;
 
