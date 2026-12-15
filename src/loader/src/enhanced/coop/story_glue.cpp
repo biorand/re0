@@ -3797,6 +3797,23 @@ namespace enhanced::coop
         return s_story->Splits().LocalDeletedBySplit();
     }
 
+    bool StorySpectatorIsStoryNpc()
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session)
+            return false;
+        if (s_story != nullptr)
+            return s_story->Splits().LocalIsStoryNpc();
+        // Before the story session starts (the join load): from the flags, as StorySpectating.
+        bool npc = false;
+        Guarded([&]
+        {
+            story::SplitPolicy p(Self(), LocalChar());
+            p.FromFlags(GetFlag);
+            npc = p.LocalIsStoryNpc();
+        });
+        return npc;
+    }
+
     bool StorySoloPlaysOther()
     {
         // Only while there is no story session (the other player dropped, or its join is still loading:
