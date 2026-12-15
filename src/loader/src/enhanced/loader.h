@@ -189,6 +189,12 @@ namespace enhanced
     // Runs on the game thread each frame while a room is playable. Returns true if it asked for a
     // phase change (warp, save).
     bool DebugMenuOnPlayable();
+    // The debug menu's Save game (debugmenu.cpp): why the save screen can't open now ("game over", "during an event",
+    // "not in a game"...), or nullptr. Reads only: any thread (guarded).
+    const char* DebugSaveRefusal();
+    // Opens the save screen without an Ink Ribbon, after checking DebugSaveRefusal again. From the cRoomPhaseMain hook
+    // with the room playable (bot SaveGame, debug action 20).
+    bool DebugOpenSaveScreen();
     // Called by the DirectInput8Create proxy with the new IDirectInput8 object.
     void OnDirectInputCreated(void* directInput);
     // Shared debugmenu/bot helpers (debugmenu.cpp).
