@@ -1663,8 +1663,10 @@ namespace
             Flush();
             s_hitsToOwner++;
             // The owner decides the damage; the shooter still sees blood where the shot landed
-            // (the zombie's +0x8C does the same, 0x4203D6).
-            if (hitPos != nullptr)
+            // (the zombie's +0x8C does the same, 0x4203D6), at once. The owner's other hit effects
+            // come as HitEffect, and so do all of a class whose +0x8C draws its own (effect_glue.cpp).
+            int type = UnitType(unit);
+            if (hitPos != nullptr && type >= 0 && combat::DrawsGenericBlood(static_cast<uint8_t>(type)))
                 Enemy(unit)->enemyDispEffectDamage(hitPos, 0, h.weapon);
             enhanced::Log("coop: enemy: our hit on slot %u (weapon %u level %d) sent to the room owner", id.slot, h.weapon, h.level);
         });
@@ -2170,6 +2172,11 @@ namespace enhanced::coop
                 }
                 continue;
             }
+            if (m.type == static_cast<uint16_t>(combat::CombatMessage::HitEffect))
+            {
+                enhanced::coop::EffectOnHitEffect(m.payload);
+                continue;
+            }
             if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
                 Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
         }
@@ -2397,6 +2404,7 @@ namespace enhanced::coop
                     s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent, s_eventFrames, s_speedWrites);
                 if (s_leechSent + s_leechReceived != 0)
                     Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
+                EffectLogSummary();
                 if (s_bossSent + s_bossReceived + s_bossPuppetFrames != 0)
                     Log("coop: enemy: boss state sent %u received %u applied %u, Queen Leech puppet frames %u; sub-motions sent %u applied %u "
                         "swallowed %u, spits sent %u played %u",
@@ -2772,5 +2780,44 @@ namespace enhanced::coop
                       s_inbox.Count(), static_cast<unsigned>(s_inbox.Stats().droppedUnreliable),
                       static_cast<unsigned>(s_inbox.Stats().overflows), s_dyingCopied.size(), s_leech.size(), s_boss.size(),
                       s_qlOwner.size(), s_qlPuppet.size(), s_bindFailed.size());
+    }
+    // ---- Combat effects (effect_glue.cpp) ----
+
+    bool EnemyEffectSource(const void* unit, EnemyEffectRef& ref, bool& fromPeerHit)
+    {
+        if (s_es == nullptr || unit == nullptr)
+            return false;
+        EnemyNetId id;
+        int type = 0;
+        if (!EnemyIdOf(static_cast<const uint8_t*>(unit), id, &type) || id.IsChild())
+            return false;
+        // Only an enemy this PC runs, with the other player there to see it (a puppet's damage
+        // entry never runs: its hits are dropped or sent to the owner).
+        if (s_peerRoom != id.room || !s_es->RunsAi(id.room))
+            return false;
+        ref.room = id.room;
+        ref.slot = id.slot;
+        ref.type = static_cast<uint8_t>(type);
+        fromPeerHit = s_fromNetwork;
+        return true;
+    }
+
+    void* EnemyEffectTarget(const EnemyEffectRef& ref)
+    {
+        if (s_es == nullptr || ref.room != s_localRoom || s_es->RunsAi(ref.room))
+            return nullptr;
+        uint8_t* found = nullptr;
+        ForEachEnemy(ref.room, [&](uint8_t* unit, const EnemyNetId& id, int type)
+        {
+            if (!id.IsChild() && id.slot == ref.slot && type == ref.type)
+                found = unit;
+        });
+        return found;
+    }
+
+    void EnemyPostCombat(uint16_t type, std::vector<uint8_t> payload)
+    {
+        if (s_es != nullptr)
+            s_out.reliable.push_back(sync::OutMessage{type, std::move(payload)});
     }
 }

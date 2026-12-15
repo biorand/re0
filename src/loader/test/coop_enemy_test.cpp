@@ -296,6 +296,37 @@ void TestFormat()
     auto go2 = CombatRoundTrip(go);
     CHECK(go2.reason == combat::GameOverReason::Retry && go2.character == kBilly && go2.frame == 5);
 
+    // HitEffect: the owner's hit-effect call, replayed on the other PC's puppet.
+    combat::HitEffect fx;
+    fx.enemy = EnemyNetId::Arranged(56, 201);
+    fx.type = 0x31;
+    fx.fn = combat::HitEffectFn::StingerDamage;
+    fx.flags = combat::kHitEffectFromPeer;
+    fx.c = 1;
+    fx.pos[0] = -12.5f;
+    fx.pos[1] = 140;
+    fx.a = 6;
+    fx.b = -3;
+    auto fx2 = CombatRoundTrip(fx);
+    CHECK(fx2.enemy == fx.enemy && fx2.enemy.room == 56 && fx2.type == 0x31 && fx2.fn == combat::HitEffectFn::StingerDamage &&
+          fx2.flags == combat::kHitEffectFromPeer && fx2.c == 1 && fx2.pos[0] == -12.5f && fx2.pos[1] == 140 && fx2.pos[2] == 0 &&
+          fx2.a == 6 && fx2.b == -3);
+    CHECK(combat::Encode(fx).size() == 32);
+    {
+        combat::HitEffect badFn = fx;
+        badFn.fn = combat::HitEffectFn::Count;
+        combat::HitEffect bad;
+        CHECK(!combat::Decode(combat::Encode(badFn), bad));
+        combat::HitEffect badRoom = fx;
+        badRoom.enemy.room = sync::kRoomCount;
+        CHECK(!combat::Decode(combat::Encode(badRoom), bad));
+    }
+    // The classes whose damage entry draws the generic blood (the shooter draws its own at once).
+    CHECK(combat::DrawsGenericBlood(0x10) && combat::DrawsGenericBlood(0x1A) && combat::DrawsGenericBlood(0x50) && combat::DrawsGenericBlood(0x6B));
+    CHECK(combat::DrawsGenericBlood(0x2A) && combat::DrawsGenericBlood(0x2F) && combat::DrawsGenericBlood(0x47));
+    CHECK(!combat::DrawsGenericBlood(0x2C) && !combat::DrawsGenericBlood(0x31) && !combat::DrawsGenericBlood(0x34) && !combat::DrawsGenericBlood(0x40) &&
+          !combat::DrawsGenericBlood(0x43) && !combat::DrawsGenericBlood(0x46) && !combat::DrawsGenericBlood(0x3A));
+
     // Shot counter: once each, repeats dropped, wrap, a burst capped.
     combat::ShotCounter sc;
     CHECK(sc.Accept(kBilly, 100) == 1);

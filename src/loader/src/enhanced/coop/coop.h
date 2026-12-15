@@ -127,6 +127,24 @@ namespace enhanced::coop
 
     // Enemies and combat (enemy_glue.cpp, M5). All game thread.
     void InstallEnemyHooks();
+    // Combat effects (effect_glue.cpp). Game thread.
+    void InstallEffectHooks();
+    void EffectLogSummary(); // effect_log's totals (with the enemy stats line)
+    void EffectOnHitEffect(const std::vector<uint8_t>& payload); // a received HitEffect (0x1D6)
+    // An enemy for HitEffect: its arrange slot and type in a room.
+    struct EnemyEffectRef
+    {
+        uint16_t room;
+        uint16_t slot;
+        uint8_t type;
+    };
+    // (enemy_glue.cpp) unit: an arranged enemy this PC runs while the other player is in its room;
+    // fromPeerHit: the hit being applied came from the other PC (EnemyHit).
+    bool EnemyEffectSource(const void* unit, EnemyEffectRef& ref, bool& fromPeerHit);
+    // (enemy_glue.cpp) The puppet unit of ref in our room (the other PC runs it), of the same type; null if none.
+    void* EnemyEffectTarget(const EnemyEffectRef& ref);
+    // (enemy_glue.cpp) A combat message, reliable, out with the enemy sync's next flush.
+    void EnemyPostCombat(uint16_t type, std::vector<uint8_t> payload);
     // Queues an enemy/combat message (0x1C0..0x1FF); false if `type` isn't one.
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
     // Playable frames while the shared state is synced; `localRoom` = sync::kNoRoom while loading.
