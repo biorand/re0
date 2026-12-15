@@ -1219,9 +1219,13 @@ namespace
     // Applies s_apply. Returns false when a save record must be loaded first.
     void ApplyAll(sync::Outbox& out)
     {
-        ApplyFlags(s_apply.flags);
+        // Bags before flags: an enemy flag's spawn (setEnemyAsync) loads the character's resources for the
+        // weapon its bag has equipped, and its set step looks them up by the weapon equipped then. A bag
+        // written in between (the same batch: the other PC's tr08 T11 sets 0x32F and changes Billy's bag)
+        // left Billy's unit without motions: ResourcePtr.h:181 from 0x50DFFB (16 Dec 2026).
         for (const auto& b : s_apply.bags)
             ApplyBag(b);
+        ApplyFlags(s_apply.flags);
         for (const auto& r : s_apply.rooms)
             ApplyRoomNodes(r);
         for (const auto& n : s_apply.nodes)
