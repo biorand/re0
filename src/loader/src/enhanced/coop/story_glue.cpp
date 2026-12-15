@@ -3244,8 +3244,13 @@ namespace
             break;
         }
         case story::BarrierStage::WaitEnd:
-            std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%swaiting for the other player",
-                          s_status[0] ? ", " : "");
+            // Sat out (another room) or released without this PC: it plays on; only the other one watches.
+            if (b.ShouldHold())
+                std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%swaiting for the other player",
+                              s_status[0] ? ", " : "");
+            else
+                std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sthe other player watches %s %u",
+                              s_status[0] ? ", " : "", KindName(b.Current().kind), b.Current().id);
             break;
         default:
             break;
