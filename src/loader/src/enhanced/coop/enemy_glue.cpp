@@ -1106,16 +1106,45 @@ namespace
     // until now: its slots are null (the puppet's update keeps them so) and its target is the owner's, so
     // the game's own fill (0x4C43B0 calls 0x4C1540 only with no target and no mpBilly) never comes; the
     // slots are filled here, at the takeover itself (ApplyAll): its AI runs before the update hook.
+    // Whether a player unit of this PC is in a room's scene. A parked unit (the other player elsewhere, kept
+    // hidden below the floor) is not there.
+    bool PlayerInRoom(uint8_t* player, int room)
+    {
+        return player != nullptr && room >= 0 && UnitRoom(player) == room && !enhanced::coop::PlayerUnitParked(Chara(player));
+    }
+
+    // enemy::HoldAiWithoutPlayer for a unit this PC would run (not a puppet): outside our room with no player of
+    // ours in its scene, its AI is held (the routine thunks skip routines 1..4; the Queen Leech's update runs with
+    // routine 0, as a puppet's does). Logged at the first hold and then every 10 s.
+    uint32_t s_aiHeld, s_aiHeldLogMs;
+
+    bool HoldsAi(uint8_t* unit, const EnemyNetId& id, int type)
+    {
+        int room = UnitRoom(unit);
+        if (!enemy::HoldAiWithoutPlayer(false, id.room == s_es->LocalRoom(), PlayerInRoom(LocalUnit(), room), PlayerInRoom(PlayerUnit(false), room)))
+            return false;
+        uint32_t now = NowMs();
+        if (s_aiHeld++ == 0 || now - s_aiHeldLogMs >= 10000)
+        {
+            s_aiHeldLogMs = now;
+            char code[16], local[16];
+            enhanced::FormatRoomCode(id.room, code);
+            enhanced::FormatRoomCode(s_es->LocalRoom(), local);
+            enhanced::Log("coop: enemy: slot %u (type 0x%02X, routine %u/%u) in %s, not our room (%s), has no player of ours in its scene: "
+                          "its AI is held (%u frames so far)",
+                          id.slot, type, Enemy(unit)->mRoutine, Enemy(unit)->mSub, code, local, s_aiHeld);
+        }
+        return true;
+    }
+
     void QlOwnerPlayers(uint8_t* unit, uint16_t slot)
     {
         auto ql = QueenLeech(unit);
         int room = UnitRoom(unit);
         uint8_t* billy = CharUnit(enemy::kBilly);
         uint8_t* rebecca = CharUnit(enemy::kRebecca);
-        // A parked unit (the other player elsewhere, kept hidden below the floor) is not there either.
-        auto here = [&](uint8_t* u) { return u != nullptr && room >= 0 && UnitRoom(u) == room && !enhanced::coop::PlayerUnitParked(Chara(u)); };
-        bool billyHere = here(billy);
-        bool rebeccaHere = here(rebecca);
+        bool billyHere = PlayerInRoom(billy, room);
+        bool rebeccaHere = PlayerInRoom(rebecca, room);
         QlOwnerSync& q = s_qlOwner[slot];
         if (billyHere != rebeccaHere)
         {
@@ -1162,7 +1191,7 @@ namespace
     // owner's spit is replayed after the update without hits (ReplayQueenLeechSpit). M12.
     void __fastcall Hook_QueenLeechUpdate(uint8_t* unit)
     {
-        bool puppet = false, owner = false;
+        bool puppet = false, owner = false, held = false;
         uint32_t routine = 0;
         uint16_t slot = enemy::kNoSlot;
         uint32_t spitBefore[2] = {};
@@ -1175,6 +1204,14 @@ namespace
                 if (!EnemyIdOf(unit, id, &type) || id.IsChild())
                     return;
                 slot = id.slot;
+                if (!s_es->IsPuppet(id) && HoldsAi(unit, id, type))
+                {
+                    // No player of ours in its scene (HoldsAi): its AI would never find a target.
+                    routine = Enemy(unit)->mRoutine;
+                    held = true;
+                    Enemy(unit)->mRoutine = 0;
+                    return;
+                }
                 if (!s_es->IsPuppet(id))
                 {
                     owner = true;
@@ -1215,6 +1252,8 @@ namespace
         s_qlPuppetUpdate = puppet;
         QueenLeech(unit)->update();
         s_qlPuppetUpdate = false;
+        if (held)
+            Enemy(unit)->mRoutine = routine;
         if (puppet)
         {
             Enemy(unit)->mRoutine = routine;
@@ -1361,6 +1400,13 @@ namespace
                 return;
             if (!s_es->IsPuppet(id))
             {
+                if (r != 0 && HoldsAi(unit, id, type))
+                {
+                    float zero[4] = {};
+                    std::memcpy(Enemy(unit)->mVelocity, zero, sizeof(zero));
+                    skip = 1;
+                    return;
+                }
                 if (type == kMarcusType && !id.IsChild() && r == 1)
                     MarcusDiagLog(unit, id.slot, false);
                 return;
