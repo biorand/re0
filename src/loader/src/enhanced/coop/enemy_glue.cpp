@@ -1096,7 +1096,7 @@ namespace
         }
     }
 
-    // Owner Queen Leech, before its update: its AI fills its two player slots (mpBilly / mpRebecca,
+    // Owner Queen Leech, before its update: its AI fills its two player slots (mpRebecca / mpBilly,
     // 0x4C1540) only with players in its room and only while it has no target, and its target choice
     // (0x4C43B0) then reads the other slot's position with no NULL check (0x4C4415: 0x4C1380 read
     // [0x44] at 0x4C13AE). Single-player has both characters in pl18; in co-op one player can be there
@@ -1104,7 +1104,7 @@ namespace
     // its room, both slots and the target are that player; once both are, the slots are the two again.
     // A leech this PC just took over (the host quit mid-fight, Dec 2026: crash on the guest) was a puppet
     // until now: its slots are null (the puppet's update keeps them so) and its target is the owner's, so
-    // the game's own fill (0x4C43B0 calls 0x4C1540 only with no target and no mpBilly) never comes; the
+    // the game's own fill (0x4C43B0 calls 0x4C1540 only with no target and no mpRebecca) never comes; the
     // slots are filled here, at the takeover itself (ApplyAll): its AI runs before the update hook.
     // Whether a player unit of this PC is in a room's scene. A parked unit (the other player elsewhere, kept
     // hidden below the floor) is not there.
@@ -1247,6 +1247,19 @@ namespace
                 QueenLeech(unit)->mpBilly = nullptr;
                 QueenLeech(unit)->mpRebecca = nullptr;
                 Enemy(unit)->mRoutine = 0;
+            });
+        }
+        else if (unit != nullptr && Opt().enemies && enhanced::coop::GetConfig().session)
+        {
+            // A co-op session without the enemy sync (the other player left: this PC plays alone). The slot fill
+            // (0x4C1540) files a player whose char id is 1..3 (Rebecca) in +0x6A10 and any other in +0x6A14, and
+            // the target pick (0x4C43B0) takes only +0x6A10: Billy alone in pl18 (the guest's Rebecca quit there,
+            // the host came in without her) left it with no target, and its sub 16 spun for ever in routine 1
+            // (0x4C24D0..0x4C251E; the host hung, Dec 2026). The lone player fills both slots here too.
+            enhanced::Guarded([&]
+            {
+                if (UnitType(unit) == kQueenLeechType && Chara(unit)->mArrangeSlot >= 0)
+                    QlOwnerPlayers(unit, static_cast<uint16_t>(Chara(unit)->mArrangeSlot));
             });
         }
         s_qlPuppetUpdate = puppet;
