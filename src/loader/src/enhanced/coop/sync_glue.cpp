@@ -2335,6 +2335,13 @@ namespace enhanced::coop
                         s_remoteGameOver = false;
                     }
                 }
+                else if (!s_gameOverSent && (!connected || (!IsHost() && s_join != Join::Synced)))
+                {
+                    // A death while alone (disconnected, or the guest's join not done) ends only this PC's game:
+                    // a reconnect loads the host's game. Never sent later (it ended the host's game on a rejoin).
+                    s_gameOverSent = true;
+                    Log("coop: our player died while alone: this PC's game over only (not sent)");
+                }
                 else if (!s_gameOverSent && connected && StoryLocalDeath(Opt().character == PlayerCharacter::Billy ? 2 : 1))
                     s_gameOverSent = true; // M6: GameOverPolicy sent PlayerDied + GameOver
                 else if (!s_gameOverSent && connected)
