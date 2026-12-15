@@ -1822,6 +1822,18 @@ void TestAttackerOnThisPc()
     CHECK(!DeathCopyWaits(0x34, 2) && !DeathCopyWaits(0x34, 4) && !DeathCopyWaits(0x10, 1) && !DeathCopyWaits(0x35, 1));
 }
 
+// An enemy this PC doesn't run as a puppet, outside its room, with no player of this PC in its scene (the
+// other player's room loaded by a record, only the parked puppet there): its AI is held. In this PC's room,
+// a puppet (the owner's states drive it), or with a player there, it runs as before.
+void TestHoldAiWithoutPlayer()
+{
+    CHECK(HoldAiWithoutPlayer(false, false, false, false));  // the leech in pl18 on the guest in tr21
+    CHECK(!HoldAiWithoutPlayer(true, false, false, false));  // a puppet: the owner's states drive it
+    CHECK(!HoldAiWithoutPlayer(false, true, false, false));  // our room (our player parked: spectating)
+    CHECK(!HoldAiWithoutPlayer(false, false, true, false));  // our player there (a scene not yet our room)
+    CHECK(!HoldAiWithoutPlayer(false, false, false, true));  // the other player's unit there, not parked
+    CHECK(!HoldAiWithoutPlayer(false, true, true, true));
+}
 // FallGuard (enemy_fall.h): a dog standing, a spider dropping from the ceiling, a crow diving, a fall into nothing.
 void TestFallGuard()
 {
@@ -1948,6 +1960,7 @@ int main()
     TestForcedTarget();
     TestPuppetRotation();
     TestAttackerOnThisPc();
+    TestHoldAiWithoutPlayer();
     TestFallGuard();
     if (g_failures != 0)
     {

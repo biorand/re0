@@ -98,6 +98,19 @@ namespace enhanced::coop::enemy
     // 2026). Its death routine (2) follows a few frames later.
     constexpr bool DeathCopyWaits(uint8_t type, uint8_t routine) { return type == 0x34 && routine == 1; }
 
+    // Whether this PC holds an enemy's AI (skips its routines 1..4) because it has no player to act on.
+    // The enemy sync knows only this PC's room: a unit in another loaded scene (the other player's room,
+    // which a save record with the players apart loads as the partner's scene) is no puppet, so the game
+    // ran its AI there with only the other player's parked puppet in its room. The Queen Leech's routine
+    // 1 (0x4C24D0..0x4C251E) re-runs its sub until the sub sets a step, and its sub 16 waits for a target
+    // that its slot fill (0x4C1540: players in its scene only) never finds: the guest that rejoined in tr21
+    // while the host fought in pl18 hung there (Dec 2026). That room is the other PC's (or nobody's) to run.
+    // `here`: a player of this PC (our unit or the partner) in the unit's scene and not parked.
+    constexpr bool HoldAiWithoutPlayer(bool puppet, bool inLocalRoom, bool controlledHere, bool partnerHere)
+    {
+        return !puppet && !inLocalRoom && !controlledHere && !partnerHere;
+    }
+
     // The forced bits of `attr` to leave out while the unit they name is missing here (0: keep all).
     // Without a controlled unit the target choices return before choosing, so nothing is read; the
     // bits are dropped anyway, as nothing can be targeted.
