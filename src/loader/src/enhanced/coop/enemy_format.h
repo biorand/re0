@@ -143,6 +143,7 @@ namespace enhanced::coop::enemy
     // 0x1000000 crit roll, 0x2000000 hit this frame. Written masked.
     inline constexpr uint32_t kStateNoCopy = 0x40000 | 0x80000 | 0x1000000 | 0x2000000;
     inline constexpr uint32_t kStateDead = 0x8; // dead / finished (state |= 3 | 0xC0 | 8 on death)
+    inline constexpr uint32_t kStateHitThisFrame = 0x2000000;
 
     // EnemyState::flags
     inline constexpr uint8_t kEnemyHidden = 0x01;       // hidden (any hide reason)
