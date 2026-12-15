@@ -2090,6 +2090,11 @@ namespace enhanced::coop::story
                                                (running && m_haveSent && m_sentRunning && ticks < m_sentTicks ? kTimerTicking : 0) |
                                                (expired ? kTimerExpired : 0));
                 Post(out, StoryMessage::TimerState, s);
+                // A refresh of a running timer goes unreliable: the reliable stream is ordered, and a lost
+                // state held every story message behind its resend (1-2 s at 10% loss, M13). The next
+                // refresh replaces a lost one, and the guest takes only newer states (seq). A start, stop,
+                // mode change, jump or op ack stays reliable.
+                out.back().unreliable = !changed;
                 m_haveSent = true;
                 m_force = false;
                 m_sentRunning = running;

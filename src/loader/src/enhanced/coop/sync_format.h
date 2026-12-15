@@ -179,11 +179,13 @@ namespace enhanced::coop::sync
     };
     inline Player Other(Player p) { return p == Player::Host ? Player::Guest : Player::Host; }
 
-    // A message ready to send on the reliable channel.
+    // A message ready to send: on the reliable channel, or with `unreliable` on the unreliable
+    // sequenced one (a periodic state whose next copy replaces it: the timer's refresh).
     struct OutMessage
     {
         uint16_t type = 0;
         std::vector<uint8_t> payload;
+        bool unreliable = false;
     };
     using Outbox = std::vector<OutMessage>;
 

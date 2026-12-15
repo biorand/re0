@@ -2588,9 +2588,51 @@ void TestSoloCharacter()
     CHECK(solo(kBilly, {kPartnerJoined, kCableCar}) == kRebecca && solo(kBilly, {kPartnerJoined, kCableCar, kReunion}) == kBilly);
 }
 
+// The host's refresh of a running timer goes on the unreliable channel (M13: a lost TimerState held the
+// reliable stream, and every story message behind it); a start, a stop and an op's ack stay reliable. The
+// guest takes a refresh that overtook the reliable start and ignores the start when it comes.
+void TestTimerRefreshUnreliable()
+{
+    TimerSync host(Player::Host), guest(Player::Guest);
+    host.SetConnected(true);
+    guest.SetConnected(true);
+    Outbox out;
+    host.HostStep(0, -1.0f, 0, out); // the first state (stopped)
+    CHECK(out.size() == 1 && !out[0].unreliable);
+    out.clear();
+    host.HostStep(100, 6300.0f, 0, out); // started
+    CHECK(out.size() == 1 && !out[0].unreliable);
+    TimerState start;
+    CHECK(Decode(out[0].payload, start) && start.Running());
+    out.clear();
+    host.HostStep(150, 6298.0f, 0, out); // inside the interval: nothing
+    CHECK(out.empty());
+    host.HostStep(300, 6294.0f, 0, out); // the refresh
+    CHECK(out.size() == 1 && out[0].unreliable);
+    TimerState refresh;
+    CHECK(Decode(out[0].payload, refresh) && refresh.Running() && refresh.Ticking() && refresh.seq > start.seq);
+    out.clear();
+    guest.OnState(refresh, 500);
+    guest.OnState(start, 900); // the reliable start, late behind a resend
+    CHECK(guest.LastState().seq == refresh.seq && guest.LastState().ticks == 6294.0f);
+    TimerOp op;
+    op.seq = 1;
+    op.kind = TimerOpKind::End;
+    CHECK(host.OnOp(op, 6290.0f, 0).write); // the guest's TimeAttackEnd: the next state acks it
+    host.HostStep(320, 6290.0f, 0, out);
+    CHECK(out.size() == 1 && !out[0].unreliable);
+    out.clear();
+    host.HostStep(340, -1.0f, 0, out); // stopped
+    CHECK(out.size() == 1 && !out[0].unreliable);
+    out.clear();
+    host.HostStep(1000, -1.0f, 0, out); // stopped: no refresh
+    CHECK(out.empty());
+}
+
 int main()
 {
     TestSoloCharacter();
+    TestTimerRefreshUnreliable();
     TestEitherCharacterZones();
     TestTriggerStreakAndPartnerOnly();
     TestBuiltInTriggerClasses();
