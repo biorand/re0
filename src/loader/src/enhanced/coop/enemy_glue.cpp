@@ -24,6 +24,7 @@
 #include "game/arrange/sArrange.h"
 #include "game/chara/enemy/uEnemy10.h"
 #include "game/chara/enemy/uEnemy34.h"
+#include "game/chara/enemy/uEnemy35.h"
 #include "game/chara/enemy/uEnemy43.h"
 #include "game/chara/enemy/uEnemy47.h"
 #include "game/chara/player/sPlayer.h"
@@ -62,6 +63,7 @@ namespace
     // per-piece state machine whose states only routine code sets (LeechPieces in enemy_format.h).
     constexpr int kMarcusType = 0x43;
     constexpr int kSpiderType = 0x34;
+    constexpr int kSmallBatType = 0x35;
     constexpr int kMarcusBodyType = 0x44, kMarcusPieceType = 0x45, kMarcusLeechType = 0x41;
     // A chara's model and motion banks come from its chara resource: sGameChara::create (0x51FA40)
     // binds it through 0x51F570, which calls uCharaBase::applyResource (vtable +0xB0, 0x5291A0).
@@ -1041,6 +1043,19 @@ namespace
 
     // --- Hooks ----------------------------------------------------------------------------------
 
+    int __cdecl PuppetRoutine(uint8_t* unit, int r);
+
+    // The small bat's update (uEnemy35, vtable +0xA4): it flies the bat itself and never calls the
+    // routine thunks, so a puppet bat flew its own way on each PC (ch00, Dec 2026: 300-1100 units
+    // apart, and one killed on the owner never died on the other PC). A puppet takes the routine
+    // thunks' path (PuppetRoutine): driven, its update is skipped; dying, the update plays the death.
+    void __fastcall Hook_BatUpdate(uint8_t* unit)
+    {
+        if (PuppetRoutine(unit, static_cast<int>(Enemy(unit)->mRoutine)) != 0)
+            return;
+        static_cast<::game::uEnemy35*>(static_cast<void*>(unit))->update();
+    }
+
     // The Queen Leech's update (vtable 0xCC3710 +0xA4). A puppet gets the owner's state, and its
     // routine is set to 0 for the call so the update skips its AI (`if routine == 1`); the rest of
     // the update (timers, effects, sounds, motion advance) runs. Its players are kept null, so the
@@ -1286,6 +1301,11 @@ namespace
                         copy = newest;
                     WriteState(unit, copy, false);
                     Enemy(unit)->mStep = 0;
+                    // The enemies' pre-update (0x4CBFD0) reports a dead small bat (counts the kill)
+                    // only on the frame it was hit, which on this PC never comes: the hit went to the
+                    // owner (ch00, Dec 2026: the guest's kill wasn't counted).
+                    if (type == kSmallBatType)
+                        Enemy(unit)->mState |= enemy::kStateHitThisFrame;
                     s_dyingCopiedAt[id.Key()] = NowMs();
                     s_dyingCopies++;
                     enhanced::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d%s)", id.slot, copy.routine, copy.sub, copy.hp,
@@ -1688,12 +1708,22 @@ namespace enhanced::coop
                 Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X, not 0x%08X; the Queen Leech isn't puppeted", static_cast<unsigned>(kQueenLeechVtable),
                     static_cast<unsigned>(*slot), static_cast<unsigned>(kQueenLeechUpdate));
         }
+        int bat = 0;
+        {
+            auto slot = reinterpret_cast<uintptr_t*>(::game::uEnemy35::kVtable + kVtUpdate);
+            void* hook = reinterpret_cast<void*>(&Hook_BatUpdate);
+            if (*slot == ::game::uEnemy35::kUpdate)
+                bat = WriteMemory(slot, &hook, sizeof(hook)) ? 1 : 0;
+            else
+                Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X; the small bats aren't puppeted", static_cast<unsigned>(::game::uEnemy35::kVtable),
+                    static_cast<unsigned>(*slot));
+        }
         int target = PatchTargetGuard<0>() + PatchTargetGuard<1>();
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
-            "Queen Leech update, sub-motions and spit hit test %d/3, target guards %d/2",
-            thunks, slots, total, ammo, reload, centurion, queenLeech, target);
+            "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2",
+            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
