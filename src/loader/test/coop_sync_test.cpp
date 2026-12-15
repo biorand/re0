@@ -366,7 +366,17 @@ namespace
                 Step();
         }
 
-        bool FlagsEqual() const { return host.flags == guest.flags; }
+        // Per-PC flags (kPerPcFlags) are each PC's own.
+        bool FlagsEqual() const
+        {
+            auto hf = host.flags, gf = guest.flags;
+            for (uint16_t f : kPerPcFlags)
+            {
+                SetBit(hf.data(), f, false);
+                SetBit(gf.data(), f, false);
+            }
+            return hf == gf;
+        }
         bool BagsEqual() const { return host.bags[0] == guest.bags[0] && host.bags[1] == guest.bags[1]; }
         bool RoomsEqual() const
         {
@@ -572,6 +582,44 @@ void TestFlagsNoEcho()
     CHECK(w.host.s.Flags().SentSeq() == hostSeq);
     CHECK(w.guest.s.Flags().PendingCount() == 0);
     CHECK(w.ShadowsMatchMemory());
+}
+
+// Per-PC flags (kPerPcFlags: tr08's sliding door, 103 / 104) are neither sent, applied nor hashed: each PC
+// runs its own door (16 Dec 2026).
+void TestPerPcFlags()
+{
+    CHECK(PerPcFlag(103) && PerPcFlag(104) && !PerPcFlag(92) && !PerPcFlag(105));
+    World w(1);
+    w.Start();
+    w.Run(200);
+    SetBit(w.host.flags.data(), 103, true);
+    SetBit(w.host.flags.data(), 104, true);
+    uint32_t hostSeq = w.host.s.Flags().SentSeq();
+    w.Run(200);
+    CHECK(w.host.s.Flags().SentSeq() == hostSeq); // nothing sent
+    CHECK(!GetBit(w.guest.flags.data(), 103) && !GetBit(w.guest.flags.data(), 104));
+    CHECK(w.host.s.Flags().Hash() == w.guest.s.Flags().Hash()); // no desync either
+    // The guest's own door the other way round, and a real flag next to it still goes over.
+    SetBit(w.guest.flags.data(), 103, false);
+    SetBit(w.guest.flags.data(), 104, true);
+    SetBit(w.guest.flags.data(), 92, true);
+    w.Run(300);
+    CHECK(GetBit(w.host.flags.data(), 92) && GetBit(w.host.flags.data(), 103));
+    CHECK(w.host.s.Flags().Hash() == w.guest.s.Flags().Hash());
+    // A delta or a full bitset that carries them anyway (an older peer) leaves ours alone.
+    FlagSync guest(Player::Guest);
+    std::vector<uint8_t> zero(kFlagBytes);
+    guest.Reset(zero.data());
+    FlagDelta d;
+    d.seq = 1;
+    d.changes = {{103, 1}, {104, 1}, {5, 1}};
+    auto a = guest.OnDelta(d, {});
+    CHECK(a.ops.size() == 1 && a.ops[0].id == 5);
+    std::vector<uint8_t> a1(zero), a2(zero);
+    SetBit(a1.data(), 103, true);
+    CHECK(HashSharedFlags(a1.data()) == HashSharedFlags(a2.data()));
+    SetBit(a1.data(), 102, true);
+    CHECK(HashSharedFlags(a1.data()) != HashSharedFlags(a2.data()));
 }
 
 // Concurrent changes to the same flag end in the host's order.
@@ -2265,6 +2313,7 @@ int main()
     TestPickupClaims();
     TestRoomHashTolerance();
     TestFlagsNoEcho();
+    TestPerPcFlags();
     TestFlagConflict();
     TestBagProposals();
     TestBagMoves();
