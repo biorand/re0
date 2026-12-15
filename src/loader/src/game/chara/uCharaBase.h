@@ -1,0 +1,149 @@
+#pragma once
+
+// prog\game\chara\uCharaBase.cpp
+
+#include "game/scene/cScene.h"
+#include "interop/interop.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace game
+{
+    /// The base of every character unit: the players, the enemies, the floor items. The subclasses' own fields start
+    /// at +0x67A0 (inferred: uItem's are there, a player's lock and an enemy's routine right after), so that is
+    /// taken as its size. The fields below are what co-op reads (see the Co-op wiki page).
+    class uCharaBase
+    {
+    public:
+        /// A hit shape: 20 of them per unit.
+        struct Shape
+        {
+            void* mpOwner; ///< +0x00
+            uint8_t _04[0x30 - 0x04];
+            float mRadius; ///< +0x30
+            uint8_t _34[0x44 - 0x34];
+            float mWeight; ///< +0x44
+            uint8_t _48[0x50 - 0x48];
+        };
+
+        /// Whether layer's motion has ended. It is in the zombies' code (0x41xxxx), but co-op asks it of a player.
+        /// @address 0x41EFD0
+        bool motionEnded(int layer);
+
+        /// Whether the unit is alive: the motion's end bit (+0x4A6 & 4) is clear and +0x1004 > 0. __fastcall with
+        /// the unit in ecx and nothing on the stack, which is __thiscall without arguments.
+        /// @return not 0 (al) when alive.
+        /// @address 0x521A00
+        uint8_t alive();
+
+        /// Plays motion packed ((bank << 8) | index) on layer 0. What the AI calls (0x4CC370).
+        /// @address 0x521AC0
+        void setMotion(uint32_t packed, uint32_t flags, float interp, float start);
+
+        /// Plays motion packed on layer.
+        /// @address 0x521B00
+        void setMotionLayer(uint32_t layer, uint32_t packed, uint32_t flags, float interp, float start);
+
+        /// How far the unit's shapes overlap shape: the put-back after the push-out (called at 0x5285E8).
+        /// @address 0x521D20
+        uint32_t shapeOverlap(void* shape);
+
+        /// The character id: 1..3 Rebecca, 5 and 7 Billy.
+        /// @address 0x522AF0
+        uint32_t charId();
+
+        /// The unit's scene.
+        /// @address 0x526490
+        cScene* getScene();
+
+        /// Pushes the unit out of the other units by move (called at 0x527A53 from uCharaBase::move).
+        /// @address 0x528760
+        bool pushOut(float* move);
+
+        /// mCollision &= ~bits.
+        /// @address 0x528EC0
+        void clearCollision(uint32_t bits);
+
+        /// mCollision |= bits.
+        /// @address 0x528EE0
+        void setCollision(uint32_t bits);
+
+        /// Turns the unit to yaw (radians). MT Framework's (the coordinates' setter); here until MT's unit classes
+        /// are laid out.
+        /// @address 0x71AC90
+        void setYaw(float yaw);
+
+        /// The per-type update (vtable +0xA4), called once a frame from uCharaBase::move (0x526B30).
+        /// @address vtable +0xA4
+        void update() { interop::vcall<0xA4, &uCharaBase::update>(this); }
+
+        /// Binds a chara resource: the model (vtable +0x54) and the motion banks.
+        /// @address vtable +0xB0
+        void applyResource(void* resource) { interop::vcall<0xB0, &uCharaBase::applyResource>(this, resource); }
+
+        uint8_t _00[0x0C];
+        uint32_t mFlags; ///< +0x0C, 0x4000 drawn.
+        uint8_t _10[0x40 - 0x10];
+        float mPos[3]; ///< +0x40
+        uint8_t _4C[0x50 - 0x4C];
+        float mQuat[4]; ///< +0x50, x, y, z, w.
+        uint8_t _60[0xF0 - 0x60];
+        void* mpModel; ///< +0xF0, the rModel (null until a resource is bound).
+        uint8_t _F4[0x110 - 0xF4];
+        uint32_t mMeshBits[2]; ///< +0x110, the meshes drawn.
+        uint8_t _118[0x4A4 - 0x118];
+        uint16_t mMotion0; ///< +0x4A4, layer 0's motion, (bank << 8) | index (vtable +0x10C reads it).
+        uint8_t _4A6[0x4EC - 0x4A6];
+        float mFrame0;     ///< +0x4EC, layer 0's frame.
+        uint8_t _4F0[0x4F4 - 0x4F0];
+        float mLastFrame0; ///< +0x4F4, layer 0's frame count - 1.
+        uint8_t _4F8[0x4FC - 0x4F8];
+        float mSpeed0;     ///< +0x4FC, layer 0's speed.
+        uint8_t _500[0x5E4 - 0x500];
+        uint16_t mMotion1; ///< +0x5E4, layer 1's motion.
+        uint8_t _5E6[0x62C - 0x5E6];
+        float mFrame1;     ///< +0x62C, layer 1's frame.
+        uint8_t _630[0xEF4 - 0x630];
+        void* mpMotionBanks[16]; ///< +0xEF4, rMotionList* by bank.
+        uint8_t _F34[0xFE8 - 0xF34];
+        uint32_t mResourceId; ///< +0xFE8, the id passed to sGameChara's create (0x529110).
+        uint8_t _FEC[0xFF0 - 0xFEC];
+        int32_t mArrangeSlot; ///< +0xFF0, its sArrange node, -1 none.
+        cScene* mpScene;      ///< +0xFF4
+        uint8_t _FF8[0x1004 - 0xFF8];
+        float mSpeed; ///< +0x1004
+        uint8_t _1008[0x1030 - 0x1008];
+        int32_t mLife; ///< +0x1030, HP.
+        uint8_t _1034[0x10A0 - 0x1034];
+        Shape mShapes[20]; ///< +0x10A0
+        uint8_t _16E0[0x16EC - 0x16E0]; // +0x16E0 / +0x16E4: the trigger zones it is in (vtable +0xBC)
+        /// +0x16EC, 0x1 not solid (corpses; co-op's puppet, see player_push.h), 0x100 / 0x200 a player's damage
+        /// and grab states.
+        uint32_t mCollision;
+        uint8_t _16F0[0x67A0 - 0x16F0];
+    };
+    static_assert(sizeof(uCharaBase::Shape) == 0x50);
+    static_assert(offsetof(uCharaBase::Shape, mRadius) == 0x30);
+    static_assert(offsetof(uCharaBase::Shape, mWeight) == 0x44);
+    static_assert(offsetof(uCharaBase, mFlags) == 0x0C);
+    static_assert(offsetof(uCharaBase, mPos) == 0x40);
+    static_assert(offsetof(uCharaBase, mQuat) == 0x50);
+    static_assert(offsetof(uCharaBase, mpModel) == 0xF0);
+    static_assert(offsetof(uCharaBase, mMeshBits) == 0x110);
+    static_assert(offsetof(uCharaBase, mMotion0) == 0x4A4);
+    static_assert(offsetof(uCharaBase, mFrame0) == 0x4EC);
+    static_assert(offsetof(uCharaBase, mLastFrame0) == 0x4F4);
+    static_assert(offsetof(uCharaBase, mSpeed0) == 0x4FC);
+    static_assert(offsetof(uCharaBase, mMotion1) == 0x5E4);
+    static_assert(offsetof(uCharaBase, mFrame1) == 0x62C);
+    static_assert(offsetof(uCharaBase, mpMotionBanks) == 0xEF4);
+    static_assert(offsetof(uCharaBase, mResourceId) == 0xFE8);
+    static_assert(offsetof(uCharaBase, mArrangeSlot) == 0xFF0);
+    static_assert(offsetof(uCharaBase, mpScene) == 0xFF4);
+    static_assert(offsetof(uCharaBase, mSpeed) == 0x1004);
+    static_assert(offsetof(uCharaBase, mLife) == 0x1030);
+    static_assert(offsetof(uCharaBase, mShapes) == 0x10A0);
+    static_assert(offsetof(uCharaBase, mCollision) == 0x16EC);
+    static_assert(sizeof(uCharaBase) == 0x67A0);
+}

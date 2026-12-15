@@ -40,6 +40,7 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/chara/sGameChara.h"
 
 #include <psapi.h>
 
@@ -1564,8 +1565,7 @@ namespace
     constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
     constexpr uintptr_t kArrangeFindNode = 0x40FFC0; // __thiscall(sArrange*, room, u8 type, u8 id) -> slot or -1
     constexpr uintptr_t kRemoveChara = 0x61B100;     // __thiscall(sSceneInfo*, unit)
-    constexpr uintptr_t kGameChara = 0xDCC0D0;       // sGameChara*
-    constexpr uintptr_t kDeleteUnit = 0x51F460;      // __thiscall(sGameChara*, unit)
+
     void DeleteOwnCharacter(uint8_t* unit)
     {
         auto arrange = *reinterpret_cast<void**>(kArrange);
@@ -1584,7 +1584,7 @@ namespace
             enhanced::Log("coop: story: %s is deleted here as in single-player (in %s; the arrange came by shared state)",
                          CharacterOf(unit) == 2 ? "Billy" : "Rebecca", room);
             reinterpret_cast<void(__thiscall*)(void*, void*)>(kRemoveChara)(*reinterpret_cast<void**>(kSceneInfo), unit);
-            reinterpret_cast<void(__thiscall*)(void*, void*)>(kDeleteUnit)(*reinterpret_cast<void**>(kGameChara), unit);
+            ::game::sGameChara::instance->deleteUnit(reinterpret_cast<::game::uCharaBase*>(unit));
         }
         auto players = Players();
         enhanced::Log("coop: story: after the delete: controlled %p, partner %p", ReadAt<void*>(players, kPlayerControlled),

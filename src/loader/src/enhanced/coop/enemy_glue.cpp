@@ -21,6 +21,8 @@
 #include "../loader.h"
 #include "../log.h"
 #include "../x86emit.h"
+#include "game/chara/sGameChara.h"
+#include "game/item/sItem.h"
 
 #include <cmath>
 #include <cstring>
@@ -42,9 +44,9 @@ namespace
 
     // Managers.
     constexpr uintptr_t kPlayerManager = 0xDCBF3C;   // sPlayer*: +0x2C controlled, +0x3C partner
-    constexpr uintptr_t kGameChara = 0xDCC0D0;       // sGameChara*: units at +0x2C, stride 0x10, 90 entries
+
     constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*: nodes at +0x28, 0x5C each (record at +8)
-    constexpr uintptr_t kItemManager = 0xDCBF44;     // sItem*: bags at +0x20 + c*0x40
+
     constexpr uintptr_t kBillyVtMain = 0xCCF5A0, kBillyVtDemo = 0xCCFA50;
 
     // Unit fields (uCharaBase / uEnemyBase).
@@ -86,7 +88,7 @@ namespace
     // Marcus's children (0x41/0x44/0x45 are dependencies of the 0x43 resource).
     constexpr size_t kUnitModel = 0xF0;              // rModel*
     constexpr size_t kUnitResourceId = 0xFE8;        // the id passed to sGameChara::create (0x529110)
-    constexpr size_t kGameCharaResMap = 0x5C0, kGameCharaResDeps = 0x5C8;
+
     constexpr size_t kResourceId = 0x1AE0, kResourceModel = 0x630, kResourceLoaded = 0x50;
     constexpr size_t kVtResourceType = 0x18;         // __thiscall(res) -> chara type
     constexpr size_t kVtApplyResource = 0xB0;        // __thiscall(unit, res): model (vtable +0x54) and motion banks
@@ -134,8 +136,8 @@ namespace
     constexpr uintptr_t kPlayerDamage = 0x512570;    // uPlayerBase::damage (vtable +0x88)
     constexpr uintptr_t kChangeState = 0x4FB2A0;     // __thiscall(think, state, sub, step), ret 0xC
     constexpr uintptr_t kGrabPhase = 0x517340;       // __thiscall(player, phase), ret 4: +0x69CC = phase
-    constexpr uintptr_t kBagUseAmmo = 0x4DB9C0;      // __thiscall(Bag*, unit, n) -> rounds left, ret 8
-    constexpr uintptr_t kBagReload = 0x4DB6B0;       // __thiscall(Bag*) -> 1 if reloaded
+    constexpr uintptr_t kBagUseAmmo = 0x4DB9C0;      // hooked: sItem::Bag::useAmmo
+    constexpr uintptr_t kBagReload = 0x4DB6B0;       // hooked: sItem::Bag::reload
     constexpr size_t kVtSetAction = 0xFC;            // __thiscall(unit, routine, sub, step, arg), ret 0x10
     constexpr size_t kVtDamage = 0x8C;               // __thiscall(unit, attacker, vec4* hitPos, HitInfo*), ret 0xC
 
@@ -179,8 +181,7 @@ namespace
                                                  uint32_t extra);
     using ChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
     using GrabPhaseFn = void(__thiscall*)(void* unit, uint32_t phase);
-    using BagUseAmmoFn = uint32_t(__thiscall*)(void* bag, void* unit, uint32_t n);
-    using BagReloadFn = uint32_t(__thiscall*)(void* bag);
+
     using BloodFn = void(__thiscall*)(void* enemy, float* hitPos, int part, uint32_t weapon);
     constexpr uintptr_t kHitBlood = 0x4C8B80;        // __thiscall(enemy, vec4* hitPos, part, weapon), ret 0xC: hit effect by weapon
 
@@ -265,12 +266,12 @@ namespace
     template <class F>
     void ForEachEnemy(int room, F f)
     {
-        auto gc = Global<uint8_t>(kGameChara);
+        auto gc = ::game::sGameChara::instance;
         if (gc == nullptr)
             return;
-        for (int i = 0; i < 0x5A; i++)
+        for (const auto& e : gc->mUnits)
         {
-            auto unit = ReadAt<uint8_t*>(gc, 0x2C + i * 0x10);
+            auto unit = reinterpret_cast<uint8_t*>(e.mpUnit);
             EnemyNetId id;
             int type = 0;
             if (unit == nullptr || !EnemyIdOf(unit, id, &type) || (room >= 0 && id.room != room))
@@ -283,11 +284,11 @@ namespace
     // dependency whose type and id match. Null while it isn't there or its model isn't loaded.
     void* FindCharaResource(int type, uint32_t id)
     {
-        auto gc = Global<uint8_t>(kGameChara);
+        auto gc = ::game::sGameChara::instance;
         if (gc == nullptr)
             return nullptr;
         void* res = nullptr;
-        auto head = ReadAt<const uint8_t*>(gc, kGameCharaResMap);
+        auto head = static_cast<const uint8_t*>(gc->mpResourceMap);
         auto node = head != nullptr ? ReadAt<const uint8_t*>(head, 4) : nullptr; // the root
         for (int depth = 0; node != nullptr && node != head && node[0xD] == 0 && depth < 64; depth++)
         {
@@ -303,8 +304,8 @@ namespace
         }
         if (res == nullptr)
         {
-            auto it = ReadAt<void* const*>(gc, kGameCharaResDeps);
-            auto end = ReadAt<void* const*>(gc, kGameCharaResDeps + 4);
+            void* const* it = gc->mpResourceDeps[0];
+            void* const* end = gc->mpResourceDeps[1];
             for (size_t n = 0; it != nullptr && it != end && n < 256; ++it, n++)
             {
                 void* r = *it;
@@ -1456,36 +1457,36 @@ namespace
     }
 
     // Ammo and reloads of the puppet's bag are the other PC's (BagState brings them).
-    uint8_t* PuppetBag()
+    ::game::sItem::Bag* PuppetBag()
     {
         auto puppet = PuppetUnit();
-        auto items = Global<uint8_t>(kItemManager);
+        auto items = ::game::sItem::instance;
         if (puppet == nullptr || items == nullptr)
             return nullptr;
         auto vt = ReadAt<uintptr_t>(puppet, 0);
         int c = vt == kBillyVtMain || vt == kBillyVtDemo ? 1 : 0;
-        return items + 0x20 + c * 0x40;
+        return &items->mBags[c];
     }
 
-    uint32_t __fastcall Hook_BagUseAmmo(uint8_t* bag, void* /*edx*/, void* unit, uint32_t n)
+    uint32_t __fastcall Hook_BagUseAmmo(::game::sItem::Bag* bag, void* /*edx*/, ::game::uCharaBase* unit, uint32_t n)
     {
         if (s_es != nullptr && bag != nullptr && bag == PuppetBag())
         {
             s_ammoBlocked++;
-            int32_t eq = ReadAt<int32_t>(bag, 0x3C);
-            return eq >= 0 && eq < 6 ? ReadAt<uint16_t>(bag, 0x08 + eq * 8) : 0xFFFF;
+            int32_t eq = bag->mEquipped;
+            return eq >= 0 && eq < 6 ? static_cast<uint16_t>(bag->mSlots[eq].mAmount) : 0xFFFF;
         }
-        return reinterpret_cast<BagUseAmmoFn>(kBagUseAmmo)(bag, unit, n);
+        return bag->useAmmo(unit, n);
     }
 
-    uint32_t __fastcall Hook_BagReload(uint8_t* bag, void* /*edx*/)
+    uint32_t __fastcall Hook_BagReload(::game::sItem::Bag* bag, void* /*edx*/)
     {
         if (s_es != nullptr && bag != nullptr && bag == PuppetBag())
         {
             s_ammoBlocked++;
             return 1;
         }
-        return reinterpret_cast<BagReloadFn>(kBagReload)(bag);
+        return bag->reload();
     }
 
     // The Centurion's (0x3A) update (0x487CE0) calls 0x4861C0 at 0x487F8E, which reads its motion
@@ -1914,10 +1915,10 @@ namespace enhanced::coop
     // EventProc 30 (0x585820) asks the n-th (0..2) enemy arrange node of a room (0x40FE40: types
     // 0x10..0x6F but 0x3B), its unit (0x51FED0) and whether that unit is alive (0x521A00).
     constexpr uintptr_t kArrangeEnemyNode = 0x40FE40; // __thiscall(sArrange*, room, n) -> node or -1
-    constexpr uintptr_t kCharaOfNode = 0x51FED0;      // __thiscall(sGameChara*, node) -> unit or null
+
     constexpr uintptr_t kUnitAlive = 0x521A00;        // __fastcall(unit) -> bool
     using ArrangeEnemyNodeFn = int(__thiscall*)(void*, uint32_t, int);
-    using CharaOfNodeFn = uint8_t*(__thiscall*)(void*, int);
+
     using UnitAliveFn = uint8_t(__fastcall*)(uint8_t*);
 
     int EnemyEventProcDead(uint16_t room)
@@ -1928,7 +1929,7 @@ namespace enhanced::coop
         Guarded([&]
         {
             auto arrange = Global<void>(kArrange);
-            auto gc = Global<void>(kGameChara);
+            auto gc = ::game::sGameChara::instance;
             if (arrange == nullptr || gc == nullptr)
                 return;
             bool anyPuppet = false, allDead = true;
@@ -1937,7 +1938,7 @@ namespace enhanced::coop
                 int node = reinterpret_cast<ArrangeEnemyNodeFn>(kArrangeEnemyNode)(arrange, room, i);
                 if (node < 0)
                     continue;
-                uint8_t* unit = reinterpret_cast<CharaOfNodeFn>(kCharaOfNode)(gc, node);
+                auto unit = reinterpret_cast<uint8_t*>(gc->unitOfSlot(node));
                 EnemyNetId id;
                 if (unit == nullptr || !EnemyIdOf(unit, id))
                     continue;

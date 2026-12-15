@@ -28,6 +28,7 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
 #include "mt/sSound.h"
 
@@ -1390,9 +1391,9 @@ namespace
         {421.615f, 1956.454f, 3.141593f, 0}, {217.712f, 571.806f, -1.570796f, 3}, {2279.074f, 1946.187f, 1.570796f, 1}, {123.692f, 1323.769f, -1.570796f, 2}};
     constexpr uintptr_t kValvePartnerCall = 0x5839D5; // call 0x96CD30 (sPlayer partner getter) in EventProc 24
     constexpr uintptr_t kPartnerGetter = 0x96CD30;
-    constexpr uintptr_t kArrangeManager = 0xDCC010, kGameCharaManager = 0xDCC0D0;
+    constexpr uintptr_t kArrangeManager = 0xDCC010;
     constexpr uintptr_t kArrangeFind = 0x410070;  // __thiscall(sArrange*, room, type, id, nth) -> slot or -1, ret 0x10
-    constexpr uintptr_t kUnitOfSlot = 0x51FED0;   // __thiscall(sGameChara*, slot) -> unit, ret 4
+
     constexpr uintptr_t kPlayerMotion = 0x509730; // __thiscall(player, motion, flags, float interp, float start), ret 0x10
     constexpr uintptr_t kSetMotion0Fn = 0x521AC0; // __thiscall(unit, packed, flags, float interp, float start), ret 0x10
     constexpr uintptr_t kMotionEnded = 0x41EFD0;  // __thiscall(unit, layer) -> bool, ret 4
@@ -1409,7 +1410,7 @@ namespace
     constexpr size_t kUnitLife = 0x1030;
     constexpr uint32_t kSolidValve = 0x200;
     using ArrangeFindFn = int(__thiscall*)(void* arrange, uint32_t room, uint32_t type, uint32_t id, int nth);
-    using UnitOfSlotFn = uint8_t*(__thiscall*)(void* gc, int slot);
+
     using PlayerMotionFn = void(__thiscall*)(void* unit, uint32_t motion, uint32_t flags, float interp, float start);
     using SetMotion0Fn2 = void(__thiscall*)(void* unit, uint32_t packed, uint32_t flags, float interp, float start);
     using MotionEndedFn = bool(__thiscall*)(void* unit, int layer);
@@ -1492,11 +1493,11 @@ namespace
     uint8_t* ValveObject(int n)
     {
         auto arrange = Global<uint8_t>(kArrangeManager);
-        auto gc = Global<uint8_t>(kGameCharaManager);
+        auto gc = ::game::sGameChara::instance;
         if (arrange == nullptr || gc == nullptr || n < 0 || n > 3)
             return nullptr;
         int slot = reinterpret_cast<ArrangeFindFn>(kArrangeFind)(arrange, kRoomPl18, 0x70, 0x5D, kValveStands[n].objectIndex);
-        return slot >= 0 ? reinterpret_cast<UnitOfSlotFn>(kUnitOfSlot)(gc, slot) : nullptr;
+        return slot >= 0 ? reinterpret_cast<uint8_t*>(gc->unitOfSlot(slot)) : nullptr;
     }
 
     // The yaw (setYaw, forward (sin y, 0, cos y)) that faces the AI's direction (cos a, 0, -sin a).
