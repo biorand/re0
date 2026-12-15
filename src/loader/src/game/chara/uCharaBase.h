@@ -51,6 +51,11 @@ namespace game::chara
         /// @address 0x521B00
         void animSetType(uint32_t layer, uint32_t packed, uint32_t flags, float interp, float start);
 
+        /// Sets the motion speed (the motion control at +0xFF8, 0x4148C0; its +0x0C is mSpeed): an AI holds a pose
+        /// with 0 and plays on with 1 (the tr10 dog waiting behind the window, routine 3).
+        /// @address 0x521B90
+        void animSetSpeed(float speed);
+
         /// How far the unit's shapes overlap shape: the put-back after the push-out (called at 0x5285E8).
         /// @address 0x521D20
         uint32_t checkObjAtari(void* shape);
