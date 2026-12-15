@@ -1814,6 +1814,7 @@ namespace enhanced::coop
     }
 
     int s_selfSpectateOffFrames, s_peerSpectateOffFrames; // playable frames each player hasn't spectated
+    bool s_resumeAfterReload; // EnemyHoldForReload kept states: put them back at the next playable frame
 
     // Test (bot CoopTest 17): our player's HP floor, checked every playable frame.
     int s_keepHpMin, s_keepHpSet;
@@ -1906,6 +1907,15 @@ namespace enhanced::coop
                 s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
             }
             applySpectating(false);
+            if (s_resumeAfterReload)
+            {
+                s_resumeAfterReload = false;
+                char code[16];
+                enhanced::FormatRoomCode(s_es->LocalRoom(), code);
+                bool resumed = s_es->ResumeAfterReload(now, s_apply);
+                Log("coop: enemy: after the load in %s: %s", code, resumed ? "this PC still runs its AI: the units take the states kept before it"
+                                                                           : "the kept states dropped (another room, or the other PC runs it now)");
+            }
             PopInbox(now);
             s_es->Update(now, s_out, s_apply);
             ApplyAll();
@@ -2123,6 +2133,23 @@ namespace enhanced::coop
     }
 
     const char* EnemyStatus() { return s_status; }
+
+    void EnemyHoldForReload()
+    {
+        if (s_es == nullptr || !Opt().enemies)
+            return;
+        Guarded([&]
+        {
+            size_t n = s_es->HoldForReload();
+            s_resumeAfterReload = n > 0;
+            if (n > 0)
+            {
+                char code[16];
+                enhanced::FormatRoomCode(s_es->LocalRoom(), code);
+                Log("coop: enemy: a load replaces our units while we run %s's AI: %zu live states kept for after it", code, n);
+            }
+        });
+    }
 
     size_t EnemyInboxCount() { return s_inbox.Count(); }
 

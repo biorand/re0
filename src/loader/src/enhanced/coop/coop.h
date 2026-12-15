@@ -121,6 +121,10 @@ namespace enhanced::coop
     const char* EnemyStatus();
     // A door or warp starts (sends the room's hand-off while its units are still loaded).
     void EnemyOnLocalLeave();
+    // The guest leaves the game to load the host's save record (a hard resync) while the session goes
+    // on: if it runs its room's AI, the units' live states are kept and put back after the load (the
+    // record builds them in their spawn state; sh2a's Centurion stayed inert on both PCs).
+    void EnemyHoldForReload();
     // The room of this player (self) or the other one as the shared state knows it (scene +0x0C),
     // or -1.
     int SyncPlayerRoom(bool self);

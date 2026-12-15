@@ -557,6 +557,38 @@ namespace enhanced::coop::enemy
             m_haveOffset = false;
         }
 
+        // A load replaces this PC's units while the session goes on (a guest's hard resync: the host's
+        // save record, from the title screen). The record builds them in their spawn state (sh2a's
+        // Centurion: routine 0, no motion), and when this PC runs the room's AI (the host spectating)
+        // nobody sends their live states back, so they stay that way on both PCs. Keeps the live states
+        // of the room whose AI we run now; ResumeAfterReload puts them back. Returns how many.
+        size_t HoldForReload()
+        {
+            m_reload = EnemyHandoff{};
+            if (m_mode != RoomMode::Owner || LocalRoom() == kNoRoom)
+                return 0;
+            m_reload.room = LocalRoom();
+            Collect(m_reload.room, m_reload.states);
+            if (m_reload.states.size() > kMaxBatchEnemies)
+                m_reload.states.resize(kMaxBatchEnemies);
+            m_reload.hitAck = m_lastHitIn;
+            if (m_reload.states.empty())
+                m_reload.room = kNoRoom;
+            return m_reload.states.size();
+        }
+
+        // The first playable frame after that load: if we still run the AI of the same room, its units
+        // take the kept states (a Takeover, fromHandoff). Kept states of another room are dropped.
+        bool ResumeAfterReload(uint32_t nowMs, EnemyApply& apply)
+        {
+            EnemyHandoff h = std::move(m_reload);
+            m_reload = EnemyHandoff{};
+            if (h.room == kNoRoom || h.room != LocalRoom() || m_mode != RoomMode::Owner)
+                return false;
+            TakeOver(h.room, &h, nowMs, apply);
+            return true;
+        }
+
         // ---- Per frame ----
 
         void Update(uint32_t nowMs, EnemyOutbox& out, EnemyApply& apply)
@@ -1301,6 +1333,7 @@ namespace enhanced::coop::enemy
         uint32_t m_awaitSince = 0;
         std::map<uint16_t, PendingHandoff> m_pendingHandoffs;
         uint32_t m_lastBatchHitAck = 0;
+        EnemyHandoff m_reload; // HoldForReload's states (room kNoRoom: none)
 
         // Combat.
         uint32_t m_hitSeq = 0;
