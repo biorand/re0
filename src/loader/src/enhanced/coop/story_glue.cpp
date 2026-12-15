@@ -1941,14 +1941,7 @@ namespace
     // m:ss.s for the log.
     const char* TimerText(float ticks, char (&out)[24])
     {
-        if (ticks < 0.0f)
-            std::snprintf(out, sizeof(out), "stopped");
-        else
-        {
-            float sec = ticks / story::kTimerTicksPerSecond;
-            int m = static_cast<int>(sec / 60.0f);
-            std::snprintf(out, sizeof(out), "%d:%04.1f", m, sec - static_cast<float>(m) * 60.0f);
-        }
+        story::FormatTimerTicks(ticks, out, sizeof(out));
         return out;
     }
 
@@ -2269,6 +2262,57 @@ namespace
                 ran > 0 && bgChange ? ", " : "", bgChange ? "CheckBgChange (pumped)" : "");
     }
 
+    // A script that ends here at a split op because this player starts to spectate (dm02 T5, the fall:
+    // CharChange2 forces Billy) leaves the pauses it set before the op: CharPause / anim_stop (game-state
+    // bit 0x1), SceneEvalPause (0x4), BgSePause (0x800), ControlPause (0x2000). In single-player the
+    // other character's script undoes them (the fall's T1: CharContinue, ControlContinue,
+    // SceneEvalContinue, anim_continue, BgSeContinue). That T1 runs on the other PC, in its room, and
+    // isn't replayed here when this player is elsewhere, so Rebecca stayed frozen (bits 0x2801) after
+    // the dm05 rescue gave her back. The continue ops of the bits still set run here on a private
+    // thread (their handlers read their arguments from it), outside an event phase.
+    void ResumeSpectatorPauses(int32_t threadRoom, const char* roomCode, uint8_t trig)
+    {
+        auto gs = ::game::sGameState::instance;
+        if (gs == nullptr)
+            return;
+        uint32_t f = gs->mFlags;
+        if (f & kEventPhaseBit)
+            return;
+        struct ContinueOp
+        {
+            uint32_t bit;
+            uint8_t script[4]; // big-endian opcode, then its arguments
+            const char* name;
+        };
+        static const ContinueOp kOps[] = {
+            {0x1, {0x00, 0xA1}, "CharContinue"},     {0x1, {0x00, 0x4D}, "anim_continue"},       {0x4, {0x01, 0x13}, "SceneEvalContinue"},
+            {0x800, {0x00, 0xF3, 0x01}, "BgSeContinue 1"}, {0x2000, {0x01, 0x16}, "ControlContinue"},
+        };
+        char names[160] = "";
+        size_t len = 0;
+        int ran = 0;
+        for (const auto& c : kOps)
+        {
+            if (!(f & c.bit))
+                continue;
+            ::game::sTrigger::Thread thread = {};
+            alignas(4) uint8_t script[8] = {};
+            std::memcpy(script, c.script, sizeof(c.script));
+            thread.mpScript = script;
+            thread.mPc = 0;
+            thread.mRoom = threadRoom; // anim_continue (0x57E040) works on the units of the thread's room
+            unsigned op = (static_cast<unsigned>(script[0]) << 8) | script[1];
+            enhanced::Guarded([&] { ::game::sTrigger::sOps[op].mpHandler(&thread); });
+            ran++;
+            if (len + 24 < sizeof(names))
+                len += static_cast<size_t>(std::snprintf(names + len, sizeof(names) - len, "%s%s", ran > 1 ? ", " : "", c.name));
+        }
+        if (ran > 0)
+            Log("coop: story: %s T%d ends here and this player spectates: the pauses it left (game-state 0x%X) undone as the other player's "
+                "run does: %s (now 0x%X)",
+                roomCode, trig == story::kNoTrigger ? -1 : trig, f, names, gs->mFlags);
+    }
+
     // CheckBgChange from ResumeAfterEnd, on playable frames until the variant is in place (10 s at most).
     void PumpBgChange(uint32_t now)
     {
@@ -2356,6 +2400,8 @@ namespace
             // End this copy of the script: the thread slot is freed (0x57F6F0 takes a slot whose
             // first byte is 0). What it paused before the op is undone first.
             ResumeAfterEnd(t, code, trig);
+            if (o.rolesChanged && s_story->Splits().LocalSpectating())
+                ResumeSpectatorPauses(ThreadAt(t)->mRoom, code, trig);
             ThreadAt(t)->mActive = 0;
             return 0;
         }
@@ -3495,6 +3541,13 @@ namespace enhanced::coop
         if (!Opt().story || !Opt().sync || !GetConfig().session || s_story == nullptr)
             return false;
         return s_story->Splits().LocalDeletedBySplit();
+    }
+
+    bool StoryPeerOutOfWorld()
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session || s_story == nullptr)
+            return false;
+        return s_story->Splits().PeerOutOfWorld();
     }
 
     bool StoryTimerFollows() { return Opt().story && Opt().sync && TimerFollows(); }

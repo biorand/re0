@@ -808,7 +808,12 @@ namespace
                     auto local = players != nullptr ? players->mpControlled : nullptr;
                     here = local != nullptr && RoomOf(local) == st.room;
                 });
-                std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
+                // A spectating player's state is the watched character's room (its own character is out
+                // of play): "Rebecca dm0b (here)" during Billy's basement run said she was by him.
+                if (st.flags & game::kStateSpectating)
+                    std::snprintf(where, sizeof(where), "%s spectates", CharName(st.character));
+                else
+                    std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
             }
             const char* sync = enhanced::coop::SyncStatus();
             const char* story = enhanced::coop::StoryStatus();
@@ -1199,6 +1204,18 @@ namespace
         }
         if (!driven)
         {
+            // The other player spectates while its character is out of the world (the basement fall):
+            // the unit stays parked, and Hook_SubThink runs no AI on it, until the split ends.
+            if (NetAlive() && enhanced::coop::StoryPeerOutOfWorld())
+            {
+                if (!s_parkedByUs)
+                    Park(partner, "the other player's character is out of play (it fell into dm05)");
+                // Below the floor as DrivePuppet keeps a parked puppet, out of the enemies' reach.
+                partner->mPos[0] = s_parkPos[0];
+                partner->mPos[1] = s_parkPos[1];
+                partner->mPos[2] = s_parkPos[2];
+                return;
+            }
             if (s_parkedByUs)
             {
                 if (SceneOf(partner) == SceneOf(local))
@@ -1276,7 +1293,10 @@ namespace
         {
             if (!NetDriven())
             {
-                think->subThink(unit);
+                // A parked unit out of the world (ReconcilePuppet) gets no AI: it would walk off from
+                // below the floor towards this player.
+                if (!(s_parkedByUs && NetAlive() && enhanced::coop::StoryPeerOutOfWorld()))
+                    think->subThink(unit);
                 return;
             }
             enhanced::Guarded([&] { DrivePuppet(unit); });

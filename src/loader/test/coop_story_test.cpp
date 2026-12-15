@@ -1512,6 +1512,22 @@ namespace
         link.Run(100);
         CHECK(!guest.story.Splits().LocalSpectating() && guest.story.Splits().RoleOf(kBilly) == Role::Play);
         CHECK(guest.story.Splits().EndsAt(kBilly) == SplitId::None);
+        // The cable car's spectator was never out of the world on the Rebecca PC (its unit is deleted there).
+        CHECK(!host.story.Splits().PeerOutOfWorld() && !guest.story.Splits().PeerOutOfWorld());
+
+        // The basement fall: the Rebecca PC (host) spectates; on the Billy PC her unit is out of the world
+        // (dm05) until the rescue, on her own PC nothing is hidden by this rule.
+        link.SetRoom(host, rooms::dm02);
+        link.SetRoom(guest, rooms::dm0b);
+        o = host.story.Splits().OnLocalOp(rooms::dm02, 5, SplitOp::CharChange2, noFlags, pos, 0, host.out);
+        CHECK(o.endScript && o.rolesChanged && host.story.Splits().LocalSpectating());
+        link.Run(100);
+        CHECK(guest.story.Splits().RoleOf(kRebecca) == Role::Spectate);
+        CHECK(guest.story.Splits().PeerOutOfWorld() && !host.story.Splits().PeerOutOfWorld());
+        o = guest.story.Splits().OnLocalOp(rooms::dm05, 5, SplitOp::TraceOn, noFlags, pos, 0, guest.out);
+        CHECK(o.rolesChanged && !guest.story.Splits().PeerOutOfWorld());
+        link.Run(100);
+        CHECK(!host.story.Splits().LocalSpectating());
 
         // Train brake: Flag 109 = 1 -> Billy runs, Rebecca waits.
         o = guest.story.Splits().OnLocalOp(rooms::tr00, 3, SplitOp::CharChange2, [](uint16_t f) { return f == 109; }, pos, 0, guest.out);
@@ -2007,6 +2023,19 @@ namespace
 
     void TestTimerFormats()
     {
+        char text[24];
+        FormatTimerTicks(9000.0f, text, sizeof(text));
+        CHECK(std::strcmp(text, "5:00.0") == 0);
+        FormatTimerTicks(8999.5f, text, sizeof(text)); // was "4:60.0"
+        CHECK(std::strcmp(text, "5:00.0") == 0);
+        FormatTimerTicks(6300.0f, text, sizeof(text));
+        CHECK(std::strcmp(text, "3:30.0") == 0);
+        FormatTimerTicks(1797.0f, text, sizeof(text)); // 59.9 s
+        CHECK(std::strcmp(text, "0:59.9") == 0);
+        FormatTimerTicks(0.3f, text, sizeof(text));
+        CHECK(std::strcmp(text, "0:00.0") == 0);
+        FormatTimerTicks(-1.0f, text, sizeof(text));
+        CHECK(std::strcmp(text, "stopped") == 0);
         TimerState s;
         s.seq = 5;
         s.ackOp = 2;
