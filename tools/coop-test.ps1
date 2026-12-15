@@ -1711,8 +1711,8 @@ function Stop-Hp {
 }
 function HpLog([int]$N = 10) { $log = Join-Path $env:TEMP "re0-hp-$CoopTag.log"; if (Test-Path $log) { Get-Content $log -Tail $N } }
 # Our player on $I hits enemy arrange slot $Slot (-1 the nearest) with weapon id $Weapon (3 the handgun), level $Level.
-function Shoot([string]$I, [int]$Slot = -1, [int]$Weapon = 3, [int]$Level = 1, [switch]$Melee) {
-    Bot $I; Send-Re0DebugAction -Action CoopTest -I0 16 -I1 $Slot -I2 $Weapon -I3 $Level -Flags $(if ($Melee) { 1 } else { 0 }) | Out-Null
+function Shoot([string]$I, [int]$Slot = -1, [int]$Weapon = 3, [int]$Level = 1, [switch]$Melee, [int]$Height = 100) {
+    Bot $I; Send-Re0DebugAction -Action CoopTest -I0 16 -I1 $Slot -I2 $Weapon -I3 $Level -Flags ([uint32](($(if ($Melee) { 1 } else { 0 })) -bor (($Height -band 0xFF) -shl 8))) | Out-Null
 }
 function Kills([string]$I) { $l = & $Insp -p $I 'u16 [0xDCBE9C]+0x4A'; if ("$l" -match '^\s*(\d+)') { [int]$Matches[1] } else { -1 } }
 # Lines of $I's log after its mark that match $Re.
@@ -1766,12 +1766,14 @@ function Drift([double]$Sec = 6, [string]$Owner = 'A') {
     }
 }
 # Both players' HP floor in the loader (bot CoopTest 17, every playable frame): A below $MinA back to $SetA, B likewise.
-function Hp-Floor([int]$MinA = 110, [int]$SetA = 150, [int]$MinB = 150, [int]$SetB = 250) { Act4 A CoopTest 17 $MinA $SetA | Out-Null; Act4 B CoopTest 17 $MinB $SetB | Out-Null }
+# 999 by default: above every attack's damage, so no instant kill either (the Hunter's lethal blow, index 8 of group 6,
+# comes only when the target's HP <= the blow's damage, 0x448D02).
+function Hp-Floor([int]$MinA = 900, [int]$SetA = 999, [int]$MinB = 900, [int]$SetB = 999) { Act4 A CoopTest 17 $MinA $SetA | Out-Null; Act4 B CoopTest 17 $MinB $SetB | Out-Null }
 # A fresh pair with Billy joined, both invincible, HP kept up: stop, deploy, Setup-Tr07, Join-Fast2 (~35 s).
 function Fresh-Pair {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Stop-Hp; Stop-Both; Deploy; Setup-Tr07 | Out-Host; Join-Fast2 | Out-Host
-    Invincible A; Invincible B; Hp-Floor
+    Invincible A; Invincible B; Hp-Floor; SetHp A 999; SetHp B 999
     "Fresh-Pair: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
 # A sampler of $I's enemies (every $Ms) in the background for $Sec; Trace-Show prints each slot's changes of routine/sub,
@@ -1791,4 +1793,90 @@ function Trace-Show([string]$I = 'A', [int]$Max = 80, [switch]$NoWait) {
         if ($last[$Matches[11]] -ne $k) { $last[$Matches[11]] = $k; "{0,6:N2} s{1} 0x{2} r{3}/{4}/{5} hp{6} ({7},{8},{9}) m{10}" -f (([long]$Matches[1] - $t0) / 1000.0), $Matches[11], $Matches[2], $Matches[3], $Matches[4], $Matches[5], $Matches[6], $Matches[7], $Matches[8], $Matches[9], $Matches[10] }
     }
     $out | Select-Object -First $Max
+}
+# One enemy class in one room, both PCs (the sweep's standard cycle). $Owner warps in first and runs the AI; then:
+# a hit from each player (CoopTest 16 on the nearest live enemy: routed to the owner, applied once), $FightSec of
+# fight (the enemies' hits on each player: PlayerHit sent/applied, the owner's player seen in a damage state on the
+# other PC, grabs, HP floor, falls), Drift, kills (HP 1 on the owner, one kill by each player: both PCs show the
+# death, each counts its own), then both leave to $OutRoom and come back (owner first): the dead stay dead.
+function Test-EnemyRoom([int]$Room, [string]$Owner = 'A', [int]$FightSec = 20, [int]$OutRoom = -1, [int]$Entry = 0, [int]$Weapon = 3,
+                        [switch]$NoKill, [switch]$NoReenter, [double]$DriftSec = 6, [int[]]$KillTypes = @(), [int]$Height = 100) {
+    # $Owner enters first; with both in the room the host runs the AI (a shared room is the host's), so a guest
+    # that entered first hands it over: the owner below is the PC whose status shows AI:me.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $first = $Owner
+    $r = [ordered]@{ Room = $Room; First = $first }
+    $r.Warp = Warp-Both $Room $first $Entry
+    MarkBoth; Start-Sleep 1.5
+    $Owner = if ((& $Insp -p B coop) -match 'AI:me') { 'B' } else { 'A' }; $other = if ($Owner -eq 'A') { 'B' } else { 'A' }
+    $r.Owner = $Owner
+    $r.Handoff = "{0} took over {1}" -f $Owner, (LogCount $Owner 'enemy: took over')
+    $eo = @(Ens $Owner); $ep = @(Ens $other)
+    $r.Types = (($eo | Group-Object Type | % { '0x{0:X2}x{1}' -f [int]$_.Name, $_.Count }) -join ' ')
+    $r.Live = "{0}/{1}" -f @($eo | ? Hp -gt 0).Count, @($ep | ? Hp -gt 0).Count
+    $r.Modes = "{0} / {1}" -f ((& $Insp -p $Owner coop) -replace '.*(AI:\S+ \d+).*', '$1'), ((& $Insp -p $other coop) -replace '.*(AI:\S+ \d+).*', '$1')
+    if (@($eo | ? Hp -gt 0).Count -eq 0) { $r.Note = 'no live enemy'; return [pscustomobject]$r }
+    # One hit from each player on the nearest live enemy.
+    $hp0 = @{}; Ens $Owner | % { $hp0[$_.Slot] = $_.Hp }
+    $tgt = @(Ens $Owner | ? { $_.Hp -gt 0 -and $_.R -lt 4 -and ($KillTypes.Count -eq 0 -or $KillTypes -contains $_.Type) } | Sort-Object Slot | Select-Object -First 1)
+    $ts = if ($tgt.Count) { $tgt[0].Slot } else { -1 }
+    Shoot $other $ts $Weapon 1 -Height $Height; Start-Sleep 0.6; Shoot $Owner $ts $Weapon 1 -Height $Height; Start-Sleep 0.6
+    $r.HitOther = "sent {0} applied {1}" -f (LogCount $other 'our hit on slot .* sent to the room owner'), (LogCount $Owner 'applied (Billy|Rebecca).s hit')
+    $r.HitOwner = (LogAfter $Owner 'test shot: slot' 1) -replace '.*(slot \d+).*(hp here .*)$', '$1 $2'
+    $r.HpAfterHits = (Ens $Owner | ? { $hp0.ContainsKey($_.Slot) -and $_.Hp -ne $hp0[$_.Slot] } | % { "s$($_.Slot) $($hp0[$_.Slot])->$($_.Hp)" }) -join ' '
+    # The fight.
+    Trace-Start $Owner $FightSec 50; Start-Sleep ($FightSec + 0.5); $tr = Trace-Show $Owner 5000
+    $r.Falls = @($tr | ? { $_ -match '\([-\d]+,(-\d+),' -and [int]$Matches[1] -lt -300 }).Count
+    $r.OnOther = "sent {0} applied {1}" -f (LogCount $Owner 'hit the remote player'), (LogCount $other 'applied to our player')
+    $r.OwnerHurt = "{0} (seen on {1})" -f (LogCount $other 'puppet held \(the remote player is in a damage state'), $other
+    $r.Grabs = "sent {0} applied {1}" -f (LogCount $Owner 'grab phase \d+ damage .* sent'), (LogCount $other 'enemy: grab #')
+    $r.Floor = "{0}/{1}" -f (LogCount $Owner 'test: our player.s hp \d'), (LogCount $other 'test: our player.s hp \d')
+    $d = @(Drift $DriftSec $Owner | ? { $_.N })
+    $r.Drift = ($d | % { "s$($_.Slot) moved $($_.Moved) lag $($_.Lag) mean $($_.Mean) p95 $($_.P95) max $($_.Max) yaw $($_.YawMean) motion $($_.Motion)" }) -join '; '
+    if (-not $NoKill) {
+        $ka = Kills $Owner; $kb = Kills $other
+        $live = @(Ens $Owner | ? { $_.Hp -gt 0 -and $_.R -lt 4 -and ($KillTypes.Count -eq 0 -or $KillTypes -contains $_.Type) } | Sort-Object Slot)
+        Prep-Fight $Owner | Out-Null
+        if ($live.Count -ge 1) { Shoot $other $live[0].Slot $Weapon 1 -Height $Height; Start-Sleep 0.5 }
+        if ($live.Count -ge 2) { Shoot $Owner $live[1].Slot $Weapon 1 -Height $Height }
+        Start-Sleep 4
+        $r.Kills = "{0}: {1}->{2}, {3}: {4}->{5}" -f $Owner, $ka, (Kills $Owner), $other, $kb, (Kills $other)
+        $r.Dead = "{0} / {1}" -f ((Ens $Owner | ? { $_.Hp -le 0 } | % { "s$($_.Slot) r$($_.R)" }) -join ','), ((Ens $other | ? { $_.Hp -le 0 } | % { "s$($_.Slot) r$($_.R)" }) -join ',')
+    }
+    if (-not $NoReenter -and $OutRoom -ge 0) {
+        $before = @(Ens $Owner | ? Hp -gt 0).Count
+        Warp-Both $OutRoom $first | Out-Null; Warp-Both $Room $first $Entry | Out-Null; Start-Sleep 1.5
+        $r.Reenter = "live before {0}; after: {1} {2} / {3} {4}" -f $before, $Owner, @(Ens $Owner | ? Hp -gt 0).Count, $other, @(Ens $other | ? Hp -gt 0).Count
+    }
+    $r.Asserts = "{0}/{1}" -f (LogCount A 'CRASH|GAME ASSERT'), (LogCount B 'CRASH|GAME ASSERT')
+    $st = & $Insp -p B coop; $r.Desync = if ($st -match 'desync (\d+)') { "desync $($Matches[1])" } elseif ($st -match 'sync ok \((\d+) fixed\)') { "ok ($($Matches[1]) fixed)" } else { '?' }
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+# The enemy records of a room (data/rooms/<code>.json): type, enemy flag (0x312 + n), act flag (0x612 + n).
+function RoomEnemies([string]$Code) { $j = Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json; $j.enemies | % { [pscustomobject]@{ Room = $Code; RoomId = $j.roomId; Id = $_.id; Type = '0x{0:X2}' -f $_.type; Name = $_.typeName; EF = $_.enemyFlag; AF = $_.actFlag; State = $_.state } } }
+# Sets the enemy flags (and act flags unless -NoAct) of a room's records on both PCs (bot SetFlag), so a warp in
+# spawns them armed, as the story would. -Types limits it to some types (e.g. 0x2F, 0x39).
+function Arm-Room([string]$Code, [int[]]$Types = @(), [switch]$NoAct) {
+    $recs = @(RoomEnemies $Code | ? { $Types.Count -eq 0 -or $Types -contains [Convert]::ToInt32($_.Type.Substring(2), 16) })
+    $flags = @($recs | ? { $_.EF -gt 0 } | % { 0x312 + $_.EF }) + @(if (-not $NoAct) { $recs | ? { $_.AF -gt 0 } | % { 0x612 + $_.AF } }) | Sort-Object -Unique
+    foreach ($i in 'A', 'B') { foreach ($f in $flags) { Flag $i $f 1 } }
+    "Arm-Room {0}: {1} record(s) {2}, flags {3}" -f $Code, $recs.Count, (($recs | % { "$($_.Type)/EF$($_.EF)/AF$($_.AF)" }) -join ' '), (($flags | % { '0x{0:X}' -f $_ }) -join ' ')
+}
+# Test-EnemyRoom over a list of cases (@{ Code = 'sh0e'; Types = @(0x2C); ... }), each armed first (Arm-Room); a fresh
+# pair when the last case ended in a game over or a crash. Every result is appended to $Out (JSON lines).
+function Sweep-Rooms([object[]]$Cases, [string]$Out = (Join-Path $env:TEMP "re0-sweep-$CoopTag.jsonl")) {
+    foreach ($c in $Cases) {
+        $alive = (Proc A) -and (Proc B) -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1
+        if (-not $alive) { Fresh-Pair | Select-Object -Last 1 | Out-Host }
+        $types = if ($c.Types) { [int[]]$c.Types } else { @() }
+        Arm-Room $c.Code -Types $types | Out-Host
+        $id = (Get-Content "$repo\data\rooms\$($c.Code).json" -Raw | ConvertFrom-Json).roomId
+        $args2 = @{ Room = $id; Owner = $(if ($c.First) { $c.First } else { 'A' }); OutRoom = $(if ($c.Out) { $c.Out } else { 36 }); FightSec = $(if ($c.Fight) { $c.Fight } else { 12 }); KillTypes = $types }
+        if ($c.Height) { $args2.Height = $c.Height }
+        $r = Test-EnemyRoom @args2
+        $r | Add-Member -NotePropertyName Code -NotePropertyValue $c.Code -Force
+        $r | Add-Member -NotePropertyName GameOver -NotePropertyValue ((LogCount A 'game over started|game over for both') -gt 0) -Force
+        ($r | ConvertTo-Json -Compress) | Add-Content $Out
+        $r | Format-List | Out-String -Width 300 | Out-Host
+    }
 }

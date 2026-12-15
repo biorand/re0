@@ -1010,7 +1010,7 @@ namespace
                     enhanced::DoorSkipDebugMode(a.i1); // door skip mode: 0 off, 1 always, 2 press, -1 as at start-up
                     break;
                 case 16:
-                    enhanced::coop::EnemyDebugShoot(a.i1, a.i2, a.i3, (a.flags & 1) != 0);
+                    enhanced::coop::EnemyDebugShoot(a.i1, a.i2, a.i3, (a.flags & 1) != 0, (a.flags >> 8) & 0xFF ? static_cast<int>((a.flags >> 8) & 0xFF) : 100);
                     break;
                 case 17:
                     enhanced::coop::EnemyDebugKeepHp(a.i1, a.i2);

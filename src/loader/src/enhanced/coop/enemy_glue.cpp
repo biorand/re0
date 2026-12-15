@@ -2095,8 +2095,8 @@ namespace enhanced::coop
 
     // Test (bot CoopTest 16): our player's hit on an enemy, through the enemy's damage entry (vtable +0x8C,
     // Hook_EnemyDamage) with the 0x18-byte HitInfo sWeapon::hit builds: on the owner it applies here, on the
-    // other PC it goes to the owner as EnemyHit. The hit lands 100 units above the enemy's origin.
-    void EnemyDebugShoot(int slot, int weapon, int level, bool melee)
+    // other PC it goes to the owner as EnemyHit. The hit lands `height` units above the enemy's origin.
+    void EnemyDebugShoot(int slot, int weapon, int level, bool melee, int height)
     {
         Guarded([&]
         {
@@ -2128,7 +2128,8 @@ namespace enhanced::coop
             WriteAt<uint32_t>(info, 0x04, static_cast<uint32_t>(weapon));
             WriteAt<void*>(info, 0x10, local);
             WriteAt<uint8_t>(info, 0x14, melee ? 1 : 0);
-            float pos[4] = {ReadAt<float>(target, kUnitPos), ReadAt<float>(target, kUnitPos + 4) + 100.0f, ReadAt<float>(target, kUnitPos + 8), 0};
+            float pos[4] = {ReadAt<float>(target, kUnitPos), ReadAt<float>(target, kUnitPos + 4) + static_cast<float>(height),
+                            ReadAt<float>(target, kUnitPos + 8), 0};
             int32_t before = ReadAt<int32_t>(target, kUnitLife);
             auto vt = ReadAt<void**>(target, 0);
             uint32_t r = reinterpret_cast<EnemyDamageFn>(vt[kVtDamage / 4])(target, local, pos, info);
