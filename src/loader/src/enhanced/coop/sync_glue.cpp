@@ -20,11 +20,19 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/area/aGame.h"
+#include "game/area/aInGameStart.h"
+#include "game/area/aTitle.h"
 #include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
+#include "game/gui/save/uGUISave.h"
 #include "game/item/sItem.h"
 #include "game/item/sItemPut.h"
 #include "game/item/uItem.h"
+#include "game/save/sSaveManager.h"
+#include "game/scene/sSceneInfo.h"
+#include "game/state/sGameState.h"
+#include "mt/sArea.h"
 #include "mt/sSound.h"
 
 #include <cstdarg>
@@ -66,44 +74,20 @@ namespace
     constexpr size_t kUnitHealth = 0x1030;
     constexpr size_t kSceneRoom = 0x0C;
 
-    constexpr uintptr_t kSceneInfo = 0xDCBF40;       // sSceneInfo*
-    constexpr size_t kSceneSlots = 0x2DC70;          // cScene*[4]
-    constexpr uintptr_t kStoreScenes = 0x61D460;     // __thiscall(sSceneInfo*, 1): live units -> sArrange (as a save does)
+
     constexpr uintptr_t kPlayerManager = 0xDCBF3C;
     constexpr size_t kPlayerControlled = 0x2C;
     constexpr size_t kPlayerPartner = 0x3C;
     constexpr uintptr_t kBillyVtMain = 0xCCF5A0, kBillyVtDemo = 0xCCFA50;
     // Save records.
-    constexpr uintptr_t kSaveManager = 0xDCC018;     // sSaveManager*
-    constexpr size_t kSaveManagerObj = 0x20;         // cSaveManager*
-    constexpr size_t kSaveManagerSlot = 0x24;        // i32 slot applySlot (0x613C90) loads
-    constexpr size_t kSaveOp = 0x04, kSaveBusy = 0x08;
-    constexpr size_t kSaveRecords = 0xC8;            // 20 x 0x1C850
-    constexpr size_t kSaveMirror = 0x23A7C8;         // file mirror, 20 x 0x1C850
-    constexpr size_t kRecordSize = 0x1C850;
-    constexpr uintptr_t kCapture = 0x6136D0;         // __thiscall(cSaveManager*, slot), ret 4
-    constexpr uintptr_t kApplyRecord = 0x6127D0;     // __thiscall(cSaveManager*, slot), ret 4: mirror -> game
-    constexpr uintptr_t kGameStateRestore = 0x59D530; // __thiscall(sGameState*, bool), ret 4 (title Load Game)
-    constexpr uintptr_t kAreaTitleDti = 0xDCC140;
-    constexpr uintptr_t kGameState = 0xDCBE9C;
-    constexpr uintptr_t kGameStateSetMode = 0xA891F0; // __thiscall(sGameState*, mode), ret 4
-    constexpr size_t kGameStateDifficulty = 0x34;     // i32 0 Easy, 1 Normal, 2 Hard (title state 0x22, 0x5EC810)
-    constexpr size_t kGameStateMode = 0x74;           // i32 the start mode aInGameStart runs (0x81BED0): 0 new game, 1 load
-    constexpr uintptr_t kArea = 0xE2D8C0;            // sArea*
-    constexpr size_t kAreaCount = 0x3824, kAreaArray = 0x382C;
-    constexpr size_t kAreaChangeAreaSlot = 0x28 / 4;
-    constexpr uintptr_t kAreaGameStartDti = 0xDCBFE4;
-    constexpr uintptr_t kAreaVtTitle = 0xCB5DA0, kAreaVtInGameStart = 0xCB5A68, kAreaVtGame = 0xCB5968;
+    constexpr uintptr_t kCapture = 0x6136D0;         // hooked: cSaveManager::capture
+    constexpr size_t kRecordSize = ::game::cSaveManager::kRecordSize;
 
 
 
     using AllocFn = int(__thiscall*)(void* arrange, int room);
 
-    using StoreScenesFn = void(__thiscall*)(void* sceneInfo, uint32_t all);
-    using CaptureFn = void(__thiscall*)(void* save, int slot);
-    using SetModeFn = void(__thiscall*)(void* gameState, int mode);
-    using ChangeAreaFn = void(__thiscall*)(void* area, const void* dti);
-    using GameStateFlagFn = void(__thiscall*)(void* gameState, bool flag);
+
     using SetWeaponFn = void(__thiscall*)(void* unit, uint32_t item);
     constexpr uintptr_t kSetWeaponFn = 0x50D870;     // __thiscall(uPlayer*, item), ret 4
     constexpr size_t kUnitWeapon = 0x6950;           // u32 weapon id (0x4DD580 of the equipped item)
@@ -155,22 +139,22 @@ namespace
     enum class Area { Other, Title, InGameStart, Game };
     Area CurrentArea()
     {
-        auto area = Global<uint8_t>(kArea);
+        auto area = ::mt::sArea::instance;
         if (area == nullptr)
             return Area::Other;
-        uint32_t count = ReadAt<uint32_t>(area, kAreaCount);
+        uint32_t count = area->mCount;
         if (count == 0 || count > 8)
             return Area::Other;
         for (int i = static_cast<int>(count) - 1; i >= 0; i--)
         {
-            auto a = ReadAt<const uint8_t*>(area, kAreaArray + i * 4);
+            auto a = area->mpAreas[i];
             if (a == nullptr)
                 continue;
             switch (ReadAt<uintptr_t>(a, 0))
             {
-            case kAreaVtTitle: return Area::Title;
-            case kAreaVtInGameStart: return Area::InGameStart;
-            case kAreaVtGame: return Area::Game;
+            case ::game::aTitle::kVtable: return Area::Title;
+            case ::game::aInGameStart::kVtable: return Area::InGameStart;
+            case ::game::aGame::kVtable: return Area::Game;
             default: break;
             }
         }
@@ -185,33 +169,18 @@ namespace
     int RoomOfUnit(const uint8_t* unit) { return RoomOfUnit(reinterpret_cast<const ::game::uCharaBase*>(unit)); }
 
     // The loaded scene of `room` (in-use bit +0x04 set), or null.
-    uint8_t* LoadedScene(int room)
+    ::game::cScene* LoadedScene(int room)
     {
-        auto si = Global<uint8_t>(kSceneInfo);
+        auto si = ::game::sSceneInfo::instance;
         if (si == nullptr)
             return nullptr;
-        for (int i = 0; i < 4; i++)
-        {
-            auto scene = ReadAt<uint8_t*>(si, kSceneSlots + i * 4);
-            if (scene != nullptr && (ReadAt<uint32_t>(scene, 4) & 1) != 0 && ReadAt<int32_t>(scene, kSceneRoom) == room)
+        for (auto scene : si->mpScenes)
+            if (scene != nullptr && (scene->mFlags & 1) != 0 && scene->mRoom == room)
                 return scene;
-        }
         return nullptr;
     }
 
-    bool RoomLoaded(int room)
-    {
-        auto si = Global<uint8_t>(kSceneInfo);
-        if (si == nullptr)
-            return false;
-        for (int i = 0; i < 4; i++)
-        {
-            auto scene = ReadAt<const uint8_t*>(si, kSceneSlots + i * 4);
-            if (scene != nullptr && (ReadAt<uint32_t>(scene, 4) & 1) != 0 && ReadAt<int32_t>(scene, kSceneRoom) == room)
-                return true;
-        }
-        return false;
-    }
+    bool RoomLoaded(int room) { return LoadedScene(room) != nullptr; }
 
     // A loaded uItem of `room` whose node is `slot`.
     ::game::uItem* FindItemUnit(int room, int slot)
@@ -475,13 +444,13 @@ namespace
 
     // --- Save record capture / load (hard resync) -------------------------------------------------
 
-    uint8_t* SaveObject()
+    ::game::cSaveManager* SaveObject()
     {
-        auto mgr = Global<uint8_t>(kSaveManager);
-        return mgr != nullptr ? ReadAt<uint8_t*>(mgr, kSaveManagerObj) : nullptr;
+        auto mgr = ::game::sSaveManager::instance;
+        return mgr != nullptr ? mgr->mpSave : nullptr;
     }
 
-    void BorrowSlot(uint8_t* save, int slot)
+    void BorrowSlot(::game::cSaveManager* save, int slot)
     {
         // Borrowed already (a second join record arrived before the first load finished): keep the
         // first backup, which holds the user's real slot.
@@ -491,9 +460,9 @@ namespace
             return;
         }
         s_slotBackup.resize(2 * kRecordSize);
-        std::memcpy(s_slotBackup.data(), save + kSaveRecords + slot * kRecordSize, kRecordSize);
-        std::memcpy(s_slotBackup.data() + kRecordSize, save + kSaveMirror + slot * kRecordSize, kRecordSize);
-        s_slotBackupIndex = ReadAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot);
+        std::memcpy(s_slotBackup.data(), save->mRecords[slot], kRecordSize);
+        std::memcpy(s_slotBackup.data() + kRecordSize, save->mMirror[slot], kRecordSize);
+        s_slotBackupIndex = ::game::sSaveManager::instance->mSlot;
         s_borrowedSlot = slot;
         s_slotBorrowed = true;
     }
@@ -506,9 +475,9 @@ namespace
         if (save == nullptr)
             return;
         int slot = s_borrowedSlot;
-        std::memcpy(save + kSaveRecords + slot * kRecordSize, s_slotBackup.data(), kRecordSize);
-        std::memcpy(save + kSaveMirror + slot * kRecordSize, s_slotBackup.data() + kRecordSize, kRecordSize);
-        WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, s_slotBackupIndex);
+        std::memcpy(save->mRecords[slot], s_slotBackup.data(), kRecordSize);
+        std::memcpy(save->mMirror[slot], s_slotBackup.data() + kRecordSize, kRecordSize);
+        ::game::sSaveManager::instance->mSlot = s_slotBackupIndex;
         s_slotBorrowed = false;
         enhanced::Log("coop: sync: borrowed save slot %d restored (current slot %d)", slot + 1, s_slotBackupIndex);
     }
@@ -572,7 +541,7 @@ namespace
     bool CaptureRecord(std::vector<uint8_t>& record)
     {
         auto save = SaveObject();
-        if (save == nullptr || ReadAt<int32_t>(save, kSaveOp) != 0 || ReadAt<int32_t>(save, kSaveBusy) != 0)
+        if (save == nullptr || save->mOp != 0 || save->mStep != 0)
             return false;
         // The puppet partner wears the remote player's weapon (M1 copies it with setWeapon), which
         // before the join comes from the guest's own save and needn't be in that character's bag
@@ -633,17 +602,19 @@ namespace
         {
             size_t at, size;
         };
-        constexpr Range kOutside[] = {{0x00, kSaveRecords}, {kSaveRecords + 20 * kRecordSize, kSaveMirror - (kSaveRecords + 20 * kRecordSize)},
-                                      {kSaveMirror + 20 * kRecordSize, 0xB8}};
+        constexpr size_t kRecords = offsetof(::game::cSaveManager, mRecords), kMirror = offsetof(::game::cSaveManager, mMirror);
+        constexpr Range kOutside[] = {{0x00, kRecords}, {kRecords + 20 * kRecordSize, kMirror - (kRecords + 20 * kRecordSize)},
+                                      {kMirror + 20 * kRecordSize, sizeof(::game::cSaveManager) - (kMirror + 20 * kRecordSize)}};
         std::vector<uint8_t> before;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(save);
         for (const auto& r : kOutside)
-            before.insert(before.end(), save + r.at, save + r.at + r.size);
+            before.insert(before.end(), bytes + r.at, bytes + r.at + r.size);
         FixPlayerNodes("capture");
         BorrowSlot(save, slot);
         s_applyingRemote = true;
-        reinterpret_cast<CaptureFn>(kCapture)(save, slot);
+        save->capture(slot);
         s_applyingRemote = false;
-        record.assign(save + kSaveMirror + slot * kRecordSize, save + kSaveMirror + (slot + 1) * kRecordSize);
+        record.assign(save->mMirror[slot], save->mMirror[slot] + kRecordSize);
         RestoreSlot();
         {
             char diffs[160] = "";
@@ -651,11 +622,11 @@ namespace
             int count = 0;
             for (const auto& r : kOutside)
                 for (size_t i = 0; i < r.size; i++, k++)
-                    if (save[r.at + i] != before[k])
+                    if (bytes[r.at + i] != before[k])
                     {
                         if (count++ < 8 && n + 24 < sizeof(diffs))
                             n += std::snprintf(diffs + n, sizeof(diffs) - n, " +0x%X:%02X>%02X", static_cast<unsigned>(r.at + i), before[k],
-                                               save[r.at + i]);
+                                               bytes[r.at + i]);
                     }
             enhanced::Log("coop: sync: capture: %d byte(s) of cSaveManager outside the records changed%s", count, diffs);
         }
@@ -666,25 +637,24 @@ namespace
     bool LoadRecord(const std::vector<uint8_t>& record)
     {
         auto save = SaveObject();
-        auto gameState = Global<void>(kGameState);
-        auto area = Global<void>(kArea);
-        if (save == nullptr || gameState == nullptr || area == nullptr || record.size() != kRecordSize ||
-            ReadAt<int32_t>(save, kSaveOp) != 0 || ReadAt<int32_t>(save, kSaveBusy) != 0)
+        auto gameState = ::game::sGameState::instance;
+        auto area = ::mt::sArea::instance;
+        if (save == nullptr || gameState == nullptr || area == nullptr || record.size() != kRecordSize || save->mOp != 0 ||
+            save->mStep != 0)
             return false;
         int slot = Opt().spareSlot;
         BorrowSlot(save, slot);
-        std::memcpy(save + kSaveMirror + slot * kRecordSize, record.data(), kRecordSize);
-        WriteAt<int32_t>(Global<uint8_t>(kSaveManager), kSaveManagerSlot, slot);
+        std::memcpy(save->mMirror[slot], record.data(), kRecordSize);
+        ::game::sSaveManager::instance->mSlot = slot;
         // As the title's Load Game: its load op applies the slot right after the disk read
         // (0x6127D0); then 0x5ECAFA restores the +0x60 flag and starts mode 1 (0x405460 applies
         // the slot sSaveManager+0x24 again and starts its room).
         s_guestLoadPending = true;
         s_loadSawOtherArea = false;
-        reinterpret_cast<CaptureFn>(kApplyRecord)(save, slot);
-        reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, record[8] != 0);
-        reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 1);
-        auto vtable = *reinterpret_cast<void* const* const*>(area);
-        reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaGameStartDti));
+        save->applySlot(slot);
+        gameState->restore(record[8] != 0);
+        gameState->setMode(1);
+        area->changeArea(&::game::aInGameStart::DTI);
         return true;
     }
 
@@ -694,15 +664,14 @@ namespace
     // and the opening plays.
     bool StartFollowedNewGame(uint8_t difficulty)
     {
-        auto gameState = Global<uint8_t>(kGameState);
-        auto area = Global<void>(kArea);
+        auto gameState = ::game::sGameState::instance;
+        auto area = ::mt::sArea::instance;
         if (gameState == nullptr || area == nullptr)
             return false;
-        WriteAt<int32_t>(gameState, kGameStateDifficulty, difficulty);
-        reinterpret_cast<GameStateFlagFn>(kGameStateRestore)(gameState, false);
-        reinterpret_cast<SetModeFn>(kGameStateSetMode)(gameState, 0);
-        auto vtable = *reinterpret_cast<void* const* const*>(area);
-        reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaGameStartDti));
+        gameState->mDifficulty = difficulty;
+        gameState->restore(false);
+        gameState->setMode(0);
+        area->changeArea(&::game::aInGameStart::DTI);
         return true;
     }
 
@@ -874,7 +843,7 @@ namespace
         // Records are scene-relative (saveRoomOnExit subtracts scene +0x20); the unit is in world space.
         if (unit != nullptr)
             for (int i = 0; i < 3; i++)
-                WriteAt<float>(unit, 0x40 + i * 4, ReadAt<float>(unit, 0x40 + i * 4) + ReadAt<float>(scene, 0x20 + i * 4));
+                WriteAt<float>(unit, 0x40 + i * 4, ReadAt<float>(unit, 0x40 + i * 4) + scene->mOrigin[i]);
         return unit;
     }
 
@@ -1016,8 +985,8 @@ namespace
     // Stores the live units of every loaded scene into sArrange (what a save does first).
     void StoreLiveRooms()
     {
-        if (auto si = Global<void>(kSceneInfo))
-            reinterpret_cast<StoreScenesFn>(kStoreScenes)(si, 1);
+        if (auto si = ::game::sSceneInfo::instance)
+            si->storeScenes(1);
     }
 
     void SendSnapshotsFor(const std::vector<sync::Handoff>& handoffs, sync::Outbox& out)
@@ -1137,12 +1106,11 @@ namespace
         // from there like the title's Load Game (SyncOnLateFrame).
         if (CurrentArea() == Area::Game)
         {
-            auto area = Global<void>(kArea);
+            auto area = ::mt::sArea::instance;
             if (area == nullptr)
                 return;
             enhanced::Log("coop: sync: going to the title screen to load the host's save record: %s", why);
-            auto vtable = *reinterpret_cast<void* const* const*>(area);
-            reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaTitleDti));
+            area->changeArea(&::game::aTitle::DTI);
             s_join = Join::ToTitle;
             return;
         }
@@ -1503,39 +1471,37 @@ namespace enhanced::coop
     // owner (+0xA0/+0xA4) is this Steam user (0x612600), else result 5 and no write. On the guest the
     // three dispatch calls refuse every write op the same way: result (+0x0C) 5, step (+0x08) 0, so the
     // op ends next frame and the screen shows its own failure.
+    // Hook sites: the dispatch's calls of opCreate, opDelete and opSave.
     constexpr uintptr_t kSaveOpCreate = 0x612AD0, kSaveOp2 = 0x612C40, kSaveOpSave = 0x613080;
     constexpr uintptr_t kSaveOpCreateSite = 0x6133E0, kSaveOp2Site = 0x6133E8, kSaveOpSaveSite = 0x6133F0;
-    constexpr size_t kSaveMgrOp = 0x04, kSaveMgrStep = 0x08, kSaveMgrResult = 0x0C, kSaveMgrSlot = 0x10;
     constexpr int32_t kSaveResultRefused = 5; // as opSave's owner check (0x612600)
-    using SaveOpFn = void(__fastcall*)(uint8_t* mgr);
 
     bool GuestNoSave() { return GetConfig().session && !IsHost(); }
 
-    void RefusedSaveOp(uint8_t* mgr, uintptr_t orig)
+    void RefusedSaveOp(::game::cSaveManager* mgr, void (::game::cSaveManager::*orig)())
     {
-        if (!GuestNoSave() || ReadAt<int32_t>(mgr, kSaveMgrStep) != 1)
+        if (!GuestNoSave() || mgr->mStep != 1)
         {
-            reinterpret_cast<SaveOpFn>(orig)(mgr);
+            (mgr->*orig)();
             return;
         }
-        Log("coop: sync: save op %d (slot %d) refused: only the host writes the save file in co-op", ReadAt<int32_t>(mgr, kSaveMgrOp),
-            ReadAt<int32_t>(mgr, kSaveMgrSlot));
-        WriteAt<int32_t>(mgr, kSaveMgrResult, kSaveResultRefused);
-        WriteAt<int32_t>(mgr, kSaveMgrStep, 0);
+        Log("coop: sync: save op %d (slot %d) refused: only the host writes the save file in co-op", mgr->mOp, mgr->mSlot);
+        mgr->mResult = kSaveResultRefused;
+        mgr->mStep = 0;
         StoryNoteOnlyHostSaves();
     }
-    void __fastcall Hook_SaveOpCreate(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOpCreate); }
-    void __fastcall Hook_SaveOp2(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOp2); }
-    void __fastcall Hook_SaveOpSave(uint8_t* mgr) { RefusedSaveOp(mgr, kSaveOpSave); }
+    void __fastcall Hook_SaveOpCreate(::game::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::cSaveManager::opCreate); }
+    void __fastcall Hook_SaveOp2(::game::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::cSaveManager::opDelete); }
+    void __fastcall Hook_SaveOpSave(::game::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::cSaveManager::opSave); }
 
     // The game's own save captures the game with 0x6136D0 too (its only callers, in the save op
     // 0x613080): the players' nodes are put right first (FixPlayerNodes), or the save has the same
     // partner missing as a resync had.
     constexpr uintptr_t kSaveCaptureSites[] = {0x6131E1, 0x6131F9};
-    void __fastcall Hook_SaveCapture(uint8_t* mgr, void* /*edx*/, int slot)
+    void __fastcall Hook_SaveCapture(::game::cSaveManager* mgr, void* /*edx*/, int slot)
     {
         Guarded([&] { FixPlayerNodes("save"); });
-        reinterpret_cast<CaptureFn>(kCapture)(mgr, slot);
+        mgr->capture(slot);
     }
 
     // After the ending (M11): the staff roll is room phase 16 and the results phase 17 (update 0x5CF4C0,
@@ -1554,27 +1520,23 @@ namespace enhanced::coop
     // the clear save's screen goes from page 3 straight to page 10 with +0x3E4 set: the game's own
     // "return to title without saving", without showing the list. Only a save screen reaches page 3
     // (the title's Load Game goes 2 -> 7), and the save point 0x0C is set only for the clear save.
-    constexpr uintptr_t kSaveScreenUpdateSlot = 0xCE0800, kSaveScreenUpdate = 0x5D2A70;
-    constexpr size_t kSaveScreenMode = 0x3E8, kSaveScreenStep = 0x3EC, kSaveScreenToTitle = 0x3E4;
-    constexpr size_t kSaveManagerSavePoint = 0x28;
+    constexpr uintptr_t kSaveScreenUpdateSlot = 0xCE0800, kSaveScreenUpdate = 0x5D2A70; // uGUISave's vtable +0x20: update
     constexpr uint8_t kSavePointClear = 0x0C;
-    using SaveScreenFn = void(__fastcall*)(uint8_t* screen);
 
-    void __fastcall Hook_SaveScreen(uint8_t* screen)
+    void __fastcall Hook_SaveScreen(::game::uGUISave* screen)
     {
         Guarded([&]
         {
-            auto mgr = Global<uint8_t>(kSaveManager);
-            if (!GuestNoSave() || mgr == nullptr || ReadAt<uint8_t>(mgr, kSaveManagerSavePoint) != kSavePointClear ||
-                ReadAt<int32_t>(screen, kSaveScreenMode) != 3 || ReadAt<int32_t>(screen, kSaveScreenStep) != 0)
+            auto mgr = ::game::sSaveManager::instance;
+            if (!GuestNoSave() || mgr == nullptr || mgr->mSavePoint != kSavePointClear || screen->mMode != 3 || screen->mStep != 0)
                 return;
-            WriteAt<uint8_t>(screen, kSaveScreenToTitle, 1);
-            WriteAt<int32_t>(screen, kSaveScreenMode, 10);
-            WriteAt<int32_t>(screen, kSaveScreenStep, 0);
+            screen->mToTitle = 1;
+            screen->mMode = 10;
+            screen->mStep = 0;
             Log("coop: sync: the clear save's Save Game list: only the host saves in co-op; to the title without saving here");
             StoryNoteOnlyHostSaves();
         });
-        reinterpret_cast<SaveScreenFn>(kSaveScreenUpdate)(screen);
+        screen->update();
     }
 
     // The title at boot (0x5EBAD0, state +0x27C): state 0x14 reads the save file (op 6); result 3 (no
@@ -1716,17 +1678,17 @@ namespace enhanced::coop
     bool TakeLoadRecord()
     {
         auto save = SaveObject();
-        auto mgr = Global<uint8_t>(kSaveManager);
+        auto mgr = ::game::sSaveManager::instance;
         s_loadRecord.clear();
         if (save == nullptr || mgr == nullptr)
             return false;
-        int32_t slot = ReadAt<int32_t>(mgr, kSaveManagerSlot);
+        int32_t slot = mgr->mSlot;
         if (slot < 0 || slot >= 20)
         {
             Log("coop: sync: load: no slot to send (sSaveManager +0x24 = %d): the record joins at the first playable frame", slot);
             return false;
         }
-        const uint8_t* record = save + kSaveMirror + static_cast<size_t>(slot) * kRecordSize;
+        const uint8_t* record = save->mMirror[slot];
         s_loadRecord.assign(record, record + kRecordSize);
         Log("coop: sync: load: the game loads slot %d's record", slot);
         return true;
@@ -2165,13 +2127,12 @@ namespace enhanced::coop
 
     void SyncGoToTitle(const char* why)
     {
-        auto area = Global<void>(kArea);
+        auto area = ::mt::sArea::instance;
         Area a = CurrentArea();
         if (area == nullptr || (a != Area::Game && a != Area::InGameStart))
             return;
         Log("coop: going to the title screen: %s", why);
-        auto vtable = *reinterpret_cast<void* const* const*>(area);
-        reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(area, reinterpret_cast<const void*>(kAreaTitleDti));
+        area->changeArea(&::game::aTitle::DTI);
     }
     int SyncNewGameState() { return s_followInit ? static_cast<int>(Follow().Stage()) : 0; }
 
@@ -2250,10 +2211,10 @@ namespace enhanced::coop
             {
                 // Host: a New Game starts (aInGameStart, mode 0): offer it to the guest. A load (mode 1)
                 // joins by the save record, as before.
-                auto gameState = Global<uint8_t>(kGameState);
+                auto gameState = ::game::sGameState::instance;
                 if (IsHost() && area == Area::InGameStart && gameState != nullptr)
                 {
-                    int32_t mode = ReadAt<int32_t>(gameState, kGameStateMode);
+                    int32_t mode = gameState->mMode;
                     // Messages from the game before are void (the guest's answer to this one comes after).
                     s_inbox.Clear();
                     if (s_session != nullptr || s_join != Join::Idle)
@@ -2263,7 +2224,7 @@ namespace enhanced::coop
                     if (mode == 0 && connected && Opt().join)
                     {
                         sync::Outbox out;
-                        uint8_t difficulty = static_cast<uint8_t>(ReadAt<int32_t>(gameState, kGameStateDifficulty));
+                        uint8_t difficulty = static_cast<uint8_t>(gameState->mDifficulty);
                         Follow().OnHostNewGame(difficulty > 2 ? 1 : difficulty, out);
                         s_openingRetry.Reset();
                         s_openingVote.Reset(Follow().Serial());

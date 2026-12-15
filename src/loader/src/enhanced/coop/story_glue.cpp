@@ -30,6 +30,8 @@
 #include "../log.h"
 #include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
+#include "game/state/sGameState.h"
+#include "game/unit/sGameUnit.h"
 #include "mt/sSound.h"
 
 #include <algorithm>
@@ -95,9 +97,7 @@ namespace
     constexpr size_t kSceneBaseRoom = 0x08;          // the base room (what the trigger scanner gets)
     constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float rad), ret 4
 
-    constexpr uintptr_t kGameState = 0xDCBE9C;       // sGameState*: +0x50 flags (bit 0x2 player pause), +0x54 event skip
-    constexpr size_t kGameStateFlags = 0x50;
-    constexpr size_t kGameStateSkip = 0x54;
+
     constexpr uint32_t kPlayerPause = 0x2;
 
     // Room scripts. sTrigger (*0xDCBEBC): 8 script threads at +0x114, 0x88 each.
@@ -685,18 +685,18 @@ namespace
 
     void SetPause(bool on)
     {
-        auto gs = Global<uint8_t>(kGameState);
+        auto gs = ::game::sGameState::instance;
         if (gs == nullptr)
             return;
-        uint32_t f = ReadAt<uint32_t>(gs, kGameStateFlags);
+        uint32_t f = gs->mFlags;
         if (on && !(f & kPlayerPause))
         {
-            WriteAt<uint32_t>(gs, kGameStateFlags, f | kPlayerPause);
+            gs->mFlags = f | kPlayerPause;
             s_pauseSetByUs = true;
         }
         else if (!on && s_pauseSetByUs)
         {
-            WriteAt<uint32_t>(gs, kGameStateFlags, f & ~kPlayerPause);
+            gs->mFlags = f & ~kPlayerPause;
             s_pauseSetByUs = false;
         }
     }
@@ -732,8 +732,8 @@ namespace
         }
         if (!Active())
             return orig(t);
-        auto gs = Global<uint8_t>(kGameState);
-        if (gs != nullptr && ReadAt<int32_t>(gs, kGameStateSkip) != 0)
+        auto gs = ::game::sGameState::instance;
+        if (gs != nullptr && gs->mEventSkip != 0)
             return orig(t); // the game's event skip fast-forwards the script: let it
         int32_t pc = ReadAt<int32_t>(t, kThreadPc);
         uint32_t now = NowMs();
@@ -2288,8 +2288,8 @@ namespace
                 }
             pc += size;
         }
-        auto gs = Global<uint8_t>(kGameState);
-        bool eventPhase = gs != nullptr && (ReadAt<uint32_t>(gs, kGameStateFlags) & kEventPhaseBit) != 0;
+        auto gs = ::game::sGameState::instance;
+        bool eventPhase = gs != nullptr && (gs->mFlags & kEventPhaseBit) != 0;
         char names[200] = "";
         size_t len = 0;
         int ran = 0;
@@ -2623,8 +2623,6 @@ namespace
     // while its player is in the inventory, the map or the pause menu: a replayed script can't reach the
     // op, a direct playback waits for a playable frame, and a pull's warp can't start. The menu is closed
     // (Esc, as the player would, once a second) so the event starts with both.
-    constexpr uintptr_t kGameUnitMgr = 0xE2D434;   // sGameUnit*: +0x33D8D0 pause-mode mask
-    constexpr size_t kGameUnitPauseMask = 0x33D8D0;
     constexpr uint32_t kPauseModeMenu = 1u << 3;  // sGamePause (0x601610), the pause menu
     uint32_t s_eventMenuCloseMs;
     uint32_t s_eventMenuSerial;
@@ -2639,8 +2637,8 @@ namespace
         }
         auto rc = Global<uint8_t>(kRoomControl);
         int phase = rc != nullptr ? ReadAt<int32_t>(rc, kRoomControlPhase) : -1;
-        auto gu = Global<uint8_t>(kGameUnitMgr);
-        bool pauseMenu = gu != nullptr && (ReadAt<uint32_t>(gu, kGameUnitPauseMask) & kPauseModeMenu) != 0;
+        auto gu = ::game::sGameUnit::instance;
+        bool pauseMenu = gu != nullptr && (gu->mPauseModes & kPauseModeMenu) != 0;
         const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;
         if (what == nullptr || (s_eventMenuCloseMs != 0 && now - s_eventMenuCloseMs < 1000))
             return;

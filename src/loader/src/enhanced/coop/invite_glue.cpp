@@ -23,6 +23,8 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/state/sGameState.h"
+#include "game/unit/sGameUnit.h"
 
 #include <cstdio>
 #include <cstring>
@@ -317,20 +319,14 @@ namespace
 
     // ---- Freezing ---------------------------------------------------------------------------------------
 
-    constexpr uintptr_t kGameState = 0xDCBE9C;      // sGameState*
-    constexpr uintptr_t kGameStateFlags = 0xA885B0; // __thiscall(sGameState*) -> u32* (sGameState +0x50)
     constexpr uint32_t kFlagFreeze = 0x8000;        // sGamePause: pause mode 3 (every move line but 30)
     constexpr uint32_t kFlagPlayTime = 0x10;        // play time stops (0x59D540)
-    constexpr uintptr_t kGameUnit = 0xE2D434;       // sGameUnit*
-    constexpr uintptr_t kSetPauseMode = 0x652CE0;   // __thiscall(mode, on), ret 8
     constexpr uintptr_t kIsBusy = 0x402550;         // sAccountManager::isBusy (__thiscall)
     constexpr uintptr_t kIsBusySites[] = {0x610C1E, 0x65DC0A}; // sRoomControl::move, the up-cut timer
     constexpr uintptr_t kPauseMenuOpen = 0x600FF0;  // sGamePause: opens the pause menu (__thiscall)
     constexpr uintptr_t kPauseMenuSites[] = {0x6017E1, 0x601815};
     constexpr uintptr_t kRoomControl = 0xDCBEB4;    // sRoomControl* (+0xCC the room phase)
 
-    using GameStateFlagsFn = uint32_t*(__thiscall*)(void*);
-    using SetPauseModeFn = void(__thiscall*)(void*, int, int);
     using BoolThisFn = bool(__thiscall*)(void*);
     using VoidThisFn = void(__thiscall*)(void*);
 
@@ -375,19 +371,19 @@ namespace
         if (s_frozen)
             return;
         InstallFreezeHooks();
-        auto gs = Global<void>(kGameState);
-        auto unit = Global<void>(kGameUnit);
+        auto gs = ::game::sGameState::instance;
+        auto unit = ::game::sGameUnit::instance;
         if (gs == nullptr || unit == nullptr)
         {
             Log("coop: freeze: no game state (%s); not frozen", why);
             return;
         }
-        uint32_t* flags = reinterpret_cast<GameStateFlagsFn>(kGameStateFlags)(gs);
+        uint32_t* flags = gs->flags();
         uint32_t want = kFlagFreeze | kFlagPlayTime;
         s_flagsWeSet = want & ~*flags;
         *flags |= want;
         // In this frame already, not at sGamePause's next move (it sets the same).
-        reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(unit, 3, 1);
+        unit->setPauseMode(3, 1);
         s_frozen = true;
         s_frozenAtMs = NowMs();
         Log("coop: freeze: on (%s; area %d, room phase %d, flags set 0x%X; tick %llu)", why, SyncArea(), RoomPhase(), s_flagsWeSet,
@@ -399,14 +395,14 @@ namespace
         if (!s_frozen)
             return;
         s_frozen = false;
-        auto gs = Global<void>(kGameState);
-        auto unit = Global<void>(kGameUnit);
+        auto gs = ::game::sGameState::instance;
+        auto unit = ::game::sGameUnit::instance;
         if (gs != nullptr)
         {
-            uint32_t* flags = reinterpret_cast<GameStateFlagsFn>(kGameStateFlags)(gs);
+            uint32_t* flags = gs->flags();
             *flags &= ~s_flagsWeSet;
             if ((*flags & kFlagFreeze) == 0 && unit != nullptr)
-                reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(unit, 3, 0);
+                unit->setPauseMode(3, 0);
         }
         s_flagsWeSet = 0;
         uint64_t now = NowMs();
