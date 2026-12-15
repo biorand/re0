@@ -38,6 +38,9 @@ namespace enhanced::coop::game
     // A zombie's variant (+0x6AB0), rolled 0..2 at its first spawn.
     inline bool ValidZombieVariant(uint8_t variant) { return variant <= 2; }
 
+    // A giant spider's surface (+0x6AE8: floor, wall, ceiling), sent in the zombie variant's byte.
+    inline bool ValidSpiderSurface(uint8_t surface) { return surface <= 2; }
+
     inline constexpr uint8_t kPlayerStateVersion = 2;
 
     // PlayerState flags.

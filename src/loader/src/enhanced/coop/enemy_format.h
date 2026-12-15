@@ -171,7 +171,7 @@ namespace enhanced::coop::enemy
     //   0x24 f32  speed         motion speed +0x1004 (cMotionCtrl +0x0C; vtable +0xCC sets it)
     //   0x28 i16  hp            +0x1030
     //   0x2A u8   target        +0x6B80 as a character (0 none, 1 Rebecca, 2 Billy), look-at only
-    //   0x2B u8   variant       +0x6AB0 (zombie; 0 for other types)
+    //   0x2B u8   variant       +0x6AB0 (zombie), +0x6AE8 surface (giant spider 0x34); 0 for others
     //   0x2C u32  attr[4]       +0x6840, +0x6844, +0x6848, +0x684C
     //   0x3C u32  state         +0x6A0C & ~kStateNoCopy
     //   0x40 u32  meshBits[2]   +0x110, +0x114 (model part n = bit n)
