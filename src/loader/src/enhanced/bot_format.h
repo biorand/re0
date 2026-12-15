@@ -8,7 +8,7 @@
 
 namespace enhanced::bot
 {
-    inline constexpr char kPipeName[] = R"(\\.\pipe\biorand-re0-bot)";
+    inline constexpr char kPipeName[] = R"(\\.\pipe\re0-enhanced-bot)";
     inline constexpr uint32_t kMagic = 0x544F4252u; // "RBOT" in little-endian wire order
     inline constexpr uint16_t kProtocolVersion = 1;
 
@@ -115,9 +115,9 @@ namespace enhanced::bot
         SetHp = 11,             // i0 = charIndex (-1=active,0=Rebecca,1=Billy), i1 = hp
         SetInvincible = 12,     // i0 = enabled (0|1)
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
-        SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in biorand-debug.ini)
+        SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in enhanced-debug.ini)
         // 15 is CoopTest on the co-op branches.
-        OpenItemBox = 16         // no arguments: opens the item box screen (a seed with an item box)
+        OpenItemBox = 16         // no arguments: opens the item box screen (a mod with an item box)
     };
 
 #pragma pack(push, 1)

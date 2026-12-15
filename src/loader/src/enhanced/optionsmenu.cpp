@@ -1,7 +1,7 @@
 // Enhanced settings in the game's Options menu (biorand/re0#138): an extra entry, "Enhanced", first in the top list opens
 // the Video page (uGUIOptionPcSetup) in a mode of our own, with our rows instead of the display settings. The Video page is
 // the one page that draws its labels and values as text, so our rows need no pictures. The settings are the
-// player's, not a seed's: they are kept in the [ENHANCED] section of the game's own config.ini
+// player's, not a mod's: they are kept in the [ENHANCED] section of the game's own config.ini
 // (%LOCALAPPDATA%\CAPCOM\RESIDENT EVIL 0 HD REMASTER\config.ini, beside [GRAPHICS] and [DISPLAY]). The game reads and
 // writes that file one key at a time (GetPrivateProfileStringA / WritePrivateProfileStringA), so it keeps our section.
 //

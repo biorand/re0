@@ -631,8 +631,8 @@ void TestEntryPaths()
 
 void TestModNames()
 {
-    CHECK(IsModName(L"biorand.zip", false));
-    CHECK(IsModName(L"BIORAND.ZIP", false));
+    CHECK(IsModName(L"example.zip", false));
+    CHECK(IsModName(L"EXAMPLE.ZIP", false));
     CHECK(IsModName(L"my mod", true));
     CHECK(IsModName(L"x.zip", true)); // a folder named like a zip is still a folder mod
     CHECK(!IsModName(L".cache", true));
@@ -643,10 +643,10 @@ void TestModNames()
     CHECK(!IsModName(L"zip", false));
     CHECK(!IsModName(L"", true));
 
-    std::vector<std::wstring> names = {L"zeta.zip", L"Biorand.zip", L"alpha", L"beta", L"biorand", L"ALPHA2", L"10-x",
+    std::vector<std::wstring> names = {L"zeta.zip", L"Example.zip", L"alpha", L"beta", L"example", L"ALPHA2", L"10-x",
                                        L"2-x"};
     SortModNames(names);
-    std::vector<std::wstring> expected = {L"10-x", L"2-x", L"alpha", L"ALPHA2", L"beta", L"biorand", L"Biorand.zip",
+    std::vector<std::wstring> expected = {L"10-x", L"2-x", L"alpha", L"ALPHA2", L"beta", L"example", L"Example.zip",
                                           L"zeta.zip"};
     CHECK(names == expected);
 
@@ -771,11 +771,11 @@ void TestStoredCrcCheck()
 
 void TestModIni()
 {
-    auto entries = ParseIni("\xEF\xBB\xBF# comment\r\n[section]\r\nName = BioRand RE0 seed 5\r\n; other\r\n"
+    auto entries = ParseIni("\xEF\xBB\xBF# comment\r\n[section]\r\nName = Example mod 5\r\n; other\r\n"
                             "start=sh03:0\nno equals\n=empty key\n  PARTNER\t= 0 \nstart=sh04:1\n");
     CHECK(entries.size() == 3);
     const std::string* name = FindIni(entries, "name");
-    CHECK(name != nullptr && *name == "BioRand RE0 seed 5");
+    CHECK(name != nullptr && *name == "Example mod 5");
     const std::string* start = FindIni(entries, "start");
     CHECK(start != nullptr && *start == "sh04:1"); // last value wins
     const std::string* partner = FindIni(entries, "partner");
@@ -796,19 +796,19 @@ void TestModIni()
     CHECK(s != nullptr && s->value == "sh03:0" && s->mod == 0);
     CHECK(settings.Find("partner") == nullptr);
 
-    // Groups come from one mod: a Solo seed (mod 0) then a Coop seed (mod 1) gives the Coop start alone.
-    ModSettings seeds;
-    seeds.Add(0, ParseIni("start=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n"));
-    seeds.Add(1, ParseIni("start=sh13:0\nitem_box=typewriter\n"));
-    const std::string* start2 = seeds.FindInGroup("start", "start");
+    // Groups come from one mod: a Solo mod (mod 0) then a Coop mod (mod 1) gives the Coop start alone.
+    ModSettings grouped;
+    grouped.Add(0, ParseIni("start=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n"));
+    grouped.Add(1, ParseIni("start=sh13:0\nitem_box=typewriter\n"));
+    const std::string* start2 = grouped.FindInGroup("start", "start");
     CHECK(start2 != nullptr && *start2 == "sh13:0");
-    CHECK(seeds.FindInGroup("start", "partner") == nullptr);
-    CHECK(seeds.FindInGroup("start", "partner_join") == nullptr);
-    CHECK(seeds.Find("partner") != nullptr); // merged view still has it, the group view does not
-    const std::string* box2 = seeds.FindInGroup("item_box", "item_box");
+    CHECK(grouped.FindInGroup("start", "partner") == nullptr);
+    CHECK(grouped.FindInGroup("start", "partner_join") == nullptr);
+    CHECK(grouped.Find("partner") != nullptr); // merged view still has it, the group view does not
+    const std::string* box2 = grouped.FindInGroup("item_box", "item_box");
     CHECK(box2 != nullptr && *box2 == "typewriter");
-    CHECK(seeds.FindInGroup("item_box", "allow_leave") == nullptr);
-    CHECK(seeds.FindInGroup("missing", "start") == nullptr);
+    CHECK(grouped.FindInGroup("item_box", "allow_leave") == nullptr);
+    CHECK(grouped.FindInGroup("missing", "start") == nullptr);
 
     // mod.ini saved as UTF-16 is recognised for the log.
     CHECK(LooksLikeUtf16(std::string("\xFF\xFEn\0a\0", 6)));

@@ -168,7 +168,7 @@ namespace
     // x 186-721, y 64-460, the band 229-295): rows 66 units high. The sheet goes over the inventory's
     // left side (the status window, the box window, the partner's panel and the command list), between
     // the tabs and the message bar, on a black backdrop as RE1HD's frame, with RE1HD's title above it.
-    // A debug run can change any of it while the game runs (biorand-itembox-layout.ini, LoadTune).
+    // A debug run can change any of it while the game runs (enhanced-itembox-layout.ini, LoadTune).
     // A decoration: a sprite of any part of the sheet texture, for the frame. layer 0 draws under the
     // list (i_panel02, after the frame's own sprites), 1 over everything (i_panel01), 2 in i_panel04.
     struct Deco
@@ -564,7 +564,7 @@ namespace
         "deco6_color=0x80000000\n";
 
     // --- Live layout (debug) --------------------------------------------------------------------------
-    // With biorand-debug.ini, <game>\biorand-itembox-layout.ini sets Tune's values while the game runs:
+    // With enhanced-debug.ini, <game>\enhanced-itembox-layout.ini sets Tune's values while the game runs:
     // key=v1,v2,... lines (the keys below; colours as 0xAABBGGRR), read again when the file changes.
 
     struct TuneField
@@ -691,7 +691,7 @@ namespace
             return;
         s_tuneFrames = 0;
         wchar_t path[MAX_PATH * 2];
-        if (!enhanced::FormatPath(path, L"%s\\biorand-itembox-layout.ini", enhanced::GameDir()))
+        if (!enhanced::FormatPath(path, L"%s\\enhanced-itembox-layout.ini", enhanced::GameDir()))
             return;
         WIN32_FILE_ATTRIBUTE_DATA info;
         if (!GetFileAttributesExW(path, GetFileExInfoStandard, &info))
@@ -718,7 +718,7 @@ namespace
             ApplyTuneLine(line);
             lines++;
         }
-        enhanced::Log("itembox screen: layout from biorand-itembox-layout.ini (%d lines)", lines);
+        enhanced::Log("itembox screen: layout from enhanced-itembox-layout.ini (%d lines)", lines);
     }
 
     // Everything but the lines' contents, every frame: the sequences animate the objects.

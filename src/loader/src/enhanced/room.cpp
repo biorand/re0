@@ -4,8 +4,8 @@
 // logged once the room is playable, so the harness can wait for it.
 //
 // The F5 debug menu is always on (debugmenu.cpp). The automated-test options (warp, give, spawn
-// log) are off unless <game>\biorand-debug.ini exists, or the BIORAND_DEBUG_INI environment
-// variable names an ini file. It is never read from a mod, and seed zips never contain it.
+// log) are off unless <game>\enhanced-debug.ini exists, or the RE0_ENHANCED_DEBUG_INI environment
+// variable names an ini file. It is never read from a mod.
 //
 // Game hooks (Jan 28 2025 build, see the Loader and Executable wiki pages):
 //  * cRoomPhaseMain::update, vtable slot at .rdata 0xCE6BAC (0x608AD0). Runs on the game thread
@@ -145,7 +145,7 @@ namespace
     bool s_keyWasDown;
     bool s_bgChangeFaultLogged;
 
-    // Seed start room (mod.ini, written by the door randomizer). A new game starts on the train in
+    // A mod's start room (mod.ini start=, e.g. from a door randomizer). A new game starts on the train in
     // tr07; the loader then warps to pl0f entry 0, whose entry event (the plant rejoin) brings Billy
     // into the party, and from there to the start room. Solo (partner=0, biorand/re0#164): straight to
     // the start room, and Billy joins the same way, through pl0f, the first time Rebecca reaches
@@ -362,14 +362,14 @@ namespace
         }
     }
 
-    // The seed's start, from the mods' mod.ini files:
-    //   start=<room>:<entry>          where a new game starts (door randomizer)
+    // The mod's start, from the mods' mod.ini files:
+    //   start=<room>:<entry>          where a new game starts (e.g. a door randomizer)
     //   partner=0|1                   0: Solo, Billy does not join at the start (default 1)
     //   partner_join=<room>:<entry>   Solo: Billy joins the first time this room is reached
-    // Part of a seed, not a debug option, so it is read whether or not biorand-debug.ini exists.
+    // Part of a mod, not a debug option, so it is read whether or not enhanced-debug.ini exists.
     void LoadStartConfig()
     {
-        // The start keys all come from the mod that gives start, so two seeds can't mix.
+        // The start keys all come from the mod that gives start, so two mods can't mix.
         std::string start;
         const wchar_t* modName = nullptr;
         if (!enhanced::FindModSettingInGroup("start", "start", start, &modName))
@@ -520,10 +520,10 @@ namespace
     void LoadDebugConfig()
     {
         wchar_t path[MAX_PATH * 2];
-        DWORD n = GetEnvironmentVariableW(L"BIORAND_DEBUG_INI", path, MAX_PATH * 2);
+        DWORD n = GetEnvironmentVariableW(L"RE0_ENHANCED_DEBUG_INI", path, MAX_PATH * 2);
         if (n == 0 || n >= MAX_PATH * 2)
         {
-            if (!enhanced::FormatPath(path, L"%s\\biorand-debug.ini", enhanced::GameDir()))
+            if (!enhanced::FormatPath(path, L"%s\\enhanced-debug.ini", enhanced::GameDir()))
                 return;
         }
         HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -653,7 +653,7 @@ namespace
             enhanced::Log("room=%s", code);
         }
 
-        // The seed's start room (door randomizer), on a new game.
+        // The mod's start room (mod.ini start=), on a new game.
         if (OnStartRoom(room))
         {
             if (enhanced::BotEnabled())
@@ -662,7 +662,7 @@ namespace
         }
 
         // The F5 debug menu is always installed; its queued actions run here whether or not
-        // biorand-debug.ini exists.
+        // enhanced-debug.ini exists.
         if (s_debug.menu && enhanced::DebugMenuOnPlayable())
         {
             if (enhanced::BotEnabled())
@@ -816,7 +816,7 @@ namespace
         // the return address, away from the arguments.
         auto ret = reinterpret_cast<uintptr_t*>(&room) - 1;
         // That needs room to stay in its incoming stack slot, which no ABI promises. If a compiler
-        // change moves it, say so in biorand.log rather than silently switching the check off.
+        // change moves it, say so in enhanced.log rather than silently switching the check off.
         if (*ret != reinterpret_cast<uintptr_t>(__builtin_return_address(0)))
         {
             static bool s_logged = false;
@@ -1061,7 +1061,7 @@ namespace enhanced
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
         // Pass the canonical room so sRoomControl::changeRoom resolves bgchange as normal.
         reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, room, entry, 0, 0);
-        // The next room load is this warp's: the seed start tells a warp into tr07 from a new game.
+        // The next room load is this warp's: the mod's start tells a warp into tr07 from a new game.
         s_warpLoad = s_loadCount + 1;
         return true;
     }
@@ -1085,7 +1085,7 @@ namespace enhanced
         Log("hook cRoomPhaseMain::update: %s", ok ? "ok" : "failed");
 
         // The F5 debug menu and the entry check its room jump relies on are always installed.
-        // biorand-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
+        // enhanced-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
         if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
             Log("debug: entry check in the room transition: ok");
         if (s_debug.menu)

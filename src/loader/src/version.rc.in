@@ -1,6 +1,6 @@
 // File metadata of dinput8.dll (biorand/re0#148), shown in Explorer's Properties > Details. The DLL is a
-// proxy for the system dinput8.dll, so the description says it is the BioRand loader, not Microsoft's
-// DirectInput. Template: cmake/version.cmake writes version.rc from it at build time with @BIORAND_VERSION@
+// proxy for the system dinput8.dll, so the description says it is Resident Evil 0: Enhanced, not Microsoft's
+// DirectInput. Template: cmake/version.cmake writes version.rc from it at build time with @ENHANCED_VERSION@
 // filled in (the git commit). A generated .rc, not an #include, so the Visual Studio generator, which
 // ignores OBJECT_DEPENDS and doesn't track .rc includes, still recompiles it when the version changes.
 
@@ -23,15 +23,15 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "BioRand Team"
-            VALUE "FileDescription", "BioRand Resident Evil 0 loader"
-            VALUE "FileVersion", "@BIORAND_VERSION@"
-            VALUE "InternalName", "biorand-re0-loader"
-            VALUE "LegalCopyright", "(C) BioRand Team 2026"
+            VALUE "CompanyName", "IntelOrca, Namsku"
+            VALUE "FileDescription", "Resident Evil 0: Enhanced"
+            VALUE "FileVersion", "@ENHANCED_VERSION@"
+            VALUE "InternalName", "re0-enhanced"
+            VALUE "LegalCopyright", "(C) IntelOrca, Namsku 2026"
             VALUE "OriginalFilename", "dinput8.dll"
-            VALUE "ProductName", "BioRand"
-            VALUE "ProductVersion", "@BIORAND_VERSION@"
-            VALUE "Comments", "Loads BioRand mods from the mods folder into Resident Evil 0 HD. Not Microsoft DirectInput: it forwards its DirectInput exports to the system dinput8.dll. https://github.com/biorand/re0"
+            VALUE "ProductName", "Resident Evil 0: Enhanced"
+            VALUE "ProductVersion", "@ENHANCED_VERSION@"
+            VALUE "Comments", "Mod loader and enhancements for Resident Evil 0 HD: loads the mods in the mods folder. Not Microsoft DirectInput: it forwards its DirectInput exports to the system dinput8.dll."
         END
     END
     BLOCK "VarFileInfo"

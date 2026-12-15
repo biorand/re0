@@ -1,16 +1,20 @@
 <#
 .SYNOPSIS
-Builds the dinput8.dll loader (Win32 Release) and copies it to src/BioRand.RE0/data/dinput8.dll
-so the generator embeds it.
+Builds Resident Evil 0: Enhanced, the dinput8.dll mod loader (Win32 Release), and copies it to
+-Destination.
 
 .PARAMETER BuildDir
 CMake build folder. Default: <repo>/artifacts/loader.
 
 .PARAMETER Configuration
 Release (default) or Debug.
+
+.PARAMETER Destination
+Where to copy dinput8.dll. Default: <repo>/src/BioRand.RE0/data/dinput8.dll, where the BioRand
+generator embeds it to ship with every seed.
 #>
 [CmdletBinding()]
-param([string]$BuildDir, [string]$Configuration = 'Release')
+param([string]$BuildDir, [string]$Configuration = 'Release', [string]$Destination)
 
 $ErrorActionPreference = 'Stop'
 $repo = Resolve-Path (Join-Path $PSScriptRoot '../..')
@@ -33,7 +37,7 @@ if ($LASTEXITCODE) { throw 'cmake configure failed' }
 if ($LASTEXITCODE) { throw 'cmake build failed' }
 
 $dll = Join-Path $BuildDir "$Configuration/dinput8.dll"
-$dest = Join-Path $repo 'src/BioRand.RE0/data/dinput8.dll'
+$dest = if ($Destination) { $Destination } else { Join-Path $repo 'src/BioRand.RE0/data/dinput8.dll' }
 Copy-Item $dll $dest -Force
 Write-Host "Built $dll"
 Write-Host "Copied to $dest"

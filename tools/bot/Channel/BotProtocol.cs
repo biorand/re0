@@ -6,8 +6,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.BotChannel;
 
 public static class BotProtocolConstants
 {
-    public const string PipeName = "biorand-re0-bot";
-    public const string FullPipePath = @"\\.\pipe\biorand-re0-bot";
+    public const string PipeName = "re0-enhanced-bot";
+    public const string FullPipePath = @"\\.\pipe\re0-enhanced-bot";
     public const uint Magic = 0x544F4252u; // "RBOT"
     public const ushort ProtocolVersion = 1;
 

@@ -104,7 +104,7 @@ public sealed class Re0Randomizer
         return new RandomizerOutput(
             assets,
             "Extract the zip into your Resident Evil 0 HD install folder (the folder containing re0hd.exe) " +
-            "and overwrite the existing files, so that dinput8.dll and the mods folder sit next to re0hd.exe. " +
+            "and overwrite the existing files, so that dinput8.dll (Resident Evil 0: Enhanced, the mod loader) and the mods folder sit next to re0hd.exe. " +
             "Start a new game on Normal: the other difficulties are not randomized. " +
             "If you installed a seed before that had a biorand folder, delete that folder. " +
             "To uninstall, delete dinput8.dll and the mods folder.");

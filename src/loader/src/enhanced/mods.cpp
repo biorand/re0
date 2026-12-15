@@ -3,7 +3,7 @@
 // (patches.dat, mod.ini) at its root. Mods load in name order and a later mod wins on the same
 // file; every such conflict is logged.
 //
-// mod.ini (biorand/re0#147) names and describes its mod, and holds the loader settings of a seed
+// mod.ini (biorand/re0#147) names and describes its mod, and holds the mod's loader settings
 // (start, partner, partner_join, item_box, allow_leave). A mod without one still loads, named after
 // its file or folder. Settings that belong together come from one mod: the last one whose mod.ini has
 // the group's leading key (FindModSettingInGroup).
@@ -47,7 +47,7 @@ namespace
     constexpr int kMaxLoggedConflicts = 200;
     constexpr size_t kMaxModIniSize = 64 * 1024;
     constexpr int kMaxLoggedUnsafeNames = 200;
-    // Zips with up to this much stored data have every stored entry's CRC checked at startup (a seed
+    // Zips with up to this much stored data have every stored entry's CRC checked at startup (a mod
     // is a few MiB).
     constexpr uint64_t kMaxCheckedStoredSize = 64u * 1024 * 1024;
 
@@ -199,7 +199,7 @@ namespace
 
     struct Mod
     {
-        std::wstring name;             // file or folder name, e.g. biorand.zip
+        std::wstring name;             // file or folder name, e.g. example.zip
         std::wstring root;             // folder mods: the folder, with a trailing backslash
         std::unique_ptr<ZipFile> zip;  // zip mods
         std::vector<ZipEntry> entries; // zip mods: entries[i] is files[i]

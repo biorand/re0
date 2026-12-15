@@ -836,7 +836,7 @@ namespace
         {
         case Page::Main:
         {
-            b.Add(Style::Title, "BioRand debug menu");
+            b.Add(Style::Title, "Enhanced debug menu");
             if (current >= 0)
             {
                 enhanced::FormatRoomCode(current, code);
@@ -1307,7 +1307,7 @@ namespace enhanced
                 DescribeJump(p.room, target, how);
                 if (!RequestRoomWarp(p.room, p.entry))
                 {
-                    SetStatus("Jump to %s:%d%s not possible (see biorand.log)", code, p.entry, how);
+                    SetStatus("Jump to %s:%d%s not possible (see enhanced.log)", code, p.entry, how);
                     break;
                 }
                 int count = SceneEntryCount(target.resolved);

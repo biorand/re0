@@ -6,7 +6,7 @@
 #
 # GAME_DIR (or RE0_GAME_DIR) is the Steam install folder (re0hd.exe, steam_api.dll, nativePC/). It is
 # only read. The game runs from <work>/game, which holds copies of the files in GAME_DIR and symlinks
-# to its folders. Seeds are installed there (--seed) and the loader log is <work>/game/biorand.log.
+# to its folders. Seeds are installed there (--seed) and the loader log is <work>/game/enhanced.log.
 #
 # Steam is replaced by the gbe_fork emulator in steamclient mode: its ColdClientLoader starts the
 # unmodified re0hd.exe and its SteamStub patch DLL lets the DRM stub decrypt the game without Steam.
@@ -153,7 +153,7 @@ game="$work/game"
 mkdir -p "$game"
 for p in "$game_dir"/*; do
     name="$(basename "$p")"
-    case "${name,,}" in dinput8.dll | mods | biorand.log | biorand-debug.ini) continue ;; esac
+    case "${name,,}" in dinput8.dll | mods | enhanced.log | enhanced-debug.ini) continue ;; esac
     if [ -d "$p" ]; then
         ln -sfn "$p" "$game/$name"
     elif ! cmp -s "$p" "$game/$name"; then

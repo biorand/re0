@@ -1,7 +1,7 @@
 # In-game test harness for Resident Evil 0 HD (Steam app 339340).
 #
 # Lets an agent launch the game, drive it with keyboard input, capture the
-# game window to PNG and read the loader's biorand.log without a human.
+# game window to PNG and read the loader's enhanced.log without a human.
 #
 #   Import-Module ./tools/Re0Harness.psm1
 #   $env:RE0_GAME_DIR = '<path to the Resident Evil 0 install>'
@@ -225,14 +225,14 @@ function Start-Re0 {
     start a second instance.
 
     .PARAMETER Warp
-    <room>:<entry> (e.g. tr05:0). Writes <game>\biorand-debug.ini first, so the loader warps there
+    <room>:<entry> (e.g. tr05:0). Writes <game>\enhanced-debug.ini first, so the loader warps there
     once a new game reaches its first room. Other options already in the file are kept. See Set-Re0Debug.
     #>
     [CmdletBinding()]
     param([int]$TimeoutSec = 120, [int]$SettleSec = 5, [string]$Warp)
     if (Get-Re0Process) { throw 'The game is already running. Stop-Re0 first.' }
     if ($Warp) {
-        # Keep any other options already in biorand-debug.ini (Set-Re0Debug), replace only the warp line.
+        # Keep any other options already in enhanced-debug.ini (Set-Re0Debug), replace only the warp line.
         $ini = Get-Re0DebugIniPath
         if (Test-Path -LiteralPath $ini) {
             $lines = @(Get-Content -LiteralPath $ini | Where-Object { $_ -notmatch '^\s*warp\s*=' }) + "warp=$Warp"
@@ -264,13 +264,13 @@ function Start-Re0 {
 
 function Get-Re0DebugIniPath {
     param([string]$GameDir)
-    Join-Path (Get-Re0GameDir $GameDir) 'biorand-debug.ini'
+    Join-Path (Get-Re0GameDir $GameDir) 'enhanced-debug.ini'
 }
 
 function Set-Re0Debug {
     <#
     .SYNOPSIS
-    Writes the loader's debug options to <game>\biorand-debug.ini (read when the game starts).
+    Writes the loader's debug options to <game>\enhanced-debug.ini (read when the game starts).
 
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
@@ -290,7 +290,7 @@ function Set-Re0Debug {
         [string]$BotSpeed,
         [string]$GameDir
     )
-    $lines = @('# BioRand loader debug options (for tests; delete this file to turn them off)')
+    $lines = @('# Resident Evil 0: Enhanced debug options (for tests; delete this file to turn them off)')
     if ($Warp) { $lines += "warp=$Warp" }
     if ($WarpList) { $lines += "warp_list=$($WarpList -join ',')" }
     foreach ($g in $Give) { $lines += "give=$g" }
@@ -307,7 +307,7 @@ function Set-Re0Debug {
 function Clear-Re0Debug {
     <#
     .SYNOPSIS
-    Deletes <game>\biorand-debug.ini.
+    Deletes <game>\enhanced-debug.ini.
     #>
     [CmdletBinding()]
     param([string]$GameDir)
@@ -502,13 +502,13 @@ function Wait-Re0Brightness {
 
 function Get-Re0LogPath {
     param([string]$GameDir)
-    Join-Path (Get-Re0GameDir $GameDir) 'biorand.log'
+    Join-Path (Get-Re0GameDir $GameDir) 'enhanced.log'
 }
 
 function Get-Re0Log {
     <#
     .SYNOPSIS
-    Returns the loader log (biorand.log in the game folder), optionally only the last N lines.
+    Returns the loader log (enhanced.log in the game folder), optionally only the last N lines.
     #>
     [CmdletBinding()]
     param([int]$Tail = 0, [string]$GameDir)
@@ -582,7 +582,7 @@ function Stop-Re0 {
     }
 }
 
-# --- Loader bot named-pipe client (requires biorand-debug.ini bot=1) ------------------------------------
+# --- Loader bot named-pipe client (requires enhanced-debug.ini bot=1) ------------------------------------
 
 if (-not ('Re0Harness.BotPipe' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -595,7 +595,7 @@ namespace Re0Harness
 {
     public static class BotPipe
     {
-        public const string PipeName = "biorand-re0-bot";
+        public const string PipeName = "re0-enhanced-bot";
         public const uint Magic = 0x544F4252u;
         public const ushort Version = 1;
         public const int SnapshotSize = 3564;
@@ -731,7 +731,7 @@ namespace Re0Harness
 function Connect-Re0Bot {
     <#
     .SYNOPSIS
-    Opens a persistent session to \\.\pipe\biorand-re0-bot reused by Get-Re0Snapshot, Send-Re0Input, and Send-Re0DebugAction.
+    Opens a persistent session to \\.\pipe\re0-enhanced-bot reused by Get-Re0Snapshot, Send-Re0Input, and Send-Re0DebugAction.
     .DESCRIPTION
     Because the loader clears injected bot input on pipe disconnect as an anti-stick safeguard,
     keep a session open with Connect-Re0Bot (or pass Send-Re0Input -HoldMs) when holding inputs across frames.
@@ -744,7 +744,7 @@ function Connect-Re0Bot {
 function Disconnect-Re0Bot {
     <#
     .SYNOPSIS
-    Closes the persistent \\.\pipe\biorand-re0-bot session (which clears any active injected input on the server).
+    Closes the persistent \\.\pipe\re0-enhanced-bot session (which clears any active injected input on the server).
     #>
     [CmdletBinding()]
     param()
@@ -946,7 +946,7 @@ function ConvertFrom-Re0Snapshot {
 function Get-Re0Snapshot {
     <#
     .SYNOPSIS
-    Reads the current frame snapshot from \\.\pipe\biorand-re0-bot, or waits for a newer frame.
+    Reads the current frame snapshot from \\.\pipe\re0-enhanced-bot, or waits for a newer frame.
     #>
     [CmdletBinding()]
     param(
@@ -972,7 +972,7 @@ function Get-Re0Snapshot {
 function Send-Re0Input {
     <#
     .SYNOPSIS
-    Sends virtual DirectInput keyboard and/or XInput controller state to \\.\pipe\biorand-re0-bot.
+    Sends virtual DirectInput keyboard and/or XInput controller state to \\.\pipe\re0-enhanced-bot.
     .DESCRIPTION
     Because the server clears injected inputs immediately on pipe disconnect as an anti-stick guarantee,
     call Connect-Re0Bot first for a persistent session or pass -HoldMs to keep the pipe open for that duration.
@@ -1046,7 +1046,7 @@ function Send-Re0Input {
 function Send-Re0DebugAction {
     <#
     .SYNOPSIS
-    Queues a test-setup debug action on \\.\pipe\biorand-re0-bot (requires biorand-debug.ini bot=1).
+    Queues a test-setup debug action on \\.\pipe\re0-enhanced-bot (requires enhanced-debug.ini bot=1).
     .DESCRIPTION
     Note: Teleport writes raw world coordinates (F0=X, F1=Y, F2=Z) with no floor/collision snapping;
     callers must supply a valid walkable floor position so the unit does not fall below room geometry.

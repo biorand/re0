@@ -5,7 +5,7 @@ what the game placed with the seed's spoiler data.
 
 .DESCRIPTION
 1. Installs the seed zip into the game folder, optionally with another loader (-Loader), and writes
-   biorand-debug.ini with the room list. The game folder must not have a mod installed already
+   enhanced-debug.ini with the room list. The game folder must not have a mod installed already
    (no dinput8.dll or mods folder).
 2. Boots a new game on Normal (boot-new-game.ps1), warps to the first room and presses F9 for each
    next room. In each room the loader logs the placement records and the live units ("spawn:" lines,
@@ -15,8 +15,8 @@ what the game placed with the seed's spoiler data.
    from the seed and config in config.json in the zip's mod (mods/biorand.zip), and checks that the
    regenerated loctbl.arc is identical to the zip's, so the spoiler belongs to this zip.
 4. Writes report.md and report.json (and the loader logs and screenshots) to -OutDir, then
-   uninstalls the seed: dinput8.dll, mods\, biorand-debug.ini and
-   biorand.log are removed again.
+   uninstalls the seed: dinput8.dll, mods\, enhanced-debug.ini and
+   enhanced.log are removed again.
 
 Checks per record, addressed as <room>/<index in the room's block of arrange\loctbl0100>:
  * item location: the record holds the spoiler's item id and amount, and its pickup unit gives that
@@ -153,7 +153,7 @@ $zipTop = & {
     $z = [IO.Compression.ZipFile]::OpenRead($Seed)
     try { $z.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } } finally { $z.Dispose() }
 }
-$owned = @(@($zipTop) + 'dinput8.dll', 'mods', 'biorand-debug.ini', 'biorand.log' | Where-Object { $_ } | Sort-Object -Unique)
+$owned = @(@($zipTop) + 'dinput8.dll', 'mods', 'enhanced-debug.ini', 'enhanced.log' | Where-Object { $_ } | Sort-Object -Unique)
 
 if (Get-Re0Process) { throw 'The game is running. Close it first.' }
 $installed = $owned | Where-Object { Test-Path -LiteralPath (Join-Path $GameDir $_) }
@@ -175,7 +175,7 @@ $visited = @{}                                           # room -> spawn lines
 
 function Save-Log($n) {
     $lines = @(Get-Re0Log)
-    $lines | Set-Content -LiteralPath (Join-Path $OutDir "biorand-$n.log") -Encoding utf8
+    $lines | Set-Content -LiteralPath (Join-Path $OutDir "enhanced-$n.log") -Encoding utf8
     $sessions.Add($lines)
 }
 

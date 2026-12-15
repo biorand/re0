@@ -1,7 +1,8 @@
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
-/// The <c>dinput8.dll</c> loader (<c>src/loader</c>), embedded from <c>data/dinput8.dll</c>.
+/// Resident Evil 0: Enhanced, the <c>dinput8.dll</c> mod loader (<c>src/loader</c>) that every seed ships with,
+/// embedded from <c>data/dinput8.dll</c>.
 /// The DLL is not in git: the Dockerfile (and so CI) builds it with MinGW, <c>tools/build-loader.sh</c>
 /// runs that build locally, and <c>src/loader/build.ps1</c> builds it with MSVC on Windows.
 /// </summary>

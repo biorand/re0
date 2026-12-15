@@ -1,7 +1,7 @@
 // Item box (biorand/re0#129, #132): a box shared by both characters, opened from any typewriter or
 // from item boxes placed in the typewriter rooms.
 //
-// Seed options, from the mods' mod.ini files (both from the last mod whose mod.ini has item_box):
+// Mod options, from the mods' mod.ini files (both from the last mod whose mod.ini has item_box):
 //   item_box=none|typewriter|box   (default none)
 //   allow_leave=0|1                (default 0: the inventory's Leave option is off while there is a box)
 //
@@ -905,7 +905,7 @@ namespace
             // The box's collision: a copy of the game's table with an entry for subtype 0x9F.
             // Entry: s32 subtype, then max.x, min.x, max.y, min.y, max.z, min.z in the obstacle's own space
             // (up is -y, as in the game's entries), and at +0x1C a u8 shape (4, as most of them). The bounds
-            // are the half-size model's: 70 long, 43 high, z -25..20.5 (ItemBoxPlacement in BioRand.RE0).
+            // are the half-size model's: 70 long, 43 high, z -25..20.5 (the size a mod's box placement assumes).
             alignas(16) static uint8_t table[(kMaxObstacleEntries + 2) * kObstacleEntrySize];
             int n = 0;
             auto game = reinterpret_cast<const uint8_t*>(kObstacleTable);
@@ -1094,7 +1094,7 @@ namespace
         const wchar_t* modName = nullptr;
         if (!enhanced::FindModSettingInGroup("item_box", "item_box", mode, &modName))
             return;
-        // Both keys from the mod that gives item_box, so two seeds can't mix.
+        // Both keys from the mod that gives item_box, so two mods can't mix.
         enhanced::LogW(L"itembox: item_box, allow_leave from the mod.ini of %s", modName);
         std::string text = "item_box=" + mode + "\n";
         std::string leave;
@@ -1152,13 +1152,13 @@ namespace
         bool loaded = GetModuleHandleW(L"re0box.asi") != nullptr || GetModuleHandleW(L"re0box.dll") != nullptr;
         if (loaded)
         {
-            enhanced::Log("itembox: re0box is loaded; it provides the item box and its save data, so BioRand "
+            enhanced::Log("itembox: re0box is loaded; it provides the item box and its save data, so Enhanced "
                          "installs no item box or save hooks");
             return true;
         }
         if (file)
-            enhanced::Log("itembox: found scripts\\re0box.asi, but it is not loaded (BioRand's dinput8.dll replaces "
-                         "the ASI loader it needs); BioRand provides the item box");
+            enhanced::Log("itembox: found scripts\\re0box.asi, but it is not loaded (Enhanced's dinput8.dll replaces "
+                         "the ASI loader it needs); Enhanced provides the item box");
         return false;
     }
 }
@@ -1175,7 +1175,7 @@ namespace enhanced
         if (Re0BoxRunning())
         {
             if (s_mode == Mode::Typewriter)
-                Log("itembox: note: this seed's typewriter messages offer BioRand's box; with re0box loaded, "
+                Log("itembox: note: this mod's typewriter messages offer Enhanced's box; with re0box loaded, "
                     "re0box handles the typewriter");
             else if (s_mode == Mode::Box)
                 Log("itembox: note: with re0box loaded, the boxes in the typewriter rooms are typewriters (%s)",
@@ -1217,7 +1217,7 @@ namespace enhanced
             sitesOk &= CheckSite(*s);
         auto noBox = [] {
             if (s_mode == Mode::Typewriter)
-                Log("itembox: error: the item box is not available: the typewriter still offers it (this seed's "
+                Log("itembox: error: the item box is not available: the typewriter still offers it (this mod's "
                     "messages), but choosing it does nothing");
             else if (s_mode == Mode::Box)
                 Log("itembox: error: the item box is not available: examining a box in a typewriter room runs that "
@@ -1291,7 +1291,7 @@ namespace enhanced
         *reason = "";
         if (!ItemBoxEnabled())
         {
-            *reason = "this seed has no item box";
+            *reason = "the item box is off (see enhanced.log)";
             return false;
         }
         void* roomControl = *reinterpret_cast<void**>(kRoomControl);
@@ -1335,6 +1335,6 @@ namespace enhanced
         Lock lock;
         s_open = 0;
         s_box.SetContents(contents);
-        LogBox("filled from biorand-debug.ini");
+        LogBox("filled from enhanced-debug.ini");
     }
 }

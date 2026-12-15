@@ -373,7 +373,7 @@ namespace
 
     void TestSettings()
     {
-        Settings s = ParseSettings("# BioRand\r\nitem_box=typewriter\r\nallow_leave=0\r\n");
+        Settings s = ParseSettings("# A mod\r\nitem_box=typewriter\r\nallow_leave=0\r\n");
         CHECK(s.mode == Mode::Typewriter && !s.allowLeave && s.errors.empty());
 
         CHECK(ParseSettings("item_box=box").mode == Mode::Box);

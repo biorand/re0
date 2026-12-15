@@ -41,22 +41,22 @@ public class ModBuilderTests
     private static ArrangeFile GetTable(ArcFile arc, string table) => new(arc.GetFileData(LocTbl.WithExtension(table)));
 
     [Theory]
-    [InlineData("biorand-debug.ini")]
-    [InlineData("BIORAND-DEBUG.INI")]
-    [InlineData("/biorand-debug.ini")]
-    [InlineData("./biorand-debug.ini")]
-    [InlineData("biorand-debug.ini.")]
-    [InlineData("biorand-debug.ini ")]
-    [InlineData("nativePC\\biorand-debug.ini")]
-    [InlineData("mods/biorand-debug.ini/")]
+    [InlineData("enhanced-debug.ini")]
+    [InlineData("ENHANCED-DEBUG.INI")]
+    [InlineData("/enhanced-debug.ini")]
+    [InlineData("./enhanced-debug.ini")]
+    [InlineData("enhanced-debug.ini.")]
+    [InlineData("enhanced-debug.ini ")]
+    [InlineData("nativePC\\enhanced-debug.ini")]
+    [InlineData("mods/enhanced-debug.ini/")]
     public void AddFile_RejectsDebugIni(string path)
     {
         Assert.Throws<ArgumentException>(() => new ModBuilder("unused").AddFile(path, []));
     }
 
     [Theory]
-    [InlineData("biorand-debug.ini.txt")]
-    [InlineData("biorand-debug.ini/readme.txt")]
+    [InlineData("enhanced-debug.ini.txt")]
+    [InlineData("enhanced-debug.ini/readme.txt")]
     public void AddFile_AllowsOtherPaths(string path)
     {
         Assert.False(ModBuilder.IsDebugIni(path));

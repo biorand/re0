@@ -534,7 +534,7 @@ namespace enhanced::itembox
 
     // The read side of the save hooks. With the box on (Typewriter or Box), an IBOX block is read into `saves`; if what
     // follows the vanilla data is not one, it is kept and boxes are not written (Passthrough). With the
-    // box off, whatever follows is kept as it is, so a box saved by a box seed survives a None seed.
+    // box off, whatever follows is kept as it is, so a box saved with a box mod survives a mod without one.
     inline ReadOutcome ReadSave(Mode mode, const uint8_t* file, size_t size, SaveBoxes& saves)
     {
         ReadOutcome outcome;

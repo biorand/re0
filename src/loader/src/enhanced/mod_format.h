@@ -524,7 +524,7 @@ namespace enhanced::mods
     //
     // Some settings only make sense together (the start: start, partner, partner_join; the item box:
     // item_box, allow_leave). FindInGroup takes all of a group from the one mod that gives its leading
-    // key, so two seeds in mods\ can't mix (a later Coop seed's start with an earlier Solo seed's
+    // key, so two mods in mods\ can't mix (a later Coop mod's start with an earlier Solo mod's
     // partner=0).
     class ModSettings
     {

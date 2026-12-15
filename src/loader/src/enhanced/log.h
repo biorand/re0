@@ -4,7 +4,7 @@
 
 namespace enhanced
 {
-    // Opens <dir>\biorand.log, truncating any previous log.
+    // Opens <dir>\enhanced.log, truncating any previous log.
     void LogOpen(const wchar_t* dir);
     void LogClose();
 

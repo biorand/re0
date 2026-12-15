@@ -6,7 +6,7 @@ using IntelOrca.Biohazard.Mt.Arrange;
 namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
-/// Builds the seed zip, which holds only the <c>dinput8.dll</c> loader and the mod
+/// Builds the seed zip, which holds only the <c>dinput8.dll</c> loader (Resident Evil 0: Enhanced) and the mod
 /// <c>mods/biorand.zip</c>. Installing a seed replaces <c>mods/biorand.zip</c> as a whole, so no
 /// file of an older seed is left behind.
 /// </summary>
@@ -45,9 +45,9 @@ public sealed class ModBuilder
 
     /// <summary>
     /// The loader's debug options (warp, give, bot) for automated tests, read only from
-    /// <c>&lt;game&gt;/biorand-debug.ini</c>. Never part of a seed.
+    /// <c>&lt;game&gt;/enhanced-debug.ini</c>. Never part of a seed.
     /// </summary>
-    public const string DebugIniFileName = "biorand-debug.ini";
+    public const string DebugIniFileName = "enhanced-debug.ini";
 
     /// <summary>
     /// Timestamp of every zip entry, so the same input gives the same zip.

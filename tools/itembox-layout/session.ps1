@@ -5,7 +5,7 @@ A long-lived game session for item box screen layout work (biorand/re0#160).
 .DESCRIPTION
 -Start: installs a seed and the worktree's loader, boots a new game (boot-new-game.ps1), warps to tr04, fills
 the box (-BoxItems), opens the item box (bot debug action OpenItemBox) and puts the cursor in the box window.
-The game keeps running. tweak.ps1 then changes the layout through <game>\biorand-itembox-layout.ini (read by
+The game keeps running. tweak.ps1 then changes the layout through <game>\enhanced-itembox-layout.ini (read by
 the loader while the game runs) and takes a shot: about 2 seconds a round trip.
 
 -Stop: closes the game, removes what -Start installed and restores the save file it backed up.
@@ -41,9 +41,9 @@ Import-Module "$Repo\tools\Re0Harness.psm1" -Force
 if ($Stop) {
     Stop-Re0
     Start-Sleep 3
-    Copy-Item "$GameDir\biorand.log" "$OutDir\last.log" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$GameDir\mods", "$GameDir\dinput8.dll", "$GameDir\biorand.log", "$GameDir\biorand-debug.ini",
-        "$GameDir\biorand-itembox-layout.ini" -ErrorAction SilentlyContinue
+    Copy-Item "$GameDir\enhanced.log" "$OutDir\last.log" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$GameDir\mods", "$GameDir\dinput8.dll", "$GameDir\enhanced.log", "$GameDir\enhanced-debug.ini",
+        "$GameDir\enhanced-itembox-layout.ini" -ErrorAction SilentlyContinue
     if (Test-Path $backup) { Copy-Item $backup $SaveFile -Force; Remove-Item $backup; 'save restored' }
     'stopped'
     return
@@ -59,7 +59,7 @@ Set-Re0Debug -Bot -BoxItems $BoxItems | Out-Null
 Connect-Re0Bot | Out-Null
 Send-Re0DebugAction OpenItemBox | Out-Null
 foreach ($i in 1..20) {
-    if (Select-String -Path "$GameDir\biorand.log" -Pattern 'itembox: opened' -Quiet) { break }
+    if (Select-String -Path "$GameDir\enhanced.log" -Pattern 'itembox: opened' -Quiet) { break }
     Start-Sleep -Milliseconds 250
 }
 Start-Sleep 2

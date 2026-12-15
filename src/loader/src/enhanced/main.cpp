@@ -1,4 +1,5 @@
-// BioRand loader for Resident Evil 0 HD (re0hd.exe, MasterRelease Jan 28 2025).
+// Resident Evil 0: Enhanced, a mod loader and enhancements for Resident Evil 0 HD
+// (re0hd.exe, MasterRelease Jan 28 2025).
 //
 // The game imports dinput8.dll, so Windows loads this proxy before the game starts.
 // re0hd.exe is wrapped in SteamStub: its .text section is encrypted until the stub
@@ -176,12 +177,12 @@ namespace enhanced
         if (!s_enabled)
         {
             s_deferredStarted = true;
-            wchar_t msg[256];
+            wchar_t msg[512];
             swprintf_s(msg,
-                       L"This version of Resident Evil 0 is not supported by BioRand.\n\n"
-                       L"Expected: %hs\nFound: %hs\n\nThe randomizer is disabled.",
+                       L"Resident Evil 0: Enhanced does not support this version of the game.\n\n"
+                       L"Expected: %hs\nFound: %hs\n\nMods and enhancements are disabled.",
                        kExpectedBuild, s_build);
-            MessageBoxW(nullptr, msg, L"BioRand", MB_OK | MB_ICONWARNING);
+            MessageBoxW(nullptr, msg, L"Resident Evil 0: Enhanced", MB_OK | MB_ICONWARNING);
             InterlockedExchange(&s_deferredDone, 1);
             LeaveCriticalSection(&s_deferredLock);
             return;
@@ -237,7 +238,7 @@ static void Init(HMODULE self)
         *slash = L'\0';
 
     enhanced::LogOpen(s_gameDir);
-    enhanced::Log("BioRand loader " BIORAND_VERSION " (commit " BIORAND_COMMIT ", built " __DATE__ " " __TIME__ ")");
+    enhanced::Log("Resident Evil 0: Enhanced " ENHANCED_VERSION " (commit " ENHANCED_COMMIT ", built " __DATE__ " " __TIME__ ")");
     wchar_t selfPath[MAX_PATH];
     GetModuleFileNameW(self, selfPath, MAX_PATH);
     enhanced::LogW(L"loader: %s", selfPath);

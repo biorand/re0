@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(biorand_loader LANGUAGES CXX)
+project(re0_enhanced LANGUAGES CXX)
 
 # dinput8.dll proxy for re0hd.exe, which is 32-bit only. Two ways to build it:
 #   MinGW (Linux, the Dockerfile): cmake -S src/loader -B build/loader -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.cmake
@@ -64,13 +64,13 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
 endif()
 
 # File metadata (src/version.rc.in, biorand/re0#148). Its version is the git commit, written to version.h and
-# version.rc at build time by cmake/version.cmake; BIORAND_VERSION overrides it (the Dockerfile's loader
+# version.rc at build time by cmake/version.cmake; ENHANCED_VERSION overrides it (the Dockerfile's loader
 # stage has no .git).
 enable_language(RC)
-# Not kept in the cache: a build folder configured once with -DBIORAND_VERSION=X goes back to git on the
+# Not kept in the cache: a build folder configured once with -DENHANCED_VERSION=X goes back to git on the
 # next configure without it.
-set(loader_version_override "${BIORAND_VERSION}")
-unset(BIORAND_VERSION CACHE)
+set(loader_version_override "${ENHANCED_VERSION}")
+unset(ENHANCED_VERSION CACHE)
 set(version_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(version_h ${version_dir}/version.h)
 set(version_rc ${version_dir}/version.rc)

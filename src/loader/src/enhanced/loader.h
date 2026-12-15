@@ -117,17 +117,17 @@ namespace enhanced
     // Whether a game file (relative to nativePC\) is in a mod or in <game>\nativePC\.
     bool GameFileExists(const wchar_t* nativeRel);
 
-    // Room logging and the biorand-debug.ini options (room.cpp). Needs decrypted game code.
+    // Room logging and the enhanced-debug.ini options (room.cpp). Needs decrypted game code.
     void InstallRoomHooks();
 
-    // True when biorand-debug.ini was found (room.cpp).
+    // True when enhanced-debug.ini was found (room.cpp).
     bool DebugEnabled();
-    // door_skip= from biorand-debug.ini, if it has one (room.cpp).
+    // door_skip= from enhanced-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
 
     // Door skip (doorskip.cpp, biorand/re0#138): Action cuts a door short; with the Door skip setting every door
     // is a plain fade. Also the door timing log. Needs decrypted game code; after InstallRoomHooks (which reads
-    // biorand-debug.ini) and InstallOptionsMenu (which reads the settings).
+    // enhanced-debug.ini) and InstallOptionsMenu (which reads the settings).
     void InstallDoorSkip();
 
     // Enhanced settings in the game's Options menu (optionsmenu.cpp), kept in [ENHANCED] of the game's config.ini.
@@ -190,7 +190,7 @@ namespace enhanced
     void TickInvincibility();
     int SavePointForRoom(int room);
 
-    // Loader bot channel (bot.cpp), strictly gated behind biorand-debug.ini bot=1.
+    // Loader bot channel (bot.cpp), strictly gated behind enhanced-debug.ini bot=1.
     bool BotEnabled();
     bool BotSpeedEnabled();
     float BotInitialSpeed();
@@ -211,10 +211,10 @@ namespace enhanced
     void InstallItemBox();
     // True when the item box hooks are installed (item_box=typewriter).
     bool ItemBoxEnabled();
-    // Debug only (biorand-debug.ini box_items=): replaces the box contents. Game thread only.
+    // Debug only (enhanced-debug.ini box_items=): replaces the box contents. Game thread only.
     void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items);
     // Debug only (debug menu, bot): opens the item box screen from anywhere, as a typewriter does. Game
-    // thread, room playable. On false, *reason says why (no item box in this seed, already open, ...).
+    // thread, room playable. On false, *reason says why (the item box is off, already open, ...).
     bool ItemBoxDebugOpen(const char** reason);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).

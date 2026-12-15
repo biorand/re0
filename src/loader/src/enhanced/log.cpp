@@ -15,7 +15,7 @@ namespace enhanced
         InitializeCriticalSection(&s_lock);
         s_start = GetTickCount64();
         wchar_t path[MAX_PATH * 2];
-        if (!FormatPath(path, L"%s\\biorand.log", dir))
+        if (!FormatPath(path, L"%s\\enhanced.log", dir))
             return;
         // Called before any file hooks are installed, so this is the real CreateFileW.
         s_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,

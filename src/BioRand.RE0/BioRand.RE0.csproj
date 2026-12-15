@@ -18,7 +18,7 @@
     <EmbeddedResource Include="..\..\data\map.draft.json" LogicalName="data/map.draft.json" />
   </ItemGroup>
   <!--
-    data/dinput8.dll is the loader from src/loader. It is not in git: the Dockerfile (and so CI) builds
+    data/dinput8.dll is Resident Evil 0: Enhanced, the mod loader from src/loader. It is not in git: the Dockerfile (and so CI) builds
     it with MinGW, tools/build-loader.sh runs that build locally and src/loader/build.ps1 builds it with MSVC.
     Without it the randomizer still builds, but it fails when it makes a mod.
     Pass -p:RequireLoader=true (as CI does) to fail the build instead.

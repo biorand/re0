@@ -5,7 +5,7 @@
 //   always   Options > Enhanced > Door skip: On (optionsmenu.cpp, config.ini [ENHANCED] DoorSkip): every door is the plain
 //            fade the game uses for vents (door model 0): fade out, the next room loads, fade in. No door
 //            model, no door sound.
-// For tests, biorand-debug.ini door_skip=off|press|always overrides both.
+// For tests, enhanced-debug.ini door_skip=off|press|always overrides both.
 //
 // Every door is also logged with its timings, whatever the setting:
 //   door: tr02 -> tr04:0, model 3 dir 0
@@ -56,7 +56,7 @@ namespace
         Press,
     };
 
-    // biorand-debug.ini door_skip=, for tests; otherwise press, or always with the setting on.
+    // enhanced-debug.ini door_skip=, for tests; otherwise press, or always with the setting on.
     bool s_override;
     Mode s_overrideMode = Mode::Press;
     Mode s_mode = Mode::Press; // of the door in progress
@@ -234,11 +234,11 @@ namespace enhanced
         if (DebugDoorSkip(value))
         {
             if (!ParseMode(value, s_overrideMode))
-                Log("door: bad door_skip '%s' in biorand-debug.ini (off, always or press)", value.c_str());
+                Log("door: bad door_skip '%s' in enhanced-debug.ini (off, always or press)", value.c_str());
             else
             {
                 s_override = true;
-                Log("door: door_skip=%s from biorand-debug.ini", ModeName(s_overrideMode));
+                Log("door: door_skip=%s from enhanced-debug.ini", ModeName(s_overrideMode));
             }
         }
 

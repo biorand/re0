@@ -3,7 +3,7 @@
 One layout round trip in a running session (session.ps1 -Start): about 2 seconds.
 
 .DESCRIPTION
-Copies -Layout to <game>\biorand-itembox-layout.ini (the loader reads it again within 10 frames when it
+Copies -Layout to <game>\enhanced-itembox-layout.ini (the loader reads it again within 10 frames when it
 changes), presses -Keys through the bot channel, takes a full-size shot <OutDir>\<Name>.png and, with
 -Reference, writes <Name>-cmp.png next to it (compare.py: the shot with RE1HD's layout drawn over it, next
 to the reference).
@@ -29,7 +29,7 @@ if (-not $OutDir) { $OutDir = Join-Path $Repo 'artifacts\itembox-layout' }
 $env:RE0_GAME_DIR = $GameDir
 $env:RE0_SHOT_DIR = $OutDir
 Import-Module "$Repo\tools\Re0Harness.psm1" -Force
-$ini = "$GameDir\biorand-itembox-layout.ini"
+$ini = "$GameDir\enhanced-itembox-layout.ini"
 if ($Layout) { Copy-Item $Layout $ini -Force }
 elseif (-not (Test-Path $ini)) { Set-Content $ini '# defaults' }
 if ($Keys.Count) {

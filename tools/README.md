@@ -26,8 +26,8 @@ Without the Steam client, set `RE0_LAUNCHER` to an exe that starts the game inst
 ## Warping to a room
 
 With the loader (`dinput8.dll`) in the game folder, `-Warp <room>:<entry>` starts a new game and then jumps to
-that room the way a door does, so a test can start anywhere. It writes `<game>\biorand-debug.ini`, waits for the
-loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `biorand-debug.ini` again.
+that room the way a door does, so a test can start anywhere. It writes `<game>\enhanced-debug.ini`, waits for the
+loader's `room=<room>` log line, saves `warp-<room>.png` and deletes `enhanced-debug.ini` again.
 
 ```powershell
 ./tools/boot-new-game.ps1 -Warp tr05:0 -Close
@@ -37,13 +37,14 @@ Set-Re0Debug -WarpList 'tr02:0', 'tr05:0' -Give '43:1'   # then Start-Re0 / boot
 Clear-Re0Debug
 ```
 
-`biorand-debug.ini` is for tests only: the loader reads it only from the game folder, never from a mod, and the
+`enhanced-debug.ini` is for tests only: the loader reads it only from the game folder, never from a mod, and the
 mod builder refuses to put it in a seed zip. See
-[Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-biorand-debugini).
+[Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-enhanced-debugini). A loader built before #186
+reads `biorand-debug.ini` and `biorand.log` instead, so these tools can't drive it.
 
 ## Debug menu
 
-F5 always opens the loader's debug menu over the game, with or without `biorand-debug.ini`: room jump, save anywhere,
+F5 always opens the loader's debug menu over the game, with or without `enhanced-debug.ini`: room jump, save anywhere,
 invincibility and an inventory editor. Arrow keys and Enter navigate, Esc goes back. Each action is logged with a
 `debug menu:` line. See [Debug Menu](https://github.com/biorand/re0/wiki/Debug-Menu).
 
@@ -144,7 +145,7 @@ and CI's MinGW build use the same checkout as the generator, so a deployed image
 commit.
 
 The DLL carries file metadata (Properties > Details) with its git commit as the version (#148). `build-loader.sh`
-passes the commit to the Docker build (`--build-arg BIORAND_VERSION=...`); the MSVC and plain CMake builds read it
+passes the commit to the Docker build (`--build-arg ENHANCED_VERSION=...`); the MSVC and plain CMake builds read it
 with `git` at build time.
 
 Without the DLL the solution still builds (with a warning) but generating a mod fails with an error.
@@ -169,7 +170,7 @@ tools/re0-wine.sh --headless --seed out/biorand-re0-27003.zip   # install a seed
 
 Without `--seed`, the loader is `src/BioRand.RE0/data/dinput8.dll` (built with `build-loader.sh` if missing).
 An installed seed (`<work>/game/mods`) stays until the next `--seed` or `--no-seed`. The loader log is
-`<work>/game/biorand.log`, and debug options go in `<work>/game/biorand-debug.ini`. `<work>` is
+`<work>/game/enhanced.log`, and debug options go in `<work>/game/enhanced-debug.ini`. `<work>` is
 `~/.local/share/biorand-re0-wine` unless `RE0_WINE_DIR` is set.
 `tools/re0-wine.sh --help` lists the options. The WMV movies need the GStreamer elements from gst-plugins-good,
 gst-plugins-ugly and gst-libav: without them the game hangs on its first logo movie. On Arch the script unpacks
@@ -203,7 +204,7 @@ RE1HD's `nativePC/arc/room/st01/r100.arc` and `nativePC/arc/id/e_rom/subscr/` `m
 ## Item box screen layout (#160)
 
 The item box screen's layout (`Tune` in `src/loader/src/enhanced/itemboxscreen.cpp`) can be changed while the game runs: with
-`biorand-debug.ini`, the loader reads `<game>\biorand-itembox-layout.ini` again whenever it changes. Boot once, then
+`enhanced-debug.ini`, the loader reads `<game>\enhanced-itembox-layout.ini` again whenever it changes. Boot once, then
 each change is about 2 seconds:
 
 ```powershell
