@@ -1706,6 +1706,9 @@ void TestAttackerOnThisPc()
     CHECK(AttackerOnThisPc(kNoCharacter, kBilly) == AttackerUnit::None);
     CHECK(AttackerOnThisPc(kOtherAttacker, kRebecca) == AttackerUnit::None);
     CHECK(AttackerOnThisPc(7, kRebecca) == AttackerUnit::None);
+    // A spider reported dead in its live routine waits; in its death routine, or another type, not.
+    CHECK(DeathCopyWaits(0x34, 1));
+    CHECK(!DeathCopyWaits(0x34, 2) && !DeathCopyWaits(0x34, 4) && !DeathCopyWaits(0x10, 1) && !DeathCopyWaits(0x35, 1));
 }
 
 // The forced target by character (enemy_target.h): which unit each class forces, and which bits a
