@@ -377,9 +377,11 @@ function Wait-Room([string]$I, [int]$RoomId, [double]$TimeoutSec = 30) { $d = (G
 function Both([string]$Cmd = 'phase ; players ; ui ; coop') { "--- A"; & $Insp -p A $Cmd; "--- B"; & $Insp -p B $Cmd }
 
 # Both players in tr07, playable (Start-Pair with bots on both, New Game on A, the opening skipped).
-function Setup-Tr07 {
+function Setup-Tr07([switch]$ReadSaves) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Pair -BotB | Out-Host
+    # -ReadSaves: A's title past Press any key first (data0.bin read: SlotPoints / Save-Free work in that game).
+    if ($ReadSaves) { Title-ReadSaves A | Out-Host }
     # The New Game at once (CoopTest 11, the guest follows) once both titles are idle: Goto-NewGame's menu
     # keys took 25.5 s of a 31.4 s setup. Goto-NewGame stays the fallback. Not before B's title is idle
     # too: started while B was still in its attract demo (2 of 5 runs), B followed but stayed in the
@@ -1622,12 +1624,19 @@ function Join-FastR {
 }
 
 # From a joined session: the cable car (split 9). Both into ch03 entry 1, Rebecca at the door, F (and the choice), events skipped.
-function Route-CableCar {
+function Route-CableCar([scriptblock]$BeforeRide = $null) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     foreach ($f in @{234 = 0; 216 = 1; 217 = 0; 258 = 0}.GetEnumerator()) { Flag $RebI $f.Key $f.Value }
     Invincible A; Invincible B
     Warp $RebI 102 1; Wait-Room $RebI 102 30 | Out-Null; Warp $BilI 102 1; Wait-Room $BilI 102 30 | Out-Null; Wait-Settled 5 | Out-Null
     Skip-All 30 1.5 | Out-Null
+    if ($BeforeRide) { & $BeforeRide | Out-Host }
+    Ride-CableCar | Out-Host
+    "Route-CableCar: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+# Both in ch03/ch14 (flag 217 clear): Rebecca at the cable car's door, F (and the choice) until the Billy PC spectates.
+function Ride-CableCar {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     MarkBoth
     Tp $RebI 405 0 555 90; Start-Sleep -Milliseconds 300
     $d = (Get-Date).AddSeconds(90)
@@ -1640,7 +1649,7 @@ function Route-CableCar {
         elseif ($ph -eq 2) { K F 4 $RebI }
         Start-Sleep -Milliseconds 250
     }
-    "Route-CableCar: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+    "Ride-CableCar: {0:N1} s (B status '{1}')" -f $sw.Elapsed.TotalSeconds, (StatusOf $BilI)
 }
 
 
@@ -1904,4 +1913,84 @@ function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'Qu
     $unit = Ens A | ? Type -eq $types[$Boss] | Select-Object -First 1 # not $boss: names ignore case
     "Start-BossFight {0}: {1:N1} s, slot {2} routine {3}/{4} hp {5}; events A {6} B {7}" -f $Boss, $sw.Elapsed.TotalSeconds, $unit.Slot, $unit.R, $unit.Sub, $unit.Hp, (EventOf A).Key, (EventOf B).Key | Out-Host
     if ($unit) { $unit.Slot }
+}
+
+# ==== Splits night 2 (16 Dec 2026): saves, game over, Load Game, retries ====================================
+# Save slots as the game's own Save/Load list sees them: 0x5D28C0 (the list's "has data") reads the slot record's
+# save point byte (cSaveManager +0xC8 + n * 0x1C850 + 4) and shows "No Data" when it is 0. Valid only once this PC
+# read data0.bin (the title past "Press any key": the read fills the records from the file; before it every slot
+# is 0, which is what the first splits night saw). Returns 20 ints (slot 1 first), or $null before the read.
+function SaveMgr([string]$I) { [Convert]::ToInt64(((& $Insp -p $I 'u32 [0xDCC018]+0x20') -replace '.*\(0x([0-9A-Fa-f]+)\).*', '$1'), 16) }
+function SaveRead([string]$I) { "$(& $Insp -p $I 'u32 [[0xDCC018]+0x20]+0xA0')" -notmatch '^0 ' }
+function SlotPoints([string]$I) {
+    if (-not (SaveRead $I)) { return $null }
+    $cs = SaveMgr $I
+    $cmd = (0..19 | % { 'u8 0x{0:X}' -f ($cs + 0xC8 + $_ * 0x1C850 + 4) }) -join ' ; '
+    @(& $Insp -p $I $cmd | % { [int]("$_" -replace '\s.*', '') })
+}
+function SlotsLine([string]$I) { $p = SlotPoints $I; if (-not $p) { return "$I hasn't read the save file" }; (0..19 | % { "{0}:{1}" -f ($_ + 1), $(if ($p[$_]) { 'data' } else { 'No Data' }) }) -join ' ' }
+# data0.bin (read only: its write time). Every save writes the whole file from the saving PC's mirror, so a save is
+# only safe while the file is unchanged since that PC read it ($global:SaveStamp, set by Stamp-Saves).
+function SaveFile { Get-ChildItem "${env:ProgramFiles(x86)}\Steam\userdata" -Recurse -Depth 4 -Filter data0.bin -ErrorAction SilentlyContinue | ? { $_.FullName -like '*\339340\remote\*' } | select -First 1 }
+function Stamp-Saves { $global:SaveStamp = (SaveFile).LastWriteTimeUtc }
+# A host save to $Slot (15..19 only) after the checks: this PC read the file, the game's list shows the slot as No
+# Data, data0.bin unchanged since the read (Stamp-Saves), the user's game not running. The bot's SaveSlot (op 3).
+function Save-Free([string]$I, [int]$Slot) {
+    if ($Slot -lt 15 -or $Slot -gt 19) { throw "Save-Free: only slots 15..19" }
+    if (UserGame) { return "Save-Free: the user's game is running: not saving" }
+    $p = SlotPoints $I; if (-not $p) { return "Save-Free: $I hasn't read the save file: not saving" }
+    if ($p[$Slot - 1] -ne 0) { return "Save-Free: slot $Slot holds a save: not saving" }
+    if (-not $global:SaveStamp -or (SaveFile).LastWriteTimeUtc -ne $global:SaveStamp) { return "Save-Free: data0.bin changed since $I read it: not saving" }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $I
+    Act $I SaveSlot -I0 ($Slot - 1) | Out-Null
+    $d = (Get-Date).AddSeconds(15); while ((Get-Date) -lt $d -and (SlotPoints $I)[$Slot - 1] -eq 0) { Start-Sleep -Milliseconds 200 }
+    Start-Sleep -Milliseconds 500; Stamp-Saves
+    "Save-Free ${I}: slot $Slot point $((SlotPoints $I)[$Slot - 1]) in {0:N1} s; data0.bin {1}" -f $sw.Elapsed.TotalSeconds, (SaveFile).LastWriteTime
+}
+# A's title to its main menu (state 0x20: the save file read), then the slots stamped.
+function Title-ReadSaves([string]$I = 'A', [double]$TimeoutSec = 30) {
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        $t = TitleState $I; if ($t -and $t.State -eq 0x20) { break }
+        if (-not $t -or $t.State -lt 7) { try { CoopSkip $I 1 } catch {} }
+        elseif ($t.State -eq 7 -or ($t.State -ge 8 -and $t.State -le 0x10) -or $t.State -eq 0x1F) { K Enter 4 $I }
+        Start-Sleep -Milliseconds 250
+    }
+    Stamp-Saves; SlotsLine $I
+}
+# A game over for both: the fatal row of the test hit (group 3 index 7: reaction kind 17, the player dies at once;
+# kinds 17..19 are the death rows of the reaction table 0xD8D6F8) on $V's own player, then both titles.
+function Die([string]$V, [double]$TimeoutSec = 30) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; Invincible $V 0; TestHit $V 1 3 7
+    if (-not (Wait-Log $V 'died: game over' 8)) { return "Die ${V}: no death ($(Log $V 1 'test hit'))" }
+    $a = Wait-Area A title $TimeoutSec; $b = Wait-Area B title $TimeoutSec
+    "Die ${V}: both titles {0} in {1:N1} s" -f ($a -and $b), $sw.Elapsed.TotalSeconds
+}
+# The host's title: Load Game -> Continue (the most recent save; the guest follows by M19's Load Game in step), both
+# playable. Main menu item 0 is Load Game, state 0x25 item 0 Continue.
+# -Slot (1..20): the list opens on sSaveManager +0x24 (the last slot saved or loaded; 0 in a fresh game), so that is
+# written first; the log's "loads slot N's record" (0-based) tells which one loaded.
+function Continue-Host([int]$Slot = 0, [double]$TimeoutSec = 40) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $d = (Get-Date).AddSeconds($TimeoutSec)
+    if ($Slot -gt 0) { $hex = ([BitConverter]::GetBytes([int32]($Slot - 1)) | % { $_.ToString('X2') }) -join ''; & $Insp -p A --write write '[0xDCC018]+0x24' $hex | Out-Null }
+    while ((Get-Date) -lt $d -and (AreaOf A) -eq 'title') {
+        $t = TitleState A
+        if (-not $t) { }
+        elseif ($t.State -eq 0x20) { if ($t.Menu -ne 0) { K Up 3 A } else { K Enter 3 A } }
+        elseif ($t.State -eq 0x25) { if ($t.Cursor -gt 0) { K Up 3 A } else { K Enter 3 A } }
+        elseif ($t.State -lt 7) { try { CoopSkip A 1 } catch {} }
+        elseif ($t.State -eq 7 -or ($t.State -ge 8 -and $t.State -le 0x10) -or $t.State -eq 0x1F) { K Enter 3 A }
+        Start-Sleep -Milliseconds 250
+    }
+    while ((Get-Date) -lt $d -and -not ((Room A) -gt 0 -and (Room B) -gt 0 -and (Wait-Settled 0.3))) { Start-Sleep -Milliseconds 200 }
+    "Continue-Host: {0:N1} s (A {1}, B {2}; {3})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B), ((LogSince A | Select-String 'loads slot \d+' | select -Last 1).Matches.Value)
+}
+# A fresh pair straight into the host's most recent save (slot 16: ch14 at the cable car, 15 Dec 2026), both linked.
+function Start-FromSave {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Start-Pair -BotB | Out-Host
+    Title-ReadSaves A | Out-Null
+    $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d) { $t = TitleState B; if ($t -and $t.State -ge 7) { break }; try { CoopSkip B 1 } catch {}; Start-Sleep -Milliseconds 250 }
+    Continue-Host 16 | Out-Host
+    "Start-FromSave: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
