@@ -2998,7 +2998,8 @@ function LurkerState([string]$I) {
 # Into pl16 as pl1f (flag 241) with $Owner first, the Lurker's done mask cleared on the owner (a first visit), $Victim to
 # the trigger point (local (850, -200, 1400), on the catwalk); once it is up (state 6/7), $Victim backs off along the catwalk to local x $BackX,
 # more than 310 from it (the catwalk is x 212..962 at z ~1400). Records both PCs' fight views for $Sec.
-function Lurker-Swallow([string]$Victim = 'B', [string]$Owner = 'A', [double]$BackX = 420, [double]$Sec = 25, [switch]$NoWarp, [switch]$NoStruggle) {
+function Lurker-Swallow([string]$Victim = 'B', [string]$Owner = 'A', [double]$BackX = 420, [double]$Sec = 25, [switch]$NoWarp, [switch]$NoStruggle,
+                        [double]$ShootAt = -1, [int]$Shots = 3, [int]$PerTick = 1) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     if (-not $NoWarp) { foreach ($i in 'A', 'B') { Flag $i 241 1 }; Arm-Room pl16 | Out-Null; Warp-Both 163 $Owner | Out-Null }
     $far = if ($Victim -eq 'A') { 'B' } else { 'A' }
@@ -3011,12 +3012,17 @@ function Lurker-Swallow([string]$Victim = 'B', [string]$Owner = 'A', [double]$Ba
     $d = Join-Path $env:TEMP "re0-pin-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
     $recs = foreach ($i in 'A', 'B') { Start-Process -FilePath $Insp -ArgumentList '-p', $i, '-t', $Sec, 'sample', 'fight', 33 -RedirectStandardOutput "$d\$i.txt" -NoNewWindow -PassThru }
     Tp $Victim ($o[0] + $tx[0]) ($o[1] + $tx[1]) ($o[2] + $tx[2])
-    $t = [Diagnostics.Stopwatch]::StartNew(); $moved = $false; $log = @()
+    $t = [Diagnostics.Stopwatch]::StartNew(); $moved = $false; $log = @(); $held = $null; $shot = 0
     while ($t.Elapsed.TotalSeconds -lt $Sec) {
         $l = LurkerState $Owner; if (-not $l) { break }
         $log += "{0,5:N1} s R{1}/{2} state {3} hp {4} ({5},{6},{7}) yaw {8}" -f $t.Elapsed.TotalSeconds, $l.R, $l.Sub, $l.State, $l.Hp, $l.X, $l.Y, $l.Z, $l.Yaw
         if (-not $moved -and $l.State -ge 6 -and $l.State -le 7) {
             Tp $Victim ($o[0] + $BackX) ($o[1] - 200) ($o[2] + 1400); $moved = $true; $log += "  victim backs off to local x $BackX" }
+        # -ShootAt: $ShootAt s into the swallow (the victim in think 2/10), the other player shoots the frog $Shots times.
+        if ($ShootAt -ge 0 -and $shot -lt $Shots) {
+            if (-not $held -and "$(Think $Victim)" -match '^\s*2\s+10') { $held = $t.Elapsed.TotalSeconds; $log += "  victim swallowed at {0:N1} s" -f $held }
+            if ($held -and $t.Elapsed.TotalSeconds - $held -ge $ShootAt) { for ($j = 0; $j -lt $PerTick -and $shot -lt $Shots; $j++) { Shoot $far $l.Slot; $shot++ }; $log += "  $far shoots it ({0:N1} s, hp {1})" -f $t.Elapsed.TotalSeconds, $l.Hp }
+        }
         if ((PhaseNo $Victim) -ne 1) { break }
         Start-Sleep -Milliseconds 300
     }
