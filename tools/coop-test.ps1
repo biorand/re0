@@ -2985,3 +2985,43 @@ function Sub-Episodes([string]$File, [int]$R = 1, [int]$Sub = 13) {
     }
     $out
 }
+# ==== The Lurker (pl16 as pl1f, flag 241: behaviour 7, the one that always comes up on a first visit) =========
+# Its AI is the 27-state machine at +0x6DC4 (0x454400): behaviour +0x6E24 per room and camera cut (0x451B80), a done
+# mask +0x6E20, state 1 waits for a player within 100 of the behaviour's trigger point (+0x6AD0 + 16 b) with its
+# story-flag gate (+0x6D24 + 4 b) open; state 7 swallows (sub 6 -> 7) a target in front of it, on its level and more
+# than 310 away (0x455580 == 0xF), else lashes its tongue (sub 1).
+function LurkerState([string]$I) {
+    $e = Ens $I | ? Type -eq 0x30 | Select-Object -First 1; if (-not $e) { return $null }
+    $v = @(& $Insp -p $I "i32 0x$($e.Unit)+0x6E24 ; u32 0x$($e.Unit)+0x6DC4 ; u32 0x$($e.Unit)+0x6E20 ; u32 0x$($e.Unit)+0x6E00" | % { [int64](("$_" -split '\s+')[0]) })
+    [pscustomobject]@{ Slot = $e.Slot; R = $e.R; Sub = $e.Sub; Hp = $e.Hp; X = $e.X; Y = $e.Y; Z = $e.Z; Yaw = $e.Yaw; Unit = $e.Unit; Beh = $v[0]; State = $v[1]; Done = $v[2]; Target = $v[3] }
+}
+# Into pl16 as pl1f (flag 241) with $Owner first, the Lurker's done mask cleared on the owner (a first visit), $Victim to
+# the trigger point (local (850, -200, 1400), on the catwalk); once it is up (state 6/7), $Victim backs off along the catwalk to local x $BackX,
+# more than 310 from it (the catwalk is x 212..962 at z ~1400). Records both PCs' fight views for $Sec.
+function Lurker-Swallow([string]$Victim = 'B', [string]$Owner = 'A', [double]$BackX = 420, [double]$Sec = 25, [switch]$NoWarp, [switch]$NoStruggle) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $NoWarp) { foreach ($i in 'A', 'B') { Flag $i 241 1 }; Arm-Room pl16 | Out-Null; Warp-Both 163 $Owner | Out-Null }
+    $far = if ($Victim -eq 'A') { 'B' } else { 'A' }
+    Act4 $Victim CoopTest 17 900 999 $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; Act4 $far CoopTest 17 900 999 1 | Out-Null
+    $l = LurkerState $Owner; if (-not $l) { return "no Lurker" }
+    & $Insp -p $Owner --write write "0x$($l.Unit)+0x6E20" '00000000' | Out-Null; & $Insp -p $Owner --write write "0x$($l.Unit)+0x6DC4" '00000000' | Out-Null
+    $o = @(& $Insp -p $Owner 'f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x20 ; f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x24 ; f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x28' | % { [double](("$_" -split '\s+')[0]) })
+    $tx = @(& $Insp -p $Owner "f32 0x$($l.Unit)+0x6B40 ; f32 0x$($l.Unit)+0x6B44 ; f32 0x$($l.Unit)+0x6B48" | % { [double](("$_" -split '\s+')[0]) })
+    MarkBoth
+    $d = Join-Path $env:TEMP "re0-pin-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $recs = foreach ($i in 'A', 'B') { Start-Process -FilePath $Insp -ArgumentList '-p', $i, '-t', $Sec, 'sample', 'fight', 33 -RedirectStandardOutput "$d\$i.txt" -NoNewWindow -PassThru }
+    Tp $Victim ($o[0] + $tx[0]) ($o[1] + $tx[1]) ($o[2] + $tx[2])
+    $t = [Diagnostics.Stopwatch]::StartNew(); $moved = $false; $log = @()
+    while ($t.Elapsed.TotalSeconds -lt $Sec) {
+        $l = LurkerState $Owner; if (-not $l) { break }
+        $log += "{0,5:N1} s R{1}/{2} state {3} hp {4} ({5},{6},{7}) yaw {8}" -f $t.Elapsed.TotalSeconds, $l.R, $l.Sub, $l.State, $l.Hp, $l.X, $l.Y, $l.Z, $l.Yaw
+        if (-not $moved -and $l.State -ge 6 -and $l.State -le 7) {
+            Tp $Victim ($o[0] + $BackX) ($o[1] - 200) ($o[2] + 1400); $moved = $true; $log += "  victim backs off to local x $BackX" }
+        if ((PhaseNo $Victim) -ne 1) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    $recs | % { if (-not $_.HasExited) { $_.Kill() } }
+    "Lurker-Swallow victim {0} owner {1}: {2:N0} s" -f $Victim, $Owner, $sw.Elapsed.TotalSeconds
+    $log | Select-Object -Unique
+    "victim's episodes:"; Grab-Episodes "$d\$Victim.txt" | ft -AutoSize | Out-String -Width 200
+}
