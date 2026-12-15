@@ -1658,4 +1658,137 @@ function Test-ResyncApart([string]$Away = $RebI) {
     $own = if ($BilI -eq 'B') { 'Billy' } else { 'Rebecca' }
     $ctl = (PlayersXZ B).controlled
     "Test-ResyncApart: {0:N1} s, B controls {1} in room {2} ({3}), status A '{4}' B '{5}'" -f $t.Elapsed.TotalSeconds, $ctl.Name, (Room B), $(if ($ctl.Name -eq $own) { 'ok' } else { 'WRONG' }), (StatusOf A), (StatusOf B)
+# ==== Enemy sweep (Dec 2026): every enemy class with co-op sync =======================================
+# Warp-Both (owner first), Keep-Hp (a background job that tops both players' HP up), Ens (enemies with their
+# arrange slot, the co-op net id), Drift (both PCs sampled at once: the puppets against the owner's units, raw
+# and at the best playback lag), Shoot (bot CoopTest 16: our player's hit on an enemy slot through its +0x8C,
+# the co-op routing included), Kills (sGameState +0x12), LogCount. See the Co-op wiki page, "Enemy sweep".
+function Ens([string]$I) {
+    Insp $I enemies | % {
+        if ($_ -match '^#(\d+)\s+type 0x([0-9A-F]+) room (\S+)\s+routine (-?\d+)/(-?\d+)/(-?\d+) state (-?\d+) hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) motion 0x([0-9A-F]+) f ([-\d.]+) unit 0x([0-9A-F]+) slot (-?\d+) yaw (-?\d+) attr (\S+) coll 0x([0-9A-F]+)') {
+            $t = [Convert]::ToInt32($Matches[2], 16)
+            if ($t -ge 0x10 -and $t -le 0x6F) {
+                [pscustomobject]@{ Idx = [int]$Matches[1]; Type = $t; Room = $Matches[3]; R = [int]$Matches[4]; Sub = [int]$Matches[5]; State = [int]$Matches[7]
+                    Hp = [int]$Matches[8]; X = [int]$Matches[9]; Y = [int]$Matches[10]; Z = [int]$Matches[11]; Motion = $Matches[12]; Unit = $Matches[14]
+                    Slot = [int]$Matches[15]; Yaw = [int]$Matches[16]; Attr = $Matches[17]; Coll = $Matches[18] } } } }
+}
+function EnTable([string]$I) { Ens $I | ft Slot, Type, R, Sub, Hp, X, Y, Z, Yaw, Motion, Coll -AutoSize | Out-String -Width 160 }
+# Owner first (it keeps the room's AI), then the other one; both settled.
+function Warp-Both([int]$RoomId, [string]$Owner = 'A', [int]$Entry = 0, [int]$OtherEntry = -1) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $other = if ($Owner -eq 'A') { 'B' } else { 'A' }
+    # A room can load as a variant (tr02 as tr1b): the warp's own room= line, then the main phase.
+    Warp $Owner $RoomId $Entry; $ok1 = [bool](Wait-Log $Owner 'room=' 25) -and (Wait-Settled 8 @($Owner))
+    Warp $other $RoomId $(if ($OtherEntry -ge 0) { $OtherEntry } else { $Entry }); $ok2 = [bool](Wait-Log $other 'room=' 25)
+    Wait-Settled 8 | Out-Null
+    "Warp-Both {0} (owner {1}): {2:N1} s ({3}/{4})" -f $RoomId, $Owner, $sw.Elapsed.TotalSeconds, $ok1, $ok2
+}
+# (Kills: the kill count, u16 sGameState+0x38+0x12, 0x59CF40 / 0x417CD9.)
+# Both players' HP back to $Set whenever it drops below $Min (every 250 ms), so a fight never ends in a game over;
+# the damage itself still shows in the logs and in a dip. A detached hidden pwsh (it outlives this shell, ends
+# with the games or Stop-Hp; pid in %TEMP%\re0-hp-<pair>.pid, log beside it).
+function Keep-Hp([int]$Min = 90, [int]$Set = 140) {
+    Stop-Hp
+    $pidFile = Join-Path $env:TEMP "re0-hp-$CoopTag.pid"; $log = Join-Path $env:TEMP "re0-hp-$CoopTag.log"
+    $script = @"
+`$env:RE0_COOP_ROOT = '$CoopRoot'
+`$hex = '$((([BitConverter]::GetBytes([int32]$Set) | % { $_.ToString('X2') }) -join ''))'
+while (@(Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { `$_.Path -like '$CoopRoot\*' } catch { `$false } }).Count -gt 0) {
+    foreach (`$i in 'A', 'B') {
+        `$l = & '$Insp' -p `$i 'i32 [[0xDCBF3C]+0x2C]+0x1030' 2>`$null
+        if ("`$l" -match '^\s*(-?\d+)' -and [int]`$Matches[1] -lt $Min -and [int]`$Matches[1] -gt -100) { & '$Insp' -p `$i --write write '[[0xDCBF3C]+0x2C]+0x1030' `$hex | Out-Null; Add-Content '$log' "`$(Get-Date -f HH:mm:ss.f) `$i hp `$(`$Matches[1]) -> $Set" }
+    }
+    Start-Sleep -Milliseconds 250
+}
+"@
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $p = Start-Process pwsh -ArgumentList '-NoProfile', '-EncodedCommand', $enc -WindowStyle Hidden -PassThru
+    Set-Content $pidFile $p.Id
+    "Keep-Hp: pid $($p.Id) (below $Min -> $Set)"
+}
+function Stop-Hp {
+    $pidFile = Join-Path $env:TEMP "re0-hp-$CoopTag.pid"
+    if (Test-Path $pidFile) { $id = [int](Get-Content $pidFile); $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p -and $p.ProcessName -eq 'pwsh') { Stop-Process -Id $id -Force }; Remove-Item $pidFile }
+}
+function HpLog([int]$N = 10) { $log = Join-Path $env:TEMP "re0-hp-$CoopTag.log"; if (Test-Path $log) { Get-Content $log -Tail $N } }
+# Our player on $I hits enemy arrange slot $Slot (-1 the nearest) with weapon id $Weapon (3 the handgun), level $Level.
+function Shoot([string]$I, [int]$Slot = -1, [int]$Weapon = 3, [int]$Level = 1, [switch]$Melee) {
+    Bot $I; Send-Re0DebugAction -Action CoopTest -I0 16 -I1 $Slot -I2 $Weapon -I3 $Level -Flags $(if ($Melee) { 1 } else { 0 }) | Out-Null
+}
+function Kills([string]$I) { $l = & $Insp -p $I 'u16 [0xDCBE9C]+0x4A'; if ("$l" -match '^\s*(\d+)') { [int]$Matches[1] } else { -1 } }
+# Lines of $I's log after its mark that match $Re.
+function LogCount([string]$I, [string]$Re) { $p = "$CoopRoot\$I\enhanced.log"; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; @((Get-Content $p -ReadCount 0) | Select-Object -Skip $from | ? { $_ -match $Re }).Count }
+function LogAfter([string]$I, [string]$Re, [int]$N = 40) { $p = "$CoopRoot\$I\enhanced.log"; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; (Get-Content $p -ReadCount 0) | Select-Object -Skip $from | ? { $_ -match $Re } | Select-Object -Last $N }
+# Both PCs' enemies sampled every 33 ms for $Sec seconds (two re0-inspect samplers, wall clock). For every live
+# puppet sample, the owner's unit (same arrange slot) at the same time minus a lag (0..400 ms, interpolated):
+# Raw = at lag 0, Best = at the lag with the smallest mean distance (the owner's states play back
+# interp_delay + transport later). Yaw and motion compare at the best lag.
+function Drift([double]$Sec = 6, [string]$Owner = 'A') {
+    $puppet = if ($Owner -eq 'A') { 'B' } else { 'A' }
+    $dir = Join-Path $env:TEMP "re0-drift-$CoopTag"; New-Item -ItemType Directory -Force $dir | Out-Null
+    $pa = Start-Process -FilePath $Insp -ArgumentList '-p', $Owner, '-t', $Sec, 'sample', 'enemies', '33' -RedirectStandardOutput "$dir\o.txt" -NoNewWindow -PassThru
+    $pb = Start-Process -FilePath $Insp -ArgumentList '-p', $puppet, '-t', $Sec, 'sample', 'enemies', '33' -RedirectStandardOutput "$dir\p.txt" -NoNewWindow -PassThru
+    $pa.WaitForExit(); $pb.WaitForExit()
+    $parse = { param($f) $h = @{}; foreach ($l in Get-Content $f) {
+            if ($l -match '^(\d+) #\d+\s+type 0x([0-9A-F]+) .* hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) motion 0x([0-9A-F]+) .* slot (-?\d+) yaw (-?\d+)') {
+                $t = [Convert]::ToInt32($Matches[2], 16); if ($t -lt 0x10 -or $t -gt 0x6F) { continue }
+                $s = [int]$Matches[8]; if (-not $h.ContainsKey($s)) { $h[$s] = [Collections.Generic.List[object]]::new() }
+                $h[$s].Add([pscustomobject]@{ T = [long]$Matches[1]; Type = $t; Hp = [int]$Matches[3]; X = [double]$Matches[4]; Y = [double]$Matches[5]; Z = [double]$Matches[6]; M = $Matches[7]; Yaw = [double]$Matches[9] }) } }; $h }
+    $o = & $parse "$dir\o.txt"; $p = & $parse "$dir\p.txt"
+    $at = { param($list, $t) # owner sample interpolated at time t
+        if ($list.Count -eq 0 -or $t -lt $list[0].T -or $t -gt $list[$list.Count - 1].T) { return $null }
+        $lo = 0; $hi = $list.Count - 1; while ($hi - $lo -gt 1) { $mid = [int](($lo + $hi) / 2); if ($list[$mid].T -le $t) { $lo = $mid } else { $hi = $mid } }
+        $a = $list[$lo]; $b = $list[$hi]; $k = if ($b.T -ne $a.T) { ($t - $a.T) / ($b.T - $a.T) } else { 0 }
+        [pscustomobject]@{ X = $a.X + ($b.X - $a.X) * $k; Y = $a.Y + ($b.Y - $a.Y) * $k; Z = $a.Z + ($b.Z - $a.Z) * $k; Yaw = $a.Yaw; M = $(if ($k -lt 0.5) { $a.M } else { $b.M }); Hp = $a.Hp } }
+    $lags = 0..40 | % { $_ * 10 }; $best = 0; $bestMean = [double]::MaxValue; $res = @{}
+    foreach ($lag in $lags) {
+        $sum = 0; $n = 0
+        foreach ($s in $p.Keys) { if (-not $o.ContainsKey($s)) { continue }; foreach ($q in $p[$s]) { if ($q.Hp -le 0) { continue }; $w = & $at $o[$s] ($q.T - $lag); if ($w) { $sum += [math]::Sqrt(($q.X - $w.X) * ($q.X - $w.X) + ($q.Z - $w.Z) * ($q.Z - $w.Z)); $n++ } } }
+        if ($n -gt 0 -and $sum / $n -lt $bestMean) { $bestMean = $sum / $n; $best = $lag }
+    }
+    foreach ($s in ($p.Keys | Sort-Object)) {
+        if (-not $o.ContainsKey($s)) { [pscustomobject]@{ Slot = $s; Type = '0x{0:X2}' -f $p[$s][0].Type; Note = 'no owner unit' }; continue }
+        $raw = @(); $bd = @(); $yd = @(); $mm = 0; $n = 0
+        foreach ($q in $p[$s]) {
+            if ($q.Hp -le 0) { continue }
+            $w0 = & $at $o[$s] $q.T; $w = & $at $o[$s] ($q.T - $best); if (-not $w -or -not $w0) { continue }
+            $raw += [math]::Sqrt(($q.X - $w0.X) * ($q.X - $w0.X) + ($q.Z - $w0.Z) * ($q.Z - $w0.Z))
+            $bd += [math]::Sqrt(($q.X - $w.X) * ($q.X - $w.X) + ($q.Z - $w.Z) * ($q.Z - $w.Z))
+            $dy = [math]::Abs($q.Yaw - $w.Yaw) % 360; if ($dy -gt 180) { $dy = 360 - $dy }; $yd += $dy
+            if ($q.M -eq $w.M) { $mm++ }; $n++
+        }
+        if ($n -eq 0) { [pscustomobject]@{ Slot = $s; Type = '0x{0:X2}' -f $p[$s][0].Type; Note = 'dead or no overlap' }; continue }
+        $sorted = $bd | Sort-Object; $p95 = $sorted[[int][math]::Floor(0.95 * ($sorted.Count - 1))]
+        $mv = $o[$s][$o[$s].Count - 1]; $mv0 = $o[$s][0]
+        [pscustomobject]@{ Slot = $s; Type = '0x{0:X2}' -f $p[$s][0].Type; N = $n; Moved = [int][math]::Sqrt(($mv.X - $mv0.X) * ($mv.X - $mv0.X) + ($mv.Z - $mv0.Z) * ($mv.Z - $mv0.Z))
+            RawMean = [math]::Round(($raw | Measure-Object -Average).Average, 1); RawMax = [math]::Round(($raw | Measure-Object -Maximum).Maximum, 1)
+            Lag = $best; Mean = [math]::Round(($bd | Measure-Object -Average).Average, 1); P95 = [math]::Round($p95, 1); Max = [math]::Round(($bd | Measure-Object -Maximum).Maximum, 1)
+            YawMean = [math]::Round(($yd | Measure-Object -Average).Average, 1); Motion = '{0:N0}%' -f (100 * $mm / $n) }
+    }
+}
+# Both players' HP floor in the loader (bot CoopTest 17, every playable frame): A below $MinA back to $SetA, B likewise.
+function Hp-Floor([int]$MinA = 110, [int]$SetA = 150, [int]$MinB = 150, [int]$SetB = 250) { Act4 A CoopTest 17 $MinA $SetA | Out-Null; Act4 B CoopTest 17 $MinB $SetB | Out-Null }
+# A fresh pair with Billy joined, both invincible, HP kept up: stop, deploy, Setup-Tr07, Join-Fast2 (~35 s).
+function Fresh-Pair {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Stop-Hp; Stop-Both; Deploy; Setup-Tr07 | Out-Host; Join-Fast2 | Out-Host
+    Invincible A; Invincible B; Hp-Floor
+    "Fresh-Pair: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+# A sampler of $I's enemies (every $Ms) in the background for $Sec; Trace-Show prints each slot's changes of routine/sub,
+# HP, motion and height (50-unit steps), with the time since the start: what an enemy did during a test.
+function Trace-Start([string]$I = 'A', [double]$Sec = 20, [int]$Ms = 50) {
+    $d = Join-Path $env:TEMP "re0-trace-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $global:TraceProc = Start-Process -FilePath $Insp -ArgumentList '-p', $I, '-t', $Sec, 'sample', 'enemies', $Ms -RedirectStandardOutput "$d\$I.txt" -NoNewWindow -PassThru
+}
+function Trace-Show([string]$I = 'A', [int]$Max = 80, [switch]$NoWait) {
+    if (-not $NoWait -and $global:TraceProc) { $global:TraceProc.WaitForExit() }
+    $f = Join-Path $env:TEMP "re0-trace-$CoopTag\$I.txt"; $last = @{}; $t0 = 0
+    $out = foreach ($l in Get-Content $f) {
+        if ($l -notmatch '^(\d+) #\d+\s+type 0x([0-9A-F]+) .* routine (-?\d+)/(-?\d+)/(-?\d+) .* hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) motion 0x([0-9A-F]+) .* slot (-?\d+)') { continue }
+        $t = [Convert]::ToInt32($Matches[2], 16); if ($t -lt 0x10 -or $t -gt 0x6F) { continue }
+        if ($t0 -eq 0) { $t0 = [long]$Matches[1] }
+        $k = "$($Matches[3])/$($Matches[4]) hp$($Matches[6]) y$([int]([int]$Matches[8] / 50) * 50) m$($Matches[10])"
+        if ($last[$Matches[11]] -ne $k) { $last[$Matches[11]] = $k; "{0,6:N2} s{1} 0x{2} r{3}/{4}/{5} hp{6} ({7},{8},{9}) m{10}" -f (([long]$Matches[1] - $t0) / 1000.0), $Matches[11], $Matches[2], $Matches[3], $Matches[4], $Matches[5], $Matches[6], $Matches[7], $Matches[8], $Matches[9], $Matches[10] }
+    }
+    $out | Select-Object -First $Max
 }
