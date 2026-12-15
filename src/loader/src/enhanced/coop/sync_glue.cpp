@@ -20,6 +20,8 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/flag/sFlag.h"
+#include "mt/sSound.h"
 
 #include <cstdarg>
 #ifdef _MSC_VER
@@ -44,13 +46,6 @@ namespace
     namespace combat = enhanced::coop::combat;
     using enhanced::coop::PlayerCharacter;
 
-    constexpr uintptr_t kFlagManager = 0xDCC014;     // sFlag*
-    constexpr size_t kFlagBits = 0x20;               // u32[0x47]
-    constexpr uintptr_t kSetFlag = 0x59BD50;         // __thiscall(sFlag*, u32 id, u32 val), ret 8 (side effects)
-    constexpr uintptr_t kSetFlagRaw = 0x59CD20;      // __thiscall(sFlag*, u16 id, u32 val), ret 8 (bit only)
-    constexpr uintptr_t kSetEnemyFlag = 0x59C320;    // __thiscall(sFlag*, u32 id, u32 val) -> bool done, ret 8 (loads first)
-    constexpr uintptr_t kBgmManager = 0xDD20A0;      // ecx of the BGM refresh (SetBGMFlag op 0x577E5C)
-    constexpr uintptr_t kBgmRefresh = 0x643490;      // __thiscall(bgm*)
     constexpr uintptr_t kItemManager = 0xDCBF44;     // sItem*
     constexpr size_t kBagBase = 0x20;                // Bag[2] (0x40 each): Rebecca, Billy
     constexpr size_t kBagByte = 0xA0;                // u8 per character
@@ -101,9 +96,7 @@ namespace
     constexpr uintptr_t kAreaGameStartDti = 0xDCBFE4;
     constexpr uintptr_t kAreaVtTitle = 0xCB5DA0, kAreaVtInGameStart = 0xCB5A68, kAreaVtGame = 0xCB5968;
 
-    using SetFlagFn = void(__thiscall*)(void* flags, uint32_t id, uint32_t value);
-    using SetEnemyFlagFn = uint32_t(__thiscall*)(void* flags, uint32_t id, uint32_t value);
-    using ThisFn = void(__thiscall*)(void* self);
+
     using BagRemoveFn = int(__thiscall*)(void* bag, int id, int count);
     using BagAddFn = int(__thiscall*)(void* bag, int id, int count);
     using AllocFn = int(__thiscall*)(void* arrange, int room);
@@ -335,14 +328,11 @@ namespace
         uint64_t startMs = 0;
     };
     std::vector<PendingSpawn> s_pendingSpawns;
-    // 0x59C320 keeps one load state for every caller (sFlag +0x13C: 0 idle, 1 loading) and, once the
-    // loads it asked for are done, sets the flag of whichever call comes next. So our spawn and a
-    // script's SetEnemyFlag (op 0x27) must not overlap: ours waits while the state is the script's,
-    // and the op yields while it is ours (Hook_SetEnemyFlagOp). M10 review.
-    constexpr size_t kFlagLoadState = 0x13C;
+    // setEnemyFlag keeps one load state for every caller (sFlag::mLoadState) and, once the loads it
+    // asked for are done, sets the flag of whichever call comes next. So our spawn and a script's
+    // SetEnemyFlag (op 0x27) must not overlap: ours waits while the state is the script's, and the op
+    // yields while it is ours (Hook_SetEnemyFlagOp). M10 review.
     bool s_spawnOwnsLoad;
-
-    int32_t FlagLoadState(const void* flags) { return *reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(flags) + kFlagLoadState); }
 
     // Drops the waiting spawns. A load we started is given up: its state goes back to idle, so a
     // later SetEnemyFlag asks for its own resources again instead of finishing ours.
@@ -350,8 +340,8 @@ namespace
     {
         if (s_spawnOwnsLoad)
         {
-            if (auto flags = *reinterpret_cast<uint8_t**>(kFlagManager))
-                *reinterpret_cast<int32_t*>(flags + kFlagLoadState) = 0;
+            if (auto flags = ::game::sFlag::instance)
+                flags->mLoadState = 0;
             s_spawnOwnsLoad = false;
         }
     }
@@ -429,7 +419,7 @@ namespace
 
     bool ReadFrame(sync::GameFrame& g)
     {
-        auto flags = Global<uint8_t>(kFlagManager);
+        auto flags = ::game::sFlag::instance;
         auto items = Global<uint8_t>(kItemManager);
         if (flags == nullptr || items == nullptr)
             return false;
@@ -438,7 +428,7 @@ namespace
         // OnLocalFrame would send the old one back to the other player as a local change (and
         // the new one again once the spawn completes, which can spawn the enemy twice there).
         static uint8_t s_frameFlags[sync::kFlagBytes];
-        std::memcpy(s_frameFlags, flags + kFlagBits, sizeof(s_frameFlags));
+        std::memcpy(s_frameFlags, flags->mBits, sizeof(s_frameFlags));
         for (const auto& p : s_pendingSpawns)
             sync::SetBit(s_frameFlags, p.id, p.value != 0);
         g.flags = s_frameFlags;
@@ -732,7 +722,7 @@ namespace
 
     void PumpSpawns()
     {
-        auto flags = Global<void>(kFlagManager);
+        auto flags = ::game::sFlag::instance;
         if (flags == nullptr)
             return;
         if (s_pendingSpawns.empty())
@@ -745,16 +735,16 @@ namespace
         if (LocalRoom() != p.room || now - p.startMs > 30000)
         {
             ReleaseSpawnLoad();
-            reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, p.id, p.value);
+            flags->setFlagRaw(p.id, p.value);
             enhanced::Log("coop: sync: enemy flag 0x%03X=%u: %s; set raw", p.id, p.value,
                          LocalRoom() != p.room ? "this player left the room before its resources loaded" : "its resources didn't load in 30 s");
             s_pendingSpawns.erase(s_pendingSpawns.begin());
             return;
         }
-        if (!s_spawnOwnsLoad && FlagLoadState(flags) != 0)
+        if (!s_spawnOwnsLoad && flags->mLoadState != 0)
             return; // a script's SetEnemyFlag is loading: ours goes after it
-        bool done = (reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, p.id, p.value) & 0xFF) != 0;
-        s_spawnOwnsLoad = !done && FlagLoadState(flags) != 0;
+        bool done = flags->setEnemyFlag(p.id, p.value);
+        s_spawnOwnsLoad = !done && flags->mLoadState != 0;
         if (done)
         {
             enhanced::Log("coop: sync: enemy flag 0x%03X=%u set after loading its resources (%llu ms)", p.id, p.value,
@@ -765,7 +755,7 @@ namespace
 
     void ApplyFlags(const sync::FlagApply& f)
     {
-        auto flags = Global<void>(kFlagManager);
+        auto flags = ::game::sFlag::instance;
         if (flags == nullptr)
             return;
         for (const auto& op : f.ops)
@@ -776,13 +766,13 @@ namespace
                 ReleaseSpawnLoad();
             std::erase_if(s_pendingSpawns, [&](const PendingSpawn& p) { return p.id == op.id; });
             if (op.method == sync::FlagApplyMethod::Raw)
-                reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, op.id, op.value);
+                flags->setFlagRaw(op.id, op.value);
             else if (IsEnemyFlag(op.id) && op.value != 0)
             {
-                bool idle = s_pendingSpawns.empty() && FlagLoadState(flags) == 0;
-                bool done = idle && (reinterpret_cast<SetEnemyFlagFn>(kSetEnemyFlag)(flags, op.id, op.value) & 0xFF) != 0;
+                bool idle = s_pendingSpawns.empty() && flags->mLoadState == 0;
+                bool done = idle && flags->setEnemyFlag(op.id, op.value);
                 if (idle)
-                    s_spawnOwnsLoad = !done && FlagLoadState(flags) != 0;
+                    s_spawnOwnsLoad = !done && flags->mLoadState != 0;
                 if (!done)
                 {
                     s_pendingSpawns.push_back({op.id, op.value, LocalRoom(), NowMs64()});
@@ -790,7 +780,7 @@ namespace
                 }
             }
             else
-                reinterpret_cast<SetFlagFn>(kSetFlag)(flags, op.id, op.value);
+                flags->setFlag(op.id, op.value);
             s_flagOpsApplied++;
         }
         if (!f.ops.empty())
@@ -804,8 +794,8 @@ namespace
             enhanced::Log("coop: sync: applied %zu remote flag(s): %s%s", f.ops.size(), list, f.bgmRefresh ? " + BGM refresh" : "");
         }
         if (f.bgmRefresh)
-            if (auto bgm = Global<void>(kBgmManager))
-                reinterpret_cast<ThisFn>(kBgmRefresh)(bgm);
+            if (auto sound = ::mt::sSound::instance)
+                sound->refreshBgm();
     }
 
     void LogBag(const char* what, uint8_t c, const sync::BagData& b)
@@ -2611,11 +2601,11 @@ namespace enhanced::coop
     // so only this PC has it: a desync that the hash exchange must find and heal.
     void SyncDesyncTest(int flag)
     {
-        auto flags = Global<uint8_t>(kFlagManager);
+        auto flags = ::game::sFlag::instance;
         if (flags == nullptr || s_session == nullptr)
             return;
-        bool value = !sync::GetBit(flags + kFlagBits, static_cast<uint16_t>(flag));
-        reinterpret_cast<SetFlagFn>(kSetFlagRaw)(flags, static_cast<uint32_t>(flag), value ? 1 : 0);
+        bool value = !sync::GetBit(reinterpret_cast<const uint8_t*>(flags->mBits), static_cast<uint16_t>(flag));
+        flags->setFlagRaw(static_cast<uint32_t>(flag), value ? 1 : 0);
         sync::GameFrame g;
         if (ReadFrame(g))
             s_session->Rebase(g);
