@@ -56,12 +56,12 @@ namespace game
         /// @address 0x4C21E0
         void update();
 
-        /// The spit machine, called by the update. Returns at once unless both players (mpBilly, mpRebecca) are set.
+        /// The spit machine, called by the update. Returns at once unless both players (mpRebecca, mpBilly) are set.
         /// @address 0x4C2D20
         void spitMachine();
 
-        uCharaBase* mpBilly;   ///< +0x6A10, only the AI fills it (0x4C1540).
-        uCharaBase* mpRebecca; ///< +0x6A14
+        uCharaBase* mpRebecca; ///< +0x6A10, only the AI fills it (0x4C1540: a player whose char id 0x522AF0 is 1..3); the target pick's default.
+        uCharaBase* mpBilly;   ///< +0x6A14 (0x4C1540: any other player)
         uint32_t mBossFlags;   ///< +0x6A18, 0x1 a pending motion; 0x10 / 0x200 worked out by the update.
         uCharaBase* mpTarget;  ///< +0x6A1C
         uint8_t _6A20[0x6A24 - 0x6A20];
@@ -86,7 +86,8 @@ namespace game
     };
     static_assert(sizeof(uEnemy47::SoundEvent) == 8);
     static_assert(sizeof(uEnemy47::Glob) == 0x40);
-    static_assert(offsetof(uEnemy47, mpBilly) == 0x6A10);
+    static_assert(offsetof(uEnemy47, mpRebecca) == 0x6A10);
+static_assert(offsetof(uEnemy47, mpBilly) == 0x6A14);
     static_assert(offsetof(uEnemy47, mpTarget) == 0x6A1C);
     static_assert(offsetof(uEnemy47, mMotionIndex) == 0x6A24);
     static_assert(offsetof(uEnemy47, mSoundIndex) == 0x6A48);
