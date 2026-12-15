@@ -1982,6 +1982,31 @@ void TestRecordPlayers()
 // The players' own nodes stay out of a room as sent (Snapshot, its hash) and as taken (ApplyRoom): the
 // host's tr00 list had Billy's node 46, the guest's didn't (its Billy's node was in another list), and the
 // guest's hand-off snapshot of tr00 freed the host's node 46; the next capture had no Billy.
+// A variant room's nodes are in its base room's list (tr1f = 31 in tr07's list 7): a pickup claim names the variant
+// (the room the player stands in). Before SetListRoom the host found no item there and refused every guest pickup.
+void TestVariantRoomItems()
+{
+    std::vector<uint8_t> mem(kArrangeSize);
+    ArrangeView v(mem.data(), mem.size());
+    for (uint16_t r = 0; r < kRoomCount; r++)
+        v.SetHead(r, -1);
+    for (uint16_t slot = 0; slot < kArrangeNodes; slot++)
+    {
+        StoreI32(v.NodePtr(slot) + kNodeNext, -1);
+        StoreI32(v.NodePtr(slot) + kNodeRoom, -1);
+    }
+    Node bottle;
+    StoreI32(bottle.bytes.data() + kNodeRecordType, 0x71);
+    FreeList none;
+    v.WriteNode(7, 589, bottle, none);
+    CHECK(v.HasItem(7, 589) && !v.HasItem(31, 589));
+    v.SetListRoom([](uint16_t room) { return room == 31 ? uint16_t{7} : room; });
+    CHECK(v.HasItem(7, 589) && v.HasItem(31, 589) && v.InRoom(589, 31));
+    CHECK(!v.HasItem(30, 589) && !v.InRoom(589, 6));
+    v.RemovePickup(7, 589, none);
+    CHECK(!v.HasItem(31, 589));
+}
+
 void TestPlayerNodesStayOut()
 {
     auto fresh = [](std::vector<uint8_t>& a) {
@@ -2057,6 +2082,7 @@ int main()
     TestMoveToRoom();
     TestRecordPlayers();
     TestPlayerNodesStayOut();
+    TestVariantRoomItems();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();

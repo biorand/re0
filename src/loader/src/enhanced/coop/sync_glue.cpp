@@ -169,6 +169,14 @@ namespace
 
     bool RoomLoaded(int room) { return LoadedScene(room) != nullptr; }
 
+    // The arrange list of `room`: its loaded scene's base room (a variant's nodes are in its base room's list), else
+    // the room itself (ArrangeView::SetListRoom).
+    uint16_t ListRoomOf(uint16_t room)
+    {
+        auto scene = LoadedScene(room);
+        return scene != nullptr && scene->mBaseRoom >= 0 && scene->mBaseRoom < sync::kRoomCount ? static_cast<uint16_t>(scene->mBaseRoom) : room;
+    }
+
     // A loaded uItem of `room` whose node is `slot`.
     ::game::uItem* FindItemUnit(int room, int slot)
     {
@@ -180,7 +188,8 @@ namespace
             auto unit = e.mpUnit;
             if (unit == nullptr || ReadAt<uintptr_t>(unit, 0) != ::game::uItem::kVtable)
                 continue;
-            if (unit->mArrangeSlot == slot && RoomOfUnit(unit) == room)
+            auto scene = unit->mpScene;
+            if (unit->mArrangeSlot == slot && scene != nullptr && (scene->mRoom == room || scene->mBaseRoom == room))
                 return static_cast<::game::uItem*>(unit);
         }
         return nullptr;
@@ -334,7 +343,10 @@ namespace
         auto arrange = reinterpret_cast<uint8_t*>(arr); // ArrangeView reads the nodes as bytes
         auto first = static_cast<uint16_t>(arr->mFirstDynamic);
         if (s_view == nullptr || s_view->NodePtr(0) != arrange + sync::kArrangeNodeBase || s_view->FirstDynamicSlot() != first)
+        {
             s_view = std::make_unique<sync::ArrangeView>(arrange, sync::kArrangeSize, first);
+            s_view->SetListRoom(&ListRoomOf);
+        }
         // The players' own nodes stay out of every room sent and taken (ArrangeView::SetPlayerSlots).
         int32_t slots[2] = {-1, -1};
         if (auto players = ::game::sPlayer::instance)
@@ -879,12 +891,32 @@ namespace
             return nullptr;
         s_applyingRemote = true;
         auto unit = ::game::sArrange::instance->spawnUnit(scene, slot, ::game::sArrange::sSpawnFlags);
+        // spawnUnit leaves the unit with no scene (room entry puts its units in later): without one, the peer's
+        // later pickup didn't find it (the bottle stayed on this floor) and it belonged to no room.
+        if (unit != nullptr && unit->mpScene == nullptr)
+            if (auto si = ::game::sSceneInfo::instance)
+                si->addChara(scene, unit);
         s_applyingRemote = false;
         // Records are scene-relative (saveRoomOnExit subtracts the scene's origin); the unit is in world space.
         if (unit != nullptr)
             for (int i = 0; i < 3; i++)
                 unit->mPos[i] += scene->mOrigin[i];
         return unit;
+    }
+
+    // A node op names the room the player stands in, which can be a variant (tr1e = 30); the game keeps the node in
+    // its base room's arrange list (tr06 = 6), as the room field of the node's bytes says. Linked into the variant's
+    // list, the peer's drop made the room hashes differ after every drop in tr1e / tr1f / tr21 (a resync each) and the
+    // game never spawned the item from that list after a reload. ListRoomOf: ArrangeView::SetListRoom.
+    uint16_t NodeListRoom(const sync::NodeOp& op)
+    {
+        int32_t r = sync::LoadI32(op.node.bytes.data() + sync::kNodeRoom);
+        return r >= 0 && r < sync::kRoomCount ? static_cast<uint16_t>(r) : ListRoomOf(op.room);
+    }
+    // The list a node at `slot` of the op's room is in here: the room's own, or its base room's.
+    uint16_t SlotListRoom(const sync::ArrangeView& view, uint16_t room, uint16_t slot)
+    {
+        return view.InRoom(slot, room) ? static_cast<uint16_t>(view.NodeRoom(slot)) : room;
     }
 
     void ApplyNode(const sync::NodeOp& op, sync::Outbox& out)
@@ -909,13 +941,34 @@ namespace
             }
             else
             {
-                view->RemovePickup(op.room, op.slot, free);
+                // Diagnostics: the item units this PC has (the unit of a written node wasn't found).
+                static uint32_t s_missLogs;
+                if (s_missLogs++ < 6)
+                    if (auto gc = ::game::sGameChara::instance)
+                    {
+                        char list[240];
+                        size_t n = 0;
+                        list[0] = '\0';
+                        for (const auto& e : gc->mUnits)
+                        {
+                            auto u = e.mpUnit;
+                            if (u == nullptr || n + 32 >= sizeof(list))
+                                continue;
+                            uintptr_t vt = ReadAt<uintptr_t>(u, 0);
+                            if (vt != ::game::uItem::kVtable && u->mArrangeSlot != op.slot)
+                                continue;
+                            n += std::snprintf(list + n, sizeof(list) - n, " %d/%d/%d%s", u->mArrangeSlot, u->mpScene != nullptr ? u->mpScene->mRoom : -1,
+                                               u->mpScene != nullptr ? u->mpScene->mBaseRoom : -1, vt == ::game::uItem::kVtable ? "" : "(not uItem)");
+                        }
+                        enhanced::Log("coop: sync: remote pickup: no unit for slot %u; item units (slot/room/base):%s", op.slot, list);
+                    }
+                view->RemovePickup(SlotListRoom(*view, op.room, op.slot), op.slot, free);
                 enhanced::Log("coop: sync: remote pickup %s slot %u (item %d x%d): node updated", code, op.slot, op.item, op.amount);
             }
             break;
         case sync::NodeOpKind::WriteNode:
         {
-            view->WriteNode(op.room, op.slot, op.node, free);
+            view->WriteNode(NodeListRoom(op), op.slot, op.node, free);
             void* unit = SpawnIfLoaded(op.room, op.slot);
             enhanced::Log("coop: sync: node %s slot %u written (item %d x%d)%s", code, op.slot, op.item, op.amount,
                          unit != nullptr ? ", unit spawned in the loaded room" : "");
@@ -929,18 +982,18 @@ namespace
                 s_applyingRemote = false;
             }
             else
-                view->FreeNode(op.room, op.slot, free);
+                view->FreeNode(SlotListRoom(*view, op.room, op.slot), op.slot, free);
             enhanced::Log("coop: sync: node %s slot %u freed", code, op.slot);
             break;
         case sync::NodeOpKind::AllocateForPeer:
         {
-            int slot = ::game::sArrange::instance->alloc(op.room);
+            int slot = ::game::sArrange::instance->alloc(NodeListRoom(op));
             if (slot < 0)
             {
                 enhanced::Log("coop: sync: no free node for the peer's drop in %s", code);
                 break;
             }
-            view->WriteNode(op.room, static_cast<uint16_t>(slot), op.node, free);
+            view->WriteNode(NodeListRoom(op), static_cast<uint16_t>(slot), op.node, free);
             SpawnIfLoaded(op.room, static_cast<uint16_t>(slot));
             s_session->LocalEvent(out, [&](sync::RoomSync& r, sync::Outbox& o)
                                   { r.ConfirmPeerDrop(op.room, static_cast<uint16_t>(slot), op.fromSlot, op.node, o); });
@@ -948,9 +1001,9 @@ namespace
             break;
         }
         case sync::NodeOpKind::MoveNode:
-            view->WriteNode(op.room, op.slot, op.node, free);
+            view->WriteNode(NodeListRoom(op), op.slot, op.node, free);
             if (op.freeFrom)
-                view->FreeNode(op.room, op.fromSlot, free);
+                view->FreeNode(SlotListRoom(*view, op.room, op.fromSlot), op.fromSlot, free);
             if (auto unit = FindItemUnit(op.room, op.fromSlot))
                 unit->mArrangeSlot = op.slot;
             enhanced::Log("coop: sync: our drop in %s moved from slot %u to %u", code, op.fromSlot, op.slot);
