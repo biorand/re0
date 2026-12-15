@@ -77,6 +77,7 @@ namespace enhanced::coop::menu
         Death,    // the menu player's life reached 0 (or its think is dying)
         Grab,     // an enemy grabbed the menu player
         GameOver, // the other player died: the game over starts here once the menu is closed
+        Spectating, // this player spectates: the menu is the other player's character's (its bag, its map)
     };
 
     inline const char* InterruptName(Interrupt i)
@@ -87,6 +88,7 @@ namespace enhanced::coop::menu
         case Interrupt::Death: return "death";
         case Interrupt::Grab: return "grab";
         case Interrupt::GameOver: return "game over";
+        case Interrupt::Spectating: return "spectating";
         }
         return "?";
     }
@@ -101,8 +103,12 @@ namespace enhanced::coop::menu
         return thinkState == kThinkDamage && (thinkSub == 6 || thinkSub == 4 || (thinkSub >= 0x10 && thinkSub <= 0x13));
     }
 
-    inline Interrupt InterruptOf(int hp, int thinkState, int thinkSub, bool gameOverPending)
+    // A spectator's controlled unit is the other player's character: its inventory showed that player's
+    // bag (equip, use, drop), and neither menu could be closed, a spectator's Esc being held back.
+    inline Interrupt InterruptOf(int hp, int thinkState, int thinkSub, bool gameOverPending, bool spectating = false)
     {
+        if (spectating)
+            return Interrupt::Spectating;
         if (hp <= 0 || thinkState == kThinkDying)
             return Interrupt::Death;
         if (IsGrabbed(thinkState, thinkSub))
@@ -115,7 +121,7 @@ namespace enhanced::coop::menu
     // Pause or not, for a frame in a menu.
     inline bool ShouldPause(Policy p, bool otherHere, Interrupt latched)
     {
-        if (latched != Interrupt::None)
+        if (latched != Interrupt::None && latched != Interrupt::Spectating)
             return true;
         switch (p)
         {
@@ -134,6 +140,7 @@ namespace enhanced::coop::menu
         int hp = 1;
         int thinkState = 0, thinkSub = 0;
         bool gameOverPending = false;
+        bool spectating = false; // this player spectates (StorySpectating)
     };
 
     // What the glue does this frame.
@@ -179,8 +186,8 @@ namespace enhanced::coop::menu
             // other player's game over is the one reason to close a paused menu too.
             if (m_latched == Interrupt::None)
             {
-                Interrupt i = InterruptOf(f.hp, f.thinkState, f.thinkSub, f.gameOverPending);
-                if (i == Interrupt::GameOver || (i != Interrupt::None && !m_paused))
+                Interrupt i = InterruptOf(f.hp, f.thinkState, f.thinkSub, f.gameOverPending, f.spectating);
+                if (i == Interrupt::GameOver || i == Interrupt::Spectating || (i != Interrupt::None && !m_paused))
                 {
                     m_latched = i;
                     s.interrupted = true;
