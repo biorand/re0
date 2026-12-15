@@ -56,6 +56,10 @@ namespace game
         /// @address 0xD85B3C
         static inline const float& padStruggleWeight = interop::ref<const float>(0xD85B3C);
 
+        /// The enemy classes' code, uEnemy10's to uEnemy2a's (where an enemy reads its target's think state).
+        static constexpr uintptr_t kCodeBegin = 0x419000;
+        static constexpr uintptr_t kCodeEnd = 0x4DA100;
+
         /// A hit (vtable +0x8C).
         /// @address vtable +0x8C
         uint32_t damage(void* attacker, float* hitPos, HitInfo* info)

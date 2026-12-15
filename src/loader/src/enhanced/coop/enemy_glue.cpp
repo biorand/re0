@@ -1697,15 +1697,55 @@ namespace
         return enhanced::coop::PuppetStruggleWeight(::game::uEnemyBase::padStruggleWeight, pin);
     }
 
+    // An enemy this PC runs reads its target's think state or sub (cPlayerThink::state / sub through the
+    // target's think; every call in the enemy code is patched): a Hunter's follow-up blow wants the player in a
+    // damage state, a zombie leaves a player another zombie holds (2/6) alone, a Lurker swallows only a player
+    // not in one. The puppet's own think state is put back after every hit (EnemyPlayerDamage), so it always
+    // read 0 here: for the puppet the answer is the remote player's state from its last PlayerState.
+    uint32_t s_thinkReads, s_thinkLogMs;
+
+    ::game::cPlayerThink* PuppetThink()
+    {
+        auto u = PuppetUnit();
+        return u != nullptr ? Player(u)->mpThink : nullptr;
+    }
+
+    bool RemoteThinkFor(const ::game::cPlayerThink* think, int& state, int& sub)
+    {
+        if (s_es == nullptr || think == nullptr || think != PuppetThink() || !enhanced::coop::RemoteThinkState(state, sub))
+            return false;
+        s_thinkReads++;
+        uint32_t now = NowMs();
+        if ((state != think->mState || sub != think->mSub) && now - s_thinkLogMs >= 5000)
+        {
+            s_thinkLogMs = now;
+            enhanced::Log("coop: enemy: an enemy here reads the remote player's think state %d/%d (the puppet's own %d/%d; %u reads so far)", state, sub,
+                          think->mState, think->mSub, s_thinkReads);
+        }
+        return true;
+    }
+
+    int __fastcall Hook_ThinkState(::game::cPlayerThink* think)
+    {
+        int state, sub;
+        return RemoteThinkFor(think, state, sub) ? state : think->state();
+    }
+
+    int __fastcall Hook_ThinkSub(::game::cPlayerThink* think)
+    {
+        int state, sub;
+        return RemoteThinkFor(think, state, sub) ? sub : think->sub();
+    }
+
     // Executable memory for the routine thunk trampolines.
     uint8_t* s_arena;
     size_t s_arenaUsed;
 
-    // Patches every `call target` (E8 rel32) in the game's code to `hook`. Returns the count.
-    int PatchAllCalls(uintptr_t target, void* hook)
+    // Patches every `call target` (E8 rel32) in the game's code (or in [begin, end)) to `hook`. Returns the count.
+    int PatchAllCalls(uintptr_t target, void* hook, uintptr_t begin = 0x401000, uintptr_t end = 0xC50000)
     {
         int n = 0;
-        for (uintptr_t p = 0x401000; p + 5 < 0xC50000; p++)
+        for (uintptr_t p = begin; p + 5 < end; p++)
         {
             auto b = reinterpret_cast<const uint8_t*>(p);
             if (b[0] != 0xE8)
@@ -1834,10 +1874,14 @@ namespace enhanced::coop
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
         int struggles = PatchAllCalls(::game::uEnemyBase::kTargetStruggles, reinterpret_cast<void*>(&Hook_TargetStruggles));
         int weights = PatchAllCalls(::game::uEnemyBase::kStruggleWeight, reinterpret_cast<void*>(&Hook_StruggleWeight));
+        int states = PatchAllCalls(::game::cPlayerThink::kState, reinterpret_cast<void*>(&Hook_ThinkState), ::game::uEnemyBase::kCodeBegin,
+                                   ::game::uEnemyBase::kCodeEnd);
+        int subs = PatchAllCalls(::game::cPlayerThink::kSub, reinterpret_cast<void*>(&Hook_ThinkSub), ::game::uEnemyBase::kCodeBegin,
+                                 ::game::uEnemyBase::kCodeEnd);
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
             "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2, struggle checks %d/22, "
-            "struggle weights %d/27",
-            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights);
+            "struggle weights %d/27, target think state reads %d/32 and sub reads %d/15",
+            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights, states, subs);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)

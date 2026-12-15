@@ -17,6 +17,19 @@ namespace game
     class cPlayerThink
     {
     public:
+        /// The think's sub (mSub). Enemies ask it of their target's think (a zombie: is the player held in a grab,
+        /// sub 6?).
+        /// @address 0x4F9BE0
+        int sub();
+        static constexpr uintptr_t kSub = 0x4F9BE0;
+
+        /// The think's state (mState); the function is a shared "+8" getter that other classes use too. Enemies
+        /// ask it of their target's think (a Hunter's follow-up blow wants the player in a damage state, a Lurker
+        /// swallows only a player not in one).
+        /// @address 0x8FBD10
+        int state();
+        static constexpr uintptr_t kState = 0x8FBD10;
+
         /// Changes the think's state: 0 idle, 1 weapon (sub 5 fire, 6 reload), 2 damage, 3 dying.
         /// @address 0x4FB2A0
         void changeState(int state, int sub, int step);
