@@ -85,6 +85,18 @@ namespace enhanced::coop
     // `unit` is hidden by the loader: the puppet while the remote player is in another room, or this
     // player's own character while it spectates (coop.cpp).
     bool PlayerUnitParked(const ::game::uCharaBase* unit);
+    // Where the other player really is while the puppet is parked because that player is in
+    // another room (not spectating, not out of play): its room, base room (the sArrange list) and
+    // its position relative to that room's origin, the way an arrange record stores it. False
+    // otherwise. The captures put the puppet's node there (sync_glue.cpp, FixPlayerNodes).
+    struct RemotePlace
+    {
+        int room = -1;
+        int listRoom = -1;
+        float pos[3] = {};
+        float yaw = 0;
+    };
+    bool RemotePlayerElsewhere(RemotePlace& out);
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).

@@ -496,21 +496,35 @@ namespace
     // warp into tr1e). A resync or mid-game join then loaded the host's record with no Billy (the
     // guest's controlled unit stayed Rebecca, partner NULL), and a zombie forced onto Billy read
     // NULL+0x44 (0x421D27). So before every capture each player's node goes into the list of the
-    // room its unit is in. A unit the loader hides (parked or spectating) is left as it is.
-    void FixPlayerNodes(const char* why)
+    // room its unit is in. A unit the loader hides (parked or spectating) is left as it is, except
+    // the puppet parked because the other player is in another room (RemotePlayerElsewhere): the
+    // host's game had moved its unit along with the local player, so the capture stored the local
+    // room for it too and a resync loaded the guest as Rebecca with no Billy (15 Dec 2026). Its
+    // node goes into the list of the room that player is in, and with `elsewhere` set the caller
+    // gives the captured node that player's place (PlacePartner). Returns true then.
+    bool FixPlayerNodes(const char* why, enhanced::coop::RemotePlace* elsewhere = nullptr)
     {
         auto players = ::game::sPlayer::instance;
         auto view = View();
         if (players == nullptr || view == nullptr || !view->Valid())
-            return;
+            return false;
+        bool apart = false;
         for (bool controlled : {true, false})
         {
             auto unit = controlled ? players->mpControlled : players->mpPartner;
-            if (unit == nullptr || enhanced::coop::PlayerUnitParked(unit))
+            if (unit == nullptr)
                 continue;
             auto scene = unit->mpScene;
             int32_t slot = unit->mArrangeSlot;
             int32_t room = scene != nullptr ? static_cast<int32_t>(scene->mBaseRoom) : -1;
+            if (enhanced::coop::PlayerUnitParked(unit))
+            {
+                if (controlled || elsewhere == nullptr || !enhanced::coop::RemotePlayerElsewhere(*elsewhere) || slot < 0 ||
+                    slot >= sync::kRecordNodes)
+                    continue;
+                room = elsewhere->listRoom;
+                apart = true;
+            }
             if (slot < 0 || slot >= sync::kArrangeNodes || room < 0 || room >= sync::kRoomCount)
                 continue;
             int32_t from = view->NodeRoom(static_cast<uint16_t>(slot));
@@ -520,6 +534,19 @@ namespace
                              IsBilly(unit) ? "Billy" : "Rebecca", slot, from, room, controlled ? "controlled" : "partner");
             }
         }
+        return apart;
+    }
+
+    // The captured record's partner at the other player's place (FixPlayerNodes put its node into
+    // that room's list already).
+    void PlacePartner(uint8_t* record, const enhanced::coop::RemotePlace& p, const char* why)
+    {
+        bool ok = sync::PlaceRecordPartner(record, kRecordSize, p.listRoom, p.pos, p.yaw);
+        char room[16];
+        enhanced::FormatRoomCode(p.room, room);
+        enhanced::Log("coop: sync: %s: the partner (parked here) %s in the record where the other player is: %s, list %d, at (%.1f, %.1f, %.1f) "
+                     "in the room, yaw %.2f",
+                     why, ok ? "placed" : "NOT placed", room, p.listRoom, p.pos[0], p.pos[1], p.pos[2], p.yaw);
     }
 
     // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once).
@@ -593,13 +620,28 @@ namespace
         const auto* bytes = reinterpret_cast<const uint8_t*>(save);
         for (const auto& r : kOutside)
             before.insert(before.end(), bytes + r.at, bytes + r.at + r.size);
-        FixPlayerNodes("capture");
+        enhanced::coop::RemotePlace elsewhere;
+        bool apart = FixPlayerNodes("capture", &elsewhere);
         BorrowSlot(save, slot);
         s_applyingRemote = true;
         save->capture(slot);
         s_applyingRemote = false;
         record.assign(save->mMirror[slot], save->mMirror[slot] + kRecordSize);
         RestoreSlot();
+        if (apart)
+            PlacePartner(record.data(), elsewhere, "capture");
+        // The record is for the other player: with the characters in different rooms it loads that
+        // player's character's room, controlling it (0x60EC90). Not while either player spectates
+        // (the spectator's controlled unit is the other character, in the same room).
+        {
+            sync::RecordPlayers was;
+            sync::ReadRecordPlayers(record.data(), record.size(), was);
+            if (!enhanced::coop::StorySpectating() && !enhanced::coop::RemotePlayerSpectating() &&
+                sync::SwapRecordPlayers(record.data(), record.size()))
+                enhanced::Log("coop: sync: capture: the characters are in different rooms (lists %d and %d): the record's players swapped, "
+                             "so the other player loads its own character's room (node %d)",
+                             was.controlledRoom, was.partnerRoom, was.partnerSlot);
+        }
         {
             char diffs[160] = "";
             size_t n = 0, k = 0;
@@ -1484,8 +1526,16 @@ namespace enhanced::coop
     constexpr uintptr_t kSaveCaptureSites[] = {0x6131E1, 0x6131F9};
     void __fastcall Hook_SaveCapture(::game::cSaveManager* mgr, void* /*edx*/, int slot)
     {
-        Guarded([&] { FixPlayerNodes("save"); });
+        enhanced::coop::RemotePlace elsewhere;
+        bool apart = false;
+        Guarded([&] { apart = FixPlayerNodes("save", &elsewhere); });
         mgr->capture(slot);
+        if (apart && slot >= 0 && slot < 20)
+            Guarded([&]
+            {
+                PlacePartner(mgr->mRecords[slot], elsewhere, "save");
+                PlacePartner(mgr->mMirror[slot], elsewhere, "save (file mirror)");
+            });
     }
 
     // After the ending (M11): the staff roll is room phase 16 and the results phase 17 (update 0x5CF4C0,

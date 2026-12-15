@@ -669,8 +669,12 @@ namespace
         auto scene = unit->mpScene;
         st.room = scene != nullptr ? scene->mRoom : -1;
         st.cameraCut = scene != nullptr ? scene->mCut : -1;
+        st.listRoom = scene != nullptr ? scene->mBaseRoom : -1;
         for (int i = 0; i < 3; i++)
+        {
             st.pos[i] = unit->mPos[i];
+            st.origin[i] = scene != nullptr ? scene->mOrigin[i] : 0.0f;
+        }
         st.yaw = YawOf(unit);
         st.motion0 = unit->mMotion0;
         st.motion1 = unit->mMotion1;
@@ -2221,6 +2225,23 @@ namespace enhanced::coop
     bool RemotePlayerSpectating()
     {
         return NetAlive() && (s_remote.Latest().flags & game::kStateSpectating) != 0;
+    }
+
+    bool RemotePlayerElsewhere(RemotePlace& out)
+    {
+        if (!NetAlive() || !s_parkedByUs || enhanced::coop::StorySpectating() || RemotePlayerSpectating())
+            return false;
+        auto players = Players();
+        auto local = players != nullptr ? players->mpControlled : nullptr;
+        const auto& st = s_remote.Latest();
+        if (local == nullptr || st.room < 0 || st.listRoom < 0 || st.room == RoomOf(local))
+            return false;
+        out.room = st.room;
+        out.listRoom = st.listRoom;
+        for (int i = 0; i < 3; i++)
+            out.pos[i] = st.pos[i] - st.origin[i];
+        out.yaw = st.yaw;
+        return true;
     }
 
     void OnRoomTransition(int room, int entry, unsigned flags)

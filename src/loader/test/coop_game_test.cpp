@@ -66,6 +66,9 @@ namespace
         s.maxHp = 150;
         s.status = 0x4001;
         s.condition = 1;
+        s.listRoom = 6;
+        s.origin[0] = 3180.0f;
+        s.origin[2] = -12.5f;
         s.thinkState = 1;
         s.thinkSub = 2;
         s.aimDir = 1;
@@ -94,6 +97,10 @@ namespace
         CHECK(buf[0x38] == 132 && buf[0x3A] == 150);              // hp, maxHp
         CHECK(buf[0x3C] == 0x01 && buf[0x3D] == 0x40);           // status
         CHECK(buf[0x40] == 1 && buf[0x41] == 1 && buf[0x42] == 2 && buf[0x43] == 1);
+        CHECK(buf[0x44] == 6 && buf[0x47] == 0);                  // listRoom
+        float ox;
+        std::memcpy(&ox, buf + 0x48, 4);
+        CHECK(ox == 3180.0f);                                      // origin[0]
 
         PlayerState d;
         CHECK(DecodePlayerState(buf, n, d));
@@ -102,6 +109,7 @@ namespace
         CHECK(d.motion0 == 0x0300 && d.motion1 == 0xFFFF && d.frame0 == 4.5f);
         CHECK(d.weapon == 0x11 && d.hp == 132 && d.maxHp == 150 && d.status == 0x4001);
         CHECK(d.thinkState == 1 && d.thinkSub == 2 && d.aimDir == 1 && d.condition == 1);
+        CHECK(d.listRoom == 6 && d.origin[0] == 3180.0f && d.origin[2] == -12.5f);
 
         // Negative room and HP survive.
         s.room = -1;
