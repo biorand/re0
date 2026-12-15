@@ -22,6 +22,11 @@ namespace game::chara
     public:
         static constexpr int kPieceCount = 18;
 
+        /// Its hit effect, drawn from its damage entry (0x4AF4E9).
+        /// @address 0x4A7AB0
+        void dispEffectDamage(int32_t kind);
+        static constexpr uintptr_t kDispEffectDamage = 0x4A7AB0;
+
         /// A child pointer in the pieces' table (stride 0x10).
         struct PieceRef
         {

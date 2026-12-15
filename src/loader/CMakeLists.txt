@@ -123,15 +123,22 @@ add_library(dinput8 SHARED
     src/enhanced/coop/coop.cpp
     src/enhanced/coop/sync_glue.cpp
     src/enhanced/coop/enemy_glue.cpp
+    src/enhanced/coop/effect_glue.cpp
     src/enhanced/coop/story_glue.cpp
     src/enhanced/coop/lobby.cpp
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
     src/game/arrange/sArrange.cpp
+    src/game/chara/enemy/uEnemy10.cpp
+    src/game/chara/enemy/uEnemy2c.cpp
     src/game/chara/enemy/uEnemy30.cpp
+    src/game/chara/enemy/uEnemy31.cpp
+    src/game/chara/enemy/uEnemy34.cpp
     src/game/chara/enemy/uEnemy35.cpp
+    src/game/chara/enemy/uEnemy43.cpp
     src/game/chara/enemy/uEnemy47.cpp
     src/game/chara/enemy/uEnemyBase.cpp
+    src/game/chara/enemy/uLeechBase.cpp
     src/game/chara/player/sPlayer.cpp
     src/game/chara/player/think/cPlayerSubThink.cpp
     src/game/chara/player/think/cPlayerThink.cpp

@@ -36,6 +36,7 @@ namespace game::chara
         /// The hit effect for weapon at hitPos (what the zombie's damage entry shows, 0x4203D6).
         /// @address 0x4C8B80
         void enemyDispEffectDamage(float* hitPos, int part, uint32_t weapon);
+        static constexpr uintptr_t kEnemyDispEffectDamage = 0x4C8B80;
 
         /// Whether `target` struggles this frame, which runs a grab's or a pin's timer down faster (every grabbing
         /// enemy asks it each frame: zombies, Cerberus, crows, Plague Crawlers, Hunters, Eliminators, leeches, Marcus).
