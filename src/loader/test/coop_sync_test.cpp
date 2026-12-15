@@ -2007,6 +2007,33 @@ void TestVariantRoomItems()
     CHECK(!v.HasItem(31, 589));
 }
 
+// The other player took the item while this PC's take screen was open: the screen's late confirm is taken back out.
+void TestPickupGuard()
+{
+    PickupGuard g;
+    CHECK(g.Check(5, 0) == 0); // not armed
+    g.Arm(38, 1, 0, 1000);
+    CHECK(g.Armed() && g.Item() == 38);
+    CHECK(g.Check(0, 1500) == 0 && g.Armed()); // the screen still open
+    CHECK(g.Check(1, 2000) == 1 && !g.Armed()); // the late confirm: one back out, then disarmed
+    CHECK(g.Check(2, 2100) == 0);
+    // A local pickup of the item (another unit of it) disarms it.
+    g.Arm(38, 1, 1, 3000);
+    g.OnLocalPickup(9);
+    CHECK(g.Armed());
+    g.OnLocalPickup(38);
+    CHECK(!g.Armed() && g.Check(2, 3100) == 0);
+    // Expired: nothing.
+    g.Arm(38, 1, 0, 4000);
+    CHECK(g.Check(1, 4000 + PickupGuard::kWindowMs + 1) == 0 && !g.Armed());
+    // Used meanwhile, then the confirm: counts from the lower base; at most the item's amount.
+    g.Arm(38, 1, 2, 5000);
+    CHECK(g.Check(1, 5100) == 0);
+    CHECK(g.Check(3, 5200) == 1);
+    g.Arm(15, 0, 0, 6000);
+    CHECK(g.Check(4, 6100) == 1);
+}
+
 void TestPlayerNodesStayOut()
 {
     auto fresh = [](std::vector<uint8_t>& a) {
@@ -2083,6 +2110,7 @@ int main()
     TestRecordPlayers();
     TestPlayerNodesStayOut();
     TestVariantRoomItems();
+    TestPickupGuard();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();

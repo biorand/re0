@@ -93,6 +93,7 @@ namespace
     // the other PC then starts its game over the way the player's death does.
     constexpr int kPhaseDead = 14;
     constexpr int kPhaseMessage = 2;                  // cRoomPhaseMessage: a message or a choice
+    constexpr int kPhaseSubScreen = 5;                // the item screen (a take prompt) or the inventory
     constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // hooked at its call sites: sGameOver::start
 
     template <class T>
@@ -222,6 +223,8 @@ namespace
     bool s_ownBagEdited;         // ApplyAll: the game edited our own bag (undo): diff before more messages
     bool s_dropTestWanted;       // F5 "Co-op: drop test"
     uint64_t s_recordEscMs;      // guest: the last Esc while the host's record waits for a playable frame
+    sync::PickupGuard s_pickupGuard; // the other player took an item while our take screen was open (room_sync.h)
+    ::game::sItem::Bag::Slot s_playBag[7]; // our own bag on the last frame of normal play (room phase 1)
     bool s_recordEscLogged;
     bool s_loadSawOtherArea;
     std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
@@ -904,6 +907,46 @@ namespace
         return unit;
     }
 
+    // This player's own bag: its count of `item` (PickupGuard).
+    ::game::sItem::Bag* OwnBag()
+    {
+        auto items = ::game::sItem::instance;
+        return items != nullptr ? &items->mBags[Opt().character == enhanced::coop::PlayerCharacter::Billy ? 1 : 0] : nullptr;
+    }
+    int32_t CountIn(const ::game::sItem::Bag::Slot* slots, int32_t item)
+    {
+        int32_t n = 0;
+        for (int i = 0; i < 7; i++)
+            if (slots[i].mId == item)
+                n += slots[i].mAmount > 0 ? slots[i].mAmount : 1;
+        return n;
+    }
+    int32_t OwnItemCount(int32_t item)
+    {
+        auto bag = OwnBag();
+        return bag != nullptr ? CountIn(bag->mSlots, item) : 0;
+    }
+
+    // The other player's pickup takes `unit` off this floor: with this player's take screen or its "obtained" message
+    // open next to it (within 150 units), its confirm puts (or already put) the item into this bag too, and its pickup
+    // event never comes (the unit is gone). The bag's count before the screen opened is the last normal-play frame's
+    // (the confirm sends the bag ~1.5 s before the pickup event). PickupGuard.
+    void ArmPickupGuard(const ::game::uItem* unit, int32_t item, int32_t amount)
+    {
+        auto rc = ::game::sRoomControl::instance;
+        auto players = ::game::sPlayer::instance;
+        auto local = players != nullptr ? players->mpControlled : nullptr;
+        int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
+        if (local == nullptr || (phase != kPhaseSubScreen && phase != kPhaseMessage))
+            return;
+        float dx = local->mPos[0] - unit->mPos[0], dz = local->mPos[2] - unit->mPos[2];
+        if (dx * dx + dz * dz > 150.0f * 150.0f)
+            return;
+        s_pickupGuard.Arm(item, amount, CountIn(s_playBag, item), NowMs64());
+        enhanced::Log("coop: sync: the other player took item %d x%d next to us while our item screen is open: "
+                     "a late take of it here goes back out", item, amount);
+    }
+
     // A node op names the room the player stands in, which can be a variant (tr1e = 30); the game keeps the node in
     // its base room's arrange list (tr06 = 6), as the room field of the node's bytes says. Linked into the variant's
     // list, the peer's drop made the room hashes differ after every drop in tr1e / tr1f / tr21 (a resync each) and the
@@ -933,6 +976,7 @@ namespace
         case sync::NodeOpKind::RemovePickup:
             if (auto unit = FindItemUnit(op.room, op.slot))
             {
+                ArmPickupGuard(unit, op.item, op.amount);
                 s_applyingRemote = true;
                 ::game::sItemPut::instance->pickup(unit);
                 s_applyingRemote = false;
@@ -1338,6 +1382,8 @@ namespace enhanced::coop
                 }
             });
         self->pickup(unit);
+        if (active)
+            s_pickupGuard.OnLocalPickup(item);
         if (!active || room < 0 || room >= sync::kRoomCount || slot < 0)
             return;
         char code[16];
@@ -2598,6 +2644,22 @@ namespace enhanced::coop
     // The synced part of a playable frame (SyncOnPlayable) or of a running menu's frame (SyncOnLiveMenu).
     void SyncedStep(const sync::GameFrame& g, uint64_t now)
     {
+        if (auto rc = ::game::sRoomControl::instance; rc != nullptr && rc->mPhases.mPhase == 1 && !s_pickupGuard.Armed())
+            if (auto bag = OwnBag())
+                std::memcpy(s_playBag, bag->mSlots, sizeof(s_playBag));
+        if (s_pickupGuard.Armed())
+        {
+            int32_t item = s_pickupGuard.Item();
+            if (int32_t n = s_pickupGuard.Check(OwnItemCount(item), now); n > 0)
+                if (auto items = ::game::sItem::instance)
+                {
+                    s_applyingRemote = true;
+                    int r = items->mBags[Opt().character == PlayerCharacter::Billy ? 1 : 0].removeItem(item, n);
+                    s_applyingRemote = false;
+                    s_ownBagEdited = true;
+                    enhanced::Log("coop: sync: item %d x%d came into our bag after the other player took it: taken back out (%d)", item, n, r);
+                }
+        }
         s_session->SetArrange(View());
         s_session->OnLocalFrame(g, now, s_out);
         uint16_t room = LocalRoom();

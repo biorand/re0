@@ -480,6 +480,55 @@ namespace enhanced::coop::sync
         Node node;
     };
 
+    // Both players opened the "take it?" screen on one item. The other player's pickup took it off this PC's floor
+    // while this PC's screen was still open, and the screen's later confirm put it into this player's bag as well,
+    // with no pickup event (the unit was gone): one item in both bags (13 of 20 soak rounds). Armed by such a remote
+    // pickup with this player's own count of the item; Check says how many to take back out when that count grows
+    // within kWindowMs with no local pickup of the item.
+    class PickupGuard
+    {
+    public:
+        static constexpr uint64_t kWindowMs = 8000;
+
+        void Arm(int32_t item, int32_t amount, int32_t ownCount, uint64_t nowMs)
+        {
+            m_armed = true;
+            m_item = item;
+            m_amount = amount > 0 ? amount : 1;
+            m_base = ownCount;
+            m_until = nowMs + kWindowMs;
+        }
+        // A pickup of the item through the game's own pickup (another unit of it): not the screen's late confirm.
+        void OnLocalPickup(int32_t item)
+        {
+            if (m_armed && item == m_item)
+                m_armed = false;
+        }
+        int32_t Check(int32_t ownCount, uint64_t nowMs)
+        {
+            if (!m_armed)
+                return 0;
+            if (nowMs > m_until)
+            {
+                m_armed = false;
+                return 0;
+            }
+            if (ownCount < m_base)
+                m_base = ownCount; // used or dropped meanwhile
+            if (ownCount <= m_base)
+                return 0;
+            m_armed = false;
+            return std::min(ownCount - m_base, m_amount);
+        }
+        bool Armed() const { return m_armed; }
+        int32_t Item() const { return m_item; }
+
+    private:
+        bool m_armed = false;
+        int32_t m_item = 0, m_amount = 0, m_base = 0;
+        uint64_t m_until = 0;
+    };
+
     class RoomSync
     {
     public:
