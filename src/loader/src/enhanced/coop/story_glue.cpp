@@ -31,8 +31,11 @@
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
+#include "game/pad/sGamePad.h"
+#include "game/script/sTrigger.h"
 #include "game/state/sGameState.h"
 #include "game/unit/sGameUnit.h"
+#include "mt/sMain.h"
 #include "mt/sSound.h"
 
 #include <algorithm>
@@ -72,6 +75,10 @@ namespace
         return *reinterpret_cast<T**>(address);
     }
 
+    // Typed views of the script objects this file holds as raw pointers (game/).
+    ::game::sTrigger::Thread* ThreadAt(void* p) { return static_cast<::game::sTrigger::Thread*>(p); }
+    const ::game::sTrigger::Thread* ThreadAt(const void* p) { return static_cast<const ::game::sTrigger::Thread*>(p); }
+
     const enhanced::coop::GameOptions& Opt() { return enhanced::coop::GetConfig().game; }
     bool IsHost() { return enhanced::coop::GetConfig().role == net::Role::Host; }
     sync::Player Self() { return IsHost() ? sync::Player::Host : sync::Player::Guest; }
@@ -95,29 +102,13 @@ namespace
     constexpr uint32_t kPlayerPause = 0x2;
 
     // Room scripts. sTrigger (*0xDCBEBC): 8 script threads at +0x114, 0x88 each.
-    constexpr uintptr_t kTrigger = 0xDCBEBC;
     constexpr uintptr_t kTriggerStart = 0x57F800;    // __thiscall(sTrigger*, room, index, type) -> thread or 0, ret 0xC
     constexpr uintptr_t kTriggerStartSites[] = {0x567F9C, 0x56818E, 0x56852B};
-    constexpr uintptr_t kTriggerRunning = 0x57F840;  // __thiscall(sTrigger*, room, index) -> its thread or 0, ret 8
-    constexpr uintptr_t kTriggerRecord = 0x57FD70;   // __thiscall(sTrigger*, room, index) -> record (+0 type, +0x0C subject), ret 8
-    constexpr size_t kThreadRoom = 0x04;             // i32 (compared with the room by 0x57F840)
-    constexpr size_t kThreadScript = 0x08;           // u8* script
-    constexpr size_t kThreadPc = 0x0C;               // i32 offset of the current op
-    constexpr size_t kThreadResult = 0x30;           // float: SubAreaCheck & co. write 0 / 1
-    constexpr size_t kThreadTrigger = 0x34;          // i16 trigger index
-    constexpr size_t kThreadStep = 0x38;             // i32: 0 = the op's first call
     // Op table: 314 x {handler cdecl(thread*) -> 0 yield / 1 next op, arg signature, name}.
-    constexpr uintptr_t kOpTable = 0xCD57D8;
-    constexpr int kOpCount = 314;
-    constexpr uintptr_t kOpArgSize = 0x57CC10;       // cdecl(const char* signature) -> bytes
-    constexpr uintptr_t kOpReadArgs = 0x57CCC0;      // cdecl(thread*, out...) by the op's signature
+    constexpr int kOpCount = ::game::sTrigger::kOpCount;
     constexpr int32_t kStepEndHold = 0x7E570E5D;     // ours: the script waits at a finished event op (end barrier)
 
     using OpFn = int(__cdecl*)(uint8_t* thread);
-    using TriggerStartFn = uint32_t(__thiscall*)(void* trig, int room, int index, int type);
-    using TriggerQueryFn = uint8_t*(__thiscall*)(void* trig, int room, int index);
-    using ArgSizeFn = int(__cdecl*)(const char* sig);
-    using ReadArgsFn = void(__cdecl*)(uint8_t* thread, void* a, void* b);
 
     ::game::uPlayerBase* LocalUnit()
     {
@@ -307,16 +298,16 @@ namespace
         unsigned op = (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1];
         if (op >= kOpCount)
             return 0;
-        return reinterpret_cast<ArgSizeFn>(kOpArgSize)(*reinterpret_cast<const char* const*>(kOpTable + op * 12 + 4)) + 2;
+        return ::game::sTrigger::argSize(::game::sTrigger::sOps[op].mpSignature) + 2;
     }
 
     void AdvanceOp(uint8_t* t)
     {
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        auto script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc;
         int32_t n = OpSize(script, pc);
-        WriteAt<int32_t>(t, kThreadStep, 0);
-        WriteAt<int32_t>(t, kThreadPc, pc + (n > 0 ? n : 2));
+        ThreadAt(t)->mStep = 0;
+        ThreadAt(t)->mPc = pc + (n > 0 ? n : 2);
     }
 
     // A thread put at an op inside a subroutine (`gosub L` ... `ret`) has no return address: its
@@ -327,7 +318,6 @@ namespace
     // reaches `pos` without a `ret` or `exit`, and pushes its frame the way the op does (0x576850:
     // return pc at +0x3C + depth*4, depth +0x54, then +0x58 / +0x74 of the new level cleared).
     constexpr unsigned kOpExit = 0x05, kOpGosub = 0x0D, kOpRet = 0x0E;
-    constexpr size_t kThreadCallPc = 0x3C, kThreadCallDepth = 0x54, kThreadCallA = 0x58, kThreadCallB = 0x74;
     constexpr int kMaxCallDepth = 6;
 
     unsigned OpAt(const uint8_t* script, int32_t pc) { return (static_cast<unsigned>(script[pc]) << 8) | script[pc + 1]; }
@@ -380,7 +370,6 @@ namespace
     // still running here, the timer's own trigger (cond 18, tr00 T0 / sh1e T0: GameOver) would end
     // the game. Scans the straight run of ops from `from` to `pos`.
     constexpr unsigned kOpTimeAttackEnd = 0x91;
-    constexpr uintptr_t kOpTimeAttackEndFn = 0x56AC60; // timer (*0xDCBEBC +0x2C) = -1; a null thread doesn't advance
     bool EndSkippedTimer(const uint8_t* script, int32_t from, int32_t pos)
     {
         for (int32_t pc = from, n = 0; pc < pos && n < 4096; n++)
@@ -390,7 +379,7 @@ namespace
                 return false;
             if (OpAt(script, pc) == kOpTimeAttackEnd)
             {
-                reinterpret_cast<OpFn>(kOpTimeAttackEndFn)(nullptr);
+                ::game::sTrigger::opTimeAttackEnd(nullptr);
                 return true;
             }
             pc += size;
@@ -456,9 +445,9 @@ namespace
             for (unsigned want : kPreEventOps)
                 if (op == want)
                 {
-                    WriteAt<int32_t>(t, kThreadPc, pc);
-                    WriteAt<int32_t>(t, kThreadStep, 0);
-                    reinterpret_cast<OpFn>(*reinterpret_cast<void**>(kOpTable + op * 12))(t);
+                    ThreadAt(t)->mPc = pc;
+                    ThreadAt(t)->mStep = 0;
+                    ::game::sTrigger::sOps[op].mpHandler(ThreadAt(t));
                     n++;
                 }
             pc += size;
@@ -497,7 +486,7 @@ namespace
     // `frames`: how many were pushed.
     int32_t PushCallerFrame(uint8_t* t, int32_t entry, int32_t pos, int32_t& sub, int& frames)
     {
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        auto script = ThreadAt(t)->mpScript;
         int32_t chain[kMaxCallDepth];
         int n = 0;
         int32_t target = pos, innerSub = -1;
@@ -513,16 +502,16 @@ namespace
             target = site; // that gosub may itself be inside a subroutine
         }
         frames = 0;
-        int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
+        int32_t depth = ThreadAt(t)->mCallDepth;
         if (n == 0 || depth < 0 || depth + n > kMaxCallDepth)
             return -1;
         for (int i = n - 1; i >= 0; i--)
         {
-            WriteAt<int32_t>(t, kThreadCallPc + depth * 4, chain[i]);
+            ThreadAt(t)->mCallPc[depth] = chain[i];
             depth++;
-            WriteAt<int32_t>(t, kThreadCallDepth, depth);
-            WriteAt<int32_t>(t, kThreadCallA + depth * 4, 0);
-            WriteAt<uint16_t>(t, kThreadCallB + depth * 2, 0xFFFF);
+            ThreadAt(t)->mCallDepth = depth;
+            ThreadAt(t)->mCallA[depth] = 0;
+            ThreadAt(t)->mCallB[depth] = 0xFFFF;
         }
         frames = n;
         sub = innerSub;
@@ -532,13 +521,15 @@ namespace
     // The trigger a script thread runs, if it is one of the 8 trigger threads.
     bool ThreadTrigger(const uint8_t* t, uint16_t& room, uint8_t& index)
     {
-        auto trig = Global<uint8_t>(kTrigger);
+        auto trig = ::game::sTrigger::instance;
         room = sync::kNoRoom;
         index = story::kNoTrigger;
-        if (trig == nullptr || t < trig + 0x114 || t >= trig + 0x114 + 8 * 0x88 || (t - (trig + 0x114)) % 0x88 != 0)
+        auto threads = trig != nullptr ? reinterpret_cast<const uint8_t*>(trig->mThreads) : nullptr;
+        constexpr size_t kThreadSize = sizeof(::game::sTrigger::Thread);
+        if (trig == nullptr || t < threads || t >= threads + ::game::sTrigger::kThreadCount * kThreadSize || (t - threads) % kThreadSize != 0)
             return false;
-        int32_t r = ReadAt<int32_t>(t, kThreadRoom);
-        int16_t i = ReadAt<int16_t>(t, kThreadTrigger);
+        int32_t r = ThreadAt(t)->mRoom;
+        int16_t i = ThreadAt(t)->mTrigger;
         if (r >= 0 && r < sync::kRoomCount)
             room = static_cast<uint16_t>(r);
         if (i >= 0 && i < 0xFF)
@@ -558,10 +549,12 @@ namespace
 
     ThreadOrdinal* OrdinalOf(uint8_t* t)
     {
-        auto trig = Global<uint8_t>(kTrigger);
-        if (trig == nullptr || t < trig + 0x114 || t >= trig + 0x114 + 8 * 0x88)
+        auto trig = ::game::sTrigger::instance;
+        auto threads = trig != nullptr ? reinterpret_cast<const uint8_t*>(trig->mThreads) : nullptr;
+        constexpr size_t kThreadSize = sizeof(::game::sTrigger::Thread);
+        if (trig == nullptr || t < threads || t >= threads + ::game::sTrigger::kThreadCount * kThreadSize)
             return nullptr;
-        ThreadOrdinal& o = s_ordinals[(t - (trig + 0x114)) / 0x88];
+        ThreadOrdinal& o = s_ordinals[(t - threads) / kThreadSize];
         if (o.thread != t)
             o = {t, -1, 0};
         return &o;
@@ -603,24 +596,24 @@ namespace
     // door was skipped (M15).
     void ForgetCopy(uint32_t thread);
 
-    uint32_t __fastcall Hook_TriggerStart(void* trig, void* /*edx*/, int room, int index, int type)
+    uint32_t __fastcall Hook_TriggerStart(::game::sTrigger* trig, void* /*edx*/, int room, int index, int type)
     {
-        auto orig = reinterpret_cast<TriggerStartFn>(kTriggerStart);
+        auto orig = [trig](int room, int index, int type) { return trig->start(room, index, type); };
         if (!Active() || room < 0 || room >= sync::kRoomCount || index < 0 || index >= 0xFF || type < 0 || type >= story::kTriggerTypeCount)
         {
-            uint32_t r = orig(trig, room, index, type);
+            uint32_t r = orig(room, index, type);
             ResetOrdinal(r);
             ForgetCopy(r);
             return r;
         }
         // Already running: the original does nothing (0x57F840), and it is no new start.
-        if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, room, index) != nullptr)
-            return orig(trig, room, index, type);
+        if (trig->running(room, index) != nullptr)
+            return orig(room, index, type);
         uint32_t subject = 0, p1 = 0;
-        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, room, index))
+        if (auto rec = trig->record(room, index))
         {
-            p1 = ReadAt<uint32_t>(rec, 0x08);
-            subject = ReadAt<uint32_t>(rec, 0x0C);
+            p1 = rec->mParam1;
+            subject = rec->mSubject;
         }
         uint32_t now = NowMs();
         auto& ta = s_story->Triggers();
@@ -656,7 +649,7 @@ namespace
             }
             return 0;
         }
-        uint32_t r = orig(trig, room, index, type);
+        uint32_t r = orig(room, index, type);
         ResetOrdinal(r);
         ForgetCopy(r);
         if (d == story::TriggerDecision::RunAndBroadcast)
@@ -674,7 +667,7 @@ namespace
     uint32_t EventId(uint8_t* t, story::EventKind kind)
     {
         uint32_t a = 0, b = 0;
-        reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+        ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
         // Demo_Start: S2 demo id. PlayMovie: U2 movie id, U1 flag.
         return kind == story::EventKind::Demo ? static_cast<uint32_t>(static_cast<int16_t>(a & 0xFFFF)) & 0xFFFF : (a & 0xFFFF);
     }
@@ -701,7 +694,7 @@ namespace
     {
         if (t == nullptr)
             return orig(t);
-        int32_t step = ReadAt<int32_t>(t, kThreadStep);
+        int32_t step = ThreadAt(t)->mStep;
         if (step == kStepEndHold)
         {
             // End barrier: the op finished here; wait at it until the other PC finished too.
@@ -709,7 +702,7 @@ namespace
             {
                 if (s_endHolds[i].thread != t)
                     continue;
-                if (s_endHolds[i].opPc != ReadAt<int32_t>(t, kThreadPc))
+                if (s_endHolds[i].opPc != ThreadAt(t)->mPc)
                 {
                     // Left by a thread that died held (game over, room change); its slot runs another script now.
                     s_endHolds.erase(s_endHolds.begin() + static_cast<std::ptrdiff_t>(i));
@@ -718,20 +711,20 @@ namespace
                 }
                 if (Active() && s_story->Barrier().Stage() == story::BarrierStage::WaitEnd)
                     return 0;
-                WriteAt<int32_t>(t, kThreadPc, s_endHolds[i].nextPc);
-                WriteAt<int32_t>(t, kThreadStep, 0);
+                ThreadAt(t)->mPc = s_endHolds[i].nextPc;
+                ThreadAt(t)->mStep = 0;
                 Log("coop: story: %s end released after %u ms; the script goes on", KindName(kind), NowMs() - s_holdSinceMs);
                 s_endHolds.erase(s_endHolds.begin() + i);
                 return 0;
             }
-            WriteAt<int32_t>(t, kThreadStep, 0); // a hold we don't know (reset): run the op again
+            ThreadAt(t)->mStep = 0; // a hold we don't know (reset): run the op again
         }
         if (!Active())
             return orig(t);
         auto gs = ::game::sGameState::instance;
         if (gs != nullptr && gs->mEventSkip != 0)
             return orig(t); // the game's event skip fast-forwards the script: let it
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        int32_t pc = ThreadAt(t)->mPc;
         uint32_t now = NowMs();
         if (step == 0)
         {
@@ -800,15 +793,15 @@ namespace
             }
         }
         int r = orig(t);
-        if (t == s_eventThread && ReadAt<int32_t>(t, kThreadPc) != s_eventPc && Active())
+        if (t == s_eventThread && ThreadAt(t)->mPc != s_eventPc && Active())
         {
             s_eventThread = nullptr;
-            int32_t next = ReadAt<int32_t>(t, kThreadPc);
+            int32_t next = ThreadAt(t)->mPc;
             if (s_story->Barrier().OnLocalEnd(now, s_out))
             {
                 s_endHolds.push_back({t, s_eventPc, next});
-                WriteAt<int32_t>(t, kThreadPc, s_eventPc);
-                WriteAt<int32_t>(t, kThreadStep, kStepEndHold);
+                ThreadAt(t)->mPc = s_eventPc;
+                ThreadAt(t)->mStep = kStepEndHold;
                 s_holdSinceMs = now;
                 Log("coop: story: %s finished here; waiting for the other player (end barrier)", KindName(kind));
             }
@@ -845,19 +838,19 @@ namespace
     // the trigger's thread (started and freed again, as StartDirectTail does with a mismatch).
     void RunPreEventOpsHere(const story::EventStart& e)
     {
-        auto trig = Global<void>(kTrigger);
+        auto trig = ::game::sTrigger::instance;
         if (trig == nullptr || e.triggerRoom == sync::kNoRoom || e.triggerIndex == story::kNoTrigger || e.triggerRoom != s_localRoom ||
-            reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, e.triggerRoom, e.triggerIndex) != nullptr)
+            trig->running(e.triggerRoom, e.triggerIndex) != nullptr)
             return;
         int type = 0;
-        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, e.triggerRoom, e.triggerIndex))
+        if (auto rec = trig->record(e.triggerRoom, e.triggerIndex))
             type = ReadAt<int32_t>(rec, 0);
         auto t = reinterpret_cast<uint8_t*>(
-            static_cast<uintptr_t>(reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, e.triggerRoom, e.triggerIndex, type)));
+            static_cast<uintptr_t>(trig->start(e.triggerRoom, e.triggerIndex, type)));
         if (t == nullptr)
             return;
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
-        int32_t entry = ReadAt<int32_t>(t, kThreadPc), pos = static_cast<int32_t>(e.scriptPos), sub = -1;
+        auto script = ThreadAt(t)->mpScript;
+        int32_t entry = ThreadAt(t)->mPc, pos = static_cast<int32_t>(e.scriptPos), sub = -1;
         uint8_t want = e.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
         int n = 0;
         if (script != nullptr && script[pos] == 0x00 && script[pos + 1] == want)
@@ -890,10 +883,10 @@ namespace
         uint8_t script[] = {0x00, op, static_cast<uint8_t>(e.id >> 8), static_cast<uint8_t>(e.id), 0x00, 0x00, 0x00, 0x00};
         std::memcpy(s_direct.script, script, sizeof(script));
         s_direct.thread[0] = 1;
-        WriteAt<int32_t>(s_direct.thread, kThreadRoom, e.room);
-        WriteAt<uint8_t*>(s_direct.thread, kThreadScript, s_direct.script);
-        WriteAt<int32_t>(s_direct.thread, kThreadPc, 0);
-        WriteAt<int16_t>(s_direct.thread, kThreadTrigger, -1);
+        ThreadAt(s_direct.thread)->mRoom = e.room;
+        ThreadAt(s_direct.thread)->mpScript = reinterpret_cast<uint8_t*>(s_direct.script);
+        ThreadAt(s_direct.thread)->mPc = 0;
+        ThreadAt(s_direct.thread)->mTrigger = -1;
         s_direct.active = true;
         char code[16];
         RoomCode(e.room, code);
@@ -915,7 +908,7 @@ namespace
     {
         char code[16];
         RoomCode(s_direct.triggerRoom, code);
-        auto trig = Global<void>(kTrigger);
+        auto trig = ::game::sTrigger::instance;
         if (trig == nullptr || s_direct.triggerRoom == sync::kNoRoom || s_direct.triggerIndex == story::kNoTrigger)
             return;
         if (s_direct.triggerRoom != s_localRoom)
@@ -923,22 +916,22 @@ namespace
             Log("coop: story: rest of %s T%d not run here: this player is in another room now", code, s_direct.triggerIndex);
             return;
         }
-        if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, s_direct.triggerRoom, s_direct.triggerIndex) != nullptr)
+        if (trig->running(s_direct.triggerRoom, s_direct.triggerIndex) != nullptr)
         {
             Log("coop: story: rest of %s T%d not run here: the trigger is already running", code, s_direct.triggerIndex);
             return;
         }
         int type = 0;
-        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, s_direct.triggerRoom, s_direct.triggerIndex))
+        if (auto rec = trig->record(s_direct.triggerRoom, s_direct.triggerIndex))
             type = ReadAt<int32_t>(rec, 0);
         auto t = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(
-            reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, s_direct.triggerRoom, s_direct.triggerIndex, type)));
+            trig->start(s_direct.triggerRoom, s_direct.triggerIndex, type)));
         if (t == nullptr)
         {
             Log("coop: story: rest of %s T%d not run here: no free script thread", code, s_direct.triggerIndex);
             return;
         }
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
+        auto script = ThreadAt(t)->mpScript;
         int32_t pos = static_cast<int32_t>(s_direct.scriptPos);
         uint8_t want = s_direct.kind == story::EventKind::Demo ? 0xE3 : 0xB7;
         if (script == nullptr || script[pos] != 0x00 || script[pos + 1] != want)
@@ -953,7 +946,7 @@ namespace
         NoteTailRunner(t, s_direct.triggerRoom, s_direct.triggerIndex, LocalChar() == story::kBilly ? story::kRebecca : story::kBilly);
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
-        int32_t entry = ReadAt<int32_t>(t, kThreadPc), sub = -1;
+        int32_t entry = ThreadAt(t)->mPc, sub = -1;
         if (uint32_t slots = SkippedParamSlots(script, entry, pos))
             NoteTailParamSlots(t, s_direct.triggerRoom, s_direct.triggerIndex, slots);
         int frames = 0;
@@ -968,13 +961,13 @@ namespace
             Log("coop: story: rest of %s T%d: the other PC's run ended the timer before the op (TimeAttackEnd); ended here too", code,
                 s_direct.triggerIndex);
         }
-        WriteAt<int32_t>(t, kThreadPc, pos);
+        ThreadAt(t)->mPc = pos;
         AdvanceOp(t);
-        int32_t next = ReadAt<int32_t>(t, kThreadPc);
+        int32_t next = ThreadAt(t)->mPc;
         if (hold)
         {
-            WriteAt<int32_t>(t, kThreadPc, pos);
-            WriteAt<int32_t>(t, kThreadStep, kStepEndHold);
+            ThreadAt(t)->mPc = pos;
+            ThreadAt(t)->mStep = kStepEndHold;
             s_endHolds.push_back({t, pos, next});
         }
         Log("coop: story: rest of %s T%d runs here from 0x%X (after the directly played %s %u)%s", code, s_direct.triggerIndex, next,
@@ -989,7 +982,7 @@ namespace
             return;
         OpFn f = s_direct.kind == story::EventKind::Demo ? s_origDemo : s_origMovie;
         f(s_direct.thread);
-        if (ReadAt<int32_t>(s_direct.thread, kThreadPc) == 0 && now - s_direct.startMs < 300000)
+        if (ThreadAt(s_direct.thread)->mPc == 0 && now - s_direct.startMs < 300000)
             return;
         s_direct.active = false;
         bool hold = Active() && s_story->Barrier().OnLocalEnd(now, s_out);
@@ -1075,7 +1068,7 @@ namespace
             char code[16];
             RoomCode(room, code);
             uint32_t a = 0, b = 0;
-            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
             Log("coop: story: %s %u, %d in the replay of %s T%d skipped here (the other player's run gives it)", kItemOps[i].name, a & 0xFFFF,
                 static_cast<int16_t>(b & 0xFFFF), code, index);
             AdvanceOp(t);
@@ -1107,8 +1100,8 @@ namespace
     {
         if (t != nullptr && !s_tailParamSlots.empty())
         {
-            auto script = ReadAt<const uint8_t*>(t, kThreadScript);
-            int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+            auto script = ThreadAt(t)->mpScript;
+            int32_t pc = ThreadAt(t)->mPc;
             unsigned slot = script != nullptr ? (static_cast<unsigned>(script[pc + 2]) << 8) | script[pc + 3] : 32;
             for (size_t i = 0; i < s_tailParamSlots.size(); i++)
             {
@@ -1213,8 +1206,8 @@ namespace
         int r = s_origPlayerCheck(t);
         if (t != nullptr && Active() && IsSwapped(t))
         {
-            float v = ReadAt<float>(t, kThreadResult);
-            WriteAt<float>(t, kThreadResult, v != 0.0f ? 0.0f : 1.0f);
+            float v = ThreadAt(t)->mResult;
+            ThreadAt(t)->mResult = v != 0.0f ? 0.0f : 1.0f;
             uint16_t room;
             uint8_t index;
             ThreadTrigger(t, room, index);
@@ -1245,10 +1238,10 @@ namespace
     {
         // M15: the map (EventProcWait 31) in a spectator's copy of the other player's run: not opened
         // (a spectator's Esc is held back, so it couldn't close it).
-        if (t != nullptr && Active() && s_story->Splits().LocalSpectating() && ReadAt<int32_t>(t, kThreadStep) == 0 && IsReplayThread(t))
+        if (t != nullptr && Active() && s_story->Splits().LocalSpectating() && ThreadAt(t)->mStep == 0 && IsReplayThread(t))
         {
             uint32_t a = 0, b = 0;
-            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
             if ((a & 0xFFFF) == kEventProcMap)
             {
                 uint16_t room;
@@ -1264,7 +1257,7 @@ namespace
         if (t != nullptr && Active() && s_story->Splits().RoleOf(story::kRebecca) == story::Role::Spectate)
         {
             uint32_t a = 0, b = 0;
-            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
             uint16_t n = static_cast<uint16_t>(a & 0xFFFF);
             bool skip = (n == kEventProcFall && LocalChar() == story::kBilly) || (n == kEventProcMap && LocalChar() == story::kRebecca);
             if (skip)
@@ -1306,10 +1299,10 @@ namespace
         if (t == nullptr)
             return EventProcOp(t, s_origEventProcWait, "EventProcWait");
         uint32_t a = 0, b = 0;
-        reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+        ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
         if ((a & 0xFFFF) == kEventProcEnemiesDead)
         {
-            int dead = enhanced::coop::EnemyEventProcDead(static_cast<uint16_t>(ReadAt<int32_t>(t, kThreadRoom)));
+            int dead = enhanced::coop::EnemyEventProcDead(static_cast<uint16_t>(ThreadAt(t)->mRoom));
             if (dead == 1)
             {
                 uint16_t room;
@@ -1323,7 +1316,7 @@ namespace
             }
             if (dead == 0)
             {
-                WriteAt<int32_t>(t, kThreadStep, 1); // what the op does while it waits (0x56AD80)
+                ThreadAt(t)->mStep = 1; // what the op does while it waits (0x56AD80)
                 return 0;
             }
         }
@@ -1344,9 +1337,9 @@ namespace
             AdvanceOp(t);
             return 1;
         }
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        int32_t pc = ThreadAt(t)->mPc;
         int r = EventProcOp(t, s_origEventProcWait, "EventProcWait");
-        if (ReadAt<int32_t>(t, kThreadPc) != pc)
+        if (ThreadAt(t)->mPc != pc)
             s_valveWaitsPassed++;
         return r;
     }
@@ -1391,14 +1384,10 @@ namespace
     constexpr uintptr_t kArrangeFind = 0x410070;  // __thiscall(sArrange*, room, type, id, nth) -> slot or -1, ret 0x10
 
 
-    constexpr uintptr_t kPadManager = 0xE2D7C8;   // sPad*
-    constexpr uintptr_t kPadChannel = 0x600630;   // __thiscall(sPad*, ch) -> input; vtable +0x48: action pressed (0x563F40)
     constexpr uint32_t kSolidValve = 0x200;
     using ArrangeFindFn = int(__thiscall*)(void* arrange, uint32_t room, uint32_t type, uint32_t id, int nth);
 
 
-    using PadChannelFn = void*(__thiscall*)(void* pad, int ch);
-    using PadPressedFn = bool(__thiscall*)(void* input);
 
     enum class ValveStage : uint8_t { Idle, Turning, Releasing };
     struct ValveDriver
@@ -1483,14 +1472,13 @@ namespace
 
     bool ActionPressed()
     {
-        auto pad = Global<uint8_t>(kPadManager);
+        auto pad = ::game::pad::sGamePad::mpInstance;
         if (pad == nullptr)
             return false;
-        void* in = reinterpret_cast<PadChannelFn>(kPadChannel)(pad, 0);
+        auto in = pad->getPlayerInput(0);
         if (in == nullptr)
             return false;
-        auto vt = ReadAt<const uintptr_t*>(in, 0);
-        return reinterpret_cast<PadPressedFn>(vt[0x48 / 4])(in);
+        return in->actionPressed();
     }
 
     void ThinkState(const ::game::uPlayerBase* unit, int& state, int& sub)
@@ -1682,7 +1670,7 @@ namespace
     int __cdecl Hook_SavePoint(uint8_t* t)
     {
         // M15: the other player's typewriter or item box (in a copy of its run) isn't opened here.
-        if (t != nullptr && Active() && ReadAt<int32_t>(t, kThreadStep) == 0 && IsReplayThread(t))
+        if (t != nullptr && Active() && ThreadAt(t)->mStep == 0 && IsReplayThread(t))
         {
             uint16_t room;
             uint8_t index;
@@ -1693,10 +1681,10 @@ namespace
             AdvanceOp(t);
             return 1;
         }
-        if (t != nullptr && Active() && !IsHost() && ReadAt<int32_t>(t, kThreadStep) == 0)
+        if (t != nullptr && Active() && !IsHost() && ThreadAt(t)->mStep == 0)
         {
             uint32_t a = 0, b = 0;
-            reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &a, &b);
+            ::game::sTrigger::readArgs(ThreadAt(t), &a, &b);
             if ((a & kSavePointItemBox) != 0)
                 return s_origSavePoint(t);
             uint16_t room;
@@ -1825,8 +1813,8 @@ namespace
         int local = UnitChar(LocalUnit());
         if (local < 0 || local == scriptChar)
             return orig(t);
-        auto script = ReadAt<uint8_t*>(t, kThreadScript);
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        auto script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc;
         if (script == nullptr)
             return orig(t);
         bool log = tr->lastLogPc != pc;
@@ -1920,9 +1908,6 @@ namespace
     // and +0x64 (mode; 1 = not drawn, 0x5BF070). The cond-18 trigger condition (0x5653C0, table
     // 0xD97368[18], cdecl(room, record) -> al) counts it down and fires the room's T0 (GameOver) when
     // it runs out; the up-cut panel (0x65D3E0) counts it down too and calls startGameOver (0x65DD58).
-    constexpr size_t kTimerTicks = 0x2C;
-    constexpr size_t kTimerMode = 0x64;
-    constexpr uintptr_t kCondTable = 0xD97368;
     constexpr int kCondTimer = 18;
     constexpr uintptr_t kCondTimerFn = 0x5653C0;
     using CondFn = uint32_t(__cdecl*)(int room, void* record);
@@ -1935,7 +1920,6 @@ namespace
     constexpr uintptr_t kRoomControl = 0xDCBEB4; // sRoomControl*: +0xCC current phase
     constexpr size_t kRoomControlPhase = 0xCC;
     constexpr int kMenuPhases[] = {2, 5, 11};
-    constexpr uintptr_t kMain = 0xE2D904;        // sMain*: +0x38 f32 fps, +0x68 f32 delta (frames)
 
     uint32_t s_menuCloseMs; // the host's timer ran out in a menu: when Esc was last pressed (0: not)
 
@@ -1943,20 +1927,20 @@ namespace
 
     bool ReadTimer(float& ticks, uint8_t& mode)
     {
-        auto trig = Global<uint8_t>(kTrigger);
+        auto trig = ::game::sTrigger::instance;
         if (trig == nullptr)
             return false;
-        ticks = ReadAt<float>(trig, kTimerTicks);
-        mode = static_cast<uint8_t>(ReadAt<int32_t>(trig, kTimerMode));
+        ticks = trig->mTimer;
+        mode = static_cast<uint8_t>(trig->mTimerMode);
         return std::isfinite(ticks);
     }
 
     void WriteTimer(float ticks, uint8_t mode)
     {
-        if (auto trig = Global<uint8_t>(kTrigger))
+        if (auto trig = ::game::sTrigger::instance)
         {
-            WriteAt<float>(trig, kTimerTicks, ticks);
-            WriteAt<int32_t>(trig, kTimerMode, mode);
+            trig->mTimer = ticks;
+            trig->mTimerMode = mode;
         }
     }
 
@@ -1982,8 +1966,8 @@ namespace
         s_timerCondRan = true;
         if ((r & 0xFF) == 0 || !TimerFollows())
             return r;
-        if (auto trig = Global<uint8_t>(kTrigger))
-            WriteAt<float>(trig, kTimerTicks, story::TimerSync::kFloorTicks);
+        if (auto trig = ::game::sTrigger::instance)
+            trig->mTimer = story::TimerSync::kFloorTicks;
         s_timerSwallowed = true;
         uint32_t now = NowMs();
         if (now - s_timerSwallowLogMs >= 10000)
@@ -2001,7 +1985,6 @@ namespace
     // outside it"), cdecl(room, record) -> al, read the subject at record +0x0C. For the listed
     // triggers both characters are tested (the subject swapped for the call, then put back).
     constexpr uintptr_t kCondZoneInFn = 0x564200, kCondZoneOutFn = 0x564410;
-    constexpr size_t kRecordSubject = 0x0C;
     CondFn s_origCondIn, s_origCondOut;
     uint32_t s_eitherZoneLogMs;
 
@@ -2009,22 +1992,22 @@ namespace
     {
         CondFn orig = type == 4 ? s_origCondIn : s_origCondOut;
         uint32_t r = orig(room, record);
-        auto rec = static_cast<uint8_t*>(record);
-        auto trig = Global<void>(kTrigger);
+        auto rec = static_cast<::game::sTrigger::Record*>(record);
+        auto trig = ::game::sTrigger::instance;
         if (!Active() || s_origCondIn == nullptr || s_origCondOut == nullptr || rec == nullptr || trig == nullptr || room < 0 || room >= sync::kRoomCount ||
-            ReadAt<uint32_t>(rec, kRecordSubject) != story::kSubjectPartner)
+            rec->mSubject != story::kSubjectPartner)
             return r;
         uint8_t index = story::kNoTrigger;
         for (const auto& z : story::kEitherCharacterZones)
-            if (z.room == room && reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(trig, room, z.index) == rec)
+            if (z.room == room && trig->record(room, z.index) == rec)
                 index = z.index;
         if (index == story::kNoTrigger)
             return r;
         bool partnerIn = (s_origCondIn(room, record) & 0xFF) != 0;
-        WriteAt<uint32_t>(rec, kRecordSubject, story::kSubjectControlled);
+        rec->mSubject = story::kSubjectControlled;
         bool controlledIn = (s_origCondIn(room, record) & 0xFF) != 0;
         bool controlledOut = type == 5 && (s_origCondOut(room, record) & 0xFF) != 0;
-        WriteAt<uint32_t>(rec, kRecordSubject, story::kSubjectPartner);
+        rec->mSubject = story::kSubjectPartner;
         bool v = story::EitherCharacterCondition(type, partnerIn, controlledIn, controlledOut);
         if (v != ((r & 0xFF) != 0))
         {
@@ -2086,13 +2069,13 @@ namespace
         if (running && !condRan && (IsHost() || tm.Follows()))
         {
             auto rc = Global<uint8_t>(kRoomControl);
-            auto main = Global<uint8_t>(kMain);
+            auto main = ::mt::sMain::instance;
             int phase = rc != nullptr ? ReadAt<int32_t>(rc, kRoomControlPhase) : -1;
             bool menu = false;
             for (int p : kMenuPhases)
                 menu = menu || phase == p;
-            float fps = main != nullptr ? ReadAt<float>(main, 0x38) : 0.0f;
-            float dt = main != nullptr ? ReadAt<float>(main, 0x68) : 0.0f;
+            float fps = main != nullptr ? main->mFps : 0.0f;
+            float dt = main != nullptr ? main->mDelta : 0.0f;
             if (menu && fps > 1.0f)
             {
                 float step = story::kTimerTicksPerSecond / fps * dt;
@@ -2202,21 +2185,20 @@ namespace
     };
     constexpr unsigned kOpJmpCode = 0x04, kOpCheckBgChange = 0x7D, kOpDoor = 0x38, kOpDoorCamera = 0x39, kOpDoorNoFade = 0xCD;
     constexpr uint32_t kEventPhaseBit = 0x4000; // EventPhaseIn sets it (and 0x2)
-    constexpr uintptr_t kCheckBgChangeFn = 0x569270; // cdecl(thread or null) -> 1 when the variant is in place
     bool s_bgChangePending;
     uint32_t s_bgChangeSinceMs;
     int s_bgChangeRoom = -1; // the room it is for: a player who left it drops it
 
     void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig)
     {
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        auto script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc;
         if (script == nullptr)
             return;
-        int32_t depth = ReadAt<int32_t>(t, kThreadCallDepth);
+        int32_t depth = ThreadAt(t)->mCallDepth;
         int32_t stack[kMaxCallDepth] = {};
         for (int i = 0; i < depth && i < kMaxCallDepth; i++)
-            stack[i] = ReadAt<int32_t>(t, kThreadCallPc + i * 4);
+            stack[i] = ThreadAt(t)->mCallPc[i];
         struct Found
         {
             int32_t pc;
@@ -2275,9 +2257,9 @@ namespace
         {
             if (f.def->opcode == 0xA6 && !eventPhase)
                 continue;
-            WriteAt<int32_t>(t, kThreadPc, f.pc);
-            WriteAt<int32_t>(t, kThreadStep, 0);
-            enhanced::Guarded([&] { reinterpret_cast<OpFn>(*reinterpret_cast<void**>(kOpTable + f.def->runAs * 12))(t); });
+            ThreadAt(t)->mPc = f.pc;
+            ThreadAt(t)->mStep = 0;
+            enhanced::Guarded([&] { ::game::sTrigger::sOps[f.def->runAs].mpHandler(ThreadAt(t)); });
             ran++;
             if (len + 24 < sizeof(names))
                 len += static_cast<size_t>(std::snprintf(names + len, sizeof(names) - len, "%s%s", ran > 1 ? ", " : "", f.def->name));
@@ -2306,7 +2288,7 @@ namespace
         }
         int r = 0;
         if (now - s_bgChangeSinceMs <= 10000)
-            enhanced::Guarded([&] { r = reinterpret_cast<OpFn>(kCheckBgChangeFn)(nullptr); });
+            enhanced::Guarded([&] { r = ::game::sTrigger::opCheckBgChange(nullptr); });
         if (r != 0 || now - s_bgChangeSinceMs > 10000)
         {
             s_bgChangePending = false;
@@ -2371,7 +2353,7 @@ namespace
             OnRolesChanged(def.name);
         if (o.result >= 0)
         {
-            WriteAt<float>(t, kThreadResult, static_cast<float>(o.result));
+            ThreadAt(t)->mResult = static_cast<float>(o.result);
             AdvanceOp(t);
             return 1;
         }
@@ -2399,7 +2381,7 @@ namespace
         {
             int32_t n = 0, k = 0;
             if (def.op == story::SplitOp::TimeAttack)
-                reinterpret_cast<ReadArgsFn>(kOpReadArgs)(t, &n, &k);
+                ::game::sTrigger::readArgs(ThreadAt(t), &n, &k);
             int r = orig(t);
             if (def.op == story::SplitOp::TimeAttack && (n <= 0 || n > static_cast<int32_t>(story::kTimerMaxTicks)))
                 return r;
@@ -2456,7 +2438,7 @@ namespace
 
     int SkipShown(uint8_t* t, uint16_t room, uint8_t trig, const char* op, const char* what)
     {
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        int32_t pc = ThreadAt(t)->mPc;
         if (s_lastShownLog.thread != t || s_lastShownLog.pc != pc)
         {
             s_lastShownLog = {t, pc};
@@ -2465,7 +2447,7 @@ namespace
             Log("coop: story: %s at 0x%X in the copy of %s T%d not shown here: %s of the other player's run (this player %s)", op, pc, code,
                 trig == story::kNoTrigger ? -1 : trig, what, PassiveHere() ? "spectates" : "didn't run it");
         }
-        WriteAt<float>(t, kThreadResult, 0.0f);
+        ThreadAt(t)->mResult = 0.0f;
         AdvanceOp(t);
         return 1;
     }
@@ -2485,7 +2467,7 @@ namespace
         OpFn orig = s_origDoor[i];
         uint16_t room;
         uint8_t trig;
-        if (t == nullptr || !Active() || ReadAt<int32_t>(t, kThreadStep) != 0 || !IsReplayThread(t) || IsTailThread(t) || !ThreadTrigger(t, room, trig))
+        if (t == nullptr || !Active() || ThreadAt(t)->mStep != 0 || !IsReplayThread(t) || IsTailThread(t) || !ThreadTrigger(t, room, trig))
             return orig(t);
         // A spectator's controlled unit is the other player's character: it goes through with it.
         int local = UnitChar(LocalUnit());
@@ -2516,7 +2498,7 @@ namespace
     {
         uint16_t room;
         uint8_t trig;
-        if (t != nullptr && Active() && ReadAt<int32_t>(t, kThreadStep) == 0 && IsReplayThread(t) && ThreadTrigger(t, room, trig))
+        if (t != nullptr && Active() && ThreadAt(t)->mStep == 0 && IsReplayThread(t) && ThreadTrigger(t, room, trig))
             return SkipShown(t, room, trig, "Sub", "the item screen");
         return s_origSub(t);
     }
@@ -2544,20 +2526,20 @@ namespace
             int r = orig(t);
             if (r == 1 && choices.Connected())
             {
-                int32_t answer = static_cast<int32_t>(ReadAt<float>(t, kThreadResult));
+                int32_t answer = static_cast<int32_t>(ThreadAt(t)->mResult);
                 choices.OnLocalAnswer(room, trig, answer, s_out);
                 Flush();
                 Log("coop: story: %s in %s T%d: %d here; sent to the other player", kResultOps[i].name, code, trig, answer);
             }
             return r;
         }
-        if (ReadAt<int32_t>(t, kThreadStep) != 0)
+        if (ThreadAt(t)->mStep != 0)
             return orig(t); // already running here (shouldn't happen in a copy)
         int32_t answer = 0;
         uint32_t now = NowMs();
         if (choices.TakeAnswer(room, trig, now, answer))
         {
-            WriteAt<float>(t, kThreadResult, static_cast<float>(answer));
+            ThreadAt(t)->mResult = static_cast<float>(answer);
             AdvanceOp(t);
             Log("coop: story: %s in the copy of %s T%d: the other player's run gave %d (waited %u ms)", kResultOps[i].name, code, trig, answer,
                 s_resultWaitThread == t ? now - s_resultWaitSinceMs : 0u);
@@ -2579,7 +2561,7 @@ namespace
                 return orig(t);
             Log("coop: story: %s in the copy of %s T%d: no result from the other player after %u s; 0 taken", kResultOps[i].name, code, trig,
                 kResultWaitMaxMs / 1000);
-            WriteAt<float>(t, kThreadResult, 0.0f);
+            ThreadAt(t)->mResult = 0.0f;
             AdvanceOp(t);
             return 1;
         }
@@ -2659,12 +2641,12 @@ namespace
     // through a jmp.
     bool IsChoice(const uint8_t* t)
     {
-        auto script = ReadAt<const uint8_t*>(t, kThreadScript);
-        int32_t pc = ReadAt<int32_t>(t, kThreadPc);
+        auto script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc;
         unsigned op = OpAt(script, pc);
         if (op >= kOpCount)
             return false;
-        int32_t next = pc + 2 + reinterpret_cast<ArgSizeFn>(kOpArgSize)(*reinterpret_cast<const char* const*>(kOpTable + op * 12 + 4));
+        int32_t next = pc + 2 + ::game::sTrigger::argSize(::game::sTrigger::sOps[op].mpSignature);
         unsigned nextOp = OpAt(script, next);
         if (nextOp == kOpRegRes)
             return true;
@@ -2692,7 +2674,7 @@ namespace
         bool passiveCopy = replay && PassiveHere();
         if (!choice)
         {
-            if (passiveCopy && ReadAt<int32_t>(t, kThreadStep) == 0)
+            if (passiveCopy && ThreadAt(t)->mStep == 0)
                 return SkipShown(t, room, trig, kChoiceOps[i].name, "a message");
             return orig(t);
         }
@@ -2700,27 +2682,27 @@ namespace
         char code[16];
         RoomCode(room, code);
         bool waitedOut = s_choiceWaitThread == t && NowMs() - s_choiceWaitSinceMs > kChoiceWaitMaxMs;
-        if (passiveCopy && waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
+        if (passiveCopy && waitedOut && ThreadAt(t)->mStep == 0)
         {
             // Never shown on a spectator: no answer came (the other player's run took another branch).
             Log("coop: story: %s choice in %s T%d: no answer from the other player after %u s; not shown here (this player spectates), 0 taken",
                 kChoiceOps[i].name, code, trig, kChoiceWaitMaxMs / 1000);
             s_choiceWaitThread = nullptr;
             s_choiceWaiting = false;
-            WriteAt<float>(t, kThreadResult, 0.0f);
+            ThreadAt(t)->mResult = 0.0f;
             AdvanceOp(t);
             return 1;
         }
         bool automatic = false;
-        if (auto rec = reinterpret_cast<TriggerQueryFn>(kTriggerRecord)(Global<void>(kTrigger), room, trig))
+        if (auto rec = ::game::sTrigger::instance->record(room, trig))
         {
             story::TriggerClass cls = s_story->Triggers().Classify(room, trig, static_cast<uint8_t>(ReadAt<int32_t>(rec, 0)), ReadAt<uint32_t>(rec, 0x0C));
             automatic = cls == story::TriggerClass::PlayerAuto || cls == story::TriggerClass::RoomAuto;
         }
         bool decides = choices.Decides(replay, automatic, s_story->Triggers().Owner(room)) && !passiveCopy;
-        if (decides || (waitedOut && !passiveCopy) || ReadAt<int32_t>(t, kThreadStep) != 0)
+        if (decides || (waitedOut && !passiveCopy) || ThreadAt(t)->mStep != 0)
         {
-            if (waitedOut && ReadAt<int32_t>(t, kThreadStep) == 0)
+            if (waitedOut && ThreadAt(t)->mStep == 0)
                 Log("coop: story: choice in %s T%d: no answer from the other player after %u s; this player answers", code, trig,
                     kChoiceWaitMaxMs / 1000);
             int r = orig(t);
@@ -2728,7 +2710,7 @@ namespace
             {
                 s_choiceWaitThread = nullptr;
                 s_choiceWaiting = false;
-                int32_t answer = static_cast<int32_t>(ReadAt<float>(t, kThreadResult));
+                int32_t answer = static_cast<int32_t>(ThreadAt(t)->mResult);
                 if (choices.Connected() && decides)
                 {
                     choices.OnLocalAnswer(room, trig, answer, s_out);
@@ -2741,7 +2723,7 @@ namespace
         int32_t answer = 0;
         if (choices.TakeAnswer(room, trig, NowMs(), answer))
         {
-            WriteAt<float>(t, kThreadResult, static_cast<float>(answer));
+            ThreadAt(t)->mResult = static_cast<float>(answer);
             AdvanceOp(t);
             Log("coop: story: %s choice in %s T%d: the other player answered %d (waited %u ms)", kChoiceOps[i].name, code, trig, answer,
                 s_choiceWaitThread == t ? NowMs() - s_choiceWaitSinceMs : 0u);
@@ -2898,7 +2880,7 @@ namespace
         // Replays run on a playable frame in their room (one that arrives during the door or room
         // load into it waits for its end, however long the door takes on this PC), straight
         // through 0x57F800: the authority already accepted them.
-        auto trig = Global<void>(kTrigger);
+        auto trig = ::game::sTrigger::instance;
         std::vector<story::ReadyReplay> ready;
         std::vector<story::DroppedReplay> dropped;
         s_replayQueue.Update(s_localRoom, trig != nullptr && s_playableThisFrame, now, ready, dropped);
@@ -2938,9 +2920,9 @@ namespace
             const story::TriggerFired& r = q.m;
             char code[16];
             RoomCode(r.room, code);
-            if (reinterpret_cast<TriggerQueryFn>(kTriggerRunning)(trig, r.room, r.index) == nullptr)
+            if (trig->running(r.room, r.index) == nullptr)
             {
-                uint32_t res = reinterpret_cast<TriggerStartFn>(kTriggerStart)(trig, r.room, r.index, r.type);
+                uint32_t res = trig->start(r.room, r.index, r.type);
                 ResetOrdinal(res);
                 auto rt = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(res));
                 NoteReplayThread(rt, r.room, r.index);
@@ -3146,7 +3128,7 @@ namespace enhanced::coop
             std::memcpy(code + 1, &newRel, sizeof(newRel));
             n += WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code)) ? 1 : 0;
         }
-        auto slot = [](int op) { return reinterpret_cast<void**>(kOpTable + op * 12); };
+        auto slot = [](int op) { return reinterpret_cast<void**>(&::game::sTrigger::sOps[op].mpHandler); };
         auto hookOp = [&](int op, uintptr_t expected, void* hook, OpFn& orig) {
             if (reinterpret_cast<uintptr_t>(*slot(op)) != expected)
             {
@@ -3222,7 +3204,7 @@ namespace enhanced::coop
         m15 += hookOp(0x73, 0x568980, reinterpret_cast<void*>(&Hook_Sub), s_origSub);
         int tc = 0;
         auto hookCond = [&](int type, uintptr_t expected, void* hook, CondFn& orig) {
-            auto entry = reinterpret_cast<void**>(kCondTable + type * 4);
+            auto entry = reinterpret_cast<void**>(&::game::sTrigger::sConditions[type]);
             if (reinterpret_cast<uintptr_t>(*entry) != expected)
             {
                 Log("coop: story: condition %d is 0x%08X, not 0x%08X; not hooked", type, static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
@@ -3235,7 +3217,7 @@ namespace enhanced::coop
         int zc = hookCond(4, kCondZoneInFn, reinterpret_cast<void*>(&Hook_CondZoneIn), s_origCondIn);
         zc += hookCond(5, kCondZoneOutFn, reinterpret_cast<void*>(&Hook_CondZoneOut), s_origCondOut);
         {
-            auto entry = reinterpret_cast<void**>(kCondTable + kCondTimer * 4);
+            auto entry = reinterpret_cast<void**>(&::game::sTrigger::sConditions[kCondTimer]);
             if (reinterpret_cast<uintptr_t>(*entry) == kCondTimerFn)
             {
                 s_origTimerCond = reinterpret_cast<CondFn>(*entry);

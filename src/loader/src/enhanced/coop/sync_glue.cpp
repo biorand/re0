@@ -33,6 +33,7 @@
 #include "game/item/uItem.h"
 #include "game/save/sSaveManager.h"
 #include "game/scene/sSceneInfo.h"
+#include "game/script/sTrigger.h"
 #include "game/state/sGameState.h"
 #include "mt/sArea.h"
 #include "mt/sSound.h"
@@ -1435,11 +1436,10 @@ namespace enhanced::coop
 
     // Script op 0x27 SetEnemyFlag (0x577970): yields (0 = run again next frame) while our spawn owns
     // 0x59C320's load state, so it can't finish with our resources and set its own flag.
-    constexpr uintptr_t kOpSetEnemyFlag = 0x577970;
-    constexpr uintptr_t kOpSetEnemyFlagSlot = 0xCD57D8 + 0x27 * 12;
-    using ScriptOpFn = int(__cdecl*)(uint8_t* thread);
+    constexpr uintptr_t kOpSetEnemyFlag = 0x577970; // hooked: sTrigger::opSetEnemyFlag, in the op table
+    constexpr int kOpSetEnemyFlagIndex = 0x27;
     uint32_t s_setEnemyFlagYields;
-    int __cdecl Hook_SetEnemyFlagOp(uint8_t* t)
+    int __cdecl Hook_SetEnemyFlagOp(::game::sTrigger::Thread* t)
     {
         if (s_spawnOwnsLoad && !s_pendingSpawns.empty())
         {
@@ -1447,7 +1447,7 @@ namespace enhanced::coop
                 Log("coop: sync: script SetEnemyFlag waits: a synced enemy flag is loading its resources");
             return 0;
         }
-        return reinterpret_cast<ScriptOpFn>(kOpSetEnemyFlag)(t);
+        return ::game::sTrigger::opSetEnemyFlag(t);
     }
 
     // --- Only the host writes the save file (M9 policy; M11: the clear save and every other write) ------
@@ -1826,7 +1826,7 @@ namespace enhanced::coop
             g += PatchCall(site, kStartGameOver, reinterpret_cast<void*>(&Hook_StartGameOver)) ? 1 : 0;
         Log("coop: game over call sites hooked %d/%zu", g, sizeof(kStartGameOverSites) / sizeof(kStartGameOverSites[0]));
         {
-            auto slot = reinterpret_cast<void**>(kOpSetEnemyFlagSlot);
+            auto slot = reinterpret_cast<void**>(&::game::sTrigger::sOps[kOpSetEnemyFlagIndex].mpHandler);
             int ok = 0;
             if (reinterpret_cast<uintptr_t>(*slot) == kOpSetEnemyFlag)
             {

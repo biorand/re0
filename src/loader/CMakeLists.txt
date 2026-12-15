@@ -139,8 +139,10 @@ add_library(dinput8 SHARED
     src/game/gui/title/uGUITitle.cpp
     src/game/item/sItem.cpp
     src/game/item/sItemPut.cpp
+    src/game/pad/sGamePad.cpp
     src/game/save/cSaveManager.cpp
     src/game/scene/sSceneInfo.cpp
+    src/game/script/sTrigger.cpp
     src/game/state/sGameState.cpp
     src/game/unit/sGameUnit.cpp
     src/game/unit/uGameModel.cpp
