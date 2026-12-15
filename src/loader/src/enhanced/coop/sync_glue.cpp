@@ -92,6 +92,7 @@ namespace
     // character), reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
     // the other PC then starts its game over the way the player's death does.
     constexpr int kPhaseDead = 14;
+    constexpr int kPhaseMessage = 2;                  // cRoomPhaseMessage: a message or a choice
     constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // hooked at its call sites: sGameOver::start
 
     template <class T>
@@ -211,6 +212,8 @@ namespace
     bool s_resyncWanted;         // guest: F5 "Co-op: resync"
     bool s_ownBagEdited;         // ApplyAll: the game edited our own bag (undo): diff before more messages
     bool s_dropTestWanted;       // F5 "Co-op: drop test"
+    uint64_t s_recordEscMs;      // guest: the last Esc while the host's record waits for a playable frame
+    bool s_recordEscLogged;
     bool s_loadSawOtherArea;
     std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
     // Borrowed slot (guest load / host capture), restored afterwards.
@@ -2391,6 +2394,28 @@ namespace enhanced::coop
                 if (area == Area::Title && ReceiveRecord(NowMs64()))
                     StartGuestLoad("from the title screen");
             }
+            // The host's record for this guest (a reconnect after a cut, or the guest's resync) waits for a
+            // playable frame here, and the host is frozen meanwhile. After a cut this PC went on alone and may
+            // sit in its own cutscene, message or menu (Movie 2 kept the host frozen for 31-34 s): the record
+            // replaces this game anyway, so they are skipped or closed (the story's Esc, every 0.8 s; Enter in a message:
+            // Esc doesn't answer a choice, and tr00's "who stays behind?" kept the host frozen for 54 s).
+            if (!IsHost() && connected && !s_playableFrame && area == Area::Game && s_join == Join::WaitSave && s_session != nullptr &&
+                ReceiveRecord(NowMs64()))
+            {
+                uint64_t now = NowMs64();
+                if (now - s_recordEscMs > 800)
+                {
+                    s_recordEscMs = now;
+                    if (!s_recordEscLogged)
+                        enhanced::Log("coop: sync: the host's record waits for a playable frame here (the host is frozen for it): Esc / Enter");
+                    s_recordEscLogged = true;
+                    auto rc = ::game::sRoomControl::instance;
+                    bool message = rc != nullptr && rc->mPhases.mPhase == kPhaseMessage;
+                    enhanced::coop::StoryPressKey(message, "the host's record waits for a playable frame");
+                }
+            }
+            else if (s_join != Join::WaitSave)
+                s_recordEscLogged = false;
             // M14 (bug 2): an event or a movie in the room has no playable frames, but its enemies'
             // states and deaths still go across (a kill can start the event that waits for it).
             if (!s_playableFrame && s_join == Join::Synced && s_session != nullptr && area == Area::Game)

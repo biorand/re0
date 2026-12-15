@@ -167,6 +167,7 @@ namespace
 
     // Skip vote. The input hooks run on the game thread too, but the flags are atomics anyway.
     constexpr uint8_t kDikEscape = 0x01;
+    constexpr uint8_t kDikReturn = 0x1C;
     constexpr uint32_t kSkipPressMs = 150;      // the injected Esc is held this long
     std::atomic<bool> s_escFilter{false};       // Esc is a vote now (this PC plays a synced event)
     std::atomic<bool> s_escVote{false};         // the hooks saw a new Esc press while filtering
@@ -175,6 +176,7 @@ namespace
     // Set with s_escInjectUntil. NowMs() wraps every 49.7 days, so the time comparisons are only
     // meaningful while an injection is armed (with 0 they read "held" for half of every wrap).
     std::atomic<bool> s_escInjectArmed{false};
+    std::atomic<uint8_t> s_injectKey{kDikEscape}; // the injected key: Esc, or Enter for a choice (StoryPressKey)
 
     // The input filters are called from the debug menu's DirectInput hooks whether co-op is on or
     // not; without a session they must leave the input alone.
@@ -2095,6 +2097,7 @@ namespace
                     s_menuCloseMs = now == 0 ? 1 : now;
                     s_escInjectUntil = now + kSkipPressMs;
                     s_escInjectEdges = 2;
+                    s_injectKey = kDikEscape;
                     s_escInjectArmed = true;
                 }
             }
@@ -2689,6 +2692,7 @@ namespace
         s_eventMenuCloseMs = now == 0 ? 1 : now;
         s_escInjectUntil = now + kSkipPressMs;
         s_escInjectEdges = 2;
+        s_injectKey = kDikEscape;
         s_escInjectArmed = true;
     }
 
@@ -3069,6 +3073,7 @@ namespace
                 s_escFilter = false;
                 s_escInjectUntil = now + kSkipPressMs;
                 s_escInjectEdges = 2;
+                s_injectKey = kDikEscape;
                 s_escInjectArmed = true;
                 s_skipPressesLeft = 8;
                 s_nextSkipPressMs = now + 1000;
@@ -3120,6 +3125,7 @@ namespace
             s_nextSkipPressMs = now + 1000;
             s_escInjectUntil = now + kSkipPressMs;
             s_escInjectEdges = 2;
+            s_injectKey = kDikEscape;
             s_escInjectArmed = true;
             Log("coop: story: event %u still playing here after the skip; pressing Esc again", b.Serial());
         }
@@ -3429,14 +3435,16 @@ namespace enhanced::coop
         }
     }
 
-    void StoryPressEsc(const char* why)
+    void StoryPressKey(bool enter, const char* why)
     {
         uint32_t now = NowMs();
         s_escInjectUntil = now + kSkipPressMs;
         s_escInjectEdges = 2;
+        s_injectKey = enter ? kDikReturn : kDikEscape;
         s_escInjectArmed = true;
-        Log("coop: story: %s; pressing Esc here", why);
+        Log("coop: story: %s; pressing %s here", why, enter ? "Enter" : "Esc");
     }
+    void StoryPressEsc(const char* why) { StoryPressKey(false, why); }
 
     void StoryHealth(char* out, size_t size)
     {
@@ -3492,7 +3500,7 @@ namespace enhanced::coop
         }
         s_escWasDown = down;
         if (s_escInjectArmed.load() && static_cast<int32_t>(s_escInjectUntil.load() - NowMs()) > 0)
-            keys[kDikEscape] = 0x80;
+            keys[s_injectKey.load()] = 0x80;
     }
 
     void StoryFilterPadButtons(uint32_t user, uint16_t* buttons)
@@ -3550,7 +3558,7 @@ namespace enhanced::coop
         {
             uint8_t* ev = bytes + static_cast<size_t>(n) * objectSize;
             std::memset(ev, 0, objectSize);
-            WriteAt<uint32_t>(ev, 0, kDikEscape);
+            WriteAt<uint32_t>(ev, 0, s_injectKey.load());
             WriteAt<uint32_t>(ev, 4, pressDue ? 0x80u : 0u);
             WriteAt<uint32_t>(ev, 8, GetTickCount());
             n++;
