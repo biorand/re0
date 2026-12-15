@@ -447,6 +447,7 @@ internal static class Program
                 yield break;
             case "players": foreach (var l in Players(g)) yield return l; yield break;
             case "enemies": foreach (var l in Enemies(g)) yield return l; yield break;
+            case "refs": foreach (var l in Refs(g)) yield return l; yield break;
             case "fight": foreach (var l in Views["fight"](g)) yield return l; yield break;
             case "threads": foreach (var l in Threads(g)) yield return l; yield break;
             case "flags": foreach (var l in Flags(g, c.Count > 1 ? c[1] : null)) yield return l; yield break;
@@ -551,6 +552,7 @@ internal static class Program
     {
         ["players"] = Players,
         ["enemies"] = Enemies,
+        ["refs"] = Refs,
         ["threads"] = Threads,
         ["flags"] = g => Flags(g, null),
         ["bag"] = Bags,
@@ -712,6 +714,32 @@ internal static class Program
             n++;
         }
         if (n == 0) yield return "enemies: none";
+    }
+
+    // Each enemy's fields (unit +0..+0x7000, dword-aligned) that hold a player unit: C = the controlled unit
+    // (sPlayer+0x2C), P = the partner (+0x3C). What a takeover must leave pointing at real units (Dec 2026).
+    static IEnumerable<string> Refs(Game g)
+    {
+        uint gc = g.P(0xDCC0D0), arr = g.P(0xDCC010), sp = g.P(0xDCBF3C);
+        uint p0 = sp != 0 ? g.P(sp + 0x2C) : 0, p1 = sp != 0 ? g.P(sp + 0x3C) : 0;
+        if (gc == 0) { yield return "refs: no sGameChara"; yield break; }
+        for (uint i = 0; i < 0x5A; i++)
+        {
+            uint u = g.P(gc + 0x2C + i * 0x10);
+            if (u == 0 || u == p0 || u == p1) continue;
+            int slot = g.I32Or(u + 0xFF0, -1);
+            uint type = arr != 0 && slot >= 0 && slot < 0x4E8 ? g.U32Or(arr + 0x28 + (uint)slot * 0x5C + 0x0C, 0) : 0;
+            if (type < 0x10 || type > 0x6F) continue;
+            byte[]? b = g.TryRead(u, 0x7000);
+            if (b == null) continue;
+            var hits = new List<string>();
+            for (int o = 0x100; o + 4 <= b.Length; o += 4)
+            {
+                uint v = BitConverter.ToUInt32(b, o);
+                if (v != 0 && (v == p0 || v == p1)) hits.Add($"+0x{o:X}={(v == p0 ? 'C' : 'P')}");
+            }
+            yield return $"#{i} slot {slot} type 0x{type:X2} hp {g.I32(u + 0x1030)} routine {g.I32(u + 0x67A4)}/{g.I32(u + 0x67A8)} unit 0x{u:X8}: {string.Join(' ', hits)}";
+        }
     }
 
     static IEnumerable<string> Threads(Game g)
