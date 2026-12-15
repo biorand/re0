@@ -1932,7 +1932,10 @@ function SlotsLine([string]$I) { $p = SlotPoints $I; if (-not $p) { return "$I h
 # data0.bin (read only: its write time). Every save writes the whole file from the saving PC's mirror, so a save is
 # only safe while the file is unchanged since that PC read it ($global:SaveStamp, set by Stamp-Saves).
 function SaveFile { Get-ChildItem "${env:ProgramFiles(x86)}\Steam\userdata" -Recurse -Depth 4 -Filter data0.bin -ErrorAction SilentlyContinue | ? { $_.FullName -like '*\339340\remote\*' } | select -First 1 }
-function Stamp-Saves { $global:SaveStamp = (SaveFile).LastWriteTimeUtc }
+# The stamp is kept in a file per pair (a new shell sees it), and is set only by Title-ReadSaves and our own saves.
+$SaveStampFile = Join-Path $env:TEMP "biorand-re0-savestamp-$CoopTag$CoopPort.txt"
+function Stamp-Saves { $global:SaveStamp = (SaveFile).LastWriteTimeUtc; [IO.File]::WriteAllText($SaveStampFile, $global:SaveStamp.Ticks.ToString()) }
+if (Test-Path $SaveStampFile) { $global:SaveStamp = [datetime]::new([int64](Get-Content $SaveStampFile -Raw), [DateTimeKind]::Utc) }
 # A host save to $Slot (15..19 only) after the checks: this PC read the file, the game's list shows the slot as No
 # Data, data0.bin unchanged since the read (Stamp-Saves), the user's game not running. The bot's SaveSlot (op 3).
 function Save-Free([string]$I, [int]$Slot) {
