@@ -1661,6 +1661,19 @@ namespace enhanced::coop::story
             return false;
         }
 
+        // The other player's character is out of play and away from the playing character: in
+        // single-player the fall (#7, dm02 T5's EventProc 44) moves Rebecca into dm05 until Billy's
+        // rescue. On the PC that plays, that unit is neither the AI's nor the network's then: it stays
+        // hidden (parked) with no AI think, or the AI ran her next to Billy in his room (she followed
+        // him into the spectator's warps and could shoot his enemies). In the other spectates (the
+        // new game, the Centurion's cage) the character is where the AI partner of single-player is.
+        bool PeerOutOfWorld() const
+        {
+            if (!m_connected || RoleOf(OtherCharacter(m_local)) != Role::Spectate)
+                return false;
+            return m_split == SplitId::BasementTrapdoor;
+        }
+
         // A split op ran in a local script. `getFlag` reads a story flag (for roleFlag rows).
         // `pos`/`yaw`: the local player's (where a pulled player is put).
         SplitOutcome OnLocalOp(uint16_t room, uint8_t trigger, SplitOp op, const std::function<bool(uint16_t)>& getFlag, const float pos[3],

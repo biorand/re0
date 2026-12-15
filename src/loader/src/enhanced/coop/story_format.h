@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -586,6 +587,19 @@ namespace enhanced::coop::story
     // shows the host's (TimerSync, story_sync.h).
     inline constexpr float kTimerTicksPerSecond = 30.0f;
     inline constexpr float kTimerMaxTicks = 30.0f * 3600.0f; // an hour; the game's longest is 5:00
+
+    // "m:ss.t" for the logs, rounded to tenths first (8999.5 ticks is "5:00.0", not "4:60.0");
+    // "stopped" below 0.
+    inline void FormatTimerTicks(float ticks, char* out, size_t size)
+    {
+        if (ticks < 0.0f)
+        {
+            std::snprintf(out, size, "stopped");
+            return;
+        }
+        long tenths = static_cast<long>(ticks / kTimerTicksPerSecond * 10.0f + 0.5f);
+        std::snprintf(out, size, "%ld:%02ld.%ld", tenths / 600, (tenths / 10) % 60, tenths % 10);
+    }
 
     enum TimerFlags : uint8_t
     {

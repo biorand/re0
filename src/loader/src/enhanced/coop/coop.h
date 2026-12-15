@@ -131,6 +131,9 @@ namespace enhanced::coop
     // This PC spectates a split that deleted its character in single-player (SubDelete): the
     // character is deleted here too, and the split's end respawns it.
     bool StorySpectatorDeleted();
+    // The other player spectates while its character is out of the world (the basement fall: Rebecca is in
+    // dm05 until Billy's rescue): its unit here stays hidden, with no AI.
+    bool StoryPeerOutOfWorld();
     // True once after a replayed trigger: the shared-state inbox waits a frame.
     bool StoryDeferSyncInbox();
     // Our player died: true if the story's GameOverPolicy sent it.
