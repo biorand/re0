@@ -152,6 +152,7 @@ add_library(dinput8 SHARED
     src/game/game_info/sGameInfo.cpp
     src/game/gui/dialog/sDialog.cpp
     src/game/gui/save/uGUISave.cpp
+    src/game/gui/sub/uGUISubMenu.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/gui/uGameGUI.cpp
     src/game/item/sItem.cpp

@@ -2205,6 +2205,15 @@ namespace
         }
         if (st.pressEsc)
             enhanced::coop::StoryPressEsc(s_menuPause.ClosePresses() == 1 ? "M16: closing the menu" : "M16: closing the menu (again)");
+        // Both characters' condition in the inventory follows their life as it changes under the menu (a hit, the
+        // other player's herb): the game sets it at the screen's start only, single-player being paused there.
+        if (f.menu == menu::Kind::SubScreen && enhanced::coop::GetConfig().session)
+            enhanced::Guarded([&]
+            {
+                auto subMenu = ::game::gui::sSubMenu::m_instance;
+                if (subMenu != nullptr && subMenu->mpGUI != nullptr && subMenu->mpGUI->statusReady())
+                    subMenu->mpGUI->setupPlayerStatus();
+            });
         if (st.live && enhanced::coop::GetConfig().session)
         {
             L.liveFrames++;
