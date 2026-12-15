@@ -1947,7 +1947,7 @@ namespace
                 CHECK(kBuiltInTriggerClasses[i].room != kBuiltInTriggerClasses[j].room || kBuiltInTriggerClasses[i].index != kBuiltInTriggerClasses[j].index);
         }
         CHECK(partnerOnly == 22); // 12 triggers (+ bgchange variant rooms)
-        CHECK(local == 102);      // 66 triggers (+ variants)
+        CHECK(local == 111);      // 69 triggers (+ variants)
         TriggerAuthority ta;
         CHECK(ta.Classify(0, 4, 11, 0x71) == TriggerClass::PartnerOnly);
         // EventProc 35 / 33+35 / 34 (pose the partner left in pl17 / sh1d / tr0a), with a local-flag
@@ -1974,6 +1974,12 @@ namespace
         CHECK(ta.Classify(101, 3, 41, 0) == TriggerClass::Local);
         CHECK(ta.Classify(155, 4, 41, 0) == TriggerClass::Local);
         CHECK(ta.Classify(50, 28, 11, 0) == TriggerClass::Local);
+        // Object triggers: tr08's powered sliding door (T9 start, T17 open, T10 close; tr15 21, tr22 34),
+        // each PC animates its own (16 Dec 2026). The examine of the same door (T12, "no power") is an Action.
+        for (uint16_t room : {uint16_t{8}, uint16_t{21}, uint16_t{34}})
+            for (uint8_t t : {uint8_t{9}, uint8_t{10}, uint8_t{17}})
+                CHECK(ta.Classify(room, t, t == 9 ? 26 : t == 10 ? 27 : 14, 0xFFFFFFFF) == TriggerClass::Local);
+        CHECK(ta.Classify(21, 12, 2, 0) == TriggerClass::Action);
         // Partner-subject zones that set a story flag stay RoomAuto (one writer of a synced flag; both
         // PCs would fight over it every frame): pl0d T7/T8 (flag 269), sh0e T12/T13 (flag 147). So
         // does sh06 T11 (PlayerDamage 0x30000).

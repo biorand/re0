@@ -24,17 +24,24 @@ using O = IntelOrca.Biohazard.Mt.EventScript.EventScriptOpcode;
 
 var game = args.Length > 0 ? args[0] : Environment.GetEnvironmentVariable("RE0_GAME_DIR") ?? throw new ArgumentException("usage: <game dir> [audit|dump|cpp]");
 var mode = args.Length > 1 ? args[1] : "audit";
-var variants = ReadBgChange(Path.Combine(game, "nativePC", "scene", "bgchange.bct2"));
+var bgRules = ReadBgChangeRules(Path.Combine(game, "nativePC", "scene", "bgchange.bct2"));
+var variants = bgRules.GroupBy(r => r.Base).ToDictionary(g => g.Key, g => g.Select(r => r.Variant).ToList());
 var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
 var rows = new List<string>();
+var scripts = new List<(string Stem, EventScriptFile File, Dictionary<int, List<EventScriptInstruction>> Walks)>();
 foreach (var path in Directory.GetFiles(Path.Combine(game, "nativePC", "event"), "*.bes2").OrderBy(p => p, StringComparer.Ordinal))
 {
-    var stem = Path.GetFileNameWithoutExtension(path);
     var file = new EventScriptFile(path);
-    var walks = new Dictionary<int, List<EventScriptInstruction>>();
+    var w = new Dictionary<int, List<EventScriptInstruction>>();
     for (int t = 0; t < file.Triggers.Count; t++)
         if (!file.Triggers[t].IsDisabled)
-            walks[t] = Walk(file, (int)file.Triggers[t].CodeOffset);
+            w[t] = Walk(file, (int)file.Triggers[t].CodeOffset);
+    scripts.Add((Path.GetFileNameWithoutExtension(path), file, w));
+}
+var (objectTriggers, perPcFlags) = FindObjectTriggers(scripts);
+var liveBgFlags = FindLiveBgChangeFlags(scripts, bgRules);
+foreach (var (stem, file, walks) in scripts)
+{
     for (int t = 0; t < file.Triggers.Count; t++)
     {
         var trig = file.Triggers[t];
@@ -52,7 +59,8 @@ foreach (var path in Directory.GetFiles(Path.Combine(game, "nativePC", "event"),
             .Where(o => o.Opcode is O.SetLocalFlag or O.GetLocalFlag).Select(LocalFlagOf).ToHashSet();
         var localFlags = written.Where(n => !read.Contains(n) || cleared.Contains(n) || others.Contains(n)).OrderBy(n => n).ToList();
         bool partnerZone = trig.ConditionType is 4 or 5 && (trig.Param2 & 0xFFFF0000u) == 0x30000;
-        var verdict = effects.Count > 0
+        var verdict = objectTriggers.Contains((stem, t)) ? "Local:object"
+            : effects.Count > 0
             ? (cats.Contains(Cat.Partner) ? "effect+partner" : "effect")
             : cats.Contains(Cat.Partner) ? (localFlags.Count > 0 ? "partner+localflag" : "PartnerOnly")
             : localFlags.Count > 0 ? (partnerZone ? "Local:partner-zone" : "localflag")
@@ -84,6 +92,9 @@ foreach (var path in Directory.GetFiles(Path.Combine(game, "nativePC", "event"),
                 cls = "Local";
                 why = verdict == "Local:partner-zone"
                     ? $"partner in zone {trig.Param1}: SetLocalFlag {string.Join("/", localFlags)}"
+                    : verdict == "Local:object"
+                    ? $"{string.Join(", ", ops.Where(o => o.Opcode == O.obj_move).Select(o => $"obj_move {o.GetOperandValue(0)}/{o.GetOperandValue(1)}").Distinct())}" +
+                      $" (state flags {string.Join("/", ops.Where(o => o.Opcode is O.FlagSet or O.ResFlag).Select(StoryFlagOf).Distinct().Where(perPcFlags.Contains).OrderBy(n => n))}, per PC)"
                     : string.Join(", ", ops.Where((_, k) => cats[k] is Cat.Presentation or Cat.Derived).Select(Short).Distinct());
             }
             if (cls != null)
@@ -95,6 +106,13 @@ foreach (var path in Directory.GetFiles(Path.Combine(game, "nativePC", "event"),
 }
 foreach (var r in rows)
     Console.WriteLine(r);
+if (mode == "cpp")
+{
+    Console.WriteLine("    // kPerPcFlags (flag_sync.h):");
+    Console.WriteLine($"        {string.Join(", ", perPcFlags.OrderBy(n => n))},");
+    Console.WriteLine("    // kLiveBgChangeFlags (story_sync.h):");
+    Console.WriteLine($"        {string.Join(", ", liveBgFlags.OrderBy(n => n))},");
+}
 Console.Error.WriteLine(string.Join(", ", counts.Select(kv => $"{kv.Key} {kv.Value}")));
 
 // Engine room id (0..174) of a main-game script stem: stage base + the two hex digits. Leech Hunter
@@ -107,24 +125,93 @@ static int? RoomId(string stem)
     return stage < 0 ? null : stage + Convert.ToInt32(stem[2..], 16);
 }
 
-// bgchange.bct2: base room -> its variant rooms (they run the base room's script).
-static Dictionary<int, List<int>> ReadBgChange(string path)
+// bgchange.bct2: per base room, its rules {flag, variant} (the variants run the base room's script).
+static List<(int Base, int Flag, int Variant)> ReadBgChangeRules(string path)
 {
     var d = File.ReadAllBytes(path);
-    var map = new Dictionary<int, List<int>>();
+    var rules = new List<(int, int, int)>();
     int n = BitConverter.ToInt32(d, 8), o = 12;
     for (int i = 0; i < n; i++)
     {
         int b = BitConverter.ToUInt16(d, o), c = BitConverter.ToUInt16(d, o + 2);
         o += 4;
         for (int k = 0; k < c; k++, o += 4)
-        {
-            if (!map.TryGetValue(b, out var list))
-                map[b] = list = [];
-            list.Add(BitConverter.ToUInt16(d, o + 2));
-        }
+            rules.Add((b, BitConverter.ToUInt16(d, o), BitConverter.ToUInt16(d, o + 2)));
     }
-    return map;
+    return rules;
+}
+
+static bool IsActionType(uint type) => type is 1 or 2 or 8 or 30 or 31;
+static bool IsStoryFlagOp(EventScriptInstruction i) => i.Opcode is O.ResFlag or O.ResFlagMB or O.ResFlagF or O.RegFlag or O.RegFlagMB
+    or O.RegFlagF or O.ParamFlagMB or O.FlagParamMB or O.FlagSet or O.FlagSetMB or O.FlagSetF;
+static int StoryFlagOf(EventScriptInstruction i) => Convert.ToInt32(i.GetOperandValue(0));
+
+// Object triggers (co-op, tr15's sliding door): automatic triggers (no Action condition) whose only effects are
+// obj_move steps and story flags that nothing else touches. Such a trigger restarts every frame while its
+// condition holds and moves the object one step per run (tr08 T17 opens the powered door while somebody stands
+// in zone 8, T10 closes it while nobody is in zone 7, T9 starts it): a run on one PC sent to the other is
+// replayed once per streak, so the other PC's object moved one step. They become Local (each PC animates its
+// own object, for both characters, as in single-player), and their state flags per PC (not synced): with them
+// synced, the other PC's run read the first PC's "open" and skipped its own start. A flag is per PC only if
+// every read and write of it, in every script, is in these triggers of one script (fixed point).
+static (HashSet<(string, int)>, HashSet<int>) FindObjectTriggers(
+    List<(string Stem, EventScriptFile File, Dictionary<int, List<EventScriptInstruction>> Walks)> scripts)
+{
+    var cand = new HashSet<(string, int)>();
+    foreach (var (stem, file, walks) in scripts)
+        foreach (var (t, ops) in walks)
+        {
+            if (IsActionType(file.Triggers[t].ConditionType) || !ops.Any(o => o.Opcode == O.obj_move))
+                continue;
+            if (ops.All(o => Categorize(o) is Cat.Neutral or Cat.Presentation || o.Opcode is O.obj_move or O.FlagSet))
+                cand.Add((stem, t));
+        }
+    while (true)
+    {
+        var flags = new HashSet<int>();
+        foreach (var (stem, _, walks) in scripts)
+            foreach (var (t, ops) in walks)
+                if (cand.Contains((stem, t)))
+                    flags.UnionWith(ops.Where(o => o.Opcode == O.FlagSet).Select(StoryFlagOf));
+        var bad = new HashSet<int>();
+        foreach (var f in flags)
+        {
+            // A trigger that only clears the flag is the object's load state (tr07 T2, tr09 T1 and tr0f T1, the doors into
+            // tr08, clear 103: the door object loads closed): each PC does that for its own copy.
+            var touchers = scripts.SelectMany(s => s.Walks.Where(kv => kv.Value.Any(o => IsStoryFlagOp(o) && StoryFlagOf(o) == f)
+                    && !kv.Value.Where(o => IsStoryFlagOp(o) && StoryFlagOf(o) == f).All(o => o.Opcode == O.FlagSet && Convert.ToInt32(o.GetOperandValue(1)) == 0))
+                .Select(kv => (s.Stem, kv.Key))).Distinct().ToList();
+            if (touchers.Any(x => !cand.Contains(x)) || touchers.Select(x => x.Stem).Distinct().Count() > 1)
+                bad.Add(f);
+        }
+        var drop = cand.Where(c => scripts.First(s => s.Stem == c.Item1).Walks[c.Item2]
+            .Any(o => o.Opcode == O.FlagSet && bad.Contains(StoryFlagOf(o)))).ToList();
+        if (drop.Count == 0)
+            return (cand, flags);
+        cand.ExceptWith(drop);
+    }
+}
+
+// bgchange flags that change a room's variant live (co-op, tr15's power): every trigger that writes the flag
+// also runs CheckBgChange (0x569270), which in single-player swaps the controlled character's room and the
+// partner's to the new variant at once. The other player's PC gets only the flag (the trigger isn't replayed
+// in another room), so it runs CheckBgChange itself when one of these flags arrives. tr07 T7 (the new game's
+// set-up, before anybody is in those rooms) doesn't count. A flag with a writer that doesn't swap (dm02 T5's
+// 192, bt02 T14's 247, pl0b T6's 253, ...) keeps the old variant until the next load, as in single-player.
+static HashSet<int> FindLiveBgChangeFlags(
+    List<(string Stem, EventScriptFile File, Dictionary<int, List<EventScriptInstruction>> Walks)> scripts,
+    List<(int Base, int Flag, int Variant)> rules)
+{
+    var live = new HashSet<int>();
+    foreach (var f in rules.Select(r => r.Flag).Distinct())
+    {
+        var writers = scripts.SelectMany(s => s.Walks.Where(kv => !(s.Stem == "tr07" && kv.Key == 7)
+                && kv.Value.Any(o => o.Opcode is O.FlagSet or O.FlagSetMB or O.FlagSetF && StoryFlagOf(o) == f))
+            .Select(kv => kv.Value)).ToList();
+        if (writers.Count > 0 && writers.All(ops => ops.Any(o => o.Opcode is O.CheckBgChange or O.CheckBgChange2)))
+            live.Add(f);
+    }
+    return live;
 }
 
 static Cat Categorize(EventScriptInstruction i)

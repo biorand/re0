@@ -203,7 +203,14 @@ namespace enhanced::coop::story
     //   - presentation only: EventProc 19 (0x585640, the sh/dm T3 thunder: two SEs and a blink on the
     //     controlled unit), scene_disp_on (0x56FC90: clears this PC's game-state bit 0x40; type 41 is
     //     "this PC's scene changed", so the PC that came through the door must run it);
-    //   - EventProc 39 (0x57EDA0, sh0e T28): sets the room's objects 0x92/0x93 from synced flags.
+    //   - EventProc 39 (0x57EDA0, sh0e T28): sets the room's objects 0x92/0x93 from synced flags;
+    //   - object triggers: automatic (no Action condition), and their only effects are obj_move steps
+    //     and story flags nothing else reads or sets (kPerPcFlags; clearing them is allowed). They
+    //     restart every frame while their condition holds and move the object one step a run: tr08's
+    //     powered sliding door (tr15, tr22) opens in T9 / T17 while somebody is in zones 7 / 8 and
+    //     closes in T10. A run sent to the other PC is replayed once per streak, so the guest's door
+    //     moved one step (16 Dec 2026). Each PC now animates its own door for both characters (the
+    //     conditions read sPlayer's main and sub units, the sub being the other player's puppet).
     // EventProc 37 (0x57E860) is a read; any other EventProc id counts as an effect.
     inline constexpr TriggerOverride kBuiltInTriggerClasses[] = {
         {134, 16, TriggerClass::Local}, // bt02 T16 (type 4): partner in zone 5: SetLocalFlag 0
@@ -330,6 +337,15 @@ namespace enhanced::coop::story
         {0, 4, TriggerClass::PartnerOnly}, // tr00 T4 (type 11): PlayerEventStart 2, ChPosSet 0x30000, HideWeapon 0x30000
         {4, 4, TriggerClass::PartnerOnly}, // tr04 T4 (type 6): EventProc 34
         {28, 4, TriggerClass::PartnerOnly}, // tr04 T4 (type 6): EventProc 34
+        {8, 9, TriggerClass::Local}, // tr08 T9 (type 26): obj_move 112/37 (state flags 103/104, per PC)
+        {21, 9, TriggerClass::Local}, // tr08 T9 (type 26): obj_move 112/37 (state flags 103/104, per PC)
+        {34, 9, TriggerClass::Local}, // tr08 T9 (type 26): obj_move 112/37 (state flags 103/104, per PC)
+        {8, 10, TriggerClass::Local}, // tr08 T10 (type 27): obj_move 112/37 (state flags 103/104, per PC)
+        {21, 10, TriggerClass::Local}, // tr08 T10 (type 27): obj_move 112/37 (state flags 103/104, per PC)
+        {34, 10, TriggerClass::Local}, // tr08 T10 (type 27): obj_move 112/37 (state flags 103/104, per PC)
+        {8, 17, TriggerClass::Local}, // tr08 T17 (type 14): obj_move 112/37 (state flags 103, per PC)
+        {21, 17, TriggerClass::Local}, // tr08 T17 (type 14): obj_move 112/37 (state flags 103, per PC)
+        {34, 17, TriggerClass::Local}, // tr08 T17 (type 14): obj_move 112/37 (state flags 103, per PC)
     };
 
     struct TriggerConfig
