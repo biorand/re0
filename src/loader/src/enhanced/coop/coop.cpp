@@ -31,6 +31,7 @@
 #include "../coop/debug_state.h"
 #include "../coop/game_format.h"
 #include "../coop/player_push.h"
+#include "../coop/puppet_fade.h"
 #include "../coop/puppet_held.h"
 #include "../coop/puppet_struggle.h"
 #include "../coop/spectate.h"
@@ -418,6 +419,22 @@ namespace
     enhanced::coop::held::Mirror s_held;              // the puppet's damage bits and grab phase (puppet_held.h)
     enhanced::coop::struggle::Relay s_struggleRelay;  // the remote player's struggles, for our enemies (puppet_struggle.h)
     uint16_t s_localStruggles;                        // frames our player struggled in a damage state (PlayerState)
+    enhanced::coop::PuppetFade s_fade;                // the puppet's fade out / in at the remote player's doors (puppet_fade.h)
+    float s_puppetAlpha = 1.0f;                       // the alpha last written (puppet and weapon)
+    uint32_t s_localArrivedMs;                        // when this player's last door or warp ended (OnRoomTransitionDone)
+
+    // The puppet's alpha (uBaseModel +0x158) and its weapon's: the uWeapon unit whose parent is the puppet.
+    void SetPuppetAlpha(::game::chara::uPlayerBase* unit, float alpha)
+    {
+        if (alpha == s_puppetAlpha && unit->mTransparency == alpha)
+            return;
+        unit->mTransparency = alpha;
+        if (auto chara = ::game::chara::sGameChara::m_instance)
+            for (const auto& e : chara->mUnits)
+                if (e.mpUnit != nullptr && e.mpUnit->mpParent == unit)
+                    e.mpUnit->mTransparency = alpha;
+        s_puppetAlpha = alpha;
+    }
 
     // What the game's release 0x516440 resets besides the +0x16EC bits and the think state: the status
     // 0x1C0, the grab phase and the attacker. Returns the status bits and phase it found.
@@ -531,6 +548,8 @@ namespace
         char room[16];
         enhanced::FormatRoomCode(RoomOf(unit), room);
         unit->setModelVisible(kHideParked, false);
+        s_fade.Reset();
+        SetPuppetAlpha(unit, 1.0f);
         // A parked puppet in a damage or dying think state would run pl_damage.inl against an
         // enemy that has let go (null read at 0x4FD370): back to state 0.
         ResetDamageThink(unit, "for parking");
@@ -569,6 +588,13 @@ namespace
         unit->setAngle(yaw);
         unit->setModelVisible(kHideSceneChange, true);
         unit->setModelVisible(kHideParked, true);
+        // The remote player came into the room this player was already in: fade in (puppet_fade.h). This player's
+        // own door or warp (it came in) fades its screen in anyway: shown at once.
+        s_fade.Reset();
+        bool fadeIn = NetDriven() && NowMs() - s_localArrivedMs >= 1000;
+        if (fadeIn)
+            s_fade.StartIn(NowMs());
+        SetPuppetAlpha(unit, fadeIn ? 0.0f : 1.0f);
         s_parkedByUs = false;
         s_appliedMotion1 = 0xFFFF;
         s_appliedWeapon = 0xFFFFFFFF;
@@ -1195,6 +1221,19 @@ namespace
         unit->mPos[2] = t.pos[2];
         unit->setAngle(t.yaw);
         UpdatePlayerPush(unit, true, t);
+        {
+            // Fades (puppet_fade.h): out while the remote player's door leads out of this room.
+            bool leaving = (t.flags & game::kStateDoor) != 0 && t.doorRoom >= 0 && t.doorRoom != t.listRoom;
+            bool was = s_fade.Fading();
+            float alpha = s_fade.Update(leaving, NowMs());
+            if (leaving && !was)
+            {
+                char to[16];
+                enhanced::FormatRoomCode(t.doorRoom, to);
+                enhanced::Log("coop: puppet fades out: the remote player's door to %s started", to);
+            }
+            SetPuppetAlpha(unit, alpha);
+        }
         if (Opt().puppetMotion != 0 && t.motion0 != 0xFFFF)
         {
             uint16_t cur = unit->mMotion0;
@@ -2622,6 +2661,7 @@ namespace enhanced::coop
 
     void OnRoomTransitionDone()
     {
+        s_localArrivedMs = NowMs();
         if (!NetPartner())
             return;
         Guarded([&]

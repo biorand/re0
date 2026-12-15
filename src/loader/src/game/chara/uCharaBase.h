@@ -111,7 +111,11 @@ namespace game::chara
 
         uint8_t _00[0x0C];
         uint32_t mFlags; ///< +0x0C, 0x4000 drawn.
-        uint8_t _10[0x40 - 0x10];
+        uint8_t _10[0x30 - 0x10];
+        /// +0x30, MT's uCoord parent: a player's uWeapon has the player (uWeapon::updateModelVisible, 0x535A70, shows the
+        /// weapon while the parent is drawn).
+        uCharaBase* mpParent;
+        uint8_t _34[0x40 - 0x34];
         float mPos[3]; ///< +0x40
         uint8_t _4C[0x50 - 0x4C];
         float mQuat[4]; ///< +0x50, x, y, z, w.
@@ -119,7 +123,12 @@ namespace game::chara
         void* mpModel; ///< +0xF0, the rModel (null until a resource is bound).
         uint8_t _F4[0x110 - 0xF4];
         uint32_t mMeshBits[2]; ///< +0x110, the meshes drawn.
-        uint8_t _118[0x4A4 - 0x118];
+        uint8_t _118[0x158 - 0x118];
+        /// +0x158, MT's uBaseModel alpha, 1 opaque: uBaseModel::draw (0x77A410) draws nothing at 0 and takes the
+        /// transparent path below 1, setCommonState (0x77C440) passes it to cDraw::setTransparency (0x866A00). The enemies
+        /// fade with it (uEnemyBase::enemySetModelTransparency, 0x4CA4C0: 0..255 / 255).
+        float mTransparency;
+        uint8_t _15C[0x4A4 - 0x15C];
         uint16_t mMotion0; ///< +0x4A4, layer 0's motion, (bank << 8) | index (vtable +0x10C reads it).
         uint8_t _4A6[0x4AC - 0x4A6];
         uint8_t mMotionState0; ///< +0x4AC, layer 0: 0x10 stopped (a valve wheel at rest reads it).
@@ -156,7 +165,9 @@ namespace game::chara
     static_assert(offsetof(uCharaBase::Shape, mRadius) == 0x30);
     static_assert(offsetof(uCharaBase::Shape, mWeight) == 0x44);
     static_assert(offsetof(uCharaBase, mFlags) == 0x0C);
+    static_assert(offsetof(uCharaBase, mpParent) == 0x30);
     static_assert(offsetof(uCharaBase, mPos) == 0x40);
+    static_assert(offsetof(uCharaBase, mTransparency) == 0x158);
     static_assert(offsetof(uCharaBase, mQuat) == 0x50);
     static_assert(offsetof(uCharaBase, mpModel) == 0xF0);
     static_assert(offsetof(uCharaBase, mMeshBits) == 0x110);
