@@ -57,6 +57,7 @@ loader_test(coop_link_test)
 loader_test(coop_enemy_test)
 loader_test(coop_story_test)
 loader_test(coop_invite_test)
+loader_test(audio_logic_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 # The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
 loader_test(layout_test)
@@ -107,6 +108,7 @@ add_library(dinput8 SHARED
     src/enhanced/optionsmenu.cpp
     src/enhanced/optionstex.cpp
     src/enhanced/title.cpp
+    src/enhanced/audio.cpp
     src/enhanced/patches.cpp
     src/enhanced/debugmenu.cpp
     src/enhanced/debugdraw.cpp
@@ -170,7 +172,7 @@ set_source_files_properties(src/enhanced/main.cpp PROPERTIES OBJECT_DEPENDS ${ve
 set_target_properties(dinput8 PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
 target_compile_definitions(dinput8 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(dinput8 PRIVATE ${warnings} ${mingw_codegen})
-target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32 ws2_32)
+target_link_libraries(dinput8 PRIVATE user32 gdi32 shlwapi advapi32 shell32 ws2_32 ole32)
 
 if(MINGW)
     # Link the C++ runtime, libgcc and winpthread in, so the DLL only imports system DLLs
