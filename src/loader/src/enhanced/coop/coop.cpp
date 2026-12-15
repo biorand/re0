@@ -33,6 +33,7 @@
 #include "../coop/player_push.h"
 #include "../coop/puppet_held.h"
 #include "../coop/puppet_struggle.h"
+#include "../coop/spectate.h"
 #include "../coop/steam_link.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
@@ -753,6 +754,11 @@ namespace
             st.flags |= game::kStateSpectating;
         if (auto pad = ::game::pad::sGamePad::mpInstance; pad != nullptr && pad->mPadInput != 0)
             st.flags |= game::kStatePadInput;
+        // The pause modes stop this PC's characters (a menu, a message, a door, the pause menu): a spectator of ours
+        // stops its own with them (spectate.h). A spectator's own hold (holdLine) isn't in mNoMoveLines: no echo.
+        using ::game::unit::sGameUnit;
+        if (auto gu = sGameUnit::mpInstance; gu != nullptr && gu->lineStopped(sGameUnit::kCharaLine))
+            st.flags |= game::kStateFrozen;
         st.struggles = s_localStruggles;
     }
 
@@ -840,6 +846,9 @@ namespace
         return c == 2 ? "Billy" : c == 1 ? "Rebecca" : "?";
     }
 
+    bool WatchingOther();       // the switch-character button shows the other player (spectate.h, below)
+    bool SpectatorStopped();    // this spectator's characters stop with the other player's
+
     void UpdateStatus(bool overlay)
     {
         const auto& cfg = enhanced::coop::GetConfig();
@@ -848,7 +857,7 @@ namespace
         auto state = net::GetState();
         if (state == net::State::Connected)
         {
-            char where[32] = "no data";
+            char where[48] = "no data";
             if (s_remote.Count() > 0)
             {
                 const auto& st = s_remote.Latest();
@@ -866,7 +875,8 @@ namespace
                 if (st.flags & game::kStateSpectating)
                     std::snprintf(where, sizeof(where), "%s spectates", CharName(st.character));
                 else
-                    std::snprintf(where, sizeof(where), "%s %s%s", CharName(st.character), room, here ? " (here)" : "");
+                    std::snprintf(where, sizeof(where), "%s%s %s%s%s", WatchingOther() ? "watching " : "", CharName(st.character), room,
+                                  here ? " (here)" : "", SpectatorStopped() ? " stopped" : "");
             }
             const char* sync = enhanced::coop::SyncStatus();
             const char* story = enhanced::coop::StoryStatus();
@@ -1204,6 +1214,10 @@ namespace
                     unit->animSetType(1, t.motion1, 0, 4.0f, t.frame1);
                 s_appliedMotion1 = t.motion1;
             }
+            // The other PC stopped its characters (its pause menu, a join freeze): the puppet holds that pose
+            // instead of playing its last motion on the spot (the resync above only pulls it back every 8 frames).
+            if ((t.flags & game::kStateFrozen) && unit->mMotion0 == want)
+                unit->::game::chara::uCharaBase::animSet(want, 0, 0.0f, t.frame0);
         }
         if (Opt().puppetWeapon && t.weapon != s_appliedWeapon)
         {
@@ -1476,6 +1490,176 @@ namespace
             return;
         }
         think->updatePad(unit);
+    }
+
+    // --- A player who controls no character (spectate.h) ---------------------------------------------------
+    //
+    // * The players' own logic asks for the pad through the calls in sGamePad::kPlayerLogicCalls: a player who
+    //   spectates or watches gets the pad with nothing pressed there, so no menu that needs a character (the
+    //   inventory, the map, the files in them), no Action trigger and no think reads its keys. The pause menu
+    //   (sGamePause) and the loader's F5 menu read the keys themselves and stay.
+    // * A spectator stops its character line while the other player's characters stop (FreezeWanted).
+    // * The switch-character button watches the other player in the same room (Watch).
+
+    enhanced::coop::spectate::Watch s_watch;
+    bool s_freezeHeld;                                  // this PC holds its chara line for a spectator's freeze
+    enhanced::coop::spectate::FreezeWhy s_freezeWhy;
+    uint32_t s_freezeSinceMs;
+    uint32_t s_padBlockLogMs;
+
+    bool WatchingOther() { return s_watch.On(); }
+    bool SpectatorStopped() { return s_freezeHeld; }
+
+    // This player controls no character of its own now.
+    bool LocalNotInControl()
+    {
+        return enhanced::coop::GetConfig().session && (s_watch.On() || enhanced::coop::StorySpectating());
+    }
+
+    ::game::pad::cPlayerPad* __fastcall Hook_PlayerLogicPad(::game::pad::sGamePad* pad, void* /*edx*/, int ch)
+    {
+        uintptr_t from = COOP_RETURN_ADDRESS() - 5;
+        bool block = false;
+        enhanced::Guarded([&] { block = LocalNotInControl(); });
+        if (!block)
+            return pad->getPlayerPad(ch);
+        // Logged when a button would have reached the game (the real controls say pressed), at most once a second.
+        uint32_t now = NowMs();
+        if (now - s_padBlockLogMs >= 1000)
+            enhanced::Guarded([&] {
+                auto real = pad->getPlayerPad(ch);
+                if (real == pad->noInputPad())
+                    return;
+                const char* what = real->inventoryPressed() ? "the inventory"
+                                   : real->mapPressed() ? "the map"
+                                   : real->actionPressed() ? "Action"
+                                   : real->changeCharacterPressed() ? "switch character"
+                                                                    : nullptr;
+                if (what == nullptr)
+                    return;
+                s_padBlockLogMs = now;
+                enhanced::Log("coop: input: %s held back from the game (player %d's controls, call from 0x%08X): this player controls no character",
+                             what, ch + 1, static_cast<unsigned>(from));
+            });
+        return pad->noInputPad();
+    }
+
+    void UpdateSpectatorFreeze()
+    {
+        namespace sp = enhanced::coop::spectate;
+        if (!s_freezeHeld && !enhanced::coop::GetConfig().session)
+            return;
+        sp::FreezeFrame f;
+        uint32_t now = NowMs();
+        enhanced::Guarded([&] {
+            f.spectating = enhanced::coop::GetConfig().session && enhanced::coop::StorySpectating();
+            f.connected = NetAlive();
+            f.mainPhase = s_playableThisFrame;
+            if (!f.spectating || !f.connected)
+                return;
+            game::PlayerState t;
+            if (s_remote.Sample(now, static_cast<uint32_t>(Opt().interpDelayMs), t))
+                f.remoteFrozen = (t.flags & game::kStateFrozen) != 0;
+            auto players = Players();
+            auto ctrl = players != nullptr ? players->mpControlled : nullptr;
+            f.remoteElsewhere = ctrl != nullptr && s_remote.Latest().room != RoomOf(ctrl);
+            f.sinceStateMs = now - s_lastRecvMs;
+        });
+        auto why = sp::FreezeWanted(f);
+        auto gu = ::game::unit::sGameUnit::mpInstance;
+        if (gu == nullptr)
+            return;
+        using ::game::unit::sGameUnit;
+        if (why != sp::FreezeWhy::None)
+        {
+            enhanced::Guarded([&] { gu->holdLine(sGameUnit::kCharaLine, true); });
+            if (!s_freezeHeld || why != s_freezeWhy)
+                enhanced::Log("coop: spectate: %s: this PC's characters stop too", sp::FreezeWhyText(why));
+            if (!s_freezeHeld)
+                s_freezeSinceMs = now;
+            s_freezeHeld = true;
+            s_freezeWhy = why;
+        }
+        else if (s_freezeHeld)
+        {
+            enhanced::Guarded([&] { gu->holdLine(sGameUnit::kCharaLine, false); });
+            enhanced::Log("coop: spectate: the characters move again after %.2f s (%s)", (now - s_freezeSinceMs) / 1000.0f,
+                         !f.spectating ? "this player plays" : !f.connected ? "no connection" : !f.mainPhase ? "not in the main phase here"
+                                                                                                             : "the other player's move again");
+            s_freezeHeld = false;
+            s_freezeWhy = sp::FreezeWhy::None;
+        }
+    }
+
+    void UpdateWatch()
+    {
+        namespace sp = enhanced::coop::spectate;
+        sp::WatchFrame f;
+        int otherChar = 0;
+        if (!s_watch.On() && !enhanced::coop::GetConfig().session)
+            return;
+        bool ok = enhanced::Guarded([&] {
+            auto gi = ::game::game_info::sGameInfo::m_instance;
+            auto rc = ::game::room::sRoomControl::m_instance;
+            auto players = Players();
+            if (gi != nullptr)
+                f.cameraTarget = gi->mCameraTarget;
+            f.session = enhanced::coop::GetConfig().session && NetPartner();
+            if (!f.session || gi == nullptr || rc == nullptr || players == nullptr)
+                return;
+            f.spectating = enhanced::coop::StorySpectating();
+            f.mainPhase = rc->mPhases.mPhase == enhanced::coop::menu::kPhaseMain;
+            f.otherConnected = NetAlive();
+            f.otherSpectating = enhanced::coop::RemotePlayerSpectating();
+            auto local = players->mpControlled;
+            auto partner = players->mpPartner;
+            f.otherHere = local != nullptr && partner != nullptr && s_driven && !s_parkedByUs && SceneOf(partner) == SceneOf(local) &&
+                          f.otherConnected && s_remote.Latest().room == RoomOf(local);
+            if (local != nullptr)
+            {
+                auto think = local->mpThink;
+                f.ownHurt = local->mLife <= 0 || (think != nullptr && (think->mState == 2 || think->mState == 3));
+            }
+            if (f.otherConnected)
+                otherChar = s_remote.Latest().character;
+            // The real pad (not the hooked calls): the button works while the hook blocks this player's keys.
+            auto pad = ::game::pad::sGamePad::mpInstance;
+            if (s_playableThisFrame && f.mainPhase && pad != nullptr)
+                f.pressed = pad->getPlayerPad(0)->changeCharacterPressed();
+        });
+        if (!ok)
+            return;
+        bool wasOn = s_watch.On();
+        auto step = s_watch.Update(f);
+        if (step.start)
+        {
+            enhanced::Guarded([&] {
+                if (auto gi = ::game::game_info::sGameInfo::m_instance)
+                    gi->mCameraTarget = sp::kCameraPartner;
+            });
+            enhanced::Log("coop: watch: watching %s (the camera follows their character, ours gets no input)", CharName(otherChar));
+        }
+        else if (step.stop)
+        {
+            if (step.restoreCamera)
+                enhanced::Guarded([&] {
+                    if (auto gi = ::game::game_info::sGameInfo::m_instance)
+                        gi->mCameraTarget = sp::kCameraControlled;
+                });
+            enhanced::Log("coop: watch: back to our character (%s)%s", sp::StopWhyText(step.why),
+                         step.restoreCamera ? "" : "; the camera target was changed by the game, left as it is");
+        }
+        else if (step.refused != sp::Refusal::None && !wasOn)
+        {
+            enhanced::Log("coop: watch: the switch-character button does nothing now: %s", sp::RefusalText(step.refused));
+            char text[96] = "";
+            if (step.refused == sp::Refusal::Apart)
+                std::snprintf(text, sizeof(text), "%s is in another room.", CharName(otherChar));
+            else if (step.refused == sp::Refusal::NotPlaying)
+                std::snprintf(text, sizeof(text), "%s isn't in play.", CharName(otherChar));
+            if (text[0] != '\0')
+                enhanced::coop::InviteShowNote(text, 2.0f);
+        }
     }
 
     // sApp: the main loop skips frames while mRunInBackground is 0 and the window is not focused.
@@ -2044,6 +2228,17 @@ namespace enhanced::coop
             bool b = PatchCallTo(kCheckObjAtariCall, kCheckObjAtari, reinterpret_cast<void*>(&Hook_CheckObjAtari));
             Log("coop: chara push-out hook %s, put-back hook %s", a ? "ok" : "failed", b ? "ok" : "failed");
         }
+        if (Opt().partner == PartnerMode::Network)
+        {
+            // A player who controls no character (spectating, or watching the other one): its keys stay out of the
+            // players' logic (Hook_PlayerLogicPad).
+            using ::game::pad::sGamePad;
+            int n = 0;
+            for (auto site : sGamePad::kPlayerLogicCalls)
+                n += RedirectBranch(site, kCallRel32, sGamePad::kGetPlayerPad, CodeAddress(&Hook_PlayerLogicPad)) ? 1 : 0;
+            Log("coop: the players' pad calls hooked (no keys for a player without a character): %d/%zu", n,
+                sizeof(sGamePad::kPlayerLogicCalls) / sizeof(sGamePad::kPlayerLogicCalls[0]));
+        }
         if (Opt().partner == PartnerMode::Network && Opt().story)
         {
             auto slot = reinterpret_cast<void**>(kThinkUpdatePadSlot);
@@ -2188,6 +2383,8 @@ namespace enhanced::coop
             ReceiveMessages();
         }
         UpdateMenuPause();
+        UpdateSpectatorFreeze();
+        UpdateWatch();
         if (GetConfig().session)
         {
             SyncOnLateFrame();

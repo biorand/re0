@@ -3181,12 +3181,11 @@ namespace
     {
         auto& b = s_story->Barrier();
         bool filter = b.LocalPlays() && !b.Skipped();
-        // A spectator outside an event: Esc is held back too. The spectator has nothing to cancel,
-        // and the game's Esc there left the screen black (M6b, ch03: SubMenuMode 13).
-        bool spectatorBlock = !filter && s_story->Splits().LocalSpectating();
+        // A spectator outside an event gets its Esc (and the pad's Start) like a player: the pause menu
+        // (sGamePause) opens on it. M6d held it back (M6b's black screen in ch03, SubMenuMode 13); the keys that
+        // need a character (the inventory, the map) are held back from the players' logic instead (coop.cpp,
+        // Hook_PlayerLogicPad).
         bool pressed = s_escVote.exchange(false);
-        if (spectatorBlock && pressed)
-            Log("coop: story: Esc ignored: this player spectates");
         // Skipped, but still playing here a second later: the press came too early; press again.
         if (!b.LocalPlays() || !b.Skipped())
             s_skipPressesLeft = 0;
@@ -3206,7 +3205,7 @@ namespace
             Log("coop: story: Esc: skip vote for event %u (%s %u)%s", b.Serial(), KindName(b.Current().kind), b.Current().id,
                 b.Voted(sync::Other(Self())) ? "; the other player voted too" : IsHost() ? "; passes alone in 5 s" : "; the host decides");
         }
-        s_escFilter = filter || spectatorBlock;
+        s_escFilter = filter;
     }
 
     void UpdateStatus()

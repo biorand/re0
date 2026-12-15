@@ -53,6 +53,9 @@ namespace enhanced::coop::game
                                                           // watches ours); don't drive the puppet from it
     inline constexpr uint16_t kStatePadInput = 0x0040;   // the sender plays on a gamepad (sGamePad +0xBCD): its
                                                           // struggles weigh more (uEnemyBase::getLeverCheckConutBias)
+    inline constexpr uint16_t kStateFrozen = 0x0080;     // the sender's characters don't move this frame (a pause mode
+                                                          // stops sGameUnit's chara line 9: a menu, a message, a door,
+                                                          // the pause menu): a spectator there stops its own (spectate.h)
 
     // The sender's own character, sent unreliably about 30 times a second.
     //

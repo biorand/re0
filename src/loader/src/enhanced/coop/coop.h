@@ -291,6 +291,8 @@ namespace enhanced::coop
     // friends list (Invite to Play); no key or menu opens it. Game thread. Opens it, or says why not in a
     // status box; both go to the log. True when opened.
     bool InviteOpenOverlay(const char* from);
+    // A status box with `text` for `seconds` (the invite boxes' message box; dropped if it can't open now). Game thread.
+    void InviteShowNote(const std::string& text, float seconds);
     // The join freeze (invite.h JoinFreeze). Host: a save record goes to the guest now (JoinHold is sent
     // at once, so call it before the record is sent). Guest: the host's record is loaded (first playable
     // frame). Messages JoinHold / JoinReady / JoinResume: true when `type` was one of them.

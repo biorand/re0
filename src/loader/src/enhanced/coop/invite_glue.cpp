@@ -111,6 +111,7 @@ namespace
         case Box::HostKnock: return name + " wants to join your game.\r\nAllow?";
         case Box::Left: return name + " left the game.";
         case Box::Invite: return name; // InviteDialogText
+        case Box::Note: return name;
         case Box::None: break;
         }
         return "";
@@ -142,6 +143,7 @@ namespace
         case Box::HostKnock: return "<name> wants to join your game. Allow? (Yes/No)";
         case Box::Left: return "<name> left";
         case Box::Invite: return "Steam invite";
+        case Box::Note: return "note";
         case Box::None: break;
         }
         return "-";
@@ -200,7 +202,7 @@ namespace
         uint64_t until = retry ? s_pendingBox.untilMs : NowMs() + 60000;
         s_pendingBox = {};
         auto keep = [&](const char* why) {
-            if (b == Box::LeaveAndJoin || b == Box::HostKnock) // a question isn't put off
+            if (b == Box::LeaveAndJoin || b == Box::HostKnock || b == Box::Note) // a question or a note isn't put off
                 return;
             if (!retry)
                 Log("coop: invite: box \"%s\" waits: %s", BoxName(b), why);
@@ -1069,6 +1071,8 @@ namespace enhanced::coop
     }
 
     bool InviteOpenOverlay(const char* from) { return OpenInviteDialog(from); }
+
+    void InviteShowNote(const std::string& text, float seconds) { ShowBox(Box::Note, text, false, seconds); }
 
 
     void JoinHostBegin()

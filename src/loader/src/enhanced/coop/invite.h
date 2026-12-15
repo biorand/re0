@@ -453,6 +453,7 @@ namespace enhanced::coop::invite
         HostKnock,      // host, Yes/No: "<name> wants to join your game. Allow?" (a knock, KnockGate)
         Left,           // either, status for a few seconds: "<name> left the game"
         Invite,         // the invite dialog's key: a status box for a few seconds, its text in `name` (InviteDialogText)
+        Note,           // a status box for a few seconds, its text in `name` (InviteShowNote: "Rebecca is in another room.")
     };
 
     // A box of ours keeps the host from asking about a knock while it is up. A status box closes by itself

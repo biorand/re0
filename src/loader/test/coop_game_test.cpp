@@ -2,7 +2,8 @@
 // (coop/game_format.h), the session defaults and the overrides of enhanced-debug.ini's [coop] (coop/config.h), and
 // the inventory / map pause rule (coop/menu_pause.h, M16), and where a spectator's own character comes
 // back and the camera cut a demo's end may set (coop/unpark.h), and when the other player's character is
-// solid (coop/player_push.h), and the puppet's damage and grab bits (coop/puppet_held.h).
+// solid (coop/player_push.h), and the puppet's damage and grab bits (coop/puppet_held.h), and the spectator's
+// freeze and the switch-character button's watch (coop/spectate.h).
 
 #include "enhanced/coop/config.h"
 #include "enhanced/coop/game_format.h"
@@ -10,6 +11,7 @@
 #include "enhanced/coop/player_push.h"
 #include "enhanced/coop/puppet_held.h"
 #include "enhanced/coop/puppet_struggle.h"
+#include "enhanced/coop/spectate.h"
 #include "enhanced/coop/unpark.h"
 
 #include <cmath>
@@ -890,6 +892,133 @@ void TestPuppetHeld()
         CHECK(PuppetWeight(false, 1.5f, true, 1) == 1.0f);
     }
 
+// spectate.h: the spectator's freeze, the switch-character button's watch.
+void TestSpectateFreeze()
+{
+    using namespace enhanced::coop::spectate;
+    FreezeFrame f;
+    f.spectating = true;
+    f.connected = true;
+    f.mainPhase = true;
+    f.sinceStateMs = 30;
+    CHECK(FreezeWanted(f) == FreezeWhy::None); // the other player moves
+    f.remoteFrozen = true;
+    CHECK(FreezeWanted(f) == FreezeWhy::Frozen); // its inventory, a door, a message
+    f.remoteFrozen = false;
+    f.sinceStateMs = kStaleMs - 1;
+    CHECK(FreezeWanted(f) == FreezeWhy::None); // a late packet isn't a stop
+    f.sinceStateMs = kStaleMs;
+    CHECK(FreezeWanted(f) == FreezeWhy::Stale); // its game loads
+    f.sinceStateMs = 30;
+    f.remoteElsewhere = true;
+    CHECK(FreezeWanted(f) == FreezeWhy::Elsewhere); // it went through a door; this PC follows next
+    f.remoteFrozen = true;
+    CHECK(FreezeWanted(f) == FreezeWhy::Frozen); // the first reason wins (the log names it)
+    // Never: a player who plays, no connection, or this PC's own event, door or load.
+    FreezeFrame p = f;
+    p.spectating = false;
+    CHECK(FreezeWanted(p) == FreezeWhy::None);
+    p = f;
+    p.connected = false;
+    CHECK(FreezeWanted(p) == FreezeWhy::None);
+    p = f;
+    p.mainPhase = false;
+    CHECK(FreezeWanted(p) == FreezeWhy::None);
+    CHECK(std::string(FreezeWhyText(FreezeWhy::Stale)).find("loading") != std::string::npos);
+}
+
+void TestSpectateWatch()
+{
+    using namespace enhanced::coop::spectate;
+    WatchFrame f;
+    f.session = true;
+    f.mainPhase = true;
+    f.otherConnected = true;
+    f.otherHere = true;
+    f.cameraTarget = kCameraControlled;
+    Watch w;
+    // Nothing without the button.
+    WatchStep s = w.Update(f);
+    CHECK(!s.start && !s.stop && s.refused == Refusal::None && !w.On());
+    // Pressed in one room: watch; the button again: back, the camera put back.
+    f.pressed = true;
+    s = w.Update(f);
+    CHECK(s.start && w.On());
+    f.pressed = false;
+    f.cameraTarget = kCameraPartner;
+    s = w.Update(f);
+    CHECK(!s.start && !s.stop && w.On());
+    f.pressed = true;
+    s = w.Update(f);
+    CHECK(s.stop && s.restoreCamera && s.why == StopWhy::Pressed && !w.On());
+    // Refused: apart, the other spectates, no one, a script's camera, our character hurt; a spectator, or out of the
+    // main phase: nothing at all.
+    f.cameraTarget = kCameraControlled;
+    WatchFrame r = f;
+    r.otherHere = false;
+    CHECK(w.Update(r).refused == Refusal::Apart && !w.On());
+    r = f;
+    r.otherSpectating = true;
+    CHECK(w.Update(r).refused == Refusal::NotPlaying);
+    r = f;
+    r.otherConnected = false;
+    CHECK(w.Update(r).refused == Refusal::NoOne);
+    r = f;
+    r.cameraTarget = 2;
+    CHECK(w.Update(r).refused == Refusal::Busy);
+    r = f;
+    r.ownHurt = true;
+    CHECK(w.Update(r).refused == Refusal::Busy);
+    r = f;
+    r.spectating = true;
+    s = w.Update(r);
+    CHECK(!s.start && s.refused == Refusal::None);
+    r = f;
+    r.mainPhase = false;
+    s = w.Update(r);
+    CHECK(!s.start && s.refused == Refusal::None);
+    CHECK(!w.On());
+    // Ends by itself; the camera goes back only while it is still the partner's.
+    auto startWatch = [&] {
+        WatchFrame g = f;
+        g.pressed = true;
+        g.cameraTarget = kCameraControlled;
+        CHECK(w.Update(g).start);
+    };
+    WatchFrame on = f;
+    on.pressed = false;
+    on.cameraTarget = kCameraPartner;
+    struct Case
+    {
+        void (*change)(WatchFrame&);
+        StopWhy why;
+        bool restore;
+    };
+    const Case cases[] = {
+        {[](WatchFrame& g) { g.otherHere = false; }, StopWhy::Left, true},
+        {[](WatchFrame& g) { g.otherSpectating = true; }, StopWhy::Left, true},
+        {[](WatchFrame& g) { g.otherConnected = false; }, StopWhy::Left, true},
+        {[](WatchFrame& g) { g.ownHurt = true; }, StopWhy::Hurt, true},
+        {[](WatchFrame& g) { g.mainPhase = false; }, StopWhy::Phase, true},
+        {[](WatchFrame& g) { g.cameraTarget = 2; }, StopWhy::Camera, false},
+        {[](WatchFrame& g) { g.cameraTarget = kCameraControlled; }, StopWhy::Camera, false},
+        {[](WatchFrame& g) { g.session = false; }, StopWhy::Session, true},
+        {[](WatchFrame& g) { g.spectating = true; }, StopWhy::Session, true},
+    };
+    for (const auto& c : cases)
+    {
+        startWatch();
+        WatchFrame g = on;
+        c.change(g);
+        s = w.Update(g);
+        CHECK(s.stop && s.why == c.why && s.restoreCamera == c.restore && !w.On());
+    }
+    // A session that ended without a step: Reset.
+    startWatch();
+    w.Reset();
+    CHECK(!w.On());
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -903,6 +1032,8 @@ int main()
     TestPlayerPush();
     TestPuppetHeld();
     TestPuppetStruggle();
+    TestSpectateFreeze();
+    TestSpectateWatch();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
