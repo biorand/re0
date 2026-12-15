@@ -153,7 +153,6 @@ namespace
         auto scene = unit->mpScene;
         return scene != nullptr ? scene->mRoom : -1;
     }
-    int RoomOfUnit(const uint8_t* unit) { return RoomOfUnit(reinterpret_cast<const ::game::uCharaBase*>(unit)); }
 
     // The loaded scene of `room` (in-use bit +0x04 set), or null.
     ::game::cScene* LoadedScene(int room)

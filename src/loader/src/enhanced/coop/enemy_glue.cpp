@@ -168,7 +168,6 @@ namespace
         return reinterpret_cast<uint8_t*>(unit);
     }
     ::game::uPlayerBase* Player(void* unit) { return static_cast<::game::uPlayerBase*>(unit); }
-    const ::game::uPlayerBase* Player(const void* unit) { return static_cast<const ::game::uPlayerBase*>(unit); }
     uint8_t* LocalUnit() { return PlayerUnit(true); }
     uint32_t LocalCharId(uint8_t* unit) { return Chara(unit)->charId(); }
     // The remote player's puppet (the partner, while the network drives it).
