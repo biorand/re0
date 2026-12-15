@@ -242,6 +242,16 @@ namespace
         int desired = DesiredMode();
         if (mode == 0 && Opt().blockZap)
         {
+            // Alone in a split (the other player gone): the story's own zap hands this PC the character in play,
+            // as in single-player (tr00's "who stays behind": blocked, Demo 13 left the runner inside the stayer).
+            int solo = SoloMode();
+            if (solo > 0 && players->mpControlled != nullptr && CharacterOf(players->mpControlled) != solo)
+            {
+                enhanced::Log("coop: alone: the game's zap from 0x%08X passes (to %s, the character the story has in play)",
+                             static_cast<unsigned>(from), solo == 2 ? "billy" : "rebecca");
+                players->swapPlayer(0);
+                return;
+            }
             enhanced::Log("coop: blocked swapPlayer(0) (zap) from 0x%08X", static_cast<unsigned>(from));
             return;
         }
