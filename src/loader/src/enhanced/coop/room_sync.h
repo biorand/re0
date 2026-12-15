@@ -93,6 +93,16 @@ namespace enhanced::coop::sync
             m_player[1] = b;
         }
         bool IsPlayerSlot(uint16_t slot) const { return slot == m_player[0] || slot == m_player[1]; }
+        // The arrange list a room's nodes are in: a room variant's are in its base room's (tr1f = 31 keeps them in
+        // tr07's list 7). Node events name the room a player stands in, which can be the variant (the glue maps it
+        // through the loaded scene); unset, a room is its own list.
+        void SetListRoom(std::function<uint16_t(uint16_t)> listRoom) { m_listRoom = std::move(listRoom); }
+        uint16_t ListRoom(uint16_t room) const { return m_listRoom ? m_listRoom(room) : room; }
+        bool InRoom(uint16_t slot, uint16_t room) const
+        {
+            int32_t r = NodeRoom(slot);
+            return r == room || r == ListRoom(room);
+        }
 
         uint8_t* NodePtr(uint16_t slot) const { return m_base + kArrangeNodeBase + slot * kNodeSize; }
         int32_t Head(uint16_t room) const { return LoadI32(m_base + kArrangeRoomHeads + room * 4); }
@@ -241,7 +251,7 @@ namespace enhanced::coop::sync
         // The pickup at (room, slot) is still there.
         bool HasItem(uint16_t room, uint16_t slot) const
         {
-            return NodeRoom(slot) == room && LoadI32(NodePtr(slot) + kNodeRecordType) != 0;
+            return InRoom(slot, room) && LoadI32(NodePtr(slot) + kNodeRecordType) != 0;
         }
 
     private:
@@ -285,6 +295,7 @@ namespace enhanced::coop::sync
         uint8_t* m_base;
         uint16_t m_firstDynamic;
         int32_t m_player[2] = {-1, -1};
+        std::function<uint16_t(uint16_t)> m_listRoom;
     };
 
     // ---- The players in a save record ---------------------------------------------------------
