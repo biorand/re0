@@ -3227,7 +3227,10 @@ namespace
         {
             b.VoteSkip(true, now, s_out);
             Log("coop: story: Esc: skip vote for event %u (%s %u)%s", b.Serial(), KindName(b.Current().kind), b.Current().id,
-                b.Voted(sync::Other(Self())) ? "; the other player voted too" : IsHost() ? "; passes alone in 5 s" : "; the host decides");
+                !b.Watches(sync::Other(Self()))  ? "; the other player doesn't watch it: skips now"
+                : b.Voted(sync::Other(Self())) ? "; the other player voted too"
+                : IsHost()                     ? "; passes alone in 5 s"
+                                               : "; the host decides");
         }
         s_escFilter = filter;
     }
@@ -3254,7 +3257,9 @@ namespace
         case story::BarrierStage::Playing:
         {
             const char* vote = "";
-            if (!b.Skipped() && b.Voted(Self()))
+            if (!b.Skipped() && b.LocalPlays() && !b.Watches(sync::Other(Self())))
+                vote = b.Voted(Self()) ? ", skipping" : ", Esc: skip";
+            else if (!b.Skipped() && b.Voted(Self()))
                 vote = ", skip voted";
             else if (!b.Skipped() && b.Voted(sync::Other(Self())))
                 vote = ", Esc: skip too";

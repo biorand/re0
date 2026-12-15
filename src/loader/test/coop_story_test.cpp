@@ -824,6 +824,94 @@ namespace
     // M15: a playing player in another room isn't pulled into an event (tr11 T3's Movie 10 pulled the
     // guest from tr22 onto the host's spot on the roof, and the host waited while the guest was in
     // its pause menu). The event plays on the PC in its room at once; the other one isn't held.
+    // A cutscene only one player watches: that player's Esc skips it at once (no vote, no 5 s). The other
+    // PC presses nothing. A cutscene both watch still needs both votes (or the host's after the timeout).
+    void TestBarrierSoloSkip()
+    {
+        // The guest's own event while the host plays in another room (tr0b's Movie 11, the host in tr11).
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 0x11);
+            s.link.SetRoom(s.guest, 0x0B);
+            s.gs.playMs = 30000;
+            LocalOp movie = Demo(0x0B, 11);
+            movie.kind = EventKind::Movie;
+            s.gs.Start(s.guest, movie);
+            s.Run(300);
+            CHECK(s.gs.playing && !s.hs.active);
+            auto& hb = s.host.story.Barrier();
+            auto& gb = s.guest.story.Barrier();
+            CHECK(!hb.Watches(Player::Host) && hb.Watches(Player::Guest));
+            CHECK(gb.Watches(Player::Guest) && !gb.Watches(Player::Host));
+            gb.VoteSkip(true, s.link.now, s.guest.out);
+            s.Run(200);
+            CHECK(s.Released(s.guest, ReleasePhase::Skip) && !s.Released(s.host, ReleasePhase::Skip));
+            CHECK(hb.Stats().skips == 1 && hb.Stats().soloSkips == 1);
+            s.Run(300);
+            CHECK(s.gs.done && !hb.Active() && !gb.Active());
+        }
+        // The host's own event while the guest plays elsewhere: the host's Esc skips at once.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 17);
+            s.link.SetRoom(s.guest, 34);
+            s.hs.playMs = 30000;
+            LocalOp movie = Demo(17, 10);
+            movie.kind = EventKind::Movie;
+            s.hs.Start(s.host, movie);
+            s.Run(300);
+            CHECK(s.hs.playing);
+            CHECK(s.host.story.Barrier().Watches(Player::Host) && !s.host.story.Barrier().Watches(Player::Guest));
+            s.host.story.Barrier().VoteSkip(true, s.link.now, s.host.out);
+            s.Run(200);
+            CHECK(s.Released(s.host, ReleasePhase::Skip) && !s.Released(s.guest, ReleasePhase::Skip));
+            s.Run(300);
+            CHECK(s.hs.done && s.host.story.Barrier().Stats().soloSkips == 1);
+        }
+        // Both watch, the host finishes first (its end barrier waits): the guest now watches alone.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 15);
+            s.link.SetRoom(s.guest, 15);
+            s.hs.playMs = 2000;
+            s.gs.playMs = 30000;
+            s.hs.Start(s.host, Demo(15, 26));
+            s.gs.Start(s.guest, Demo(15, 26));
+            s.Run(300);
+            CHECK(s.hs.playing && s.gs.playing);
+            CHECK(s.host.story.Barrier().Watches(Player::Host) && s.host.story.Barrier().Watches(Player::Guest));
+            s.guest.story.Barrier().VoteSkip(true, s.link.now, s.guest.out);
+            s.Run(1000);
+            CHECK(!s.Released(s.guest, ReleasePhase::Skip)); // the host still watches: a vote
+            s.Run(1500); // the host finished at 2.0 s: its Watches is false, the guest's vote passes
+            CHECK(s.Released(s.guest, ReleasePhase::Skip) && !s.Released(s.host, ReleasePhase::Skip));
+            s.Run(500);
+            CHECK(s.hs.done && s.gs.done && s.host.story.Barrier().Stats().soloSkips == 1);
+        }
+        // Both watch: the guest's vote alone skips nothing; the host's alone only after skipTimeoutMs.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, 15);
+            s.link.SetRoom(s.guest, 15);
+            s.hs.playMs = s.gs.playMs = 30000;
+            s.hs.Start(s.host, Demo(15, 26));
+            s.gs.Start(s.guest, Demo(15, 26));
+            s.Run(300);
+            CHECK(s.guest.story.Barrier().Watches(Player::Host) && s.guest.story.Barrier().Watches(Player::Guest));
+            s.guest.story.Barrier().VoteSkip(true, s.link.now, s.guest.out);
+            s.Run(6000);
+            CHECK(!s.Released(s.host, ReleasePhase::Skip) && !s.Released(s.guest, ReleasePhase::Skip));
+            s.guest.story.Barrier().VoteSkip(false, s.link.now, s.guest.out);
+            s.Run(200);
+            s.host.story.Barrier().VoteSkip(true, s.link.now, s.host.out);
+            s.Run(2000);
+            CHECK(!s.Released(s.host, ReleasePhase::Skip));
+            s.Run(2500);
+            CHECK(s.Released(s.host, ReleasePhase::Skip) && s.Released(s.guest, ReleasePhase::Skip));
+            CHECK(s.host.story.Barrier().Stats().soloSkips == 0);
+        }
+    }
+
     void TestBarrierPlayingElsewhere()
     {
         {
@@ -1021,6 +1109,7 @@ namespace
             hs.Start(host, Demo(15, 26));
             DirectSim gd;
             gd.peer = &guest;
+            gd.playMs = 60000; // still watching (one who finished first no longer holds up a skip)
             for (int i = 0; i < 100; i++)
             {
                 link.Step();
@@ -2757,6 +2846,7 @@ int main()
     TestBarrierGuestProposal();
     TestBarrierReadyAcrossWrap();
     TestBarrierSkip();
+    TestBarrierSoloSkip();
     TestBarrierTimeouts();
     TestBarrierDisconnect();
     TestBarrierTwoRooms();
