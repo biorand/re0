@@ -3058,3 +3058,199 @@ function Lurker-Swallow([string]$Victim = 'B', [string]$Owner = 'A', [double]$Ba
     $log | Select-Object -Unique
     "victim's episodes:"; Grab-Episodes "$d\$Victim.txt" | ft -AutoSize | Out-String -Width 200
 }
+
+# ==== Boss takeover night (15 Dec 2026): every boss and enemy taken over mid-fight, hangs ========================
+# The owner leaves mid-fight (walks out, its link cut, its game closed; the guest as owner too) and the other PC's
+# takeover is checked: no crash, assert or hang, the enemy fights on, its player fields (re0-inspect `refs`) point at
+# real units, the fight can be finished and its end trigger fires. Boss-Cycle <Boss> [-Swap] [-Grab] (a fresh pair, the
+# fight, Walk / GuestQuit / Cut / Quit, finished on the guest), QL2-Cycle (pl18 has no doors: its reachable leaves
+# only), Enemy-Case <code> <type> (walk and cut in an existing pair). $global:BossRoom: the room AiOwner looks in.
+# Stack-Sample <I> <tid>: a hung game thread's EIP and the code addresses on its stack (no debugger needed; the log's
+# second column is the game thread's id). Only processes under $CoopRoot.# Refs: each enemy's player-unit fields on $I (re0-inspect refs), parsed.
+function Refs([string]$I) {
+    Insp $I refs | % {
+        if ($_ -match '^#(\d+) slot (-?\d+) type 0x([0-9A-F]+) hp (-?\d+) routine (-?\d+)/(-?\d+) unit 0x([0-9A-F]+): ?(.*)$') {
+            [pscustomobject]@{ Slot = [int]$Matches[2]; Type = [Convert]::ToInt32($Matches[3], 16); Hp = [int]$Matches[4]; R = "$($Matches[5])/$($Matches[6])"; Unit = $Matches[7]; Refs = $Matches[8] }
+        }
+    }
+}
+function AiOwner { foreach ($i in 'A', 'B') { if ((Proc $i) -and ($null -eq $global:BossRoom -or (Room $i) -eq $global:BossRoom) -and ((& $Insp -p $i coop) -match 'AI:me')) { return $i } }; '-' }
+# Waits (up to $Sec) until $I's enemy of $Type holds a player in a field other than its last attacker (+0x6860): mid-attack.
+function Wait-Targeting([string]$I, [int]$Type, [double]$Sec = 15) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) { $r = Refs $I | ? Type -eq $Type | Select-Object -First 1; $f = @("$($r.Refs)" -split ' ' | ? { $_ -and $_ -notlike '+0x6860=*' }); if ($f) { return "targeting ($($f -join ' ')) after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s" }; Start-Sleep -Milliseconds 100 }
+    "not targeting in $Sec s"
+}
+# The stayer's fight after a takeover, for $Sec: samples (every 250 ms) of the boss's routine/sub, motion, HP, the
+# player-unit fields (refs) and the stayer's player (hp, think, attacker). Returns a summary.
+function Watch-Fight([string]$I, [int]$Type, [double]$Sec = 8) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $routines = @{}; $motions = @{}; $refsSeen = @{}; $hits = 0; $lastHp = $null; $dmg = 0
+    $me = $null
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+        if (-not (Proc $I)) { return "$I is gone" }
+        $e = Ens $I | ? Type -eq $Type | Select-Object -First 1
+        $r = Refs $I | ? Type -eq $Type | Select-Object -First 1
+        if ($e) { $routines["$($e.R)/$($e.Sub)"] = 1; $motions[$e.Motion] = 1 }
+        if ($r) { $refsSeen[$(if ($r.Refs) { $r.Refs } else { '(none)' })] = 1 }
+        $fl = @(Insp $I fight | ? { $_ -match '^controlled' })
+        if ($fl -and $fl[0] -match ' hp (-?\d+) .* attacker 0x([0-9A-F]+)') { $hp = [int]$Matches[1]; if ($null -ne $lastHp -and $hp -lt $lastHp) { $dmg++ }; $lastHp = $hp; if ($e -and $Matches[2] -eq $e.Unit) { $hits++ } }
+        Start-Sleep -Milliseconds 250
+    }
+    "routines {0}; motions {1}; refs {2}; our hp dips {3}, samples attacked by it {4}" -f (($routines.Keys | Sort-Object) -join ','), $motions.Count, (($refsSeen.Keys) -join ' | '), $dmg, $hits
+}
+function Crashes { $c = foreach ($i in 'A', 'B') { if (Proc $i) { $n = LogCount $i 'CRASH|GAME ASSERT'; if ($n) { "${i}: " + ((LogAfter $i 'CRASH|GAME ASSERT' 2) -join ' / ') } } else { "${i}: gone" } }; if ($c) { $c -join ' || ' } else { 'none' } }
+# The owner walks out (a warp to $OutRoom) mid-fight: the other one takes the boss over from the hand-off and fights
+# on; then the owner comes back and takes it over again from the other's hand-off. One line per step.
+function Test-Walk([int]$Type, [int]$OutRoom = 33, [double]$Sec = 8, [switch]$Grab) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = AiOwner; if ($o -eq '-') { return "Test-Walk: no owner" }; $s = Other $o
+    $room = Room $o; MarkBoth
+    "owner $o before: $(Watch-Fight $o $Type 2)"
+    "owner ${o}: $(if ($Grab) { Wait-Grabbed $o $Type } else { Wait-Targeting $o $Type })"; Warp $o $OutRoom; $t = Wait-Log $s 'took over' 15
+    "$s took over ($(if ($t) { $t -replace '.*took over ', '' } else { 'NO TAKEOVER' })): $(Watch-Fight $s $Type $Sec)"
+    MarkBoth; Warp $o $room; $t = Wait-Log $o 'took over' 20; Wait-Settled 5 | Out-Null
+    "$o back ($(if ($t) { $t -replace '.*took over ', '' } else { 'NO TAKEOVER' })): $(Watch-Fight $o $Type ($Sec / 2))"
+    "Test-Walk 0x{0:X2}: {1:N1} s, crashes {2}" -f $Type, $sw.Elapsed.TotalSeconds, (Crashes)
+}
+# $Leaver's link cut (CoopTest 3) or its game closed (Quit) / killed / suspended mid-fight: the other one takes the boss
+# over from its last batch and fights on. A cut / suspend is then ended and the reconnect checked.
+function Test-Drop2([int]$Type, [ValidateSet('Quit', 'Kill', 'Suspend', 'Cut')][string]$How, [string]$Leaver = '', [double]$Sec = 8, [switch]$Grab) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = AiOwner; if (-not $Leaver) { $Leaver = $o }; $s = Other $Leaver
+    MarkBoth
+    "owner $o before: $(Watch-Fight $o $Type 2)"
+    "owner ${o}: $(if ($Grab) { Wait-Grabbed $o $Type } else { Wait-Targeting $o $Type })"; Drop-I $Leaver $How; $t = Wait-Log $s 'took over' 20
+    "$s after $Leaver $How ($(if ($t) { $t -replace '.*took over ', '' } else { 'NO TAKEOVER' })): $(Watch-Fight $s $Type $Sec)"
+    if ($How -eq 'Cut') { "$Leaver alone: $(Watch-Fight $Leaver $Type 3)"; End-Cut $Leaver; "rejoined in $(Wait-Rejoined 60) s"; "owner after: $(AiOwner): $(Watch-Fight (AiOwner) $Type 4)" }
+    if ($How -eq 'Suspend') { Resume-I $Leaver; "rejoined in $(Wait-Rejoined 60) s"; "owner after: $(AiOwner): $(Watch-Fight (AiOwner) $Type 4)" }
+    "Test-Drop2 0x{0:X2} {1} {2}: {3:N1} s, crashes {4}" -f $Type, $Leaver, $How, $sw.Elapsed.TotalSeconds, (Crashes)
+}
+# The fight finished on $I (it runs the AI): the boss at HP 1 there, one shot from $I. Then events skipped. Returns
+# the boss's state on $I and the log's event lines.
+function Finish-Boss([string]$I, [int]$Type, [int]$Hp = 1, [double]$Sec = 6) {
+    MarkBoth; $e = Ens $I | ? { $_.Type -eq $Type -and $_.Hp -gt 0 } | Select-Object -First 1
+    if (-not $e) { return "Finish-Boss: no live 0x$('{0:X2}' -f $Type) on $I" }
+    & $Insp -p $I --write write "0x$($e.Unit)+0x1030" (([BitConverter]::GetBytes([int32]$Hp) | % { $_.ToString('X2') }) -join '') | Out-Null
+    for ($k = 0; $k -lt 6; $k++) { Shoot $I $e.Slot; Start-Sleep 0.5; $x = Ens $I | ? Slot -eq $e.Slot; if (-not $x -or $x.Hp -le 0) { break } }
+    $t = [Diagnostics.Stopwatch]::StartNew(); $evs = @{}
+    while ($t.Elapsed.TotalSeconds -lt $Sec) { foreach ($i in 'A', 'B') { if (Proc $i) { $ev = EventOf $i; if ($ev.InEvent) { $evs["$i $($ev.Key)"] = 1 } } }; try { Skip-Event | Out-Null } catch {}; Start-Sleep 0.4 }
+    $x = Ens $I | ? Slot -eq $e.Slot
+    "Finish-Boss 0x{0:X2} on {1}: hp {2} routine {3}/{4}; events seen: {5}; log: {6}" -f $Type, $I, $x.Hp, $x.R, $x.Sub, (($evs.Keys) -join ', '), ((@('A', 'B') | ? { Proc $_ } | % { $j = $_; LogAfter $j 'story: (event|Demo|Movie)|reports slot \d+ dead' 3 | % { "${j}: " + ($_ -replace '^\[\s*[\d.]+\s+\d+\]\s*coop: ', '') } }) -join ' / ')
+}
+# The guest owns the fight (the host walked out), then the guest leaves ($How: Quit or Cut); the host comes back into
+# the room alone and fights on; then the guest rejoins (Quit) or reconnects (Cut).
+function Test-GuestOwnerLeaves([int]$Type, [ValidateSet('Quit', 'Cut')][string]$How = 'Quit', [int]$OutRoom = 33, [double]$Sec = 6) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $room = Room A; MarkBoth
+    Warp A $OutRoom; $t = Wait-Log B 'took over' 15; Wait-Settled 5 @('A') | Out-Null
+    "B owns ($(if ($t) { $t -replace '.*took over ', '' } else { 'NO TAKEOVER' })): $(Watch-Fight B $Type 3)"
+    "B: $(Wait-Targeting B $Type)"; MarkBoth; Drop-I B $How; Wait-NetDown A 14 | Out-Null
+    Warp A $room; Wait-Log A 'room=' 20 | Out-Null; Wait-Settled 8 @('A') | Out-Null
+    "A back alone after B $How ($((LogAfter A 'took over|enemy: .*(slot|Queen)' 2) -join ' / ')): $(Watch-Fight A $Type $Sec)"
+    if ($How -eq 'Quit') { if (Proc B) { $null = (Proc B).WaitForExit(15000) }; "rejoin $(Rejoin-BLan $OutRoom 60) s"; try { Invincible B 1 } catch {}; Hp-Floor; Wait-Settled 5 | Out-Null }
+    else { End-Cut B; "reconnect $(Wait-Rejoined 60) s" }
+    if ((Room B) -ne $room) { Mark B; Warp B $room; Wait-Log B 'room=' 20 | Out-Null; Wait-Settled 8 | Out-Null }
+    "after: owner $(AiOwner): $(Watch-Fight (AiOwner) $Type 4)"
+    "Test-GuestOwnerLeaves 0x{0:X2} {1}: {2:N1} s, crashes {3}" -f $Type, $How, $sw.Elapsed.TotalSeconds, (Crashes)
+}
+$global:BossTypes = @{ Stinger = 0x31; GiantBat = 0x3C; ProtoTyrant2 = 0x38; QueenLeech1 = 0x46; QueenLeech2 = 0x47; Centurion = 0x3A }
+function Boss-Cycle([string]$Boss, [switch]$Swap, [switch]$NoFresh, [string[]]$Steps = @('Walk', 'GuestQuit', 'Cut', 'Quit'), [switch]$Grab) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $type = $global:BossTypes[$Boss]
+    if (-not $NoFresh) { Fresh-Pair -Swap:$Swap | Select-Object -Last 1 }
+    $global:BossRoom = $null; $slot = Start-BossFight $Boss; $global:BossRoom = Room A; "slot $slot room $global:BossRoom"
+    foreach ($st in $Steps) {
+        "== $st"
+        switch ($st) {
+            'Walk' { Test-Walk $type -Grab:$Grab }
+            'GuestQuit' { Test-GuestOwnerLeaves $type Quit }
+            'GuestCut' { Test-GuestOwnerLeaves $type Cut }
+            'Cut' { Test-Drop2 $type Cut -Grab:$Grab }
+            'Quit' { Test-Drop2 $type Quit -Grab:$Grab; Finish-Boss B $type }
+        }
+    }
+    "Boss-Cycle {0}{1}: {2:N1} s" -f $Boss, $(if ($Swap) { ' (swapped)' } else { '' }), $sw.Elapsed.TotalSeconds
+}
+# Waits (up to $Sec) until a player on $I is held by $I's enemy of $Type (the player's attacker +0x68FC is the boss and
+# its think state is 2, a damage / grab state): the moment to leave in the middle of a grab or a carry.
+function Wait-Grabbed([string]$I, [int]$Type, [double]$Sec = 30) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+        $e = Ens $I | ? Type -eq $Type | Select-Object -First 1
+        if ($e) { foreach ($l in Insp $I fight) { if ($l -match '^(controlled|partner)\s+(\S+) .* think (\d+)/(\d+)/\S+ .* grab (\d+) .* attacker 0x([0-9A-F]+)' -and $Matches[6] -eq $e.Unit -and $Matches[3] -eq '2') { return "$($Matches[1]) $($Matches[2]) held (think 2/$($Matches[4]) grab $($Matches[5]), boss r$($e.R)/$($e.Sub)) after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s" } } }
+        Start-Sleep -Milliseconds 100
+    }
+    "no grab in $Sec s"
+}
+# Queen Leech 2 with the reachable leaves only (pl18 has no doors): the guest alone in pl18 (it owns the leech) quits,
+# the host comes in alone, the guest rejoins into pl18; then the host's link cut and the host quitting.
+function QL2-Cycle([switch]$Swap) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $type = 0x47; $global:BossRoom = 165
+    Fresh-Pair -Swap:$Swap | Select-Object -Last 1
+    MarkBoth; Warp B 165; $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d -and -not ((Room B) -eq 165 -and (PhaseNo B) -eq 1 -and -not (EventOf B).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 }
+    "B alone in pl18 (owner $(AiOwner)): $(Watch-Fight B $type 3)"
+    "B: $(Wait-Targeting B $type)"; MarkBoth; Drop-I B Quit; Wait-NetDown A 14 | Out-Null
+    Warp A 165; $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d -and -not ((Room A) -eq 165 -and (PhaseNo A) -eq 1 -and -not (EventOf A).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 }
+    "A alone after B quit: $(Watch-Fight A $type 6); events: $((LogAfter A 'story: (Demo|Movie) \d+' 3 | % { $_ -replace '^\[\s*[\d.]+\s+\d+\]\s*coop: ', '' }) -join ' / ')"
+    if (Proc B) { $null = (Proc B).WaitForExit(15000) }; "rejoin $(Rejoin-BLan 165 60) s"; try { Invincible B 1 } catch {}; Hp-Floor; Wait-Settled 5 | Out-Null
+    "B rejoined in $(Room B); held on B: $((LogAfter B 'AI is held' 1) -join '')"; if ((Room B) -ne 165) { Mark B; Warp B 165; $d = (Get-Date).AddSeconds(30); while ((Get-Date) -lt $d -and -not ((Room B) -eq 165 -and (PhaseNo B) -eq 1 -and -not (EventOf B).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 } }
+    "after rejoin: owner $(AiOwner): $(Watch-Fight (AiOwner) $type 4); B: $(Watch-Fight B $type 3)"
+    "== Cut"; Test-Drop2 $type Cut
+    "== Quit"; Test-Drop2 $type Quit; Finish-Boss B $type 8
+    "QL2-Cycle: {0:N1} s, flag 377 on B: {1}, crashes {2}" -f $sw.Elapsed.TotalSeconds, "$(Insp B 'flags 377')", (Crashes)
+}
+# One enemy type in its room: armed, both warped in (A first, so A owns), both put ~150 units from the first live one,
+# then the owner walks out mid-attack (and back), then the owner's link cut. One block of lines per case.
+function Enemy-Case([string]$Code, [int]$Type, [switch]$Grab, [double]$Sec = 6, [string[]]$Steps = @('Walk', 'Cut')) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $id = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId
+    Arm-Room $Code -Types $Type | Out-Null
+    if ((Room A) -eq $id -or (Room B) -eq $id) { Warp-Both 36 | Out-Null }
+    Warp-Both $id | Out-Null; Skip-All 10 1 | Out-Null; $global:BossRoom = Room A; Hp-Floor
+    $e = Ens A | ? { $_.Type -eq $Type -and $_.Hp -gt 0 } | Select-Object -First 1
+    if (-not $e) { return "Enemy-Case ${Code}: no live 0x$('{0:X2}' -f $Type) on A" }
+    Set-Pos A ($e.X + 150) $e.Y $e.Z; Set-Pos B ($e.X - 150) $e.Y $e.Z; Start-Sleep 1.5
+    "== $Code 0x$('{0:X2}' -f $Type) slot $($e.Slot): owner $(AiOwner): $(Watch-Fight A $Type 3)"
+    foreach ($st in $Steps) {
+        switch ($st) {
+            'Walk' { Test-Walk $Type -Sec $Sec -Grab:$Grab }
+            'Cut' { $e = Ens A | ? { $_.Type -eq $Type -and $_.Hp -gt 0 } | Select-Object -First 1; if ($e) { Set-Pos A ($e.X + 150) $e.Y $e.Z; Set-Pos B ($e.X - 150) $e.Y $e.Z; Start-Sleep 1 }; Test-Drop2 $Type Cut -Sec $Sec -Grab:$Grab }
+        }
+    }
+    "Enemy-Case {0} 0x{1:X2}: {2:N1} s" -f $Code, $Type, $sw.Elapsed.TotalSeconds
+}
+# Samples a 32-bit thread's EIP and the code addresses on its stack (Wow64GetThreadContext). Only for F:\re0-coop processes.
+if (-not ('Stk.T' -as [type])) {
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+namespace Stk {
+public static class T {
+    [DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int id);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int id);
+    [DllImport("kernel32.dll")] static extern int SuspendThread(IntPtr h);
+    [DllImport("kernel32.dll")] static extern int ResumeThread(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool Wow64GetThreadContext(IntPtr h, byte[] ctx);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr a, byte[] b, int n, out IntPtr r);
+    // WOW64_CONTEXT: ContextFlags at 0, Esp at 0xC4, Eip at 0xB8, Ebp at 0xB4; size 0x2CC.
+    public static string Sample(int pid, int tid, int words) {
+        IntPtr th = OpenThread(0x0002 | 0x0008 | 0x0040, false, tid); // suspend/resume, get context, query
+        IntPtr ph = OpenProcess(0x0010 | 0x0400, false, pid);
+        if (th == IntPtr.Zero || ph == IntPtr.Zero) return "open failed";
+        var ctx = new byte[0x2CC]; BitConverter.GetBytes(0x10007).CopyTo(ctx, 0); // CONTEXT_i386 | CONTROL | INTEGER | SEGMENTS
+        SuspendThread(th);
+        bool ok = Wow64GetThreadContext(th, ctx);
+        uint eip = BitConverter.ToUInt32(ctx, 0xB8), esp = BitConverter.ToUInt32(ctx, 0xC4), ebp = BitConverter.ToUInt32(ctx, 0xB4);
+        var stack = new byte[words * 4]; IntPtr rd;
+        bool sok = ReadProcessMemory(ph, new IntPtr(esp), stack, stack.Length, out rd);
+        ResumeThread(th); CloseHandle(th); CloseHandle(ph);
+        if (!ok) return "context failed";
+        var sb = new System.Text.StringBuilder();
+        sb.AppendFormat("eip {0:X8} esp {1:X8} ebp {2:X8} | ", eip, esp, ebp);
+        if (sok) for (int i = 0; i < words; i++) { uint v = BitConverter.ToUInt32(stack, i * 4); if (v >= 0x401000 && v < 0xC00000) sb.AppendFormat("{0:X} ", v); else if (v >= 0x10000000 && v < 0x10400000) sb.AppendFormat("L{0:X} ", v); }
+        return sb.ToString();
+    }
+}}
+'@
+}
+function Stack-Sample([string]$I, [int]$Tid, [int]$N = 5, [int]$Words = 256) {
+    $p = Proc $I; if (-not $p -or $p.Path -notlike "$CoopRoot\*") { throw 'refusing' }
+    for ($k = 0; $k -lt $N; $k++) { [Stk.T]::Sample($p.Id, $Tid, $Words); Start-Sleep -Milliseconds 200 }
+}
