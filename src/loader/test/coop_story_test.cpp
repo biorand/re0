@@ -1980,6 +1980,10 @@ namespace
             for (uint8_t t : {uint8_t{9}, uint8_t{10}, uint8_t{17}})
                 CHECK(ta.Classify(room, t, t == 9 ? 26 : t == 10 ? 27 : 14, 0xFFFFFFFF) == TriggerClass::Local);
         CHECK(ta.Classify(21, 12, 2, 0) == TriggerClass::Action);
+        // Live bgchange flags: tr11 T3's power (92 -> tr15), the join's 64; not dm02 T5's 192 (no
+        // CheckBgChange in it), nor flags that select no variant.
+        CHECK(LiveBgChangeFlag(92) && LiveBgChangeFlag(64) && LiveBgChangeFlag(178));
+        CHECK(!LiveBgChangeFlag(192) && !LiveBgChangeFlag(247) && !LiveBgChangeFlag(253) && !LiveBgChangeFlag(103));
         // Partner-subject zones that set a story flag stay RoomAuto (one writer of a synced flag; both
         // PCs would fight over it every frame): pl0d T7/T8 (flag 269), sh0e T12/T13 (flag 147). So
         // does sh06 T11 (PlayerDamage 0x30000).

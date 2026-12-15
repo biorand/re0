@@ -150,6 +150,7 @@ namespace enhanced::coop
     // Queues a story message (0x200..0x23F); false if `type` isn't one.
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
     void StoryOnPlayable();
+    void StoryRemoteBgChangeFlag(uint16_t flag); // a flag the other player set that swaps a room's variant live
     void StoryOnLateFrame();
     const char* StoryStatus();
     // For EnhancedDebugState: story on, spectating, the barrier's stage and event.

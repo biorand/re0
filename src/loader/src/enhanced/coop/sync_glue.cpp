@@ -850,6 +850,7 @@ namespace
             else
                 flags->set(op.id, op.value);
             s_flagOpsApplied++;
+            enhanced::coop::StoryRemoteBgChangeFlag(op.id);
         }
         if (!f.ops.empty())
         {
