@@ -1782,9 +1782,9 @@ function Drift([double]$Sec = 6, [string]$Owner = 'A') {
 # With the floor each PC's player also struggles in a damage state (a dog's pin nobody shakes off kills at any HP); -NoStruggle not.
 function Hp-Floor([int]$MinA = 900, [int]$SetA = 999, [int]$MinB = 900, [int]$SetB = 999, [switch]$NoStruggle) { $s = if ($NoStruggle) { 0 } else { 1 }; Act4 A CoopTest 17 $MinA $SetA $s | Out-Null; Act4 B CoopTest 17 $MinB $SetB $s | Out-Null }
 # A fresh pair with Billy joined, both invincible, HP kept up: stop, deploy, Setup-Tr07, Join-Fast2 (~35 s).
-function Fresh-Pair {
+function Fresh-Pair([switch]$Swap) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Stop-Hp; Stop-Both; Deploy; Setup-Tr07 | Out-Host; Join-Fast2 | Out-Host
+    Stop-Hp; Stop-Both; Deploy; Set-Roles -Swap:$Swap; Setup-Tr07 | Out-Host; if ($Swap) { Join-FastR | Out-Host } else { Join-Fast2 | Out-Host }
     Invincible A; Invincible B; Hp-Floor; SetHp A 999; SetHp B 999
     "Fresh-Pair: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
@@ -2134,3 +2134,82 @@ function Fall-Case([string]$Code, [string]$First = 'A', [ValidateSet('Both', 'Le
 }
 # Bot CoopTest 18: enemy slot $Slot of $I's room moved $Dy units (a fall through the floor, for the fall guard).
 function Drop-Enemy([string]$I, [int]$Slot, [int]$Dy = -5000) { Act4 $I CoopTest 18 $Slot $Dy | Out-Null }
+# ==== The guest as room owner (Dec 2026, night 2) =========================================================
+# A shared room is always the host's: the guest runs a room's AI only while the host is elsewhere. One room,
+# guest first: (1) the guest alone owns it: a hit (applied on the guest), $SoloSec of fight on the guest's player
+# (the guest's own hits, falls), a kill by the guest (HP 1 on one enemy); (2) the host comes in and takes the room
+# over from the guest's hand-off: position jumps, the dead one dead on the host, HP carried over; (3) both in, the
+# host owning: a hit from each (the guest's routed), Drift, a kill by the guest through the network; (4) both leave
+# and come back (host first): the dead stay dead. Asserts, crashes and game overs on both.
+function Test-GuestSolo([string]$Code, [int[]]$Types = @(), [int]$SoloSec = 10, [int]$OutRoom = 36, [int]$Weapon = 3, [int]$Height = 100, [int]$Entry = 0) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $id = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId
+    $r = [ordered]@{ Code = $Code; Room = $id }
+    Hp-Floor; Arm-Room $Code -Types $Types | Out-Null
+    if ((Room A) -eq $id -or (Room B) -eq $id) { Warp A $OutRoom; Warp B $OutRoom; Wait-Settled 8 | Out-Null; Start-Sleep 1 }
+    $pick = { param($I) @(Ens $I | ? { $_.Hp -gt 0 -and $_.R -lt 4 -and ($Types.Count -eq 0 -or $Types -contains $_.Type) } | Sort-Object Slot) }
+    # (1) The guest alone.
+    MarkBoth; Warp B $id $Entry; Wait-Log B 'room=' 25 | Out-Null; Wait-Settled 8 @('B') | Out-Null; Start-Sleep 1.5
+    $r.GuestMode = (& $Insp -p B coop) -replace '.*(AI:\S+ \d+).*', '$1'
+    $live = & $pick B
+    $r.Types = (($live | Group-Object Type | % { '0x{0:X2}x{1}' -f [int]$_.Name, $_.Count }) -join ' ')
+    if ($live.Count -eq 0) { $r.Note = 'no live enemy'; return [pscustomobject]$r }
+    $t0 = $live[0]; Shoot B $t0.Slot $Weapon 1 -Height $Height; Start-Sleep 0.6
+    $r.SoloHit = (LogAfter B 'test shot: slot' 1) -replace '.*(slot \d+).*(hp here .*)$', '$1 $2'
+    $r.SoloSent = LogCount B 'sent to the room owner'
+    $d = Join-Path $env:TEMP "re0-rec-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $rec = Start-Process -FilePath $Insp -ArgumentList '-p', 'B', '-t', $SoloSec, 'sample', 'fight', 100 -RedirectStandardOutput "$d\B.txt" -NoNewWindow -PassThru
+    $rec.WaitForExit()
+    $r.SoloHurt = @(Rec-Player B -Max 500 | ? { $_ -match 'think 2/' }).Count
+    $r.SoloFalls = @(Rec-Falls B | ? { $_ -like '--- *' }).Count
+    $kb = Kills B
+    $e0 = Ens B | ? Slot -eq $t0.Slot
+    if ($e0 -and $e0.Hp -gt 1) { & $Insp -p B --write write "0x$($e0.Unit)+0x1030" 01000000 | Out-Null; Shoot B $t0.Slot $Weapon 1 -Height $Height }
+    Start-Sleep 5 # (a crow or a bat dies of the first hit: no HP write over its corpse)
+    $r.SoloKill = "slot {0}: hp {1}, kills B {2}->{3}" -f $t0.Slot, (Ens B | ? Slot -eq $t0.Slot).Hp, $kb, (Kills B)
+    $hpB = @{}; Ens B | % { $hpB[$_.Slot] = $_.Hp }
+    # (2) The host comes in.
+    Mark A; Warp A $id $Entry; Wait-Log A 'room=' 25 | Out-Null; Wait-Settled 8 | Out-Null; Start-Sleep 1.5
+    $r.Modes = "{0} / {1}" -f ((& $Insp -p A coop) -replace '.*(AI:\S+ \d+).*', '$1'), ((& $Insp -p B coop) -replace '.*(AI:\S+ \d+).*', '$1')
+    $jumps = LogAfter A 'take over slot' 40 | % { if ($_ -match 'slot (\d+): \(([-\d]+), ([-\d]+)\) -> \(([-\d]+), ([-\d]+)\)') { [math]::Sqrt([math]::Pow([int]$Matches[2] - [int]$Matches[4], 2) + [math]::Pow([int]$Matches[3] - [int]$Matches[5], 2)) } }
+    $r.Takeover = "{0} ({1} units, spawn -> state max {2:N0})" -f ((LogAfter A 'took over' 1) -replace '.*took over \S+ ', ''), @($jumps).Count, ($jumps | Measure-Object -Maximum).Maximum
+    $r.HpCarried = (Ens A | ? { $hpB.ContainsKey($_.Slot) -and $_.Hp -ne $hpB[$_.Slot] } | % { "s$($_.Slot) B $($hpB[$_.Slot]) A $($_.Hp)" }) -join ' '
+    $r.DeadOnHost = "slot {0} hp {1} r{2}" -f $t0.Slot, (Ens A | ? Slot -eq $t0.Slot).Hp, (Ens A | ? Slot -eq $t0.Slot).R
+    # (3) Both in, the host owning.
+    MarkBoth; $live = & $pick A
+    if ($live.Count -gt 0) {
+        $t1 = $live[0]; $h0 = $t1.Hp
+        Shoot B $t1.Slot $Weapon 1 -Height $Height; Start-Sleep 0.6; Shoot A $t1.Slot $Weapon 1 -Height $Height; Start-Sleep 0.6
+        $r.Hits = "slot {0}: {1} -> {2} (B sent {3}, A applied {4})" -f $t1.Slot, $h0, (Ens A | ? Slot -eq $t1.Slot).Hp, (LogCount B 'sent to the room owner'), (LogCount A 'applied (Billy|Rebecca).s hit')
+        $dr = @(Drift 6 'A' | ? { $_.N })
+        $r.Drift = ($dr | % { "s$($_.Slot) mean $($_.Mean) p95 $($_.P95) yaw $($_.YawMean)" }) -join '; '
+        $r.OnGuest = "sent {0} applied {1}" -f (LogCount A 'hit the remote player'), (LogCount B 'applied to our player')
+        $kb = Kills B; $ka = Kills A
+        $e1 = Ens A | ? Slot -eq $t1.Slot
+        if ($e1 -and $e1.Hp -gt 1) { & $Insp -p A --write write "0x$($e1.Unit)+0x1030" 01000000 | Out-Null; Shoot B $t1.Slot $Weapon 1 -Height $Height }
+        Start-Sleep 5
+        $r.NetKill = "slot {0}: hp A {1} B {2}, kills A {3}->{4} B {5}->{6}" -f $t1.Slot, (Ens A | ? Slot -eq $t1.Slot).Hp, (Ens B | ? Slot -eq $t1.Slot).Hp, $ka, (Kills A), $kb, (Kills B)
+    }
+    # (4) Out and back.
+    $dead = @(Ens A | ? Hp -le 0 | % Slot)
+    Warp-Both $OutRoom A | Out-Null; Warp-Both $id A $Entry | Out-Null; Start-Sleep 1.5
+    $r.Reenter = "dead before {0}; live again A {1} B {2}" -f ($dead -join ','), (@(Ens A | ? { $dead -contains $_.Slot -and $_.Hp -gt 0 }).Count), (@(Ens B | ? { $dead -contains $_.Slot -and $_.Hp -gt 0 }).Count)
+    $r.Asserts = "{0}/{1}" -f (LogCount A 'CRASH|GAME ASSERT'), (LogCount B 'CRASH|GAME ASSERT')
+    $r.GameOver = (LogCount A 'game over requested') + (LogCount B 'game over requested')
+    $st = & $Insp -p B coop; $r.Desync = if ($st -match 'desync (\d+)') { "desync $($Matches[1])" } elseif ($st -match 'sync ok \((\d+) fixed\)') { "ok ($($Matches[1]) fixed)" } else { '?' }
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+# Test-GuestSolo over a list of cases (@{ Code = 'sh08'; Types = @(0x16, 0x17) ... }), a fresh pair after a game over or crash;
+# JSON lines to $Out.
+function Sweep-Guest([object[]]$Cases, [string]$Out = (Join-Path $env:TEMP "re0-guest-$CoopTag.jsonl"), [switch]$Swap) {
+    foreach ($c in $Cases) {
+        $alive = (Proc A) -and (Proc B) -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1
+        if (-not $alive) { Fresh-Pair -Swap:$Swap | Select-Object -Last 1 | Out-Host }
+        $a = @{ Code = $c.Code }; foreach ($k in 'Types', 'SoloSec', 'OutRoom', 'Height', 'Entry', 'Weapon') { if ($c.ContainsKey($k)) { $a[$k] = $c[$k] } }
+        $r = Test-GuestSolo @a
+        $r | Add-Member -NotePropertyName Swap -NotePropertyValue ([bool]$Swap) -Force
+        ($r | ConvertTo-Json -Compress) | Add-Content $Out
+        $r | Format-List | Out-String -Width 300 | Out-Host
+    }
+}
