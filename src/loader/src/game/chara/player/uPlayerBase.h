@@ -23,6 +23,34 @@ namespace game
         static constexpr uintptr_t kRebeccaVtable = 0xCCFD10, kRebeccaDemoVtable = 0xCCF900;
         static constexpr uintptr_t kBillyVtable = 0xCCF5A0, kBillyDemoVtable = 0xCCFA50;
 
+        /// A row of pl_damage.inl's reaction table: the damage state's kind (changeState(2, kind)) and motions.
+        struct Reaction
+        {
+            int32_t mKind;        ///< +0x00, 1/2 reactions, 5..9 grabs (their enemy drives them), 17..19 deaths
+            int32_t mMotionFront; ///< +0x04
+            int32_t mMotionBack;  ///< +0x08, -1 none
+            float mSpeed;         ///< +0x0C
+        };
+        struct ReactionGroup
+        {
+            Reaction* mpBegin;
+            Reaction* mpEnd;
+        };
+        static constexpr int kReactionGroups = 4;
+
+        /// The reaction table damage() reads by group and index.
+        /// @address 0xD8D6F8
+        static inline ReactionGroup (&sReactions)[kReactionGroups] = interop::ref<ReactionGroup[kReactionGroups]>(0xD8D6F8);
+
+        /// The kind of row (group, index), or -1 when there is no such row.
+        static int32_t reactionKind(uint32_t group, uint32_t index)
+        {
+            if (group >= static_cast<uint32_t>(kReactionGroups))
+                return -1;
+            const ReactionGroup& g = sReactions[group];
+            return g.mpBegin != nullptr && g.mpEnd > g.mpBegin && index < static_cast<uint32_t>(g.mpEnd - g.mpBegin) ? g.mpBegin[index].mKind : -1;
+        }
+
         /// Plays player motion with the AI's flags (what the partner AI calls).
         /// @address 0x509730
         void playMotion(uint32_t motion, uint32_t flags, float interp, float start);
