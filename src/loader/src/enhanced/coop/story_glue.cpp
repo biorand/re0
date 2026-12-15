@@ -33,6 +33,7 @@
 #include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
 #include "game/pad/sGamePad.h"
+#include "game/scene/sSceneInfo.h"
 #include "game/room/sRoomControl.h"
 #include "game/script/sTrigger.h"
 #include "game/state/sGameState.h"
@@ -2327,6 +2328,12 @@ namespace
             Log("coop: story: CheckBgChange dropped: this player left the room");
             return;
         }
+        // CheckBgChange reads the partner's scene (0x5695CF) with no null check. The partner slot keeps a
+        // unit for a frame after it left its scene (the spectator's own SubDelete at the cable car, coop.cpp
+        // DeleteOwnCharacter): the read faulted at 0x5695D4 (caught by the guard, every ch03 ride). Wait.
+        auto partner = PartnerUnit();
+        if (partner != nullptr && partner->mpScene == nullptr && now - s_bgChangeSinceMs <= 10000)
+            return;
         int r = 0;
         if (now - s_bgChangeSinceMs <= 10000)
             enhanced::Guarded([&] { r = ::game::sTrigger::opCheckBgChange(nullptr); });
@@ -2337,6 +2344,29 @@ namespace
             RoomCode(BaseRoomOfUnit(LocalUnit()), code);
             Log("coop: story: CheckBgChange %s (%s)", r != 0 ? "done" : "gave up after 10 s", code);
         }
+    }
+
+    // SubDelete (0x56FDD0, the ch03 cable car) moves the partner's arrange node into pl0f's spare node (type 5,
+    // id 0xFF: findNode 0x40FFC0) and writes through it with no check (0x56FF02). A second SubDelete in the
+    // same arrange finds none: with flag 217 cleared but the arrange kept (the harness's re-arm in one game),
+    // both games faulted there. Single-player and a load always bring the node back with the flag, so this
+    // is a guard: without a spare node only the partner unit goes (as on the spectator's PC when the shared
+    // state moved the node first, coop.cpp DeleteOwnCharacter) and the op ends.
+    bool SubDeleteHasSpareNode()
+    {
+        auto arrange = ::game::sArrange::instance;
+        if (arrange == nullptr || arrange->findNode(0x9C, 5, 0xFF) >= 0)
+            return true;
+        auto partner = PartnerUnit();
+        Log("coop: story: SubDelete: no free pl0f spare node in the arrange (used by an earlier SubDelete); %s",
+            partner != nullptr ? "only the partner unit is deleted" : "no partner unit either");
+        if (partner != nullptr && ::game::sSceneInfo::instance != nullptr && ::game::sGameChara::instance != nullptr)
+            enhanced::Guarded([&]
+            {
+                ::game::sSceneInfo::instance->removeChara(partner);
+                ::game::sGameChara::instance->deleteUnit(partner);
+            });
+        return false;
     }
 
     int SplitOp(size_t i, uint8_t* t)
@@ -2435,6 +2465,11 @@ namespace
             Log("coop: story: timer: %s in %s T%d ran here (%s%s); sent to the host", def.name, code, trig == story::kNoTrigger ? -1 : trig,
                 def.op == story::SplitOp::TimeAttack ? TimerText(static_cast<float>(n), tt) : "stop", IsReplayThread(t) ? ", a replay" : "");
             return r;
+        }
+        if (def.op == story::SplitOp::SubDelete && !SubDeleteHasSpareNode())
+        {
+            AdvanceOp(t);
+            return 1;
         }
         return orig(t);
     }
