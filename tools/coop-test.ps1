@@ -2837,6 +2837,8 @@ function Items-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
     $out += "after: diff '$($d -join '; ')' status A '$((StateOf A).Status)' B '$((StateOf B).Status)'"
     Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
     $out
+}
+
 # ==== Grabs and pins on each player (Dec 2026, enemies 3) =================================================
 # The damage episodes of one player in a `sample fight` recording: each stretch with the player's think state 2
 # (a hit, a grab, a pin), with its subs, the hit row (group/index), the lowest HP, the grab phases seen and how it
