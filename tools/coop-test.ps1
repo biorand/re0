@@ -1224,18 +1224,21 @@ function ForcedOnto([string]$I, [string]$Owner = 'A') {
     for ($k = 0; $k -lt $zs.Count; $k++) { if ("$($v[$k])" -match '\(0x([0-9A-F]+)\)' -and ([Convert]::ToUInt32($Matches[1], 16) -band $bit)) { $zs[$k] } }
 }
 # The guest restarted with --join while the host plays on: it joins mid-game from its title and loads the
-# host's record (the same load as a resync). Returns the seconds until it is in room $Room, playable.
+# host's record (the same load as a resync). Returns the seconds until it is in room $Room (or the room A is in
+# now: A may have moved on, or be in a variant of it, tr0f 15 / tr21 33), playable; its cutscenes are skipped.
 function Rejoin-BLan([int]$Room = 30, [double]$TimeoutSec = 60) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Stop-I B; Set-Bot B $true; Start-I B "--join 127.0.0.1:$CoopPort --name B"; $global:M14Marks['B'] = 0
-    $d = (Get-Date).AddSeconds($TimeoutSec)
+    $d = (Get-Date).AddSeconds($TimeoutSec); $ok = $false
     while ((Get-Date) -lt $d) {
         if (-not (Proc B)) { return -1 }
-        if ((Room B) -eq $Room -and (PhaseNo B) -eq 1) { break }
+        $p = PhaseNo B
+        if ((Room B) -in @($Room, (Room A)) -and $p -eq 1) { $ok = $true; break }
+        if ($p -in 10, 12, 13) { try { CoopSkip B 1 } catch {} }
         $t = TitleState B; if ($t -and $t.State -lt 7) { try { CoopSkip B 1 } catch {} }
         Start-Sleep -Milliseconds 200
     }
-    if ((Room B) -ne $Room) { return -1 }
+    if (-not $ok) { return -1 }
     [math]::Round($sw.Elapsed.TotalSeconds, 1)
 }
 # tr1e after the join (both warped to 30, A first: A owns the zombies). $Count rounds, each: $Grabbed stands
@@ -2579,29 +2582,49 @@ function Set-SimBoth([int]$Delay, [int]$Jitter, [double]$LossPct) { foreach ($i 
 function Bottles([string]$I) {
     $n = 0; & $Insp -p $I bag | % { foreach ($m in [regex]::Matches($_, '(\d+)x(\d+)')) { if ($m.Groups[1].Value -eq '38') { $n += [int]$m.Groups[2].Value } } }; $n
 }
+# Takes every Empty Bottle out of both bags (bottles don't stack: 4 pickups fill a bag), each character's on its own
+# player's PC (Rebecca on A, Billy on B) so the bag sync carries it.
+function Clear-Bottles {
+    foreach ($line in (& $Insp -p A bag)) {
+        if ($line -notmatch '^(Rebecca|Billy)\s.*slots (.*?) personal') { continue }
+        $ch = if ($Matches[1] -eq 'Rebecca') { 0 } else { 1 }; $pc = if ($ch -eq 0) { 'A' } else { 'B' }
+        $slots = $Matches[2] -split '\s+'
+        for ($k = 0; $k -lt $slots.Count; $k++) { if ($slots[$k] -match '^38x') { Act4 $pc SetBagSlot $ch $k 0 0 | Out-Null } }
+    }
+    Start-Sleep -Milliseconds 800
+}
 # The floor items (type 0x71 nodes with item 38) of $I's room as re0-inspect's arrange can't list them: the units.
 # $Who drops a bottle at its feet (CoopTest 5) and $Takers press Action there at once (Enter takes it on the item
 # screen). Returns the bottles in both bags before/after on both PCs: exactly one more on each PC = the pickup counted once.
-function Pickup-Case([string]$Who, [string[]]$Takers) {
+# $Spot >= 0: $Who goes to tr07's spot first (x 4900 + 150 * ($Spot % 8), z 189; the floor is x 4744-6000, z 149-229
+# there; west of it is the door's void), so a pickup never meets an earlier case's leftover bottle.
+function Pickup-Case([string]$Who, [string[]]$Takers, [int]$Spot = -1) {
+    if ($Spot -ge 0) { Tp $Who (4900 + 150 * ($Spot % 8)) 0 189 0; Start-Sleep -Milliseconds 500 }
     $b0 = @{ A = (Bottles A); B = (Bottles B) }
     Act4 $Who CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700
-    $p = (PlayersXZ $Who).controlled
-    foreach ($t in $Takers) { if ($t -ne $Who) { Tp $t ($p.X + 25) $p.Y $p.Z } }
-    Start-Sleep -Milliseconds 300
+    # The item lands at $Who's feet; Action takes it only from in front: the first taker 40 units on -z facing +z
+    # (yaw 0), the second 40 units on +z facing -z (yaw 180).
+    $p = (PlayersXZ $Who).controlled; $k = 0
+    if ($Takers -notcontains $Who) { Tp $Who ($p.X + 120) $p.Y $p.Z 0 } # off the item: a taker's Action met the dropper
+    foreach ($t in $Takers) { if ($k -eq 0) { Tp $t $p.X $p.Y ($p.Z - 40) 0 } else { Tp $t $p.X $p.Y ($p.Z + 40) 180 }; $k++ }
+    Start-Sleep -Milliseconds 500
     foreach ($t in $Takers) { Bot $t; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
-    $d = (Get-Date).AddSeconds(6)
+    # The item screen opens ~0.5-0.9 s after the press: wait for it (2.5 s at most), then Enter until all are closed.
+    $start = Get-Date; $d = $start.AddSeconds(8); $seen = $false
     while ((Get-Date) -lt $d) {
         $busy = $false
         foreach ($t in 'A', 'B') { $ph = PhaseNo $t; if ($ph -in 2, 5) { $busy = $true; K Enter 4 $t } }
-        if (-not $busy) { Start-Sleep -Milliseconds 300; if (-not (@('A', 'B') | ? { (PhaseNo $_) -in 2, 5 })) { break } }
+        if ($busy) { $seen = $true } elseif ($seen -or ((Get-Date) - $start).TotalSeconds -gt 2.5) { break }
+        Start-Sleep -Milliseconds 250
     }
     Start-Sleep -Milliseconds 1500
     $b1 = @{ A = (Bottles A); B = (Bottles B) }
     [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1 }
 }
-# The health lines (once a minute) of $I since its mark, parsed.
-function HealthSince([string]$I) {
-    LogSince $I | ? { $_ -match 'coop: health: frames (\d+) avg ([\d.]+) ms max (\d+) ms >50ms (\d+) \| private (\d+) MB handles (\d+) \| net in (\d+) \(peak (\d+), drops (\d+)/(\d+)/(\d+)\) out (\d+) \(peak (\d+)\) \| (.*)$' } | % {
+# The health lines (once a minute) of $I since its mark (or since line $From: warps move the mark), parsed.
+function HealthSince([string]$I, [int]$From = -1) {
+    $lines = if ($From -ge 0) { @(Get-Content "$CoopRoot\$I\biorand.log" -ReadCount 0) | Select-Object -Skip $From } else { LogSince $I }
+    $lines | ? { $_ -match 'coop: health: frames (\d+) avg ([\d.]+) ms max (\d+) ms >50ms (\d+) \| private (\d+) MB handles (\d+) \| net in (\d+) \(peak (\d+), drops (\d+)/(\d+)/(\d+)\) out (\d+) \(peak (\d+)\) \| (.*)$' } | % {
         [pscustomobject]@{ I = $I; T = [int](LogSec $_); AvgMs = [double]$Matches[2]; MaxMs = [int]$Matches[3]; Hitches = [int]$Matches[4]; PrivMB = [int]$Matches[5]; Handles = [int]$Matches[6]
             InPeak = [int]$Matches[8]; Drops = "$($Matches[9])/$($Matches[10])/$($Matches[11])"; OutPeak = [int]$Matches[13]; Rest = $Matches[14] } }
 }
@@ -2627,19 +2650,25 @@ function Soak-Doors {
 # for $Minutes under the simulator; then the health lines of both PCs. Returns the rounds and the health samples.
 function Test-Soak([double]$Minutes = 20, [int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; Invincible A 1; Invincible B 1
+    $from = @{}; foreach ($i in 'A', 'B') { $from[$i] = @(Get-Content "$CoopRoot\$i\biorand.log" -ReadCount 0).Count }
     Set-SimBoth $Delay $Jitter $LossPct
     $rounds = @(); $k = 0
     while ($sw.Elapsed.TotalMinutes -lt $Minutes) {
         $k++; $t = [Diagnostics.Stopwatch]::StartNew(); $r = [ordered]@{ Round = $k }
         try {
             $r.Zombies = Soak-Fight
-            $p = @(Pickup-Case A @('A'); Pickup-Case B @('B'); Pickup-Case A @('A', 'B'))
+            # Pickups in tr07 (no enemies: a zombie's grab broke the press in tr1e), where the doors start.
+            foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
+            Settle-All 10 | Out-Null
+            Clear-Bottles; $p = @(Pickup-Case A @('A') (3 * $k); Pickup-Case B @('B') (3 * $k + 1); Pickup-Case A @('A', 'B') (3 * $k + 2))
             $r.Pickups = ($p | % { "$($_.Takers):$(if ($_.Ok) { 'ok' } else { "FAIL $($_.A) $($_.B)" })" }) -join ' '
             $r.Doors = Soak-Doors
             if ($k % 3 -eq 0) { Resync B; $r.Resync = [bool](Wait-Log B 'join: resumed with the host' 40); Settle-All 15 | Out-Null }
             $d = @(); for ($j = 0; $j -lt 6; $j++) { $d = @(Compare-State); if (-not $d) { break }; Start-Sleep -Milliseconds 500 }
             $r.Diff = $d -join '; '
+            # Mismatches: block differences seen (transients included); Fixed: the confirmed ones resynced.
             $r.Mism = "$((StateOf A).Mismatches)/$((StateOf B).Mismatches)"
+            $r.Fixed = (@('A', 'B') | % { if ((StateOf $_).Status -match '\((\d+) fixed\)|desync (\d+)') { "$($Matches[1])$($Matches[2])" } else { '0' } }) -join '/'
         } catch { $r.Error = "$_" }
         $r.Crash = (@('A', 'B') | % { if (-not (Proc $_)) { "$_ gone" } else { Wait-Log $_ 'CRASH|GAME ASSERT' 0.01 } } | ? { $_ }) -join '; '
         $r.Sec = [math]::Round($t.Elapsed.TotalSeconds, 1)
@@ -2648,5 +2677,5 @@ function Test-Soak([double]$Minutes = 20, [int]$Delay = 75, [int]$Jitter = 25, [
         if ($r.Crash) { break }
     }
     Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
-    [pscustomobject]@{ Rounds = $rounds; Health = @(HealthSince A) + @(HealthSince B); Minutes = [math]::Round($sw.Elapsed.TotalMinutes, 1) }
+    [pscustomobject]@{ Rounds = $rounds; Health = @(HealthSince A $from.A) + @(HealthSince B $from.B); Minutes = [math]::Round($sw.Elapsed.TotalMinutes, 1) }
 }
