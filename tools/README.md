@@ -40,7 +40,7 @@ Clear-Re0Debug
 `enhanced-debug.ini` is for tests only: the loader reads it only from the game folder, never from a mod, and the
 mod builder refuses to put it in a seed zip. See
 [Loader](https://github.com/biorand/re0/wiki/Loader#debug-options-enhanced-debugini). A loader built before #186
-reads `biorand-debug.ini` and `biorand.log` instead, so these tools can't drive it.
+uses the old BioRand names for its debug options file and log, so these tools can't drive it.
 
 ## Debug menu
 
