@@ -126,8 +126,10 @@ add_library(dinput8 SHARED
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
     src/game/door/sDoorLoad.cpp
+    src/game/flag/sFlag.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/utility/GameTimer.cpp
+    src/mt/sSound.cpp
     ${version_rc}
     dinput8.def
 )

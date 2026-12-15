@@ -28,6 +28,8 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/flag/sFlag.h"
+#include "mt/sSound.h"
 
 #include <algorithm>
 #include <atomic>
@@ -91,7 +93,7 @@ namespace
     constexpr size_t kUnitScene = 0xFF4;
     constexpr size_t kSceneBaseRoom = 0x08;          // the base room (what the trigger scanner gets)
     constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float rad), ret 4
-    constexpr uintptr_t kFlagManager = 0xDCC014;     // sFlag*: bits at +0x20
+
     constexpr uintptr_t kGameState = 0xDCBE9C;       // sGameState*: +0x50 flags (bit 0x2 player pause), +0x54 event skip
     constexpr size_t kGameStateFlags = 0x50;
     constexpr size_t kGameStateSkip = 0x54;
@@ -140,8 +142,8 @@ namespace
 
     bool GetFlag(uint16_t id)
     {
-        auto flags = Global<uint8_t>(kFlagManager);
-        return flags != nullptr && sync::GetBit(flags + 0x20, id);
+        auto flags = ::game::sFlag::instance;
+        return flags != nullptr && sync::GetBit(reinterpret_cast<const uint8_t*>(flags->mBits), id);
     }
 
     void RoomCode(int room, char (&out)[16]) { enhanced::FormatRoomCode(room, out); }
@@ -1388,16 +1390,16 @@ namespace
         {421.615f, 1956.454f, 3.141593f, 0}, {217.712f, 571.806f, -1.570796f, 3}, {2279.074f, 1946.187f, 1.570796f, 1}, {123.692f, 1323.769f, -1.570796f, 2}};
     constexpr uintptr_t kValvePartnerCall = 0x5839D5; // call 0x96CD30 (sPlayer partner getter) in EventProc 24
     constexpr uintptr_t kPartnerGetter = 0x96CD30;
-    constexpr uintptr_t kArrangeManager = 0xDCC010, kGameCharaManager = 0xDCC0D0, kSoundManager = 0xDD20A0;
+    constexpr uintptr_t kArrangeManager = 0xDCC010, kGameCharaManager = 0xDCC0D0;
     constexpr uintptr_t kArrangeFind = 0x410070;  // __thiscall(sArrange*, room, type, id, nth) -> slot or -1, ret 0x10
     constexpr uintptr_t kUnitOfSlot = 0x51FED0;   // __thiscall(sGameChara*, slot) -> unit, ret 4
     constexpr uintptr_t kPlayerMotion = 0x509730; // __thiscall(player, motion, flags, float interp, float start), ret 0x10
     constexpr uintptr_t kSetMotion0Fn = 0x521AC0; // __thiscall(unit, packed, flags, float interp, float start), ret 0x10
     constexpr uintptr_t kMotionEnded = 0x41EFD0;  // __thiscall(unit, layer) -> bool, ret 4
-    constexpr uintptr_t kPlaySe = 0x644740;       // __thiscall(sSound*, vec4* pos, se, vol, flags), ret 0x10
+
     constexpr uintptr_t kThinkChangeState = 0x4FB2A0; // __thiscall(think, state, sub, step), ret 0xC
     constexpr uintptr_t kSolidOffFn = 0x528EE0, kSolidOnFn = 0x528EC0; // __thiscall(unit, bits)
-    constexpr uintptr_t kSetFlagFn = 0x59BD50;    // __thiscall(sFlag*, id, value), ret 8
+
     constexpr uintptr_t kPadManager = 0xE2D7C8;   // sPad*
     constexpr uintptr_t kPadChannel = 0x600630;   // __thiscall(sPad*, ch) -> input; vtable +0x48: action pressed (0x563F40)
     constexpr uintptr_t kMotionFlags = 0xDCF33C;  // the flags word the AI passes with its motions
@@ -1411,10 +1413,10 @@ namespace
     using PlayerMotionFn = void(__thiscall*)(void* unit, uint32_t motion, uint32_t flags, float interp, float start);
     using SetMotion0Fn2 = void(__thiscall*)(void* unit, uint32_t packed, uint32_t flags, float interp, float start);
     using MotionEndedFn = bool(__thiscall*)(void* unit, int layer);
-    using PlaySeFn = void(__thiscall*)(void* sound, const float* pos, uint32_t se, uint32_t vol, uint32_t flags);
+
     using ThinkChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
     using UnitBitsFn = void(__thiscall*)(void* unit, uint32_t bits);
-    using SetFlagFn = void(__thiscall*)(void* flags, uint32_t id, uint32_t value);
+
     using PadChannelFn = void*(__thiscall*)(void* pad, int ch);
     using PadPressedFn = bool(__thiscall*)(void* input);
     using PartnerGetterFn = uint8_t*(__thiscall*)(void* players);
@@ -1522,10 +1524,10 @@ namespace
     // The wheel's motion and the turn's sound for Rebecca's unit at valve n (the AI's state 8 rules).
     void AnimateValve(uint8_t* rebecca, uint8_t* obj, float last, float frame)
     {
-        auto sound = Global<uint8_t>(kSoundManager);
+        auto sound = ::mt::sSound::instance;
         bool looped = frame < last;
         if (sound != nullptr && frame >= kValveSeFrame && (last < kValveSeFrame || looped))
-            reinterpret_cast<PlaySeFn>(kPlaySe)(sound, reinterpret_cast<float*>(rebecca + kUnitPos), kValveSe, 0xFF, 0x40);
+            sound->playSe(reinterpret_cast<float*>(rebecca + kUnitPos), kValveSe, 0xFF, 0x40);
         if (obj == nullptr)
             return;
         bool idle = reinterpret_cast<MotionEndedFn>(kMotionEnded)(obj, 0) || (ReadAt<uint8_t>(obj, 0x4AC) & 0x10) != 0;
@@ -1619,9 +1621,8 @@ namespace
                                                                 kValveRepeatStart);
                 return;
             }
-            auto flags = Global<uint8_t>(kFlagManager);
-            if (flags != nullptr)
-                reinterpret_cast<SetFlagFn>(kSetFlagFn)(flags, kFlagValve0 + s_valve.valve, 1);
+            if (auto flags = ::game::sFlag::instance)
+                flags->setFlag(kFlagValve0 + s_valve.valve, 1);
             Log("coop: story: valve %d turned: flag %u set", s_valve.valve + 1, kFlagValve0 + s_valve.valve);
             s_valve.stage = ValveStage::Releasing;
             s_valve.sinceMs = now;
