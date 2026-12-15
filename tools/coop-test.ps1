@@ -2049,8 +2049,8 @@ function Shoot([string]$I, [int]$Slot = -1, [int]$Weapon = 3, [int]$Level = 1, [
 }
 function Kills([string]$I) { $l = & $Insp -p $I 'u16 [0xDCBE9C]+0x4A'; if ("$l" -match '^\s*(\d+)') { [int]$Matches[1] } else { -1 } }
 # Lines of $I's log after its mark that match $Re.
-function LogCount([string]$I, [string]$Re) { $p = "$CoopRoot\$I\enhanced.log"; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; @((Get-Content $p -ReadCount 0) | Select-Object -Skip $from | ? { $_ -match $Re }).Count }
-function LogAfter([string]$I, [string]$Re, [int]$N = 40) { $p = "$CoopRoot\$I\enhanced.log"; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; (Get-Content $p -ReadCount 0) | Select-Object -Skip $from | ? { $_ -match $Re } | Select-Object -Last $N }
+function LogCount([string]$I, [string]$Re) { $p = "$CoopRoot\$I\enhanced.log"; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; @(LinesFrom $I $from | ? { $_ -match $Re }).Count }
+function LogAfter([string]$I, [string]$Re, [int]$N = 40) { $p = "$CoopRoot\$I\enhanced.log"; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; LinesFrom $I $from | ? { $_ -match $Re } | Select-Object -Last $N }
 # Both PCs' enemies sampled every 33 ms for $Sec seconds (two re0-inspect samplers, wall clock). For every live
 # puppet sample, the owner's unit (same arrange slot) at the same time minus a lag (0..400 ms, interpolated):
 # Raw = at lag 0, Best = at the lag with the smallest mean distance (the owner's states play back
@@ -2621,9 +2621,12 @@ function Pickup-Case([string]$Who, [string[]]$Takers, [int]$Spot = -1) {
     $b1 = @{ A = (Bottles A); B = (Bottles B) }
     [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1 }
 }
+# $I's log from line $From on (Get-Content -ReadCount 0 gives the whole file as one pipeline object: piped into
+# Select-Object -Skip it was skipped whole).
+function LinesFrom([string]$I, [int]$From) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -ReadCount 0; if ($From -lt $l.Count) { $l[$From..($l.Count - 1)] } else { @() } }
 # The health lines (once a minute) of $I since its mark (or since line $From: warps move the mark), parsed.
 function HealthSince([string]$I, [int]$From = -1) {
-    $lines = if ($From -ge 0) { @(Get-Content "$CoopRoot\$I\enhanced.log" -ReadCount 0) | Select-Object -Skip $From } else { LogSince $I }
+    $lines = if ($From -ge 0) { LinesFrom $I $From } else { LogSince $I }
     $lines | ? { $_ -match 'coop: health: frames (\d+) avg ([\d.]+) ms max (\d+) ms >50ms (\d+) \| private (\d+) MB handles (\d+) \| net in (\d+) \(peak (\d+), drops (\d+)/(\d+)/(\d+)\) out (\d+) \(peak (\d+)\) \| (.*)$' } | % {
         [pscustomobject]@{ I = $I; T = [int](LogSec $_); AvgMs = [double]$Matches[2]; MaxMs = [int]$Matches[3]; Hitches = [int]$Matches[4]; PrivMB = [int]$Matches[5]; Handles = [int]$Matches[6]
             InPeak = [int]$Matches[8]; Drops = "$($Matches[9])/$($Matches[10])/$($Matches[11])"; OutPeak = [int]$Matches[13]; Rest = $Matches[14] } }
@@ -2642,7 +2645,7 @@ function Soak-Fight([int]$Shots = 3) {
 function Soak-Doors {
     foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
     Settle-All 10 | Out-Null; Flag A 73 1; Set-DoorSkip A off; Set-DoorSkip B always
-    foreach ($i in 'A', 'B') { Tp $i 4700 0 175 -90; Start-Sleep -Milliseconds 150; Bot $i; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Start-Sleep -Milliseconds 700 }
+    foreach ($i in 'A', 'B') { Tp $i 4700 0 175 -90; Start-Sleep -Milliseconds 400; Bot $i; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Start-Sleep -Milliseconds 700 }
     $ok = (Wait-RoomIn A 6, 30 20) -and (Wait-RoomIn B 6, 30 20)
     Settle-All 10 | Out-Null; $ok
 }
@@ -2678,4 +2681,59 @@ function Test-Soak([double]$Minutes = 20, [int]$Delay = 75, [int]$Jitter = 25, [
     }
     Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
     [pscustomobject]@{ Rounds = $rounds; Health = @(HealthSince A $from.A) + @(HealthSince B $from.B); Minutes = [math]::Round($sw.Elapsed.TotalMinutes, 1) }
+}
+
+# ==== The story under the simulator (M13 leftovers, 15 Dec 2026) ===========================================
+# tr00 T3 from both players in tr00 at $Delay +- $Jitter ms and $LossPct % loss: Demo 29's start barrier, both players
+# vote to skip it (CoopSkip 0 on both: a vote, not the forced skip), the host's item screen and choice, the guest
+# takes the answer, Demo 13 skipped by vote again, and the brake's timer starts on both. Returns the hold times, the
+# votes, the choice wait and the timers' difference; the simulator off and tr00's flags cleared afterwards.
+function Story-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $r = [ordered]@{ Sim = "$Delay+-$Jitter $LossPct%" }
+    Set-SimBoth 0 0 0; Away-Tr00 A; Away-Tr00 B; Reset-Tr00; Set-SimBoth $Delay $Jitter $LossPct; MarkBoth
+    Warp A 0 0; Start-Sleep -Milliseconds 400; Warp B 0 0; $global:M14Marks['A'] = 0; $global:M14Marks['B'] = 0
+    $mA = (Get-Content "$CoopRoot\A\enhanced.log" -ReadCount 0).Count; $mB = (Get-Content "$CoopRoot\B\enhanced.log" -ReadCount 0).Count
+    $since = { param($I, $m) LinesFrom $I $m }
+    $wait = { param($I, $m, $re, $sec) $d = (Get-Date).AddSeconds($sec); while ((Get-Date) -lt $d) { $l = @(& $since $I $m) -match $re; if ($l) { return $l[-1] }; Start-Sleep -Milliseconds 150 }; $null }
+    $l = & $wait A $mA 'Demo 29 in tr00 @0x[0-9A-F]+ runs \(serial \d+, held (\d+) ms\)' 30
+    $r.Demo29Held = if ($l -match 'held (\d+) ms') { [int]$Matches[1] } else { 'none' }
+    Start-Sleep -Milliseconds 1500; CoopSkip A 0; Start-Sleep -Milliseconds 300; CoopSkip B 0
+    $va = & $wait A $mA 'skipped by vote' 12; $vb = & $wait B $mB 'skipped by vote' 6
+    $r.Vote29 = "A $([bool]$va) B $([bool]$vb)"
+    $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d) { $pa = PhaseNo A; if ($pa -eq 2 -and (StateOf B).Status -match 'chooses') { break }; if ($pa -eq 5) { K Enter 4 A }; Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Milliseconds 500; Answer-Choice A
+    $c = & $wait B $mB 'the other player answered \d+ \(waited (\d+) ms\)' 15
+    $r.ChoiceWaitMs = if ($c -match 'waited (\d+) ms') { [int]$Matches[1] } else { 'none' }
+    $l = & $wait A $mA 'Demo 13 in tr00 @0x[0-9A-F]+ runs \(serial \d+, held (\d+) ms\)' 15
+    $r.Demo13Held = if ($l -match 'held (\d+) ms') { [int]$Matches[1] } else { 'none' }
+    Start-Sleep -Milliseconds 1200; $n0a = @(& $since A $mA | ? { $_ -match 'skipped by vote' }).Count
+    CoopSkip B 0; Start-Sleep -Milliseconds 300; CoopSkip A 0
+    $d = (Get-Date).AddSeconds(12); $v13 = $false
+    while ((Get-Date) -lt $d) { if (@(& $since A $mA | ? { $_ -match 'skipped by vote' }).Count -gt $n0a) { $v13 = $true; break }; Start-Sleep -Milliseconds 200 }
+    $r.Vote13 = $v13
+    $d = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $d) { if ((TimerTicks A) -gt 0 -and (TimerTicks B) -gt 0) { break }; if ((PhaseNo A) -in 2, 5) { Answer-Choice A }; if ((EventOf A).InEvent -or (EventOf B).InEvent) { try { Skip-Event | Out-Null } catch {} }; Start-Sleep -Milliseconds 300 }
+    Start-Sleep 2; $ta = TimerTicks A; $tb = TimerTicks B; $r.TimerAB = "$([int]$ta) / $([int]$tb)"; $r.TimerDiffTicks = [math]::Round($ta - $tb, 1)
+    $r.Ends = (@(& $since A $mA) -match 'end released after (\d+) ms' | % { if ($_ -match 'after (\d+) ms') { $Matches[1] } }) -join ','
+    $r.Mism = "$((StateOf A).Mismatches)/$((StateOf B).Mismatches)"
+    Set-SimBoth 0 0 0; Stop-Timer; try { Away-Tr00 A; Away-Tr00 B; Reset-Tr00 } catch {}
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+# Doors and pickups by each player under the simulator: Soak-Doors (A's door full, B's skipped) and the six pickup
+# cases (each player alone, both on one item in either order, one dropping and the other taking). One line each.
+function Items-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
+    Set-SimBoth $Delay $Jitter $LossPct; $out = @()
+    foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
+    Settle-All 10 | Out-Null; $k = 0
+    foreach ($c in @(@('A', 'A'), @('B', 'B'), @('A', 'A', 'B'), @('B', 'B', 'A'), @('A', 'B'), @('B', 'A'))) {
+        Clear-Bottles; $p = Pickup-Case $c[0] @($c[1..($c.Count - 1)]) $k; $k++
+        $out += "pickup $($p.Who) by $($p.Takers): A $($p.A) B $($p.B) $(if ($p.Ok) { 'ok' } else { 'FAIL' })"
+    }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $ok = Soak-Doors; $out += "doors (A full, B skipped): $ok, $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
+    $d = @(); for ($j = 0; $j -lt 6; $j++) { $d = @(Compare-State); if (-not $d) { break }; Start-Sleep -Milliseconds 500 }
+    $out += "after: diff '$($d -join '; ')' status A '$((StateOf A).Status)' B '$((StateOf B).Status)'"
+    Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
+    $out
 }
