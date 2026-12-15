@@ -178,8 +178,8 @@ namespace enhanced::coop
     void EnemyDebugHit(bool ownPlayer, int group, int index);
     // Test (bot CoopTest 16): our player hits enemy arrange slot `slot` (-1: the nearest live one in its room)
     // through the enemy's damage entry (vtable +0x8C, so the co-op routing runs as for a real shot): weapon id
-    // `weapon` (HitInfo +0x04), distance band `level`, `melee` as the knife's HitInfo +0x14.
-    void EnemyDebugShoot(int slot, int weapon, int level, bool melee);
+    // `weapon` (HitInfo +0x04), distance band `level`, `melee` as the knife's HitInfo +0x14, `height` above its origin.
+    void EnemyDebugShoot(int slot, int weapon, int level, bool melee, int height);
     // Test (bot CoopTest 17): our player's HP goes back to `set` on every playable frame where it is below `min`,
     // so a long fight never ends in a game over (the hits still show in the log); 0 0 turns it off.
     void EnemyDebugKeepHp(int min, int set);

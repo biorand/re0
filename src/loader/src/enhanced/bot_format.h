@@ -132,7 +132,7 @@ namespace enhanced::bot
                                  // 14 sync: the guest's resync, as its F5 menu asks (the host captures its game);
                                  // 15 door: door skip mode i1 (0 off, 1 always, 2 press, -1 as at start-up)
                                  // 16 enemy: our player hits enemy arrange slot i1 (-1 the nearest) with weapon id
-                                 // i2 (HitInfo), level i3 (flags&1 melee), through the enemy's +0x8C
+                                 // i2 (HitInfo), level i3 (flags&1 melee, flags>>8 & 0xFF the height above it, 0 = 100), through the enemy's +0x8C
                                  // 17 test: our player's HP back to i2 whenever it is below i1 (each playable frame; 0 0 off)
         OpenItemBox = 16         // no arguments: opens the item box screen (a mod with an item box)
     };
