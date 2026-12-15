@@ -966,6 +966,104 @@ namespace
         }));
         CHECK(guest.ConnectionCount() == 2);
     }
+
+    // M13's open item, measured: the host's TimerState (20 bytes, every 200 ms while a timer runs) and
+    // the story's messages (one a second here) share the reliable ordered stream. At 200 +- 20 ms and
+    // 10% loss each way, a lost TimerState holds every story message behind it until its resend. The
+    // same run with the periodic states unreliable (as story_sync.h sends them now) keeps the story's
+    // delay down to its own losses. Prints both (ms over the one-way delay: mean, p95, max).
+    struct DelayStats
+    {
+        double mean = 0, p95 = 0, max = 0;
+        size_t n = 0;
+    };
+    DelayStats StoryDelays(bool timerReliable, uint32_t seed)
+    {
+        MemoryNetwork net(seed);
+        net.delayMs = 0;
+        MemoryLink hl(net, kHostAddr), gl(net, kGuestAddr, kHostAddr);
+        ImpairmentControl hc, gc;
+        Impairment s;
+        s.delayMs = 200;
+        s.jitterMs = 20;
+        s.lossPermyriad = 1000;
+        hc.Set(s);
+        gc.Set(s);
+        ImpairedLink hi(hl, hc, seed + 1), gi(gl, gc, seed + 2);
+        uint32_t sessions = 500;
+        Endpoint host(hi, MakeConfig(true, "Host"), [](const char*) {}, [&] { return sessions++; });
+        Endpoint guest(gi, MakeConfig(false, "Guest"), [](const char*) {}, [&] { return sessions++; });
+        uint64_t now = 0;
+        host.Start(now);
+        guest.Start(now);
+        for (; now < 10000 && !(host.GetState() == State::Connected && guest.GetState() == State::Connected); now += 5)
+        {
+            host.Poll(now);
+            guest.Poll(now);
+        }
+        CHECK(host.GetState() == State::Connected);
+        std::vector<double> delays;
+        uint64_t nextTimer = now, nextStory = now + 100;
+        uint32_t storySeq = 0;
+        uint64_t stopSending = now + 120000; // then 5 s more for the last ones in flight
+        for (uint64_t end = stopSending + 5000; now < end; now += 5)
+        {
+            if (now >= nextTimer && now < stopSending)
+            {
+                std::vector<uint8_t> t(20, 0x5A);
+                CHECK(host.Queue(0x209, timerReliable, t.data(), t.size()));
+                nextTimer += 200;
+            }
+            if (now >= nextStory && now < stopSending)
+            {
+                std::vector<uint8_t> m(16, 0);
+                std::memcpy(m.data(), &now, sizeof(now));
+                std::memcpy(m.data() + 8, &storySeq, sizeof(storySeq));
+                CHECK(host.Queue(0x201, true, m.data(), m.size()));
+                storySeq++;
+                nextStory += 1000;
+            }
+            host.Poll(now);
+            guest.Poll(now);
+            Message m;
+            while (guest.Receive(m))
+                if (m.type == 0x201 && m.payload.size() == 16)
+                {
+                    uint64_t sent;
+                    std::memcpy(&sent, m.payload.data(), sizeof(sent));
+                    delays.push_back(static_cast<double>(now - sent) - 200.0);
+                }
+        }
+        DelayStats d;
+        d.n = delays.size();
+        CHECK(d.n == storySeq);
+        if (delays.empty())
+            return d;
+        for (double v : delays)
+            d.mean += v;
+        d.mean /= static_cast<double>(delays.size());
+        std::sort(delays.begin(), delays.end());
+        d.p95 = delays[static_cast<size_t>(static_cast<double>(delays.size() - 1) * 0.95)];
+        d.max = delays.back();
+        return d;
+    }
+
+    void TestTimerStatesDontHoldStoryMessages()
+    {
+        DelayStats shared{}, apart{};
+        for (uint32_t seed : {71u, 72u, 73u})
+        {
+            DelayStats a = StoryDelays(true, seed), b = StoryDelays(false, seed);
+            std::printf("story message delay over the one-way 200 ms, 10%% loss (seed %u): TimerState reliable: mean %.0f p95 %.0f "
+                        "max %.0f ms (%zu); unreliable: mean %.0f p95 %.0f max %.0f ms (%zu)\n",
+                        seed, a.mean, a.p95, a.max, a.n, b.mean, b.p95, b.max, b.n);
+            shared.mean += a.mean / 3;
+            shared.p95 += a.p95 / 3;
+            apart.mean += b.mean / 3;
+            apart.p95 += b.p95 / 3;
+        }
+        CHECK(apart.mean < shared.mean && apart.p95 < shared.p95);
+    }
 }
 
 int main()
@@ -985,6 +1083,7 @@ int main()
     TestStaleSessionRetry();
     TestImpairedLink();
     TestEndpointsOverImpairedLinks();
+    TestTimerStatesDontHoldStoryMessages();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

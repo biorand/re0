@@ -252,8 +252,9 @@ namespace
     void Flush()
     {
         for (auto& m : s_out)
-            if (!net::SendReliable(m.type, m.payload.data(), m.payload.size()))
-                Log("coop: story: send 0x%03X (%zu bytes) failed", m.type, m.payload.size());
+            if (!(m.unreliable ? net::SendUnreliable(m.type, m.payload.data(), m.payload.size())
+                               : net::SendReliable(m.type, m.payload.data(), m.payload.size())))
+                Log("coop: story: send 0x%03X (%zu bytes%s) failed", m.type, m.payload.size(), m.unreliable ? ", unreliable" : "");
         s_out.clear();
     }
 
