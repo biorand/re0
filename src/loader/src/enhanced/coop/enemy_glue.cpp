@@ -2115,9 +2115,17 @@ namespace enhanced::coop
     // 0x10..0x6F but 0x3B), its unit (0x51FED0) and whether that unit is alive (0x521A00).
 
 
+    // A script thread's room is the base room (tr06), the local room the variant the scene shows (tr1e after
+    // Movie 2): the guest's EventProcWait 30 in tr06 T10 took the game's own test on its puppets, whose life
+    // isn't the owner's, and waited past the host's 30 s hold of Movie 8 (Dec 2026).
+    bool ThreadRoomIsLocal(uint16_t room)
+    {
+        return room != enemy::kNoRoom && s_localRoom != enemy::kNoRoom && (room == s_localRoom || static_cast<int>(room) == enhanced::BaseRoom(s_localRoom));
+    }
+
     int EnemyEventProcDead(uint16_t room)
     {
-        if (s_es == nullptr || room == enemy::kNoRoom || room != s_localRoom)
+        if (s_es == nullptr || !ThreadRoomIsLocal(room))
             return -1;
         int result = -1;
         Guarded([&]
@@ -2165,7 +2173,7 @@ namespace enhanced::coop
         // going on where the host's run was (story_glue, RunsInProgress).
         if (s_es == nullptr)
             return Opt().enemies && GetConfig().session && net::GetState() == net::State::Connected ? 0 : -1;
-        if (room == enemy::kNoRoom || room != s_localRoom)
+        if (!ThreadRoomIsLocal(room))
             return -1;
         int result = -1;
         Guarded([&]
