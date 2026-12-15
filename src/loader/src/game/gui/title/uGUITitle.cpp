@@ -4,9 +4,9 @@
 
 #include "interop/interop.h"
 
-namespace game
+namespace game::gui
 {
-    void uGUITitle::intro() { interop::call<0x5EB280, &uGUITitle::intro>(this); }
+    void uGUITitle::initMovie() { interop::call<0x5EB280, &uGUITitle::initMovie>(this); }
 
-    void uGUITitle::toTitle() { interop::call<0x5EDA00, &uGUITitle::toTitle>(this); }
+    void uGUITitle::movieToPressStart() { interop::call<0x5EDA00, &uGUITitle::movieToPressStart>(this); }
 }

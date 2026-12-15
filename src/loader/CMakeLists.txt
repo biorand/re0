@@ -110,7 +110,7 @@ add_library(dinput8 SHARED
     src/enhanced/itemboxscreen.cpp
     src/game/door/sDoorLoad.cpp
     src/game/gui/title/uGUITitle.cpp
-    src/mt/cTimer.cpp
+    src/game/utility/GameTimer.cpp
     ${version_rc}
     dinput8.def
 )

@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::gui
 {
     /// The screen fade.
     class sFade
@@ -17,9 +17,9 @@ namespace game
         uint8_t _00[0x20];
         uGUIFade* mpGUIFade; ///< +0x20, its GUI unit; null until the GUI is up.
 
-        /// The screen fade.
+        /// The screen fade: game::utility::cGameSystem<sFade>::m_instance.
         /// @address 0xDCBEA4
-        static inline sFade*& instance = interop::ref<sFade*>(0xDCBEA4);
+        static inline sFade*& m_instance = interop::ref<sFade*>(0xDCBEA4);
     };
     static_assert(offsetof(sFade, mpGUIFade) == 0x20);
 }

@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::gui
 {
     /// The screen fade's GUI unit (sFade's mpGUIFade).
     class uGUIFade

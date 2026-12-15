@@ -6,7 +6,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 
 /// <summary>
 /// Builds static <see cref="MemoryPatch"/> entries for <c>Enemy_Life_tbl</c> (<c>.rdata</c>) and
-/// the <c>uEnemy37::init</c> Proto-Tyrant 2nd table-lookup fix (<c>.text</c>).
+/// the <c>uEnemy37::onLoad</c> Proto-Tyrant 2nd table-lookup fix (<c>.text</c>).
 /// </summary>
 public static class EnemyHealthPatches
 {
@@ -23,7 +23,7 @@ public static class EnemyHealthPatches
                 EnemyHealthTargets.ProtoTyrantInitPatchAddress,
                 EnemyHealthTargets.ProtoTyrantInitPatchedBytes.AsSpan(),
                 EnemyHealthTargets.ProtoTyrantInitExpectedBytes.AsSpan(),
-                "uEnemy37::init use [esi+0x67A0] emTblNo for Proto-Tyrant 2nd"));
+                "uEnemy37::onLoad use [esi+0x67A0] emTblNo for Proto-Tyrant 2nd"));
         }
 
         foreach (var entry in health.Entries)

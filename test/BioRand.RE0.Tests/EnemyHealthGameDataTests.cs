@@ -44,7 +44,7 @@ public sealed class EnemyHealthGameDataTests
         Assert.Equal(leechPtr, pe.ReadUInt32(EnemyHealthTargets.EnemyLifeTablePointerAddress + 19u * 4u));
         Assert.Equal(leechPtr, pe.ReadUInt32(EnemyHealthTargets.EnemyLifeTablePointerAddress + 20u * 4u));
 
-        // Verify decrypted .text bytes at 0x0047570B (uEnemy37::init) using SteamStub 3.1 decryption in memory.
+        // Verify decrypted .text bytes at 0x0047570B (uEnemy37::onLoad) using SteamStub 3.1 decryption in memory.
         var decryptedText = DecryptSteamStub31Text(pe);
         byte[] expectedOep = [0xE8, 0x54, 0xB8, 0x00, 0x00, 0xE9];
         var oepOffset = (int)(0x00C48248u - pe.TextBaseAddress);

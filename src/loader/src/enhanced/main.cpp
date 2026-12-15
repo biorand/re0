@@ -205,7 +205,7 @@ namespace enhanced
         if (IsExeTextDecrypted(s_exe))
         {
             LogBytes("entry point", 0xC48248, 8);
-            LogBytes("changeRoom", 0x610C60, 8);
+            LogBytes("moveRoom", 0x610C60, 8);
             // First: the zip mods' files (mod.ini, patches.dat, game files) are read through it.
             if (!RunStep("zip mods", [] { InstallZipFileSystem(); }))
                 RunStep("dropping zip mods", [] { DropZipMods("their setup failed"); });

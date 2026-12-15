@@ -37,36 +37,37 @@
 namespace
 {
     // Game addresses.
-    constexpr uintptr_t kRoomPhaseMainUpdateSlot = 0xCE6BAC; // cRoomPhaseMain vtable (0xCE6B90) slot 7
-    constexpr uintptr_t kRoomPhaseMainUpdate = 0x608AD0;
-    constexpr uintptr_t kLoadRoom = 0x611480;            // __thiscall(sRoomControl*, int room), ret 4
-    constexpr uintptr_t kLoadRoomCallSites[] = {0x60F7EE, 0x610047};
+    constexpr uintptr_t kRoomPhaseMainMoveSlot = 0xCE6BAC;   // cRoomPhaseMain vtable (0xCE6B90) slot 7
+    constexpr uintptr_t kRoomPhaseMainMove = 0x608AD0; // cRoomPhaseMain::move
+    constexpr uintptr_t kStartLoadRoomArchive = 0x611480; // __thiscall(sRoomControl*, int room), ret 4
+    constexpr uintptr_t kStartLoadRoomArchiveCallSites[] = {0x60F7EE, 0x610047};
     constexpr uintptr_t kRoomControl = 0xDCBEB4;         // sRoomControl*
     constexpr uintptr_t kDoorLoad = 0xDCBEB8;            // sDoorLoad*
-    constexpr uintptr_t kDoorLoadRequest = 0x552AE0;     // __thiscall(sDoorLoad*, room, entry, doorModel, doorDir), ret 0x10
+    // __thiscall(sDoorLoad*, room, entry, doorModel, doorDir), ret 0x10
+    constexpr uintptr_t kStartLoad = 0x552AE0;
     constexpr uintptr_t kItemManager = 0xDCBF44;         // sItem*
-    constexpr uintptr_t kFlagManager = 0xDCC014;         // sFlag*
+    constexpr uintptr_t kFlagManager = 0xDCC014;         // sFlagManager*
     constexpr uintptr_t kBgChangeManager = 0xDCFFFC;     // bgchange.bct2 table manager
     constexpr size_t kBgChangeTreeHead = 0x28;           // std::map::_Myhead
     constexpr size_t kBgChangeTreeRoot = 0x04;           // _Myhead->_Parent (root node)
-    constexpr uintptr_t kResolveBgChangeRoom = 0x61FE90; // int __cdecl(int room)
-    constexpr uintptr_t kCanonicalRoom = 0x61FF70;       // int __cdecl(int room): variant -> base room
+    constexpr uintptr_t kXlateAreaNo = 0x61FE90;         // sSceneInfo: int __cdecl(int room)
+    constexpr uintptr_t kXlateAreaNoRev = 0x61FF70;      // sSceneInfo: int __cdecl(int room): variant -> base room
     constexpr uintptr_t kStageCodes = 0xDB1110;          // const char* [12]
     constexpr uintptr_t kStageBaseRoomIndex = 0xDB0B70;  // u32 [11]
     constexpr int kStageCount = 11;
     constexpr int kRoomCount = 0x163;
-    // sRoomControl::changeRoom (0x610C60) asserts room <= 0xAE. The slots above it (the dt, ds, dd,
+    // sRoomControl::moveRoom (0x610C60) asserts room <= 0xAE. The slots above it (the dt, ds, dd,
     // dc and dp stages) are cutscene stages and can't be warped to.
     constexpr int kWarpRoomCount = 0xAF;
-    // Room transition (sSceneInfo, 0x61E2C0): __thiscall(mgr, room, entry, flags). Its only caller is
-    // changeRoom (0x610C99). It gets the room's scene object with 0x61E0F0 (__thiscall(mgr, room,
-    // flags), ret 8), called at 0x61E576, and then places the players at scene entry `entry`
-    // (0x61ED50), which only checks entry < 16.
-    constexpr uintptr_t kSceneForRoom = 0x61E0F0;
-    constexpr uintptr_t kSceneForRoomCallSite = 0x61E576;
-    constexpr uintptr_t kSceneForRoomReturn = 0x61E57B;
-    constexpr uintptr_t kRoomTransition = 0x61E2C0;          // __thiscall(sSceneInfo*, room, entry, flags), ret 0xC
-    constexpr uintptr_t kRoomTransitionCallSite = 0x610C99;  // only call inside sRoomControl::changeRoom (0x610C60)
+    // Room transition (sSceneInfo::sceneMove, 0x61E2C0): __thiscall(mgr, room, entry, flags). Its only
+    // caller is moveRoom (0x610C99). It gets the room's scene object with sceneLoad (0x61E0F0,
+    // __thiscall(mgr, room, flags), ret 8), called at 0x61E576, and then places the players at scene
+    // entry `entry` (0x61ED50), which only checks entry < 16.
+    constexpr uintptr_t kSceneLoad = 0x61E0F0; // sSceneInfo
+    constexpr uintptr_t kSceneLoadCallSite = 0x61E576;
+    constexpr uintptr_t kSceneLoadReturn = 0x61E57B;
+    constexpr uintptr_t kSceneMove = 0x61E2C0;               // __thiscall(sSceneInfo*, room, entry, flags), ret 0xC
+    constexpr uintptr_t kSceneMoveCallSite = 0x610C99;       // only call inside sRoomControl::moveRoom (0x610C60)
     // In the transition's frame at that call: the entry argument, relative to the stack pointer
     // after the function's prologue (sub esp,0x14 and four pushes), is at +0x2C.
     constexpr size_t kTransitionEntryArg = 0x2C;
@@ -86,7 +87,7 @@ namespace
     // (see the Item IDs wiki page).
     constexpr size_t kRebeccaBag = 0x20;
     constexpr size_t kRebeccaBagSlots = kRebeccaBag + 4;
-    constexpr uintptr_t kBagAddItem = 0x4DB4C0; // int __thiscall(bag*, id, count), ret 8: slot or -1
+    constexpr uintptr_t kGetItem = 0x4DB4C0;    // cBaggage: int __thiscall(bag*, id, count), ret 8: slot or -1
     constexpr int kBagSlots = 6;
 
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
@@ -595,7 +596,7 @@ namespace
         {
             if (IsTwoSlotItem(g.first))
             {
-                int slot = reinterpret_cast<BagAddFn>(kBagAddItem)(items + kRebeccaBag, g.first, g.second);
+                int slot = reinterpret_cast<BagAddFn>(kGetItem)(items + kRebeccaBag, g.first, g.second);
                 if (slot < 0)
                     enhanced::Log("debug: give item %d skipped (no two free slots in a row)", g.first);
                 else
@@ -722,7 +723,7 @@ namespace
         return result;
     }
 
-    // Calls one of the bgchange.bct2 lookups: 0x61FE90 (base room -> active variant, reads sFlag) or
+    // Calls one of the bgchange.bct2 lookups: 0x61FE90 (base room -> active variant, reads sFlagManager) or
     // 0x61FF70 (variant -> base room). Leaves room as is while the table isn't loaded.
     // The raw reads and the call run under enhanced::Guarded. Keep C++ objects with destructors out of
     // the guarded lambda: a fault jumps past them without running their destructors.
@@ -777,7 +778,7 @@ namespace
     {
         if (enhanced::BotEnabled())
             enhanced::BotOnRoomTransition(room, entry);
-        return reinterpret_cast<RoomTransitionFn>(kRoomTransition)(self, room, entry, flags);
+        return reinterpret_cast<RoomTransitionFn>(kSceneMove)(self, room, entry, flags);
     }
 
     // Debug only. Runs inside the room transition right after the target scene is loaded, before
@@ -807,7 +808,7 @@ namespace
 
     uintptr_t __fastcall Hook_SceneForRoom(void* self, void* /*edx*/, int room, unsigned flags)
     {
-        uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneForRoom)(self, room, flags);
+        uintptr_t scene = reinterpret_cast<SceneForRoomFn>(kSceneLoad)(self, room, flags);
 #ifdef _MSC_VER
         auto ret = static_cast<uintptr_t*>(_AddressOfReturnAddress());
 #else
@@ -828,7 +829,7 @@ namespace
             return scene;
         }
 #endif
-        if (scene == 0 || *ret != kSceneForRoomReturn)
+        if (scene == 0 || *ret != kSceneLoadReturn)
             return scene;
         // Our return address, then the two stack arguments; above them is the caller's frame.
         CheckSceneEntry(scene, reinterpret_cast<int*>(reinterpret_cast<uint8_t*>(ret) + 4 + 8 + kTransitionEntryArg));
@@ -837,7 +838,7 @@ namespace
 
     uintptr_t __fastcall Hook_LoadRoom(void* self, void* /*edx*/, int room)
     {
-        uintptr_t result = reinterpret_cast<LoadRoomFn>(kLoadRoom)(self, room);
+        uintptr_t result = reinterpret_cast<LoadRoomFn>(kStartLoadRoomArchive)(self, room);
         InterlockedIncrement(&s_loadCount);
         char code[16], loaded[16];
         RoomCode(room, code);
@@ -927,12 +928,12 @@ namespace enhanced
 
     int ResolveRoomVariant(int room)
     {
-        return BgChangeLookup(kResolveBgChangeRoom, true, room);
+        return BgChangeLookup(kXlateAreaNo, true, room);
     }
 
     int BaseRoom(int room)
     {
-        return BgChangeLookup(kCanonicalRoom, false, room);
+        return BgChangeLookup(kXlateAreaNoRev, false, room);
     }
 
     int SceneEntryCount(int room)
@@ -984,7 +985,7 @@ namespace enhanced
             Log("debug: warp to %s:%d skipped (no sRoomControl/sDoorLoad)", code, entry);
             return false;
         }
-        // sRoomControl::changeRoom asserts base room <= 0xAE (cutscene slots cannot be warped to).
+        // sRoomControl::moveRoom asserts base room <= 0xAE (cutscene slots cannot be warped to).
         if (room < 0 || room >= kWarpRoomCount)
         {
             Log("debug: warp to %s:%d skipped (%s)", code, entry, WarpRoomProblem(room));
@@ -1059,8 +1060,8 @@ namespace enhanced
         else
             Log("debug: warp to %s:%d", code, entry);
         // Door model 0, direction 0: fade only, no door animation (like vents and the train crash).
-        // Pass the canonical room so sRoomControl::changeRoom resolves bgchange as normal.
-        reinterpret_cast<DoorLoadRequestFn>(kDoorLoadRequest)(doorLoad, room, entry, 0, 0);
+        // Pass the canonical room so sRoomControl::moveRoom resolves bgchange as normal.
+        reinterpret_cast<DoorLoadRequestFn>(kStartLoad)(doorLoad, room, entry, 0, 0);
         // The next room load is this warp's: the mod's start tells a warp into tr07 from a new game.
         s_warpLoad = s_loadCount + 1;
         return true;
@@ -1071,14 +1072,14 @@ namespace enhanced
         LoadDebugConfig();
         LoadStartConfig();
 
-        auto slot = reinterpret_cast<void**>(kRoomPhaseMainUpdateSlot);
-        if (reinterpret_cast<uintptr_t>(*slot) != kRoomPhaseMainUpdate)
+        auto slot = reinterpret_cast<void**>(kRoomPhaseMainMoveSlot);
+        if (reinterpret_cast<uintptr_t>(*slot) != kRoomPhaseMainMove)
         {
             Log("error: unexpected cRoomPhaseMain vtable; room hooks not installed");
             return;
         }
-        for (auto site : kLoadRoomCallSites)
-            PatchCall(site, kLoadRoom, reinterpret_cast<void*>(&Hook_LoadRoom));
+        for (auto site : kStartLoadRoomArchiveCallSites)
+            PatchCall(site, kStartLoadRoomArchive, reinterpret_cast<void*>(&Hook_LoadRoom));
         s_realRoomPhaseMainUpdate = reinterpret_cast<RoomPhaseUpdateFn>(*slot);
         void* hook = reinterpret_cast<void*>(&Hook_RoomPhaseMainUpdate);
         bool ok = WriteMemory(slot, &hook, sizeof(hook));
@@ -1086,7 +1087,7 @@ namespace enhanced
 
         // The F5 debug menu and the entry check its room jump relies on are always installed.
         // enhanced-debug.ini can still change the key (menu_key=) or turn the menu off (menu=0).
-        if (PatchCall(kSceneForRoomCallSite, kSceneForRoom, reinterpret_cast<void*>(&Hook_SceneForRoom)))
+        if (PatchCall(kSceneLoadCallSite, kSceneLoad, reinterpret_cast<void*>(&Hook_SceneForRoom)))
             Log("debug: entry check in the room transition: ok");
         if (s_debug.menu)
             InstallDebugMenu(s_debug.menuKey);
@@ -1095,9 +1096,9 @@ namespace enhanced
 
         if (BotEnabled())
         {
-            if (PatchCall(kRoomTransitionCallSite, kRoomTransition, reinterpret_cast<void*>(&Hook_RoomTransition)))
+            if (PatchCall(kSceneMoveCallSite, kSceneMove, reinterpret_cast<void*>(&Hook_RoomTransition)))
                 Log("bot: hook room transition entry capture (0x%08X): ok",
-                    static_cast<unsigned>(kRoomTransitionCallSite));
+                    static_cast<unsigned>(kSceneMoveCallSite));
             InstallBotChannel();
         }
     }

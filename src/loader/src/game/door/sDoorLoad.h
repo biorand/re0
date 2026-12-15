@@ -7,41 +7,43 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace game
+namespace game::door
 {
-    /// The door transition played between rooms (see the Door Skip wiki page). Its update runs once a frame from
-    /// cRoomPhaseDoorLoad::update (0x607900, room phase 4), which pops the phase once mDone is set.
+    /// The door transition played between rooms (see the Door Skip wiki page). Its move runs once a frame from
+    /// cRoomPhaseDoorLoad::move (0x607900, room phase 4), which pops the phase once mDone is set.
     ///
-    /// start (0x552B50) sets mRoom, mEntry, mModel and mDirection, mTimer = 0, mState = 0 and mNextState = -1, and
-    /// clears +0x42 and mDone.
+    /// startLoadEx (0x552B50; startLoad and startLoadCam call it) sets mRoom, mEntry, mModel and mDirection,
+    /// mTimer = 0, mState = 0 and mNextState = -1, and clears +0x42 and mDone.
     ///
     /// By state (mState):
-    ///   0  fade out (0.5 s), start loading the door arcs (0x551FA0: arc\game\d\d%02x, the model, motion, camera,
-    ///      door\scene\d%02x%d, its light and its sound list) -> 1
+    ///   0  fade out (0.5 s), start loading the door arcs (loadDoorResource, 0x551FA0: arc\game\d\d%02x, the model,
+    ///      motion, camera, door\scene\d%02x%d, its light and its sound list) -> 1
     ///   1  the fade is done -> 2
-    ///   2  the arcs are loaded: the door model and scene (0x5527C0), the door's motion (0x5529B0 sets mTimer from
-    ///      the motion length), fade in (0.5 s) -> 4; door model 0x6F plays sound 0xB600 first -> 3
+    ///   2  the arcs are loaded: the door model and scene (setupScene, 0x5527C0), the door's motion (startDoorMotion,
+    ///      0x5529B0, sets mTimer from the motion length), fade in (0.5 s) -> 4; door model 0x6F plays sound 0xB600
+    ///      first -> 3
     ///   3  that sound is over -> door motion, fade in -> 4
-    ///   4  the door plays. While mTimer is not 0 it counts down by 2 * dt, and once 0x551CC0 returns true (the next
-    ///      room's files have loaded, then the partner's part) the room is changed with changeRoom, once (+0x28 = 1).
-    ///      In the timer's last second the screen fades out (0.3 s); with the room loaded -> 5
-    ///   5  waits for the timer, the fade, the door motion (motionDone) and the door sound (+0x3C, unless
-    ///      mNoSoundWait), then sets the new room up and finishes: mDone = 1, mNextState = -1.
+    ///   4  the door plays. While mTimer is not 0 it counts down by 2 * dt, and once isNextAreaLoadEnd (0x551CC0)
+    ///      returns true (the next room's files have loaded, then the partner's part) the room is changed with
+    ///      moveNextArea, once (+0x28 = 1). In the timer's last second the screen fades out (0.3 s); with the room
+    ///      loaded -> 5
+    ///   5  waits for the timer, the fade, the door motion (isDoorMotionEnd) and the door sound (+0x3C, unless
+    ///      mNoSoundWait; unloadDoorSe stops it), then sets the new room up and finishes: mDone = 1, mNextState = -1.
     /// @address vtable 0xCD3120
     class sDoorLoad
     {
     public:
         /// Whether the door's motion has finished. State 5 waits for it.
         /// @address 0x551C70
-        bool motionDone();
+        bool isDoorMotionEnd();
 
-        /// Runs a frame of the transition. sDoorLoad's update (vtable +0x18).
+        /// Runs a frame of the transition (vtable +0x18).
         /// @address 0x552300
-        void update();
+        void move();
 
-        /// Changes room to mRoom, mEntry: changeRoom(mRoom, mEntry, 0x20001) (0x610C60).
+        /// Changes room to mRoom, mEntry: sRoomControl::moveRoom(mRoom, mEntry, 0x20001) (0x610C60).
         /// @address 0x552720
-        void changeRoom();
+        void moveNextArea();
 
         uint8_t _00[0x20];
         int mRoom;   ///< +0x20, the room to go to.
@@ -58,9 +60,9 @@ namespace game
         int mState;     ///< +0x44, see the class.
         int mNextState; ///< +0x48, applied to mState at the start of the update when it isn't -1 (and not reset).
 
-        /// The door transition.
+        /// The door transition: game::utility::cGameSystem<sDoorLoad>::m_instance.
         /// @address 0xDCBEB8
-        static inline sDoorLoad*& instance = interop::ref<sDoorLoad*>(0xDCBEB8);
+        static inline sDoorLoad*& m_instance = interop::ref<sDoorLoad*>(0xDCBEB8);
     };
     static_assert(offsetof(sDoorLoad, mRoom) == 0x20);
     static_assert(offsetof(sDoorLoad, mEntry) == 0x24);

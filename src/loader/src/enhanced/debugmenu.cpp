@@ -36,8 +36,8 @@ namespace
     constexpr uintptr_t kPlayerManager = 0xDCBF3C;          // sPlayer*
     constexpr size_t kPlayerControlled = 0x2C;
     constexpr size_t kPlayerPartner = 0x3C;
-    constexpr uintptr_t kUnitSetFlags = 0x512E90;   // __thiscall(unit, bits): unit+0x68C4 |= bits, ret 4
-    constexpr uintptr_t kUnitClearFlags = 0x512050; // __thiscall(unit, bits): unit+0x68C4 &= ~bits, ret 4
+    constexpr uintptr_t kOnPlayerFlag = 0x512E90;   // uPlayerBase: __thiscall(unit, bits): unit+0x68C4 |= bits, ret 4
+    constexpr uintptr_t kOffPlayerFlag = 0x512050;  // uPlayerBase: __thiscall(unit, bits): unit+0x68C4 &= ~bits, ret 4
     constexpr size_t kUnitFlags = 0x68C4;
     constexpr size_t kUnitPosition = 0x40;          // float[3], world units
     constexpr size_t kUnitHealth = 0x1030;          // i32 (150 at the start of a game; 0 = dead)
@@ -45,18 +45,18 @@ namespace
     // Enemy attacks change the player's HP with these two directly; neither checks kInvincible
     // (zombie bites still hurt with it set), so invincibility replaces both while the menu is on.
     // HP loss: __thiscall(unit, amount), ret 4: unit+0x1030 -= |amount| (also poison).
-    constexpr uintptr_t kUnitLoseHealth = 0x526880;
-    constexpr uint8_t kUnitLoseHealthCode[] = {0x8B, 0x44, 0x24, 0x04, 0x99, 0x56, 0x8B, 0xF0, 0x8B, 0x81,
-                                               0x30, 0x10, 0x00, 0x00, 0x33, 0xF2, 0x2B, 0xF2, 0x2B, 0xC6,
-                                               0x89, 0x81, 0x30, 0x10, 0x00, 0x00, 0x5E, 0xC2, 0x04, 0x00};
+    constexpr uintptr_t kGiveDamage = 0x526880; // uCharaBase
+    constexpr uint8_t kGiveDamageCode[] = {0x8B, 0x44, 0x24, 0x04, 0x99, 0x56, 0x8B, 0xF0, 0x8B, 0x81,
+                                           0x30, 0x10, 0x00, 0x00, 0x33, 0xF2, 0x2B, 0xF2, 0x2B, 0xC6,
+                                           0x89, 0x81, 0x30, 0x10, 0x00, 0x00, 0x5E, 0xC2, 0x04, 0x00};
     // HP set: __thiscall(unit, hp), ret 4: unit+0x1030 = hp (bites, grabs, heals; 200+ callers).
-    constexpr uintptr_t kUnitSetHealth = 0x529310;
-    constexpr uint8_t kUnitSetHealthCode[] = {0x8B, 0x44, 0x24, 0x04, 0x89, 0x81, 0x30, 0x10, 0x00, 0x00, 0xC2, 0x04, 0x00};
+    constexpr uintptr_t kSetLife = 0x529310; // uCharaBase
+    constexpr uint8_t kSetLifeCode[] = {0x8B, 0x44, 0x24, 0x04, 0x89, 0x81, 0x30, 0x10, 0x00, 0x00, 0xC2, 0x04, 0x00};
     constexpr uintptr_t kItemManager = 0xDCBF44;    // sItem*
     constexpr size_t kBagOffsets[] = {0x20, 0x60};  // Rebecca, Billy
     constexpr size_t kBagItems = 0x04;              // { i32 id; i32 count; } items[6]
     constexpr int kBagSlots = 6;
-    constexpr uintptr_t kBagAddItem = 0x4DB4C0;     // int __thiscall(bag*, id, count), ret 8: slot or -1
+    constexpr uintptr_t kGetItem = 0x4DB4C0;        // cBaggage: int __thiscall(bag*, id, count), ret 8: slot or -1
     constexpr uintptr_t kTwoSlotItems = 0xCE20C8;   // u32[8]
     constexpr int kTwoSlotItemCount = 8;
     constexpr int kFillerItem = 180;                // second slot of a two-slot item
@@ -66,7 +66,7 @@ namespace
     constexpr uintptr_t kSaveManager = 0xDCC018;    // sSaveManager*
     constexpr size_t kSaveManagerSavePoint = 0x28;  // u8, set by the typewriter opcode (0x57A9D0)
     constexpr uintptr_t kRoomControl = 0xDCBEB4;    // sRoomControl*
-    constexpr uintptr_t kRequestPhase = 0x610E00;   // __thiscall(sRoomControl*, phase), ret 4
+    constexpr uintptr_t kPushPhase = 0x610E00;      // __thiscall(sRoomControl*, phase), ret 4
     constexpr int kPhaseSave = 6;
 
     using VoidFn = void(__thiscall*)(void* self);
@@ -376,11 +376,11 @@ namespace
             if (s_invincible)
             {
                 if ((*reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(unit) + kUnitFlags) & kInvincible) == 0)
-                    reinterpret_cast<UnitFlagsFn>(kUnitSetFlags)(unit, kInvincible);
+                    reinterpret_cast<UnitFlagsFn>(kOnPlayerFlag)(unit, kInvincible);
             }
             else if (s_clearInvincible)
             {
-                reinterpret_cast<UnitFlagsFn>(kUnitClearFlags)(unit, kInvincible);
+                reinterpret_cast<UnitFlagsFn>(kOffPlayerFlag)(unit, kInvincible);
             }
         }
         s_clearInvincible = false;
@@ -395,7 +395,7 @@ namespace
                                       unit == *reinterpret_cast<uint8_t**>(players + kPlayerPartner));
     }
 
-    // Replace kUnitLoseHealth / kUnitSetHealth: the same, except that an invincible player's HP
+    // Replace kGiveDamage / kSetLife: the same, except that an invincible player's HP
     // never goes down.
     void __fastcall Hook_UnitLoseHealth(uint8_t* unit, void* /*edx*/, int amount)
     {
@@ -442,7 +442,7 @@ namespace
         const char* who = kCharacters[p.character];
         if (p.action == Action::ItemAdd)
         {
-            int slot = reinterpret_cast<BagAddFn>(kBagAddItem)(Bag(p.character), p.item, p.count);
+            int slot = reinterpret_cast<BagAddFn>(kGetItem)(Bag(p.character), p.item, p.count);
             if (slot < 0)
                 SetStatus("%s's bag has no room for %s", who, ItemName(p.item));
             else
@@ -499,7 +499,7 @@ namespace
         int savePoint = SavePointFor(room);
         // What the typewriter opcode does after the "use an Ink Ribbon?" prompt, without the ribbon.
         saveManager[kSaveManagerSavePoint] = static_cast<uint8_t>(savePoint);
-        reinterpret_cast<RequestPhaseFn>(kRequestPhase)(roomControl, kPhaseSave);
+        reinterpret_cast<RequestPhaseFn>(kPushPhase)(roomControl, kPhaseSave);
         SetStatus("Opened the save screen (save point %d)", savePoint);
         return true;
     }
@@ -1189,9 +1189,9 @@ namespace enhanced
         if (s_invincibilityHooksInstalled)
             return;
         s_invincibilityHooksInstalled = true;
-        ReplaceFunction(kUnitLoseHealth, kUnitLoseHealthCode, sizeof(kUnitLoseHealthCode),
+        ReplaceFunction(kGiveDamage, kGiveDamageCode, sizeof(kGiveDamageCode),
                         reinterpret_cast<void*>(&Hook_UnitLoseHealth), "unit HP loss");
-        ReplaceFunction(kUnitSetHealth, kUnitSetHealthCode, sizeof(kUnitSetHealthCode),
+        ReplaceFunction(kSetLife, kSetLifeCode, sizeof(kSetLifeCode),
                         reinterpret_cast<void*>(&Hook_UnitSetHealth), "unit HP set");
     }
 

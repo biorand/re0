@@ -46,7 +46,8 @@ namespace
 
     // --- Game addresses (Jan 28 2025) --------------------------------------------------------------
 
-    constexpr uintptr_t kNewBgBlack = 0x5A0AB0;        // uGUICommonBG_Black* (): DTI newInstance
+    // uGUICommonBG_Black::MyDTI::newInstance: uGUICommonBG_Black* (): DTI newInstance
+    constexpr uintptr_t kBgBlackNewInstance = 0x5A0AB0;
     constexpr uintptr_t kBgBlackVtable = 0xCD97F0;     // its vtable, 56 slots
     constexpr int kVtableSlots = 56;
     constexpr int kSlotMove = 8;                       // void __thiscall(unit): every frame while shown
@@ -54,52 +55,66 @@ namespace
     constexpr int kSlotSetSequence = 41;               // bool __thiscall(unit, sequence*, bool)
     constexpr int kSlotOpen = 26;                      // void __thiscall(unit, bool): opens the bound GUI
 
-    constexpr uintptr_t kUnitSystem = 0xE2D434;        // the unit manager the inventory registers with
-    constexpr uintptr_t kRegisterUnit = 0x652AD0;      // void __thiscall(mgr, unit)
-    constexpr uintptr_t kAddUnit = 0x726EC0;           // void __thiscall(mgr, line, unit, 0, 0)
+    // sUnit::mpInstance: the unit manager the inventory registers with
+    constexpr uintptr_t kUnit = 0xE2D434;
+    constexpr uintptr_t kForceSetup = 0x652AD0;        // sGameUnit: void __thiscall(mgr, unit)
+    constexpr uintptr_t kAddBottom = 0x726EC0;         // sUnit: void __thiscall(mgr, line, unit, 0, 0)
     constexpr int kGuiLine = 0x16;                     // the inventory's units' move line
 
-    constexpr uintptr_t kRequestResource = 0x5EECF0;   // void __thiscall(unit, const Request*)
-    constexpr uintptr_t kLoadedResource = 0x5EF550;    // void* __thiscall(unit, int index)
-    constexpr uintptr_t kSetPriority = 0x5F0570;       // void __thiscall(unit, uint32)
-    constexpr uintptr_t kSetGui = 0x5F05E0;            // void __thiscall(unit, rGUI*, uint32 hash, int)
-    constexpr uintptr_t kGetInstance = 0x5EF150;       // cGUIInst* __thiscall(unit, int index)
-    constexpr uintptr_t kGetChild = 0x5EF240;          // cGUIObj* __thiscall(unit, cGUIInst*, int index)
-    constexpr uintptr_t kFindSequence = 0x883880;      // sequence* __thiscall(unit, int id)
-    constexpr uintptr_t kSetObjectMessage = 0x5F0170;  // void __thiscall(unit, cGUIObj*, file, index)
-    constexpr uintptr_t kSetMessageText = 0x893F80;    // void __thiscall(cGUIObjMessage*, const char*, int)
-    constexpr uintptr_t kSetTextureIndex = 0x894C00;   // void __thiscall(cGUIObjTexture*, int texture id)
+    constexpr uintptr_t kAddResource = 0x5EECF0;       // uGameGUI: void __thiscall(unit, const Request*)
+    constexpr uintptr_t kGetResourceGame = 0x5EF550;   // uGameGUI: void* __thiscall(unit, int index)
+    constexpr uintptr_t kSetPriority = 0x5F0570;       // uGameGUI: void __thiscall(unit, uint32)
+    constexpr uintptr_t kSetResourceGame = 0x5F05E0;   // uGameGUI: void __thiscall(unit, rGUI*, uint32 hash, int)
+    constexpr uintptr_t kGetInstAnimationFromIndex = 0x5EF150; // uGameGUI: cGUIInst* __thiscall(unit, int index)
+    // uGameGUI: cGUIObj* __thiscall(unit, cGUIInst*, int index)
+    constexpr uintptr_t kGetObjMessageGameFromIndex = 0x5EF240;
+    constexpr uintptr_t kGetFlow = 0x883880;           // uGUI: sequence* __thiscall(unit, int id)
+    // uGameGUI::setMessage: void __thiscall(unit, cGUIObj*, file, index)
+    constexpr uintptr_t kGameGuiSetMessage = 0x5F0170;
+    // cGUIObjMessage::setMessage: void __thiscall(cGUIObjMessage*, const char*, int)
+    constexpr uintptr_t kObjMessageSetMessage = 0x893F80;
+    constexpr uintptr_t kSetTextureId = 0x894C00;      // void __thiscall(cGUIObjTexture*, int texture id)
     constexpr uintptr_t kSetTextureRect = 0x894C60;    // void __thiscall(cGUIObjTexture*, const float[4]): "mTextureRect"
     constexpr uintptr_t kSetColor = 0x893810;          // void __thiscall(cGUIObjMessage*, const uint32_t*): "Color", +0xC4
-    constexpr uintptr_t kSwapGuiTexture = 0x885D40;    // rTexture* __thiscall(rGUI*, int id, rTexture*)
+    constexpr uintptr_t kReplaceTexture = 0x885D40;    // rTexture* __thiscall(rGUI*, int id, rTexture*)
     constexpr uintptr_t kInventoryManager = 0xDCEBD0;
-    constexpr uintptr_t kItemIcon = 0x5D79B0;          // rTexture* __thiscall(inventory manager, item id)
+    constexpr uintptr_t kGetItemTexture = 0x5D79B0;    // sSubMenu: rTexture* __thiscall(inventory manager, item id)
     // The inventory menu's state (+0x294; the switch at 0x5E1E8E): 7 runs the partner's bag's cursor
     // (0x5E3B74), i.e. the cursor is in the box window.
     constexpr int kMenuStateBoxWindow = 7;
-    constexpr uintptr_t kCountColor = 0x4DC9C0;        // u32 __stdcall(item id): 0xRRGGBBAA, 0 = the bag shows no count
-    constexpr uintptr_t kAddRef = 0x71BE40;            // __thiscall(resource)
-    constexpr uintptr_t kRelease = 0x71C1E0;           // __thiscall(resource)
+    // sItem: u32 __stdcall(item id): 0xRRGGBBAA, 0 = the bag shows no count
+    constexpr uintptr_t kGetPrintColor = 0x4DC9C0;
+    constexpr uintptr_t kAddRef = 0x71BE40;            // cResource: __thiscall(resource)
+    constexpr uintptr_t kRelease = 0x71C1E0;           // cResource: __thiscall(resource)
 
-    constexpr uintptr_t kGuiDti = 0xE2E8DC;            // rGUI
-    constexpr uintptr_t kSetObjectX = 0x8942E0;        // void __thiscall(cGUIObj*, float): "PosX", +0x80
-    constexpr uintptr_t kSetObjectY = 0x894310;        // void __thiscall(cGUIObj*, float): "PosY", +0x84
-    constexpr uintptr_t kSetObjectPriority = 0x894370; // void __thiscall(cGUIObj*, int): "Priority", u16 +0x60
-    constexpr uintptr_t kSetObjectVisible = 0x895190;  // void __thiscall(cGUIObj*, bool): "Visible"
-    constexpr uintptr_t kSetRotation = 0x894650;       // void __thiscall(cGUIObj2D*, float): "Rotation"
+    constexpr uintptr_t kGuiDti = 0xE2E8DC;            // rGUI::DTI
+    constexpr uintptr_t kSetPositionX = 0x8942E0;      // cGUIObj2D: void __thiscall(cGUIObj*, float): "PosX", +0x80
+    constexpr uintptr_t kSetPositionY = 0x894310;      // cGUIObj2D: void __thiscall(cGUIObj*, float): "PosY", +0x84
+    // cGUIObject::setPriority: void __thiscall(cGUIObj*, int): "Priority", u16 +0x60
+    constexpr uintptr_t kObjectSetPriority = 0x894370;
+    constexpr uintptr_t kSetVisible = 0x895190;        // cGUIObject: void __thiscall(cGUIObj*, bool): "Visible"
+    constexpr uintptr_t kSetRotationZ = 0x894650;      // void __thiscall(cGUIObj2D*, float): "Rotation"
     constexpr uintptr_t kSetControlPoint = 0x893890;   // void __thiscall(cGUIObj2D*, int): "ControlPoint" (the pivot)
-    constexpr uintptr_t kSetMessageLayout = 0x893EE0;  // void __thiscall(cGUIObjMessage*, int): "Layout", byte +0x100 (alignment)
+    // void __thiscall(cGUIObjMessage*, int): "Layout", byte +0x100 (alignment)
+    constexpr uintptr_t kSetLayout = 0x893EE0;
     constexpr uintptr_t kSetLetterSpace = 0x893F10;    // void __thiscall(cGUIObjMessage*, int): "LetterSpace", s16 +0x106
-    constexpr uintptr_t kSetMessageSize = 0x8949B0;    // void __thiscall(cGUIObjMessage*, const float[2]): "Size", +0xD0
+    // void __thiscall(cGUIObjMessage*, const float[2]): "Size", +0xD0
+    constexpr uintptr_t kSetSize = 0x8949B0;
     // cGUIObjTexture virtuals (its properties: 0x88FFC0, 0x88DB30, 0x88EBC0, 0x88FDC0).
     constexpr int kSlotVertexColor = 22;               // void (const uint32_t*): "VertexColor", the four corners +0xB0-0xBC
     constexpr int kSlotTextureSize = 25;               // void (const float[2]): "Size", +0xC0
-    constexpr uintptr_t kSetInstanceX = 0x880610;      // void __thiscall(cGUIInst*, float): "PosX", +0xA0
-    constexpr uintptr_t kSetInstanceY = 0x880640;      // void __thiscall(cGUIInst*, float): "PosY", +0xA4
-    constexpr uintptr_t kSetInstanceVisible = 0x5F0030; // void __thiscall(unit, cGUIInst*, bool) (instances only)
-    constexpr uintptr_t kSetInstanceColor = 0x880240;  // void __thiscall(cGUIInst*, const float[4]): "ColorScale", +0x90
-    constexpr uintptr_t kSetInstanceSclX = 0x880A20;   // void __thiscall(cGUIInst*, float): "SclX"
-    constexpr uintptr_t kSetInstanceSclY = 0x880A50;   // void __thiscall(cGUIInst*, float): "SclY"
+    // cGUIInstNull::setPositionX: void __thiscall(cGUIInst*, float): "PosX", +0xA0
+    constexpr uintptr_t kSetInstanceX = 0x880610;
+    // cGUIInstNull::setPositionY: void __thiscall(cGUIInst*, float): "PosY", +0xA4
+    constexpr uintptr_t kSetInstanceY = 0x880640;
+    // uGameGUI: void __thiscall(unit, cGUIInst*, bool) (instances only)
+    constexpr uintptr_t kSetInstActiveEx = 0x5F0030;
+    // cGUIInstNull::setColorScale: void __thiscall(cGUIInst*, const float[4]): "ColorScale", +0x90
+    constexpr uintptr_t kSetInstanceColor = 0x880240;
+    // cGUIInstNull::setScaleX: void __thiscall(cGUIInst*, float): "SclX"
+    constexpr uintptr_t kSetInstanceSclX = 0x880A20;
+    // cGUIInstNull::setScaleY: void __thiscall(cGUIInst*, float): "SclY"
+    constexpr uintptr_t kSetInstanceSclY = 0x880A50;
 
     constexpr size_t kUnitFlags = 0x0C;
     constexpr uint32_t kUnitShown = 0xC00;             // moves and draws
@@ -116,9 +131,9 @@ namespace
     constexpr uint32_t kGuiHash = 0x5407BA04;
     using enhanced::itemboxscreen::kCursorLine;
     using enhanced::itemboxscreen::kVisibleLines;
-    // The unit's instances (kGetInstance takes the index in the file's instance table): i_black,
+    // The unit's instances (kGetInstAnimationFromIndex takes the index in the file's instance table): i_black,
     // i_panel01, i_cursor_l, i_panel02, i_panel03, i_cursor_r, i_panel04, Null. Each i_panel is an
-    // instance of the a_panel animation, whose objects (kGetChild takes the index in the animation)
+    // instance of the a_panel animation, whose objects (kGetObjMessageGameFromIndex takes the index in the animation)
     // are a_panel, bg, txt_page, txt_item_name01-08, then icon_itemNN and txt_item_numNN in turn.
     // An instance draws over the ones after it in the table; within one, Priority orders the objects.
     // Three instances, top to bottom: the names and the band (scaled, Tune::scale), the icons, counts,
@@ -321,27 +336,29 @@ namespace
 
     void* GetInstance(int index)
     {
-        return reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstance)(s_unit, index);
+        return reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstAnimationFromIndex)(s_unit, index);
     }
 
     void* GetChild(void* instance, int index)
     {
         if (instance == nullptr)
             return nullptr;
-        return reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetChild)(s_unit, instance, index);
+        return reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetObjMessageGameFromIndex)(
+            s_unit, instance, index);
     }
 
     void SetText(void* obj, const char* text)
     {
         if (obj != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, const char*, int)>(kSetMessageText)(obj, text,
+            reinterpret_cast<void(__thiscall*)(void*, const char*, int)>(kObjMessageSetMessage)(obj, text,
                                                                                          static_cast<int>(std::strlen(text)));
     }
 
     void SetItemName(void* obj, int id)
     {
         if (obj != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, void*, int, int)>(kSetObjectMessage)(s_unit, obj, kMessageItemName, id);
+            reinterpret_cast<void(__thiscall*)(void*, void*, int, int)>(kGameGuiSetMessage)(
+                s_unit, obj, kMessageItemName, id);
     }
 
     // Puts the item's icon into the row's texture. Returns false if there is none (the row's texture
@@ -352,11 +369,12 @@ namespace
         void* inventory = *reinterpret_cast<void**>(kInventoryManager);
         if (gui == nullptr || inventory == nullptr)
             return false;
-        void* tex = reinterpret_cast<void*(__thiscall*)(void*, int)>(kItemIcon)(inventory, id);
+        void* tex = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetItemTexture)(inventory, id);
         if (tex == nullptr)
             return false;
         reinterpret_cast<void(__thiscall*)(void*)>(kAddRef)(tex);
-        void* old = reinterpret_cast<void*(__thiscall*)(void*, int, void*)>(kSwapGuiTexture)(gui, kIconTexture[row], tex);
+        void* old = reinterpret_cast<void*(__thiscall*)(void*, int, void*)>(kReplaceTexture)(
+            gui, kIconTexture[row], tex);
         if (old != nullptr)
             reinterpret_cast<void(__thiscall*)(void*)>(kRelease)(old);
         return true;
@@ -366,20 +384,20 @@ namespace
     {
         if (obj == nullptr)
             return;
-        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetObjectX)(obj, x);
-        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetObjectY)(obj, y);
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetPositionX)(obj, x);
+        reinterpret_cast<void(__thiscall*)(void*, float)>(kSetPositionY)(obj, y);
     }
 
     void SetObjectVisible(void* obj, bool visible)
     {
         if (obj != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, bool)>(kSetObjectVisible)(obj, visible);
+            reinterpret_cast<void(__thiscall*)(void*, bool)>(kSetVisible)(obj, visible);
     }
 
     void SetObjectPriority(void* obj, int priority)
     {
         if (obj != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetObjectPriority)(obj, priority);
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kObjectSetPriority)(obj, priority);
     }
 
     void SetTextureSize(void* obj, float w, float h)
@@ -395,7 +413,7 @@ namespace
     {
         const float size[2] = {w, h};
         if (obj != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetMessageSize)(obj, size);
+            reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetSize)(obj, size);
     }
 
     // Alignment and letter spacing (-999: leave as the file has them). They apply when the text is set.
@@ -404,7 +422,7 @@ namespace
         if (obj == nullptr)
             return;
         if (style[0] > -999.0f)
-            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetMessageLayout)(obj, static_cast<int>(style[0]));
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetLayout)(obj, static_cast<int>(style[0]));
         if (style[1] > -999.0f)
             reinterpret_cast<void(__thiscall*)(void*, int)>(kSetLetterSpace)(obj, static_cast<int>(style[1]));
     }
@@ -420,7 +438,7 @@ namespace
     void SetTextureIndex(void* obj, int id)
     {
         if (obj != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetTextureIndex)(obj, id);
+            reinterpret_cast<void(__thiscall*)(void*, int)>(kSetTextureId)(obj, id);
     }
 
     // The page-turn panels (i_panel02-04) are dimmed in the file: the instances draw at full colour.
@@ -466,7 +484,7 @@ namespace
     {
         void* inst = GetInstance(index);
         if (inst != nullptr)
-            reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstanceVisible)(s_unit, inst, visible);
+            reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstActiveEx)(s_unit, inst, visible);
     }
 
     // A texture object drawing `rect` of the sheet texture at `pos` (x, y, w, h).
@@ -807,8 +825,8 @@ namespace
             SetObjectPos(icon, iconX / q, (LineY(i) + (lineHeight - size[1]) / 2.0f + (turn ? t.icon2Turn[2] : 0.0f)) / q);
             SetTextureSize(icon, size[0] / q, size[1] / q);
             reinterpret_cast<void(__thiscall*)(void*, int)>(kSetControlPoint)(icon, 0);
-            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotation)(icon, turn ? t.icon2Turn[0] : 0.0f);
-            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotation)(count, turn ? t.icon2Turn[3] : 0.0f);
+            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotationZ)(icon, turn ? t.icon2Turn[0] : 0.0f);
+            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotationZ)(count, turn ? t.icon2Turn[3] : 0.0f);
             SetIconRect(icon, !s_hasIcon[i] ? kNoIconRect : s_twoSlot[i] ? t.icon2Rect : t.iconRect);
             // A count is the icon's child: its place is from the icon's top left.
             SetObjectVisible(count, true);
@@ -913,7 +931,7 @@ namespace
             SetIconRect(preview, two ? t.icon2Rect : t.iconRect);
             const bool own = two && t.preview2[2] > 0.0f;
             reinterpret_cast<void(__thiscall*)(void*, int)>(kSetControlPoint)(preview, own ? static_cast<int>(t.preview2[5]) : 0);
-            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotation)(preview, own ? t.preview2[4] : 0.0f);
+            reinterpret_cast<void(__thiscall*)(void*, float)>(kSetRotationZ)(preview, own ? t.preview2[4] : 0.0f);
             if (own)
             {
                 SetObjectPos(preview, t.preview2[0], t.preview2[1]);
@@ -962,7 +980,7 @@ namespace
             s_twoSlot[i] = enhanced::itembox::IsTwoSlot(r.id);
             SetIconRect(icon, !s_hasIcon[i] ? kNoIconRect : s_twoSlot[i] ? s_tune.icon2Rect : s_tune.iconRect);
             // The count as the bag shows it: in the item's count colour, none where that is 0.
-            uint32_t color = reinterpret_cast<uint32_t(__stdcall*)(int)>(kCountColor)(r.id);
+            uint32_t color = reinterpret_cast<uint32_t(__stdcall*)(int)>(kGetPrintColor)(r.id);
             SetText(countText, color != 0 ? enhanced::itemboxscreen::CountText(r.id, r.count).c_str() : "");
             if (color != 0)
                 SetColor(countText, enhanced::itemboxscreen::RgbaToAbgr(color));
@@ -1038,7 +1056,7 @@ namespace
             int index = static_cast<int>(s_tune.menuHide[k]);
             if (index < 0)
                 continue;
-            void* inst = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstance)(menu, index);
+            void* inst = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstAnimationFromIndex)(menu, index);
             if (inst == nullptr)
                 continue;
             if (byColor)
@@ -1048,16 +1066,21 @@ namespace
             }
             else
             {
-                reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstanceVisible)(menu, inst, visible);
+                reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstActiveEx)(menu, inst, visible);
             }
         }
         if (s_tune.menuChild[0] >= 0.0f)
         {
-            void* inst = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstance)(menu, static_cast<int>(s_tune.menuChild[0]));
+            void* inst = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetInstAnimationFromIndex)(
+                menu, static_cast<int>(s_tune.menuChild[0]));
             for (int k = 1; inst != nullptr && k < 8; k++)
             {
                 if (s_tune.menuChild[k] >= 0.0f)
-                    SetObjectVisible(reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetChild)(menu, inst, static_cast<int>(s_tune.menuChild[k])), visible);
+                {
+                    void* obj = reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetObjMessageGameFromIndex)(
+                        menu, inst, static_cast<int>(s_tune.menuChild[k]));
+                    SetObjectVisible(obj, visible);
+                }
             }
         }
     }
@@ -1071,7 +1094,7 @@ namespace
             dirty = true;
         if (!s_started)
         {
-            void* seq = reinterpret_cast<void*(__thiscall*)(void*, int)>(kFindSequence)(s_unit, kSequenceStart);
+            void* seq = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetFlow)(s_unit, kSequenceStart);
             auto set = reinterpret_cast<bool(__thiscall*)(void*, void*, bool)>(s_vtable[kSlotSetSequence]);
             if (seq != nullptr)
                 set(s_unit, seq, true);
@@ -1155,7 +1178,7 @@ namespace
         DWORD code = 0;
         bool ok = enhanced::Guarded(
             [] {
-                void* gui = reinterpret_cast<void*(__thiscall*)(void*, int)>(kLoadedResource)(s_unit, 0);
+                void* gui = reinterpret_cast<void*(__thiscall*)(void*, int)>(kGetResourceGame)(s_unit, 0);
                 if (gui == nullptr || (At<uint32_t>(gui, kResourceFlags) & 1) == 0)
                 {
                     enhanced::Log("itembox screen: error: %s did not load", kGuiPath);
@@ -1163,7 +1186,8 @@ namespace
                     SetShown(false); // Show() may have shown the unit while the file was loading
                     return;
                 }
-                reinterpret_cast<void(__thiscall*)(void*, void*, uint32_t, int)>(kSetGui)(s_unit, gui, kGuiHash, 0);
+                reinterpret_cast<void(__thiscall*)(void*, void*, uint32_t, int)>(kSetResourceGame)(
+                    s_unit, gui, kGuiHash, 0);
                 // As uGUICommonBG_Black does (0x5A0B43).
                 reinterpret_cast<void(__thiscall*)(void*, bool)>(s_vtable[kSlotOpen])(s_unit, true);
                 s_bound = true;
@@ -1186,20 +1210,20 @@ namespace
         s_vtable[kSlotMove] = reinterpret_cast<void*>(&Unit_Move);
         s_vtable[kSlotLoaded] = reinterpret_cast<void*>(&Unit_Loaded);
 
-        void* unit = reinterpret_cast<void*(__cdecl*)()>(kNewBgBlack)();
+        void* unit = reinterpret_cast<void*(__cdecl*)()>(kBgBlackNewInstance)();
         if (unit == nullptr)
             return false;
         *reinterpret_cast<void***>(unit) = s_vtable;
         s_unit = unit;
 
         static const Request request = {kGuiDti, kGuiPath, 0, 0};
-        reinterpret_cast<void(__thiscall*)(void*, const Request*)>(kRequestResource)(unit, &request);
+        reinterpret_cast<void(__thiscall*)(void*, const Request*)>(kAddResource)(unit, &request);
         reinterpret_cast<void(__thiscall*)(void*, uint32_t)>(kSetPriority)(unit, kPriority);
 
         At<uint32_t>(unit, kUnitFlags) |= 0x2000;
-        void* system = *reinterpret_cast<void**>(kUnitSystem);
-        reinterpret_cast<void(__thiscall*)(void*, void*)>(kRegisterUnit)(system, unit);
-        reinterpret_cast<void(__thiscall*)(void*, int, void*, int, int)>(kAddUnit)(system, kGuiLine, unit, 0, 0);
+        void* system = *reinterpret_cast<void**>(kUnit);
+        reinterpret_cast<void(__thiscall*)(void*, void*)>(kForceSetup)(system, unit);
+        reinterpret_cast<void(__thiscall*)(void*, int, void*, int, int)>(kAddBottom)(system, kGuiLine, unit, 0, 0);
         At<uint32_t>(unit, kUnitFlags) &= ~kUnitShown;
         enhanced::Log("itembox screen: unit created at %p", unit);
         return true;

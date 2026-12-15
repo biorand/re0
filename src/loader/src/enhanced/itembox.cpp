@@ -60,18 +60,19 @@ namespace
     // Functions we call.
     constexpr uintptr_t kPlayerManager = 0xDCBF3C;      // sPlayer*; partner character at +0x3C (0x96CD30)
     constexpr size_t kPlayerPartner = 0x3C;
-    constexpr uintptr_t kGetCharacterBag = 0x50DC70;    // Bag* __thiscall(character*)
-    constexpr uintptr_t kDrawBags = 0x5E7240;           // void __thiscall(menu*): redraws both bags
-    constexpr uintptr_t kPlaySound = 0x5EECC0;          // int __cdecl(int id)
-    constexpr uintptr_t kPrepareInventory = 0x5D7550;   // bool __thiscall(*(0xDCEBD0))
+    constexpr uintptr_t kGetBag = 0x50DC70;             // uPlayerBase: Bag* __thiscall(character*)
+    constexpr uintptr_t kSetupItemBag = 0x5E7240;       // uGUISubMenu: void __thiscall(menu*): redraws both bags
+    constexpr uintptr_t kFXReq = 0x5EECC0;              // uGameGUI::SC_FXReq: int __cdecl(int id)
+    constexpr uintptr_t kSubPictReadyButton = 0x5D7550; // sSubMenu: bool __thiscall(*(0xDCEBD0))
     constexpr uintptr_t kInventoryManager = 0xDCEBD0;
     constexpr uintptr_t kRoomControl = 0xDCBEB4;        // sRoomControl*
-    constexpr uintptr_t kRequestPhase = 0x610E00;       // void __thiscall(sRoomControl*, phase), ret 4
-    constexpr uintptr_t kCountFreeSlots = 0x4DB480;     // int __thiscall(Bag*)
-    constexpr uintptr_t kPlayMenuAnimation = 0x5DC170;  // void __thiscall(menu*, int), ret 4
-    constexpr uintptr_t kNewGameInit = 0x4112B0;        // called once when a new game starts
-    constexpr uintptr_t kMemoryStreamInit = 0x6FA100;   // __thiscall(stream*, buf, size, flags), ret 0xC
-    constexpr uintptr_t kShaftCheckCallee = 0x526490;
+    constexpr uintptr_t kPushPhase = 0x610E00;          // void __thiscall(sRoomControl*, phase), ret 4
+    constexpr uintptr_t kGetFreeNum = 0x4DB480;         // cBaggage: int __thiscall(Bag*)
+    constexpr uintptr_t kChangeFlow = 0x5DC170;         // uGUISubMenu: void __thiscall(menu*, int), ret 4
+    constexpr uintptr_t kLoadFix = 0x4112B0;            // sArrange: called once when a new game starts
+    // MtMemoryStream: __thiscall(stream*, buf, size, flags), ret 0xC
+    constexpr uintptr_t kMtMemoryStream = 0x6FA100;
+    constexpr uintptr_t kGetScene = 0x526490; // uCharaBase
 
     // Inventory menu (cInventory, edi in its update).
     constexpr size_t kMenuExchange = 0x28B;          // i8: 0 = exchanging with the partner allowed
@@ -100,7 +101,7 @@ namespace
                                  {0x50, 0x8B, 0x07, 0x8B, 0xCB, 0xFF, 0xD0}};
 
     // Item box.
-    constexpr Site kGetPartnerBag = {"get partner bag", 0x4DCA00, 6, {0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1}};
+    constexpr Site kGetSubBag = {"get partner bag", 0x4DCA00, 6, {0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1}};
     constexpr Site kOrganizePartner = {"organize partner bag: partner", 0x4DC775, 5, {0xE8, 0xB6, 0x05, 0x49, 0x00}};
     constexpr Site kOrganizePartnerBag = {"organize partner bag: bag", 0x4DC785, 5, {0xE8, 0xE6, 0x14, 0x03, 0x00}};
     constexpr Site kOrganizeEnd1 = {"organize end 1", 0x4DAF17, 6, {0x83, 0xC4, 0x3C, 0xC2, 0x04, 0x00}};
@@ -239,13 +240,13 @@ namespace
 
     void DrawBags(void* menu)
     {
-        reinterpret_cast<void(__thiscall*)(void*)>(kDrawBags)(menu);
+        reinterpret_cast<void(__thiscall*)(void*)>(kSetupItemBag)(menu);
         ShowList();
     }
 
     void PlaySound(int id)
     {
-        reinterpret_cast<int(__cdecl*)(int)>(kPlaySound)(id);
+        reinterpret_cast<int(__cdecl*)(int)>(kFXReq)(id);
     }
 
     void LogBox(const char* what)
@@ -281,7 +282,7 @@ namespace
         if (s_open)
             return &s_box.View();
         void* partner = PartnerCharacter();
-        return partner != nullptr ? reinterpret_cast<void*(__thiscall*)(void*)>(kGetCharacterBag)(partner) : nullptr;
+        return partner != nullptr ? reinterpret_cast<void*(__thiscall*)(void*)>(kGetBag)(partner) : nullptr;
     }
 
     // After the game organized a bag: if it was the box view, take the change into the box.
@@ -436,7 +437,7 @@ namespace
             enhanced::Log("itembox: error: no inventory manager; the box is not opened");
             return 0;
         }
-        reinterpret_cast<bool(__thiscall*)(void*)>(kPrepareInventory)(inventory);
+        reinterpret_cast<bool(__thiscall*)(void*)>(kSubPictReadyButton)(inventory);
         Lock lock;
         s_box.Open();
         s_open = 1;
@@ -525,7 +526,7 @@ namespace
                 DrawBags(menu);
             }
         }
-        return reinterpret_cast<int(__thiscall*)(void*)>(kCountFreeSlots)(bag);
+        return reinterpret_cast<int(__thiscall*)(void*)>(kGetFreeNum)(bag);
     }
 
     void __cdecl Hook_NewGame()
@@ -722,7 +723,7 @@ namespace
             e.Push(Eax);
             e.Push(Ebx);
             e.LeaEcxEsp(0x34);
-            e.Call(kMemoryStreamInit);
+            e.Call(kMtMemoryStream);
             e.Jmp(kSaveRead.address + kSaveRead.length);
         });
         ok &= t != 0;
@@ -749,11 +750,11 @@ namespace
 
         // get_partner_bag: whole function. The original runs from a trampoline with its first 6 bytes.
         s_realGetPartnerBag = reinterpret_cast<void*>(Trampoline([](Emitter& e) {
-            e.Bytes(kGetPartnerBag.expect, kGetPartnerBag.length);
-            e.Jmp(kGetPartnerBag.address + kGetPartnerBag.length);
+            e.Bytes(kGetSubBag.expect, kGetSubBag.length);
+            e.Jmp(kGetSubBag.address + kGetSubBag.length);
         }));
         ok &= s_realGetPartnerBag != nullptr;
-        patches.push_back(Branch(kGetPartnerBag, Fn(&Hook_GetPartnerBag), false));
+        patches.push_back(Branch(kGetSubBag, Fn(&Hook_GetPartnerBag), false));
 
         // Organizing the partner's bag: the bag comes from Hook_BagToOrganize; get_character_bag is gone.
         patches.push_back(Branch(kOrganizePartner, Fn(&Hook_BagToOrganize), true));
@@ -942,7 +943,7 @@ namespace
             size_t go = e.JccForward(Jz);
             e.MovEspDispImm(4, kInventoryPhase);
             e.Bind(go);
-            e.Jmp(kRequestPhase);
+            e.Jmp(kPushPhase);
         });
         add(kTypewriterPhase, t, true);
 
@@ -958,7 +959,7 @@ namespace
             size_t go = e.JccForward(Jz);
             e.MovEspDispImm(4, 1);
             e.Bind(go);
-            e.Jmp(kPlayMenuAnimation);
+            e.Jmp(kChangeFlow);
         });
         add(kMenuOpenAnimation, t, true);
 
@@ -1002,7 +1003,7 @@ namespace
             size_t skip1 = e.JccForward(Jz);
             e.CmpByteAbs(reinterpret_cast<uintptr_t>(&s_open), 0);
             size_t skip2 = e.JccForward(Jnz);
-            e.Jmp(kShaftCheckCallee);
+            e.Jmp(kGetScene);
             e.Bind(skip1);
             e.Bind(skip2);
             e.AddEsp(4);
@@ -1015,7 +1016,7 @@ namespace
             e.Push(Ecx);
             e.Call(Fn(&Hook_NewGame));
             e.Pop(Ecx);
-            e.Jmp(kNewGameInit);
+            e.Jmp(kLoadFix);
         });
         add(kNewGame, t, true);
 
@@ -1186,7 +1187,7 @@ namespace enhanced
         std::vector<const Site*> sites = {&kSaveRead, &kSaveWrite};
         if (s_mode != Mode::None)
         {
-            for (const Site* s : {&kGetPartnerBag, &kOrganizePartner, &kOrganizePartnerBag, &kOrganizeEnd1, &kOrganizeEnd2,
+            for (const Site* s : {&kGetSubBag, &kOrganizePartner, &kOrganizePartnerBag, &kOrganizeEnd1, &kOrganizeEnd2,
                                   &kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo,
                                   &kTypewriterPhase, &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter,
                                   &kMenuClose, &kExchangeFreeSlots, &kShaftCheck, &kNewGame, &kSaveSlot, &kLoadSlot})
@@ -1307,14 +1308,14 @@ namespace enhanced
             return false;
         }
         // What the typewriter's Yes does (Hook_TypewriterOpenBox), then its request for the inventory phase.
-        reinterpret_cast<bool(__thiscall*)(void*)>(kPrepareInventory)(inventory);
+        reinterpret_cast<bool(__thiscall*)(void*)>(kSubPictReadyButton)(inventory);
         {
             Lock lock;
             s_box.Open();
             s_open = 1;
             LogBox("opened (debug)");
         }
-        reinterpret_cast<void(__thiscall*)(void*, int)>(kRequestPhase)(roomControl, kInventoryPhase);
+        reinterpret_cast<void(__thiscall*)(void*, int)>(kPushPhase)(roomControl, kInventoryPhase);
         return true;
     }
 

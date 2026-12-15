@@ -8,9 +8,9 @@
 //
 //     /// Fades in over 0.5 s, turns the title's GUI on and moves to state 6.
 //     /// @address 0x5EDA00
-//     void toTitle();
+//     void movieToPressStart();
 //
-//     void uGUITitle::toTitle() { interop::call<0x5EDA00, &uGUITitle::toTitle>(this); }
+//     void uGUITitle::movieToPressStart() { interop::call<0x5EDA00, &uGUITitle::movieToPressStart>(this); }
 //
 // The call takes its signature from the wrapper itself: the return type, the parameter types and the calling
 // convention (a member function is __thiscall, a free function __cdecl). When the function is implemented in C++ one

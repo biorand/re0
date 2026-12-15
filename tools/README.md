@@ -241,3 +241,15 @@ textures (`optionstex.cpp`). Needs numpy and Pillow; the game folder is only rea
 ```sh
 python tools/enhanced-label/make_label.py <Resident Evil 0 install folder> src/loader/src/enhanced/enhanced_label.h
 ```
+
+## symbols
+
+`tools/symbols/re0hd.symbols.txt` names about 16,650 functions and 4,500 data addresses of the Jan 28 2025
+`re0hd.exe`, matched from the Switch build's symbol table, with hand-checked names in `re0hd.overrides.txt`.
+`export.py` writes it out as an IDA map, x32dbg labels or a list for the Ghidra script in `symbols/ghidra/`.
+`match.py` makes the list again from your own Switch `main` and unpacked `re0hd.exe`. See
+[symbols/README.md](symbols/README.md).
+
+```sh
+python tools/symbols/export.py tools/symbols/re0hd.symbols.txt <out dir>
+```

@@ -1,0 +1,84 @@
+# re0hd.exe (Jan 28 2025 build) names checked by hand. match.py applies these last, over its own pairs, and uses the
+# ones that name a Switch function as anchors for its call-graph stages.
+# address<TAB>name<TAB># how it was matched. The name - drops a wrong automatic match and leaves the address unnamed.
+
+# door
+0x00551C70	game::door::sDoorLoad::isDoorMotionEnd()	# sDoorLoad::move callees, in order; state 5 waits for it
+0x00551CC0	game::door::sDoorLoad::isNextAreaLoadEnd()	# sDoorLoad::move callees
+0x00552720	game::door::sDoorLoad::moveNextArea()	# sDoorLoad::move callees; calls sRoomControl::changeRoom
+0x005529B0	game::door::sDoorLoad::startDoorMotion()	# sDoorLoad::move callees
+0x00552AE0	game::door::sDoorLoad::startLoad(int, int, int, int)	# ret 16; called by evCmd_door
+0x00552B00	game::door::sDoorLoad::startLoadCam(int, int, int, int, int)	# ret 20; wraps startLoadEx
+0x00552B50	game::door::sDoorLoad::startLoadEx(int, int, int, int, int)	# ret 20; called by evCmd_door_no_fade_out
+0x00552E10	game::door::sDoorLoad::unloadDoorSe()	# sDoorLoad::move callees
+
+# script
+0x00563F40	game::script::cEventCheck::trig_SCAN_FOOT(unsigned int, game::script::_event_trig_info const*)	# trigger table 0xD97368 [1], same order as the Switch table
+0x00566790	game::script::cEventCheck::trig_SCAN_DOOR(unsigned int, game::script::_event_trig_info const*)	# trigger table 0xD97368 [31]
+0x00579010	game::script::cEventCmd::evCmd_door(game::script::EV_CONTEXT*)	# argLoad, sDoorLoad::startLoad, checkEnd
+
+# save
+0x00613390	game::save::cSaveManager::load(game::save::Save::Type)	# sets op 5 (execLoad in cSaveManager::move's table), ret 4
+0x006134C0	game::save::cSaveManager::save(game::save::Save::Type, game::save::SystemStoreMode::Type)	# sets op 3 (execSave), ret 8
+0x00613500	game::save::cSaveManager::saveOmake(game::save::Save::Type, game::save::SystemStoreMode::Type)	# sets op 4 (execSave too), ret 8
+0x00613C40	game::save::sSaveManager::load(game::save::Save::Type)	# mov ecx,[ecx+0x20]; jmp cSaveManager::load
+0x00613CB0	game::save::sSaveManager::save(game::save::Save::Type, game::save::SystemStoreMode::Type)	# jmp cSaveManager::save
+0x00613CC0	game::save::sSaveManager::saveOmake(game::save::Save::Type, game::save::SystemStoreMode::Type)	# jmp cSaveManager::saveOmake
+
+# title
+0x005EB280	game::gui::uGUITitle::initMovie()	# requestMovie only; address order (after initGallery)
+0x005EDA00	game::gui::uGUITitle::movieToPressStart()	# startBlackIn, set, play, setSequenceId; address order
+0x005FC6A0	game::movie::sEventMovie::isCancel() const	# address order: getMovieID, isCancel, isExec, isFinish, isOldBG
+0x005FC740	game::movie::sEventMovie::isFinish() const	# address order
+
+# item bag and menu
+0x004DB480	game::chara::cBaggage::GetFreeNum()	# counts the empty slots of 6; called by GetItem
+0x004DC290	game::chara::cBaggage::getItemNumForUI(unsigned int)	# first call of the bag slot setup (Switch sub_291f40)
+0x004DC820	game::chara::sItem::GetBlock(game::game_id::ITEM_ID::Type)	# bag slot setup, in order
+0x004DC9C0	game::chara::sItem::GetPrintColor(game::game_id::ITEM_ID::Type)	# bag slot setup, in order
+0x005DC090	game::gui::uGUISubMenu::_setupItemBag_setItemNum(game::gui::cGUIObjMultiNumTexture*, game::game_id::ITEM_ID::Type, int)	# ret 12; bag slot setup
+0x005DC170	game::gui::uGUISubMenu::changeFlow(game::gui::uGUISubMenu::VarSwitch::Type)	# uGUI::getFlow, cGUIVarInt::set
+0x005E7370	game::gui::uGUISubMenu::setupItemBagOnDivide()	# GetMainBag, GetSubBag, setupItemBag
+0x005EF0F0	game::gui::uGameGUI::getColor(unsigned int)	# bag slot setup, in order
+0x005F05E0	game::gui::uGameGUI::setResourceGame(rGUI*, long)	# PC takes one more argument (ret 12)
+
+# GUI objects: the setters each class's createProperty registers for a property
+0x0088E280	cGUIObjMessage::createProperty(MtPropertyList&)	# registers Layout, LetterSpace, Size, FontSize
+0x00880240	cGUIInstNull::setColorScale(MtVector4 const&)	# "ColorScale"
+0x00880A20	cGUIInstNull::setScaleX(float)	# "SclX"
+0x00880A50	cGUIInstNull::setScaleY(float)	# "SclY"
+0x00883880	uGUI::getFlow(unsigned int) const	# address order (getDTI, getFlow, getName); 64 bytes on both
+0x00893890	cGUIObj2D::setControlPoint(unsigned int)	# "ControlPoint"
+0x00893C10	cGUIObjMessage::setFontSize(MtSize const&)	# "FontSize"
+0x00893EE0	cGUIObjMessage::setLayout(unsigned int)	# "Layout"
+0x00893F10	cGUIObjMessage::setLetterSpace(int)	# "LetterSpace"
+0x008942E0	cGUIObj2D::setPositionX(float)	# "PosX"
+0x00894310	cGUIObj2D::setPositionY(float)	# "PosY"
+0x00894370	cGUIObject::setPriority(unsigned int)	# "Priority"
+0x00894650	cGUIObj2D::setRotationZ(float)	# "Rotation"; PC +0x98 = Switch +0xB8 (PosX +0x80 = +0xA0)
+0x008949B0	cGUIObjMessage::setSize(MtFloat2 const&)	# "Size"
+
+# MT Framework
+0x0067EB90	MtFile::open(char const*, MtFile::MODE, bool)	# ret 12; address order (after MtFile::MyDTI::newInstance)
+0x0067F630	MtFile::seek(int, MtFile::SEEKBASE)	# calls the file system table's seek (0xDD4718 + 0x10)
+0x007DC0F0	cResource::getPath() const	# lea eax,[ecx+8]; ret (shared by identical getters)
+
+# vtables the DTI stage missed (slot 4 is the class's getDTI)
+0x00CC7CE0	game::chara::uItem::`vftable'
+0x00CCF5A0	game::chara::uPlayerBilly::`vftable'
+0x00CCFA50	game::chara::uPlayerDemoBilly::`vftable'
+
+# runtime and libraries
+0x00401E70	WinMain	# called by __tmainCRTStartup after _wincmdln
+
+# wrong automatic matches
+0x005EF170	-	# PC-only (the mouse position, float* __cdecl(float out[4])); the call stage said uGUIMapCommon::isReadyStageSelect
+0x00C36760	inflateInit2_	# zlib 1.2.x, statically linked
+0x00C36B60	crc32	# zlib
+0x00C48248	_WinMainCRTStartup	# the entry point: call ___security_init_cookie; jmp __tmainCRTStartup
+0x00C48252	__tmainCRTStartup	# heap, _cinit, _wincmdln, WinMain, exit
+
+# data
+0x00DCC010	game::utility::cGameSystem<game::arrange::sArrange>::m_instance
+0x00DCC018	game::utility::cGameSystem<game::save::sSaveManager>::m_instance
+0x00E2D82C	sApp::mpInstance

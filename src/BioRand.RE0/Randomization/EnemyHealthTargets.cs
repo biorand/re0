@@ -82,7 +82,7 @@ public sealed class EnemyHealthTarget
 
 /// <summary>
 /// Statically verified Jan 28 2025 <c>re0hd.exe</c> <c>Enemy_Life_tbl</c> targets (<c>0x00D79E78</c>
-/// pointer table into <c>.rdata</c> <c>0x00CBBAE8..0x00CBBEE8</c>) and the <c>uEnemy37::init</c>
+/// pointer table into <c>.rdata</c> <c>0x00CBBAE8..0x00CBBEE8</c>) and the <c>uEnemy37::onLoad</c>
 /// Proto-Tyrant 2nd table-lookup patch (<c>0x0047570B</c>).
 /// </summary>
 public static class EnemyHealthTargets
@@ -93,17 +93,17 @@ public static class EnemyHealthTargets
     public const uint ProtoTyrantInitPatchAddress = 0x0047570Bu;
 
     /// <summary>
-    /// Vanilla decrypted <c>.text</c> bytes at <c>0x0047570B..0x0047572A</c> in <c>uEnemy37::init</c>
+    /// Vanilla decrypted <c>.text</c> bytes at <c>0x0047570B..0x0047572A</c> in <c>uEnemy37::onLoad</c>
     /// (shared by <c>0x37</c> Proto-Tyrant 1st and <c>0x38</c> Proto-Tyrant 2nd), which hardcode
     /// <c>push 0x0C</c> followed by 4 trailing <c>0xCC</c> padding bytes.
     /// </summary>
     public static ImmutableArray<byte> ProtoTyrantInitExpectedBytes { get; } =
     [
         0x6A, 0x0C,                         // push 0x0C
-        0xE8, 0x4E, 0x51, 0x05, 0x00,       // call 0x004CA860 (calcEnemyHP)
+        0xE8, 0x4E, 0x51, 0x05, 0x00,       // call 0x004CA860 (uEnemyBase::getEnemyLife)
         0x8B, 0xCE,                         // mov ecx, esi
         0x50,                               // push eax
-        0xE8, 0xF6, 0x3B, 0x0B, 0x00,       // call 0x00529310 (uUnit::setLife)
+        0xE8, 0xF6, 0x3B, 0x0B, 0x00,       // call 0x00529310 (uCharaBase::setLife)
         0xC6, 0x47, 0x40, 0xFF,             // mov byte ptr [edi+0x40], 0xFF
         0x5F,                               // pop edi
         0x5E,                               // pop esi
@@ -115,17 +115,17 @@ public static class EnemyHealthTargets
 
     /// <summary>
     /// Patched <c>.text</c> bytes at <c>0x0047570B..0x0047572A</c>: replaces <c>push 0x0C</c> with
-    /// <c>push dword ptr [esi+0x67A0]</c> (populated in <c>uEnemy37::start</c> at <c>0x00475608</c> via
+    /// <c>push dword ptr [esi+0x67A0]</c> (populated in <c>uEnemy37::onInit</c> at <c>0x00475608</c> via
     /// <c>charaIdToEmTblNo</c>: 12 for <c>0x37</c>, 13 for <c>0x38</c>) and shifts the epilogue 4 bytes
     /// into the trailing <c>0xCC</c> padding.
     /// </summary>
     public static ImmutableArray<byte> ProtoTyrantInitPatchedBytes { get; } =
     [
         0xFF, 0xB6, 0xA0, 0x67, 0x00, 0x00, // push dword ptr [esi+0x67A0]
-        0xE8, 0x4A, 0x51, 0x05, 0x00,       // call 0x004CA860 (calcEnemyHP)
+        0xE8, 0x4A, 0x51, 0x05, 0x00,       // call 0x004CA860 (uEnemyBase::getEnemyLife)
         0x8B, 0xCE,                         // mov ecx, esi
         0x50,                               // push eax
-        0xE8, 0xF2, 0x3B, 0x0B, 0x00,       // call 0x00529310 (uUnit::setLife)
+        0xE8, 0xF2, 0x3B, 0x0B, 0x00,       // call 0x00529310 (uCharaBase::setLife)
         0xC6, 0x47, 0x40, 0xFF,             // mov byte ptr [edi+0x40], 0xFF
         0x5F,                               // pop edi
         0x5E,                               // pop esi

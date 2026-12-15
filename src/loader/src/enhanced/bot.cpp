@@ -41,7 +41,7 @@ namespace
     constexpr size_t kMainPaused = 0x64;         // u8
     constexpr size_t kMainGlobalSpeed = 0x74;    // f32 multiplied into mDeltaTime (0x75A1DB)
 
-    constexpr uintptr_t kPadManager = 0xE2D7C8;  // sPad*
+    constexpr uintptr_t kPad = 0xE2D7C8;         // sPad::mpInstance
     constexpr size_t kPadSlot0DeviceType = 0x43; // u8: 0=none, 2=DI, 4=XInput
     constexpr size_t kPadSlot0LastHotplugMs = 0xB8C; // i32 throttle timer in 0x753EF0
 
@@ -94,8 +94,8 @@ namespace
     constexpr size_t kPlayerControlled = 0x2C;
     constexpr size_t kPlayerPartner = 0x3C;
     constexpr size_t kPlayerTeamMode = 0x40;
-    constexpr uintptr_t kPlayerSwapFn = 0x4ECC30;    // __thiscall(sPlayer*, int mode), ret 4
-    constexpr uintptr_t kPlayerSetTeamFn = 0x4ECDF0; // __thiscall(sPlayer*, u8 follow), ret 4
+    constexpr uintptr_t kPlayerChangeFn = 0x4ECC30;   // sPlayer::playerChange(PlayerChange::Type), ret 4
+    constexpr uintptr_t kSetPlayerTraceFn = 0x4ECDF0; // sPlayer::setPlayerTrace(bool follow), ret 4
 
     constexpr uintptr_t kRebeccaVtMain = 0xCCFD10;
     constexpr uintptr_t kRebeccaVtDemo = 0xCCF900;
@@ -113,7 +113,7 @@ namespace
     constexpr size_t kEnemyState = 0x67C8;
     constexpr uint32_t kUnitFlagPoisoned = 0x0001;
     constexpr uint32_t kUnitFlagInvincible = 0x4000;
-    constexpr uintptr_t kUnitSetYawFn = 0x71AC90; // __thiscall(cUnit*, float yawRad), ret 4
+    constexpr uintptr_t kSetAngleFn = 0x71AC90;   // uCoord::setAngle(float yawRad), ret 4
 
     constexpr uintptr_t kItemManager = 0xDCBF44;  // sItem*
     constexpr size_t kBagOffsets[2] = {0x20, 0x60};
@@ -122,15 +122,15 @@ namespace
     constexpr size_t kBagPersonalId = 0x34;
     constexpr size_t kBagPersonalCount = 0x38;
     constexpr size_t kBagEquippedSlot = 0x3C;
-    constexpr uintptr_t kBagAddItemFn = 0x4DB4C0;   // int __thiscall(bag*, int id, int count), ret 8
-    constexpr uintptr_t kBagEquipSlotFn = 0x4DB2F0; // void __thiscall(bag*, int slot), ret 4
+    constexpr uintptr_t kGetItemFn = 0x4DB4C0;     // int cBaggage::GetItem(ITEM_ID::Type, unsigned count), ret 8
+    constexpr uintptr_t kEquipWeaponFn = 0x4DB2F0; // void cBaggage::EquipWeapon(int slot), ret 4
     constexpr uintptr_t kTwoSlotItems = 0xCE20C8;   // u32[8]
     constexpr int kTwoSlotItemCount = 8;
     constexpr int32_t kFillerItem = 180;
 
-    constexpr uintptr_t kFlagManager = 0xDCC014;  // sFlag*
+    constexpr uintptr_t kFlagManager = 0xDCC014;  // sFlagManager*
     constexpr size_t kFlagBitsOffset = 0x20;
-    constexpr uintptr_t kFlagSetFn = 0x59BD50;    // void __thiscall(sFlag*, u32 id, u32 val), ret 8
+    constexpr uintptr_t kFlagSetFn = 0x59BD50;    // void sFlagManager::set(unsigned short id, int val), ret 8
 
     constexpr uintptr_t kArrange = 0xDCC010;      // sArrange*
     constexpr int kArrangeSlots = 0x4E8;
@@ -148,7 +148,7 @@ namespace
     constexpr int kItemPutCount = 0x1C;           // 28
     constexpr uintptr_t kItemVtable = 0xCC7CE0;
 
-    constexpr uintptr_t kGuiMessage = 0xE2DAA4;   // sGUIMessage*
+    constexpr uintptr_t kGuiMessage = 0xE2DAA4;   // sGUI::mpInstance (the game's sGUIMessage)
     constexpr size_t kGuiInGameMessage = 0x3B0;   // uGUIInGameMessage*
     constexpr size_t kMsgChoiceType = 0x278;
     constexpr size_t kMsgRequestChoice = 0x27C;
@@ -187,11 +187,14 @@ namespace
     constexpr size_t kSaveResult = 0x0C;
     constexpr size_t kSaveSlotOffset = 0x24;
     constexpr size_t kSavePointOffset = 0x28;
-    constexpr uintptr_t kSaveRequestFn = 0x613CB0; // bool __thiscall(sSaveManager*, i32 slot, i32 mode), ret 8
-    constexpr uintptr_t kLoadRequestFn = 0x613CC0; // bool __thiscall(sSaveManager*, i32 slot, i32 mode), ret 8
+    // bool sSaveManager::save(Save::Type slot, SystemStoreMode::Type), ret 8
+    constexpr uintptr_t kSaveFn = 0x613CB0;
+    // bool sSaveManager::saveOmake(Save::Type, SystemStoreMode::Type), ret 8. LoadSlot calls it, but it saves (op 4
+    // runs execSave, as op 3 does): sSaveManager::load(Save::Type slot) is 0x613C40, ret 4 (op 5, execLoad).
+    constexpr uintptr_t kSaveOmakeFn = 0x613CC0;
 
-    constexpr uintptr_t kGameState = 0xDCBE9C;     // sGameState*
-    constexpr uintptr_t kGameStateSetModeFn = 0xA891F0; // void __thiscall(sGameState*, i32 mode), ret 4
+    constexpr uintptr_t kGameInfo = 0xDCBE9C;      // sGameInfo*
+    constexpr uintptr_t kSetGameStartModeFn = 0xA891F0; // void sGameInfo::setGameStartMode(GameStartMode::Type), ret 4
 
     // DirectInput buffered object layout (DX3 = 16 bytes, DX8 = 20 bytes on x86).
     struct DiObjectDataHeader
@@ -206,14 +209,14 @@ namespace
 
     using VoidThisFn = void(__thiscall*)(void* self);
     using ChangeAreaFn = void(__thiscall*)(void* sArea, const void* dti);
-    using SwapPlayerFn = void(__thiscall*)(void* sPlayer, int mode);
-    using SetTeamModeFn = void(__thiscall*)(void* sPlayer, uint8_t follow);
-    using SetYawFn = void(__thiscall*)(void* unit, float yawRad);
-    using BagAddItemFn = int(__thiscall*)(void* bag, int id, int count);
-    using BagEquipSlotFn = void(__thiscall*)(void* bag, int slot);
-    using FlagSetFn = void(__thiscall*)(void* sFlag, uint32_t flagId, uint32_t value);
+    using PlayerChangeFn = void(__thiscall*)(void* sPlayer, int mode);
+    using SetPlayerTraceFn = void(__thiscall*)(void* sPlayer, uint8_t follow);
+    using SetAngleFn = void(__thiscall*)(void* unit, float yawRad);
+    using GetItemFn = int(__thiscall*)(void* bag, int id, int count);
+    using EquipWeaponFn = void(__thiscall*)(void* bag, int slot);
+    using FlagManagerSetFn = void(__thiscall*)(void* sFlagManager, uint32_t flagId, uint32_t value);
     using SaveReqFn = uint8_t(__thiscall*)(void* sSaveManager, int slot, int mode);
-    using GameStateSetModeFn = void(__thiscall*)(void* sGameState, int mode);
+    using SetGameStartModeFn = void(__thiscall*)(void* sGameInfo, int mode);
 
     // --- State ----------------------------------------------------------------------------------
 
@@ -547,10 +550,10 @@ namespace
             FillBag(sItem, 0, snap->bags[0]);
             FillBag(sItem, 1, snap->bags[1]);
 
-            // Flags (sFlag+0x20 -> 0x11C bytes = 71 dwords)
-            auto sFlag = SafeReadPtr<const uint8_t*>(kFlagManager);
-            if (sFlag != nullptr)
-                std::memcpy(snap->flagWords, sFlag + kFlagBitsOffset, kFlagWordCount * sizeof(uint32_t));
+            // Flags (sFlagManager+0x20 -> 0x11C bytes = 71 dwords)
+            auto flagManager = SafeReadPtr<const uint8_t*>(kFlagManager);
+            if (flagManager != nullptr)
+                std::memcpy(snap->flagWords, flagManager + kFlagBitsOffset, kFlagWordCount * sizeof(uint32_t));
 
             // Live sGameChara units
             auto arrange = SafeReadPtr<const uint8_t*>(kArrange);
@@ -769,7 +772,7 @@ namespace
                 slots[(slot + 1) * 2 + 1] = 0;
             }
             if (ReadField<int32_t>(bag, kBagEquippedSlot) == slot)
-                reinterpret_cast<BagEquipSlotFn>(kBagEquipSlotFn)(bag, -1);
+                reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, -1);
             return true;
         }
 
@@ -815,7 +818,7 @@ namespace
                 WriteField<float>(unit, kUnitPos + 4, a.f1);
                 WriteField<float>(unit, kUnitPos + 8, a.f2);
                 if ((a.flags & kDebugTeleportSetYaw) != 0)
-                    reinterpret_cast<SetYawFn>(kUnitSetYawFn)(unit, a.f3);
+                    reinterpret_cast<SetAngleFn>(kSetAngleFn)(unit, a.f3);
                 return true;
             }
 
@@ -826,7 +829,7 @@ namespace
                 uint8_t* bag = ResolveBagPtr(a.i2);
                 if (bag == nullptr)
                     return false;
-                return reinterpret_cast<BagAddItemFn>(kBagAddItemFn)(bag, a.i0, a.i1) >= 0;
+                return reinterpret_cast<GetItemFn>(kGetItemFn)(bag, a.i0, a.i1) >= 0;
             }
 
             case DebugActionKind::SetBagSlot:
@@ -844,7 +847,7 @@ namespace
                 uint8_t* bag = ResolveBagPtr(a.i0);
                 if (bag == nullptr)
                     return false;
-                reinterpret_cast<BagEquipSlotFn>(kBagEquipSlotFn)(bag, a.i1);
+                reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, a.i1);
                 return true;
             }
 
@@ -861,7 +864,7 @@ namespace
                     uint8_t* bag = ResolveBagPtr(c);
                     if (bag == nullptr)
                         return false;
-                    reinterpret_cast<BagEquipSlotFn>(kBagEquipSlotFn)(bag, -1);
+                    reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, -1);
                     for (int s = 0; s < static_cast<int>(kBagSlotCount); s++)
                     {
                         WriteField<int32_t>(bag, kBagSlotsOffset + s * 8 + 0, 0);
@@ -873,10 +876,10 @@ namespace
 
             case DebugActionKind::SetFlag:
             {
-                auto sFlag = SafeReadPtr<void*>(kFlagManager);
-                if (sFlag == nullptr)
+                auto flagManager = SafeReadPtr<void*>(kFlagManager);
+                if (flagManager == nullptr)
                     return false;
-                reinterpret_cast<FlagSetFn>(kFlagSetFn)(sFlag, static_cast<uint32_t>(a.i0),
+                reinterpret_cast<FlagManagerSetFn>(kFlagSetFn)(flagManager, static_cast<uint32_t>(a.i0),
                                                         static_cast<uint32_t>(a.i1));
                 return true;
             }
@@ -893,7 +896,7 @@ namespace
                     ReadField<int32_t>(cSave, kSaveBusy) != 0)
                     return false;
                 saveMgr[kSavePointOffset] = static_cast<uint8_t>(enhanced::SavePointForRoom(enhanced::CurrentRoom()));
-                return reinterpret_cast<SaveReqFn>(kSaveRequestFn)(saveMgr, a.i0, 0) != 0;
+                return reinterpret_cast<SaveReqFn>(kSaveFn)(saveMgr, a.i0, 0) != 0;
             }
 
             case DebugActionKind::LoadSlot:
@@ -905,7 +908,7 @@ namespace
                 if (cSave == nullptr || ReadField<int32_t>(cSave, kSaveOp) != 0 ||
                     ReadField<int32_t>(cSave, kSaveBusy) != 0)
                     return false;
-                bool ok = reinterpret_cast<SaveReqFn>(kLoadRequestFn)(saveMgr, a.i0, 0) != 0;
+                bool ok = reinterpret_cast<SaveReqFn>(kSaveOmakeFn)(saveMgr, a.i0, 0) != 0;
                 if (ok && outPendingLoad != nullptr)
                     *outPendingLoad = true;
                 return ok;
@@ -928,7 +931,7 @@ namespace
                     if (IdentifyPlayerCharId(ctrl, dummyMax) == a.i0)
                         return true;
                 }
-                reinterpret_cast<SwapPlayerFn>(kPlayerSwapFn)(players, 0);
+                reinterpret_cast<PlayerChangeFn>(kPlayerChangeFn)(players, 0);
                 return true;
             }
 
@@ -954,7 +957,7 @@ namespace
                 auto players = SafeReadPtr<uint8_t*>(kPlayerManager);
                 if (players == nullptr)
                     return false;
-                reinterpret_cast<SetTeamModeFn>(kPlayerSetTeamFn)(players, static_cast<uint8_t>(a.i0 != 0 ? 1 : 0));
+                reinterpret_cast<SetPlayerTraceFn>(kSetPlayerTraceFn)(players, static_cast<uint8_t>(a.i0 != 0 ? 1 : 0));
                 return true;
             }
 
@@ -996,11 +999,11 @@ namespace
             if (ReadField<int32_t>(cSave, kSaveResult) != 0)
                 return false;
 
-            auto gameState = SafeReadPtr<void*>(kGameState);
+            auto gameState = SafeReadPtr<void*>(kGameInfo);
             auto sArea = SafeReadPtr<void*>(kArea);
             if (gameState == nullptr || sArea == nullptr)
                 return false;
-            reinterpret_cast<GameStateSetModeFn>(kGameStateSetModeFn)(gameState, 2);
+            reinterpret_cast<SetGameStartModeFn>(kSetGameStartModeFn)(gameState, 2);
             auto vtable = *reinterpret_cast<void* const* const*>(sArea);
             reinterpret_cast<ChangeAreaFn>(vtable[kAreaChangeAreaSlot])(sArea, reinterpret_cast<const void*>(kAreaGameStartDti));
             return true;
@@ -1027,7 +1030,7 @@ namespace
     {
         enhanced::Guarded([&]
         {
-            auto sPad = SafeReadPtr<uint8_t*>(kPadManager);
+            auto sPad = SafeReadPtr<uint8_t*>(kPad);
             if (sPad != nullptr && ReadField<uint8_t>(sPad, kPadSlot0DeviceType) == 0)
             {
                 // sPad::attachSlot (0x753EF0) throttles probes for 1000 ms using mTimer - lastHotplugMs.

@@ -12,7 +12,7 @@ namespace enhanced::bot
     inline constexpr uint32_t kMagic = 0x544F4252u; // "RBOT" in little-endian wire order
     inline constexpr uint16_t kProtocolVersion = 1;
 
-    inline constexpr size_t kFlagWordCount = 71;       // 0x11C bytes in sFlag+0x20
+    inline constexpr size_t kFlagWordCount = 71;       // 0x11C bytes in sFlagManager+0x20
     inline constexpr size_t kMaxFlagCount = kFlagWordCount * 32; // 2,272 flag bits
     inline constexpr size_t kBagSlotCount = 6;
     inline constexpr size_t kMaxCharaUnits = 48;
