@@ -9,6 +9,7 @@
 #include "enhanced/coop/game_format.h"
 #include "enhanced/coop/menu_pause.h"
 #include "enhanced/coop/player_push.h"
+#include "enhanced/coop/puppet_fade.h"
 #include "enhanced/coop/puppet_held.h"
 #include "enhanced/coop/puppet_struggle.h"
 #include "enhanced/coop/spectate.h"
@@ -142,6 +143,33 @@ namespace
         CHECK(!DecodePlayerState(buf, n, d));
         // Too small a buffer to encode.
         CHECK(EncodePlayerState(s, buf, kPlayerStateSize - 1) == 0);
+    }
+
+    // The puppet's fade at the remote player's doors (puppet_fade.h, 16 Dec 2026).
+    void TestPuppetFade()
+    {
+        PuppetFade f;
+        CHECK(f.Update(false, 1000) == 1.0f && !f.Fading());
+        // Out: from the first leaving frame, over 500 ms, then stays 0 until hidden.
+        CHECK(f.Update(true, 2000) == 1.0f && f.Fading());
+        CHECK(f.Update(true, 2250) == 0.5f);
+        CHECK(f.Update(true, 2500) == 0.0f && f.Update(true, 9000) == 0.0f);
+        // The door didn't lead out after all (the state went back): opaque at once.
+        CHECK(f.Update(false, 9016) == 1.0f && !f.Fading());
+        // In: from 0 over 500 ms, then opaque and done.
+        f.StartIn(10000);
+        CHECK(f.Update(false, 10000) == 0.0f);
+        CHECK(f.Update(false, 10125) == 0.25f);
+        CHECK(f.Update(false, 10500) == 1.0f && !f.Fading());
+        CHECK(f.Update(false, 11000) == 1.0f);
+        // A door out while fading in: out from where it starts (opaque), and Reset ends both.
+        f.StartIn(20000);
+        CHECK(f.Update(true, 20100) == 1.0f && f.Update(true, 20350) == 0.5f);
+        f.Reset();
+        CHECK(!f.Fading() && f.Update(false, 20400) == 1.0f);
+        // Clock wrap.
+        f.Update(true, 0xFFFFFF00u);
+        CHECK(f.Update(true, 0x100u) == 0.0f);
     }
 
     void TestLerpAngle()
@@ -1034,6 +1062,7 @@ int main()
     TestRemoteRanges();
     TestPlayerStateLayout();
     TestLerpAngle();
+    TestPuppetFade();
     TestStateBuffer();
     TestSessionDefaults();
     TestMenuKind();
