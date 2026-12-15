@@ -1853,7 +1853,8 @@ namespace enhanced::coop
             return;
         Guarded([&]
         {
-            if (s_es == nullptr)
+            bool fresh = s_es == nullptr;
+            if (fresh)
                 Create();
             uint32_t now = NowMs();
             KeepHp(now);
@@ -1886,6 +1887,24 @@ namespace enhanced::coop
                         selfNew ? "the other player" : "this player", ModeName(s_es->Mode()));
             };
             applySpectating(true);
+            auto peerRoomNow = [&]
+            {
+                int peer = RemotePlayerRoom();
+                uint16_t peerRoom = peer >= 0 && peer < sync::kRoomCount ? static_cast<uint16_t>(peer) : enemy::kNoRoom;
+                if (peerRoom != s_peerRoom)
+                {
+                    s_peerRoom = peerRoom;
+                    s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
+                }
+            };
+            // A guest's sync that starts in the game (it joined or rejoined from the title: its units come
+            // from the host's save record, in their spawn state) learns the host's room first: in a shared
+            // room it runs (the host spectating), it then waits for the host's hand-off (EnterRoom) instead
+            // of taking its record-built units for the truth. sh2a's Centurion after a guest rejoin in
+            // split 5: routine 0, no motion, inert on both PCs. The host's sync keeps its own room first
+            // (it runs the room, then hands it over when it learns the guest is there).
+            if (fresh && !IsHost())
+                peerRoomNow();
             if (localRoom != s_localRoom)
             {
                 s_localRoom = localRoom;
@@ -1899,13 +1918,7 @@ namespace enhanced::coop
                 s_bindFailed.clear();
                 s_es->SetRoom(s_es->Self(), localRoom, now, s_out, s_apply);
             }
-            int peer = RemotePlayerRoom();
-            uint16_t peerRoom = peer >= 0 && peer < sync::kRoomCount ? static_cast<uint16_t>(peer) : enemy::kNoRoom;
-            if (peerRoom != s_peerRoom)
-            {
-                s_peerRoom = peerRoom;
-                s_es->SetRoom(s_es->Peer(), peerRoom, now, s_out, s_apply);
-            }
+            peerRoomNow();
             applySpectating(false);
             if (s_resumeAfterReload)
             {
