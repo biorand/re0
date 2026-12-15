@@ -741,6 +741,8 @@ namespace
         enhanced::Log("coop: enemy: puppet %s x%d (weapon %u)", sub == 5 ? "fires" : "reloads", r.count, r.shot.weapon);
     }
 
+    void QlOwnerPlayers(uint8_t* unit, uint16_t slot);
+
     void ApplyAll()
     {
         uint32_t now = NowMs();
@@ -762,6 +764,11 @@ namespace
                     Enemy(unit)->setAction(a.routine, a.sub, 0, a.arg);
                     actions++;
                 }
+                // A Queen Leech's AI runs before its update hook in the frame: its player slots now, not there.
+                EnemyNetId qid;
+                int qtype = 0;
+                if (EnemyIdOf(unit, qid, &qtype) && !qid.IsChild() && qtype == kQueenLeechType)
+                    QlOwnerPlayers(unit, s.id.slot);
                 n++;
             }
             char code[16];
@@ -1054,6 +1061,10 @@ namespace
     // [0x44] at 0x4C13AE). Single-player has both characters in pl18; in co-op one player can be there
     // first (the guest's Rebecca entered pl18 a door ahead of Billy: crash). While only one player is in
     // its room, both slots and the target are that player; once both are, the slots are the two again.
+    // A leech this PC just took over (the host quit mid-fight, Dec 2026: crash on the guest) was a puppet
+    // until now: its slots are null (the puppet's update keeps them so) and its target is the owner's, so
+    // the game's own fill (0x4C43B0 calls 0x4C1540 only with no target and no mpBilly) never comes; the
+    // slots are filled here, at the takeover itself (ApplyAll): its AI runs before the update hook.
     void QlOwnerPlayers(uint8_t* unit, uint16_t slot)
     {
         auto ql = QueenLeech(unit);
@@ -1076,12 +1087,13 @@ namespace
             ql->mpRebecca = one;
             ql->mpTarget = one;
         }
-        else if (q.alone && billyHere && rebeccaHere)
+        else if (billyHere && rebeccaHere && (q.alone || ql->mpBilly == nullptr || ql->mpRebecca == nullptr))
         {
+            enhanced::Log("coop: enemy: Queen Leech slot %u: %s", slot,
+                          q.alone ? "both players in its room again" : "its player slots were empty (a puppet until now): both players set");
             q.alone = false;
             ql->mpBilly = reinterpret_cast<::game::uCharaBase*>(billy);
             ql->mpRebecca = reinterpret_cast<::game::uCharaBase*>(rebecca);
-            enhanced::Log("coop: enemy: Queen Leech slot %u: both players in its room again", slot);
         }
     }
 
