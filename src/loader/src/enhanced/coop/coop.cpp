@@ -46,6 +46,7 @@
 #include "game/scene/sSceneInfo.h"
 #include "game/state/sGameState.h"
 #include "game/unit/sGameUnit.h"
+#include "mt/sMain.h"
 
 #include <psapi.h>
 
@@ -928,7 +929,6 @@ namespace
     constexpr uintptr_t kShapeOverlapCall = 0x5285E8;
     constexpr uintptr_t kShapeOverlap = 0x521D20;
     constexpr int kShapeCount = 20;                  // uCharaBase::mShapes
-    constexpr uintptr_t kMainPtr = 0xE2D904;         // sMain*: +0x68 f32 frame delta (target frames)
     enhanced::coop::push::Policy s_push;
     float s_pushMove[2];                             // the local player's own move, last push-out
     int s_pushRoom = -1, s_pushRemoteRoom = -1;      // the rooms the two players are in, and since when (who came in last)
@@ -974,8 +974,8 @@ namespace
         if (s_push.Current() == enhanced::coop::push::Mode::GiveWay)
         {
             // Stepping away from the puppet, through the stage collision that follows.
-            auto main = *reinterpret_cast<uint8_t**>(kMainPtr);
-            float delta = main != nullptr ? ReadAt<float>(main, 0x68) : 1.0f;
+            auto main = ::mt::sMain::instance;
+            float delta = main != nullptr ? main->mDelta : 1.0f;
             delta = delta > 0.0f && delta < 4.0f ? delta : 1.0f;
             move[0] += s_push.Step()[0] * delta;
             move[2] += s_push.Step()[1] * delta;

@@ -16,5 +16,9 @@ namespace game
         /// Whether Action is held. What a door trigger asks (cond 31, 0x566790).
         /// @address vtable +0x44
         bool action() { return interop::vcall<0x44, &cPlayerPad::action>(this); }
+
+        /// Whether Action was pressed this frame (0x563F40).
+        /// @address vtable +0x48
+        bool actionPressed() { return interop::vcall<0x48, &cPlayerPad::actionPressed>(this); }
     };
 }

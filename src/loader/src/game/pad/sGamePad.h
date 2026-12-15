@@ -21,6 +21,10 @@ namespace game
             uint32_t _04;
         };
 
+        /// Player ch's controls (a dummy while a door loads).
+        /// @address 0x600630
+        cPlayerPad* getPlayerInput(int ch);
+
         uint8_t _00[0xC24];
         /// +0xC24, the controls of players 1 and 2. getPlayerInput (0x600630) reads these, but hands out a dummy
         /// (+0xC34) while a door loads.
