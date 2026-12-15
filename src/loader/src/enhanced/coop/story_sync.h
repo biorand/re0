@@ -1647,6 +1647,15 @@ namespace enhanced::coop::story
         SplitId EndsAt(uint8_t character) const { return m_endsAt[CharacterIndex(character)]; }
         SplitId Current() const { return m_split; }
         bool LocalSpectating() const { return RoleOf(m_local) == Role::Spectate; }
+        // With no other player (the session is down): the character this PC plays alone, as single-player
+        // would after the split's zap: its own, unless the split leaves it out of play (Spectate or Wait)
+        // while the other one plays. Before, a host whose Rebecca waited at the brake (split 3) kept her
+        // when the guest's Billy left: she couldn't move, and the brake's timer ran out.
+        uint8_t SoloCharacter() const
+        {
+            uint8_t other = OtherCharacter(m_local);
+            return RoleOf(m_local) != Role::Play && RoleOf(other) == Role::Play ? other : m_local;
+        }
         // This player spectates a split that began with SubDelete (#9, the ch03 cable car): in
         // single-player the game deleted this character there, and the split's end respawns it from
         // the room's arrange (pl0f T4 SetEnemyFlag 95). The spectator's PC deletes its own character

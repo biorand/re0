@@ -144,6 +144,9 @@ namespace enhanced::coop
     // This PC's character is out of play: its player watches the other one (the controlled unit is
     // the other player's character, driven from its PlayerState; input is ignored).
     bool StorySpectating();
+    // story_glue.cpp: with no other player connected, the character this PC plays alone (1 Rebecca, 2 Billy; -1
+    // none): its own, unless the story's flags leave it waiting or spectating while the other one plays.
+    int StorySoloCharacter();
     // This PC spectates a split that deleted its character in single-player (SubDelete): the
     // character is deleted here too, and the split's end respawns it.
     bool StorySpectatorDeleted();

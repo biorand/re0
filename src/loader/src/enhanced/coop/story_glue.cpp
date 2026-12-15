@@ -3574,6 +3574,21 @@ namespace enhanced::coop
         return spectate;
     }
 
+    int StorySoloCharacter()
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session || Opt().character == enhanced::coop::PlayerCharacter::Keep)
+            return -1;
+        story::SplitPolicy splits(Self(), LocalChar());
+        bool ok = false;
+        Guarded([&] {
+            splits.FromFlags(GetFlag);
+            ok = true;
+        });
+        if (!ok)
+            return -1;
+        return splits.SoloCharacter() == story::kBilly ? 2 : 1;
+    }
+
     bool StorySpectatorDeleted()
     {
         if (!Opt().story || !Opt().sync || !GetConfig().session || s_story == nullptr)

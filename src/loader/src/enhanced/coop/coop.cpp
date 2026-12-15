@@ -205,8 +205,21 @@ namespace
         return enhanced::WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
     }
 
+    // The session is down (the other player left, or the link is gone): this PC plays alone, with the
+    // character the story's flags have in play. A player whose character waits (the train brake, split 3)
+    // or spectates takes the other one, as the single-player zap would; -1 when that doesn't apply.
+    int SoloMode()
+    {
+        if (!enhanced::coop::GetConfig().session || enhanced::coop::net::GetState() == enhanced::coop::net::State::Connected)
+            return -1;
+        return enhanced::coop::StorySoloCharacter();
+    }
+
     int DesiredMode()
     {
+        int solo = SoloMode();
+        if (solo > 0)
+            return solo;
         // M6: while this player spectates, the controlled unit is the other player's character (a
         // new game has no Billy until tr0f T4, so it already is; after a mid-game split such as the
         // ch03 cable car both units exist, and ApplyCharacter swaps to it).
@@ -1655,8 +1668,18 @@ namespace
         auto partner = players->mpPartner;
         if (desired < 0 || ctrl == nullptr || partner == nullptr || CharacterOf(ctrl) == desired)
             return;
-        enhanced::Log("coop: swapPlayer(%d): controlled %s -> %s", desired, CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
-                     desired == 2 ? "billy" : "rebecca");
+        bool solo = SoloMode() > 0;
+        if (solo && SceneOf(partner) != SceneOf(ctrl))
+        {
+            // Alone, the other character in another room: no swap across rooms here (the game's zap would load
+            // that room); it waits until they share a room.
+            static uint32_t s_soloLogged;
+            if (s_soloLogged++ == 0)
+                enhanced::Log("coop: alone: %s plays in this split, but is in another room: no swap", desired == 2 ? "billy" : "rebecca");
+            return;
+        }
+        enhanced::Log("coop: swapPlayer(%d): controlled %s -> %s%s", desired, CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
+                     desired == 2 ? "billy" : "rebecca", solo ? " (alone: the character the story has in play)" : "");
         players->swapPlayer(desired);
         players->refresh();
         ctrl = players->mpControlled;
