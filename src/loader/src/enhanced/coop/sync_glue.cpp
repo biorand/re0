@@ -1428,12 +1428,15 @@ namespace enhanced::coop
         if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
             return EXCEPTION_CONTINUE_SEARCH;
         uintptr_t eip = e->ContextRecord->Eip;
-        if (eip < 0x401000 || eip >= 0xC50000 || InterlockedIncrement(&s_logged) > 6)
+        // Also a jump to data (an execute violation: dm00, a call through a float, Dec 2026), where only
+        // the stack tells the caller.
+        bool execute = e->ExceptionRecord->ExceptionInformation[0] == 8;
+        if ((!execute && (eip < 0x401000 || eip >= 0xC50000)) || InterlockedIncrement(&s_logged) > 6)
             return EXCEPTION_CONTINUE_SEARCH;
         char list[400];
         FormatGameStack(reinterpret_cast<const uint32_t*>(e->ContextRecord->Esp), list, sizeof(list));
         Log("coop: CRASH access violation at 0x%08X (%s 0x%08X) eax=%08X ecx=%08X; stack:%s", static_cast<unsigned>(eip),
-            e->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
+            execute ? "execute" : e->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
             static_cast<unsigned>(e->ExceptionRecord->ExceptionInformation[1]), static_cast<unsigned>(e->ContextRecord->Eax),
             static_cast<unsigned>(e->ContextRecord->Ecx), list);
         return EXCEPTION_CONTINUE_SEARCH;

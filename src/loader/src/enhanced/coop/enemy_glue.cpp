@@ -23,6 +23,7 @@
 #include "../x86emit.h"
 #include "game/arrange/sArrange.h"
 #include "game/chara/enemy/uEnemy10.h"
+#include "game/chara/enemy/uEnemy34.h"
 #include "game/chara/enemy/uEnemy43.h"
 #include "game/chara/enemy/uEnemy47.h"
 #include "game/chara/player/sPlayer.h"
@@ -60,6 +61,7 @@ namespace
     // Its 18 leech pieces (0x45) are placed by 0x4A8CC0 (in the update, after the routine) from a
     // per-piece state machine whose states only routine code sets (LeechPieces in enemy_format.h).
     constexpr int kMarcusType = 0x43;
+    constexpr int kSpiderType = 0x34;
     constexpr int kMarcusBodyType = 0x44, kMarcusPieceType = 0x45, kMarcusLeechType = 0x41;
     // A chara's model and motion banks come from its chara resource: sGameChara::create (0x51FA40)
     // binds it through 0x51F570, which calls uCharaBase::applyResource (vtable +0xB0, 0x5291A0).
@@ -141,6 +143,8 @@ namespace
     const ::game::uEnemyBase* Enemy(const void* p) { return static_cast<const ::game::uEnemyBase*>(p); }
     ::game::uEnemy10* Zombie(void* p) { return static_cast<::game::uEnemy10*>(p); }
     const ::game::uEnemy10* Zombie(const void* p) { return static_cast<const ::game::uEnemy10*>(p); }
+    ::game::uEnemy34* Spider(void* p) { return static_cast<::game::uEnemy34*>(p); }
+    const ::game::uEnemy34* Spider(const void* p) { return static_cast<const ::game::uEnemy34*>(p); }
     ::game::uEnemy43* Marcus(void* p) { return static_cast<::game::uEnemy43*>(p); }
     const ::game::uEnemy43* Marcus(const void* p) { return static_cast<const ::game::uEnemy43*>(p); }
     ::game::uEnemy47* QueenLeech(void* p) { return static_cast<::game::uEnemy47*>(p); }
@@ -360,6 +364,11 @@ namespace
                 s.target = enemy::kNoCharacter;
             s.variant = Zombie(unit)->mVariant;
         }
+        else if (type == kSpiderType)
+        {
+            int32_t surface = Spider(unit)->mSurface;
+            s.variant = static_cast<uint8_t>(surface >= 0 && surface <= 2 ? surface : 0xFF);
+        }
         for (int i = 0; i < 4; i++)
             s.attr[i] = Enemy(unit)->mAttr[i];
         s.state = Enemy(unit)->mState & ~enemy::kStateNoCopy;
@@ -458,6 +467,12 @@ namespace
         // so the room node saved when this PC leaves matches the owner's (tr08 node 45 was 2 vs 1).
         if (IsZombieType(s.type) && enhanced::coop::game::ValidZombieVariant(s.variant))
             Zombie(unit)->mVariant = s.variant;
+        // A spider's routine-1 subs are per surface (uEnemy34::mSurface): its hit moves the owner's to
+        // another surface, which the puppet (hit only on the owner) kept. The owner's death state then
+        // ran sub 17 of the ceiling's table, which led to a sub past its end and a call to 0x44A00000
+        // (dm00, Dec 2026).
+        if (s.type == kSpiderType && enhanced::coop::game::ValidSpiderSurface(s.variant))
+            Spider(unit)->mSurface = s.variant;
         for (int i = 0; i < 4; i++)
             Enemy(unit)->mAttr[i] = s.attr[i];
         LeaveOutMissingTarget(unit, s);
