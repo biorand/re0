@@ -336,6 +336,10 @@ namespace
         for (int i = 0; i < 3; i++)
             s.pos[i] = Finite(Chara(unit)->mPos[i]);
         s.yaw = Finite(YawOf(unit));
+        float quat[4];
+        for (int i = 0; i < 4; i++)
+            quat[i] = Chara(unit)->mQuat[i];
+        enemy::PackRotation(quat, s.rot);
         s.motion0 = Chara(unit)->mMotion0;
         s.motion1 = Chara(unit)->mMotion1;
         s.frame0 = Finite(Chara(unit)->mFrame0);
@@ -421,12 +425,21 @@ namespace
         }
     }
 
+    // The owner's rotation (enemy::PuppetRotation; 0x719F20, which setYaw calls, writes only these).
+    void WriteRotation(uint8_t* unit, const EnemyState& s)
+    {
+        float q[4];
+        enemy::PuppetRotation(s.rot, s.yaw, q);
+        for (int i = 0; i < 4; i++)
+            Chara(unit)->mQuat[i] = q[i];
+    }
+
     // Writes an owner state into a unit. `takeover`: also the fields only a takeover needs.
     void WriteState(uint8_t* unit, const EnemyState& s, bool takeover)
     {
         for (int i = 0; i < 3; i++)
             Chara(unit)->mPos[i] = s.pos[i];
-        Chara(unit)->setYaw(s.yaw);
+        WriteRotation(unit, s);
         PlayLayer0(unit, s.motion0, s.frame0);
         if (s.type == kMarcusType)
         {
@@ -1341,7 +1354,7 @@ namespace
                                          id.slot, pos[0], pos[1], pos[2], newest.pos[0], newest.pos[1], newest.pos[2]);
                         for (int i = 0; i < 3; i++)
                             Chara(unit)->mPos[i] = newest.pos[i];
-                        Chara(unit)->setYaw(newest.yaw);
+                        WriteRotation(unit, newest);
                         break;
                     case enemy::DyingFix::None:
                         break;

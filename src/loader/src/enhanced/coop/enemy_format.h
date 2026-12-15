@@ -154,7 +154,7 @@ namespace enhanced::coop::enemy
     // One enemy as its room owner sees it. Sent ~20 Hz in EnemyRoomBatch (unreliable), and in
     // full in EnemyHandoff / EnemyDied (reliable).
     //
-    // Wire layout (80 bytes):
+    // Wire layout (88 bytes):
     //   0x00 u16  slot          net id (EnemyNetId, room from the message)
     //   0x02 u8   childType
     //   0x03 u8   childIndex
@@ -179,6 +179,8 @@ namespace enhanced::coop::enemy
     //   0x4C u8   pose          +0x67C8 (spawn pose; 0x80 = head gone)
     //   0x4D u8   lastAttacker  +0x6860 as a character (kNoCharacter, kRebecca, kBilly, kOther...)
     //   0x4E u16  lastWeapon    +0x6864
+    //   0x50 i16  rot[4]        +0x50 quaternion x, y, z, w times 32767 (PackRotation): a spider
+    //                           on a wall or ceiling is tilted, which yaw alone loses
     struct EnemyState
     {
         EnemyNetId id;
@@ -203,11 +205,12 @@ namespace enhanced::coop::enemy
         uint8_t pose = 0;
         uint8_t lastAttacker = kNoCharacter;
         uint16_t lastWeapon = 0;
+        int16_t rot[4] = {};
 
         bool Dead() const { return hp <= 0 || (state & kStateDead) != 0; }
         bool operator==(const EnemyState&) const = default;
     };
-    inline constexpr size_t kEnemyStateSize = 80;
+    inline constexpr size_t kEnemyStateSize = 88;
 
     inline void WriteEnemyState(Writer& w, const EnemyState& s)
     {
@@ -236,6 +239,8 @@ namespace enhanced::coop::enemy
         w.U8(s.pose);
         w.U8(s.lastAttacker);
         w.U16(s.lastWeapon);
+        for (int16_t q : s.rot)
+            w.U16(static_cast<uint16_t>(q));
     }
 
     // False if short, or a float is not finite (never put NaN into a unit), or the id is bad.
@@ -266,34 +271,95 @@ namespace enhanced::coop::enemy
         s.pose = r.U8();
         s.lastAttacker = r.U8();
         s.lastWeapon = r.U16();
+        for (int16_t& q : s.rot)
+            q = static_cast<int16_t>(r.U16());
         if (!r.Ok() || !s.id.Valid() || s.routine > 4)
             return false;
         const float f[] = {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed};
         return Finite(f, std::size(f));
     }
 
+    // ---- Rotation ---------------------------------------------------------------------------------
+
+    // A unit quaternion (+0x50: x, y, z, w) as EnemyState::rot.
+    inline void PackRotation(const float q[4], int16_t out[4])
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            float v = std::isfinite(q[i]) ? std::clamp(q[i], -1.0f, 1.0f) : 0.0f;
+            out[i] = static_cast<int16_t>(std::lround(v * 32767.0f));
+        }
+    }
+
+    // Between two rotations (the short way, normalized again in PuppetRotation).
+    inline void LerpRotation(const int16_t a[4], const int16_t b[4], float t, int16_t out[4])
+    {
+        int dot = 0;
+        for (int i = 0; i < 4; i++)
+            dot += a[i] * b[i];
+        float sign = dot < 0 ? -1.0f : 1.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            float v = a[i] + (sign * b[i] - a[i]) * t;
+            out[i] = static_cast<int16_t>(std::lround(std::clamp(v, -32767.0f, 32767.0f)));
+        }
+    }
+
+    // Tilt (x or z of the quaternion) above which a puppet takes the owner's whole rotation:
+    // about 2.3 degrees. A unit on the floor stays under 0.01.
+    inline constexpr float kTiltedRotation = 0.02f;
+
+    // The quaternion a puppet gets (w >= 0, as 0x719F20 leaves it): the owner's whole rotation
+    // when the owner's unit is tilted (a spider on a wall or ceiling), else a turn about Y by
+    // `yaw`. setYaw (0x71AC90) changes only the yaw of the unit's own rotation, so a puppet kept
+    // the tilt it had last time it was tilted: a spider back on the floor stood on its side, 70
+    // units up and 30 off (dm00, Dec 2026).
+    inline void PuppetRotation(const int16_t rot[4], float yaw, float out[4])
+    {
+        float q[4];
+        float n = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            q[i] = rot[i] / 32767.0f;
+            n += q[i] * q[i];
+        }
+        bool tilted = n > 0.25f && (std::fabs(q[0]) > kTiltedRotation || std::fabs(q[2]) > kTiltedRotation);
+        if (!tilted)
+        {
+            float y = std::isfinite(yaw) ? yaw : 0.0f;
+            q[0] = 0;
+            q[1] = std::sin(y * 0.5f);
+            q[2] = 0;
+            q[3] = std::cos(y * 0.5f);
+            n = 1;
+        }
+        float inv = (q[3] < 0 ? -1.0f : 1.0f) / std::sqrt(n);
+        for (int i = 0; i < 4; i++)
+            out[i] = q[i] * inv;
+    }
+
     // ---- EnemyRoomBatch (0x1C0 + part, unreliable) ------------------------------------------------
 
     // The owner's enemies of one room, sampled together. Split into parts so each fits in one
-    // unreliable message (net::kMaxUnreliableSize, 1168 bytes): 14 states per part, at most 8
-    // parts (112 enemies). Every part carries the whole header, so each is usable on its own.
+    // unreliable message (net::kMaxUnreliableSize, 1168 bytes): 13 states per part, at most 8
+    // parts (104 enemies). Every part carries the whole header, so each is usable on its own.
     //
-    // Wire layout (20 + 80n bytes):
+    // Wire layout (20 + 88n bytes):
     //   0x00 u8   version       kBatchVersion
     //   0x01 u8   part          0..partCount-1 (also the message id - 0x1C0)
     //   0x02 u8   partCount     1..8
-    //   0x03 u8   count         n (1..14; 0 only for a room with no enemies, part 0 of 1)
+    //   0x03 u8   count         n (1..13; 0 only for a room with no enemies, part 0 of 1)
     //   0x04 u16  room
     //   0x06 u16  rosterVersion the newest EnemySpawnInfo the owner sent for this room
     //   0x08 u32  seq           owner's batch sequence (+1 per sample, shared by its parts)
     //   0x0C u32  timeMs        owner's clock at the sample
     //   0x10 u32  hitAck        newest EnemyHit seq the owner has applied from the receiver
     //   0x14 n × EnemyState
-    inline constexpr uint8_t kBatchVersion = 1;
+    inline constexpr uint8_t kBatchVersion = 2; // 2: EnemyState rot
     inline constexpr size_t kBatchHeaderSize = 20;
-    inline constexpr size_t kStatesPerPart = (net::kMaxUnreliableSize - kBatchHeaderSize) / kEnemyStateSize; // 14
+    inline constexpr size_t kStatesPerPart = (net::kMaxUnreliableSize - kBatchHeaderSize) / kEnemyStateSize; // 13
     inline constexpr size_t kMaxBatchEnemies = kStatesPerPart * kMaxBatchParts;
-    static_assert(kStatesPerPart == 14);
+    static_assert(kStatesPerPart == 13);
     static_assert(kBatchHeaderSize + kStatesPerPart * kEnemyStateSize <= net::kMaxUnreliableSize);
 
     struct EnemyRoomBatch
