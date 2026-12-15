@@ -111,6 +111,8 @@ namespace enhanced::coop
     float PuppetStruggleWeight(float padWeight, bool cerberusPin);
     // The remote player's struggle presses received so far.
     uint32_t PuppetStrugglesReceived();
+    // The remote player's think state and sub from its last state (false: no state, or it spectates).
+    bool RemoteThinkState(int& state, int& sub);
 
     // Enemies and combat (enemy_glue.cpp, M5). All game thread.
     void InstallEnemyHooks();

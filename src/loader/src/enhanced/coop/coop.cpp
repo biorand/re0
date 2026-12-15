@@ -2348,6 +2348,18 @@ namespace enhanced::coop
 
     uint32_t PuppetStrugglesReceived() { return s_struggleRelay.Received(); }
 
+    bool RemoteThinkState(int& state, int& sub)
+    {
+        if (!NetAlive() || s_remote.Count() == 0)
+            return false;
+        const auto& st = s_remote.Latest();
+        if (st.flags & game::kStateSpectating)
+            return false;
+        state = st.thinkState;
+        sub = st.thinkSub;
+        return true;
+    }
+
     bool RemotePlayerElsewhere(RemotePlace& out)
     {
         if (!NetAlive() || !s_parkedByUs || enhanced::coop::StorySpectating() || RemotePlayerSpectating())
