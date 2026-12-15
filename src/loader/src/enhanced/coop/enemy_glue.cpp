@@ -469,6 +469,12 @@ namespace
         else if (s.motion1 != 0xFFFF && Chara(unit)->mMotion1 != s.motion1 &&
                  enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::chara::uCharaBase*>(unit), s.motion1, "enemy puppet layer 1"))
             Chara(unit)->animSetType(1, s.motion1, 0, 4.0f, s.frame1);
+        // The owner's motion speed: an AI holds a pose with speed 0 and plays on with 1 from its routines, which a
+        // puppet doesn't run. tr10's second dog waits behind the window in routine 3 at speed 0 and its routine
+        // sets 1 for the jump: the puppet kept 0, so its motions stood still and only moved by PlayLayer0's
+        // 8-frame corrections, about 7 times a second, for the rest of its life (Dec 2026, the guest's dogs).
+        if (Chara(unit)->mSpeed != s.speed && enhanced::coop::game::ValidMotionSpeed(s.speed))
+            Chara(unit)->animSetSpeed(s.speed);
         Chara(unit)->mLife = s.hp;
         // The variant is rolled on each PC at the first spawn (0..2); the puppet keeps the owner's,
         // so the room node saved when this PC leaves matches the owner's (tr08 node 45 was 2 vs 1).

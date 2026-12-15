@@ -41,6 +41,11 @@ namespace enhanced::coop::game
     // A giant spider's surface (+0x6AE8: floor, wall, ceiling), sent in the zombie variant's byte.
     inline bool ValidSpiderSurface(uint8_t surface) { return surface <= 2; }
 
+    // A motion speed (unit +0x1004, uCharaBase::animSetSpeed 0x521B90): the AIs use 0 (hold the pose) and 1;
+    // the scripts' anim_speed ops go a little past it. Negative or huge would run a motion backwards or skip it.
+    inline constexpr float kMaxMotionSpeed = 8.0f;
+    inline bool ValidMotionSpeed(float speed) { return speed >= 0.0f && speed <= kMaxMotionSpeed; }
+
     inline constexpr uint8_t kPlayerStateVersion = 3; // 3: struggles, kStatePadInput (enemies 3)
 
     // PlayerState flags.

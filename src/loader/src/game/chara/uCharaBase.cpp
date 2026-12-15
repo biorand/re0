@@ -12,6 +12,8 @@ namespace game::chara
 
     void uCharaBase::animSetType(uint32_t layer, uint32_t packed, uint32_t flags, float interp, float start) { interop::call<0x521B00, &uCharaBase::animSetType>(this, layer, packed, flags, interp, start); }
 
+    void uCharaBase::animSetSpeed(float speed) { interop::call<0x521B90, &uCharaBase::animSetSpeed>(this, speed); }
+
     uint32_t uCharaBase::checkObjAtari(void* shape) { return interop::call<0x521D20, &uCharaBase::checkObjAtari>(this, shape); }
 
     uint32_t uCharaBase::getCharaID() { return interop::call<0x522AF0, &uCharaBase::getCharaID>(this); }

@@ -516,6 +516,8 @@ void TestRemoteRanges()
     CHECK(MotionInBank(0x0309, 10) && !MotionInBank(0x0309, 9) && !MotionInBank(0x0300, 0));
     CHECK(ValidZombieVariant(0) && ValidZombieVariant(2) && !ValidZombieVariant(3) && !ValidZombieVariant(0xFF));
     CHECK(ValidSpiderSurface(0) && ValidSpiderSurface(2) && !ValidSpiderSurface(3) && !ValidSpiderSurface(0xFF));
+    CHECK(ValidMotionSpeed(0.0f) && ValidMotionSpeed(1.0f) && ValidMotionSpeed(kMaxMotionSpeed) && !ValidMotionSpeed(-1.0f) &&
+          !ValidMotionSpeed(kMaxMotionSpeed + 1.0f));
 }
 
 // The players' push (player_push.h): solid, pass through, give way.
