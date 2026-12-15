@@ -272,6 +272,14 @@ void TestFormat()
     g.damage = -4;
     auto g2 = CombatRoundTrip(g);
     CHECK(g2.seq == 2 && g2.target == kRebecca && g2.enemyType == 0x40 && g2.enemy == g.enemy && g2.phase == 3 && g2.damage == -4);
+    CHECK(g2.pull == 0);
+    // A Lurker's pull: no phase change, the distance in tenths in the old reserved field.
+    g.phase = combat::kGrabNoPhase;
+    g.damage = 0;
+    g.pull = 70;
+    auto g3 = CombatRoundTrip(g);
+    CHECK(g3.phase == combat::kGrabNoPhase && g3.damage == 0 && g3.pull == 70);
+    CHECK(combat::Encode(g).size() == 20);
 
     combat::PlayerDied pd;
     pd.character = kRebecca;

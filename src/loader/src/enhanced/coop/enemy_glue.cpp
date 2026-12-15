@@ -25,6 +25,7 @@
 #include "game/arrange/sArrange.h"
 #include "game/chara/enemy/uEnemy10.h"
 #include "game/chara/enemy/uEnemy2a.h"
+#include "game/chara/enemy/uEnemy30.h"
 #include "game/chara/enemy/uEnemy34.h"
 #include "game/chara/enemy/uEnemy35.h"
 #include "game/chara/enemy/uEnemy43.h"
@@ -32,6 +33,7 @@
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/item/sItem.h"
+#include "mt/sMain.h"
 
 #include <cmath>
 #include <intrin.h>
@@ -715,15 +717,52 @@ namespace
                      h.enemy.slot, h.enemyType, h.group, h.index, before, Chara(local)->mLife);
     }
 
+    // What uEnemy30::pull does to its target: forward by distance (scaled by the frame's delta) through the
+    // collision move, in steps no longer than the unit's stage sphere.
+    void PullForward(::game::uCharaBase* unit, float distance)
+    {
+        auto main = ::mt::sMain::instance;
+        float delta = main != nullptr ? main->mDelta : 1.0f;
+        for (int i = 0; distance > 0.0f && i < 16; i++)
+        {
+            float step = unit->stageSphere(0)[3];
+            if (!(step > 0.0f))
+                break;
+            float chunk = distance > step ? step : distance;
+            distance -= chunk;
+            float move[4] = {0.0f, 0.0f, delta * chunk, 0.0f};
+            unit->collisionMove(move);
+        }
+    }
+
+    uint32_t s_pullsApplied, s_pullLogMs;
+
     void ApplyGrab(const combat::GrabEvent& g)
     {
         auto local = LocalUnit();
         if (local == nullptr)
             return;
-        Player(local)->setGrabPhase(g.phase);
+        if (g.phase != combat::kGrabNoPhase)
+            Player(local)->setGrabPhase(g.phase);
         if (g.damage != 0)
             Chara(local)->mLife = Chara(local)->mLife - g.damage;
-        enhanced::Log("coop: enemy: grab #%u from slot %u: phase %u damage %d", g.seq, g.enemy.slot, g.phase, g.damage);
+        if (g.pull != 0)
+        {
+            // Only while held: a pull that comes after the release is dropped.
+            auto think = Player(local)->mpThink;
+            if (think != nullptr && think->mState == 2)
+            {
+                PullForward(Chara(local), g.pull / 10.0f);
+                s_pullsApplied++;
+            }
+            uint32_t now = NowMs();
+            if (now - s_pullLogMs >= 2000)
+                enhanced::Log("coop: enemy: slot %u (type 0x%02X) pulls our player %.1f (%u pulls so far)", g.enemy.slot, g.enemyType,
+                              g.pull / 10.0f, s_pullsApplied);
+            s_pullLogMs = now;
+        }
+        if (g.phase != combat::kGrabNoPhase || g.damage != 0)
+            enhanced::Log("coop: enemy: grab #%u from slot %u: phase %u damage %d", g.seq, g.enemy.slot, g.phase, g.damage);
     }
 
     void PlayShots(const enemy::ShotReplay& r)
@@ -1287,6 +1326,27 @@ namespace
         d.have = true;
     }
 
+    // A Lurker swallowing our player on the owner's PC (routine 1 sub 7) turns our player toward itself every
+    // frame, and our player's swallowed loop (think 2/10 step 2) walks it in until the owner's tongue reaches
+    // the puppet of it. Here the frog is a puppet whose routine doesn't run, so nothing turned our player: it
+    // struggled facing the catwalk rail and the owner's frog waited for it forever (night 3). Turn it here.
+    uint32_t s_swallowTurnMs = 0;
+    void TurnSwallowed(uint8_t* unit, const EnemyState& st)
+    {
+        auto local = LocalUnit();
+        if (local == nullptr || st.routine != ::game::uEnemy30::kSwallowRoutine || st.sub != ::game::uEnemy30::kSwallowSub ||
+            reinterpret_cast<uint8_t*>(Player(local)->mpAttacker) != unit)
+            return;
+        auto think = Player(local)->mpThink;
+        if (think == nullptr || think->mState != 2 || think->mSub != 10 || think->mStep != 2)
+            return;
+        Chara(local)->turnTo(Chara(unit)->mPos, ::game::uEnemy30::kSwallowTurn);
+        uint32_t now = NowMs();
+        if (now - s_swallowTurnMs > 3000)
+            enhanced::Log("coop: enemy: a puppet Lurker (slot %u) swallows our player: turned toward it", st.id.slot);
+        s_swallowTurnMs = now;
+    }
+
     // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
     int __cdecl PuppetRoutine(uint8_t* unit, int r)
     {
@@ -1331,6 +1391,8 @@ namespace
                 if (type == kMarcusType && !id.IsChild())
                     MarcusDiagLog(unit, id.slot, true);
                 WriteState(unit, st, false);
+                if (type == ::game::uEnemy30::kType && !id.IsChild())
+                    TurnSwallowed(unit, st);
                 if (type == kMarcusType && !id.IsChild())
                 {
                     MarcusDiagWrote(unit);
@@ -1737,6 +1799,40 @@ namespace
         return RemoteThinkFor(think, state, sub) ? sub : think->sub();
     }
 
+    // A Lurker this PC runs reels in its target with uEnemy30::pull (7 a frame while its tongue is out of reach).
+    // On the remote player's puppet the network position undoes it the next frame, so that player was never
+    // pulled in, and the frog waited at sub 7 step 2 for it forever (night 3). The pull goes to that player's
+    // PC (GrabEvent::pull), which moves its own player the same way. Called from a trampoline at the three call
+    // sites with the arguments in place (the reference is the caller's, which the game releases).
+    uint32_t s_pullsSent, s_pullSendLogMs;
+
+    void __cdecl ObserveLurkerPull(uint8_t* frog, const ::game::uEnemy30::UnitRef* target, float distance)
+    {
+        if (s_es == nullptr || target == nullptr || distance <= 0.0f || reinterpret_cast<uint8_t*>(target->mpUnit) != PuppetUnit())
+            return;
+        enhanced::Guarded([&]
+        {
+            EnemyNetId id;
+            int type = 0;
+            if (!EnemyIdOf(frog, id, &type) || !s_es->RunsAi(id.room))
+                return;
+            combat::GrabEvent g;
+            g.target = PeerChar();
+            g.enemyType = static_cast<uint8_t>(type);
+            g.enemy = id;
+            g.phase = combat::kGrabNoPhase;
+            float tenths = distance * 10.0f + 0.5f;
+            g.pull = static_cast<uint16_t>(tenths < 65535.0f ? tenths : 65535.0f);
+            s_es->SendGrab(g, s_out);
+            Flush();
+            s_pullsSent++;
+            uint32_t now = NowMs();
+            if (now - s_pullSendLogMs >= 2000)
+                enhanced::Log("coop: enemy: slot %u (type 0x%02X) pulls the remote player %.1f: sent (%u so far)", id.slot, type, distance, s_pullsSent);
+            s_pullSendLogMs = now;
+        });
+    }
+
     // Executable memory for the routine thunk trampolines.
     uint8_t* s_arena;
     size_t s_arenaUsed;
@@ -1869,6 +1965,43 @@ namespace enhanced::coop
                 Log("coop: enemy: vtable 0x%08X +0xA4 is 0x%08X; the small bats aren't puppeted", static_cast<unsigned>(::game::uEnemy35::kVtable),
                     static_cast<unsigned>(*slot));
         }
+        // The Lurker's pulls (ObserveLurkerPull): push ecx; push [esp+0x18] (distance); lea eax,[esp+0xC] (the
+        // reference); push eax; push ecx; call; add esp,0xC; pop ecx; jmp pull. The callee sees its stack as before.
+        int pulls = 0;
+        {
+            Emitter e(s_arena + s_arenaUsed, 4096 - s_arenaUsed, reinterpret_cast<uintptr_t>(s_arena + s_arenaUsed));
+            e.Push(enhanced::x86::Ecx);
+            e.PushEspDisp(0x18);
+            const uint8_t leaEax[4] = {0x8D, 0x44, 0x24, 0x0C};
+            e.Bytes(leaEax, sizeof(leaEax));
+            e.Push(enhanced::x86::Eax);
+            e.Push(enhanced::x86::Ecx);
+            e.Call(reinterpret_cast<uintptr_t>(&ObserveLurkerPull));
+            e.AddEsp(0xC);
+            e.Pop(enhanced::x86::Ecx);
+            e.Jmp(::game::uEnemy30::kPull);
+            if (!e.Overflowed())
+            {
+                uintptr_t tramp = e.Start();
+                s_arenaUsed += (e.Size() + 15) & ~static_cast<size_t>(15);
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(tramp), e.Size());
+                for (uintptr_t call : ::game::uEnemy30::kPullCalls)
+                {
+                    auto p = reinterpret_cast<const uint8_t*>(call);
+                    int32_t rel;
+                    std::memcpy(&rel, p + 1, 4);
+                    if (p[0] != 0xE8 || call + 5 + rel != ::game::uEnemy30::kPull)
+                    {
+                        Log("coop: enemy: unexpected code at 0x%08X; the Lurker's pull there isn't sent", static_cast<unsigned>(call));
+                        continue;
+                    }
+                    uint8_t code[5] = {0xE8};
+                    int32_t newRel = static_cast<int32_t>(tramp - (call + 5));
+                    std::memcpy(code + 1, &newRel, 4);
+                    pulls += WriteMemory(reinterpret_cast<void*>(call), code, 5) ? 1 : 0;
+                }
+            }
+        }
         int target = PatchTargetGuard<0>() + PatchTargetGuard<1>();
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
@@ -1880,8 +2013,8 @@ namespace enhanced::coop
                                  ::game::uEnemyBase::kCodeEnd);
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
             "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2, struggle checks %d/22, "
-            "struggle weights %d/27, target think state reads %d/32 and sub reads %d/15",
-            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights, states, subs);
+            "struggle weights %d/27, target think state reads %d/32 and sub reads %d/15, Lurker pulls %d/3",
+            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights, states, subs, pulls);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
