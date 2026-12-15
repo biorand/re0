@@ -1209,6 +1209,30 @@ namespace
                kind == DebugActionKind::CoopTest;
     }
 
+    // On the way back to the title (a game over, a quit): a room action still queued was for the game that just ended,
+    // and would otherwise run on the next game's first playable frame (Dec 2026: a teleport sent as the player died
+    // moved the guest's Billy off the floor right after the Continue). Actions queued at the title still wait.
+    void DropRoomActionsOnTitle(GameArea area)
+    {
+        static GameArea s_lastArea = GameArea::Unknown;
+        bool enteredTitle = area == GameArea::Title && s_lastArea != GameArea::Title;
+        s_lastArea = area;
+        if (!enteredTitle)
+            return;
+        EnterCriticalSection(&s_lock);
+        for (size_t i = 0; i < s_actionQueue.size();)
+        {
+            if (ActionCanRunOutsideRoom(s_actionQueue[i].action))
+            {
+                i++;
+                continue;
+            }
+            enhanced::Log("bot: action #%u kind=%u dropped: its game ended (title screen)", s_actionQueue[i].actionId, s_actionQueue[i].action.kind);
+            s_actionQueue.erase(s_actionQueue.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        LeaveCriticalSection(&s_lock);
+    }
+
     void DrainQueuedActions(bool inRoomPlayable)
     {
         for (;;)
@@ -1855,6 +1879,7 @@ namespace enhanced
             }
         }
 
+        DropRoomActionsOnTitle(enhanced::GuardedOr<GameArea>(GameArea::Unknown, [] { return IdentifyGameArea(SafeReadPtr<const void*>(kArea)); }));
         DrainQueuedActions(false);
 
         EnterCriticalSection(&s_lock);
