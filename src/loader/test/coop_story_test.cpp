@@ -1579,6 +1579,28 @@ namespace
         CHECK(sp.RoleOf(kBilly) == Role::Play && sp.RoleOf(kRebecca) == Role::Play);
         sp.FromFlags([](uint16_t f) { return f == 99 || f == 121; });
         CHECK(sp.RoleOf(kBilly) == Role::Wait && sp.RoleOf(kRebecca) == Role::Play);
+
+        // Alone in a split: only the caged Rebecca's player goes on with the other character (Billy), as
+        // single-player does; Billy's player in the Centurion's split, and the spectators of the other
+        // splits (Rebecca fallen into dm05, Billy deleted at the cable car or not joined yet), don't.
+        auto caged = [](uint16_t f) { return f == 99 || f == 178; };
+        SplitPolicy reb(Player::Host, kRebecca), bil(Player::Guest, kBilly);
+        reb.FromFlags(caged);
+        bil.FromFlags(caged);
+        CHECK(reb.SoloPlaysOther() && !bil.SoloPlaysOther());
+        // The caged Rebecca's place, only for her own (spectating) PC and only in sh1d / sh2a (base room 65).
+        float place[3] = {};
+        float placeYaw = -1;
+        CHECK(reb.SpectatorPlace(rooms::sh1d, place, placeYaw) && place[0] == 2904.0f && place[1] == 2275.0f && place[2] == 1745.0f);
+        CHECK(!reb.SpectatorPlace(rooms::sh1d + 1, place, placeYaw) && !bil.SpectatorPlace(rooms::sh1d, place, placeYaw));
+        reb.FromFlags([](uint16_t f) { return f == 99 || f == 178 || f == 177; }); // the Centurion is dead
+        CHECK(!reb.SoloPlaysOther());
+        reb.FromFlags([](uint16_t f) { return f == 99 || f == 192; });
+        CHECK(!reb.SoloPlaysOther() && !reb.SpectatorPlace(rooms::sh1d, place, placeYaw));
+        bil.FromFlags([](uint16_t f) { return f == 99 || f == 217; });
+        CHECK(!bil.SoloPlaysOther());
+        bil.FromFlags([](uint16_t) { return false; });
+        CHECK(!bil.SoloPlaysOther());
     }
 
     // ---- Game over --------------------------------------------------------------------------------
