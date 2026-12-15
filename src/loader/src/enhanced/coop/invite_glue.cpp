@@ -445,8 +445,7 @@ namespace
     int s_steadyFrames;       // frames in a row shorter than 50 ms
     // The request being handled: the lobby, the friend who invited, the host from the lobby's data.
     uint64_t s_reqLobby, s_reqFriend, s_reqHost;
-    // Steam's invite dialog: its key, the last ask (to tell whether the overlay opened), our 331 callback.
-    bool s_inviteKeyDown;
+    // Steam's invite dialog (bot CoopTest 13): the last ask (to tell whether the overlay opened), our 331 callback.
     uint64_t s_dialogAskedMs;
     uint64_t s_lastDialogMs;
     bool s_overlayCallback;
@@ -886,18 +885,11 @@ namespace
 
     // ---- Steam's invite dialog ----------------------------------------------------------------------
 
-    bool GameHasFocus()
-    {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-        return pid == GetCurrentProcessId();
-    }
-
     bool OpenInviteDialog(const char* from)
     {
         uint64_t now = NowMs();
         if (s_lastDialogMs != 0 && now - s_lastDialogMs < 1000)
-            return false; // a held or bouncing key
+            return false; // asked again within a second
         s_lastDialogMs = now;
         invite::InviteDialogContext c;
         c.commandLineSession = ExplicitSession();
@@ -933,17 +925,10 @@ namespace
         return called;
     }
 
-    // Every frame: the key, and what Steam's overlay did after we asked.
+    // Every frame: what Steam's overlay did after we asked. Players invite from Steam's friends list (Invite to
+    // Play); the dialog is opened only by the bot (CoopTest 13).
     void InviteDialogTick(uint64_t now)
     {
-        int key = FileConfig().inviteKey;
-        if (key > 0)
-        {
-            bool down = (GetAsyncKeyState(key) & 0x8000) != 0 && GameHasFocus();
-            if (down && !s_inviteKeyDown)
-                OpenInviteDialog(invite::HotkeyName(key).c_str());
-            s_inviteKeyDown = down;
-        }
         bool active = false;
         if (lobby::PopOverlayChange(active))
         {
@@ -1120,7 +1105,6 @@ namespace enhanced::coop
 
     bool InviteOpenOverlay(const char* from) { return OpenInviteDialog(from); }
 
-    int InviteKey() { return FileConfig().inviteKey; }
 
     void JoinHostBegin()
     {

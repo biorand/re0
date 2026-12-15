@@ -4,7 +4,7 @@
 // set nothing: Steam invites are on and every setting has a fixed default.
 //
 // 1. Steam invites (#176): with no session on the command line the game is single-player until
-//    someone joins through an invite (or the F6 / F5-menu invite dialog); the invite starts a
+//    someone joins through an invite (Steam's friends list, Invite to Play); the invite starts a
 //    session at runtime (config.cpp ArmRuntimeSession).
 //
 // 2. A fixed session from the command line (LAN without Steam, the test harness; CoopArgsToSettings):
@@ -29,17 +29,17 @@
 //   lobby_invite_only=0  local: 1 = enter only with a lobby invite, as a private Steam lobby (tests the knock)
 //   invite_presence=1    0 (tests): never write rich presence (connect_private, biorand_knock), so a
 //                        second game on the same Steam account leaves the first one's alone
-//   invite_key=F6        the key that opens Steam's invite dialog for our lobby (F1-F24, a virtual-key
-//                        code, or 0 for none); the F5 menu has the same entry
 //   net_delay=75         a bad network on what THIS game sends (impair.h). Off unless set; the same
 //   net_jitter=25        values on both games give a symmetric link (round trip = 2 x net_delay).
 //   net_loss=2           Delay and jitter in ms, loss in percent (0.01 steps), net_reorder=1 lets
 //   net_reorder=0        jitter reorder datagrams (default: in order).
 //   ...                  and the in-game keys of GameOptions below (character=, partner=, puppet_*,
-//                        sync=, story=, enemies=, inventory_pause=, player_collision=, state_log= ...)
+//                        sync=, story=, enemies=, state_log= ...)
 //   The keys above don't turn co-op on by themselves; any in-game key does (Enabled() from the start,
 //   for experiments without a session). The session keys (role=, peer=, port=, local_port=, bind=,
 //   transport=, peer_steamid=) are not read there: a session comes from the command line only.
+//   Fixed for every player, with no switch: the players collide (player_push.h), and the inventory
+//   and map pause only while no other player plays in this player's room (menu_pause.h, M16).
 //
 // With a session (the command line's or an invite's), co-op needs nothing else: the host plays
 // Rebecca and the guest Billy, zapping is off, the partner is the other player's network puppet,
@@ -99,14 +99,10 @@ namespace enhanced::coop
         bool puppetNoDamage = false;            // puppet_damage=0
         bool puppetWeapon = true;               // puppet_weapon=0: don't copy the remote weapon
         bool park = true;                       // park=0: leave the puppet in place when the remote is elsewhere
-        bool playerCollision = true;            // player_collision=0: the players walk through each other (player_push.h)
         int interpDelayMs = 100;                // interp_delay=<ms>
         int sendHz = 30;                        // send_hz=<n>
         int stateLog = 0;                       // state_log=<frames>
         bool flagWatch = false;                 // flag_watch=1
-        // inventory_pause=1: the inventory and the map always pause (single-player); =0: never.
-        // Unset: they pause only while no other player plays in this player's room (M16).
-        menu::Policy menuPause = menu::Policy::Coop;
         bool background = false;                // background=1
         bool overlay = true;                    // overlay=0: no co-op status line
         bool netLog = true;                     // net_log=0: no periodic send/receive/RTT line
@@ -134,9 +130,8 @@ namespace enhanced::coop
         // role= is set (--host / --join, or an invite): a network session (the network starts, and
         // the session defaults apply).
         bool session = false;
-        // #176: Steam invites (invites=, lobby=, lobby_dir=, lobby_port=, invite_key=).
+        // #176: Steam invites (invites=, lobby=, lobby_dir=, lobby_port=).
         bool invites = true;
-        int inviteKey = invite::kDefaultInviteKey; // virtual-key code, 0 = no key
         bool lobbyInviteOnly = false;              // lobby=local: entering needs a lobby invite (the knock)
         bool invitePresence = true;                // invite_presence=0: no rich presence writes (tests)
         bool localLobby = false;
@@ -385,7 +380,7 @@ namespace enhanced::coop
         {
             std::string v = CoopConfig::Lower(raw);
             if (key == "invites" || key == "lobby" || key == "lobby_dir" || key == "lobby_port" ||
-                key == "invite_key" || key == "lobby_invite_only" || key == "invite_presence")
+                key == "lobby_invite_only" || key == "invite_presence")
                 continue; // #176, below; they don't turn co-op on
             if (IsSessionKey(key) || key == "name" || key == "steam_api" || key == "steam_channel")
                 continue; // above
@@ -450,8 +445,7 @@ namespace enhanced::coop
                 g.puppetWeapon = flag(v);
             else if (key == "park")
                 g.park = flag(v);
-            else if (key == "player_collision")
-                g.playerCollision = flag(v);
+
             else if (key == "interp_delay")
                 g.interpDelayMs = number(key, v, 100, 0, 1000);
             else if (key == "send_hz")
@@ -460,8 +454,7 @@ namespace enhanced::coop
                 g.stateLog = number(key, v, 0, 0, 100000);
             else if (key == "flag_watch")
                 g.flagWatch = flag(v);
-            else if (key == "inventory_pause")
-                g.menuPause = flag(v) ? menu::Policy::Always : menu::Policy::Never;
+
             else if (key == "background")
                 g.background = flag(v);
             else if (key == "overlay")
@@ -497,14 +490,6 @@ namespace enhanced::coop
         cfg.lobbyPort = port("lobby_port", net::kDefaultPort, false);
         cfg.lobbyInviteOnly = flag(CoopConfig::Lower(cfg.GetString("lobby_invite_only", "0")));
         cfg.invitePresence = flag(CoopConfig::Lower(cfg.GetString("invite_presence", "1")));
-        if (auto key = cfg.Find("invite_key"))
-        {
-            int vk = invite::ParseHotkey(*key);
-            if (vk < 0)
-                warn("invite_key=" + *key + " is not F1-F24, a key code or 0; using " + invite::HotkeyName(invite::kDefaultInviteKey));
-            else
-                cfg.inviteKey = vk;
-        }
         return cfg;
     }
 

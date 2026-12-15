@@ -22,7 +22,8 @@
 //
 // Experiments (also usable without a session): character=, zap=0, partner=puppet with
 // puppet_source=offset|trail, puppet_motion=, puppet_damage=0, state_log=, flag_watch=1,
-// inventory_pause=0|1 (M16: the inventory and map pause rule, menu_pause.h), background=1, character_on_load=0.
+// background=1, character_on_load=0. The players' collision and the inventory and map pause rule (M16,
+// menu_pause.h) are fixed: no switch.
 //
 // Game addresses (Jan 28 2025 build), see the Co-op and Executable wiki pages.
 
@@ -1084,13 +1085,6 @@ namespace
             s_pushRemoteRoomMs = now;
         }
         uint32_t bits = ReadAt<uint32_t>(puppet, kUnitCollisionBits);
-        if (!Opt().playerCollision)
-        {
-            // player_collision=0 (M5): the players walk through each other.
-            if (!(bits & 1))
-                reinterpret_cast<BitsFn>(kSetSolidOff)(puppet, 1);
-            return;
-        }
         enhanced::coop::push::Frame f;
         f.present = present && SceneOf(local) != nullptr && SceneOf(local) == SceneOf(puppet);
         f.nowMs = now;
@@ -1873,8 +1867,8 @@ namespace
             enhanced::FormatRoomCode(localRoom, code);
             enhanced::Log("coop: menu: %s opened in %s (phase %d over %d, depth %d): %s; enemy inbox %zu, sync inbox %zu", MenuName(kind), code, phase,
                 below, depth,
-                st.pause ? (s_menuPause.GetPolicy() == menu::Policy::Always ? "paused (inventory_pause=1)" : "paused (no other player in this room)")
-                         : (s_menuPause.GetPolicy() == menu::Policy::Never ? "the game runs on (inventory_pause=0)"
+                st.pause ? (s_menuPause.GetPolicy() == menu::Policy::Always ? "paused (bot: always)" : "paused (no other player in this room)")
+                         : (s_menuPause.GetPolicy() == menu::Policy::Never ? "the game runs on (bot: never)"
                                                                            : "the game runs on (the other player is in this room)"),
                 enemyInbox, syncInbox);
         }
@@ -1962,7 +1956,7 @@ namespace enhanced::coop
             // M19: a session after one that ended: the hooks are in; only the byte patches went out.
             if (Opt().blockZap)
                 ApplySessionPatches(true);
-            s_menuPause.SetPolicy(Opt().menuPause);
+            s_menuPause.SetPolicy(menu::Policy::Coop);
             Log("coop: game hooks in from an earlier session (they did nothing in between)");
             return;
         }
@@ -2025,8 +2019,7 @@ namespace enhanced::coop
             // The players' push-out (player_push.h): the puppet's own push-out and put-back are off.
             bool a = PatchCallTo(kPushOutCall, kPushOut, reinterpret_cast<void*>(&Hook_PushOut));
             bool b = PatchCallTo(kShapeOverlapCall, kShapeOverlap, reinterpret_cast<void*>(&Hook_ShapeOverlap));
-            Log("coop: chara push-out hook %s, put-back hook %s (player_collision=%d)", a ? "ok" : "failed", b ? "ok" : "failed",
-                Opt().playerCollision ? 1 : 0);
+            Log("coop: chara push-out hook %s, put-back hook %s", a ? "ok" : "failed", b ? "ok" : "failed");
         }
         if (Opt().partner == PartnerMode::Network && Opt().story)
         {
@@ -2051,7 +2044,7 @@ namespace enhanced::coop
             if (t != nullptr)
                 CloseHandle(t);
         }
-        s_menuPause.SetPolicy(Opt().menuPause);
+        s_menuPause.SetPolicy(menu::Policy::Coop);
         InstallSyncHooks();
     }
 
@@ -2224,7 +2217,7 @@ namespace enhanced::coop
     void RevertSessionPatches()
     {
         ApplySessionPatches(false);
-        s_menuPause.SetPolicy(Opt().menuPause);
+        s_menuPause.SetPolicy(menu::Policy::Coop);
         // Parked or driven units are put back on the next playable frame (HandBackAfterSession).
         s_handBackPending = s_parkedByUs || s_spectateParked != nullptr || s_driven;
         if (s_handBackPending)
@@ -2262,8 +2255,8 @@ namespace enhanced::coop
     {
         auto p = policy == 1 ? menu::Policy::Always : policy == 2 ? menu::Policy::Never : menu::Policy::Coop;
         s_menuPause.SetPolicy(p);
-        Log("coop: menu: pause policy set to %s (bot)", p == menu::Policy::Always ? "always (inventory_pause=1)"
-                                                        : p == menu::Policy::Never ? "never (inventory_pause=0)"
+        Log("coop: menu: pause policy set to %s (bot)", p == menu::Policy::Always ? "always"
+                                                        : p == menu::Policy::Never ? "never"
                                                                                    : "the co-op rule");
     }
 

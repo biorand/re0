@@ -205,17 +205,17 @@ namespace
         CHECK(host.game.sendHz == 30 && host.game.interpDelayMs == 100 && host.game.park);
         CHECK(host.game.enemies && host.game.story && host.game.leechSync);
         CHECK(!ParseCoopSettings("[coop]\nrole=host\nleech_sync=0\n").game.leechSync);
-        // #176: invite_key= (the invite dialog's key) doesn't turn co-op on.
-        CHECK(none.inviteKey == 0x75);
-        auto key = ParseCoopSettings("[coop]\ninvite_key=F8\n");
-        CHECK(key.inviteKey == 0x77 && !key.coopKeys && !key.session);
-        CHECK(ParseCoopSettings("[coop]\ninvite_key=0\n").inviteKey == 0);
         CHECK(!none.lobbyInviteOnly && ParseCoopSettings("[coop]\nlobby=local\nlobby_invite_only=1\n").lobbyInviteOnly);
         CHECK(!ParseCoopSettings("[coop]\nlobby_invite_only=1\n").coopKeys);
         CHECK(none.invitePresence && !ParseCoopSettings("[coop]\ninvite_presence=0\n").invitePresence);
         CHECK(!ParseCoopSettings("[coop]\ninvite_presence=0\n").coopKeys);
-        std::vector<std::string> keyWarnings;
-        CHECK(ParseCoopSettings("[coop]\ninvite_key=ctrl\n", &keyWarnings).inviteKey == 0x75 && keyWarnings.size() == 1);
+        // Gone (players don't change them): invite_key= (F6), player_collision=, inventory_pause= are unknown keys.
+        for (const char* gone : {"invite_key=F8", "player_collision=0", "inventory_pause=1"})
+        {
+            std::vector<std::string> goneWarnings;
+            ParseCoopSettings(std::string("[coop]\n") + gone + "\n", &goneWarnings);
+            CHECK(goneWarnings.size() == 1 && goneWarnings[0].rfind("unknown key", 0) == 0);
+        }
 
         auto guest = ParseCoopSettings("[coop]\nrole=guest\npeer=127.0.0.1\n");
         CHECK(guest.session && guest.role == net::Role::Guest);
@@ -224,34 +224,34 @@ namespace
         // Overrides win over the session defaults, wherever they are in the file.
         std::vector<std::string> warnings;
         auto over = ParseCoopSettings("[coop]\ncharacter=rebecca\nzap=1\nrole=guest\npartner=ai\nbackground=0\n"
-                                 "puppet_damage=1\ninterp_delay=50\nsend_hz=20\npark=0\noverlay=0\nplayer_collision=0\n",
+                                 "puppet_damage=1\ninterp_delay=50\nsend_hz=20\npark=0\noverlay=0\n",
                                  &warnings);
         CHECK(warnings.empty());
         CHECK(over.game.character == PlayerCharacter::Rebecca);
         CHECK(!over.game.blockZap && !over.game.background && !over.game.puppetNoDamage && !over.game.park);
         CHECK(over.game.partner == PartnerMode::Ai && !over.game.overlay);
         CHECK(over.game.interpDelayMs == 50 && over.game.sendHz == 20);
-        CHECK(!over.game.playerCollision && guest.game.playerCollision);
+
         // The same from biorand-debug.ini's [coop], before the command line's session.
-        auto debugOver = ParseCoopSettings(DebugIniCoopSection("bot=1\n[coop]\nshared_death=0\nplayer_collision=0\nstory=0\n").text +
+        auto debugOver = ParseCoopSettings(DebugIniCoopSection("bot=1\n[coop]\nshared_death=0\nstory=0\n").text +
                                            CoopArgsToSettings(SplitCommandLine("re0hd.exe --host 127.0.0.1:27350 --name A")));
         CHECK(debugOver.session && debugOver.role == net::Role::Host && debugOver.bindAddress == "127.0.0.1");
-        CHECK(!debugOver.game.sharedDeath && !debugOver.game.playerCollision && !debugOver.game.story && debugOver.game.enemies);
-        // A player's game: no file, no command line. The fixed defaults (invites on, F6, collision, the co-op pause rule).
+        CHECK(!debugOver.game.sharedDeath && !debugOver.game.story && debugOver.game.enemies);
+        // A player's game: no file, no command line. The fixed defaults (invites on).
         auto player = ParseCoopSettings(DebugIniCoopSection("").text + CoopArgsToSettings(SplitCommandLine("re0hd.exe")));
         CHECK(!player.session && !player.coopKeys && player.invites && !player.localLobby && player.invitePresence);
-        CHECK(player.inviteKey == 0x75 && player.game.playerCollision && player.game.menuPause == enhanced::coop::menu::Policy::Coop);
+
 
         // The experiment keys.
         auto exp = ParseCoopSettings("[coop]\npartner=puppet\npuppet_source=trail\npuppet_delay=45\npuppet_motion=copy\n"
-                                "puppet_offset=-50,25\nstate_log=60\nflag_watch=1\ninventory_pause=0\n"
+                                "puppet_offset=-50,25\nstate_log=60\nflag_watch=1\n"
                                 "character_on_load=0\n",
                                 &warnings);
         CHECK(warnings.empty());
         CHECK(exp.game.partner == PartnerMode::Puppet && exp.game.source == PuppetSource::Trail);
         CHECK(exp.game.delay == 45 && exp.game.puppetMotion == 1);
         CHECK(exp.game.offsetX == -50.0f && exp.game.offsetZ == 25.0f);
-        CHECK(exp.game.stateLog == 60 && exp.game.flagWatch && exp.game.menuPause == enhanced::coop::menu::Policy::Never && !exp.game.characterOnLoad);
+        CHECK(exp.game.stateLog == 60 && exp.game.flagWatch && !exp.game.characterOnLoad);
 
         // Bad values warn and keep the default; unknown keys warn.
         warnings.clear();
@@ -301,13 +301,6 @@ namespace
         CHECK(InterruptOf(40, kThinkDamage, 1, false) == Interrupt::None); // a plain hit: the menu stays open
         CHECK(InterruptOf(40, 0, 0, true) == Interrupt::GameOver);
         CHECK(!IsGrabbed(1, 0x10) && IsGrabbed(2, 0x13) && !IsGrabbed(2, 0x14));
-
-        // biorand-debug.ini [coop]: inventory_pause=1 / =0 / unset (players: unset).
-        std::vector<std::string> warnings;
-        CHECK(ParseCoopSettings("[coop]\nrole=host\n", &warnings).game.menuPause == Policy::Coop);
-        CHECK(ParseCoopSettings("[coop]\ninventory_pause=1\n", &warnings).game.menuPause == Policy::Always);
-        CHECK(ParseCoopSettings("[coop]\ninventory_pause=0\n", &warnings).game.menuPause == Policy::Never);
-        CHECK(warnings.empty());
     }
 
     menu::Frame MenuFrame(menu::Kind k, bool otherHere, int hp = 100, int state = 0, int sub = 0, bool gameOver = false)
@@ -408,7 +401,7 @@ namespace
             auto s = m.Update(MenuFrame(Kind::Map, false, 100, 0, 0, true), 16);
             CHECK(s.interrupted && s.pause && s.pressEsc && m.Latched() == Interrupt::GameOver);
         }
-        // inventory_pause=1 / =0.
+        // The bot's policies (CoopMenu): always / never.
         {
             MenuPause always(Policy::Always), never(Policy::Never);
             CHECK(always.Update(MenuFrame(Kind::SubScreen, true), 0).pause);

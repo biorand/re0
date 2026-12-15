@@ -1190,54 +1190,11 @@ namespace enhanced::coop::invite
     // while linked.
     inline bool AttractOff(int32_t state, bool guestLinked) { return guestLinked && state == kTitlePressAnyKey; }
 
-    // ---- Steam's invite dialog (the F6 key, the F5 menu) ----------------------------------------------
+    // ---- Steam's invite dialog (bot CoopTest 13 only) -------------------------------------------------
     //
-    // A private lobby isn't offered by the friends list's "Invite to Game" (seen: only "Watch Game",
-    // "Community Hub", "Invite to Watch"), so the player opens Steam's own invite dialog for our lobby
-    // (ISteamFriends::ActivateGameOverlayInviteDialog). Sending the invite is the player's choice there.
-
-    inline constexpr int kDefaultInviteKey = 0x75; // VK_F6: free in RE0 HD (the game binds no F key; F5 is the debug menu)
-
-    // invite_key= (biorand-debug.ini [coop]): F1-F24, a virtual-key code (0x75 or 117), or 0 / off / none for no key.
-    // -1 when it isn't one of those.
-    inline int ParseHotkey(std::string_view text)
-    {
-        std::string t;
-        for (char c : text)
-            if (c != ' ' && c != '\t')
-                t += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-        if (t == "0" || t == "off" || t == "none" || t == "no")
-            return 0;
-        if (t.size() >= 2 && t.size() <= 3 && t[0] == 'f')
-        {
-            int n = 0;
-            for (size_t i = 1; i < t.size(); i++)
-            {
-                if (t[i] < '0' || t[i] > '9')
-                    return -1;
-                n = n * 10 + (t[i] - '0');
-            }
-            return n >= 1 && n <= 24 && t[1] != '0' ? 0x70 + n - 1 : -1;
-        }
-        if (t.empty())
-            return -1;
-        char* end = nullptr;
-        long n = std::strtol(t.c_str(), &end, 0);
-        return end != nullptr && *end == '\0' && n > 0 && n < 255 ? static_cast<int>(n) : -1;
-    }
-
-    // "F6", or "0x41" for a key that isn't an F key; "none" for 0.
-    inline std::string HotkeyName(int vk)
-    {
-        char t[8];
-        if (vk >= 0x70 && vk <= 0x87)
-            std::snprintf(t, sizeof(t), "F%d", vk - 0x70 + 1);
-        else if (vk > 0 && vk < 255)
-            std::snprintf(t, sizeof(t), "0x%02X", vk);
-        else
-            return "none";
-        return t;
-    }
+    // Players invite from Steam's friends list: our rich presence connect_private gives it "Invite to
+    // Play". Steam's own invite dialog for our lobby (ISteamFriends::ActivateGameOverlayInviteDialog) is
+    // only opened by the bot; the checks below say why it can't open.
 
     enum class InviteDialog : uint8_t
     {

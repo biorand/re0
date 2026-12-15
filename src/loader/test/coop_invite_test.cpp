@@ -555,18 +555,6 @@ namespace
         CHECK(!WantPrivateConnect(lobby, false, false, true));  // the guest of someone else's
     }
 
-    void TestHotkey()
-    {
-        CHECK(ParseHotkey("F6") == 0x75 && ParseHotkey("f6") == 0x75 && ParseHotkey(" F6 ") == 0x75);
-        CHECK(ParseHotkey("F1") == 0x70 && ParseHotkey("F12") == 0x7B && ParseHotkey("F24") == 0x87);
-        CHECK(ParseHotkey("F0") == -1 && ParseHotkey("F25") == -1 && ParseHotkey("F06") == -1 && ParseHotkey("Fx") == -1);
-        CHECK(ParseHotkey("0x75") == 0x75 && ParseHotkey("117") == 0x75 && ParseHotkey("0x41") == 0x41);
-        CHECK(ParseHotkey("0") == 0 && ParseHotkey("off") == 0 && ParseHotkey("None") == 0);
-        CHECK(ParseHotkey("") == -1 && ParseHotkey("255") == -1 && ParseHotkey("-1") == -1 && ParseHotkey("ctrl") == -1);
-        CHECK(HotkeyName(0x75) == "F6" && HotkeyName(0x87) == "F24" && HotkeyName(0x41) == "0x41" && HotkeyName(0) == "none");
-        CHECK(kDefaultInviteKey == 0x75);
-    }
-
     void TestInviteDialog()
     {
         InviteDialogContext ok;
@@ -740,7 +728,7 @@ int main()
 {
     TestKnockGate();
     TestPrivateConnect();
-    TestHotkey();
+
     TestInviteDialog();
     TestLobbyData();
     TestConnectLobby();
