@@ -91,6 +91,13 @@ namespace enhanced::coop::enemy
         return lastAttacker == localCharacter ? AttackerUnit::Local : AttackerUnit::Partner;
     }
 
+    // Whether a puppet reported dead in `routine` waits (driven by the owner's states) before its
+    // death state is copied and its own routines run. A giant spider (0x34) shot off a wall or the
+    // ceiling is reported in routine 1 (sub 17 of the ceiling's table, its fall), a live routine:
+    // run on the puppet, it went on to a sub past the table's end and called 0x44A00000 (dm00, Dec
+    // 2026). Its death routine (2) follows a few frames later.
+    constexpr bool DeathCopyWaits(uint8_t type, uint8_t routine) { return type == 0x34 && routine == 1; }
+
     // The forced bits of `attr` to leave out while the unit they name is missing here (0: keep all).
     // Without a controlled unit the target choices return before choosing, so nothing is read; the
     // bits are dropped anyway, as nothing can be targeted.

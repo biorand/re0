@@ -566,6 +566,7 @@ namespace
     uint32_t s_leechLastSendMs, s_leechSent, s_leechReceived, s_leechApplied;
     // The BossState per boss slot, played back as far behind as the puppet's EnemyState.
     std::map<uint16_t, enemy::DelayedLatest<enemy::BossState>> s_boss;
+    std::set<uint32_t> s_spiderDeathHeld; // spider puppets reported dead in routine 1, driven until routine 2
     uint32_t s_bossLastSendMs, s_bossSent, s_bossReceived, s_bossApplied, s_bossPuppetFrames;
     // The Queen Leech's cosmetic extras (M12): its sub-model motions (vtable +0xC4, the head and
     // tentacle idles) and its spit. Owner: what it chose, per boss slot; puppet: what was applied.
@@ -806,6 +807,7 @@ namespace
         s_apply.Clear();
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
+        s_spiderDeathHeld.clear();
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
@@ -1291,14 +1293,28 @@ namespace
                 break;
             case enemy::PuppetStatus::Dying:
                 // Copy the death state once, then the unit's own death routines play it out.
-                if (s_dyingCopied.insert(id.Key()).second)
+                if (s_dyingCopied.count(id.Key()) == 0)
                 {
                     // M14: the owner's newest state if it has moved on from the death message's (a
                     // death copied in tr06 T9's event stayed in routine 2 sub 3 through Movie 8, and
                     // the zombie only fell 1.5 s after it, by the Recopy below, lunging first).
                     EnemyState copy = st, newest;
-                    if (s_es->Newest(id, newest) && newest.Dead() && newest.routine != st.routine)
+                    bool haveNewest = s_es->Newest(id, newest);
+                    if (haveNewest && newest.Dead() && newest.routine != st.routine)
                         copy = newest;
+                    // A spider reported dead in routine 1 (enemy::DeathCopyWaits; it happened with the
+                    // surface synced too) is driven until the owner's is in its death routine.
+                    if (enemy::DeathCopyWaits(static_cast<uint8_t>(type), copy.routine))
+                    {
+                        WriteState(unit, haveNewest ? newest : copy, false);
+                        if (s_spiderDeathHeld.insert(id.Key()).second)
+                            enhanced::Log("coop: enemy: puppet spider slot %u is reported dead in routine 1 sub %u (surface %u): "
+                                         "driven until the owner's death routine", id.slot, copy.sub, copy.variant);
+                        skip = 1;
+                        break;
+                    }
+                    s_dyingCopied.insert(id.Key());
+                    s_spiderDeathHeld.erase(id.Key());
                     WriteState(unit, copy, false);
                     Enemy(unit)->mStep = 0;
                     // The enemies' pre-update (0x4CBFD0) reports a dead small bat (counts the kill)
@@ -1873,6 +1889,7 @@ namespace enhanced::coop
             {
                 s_localRoom = localRoom;
                 s_dyingCopied.clear();
+                s_spiderDeathHeld.clear();
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
@@ -2093,6 +2110,7 @@ namespace enhanced::coop
             uint32_t now = NowMs();
             s_localRoom = enemy::kNoRoom;
             s_dyingCopied.clear();
+            s_spiderDeathHeld.clear();
         s_dyingMismatchSince.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
