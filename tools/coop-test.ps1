@@ -3395,17 +3395,41 @@ function Test-SpectatorFollow([ValidateSet('always', 'off')][string]$Mode = 'alw
 # The other player's puppet as $I sees it: alpha (uBaseModel +0x158) and drawn (no hide bit but bit 0 in uGameModel +0xFC8,
 # setModelVisible 0x6534F0).
 function PuppetAlpha([string]$I) { $l = @(& $Insp -p $I 'f32 partner+0x158 ; u32 partner+0xFC8'); $a = if ("$($l[0])" -match '^\s*(-?[\d.]+)') { [double]$Matches[1] } else { $null }; $h = if ("$($l[1])" -match '^(\d+)') { [uint32]$Matches[1] } else { 0 }; [pscustomobject]@{ Alpha = $a; Drawn = (($h -band 0xFFFFFFFE) -eq 0) } }
-# After the join, both in tr1f: A goes through the west door (fade out on B), then comes back (fade in on B). Samples B's view.
+# Starts re0-inspect's watch of the puppet's alpha on $I in the background (every 15 ms, for $Sec s): Stop-AlphaWatch
+# returns its changes ("  0.250  0.48"). Returns once the first sample is written.
+function Start-AlphaWatch([string]$I, [double]$Sec = 6) {
+    $f = [IO.Path]::Combine($env:TEMP, "re0-alpha-$I-$PID.txt")
+    $p = Start-Process -FilePath $Insp -ArgumentList '-p', $I, '-t', "$Sec", 'watch', 'partner+0x158', '15', 'f32' -RedirectStandardOutput $f -NoNewWindow -PassThru
+    $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and -not ((Test-Path $f) -and (Get-Item $f).Length -gt 0)) { Start-Sleep -Milliseconds 20 }
+    [pscustomobject]@{ Proc = $p; File = $f }
+}
+function Stop-AlphaWatch($W) { $W.Proc.WaitForExit(); $l = @(Get-Content $W.File); Remove-Item $W.File -ErrorAction SilentlyContinue; $l | % { $_.Trim() } }
+# After the join, both in tr1f: $Mover goes through the west door (fade out on $Watcher's screen), then warps back (fade in).
+# The alpha as $Watcher's PC writes it, from an in-process watch (the ramps take 0.5 s).
 function Test-PuppetFade([string]$Mover = 'A', [string]$Watcher = 'B', [ValidateSet('always', 'off')][string]$Mode = 'always') {
     foreach ($i in 'A', 'B') { Set-DoorSkip $i $Mode; Invincible $i 1 }
     if ((Room A) -in 7, 31) { Clear-Enemies }
     Flag A 73 1; Tp $Watcher 4900 0 175 -90; Tp $Mover 4700 0 175 -90; Start-Sleep -Milliseconds 1500; MarkBoth
-    $out = @(); $t = [Diagnostics.Stopwatch]::StartNew(); Bot $Mover; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
-    while ($t.Elapsed.TotalSeconds -lt 4) { $p = PuppetAlpha $Watcher; $out += '{0:N2}s {1:N2} {2}' -f $t.Elapsed.TotalSeconds, $p.Alpha, $(if ($p.Drawn) { 'drawn' } else { 'hidden' }); if (-not $p.Drawn -and $t.Elapsed.TotalSeconds -gt 0.3) { break } }
+    $w = Start-AlphaWatch $Watcher 5; Bot $Mover; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    $out = Stop-AlphaWatch $w
     Wait-RoomIn $Mover 6, 30 30 | Out-Null; Wait-Settled 8 | Out-Null; Start-Sleep -Milliseconds 1200
-    $in = @(); $t = [Diagnostics.Stopwatch]::StartNew(); Warp $Mover 7 0
-    $seen = -1; while ($t.Elapsed.TotalSeconds -lt 6) { $p = PuppetAlpha $Watcher; if ($p.Drawn -and $seen -lt 0) { $seen = $t.Elapsed.TotalSeconds }; if ($seen -ge 0) { $in += '{0:N2}s {1:N2} {2}' -f $t.Elapsed.TotalSeconds, $p.Alpha, $(if ($p.Drawn) { 'drawn' } else { 'hidden' }) }; if ($seen -ge 0 -and $t.Elapsed.TotalSeconds - $seen -gt 1) { break } }
+    $w = Start-AlphaWatch $Watcher 6; Warp $Mover 7 0
+    $in = Stop-AlphaWatch $w
     Wait-Settled 8 | Out-Null
     $fadeLog = @(LogSince $Watcher | ? { $_ -match 'puppet (fades|parked|shown)' })
-    [pscustomobject]@{ Mode = $Mode; Mover = $Mover; Out = $out; In = $in; Log = $fadeLog }
+    $ramp = { param($l) @($l | ? { $_ -match '\s(0\.\d+)$' }).Count }
+    [pscustomobject]@{ Mode = $Mode; Mover = $Mover; Out = $out; In = $in; OutSteps = (& $ramp $out); InSteps = (& $ramp $in); Log = $fadeLog }
+}
+# Both playing, both in tr1f at the west door (tr06): $Lead presses, the other $LagMs later ('both': A, then B at once).
+# Each PC runs its own door; Skew is B's start minus A's (polling ~70 ms a sample). Both back in tr1f after.
+function Test-DoorTogether([ValidateSet('A', 'B', 'both')][string]$Lead = 'both', [int]$LagMs = 300, [ValidateSet('always', 'off')][string]$Mode = 'always') {
+    foreach ($i in 'A', 'B') { Set-DoorSkip $i $Mode; Invincible $i 1 }
+    Flag A 73 1; Tp A 4700 0 175 -90; Tp B 4700 0 215 -90; Start-Sleep -Milliseconds 800
+    foreach ($i in 'A', 'B') { Use-Re0Instance -Instance $i; Connect-Re0Bot | Out-Null }
+    $first = if ($Lead -eq 'B') { 'B' } else { 'A' }; $second = Other $first; $lag = if ($Lead -eq 'both') { 0 } else { $LagMs }
+    $r = DoorStarts { Bot $first; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; if ($lag) { Start-Sleep -Milliseconds $lag }; Bot $second; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null } 8
+    Wait-RoomIn A 6, 30 30 | Out-Null; Wait-RoomIn B 6, 30 30 | Out-Null; Wait-Settled 8 | Out-Null
+    $res = [pscustomobject]@{ Mode = $Mode; Lead = $Lead; LagMs = $lag; AStart = $r.A; BStart = $r.B; Skew = $r.Skew; RoomA = (Room A); RoomB = (Room B) }
+    Warp-Both 7 'A' | Out-Null; Wait-Settled 8 | Out-Null
+    $res
 }
