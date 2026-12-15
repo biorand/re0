@@ -41,7 +41,7 @@ namespace enhanced::coop::game
     // A giant spider's surface (+0x6AE8: floor, wall, ceiling), sent in the zombie variant's byte.
     inline bool ValidSpiderSurface(uint8_t surface) { return surface <= 2; }
 
-    inline constexpr uint8_t kPlayerStateVersion = 2;
+    inline constexpr uint8_t kPlayerStateVersion = 3; // 3: struggles, kStatePadInput (enemies 3)
 
     // PlayerState flags.
     inline constexpr uint16_t kStatePlayable = 0x0001; // the sender's room is playable (cRoomPhaseMain)
@@ -51,10 +51,12 @@ namespace enhanced::coop::game
     inline constexpr uint16_t kStatePoisoned = 0x0010; // status bit 0x1
     inline constexpr uint16_t kStateSpectating = 0x0020; // M6: the sender's character is out of play (it
                                                           // watches ours); don't drive the puppet from it
+    inline constexpr uint16_t kStatePadInput = 0x0040;   // the sender plays on a gamepad (sGamePad +0xBCD): its
+                                                          // struggles weigh more (uEnemyBase::struggleWeight)
 
     // The sender's own character, sent unreliably about 30 times a second.
     //
-    // Wire layout (84 bytes):
+    // Wire layout (86 bytes):
     //   0x00 u8   version       kPlayerStateVersion
     //   0x01 u8   character     1 Rebecca, 2 Billy (swapPlayer numbers), 0 unknown
     //   0x02 u16  flags         kState*
@@ -80,6 +82,9 @@ namespace enhanced::coop::game
     //   0x44 i32  listRoom      cScene +0x08: the base room, the sArrange room list the character's
     //                           node belongs in (tr06 = 6 while room is its variant tr1e = 0x1E); -1 none
     //   0x48 f32  origin[3]     cScene +0x20: the room's origin (arrange records are relative to it)
+    //   0x54 u16  struggles     frames the sender struggled in a damage state (think +0x34), counting up
+    //                           and wrapping: the room owner's enemies that hold the sender's puppet read
+    //                           them as its struggles (puppet_struggle.h)
     struct PlayerState
     {
         uint8_t version = kPlayerStateVersion;
@@ -106,8 +111,9 @@ namespace enhanced::coop::game
         uint8_t aimDir = 0;
         int32_t listRoom = -1;
         float origin[3] = {};
+        uint16_t struggles = 0;
     };
-    inline constexpr size_t kPlayerStateSize = 84;
+    inline constexpr size_t kPlayerStateSize = 86;
 
     inline uint32_t FloatBits(float f)
     {
@@ -150,6 +156,7 @@ namespace enhanced::coop::game
         w.U32(static_cast<uint32_t>(s.listRoom));
         for (float o : s.origin)
             w.U32(FloatBits(o));
+        w.U16(s.struggles);
     }
 
     // False for a short or newer-version message, or a non-finite position (a bad packet must
@@ -182,6 +189,7 @@ namespace enhanced::coop::game
         s.listRoom = static_cast<int32_t>(r.U32());
         for (float& o : s.origin)
             o = BitsFloat(r.U32());
+        s.struggles = r.U16();
         if (!r.Ok() || s.version != kPlayerStateVersion)
             return false;
         for (float f : {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed0, s.origin[0], s.origin[1], s.origin[2]})

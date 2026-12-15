@@ -25,7 +25,11 @@ namespace game::pad
         /// @address 0x600630
         cPlayerPad* getPlayerInput(int ch);
 
-        uint8_t _00[0xC24];
+        uint8_t _00[0xBCD];
+        /// +0xBCD, 1 while the player plays on a gamepad, 0 on the keyboard (inferred: the GUI's button prompts
+        /// read it, 0x5F1AA1 and others; uEnemyBase::struggleWeight weighs a struggle more on a gamepad).
+        uint8_t mPadInput;
+        uint8_t _BCE[0xC24 - 0xBCE];
         /// +0xC24, the controls of players 1 and 2. getPlayerInput (0x600630) reads these, but hands out a dummy
         /// (+0xC34) while a door loads.
         Player mPlayers[2];
@@ -34,6 +38,7 @@ namespace game::pad
         /// @address 0xE2D7C8
         static inline sGamePad*& mpInstance = interop::ref<sGamePad*>(0xE2D7C8);
     };
+    static_assert(offsetof(sGamePad, mPadInput) == 0xBCD);
     static_assert(offsetof(sGamePad, mPlayers) == 0xC24);
     static_assert(sizeof(sGamePad::Player) == 8);
 }
