@@ -19,7 +19,13 @@ if (-not (Test-Path $Insp)) { Build-Insp }
 # The user may be at the PC: nothing here takes the keyboard focus. A (host) is driven through its bot's
 # DirectInput injection (keys only, no bot actions); B (guest) has no bot at all. Screenshots use
 # PrintWindow (no focus, works when covered). Only processes under F:\re0-coop\ are ever stopped.
-$env:RE0_COOP_ROOT = 'F:\re0-coop'
+# A second pair: set RE0_COOP_ROOT to a folder under F:\re0-coop (e.g. F:\re0-coop\p2, with A and B in it) and
+# RE0_COOP_PORT (e.g. 27360) before dot-sourcing; the bot pipes then get the folder's name in them.
+$CoopRoot = if ($env:RE0_COOP_ROOT) { $env:RE0_COOP_ROOT.TrimEnd('\') } else { 'F:\re0-coop' }
+if ($CoopRoot -ne 'F:\re0-coop' -and $CoopRoot -notlike 'F:\re0-coop\*') { throw "RE0_COOP_ROOT must be F:\re0-coop or a folder under it" }
+$env:RE0_COOP_ROOT = $CoopRoot
+$CoopTag = if ($CoopRoot -eq 'F:\re0-coop') { '' } else { (Split-Path $CoopRoot -Leaf) + '-' }
+$CoopPort = if ($env:RE0_COOP_PORT) { [int]$env:RE0_COOP_PORT } else { 27350 }
 Import-Module (Join-Path $repo 'tools\Re0Harness.psm1') -Force
 New-Item -ItemType Directory -Force $ShotDir | Out-Null
 Add-Type -AssemblyName System.Drawing
@@ -102,11 +108,11 @@ public static class Audio {
 '@
 }
 
-function Proc([string]$I) { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq "F:\re0-coop\$I\re0hd.exe" } catch { $false } } | Select-Object -First 1 }
+function Proc([string]$I) { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq "$CoopRoot\$I\re0hd.exe" } catch { $false } } | Select-Object -First 1 }
 function Hwnd([string]$I) { $p = Proc $I; if (-not $p) { throw "$I not running" }; $p.Refresh(); $p.MainWindowHandle }
 function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.Path)" -notlike 'F:\re0-coop\*' } }
 
-function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running" }; Copy-Item "$repo\artifacts\loader\Release\dinput8.dll" "F:\re0-coop\$i\dinput8.dll" -Force } }
+function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running" }; Copy-Item "$repo\artifacts\loader\Release\dinput8.dll" "$CoopRoot\$i\dinput8.dll" -Force } }
 
 # enhanced-debug.ini per instance, written whole from three parts: the bot lines (bot=1, bot_pipe; Set-Bot $I $false
 # drops them: B in a plain launch), extra debug lines (Set-DebugLine) and the co-op test switches, its [coop] section
@@ -115,15 +121,15 @@ function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running
 # The parts are read back from the files when this script is dot-sourced, so they survive a new shell.
 $global:DebugBot = @{}; $global:DebugExtra = @{}; $global:DebugCoop = @{}
 foreach ($i in 'A', 'B') {
-    $p = "F:\re0-coop\$i\enhanced-debug.ini"; $text = if (Test-Path $p) { Get-Content $p -Raw } else { '' }
+    $p = "$CoopRoot\$i\enhanced-debug.ini"; $text = if (Test-Path $p) { Get-Content $p -Raw } else { '' }
     $head, $coop = "$text" -split '(?mi)^\s*\[coop\]\s*$', 2
     $global:DebugBot[$i] = $head -match '(?m)^\s*bot\s*=\s*1'
     $global:DebugExtra[$i] = (@($head -split '\r?\n' | ?{ $_.Trim() -and $_ -notmatch '^\s*bot(_pipe)?\s*=' }) -join "`r`n")
     $global:DebugCoop[$i] = (@("$coop" -split '\r?\n' | ?{ $_.Trim() }) -join "`r`n")
     if (-not (Test-Path $p)) { $global:DebugBot[$i] = $false }
 }function Write-DebugIni([string]$I) {
-    $p = "F:\re0-coop\$I\enhanced-debug.ini"; $text = ''
-    if ($global:DebugBot[$I]) { $text += "bot=1`r`nbot_pipe=re0-enhanced-bot-$I`r`n" }
+    $p = "$CoopRoot\$I\enhanced-debug.ini"; $text = ''
+    if ($global:DebugBot[$I]) { $text += "bot=1`r`nbot_pipe=re0-enhanced-bot-$CoopTag$I`r`n" }
     foreach ($k in 0, 1) {
         $lines = @("$((($global:DebugExtra[$I]), ($global:DebugCoop[$I]))[$k])" -split '\r?\n' | ?{ $_.Trim() })
         if ($lines.Count -eq 0) { continue }
@@ -145,7 +151,7 @@ function Clear-SimIni { foreach ($i in 'A','B') { Set-CoopDebug $i '' } }
 
 function Start-I([string]$I, [string]$CmdArgs) {
     if (Proc $I) { throw "$I already running" }
-    $dir = "F:\re0-coop\$I"
+    $dir = "$CoopRoot\$I"
     if (Test-Path "$dir\enhanced.log") { Move-Item "$dir\enhanced.log" "$dir\biorand-prev.log" -Force }
     Start-Process -FilePath "$dir\re0hd.exe" -ArgumentList $CmdArgs -WorkingDirectory $dir | Out-Null
     for ($t = 0; $t -lt 120; $t++) { Start-Sleep -Milliseconds 500; $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } } }
@@ -153,7 +159,7 @@ function Start-I([string]$I, [string]$CmdArgs) {
     $h = Hwnd $I
     [M14.Win]::MoveNoActivate($h, $(if ($I -eq 'A') { 0 } else { 1940 }), 0)
 }
-function Start-Both([string]$HostArgs = '--host 127.0.0.1:27350 --name A', [string]$GuestArgs = '--join 127.0.0.1:27350 --name B') {
+function Start-Both([string]$HostArgs = "--host 127.0.0.1:$CoopPort --name A", [string]$GuestArgs = "--join 127.0.0.1:$CoopPort --name B") {
     if (-not (UserGame)) { Write-Host 'note: the user game is not running' }
     Start-I A $HostArgs; Start-Sleep 6; Start-I B $GuestArgs
 }
@@ -194,17 +200,17 @@ function K([string[]]$Keys, [int]$Frames = 6, [string]$I = 'A') { Bot $I; Send-R
 function Hold([string[]]$Keys, [int]$Ms, [string]$I = 'A') { Bot $I; Send-Re0Input -Keys $Keys -TtlFrames ([int]($Ms * 60 / 1000)) | Out-Null; Start-Sleep -Milliseconds ($Ms + 100) }
 function Snap([string]$I = 'A') { Bot $I; Get-Re0Snapshot }
 
-function Log([string]$I, [int]$N = 30, [string]$Match = 'coop') { Get-Content "F:\re0-coop\$I\enhanced.log" -Tail 6000 | Select-String $Match | Select-Object -Last $N | % Line }
+function Log([string]$I, [int]$N = 30, [string]$Match = 'coop') { Get-Content "$CoopRoot\$I\enhanced.log" -Tail 6000 | Select-String $Match | Select-Object -Last $N | % Line }
 function Key-Log([string]$I, [int]$N = 40) { Log $I $N 'coop: (sync: (session|connected|going|loading|borrowed|join)|story: (on|off|roles|event|Demo|Movie|direct|.*died|GameOver|.*skip|Esc|holding)|game over|net (connected|disconn|timed|listening|connecting))|ASSERT|CRASH|room=|area' }
 
 # --- M14 speed-ups -----------------------------------------------------------------------------------
 # Lines of <inst>'s log after a mark (the line count when Mark was taken).
 $global:M14Marks = @{}
-function Mark([string]$I) { $p = "F:\re0-coop\$I\enhanced.log"; $global:M14Marks[$I] = if (Test-Path $p) { (Get-Content $p -ReadCount 0).Count } else { 0 } }
+function Mark([string]$I) { $p = "$CoopRoot\$I\enhanced.log"; $global:M14Marks[$I] = if (Test-Path $p) { (Get-Content $p -ReadCount 0).Count } else { 0 } }
 function MarkBoth { Mark A; Mark B }
 # Polls every 200 ms; returns the first matching line after the mark (or after -From lines), $null on timeout.
 function Wait-Log([string]$I, [string]$Re, [double]$TimeoutSec = 60, [switch]$Any) {
-    $p = "F:\re0-coop\$I\enhanced.log"; $from = if ($Any) { 0 } elseif ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }
+    $p = "$CoopRoot\$I\enhanced.log"; $from = if ($Any) { 0 } elseif ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         if (Test-Path $p) {
@@ -216,7 +222,7 @@ function Wait-Log([string]$I, [string]$Re, [double]$TimeoutSec = 60, [switch]$An
     $null
 }
 function Wait-Both([string]$Re, [double]$TimeoutSec = 60) { $a = Wait-Log A $Re $TimeoutSec; $b = Wait-Log B $Re $TimeoutSec; @($a, $b) }
-function Has-Bot([string]$I) { $p = "F:\re0-coop\$I\enhanced-debug.ini"; (Test-Path $p) -and ((Get-Content $p -Raw) -match '(?m)^\s*bot\s*=\s*1') }
+function Has-Bot([string]$I) { $p = "$CoopRoot\$I\enhanced-debug.ini"; (Test-Path $p) -and ((Get-Content $p -Raw) -match '(?m)^\s*bot\s*=\s*1') }
 # Esc on every PC with a bot until the log shows <EndRe> (default: an event ended / skipped) on A.
 function Skip([string]$EndRe = 'story: (event \d+ (ended|skipped)|.*skipped by vote)|room=', [double]$TimeoutSec = 30) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec); Mark A
@@ -229,13 +235,13 @@ function Skip([string]$EndRe = 'story: (event \d+ (ended|skipped)|.*skipped by v
 function Speed([double]$X, [string[]]$Insts = @('A','B')) { foreach ($i in $Insts) { if (Has-Bot $i) { Bot $i; Send-Re0DebugAction -Action SetSpeedMultiplier -F0 $X | Out-Null } } }
 
 # Both at once, side by side; returns when both are connected. -Plain: no bot on B (and A keys only).
-function Start-Pair([string]$HostArgs = '--host 127.0.0.1:27350 --name A', [string]$GuestArgs = '--join 127.0.0.1:27350 --name B', [switch]$BotB) {
+function Start-Pair([string]$HostArgs = "--host 127.0.0.1:$CoopPort --name A", [string]$GuestArgs = "--join 127.0.0.1:$CoopPort --name B", [switch]$BotB) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Set-Bot A $true; Set-Bot B ([bool]$BotB)
-    foreach ($i in 'A','B') { $d = "F:\re0-coop\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force } }
+    foreach ($i in 'A','B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
-    Start-Process -FilePath F:\re0-coop\A\re0hd.exe -ArgumentList $HostArgs -WorkingDirectory F:\re0-coop\A | Out-Null
-    Start-Process -FilePath F:\re0-coop\B\re0hd.exe -ArgumentList $GuestArgs -WorkingDirectory F:\re0-coop\B | Out-Null
+    Start-Process -FilePath "$CoopRoot\A\re0hd.exe" -ArgumentList $HostArgs -WorkingDirectory "$CoopRoot\A" | Out-Null
+    Start-Process -FilePath "$CoopRoot\B\re0hd.exe" -ArgumentList $GuestArgs -WorkingDirectory "$CoopRoot\B" | Out-Null
     foreach ($i in 'A','B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
     [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
     [M14.Win]::ToTop((Hwnd A)); [M14.Win]::ToTop((Hwnd B))
@@ -438,8 +444,8 @@ function Test-OpeningSkip([double]$TimeoutSec = 30) {
         foreach ($i in 'A', 'B') { if (-not $left.ContainsKey($i) -and (AreaOf $i) -ne 'ingamestart') { $left[$i] = [math]::Round($sw.Elapsed.TotalSeconds, 1) } }
         Start-Sleep -Milliseconds 100
     }
-    $againA = @(Get-Content F:\re0-coop\A\enhanced.log | Select-String 'opening still plays here').Count
-    $againB = @(Get-Content F:\re0-coop\B\enhanced.log | Select-String 'opening still plays here').Count
+    $againA = @(Get-Content "$CoopRoot\A\enhanced.log" | Select-String 'opening still plays here').Count
+    $againB = @(Get-Content "$CoopRoot\B\enhanced.log" | Select-String 'opening still plays here').Count
     # The start caption: a vote on both until both play in tr07.
     $d = (Get-Date).AddSeconds(40)
     while ((Get-Date) -lt $d) {
@@ -597,7 +603,7 @@ function TestHit([string]$Owner, [int]$Own, [int]$Group, [int]$Index) { Act4 $Ow
 # lobby=local (files in %TEMP%\biorand-re0-lobbies, UDP on 127.0.0.1); the [coop] section lets the second
 # instance run. The guest is "invited" with the bot's CoopTest 9, which feeds the join handler exactly what
 # Steam's callback 333 delivers (lobby id, friend id). Restore-InviteInis: both bot-only again.
-function Set-InviteInis([int]$Port = 27350, [string]$Extra = '') {
+function Set-InviteInis([int]$Port = $CoopPort, [string]$Extra = '') {
     foreach ($i in 'A', 'B') { Set-CoopDebug $i "lobby=local`r`nlobby_port=$Port`r`nname=$i`r`n$Extra" }
 }
 function Restore-InviteInis { Restore-Inis }
@@ -607,12 +613,12 @@ function Clear-Lobbies { $d = Join-Path $env:TEMP 'biorand-re0-lobbies'; if (Tes
 function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Set-Bot A $true; Set-Bot B $true; Clear-Lobbies
-    foreach ($i in 'A', 'B') { $d = "F:\re0-coop\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force } }
+    foreach ($i in 'A', 'B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
     foreach ($i in 'A', 'B') {
         $a = if ($i -eq 'A') { $ArgsA } else { $ArgsB }
-        if ($a) { Start-Process -FilePath "F:\re0-coop\$i\re0hd.exe" -ArgumentList $a -WorkingDirectory "F:\re0-coop\$i" | Out-Null }
-        else { Start-Process -FilePath "F:\re0-coop\$i\re0hd.exe" -WorkingDirectory "F:\re0-coop\$i" | Out-Null }
+        if ($a) { Start-Process -FilePath "$CoopRoot\$i\re0hd.exe" -ArgumentList $a -WorkingDirectory "$CoopRoot\$i" | Out-Null }
+        else { Start-Process -FilePath "$CoopRoot\$i\re0hd.exe" -WorkingDirectory "$CoopRoot\$i" | Out-Null }
     }
     foreach ($i in 'A', 'B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
     [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
@@ -670,7 +676,7 @@ function Resume-I([string]$I) { $p = Proc $I; if ($p.Path -notlike 'F:\re0-coop\
 # so the guest is suspended as its load starts (log polled every 20 ms), the host closed, and the guest resumed: the
 # Disconnect waits in its socket and ends the session on its next frame, before the load is over.
 function Quit-HostMidLoad([string]$HostI = 'A', [string]$GuestI = 'B', [double]$TimeoutSec = 30) {
-    $p = "F:\re0-coop\$GuestI\enhanced.log"; $d = (Get-Date).AddSeconds($TimeoutSec)
+    $p = "$CoopRoot\$GuestI\enhanced.log"; $d = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $d) {
         if ((Get-Content $p -Tail 6) -match 'loading the host''s save record') {
             Suspend-I $GuestI
@@ -826,7 +832,7 @@ function Join-Freeze([string]$HostI = 'A', [string]$GuestI = 'B') {
 # One dormant instance (the other keeps running).
 function Start-DormantI([string]$I) {
     if (Proc $I) { throw "$I already running" }
-    $d = "F:\re0-coop\$I"; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force }
+    $d = "$CoopRoot\$I"; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force }
     $global:M14Marks[$I] = 0
     Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
     for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
@@ -850,7 +856,7 @@ function Close-Check([string]$I, [double]$TimeoutSec = 20) {
     $sec = $sw.Elapsed.TotalSeconds; $code = try { $p.ExitCode } catch { $null }
     Start-Sleep -Milliseconds 300
     $new = @(Get-ChildItem $dumps -Filter 're0hd*' -ErrorAction SilentlyContinue | ?{ $before -notcontains $_.Name } | % Name)
-    $tail = Get-Content "F:\re0-coop\$I\enhanced.log" -Tail 12 | Select-String 'shutdown|unloading|disconnected|left' | % { $_.Line -replace '^\[\s*[\d.]+\s+\d+\]\s*', '' }
+    $tail = Get-Content "$CoopRoot\$I\enhanced.log" -Tail 12 | Select-String 'shutdown|unloading|disconnected|left' | % { $_.Line -replace '^\[\s*[\d.]+\s+\d+\]\s*', '' }
     [pscustomobject]@{ I = $I; Sec = [math]::Round($sec, 2); Exit = if ($null -ne $code) { '0x{0:X8}' -f ([int64]$code -band 0xFFFFFFFFL) } else { '?' }
         Hung = $hung; Dumps = ($new -join ','); Log = ($tail -join ' | ') }
 }
@@ -1210,7 +1216,7 @@ function ForcedOnto([string]$I, [string]$Owner = 'A') {
 # host's record (the same load as a resync). Returns the seconds until it is in room $Room, playable.
 function Rejoin-BLan([int]$Room = 30, [double]$TimeoutSec = 60) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Stop-I B; Set-Bot B $true; Start-I B '--join 127.0.0.1:27350 --name B'; $global:M14Marks['B'] = 0
+    Stop-I B; Set-Bot B $true; Start-I B "--join 127.0.0.1:$CoopPort --name B"; $global:M14Marks['B'] = 0
     $d = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $d) {
         if (-not (Proc B)) { return -1 }
@@ -1295,7 +1301,7 @@ function Test-ResyncGrab([string]$Grabbed = 'B', [string]$Owner = 'A', [int]$Cou
         # among the zombies; final run, round 1: free on the resume, hit again 0.7 s later), not a stuck puppet.
         $again = -not $clear -and [bool](Wait-Log $Owner 'puppet free \(the remote player left' 0.05)
         if (-not $tEnd -or (-not $clear -and -not $again)) { $fail++ }
-        $guard = @(foreach ($i in 'A', 'B') { $n = @(Get-Content "F:\re0-coop\$i\enhanced.log" | Select-Object -Skip $global:M14Marks[$i] | Select-String 'left out until|chose the nearer player|arrange node \d+ moved').Count; if ($n) { "$i $n" } })
+        $guard = @(foreach ($i in 'A', 'B') { $n = @(Get-Content "$CoopRoot\$i\enhanced.log" | Select-Object -Skip $global:M14Marks[$i] | Select-String 'left out until|chose the nearer player|arrange node \d+ moved').Count; if ($n) { "$i $n" } })
         "round {0}: {1} at {2:N1} s (waited {3:N1} s); {4} back in tr1e {5:N1} s later ({10}); {6} free {7}; owner puppet {8}; guard lines: {9}" -f $k, $what, $tTrig, ($tTrig - $t0),
             $(if ($Join) { 'rejoined, B' } else { 'resync, B' }), $load, $Grabbed, $(if ($tEnd) { "{0:N1} s after the trigger" -f ($tEnd - $tTrig) } else { 'NOT within 15 s' }),
             $(if ($clear) { 'clear' } elseif ($again) { "released, then held again by a new hit (phase $($p.PuppetPhase) bits 0x{0:X})" -f $p.PuppetBits } else { "STILL phase $($p.PuppetPhase) bits 0x{0:X}" -f $p.PuppetBits }), $(if ($guard) { $guard -join ', ' } else { 'none' }), $units
@@ -1354,7 +1360,7 @@ function Set-DoorSkip([string]$I, [ValidateSet('off', 'always', 'press', 'ini')]
     Act4 $I CoopTest 15 (@{ off = 0; always = 1; press = 2; ini = -1 }[$Mode]) | Out-Null
 }
 # The log lines of $I since its Mark, and the seconds stamp of a log line ("[    88.375 493776] ...").
-function LogSince([string]$I) { $l = Get-Content "F:\re0-coop\$I\enhanced.log" -ReadCount 0; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; if ($from -lt $l.Count) { $l[$from..($l.Count - 1)] } else { @() } }
+function LogSince([string]$I) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -ReadCount 0; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; if ($from -lt $l.Count) { $l[$from..($l.Count - 1)] } else { @() } }
 function LogSec([string]$Line) { if ($Line -match '^\[\s*([\d.]+) ') { [double]$Matches[1] } else { [double]::NaN } }
 # Phase, base room (tr06 = 6 whatever its variant) and position, from one re0-inspect call.
 function DoorSample([string]$I) {
