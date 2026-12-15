@@ -24,6 +24,8 @@
 #include "sync_format.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <vector>
 
@@ -44,6 +46,24 @@ namespace enhanced::coop::sync
     inline constexpr size_t kNodeUnhashedBegin = 0x4C;
     inline constexpr size_t kNodeUnhashedEnd = 0x58;
 
+    // The record's pos[3] and rot[3] (node +0x28..+0x3F) are hashed rounded. A store (saveRoomOnExit) writes them
+    // back from the live unit, and that round trip isn't exact: a dropped item's yaw came back one ulp off on the PC
+    // that spawned it from the node (-pi/2 as 0xBFC90FD9, the dropper's 0xBFC90FDA), and after a join tr08's fixed
+    // objects (nodes 1004-1006) were a few ulps off and had -0.0 for 0.0. Each was a room resync (one per drop, one
+    // tr08 per join; in game, 15 Dec 2026). Rounded to 8 mantissa bits fewer (2^-15 of the value: 0.016 units at
+    // x = 800, 0.00003 rad at pi/2), and magnitudes below 1e-3 (and -0.0) as 0. Real differences (a moved enemy)
+    // are far larger. The bytes sent and applied stay exact.
+    inline constexpr size_t kNodeRoundedBegin = 0x28;
+    inline constexpr size_t kNodeRoundedEnd = 0x40;
+    inline uint32_t HashedFloatBits(uint32_t bits)
+    {
+        float f;
+        std::memcpy(&f, &bits, sizeof(f));
+        if (!(std::fabs(f) >= 1e-3f)) // NaN too
+            return 0;
+        return (bits + 0x80u) & ~0xFFu;
+    }
+
     // A room's state: its (slot, node) list in list order. An empty room hashes to a constant.
     inline uint64_t HashRoom(const RoomNodes& r)
     {
@@ -55,8 +75,17 @@ namespace enhanced::coop::sync
         {
             uint8_t s[2] = {static_cast<uint8_t>(e.slot), static_cast<uint8_t>(e.slot >> 8)};
             h = net::Fnv1a64(s, 2, h);
-            h = net::Fnv1a64(e.node.bytes.data(), kNodeUnhashedBegin, h);
-            h = net::Fnv1a64(e.node.bytes.data() + kNodeUnhashedEnd, kNodeSize - kNodeUnhashedEnd, h);
+            uint8_t node[kNodeSize];
+            std::memcpy(node, e.node.bytes.data(), kNodeSize);
+            for (size_t o = kNodeRoundedBegin; o < kNodeRoundedEnd; o += 4)
+            {
+                uint32_t bits;
+                std::memcpy(&bits, node + o, 4);
+                bits = HashedFloatBits(bits);
+                std::memcpy(node + o, &bits, 4);
+            }
+            h = net::Fnv1a64(node, kNodeUnhashedBegin, h);
+            h = net::Fnv1a64(node + kNodeUnhashedEnd, kNodeSize - kNodeUnhashedEnd, h);
         }
         return h;
     }
