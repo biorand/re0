@@ -448,6 +448,17 @@ namespace
         for (int i = 0; i < 4; i++)
             Enemy(unit)->mAttr[i] = s.attr[i];
         LeaveOutMissingTarget(unit, s);
+        // The killer on this PC (enemy_target.h): the death report counts the kill for the player who
+        // made it, on that player's PC only.
+        uint8_t* killer = nullptr;
+        switch (enemy::AttackerOnThisPc(s.lastAttacker, LocalChar()))
+        {
+        case enemy::AttackerUnit::Local: killer = LocalUnit(); break;
+        case enemy::AttackerUnit::Partner: killer = PlayerUnit(0x3C); break;
+        case enemy::AttackerUnit::None: break;
+        }
+        Enemy(unit)->mpLastAttacker = reinterpret_cast<::game::uCharaBase*>(killer);
+        Enemy(unit)->mLastWeapon = s.lastWeapon;
         uint32_t st = Enemy(unit)->mState;
         Enemy(unit)->mState = (st & enemy::kStateNoCopy) | (s.state & ~enemy::kStateNoCopy);
         Chara(unit)->mMeshBits[0] = s.meshBits[0];

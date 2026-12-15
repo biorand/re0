@@ -1643,6 +1643,19 @@ void TestDyingPuppet()
     CHECK(es.Sample(id, 2000, got) == PuppetStatus::Dying);
 }
 
+// A puppet's last attacker on this PC (enemy_target.h): the killer's own PC gets its controlled unit,
+// the other PC that player's puppet, so the kill counts once, for the player who made it.
+void TestAttackerOnThisPc()
+{
+    CHECK(AttackerOnThisPc(kBilly, kBilly) == AttackerUnit::Local);
+    CHECK(AttackerOnThisPc(kBilly, kRebecca) == AttackerUnit::Partner);
+    CHECK(AttackerOnThisPc(kRebecca, kRebecca) == AttackerUnit::Local);
+    CHECK(AttackerOnThisPc(kRebecca, kBilly) == AttackerUnit::Partner);
+    CHECK(AttackerOnThisPc(kNoCharacter, kBilly) == AttackerUnit::None);
+    CHECK(AttackerOnThisPc(kOtherAttacker, kRebecca) == AttackerUnit::None);
+    CHECK(AttackerOnThisPc(7, kRebecca) == AttackerUnit::None);
+}
+
 // The forced target by character (enemy_target.h): which unit each class forces, and which bits a
 // puppet leaves out while that unit is missing (the guest's Billy during a record's room init).
 void TestForcedTarget()
@@ -1721,6 +1734,7 @@ int main()
     TestLeechPieces();
     TestEventFrames();
     TestForcedTarget();
+    TestAttackerOnThisPc();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
