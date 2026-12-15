@@ -56,7 +56,7 @@ namespace enhanced::coop
     void SyncOnLiveMenu();
     // The other player's GameOver arrived and waits for a playable frame here.
     bool SyncRemoteGameOverPending();
-    // Messages waiting in the sync and enemy inboxes (M16 measurements, BiorandDebugState).
+    // Messages waiting in the sync and enemy inboxes (M16 measurements, EnhancedDebugState).
     size_t SyncInboxCount();
     size_t EnemyInboxCount();
     const char* SyncStatus();
@@ -65,7 +65,7 @@ namespace enhanced::coop
     void EnemyHealth(char* out, size_t size);
     void StoryHealth(char* out, size_t size);
     bool SyncActive();
-    // For BiorandDebugState (debug_state.h): the join state (sync_glue Join) and the new-game follow state.
+    // For EnhancedDebugState (debug_state.h): the join state (sync_glue Join) and the new-game follow state.
     int SyncJoinState();
     int SyncNewGameState();
     // M14: a followed new game's opening plays here (newgame_sync.h): Esc is a skip vote (story_glue.cpp
@@ -152,7 +152,7 @@ namespace enhanced::coop
     void StoryOnPlayable();
     void StoryOnLateFrame();
     const char* StoryStatus();
-    // For BiorandDebugState: story on, spectating, the barrier's stage and event.
+    // For EnhancedDebugState: story on, spectating, the barrier's stage and event.
     void StoryDebugFill(int& on, int& spectating, int& stage, int& kind, int& id);
     // Presses Esc here as a passed skip vote does (also in a background window).
     void StoryPressEsc(const char* why);

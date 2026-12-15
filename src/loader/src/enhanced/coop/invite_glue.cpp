@@ -37,7 +37,7 @@
 #include <string>
 #include <vector>
 
-extern "C" enhanced::coop::DebugStateData BiorandDebugState;
+extern "C" enhanced::coop::DebugStateData EnhancedDebugState;
 
 namespace
 {
@@ -99,14 +99,14 @@ namespace
         {
         case Box::Joining: return "Joining game...";
         case Box::LeaveAndJoin: return "Leave your game and join " + name + "?\r\nProgress since your last save will be lost.";
-        case Box::Mismatch: return "Can't join " + name + ":\r\nyour BioRand loader is a different version.";
+        case Box::Mismatch: return "Can't join " + name + ":\r\nyou have a different version of Enhanced.";
         case Box::Full: return "Can't join " + name + ":\r\nsomeone else has joined already.";
         case Box::Failed: return "Couldn't join " + name + ".";
         case Box::Busy: return "You are already in a co-op game.";
         case Box::Waiting: return "Joined " + name + ".\r\nWaiting for them to start a game.";
         case Box::HostJoining: return name + " is joining...";
         case Box::HostDeclined: return name + " didn't join.";
-        case Box::HostMismatch: return name + " can't join:\r\ntheir BioRand loader is a different version.";
+        case Box::HostMismatch: return name + " can't join:\r\nthey have a different version of Enhanced.";
         case Box::HostJoined: return name + " joined.\r\nStart or load a game to play together.";
         case Box::HostKnock: return name + " wants to join your game.\r\nAllow?";
         case Box::Left: return name + " left the game.";
@@ -913,7 +913,7 @@ namespace
 
     void UpdateDebugState()
     {
-        auto& d = BiorandDebugState;
+        auto& d = EnhancedDebugState;
         d.version = kDebugStateVersion;
         d.inviteStage = static_cast<int32_t>(s_guest.Stage());
         d.runtimeSession = RuntimeSessionState();
@@ -958,7 +958,7 @@ namespace enhanced::coop
             {
                 wchar_t temp[MAX_PATH];
                 DWORD n = GetTempPathW(MAX_PATH, temp);
-                dir = std::wstring(temp, n) + L"biorand-re0-lobbies";
+                dir = std::wstring(temp, n) + L"re0-enhanced-lobbies";
             }
             s_lobby = lobby::CreateLocalLobby(dir, cfg.name, cfg.lobbyPort, LoaderVersionText(), net::kProtocolVersion, cfg.lobbyInviteOnly);
         }

@@ -24,10 +24,10 @@
 //   invites=1            0: no lobby, Steam invites are ignored
 //   lobby=steam          steam: a private Steam lobby (the default) | local: tests on one PC (files in
 //                        lobby_dir, UDP on 127.0.0.1, the bot's CoopTest 9 stands in for an invite)
-//   lobby_dir=...        local: the shared folder (default %TEMP%\biorand-re0-lobbies)
+//   lobby_dir=...        local: the shared folder (default %TEMP%\re0-enhanced-lobbies)
 //   lobby_port=27350     local: the UDP port a host listens on
 //   lobby_invite_only=0  local: 1 = enter only with a lobby invite, as a private Steam lobby (tests the knock)
-//   invite_presence=1    0 (tests): never write rich presence (connect_private, biorand_knock), so a
+//   invite_presence=1    0 (tests): never write rich presence (connect_private, enhanced_knock), so a
 //                        second game on the same Steam account leaves the first one's alone
 //   net_delay=75         a bad network on what THIS game sends (impair.h). Off unless set; the same
 //   net_jitter=25        values on both games give a symmetric link (round trip = 2 x net_delay).

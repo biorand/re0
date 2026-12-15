@@ -117,7 +117,7 @@ function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running
 # enhanced-debug.ini per instance, written whole from three parts: the bot lines (bot=1, bot_pipe; Set-Bot $I $false
 # drops them: B in a plain launch), extra debug lines (Set-DebugLine) and the co-op test switches, its [coop] section
 # (Set-CoopDebug: net_*, lobby=local, sync=, ...). None of them: no file. A session always comes from the
-# command line (--host / --join); there is no other co-op file. Restore-DebugIni: the bot-only file again (35 bytes).
+# command line (--host / --join); there is no other co-op file. Restore-DebugIni: the bot-only file again (36 bytes).
 # The parts are read back from the files when this script is dot-sourced, so they survive a new shell.
 $global:DebugBot = @{}; $global:DebugExtra = @{}; $global:DebugCoop = @{}
 foreach ($i in 'A', 'B') {
@@ -153,7 +153,7 @@ function Start-I([string]$I, [string]$CmdArgs) {
     if (Proc $I) { throw "$I already running" }
     try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {} # a session of the game before (it quit or was killed)
     $dir = "$CoopRoot\$I"
-    if (Test-Path "$dir\enhanced.log") { Move-Item "$dir\enhanced.log" "$dir\biorand-prev.log" -Force }
+    if (Test-Path "$dir\enhanced.log") { Move-Item "$dir\enhanced.log" "$dir\enhanced-prev.log" -Force }
     Start-Process -FilePath "$dir\re0hd.exe" -ArgumentList $CmdArgs -WorkingDirectory $dir | Out-Null
     for ($t = 0; $t -lt 120; $t++) { Start-Sleep -Milliseconds 500; $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } } }
     Start-Sleep 2
@@ -240,7 +240,7 @@ function Speed([double]$X, [string[]]$Insts = @('A','B')) { foreach ($i in $Inst
 function Start-Pair([string]$HostArgs = "--host 127.0.0.1:$CoopPort --name A", [string]$GuestArgs = "--join 127.0.0.1:$CoopPort --name B", [switch]$BotB) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Set-Bot A $true; Set-Bot B ([bool]$BotB)
-    foreach ($i in 'A','B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force } }
+    foreach ($i in 'A','B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
     Start-Process -FilePath "$CoopRoot\A\re0hd.exe" -ArgumentList $HostArgs -WorkingDirectory "$CoopRoot\A" | Out-Null
     Start-Process -FilePath "$CoopRoot\B\re0hd.exe" -ArgumentList $GuestArgs -WorkingDirectory "$CoopRoot\B" | Out-Null
@@ -624,7 +624,7 @@ function Clear-Lobbies { $d = LobbyDir; if (Test-Path $d) { Get-ChildItem $d -Fi
 function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Set-Bot A $true; Set-Bot B $true; Clear-Lobbies
-    foreach ($i in 'A', 'B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force } }
+    foreach ($i in 'A', 'B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
     foreach ($i in 'A', 'B') {
         $a = if ($i -eq 'A') { $ArgsA } else { $ArgsB }
@@ -636,7 +636,7 @@ function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     $a = Wait-Log A 'invite: our local lobby' 30; $b = Wait-Log B 'invite: our local lobby' 30
     "Start-Dormant: {0:N1} s (A lobby {1}, B lobby {2})" -f $sw.Elapsed.TotalSeconds, [bool]$a, [bool]$b
 }
-# The coop view's invite part (BiorandDebugState v2).
+# The coop view's invite part (EnhancedDebugState v2).
 function InviteState([string]$I) {
     $l = & $Insp -p $I coop
     if ($l -match 'invite (\S+) session (\S+) frozen (\d) serial (\d+) lobby 0x([0-9A-F]+) lobbies (\S+) box (\d+)') {
@@ -843,7 +843,7 @@ function Join-Freeze([string]$HostI = 'A', [string]$GuestI = 'B') {
 # One dormant instance (the other keeps running).
 function Start-DormantI([string]$I) {
     if (Proc $I) { throw "$I already running" }
-    $d = "$CoopRoot\$I"; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\biorand-prev.log" -Force }
+    $d = "$CoopRoot\$I"; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force }
     $global:M14Marks[$I] = 0
     Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
     for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
@@ -2292,7 +2292,7 @@ function SlotsLine([string]$I) { $p = SlotPoints $I; if (-not $p) { return "$I h
 # only safe while the file is unchanged since that PC read it ($global:SaveStamp, set by Stamp-Saves).
 function SaveFile { Get-ChildItem "${env:ProgramFiles(x86)}\Steam\userdata" -Recurse -Depth 4 -Filter data0.bin -ErrorAction SilentlyContinue | ? { $_.FullName -like '*\339340\remote\*' } | select -First 1 }
 # The stamp is kept in a file per pair (a new shell sees it), and is set only by Title-ReadSaves and our own saves.
-$SaveStampFile = Join-Path $env:TEMP "biorand-re0-savestamp-$CoopTag$CoopPort.txt"
+$SaveStampFile = Join-Path $env:TEMP "re0-enhanced-savestamp-$CoopTag$CoopPort.txt"
 function Stamp-Saves { $global:SaveStamp = (SaveFile).LastWriteTimeUtc; [IO.File]::WriteAllText($SaveStampFile, $global:SaveStamp.Ticks.ToString()) }
 if (Test-Path $SaveStampFile) { $global:SaveStamp = [datetime]::new([int64](Get-Content $SaveStampFile -Raw), [DateTimeKind]::Utc) }
 # A host save to $Slot (15..19 only) after the checks: this PC read the file, the game's list shows the slot as No

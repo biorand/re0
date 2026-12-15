@@ -4,7 +4,7 @@
 
 namespace enhanced
 {
-    // Opens <dir>\enhanced.log; the last runs' logs become biorand-prev.log, biorand-prev2.log .. biorand-prev5.log.
+    // Opens <dir>\enhanced.log; the last runs' logs become enhanced-prev.log, enhanced-prev2.log .. enhanced-prev5.log.
     void LogOpen(const wchar_t* dir);
     void LogClose();
 

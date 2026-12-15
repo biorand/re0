@@ -251,7 +251,7 @@ int wmain(int argc, wchar_t** argv)
         std::printf("\nISteamNetworking005 (SteamNetworking() export %s):\n", net ? "ok" : "null");
         if (net != nullptr && IsIndividualSteamId(self))
         {
-            const char text[] = "biorand-probe-p2p";
+            const char text[] = "re0-enhanced-probe-p2p";
             bool sent = net->SendP2PPacket(self, text, sizeof(text), kP2PSendUnreliable, channel);
             std::printf("  SendP2PPacket to self: %s\n", sent ? "true" : "false");
             bool got = false;
@@ -301,7 +301,7 @@ int wmain(int argc, wchar_t** argv)
         if (messages != nullptr && IsIndividualSteamId(self))
         {
             auto me = SteamNetworkingIdentity::FromSteamId(self);
-            const char text[] = "biorand-probe-messages";
+            const char text[] = "re0-enhanced-probe-messages";
             int result = messages->SendMessageToUser(me, text, sizeof(text),
                                                      kSendUnreliable | kSendNoNagle | kSendAutoRestartBrokenSession, channel);
             std::printf("  SendMessageToUser to self: EResult %d%s\n", result, result == kResultOK ? " (OK)" : "");

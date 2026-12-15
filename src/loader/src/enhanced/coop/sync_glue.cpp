@@ -1538,8 +1538,8 @@ namespace enhanced::coop
     uint32_t s_assertEsi; // ESI at the fatalAssert call: the asserting object in cPlayerThink's checks (0x4FADD0)
 #else
     // Named for Hook_FatalAssertEntry's asm, which only basic asm may reference in a naked function.
-    __attribute__((used)) uint32_t s_assertEsi asm("biorand_coop_assertEsi");
-    __attribute__((used)) void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...) asm("biorand_coop_fatalAssert");
+    __attribute__((used)) uint32_t s_assertEsi asm("enhanced_coop_assertEsi");
+    __attribute__((used)) void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...) asm("enhanced_coop_fatalAssert");
 #endif
 
     void __cdecl Hook_FatalAssert(const char* file, int line, const char* fmt, ...)
@@ -1602,8 +1602,8 @@ namespace enhanced::coop
 #else
     __attribute__((naked)) void Hook_FatalAssertEntry()
     {
-        asm("movl %esi, biorand_coop_assertEsi\n\t"
-            "jmp biorand_coop_fatalAssert");
+        asm("movl %esi, enhanced_coop_assertEsi\n\t"
+            "jmp enhanced_coop_fatalAssert");
     }
 #endif
 

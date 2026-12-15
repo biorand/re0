@@ -57,7 +57,7 @@ namespace enhanced::coop::lobby
         // while `on` and our lobby is open, deleted otherwise. Steam calls only on a change. Local: nothing.
         virtual void SetPrivateConnect(bool on) = 0;
         // The knock (invite.h): a guest that wasn't let in names the lobby in its rich presence
-        // biorand_knock (0 = none; Steam calls only on a change). Knocks: the friends whose knock names
+        // enhanced_knock (0 = none; Steam calls only on a change). Knocks: the friends whose knock names
         // our lobby (call while a friend can join; it looks once a second, Steam only while our
         // connect_private is set, and only at friends playing this game). Admit: their lobby invite,
         // once the host's player said Yes (invite::KnockGate).

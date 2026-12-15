@@ -1,4 +1,4 @@
-// BiorandDebugState: the co-op state as one plain struct that dinput8.dll exports by name, so an
+// EnhancedDebugState: the co-op state as one plain struct that dinput8.dll exports by name, so an
 // external reader (tools/re0-inspect, ReadProcessMemory) can show it without the game's help, also while
 // the game thread hangs. Written on the game thread every frame; nothing reads it inside the game.
 // The layout is fixed (re0-inspect reads it by offset): change kDebugStateVersion with it.
@@ -13,7 +13,7 @@ namespace enhanced::coop
 
     struct DebugStateData
     {
-        char magic[8];            // 0x00 "BRDBG01"
+        char magic[8];            // 0x00 "ENDBG01"
         uint32_t version;         // 0x08
         uint32_t frame;           // 0x0C late frames since the start
         int32_t netState;         // 0x10 net::State (0 off, 1 listening, 2 connecting, 3 connected, 4 timed out)

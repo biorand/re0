@@ -22,7 +22,7 @@ namespace
         if (name == nullptr)
             return s_realCreateMutexA(sa, owner, name);
         char renamed[MAX_PATH];
-        sprintf_s(renamed, "%s.biorand-re0-%u", name, static_cast<unsigned>(GetCurrentProcessId()));
+        sprintf_s(renamed, "%s.re0-enhanced-%u", name, static_cast<unsigned>(GetCurrentProcessId()));
         HANDLE h = s_realCreateMutexA(sa, owner, renamed);
         enhanced::Log("coop: CreateMutexA(\"%s\") -> \"%s\" (%p, err %lu)", name, renamed, h, GetLastError());
         return h;

@@ -304,7 +304,7 @@ namespace enhanced::coop::lobby
                     return;
                 std::string v = invite::BuildKnock(lobby);
                 bool ok = m_friends->SetRichPresence(invite::kPresenceKnock, v.c_str());
-                Log("coop: invite: rich presence biorand_knock %s: SetRichPresence %s", lobby != 0 ? ("= lobby " + Redacted(lobby)).c_str() : "deleted",
+                Log("coop: invite: rich presence enhanced_knock %s: SetRichPresence %s", lobby != 0 ? ("= lobby " + Redacted(lobby)).c_str() : "deleted",
                     ok ? "true" : "FALSE");
                 m_knock = lobby; // not retried: the guest tries again every 2 s and the knock is set again on the next one
             }
@@ -435,7 +435,7 @@ namespace enhanced::coop::lobby
             uint32_t m_protocol;
             std::string m_privateConnect; // what connect_private holds ("" = deleted)
             uint64_t m_privateConnectRetryMs = 0;
-            uint64_t m_knock = 0;          // what biorand_knock names
+            uint64_t m_knock = 0;          // what enhanced_knock names
             uint64_t m_nextKnockCheckMs = 0;
             bool m_knockScanLogged = false;
             static constexpr int kFriendFlagImmediate = 4;

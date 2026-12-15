@@ -57,12 +57,12 @@ namespace
         CHECK(CheckLobby(info, kLoader, kProto + 1, true) == LobbyCheck::ProtocolMismatch);
         CHECK(CheckLobby(info, kLoader, kProto, false) == LobbyCheck::NoHost); // local lobbies need udp=
         LobbyInfo none = ReadLobby([](const char*) -> const char* { return nullptr; });
-        CHECK(!none.marker && CheckLobby(none, kLoader, kProto, true) == LobbyCheck::NotBiorand);
+        CHECK(!none.marker && CheckLobby(none, kLoader, kProto, true) == LobbyCheck::NotEnhanced);
         LobbyInfo empty = ReadLobby([](const char*) -> const char* { return ""; });
-        CHECK(CheckLobby(empty, kLoader, kProto, true) == LobbyCheck::NotBiorand);
+        CHECK(CheckLobby(empty, kLoader, kProto, true) == LobbyCheck::NotEnhanced);
         // A lobby of the game's own MT Framework code (other keys only).
         LobbyInfo mt = ReadLobby([](const char* k) -> const char* { return std::strcmp(k, "SlotPublicMax") == 0 ? "4" : ""; });
-        CHECK(CheckLobby(mt, kLoader, kProto, true) == LobbyCheck::NotBiorand);
+        CHECK(CheckLobby(mt, kLoader, kProto, true) == LobbyCheck::NotEnhanced);
         // Local (UDP) lobbies.
         std::map<std::string, std::string> kv;
         for (auto& [k, v] : LobbyData(0, kLoader, kProto, "127.0.0.1:27350", "A"))
@@ -184,7 +184,7 @@ namespace
         auto o = g.OnLobbyEntered(kLobby, EnterResponse::Ok, false, GoodLobby(), "dll-ffffffff", kProto, true, title, 100);
         CHECK(!o.connect && !o.ask && o.box == Box::Mismatch && o.leaveLobby && o.memberState == MemberState::Mismatch);
         CHECK(g.Stage() == GuestStage::Idle);
-        // Not a BioRand lobby at all.
+        // Not an Enhanced lobby at all.
         g.OnRequest(kLobby + 1, kHostId, title, 10000);
         LobbyInfo none;
         o = g.OnLobbyEntered(kLobby + 1, EnterResponse::Ok, false, none, kLoader, kProto, true, title, 10100);

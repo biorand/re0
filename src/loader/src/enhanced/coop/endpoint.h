@@ -462,7 +462,7 @@ namespace enhanced::coop::net
             if (h.protocol != kProtocolVersion)
             {
                 char text[96];
-                std::snprintf(text, sizeof(text), "different co-op protocol version (host %u, us %u; update BioRand)",
+                std::snprintf(text, sizeof(text), "different co-op protocol version (host %u, us %u; update Enhanced)",
                               static_cast<unsigned>(h.protocol), static_cast<unsigned>(kProtocolVersion));
                 JoinText(reply.reasonText, sizeof(reply.reasonText), text);
                 reply.reason = RejectReason::ProtocolVersion;

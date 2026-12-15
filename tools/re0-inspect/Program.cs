@@ -1,7 +1,7 @@
 // re0-inspect: reads (and with --write, writes) a running re0hd.exe's memory from outside, with
 // ReadProcessMemory. It needs nothing from the game or the loader, so it also works while a game is hung.
 // Jan 28 2025 re0hd.exe: 32-bit, base 0x400000, no ASLR. The co-op view reads the loader's exported
-// BiorandDebugState (dinput8.dll). See the wiki page Co-op ("Tools: re0-inspect").
+// EnhancedDebugState (dinput8.dll). See the wiki page Co-op ("Tools: re0-inspect").
 //
 //   re0-inspect -p A players                 A/B = the re0hd.exe under <RE0_COOP_ROOT>\A or \B (default F:\re0-coop), or a pid
 //   re0-inspect -p B "i32 [[0xDCBF3C]+0x2C]+0x1030" ; phase ; event
@@ -798,17 +798,17 @@ internal static class Program
         }
     }
 
-    // The loader's BiorandDebugState (coop/debug_state.h), exported by dinput8.dll.
+    // The loader's EnhancedDebugState (coop/debug_state.h), exported by dinput8.dll.
     static readonly string[] NetStates = ["off", "listening", "connecting", "connected", "timed out"];
     static readonly string[] JoinStates = ["Idle", "WaitSave", "ToTitle", "Loading", "Synced"];
-    // BiorandDebugState +0x38 (M16): the inventory or map, and whether it pauses this PC.
+    // EnhancedDebugState +0x38 (M16): the inventory or map, and whether it pauses this PC.
     static readonly string[] MenuStates = ["-", "paused", "running", "closing"];
     static string Coop(Game g)
     {
         uint mod = g.ModuleBase("dinput8.dll");
-        uint s = g.Export(mod, "BiorandDebugState");
-        if (s == 0) return "coop: no BiorandDebugState export (an older loader, or no loader)";
-        if (g.CStr(s, 8) != "BRDBG01") return $"coop: unexpected BiorandDebugState at 0x{s:X8}";
+        uint s = g.Export(mod, "EnhancedDebugState");
+        if (s == 0) return "coop: no EnhancedDebugState export (an older loader, or no loader)";
+        if (g.CStr(s, 8) != "ENDBG01") return $"coop: unexpected EnhancedDebugState at 0x{s:X8}";
         string Name(string[] names, int v) => v >= 0 && v < names.Length ? names[v] : v.ToString();
         int net = g.I32(s + 0x10), join = g.I32(s + 0x1C);
         // Version 2 (#176): Steam invites, the runtime session and the join freeze.

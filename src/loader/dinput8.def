@@ -6,4 +6,4 @@ EXPORTS
     DllRegisterServer = Proxy_DllRegisterServer PRIVATE
     DllUnregisterServer = Proxy_DllUnregisterServer PRIVATE
     GetdfDIJoystick = Proxy_GetdfDIJoystick
-    BiorandDebugState DATA
+    EnhancedDebugState DATA

@@ -68,7 +68,7 @@
 // MinGW build is the one that ships.
 extern "C"
 {
-    enhanced::coop::DebugStateData BiorandDebugState = {{'B', 'R', 'D', 'B', 'G', '0', '1', '\0'}, enhanced::coop::kDebugStateVersion};
+    enhanced::coop::DebugStateData EnhancedDebugState = {{'E', 'N', 'D', 'B', 'G', '0', '1', '\0'}, enhanced::coop::kDebugStateVersion};
 }
 
 #ifdef _MSC_VER
@@ -877,16 +877,16 @@ namespace
         }
         else
             std::snprintf(line, sizeof(line), "co-op %s | %s | partner: AI", role, net::StateText());
-        std::memcpy(BiorandDebugState.status, line, sizeof(BiorandDebugState.status));
-        BiorandDebugState.status[sizeof(BiorandDebugState.status) - 1] = '\0';
+        std::memcpy(EnhancedDebugState.status, line, sizeof(EnhancedDebugState.status));
+        EnhancedDebugState.status[sizeof(EnhancedDebugState.status) - 1] = '\0';
         if (overlay)
             enhanced::debugdraw::SetStatus(line);
     }
 
-    // BiorandDebugState (debug_state.h), every frame; the status line every 10 frames (UpdateStatus).
+    // EnhancedDebugState (debug_state.h), every frame; the status line every 10 frames (UpdateStatus).
     void UpdateDebugState()
     {
-        auto& d = BiorandDebugState;
+        auto& d = EnhancedDebugState;
         d.frame = s_frameCounter;
         d.netState = static_cast<int32_t>(net::GetState());
         d.connections = net::ConnectionCount();
@@ -2208,7 +2208,7 @@ namespace enhanced::coop
         s_playableThisFrame = false;
     }
 
-    DebugStateData& DebugState() { return BiorandDebugState; }
+    DebugStateData& DebugState() { return EnhancedDebugState; }
 
     bool RemoteMotionOk(const ::game::uCharaBase* unit, uint16_t packed, const char* who)
     {
@@ -2256,7 +2256,7 @@ namespace enhanced::coop
         s_push.Reset();
         s_pushPresent = false;
         s_remote.Reset();
-        BiorandDebugState.status[0] = '\0';
+        EnhancedDebugState.status[0] = '\0';
     }
 
     bool CoopSoloSettled()

@@ -31,7 +31,7 @@ namespace enhanced::coop::invite
 {
     // ---- Lobby data -------------------------------------------------------------------------------
 
-    inline constexpr const char* kKeyMarker = "biorand_coop"; // "1": a BioRand co-op lobby (this format)
+    inline constexpr const char* kKeyMarker = "enhanced_coop"; // "1": an Enhanced co-op lobby (this format)
     inline constexpr const char* kKeyHost = "host";           // the host's SteamID64, decimal
     inline constexpr const char* kKeyLoader = "loader";       // the loader's version (config.cpp, "dll-xxxxxxxx")
     inline constexpr const char* kKeyProtocol = "protocol";   // net::kProtocolVersion, decimal
@@ -39,7 +39,7 @@ namespace enhanced::coop::invite
     inline constexpr const char* kKeyName = "name";           // tests (lobby=local): the host's name
     inline constexpr const char* kMarkerValue = "1";
     // A member's own data: what it did with the invite (MemberState).
-    inline constexpr const char* kKeyMemberState = "biorand_state";
+    inline constexpr const char* kKeyMemberState = "enhanced_state";
 
     struct LobbyInfo
     {
@@ -97,7 +97,7 @@ namespace enhanced::coop::invite
     enum class LobbyCheck
     {
         Ok,
-        NotBiorand,       // no marker: not a co-op lobby of this loader (or none at all)
+        NotEnhanced,      // no marker: not a co-op lobby of this loader (or none at all)
         LoaderMismatch,   // another loader build
         ProtocolMismatch, // same loader text but another protocol (can't happen with one build; checked anyway)
         NoHost,           // Steam: no usable host id
@@ -108,7 +108,7 @@ namespace enhanced::coop::invite
         switch (c)
         {
         case LobbyCheck::Ok: return "ok";
-        case LobbyCheck::NotBiorand: return "not a BioRand co-op lobby";
+        case LobbyCheck::NotEnhanced: return "not an Enhanced co-op lobby";
         case LobbyCheck::LoaderMismatch: return "a different loader";
         case LobbyCheck::ProtocolMismatch: return "a different co-op protocol";
         case LobbyCheck::NoHost: return "no host in the lobby data";
@@ -120,7 +120,7 @@ namespace enhanced::coop::invite
     inline LobbyCheck CheckLobby(const LobbyInfo& info, std::string_view ourLoader, uint32_t ourProtocol, bool needHost)
     {
         if (!info.marker)
-            return LobbyCheck::NotBiorand;
+            return LobbyCheck::NotEnhanced;
         if (info.loader != ourLoader)
             return LobbyCheck::LoaderMismatch;
         if (info.protocol != ourProtocol)
@@ -189,12 +189,12 @@ namespace enhanced::coop::invite
     inline uint64_t ParseConnectString(std::string_view s) { return ParseConnectLobby(SplitConnectString(s)); }
 
     // A private lobby lets in only players Steam has a lobby invite for, and "Invite to Play" sends none.
-    // So a guest that can't enter knocks: its own rich presence biorand_knock = the lobby id (rich
+    // So a guest that can't enter knocks: its own rich presence enhanced_knock = the lobby id (rich
     // presence reaches friends in the same game). The host, while a friend can join, asks its player
     // about each friend whose knock names its lobby (KnockGate: "<name> wants to join your game. Allow?");
     // Yes gives that friend a lobby invite (InviteUserToLobby), and the guest's next try gets in.
     // Only someone who has our lobby id (from our connect_private) can knock, and only a friend is asked.
-    inline constexpr const char* kPresenceKnock = "biorand_knock";
+    inline constexpr const char* kPresenceKnock = "enhanced_knock";
 
     inline std::string BuildKnock(uint64_t lobby) { return lobby != 0 ? std::to_string(lobby) : std::string(); }
     inline bool KnockMatches(const char* value, uint64_t ownLobby)
@@ -441,7 +441,7 @@ namespace enhanced::coop::invite
         None,
         Joining,        // guest, status: "Joining game..."
         LeaveAndJoin,   // guest, Yes/No: "Leave your game and join <host>?"
-        Mismatch,       // guest, OK: "Can't join <host>: a different BioRand loader"
+        Mismatch,       // guest, OK: "Can't join <host>: a different Enhanced version"
         Full,           // guest, OK: "Can't join <host>: the game is full"
         Failed,         // guest, OK: "Couldn't connect to <host>"
         Busy,           // guest, OK: "You are already in a co-op game"
@@ -534,7 +534,7 @@ namespace enhanced::coop::invite
         uint64_t Lobby() const { return m_lobby; }
         uint64_t Friend() const { return m_friend; }
         const LobbyInfo& Info() const { return m_info; }
-        // Knocking on m_lobby (our rich presence biorand_knock names it while this is true).
+        // Knocking on m_lobby (our rich presence enhanced_knock names it while this is true).
         bool Knocking() const { return m_stage == GuestStage::Entering && m_knockSinceMs != 0; }
 
         // A join request (callback 333, +connect_lobby, the bot). friendId may be 0 (cold start).
@@ -617,7 +617,7 @@ namespace enhanced::coop::invite
                 o.memberState = MemberState::Mismatch;
                 o.leaveLobby = true;
                 o.leaveDelayMs = kLeaveDelayMs;
-                o.box = check == LobbyCheck::NotBiorand ? Box::Failed : Box::Mismatch;
+                o.box = check == LobbyCheck::NotEnhanced ? Box::Failed : Box::Mismatch;
                 o.log = LobbyCheckName(check);
                 Reset();
                 return o;

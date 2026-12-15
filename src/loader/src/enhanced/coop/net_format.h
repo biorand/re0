@@ -526,17 +526,17 @@ namespace enhanced::coop::net
             return reply;
         };
         if (remote.protocolVersion != local.protocolVersion)
-            return reject(RejectReason::ProtocolVersion, "different co-op protocol version (update BioRand)", nullptr,
+            return reject(RejectReason::ProtocolVersion, "different co-op protocol version (update Enhanced)", nullptr,
                           nullptr);
         if (remote.role != Role::Guest)
             return reject(RejectReason::RoleConflict, "both players are set to role=host", nullptr, nullptr);
         if (std::strcmp(remote.exeBuild, local.exeBuild) != 0)
             return reject(RejectReason::ExeBuild, "different game exe", local.exeBuild, remote.exeBuild);
         if (std::strcmp(remote.loaderVersion, local.loaderVersion) != 0)
-            return reject(RejectReason::LoaderVersion, "different BioRand loader", local.loaderVersion,
+            return reject(RejectReason::LoaderVersion, "different Enhanced version", local.loaderVersion,
                           remote.loaderVersion);
         if (remote.modsHash != local.modsHash)
-            return reject(RejectReason::ModsHash, "different mods or seed (install the host's seed)", nullptr, nullptr);
+            return reject(RejectReason::ModsHash, "different mods (install the host's mods)", nullptr, nullptr);
         if (hostHasOtherGuest)
             return reject(RejectReason::Full, "the host already has a guest", nullptr, nullptr);
         reply.accepted = true;
