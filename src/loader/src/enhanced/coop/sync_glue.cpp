@@ -1190,6 +1190,7 @@ namespace
                 // #176: the guest loads this record from its title: both games freeze until it has.
                 // JoinHold goes out now, ahead of the record (queued in `out`, sent after this).
                 enhanced::coop::JoinHostBegin();
+                enhanced::coop::StorySendRunsInProgress();
                 s_session->SendSave(record.data(), record.size(), out);
                 enhanced::Log("coop: sync: save record captured and sent (%zu bytes) for a hard resync", record.size());
             }
@@ -2589,6 +2590,7 @@ namespace enhanced::coop
                     // #176: JoinHold (sent now) comes before the record: the host freezes until the
                     // guest has loaded it and both resume together.
                     enhanced::coop::JoinHostBegin();
+                    enhanced::coop::StorySendRunsInProgress();
                     // The record goes first: the guest replaces its game with it, then takes the
                     // FlagFull and BagState that Start queued.
                     sync::Outbox first;

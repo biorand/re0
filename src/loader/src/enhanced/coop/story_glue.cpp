@@ -250,6 +250,8 @@ namespace
 
     bool Active() { return s_story != nullptr && s_story->Triggers().Connected(); }
     bool TimerFollows();
+    story::ReloadedRuns s_reloaded; // guest: the host's runs in progress at its last record (EventOp skips their shown events)
+    void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig, int32_t stopPc);
 
     void Flush()
     {
@@ -727,6 +729,51 @@ namespace
                 return 0;
             }
             ThreadAt(t)->mStep = 0; // a hold we don't know (reset): run the op again
+        }
+        // Guest, after loading the host's record: an event the host's run of this trigger had shown already
+        // (RunsInProgress). Before the story session is on too: the load starts the room's triggers first.
+        if (step == 0 && !s_reloaded.Empty())
+        {
+            uint16_t trigRoom = sync::kNoRoom;
+            uint8_t trigIndex = story::kNoTrigger;
+            auto o = OrdinalOf(t);
+            if (o != nullptr && ThreadTrigger(t, trigRoom, trigIndex) && trigIndex != story::kNoTrigger)
+            {
+                int32_t at = ThreadAt(t)->mPc;
+                char code[16];
+                RoomCode(trigRoom, code);
+                story::ReloadedRuns::Jump j;
+                if (at >= 0 && s_reloaded.TakeJump(trigRoom, trigIndex, static_cast<uint32_t>(at), ThreadAt(t)->mCallDepth, NowMs(), j) &&
+                    OpSize(ThreadAt(t)->mpScript, static_cast<int32_t>(j.pc)) > 0)
+                {
+                    // Where the host's thread is: the ops in between ran there before the record (this event,
+                    // Demo_EntryPos putting the players at the start, the timer); only the ones that undo a pause
+                    // or a fade run here.
+                    uint32_t id = EventId(t, kind);
+                    ResumeAfterEnd(t, code, trigIndex, static_cast<int32_t>(j.pc));
+                    ThreadAt(t)->mPc = static_cast<int32_t>(j.pc);
+                    ThreadAt(t)->mStep = 0;
+                    o->count = j.events;
+                    o->lastPc = j.countedAt;
+                    Log("coop: story: %s %u in %s T%d @0x%X not played: this run goes on at 0x%X, where the host's run was when it captured "
+                        "the record this PC loaded (%u event(s) in)",
+                        KindName(kind), id, code, trigIndex, at, j.pc, j.events);
+                    return 1;
+                }
+                if (o->lastPc != at && o->count < 0xFF)
+                {
+                    o->count++;
+                    o->lastPc = at;
+                }
+                if (s_reloaded.Skip(trigRoom, trigIndex, o->count, NowMs()))
+                {
+                    Log("coop: story: %s %u in %s T%d @0x%X skipped here: the host's run of the trigger showed it before the record this PC "
+                        "loaded (event %u of the run)",
+                        KindName(kind), EventId(t, kind), code, trigIndex, at, o->count);
+                    AdvanceOp(t);
+                    return 1;
+                }
+            }
         }
         if (!Active())
             return orig(t);
@@ -1302,6 +1349,7 @@ namespace
     // 0x51 corpse looped motion 0x0C there, the owner's lay still in 0x16), so the wait held 13 s past
     // the owner's and Movie 8 started without this PC. EnemyEventProcDead reads the owner's states.
     constexpr uint16_t kEventProcEnemiesDead = 30;
+    constexpr uint16_t kEventProcLeechLow = 23; // pl18 T2: the Queen Leech below 2 HP (0x583ED0)
 
     int __cdecl Hook_EventProcWait(uint8_t* t)
     {
@@ -1328,6 +1376,12 @@ namespace
                 ThreadAt(t)->mStep = 1; // what the op does while it waits (0x56AD80)
                 return 0;
             }
+        }
+        // The Queen Leech's HP on its puppet is the owner's only once an owner state came (enemy_glue).
+        if ((a & 0xFFFF) == kEventProcLeechLow && enhanced::coop::EnemyEventProcLeechLow(static_cast<uint16_t>(ThreadAt(t)->mRoom)) == 0)
+        {
+            ThreadAt(t)->mStep = 1; // what the op does while it waits (0x56AD80)
+            return 0;
         }
         if (!Active())
             return EventProcOp(t, s_origEventProcWait, "EventProcWait");
@@ -2184,7 +2238,8 @@ namespace
     uint32_t s_bgChangeSinceMs;
     int s_bgChangeRoom = -1; // the room it is for: a player who left it drops it
 
-    void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig)
+    // stopPc >= 0: only the ops before that pc (a reloaded run going on where the host's thread is).
+    void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig, int32_t stopPc)
     {
         auto script = ThreadAt(t)->mpScript;
         int32_t pc = ThreadAt(t)->mPc;
@@ -2207,6 +2262,8 @@ namespace
         pc += size;
         for (int n = 0; n < 512; n++)
         {
+            if (stopPc >= 0 && pc >= stopPc)
+                break;
             unsigned op = OpAt(script, pc);
             size = OpSize(script, pc);
             if (size <= 0 || op == kOpExit || op == kOpDoor || op == kOpDoorCamera || op == kOpDoorNoFade)
@@ -2266,8 +2323,9 @@ namespace
             s_bgChangeRoom = BaseRoomOfUnit(LocalUnit());
         }
         if (ran > 0 || bgChange)
-            Log("coop: story: %s T%d ends here; from the rest of it ran here: %s%s%s", roomCode, trig == story::kNoTrigger ? -1 : trig, names,
-                ran > 0 && bgChange ? ", " : "", bgChange ? "CheckBgChange (pumped)" : "");
+            Log("coop: story: %s T%d %s; from the rest of it ran here: %s%s%s", roomCode, trig == story::kNoTrigger ? -1 : trig,
+                stopPc >= 0 ? "goes on where the host's run is" : "ends here", names, ran > 0 && bgChange ? ", " : "",
+                bgChange ? "CheckBgChange (pumped)" : "");
     }
 
     // A script that ends here at a split op because this player starts to spectate (dm02 T5, the fall:
@@ -2436,7 +2494,7 @@ namespace
         {
             // End this copy of the script: the thread slot is freed (0x57F6F0 takes a slot whose
             // first byte is 0). What it paused before the op is undone first.
-            ResumeAfterEnd(t, code, trig);
+            ResumeAfterEnd(t, code, trig, -1);
             if (o.rolesChanged && s_story->Splits().LocalSpectating())
                 ResumeSpectatorPauses(ThreadAt(t)->mRoom, code, trig);
             ThreadAt(t)->mActive = 0;
@@ -2559,7 +2617,7 @@ namespace
         RoomCode(room, code);
         Log("coop: story: %s in the replay of %s T%d skipped here: it takes %s through, the other player's character (script ends)", kDoorOps[i].name,
             code, trig, CharName(PeerChar()));
-        ResumeAfterEnd(t, code, trig);
+        ResumeAfterEnd(t, code, trig, -1);
         ThreadAt(t)->mActive = 0;
         return 0;
     }
@@ -3323,9 +3381,73 @@ namespace enhanced::coop
     {
         if (!story::IsStoryMessage(type))
             return false;
-        if (Opt().story)
-            QueueBounded(s_inbox, type, true, payload, "story");
+        if (!Opt().story)
+            return true;
+        if (type == static_cast<uint16_t>(story::StoryMessage::RunsInProgress))
+        {
+            // Not through the inbox: it comes ahead of a record, while this PC's story session is off (and the
+            // inbox is cleared when a new connection's first frame drops the old session).
+            story::RunsInProgress m;
+            if (IsHost() || !story::Decode(payload, m))
+                return true;
+            s_reloaded.Set(m, NowMs());
+            char list[256] = "";
+            size_t n = 0;
+            for (const auto& r : m.runs)
+            {
+                char code[16];
+                RoomCode(r.room, code);
+                if (n + 40 < sizeof(list))
+                    n += static_cast<size_t>(std::snprintf(list + n, sizeof(list) - n, "%s%s T%u (%u events, at 0x%X)", n > 0 ? ", " : "", code, r.trigger,
+                                                           r.events, r.pc));
+            }
+            Log("coop: story: the host's trigger runs in progress for the record that follows: %s", n > 0 ? list : "none");
+            return true;
+        }
+        QueueBounded(s_inbox, type, true, payload, "story");
         return true;
+    }
+
+    void StorySendRunsInProgress()
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session || !IsHost())
+            return;
+        story::RunsInProgress m;
+        char list[256] = "";
+        size_t n = 0;
+        Guarded([&]
+        {
+            auto trig = ::game::sTrigger::instance;
+            if (trig == nullptr)
+                return;
+            for (int i = 0; i < ::game::sTrigger::kThreadCount && m.runs.size() < story::kMaxRunsInProgress; i++)
+            {
+                auto t = reinterpret_cast<uint8_t*>(&trig->mThreads[i]);
+                uint16_t room = sync::kNoRoom;
+                uint8_t index = story::kNoTrigger;
+                auto o = OrdinalOf(t);
+                if (ThreadAt(t)->mActive == 0 || ThreadAt(t)->mpScript == nullptr || o == nullptr || o->count == 0 ||
+                    !ThreadTrigger(t, room, index) || room == sync::kNoRoom || index == story::kNoTrigger)
+                    continue;
+                story::RunInProgress run;
+                run.room = room;
+                run.trigger = index;
+                run.events = o->count;
+                run.pc = ThreadAt(t)->mCallDepth == 0 && ThreadAt(t)->mPc >= 0 ? static_cast<uint32_t>(ThreadAt(t)->mPc) : story::kNoPc;
+                run.lastEventPc = o->lastPc >= 0 ? static_cast<uint32_t>(o->lastPc) : story::kNoPc;
+                m.runs.push_back(run);
+                char code[16];
+                RoomCode(room, code);
+                if (n + 40 < sizeof(list))
+                    n += static_cast<size_t>(std::snprintf(list + n, sizeof(list) - n, "%s%s T%u (%u events, at 0x%X)", n > 0 ? ", " : "", code, index,
+                                                           o->count, ThreadAt(t)->mPc));
+            }
+        });
+        auto bytes = story::Encode(m);
+        if (!net::SendReliable(static_cast<uint16_t>(story::StoryMessage::RunsInProgress), bytes.data(), bytes.size()))
+            Log("coop: story: RunsInProgress not sent");
+        else
+            Log("coop: story: trigger runs in progress sent ahead of the record: %s", n > 0 ? list : "none");
     }
 
     void StoryOnPlayable()
@@ -3363,6 +3485,8 @@ namespace enhanced::coop
         Guarded([&]
         {
             bool connected = net::GetState() == net::State::Connected;
+            if (!connected)
+                s_reloaded.Clear();
             if (!connected || s_connection != net::ConnectionCount())
             {
                 DropStory(connected ? "new connection" : "disconnected");

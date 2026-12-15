@@ -45,7 +45,8 @@ namespace enhanced::coop::story
         ChoiceResult = 0x208,   // host -> guest: the answer to a script choice (mes with a choice)
         TimerState = 0x209,     // host -> guest: the TimeAttack timer (running, remaining time)
         TimerOp = 0x20A,        // guest -> host: the guest's own script started or ended the timer
-        // 0x20B..0x23F reserved.
+        RunsInProgress = 0x20B, // host -> guest, just before a save record: the host's trigger runs and their events so far
+        // 0x20C..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;
@@ -699,6 +700,66 @@ namespace enhanced::coop::story
         if (kind == static_cast<uint8_t>(TimerOpKind::Start))
             return m.ticks > 0 && m.ticks <= static_cast<int32_t>(kTimerMaxTicks);
         return kind == static_cast<uint8_t>(TimerOpKind::End) && m.ticks == 0 && m.mode == 0;
+    }
+
+    // ---- RunsInProgress (0x20B) ---------------------------------------------------------------------
+
+    // A save record holds no script threads: the guest's load starts the room's triggers again from
+    // their first op, and a run the host is in the middle of plays its events a second time on the guest
+    // (pl18 T2's Movie 34 after a resync or rejoin during the Queen Leech fight). So the host sends, just
+    // ahead of the record, each trigger run it is in and how many event ops (Demo_Start / PlayMovie, the
+    // barrier's ordinals) that run has reached, and where its thread is; the guest's new run of that
+    // trigger goes on from there (or, if either thread is in a subroutine, skips those events).
+    //
+    // Wire layout: u8 count (0..kMaxRunsInProgress), then per run (12 bytes): u16 room, u8 trigger index,
+    // u8 events, u32 pc (the op the host's thread is at; kNoPc when it is in a subroutine), u32 lastEventPc
+    // (the pc of the last event op it counted; kNoPc for none).
+    inline constexpr size_t kMaxRunsInProgress = 8; // sTrigger's thread count
+    inline constexpr uint32_t kNoPc = 0xFFFFFFFFu;
+    struct RunInProgress
+    {
+        uint16_t room = 0;
+        uint8_t trigger = 0;
+        uint8_t events = 0;
+        uint32_t pc = kNoPc;
+        uint32_t lastEventPc = kNoPc;
+    };
+    struct RunsInProgress
+    {
+        std::vector<RunInProgress> runs;
+    };
+    inline size_t EncodedSize(const RunsInProgress& m) { return 1 + 12 * m.runs.size(); }
+    inline void Write(Writer& w, const RunsInProgress& m)
+    {
+        w.U8(static_cast<uint8_t>(m.runs.size()));
+        for (const auto& r : m.runs)
+        {
+            w.U16(r.room);
+            w.U8(r.trigger);
+            w.U8(r.events);
+            w.U32(r.pc);
+            w.U32(r.lastEventPc);
+        }
+    }
+    inline bool Read(Reader& r, RunsInProgress& m)
+    {
+        size_t n = r.U8();
+        if (!r.Ok() || n > kMaxRunsInProgress)
+            return false;
+        m.runs.clear();
+        for (size_t i = 0; i < n; i++)
+        {
+            RunInProgress x;
+            x.room = r.U16();
+            x.trigger = r.U8();
+            x.events = r.U8();
+            x.pc = r.U32();
+            x.lastEventPc = r.U32();
+            if (!r.Ok() || !ValidRoom(x.room) || x.trigger == kNoTrigger)
+                return false;
+            m.runs.push_back(x);
+        }
+        return true;
     }
 
     // ---- Encode / decode --------------------------------------------------------------------------

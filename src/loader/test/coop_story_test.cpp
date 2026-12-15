@@ -2582,6 +2582,63 @@ namespace
             CHECK(!(EitherCharacterCondition(4, p, c, !c) && EitherCharacterCondition(5, p, c, !c)));
         }
     }
+
+    // RunsInProgress (0x20B) and the guest's ReloadedRuns: pl18 T2's Movie 34 (its first event) is not
+    // played again by the guest's reloaded run; a later event of the run, or another trigger, is.
+    void TestReloadedRuns()
+    {
+        RunsInProgress m;
+        m.runs.push_back({rooms::pl18, 2, 1, kNoPc, 0x8B}); // in a subroutine: no jump, the events are skipped
+        m.runs.push_back({rooms::sh1d, 15, 0, 0x40, kNoPc});
+        RunsInProgress back;
+        CHECK(RoundTrip(m, back, 25) && back.runs.size() == 2 && back.runs[0].room == rooms::pl18 && back.runs[0].trigger == 2 &&
+              back.runs[0].events == 1 && back.runs[0].pc == kNoPc && back.runs[0].lastEventPc == 0x8B && back.runs[1].pc == 0x40);
+        RunsInProgress none;
+        CHECK(RoundTrip(none, back, 1) && back.runs.empty());
+        RunsInProgress bad = m;
+        bad.runs[0].trigger = kNoTrigger;
+        CHECK(Rejects(bad));
+        bad = m;
+        bad.runs[0].room = kRoomCount;
+        CHECK(Rejects(bad));
+        bad.runs.assign(kMaxRunsInProgress + 1, RunInProgress{rooms::pl18, 2, 1});
+        CHECK(Rejects(bad));
+
+        ReloadedRuns r;
+        ReloadedRuns::Jump j;
+        CHECK(r.Empty() && !r.Skip(rooms::pl18, 2, 1, 0));
+        r.Set(m, 1000);
+        CHECK(!r.TakeJump(rooms::pl18, 2, 0x8B, 0, 1050, j)); // the host's thread was in a subroutine
+        CHECK(!r.Empty());                            // the run with 0 events is dropped, pl18 T2 stays
+        CHECK(!r.Skip(rooms::sh1d, 15, 1, 1100));     // no events of it shown
+        CHECK(!r.Skip(rooms::pl18, 3, 1, 1100));      // another trigger
+        CHECK(!r.Skip(rooms::pl18, 2, 0, 1100));      // ordinal not known
+        CHECK(r.Skip(rooms::pl18, 2, 1, 1200));       // Movie 34: shown by the host's run
+        CHECK(r.Empty() && !r.Skip(rooms::pl18, 2, 1, 1300)); // its last shown event: the next run plays it
+        // pl18 T2 as in game: the host's thread waits at EventProcWait 23 (0xBF), Movie 34 (0x8B) counted.
+        RunsInProgress leech;
+        leech.runs.push_back({rooms::pl18, 2, 1, 0xBF, 0x8B});
+        r.Set(leech, 2000);
+        CHECK(!r.TakeJump(rooms::pl18, 2, 0x8B, 1, 2100, j)); // this run in a subroutine: no jump
+        CHECK(r.TakeJump(rooms::pl18, 2, 0x8B, 0, 2100, j) && j.pc == 0xBF && j.events == 1 && j.countedAt == -1 && r.Empty());
+        // The host's thread held at an event op it counted (a movie playing): the jump lands on it, and it is skipped there.
+        RunsInProgress playing;
+        playing.runs.push_back({rooms::pl0f, 4, 2, 0x120, 0x120});
+        r.Set(playing, 3000);
+        CHECK(!r.TakeJump(rooms::pl0f, 4, 0x120, 0, 3100, j));             // already there: nothing to jump over
+        r.Set(playing, 3000);
+        CHECK(r.TakeJump(rooms::pl0f, 4, 0x80, 0, 3100, j) && j.pc == 0x120 && j.events == 2 && j.countedAt == 0x120 && !r.Empty());
+        CHECK(r.Skip(rooms::pl0f, 4, 2, 3200) && r.Empty());
+        RunsInProgress two;
+        two.runs.push_back({rooms::pl0f, 4, 2, kNoPc, kNoPc});
+        r.Set(two, 5000);
+        CHECK(r.Skip(rooms::pl0f, 4, 1, 5100) && !r.Skip(rooms::pl0f, 4, 3, 5100) && r.Skip(rooms::pl0f, 4, 2, 5100) && r.Empty());
+        r.Set(two, 5000);
+        CHECK(!r.Skip(rooms::pl0f, 4, 1, 5000 + ReloadedRuns::kMemoryMs + 1) && r.Empty()); // too long after the record
+        r.Set(two, 9000);
+        r.Set(none, 9100); // the next record had none
+        CHECK(r.Empty());
+    }
 }
 
 // Alone (the session down), a player whose character waits or spectates in a split plays the other one.
@@ -2655,6 +2712,7 @@ int main()
 {
     TestSoloCharacter();
     TestTimerRefreshUnreliable();
+    TestReloadedRuns();
     TestEitherCharacterZones();
     TestTriggerStreakAndPartnerOnly();
     TestBuiltInTriggerClasses();

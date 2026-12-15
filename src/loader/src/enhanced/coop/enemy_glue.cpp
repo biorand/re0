@@ -2154,6 +2154,37 @@ namespace enhanced::coop
         return result;
     }
 
+    // EventProcWait 23 (0x583ED0, pl18 T2) passes once the Queen Leech (arrange type 0x47 id 0 of the
+    // thread's room, 0x40FFC0) has HP < 2. A puppet's HP is the owner's only once an owner state played
+    // (WriteState): a guest that had just loaded the record (a rejoin) read the new unit's 0, passed at
+    // once and played Demo 124, the leech's defeat, which then pulled the host in too (Dec 2026).
+    int EnemyEventProcLeechLow(uint16_t room)
+    {
+        // Connected, but the enemy sync isn't on yet (a guest's load of the record, before its game resumes
+        // with the host's): who owns the leech isn't known, nor its HP. The thread got here that early by
+        // going on where the host's run was (story_glue, RunsInProgress).
+        if (s_es == nullptr)
+            return Opt().enemies && GetConfig().session && net::GetState() == net::State::Connected ? 0 : -1;
+        if (room == enemy::kNoRoom || room != s_localRoom)
+            return -1;
+        int result = -1;
+        Guarded([&]
+        {
+            auto arrange = ::game::sArrange::instance;
+            auto gc = ::game::sGameChara::instance;
+            if (arrange == nullptr || gc == nullptr)
+                return;
+            int node = arrange->findNode(room, static_cast<uint8_t>(kQueenLeechType), 0);
+            auto unit = node >= 0 ? reinterpret_cast<uint8_t*>(gc->unitOfSlot(node)) : nullptr;
+            EnemyNetId id;
+            if (unit == nullptr || !EnemyIdOf(unit, id) || !s_es->IsPuppet(id))
+                return;
+            EnemyState st;
+            result = s_es->Newest(id, st) && st.hp < 2 ? 1 : 0;
+        });
+        return result;
+    }
+
     // Player damage (+0x88) before the puppet rules: -1 = let the game (or the next rule) decide,
     // otherwise the value to return. An owned enemy's hit on the puppet goes to its PC; a hit on our
     // player by an enemy the other PC runs is dropped (it comes as PlayerHit).
