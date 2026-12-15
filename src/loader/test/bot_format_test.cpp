@@ -210,7 +210,23 @@ void TestDebugActionValidation()
     CHECK(ValidateDebugAction(act, false));
     act.i1 = 3;
     CHECK(!ValidateDebugAction(act, false));
-    act.i0 = 16;
+    act.i0 = 16; // enemy test shot: slot -1..1255, weapon 0..0x3F, level 0..3
+    act.i1 = -1;
+    act.i2 = 3;
+    act.i3 = 1;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 1256;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i1 = 200;
+    act.i3 = 4;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 17; // keep HP: min, set
+    act.i1 = 100;
+    act.i2 = 140;
+    CHECK(ValidateDebugAction(act, false));
+    act.i2 = 10000;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 18;
     CHECK(!ValidateDebugAction(act, false));
     act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));

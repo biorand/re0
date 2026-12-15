@@ -1730,6 +1730,36 @@ namespace enhanced::coop
 
     int s_selfSpectateOffFrames, s_peerSpectateOffFrames; // playable frames each player hasn't spectated
 
+    // Test (bot CoopTest 17): our player's HP floor, checked every playable frame.
+    int s_keepHpMin, s_keepHpSet;
+    uint32_t s_keepHpCount, s_keepHpLogMs;
+
+    static void KeepHp(uint32_t now)
+    {
+        auto local = s_keepHpSet > 0 ? LocalUnit() : nullptr;
+        if (local == nullptr)
+            return;
+        int32_t hp = ReadAt<int32_t>(local, kUnitLife);
+        if (hp <= 0 || hp >= s_keepHpMin)
+            return; // a dying player is left to its death
+        WriteAt<int32_t>(local, kUnitLife, s_keepHpSet);
+        s_keepHpCount++;
+        if (now - s_keepHpLogMs >= 1000)
+        {
+            s_keepHpLogMs = now;
+            Log("coop: enemy: test: our player's hp %d -> %d (kept up %u times)", hp, s_keepHpSet, s_keepHpCount);
+        }
+    }
+
+    void EnemyDebugKeepHp(int min, int set)
+    {
+        s_keepHpMin = min;
+        s_keepHpSet = set;
+        Log("coop: enemy: test: our player's hp %s", set > 0 ? "kept up" : "no longer kept up");
+        if (set > 0)
+            Log("coop: enemy: test: below %d it goes back to %d", min, set);
+    }
+
     // Playable frames, while the shared state is synced (after SyncOnPlayable's own step).
     void EnemyOnPlayable(uint16_t localRoom)
     {
@@ -1740,6 +1770,7 @@ namespace enhanced::coop
             if (s_es == nullptr)
                 Create();
             uint32_t now = NowMs();
+            KeepHp(now);
             // A spectator's PC gives a shared room's AI to the player who plays in it (M10). The order
             // against the room changes matters (M10 review): a player who starts spectating also moves
             // into the watched room, so the flag goes first (or the room would go to it for a frame and
@@ -2048,6 +2079,51 @@ namespace enhanced::coop
                                              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(best)));
             Log("coop: enemy: test hit: enemy at %.0f units hits %s (group %d index %d): result %u", std::sqrt(bestD),
                 ownPlayer ? "our player" : "the partner", group, index, r);
+        });
+    }
+
+    // Test (bot CoopTest 16): our player's hit on an enemy, through the enemy's damage entry (vtable +0x8C,
+    // Hook_EnemyDamage) with the 0x18-byte HitInfo sWeapon::hit builds: on the owner it applies here, on the
+    // other PC it goes to the owner as EnemyHit. The hit lands 100 units above the enemy's origin.
+    void EnemyDebugShoot(int slot, int weapon, int level, bool melee)
+    {
+        Guarded([&]
+        {
+            auto local = LocalUnit();
+            if (local == nullptr)
+                return;
+            uint8_t* target = nullptr;
+            float bestD = 0;
+            ForEachEnemy(UnitRoom(local), [&](uint8_t* unit, const EnemyNetId& id, int)
+            {
+                if (slot >= 0 ? id.slot != slot : ReadAt<int32_t>(unit, kUnitLife) <= 0)
+                    return;
+                float dx = ReadAt<float>(unit, kUnitPos) - ReadAt<float>(local, kUnitPos);
+                float dz = ReadAt<float>(unit, kUnitPos + 8) - ReadAt<float>(local, kUnitPos + 8);
+                float d = dx * dx + dz * dz;
+                if (target == nullptr || d < bestD)
+                {
+                    target = unit;
+                    bestD = d;
+                }
+            });
+            if (target == nullptr)
+            {
+                Log("coop: enemy: test shot: no enemy %d in our room", slot);
+                return;
+            }
+            uint8_t info[0x18] = {};
+            WriteAt<int32_t>(info, 0x00, level);
+            WriteAt<uint32_t>(info, 0x04, static_cast<uint32_t>(weapon));
+            WriteAt<void*>(info, 0x10, local);
+            WriteAt<uint8_t>(info, 0x14, melee ? 1 : 0);
+            float pos[4] = {ReadAt<float>(target, kUnitPos), ReadAt<float>(target, kUnitPos + 4) + 100.0f, ReadAt<float>(target, kUnitPos + 8), 0};
+            int32_t before = ReadAt<int32_t>(target, kUnitLife);
+            auto vt = ReadAt<void**>(target, 0);
+            uint32_t r = reinterpret_cast<EnemyDamageFn>(vt[kVtDamage / 4])(target, local, pos, info);
+            Log("coop: enemy: test shot: slot %d (type 0x%02X) at %.0f units, weapon %d level %d%s: result %u, hp here %d -> %d",
+                ReadAt<int32_t>(target, kUnitArrangeSlot), UnitType(target), std::sqrt(bestD), weapon, level, melee ? " (melee)" : "", r,
+                before, ReadAt<int32_t>(target, kUnitLife));
         });
     }
 

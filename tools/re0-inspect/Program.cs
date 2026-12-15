@@ -481,6 +481,40 @@ internal static class Program
                 }
                 yield break;
             }
+            case "dump":
+            {
+                // dump <expr> <len> <file>: raw bytes to a file (the exe's code is only readable decrypted in memory).
+                uint a = ex.Eval(arg(1));
+                int len = (int)ex.Eval(arg(2));
+                var buf = new byte[len];
+                for (int o = 0; o < len; o += 0x10000)
+                {
+                    int n = Math.Min(0x10000, len - o);
+                    byte[]? part = g.TryRead(a + (uint)o, n);
+                    if (part != null) Array.Copy(part, 0, buf, o, n);
+                }
+                File.WriteAllBytes(arg(3), buf);
+                yield return $"dumped 0x{len:X} bytes from 0x{a:X8} to {arg(3)}";
+                yield break;
+            }
+            case "sample":
+            {
+                // Every line of a view every <ms>, each prefixed with the wall clock in ms (UTC, precise): two
+                // samplers on two games line up by time (co-op drift between an owner and its puppets).
+                string what = arg(1);
+                int ms = c.Count > 2 ? int.Parse(c[2]) : 33;
+                if (!Views.TryGetValue(what, out var view)) throw new FormatException($"sample: unknown view {what}");
+                var sw = Stopwatch.StartNew();
+                while (timeout <= 0 || sw.Elapsed.TotalSeconds < timeout)
+                {
+                    long now = DateTime.UtcNow.Ticks / 10000;
+                    try { foreach (var l in view(g)) Console.WriteLine($"{now} {l}"); }
+                    catch (Exception e) { Console.WriteLine($"{now} error: {e.Message}"); }
+                    Console.Out.Flush();
+                    Thread.Sleep(ms);
+                }
+                yield break;
+            }
             case "write":
             {
                 uint a = ex.Eval(arg(1));
@@ -659,10 +693,14 @@ internal static class Program
             if (type == 0 && g.P(u) == 0xCC7CE0) continue; // floor items
             uint scene = g.P(u + 0xFF4);
             int room = scene != 0 ? g.I32Or(scene + 0x0C, -1) : -1;
+            // After the unit: the arrange slot (the co-op net id, the same on both PCs), the yaw in degrees from
+            // the quaternion (+0x50: 2 atan2(qy, qw)), the attr words +0x6840..+0x684C and the collision bits.
+            double yaw = 2 * Math.Atan2(g.F32(u + 0x54), g.F32(u + 0x5C)) * 180 / Math.PI;
             yield return string.Format(CultureInfo.InvariantCulture,
-                "#{0,-2} type 0x{1:X2} room {2,-9} routine {3}/{4}/{5} state {6} hp {7,4} pos ({8:0},{9:0},{10:0}) motion 0x{11:X4} f {12:0.0} unit 0x{13:X8}",
+                "#{0,-2} type 0x{1:X2} room {2,-9} routine {3}/{4}/{5} state {6} hp {7,4} pos ({8:0},{9:0},{10:0}) motion 0x{11:X4} f {12:0.0} unit 0x{13:X8} slot {14} yaw {15:0} attr {16:X}/{17:X}/{18:X}/{19:X} coll 0x{20:X}",
                 i, type, RoomName(room), g.I32(u + 0x67A4), g.I32(u + 0x67A8), g.I32(u + 0x67AC), g.I32(u + 0x6A0C), g.I32(u + 0x1030),
-                g.F32(u + 0x40), g.F32(u + 0x44), g.F32(u + 0x48), g.U16(u + 0x4A4), g.F32(u + 0x4EC), u);
+                g.F32(u + 0x40), g.F32(u + 0x44), g.F32(u + 0x48), g.U16(u + 0x4A4), g.F32(u + 0x4EC), u, slot, yaw,
+                g.U32(u + 0x6840), g.U32(u + 0x6844), g.U32(u + 0x6848), g.U32(u + 0x684C), g.U32(u + 0x16EC));
             n++;
         }
         if (n == 0) yield return "enemies: none";
