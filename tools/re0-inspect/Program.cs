@@ -716,6 +716,9 @@ internal static class Program
             uint t = trig + 0x114 + i * 0x88;
             uint script = g.U32Or(t + 0x08, 0);
             if (script == 0) continue;
+            // +0x00 is the slot's active byte: a free slot keeps its last thread's room, script and pc (0x57F6F0
+            // takes a slot with it 0), which looked like a thread still running at its last op.
+            if (g.TryRead(t, 1) is not { } act || act[0] == 0) continue;
             int room = g.I32Or(t + 0x04, -1), pc = g.I32Or(t + 0x0C, -1), step = g.I32Or(t + 0x38, 0), depth = g.I32Or(t + 0x54, 0);
             short trg = (short)(g.U16(t + 0x34));
             // Ops are 16-bit big-endian; the first operand follows (EventProcWait 30 = 0x0093 0x001E).
