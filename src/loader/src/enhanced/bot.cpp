@@ -1021,6 +1021,9 @@ namespace
                 case 18:
                     enhanced::coop::EnemyDebugDrop(a.i1, a.i2);
                     break;
+                case 41:
+                    enhanced::coop::EffectDebugWear(a.i1);
+                    break;
                 default:
                     enhanced::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;

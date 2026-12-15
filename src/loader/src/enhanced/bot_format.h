@@ -586,6 +586,8 @@ namespace enhanced::bot
                 return action.i1 >= 0 && action.i1 <= 9999 && action.i2 >= 0 && action.i2 <= 9999 && (action.i3 == 0 || action.i3 == 1);
             case 18: // move enemy arrange slot i1 of our room i2 units up (the fall guard's test)
                 return action.i1 >= 0 && action.i1 < 1256 && action.i2 >= -100000 && action.i2 <= 100000;
+            case 41: // our player wears the weapon of item i1 (combat effects)
+                return action.i1 > 0 && action.i1 < 256;
             default:
                 return false;
             }
