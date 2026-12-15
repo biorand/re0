@@ -2025,3 +2025,32 @@ function Route-Split5 {
     Skip-All 20 1.5 | Out-Null
     "Route-Split5: {0:N1} s (A '{1}', B '{2}')" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (StatusOf B)
 }
+# Split 6 from Route-Split5: the Centurion (type 0x3A) at HP 1 on the playing player's PC ($BilI, which runs
+# sh2a's AI), one shot (CoopTest 16), the death demo skipped, until both PCs log the TraceOn role change
+# (split 6: Rebecca plays again).
+function Route-Split6([double]$TimeoutSec = 40) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    $c = Enemies $BilI | ? { $_.Type -eq 0x3A -and $_.Hp -gt 0 } | select -First 1
+    if (-not $c) { return "Route-Split6: no live Centurion on $BilI" }
+    & $Insp -p $BilI --write write "0x$($c.Unit)+0x1030" 01000000 | Out-Null
+    Shoot $BilI -1
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d -and -not ((Wait-Log A 'roles \(.*\): Rebecca play, Billy play \(split 6' 0.05) -and (Wait-Log B 'roles \(.*\): Rebecca play, Billy play \(split 6' 0.05))) {
+        try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250
+    }
+    Skip-All 10 1 | Out-Null
+    "Route-Split6: {0:N1} s (A '{1}', B '{2}')" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (StatusOf B)
+}
+# Split 11 (pl18 T2, the Queen Leech): $First warps into pl18 (165) alone (the other player's character stays
+# behind in the shared room's scene: the leech's owner has one player in its room), then the other follows.
+# Movie 34 skipped on each; returns when both are playable in pl18 with the host's timer running.
+function Route-Split11([string]$First = 'B') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $second = if ($First -eq 'A') { 'B' } else { 'A' }
+    Invincible A; Invincible B
+    foreach ($i in $First, $second) {
+        MarkBoth; Warp $i 165
+        $d = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $d -and -not ((Room $i) -eq 165 -and (PhaseNo $i) -eq 1 -and -not (EventOf $i).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 }
+    }
+    "Route-Split11: {0:N1} s (A '{1}' timer {2}, B '{3}' timer {4})" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (Timer A), (StatusOf B), (Timer B)
+}
