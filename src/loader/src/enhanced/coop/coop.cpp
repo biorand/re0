@@ -2099,9 +2099,9 @@ namespace enhanced::coop
         uint32_t count = 0;
         if (unit != nullptr && game::MotionShapeOk(packed))
             Guarded([&] {
-                auto list = reinterpret_cast<const uint8_t*>(unit->mpMotionBanks[game::MotionBank(packed)]);
-                auto header = list != nullptr ? ReadAt<const uint8_t*>(list, 0x68) : nullptr;
-                count = header != nullptr ? ReadAt<uint16_t>(header, 6) : 0;
+                auto list = unit->mpMotionBanks[game::MotionBank(packed)];
+                auto header = list != nullptr ? list->mpHeader : nullptr;
+                count = header != nullptr ? header->mCount : 0;
                 ok = game::MotionInBank(packed, count);
             });
         if (!ok)

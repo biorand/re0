@@ -16,7 +16,8 @@ namespace game
         /// A script thread: 8 of them run the room's trigger scripts.
         struct Thread
         {
-            uint8_t _00[0x04];
+            uint8_t mActive; ///< +0x00, 0: the slot is free (0x57F6F0 takes such a slot).
+            uint8_t _01[0x04 - 0x01];
             int32_t mRoom;        ///< +0x04, the room of its trigger (0x57F840 compares it).
             uint8_t* mpScript;    ///< +0x08
             int32_t mPc;          ///< +0x0C, the offset of the current op.
