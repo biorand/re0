@@ -2122,6 +2122,46 @@ void TestPickupClaims()
     CHECK(w.guest.undoPickups == 1 && w.host.claimsKept == 1 && w.host.view.HasItem(1, 7, 12));
     CHECK(!w.host.view.HasItem(1, 7, 0x77) && w.host.view.HasItem(1, 7));
 }
+// Room hashes take the record's position and rotation with a tolerance: the store round trip's ulps and -0.0 don't
+// make two PCs' rooms differ; a real move does.
+void TestRoomHashTolerance()
+{
+    auto room = [](uint32_t yawBits, float x, float y) {
+        RoomNodes r;
+        r.room = 7;
+        RoomNodeEntry e;
+        e.slot = 590;
+        StoreI32(e.node.bytes.data() + kNodeRoom, 7);
+        StoreI32(e.node.bytes.data() + kNodeRecordType, 0x71);
+        StoreI32(e.node.bytes.data() + kNodeRecordId, 38);
+        uint32_t xb, yb;
+        std::memcpy(&xb, &x, 4);
+        std::memcpy(&yb, &y, 4);
+        StoreI32(e.node.bytes.data() + 0x28, static_cast<int32_t>(xb));
+        StoreI32(e.node.bytes.data() + 0x2C, static_cast<int32_t>(yb));
+        StoreI32(e.node.bytes.data() + 0x38, static_cast<int32_t>(yawBits));
+        r.nodes.push_back(e);
+        return r;
+    };
+    uint64_t base = HashRoom(room(0xBFC90FDA, 810.24f, 2.86e-6f));
+    CHECK(HashRoom(room(0xBFC90FD9, 810.24f, 2.86e-6f)) == base);           // the yaw one ulp off
+    CHECK(HashRoom(room(0xBFC90FDA, 810.24f, 0.0f)) == base);               // y: 2.9e-6 against 0
+    CHECK(HashRoom(room(0xBFC90FDA, 810.24f, -0.0f)) == base);              // -0.0
+    CHECK(HashRoom(room(0x80000000, 810.24f, 0.0f)) == HashRoom(room(0, 810.24f, 0.0f)));
+    float x1 = 810.24f;
+    uint32_t xb;
+    std::memcpy(&xb, &x1, 4);
+    xb += 3; // three ulps
+    float x3;
+    std::memcpy(&x3, &xb, 4);
+    CHECK(HashRoom(room(0xBFC90FDA, x3, 0.0f)) == base);
+    CHECK(HashRoom(room(0xBFC90FDA, 811.24f, 0.0f)) != base);               // moved one unit
+    CHECK(HashRoom(room(0x3FC90FDA, 810.24f, 0.0f)) != base);               // turned around
+    // Other bytes stay exact.
+    RoomNodes other = room(0xBFC90FDA, 810.24f, 0.0f);
+    StoreI32(other.nodes[0].node.bytes.data() + kNodeRecordId, 39);
+    CHECK(HashRoom(other) != base);
+}
 void TestPlayerNodesStayOut()
 {
     auto fresh = [](std::vector<uint8_t>& a) {
@@ -2201,6 +2241,7 @@ int main()
     TestPickupGuard();
     TestOwnDropTakenBeforeAnswer();
     TestPickupClaims();
+    TestRoomHashTolerance();
     TestFlagsNoEcho();
     TestFlagConflict();
     TestBagProposals();
