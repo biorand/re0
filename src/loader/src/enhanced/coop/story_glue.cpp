@@ -28,6 +28,7 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/flag/sFlag.h"
 #include "game/state/sGameState.h"
@@ -90,13 +91,6 @@ namespace
 
     // --- Game ---------------------------------------------------------------------------------------
 
-    constexpr uintptr_t kPlayerManager = 0xDCBF3C;   // sPlayer*: +0x2C controlled, +0x3C partner
-    constexpr size_t kUnitPos = 0x40;
-    constexpr size_t kUnitQuat = 0x50;
-    constexpr size_t kUnitScene = 0xFF4;
-    constexpr size_t kSceneBaseRoom = 0x08;          // the base room (what the trigger scanner gets)
-    constexpr uintptr_t kSetYaw = 0x71AC90;          // __thiscall(unit, float rad), ret 4
-
 
     constexpr uint32_t kPlayerPause = 0x2;
 
@@ -124,20 +118,22 @@ namespace
     using TriggerQueryFn = uint8_t*(__thiscall*)(void* trig, int room, int index);
     using ArgSizeFn = int(__cdecl*)(const char* sig);
     using ReadArgsFn = void(__cdecl*)(uint8_t* thread, void* a, void* b);
-    using SetYawFn = void(__thiscall*)(void* unit, float rad);
 
-    uint8_t* PlayerUnit(size_t slot)
+    ::game::uPlayerBase* LocalUnit()
     {
-        auto players = Global<uint8_t>(kPlayerManager);
-        return players != nullptr ? ReadAt<uint8_t*>(players, slot) : nullptr;
+        auto players = ::game::sPlayer::instance;
+        return players != nullptr ? players->mpControlled : nullptr;
     }
-    uint8_t* LocalUnit() { return PlayerUnit(0x2C); }
-    uint8_t* PartnerUnit() { return PlayerUnit(0x3C); }
-
-    uint16_t BaseRoomOfUnit(const uint8_t* unit)
+    ::game::uPlayerBase* PartnerUnit()
     {
-        auto scene = unit != nullptr ? ReadAt<const uint8_t*>(unit, kUnitScene) : nullptr;
-        int room = scene != nullptr ? ReadAt<int32_t>(scene, kSceneBaseRoom) : -1;
+        auto players = ::game::sPlayer::instance;
+        return players != nullptr ? players->mpPartner : nullptr;
+    }
+
+    uint16_t BaseRoomOfUnit(const ::game::uCharaBase* unit)
+    {
+        auto scene = unit != nullptr ? unit->mpScene : nullptr;
+        int room = scene != nullptr ? scene->mBaseRoom : -1;
         return room >= 0 && room < sync::kRoomCount ? static_cast<uint16_t>(room) : sync::kNoRoom;
     }
 
@@ -761,8 +757,8 @@ namespace
             if (auto local = LocalUnit())
             {
                 for (int i = 0; i < 3; i++)
-                    op.pos[i] = ReadAt<float>(local, kUnitPos + i * 4);
-                float qy = ReadAt<float>(local, kUnitQuat + 4), qw = ReadAt<float>(local, kUnitQuat + 12);
+                    op.pos[i] = local->mPos[i];
+                float qy = local->mQuat[1], qw = local->mQuat[3];
                 op.yaw = 2.0f * std::atan2(qy, qw);
             }
             auto d = s_story->Barrier().OnLocalOp(op, now, s_out);
@@ -1390,37 +1386,20 @@ namespace
     constexpr ValveStand kValveStands[4] = {
         {421.615f, 1956.454f, 3.141593f, 0}, {217.712f, 571.806f, -1.570796f, 3}, {2279.074f, 1946.187f, 1.570796f, 1}, {123.692f, 1323.769f, -1.570796f, 2}};
     constexpr uintptr_t kValvePartnerCall = 0x5839D5; // call 0x96CD30 (sPlayer partner getter) in EventProc 24
-    constexpr uintptr_t kPartnerGetter = 0x96CD30;
+    constexpr uintptr_t kPartnerGetter = 0x96CD30;    // sPlayer::getPartner: the call's target, checked before the patch
     constexpr uintptr_t kArrangeManager = 0xDCC010;
     constexpr uintptr_t kArrangeFind = 0x410070;  // __thiscall(sArrange*, room, type, id, nth) -> slot or -1, ret 0x10
 
-    constexpr uintptr_t kPlayerMotion = 0x509730; // __thiscall(player, motion, flags, float interp, float start), ret 0x10
-    constexpr uintptr_t kSetMotion0Fn = 0x521AC0; // __thiscall(unit, packed, flags, float interp, float start), ret 0x10
-    constexpr uintptr_t kMotionEnded = 0x41EFD0;  // __thiscall(unit, layer) -> bool, ret 4
-
-    constexpr uintptr_t kThinkChangeState = 0x4FB2A0; // __thiscall(think, state, sub, step), ret 0xC
-    constexpr uintptr_t kSolidOffFn = 0x528EE0, kSolidOnFn = 0x528EC0; // __thiscall(unit, bits)
 
     constexpr uintptr_t kPadManager = 0xE2D7C8;   // sPad*
     constexpr uintptr_t kPadChannel = 0x600630;   // __thiscall(sPad*, ch) -> input; vtable +0x48: action pressed (0x563F40)
     constexpr uintptr_t kMotionFlags = 0xDCF33C;  // the flags word the AI passes with its motions
-    constexpr size_t kUnitMotion0 = 0x4A4, kUnitFrame0 = 0x4EC;
-    constexpr size_t kUnitHeld = 0x6A00;          // the object a player holds (0x5175C0 / 0x516600)
-    constexpr size_t kUnitThink = 0x67B8;         // cPlayerThinkBase*: +0x08 state, +0x0C sub
-    constexpr size_t kUnitLife = 0x1030;
     constexpr uint32_t kSolidValve = 0x200;
     using ArrangeFindFn = int(__thiscall*)(void* arrange, uint32_t room, uint32_t type, uint32_t id, int nth);
 
-    using PlayerMotionFn = void(__thiscall*)(void* unit, uint32_t motion, uint32_t flags, float interp, float start);
-    using SetMotion0Fn2 = void(__thiscall*)(void* unit, uint32_t packed, uint32_t flags, float interp, float start);
-    using MotionEndedFn = bool(__thiscall*)(void* unit, int layer);
-
-    using ThinkChangeStateFn = void(__thiscall*)(void* think, int state, int sub, int step);
-    using UnitBitsFn = void(__thiscall*)(void* unit, uint32_t bits);
 
     using PadChannelFn = void*(__thiscall*)(void* pad, int ch);
     using PadPressedFn = bool(__thiscall*)(void* input);
-    using PartnerGetterFn = uint8_t*(__thiscall*)(void* players);
 
     enum class ValveStage : uint8_t { Idle, Turning, Releasing };
     struct ValveDriver
@@ -1428,7 +1407,7 @@ namespace
         ValveStage stage = ValveStage::Idle;
         int valve = -1;
         int turnsLeft = 0;
-        uint8_t* obj = nullptr;
+        ::game::uCharaBase* obj = nullptr;
         float from[3] = {}, to[3] = {};
         uint32_t sinceMs = 0;
         bool actionWas = false;
@@ -1439,16 +1418,16 @@ namespace
     int s_valveObserved = -1;
 
     // A player's motion id without its bank (0x50E0A0: +0x4A4 & 0xFF), as EventProc 24 compares it.
-    uint16_t PlayerMotionId(const uint8_t* unit) { return static_cast<uint16_t>(ReadAt<uint16_t>(unit, kUnitMotion0) & 0xFF); }
+    uint16_t PlayerMotionId(const ::game::uPlayerBase* unit) { return static_cast<uint16_t>(unit->mMotion0 & 0xFF); }
 
-    uint8_t* RebeccaUnit() { return LocalChar() == story::kRebecca ? LocalUnit() : PartnerUnit(); }
+    ::game::uPlayerBase* RebeccaUnit() { return LocalChar() == story::kRebecca ? LocalUnit() : PartnerUnit(); }
 
     // EventProc 24's partner (the valve turner): Rebecca's unit on this PC during a co-op story.
-    uint8_t* __fastcall Hook_ValvePartner(uint8_t* players)
+    ::game::uPlayerBase* __fastcall Hook_ValvePartner(::game::sPlayer* players)
     {
         if (Active() && players != nullptr && LocalChar() == story::kRebecca)
-            return ReadAt<uint8_t*>(players, 0x2C);
-        return reinterpret_cast<PartnerGetterFn>(kPartnerGetter)(players);
+            return players->mpControlled;
+        return players->getPartner();
     }
 
     // How many valves are turned (they go in order), or -1 when the valve phase isn't on.
@@ -1473,31 +1452,31 @@ namespace
         return -1;
     }
 
-    bool ValveStandWorld(const uint8_t* unit, int n, float (&out)[3])
+    bool ValveStandWorld(const ::game::uPlayerBase* unit, int n, float (&out)[3])
     {
-        auto scene = unit != nullptr ? ReadAt<const uint8_t*>(unit, kUnitScene) : nullptr;
+        auto scene = unit != nullptr ? unit->mpScene : nullptr;
         if (scene == nullptr || n < 0 || n > 3)
             return false;
-        out[0] = kValveStands[n].x + ReadAt<float>(scene, 0x20);
-        out[1] = ReadAt<float>(scene, 0x24);
-        out[2] = kValveStands[n].z + ReadAt<float>(scene, 0x28);
+        out[0] = kValveStands[n].x + scene->mOrigin[0];
+        out[1] = scene->mOrigin[1];
+        out[2] = kValveStands[n].z + scene->mOrigin[2];
         return true;
     }
 
-    float DistXZ(const uint8_t* unit, const float (&p)[3])
+    float DistXZ(const ::game::uPlayerBase* unit, const float (&p)[3])
     {
-        float dx = ReadAt<float>(unit, kUnitPos) - p[0], dz = ReadAt<float>(unit, kUnitPos + 8) - p[2];
+        float dx = unit->mPos[0] - p[0], dz = unit->mPos[2] - p[2];
         return std::sqrt(dx * dx + dz * dz);
     }
 
-    uint8_t* ValveObject(int n)
+    ::game::uCharaBase* ValveObject(int n)
     {
         auto arrange = Global<uint8_t>(kArrangeManager);
         auto gc = ::game::sGameChara::instance;
         if (arrange == nullptr || gc == nullptr || n < 0 || n > 3)
             return nullptr;
         int slot = reinterpret_cast<ArrangeFindFn>(kArrangeFind)(arrange, kRoomPl18, 0x70, 0x5D, kValveStands[n].objectIndex);
-        return slot >= 0 ? reinterpret_cast<uint8_t*>(gc->unitOfSlot(slot)) : nullptr;
+        return slot >= 0 ? gc->unitOfSlot(slot) : nullptr;
     }
 
     // The yaw (setYaw, forward (sin y, 0, cos y)) that faces the AI's direction (cos a, 0, -sin a).
@@ -1515,52 +1494,52 @@ namespace
         return reinterpret_cast<PadPressedFn>(vt[0x48 / 4])(in);
     }
 
-    void ThinkState(const uint8_t* unit, int& state, int& sub)
+    void ThinkState(const ::game::uPlayerBase* unit, int& state, int& sub)
     {
-        auto think = ReadAt<const uint8_t*>(unit, kUnitThink);
-        state = think != nullptr ? ReadAt<int32_t>(think, 0x08) : -1;
-        sub = think != nullptr ? ReadAt<int32_t>(think, 0x0C) : -1;
+        auto think = unit->mpThink;
+        state = think != nullptr ? think->mState : -1;
+        sub = think != nullptr ? think->mSub : -1;
     }
 
     // The wheel's motion and the turn's sound for Rebecca's unit at valve n (the AI's state 8 rules).
-    void AnimateValve(uint8_t* rebecca, uint8_t* obj, float last, float frame)
+    void AnimateValve(::game::uPlayerBase* rebecca, ::game::uCharaBase* obj, float last, float frame)
     {
         auto sound = ::mt::sSound::instance;
         bool looped = frame < last;
         if (sound != nullptr && frame >= kValveSeFrame && (last < kValveSeFrame || looped))
-            sound->playSe(reinterpret_cast<float*>(rebecca + kUnitPos), kValveSe, 0xFF, 0x40);
+            sound->playSe(rebecca->mPos, kValveSe, 0xFF, 0x40);
         if (obj == nullptr)
             return;
-        bool idle = reinterpret_cast<MotionEndedFn>(kMotionEnded)(obj, 0) || (ReadAt<uint8_t>(obj, 0x4AC) & 0x10) != 0;
+        bool idle = obj->motionEnded(0) || (obj->mMotionState0 & 0x10) != 0;
         bool window = frame < kValveWheelHi ? frame >= kValveWheelLo : frame >= kValveWheelLate;
         if (idle && window)
-            reinterpret_cast<SetMotion0Fn2>(kSetMotion0Fn)(obj, 1, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
+            obj->setMotion(1, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
     }
 
-    void ValveRelease(uint8_t* local, bool done)
+    void ValveRelease(::game::uPlayerBase* local, bool done)
     {
         if (local != nullptr)
         {
-            WriteAt<void*>(local, kUnitHeld, nullptr);
-            reinterpret_cast<UnitBitsFn>(kSolidOnFn)(local, kSolidValve);
+            local->mpHeld = nullptr;
+            local->clearCollision(kSolidValve);
             int state = 0, sub = 0;
             ThinkState(local, state, sub);
             if (state == 0 && sub == 0xE)
-                reinterpret_cast<ThinkChangeStateFn>(kThinkChangeState)(ReadAt<void*>(local, kUnitThink), 0, 0, 0);
+                local->mpThink->changeState(0, 0, 0);
         }
         // Looked up again: the release can come after a movie, a game over or a reload into pl18, and
         // the wheel object of the turn's start may be gone by then.
         if (done && local != nullptr && BaseRoomOfUnit(local) == kRoomPl18)
         {
             if (auto obj = ValveObject(s_valve.valve))
-                reinterpret_cast<SetMotion0Fn2>(kSetMotion0Fn)(obj, 0, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
+                obj->setMotion(0, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, 0.0f);
         }
         s_valve.stage = ValveStage::Idle;
         s_valve.obj = nullptr;
     }
 
     // Rebecca's PC: Action at the next valve turns it.
-    void UpdateValveDriver(uint8_t* local, uint32_t now)
+    void UpdateValveDriver(::game::uPlayerBase* local, uint32_t now)
     {
         bool action = ActionPressed();
         bool pressed = action && !s_valve.actionWas;
@@ -1570,14 +1549,14 @@ namespace
         {
         case ValveStage::Idle:
         {
-            if (next < 0 || !pressed || ReadAt<int32_t>(local, kUnitLife) <= 0 || s_story->Barrier().ShouldHold())
+            if (next < 0 || !pressed || local->mLife <= 0 || s_story->Barrier().ShouldHold())
                 return;
             float stand[3];
             if (!ValveStandWorld(local, next, stand) || DistXZ(local, stand) > kValveReach)
                 return;
             int state = 0, sub = 0;
             ThinkState(local, state, sub);
-            if (state != 0 || ReadAt<void*>(local, kUnitThink) == nullptr)
+            if (state != 0 || local->mpThink == nullptr)
                 return; // aiming, hit or in an event: not now
             s_valve.valve = next;
             s_valve.obj = ValveObject(next);
@@ -1585,15 +1564,15 @@ namespace
             s_valve.sinceMs = now;
             for (int i = 0; i < 3; i++)
             {
-                s_valve.from[i] = ReadAt<float>(local, kUnitPos + i * 4);
+                s_valve.from[i] = local->mPos[i];
                 s_valve.to[i] = stand[i];
             }
             s_valve.to[1] = s_valve.from[1];
-            reinterpret_cast<ThinkChangeStateFn>(kThinkChangeState)(ReadAt<void*>(local, kUnitThink), 0, 0xE, 0);
-            WriteAt<void*>(local, kUnitHeld, s_valve.obj);
-            reinterpret_cast<UnitBitsFn>(kSolidOffFn)(local, kSolidValve);
-            reinterpret_cast<SetYawFn>(kSetYaw)(local, ValveYaw(next));
-            reinterpret_cast<PlayerMotionFn>(kPlayerMotion)(local, kValveMotion, *reinterpret_cast<const uint32_t*>(kMotionFlags), 10.0f, 0.0f);
+            local->mpThink->changeState(0, 0xE, 0);
+            local->mpHeld = s_valve.obj;
+            local->setCollision(kSolidValve);
+            local->setYaw(ValveYaw(next));
+            local->playMotion(kValveMotion, *reinterpret_cast<const uint32_t*>(kMotionFlags), 10.0f, 0.0f);
             s_valve.stage = ValveStage::Turning;
             Log("coop: story: valve %d (flag %u): Rebecca turns it here (from %.0f units; wheel object %s)", next + 1, kFlagValve0 + next,
                 DistXZ(local, stand), s_valve.obj != nullptr ? "found" : "not found");
@@ -1606,20 +1585,19 @@ namespace
             if (state != 0 || sub != 0xE || PlayerMotionId(local) != kValveMotion)
             {
                 Log("coop: story: valve %d: the turn was interrupted (think %d/%d, motion 0x%X); Action at the valve again", s_valve.valve + 1, state, sub,
-                    ReadAt<uint16_t>(local, kUnitMotion0));
+                    local->mMotion0);
                 ValveRelease(local, false);
                 return;
             }
             // Into place over 0.3 s, as the AI's state 7 does.
             float t = std::min(1.0f, static_cast<float>(now - s_valve.sinceMs) / 300.0f);
             for (int i = 0; i < 3; i += 2)
-                WriteAt<float>(local, kUnitPos + i * 4, s_valve.from[i] + (s_valve.to[i] - s_valve.from[i]) * t);
-            if (ReadAt<float>(local, kUnitFrame0) < kValveFirstEnd)
+                local->mPos[i] = s_valve.from[i] + (s_valve.to[i] - s_valve.from[i]) * t;
+            if (local->mFrame0 < kValveFirstEnd)
                 return;
             if (--s_valve.turnsLeft > 0)
             {
-                reinterpret_cast<PlayerMotionFn>(kPlayerMotion)(local, kValveMotion, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f,
-                                                                kValveRepeatStart);
+                local->playMotion(kValveMotion, *reinterpret_cast<const uint32_t*>(kMotionFlags), 0.0f, kValveRepeatStart);
                 return;
             }
             if (auto flags = ::game::sFlag::instance)
@@ -1666,7 +1644,7 @@ namespace
                     s_valveObserved = n;
             }
         }
-        float frame = ReadAt<float>(rebecca, kUnitFrame0);
+        float frame = rebecca->mFrame0;
         if (s_valveObserved >= 0 && s_valveLastFrame >= 0.0f)
             AnimateValve(rebecca, ValveObject(s_valveObserved), s_valveLastFrame, frame);
         s_valveLastFrame = frame;
@@ -1814,14 +1792,15 @@ namespace
     }
 
     // The character of a player unit (its vtable), or -1.
-    int UnitChar(const uint8_t* unit)
+    int UnitChar(const ::game::uPlayerBase* unit)
     {
+        using ::game::uPlayerBase;
         if (unit == nullptr)
             return -1;
         auto vt = ReadAt<uintptr_t>(unit, 0);
-        if (vt == 0xCCF5A0 || vt == 0xCCFA50)
+        if (vt == uPlayerBase::kBillyVtable || vt == uPlayerBase::kBillyDemoVtable)
             return story::kBilly;
-        if (vt == 0xCCFD10 || vt == 0xCCF900)
+        if (vt == uPlayerBase::kRebeccaVtable || vt == uPlayerBase::kRebeccaDemoVtable)
             return story::kRebecca;
         return -1;
     }
@@ -2352,8 +2331,8 @@ namespace
         if (auto local = LocalUnit())
         {
             for (int k = 0; k < 3; k++)
-                pos[k] = ReadAt<float>(local, kUnitPos + k * 4);
-            float qy = ReadAt<float>(local, kUnitQuat + 4), qw = ReadAt<float>(local, kUnitQuat + 12);
+                pos[k] = local->mPos[k];
+            float qy = local->mQuat[1], qw = local->mQuat[3];
             yaw = 2.0f * std::atan2(qy, qw);
         }
         uint16_t room = s_localRoom;
@@ -2838,7 +2817,7 @@ namespace
             enhanced::Guarded([]
             {
                 auto local = LocalUnit();
-                if (local != nullptr && BaseRoomOfUnit(local) == kRoomPl18 && ReadAt<void*>(local, kUnitHeld) != nullptr)
+                if (local != nullptr && BaseRoomOfUnit(local) == kRoomPl18 && local->mpHeld != nullptr)
                     ValveRelease(local, false);
             });
         s_valve = {};
@@ -3297,10 +3276,10 @@ namespace enhanced::coop
             auto local = LocalUnit();
             if (local != nullptr && BaseRoomOfUnit(local) == s_pull.room)
             {
-                WriteAt<float>(local, kUnitPos + 0, s_pull.pos[0]);
-                WriteAt<float>(local, kUnitPos + 4, s_pull.pos[1]);
-                WriteAt<float>(local, kUnitPos + 8, s_pull.pos[2]);
-                reinterpret_cast<SetYawFn>(kSetYaw)(local, s_pull.yaw);
+                local->mPos[0] = s_pull.pos[0];
+                local->mPos[1] = s_pull.pos[1];
+                local->mPos[2] = s_pull.pos[2];
+                local->setYaw(s_pull.yaw);
                 char code[16];
                 RoomCode(s_pull.room, code);
                 Log("coop: story: pulled player placed in %s at (%.0f, %.0f, %.0f)", code, s_pull.pos[0], s_pull.pos[1], s_pull.pos[2]);

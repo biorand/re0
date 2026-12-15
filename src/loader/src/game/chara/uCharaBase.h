@@ -3,6 +3,7 @@
 // prog\game\chara\uCharaBase.cpp
 
 #include "game/scene/cScene.h"
+#include "game/unit/uGameModel.h"
 #include "interop/interop.h"
 
 #include <cstddef>
@@ -12,8 +13,9 @@ namespace game
 {
     /// The base of every character unit: the players, the enemies, the floor items. The subclasses' own fields start
     /// at +0x67A0 (inferred: uItem's are there, a player's lock and an enemy's routine right after), so that is
-    /// taken as its size. The fields below are what co-op reads (see the Co-op wiki page).
-    class uCharaBase
+    /// taken as its size. The fields below are what co-op reads (see the Co-op wiki page). uGameModel is an empty
+    /// base, so the class stays standard-layout.
+    class uCharaBase : public uGameModel
     {
     public:
         /// A hit shape: 20 of them per unit.
@@ -94,7 +96,9 @@ namespace game
         uint32_t mMeshBits[2]; ///< +0x110, the meshes drawn.
         uint8_t _118[0x4A4 - 0x118];
         uint16_t mMotion0; ///< +0x4A4, layer 0's motion, (bank << 8) | index (vtable +0x10C reads it).
-        uint8_t _4A6[0x4EC - 0x4A6];
+        uint8_t _4A6[0x4AC - 0x4A6];
+        uint8_t mMotionState0; ///< +0x4AC, layer 0: 0x10 stopped (a valve wheel at rest reads it).
+        uint8_t _4AD[0x4EC - 0x4AD];
         float mFrame0;     ///< +0x4EC, layer 0's frame.
         uint8_t _4F0[0x4F4 - 0x4F0];
         float mLastFrame0; ///< +0x4F4, layer 0's frame count - 1.
@@ -132,6 +136,7 @@ namespace game
     static_assert(offsetof(uCharaBase, mpModel) == 0xF0);
     static_assert(offsetof(uCharaBase, mMeshBits) == 0x110);
     static_assert(offsetof(uCharaBase, mMotion0) == 0x4A4);
+    static_assert(offsetof(uCharaBase, mMotionState0) == 0x4AC);
     static_assert(offsetof(uCharaBase, mFrame0) == 0x4EC);
     static_assert(offsetof(uCharaBase, mLastFrame0) == 0x4F4);
     static_assert(offsetof(uCharaBase, mSpeed0) == 0x4FC);
