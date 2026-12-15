@@ -97,6 +97,9 @@ namespace enhanced::coop
         float yaw = 0;
     };
     bool RemotePlayerElsewhere(RemotePlace& out);
+    // This player's own character, parked below the floor while it spectates: true puts it at its place
+    // (above the park) for a capture, false back below. False if none is parked.
+    bool SpectatorParkForCapture(bool atPlace);
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).
@@ -154,6 +157,14 @@ namespace enhanced::coop
     // The other player spectates while its character is out of the world (the basement fall: Rebecca is in
     // dm05 until Billy's rescue): its unit here stays hidden, with no AI.
     bool StoryPeerOutOfWorld();
+    // No story session (the other player dropped or is still joining) in a split where this player
+    // spectates and single-player has it play the other character, its own one the AI partner (the
+    // Centurion's cage): the controlled unit stays the other character, the own one comes back where
+    // the game put it.
+    bool StorySoloPlaysOther();
+    // This player spectates a split in which single-player keeps its character at a fixed place in
+    // `baseRoom` (the Centurion's cage): that place and facing.
+    bool StorySpectatorPlace(int baseRoom, float pos[3], float& yaw);
     // True once after a replayed trigger: the shared-state inbox waits a frame.
     bool StoryDeferSyncInbox();
     // Our player died: true if the story's GameOverPolicy sent it.

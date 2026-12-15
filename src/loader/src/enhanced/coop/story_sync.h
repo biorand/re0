@@ -1683,6 +1683,30 @@ namespace enhanced::coop::story
             return m_split == SplitId::BasementTrapdoor;
         }
 
+        // With no other player (it dropped, or hasn't joined again yet), this player goes on as in
+        // single-player: in the Centurion's split that means playing Billy while Rebecca stays caged as
+        // the AI partner (sh2a puts her there), not walking Rebecca out of the cage next to him. Only
+        // that split: in the others the spectator's character is not in the room (the fall), deleted (the
+        // cable car) or not in the game yet (before the join). Read from a policy made FromFlags.
+        bool SoloPlaysOther() const { return LocalSpectating() && m_split == SplitId::Centurion; }
+
+        // Where single-player keeps the spectator's character during the split, if it stays in a room of
+        // the playing character: the Centurion's cage in sh1d / sh2a (base room 65), where sh1d T15's
+        // CheckBgChange carries the caged Rebecca on the PC that plays (read there in game, Dec 2026).
+        // The spectator's own PC never gets her there (its park keeps her at the key, below the cage).
+        bool SpectatorPlace(uint16_t baseRoom, float pos[3], float& yaw) const
+        {
+            if (!LocalSpectating() || m_split != SplitId::Centurion || baseRoom != rooms::sh1d)
+                return false;
+            pos[0] = kCagePos[0];
+            pos[1] = kCagePos[1];
+            pos[2] = kCagePos[2];
+            yaw = kCageYaw;
+            return true;
+        }
+        static constexpr float kCagePos[3] = {2904.0f, 2275.0f, 1745.0f};
+        static constexpr float kCageYaw = 0.0f;
+
         // A split op ran in a local script. `getFlag` reads a story flag (for roleFlag rows).
         // `pos`/`yaw`: the local player's (where a pulled player is put).
         SplitOutcome OnLocalOp(uint16_t room, uint8_t trigger, SplitOp op, const std::function<bool(uint16_t)>& getFlag, const float pos[3],

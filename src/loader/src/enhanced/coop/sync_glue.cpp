@@ -652,10 +652,19 @@ namespace
             before.insert(before.end(), bytes + r.at, bytes + r.at + r.size);
         enhanced::coop::RemotePlace elsewhere;
         bool apart = FixPlayerNodes("capture", &elsewhere);
+        // A spectator's own character is kept below the floor: the capture stores the units' positions,
+        // and a guest loaded it there (sh2a: Rebecca fell from y -99000 with her AI on). Captured at its
+        // place instead (for the Centurion's cage the place the game put her, coop.cpp).
+        bool lifted = enhanced::coop::SpectatorParkForCapture(true);
         BorrowSlot(save, slot);
         s_applyingRemote = true;
         save->capture(slot);
         s_applyingRemote = false;
+        if (lifted)
+        {
+            enhanced::coop::SpectatorParkForCapture(false);
+            enhanced::Log("coop: sync: capture: this player's own (spectating, parked) character captured at its place, not below the floor");
+        }
         record.assign(save->mMirror[slot], save->mMirror[slot] + kRecordSize);
         RestoreSlot();
         if (apart)

@@ -223,7 +223,7 @@ namespace
         // M6: while this player spectates, the controlled unit is the other player's character (a
         // new game has no Billy until tr0f T4, so it already is; after a mid-game split such as the
         // ch03 cable car both units exist, and ApplyCharacter swaps to it).
-        if (enhanced::coop::StorySpectating())
+        if (enhanced::coop::StorySpectating() || enhanced::coop::StorySoloPlaysOther())
             return Opt().character == PlayerCharacter::Billy ? 1 : Opt().character == PlayerCharacter::Rebecca ? 2 : -1;
         switch (Opt().character)
         {
@@ -1621,6 +1621,21 @@ namespace
             {
                 Park(partner, "this player spectates");
                 s_spectateParked = partner;
+                // Where single-player keeps this character for the split (the Centurion's cage): parked below
+                // that place, so a capture records her there and, alone, she comes back there
+                // (StorySoloPlaysOther). The PC that plays gets there from sh1d T15's CheckBgChange, which
+                // carries her up with the cage; here the park had kept her at the key below it.
+                float place[3], yaw = 0;
+                int baseRoom = SceneOf(partner) != nullptr ? static_cast<int>(SceneOf(partner)->mBaseRoom) : -1;
+                if (enhanced::coop::StorySpectatorPlace(baseRoom, place, yaw))
+                {
+                    s_parkPos[0] = place[0];
+                    s_parkPos[1] = place[1] - kParkDepth;
+                    s_parkPos[2] = place[2];
+                    partner->setYaw(yaw);
+                    enhanced::Log("coop: this player's character parked below its place in the split, (%.1f, %.1f, %.1f)", place[0], place[1],
+                                 place[2]);
+                }
             }
             partner->mPos[0] = s_parkPos[0];
             partner->mPos[1] = s_parkPos[1];
@@ -1638,6 +1653,17 @@ namespace
         // at pl0f T4 still asserts at cPlayerThink.cpp:1022 (0x4FADD0), the tr0f join's does not.
         ::game::uPlayerBase* ownUnit = partner == s_spectateParked ? partner : ctrl == s_spectateParked ? ctrl : nullptr;
         ::game::uPlayerBase* other = ownUnit == partner ? ctrl : partner;
+        if (ownUnit != nullptr && ownUnit == partner && other != nullptr && SceneOf(other) != nullptr && SceneOf(ownUnit) == SceneOf(other) &&
+            enhanced::coop::StorySoloPlaysOther())
+        {
+            // Alone in the Centurion's split: the AI partner where the game put her (the cage), the other
+            // character stays the controlled one (DesiredMode).
+            float pos[3] = {s_parkPos[0], s_parkPos[1] + kParkDepth, s_parkPos[2]};
+            Unpark(ownUnit, SceneOf(other), pos, YawOf(ownUnit), "no other player: the AI partner where the game put it, as in single-player");
+            s_spectateParked = nullptr;
+            s_spectateParkKnown = false;
+            return true;
+        }
         if (ownUnit != nullptr && other != nullptr && SceneOf(other) != nullptr)
         {
             // The spot must lie in a camera zone of the scene: a demo's end looks the camera up at
@@ -2263,6 +2289,23 @@ namespace enhanced::coop
             return true;
         auto players = Players();
         return s_parkedByUs && players != nullptr && players->mpPartner == unit;
+    }
+
+    bool SpectatorParkForCapture(bool atPlace)
+    {
+        bool done = false;
+        Guarded([&]
+        {
+            auto players = Players();
+            auto unit = s_spectateParked;
+            if (unit == nullptr || players == nullptr || (players->mpPartner != unit && players->mpControlled != unit))
+                return;
+            unit->mPos[0] = s_parkPos[0];
+            unit->mPos[1] = s_parkPos[1] + (atPlace ? kParkDepth : 0.0f);
+            unit->mPos[2] = s_parkPos[2];
+            done = true;
+        });
+        return done;
     }
 
     int RemotePlayerRoom()

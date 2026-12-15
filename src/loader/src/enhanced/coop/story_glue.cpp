@@ -3605,6 +3605,29 @@ namespace enhanced::coop
         return s_story->Splits().LocalDeletedBySplit();
     }
 
+    bool StorySoloPlaysOther()
+    {
+        // Only while there is no story session (the other player dropped, or its join is still loading:
+        // the host's capture for a rejoin comes before StartStory); in one, StorySpectating decides.
+        if (!Opt().story || !Opt().sync || !GetConfig().session || s_story != nullptr)
+            return false;
+        bool solo = false;
+        Guarded([&]
+        {
+            story::SplitPolicy p(Self(), LocalChar());
+            p.FromFlags(GetFlag);
+            solo = p.SoloPlaysOther();
+        });
+        return solo;
+    }
+
+    bool StorySpectatorPlace(int baseRoom, float pos[3], float& yaw)
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session || s_story == nullptr || baseRoom < 0)
+            return false;
+        return s_story->Splits().SpectatorPlace(static_cast<uint16_t>(baseRoom), pos, yaw);
+    }
+
     bool StoryPeerOutOfWorld()
     {
         if (!Opt().story || !Opt().sync || !GetConfig().session || s_story == nullptr)
