@@ -1076,6 +1076,18 @@ namespace
             }
             break;
         }
+        case sync::NodeOpKind::PickupSent:
+            enhanced::Log("coop: sync: our pickup of our drop in %s (item %d x%d) sent for slot %u (ours was %u)", code, op.item,
+                         op.amount, op.slot, op.fromSlot);
+            break;
+        case sync::NodeOpKind::ClaimKept:
+            enhanced::Log("coop: sync: the other player's pickup of item %d x%d at %s slot %u: not on our floor and not taken "
+                         "here; left to them", op.item, op.amount, code, op.slot);
+            break;
+        case sync::NodeOpKind::ClaimRepeated:
+            enhanced::Log("coop: sync: the other player's pickup of item %d x%d at %s slot %u came again: nothing to do", op.item,
+                         op.amount, code, op.slot);
+            break;
         }
     }
 
@@ -1393,14 +1405,17 @@ namespace enhanced::coop
             });
         self->pickup(unit);
         if (active)
-            s_pickupGuard.OnLocalPickup(item);
+            s_pickupGuard.OnLocalPickup(item, amount);
         if (!active || room < 0 || room >= sync::kRoomCount || slot < 0)
             return;
         char code[16];
         FormatRoomCode(room, code);
-        Log("coop: sync: local pickup %s slot %d (item %d x%d)", code, slot, item, amount);
+        bool sent = true;
         s_session->LocalEvent(s_out, [&](sync::RoomSync& r, sync::Outbox& o)
-                              { r.OnLocalPickup(static_cast<uint16_t>(room), static_cast<uint16_t>(slot), item, amount, o); });
+                              { sent = r.OnLocalPickup(static_cast<uint16_t>(room), static_cast<uint16_t>(slot), item, amount, o); });
+        auto rc = ::game::sRoomControl::instance;
+        Log("coop: sync: local pickup %s slot %d (item %d x%d, phase %d)%s", code, slot, item, amount, rc != nullptr ? rc->mPhases.mPhase : -1,
+            sent ? "" : ": our drop, sent once the owner has given it its slot");
         Send(s_out);
     }
 
@@ -2661,7 +2676,9 @@ namespace enhanced::coop
         if (s_pickupGuard.Armed())
         {
             int32_t item = s_pickupGuard.Item();
-            if (int32_t n = s_pickupGuard.Check(OwnItemCount(item), now); n > 0)
+            auto rc = ::game::sRoomControl::instance;
+            bool playing = rc != nullptr && rc->mPhases.mPhase == 1;
+            if (int32_t n = s_pickupGuard.Check(OwnItemCount(item), playing, now); n > 0)
                 if (auto items = ::game::sItem::instance)
                 {
                     s_applyingRemote = true;

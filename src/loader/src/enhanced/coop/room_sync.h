@@ -17,8 +17,10 @@
 // Events (NodeEvent):
 //  * Pickup by the owner: a fact, the peer removes the node too.
 //  * Pickup by the non-owner (both players in the host's room): a claim, applied locally at once.
-//    The owner accepts it if the item is still there; otherwise it answers PickupRejected and the
-//    claimer's glue takes the item back out of the bag (UndoPickup).
+//    The owner accepts it if the item is still there; if the owner took it first, it answers
+//    PickupRejected and the claimer's glue takes the item back out of the bag (UndoPickup). A claim the
+//    owner can't place (the item not there, not known as taken) is never refused: a refusal must leave
+//    the item in a bag. A pickup of our own drop still waiting for the owner's slot is sent with that slot.
 //  * Drop by the owner: Drop(slot, node). Drop by the non-owner: its game already allocated a
 //    local slot; it sends DropRequest(local slot, node) and the owner allocates the real slot and
 //    answers Drop(slot, tempSlot = local slot, node). The requester moves the node (MoveNode).
@@ -46,6 +48,8 @@ namespace enhanced::coop::sync
     inline constexpr size_t kNodeNext = 0x00;
     inline constexpr size_t kNodeRoom = 0x04;
     inline constexpr size_t kNodeRecordType = 0x0C;
+    inline constexpr size_t kNodeRecordId = 0x10;      // record +0x08: the item id of a floor item
+    inline constexpr int32_t kItemRecordType = 0x71;   // a floor item (0x78: a script item)
 
     // The glue's free-list hooks: Take removes a free slot from its free list (it is about to be
     // used), Release puts a slot back.
@@ -248,10 +252,16 @@ namespace enhanced::coop::sync
             return true;
         }
 
-        // The pickup at (room, slot) is still there.
-        bool HasItem(uint16_t room, uint16_t slot) const
+        // The pickup at (room, slot) is still there; with `item` > 0, a floor item (record type 0x71) there must be
+        // that item (record id, node +0x10): a slot both PCs use for different items isn't the one claimed.
+        bool HasItem(uint16_t room, uint16_t slot, int32_t item = 0) const
         {
-            return InRoom(slot, room) && LoadI32(NodePtr(slot) + kNodeRecordType) != 0;
+            if (!InRoom(slot, room))
+                return false;
+            int32_t type = LoadI32(NodePtr(slot) + kNodeRecordType);
+            if (type == 0)
+                return false;
+            return item <= 0 || type != kItemRecordType || LoadI32(NodePtr(slot) + kNodeRecordId) == item;
         }
 
     private:
@@ -466,6 +476,10 @@ namespace enhanced::coop::sync
         MoveNode,        // our dropped node at `fromSlot` is really `slot`: write `node` there, free
                          // `fromSlot` if `freeFrom`, repoint the unit's arrangeSlot (unit +0xFF0)
         UndoPickup,      // our pickup was refused: remove `item` x `amount` from our bag
+        // Nothing to do (the glue logs them):
+        PickupSent,      // our pickup of our own fresh drop at `fromSlot` waited for the owner's answer: sent for `slot`
+        ClaimKept,       // owner: a claim for an item not on our floor and not known as taken: not refused (the claimer keeps it)
+        ClaimRepeated,   // owner: a claim for an item the claimer already got: nothing
     };
 
     struct NodeOp
@@ -484,11 +498,19 @@ namespace enhanced::coop::sync
     // while this PC's screen was still open, and the screen's later confirm put it into this player's bag as well,
     // with no pickup event (the unit was gone): one item in both bags (13 of 20 soak rounds). Armed by such a remote
     // pickup with this player's own count of the item; Check says how many to take back out when that count grows
-    // within kWindowMs with no local pickup of the item.
+    // within kWindowMs by more than this player's own pickups of the item.
+    //
+    // The bag gains an item at the screen's confirm and the game's pickup (0x4DE730, the local pickup event) comes
+    // ~1.5 s later, in the screen's message phase (5; normal play, phase 1, follows ~1 s after it; in game, 15 Dec
+    // 2026). So a rise is judged only once the game is back in normal play and kSettleMs after the rise: a local pickup of the item before then (another unit of it, such as this player's own fresh
+    // drop taken next) was a real one and isn't taken back. Before, the first rise was taken back at once and a local
+    // pickup only disarmed the guard if it came first: a real pickup within the window went back out of the bag while
+    // its pickup event still reached the owner, and the item was in neither bag.
     class PickupGuard
     {
     public:
         static constexpr uint64_t kWindowMs = 8000;
+        static constexpr uint64_t kSettleMs = 500;
 
         void Arm(int32_t item, int32_t amount, int32_t ownCount, uint64_t nowMs)
         {
@@ -496,37 +518,52 @@ namespace enhanced::coop::sync
             m_item = item;
             m_amount = amount > 0 ? amount : 1;
             m_base = ownCount;
+            m_local = 0;
+            m_riseMs = 0;
             m_until = nowMs + kWindowMs;
         }
         // A pickup of the item through the game's own pickup (another unit of it): not the screen's late confirm.
-        void OnLocalPickup(int32_t item)
+        void OnLocalPickup(int32_t item, int32_t amount = 1)
         {
             if (m_armed && item == m_item)
-                m_armed = false;
+                m_local += amount > 0 ? amount : 1;
         }
-        int32_t Check(int32_t ownCount, uint64_t nowMs)
+        // `playing`: the game is in normal play (no item screen or message open).
+        int32_t Check(int32_t ownCount, bool playing, uint64_t nowMs)
         {
             if (!m_armed)
                 return 0;
-            if (nowMs > m_until)
-            {
-                m_armed = false;
-                return 0;
-            }
             if (ownCount < m_base)
                 m_base = ownCount; // used or dropped meanwhile
-            if (ownCount <= m_base)
+            int32_t extra = ownCount - m_base - m_local;
+            if (extra <= 0)
+            {
+                m_riseMs = 0;
+                if (nowMs > m_until)
+                    m_armed = false;
+                return 0;
+            }
+            if (m_riseMs == 0)
+            {
+                if (nowMs > m_until)
+                {
+                    m_armed = false; // a rise after the window: not the screen's confirm
+                    return 0;
+                }
+                m_riseMs = nowMs;
+            }
+            if (!playing || nowMs < m_riseMs + kSettleMs)
                 return 0;
             m_armed = false;
-            return std::min(ownCount - m_base, m_amount);
+            return std::min(extra, m_amount);
         }
         bool Armed() const { return m_armed; }
         int32_t Item() const { return m_item; }
 
     private:
         bool m_armed = false;
-        int32_t m_item = 0, m_amount = 0, m_base = 0;
-        uint64_t m_until = 0;
+        int32_t m_item = 0, m_amount = 0, m_base = 0, m_local = 0;
+        uint64_t m_until = 0, m_riseMs = 0;
     };
 
     class RoomSync
@@ -562,7 +599,25 @@ namespace enhanced::coop::sync
 
         // ---- local events (the game already changed its own sArrange) ----
 
-        void OnLocalPickup(uint16_t room, uint16_t slot, int32_t item, int32_t amount, Outbox& out)
+        // Returns false when the pickup waits: the item is our own drop whose DropRequest the owner hasn't answered
+        // yet. Its slot is only ours (the owner may have put it at another slot, or have another item there); the
+        // answer sends the pickup for the real slot. Claimed by the temp slot, the owner refused it (nothing there) or
+        // took another item off its floor, and our bag gave the item back: it was in neither bag.
+        bool OnLocalPickup(uint16_t room, uint16_t slot, int32_t item, int32_t amount, Outbox& out)
+        {
+            NoteTaken(room, slot, item, m_self);
+            if (auto it = m_tempSlots.find(Key(room, slot)); it != m_tempSlots.end())
+            {
+                it->second.picked = true;
+                it->second.item = item;
+                it->second.amount = amount;
+                return false;
+            }
+            SendPickup(room, slot, item, amount, out);
+            return true;
+        }
+
+        void SendPickup(uint16_t room, uint16_t slot, int32_t item, int32_t amount, Outbox& out) const
         {
             NodeEvent e;
             e.room = room;
@@ -586,7 +641,7 @@ namespace enhanced::coop::sync
             else
             {
                 e.kind = NodeEventKind::DropRequest;
-                m_tempSlots[Key(room, slot)] = false;
+                m_tempSlots[Key(room, slot)] = Pending{};
             }
             Post(out, SyncMessage::NodeEvent, e);
         }
@@ -636,13 +691,24 @@ namespace enhanced::coop::sync
             switch (e.kind)
             {
             case NodeEventKind::Pickup:
-                if (Owns(e.room) && view.Valid() && !view.HasItem(e.room, e.slot))
+                if (Owns(e.room) && view.Valid() && !view.HasItem(e.room, e.slot, e.item))
                 {
-                    NodeEvent no = e;
-                    no.kind = NodeEventKind::PickupRejected;
-                    Post(out, SyncMessage::NodeEvent, no);
+                    // A refusal takes the item out of the claimer's bag: only when it is in ours (we took it first).
+                    // A claim we can't place (not on our floor there, not known as taken) is left to the claimer, and
+                    // a claim for an item the claimer already got (the same pickup again) changes nothing.
+                    const Taken* t = FindTaken(view, e.room, e.slot, e.item);
+                    if (t != nullptr && t->by == m_self)
+                    {
+                        NodeEvent no = e;
+                        no.kind = NodeEventKind::PickupRejected;
+                        Post(out, SyncMessage::NodeEvent, no);
+                        break;
+                    }
+                    op.kind = t != nullptr ? NodeOpKind::ClaimRepeated : NodeOpKind::ClaimKept;
+                    ops.push_back(op);
                     break;
                 }
+                NoteTaken(e.room, e.slot, e.item, Other(m_self));
                 op.kind = NodeOpKind::RemovePickup;
                 ops.push_back(op);
                 break;
@@ -663,8 +729,21 @@ namespace enhanced::coop::sync
                         ops.push_back(op);
                         break;
                     }
-                    bool clobbered = it->second;
+                    Pending pending = it->second;
+                    bool clobbered = pending.clobbered;
                     m_tempSlots.erase(it);
+                    if (pending.picked)
+                    {
+                        // We took our drop before this answer: our game already freed its temp node, so nothing is
+                        // written here; the pickup goes to the owner for the slot it put the item at.
+                        SendPickup(e.room, e.slot, pending.item, pending.amount, out);
+                        op.kind = NodeOpKind::PickupSent;
+                        op.fromSlot = e.tempSlot;
+                        op.item = pending.item;
+                        op.amount = pending.amount;
+                        ops.push_back(op);
+                        break;
+                    }
                     op.kind = e.tempSlot == e.slot && !clobbered ? NodeOpKind::WriteNode : NodeOpKind::MoveNode;
                     op.fromSlot = e.tempSlot;
                     op.freeFrom = !clobbered && e.tempSlot != e.slot;
@@ -708,13 +787,45 @@ namespace enhanced::coop::sync
         {
             auto it = m_tempSlots.find(Key(room, slot));
             if (it != m_tempSlots.end())
-                it->second = true;
+                it->second.clobbered = true;
         }
+
+        // The last pickups seen (ours and the other player's), newest last: who has an item that is gone from a slot.
+        struct Taken
+        {
+            uint16_t room = 0, slot = 0;
+            int32_t item = 0;
+            Player by = Player::Host;
+        };
+        static constexpr size_t kTakenKept = 32;
+        void NoteTaken(uint16_t room, uint16_t slot, int32_t item, Player by)
+        {
+            if (m_taken.size() >= kTakenKept)
+                m_taken.erase(m_taken.begin());
+            m_taken.push_back(Taken{room, slot, item, by});
+        }
+        // The newest pickup of `item` at `slot` in `room` (or its list room: a variant and its base room).
+        const Taken* FindTaken(const ArrangeView& view, uint16_t room, uint16_t slot, int32_t item) const
+        {
+            for (auto it = m_taken.rbegin(); it != m_taken.rend(); ++it)
+                if (it->slot == slot && (it->item == item || item <= 0) &&
+                    (it->room == room || view.ListRoom(it->room) == view.ListRoom(room)))
+                    return &*it;
+            return nullptr;
+        }
+
+        struct Pending
+        {
+            bool clobbered = false; // an owner's node was written to the slot
+            bool picked = false;    // we took the item before the answer (OnLocalPickup)
+            int32_t item = 0, amount = 0;
+        };
 
         Player m_self;
         RoomOwnership m_owners;
         uint16_t m_lastSentRoom = kNoRoom;
         uint32_t m_roomSeq = 0;
-        std::map<uint32_t, bool> m_tempSlots; // our DropRequests: (room, local slot) -> clobbered by an owner drop
+        std::map<uint32_t, Pending> m_tempSlots; // our DropRequests: (room, local slot)
+        std::vector<Taken> m_taken;
     };
 }
