@@ -521,8 +521,10 @@ function CoopSkip([string]$I, [int]$Force = 0) { Act $I CoopTest -I0 6 -I1 $Forc
 function SetPolicy([string]$I, [int]$P) { Act $I CoopTest -I0 7 -I1 $P | Out-Null }   # 0 co-op rule, 1 always, 2 never
 function EventOf([string]$I) {
     $p = PhaseNo $I; $c = & $Insp -p $I coop
+    # Phase 13 with no synced event (kind 0) is a script's own EventPhaseIn (dm02 T5's camera pans after the panel):
+    # nothing to skip there, single-player can't skip it either.
     $k = if ($c -match 'barrier (\d+) kind (\d+) id (\d+)') { "$($Matches[2])/$($Matches[3])" } else { '?' }
-    [pscustomobject]@{ Phase = $p; Key = "${p}:${k}"; InEvent = $p -in 10, 12, 13; Opening = ($c -match 'new game [1-9]') }
+    [pscustomobject]@{ Phase = $p; Key = "${p}:${k}"; InEvent = $p -in 10, 12 -or ($p -eq 13 -and $k -notin '0/0', '?'); Opening = ($c -match 'new game [1-9]') }
 }
 $global:SkipLog = @()
 function Skip-Event([double]$CheckSec = 1.5) {
