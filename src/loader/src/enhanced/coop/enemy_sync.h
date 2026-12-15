@@ -693,6 +693,7 @@ namespace enhanced::coop::enemy
             for (int k = 0; k < 3; k++)
                 out.pos[k] = a.state.pos[k] + (b.state.pos[k] - a.state.pos[k]) * f;
             out.yaw = game::LerpAngle(a.state.yaw, b.state.yaw, f);
+            LerpRotation(a.state.rot, b.state.rot, f, out.rot);
             if (a.state.motion0 == b.state.motion0 && b.state.frame0 >= a.state.frame0)
                 out.frame0 = a.state.frame0 + (b.state.frame0 - a.state.frame0) * f;
             if (a.state.motion1 == b.state.motion1 && b.state.frame1 >= a.state.frame1)

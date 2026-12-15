@@ -101,7 +101,7 @@ namespace
 
 void TestFormat()
 {
-    CHECK(kStatesPerPart == 14);
+    CHECK(kStatesPerPart == 13);
     CHECK(kBatchHeaderSize + kStatesPerPart * kEnemyStateSize <= net::kMaxUnreliableSize);
     CHECK(IsEnemyMessage(0x1C0) && IsEnemyMessage(0x1FF) && !IsEnemyMessage(0x1BF) && !IsEnemyMessage(0x200));
     CHECK(IsBatchMessage(0x1C7) && !IsBatchMessage(0x1C8));
@@ -132,8 +132,12 @@ void TestFormat()
     s.pose = 0x85;
     s.lastAttacker = kRebecca;
     s.lastWeapon = 0x1B;
+    s.rot[0] = -32767;
+    s.rot[1] = 1;
+    s.rot[2] = 0x1234;
+    s.rot[3] = -2;
     b.states = {s, MakeState(42, 5)};
-    CHECK(EncodedSize(b) == 20 + 2 * 80);
+    CHECK(EncodedSize(b) == 20 + 2 * 88);
     EnemyRoomBatch back = RoundTrip(b);
     CHECK(back.room == 42 && back.rosterVersion == 7 && back.seq == 0xDEADBEEF && back.timeMs == 123456 && back.hitAck == 99);
     CHECK(back.states.size() == 2);
@@ -149,7 +153,7 @@ void TestFormat()
         auto bytes = Encode(b);
         EnemyRoomBatch bad;
         auto v = bytes;
-        v[0] = 2; // version
+        v[0] = 1; // an older version
         CHECK(!Decode(v, bad));
         v = bytes;
         v[1] = 1; // part 1 of 1
@@ -314,7 +318,7 @@ void TestBatchSplit()
         auto parts = SplitBatch(whole, &dropped);
         size_t kept = std::min(n, kMaxBatchEnemies);
         CHECK(dropped == n - kept);
-        size_t expectParts = kept == 0 ? 1 : (kept + 13) / 14;
+        size_t expectParts = kept == 0 ? 1 : (kept + 12) / 13;
         CHECK(parts.size() == expectParts);
         std::vector<EnemyState> joined;
         for (size_t p = 0; p < parts.size(); p++)
@@ -1645,6 +1649,54 @@ void TestDyingPuppet()
 
 // A puppet's last attacker on this PC (enemy_target.h): the killer's own PC gets its controlled unit,
 // the other PC that player's puppet, so the kill counts once, for the player who made it.
+// A spider on a wall: the puppet takes the owner's whole rotation; back on the floor, a turn about
+// Y only (the tilt it had is cleared, dm00 Dec 2026).
+void TestPuppetRotation()
+{
+    auto near = [](const float* a, std::initializer_list<float> b) {
+        int i = 0;
+        for (float v : b)
+            if (std::fabs(a[i++] - v) > 2e-4f)
+                return false;
+        return true;
+    };
+    const float h = 0.70710678f;
+    float q[4];
+    int16_t rot[4];
+    // On the floor (tilt under 0.02): from the yaw, w >= 0.
+    float floor[4] = {-0.006f, 0.626f, 0.006f, 0.78f};
+    PackRotation(floor, rot);
+    PuppetRotation(rot, 1.5707963f, q);
+    CHECK(near(q, {0, h, 0, h}));
+    PuppetRotation(rot, -3.0f * 1.5707963f, q); // the same turn as +90 degrees
+    CHECK(near(q, {0, h, 0, h}));
+    // On a wall: the owner's quaternion, normalized, w >= 0.
+    float wall[4] = {-0.004f, 0.014f, -h, h};
+    PackRotation(wall, rot);
+    CHECK(rot[2] == -23170 && rot[3] == 23170);
+    PuppetRotation(rot, 0.5f, q);
+    CHECK(near(q, {-0.004f, 0.014f, -h, h}));
+    float wallNeg[4] = {0.004f, -0.014f, h, -h};
+    PackRotation(wallNeg, rot);
+    PuppetRotation(rot, 0.5f, q);
+    CHECK(near(q, {-0.004f, 0.014f, -h, h}));
+    // Nothing received (an all-zero rot): the yaw.
+    int16_t none[4] = {};
+    PuppetRotation(none, 0.0f, q);
+    CHECK(near(q, {0, 0, 0, 1}));
+    // Out of range or NaN components clamp.
+    float bad[4] = {2.0f, std::nanf(""), -5.0f, 0};
+    PackRotation(bad, rot);
+    CHECK(rot[0] == 32767 && rot[1] == 0 && rot[2] == -32767 && rot[3] == 0);
+    // Lerp the short way: q and -q are the same rotation.
+    int16_t a[4] = {0, 0, 0, 32767}, b[4] = {0, 0, -23170, -23170}, mid[4];
+    LerpRotation(a, b, 0.5f, mid);
+    PuppetRotation(mid, 0.0f, q);
+    CHECK(near(q, {0, 0, 0.38268343f, 0.92387953f}));
+    LerpRotation(a, b, 0.0f, mid);
+    CHECK(mid[3] == 32767 && mid[2] == 0);
+}
+
 void TestAttackerOnThisPc()
 {
     CHECK(AttackerOnThisPc(kBilly, kBilly) == AttackerUnit::Local);
@@ -1734,6 +1786,7 @@ int main()
     TestLeechPieces();
     TestEventFrames();
     TestForcedTarget();
+    TestPuppetRotation();
     TestAttackerOnThisPc();
     if (g_failures != 0)
     {
