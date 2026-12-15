@@ -129,9 +129,14 @@ add_library(dinput8 SHARED
     src/game/chara/uCharaBase.cpp
     src/game/door/sDoorLoad.cpp
     src/game/flag/sFlag.cpp
+    src/game/gui/save/uGUISave.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/item/sItem.cpp
     src/game/item/sItemPut.cpp
+    src/game/save/cSaveManager.cpp
+    src/game/scene/sSceneInfo.cpp
+    src/game/state/sGameState.cpp
+    src/game/unit/sGameUnit.cpp
     src/game/utility/GameTimer.cpp
     src/mt/sSound.cpp
     ${version_rc}

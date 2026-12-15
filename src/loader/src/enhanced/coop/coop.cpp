@@ -41,6 +41,8 @@
 #include "../loader.h"
 #include "../log.h"
 #include "game/chara/sGameChara.h"
+#include "game/state/sGameState.h"
+#include "game/unit/sGameUnit.h"
 
 #include <psapi.h>
 
@@ -102,9 +104,6 @@ namespace
     // already did before it requested the phase. Their leave turns them off (0x60C5B4/0x60C5C3, the
     // map's update 0x60A6E9/0x60A6F8) and stays as it is. Each late frame in such a menu sets the two
     // modes to the co-op rule's answer.
-    constexpr uintptr_t kSetPauseMode = 0x652CE0;    // __thiscall(sGameUnit*, int mode, int on), ret 8
-    constexpr uintptr_t kGameUnit = 0xE2D434;        // sGameUnit*
-    constexpr size_t kGameUnitPauseModes = 0x33D8D0; // u32 mask of enabled pause modes
     constexpr int kMenuPauseModes[] = {7, 8};
     // sRoomControl's phase manager: current phase +0xCC, the stack of phases under it +0xD4 (u32 x 8),
     // its depth +0xF4 (requestPhase 0x610E00 -> 0x60A340 pushes, 0x610DF0 -> 0x60A330 pops).
@@ -131,10 +130,6 @@ namespace
     constexpr uintptr_t kRebeccaVtDemo = 0xCCF900;
     constexpr size_t kSceneRoom = 0x0C;
 
-    // Game state flags (sGameState +0x50, the getter 0xA885B0). Bit 14 freezes charas outside the
-    // current scene (0x526B30).
-    constexpr uintptr_t kGameState = 0xDCBE9C;
-    constexpr size_t kGameStateFlags = 0x50;
 
     using enhanced::coop::PlayerCharacter;
     using enhanced::coop::PartnerMode;
@@ -152,7 +147,7 @@ namespace
     using SubThinkFn = void(__thiscall*)(void* think, void* unit);
     using CameraFollowFn = void(__thiscall*)(void* camera, void* scene, float* pos);
     using GetSceneFn = void*(__thiscall*)(void* unit);
-    using SetPauseModeFn = void(__thiscall*)(void* gameUnit, int mode, int on);
+
     using SetYawFn = void(__thiscall*)(void* unit, float rad);
     using SetMotionFn = void(__thiscall*)(void* unit, uint32_t packed, uint32_t flag, float interp, float start);
 
@@ -1530,9 +1525,9 @@ namespace
             uint32_t flags = 0, phase = 0xFFFFFFFF;
             bool ok = enhanced::Guarded([&]
             {
-                auto gs = *reinterpret_cast<uint8_t**>(kGameState);
+                auto gs = ::game::sGameState::instance;
                 if (gs != nullptr)
-                    flags = ReadAt<uint32_t>(gs, kGameStateFlags);
+                    flags = gs->mFlags;
                 auto rc = *reinterpret_cast<uint8_t**>(0xDCBEB4);
                 if (rc != nullptr)
                     phase = ReadAt<uint32_t>(rc, 0xCC);
@@ -1736,8 +1731,8 @@ namespace
 
     void LogState(uint8_t* players)
     {
-        auto gs = *reinterpret_cast<uint8_t**>(kGameState);
-        uint32_t flags = gs != nullptr ? ReadAt<uint32_t>(gs, kGameStateFlags) : 0;
+        auto gs = ::game::sGameState::instance;
+        uint32_t flags = gs != nullptr ? gs->mFlags : 0;
         if (flags != s_lastGameFlags)
         {
             enhanced::Log("coop: game-state flags 0x%08X (bit 14 %s)", flags, (flags & 0x4000) ? "SET" : "clear");
@@ -1751,10 +1746,10 @@ namespace
             return;
         char room[16];
         enhanced::FormatRoomCode(RoomOf(ctrl), room);
-        auto gameUnit = *reinterpret_cast<uint8_t**>(kGameUnit);
+        auto gameUnit = ::game::sGameUnit::instance;
         enhanced::Log("coop: state f=%u pause=0x%04X %s %s pos=(%.1f,%.1f,%.1f) yaw=%.1f motion=0x%04X m+4=%.3f hp=%d team=%u"
                      " partner=%s pos=(%.1f,%.1f,%.1f) motion=0x%04X",
-                     s_frame, gameUnit != nullptr ? ReadAt<uint32_t>(gameUnit, kGameUnitPauseModes) : 0xFFFFu,
+                     s_frame, gameUnit != nullptr ? gameUnit->mPauseModes : 0xFFFFu,
                      CharacterOf(ctrl) == 2 ? "billy" : "rebecca", room, ReadAt<float>(ctrl, kUnitPos),
                      ReadAt<float>(ctrl, kUnitPos + 4), ReadAt<float>(ctrl, kUnitPos + 8), YawOf(ctrl) * 57.29578f,
                      ReadAt<uint16_t>(ctrl, kUnitMotion), ReadAt<float>(ctrl, kUnitMotionFrame),
@@ -1821,15 +1816,15 @@ namespace
         if (st.setPause)
             enhanced::Guarded([&]
             {
-                auto gu = *reinterpret_cast<uint8_t**>(kGameUnit);
+                auto gu = ::game::sGameUnit::instance;
                 if (gu == nullptr)
                     return;
                 for (int mode : kMenuPauseModes)
                 {
-                    bool on = (ReadAt<uint32_t>(gu, kGameUnitPauseModes) >> mode & 1) != 0;
+                    bool on = (gu->mPauseModes >> mode & 1) != 0;
                     if (on != st.pause)
                     {
-                        reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(gu, mode, st.pause ? 1 : 0);
+                        gu->setPauseMode(mode, st.pause ? 1 : 0);
                         s_menuPausedByUs = st.pause;
                     }
                 }
@@ -1840,8 +1835,8 @@ namespace
         if (f.menu == menu::Kind::None && s_menuPausedByUs)
             enhanced::Guarded([&]
             {
-                auto gu = *reinterpret_cast<uint8_t**>(kGameUnit);
-                uint32_t mask = gu != nullptr ? ReadAt<uint32_t>(gu, kGameUnitPauseModes) : 0;
+                auto gu = ::game::sGameUnit::instance;
+                uint32_t mask = gu != nullptr ? gu->mPauseModes : 0;
                 if ((mask & ((1u << 7) | (1u << 8))) == 0 || phase != menu::kPhaseMain)
                 {
                     s_menuStaleFrames = 0;
@@ -1852,7 +1847,7 @@ namespace
                 if (++s_menuStaleFrames < 2)
                     return;
                 for (int mode : kMenuPauseModes)
-                    reinterpret_cast<SetPauseModeFn>(kSetPauseMode)(gu, mode, 0);
+                    gu->setPauseMode(mode, 0);
                 s_menuPausedByUs = false;
                 s_menuStaleFrames = 0;
                 enhanced::Log("coop: menu: pause modes 7/8 were still on in the main phase after the menu (mask 0x%X): turned off", mask);
