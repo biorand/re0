@@ -2837,6 +2837,50 @@ function Items-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
     $out += "after: diff '$($d -join '; ')' status A '$((StateOf A).Status)' B '$((StateOf B).Status)'"
     Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
     $out
+# ==== Grabs and pins on each player (Dec 2026, enemies 3) =================================================
+# The damage episodes of one player in a `sample fight` recording: each stretch with the player's think state 2
+# (a hit, a grab, a pin), with its subs, the hit row (group/index), the lowest HP, the grab phases seen and how it
+# ended (free, dead, or still held at the end of the recording).
+function Grab-Episodes([string]$File, [string]$Who = 'controlled') {
+    $eps = @(); $cur = $null; $last = $null
+    foreach ($l in Get-Content $File) {
+        if ($l -notmatch "^(\d+) $Who\s+(\w+).* hp\s+(-?\d+) .*think (-?\d+)/(-?\d+)/(-?\d+).* dmg (-?\d+)/(-?\d+) grab (-?\d+)") { continue }
+        $t = [long]$Matches[1]; $hp = [int]$Matches[3]; $th = [int]$Matches[4]; $sub = [int]$Matches[5]; $g = "$($Matches[7])/$($Matches[8])"; $ph = [int]$Matches[9]
+        $last = $t
+        if ($th -eq 2 -or $th -eq 3) {
+            if (-not $cur) { $cur = [pscustomobject]@{ Start = $t; End = $t; Subs = [Collections.Generic.List[int]]::new(); Rows = [Collections.Generic.List[string]]::new(); Phases = [Collections.Generic.List[int]]::new(); MinHp = $hp; Dead = $false; Open = $true } }
+            $cur.End = $t; if (-not $cur.Subs.Contains($sub)) { $cur.Subs.Add($sub) }; if (-not $cur.Rows.Contains($g)) { $cur.Rows.Add($g) }
+            if (-not $cur.Phases.Contains($ph)) { $cur.Phases.Add($ph) }; if ($hp -lt $cur.MinHp) { $cur.MinHp = $hp }; if ($th -eq 3 -or $hp -le 0) { $cur.Dead = $true }
+        } elseif ($cur) { $cur.Open = $false; $cur.End = $t; $eps += $cur; $cur = $null }
+    }
+    if ($cur) { $eps += $cur }
+    $eps | % { [pscustomobject]@{ Sec = [math]::Round(($_.End - $_.Start) / 1000, 2); Subs = ($_.Subs -join ','); Rows = ($_.Rows -join ' '); Phases = ($_.Phases -join ','); MinHp = $_.MinHp
+            End = $(if ($_.Dead) { 'dead' } elseif ($_.Open) { 'held' } else { 'free' }) } }
+}
+# One player ($Victim) beside the enemies of room $Code (armed; both in it, $Owner first so it runs the AI), the other one
+# ($Far) at ($FX, $FZ). The victim struggles (bot keys, CoopTest 17 i3=1) unless -NoStruggle; HP floor 999 on both.
+# Both PCs' fight views are recorded for $Sec seconds; returns the victim's damage episodes on its own PC
+# (Grab-Episodes) and the owner's grab/hit lines. Stops early once the victim is dead (a game over).
+function Test-Pin([string]$Victim = 'B', [string]$Owner = 'A', [switch]$NoStruggle, [double]$Sec = 20, [string]$Code = 'tr09',
+                  [double]$VX = 7420, [double]$VZ = 210, [double]$FX = 6700, [double]$FZ = 190, [switch]$NoWarp) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $far = if ($Victim -eq 'A') { 'B' } else { 'A' }
+    if (-not $NoWarp) { Arm-Room $Code | Out-Null; Warp-Both (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId $Owner | Out-Null }
+    Act4 $Victim CoopTest 17 900 999 $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; Act4 $far CoopTest 17 900 999 1 | Out-Null
+    SetHp $Victim 999; SetHp $far 999
+    Tp $far $FX 0 $FZ; Tp $Victim $VX 0 $VZ
+    MarkBoth
+    $d = Join-Path $env:TEMP "re0-pin-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $recs = foreach ($i in 'A', 'B') { Start-Process -FilePath $Insp -ArgumentList '-p', $i, '-t', $Sec, 'sample', 'fight', 33 -RedirectStandardOutput "$d\$i.txt" -NoNewWindow -PassThru }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    while ($t.Elapsed.TotalSeconds -lt $Sec) { if ((LogCount $Victim 'game over requested') -gt 0) { Start-Sleep 1; break }; Start-Sleep 0.5 }
+    $recs | % { if (-not $_.HasExited) { $_.Kill() } }
+    $eps = @(Grab-Episodes "$d\$Victim.txt" 'controlled')
+    $go = (LogCount A 'game over requested') + (LogCount B 'game over requested')
+    "Test-Pin victim {0} owner {1} struggle {2}: {3:N0} s, {4} episode(s), game over {5}, asserts {6}/{7}" -f $Victim, $Owner, (-not $NoStruggle), $sw.Elapsed.TotalSeconds, $eps.Count, $go,
+        (LogCount A 'CRASH|GAME ASSERT'), (LogCount B 'CRASH|GAME ASSERT')
+    $eps | ft -AutoSize | Out-String -Width 200
+    LogAfter $Owner 'hit the remote player|grab phase|struggl' 12
+    LogAfter $Victim 'applied to our player|grab #|struggl' 12
 }
 
 # ==== Room variants (15 Dec 2026, protocol 12) ================================================================
