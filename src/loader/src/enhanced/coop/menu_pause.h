@@ -32,9 +32,9 @@ namespace enhanced::coop::menu
 
     enum class Policy : uint8_t
     {
-        Coop,   // the rule above (the default)
-        Always, // inventory_pause=1: always pause (single-player behaviour)
-        Never,  // inventory_pause=0: never pause (the Q3 experiment)
+        Coop,   // the rule above (fixed for players)
+        Always, // bot CoopTest 7: always pause (single-player behaviour)
+        Never,  // bot CoopTest 7: never pause (the Q3 experiment)
     };
 
     enum class Kind : uint8_t

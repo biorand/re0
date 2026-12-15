@@ -116,7 +116,7 @@ function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running
 
 # enhanced-debug.ini per instance, written whole from three parts: the bot lines (bot=1, bot_pipe; Set-Bot $I $false
 # drops them: B in a plain launch), extra debug lines (Set-DebugLine) and the co-op test switches, its [coop] section
-# (Set-CoopDebug: net_*, lobby=local, inventory_pause=, ...). None of them: no file. A session always comes from the
+# (Set-CoopDebug: net_*, lobby=local, sync=, ...). None of them: no file. A session always comes from the
 # command line (--host / --join); there is no other co-op file. Restore-DebugIni: the bot-only file again (35 bytes).
 # The parts are read back from the files when this script is dot-sourced, so they survive a new shell.
 $global:DebugBot = @{}; $global:DebugExtra = @{}; $global:DebugCoop = @{}
@@ -504,7 +504,7 @@ function Join-Fast {
 New-Item -ItemType Directory -Force $ShotDir | Out-Null
 $global:T0 = $null
 function Clock([string]$What) { if (-not $global:T0) { $global:T0 = [Diagnostics.Stopwatch]::StartNew() }; "[{0,6:N1} s] {1}" -f $global:T0.Elapsed.TotalSeconds, $What }
-# B's co-op test keys (inventory_pause=1 for the "before" run): its enhanced-debug.ini [coop]; '' = none.
+# B's co-op test keys: its enhanced-debug.ini [coop]; '' = none. (The pause rule for a "before" run: SetPolicy B 1.)
 function Set-BIni([string]$Body) { Set-CoopDebug B $Body }
 function Menu([string]$I) { & $Insp -p $I 'phase ; coop' }
 function Inv([string]$I) { Bot $I; Send-Re0Input -Keys C -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400 }
@@ -750,7 +750,7 @@ function ScreenMotion([string]$I, [int]$Ms = 1000) {
     $a.Dispose(); $b.Dispose()
     [math]::Round($moved / $n, 3)
 }
-# Steam's invite dialog exactly as the invite_key (F6) and the F5 menu ask for it (bot CoopTest 13):
+# Steam's invite dialog (bot CoopTest 13; players invite from Steam's friends list, no key or menu opens it):
 # opens it, or a status box says why not (lobby=local: "not with lobby=local").
 function InviteDialog([string]$I) { Mark $I; Act4 $I CoopTest 13 | Out-Null; Wait-Log $I 'invite dialog \(bot' 5 }
 # The knock (a private lobby lets in only invitees): Set-InviteInis -Extra "lobby_invite_only=1`r`n" makes

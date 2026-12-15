@@ -224,12 +224,10 @@ namespace enhanced::coop
     void InviteDebugAnswer(bool yes);
     // Bot CoopTest 12: the join freeze on or off by itself (what it stops: sound, effects, movies).
     void InviteDebugFreeze(bool on);
-    // Steam's overlay invite dialog for our lobby: the invite_key (F6), the F5 menu, bot CoopTest 13.
-    // Game thread. Opens it, or says why not in a status box; both go to the log. True when opened.
+    // Test (bot CoopTest 13): Steam's overlay invite dialog for our lobby. Players invite from Steam's
+    // friends list (Invite to Play); no key or menu opens it. Game thread. Opens it, or says why not in a
+    // status box; both go to the log. True when opened.
     bool InviteOpenOverlay(const char* from);
-    // The invite key (F6 unless enhanced-debug.ini's [coop] sets invite_key=; 0 = none), for the F5
-    // menu's label.
-    int InviteKey();
     // The join freeze (invite.h JoinFreeze). Host: a save record goes to the guest now (JoinHold is sent
     // at once, so call it before the record is sent). Guest: the host's record is loaded (first playable
     // frame). Messages JoinHold / JoinReady / JoinResume: true when `type` was one of them.

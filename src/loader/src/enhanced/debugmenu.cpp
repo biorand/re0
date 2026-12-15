@@ -518,7 +518,7 @@ namespace
         LeaveCriticalSection(&s_lock);
     }
 
-    // The main page's rows: the co-op ones only in a session, the invite only with Steam invites on.
+    // The main page's rows: the co-op ones only in a session. Players invite from Steam's friends list.
     enum class MainRow
     {
         RoomJump,
@@ -526,7 +526,6 @@ namespace
         Invincible,
         Inventory,
         ItemBox,
-        Invite,
         Resync,
         Desync,
         Drop,
@@ -539,8 +538,6 @@ namespace
         int n = 0;
         for (MainRow r : {MainRow::RoomJump, MainRow::Save, MainRow::Invincible, MainRow::Inventory, MainRow::ItemBox})
             out[n++] = r;
-        if (enhanced::coop::InvitesWanted())
-            out[n++] = MainRow::Invite;
         if (enhanced::coop::GetConfig().session)
             for (MainRow r : {MainRow::Resync, MainRow::Desync, MainRow::Drop, MainRow::NetCut})
                 out[n++] = r;
@@ -707,12 +704,6 @@ namespace
                 p.action = Action::OpenItemBox;
                 Queue(p);
                 s_open = false;
-            }
-            else if (r == MainRow::Invite)
-            {
-                // Steam's invite dialog for our lobby (or a status box saying why not); the menu gets out of its way.
-                s_open = false;
-                enhanced::coop::InviteOpenOverlay("F5 menu");
             }
             else if (r == MainRow::Resync)
             {
@@ -935,15 +926,7 @@ namespace
                 case MainRow::Invincible: b.Row(i, "Invincible: %s", invincible ? "ON" : "OFF"); break;
                 case MainRow::Inventory: b.Row(i, "Inventory..."); break;
                 case MainRow::ItemBox: b.Row(i, "Open item box"); break;
-                case MainRow::Invite:
-                {
-                    int key = enhanced::coop::InviteKey();
-                    if (key > 0)
-                        b.Row(i, "Co-op: invite a Steam friend (%s)", enhanced::coop::invite::HotkeyName(key).c_str());
-                    else
-                        b.Row(i, "Co-op: invite a Steam friend");
-                    break;
-                }
+
                 case MainRow::Resync: b.Row(i, "Co-op: resync from the host"); break;
                 case MainRow::Desync: b.Row(i, "Co-op: desync test (flag 0x%03X here only)", kDesyncTestFlag); break;
                 case MainRow::Drop: b.Row(i, "Co-op: drop test item here"); break;
