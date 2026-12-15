@@ -1771,7 +1771,9 @@ function Wait-Rejoined([double]$TimeoutSec = 45) {
         if (-not ((Proc A) -and (Proc B))) { return -1 }
         $a = StateOf A; $b = StateOf B
         if ($a.Net -eq 'connected' -and $b.Net -eq 'connected' -and $b.Coop -match 'join Synced' -and $a.Coop -match 'join Synced' -and (Wait-Settled 0.2)) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }
-        foreach ($i in 'A', 'B') { $p = PhaseNo $i; if ($p -in 10, 12, 13) { try { CoopSkip $i 1 } catch {} } }
+        # A rejoin into the middle of a room script replays its events (pl18 T2 after the Queen Leech: Demo 124, then the
+        # Gate Operation Manual's item screen): events skipped, item screens and messages pressed through.
+        foreach ($i in 'A', 'B') { $p = PhaseNo $i; if ($p -in 10, 12, 13) { try { CoopSkip $i 1 } catch {} } elseif ($p -in 2, 5) { try { K Enter 4 $i } catch {} } }
         Start-Sleep -Milliseconds 250
     }
     -1
@@ -2220,6 +2222,18 @@ function Sweep-Rooms([object[]]$Cases, [string]$Out = (Join-Path $env:TEMP "re0-
 # player in zone 3/6 sets) -> Demo 112. Queen Leech 1: pl17, its intro (Demo 33) at the warp. Centurion: sh1d EF111
 # (no story context: its death trigger T9 needs flag 178). Queen Leech 2: pl18 (T2 runs on entry), Movie 34 skipped;
 # End-QueenLeech2 then takes it to Demo 124 and Turn-Valves to the staff roll. Returns the boss's slot, or $null.
+# Moment (15 Dec 2026): Rebecca's player (A) 2 s into turning pl18's valve 1 (~14 s), after the Queen Leech 2 (both in
+# pl18; the fight and its Demo 124 once, then only the valve flags 378-381 cleared). The stayer must play on (and the
+# turn finish there when A stays); after the rejoin both agree, valve flag included.
+$global:DropMoments['Valve'] = { param($Leaver)
+    Settle-All 30 | Out-Null
+    $here = (Room A) -eq 165 -and (Room B) -eq 165 -and "$(& $Insp -p A 'flags 377')" -match '= 1'
+    if (-not $here) { Start-BossFight QueenLeech2 | Out-Null; End-QueenLeech2 B A | Out-Host; Settle-All 30 | Out-Null }
+    foreach ($f in 378..381) { Flag A $f 0 }; Start-Sleep -Milliseconds 600
+    Mark A; Tp A 421.6 2700 -5393.5 | Out-Null; Start-Sleep 0.3; Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    if (-not (Wait-Log A 'valve 1 \(flag' 3)) { Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; if (-not (Wait-Log A 'valve 1 \(flag' 3)) { throw 'the valve turn did not start' } }
+    Start-Sleep 2; $global:DropCtx.Room = 165
+}
 function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'QueenLeech1', 'QueenLeech2', 'Centurion')][string]$Boss) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     switch ($Boss) {
@@ -2708,6 +2722,11 @@ function Soak-Doors {
     foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
     Settle-All 10 | Out-Null; Flag A 73 1; Set-DoorSkip A off; Set-DoorSkip B always
     foreach ($i in 'A', 'B') { Tp $i 4700 0 175 -90; Start-Sleep -Milliseconds 400; Bot $i; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Start-Sleep -Milliseconds 700 }
+    # A press that started no door (the soak's "door never started": the player still in tr07, playing): once more.
+    foreach ($i in 'A', 'B') {
+        if (Wait-RoomIn $i 6, 30 6) { continue }
+        if ((Room $i) -in 7, 31 -and (PhaseNo $i) -eq 1) { Tp $i 4700 0 175 -90; Start-Sleep -Milliseconds 400; Bot $i; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Write-Host "Soak-Doors: $i pressed again" }
+    }
     $ok = (Wait-RoomIn A 6, 30 20) -and (Wait-RoomIn B 6, 30 20)
     Settle-All 10 | Out-Null; $ok
 }
