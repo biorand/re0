@@ -32,6 +32,7 @@
 #include "../coop/game_format.h"
 #include "../coop/player_push.h"
 #include "../coop/puppet_held.h"
+#include "../coop/puppet_struggle.h"
 #include "../coop/steam_link.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
@@ -45,6 +46,7 @@
 #include "game/chara/sGameChara.h"
 #include "game/collision/sEventCollision.h"
 #include "game/gui/submenu/sSubMenu.h"
+#include "game/pad/sGamePad.h"
 #include "game/room/sRoomControl.h"
 #include "game/scene/sSceneInfo.h"
 #include "game/script/sTrigger.h"
@@ -411,6 +413,8 @@ namespace
     uint32_t s_puppetGrabPhase;        // the puppet's grab phase (+0x69CC) last frame
     constexpr uint32_t kCollisionHeld = 0x300;       // +0x16EC 0x100 / 0x200: the player's damage and grab states
     enhanced::coop::held::Mirror s_held;              // the puppet's damage bits and grab phase (puppet_held.h)
+    enhanced::coop::struggle::Relay s_struggleRelay;  // the remote player's struggles, for our enemies (puppet_struggle.h)
+    uint16_t s_localStruggles;                        // frames our player struggled in a damage state (PlayerState)
 
     // What the game's release 0x516440 resets besides the +0x16EC bits and the think state: the status
     // 0x1C0, the grab phase and the attacker. Returns the status bits and phase it found.
@@ -745,6 +749,9 @@ namespace
             st.flags |= game::kStatePoisoned;
         if (spectating)
             st.flags |= game::kStateSpectating;
+        if (auto pad = ::game::sGamePad::instance; pad != nullptr && pad->mPadInput != 0)
+            st.flags |= game::kStatePadInput;
+        st.struggles = s_localStruggles;
     }
 
     void SendState()
@@ -786,6 +793,7 @@ namespace
         if (s_remoteConnection != net::ConnectionCount())
         {
             s_remote.Reset();
+            s_struggleRelay.Reset();
             s_remoteConnection = net::ConnectionCount();
             enhanced::Log("coop: connection %u: remote state buffer reset", static_cast<unsigned>(s_remoteConnection));
         }
@@ -818,6 +826,7 @@ namespace
             {
                 s_received++;
                 s_lastRecvMs = now;
+                s_struggleRelay.OnRemote(st.struggles, (st.flags & (game::kStateDamage | game::kStateDying)) != 0, now);
             }
             else
                 s_rejected++;
@@ -2145,7 +2154,14 @@ namespace enhanced::coop
                 players->mTeamMode = 0;
             }
             if (auto local = players->mpControlled)
+            {
                 RecordTrail(local);
+                // What an enemy grabbing us on the other PC (the room owner) reads as our struggles: the
+                // frames our think says we struggle (uEnemyBase::targetStruggles asks the same) while held.
+                auto think = local->mpThink;
+                if (!spectating && think != nullptr && think->mState == 2 && think->struggles())
+                    s_localStruggles++;
+            }
             s_playableThisFrame = true;
             if (NetPartner() && !spectating)
                 ReconcilePuppet(players);
@@ -2317,6 +2333,20 @@ namespace enhanced::coop
     {
         return NetAlive() && (s_remote.Latest().flags & game::kStateSpectating) != 0;
     }
+    bool PuppetStruggles()
+    {
+        return NetAlive() && s_struggleRelay.Take(NowMs());
+    }
+
+    float PuppetStruggleWeight(float padWeight, bool cerberusPin)
+    {
+        if (!NetAlive())
+            return 1.0f;
+        const auto& st = s_remote.Latest();
+        return enhanced::coop::struggle::PuppetWeight((st.flags & game::kStatePadInput) != 0, padWeight, cerberusPin, st.condition);
+    }
+
+    uint32_t PuppetStrugglesReceived() { return s_struggleRelay.Received(); }
 
     bool RemotePlayerElsewhere(RemotePlace& out)
     {

@@ -30,6 +30,12 @@ namespace game
         /// @address 0x5077E0
         void think(uPlayerBase* unit);
 
+        /// Whether its player struggles this frame (in a grab or a pin). The controlled player's think asks the
+        /// controls (0x4FAC20: a struggle button pressed); the AI's rolls by HP (0x4F56C0). What
+        /// uEnemyBase::targetStruggles asks of the controlled player.
+        /// @address vtable +0x34
+        bool struggles() { return interop::vcall<0x34, &cPlayerThink::struggles>(this); }
+
         uint8_t _00[0x04];
         uPlayerBase* mpOwner; ///< +0x04, the unit it thinks for.
         int32_t mState; ///< +0x08

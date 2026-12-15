@@ -37,6 +37,25 @@ namespace game
         /// @address 0x4C8B80
         void hitEffect(float* hitPos, int part, uint32_t weapon);
 
+        /// Whether `target` struggles this frame, which runs a grab's or a pin's timer down faster (every grabbing
+        /// enemy asks it each frame: zombies, Cerberus, crows, Plague Crawlers, Hunters, Eliminators, leeches, Marcus).
+        /// The controlled player struggles when its think says so (vtable +0x34: a struggle button pressed); any
+        /// other player (the AI partner) rolls one by its HP: above 100 one frame in 4, above 70 one in 8, above 30
+        /// one in 32, else one in 64.
+        /// @address 0x4C8ED0
+        bool targetStruggles(uCharaBase* target);
+        static constexpr uintptr_t kTargetStruggles = 0x4C8ED0;
+
+        /// How much one struggle of `target` counts: padStruggleWeight for the controlled player while it plays
+        /// on a gamepad (sGamePad::mPadInput), else 1. The callers multiply it by their own factor.
+        /// @address 0x4CAAE0
+        float struggleWeight(uCharaBase* target);
+        static constexpr uintptr_t kStruggleWeight = 0x4CAAE0;
+
+        /// 1.5: a struggle's weight on a gamepad (struggleWeight).
+        /// @address 0xD85B3C
+        static inline const float& padStruggleWeight = interop::ref<const float>(0xD85B3C);
+
         /// A hit (vtable +0x8C).
         /// @address vtable +0x8C
         uint32_t damage(void* attacker, float* hitPos, HitInfo* info)

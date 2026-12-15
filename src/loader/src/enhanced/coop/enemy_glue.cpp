@@ -24,6 +24,7 @@
 #include "../x86emit.h"
 #include "game/arrange/sArrange.h"
 #include "game/chara/enemy/uEnemy10.h"
+#include "game/chara/enemy/uEnemy2a.h"
 #include "game/chara/enemy/uEnemy34.h"
 #include "game/chara/enemy/uEnemy35.h"
 #include "game/chara/enemy/uEnemy43.h"
@@ -33,6 +34,7 @@
 #include "game/item/sItem.h"
 
 #include <cmath>
+#include <intrin.h>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -1657,6 +1659,44 @@ namespace
         return enhanced::WriteMemory(reinterpret_cast<void*>(g.call), code, 5) ? 1 : 0;
     }
 
+    // A grabbing enemy this PC runs asks each frame whether its target struggles (uEnemyBase::targetStruggles;
+    // every call site is patched). For the other player's puppet the game rolls the AI partner's struggle by
+    // HP (one frame in 4 above 100 HP), so a dog let that player go after ~1.8 s and a pin could never kill
+    // it. Now the answer is that player's own presses (puppet_struggle.h): a pin holds the remote player until
+    // it struggles free, or the pin's end bites it dead on its own PC, as in single player.
+    uint32_t s_struggleAsks, s_struggleYes, s_struggleLastAskMs;
+
+    bool __fastcall Hook_TargetStruggles(::game::uEnemyBase* enemy, void* /*edx*/, ::game::uCharaBase* target)
+    {
+        if (s_es == nullptr || target == nullptr || reinterpret_cast<uint8_t*>(target) != PuppetUnit())
+            return enemy->targetStruggles(target);
+        bool yes = enhanced::coop::PuppetStruggles();
+        s_struggleAsks++;
+        s_struggleYes += yes ? 1 : 0;
+        uint32_t now = NowMs();
+        if (now - s_struggleLastAskMs >= 3000)
+        {
+            EnemyNetId id;
+            int type = 0;
+            bool known = EnemyIdOf(reinterpret_cast<const uint8_t*>(enemy), id, &type);
+            enhanced::Log("coop: enemy: slot %d (type 0x%02X, routine %u/%u) holds the remote player: its struggles are that player's presses "
+                "(%u received, %u of %u asks so far)",
+                known ? id.slot : -1, type, enemy->mRoutine, enemy->mSub, enhanced::coop::PuppetStrugglesReceived(), s_struggleYes, s_struggleAsks);
+        }
+        s_struggleLastAskMs = now;
+        return yes;
+    }
+
+    // The weight of a struggle (uEnemyBase::struggleWeight): for the puppet, the remote player's own (a gamepad's,
+    // and the Cerberus pin's half in Danger, which the game gives only the controlled player).
+    float __fastcall Hook_StruggleWeight(::game::uEnemyBase* enemy, void* /*edx*/, ::game::uCharaBase* target)
+    {
+        if (s_es == nullptr || target == nullptr || reinterpret_cast<uint8_t*>(target) != PuppetUnit())
+            return enemy->struggleWeight(target);
+        bool pin = reinterpret_cast<uintptr_t>(_ReturnAddress()) == ::game::uEnemy2a::kPinOtherWeightReturn;
+        return enhanced::coop::PuppetStruggleWeight(::game::uEnemyBase::padStruggleWeight, pin);
+    }
+
     // Executable memory for the routine thunk trampolines.
     uint8_t* s_arena;
     size_t s_arenaUsed;
@@ -1792,9 +1832,12 @@ namespace enhanced::coop
         int target = PatchTargetGuard<0>() + PatchTargetGuard<1>();
         int ammo = PatchAllCalls(kBagUseAmmo, reinterpret_cast<void*>(&Hook_BagUseAmmo));
         int reload = PatchAllCalls(kBagReload, reinterpret_cast<void*>(&Hook_BagReload));
+        int struggles = PatchAllCalls(::game::uEnemyBase::kTargetStruggles, reinterpret_cast<void*>(&Hook_TargetStruggles));
+        int weights = PatchAllCalls(::game::uEnemyBase::kStruggleWeight, reinterpret_cast<void*>(&Hook_StruggleWeight));
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
-            "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2",
-            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target);
+            "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2, struggle checks %d/22, "
+            "struggle weights %d/27",
+            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)

@@ -9,6 +9,7 @@
 #include "enhanced/coop/menu_pause.h"
 #include "enhanced/coop/player_push.h"
 #include "enhanced/coop/puppet_held.h"
+#include "enhanced/coop/puppet_struggle.h"
 #include "enhanced/coop/unpark.h"
 
 #include <cmath>
@@ -72,6 +73,7 @@ namespace
         s.thinkState = 1;
         s.thinkSub = 2;
         s.aimDir = 1;
+        s.struggles = 0xBEEF;
         return s;
     }
 
@@ -101,6 +103,7 @@ namespace
         float ox;
         std::memcpy(&ox, buf + 0x48, 4);
         CHECK(ox == 3180.0f);                                      // origin[0]
+        CHECK(buf[0x54] == 0xEF && buf[0x55] == 0xBE);           // struggles
 
         PlayerState d;
         CHECK(DecodePlayerState(buf, n, d));
@@ -110,6 +113,7 @@ namespace
         CHECK(d.weapon == 0x11 && d.hp == 132 && d.maxHp == 150 && d.status == 0x4001);
         CHECK(d.thinkState == 1 && d.thinkSub == 2 && d.aimDir == 1 && d.condition == 1);
         CHECK(d.listRoom == 6 && d.origin[0] == 3180.0f && d.origin[2] == -12.5f);
+        CHECK(d.struggles == 0xBEEF);
 
         // Negative room and HP survive.
         s.room = -1;
@@ -853,6 +857,39 @@ void TestPuppetHeld()
     }
 }
 
+    // puppet_struggle.h: the remote player's presses become the puppet's struggles on the owner's PC.
+    void TestPuppetStruggle()
+    {
+        using namespace enhanced::coop::struggle;
+        Relay r;
+        CHECK(!r.Take(0));
+        r.OnRemote(500, true, 0); // the first state only sets the base: no presses yet
+        CHECK(r.Pending() == 0 && !r.Take(0));
+        r.OnRemote(502, true, 30); // two presses
+        CHECK(r.Take(31) && r.Take(32) && !r.Take(33));
+        CHECK(r.Received() == 2 && r.Taken() == 2);
+        r.OnRemote(503, true, 60);
+        CHECK(!r.Take(60 + kFreshMs + 1)); // too old: dropped
+        CHECK(!r.Take(470));
+        r.OnRemote(505, true, 500);
+        r.OnRemote(506, false, 530); // free again: the waiting presses belong to the hold that ended
+        CHECK(r.Pending() == 0 && !r.Take(531));
+        r.Reset();
+        r.OnRemote(0xFFFF, true, 600); // the counter wraps
+        r.OnRemote(1, true, 630);
+        CHECK(r.Pending() == 2);
+        r.OnRemote(1000, true, 660); // a long gap: capped
+        CHECK(r.Pending() == kMaxPending);
+        r.Reset();
+        r.OnRemote(7, true, 700);
+        CHECK(r.Pending() == 0);
+        // Weights: a gamepad's, the Cerberus pin's halving in Danger.
+        CHECK(PuppetWeight(false, 1.5f, false, 2) == 1.0f);
+        CHECK(PuppetWeight(true, 1.5f, false, 0) == 1.5f);
+        CHECK(PuppetWeight(true, 1.5f, true, 2) == 0.75f);
+        CHECK(PuppetWeight(false, 1.5f, true, 1) == 1.0f);
+    }
+
 int main()
 {
     TestRemoteRanges();
@@ -865,6 +902,7 @@ int main()
     TestUnpark();
     TestPlayerPush();
     TestPuppetHeld();
+    TestPuppetStruggle();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

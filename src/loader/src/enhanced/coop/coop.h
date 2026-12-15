@@ -103,7 +103,14 @@ namespace enhanced::coop
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).
-    bool RemotePlayerSpectating();
+    bool RemotePlayerSpectating();    // Owner: an enemy here asks whether the other player's puppet struggles this frame (puppet_struggle.h):
+    // one of the remote player's struggle presses, if one waits.
+    bool PuppetStruggles();
+    // The weight of the puppet's struggle (uEnemyBase::struggleWeight for the remote player); `cerberusPin`:
+    // asked from a Cerberus pin's other-target path (halved in Danger).
+    float PuppetStruggleWeight(float padWeight, bool cerberusPin);
+    // The remote player's struggle presses received so far.
+    uint32_t PuppetStrugglesReceived();
 
     // Enemies and combat (enemy_glue.cpp, M5). All game thread.
     void InstallEnemyHooks();
