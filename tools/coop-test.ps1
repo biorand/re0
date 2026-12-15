@@ -1658,6 +1658,8 @@ function Test-ResyncApart([string]$Away = $RebI) {
     $own = if ($BilI -eq 'B') { 'Billy' } else { 'Rebecca' }
     $ctl = (PlayersXZ B).controlled
     "Test-ResyncApart: {0:N1} s, B controls {1} in room {2} ({3}), status A '{4}' B '{5}'" -f $t.Elapsed.TotalSeconds, $ctl.Name, (Room B), $(if ($ctl.Name -eq $own) { 'ok' } else { 'WRONG' }), (StatusOf A), (StatusOf B)
+}
+
 # ==== Enemy sweep (Dec 2026): every enemy class with co-op sync =======================================
 # Warp-Both (owner first), Keep-Hp (a background job that tops both players' HP up), Ens (enemies with their
 # arrange slot, the co-op net id), Drift (both PCs sampled at once: the puppets against the owner's units, raw
