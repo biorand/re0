@@ -21,6 +21,7 @@
 #include "../loader.h"
 #include "../log.h"
 #include "../x86emit.h"
+#include "game/arrange/sArrange.h"
 #include "game/chara/enemy/uEnemy10.h"
 #include "game/chara/enemy/uEnemy43.h"
 #include "game/chara/enemy/uEnemy47.h"
@@ -47,7 +48,6 @@ namespace
     using enemy::EnemyState;
 
     // Managers.
-    constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*: nodes at +0x28, 0x5C each (record at +8)
 
 
     // Unit fields: game::uCharaBase, uEnemyBase and the uEnemy* classes.
@@ -184,10 +184,10 @@ namespace
     int UnitType(const uint8_t* unit)
     {
         int32_t slot = Chara(unit)->mArrangeSlot;
-        auto arrange = Global<uint8_t>(kArrange);
+        auto arrange = ::game::sArrange::instance;
         if (arrange == nullptr || slot < 0 || slot >= enemy::kArrangeSlots)
             return -1;
-        return ReadAt<int32_t>(arrange, sync::kArrangeNodeBase + slot * sync::kNodeSize + 0x0C);
+        return arrange->mNodes[slot].mType;
     }
     bool IsEnemyType(int t) { return t >= 0x10 && t <= 0x6F && t != 0x3B; }
     bool IsZombieType(int t) { return (t >= 0x10 && t <= 0x1A) || (t >= 0x50 && t <= 0x6B); }
@@ -1851,9 +1851,6 @@ namespace enhanced::coop
 
     // EventProc 30 (0x585820) asks the n-th (0..2) enemy arrange node of a room (0x40FE40: types
     // 0x10..0x6F but 0x3B), its unit (0x51FED0) and whether that unit is alive (0x521A00).
-    constexpr uintptr_t kArrangeEnemyNode = 0x40FE40; // __thiscall(sArrange*, room, n) -> node or -1
-
-    using ArrangeEnemyNodeFn = int(__thiscall*)(void*, uint32_t, int);
 
 
     int EnemyEventProcDead(uint16_t room)
@@ -1863,14 +1860,14 @@ namespace enhanced::coop
         int result = -1;
         Guarded([&]
         {
-            auto arrange = Global<void>(kArrange);
+            auto arrange = ::game::sArrange::instance;
             auto gc = ::game::sGameChara::instance;
             if (arrange == nullptr || gc == nullptr)
                 return;
             bool anyPuppet = false, allDead = true;
             for (int i = 0; i < 3; i++)
             {
-                int node = reinterpret_cast<ArrangeEnemyNodeFn>(kArrangeEnemyNode)(arrange, room, i);
+                int node = arrange->enemyNode(room, i);
                 if (node < 0)
                     continue;
                 auto unit = reinterpret_cast<uint8_t*>(gc->unitOfSlot(node));

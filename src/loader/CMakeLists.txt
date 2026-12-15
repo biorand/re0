@@ -125,6 +125,7 @@ add_library(dinput8 SHARED
     src/enhanced/coop/lobby.cpp
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/arrange/sArrange.cpp
     src/game/chara/enemy/uEnemy47.cpp
     src/game/chara/enemy/uEnemyBase.cpp
     src/game/chara/player/sPlayer.cpp
@@ -140,6 +141,7 @@ add_library(dinput8 SHARED
     src/game/item/sItem.cpp
     src/game/item/sItemPut.cpp
     src/game/pad/sGamePad.cpp
+    src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
     src/game/scene/sSceneInfo.cpp
     src/game/script/sTrigger.cpp

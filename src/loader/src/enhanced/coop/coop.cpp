@@ -40,12 +40,17 @@
 #include "../hook.h"
 #include "../loader.h"
 #include "../log.h"
+#include "game/arrange/sArrange.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/collision/sEventCollision.h"
+#include "game/gui/submenu/sSubMenu.h"
+#include "game/room/sRoomControl.h"
 #include "game/scene/sSceneInfo.h"
+#include "game/script/sTrigger.h"
 #include "game/state/sGameState.h"
 #include "game/unit/sGameUnit.h"
+#include "mt/sApp.h"
 #include "mt/sMain.h"
 
 #include <psapi.h>
@@ -84,7 +89,7 @@ namespace
     // sRoomControl::requestPhase(9) = Change (zap). 0x50395E: player think (the change key);
     // 0x4FED48: player think; 0x57FCA8: a script op. CharChange (0x5696F7) and the CharChange2 room
     // change path (0x56977C) also request it.
-    constexpr uintptr_t kRequestPhase = 0x610E00;    // __thiscall(sRoomControl*, int phase), ret 4
+    constexpr uintptr_t kRequestPhase = 0x610E00;    // hooked at its call sites: sRoomControl::requestPhase
     constexpr uintptr_t kRequestChangeCallSites[] = {0x50395E, 0x4FED48, 0x57FCA8, 0x5696F7, 0x56977C};
     constexpr int kPhaseChange = 9;
 
@@ -102,14 +107,8 @@ namespace
     // map's update 0x60A6E9/0x60A6F8) and stays as it is. Each late frame in such a menu sets the two
     // modes to the co-op rule's answer.
     constexpr int kMenuPauseModes[] = {7, 8};
-    // sRoomControl's phase manager: current phase +0xCC, the stack of phases under it +0xD4 (u32 x 8),
-    // its depth +0xF4 (requestPhase 0x610E00 -> 0x60A340 pushes, 0x610DF0 -> 0x60A330 pops).
-    constexpr uintptr_t kRoomControl = 0xDCBEB4;
-    constexpr size_t kRoomPhase = 0xCC, kRoomPhaseStack = 0xD4, kRoomPhaseDepth = 0xF4;
-    // sSubMenu*: +0x2C mode (update 0x5D8040): 6 the inventory, 7 after a command (fade), 8 its map, 9 its
-    // second command's screen, 0xB/0xC exit, 13 closed (0x5D7E70 tests 13).
-    constexpr uintptr_t kSubMenu = 0xDCEBD0;
-    constexpr size_t kSubMenuMode = 0x2C;
+    // The menu is read from sRoomControl's phases (game::cRoomPhaseManager) and sSubMenu's mode (13
+    // closed: 0x5D7E70 tests 13).
 
     // Units
 
@@ -123,7 +122,6 @@ namespace
         return enhanced::coop::GetConfig().game;
     }
 
-    using RequestPhaseFn = void(__thiscall*)(void* roomControl, int phase);
 
 
 
@@ -254,7 +252,7 @@ namespace
         players->setTeamMode(follow);
     }
 
-    void __fastcall Hook_RequestChange(void* roomControl, void* /*edx*/, int phase)
+    void __fastcall Hook_RequestChange(::game::sRoomControl* roomControl, void* /*edx*/, int phase)
     {
         if (phase == kPhaseChange && Opt().blockZap)
         {
@@ -262,7 +260,7 @@ namespace
                          static_cast<unsigned>(COOP_RETURN_ADDRESS() - 5));
             return;
         }
-        reinterpret_cast<RequestPhaseFn>(kRequestPhase)(roomControl, phase);
+        roomControl->requestPhase(phase);
     }
 
     // Local player history for puppet_source=trail.
@@ -620,10 +618,9 @@ namespace
     // at tr1e's west end, in no camera zone. (Before the players' nodes were put right, the record
     // spawned no Billy, and the camera followed Rebecca.) A cut the game would assert on becomes the
     // cut at the controlled unit's position, else at the partner's, else 0, before the call.
-    constexpr uintptr_t kRoomStartCamera = 0x60E290, kRoomStartCameraCall = 0x60E0DF;
-    using RoomStartCameraFn = uint32_t(__fastcall*)(void* phase);
+    constexpr uintptr_t kRoomStartCamera = 0x60E290, kRoomStartCameraCall = 0x60E0DF; // sRoomControl::startCamera
 
-    uint32_t __fastcall Hook_RoomStartCamera(void* phase)
+    uint32_t __fastcall Hook_RoomStartCamera(::game::sRoomControl* roomControl)
     {
         enhanced::Guarded([&]
         {
@@ -656,7 +653,7 @@ namespace
                          ctrl != nullptr ? ctrl->mPos[2] : 0.0f, static_cast<int>(safe), found >= 0 ? whose : "the first",
                          static_cast<int>(cut));
         });
-        return reinterpret_cast<RoomStartCameraFn>(kRoomStartCamera)(phase);
+        return roomControl->startCamera();
     }
 
     void FillState(const ::game::uPlayerBase* unit, game::PlayerState& st)
@@ -1408,9 +1405,7 @@ namespace
         think->think(unit);
     }
 
-    // sApp: the main loop skips frames while +0x20 is 0 and the window is not focused.
-    constexpr uintptr_t kApp = 0xE2D82C;
-    constexpr size_t kAppRunInBackground = 0x20;
+    // sApp: the main loop skips frames while mRunInBackground is 0 and the window is not focused.
 
     DWORD WINAPI BackgroundThread(LPVOID)
     {
@@ -1420,19 +1415,19 @@ namespace
         {
             enhanced::Guarded([&]
             {
-                auto app = *reinterpret_cast<uint8_t**>(kApp);
+                auto app = ::mt::sApp::instance;
                 // M19: a session that ended gives the game back its own rule (pause while unfocused).
                 if (!Opt().background)
                 {
                     if (setByUs && app != nullptr)
-                        app[kAppRunInBackground] = 0;
+                        app->mRunInBackground = 0;
                     setByUs = false;
                     return;
                 }
-                if (app != nullptr && app[kAppRunInBackground] == 0)
+                if (app != nullptr && app->mRunInBackground == 0)
                 {
                     setByUs = true;
-                    app[kAppRunInBackground] = 1;
+                    app->mRunInBackground = 1;
                     if (!logged)
                     {
                         logged = true;
@@ -1456,9 +1451,9 @@ namespace
                 auto gs = ::game::sGameState::instance;
                 if (gs != nullptr)
                     flags = gs->mFlags;
-                auto rc = *reinterpret_cast<uint8_t**>(0xDCBEB4);
+                auto rc = ::game::sRoomControl::instance;
                 if (rc != nullptr)
-                    phase = ReadAt<uint32_t>(rc, 0xCC);
+                    phase = static_cast<uint32_t>(rc->mPhases.mPhase);
             });
             if (ok && flags != last)
             {
@@ -1484,22 +1479,18 @@ namespace
     // here on its own character (the partner after the swap), so both PCs have the same arrange and
     // the respawn is the only unit of that character. If the shared state already moved the node
     // (no free pl0f node), only the unit is taken out and deleted.
-    constexpr uintptr_t kOpSubDelete = 0x56FDD0;     // int __cdecl(thread*): thread NULL runs it outside a script
-    constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
-    constexpr uintptr_t kArrangeFindNode = 0x40FFC0; // __thiscall(sArrange*, room, u8 type, u8 id) -> slot or -1
 
     void DeleteOwnCharacter(::game::uPlayerBase* unit)
     {
-        auto arrange = *reinterpret_cast<void**>(kArrange);
-        using FindNodeFn = int(__thiscall*)(void*, uint32_t, uint8_t, uint8_t);
-        int node = arrange != nullptr ? reinterpret_cast<FindNodeFn>(kArrangeFindNode)(arrange, 0x9C, 5, 0xFF) : -1;
+        auto arrange = ::game::sArrange::instance;
+        int node = arrange != nullptr ? arrange->findNode(0x9C, 5, 0xFF) : -1;
         char room[16];
         enhanced::FormatRoomCode(RoomOf(unit), room);
         if (node >= 0)
         {
             enhanced::Log("coop: story: %s is deleted here as in single-player (SubDelete; in %s, respawn node %d)",
                          CharacterOf(unit) == 2 ? "Billy" : "Rebecca", room, node);
-            reinterpret_cast<int(__cdecl*)(void*)>(kOpSubDelete)(nullptr);
+            ::game::sTrigger::opSubDelete(nullptr);
         }
         else
         {
@@ -1704,15 +1695,16 @@ namespace
         int localRoom = -1, depth = -1, below = -1, phase = -1;
         bool ok = enhanced::Guarded([&]
         {
-            auto rc = *reinterpret_cast<uint8_t**>(kRoomControl);
+            auto rc = ::game::sRoomControl::instance;
             players = Players();
             if (rc == nullptr || players == nullptr)
                 return;
-            phase = ReadAt<int32_t>(rc, kRoomPhase);
-            depth = ReadAt<int32_t>(rc, kRoomPhaseDepth);
-            below = depth >= 1 && depth <= 8 ? ReadAt<int32_t>(rc, kRoomPhaseStack + static_cast<size_t>(depth - 1) * 4) : -1;
-            auto subMenu = *reinterpret_cast<uint8_t**>(kSubMenu);
-            int subMode = subMenu != nullptr ? ReadAt<int32_t>(subMenu, kSubMenuMode) : menu::kSubMenuClosed;
+            const auto& phases = rc->mPhases;
+            phase = phases.mPhase;
+            depth = phases.mDepth;
+            below = depth >= 1 && depth <= 8 ? phases.mStack[depth - 1] : -1;
+            auto subMenu = ::game::sSubMenu::instance;
+            int subMode = subMenu != nullptr ? subMenu->mMode : menu::kSubMenuClosed;
             f.menu = menu::KindOf(phase, below, subMode != menu::kSubMenuClosed);
             auto local = players->mpControlled;
             if (f.menu == menu::Kind::None || local == nullptr)

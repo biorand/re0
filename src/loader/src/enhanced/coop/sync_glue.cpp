@@ -23,6 +23,7 @@
 #include "game/area/aGame.h"
 #include "game/area/aInGameStart.h"
 #include "game/area/aTitle.h"
+#include "game/arrange/sArrange.h"
 #include "game/chara/sGameChara.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/player/think/cPlayerThink.h"
@@ -31,6 +32,7 @@
 #include "game/item/sItem.h"
 #include "game/item/sItemPut.h"
 #include "game/item/uItem.h"
+#include "game/room/sRoomControl.h"
 #include "game/save/sSaveManager.h"
 #include "game/scene/sSceneInfo.h"
 #include "game/script/sTrigger.h"
@@ -61,11 +63,6 @@ namespace
     namespace combat = enhanced::coop::combat;
     using enhanced::coop::PlayerCharacter;
 
-    constexpr uintptr_t kArrange = 0xDCC010;         // sArrange*
-    constexpr size_t kArrangeFreeLoc = 0x24FA4;      // free list head (i32 slot, linked through node +0x00)
-    constexpr size_t kArrangeFreeFix = 0x24FA8;      // free list head of the slots from 1000
-    constexpr size_t kArrangeLoctblCount = 0x24FAC;  // first dynamic slot (0x410130)
-    constexpr uintptr_t kArrangeAlloc = 0x40FB10;    // __thiscall(sArrange*, room) -> slot or -1, ret 4
     // Hook sites: the calls of sItemPut::pickup and sItemPut::put.
     constexpr uintptr_t kItemPickup = 0x4DE730;      // sItemPut::pickup
     constexpr uintptr_t kItemPickupSites[] = {0x5D85C6, 0x5D8CB0, 0x5E67A0, 0x5E69B8};
@@ -80,13 +77,9 @@ namespace
 
 
 
-    using AllocFn = int(__thiscall*)(void* arrange, int room);
 
 
 
-    using SpawnUnitFn = void*(__thiscall*)(void* arrange, void* scene, uint32_t slot, uint32_t extra);
-    constexpr uintptr_t kSpawnUnit = 0x410BB0;      // sArrange::spawnUnit(cScene*, slot, *0xDCF2E4), ret 0xC
-    constexpr uintptr_t kSpawnExtra = 0xDCF2E4;     // its third argument (as 0x4109F0 passes it)
 
     using StartGameOverFn = void(__thiscall*)(void* mgr, void* unit, int cause);
     constexpr uint32_t kCollisionHeld = 0x300;        // +0x16EC 0x100 / 0x200: the damage and grab states
@@ -95,7 +88,6 @@ namespace
     // Shared death (M6 groundwork): combat_format.h GameOver 0x1D5 (reason PlayerDied, the
     // character), reliable. Sent when this PC's room phase becomes 14 (cRoomPhaseDead) by itself;
     // the other PC then starts its game over the way the player's death does.
-    constexpr uintptr_t kRoomControl = 0xDCBEB4;      // sRoomControl*: +0xCC current phase
     constexpr int kPhaseDead = 14;
     constexpr uintptr_t kGameOverManager = 0xDCE11C;  // ecx of startGameOver (player think 0x5037C9)
     constexpr uintptr_t kStartGameOver = 0x5ADCA0;    // __thiscall(mgr, uPlayer*, cause), ret 8
@@ -332,10 +324,11 @@ namespace
 
     sync::ArrangeView* View()
     {
-        auto arrange = Global<uint8_t>(kArrange);
-        if (arrange == nullptr)
+        auto arr = ::game::sArrange::instance;
+        if (arr == nullptr)
             return nullptr;
-        auto first = static_cast<uint16_t>(ReadAt<int32_t>(arrange, kArrangeLoctblCount));
+        auto arrange = reinterpret_cast<uint8_t*>(arr); // ArrangeView reads the nodes as bytes
+        auto first = static_cast<uint16_t>(arr->mFirstDynamic);
         if (s_view == nullptr || s_view->NodePtr(0) != arrange + sync::kArrangeNodeBase || s_view->FirstDynamicSlot() != first)
             s_view = std::make_unique<sync::ArrangeView>(arrange, sync::kArrangeSize, first);
         return s_view.get();
@@ -347,18 +340,18 @@ namespace
         sync::FreeList f;
         f.take = [](uint16_t slot)
         {
-            auto a = Global<uint8_t>(kArrange);
-            size_t head = slot < 1000 ? kArrangeFreeLoc : kArrangeFreeFix;
-            int32_t prev = -1, s = ReadAt<int32_t>(a, head);
+            auto a = ::game::sArrange::instance;
+            int32_t& head = slot < 1000 ? a->mFreeLoc : a->mFreeFix;
+            int32_t prev = -1, s = head;
             for (int guard = 0; s >= 0 && s < sync::kArrangeNodes && guard < sync::kArrangeNodes; guard++)
             {
-                int32_t next = ReadAt<int32_t>(a, sync::kArrangeNodeBase + s * sync::kNodeSize);
+                int32_t next = a->mNodes[s].mNext;
                 if (s == slot)
                 {
                     if (prev < 0)
-                        WriteAt<int32_t>(a, head, next);
+                        head = next;
                     else
-                        WriteAt<int32_t>(a, sync::kArrangeNodeBase + prev * sync::kNodeSize, next);
+                        a->mNodes[prev].mNext = next;
                     return;
                 }
                 prev = s;
@@ -368,10 +361,10 @@ namespace
         };
         f.release = [](uint16_t slot)
         {
-            auto a = Global<uint8_t>(kArrange);
-            size_t head = slot < 1000 ? kArrangeFreeLoc : kArrangeFreeFix;
-            WriteAt<int32_t>(a, sync::kArrangeNodeBase + slot * sync::kNodeSize, ReadAt<int32_t>(a, head));
-            WriteAt<int32_t>(a, head, slot);
+            auto a = ::game::sArrange::instance;
+            int32_t& head = slot < 1000 ? a->mFreeLoc : a->mFreeFix;
+            a->mNodes[slot].mNext = head;
+            head = slot;
         };
         return f;
     }
@@ -827,13 +820,12 @@ namespace
         if (scene == nullptr || FindItemUnit(room, slot) != nullptr)
             return nullptr;
         s_applyingRemote = true;
-        auto unit = static_cast<uint8_t*>(reinterpret_cast<SpawnUnitFn>(kSpawnUnit)(
-            Global<void>(kArrange), scene, slot, *reinterpret_cast<uint32_t*>(kSpawnExtra)));
+        auto unit = ::game::sArrange::instance->spawnUnit(scene, slot, ::game::sArrange::sSpawnFlags);
         s_applyingRemote = false;
-        // Records are scene-relative (saveRoomOnExit subtracts scene +0x20); the unit is in world space.
+        // Records are scene-relative (saveRoomOnExit subtracts the scene's origin); the unit is in world space.
         if (unit != nullptr)
             for (int i = 0; i < 3; i++)
-                WriteAt<float>(unit, 0x40 + i * 4, ReadAt<float>(unit, 0x40 + i * 4) + scene->mOrigin[i]);
+                unit->mPos[i] += scene->mOrigin[i];
         return unit;
     }
 
@@ -884,7 +876,7 @@ namespace
             break;
         case sync::NodeOpKind::AllocateForPeer:
         {
-            int slot = reinterpret_cast<AllocFn>(kArrangeAlloc)(Global<void>(kArrange), op.room);
+            int slot = ::game::sArrange::instance->alloc(op.room);
             if (slot < 0)
             {
                 enhanced::Log("coop: sync: no free node for the peer's drop in %s", code);
@@ -1581,9 +1573,7 @@ namespace enhanced::coop
     // id sRoomControl +0x138) and returns true; state 1 (0x60FCE0) waits until the caption is closed, then
     // the room plays (states 2..6). The hook holds state 0 (returns false: the step runs again next frame)
     // until both games are there.
-    constexpr uintptr_t kRoomStartCaptionSite = 0x60EA2F, kRoomStartCaption = 0x60F710;
-    constexpr size_t kRoomStartState = 0x120;
-    using RoomStartCaptionFn = bool(__thiscall*)(void*);
+    constexpr uintptr_t kRoomStartCaptionSite = 0x60EA2F, kRoomStartCaption = 0x60F710; // sRoomControl::startCaption
     // uGUIInGameMessage at *(sGUIMessage +0x3B0): +0x284 phase (0 the text typing, 5 the full text held for
     // +0x294 s, 6/7 closed), +0x2AF "show again" (0 = phase 5's end closes it).
     constexpr uintptr_t kGuiMessage = 0xE2DAA4;
@@ -1611,8 +1601,8 @@ namespace enhanced::coop
 
     int RoomStartState()
     {
-        auto rc = Global<uint8_t>(kRoomControl);
-        return rc != nullptr && CurrentArea() == Area::Game ? ReadAt<int32_t>(rc, kRoomStartState) : -1;
+        auto rc = ::game::sRoomControl::instance;
+        return rc != nullptr && CurrentArea() == Area::Game ? static_cast<int32_t>(rc->mStartState) : -1;
     }
 
     // Closes the start caption now, as its own end does: phase 5 with no hold time left and "show again"
@@ -1735,7 +1725,7 @@ namespace enhanced::coop
             static_cast<unsigned long long>(NowMs64()));
     }
 
-    bool __fastcall Hook_RoomStartCaption(void* roomControl, void* /*edx*/)
+    bool __fastcall Hook_RoomStartCaption(::game::sRoomControl* roomControl, void* /*edx*/)
     {
         bool hold = false;
         Guarded([&] {
@@ -1745,7 +1735,7 @@ namespace enhanced::coop
         });
         if (hold)
             return false;
-        bool opened = reinterpret_cast<RoomStartCaptionFn>(kRoomStartCaption)(roomControl);
+        bool opened = roomControl->startCaption();
         if (opened)
             Guarded([] { JoinCaptionOpened(); });
         return opened;
@@ -2268,8 +2258,8 @@ namespace enhanced::coop
             // Shared death: our room phase went to 14 by itself (our player died).
             if (Opt().sharedDeath)
             {
-                auto rc = Global<uint8_t>(kRoomControl);
-                int phase = area == Area::Game && rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1;
+                auto rc = ::game::sRoomControl::instance;
+                int phase = area == Area::Game && rc != nullptr ? rc->mPhases.mPhase : -1;
                 if (phase != kPhaseDead)
                 {
                     if (area != Area::Game)
@@ -2331,8 +2321,8 @@ namespace enhanced::coop
             // states and deaths still go across (a kill can start the event that waits for it).
             if (!s_playableFrame && s_join == Join::Synced && s_session != nullptr && area == Area::Game)
             {
-                auto rc = Global<uint8_t>(kRoomControl);
-                EnemyOnEventFrame(rc != nullptr ? ReadAt<int32_t>(rc, 0xCC) : -1, LocalRoom());
+                auto rc = ::game::sRoomControl::instance;
+                EnemyOnEventFrame(rc != nullptr ? rc->mPhases.mPhase : -1, LocalRoom());
             }
             s_playableFrame = false;
             CaptionTick(area);
