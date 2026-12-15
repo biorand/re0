@@ -1942,6 +1942,32 @@ void TestRecordPlayers()
     CHECK(SwapRecordPlayers(record.data(), record.size()));
     CHECK(ReadRecordPlayers(record.data(), record.size(), r));
     CHECK(r.controlledRoom == 15 && r.partnerRoom == 6 && r.controlledSlot == 46 && r.partnerSlot == 43);
+    // Load Game in step (16 Dec 2026): a save's controlled node is the saving player's character. The
+    // guest's record is swapped only when that isn't the guest's character (node type at node +0xC:
+    // 5 and up Billy, 0x60F0C5).
+    {
+        std::vector<uint8_t> save(0x1C850, 0);
+        uint8_t* f = save.data() + 0x154 + 0x1C624;
+        StoreI32(f, 97);      // Rebecca in dm0b (controlled: the host saved)
+        StoreI32(f + 4, 33);  // Billy in tr21
+        StoreI32(f + 8, 43);
+        StoreI32(f + 12, 46);
+        StoreI32(save.data() + 0x154 + 43 * 0x5C + 0x0C, 2);
+        StoreI32(save.data() + 0x154 + 46 * 0x5C + 0x0C, 5);
+        CHECK(RecordControlledCharacter(save.data(), save.size()) == 1);
+        std::vector<uint8_t> forRebecca = save;
+        CHECK(!SwapRecordPlayersFor(forRebecca.data(), forRebecca.size(), false)); // the guest plays Rebecca: as saved
+        CHECK(forRebecca == save);
+        CHECK(SwapRecordPlayersFor(save.data(), save.size(), true)); // the guest plays Billy: his room, him controlled
+        CHECK(ReadRecordPlayers(save.data(), save.size(), r));
+        CHECK(r.controlledRoom == 33 && r.partnerRoom == 97 && r.controlledSlot == 46 && r.partnerSlot == 43);
+        CHECK(RecordControlledCharacter(save.data(), save.size()) == 2);
+        CHECK(!SwapRecordPlayersFor(save.data(), save.size(), true)); // already Billy's: unchanged
+        StoreI32(save.data() + 0x154 + 0x1C628, 33); // one room: nothing to swap
+        CHECK(!SwapRecordPlayersFor(save.data(), save.size(), false));
+        StoreI32(save.data() + 0x154 + 0x1C62C, -1); // no controlled node
+        CHECK(RecordControlledCharacter(save.data(), save.size()) == 0);
+    }
 
     // No partner node (-1), or one past the record's 1000 nodes: nothing placed.
     StoreI32(fields + 12, -1);

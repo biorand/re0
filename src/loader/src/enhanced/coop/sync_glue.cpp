@@ -1731,6 +1731,13 @@ namespace enhanced::coop
             return false;
         if (s_session == nullptr)
             s_session = std::make_unique<sync::SyncSession>(MakeConfig());
+        // A save made with the players apart: the guest builds its own character's room and controls it
+        // (as the capture's record does). Unswapped, the guest's scene was the host's room, its own
+        // character in a second scene there (16 Dec 2026, a save with Rebecca in dm0b and Billy in tr21).
+        bool guestIsBilly = Opt().character != enhanced::coop::PlayerCharacter::Billy;
+        if (sync::SwapRecordPlayersFor(s_loadRecord.data(), s_loadRecord.size(), guestIsBilly))
+            Log("coop: sync: load %u: the characters are in different rooms: the record's players swapped for the guest (%s)",
+                s_loadFollow.Serial(), guestIsBilly ? "Billy" : "Rebecca");
         sync::Outbox out;
         s_session->SendSave(s_loadRecord.data(), s_loadRecord.size(), out);
         Send(out);

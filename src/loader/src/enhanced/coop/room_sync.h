@@ -337,6 +337,32 @@ namespace enhanced::coop::sync
         return true;
     }
 
+    // The type of a record node (node + record +4; 0x60F0C5 reads it through getNode 0x40FD70): 5 and up is
+    // Billy (swapPlayer(2)), below is Rebecca.
+    inline constexpr size_t kRecordNodeType = 0x08 + 0x04;
+
+    // The character of a record's controlled node: 1 Rebecca, 2 Billy, 0 unknown.
+    inline int RecordControlledCharacter(const uint8_t* record, size_t size)
+    {
+        RecordPlayers r;
+        if (!ReadRecordPlayers(record, size, r) || r.controlledSlot < 0 || r.controlledSlot >= kRecordNodes)
+            return 0;
+        const uint8_t* node = record + kRecordArrange + kRecordArrangeNodes + static_cast<size_t>(r.controlledSlot) * kNodeSize;
+        return static_cast<uint32_t>(LoadI32(node + kRecordNodeType)) >= 5 ? 2 : 1;
+    }
+
+    // A save record the guest loads along with the host (Load Game in step): with the characters in
+    // different rooms it must build the guest's character's room and control it, like a capture sent to
+    // the guest (SwapRecordPlayers). A save holds the saving player's character as the controlled one,
+    // usually the host's; one made while controlling the guest's character (single-player zapping) loads
+    // the guest's room already and stays as it is. False = unchanged.
+    inline bool SwapRecordPlayersFor(uint8_t* record, size_t size, bool guestIsBilly)
+    {
+        int controlled = RecordControlledCharacter(record, size);
+        if (controlled == 0 || controlled == (guestIsBilly ? 2 : 1))
+            return false;
+        return SwapRecordPlayers(record, size);
+    }
     // ---- Room ownership -----------------------------------------------------------------------
 
     struct Handoff
