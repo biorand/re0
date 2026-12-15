@@ -1708,6 +1708,11 @@ function Compare-State([int]$Near = 120) {
     foreach ($c in 'Rebecca', 'Billy') {
         $pa = $a.Players[$c]; $pb = $b.Players[$c]
         if (-not $pa -or -not $pb) { $d += "${c}: missing on $(if (-not $pa) { 'A' } else { 'B' })"; continue }
+        # The players in different rooms: the other PC keeps this character's puppet parked (hidden) in its own scene,
+        # which `players` reports as its room. Only the HP is compared then.
+        $own = if ($pa.Role -eq 'controlled') { $a } else { $b }; $oth = if ($pa.Role -eq 'controlled') { $b } else { $a }
+        $othCtl = @($oth.Players.Values | ? { $_.Role -eq 'controlled' })[0]
+        if ($othCtl -and $othCtl.Room -ne $own.Players[$c].Room) { if ($pa.Hp -ne $pb.Hp) { $d += "${c}: hp A $($pa.Hp) B $($pb.Hp)" }; continue }
         if ($pa.Room -ne $pb.Room) { $d += "${c}: room A $($pa.Room) B $($pb.Room)" }
         elseif ([math]::Abs($pa.X - $pb.X) + [math]::Abs($pa.Z - $pb.Z) -gt $Near) { $d += "${c}: pos A ($($pa.X),$($pa.Z)) B ($($pb.X),$($pb.Z))" }
         if ($pa.Hp -ne $pb.Hp) { $d += "${c}: hp A $($pa.Hp) B $($pb.Hp)" }
