@@ -1524,3 +1524,138 @@ function Test-MixedDoorSkip([string[]]$Cases = @('HostSkips', 'PlainHostSkips', 
     "Test-MixedDoorSkip: {0} cases in {1:N1} s, {2} failed" -f @($res).Count, $sw.Elapsed.TotalSeconds, @($res | ? { -not $_.Pass }).Count | Out-Host
     $res
 }
+
+# --- Splits (15 Dec 2026, night tests): the basement fall (split 7/8), the cable car (split 9/10), resync apart ---
+# Roles: $RebI is the instance that plays Rebecca, $BilI Billy (Set-Roles; -Swap = host Billy).
+function Thr([string]$I) { "$(& $Insp -p $I threads)" }
+# dm02 T5's 70 V panel (Up Up Down Up Up) on $I (Rebecca's PC), driven by the script thread's pc.
+function T5Pc([string]$I) { $o = Thr $I; if ($o -match 'room 88 T5 pc 0x([0-9A-F]+) op \S+ \(-?\d+\) step (\S+) depth (\d+)') { [pscustomobject]@{ Pc = [Convert]::ToInt32($Matches[1], 16); Step = $Matches[2]; Depth = [int]$Matches[3] } } else { $null } }
+function MsgUi([string]$I) { $u = "$(& $Insp -p $I ui)"; if ($u -match 'msg vis (\d) phase (\d+) choice (-?\d+)/(\d+)') { [pscustomobject]@{ Vis = [int]$Matches[1]; Phase = [int]$Matches[2]; Choice = [int]$Matches[3] } } }
+function Solve-Dm02([string]$I = 'A') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not (T5Pc $I) -or (T5Pc $I).Pc -eq 0x2A3) { Tp $I 1540 600 1730 180; Start-Sleep -Milliseconds 300 }
+    $pcs = @(0x2AD, 0x2B5, 0x2BD, 0x2C5, 0x2CD); $plan = @(0, 0, 1, 0, 0); $done = 0
+    for ($n = 0; $n -lt 120 -and $done -lt 5; $n++) {
+        $p = T5Pc $I
+        if ($done -eq 0 -and (-not $p -or $p.Pc -in 0x1ED, 0x2A3)) { K F 3 $I; continue }
+        if ($p -and $p.Pc -eq $pcs[$done] -and (MsgUi $I).Phase -eq 4) {
+            for ($r = 0; $r -lt 6 -and (MsgUi $I).Choice -ne $plan[$done]; $r++) { K $(if ($plan[$done]) { 'D' } else { 'A' }) 3 $I; Start-Sleep -Milliseconds 150 }
+            K F 3 $I; $done++; continue
+        }
+        Start-Sleep -Milliseconds 120
+    }
+    "Solve-Dm02: $done switches in {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+
+function Timer([string]$I) { $l = & $Insp -p $I 'f32 [0xDCBEBC]+0x2C'; if ("$l" -match '(-?[\d.]+)\s*$') { [math]::Round([double]$Matches[1] / 30, 2) } else { "$l" } }
+function Timers { "A {0} s | B {1} s" -f (Timer A), (Timer B) }
+function GsF([string]$I) { '0x{0:X}' -f (GsFlags $I) }
+# Skip every event until both play again (phase 1, state 0) and stay so for $QuietSec.
+function Skip-All([double]$TimeoutSec = 60, [double]$QuietSec = 2.5) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $d = (Get-Date).AddSeconds($TimeoutSec); $quiet = $null
+    while ((Get-Date) -lt $d) {
+        $sk = $false; try { $sk = Skip-Event } catch { Write-Host "Skip-All: $_" }
+        if ($sk) { $quiet = $null; continue }
+        if ((Phase A) -match 'phase 1 main' -and (Phase B) -match 'phase 1 main') { if (-not $quiet) { $quiet = [Diagnostics.Stopwatch]::StartNew() } elseif ($quiet.Elapsed.TotalSeconds -ge $QuietSec) { break } } else { $quiet = $null }
+        Start-Sleep -Milliseconds 200
+    }
+    "Skip-All: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+$global:RebI = 'A'; $global:BilI = 'B'
+function Moved([string]$I, [int]$Ms = 800) { $p0 = (PlayersXZ $I).controlled; Hold W $Ms $I; $p1 = (PlayersXZ $I).controlled; [int][math]::Sqrt(($p1.X - $p0.X) * ($p1.X - $p0.X) + ($p1.Z - $p0.Z) * ($p1.Z - $p0.Z)) }
+# From the joined state: the basement fall (split 7) up to Billy's 5:00 run with his map closed.
+function Route-Fall {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Flag $RebI 204 1; Invincible A; Invincible B
+    Warp $RebI 88 0; Warp $BilI 97 0; Wait-Room $RebI 88 30 | Out-Null; Wait-Room $BilI 97 30 | Out-Null; Wait-Settled 5 | Out-Null
+    MarkBoth
+    Solve-Dm02 $RebI | Out-Host
+    $d = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $d) {
+        $sk = $false; try { $sk = Skip-Event } catch { Write-Host "Route-Fall: $_" }
+        if ($sk) { continue }
+        if ((PhaseNo $BilI) -eq 11) { CoopSkip $BilI 1; Start-Sleep -Milliseconds 800; continue }
+        if ((Wait-Log $RebI 'is out of play: spectating' 0.05) -and (Wait-Settled 0.5)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    "Route-Fall: {0:N1} s (timer {1})" -f $sw.Elapsed.TotalSeconds, (Timers)
+}
+function PartnerLine([string]$I) { "$(& $Insp -p $I players | ? { $_ -match '^partner' })" }
+# Billy's run ends: Billy (BilI) into dm05 entry 0 (inside T5's camera: the rescue starts), every event skipped.
+function Route-Rescue {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    Warp $BilI 91 0; Wait-Room $BilI 91 20 | Out-Null
+    Skip-All 90 | Out-Null
+    "Route-Rescue: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+# Re-arm the fall in a joined session (after a rescue or from the join): story flags back, then Route-Fall.
+function Rearm-Fall { foreach ($f in 10, 192, 197, 196, 284, 54) { Flag A $f 0 }; Flag A 48 1; Flag A 204 1; Start-Sleep -Milliseconds 300 }
+function SetTimerTicks([string]$I, [single]$Ticks) { $hex = ([BitConverter]::GetBytes($Ticks) | % { $_.ToString('X2') }) -join ''; & $Insp -p $I --write write '[0xDCBEBC]+0x2C' $hex | Out-Null }
+# Roles: -Swap = host Billy (A), guest Rebecca (B) through [coop] character=.
+function Set-Roles([switch]$Swap) {
+    if ($Swap) { Set-CoopDebug A 'character=billy'; Set-CoopDebug B 'character=rebecca'; $global:RebI = 'B'; $global:BilI = 'A' }
+    else { Set-CoopDebug A ''; Set-CoopDebug B ''; $global:RebI = 'A'; $global:BilI = 'B' }
+}
+# Join-Fast2 with Rebecca on $RebI.
+function Join-FastR {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $R = $RebI
+    if (-not ((& $Insp -p $R 'flags 85') -match '= 1')) {
+        MarkBoth; Warp $R 8 0
+        $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf $R).InEvent) { Start-Sleep -Milliseconds 150 }
+        while ((Get-Date) -lt $d.AddSeconds(20)) { if (-not (Skip-Event)) { if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 150 } }
+    }
+    Flag $R 98 1; Start-Sleep -Milliseconds 300
+    Warp $R 15 2
+    if (-not (Wait-Room $R 15 20)) { return "Join-FastR: $R not in tr0f" }
+    if (-not (Wait-Room $BilI 15 20)) { return "Join-FastR: $BilI didn't follow into tr0f" }; Start-Sleep 1
+    MarkBoth
+    TpZone $R tr0f 4 90 | Out-Null
+    $d = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $d) {
+        if (Wait-Log $BilI 'Billy plays again' 0.05) {
+            if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1 -and ((Phase A) -match 'state 0x0 ') -and ((Phase B) -match 'state 0x0 ')) { break }
+        }
+        if (-not (Skip-Event)) { Start-Sleep -Milliseconds 200 }
+        if ((PhaseNo $R) -eq 5) { try { Bot $R; Send-Re0Input -Keys Enter -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400; CoopSkip $R 1 } catch {} }
+    }
+    "Join-FastR: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+
+# From a joined session: the cable car (split 9). Both into ch03 entry 1, Rebecca at the door, F (and the choice), events skipped.
+function Route-CableCar {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($f in @{234 = 0; 216 = 1; 217 = 0; 258 = 0}.GetEnumerator()) { Flag $RebI $f.Key $f.Value }
+    Invincible A; Invincible B
+    Warp $RebI 102 1; Wait-Room $RebI 102 30 | Out-Null; Warp $BilI 102 1; Wait-Room $BilI 102 30 | Out-Null; Wait-Settled 5 | Out-Null
+    Skip-All 30 1.5 | Out-Null
+    MarkBoth
+    Tp $RebI 405 0 555 90; Start-Sleep -Milliseconds 300
+    $d = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $d) {
+        if (Wait-Log $BilI 'is out of play: spectating' 0.05) { if (Wait-Settled 0.5) { break } }
+        $sk = $false; try { $sk = Skip-Event } catch { Write-Host "Route-CableCar: $_" }
+        if ($sk) { continue }
+        $ph = PhaseNo $RebI
+        if ($ph -eq 1 -and -not ((Thr $RebI) -match 'room 102 T2')) { Tp $RebI 405 0 555 90; Start-Sleep -Milliseconds 200; K F 4 $RebI }
+        elseif ($ph -eq 2) { K F 4 $RebI }
+        Start-Sleep -Milliseconds 250
+    }
+    "Route-CableCar: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+
+
+# The players' sArrange nodes (43 Rebecca, 46 Billy after the tr0f join), raw.
+function NodeDump([string]$I, [int[]]$Slots = @(43, 46)) {
+    $l = "$(& $Insp -p $I 'u32 0xDCC010')"; $base = [Convert]::ToInt64(($l -replace '.*\(0x([0-9A-Fa-f]+)\).*', '$1'), 16)
+    foreach ($s in $Slots) { "$I node $s"; & $Insp -p $I ("read 0x{0:X} 0x5C" -f ($base + 0x28 + $s * 0x5C)) }
+}
+# From a joined session in tr21: $RebI's player to tr06 (variant tr1e), then the guest's hard resync. The guest must come back
+# as its own character in its own room (15 Dec 2026: it came back as the host's character, with no partner).
+function Test-ResyncApart([string]$Away = $RebI) {
+    Invincible A; Invincible B
+    Warp $Away 6 0; Wait-Room $Away 30 20 | Out-Null; Wait-Settled 5 | Out-Null
+    MarkBoth; $t = [Diagnostics.Stopwatch]::StartNew(); Resync B; Wait-Log B 'join: resumed with the host' 20 | Out-Null; Wait-Settled 5 | Out-Null; Invincible B
+    $own = if ($BilI -eq 'B') { 'Billy' } else { 'Rebecca' }
+    $ctl = (PlayersXZ B).controlled
+    "Test-ResyncApart: {0:N1} s, B controls {1} in room {2} ({3}), status A '{4}' B '{5}'" -f $t.Elapsed.TotalSeconds, $ctl.Name, (Room B), $(if ($ctl.Name -eq $own) { 'ok' } else { 'WRONG' }), (StatusOf A), (StatusOf B)
+}
