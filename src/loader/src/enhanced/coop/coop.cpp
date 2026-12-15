@@ -2040,6 +2040,42 @@ namespace
         return k == enhanced::coop::menu::Kind::Map ? "map" : "inventory";
     }
 
+    // The menu player's controls (menu::Step::blockPad): channel 0 of sGamePad (the controlled character's, which
+    // cPlayerThink::getPlayerPad asks) is the no-input pad (sGamePad::noInputPad) while a menu is open, and the real
+    // one again after. The game never writes the slot after start-up; if it did while blocked (the slot no longer the
+    // no-input pad), that is kept and the saved one dropped.
+    ::game::pad::cPlayerPad* s_menuSavedPad;
+    uint32_t s_menuPadBlocks;
+
+    void SetMenuPadBlock(bool on)
+    {
+        enhanced::Guarded([&]
+        {
+            auto gp = ::game::pad::sGamePad::mpInstance;
+            if (gp == nullptr)
+            {
+                s_menuSavedPad = nullptr;
+                return;
+            }
+            auto& slot = gp->mPlayers[0].mpPad;
+            auto dummy = gp->noInputPad();
+            if (on && s_menuSavedPad == nullptr && slot != nullptr && slot != dummy)
+            {
+                s_menuSavedPad = slot;
+                slot = dummy;
+                s_menuPadBlocks++;
+            }
+            else if (!on && s_menuSavedPad != nullptr)
+            {
+                if (slot == dummy)
+                    slot = s_menuSavedPad;
+                else
+                    enhanced::Log("coop: menu: the controls' slot changed while the menu had them (0x%p): kept", static_cast<void*>(slot));
+                s_menuSavedPad = nullptr;
+            }
+        });
+    }
+
     // Every late frame: in an inventory or map opened over the room's main phase, pause modes 7 and 8
     // follow the co-op rule; a running menu takes in and applies the messages as a playable frame does
     // (the shared state, enemies, hits, grabs, and the puppet); an interrupt pauses and closes it.
@@ -2087,6 +2123,7 @@ namespace
         auto before = s_menuPause.Menu();
         auto st = s_menuPause.Update(f, now);
         auto kind = f.menu != menu::Kind::None ? f.menu : before;
+        SetMenuPadBlock(st.blockPad && enhanced::coop::GetConfig().session);
         if (st.setPause)
             enhanced::Guarded([&]
             {

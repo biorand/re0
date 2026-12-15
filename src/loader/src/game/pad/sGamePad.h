@@ -21,7 +21,9 @@ namespace game::pad
             uint32_t _04;
         };
 
-        /// Player ch's controls (a dummy while a door loads).
+        /// Player ch's controls (the dummy while a door loads). Read by the player's think (cPlayerThink::getPlayerPad,
+        /// channel 0), the partner AI, the trigger scans, cRoomPhaseMain's menu keys and an enemy's grab; no menu reads
+        /// it (the menus read the pads and the keyboard themselves).
         /// @address 0x600630
         cPlayerPad* getPlayerPad(int ch);
 

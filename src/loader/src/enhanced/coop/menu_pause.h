@@ -19,6 +19,13 @@
 // An open, running menu is interrupted (paused, then closed with Esc) when its player dies, is
 // grabbed, or the other player's death starts the game over: the death, the grab or the game over
 // then play once the room is back in its main phase.
+//
+// The menu player's character gets no input while the menu is open (Step::blockPad): its think
+// keeps running under a running menu (hits, grabs and deaths play), but it reads the game's dummy
+// controls, as during a door. Before (16 Dec 2026), it read the keys the menu also read: held
+// directions walked it about under the inventory, and the Action key that confirmed an item screen
+// also took the item again from the think (sSubMenu::SubPict_Ready_Get, a pickup request whose item
+// the screen's confirm then deleted: cRoomPhaseMain::move read the null item, 0x60905F).
 
 #include <cstdint>
 
@@ -149,6 +156,7 @@ namespace enhanced::coop::menu
         bool setPause = false; // write pause modes 7 and 8 = pause (only in a menu)
         bool pause = false;
         bool live = false;     // a running menu: take in and apply messages as on a playable frame
+        bool blockPad = false; // the menu player's character reads no input (in a menu, paused or running)
         bool pressEsc = false; // close the menu (an interrupt; again every kCloseRetryMs)
         // For the log: what changed this frame.
         bool opened = false, closed = false, pauseChanged = false, interrupted = false;
@@ -199,6 +207,7 @@ namespace enhanced::coop::menu
             s.pauseChanged = s.opened ? !pause : pause != m_paused;
             m_paused = pause;
             s.live = !pause;
+            s.blockPad = true;
             if (m_latched != Interrupt::None && (m_closeMs == 0 || now - m_closeMs >= kCloseRetryMs))
             {
                 m_closeMs = now == 0 ? 1 : now;

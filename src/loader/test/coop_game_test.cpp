@@ -475,6 +475,19 @@ namespace
             CHECK(s.interrupted && s.pressEsc && s.pause && alone.Latched() == Interrupt::Spectating);
             CHECK(InterruptOf(100, 0, 0, false, true) == Interrupt::Spectating && InterruptOf(100, 0, 0, false, false) == Interrupt::None);
         }
+        // 16 Dec 2026: the menu player's character reads no input while a menu is open, running or paused, interrupted
+        // or not (the Action that confirmed an item screen took the item again from the think: the crash at 0x60905F),
+        // and reads it again from the frame the menu is closed.
+        {
+            MenuPause m;
+            CHECK(!m.Update(MenuFrame(Kind::None, true), 0).blockPad);
+            CHECK(m.Update(MenuFrame(Kind::SubScreen, true), 16).blockPad);  // running
+            CHECK(m.Update(MenuFrame(Kind::SubScreen, false), 33).blockPad); // paused
+            CHECK(m.Update(MenuFrame(Kind::SubScreen, true, 0, 3, 0), 50).blockPad); // interrupted (death), closing
+            CHECK(!m.Update(MenuFrame(Kind::None, true), 66).blockPad);
+            CHECK(m.Update(MenuFrame(Kind::Map, true), 80).blockPad);
+            CHECK(!m.Update(MenuFrame(Kind::None, true), 96).blockPad);
+        }
         // The bot's policies (CoopMenu): always / never.
         {
             MenuPause always(Policy::Always), never(Policy::Never);
