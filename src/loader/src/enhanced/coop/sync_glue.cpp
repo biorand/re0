@@ -332,6 +332,16 @@ namespace
         auto first = static_cast<uint16_t>(arr->mFirstDynamic);
         if (s_view == nullptr || s_view->NodePtr(0) != arrange + sync::kArrangeNodeBase || s_view->FirstDynamicSlot() != first)
             s_view = std::make_unique<sync::ArrangeView>(arrange, sync::kArrangeSize, first);
+        // The players' own nodes stay out of every room sent and taken (ArrangeView::SetPlayerSlots).
+        int32_t slots[2] = {-1, -1};
+        if (auto players = ::game::sPlayer::instance)
+        {
+            if (players->mpControlled != nullptr)
+                slots[0] = players->mpControlled->mArrangeSlot;
+            if (players->mpPartner != nullptr)
+                slots[1] = players->mpPartner->mArrangeSlot;
+        }
+        s_view->SetPlayerSlots(slots[0], slots[1]);
         return s_view.get();
     }
 
@@ -528,7 +538,9 @@ namespace
             if (slot < 0 || slot >= sync::kArrangeNodes || room < 0 || room >= sync::kRoomCount)
                 continue;
             int32_t from = view->NodeRoom(static_cast<uint16_t>(slot));
-            if (view->MoveToRoom(static_cast<uint16_t>(slot), static_cast<uint16_t>(room)))
+            // A freed player node (room -1: a room applied by an older build freed it) is taken back too.
+            sync::FreeList free = GameFreeList();
+            if (view->MoveToRoom(static_cast<uint16_t>(slot), static_cast<uint16_t>(room), &free))
             {
                 enhanced::Log("coop: sync: %s: %s's arrange node %d moved from room list %d to %d, the room it is in (%s)", why,
                              IsBilly(unit) ? "Billy" : "Rebecca", slot, from, room, controlled ? "controlled" : "partner");

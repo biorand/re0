@@ -27,7 +27,7 @@ namespace enhanced::coop::net
     // 2: the header carries the host's connection epoch (0x14); HelloReply assigns it.
     // 3: LeechPieces (0x1CC) for the leech-form Marcus.
     // 4: TimerState (0x209) and TimerOp (0x20A): the host's TimeAttack timer.
-    inline constexpr uint16_t kProtocolVersion = 10; // 5: TimerState.hostMs (M13); 6: NewGame, NewGameAck, OpeningSkip (M14); 7: JoinHold, JoinReady, JoinResume (#176); 8: LoadGame, Caption* (M19); 9: EnemyDied.seq (review S10); 10: RejectReason::StillConnected (review S6)
+    inline constexpr uint16_t kProtocolVersion = 11; // 5: TimerState.hostMs (M13); 6: NewGame, NewGameAck, OpeningSkip (M14); 7: JoinHold, JoinReady, JoinResume (#176); 8: LoadGame, Caption* (M19); 9: EnemyDied.seq (review S10); 10: RejectReason::StillConnected (review S6); 11: rooms (RoomNodes, room hashes) without the players' own nodes
     inline constexpr uint16_t kDefaultPort = 27350;
 
     // Largest datagram we send. Below the 1280-byte IPv6 minimum MTU less IP/UDP headers, so no
