@@ -2562,8 +2562,35 @@ namespace
     }
 }
 
+// Alone (the session down), a player whose character waits or spectates in a split plays the other one.
+void TestSoloCharacter()
+{
+    using namespace flags;
+    auto solo = [](uint8_t local, std::initializer_list<uint16_t> set) {
+        std::vector<uint16_t> on(set);
+        SplitPolicy sp(local == kBilly ? Player::Guest : Player::Host, local);
+        sp.FromFlags([&](uint16_t f) { return std::find(on.begin(), on.end(), f) != on.end(); });
+        return sp.SoloCharacter();
+    };
+    // No split: each plays its own.
+    CHECK(solo(kRebecca, {kPartnerJoined}) == kRebecca && solo(kBilly, {kPartnerJoined}) == kBilly);
+    // Before Billy joins: the Billy player goes on with Rebecca.
+    CHECK(solo(kBilly, {}) == kRebecca && solo(kRebecca, {}) == kRebecca);
+    // The train brake: flag 109 picks the runner (0 Rebecca, 1 Billy); the waiting one's player takes the runner.
+    CHECK(solo(kRebecca, {kPartnerJoined, kBrakeStarted, kBrakeRunner}) == kBilly);
+    CHECK(solo(kBilly, {kPartnerJoined, kBrakeStarted, kBrakeRunner}) == kBilly);
+    CHECK(solo(kBilly, {kPartnerJoined, kBrakeStarted}) == kRebecca && solo(kRebecca, {kPartnerJoined, kBrakeStarted}) == kRebecca);
+    // The card used: both play again.
+    CHECK(solo(kRebecca, {kPartnerJoined, kBrakeStarted, kBrakeRunner, kCardUsed}) == kRebecca);
+    // Spectate splits: the Centurion cage and the trapdoor (Rebecca out), the cable car (Billy out).
+    CHECK(solo(kRebecca, {kPartnerJoined, kCaged}) == kBilly && solo(kBilly, {kPartnerJoined, kCaged}) == kBilly);
+    CHECK(solo(kRebecca, {kPartnerJoined, kTrapdoor}) == kBilly);
+    CHECK(solo(kBilly, {kPartnerJoined, kCableCar}) == kRebecca && solo(kBilly, {kPartnerJoined, kCableCar, kReunion}) == kBilly);
+}
+
 int main()
 {
+    TestSoloCharacter();
     TestEitherCharacterZones();
     TestTriggerStreakAndPartnerOnly();
     TestBuiltInTriggerClasses();
