@@ -3309,3 +3309,125 @@ function Test-Watch([string]$W = 'B', [string]$O = 'A', $Zones = @(@(7739, 250, 
     K V 4 $W; $r['TargetAfter'] = CamTarget $W; $r['Sec'] = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
 }
+# ==== Test session fixes (16 Dec 2026): Billy before the join, lone cutscenes, scripted entrances ===========
+# Both PCs' enemies view every 33 ms (wall clock in ms) in the background for $Sec, into $Dir\A.txt / B.txt.
+function Start-Samplers([double]$Sec, [string]$Dir) {
+    New-Item -ItemType Directory -Force $Dir | Out-Null
+    foreach ($i in 'A', 'B') { Start-Process -FilePath $Insp -ArgumentList @('-p', $i, '-t', "$Sec", 'sample', 'enemies', '33') -RedirectStandardOutput "$Dir\$i.txt" -WindowStyle Hidden }
+}
+function Read-AllSamples([string]$File) {
+    Get-Content $File | % {
+        if ($_ -match '^(\d+) #(\d+)\s+type 0x([0-9A-F]+) room (\S+)\s+routine (-?\d+)/(-?\d+)/(-?\d+) state (-?\d+) hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) motion 0x([0-9A-F]+) f ([-\d.]+) unit 0x([0-9A-F]+) slot (-?\d+)') {
+            $t = [Convert]::ToInt32($Matches[3], 16)
+            if ($t -ge 0x10 -and $t -le 0x6F) { [pscustomobject]@{ T = [int64]$Matches[1]; Type = $t; Room = $Matches[4]; Slot = [int]$Matches[16]; R = [int]$Matches[5]; Sub = [int]$Matches[6]
+                X = [int]$Matches[10]; Y = [int]$Matches[11]; Z = [int]$Matches[12]; M = $Matches[13]; F = [double]$Matches[14]; Unit = $Matches[15]; Hp = [int]$Matches[9] } } } }
+}
+# Per slot of a Start-Samplers run: the puppet's longest streak (ms) with its motion frame standing still while the
+# owner's (nearest in time) moves in the same motion (a frozen pose), and the position gap p95 / max.
+function Entrance-Stats([string]$Dir, [string]$Owner) {
+    $p = if ($Owner -eq 'A') { 'B' } else { 'A' }
+    $o = @(Read-AllSamples "$Dir\$Owner.txt"); $q = @(Read-AllSamples "$Dir\$p.txt")
+    foreach ($g in ($q | Group-Object Slot)) {
+        $slot = [int]$g.Name; $os = @($o | ? Slot -eq $slot); $ps = @($g.Group); if ($os.Count -lt 3 -or $ps.Count -lt 3) { continue }
+        $j = 0; $streak = 0; $maxStreak = 0; $gaps = @(); $prevF = $null; $prevOF = $null; $prevT = $null
+        foreach ($s in $ps) {
+            while ($j + 1 -lt $os.Count -and [Math]::Abs($os[$j + 1].T - $s.T) -le [Math]::Abs($os[$j].T - $s.T)) { $j++ }
+            $w = $os[$j]; $gaps += [Math]::Sqrt(($w.X - $s.X) * ($w.X - $s.X) + ($w.Z - $s.Z) * ($w.Z - $s.Z) + ($w.Y - $s.Y) * ($w.Y - $s.Y))
+            if ($null -ne $prevF) { if ($s.F -eq $prevF -and $s.M -eq $w.M -and $w.F -ne $prevOF -and $w.Hp -gt 0) { $streak += $s.T - $prevT; if ($streak -gt $maxStreak) { $maxStreak = $streak } } else { $streak = 0 } }
+            $prevF = $s.F; $prevOF = $w.F; $prevT = $s.T
+        }
+        $sorted = $gaps | Sort-Object
+        [pscustomobject]@{ Slot = $slot; Type = '0x{0:X2}' -f $ps[0].Type; Frozen = [int]$maxStreak; GapP95 = [int]$sorted[[int](0.95 * ($sorted.Count - 1))]; GapMax = [int]$sorted[-1]
+            OwnerMotions = (($os | % { $_.M } | Select -Unique) -join ','); Routines = (($os | % { "$($_.R)/$($_.Sub)" } | Select -Unique | Select -First 6) -join ',') }
+    }
+}
+# The motion speed (+0x1004) of $I's enemies in $Slots: "s<slot>:<speed>".
+function Speeds([string]$I, [int[]]$Slots) { (Ens $I | ? { $Slots -contains $_.Slot } | % { $u = "0x$($_.Unit)"; $v = & $Insp -p $I "f32 $u+0x1004"; "s{0}:{1}" -f $_.Slot, ("$v" -replace '.*= *', '' -replace '\s.*', '') }) -join ' ' }
+# A scripted entrance: $Code armed without its act flags (Arm-Room -NoAct, the act flags cleared), both warped in ($First
+# first), then the act flags set as the room's script would, on the owner (-ActOn owner) or on the other PC (-ActOn other:
+# its player's trigger, carried by the flag sync), both PCs sampled for $Sec. A puppet whose speed differed from the
+# owner's logs "the owner's motion speed" (before 96f4e6f it kept its own: frozen motions).
+function Entrance-Case([string]$Code, [string]$First = 'A', [int]$Sec = 8, [int[]]$Types = @(), [int]$Entry = 0, [ValidateSet('owner', 'other')][string]$ActOn = 'owner') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $recs = @(RoomEnemies $Code | ? { $Types.Count -eq 0 -or $Types -contains [Convert]::ToInt32($_.Type.Substring(2), 16) })
+    $acts = @($recs | ? { $_.AF -gt 0 } | % { 0x612 + $_.AF } | Sort-Object -Unique)
+    Arm-Room $Code -Types $Types -NoAct | Out-Null
+    foreach ($i in 'A', 'B') { foreach ($f in $acts) { Flag $i $f 0 } }
+    $id = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId
+    $warp = Warp-Both $id $First $Entry
+    Start-Sleep 1
+    $owner = if ((& $Insp -p B coop) -match 'AI:me') { 'B' } else { 'A' }; $p = Other $owner
+    $dir = Join-Path $env:TEMP "re0-entr-$CoopTag$Code-$First"
+    MarkBoth; Start-Samplers $Sec $dir; Start-Sleep 1
+    $setOn = if ($ActOn -eq 'owner') { $owner } else { $p }; foreach ($f in $acts) { Flag $setOn $f 1 }
+    # A room cutscene (sh1e's Demo 30) holds the puppets for its length: skip it, don't sample it.
+    $d = (Get-Date).AddSeconds($Sec + 0.5); while ((Get-Date) -lt $d) { if (-not (Skip-Event)) { Start-Sleep -Milliseconds 200 } }
+    $slots = @(Ens $owner | % { $_.Slot })
+    [pscustomobject]@{ Code = $Code; First = $First; Owner = $owner; Acts = (($acts | % { $_ - 0x612 }) -join ','); Warp = $warp -replace '^Warp-Both \S+ ', ''
+        SpeedsOwner = Speeds $owner $slots; SpeedsPuppet = Speeds $p $slots; SpeedLines = @(LogAfter $p 'the owner.s motion speed' 50).Count
+        Holds = "$(LogAfter $p 'enemy: AI' 1)" -replace '.*hold (\d+).*', '$1'; Stats = @(Entrance-Stats $dir $owner); Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# Entrance-Case over rooms, both variants (A first / act flags on the owner, B first / on the other PC), one JSON line per
+# case into $Out; a fresh pair when a game is gone. Don't put a room right after a Marcus room (sh04): the debug warp of a
+# player held by its leeches crashes the next Marcus room's load (uEnemy43::onInit, the unit budget full).
+# 16 Dec 2026: 34 rooms, 68 cases, 1988 s (29 s a case).
+function Sweep-Entrances([string[]]$Codes, [string]$Out, [int]$Sec = 8) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($code in $Codes) {
+        foreach ($v in @(@{ First = 'A'; On = 'owner' }, @{ First = 'B'; On = 'other' })) {
+            try {
+                if (-not ((Proc A) -and (Proc B) -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1)) { Fresh-Pair | Select -Last 1 | Out-Host }
+                $r = Entrance-Case $code $v.First $Sec -ActOn $v.On
+                $r | Add-Member -NotePropertyName Variant -NotePropertyValue "$($v.First)/$($v.On)" -Force
+                $r | Add-Member -NotePropertyName Crash -NotePropertyValue (Crashes) -Force
+                ($r | ConvertTo-Json -Compress -Depth 4) | Add-Content $Out
+                "{0,6:N0} s {1} {2}: speeds {3} / {4} lines {5} frozen {6}" -f $sw.Elapsed.TotalSeconds, $code, $r.Variant, $r.SpeedsOwner, $r.SpeedsPuppet, $r.SpeedLines, (($r.Stats | % { "s$($_.Slot):$($_.Frozen)/$($_.GapP95)" }) -join ' ') | Out-Host
+            } catch { "$code $($v.First): ERROR $_" | Out-Host; (@{ Code = $code; Variant = $v.First; Error = "$_" } | ConvertTo-Json -Compress) | Add-Content $Out }
+        }
+    }
+    "Sweep-Entrances: {0:N0} s" -f $sw.Elapsed.TotalSeconds
+}
+# tr02's T6 (zone 5): $Taker examines the item (yaw 0, F), takes it (Enter through the messages and the item screen);
+# Demo 0 plays, then CheckBgChange makes the room tr10 and its two Cerberus come in (act flags 9 and 10).
+function Take-Tr02Item([string]$Taker = 'A', [double]$TimeoutSec = 15) {
+    TpZone $Taker tr02 5 0 | Out-Null; Start-Sleep 0.3; K F 6 $Taker
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d -and -not ((EventOf A).InEvent -or (EventOf B).InEvent)) { K Enter 6 $Taker; Start-Sleep -Milliseconds 500 }
+}
+# From Setup-Tr07 (the guest spectating, as in the 15 Dec session): both into tr02, the item taken, Demo 0 skipped,
+# both in tr10. -SampleDir: Start-Samplers from the item screen on.
+function To-Tr10([string]$Taker = 'A', [string]$SampleDir = '') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Invincible A 1; Invincible B 1
+    if ((Room A) -ne 2) { Warp A 2 0; Wait-Room A 2 20 | Out-Null }
+    Wait-Room B 2 20 | Out-Null; Wait-Settled 8 | Out-Null
+    if ($SampleDir) { Start-Samplers 25 $SampleDir }
+    MarkBoth; Take-Tr02Item $Taker
+    $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d) { if (-not (Skip-Event)) { if ((Room A) -eq 16 -and (Room B) -eq 16 -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 100 } }
+    "To-Tr10: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
+}
+# Billy before the join (after Setup-Tr07): Demo 2 in tr08 skipped, then both PCs' partner lines. The guest's Billy must
+# stand where the host's does (not parked at y -100000).
+function Test-StoryNpc {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; Warp A 8 0
+    $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf A).InEvent) { Start-Sleep -Milliseconds 150 }
+    while ((Get-Date) -lt $d.AddSeconds(20)) { if (-not (Skip-Event)) { if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 150 } }
+    Start-Sleep 1
+    [pscustomobject]@{ Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); A = PartnerLine A; B = PartnerLine B; BLog = "$(LogAfter B 'story.s NPC|parked' 1)" }
+}
+# One player alone in a cutscene: $I in tr0b (the other in tr21 after Join-Fast2), into T10's zone 8 (flag 122 cleared):
+# Demo 4 / 27 plays on $I only; $I's skip (CoopTest 6, its vote) must end it at once. Seconds from the vote to the end.
+function Test-SoloSkip([string]$I = 'B') {
+    $o = Other $I
+    if ((Room $o) -eq 11) { Warp $o 33 0; Wait-Room $o 33 20 | Out-Null }
+    Flag $I 122 0; Start-Sleep 0.3
+    if ((Room $I) -ne 11) { Warp $I 11 0; Wait-Room $I 11 20 | Out-Null } else { Tp $I 643 0 185 | Out-Null }
+    Wait-Settled 8 | Out-Null
+    MarkBoth; TpZone $I tr0b 8 | Out-Null
+    $d = (Get-Date).AddSeconds(10); while ((Get-Date) -lt $d -and -not (EventOf $I).InEvent) { Start-Sleep -Milliseconds 100 }
+    $ev = (EventOf $I).Key; Start-Sleep 1.5
+    $t = [Diagnostics.Stopwatch]::StartNew(); CoopSkip $I
+    $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (EventOf $I).InEvent) { Start-Sleep -Milliseconds 50 }
+    [pscustomobject]@{ Who = $I; Event = $ev; EndAfterVote = [math]::Round($t.Elapsed.TotalSeconds, 2); Vote = "$(LogAfter $I 'Esc: skip vote' 1)" -replace '.*\); ', ''
+        OtherPressed = @(LogAfter $o 'pressing Esc' 5).Count; Status = StatusOf $I }
+}
