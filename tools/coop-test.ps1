@@ -609,15 +609,17 @@ function TestHit([string]$Owner, [int]$Own, [int]$Group, [int]$Index) { Act4 $Ow
 
 # ==== #176: Steam invites (private lobby, runtime session, join freeze) =============================
 # Both instances start dormant (single-player): their enhanced-debug.ini [coop] holds only invite keys with
-# lobby=local (files in %TEMP%\biorand-re0-lobbies, UDP on 127.0.0.1); the [coop] section lets the second
+# lobby=local (files in $CoopRoot\lobbies, UDP on 127.0.0.1); the [coop] section lets the second
 # instance run. The guest is "invited" with the bot's CoopTest 9, which feeds the join handler exactly what
 # Steam's callback 333 delivers (lobby id, friend id). Restore-InviteInis: both bot-only again.
+# Each pair has its own local lobby folder ($CoopRoot\lobbies): pairs never see (or clear) each other's lobbies.
+function LobbyDir { Join-Path $CoopRoot 'lobbies' }
 function Set-InviteInis([int]$Port = $CoopPort, [string]$Extra = '') {
-    foreach ($i in 'A', 'B') { Set-CoopDebug $i "lobby=local`r`nlobby_port=$Port`r`nname=$i`r`n$Extra" }
+    foreach ($i in 'A', 'B') { Set-CoopDebug $i "lobby=local`r`nlobby_port=$Port`r`nlobby_dir=$(LobbyDir)`r`nname=$i`r`n$Extra" }
 }
 function Restore-InviteInis { Restore-Inis }
 # The local lobby folder: stale files of games that ended are ignored by the loader; clear them anyway.
-function Clear-Lobbies { $d = Join-Path $env:TEMP 'biorand-re0-lobbies'; if (Test-Path $d) { Get-ChildItem $d -Filter 'lobby-*.ini' | Remove-Item } }
+function Clear-Lobbies { $d = LobbyDir; if (Test-Path $d) { Get-ChildItem $d -Filter 'lobby-*.ini' | Remove-Item } else { New-Item -ItemType Directory $d | Out-Null } }
 # Both dormant (no --host / --join), bots on both; returns when both windows are up.
 function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -1741,8 +1743,9 @@ function Alive-Check([string]$I, [double]$TimeoutSec = 30, [hashtable]$Out = @{}
 }
 # Ends $I's part: Quit = the window closed (the game sends its Disconnect), Kill = the process killed (no Disconnect:
 # the other times out after 10 s), Suspend = the process frozen (resumed by Restore-Drop), Cut = the link cut both ways
-# for $CutMs (CoopTest 3; both time out after 10 s and reconnect when it ends).
-function Drop-I([string]$I, [ValidateSet('Quit', 'Kill', 'Suspend', 'Cut')][string]$How, [int]$CutMs = 12500) {
+# for $CutMs (CoopTest 3; both time out after 10 s and reconnect when it ends; End-Cut ends it early, so the alive checks
+# never overlap the reconnect's join freeze).
+function Drop-I([string]$I, [ValidateSet('Quit', 'Kill', 'Suspend', 'Cut')][string]$How, [int]$CutMs = 120000) {
     $p = Proc $I; if (-not $p) { throw "$I not running" }; if ($p.Path -notlike "$CoopRoot\*") { throw 'refusing' }
     switch ($How) {
         'Quit' { try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {}; [void]$p.CloseMainWindow() }
@@ -1752,6 +1755,7 @@ function Drop-I([string]$I, [ValidateSet('Quit', 'Kill', 'Suspend', 'Cut')][stri
     }
 }
 # Waits until $I's network is no longer connected (the coop line's net state); seconds or -1.
+function End-Cut([string]$I) { Act4 $I CoopTest 3 0 | Out-Null }
 function Wait-NetDown([string]$I, [double]$TimeoutSec = 14) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) { if (-not (Proc $I)) { return -1 }; if ((StateOf $I).Net -ne 'connected') { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }; Start-Sleep -Milliseconds 100 }
@@ -1805,7 +1809,7 @@ function Test-Drop([string]$Moment, [ValidateSet('A', 'B')][string]$Leaver, [Val
     if ($How -in 'Suspend', 'Cut') {
         $o2 = @{}; $al2 = if ($How -eq 'Cut') { Alive-Check $Leaver 20 $o2 } else { $null }
         if ($al2) { $r.PlaysOn += "; leaver FAIL: $al2" }
-        if ($How -eq 'Suspend') { Resume-I $Leaver }
+        if ($How -eq 'Suspend') { Resume-I $Leaver } else { End-Cut $Leaver }
         $r.Rejoin = Wait-Rejoined 60
     }
     elseif ($Leaver -eq 'B' -and -not $NoRejoin) {
@@ -1818,6 +1822,8 @@ function Test-Drop([string]$Moment, [ValidateSet('A', 'B')][string]$Leaver, [Val
     elseif ($r.Rejoin -eq '-') { $r.Agree = '-' } else { $r.Agree = 'FAIL: no rejoin' }
     if ($global:DropCtx.Timer -and $r.Agree -eq 'ok') { $ta = TimerTicks A; $tb = TimerTicks B; if ([math]::Abs($ta - $tb) -gt 15) { $r.Agree = "FAIL: timers A $ta B $tb" } else { $r.Agree += " (timers $([int]$ta) / $([int]$tb))" } }
     if ($global:DropCtx.Timer) { Stop-Timer }
+    # tr00's split (the choice's flags: one waits, one plays) would swap the next case's lone player: undone.
+    if ($global:DropCtx.Tr00 -and (Proc A) -and (Proc B)) { try { Away-Tr00 A; Away-Tr00 B; Reset-Tr00 } catch {} }
     $crash = @(foreach ($i in 'A', 'B') { if (Proc $i) { $c = Wait-Log $i 'CRASH|GAME ASSERT' 0.01; if ($c) { "${i}: $c" } } })
     $r.Pass = -not $alive -and -not ($r.PlaysOn -match 'FAIL') -and -not ($r.Agree -match 'FAIL') -and -not $crash
     $r.Notes = (@($notes) + @($crash)) -join ' | '
@@ -1872,7 +1878,7 @@ $global:DropMoments['BarrierStart'] = { param($Leaver) $stay = Other $Leaver
     if (-not (Wait-Log $stay 'Movie 2 in tr06 .*held: waiting' 15)) { throw 'no Movie 2 hold' }
     Start-Sleep -Milliseconds 300 }
 # Barrier end: both in Demo 29; the stayer skips it alone (its own injection) and waits at the end barrier.
-$global:DropMoments['BarrierEnd'] = { param($Leaver) $stay = Other $Leaver
+$global:DropMoments['BarrierEnd'] = { param($Leaver) $stay = Other $Leaver; $global:DropCtx.Tr00 = $true
     Away-Tr00 $Leaver; Away-Tr00 $stay; Reset-Tr00; Warp $stay 0 0; Start-Sleep -Milliseconds 300; Warp $Leaver 0 0
     if (-not (Wait-Log $stay 'Demo 29 in tr00 @0x[0-9A-F]+ runs' 25)) { throw 'Demo 29 not released' }
     Start-Sleep -Milliseconds 1500; Mark $stay; CoopSkip $stay 1
@@ -1880,7 +1886,7 @@ $global:DropMoments['BarrierEnd'] = { param($Leaver) $stay = Other $Leaver
 # Choice: both in tr00 (with both in a room the host owns it and answers an automatic trigger's choice): T3 shows the
 # host an item screen (phase 5, Enter) and then the choice (phase 2), while the guest waits ("the other player chooses").
 # Choice/A: the host leaves while the guest waits for its answer; Choice/B: the guest leaves while the host chooses.
-$global:DropMoments['Choice'] = { param($Leaver)
+$global:DropMoments['Choice'] = { param($Leaver) $global:DropCtx.Tr00 = $true
     Away-Tr00 'A'; Away-Tr00 'B'; Reset-Tr00; Warp A 0 0; Start-Sleep -Milliseconds 400; Warp B 0 0
     $d = (Get-Date).AddSeconds(45)
     while ((Get-Date) -lt $d) {
@@ -1975,7 +1981,7 @@ function Run-Drops([string[]]$Cases) {
     if (-not $global:DropResults) { $global:DropResults = @() }
     foreach ($c in $Cases) {
         $m, $l, $h = $c -split '/'
-        if ($m -notlike 'Join*') { Ensure-Pair | Out-Host; Stop-Timer; if (-not (Settle-All 30)) { Write-Host 'Run-Drops: the pair did not settle' } }
+        if ($m -notin 'JoinDemo26', 'JoinResult', 'JoinBilly') { Ensure-Pair | Out-Host; Stop-Timer; if (-not (Settle-All 30)) { Write-Host 'Run-Drops: the pair did not settle' } }
         $r = Test-Drop $m $l $h
         $global:DropResults += $r
         $r | Format-List | Out-String -Width 300 | Out-Host
@@ -2592,4 +2598,55 @@ function Pickup-Case([string]$Who, [string[]]$Takers) {
     Start-Sleep -Milliseconds 1500
     $b1 = @{ A = (Bottles A); B = (Bottles B) }
     [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1 }
+}
+# The health lines (once a minute) of $I since its mark, parsed.
+function HealthSince([string]$I) {
+    LogSince $I | ? { $_ -match 'coop: health: frames (\d+) avg ([\d.]+) ms max (\d+) ms >50ms (\d+) \| private (\d+) MB handles (\d+) \| net in (\d+) \(peak (\d+), drops (\d+)/(\d+)/(\d+)\) out (\d+) \(peak (\d+)\) \| (.*)$' } | % {
+        [pscustomobject]@{ I = $I; T = [int](LogSec $_); AvgMs = [double]$Matches[2]; MaxMs = [int]$Matches[3]; Hitches = [int]$Matches[4]; PrivMB = [int]$Matches[5]; Handles = [int]$Matches[6]
+            InPeak = [int]$Matches[8]; Drops = "$($Matches[9])/$($Matches[10])/$($Matches[11])"; OutPeak = [int]$Matches[13]; Rest = $Matches[14] } }
+}
+# One soak round's fight: both in tr1e (A first: A runs the zombies), the zombies kept alive (HP 300 on the owner), each
+# player fires $Shots; HP kept up (grabs pass Invincible).
+function Soak-Fight([int]$Shots = 3) {
+    foreach ($i in 'A', 'B') { if ((Room $i) -ne 30) { Warp $i 30 0; Wait-Room $i 30 20 | Out-Null } }
+    Settle-All 10 | Out-Null
+    foreach ($e in (Enemies A | ? { $_.Hp -gt 0 -and $_.Hp -lt 300 })) { & $Insp -p A --write write "0x$($e.Unit)+0x1030" '2C010000' | Out-Null }
+    foreach ($i in 'A', 'B') { Bot $i; Send-Re0Fire -Count $Shots -AimMs 300 -BetweenMs 250 | Out-Null; SetHp $i $(if ($i -eq 'A') { 150 } else { 250 }) }
+    Settle-All 10 | Out-Null
+    @(Enemies A | ? { $_.Hp -gt 0 }).Count
+}
+# One round's doors: both into tr07 (warps), then each through the west door into tr06 (A's door full, B's skipped).
+function Soak-Doors {
+    foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
+    Settle-All 10 | Out-Null; Flag A 73 1; Set-DoorSkip A off; Set-DoorSkip B always
+    foreach ($i in 'A', 'B') { Tp $i 4700 0 175 -90; Start-Sleep -Milliseconds 150; Bot $i; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Start-Sleep -Milliseconds 700 }
+    $ok = (Wait-RoomIn A 6, 30 20) -and (Wait-RoomIn B 6, 30 20)
+    Settle-All 10 | Out-Null; $ok
+}
+# M13 goal 3: rounds of a fight, pickups (each player, then both on one item), doors and (every 3rd round) a resync
+# for $Minutes under the simulator; then the health lines of both PCs. Returns the rounds and the health samples.
+function Test-Soak([double]$Minutes = 20, [int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; Invincible A 1; Invincible B 1
+    Set-SimBoth $Delay $Jitter $LossPct
+    $rounds = @(); $k = 0
+    while ($sw.Elapsed.TotalMinutes -lt $Minutes) {
+        $k++; $t = [Diagnostics.Stopwatch]::StartNew(); $r = [ordered]@{ Round = $k }
+        try {
+            $r.Zombies = Soak-Fight
+            $p = @(Pickup-Case A @('A'); Pickup-Case B @('B'); Pickup-Case A @('A', 'B'))
+            $r.Pickups = ($p | % { "$($_.Takers):$(if ($_.Ok) { 'ok' } else { "FAIL $($_.A) $($_.B)" })" }) -join ' '
+            $r.Doors = Soak-Doors
+            if ($k % 3 -eq 0) { Resync B; $r.Resync = [bool](Wait-Log B 'join: resumed with the host' 40); Settle-All 15 | Out-Null }
+            $d = @(); for ($j = 0; $j -lt 6; $j++) { $d = @(Compare-State); if (-not $d) { break }; Start-Sleep -Milliseconds 500 }
+            $r.Diff = $d -join '; '
+            $r.Mism = "$((StateOf A).Mismatches)/$((StateOf B).Mismatches)"
+        } catch { $r.Error = "$_" }
+        $r.Crash = (@('A', 'B') | % { if (-not (Proc $_)) { "$_ gone" } else { Wait-Log $_ 'CRASH|GAME ASSERT' 0.01 } } | ? { $_ }) -join '; '
+        $r.Sec = [math]::Round($t.Elapsed.TotalSeconds, 1)
+        $rounds += [pscustomobject]$r
+        [pscustomobject]$r | Format-List | Out-String -Width 300 | Out-Host
+        if ($r.Crash) { break }
+    }
+    Set-SimBoth 0 0 0; foreach ($i in 'A', 'B') { Set-DoorSkip $i ini }
+    [pscustomobject]@{ Rounds = $rounds; Health = @(HealthSince A) + @(HealthSince B); Minutes = [math]::Round($sw.Elapsed.TotalMinutes, 1) }
 }
