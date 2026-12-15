@@ -430,7 +430,10 @@ namespace
     // playback starts: BgSePause (game-state bit 0x800; the script's BgSeContinue 1 after the door
     // clears it here too), SetBGMFlag (+ BGM refresh 0x643490) and SetEffectFlag. Absolute writes of
     // the values the other PC wrote, so they can't conflict with the flag sync.
-    constexpr unsigned kPreEventOps[] = {0xF2 /* BgSePause */, 0x2D /* SetBGMFlag */, 0x2B /* SetEffectFlag */};
+    // BgSeContinue too: a straight run that pauses the background SE and continues it before the event op
+    // (ch03 T2: BgSePause at 0x189, BgSeContinue 0 at 0x228, Movie 21 at 0x22D) left it paused on the PC that
+    // played the movie directly, the spectating Billy PC, for the whole cable-car stretch (game-state 0x800).
+    constexpr unsigned kPreEventOps[] = {0xF2 /* BgSePause */, 0xF3 /* BgSeContinue */, 0x2D /* SetBGMFlag */, 0x2B /* SetEffectFlag */};
     constexpr unsigned kOpParamFlagMB = 0x1F, kOpFlagParamMB = 0x20;
 
     // Runs kPreEventOps of the straight run [from, pos) on thread `t` (each handler reads its
