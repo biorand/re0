@@ -29,7 +29,8 @@ namespace enhanced::coop::combat
         Grab = 0x1D3,      // room owner -> the PC of the grabbed player
         PlayerDied = 0x1D4,
         GameOver = 0x1D5,
-        // 0x1D6..0x1DF reserved.
+        HitEffect = 0x1D6, // room owner -> other PC: an enemy's hit effect to replay on its puppet
+        // 0x1D7..0x1DF reserved.
     };
 
     // ---- ShotFired (0x1D0) ------------------------------------------------------------------------
@@ -388,6 +389,90 @@ namespace enhanced::coop::combat
         r.U16();
         m.frame = r.U32();
         return r.Ok() && reason >= 1 && reason <= 3 && m.character <= enemy::kBilly;
+    }
+
+    // ---- HitEffect (0x1D6) ------------------------------------------------------------------------
+
+    // The hit-effect calls of the enemies' damage entries (vtable +0x8C). Each class draws its hit
+    // effects (blood, sparks, the zombie's fire and acid) from inside its damage entry, which only
+    // runs on the room's owner (the other PC's enemies are puppets, and the hits it routes are
+    // dropped there): the owner sends each call, and the other PC makes the same call on its puppet.
+    enum class HitEffectFn : uint8_t
+    {
+        DispEffectDamage = 0, // uEnemyBase::enemyDispEffectDamage(pos, part = a, weapon = b), 0x4C8B80 (10 classes and the 1st Queen Leech)
+        ZombieWeapon = 1,     // uEnemy10::dispEffectDamage(weapon = a), 0x41CAC0: the burning and acid rounds
+        CrawlerDamage = 2,    // uEnemy2c::dispEffectDamage(weapon = a), 0x441A60 (Plague Crawler)
+        StingerDamage = 3,    // uEnemy31::dispEffectDamage(weapon = a, b, c != 0), 0x459BD0 (Stinger)
+        SpiderDamage = 4,     // uEnemy34::putDamageEffect() at pos (its hit position +0x6B30), 0x462F60
+        LeechDamage = 5,      // uLeechBase::dispEffectDamage(a), 0x49BDC0
+        MarcusDamage = 6,     // uEnemy43::dispEffectDamage(a), 0x4A7AB0
+        Count = 7,
+    };
+
+    // flags
+    inline constexpr uint8_t kHitEffectFromPeer = 1; // the receiver's own player made the hit (it went there as EnemyHit)
+
+    // Whether an enemy type's damage entry calls enemyDispEffectDamage itself (the generic blood at
+    // the hit): zombies, Cerberus, crow, Hunter, Lurker, small bat, both Proto-Tyrants, Eliminator,
+    // Giant Bat, the 2nd Queen Leech. The shooter's PC draws it at once for its own hits on such an
+    // enemy, so it skips the owner's copy of that call (kHitEffectFromPeer).
+    inline bool DrawsGenericBlood(uint8_t type)
+    {
+        return (type >= 0x10 && type <= 0x1A) || (type >= 0x50 && type <= 0x6B) || type == 0x2A || type == 0x2B || type == 0x2F ||
+               type == 0x30 || type == 0x35 || type == 0x37 || type == 0x38 || type == 0x39 || type == 0x3C || type == 0x47;
+    }
+
+    // Wire layout (32 bytes):
+    //   0x00 u16 room
+    //   0x02 u16 slot, u8 childType, u8 childIndex   the enemy's net id
+    //   0x06 u8  type           its arrange type (the receiver's unit must be the same)
+    //   0x07 u8  fn             HitEffectFn
+    //   0x08 u8  flags          kHitEffectFromPeer
+    //   0x09 u8  c              StingerDamage's bool (0 / 1)
+    //   0x0A u16 reserved
+    //   0x0C f32 pos[3]         the effect's position minus the enemy's (fns with a position)
+    //   0x18 i32 a, 0x1C i32 b  the call's other arguments (by fn)
+    struct HitEffect
+    {
+        EnemyNetId enemy;
+        uint8_t type = 0;
+        HitEffectFn fn = HitEffectFn::DispEffectDamage;
+        uint8_t flags = 0;
+        uint8_t c = 0;
+        float pos[3] = {};
+        int32_t a = 0;
+        int32_t b = 0;
+    };
+    inline size_t EncodedSize(const HitEffect&) { return 32; }
+    inline void Write(Writer& w, const HitEffect& m)
+    {
+        w.U16(m.enemy.room);
+        WriteNetId(w, m.enemy);
+        w.U8(m.type);
+        w.U8(static_cast<uint8_t>(m.fn));
+        w.U8(m.flags);
+        w.U8(m.c);
+        w.U16(0);
+        for (float p : m.pos)
+            WriteF32(w, p);
+        w.U32(static_cast<uint32_t>(m.a));
+        w.U32(static_cast<uint32_t>(m.b));
+    }
+    inline bool Read(Reader& r, HitEffect& m)
+    {
+        uint16_t room = r.U16();
+        ReadNetId(r, m.enemy, room);
+        m.type = r.U8();
+        uint8_t fn = r.U8();
+        m.fn = static_cast<HitEffectFn>(fn);
+        m.flags = r.U8();
+        m.c = r.U8();
+        r.U16();
+        for (float& p : m.pos)
+            p = ReadF32(r);
+        m.a = static_cast<int32_t>(r.U32());
+        m.b = static_cast<int32_t>(r.U32());
+        return r.Ok() && fn < static_cast<uint8_t>(HitEffectFn::Count) && !enemy::BadRoom(room) && m.enemy.Valid() && enemy::Finite(m.pos, 3);
     }
 
     // ---- Encode / decode --------------------------------------------------------------------------

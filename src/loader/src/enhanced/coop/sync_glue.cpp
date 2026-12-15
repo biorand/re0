@@ -2085,6 +2085,7 @@ namespace enhanced::coop
             Log("coop: sync: SetEnemyFlag op serialized with the enemy flag spawns: %d/1", ok);
         }
         InstallEnemyHooks();
+        InstallEffectHooks();
         InstallStoryHooks();
     }
 

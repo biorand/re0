@@ -113,6 +113,7 @@ namespace enhanced::coop
         bool enemies = false;                   // enemies=0: each PC runs its own enemies (no M5 enemy sync)
         bool story = false;                     // story=0: no story sync (triggers, cutscene barrier, splits, spectating)
         bool leechSync = false;                 // leech_sync=0: no LeechPieces (0x1CC) for the leech-form Marcus (M6e, M7)
+        bool effectLog = false;                 // effect_log=1 (tests): log every effect spawn (effect_glue.cpp)
     };
 
     struct CoopConfig
@@ -473,6 +474,8 @@ namespace enhanced::coop
                 g.story = flag(v);
             else if (key == "leech_sync")
                 g.leechSync = flag(v);
+            else if (key == "effect_log")
+                g.effectLog = flag(v);
             else if (key == "resync_slot")
                 g.spareSlot = number(key, v, 20, 1, 20) - 1;
             else
