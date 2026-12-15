@@ -1470,10 +1470,19 @@ namespace
 
     ::game::uPlayerBase* RebeccaUnit() { return LocalChar() == story::kRebecca ? LocalUnit() : PartnerUnit(); }
 
-    // EventProc 24's partner (the valve turner): Rebecca's unit on this PC during a co-op story.
+    // Alone in a co-op session (the other player dropped out or quit): the Rebecca PC still turns the valves itself.
+    // The game's turner is the AI partner's job (PlayerEventStart 6), and here Rebecca is the player and Billy the AI:
+    // the host left alone in pl18 during the valve phase had no way to turn a valve until the guest came back.
+    bool ValveAlone()
+    {
+        return s_story != nullptr && !Active() && Opt().story && enhanced::coop::GetConfig().session && LocalChar() == story::kRebecca &&
+               enhanced::coop::StorySoloCharacter() == 1;
+    }
+
+    // EventProc 24's partner (the valve turner): Rebecca's unit on this PC during a co-op story, and alone.
     ::game::uPlayerBase* __fastcall Hook_ValvePartner(::game::sPlayer* players)
     {
-        if (Active() && players != nullptr && LocalChar() == story::kRebecca)
+        if ((Active() || ValveAlone()) && players != nullptr && LocalChar() == story::kRebecca)
             return players->mpControlled;
         return players->getPartner();
     }
@@ -3454,7 +3463,11 @@ namespace enhanced::coop
     {
         s_playableThisFrame = true;
         if (!Active())
+        {
+            if (ValveAlone())
+                ValveOnPlayable(NowMs());
             return;
+        }
         PumpBgChange(NowMs());
         ValveOnPlayable(NowMs());
         // A pull: put the player where the event wants it once the room is ours.
