@@ -1896,21 +1896,23 @@ function Sweep-Rooms([object[]]$Cases, [string]$Out = (Join-Path $env:TEMP "re0-
 # Stinger: tr0b T6 (zone 4, flag 120 set and 78 clear) -> Movie 11. Giant Bat: ch01 T4's flags 214/404 and EF83,
 # then a re-entry (the bat flies at once). Proto-Tyrant 2: pl13 T5 (camera 4/5 with local flag 2, which the other
 # player in zone 3/6 sets) -> Demo 112. Queen Leech 1: pl17, its intro (Demo 33) at the warp. Centurion: sh1d EF111
-# (no story context: its death trigger T9 needs flag 178). Returns the boss's slot, or $null.
-function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'QueenLeech1', 'Centurion')][string]$Boss) {
+# (no story context: its death trigger T9 needs flag 178). Queen Leech 2: pl18 (T2 runs on entry), Movie 34 skipped;
+# End-QueenLeech2 then takes it to Demo 124 and Turn-Valves to the staff roll. Returns the boss's slot, or $null.
+function Start-BossFight([ValidateSet('Stinger', 'GiantBat', 'ProtoTyrant2', 'QueenLeech1', 'QueenLeech2', 'Centurion')][string]$Boss) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     switch ($Boss) {
         'Stinger' { foreach ($i in 'A', 'B') { Flag $i 120 1 }; Warp-Both 11 | Out-Null; Set-Pos A 2540 250 190 }
         'GiantBat' { Arm-Room ch01 | Out-Null; foreach ($i in 'A', 'B') { Flag $i 214 1; Flag $i 404 1 }; Warp-Both 99 | Out-Null; Warp-Both 100 | Out-Null }
         'ProtoTyrant2' { Arm-Room pl13 -NoAct | Out-Null; Warp-Both 160 | Out-Null; Set-Pos B 5950 0 4550; Set-Pos A 5950 0 4560; Start-Sleep 1.5; Set-Pos A 6000 0 5000; Set-Pos B 5940 0 5000 }
         'QueenLeech1' { Warp-Both 164 | Out-Null }
+        'QueenLeech2' { Warp-Both 165 | Out-Null }
         'Centurion' { Arm-Room sh1d -Types 0x3A | Out-Null; Warp-Both 65 | Out-Null }
     }
     $t = [Diagnostics.Stopwatch]::StartNew()
     while ($t.Elapsed.TotalSeconds -lt 4 -and -not ((EventOf A).InEvent -or (EventOf B).InEvent)) { Start-Sleep 0.3 }
     $t.Restart()
     while (((EventOf A).InEvent -or (EventOf B).InEvent) -and $t.Elapsed.TotalSeconds -lt 25) { Skip-Event | Out-Null; Start-Sleep 0.5 }
-    $types = @{ Stinger = 0x31; GiantBat = 0x3C; ProtoTyrant2 = 0x38; QueenLeech1 = 0x46; Centurion = 0x3A }
+    $types = @{ Stinger = 0x31; GiantBat = 0x3C; ProtoTyrant2 = 0x38; QueenLeech1 = 0x46; QueenLeech2 = 0x47; Centurion = 0x3A }
     $unit = Ens A | ? Type -eq $types[$Boss] | Select-Object -First 1 # not $boss: names ignore case
     "Start-BossFight {0}: {1:N1} s, slot {2} routine {3}/{4} hp {5}; events A {6} B {7}" -f $Boss, $sw.Elapsed.TotalSeconds, $unit.Slot, $unit.R, $unit.Sub, $unit.Hp, (EventOf A).Key, (EventOf B).Key | Out-Host
     if ($unit) { $unit.Slot }
@@ -2054,6 +2056,42 @@ function Route-Split11([string]$First = 'B') {
         while ((Get-Date) -lt $d -and -not ((Room $i) -eq 165 -and (PhaseNo $i) -eq 1 -and -not (EventOf $i).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 }
     }
     "Route-Split11: {0:N1} s (A '{1}' timer {2}, B '{3}' timer {4})" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (Timer A), (StatusOf B), (Timer B)
+}
+# Queen Leech 2 (pl18): the owner's copy set to $Hp, then $Shooter shoots it to 1 (the damage entry stops there):
+# Demo 124 on both, skipped, then the Gate Operation Manual closed (Enter takes it, Esc closes). ~8 s.
+function End-QueenLeech2([string]$Shooter = 'B', [string]$Owner = 'A', [int]$Hp = 20) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $ql = Ens $Owner | ? Type -eq 0x47 | Select-Object -First 1
+    if (-not $ql) { return "End-QueenLeech2: no Queen Leech on $Owner" }
+    & $Insp -p $Owner --write write "0x$($ql.Unit)+0x1030" (([BitConverter]::GetBytes([int32]$Hp) | % { $_.ToString('X2') }) -join '') | Out-Null
+    for ($k = 0; $k -lt 10 -and -not ((EventOf A).InEvent -and (EventOf B).InEvent); $k++) { Shoot $Shooter $ql.Slot; Start-Sleep 0.5 }
+    $ev = "A $((EventOf A).Key) B $((EventOf B).Key)"
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    while ($t.Elapsed.TotalSeconds -lt 30 -and -not ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1)) {
+        foreach ($i in 'A', 'B') { if ((PhaseNo $i) -eq 5) { Bot $i; Send-Re0Input -Keys Enter -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 400; CoopSkip $i 1 } }
+        try { Skip-Event | Out-Null } catch {}; Start-Sleep 0.3 # one PC can wait at the next barrier
+    }
+    "End-QueenLeech2: {0:N1} s, events at HP 1: {1}; flag 377 A {2} B {3}" -f $sw.Elapsed.TotalSeconds, $ev, "$(& $Insp -p A 'flags 377')", "$(& $Insp -p B 'flags 377')"
+}
+# The four pl18 valves turned by Rebecca's player ($I): teleported to each stand point (room x, z + the scene's offset
+# (0, 2700, -7350)), Action (F), the turn (~14 s, the motion's four loops), the shutter movie skipped. After the fourth:
+# Movies 43 and 29, Demo 130, Movie 35 (the ending) skipped to the staff roll (phase 16). Close the games there: the
+# results and the clear save come next. ~100 s.
+function Turn-Valves([string]$I = 'A') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $I
+    $valves = @(@(421.6, -5393.5), @(217.7, -6778.2), @(2279.1, -5403.8), @(123.7, -6026.2))
+    for ($n = 0; $n -lt 4; $n++) {
+        $v = $valves[$n]; $t = [Diagnostics.Stopwatch]::StartNew()
+        Tp $I $v[0] 2700 $v[1] | Out-Null; Start-Sleep 0.3; Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+        if (-not (Wait-Log $I "valve $($n + 1) \(flag" 3)) { Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
+        $done = [bool](Wait-Log $I "valve $($n + 1) turned" 30)
+        $t2 = [Diagnostics.Stopwatch]::StartNew(); while ($t2.Elapsed.TotalSeconds -lt 6 -and -not ((EventOf A).InEvent -or (EventOf B).InEvent)) { Start-Sleep 0.2 }
+        $ev = "A $((EventOf A).Key) B $((EventOf B).Key)"
+        # After valve 4 one PC can already wait at Demo 130's barrier while the other skips Movie 29: Skip-Event throws then.
+        while (((EventOf A).InEvent -or (EventOf B).InEvent -or ($n -eq 3 -and -not ((PhaseNo A) -eq 16 -and (PhaseNo B) -eq 16))) -and $t2.Elapsed.TotalSeconds -lt 60) { try { Skip-Event | Out-Null } catch {}; Start-Sleep 0.3 }
+        "valve {0}: turned {1} in {2:N1} s, flag {3} on both: {4}/{5}, movie {6}" -f ($n + 1), $done, $t.Elapsed.TotalSeconds, (378 + $n), "$(& $Insp -p A "flags $(378 + $n)")", "$(& $Insp -p B "flags $(378 + $n)")", $ev
+        if (-not $done) { break }
+    }
+    "Turn-Valves: {0:N1} s, phase A {1} B {2}" -f $sw.Elapsed.TotalSeconds, (PhaseNo A), (PhaseNo B)
 }
 # ==== Floor falls and odd deaths (Dec 2026, night 2) ====================================================
 # Rec-Start: $I's players (last hit group/index, grab phase, attacker) and enemies sampled every $Ms in the background
