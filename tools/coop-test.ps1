@@ -3254,3 +3254,58 @@ function Stack-Sample([string]$I, [int]$Tid, [int]$N = 5, [int]$Words = 256) {
     $p = Proc $I; if (-not $p -or $p.Path -notlike "$CoopRoot\*") { throw 'refusing' }
     for ($k = 0; $k -lt $N; $k++) { [Stk.T]::Sample($p.Id, $Tid, $Words); Start-Sleep -Milliseconds 200 }
 }
+
+# ==== Spectator night (16 Dec 2026): the spectator's freeze, its keys, the switch-character button's watch =====
+# Reads (re0-inspect): the controlled unit (or the partner with -Partner) and sGameUnit's chara line 9: Hold = its no-move
+# bit (0x2 at [0xE2D434]+0x100: a spectator's hold or a pause mode), Stop = the pause modes stop it (+0x33D8D4 bit 9).
+function CtlUnit([string]$I, [switch]$Partner) {
+    $u = if ($Partner) { '[[0xDCBF3C]+0x3C]' } else { '[[0xDCBF3C]+0x2C]' }
+    $o = & $Insp -p $I "u16 $u+0x4A4 ; f32 $u+0x4EC ; u32 [0xE2D434]+0x100 ; u32 [0xE2D434]+0x33D8D4 ; f32 $u+0x40 ; f32 $u+0x48"
+    $n = { param($l) [int64](($l -replace ' .*', '')) }
+    [pscustomobject]@{ Mot = ('0x{0:X4}' -f (& $n $o[0])); Frame = [double]$o[1]; Hold = ((& $n $o[2]) -band 2) -ne 0; Stop = ((& $n $o[3]) -shr 9 -band 1) -eq 1; X = [int][double]$o[4]; Z = [int][double]$o[5] }
+}
+# The unit holds its pose: the same motion, frame and place over $Ms (a walk cycle on the spot changes the frame).
+function Still([string]$I, [switch]$Partner, [int]$Ms = 600) { $a = CtlUnit $I -Partner:$Partner; Start-Sleep -Milliseconds $Ms; $b = CtlUnit $I -Partner:$Partner; $a.Mot -eq $b.Mot -and $a.Frame -eq $b.Frame -and $a.X -eq $b.X -and $a.Z -eq $b.Z }
+function Cut([string]$I) { [int](& $Insp -p $I 'i32 [[0xDCBF40]+0x20]+0x10') }                        # the current scene's camera cut
+function CamTarget([string]$I) { [int]((& $Insp -p $I 'u32 [0xDCBE9C]+0x58') -replace ' .*', '') }   # 0 controlled, 1 partner, 2 script
+function PauseMenu([string]$I) { [int]((& $Insp -p $I 'u32 [0xDCBEA8]+0x24') -replace ' .*', '') }   # sGamePause state, 0 closed
+function PadStart([string]$I) { Bot $I; Send-Re0Input -PadButtons 0x10 -UsePad -TtlFrames 8 | Out-Null; Start-Sleep -Milliseconds 800 }
+function StatusOfLine([string]$I) { $c = & $Insp -p $I coop; if ("$c" -match 'status "([^"]*)"') { $Matches[1] } else { '' } }
+# Back to the main phase: the story's Esc injection (CoopTest 6, forced), as often as needed.
+function Close-ToMain([string]$I, [int]$Tries = 6) { for ($n = 0; $n -lt $Tries -and (PhaseNo $I) -ne 1; $n++) { CoopSkip $I 1; Start-Sleep -Milliseconds 800 }; (PhaseNo $I) -eq 1 }
+
+# The player ($P) walks and stops its characters (inventory C, map Q, pause menu: pad Start); the spectator ($S) must hold its
+# view (the watched character's pose) until the player plays again. One row per case; times from the menu key.
+function Test-SpectatorFreeze([string]$P = 'A', [string]$S = 'B') {
+    $rows = @()
+    foreach ($case in 'inventory', 'map', 'pause') {
+        $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $S
+        Bot $P; Send-Re0Input -Keys W -TtlFrames 120 | Out-Null; Start-Sleep -Milliseconds 600
+        switch ($case) { 'inventory' { K C 4 $P } 'map' { K Q 4 $P } 'pause' { PadStart $P } }
+        $still = Still $S; $u = CtlUnit $S; $ph = Phase $P
+        switch ($case) { 'pause' { PadStart $P } default { K C 4 $P; Close-ToMain $P | Out-Null } }
+        Start-Sleep -Milliseconds 600; $moves = -not (Still $S -Ms 300)
+        $rows += [pscustomobject]@{ Case = $case; Player = ($ph -replace '.*(phase \d+ \S+).*pause (0x[0-9A-F]+).*', '$1 pause $2'); SpectatorStill = $still; Hold = $u.Hold; AnimatesAfter = $moves; Log = "$(Wait-Log $S 'coop: spectate: the other' 0.1)" -replace '.*coop: spectate: ', ''; Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+    }
+    $rows
+}
+# The spectator's keys: C, Q and F must open nothing (phase 1), pad Start opens and closes the pause menu.
+function Test-SpectatorKeys([string]$S = 'B') {
+    Mark $S; $r = [ordered]@{}
+    foreach ($k in 'C', 'Q', 'F') { K $k 6 $S; Start-Sleep -Milliseconds 300; $r[$k] = PhaseNo $S }
+    PadStart $S; $r['StartOpens'] = PauseMenu $S; PadStart $S; $r['StartCloses'] = (PauseMenu $S) -eq 0
+    $r['HeldBack'] = @(LinesFrom $S $global:M14Marks[$S] | Select-String 'coop: input: ').Count
+    [pscustomobject]$r
+}
+# The switch-character button (V) on $W while both play in one room: the camera follows $O's character through its cuts, $W's
+# character doesn't move, V again gives it back. $Zones: positions in $O's room with different cuts (tr21's by default).
+function Test-Watch([string]$W = 'B', [string]$O = 'A', $Zones = @(@(7739, 250, 130), @(7221, 250, 161), @(6683, 250, 11))) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $W; $r = [ordered]@{}
+    K V 4 $W; $r['Target'] = CamTarget $W; $r['Status'] = StatusOfLine $W
+    $cuts = foreach ($z in $Zones) { Tp $O $z[0] $z[1] $z[2]; Start-Sleep -Milliseconds 900; "$(Cut $O)/$(Cut $W)" }
+    $r['Cuts (other/watcher)'] = $cuts -join ' '
+    $a = CtlUnit $W; Hold W 600 $W; K C 4 $W; $b = CtlUnit $W
+    $r['OwnMoved'] = [math]::Abs($a.X - $b.X) + [math]::Abs($a.Z - $b.Z); $r['PhaseAfterC'] = PhaseNo $W
+    K V 4 $W; $r['TargetAfter'] = CamTarget $W; $r['Sec'] = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
