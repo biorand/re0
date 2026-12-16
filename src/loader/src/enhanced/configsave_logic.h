@@ -35,20 +35,26 @@ namespace enhanced::configsave
         return state != kManagerClosed && state != kManagerQuitToTitle;
     }
 
-    // After a manager's move: its mState now. A manager seen for the first time starts closed, so one released while
-    // open (a new game makes a new sSubMenu) is forgotten.
+    // After a manager's move: its mState now. Only the open manager is followed: other managers may move closed in the
+    // same frame (after Quit Game the old in-game manager keeps moving in 0x16 until the next game's sSubMenu replaces
+    // it), and they must not make the watch forget the open one. A manager that opens while another is followed takes
+    // over (one released while open, as a new game's sSubMenu replaces the old, is forgotten).
     inline OptionsEvent StepOptionsWatch(OptionsWatch& w, const void* manager, int32_t state)
     {
-        if (manager != w.manager)
+        if (IsMenuOpen(state))
         {
+            if (w.open && w.manager == manager)
+                return OptionsEvent::None;
             w.manager = manager;
-            w.open = false;
+            w.open = true;
+            return OptionsEvent::Opened;
         }
-        bool open = IsMenuOpen(state);
-        if (open == w.open)
-            return OptionsEvent::None;
-        w.open = open;
-        return open ? OptionsEvent::Opened : OptionsEvent::Closed;
+        if (w.open && w.manager == manager)
+        {
+            w.open = false;
+            return OptionsEvent::Closed;
+        }
+        return OptionsEvent::None;
     }
 
     // One sApp item's value as saveItem would write it: its type, and the value's bits (a double's bits for kReal).

@@ -42,11 +42,22 @@ namespace
         CHECK(StepOptionsWatch(w, &kSubMenu, kManagerQuitToTitle) == OptionsEvent::Closed);
         CHECK(StepOptionsWatch(w, &kSubMenu, kManagerQuitToTitle) == OptionsEvent::None);
 
-        // A manager released while open: the next one starts closed.
+        // A closed manager moving in the same frames as the open one (the old in-game manager left in 0x16 after Quit
+        // Game while the title's Options are open) doesn't hide the open one's close.
         CHECK(StepOptionsWatch(w, &kTitle, 3) == OptionsEvent::Opened);
-        CHECK(StepOptionsWatch(w, &kSubMenu, 0) == OptionsEvent::None);
+        CHECK(StepOptionsWatch(w, &kSubMenu, kManagerQuitToTitle) == OptionsEvent::None);
+        CHECK(StepOptionsWatch(w, &kTitle, 4) == OptionsEvent::None);
+        CHECK(StepOptionsWatch(w, &kSubMenu, kManagerQuitToTitle) == OptionsEvent::None);
+        CHECK(StepOptionsWatch(w, &kSubMenu, kManagerClosed) == OptionsEvent::None);
+        CHECK(StepOptionsWatch(w, &kTitle, kManagerClosed) == OptionsEvent::Closed);
         CHECK(!w.open);
+
+        // A manager released while open: the next one to open takes over, and the released one's closed moves (a new
+        // manager at its address) report nothing.
+        CHECK(StepOptionsWatch(w, &kTitle, 3) == OptionsEvent::Opened);
         CHECK(StepOptionsWatch(w, &kSubMenu, 1) == OptionsEvent::Opened);
+        CHECK(StepOptionsWatch(w, &kTitle, 0) == OptionsEvent::None);
+        CHECK(StepOptionsWatch(w, &kSubMenu, 0) == OptionsEvent::Closed);
     }
 
     void TestCountChanged()

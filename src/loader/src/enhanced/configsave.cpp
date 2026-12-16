@@ -24,6 +24,7 @@
 #include "log.h"
 
 #include "game/gui/option/uOptionManager.h"
+#include "mt/MtRegistry.h"
 #include "mt/sApp.h"
 #include "mt/sMain.h"
 
@@ -35,6 +36,7 @@
 #include <vector>
 
 using game::gui::uOptionManager;
+using mt::MtRegistry;
 using mt::sApp;
 using mt::sMain;
 
@@ -49,13 +51,13 @@ namespace
     constexpr uintptr_t kMainMove = 0x759C70;        // sMain::move
     constexpr uintptr_t kExitWriteSite = 0x755A6C;   // sApp::run: call sApp::saveItem after the message loop
     constexpr uintptr_t kSaveItem = 0x756A40;        // sApp::saveItem
-    constexpr uintptr_t kConfigPath = 0xDC1FA4;      // the config.ini MtRegistry's path (MtRegistry 0xDC1FA0 + 4)
 
     CRITICAL_SECTION s_lock;
     bool s_exiting;                     // under s_lock: the game's exit write ran (or runs); the items are going away
     bool s_haveBaseline;                // under s_lock
     std::vector<ItemValue> s_baseline;  // under s_lock: what config.ini holds as far as we know
-    OptionsWatch s_watch;               // the managers' moves (one at a time)
+    SRWLOCK s_watchLock = SRWLOCK_INIT; // the managers' moves may run on several job threads
+    OptionsWatch s_watch;               // under s_watchLock: the open manager
     volatile LONG s_closed;             // an Options menu closed; the game thread takes it
 
     // The items as saveItem writes them (the getter it uses for each type).
@@ -108,7 +110,10 @@ namespace
     void __fastcall Hook_ManagerMove(uOptionManager* manager)
     {
         manager->move();
-        if (StepOptionsWatch(s_watch, manager, manager->mState) == OptionsEvent::Closed)
+        AcquireSRWLockExclusive(&s_watchLock);
+        OptionsEvent event = StepOptionsWatch(s_watch, manager, manager->mState);
+        ReleaseSRWLockExclusive(&s_watchLock);
+        if (event == OptionsEvent::Closed)
             InterlockedExchange(&s_closed, 1);
     }
 
@@ -117,13 +122,15 @@ namespace
     {
         main->move();
 
-        bool closed = InterlockedExchange(&s_closed, 0) != 0;
-        if (!closed && s_haveBaseline)
+        if (s_closed == 0 && s_haveBaseline)
             return; // every other frame (s_haveBaseline only goes from false to true)
         sApp* app = sApp::mpInstance;
         if (app == nullptr)
             return;
-        EnterCriticalSection(&s_lock);
+        // Never wait: the only other holder is the exit write, which writes every item itself and ends our writes.
+        if (!TryEnterCriticalSection(&s_lock))
+            return;
+        bool closed = InterlockedExchange(&s_closed, 0) != 0;
         switch (NextAction(closed, s_haveBaseline, s_exiting))
         {
         case Action::None:
@@ -174,7 +181,7 @@ namespace
 
     LPCSTR Redirect(LPCSTR file)
     {
-        if (file != nullptr && _stricmp(file, reinterpret_cast<const char*>(kConfigPath)) == 0)
+        if (file != nullptr && _stricmp(file, &MtRegistry::mConfigPath) == 0)
             return s_redirectA.c_str();
         return file;
     }
@@ -195,6 +202,15 @@ namespace
         std::string path;
         if (!DebugConfigIni(path) || path.empty())
             return;
+        // A relative path would go to %WINDIR% (the profile APIs' rule): make it absolute from the working directory.
+        char full[MAX_PATH];
+        DWORD len = GetFullPathNameA(path.c_str(), MAX_PATH, full, nullptr);
+        if (len == 0 || len >= MAX_PATH)
+        {
+            Log("debug: config_ini=%s: not a usable path; config.ini is not redirected", path.c_str());
+            return;
+        }
+        path = full;
         HMODULE exe = GetModuleHandleW(nullptr);
         s_redirectA = path;
         s_realGetProfile = reinterpret_cast<GetPrivateProfileStringAFn>(HookImport(
