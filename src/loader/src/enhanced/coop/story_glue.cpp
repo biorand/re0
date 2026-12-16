@@ -905,6 +905,7 @@ namespace
         uint32_t scriptPos = 0;
         uint8_t ordinal = 0;
         uint8_t script[8] = {};
+        bool orphan = false; // review ST3: the story session ended during the playback; it only finishes (DropStory)
     };
     DirectPlay s_direct;
 
@@ -980,6 +981,8 @@ namespace
 
     void StartDirectTail(bool hold)
     {
+        if (s_story == nullptr)
+            return; // review ST3: the session ended during the playback (RunDirect skips the tail then too)
         char code[16];
         RoomCode(s_direct.triggerRoom, code);
         auto trig = ::game::script::sEventScript::m_instance;
@@ -1062,6 +1065,11 @@ namespace
     {
         // Like a script thread: only while the room phase is Main (the handler requests the demo or
         // movie phase and finishes after it, the way a held script resumes).
+        if (s_direct.active && s_direct.orphan && enhanced::coop::SyncArea() != 3)
+        {
+            s_direct.active = false; // review ST3: that game is over; its playback must not start in the next one
+            Log("coop: story: direct %s %u dropped: the game it played in is over", KindName(s_direct.kind), s_direct.id);
+        }
         if (!s_direct.active || !s_playableThisFrame)
             return;
         OpFn f = s_direct.kind == story::EventKind::Demo ? s_origDemo : s_origMovie;
@@ -1069,6 +1077,15 @@ namespace
         if (ThreadAt(s_direct.thread)->mPc == 0 && now - s_direct.startMs < 300000)
             return;
         s_direct.active = false;
+        if (s_direct.orphan)
+        {
+            // Review ST3: the session ended (or restarted) during the playback: its barrier and the rest of the trigger
+            // belonged to that session. exec'ing the trigger here started it from the beginning.
+            Log("coop: story: direct %s %u finished after %u ms, after the story session it played for ended: the rest of the "
+                "script doesn't run here",
+                KindName(s_direct.kind), s_direct.id, now - s_direct.startMs);
+            return;
+        }
         bool hold = Active() && s_story->Barrier().OnLocalEnd(now, s_out);
         s_holdSinceMs = now;
         Log("coop: story: direct %s %u finished after %u ms%s", KindName(s_direct.kind), s_direct.id, now - s_direct.startMs,
@@ -4028,6 +4045,12 @@ namespace
         s_story->SetConnected(false, out, apply);
         s_story.reset();
         s_eventWatch.Clear();
+        // Review ST3: a direct playback still on finishes (the game's demo or movie phase waits for its op), without
+        // this session's end barrier or the rest of the trigger. An item screen for the other player's run is the game's own.
+        if (s_direct.active)
+            s_direct.orphan = true;
+        s_fetchWait = {};
+        s_fetchRun = {};
         s_endHolds.clear();
         s_replayQueue.Clear();
         s_directWaiting.clear();
