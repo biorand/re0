@@ -595,7 +595,8 @@ namespace
         LeaveCriticalSection(&s_lock);
     }
 
-    // The main page's rows: the co-op ones only in a session. Players invite from Steam's friends list.
+    // The main page's rows: the co-op ones only in a session. Players invite from Steam's friends list. The co-op test
+    // rows (desync, drop, network cut) only with enhanced-debug.ini: a player shouldn't break their own session from F5.
     enum class MainRow
     {
         RoomJump,
@@ -616,8 +617,12 @@ namespace
         for (MainRow r : {MainRow::RoomJump, MainRow::Save, MainRow::Invincible, MainRow::Inventory, MainRow::ItemBox})
             out[n++] = r;
         if (enhanced::coop::GetConfig().session)
-            for (MainRow r : {MainRow::Resync, MainRow::Desync, MainRow::Drop, MainRow::NetCut})
-                out[n++] = r;
+        {
+            out[n++] = MainRow::Resync;
+            if (enhanced::DebugEnabled())
+                for (MainRow r : {MainRow::Desync, MainRow::Drop, MainRow::NetCut})
+                    out[n++] = r;
+        }
         out[n++] = MainRow::Close;
         return n;
     }
@@ -796,17 +801,17 @@ namespace
                 SetStatus("Co-op: asked the host for its game");
                 s_open = false;
             }
-            else if (r == MainRow::Desync)
+            else if (r == MainRow::Desync && enhanced::DebugEnabled())
             {
                 enhanced::coop::SyncDesyncTest(kDesyncTestFlag);
                 SetStatus("Co-op: flag 0x%03X flipped on this PC only", kDesyncTestFlag);
             }
-            else if (r == MainRow::Drop)
+            else if (r == MainRow::Drop && enhanced::DebugEnabled())
             {
                 enhanced::coop::SyncDropTest();
                 SetStatus("Co-op: drop test queued");
             }
-            else if (r == MainRow::NetCut)
+            else if (r == MainRow::NetCut && enhanced::DebugEnabled())
             {
                 enhanced::coop::NetDebugCut(15000);
                 SetStatus("Co-op: network cut for 15 s (the connection times out after 10 s)");
