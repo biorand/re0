@@ -564,6 +564,9 @@ internal static class Program
         ["ui"] = g => [Ui(g)],
         ["coop"] = g => [Coop(g)],
         ["area"] = g => [AreaName(g)],
+        // The shared countdown (script manager +0x2C, ticks at 30/s, -1 stopped), round-trip precision: `sample timer 2` on both
+        // games lines the two timers up by wall clock (the guest's timer against the host's, a frame is 0.5 tick).
+        ["timer"] = g => { uint sm = g.P(0xDCBEBC); return [sm != 0 ? $"timer {g.F32(sm + 0x2C):R}" : "timer none"]; },
         // Players (with the last hit's group/index +0x69C4/+0x69C8 and the grab phase +0x69CC) and enemies: what a fight did.
         ["fight"] = g => Players(g).Select(l => l.StartsWith("controlled") || l.StartsWith("partner") ? l + PlayerDamage(g, l.StartsWith("controlled") ? 0x2Cu : 0x3Cu) : l).Concat(Enemies(g)),
     };

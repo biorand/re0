@@ -5002,3 +5002,25 @@ function Test-CableCarNodes {
         A = @(LogSince A | Select-String 'hashes differ|room \w+ resync|arrange node \d+ moved' | % { $_.Line -replace '^.*?coop: ', '' })
         B = @(LogSince B | Select-String 'hashes differ|room \w+ resync|arrange node \d+ moved' | % { $_.Line -replace '^.*?coop: ', '' }) }
 }
+# The guest's timer against the host's at the same wall-clock instants (M12's "~1 frame above"): `sample timer` on both
+# games at once ($Ms apart, $Sec long); each guest sample against the host's value at that instant (the last host sample
+# before it, plus the ticks elapsed since at 30/s). Mean / median of guest - host in ticks and frames (1 frame = 0.5 tick).
+function Timer-Offset([double]$Sec = 6, [int]$Ms = 2) {
+    $dir = Join-Path $env:TEMP "re0-timer-$CoopTag"; New-Item -ItemType Directory -Force $dir | Out-Null
+    $pa = Start-Process -FilePath $Insp -ArgumentList '-p', 'A', '-t', $Sec, 'sample', 'timer', $Ms -RedirectStandardOutput "$dir\a.txt" -NoNewWindow -PassThru
+    $pb = Start-Process -FilePath $Insp -ArgumentList '-p', 'B', '-t', $Sec, 'sample', 'timer', $Ms -RedirectStandardOutput "$dir\b.txt" -NoNewWindow -PassThru
+    $pa.WaitForExit(); $pb.WaitForExit()
+    $read = { param($f) @(Get-Content $f | % { if ($_ -match '^(\d+) timer (-?[\d.E+-]+)$') { [pscustomobject]@{ T = [long]$Matches[1]; V = [double]$Matches[2] } } }) }
+    $a = & $read "$dir\a.txt"; $b = & $read "$dir\b.txt"
+    # The host's value changes once a frame: its change instants (the first sample of each value).
+    $steps = @(); $last = $null; foreach ($s in $a) { if ($s.V -ne $last) { $steps += $s; $last = $s.V } }
+    $d = @(); $j = 0
+    foreach ($s in $b) {
+        while ($j + 1 -lt $steps.Count -and $steps[$j + 1].T -le $s.T) { $j++ }
+        if ($steps.Count -eq 0 -or $steps[$j].T -gt $s.T -or $s.V -le 0) { continue }
+        $d += $s.V - $steps[$j].V
+    }
+    if ($d.Count -eq 0) { return "Timer-Offset: no samples (A $($a.Count), B $($b.Count))" }
+    $sorted = $d | Sort-Object; $mean = ($d | Measure-Object -Average).Average; $med = $sorted[[int]($sorted.Count / 2)]
+    "Timer-Offset: {0} guest samples, host steps {1} ({2:N1} ms apart); guest - host mean {3:N3} ticks ({4:N2} frames), median {5:N3} ({6:N2} frames)" -f $d.Count, $steps.Count, (($steps[-1].T - $steps[0].T) / [math]::Max(1, $steps.Count - 1)), $mean, ($mean / 0.5), $med, ($med / 0.5)
+}
