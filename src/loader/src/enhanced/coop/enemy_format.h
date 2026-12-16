@@ -172,7 +172,8 @@ namespace enhanced::coop::enemy
     //   0x24 f32  speed         motion speed +0x1004 (cMotionCtrl +0x0C; vtable +0xCC sets it)
     //   0x28 i16  hp            +0x1030
     //   0x2A u8   target        +0x6B80 as a character (0 none, 1 Rebecca, 2 Billy), look-at only
-    //   0x2B u8   variant       +0x6AB0 (zombie), +0x6AE8 surface (giant spider 0x34); 0 for others
+    //   0x2B u8   variant       +0x6AB0 (zombie), +0x6AE8 surface (giant spider 0x34); Marcus's leech
+    //                           child (0x41): LeechVariant (parked in Marcus, hidden); 0 for others
     //   0x2C u32  attr[4]       +0x6840, +0x6844, +0x6848, +0x684C
     //   0x3C u32  state         +0x6A0C & ~kStateNoCopy
     //   0x40 u32  meshBits[2]   +0x110, +0x114 (model part n = bit n)
@@ -212,6 +213,19 @@ namespace enhanced::coop::enemy
         bool operator==(const EnemyState&) const = default;
     };
     inline constexpr size_t kEnemyStateSize = 88;
+
+    // Marcus's leech children (0x41) in EnemyState::variant: bit 0 parked in Marcus (its act flag +0x67C4 is
+    // 0xFFFF, ready to be thrown: Marcus's update keeps it on him and its next throw picks it), bit 1 hidden by
+    // Marcus (+0xFC8 hide reason 0x2, setModelVisible(1, ...)). Neither is written by the leech's routines, which a
+    // puppet skips, and Marcus's own throw code on the other PC runs from piece flags that arrive late.
+    inline constexpr uint8_t kLeechParked = 0x01, kLeechHidden = 0x02;
+    inline constexpr uint32_t kLeechActParked = 0xFFFF, kLeechHideBit = 0x2;
+    constexpr uint8_t LeechVariant(uint32_t actFlg, uint32_t modelHide)
+    {
+        return static_cast<uint8_t>((actFlg == kLeechActParked ? kLeechParked : 0) | ((modelHide & kLeechHideBit) != 0 ? kLeechHidden : 0));
+    }
+    constexpr uint32_t LeechActFlg(uint8_t variant) { return (variant & kLeechParked) != 0 ? kLeechActParked : 0; }
+    constexpr bool LeechHidden(uint8_t variant) { return (variant & kLeechHidden) != 0; }
 
     inline void WriteEnemyState(Writer& w, const EnemyState& s)
     {

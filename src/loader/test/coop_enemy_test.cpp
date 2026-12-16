@@ -2121,6 +2121,29 @@ void TestForcedTarget()
     CHECK(ForcedBitsToDrop(leech, 0x8, billy, true, false) == 0);
 }
 
+// Marcus's 0x41 leech children: parked (act flag 0xFFFF) and hidden (hide reason 0x2) travel in the state's variant.
+void TestLeechVariant()
+{
+    CHECK(LeechVariant(0xFFFF, 0) == kLeechParked);
+    CHECK(LeechVariant(0, 0x2) == kLeechHidden);
+    CHECK(LeechVariant(0xFFFF, 0x6) == (kLeechParked | kLeechHidden));
+    CHECK(LeechVariant(0, 0x4) == 0); // another hide reason (a scene change) isn't Marcus's
+    CHECK(LeechVariant(1, 0) == 0);   // only 0xFFFF is parked
+    CHECK(LeechActFlg(LeechVariant(0xFFFF, 0)) == 0xFFFF);
+    CHECK(LeechActFlg(LeechVariant(0, 0x2)) == 0);
+    CHECK(LeechHidden(LeechVariant(0, 0x2)) && !LeechHidden(LeechVariant(0xFFFF, 0)));
+    // It survives the wire.
+    EnemyRoomBatch b;
+    b.room = 41;
+    EnemyState s = MakeState(41, 124, 0x41);
+    s.id = EnemyNetId::Child(41, 124, 0x41, 3);
+    s.variant = LeechVariant(0xFFFF, 0x2);
+    b.states = {s};
+    EnemyRoomBatch back = RoundTrip(b);
+    CHECK(back.states.size() == 1 && back.states[0] == s && back.states[0].id.childIndex == 3);
+    CHECK(LeechActFlg(back.states[0].variant) == 0xFFFF && LeechHidden(back.states[0].variant));
+}
+
 int main()
 {
     TestDyingPuppet();
@@ -2155,6 +2178,7 @@ int main()
     TestRetargetFromDeparted();
     TestFallGuard();
     TestShotReplay();
+    TestLeechVariant();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

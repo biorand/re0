@@ -228,29 +228,43 @@ namespace
         return true;
     }
 
-    // The children this PC syncs, by their parent's array (net id: parent slot, child type, array index): the Infected
-    // Bat's eight small bats, made at its init on both PCs (asleep) and woken by its routines, which only the owner
-    // runs; on the other PC they stayed asleep, so the owner's bats were never seen there and their hits on the other
-    // player were dropped. (Marcus's 0x44/0x45 have LeechPieces; his 0x41 leeches and the Centurion's 0x3B aren't
-    // made on the other PC at all.)
+    // The children this PC syncs, by their parent's array (net id: parent slot, child type, array index):
+    // * the Infected Bat's eight small bats, made at its init on both PCs (asleep) and woken by its routines, which
+    //   only the owner runs; on the other PC they stayed asleep, so the owner's bats were never seen there and their
+    //   hits on the other player were dropped;
+    // * Marcus's five leeches (0x41, uEnemy43::mLeeches): leech 0 made at his init, 1..4 thrown as he collapses (a hit
+    //   that empties his leech armour +0x6AB4 makes his pieces fly; routine 1 sub 12). The other PC's Marcus made its own
+    //   from the synced piece flags (seconds later, own AI, own places), so each PC ran a different set and their hits
+    //   on the other player were dropped.
+    // (Marcus's 0x44/0x45 have LeechPieces; the Centurion's 0x3B is a player-type unit, uEnemy3bRebecca, not an enemy.)
     template <class F>
     void ForEachChild(const uint8_t* parent, int parentType, F f)
     {
         namespace c = ::game::chara;
-        if (parentType != c::uEnemy3c::kType)
-            return;
-        auto gb = reinterpret_cast<const c::uEnemy3c*>(parent);
-        for (int i = 0; i < c::uEnemy3c::kBatCount; i++)
-            if (gb->mpBats[i] != nullptr)
-                f(reinterpret_cast<uint8_t*>(gb->mpBats[i]), c::uEnemy3c::kBatType, static_cast<uint8_t>(i));
+        if (parentType == c::uEnemy3c::kType)
+        {
+            auto gb = reinterpret_cast<const c::uEnemy3c*>(parent);
+            for (int i = 0; i < c::uEnemy3c::kBatCount; i++)
+                if (gb->mpBats[i] != nullptr)
+                    f(reinterpret_cast<uint8_t*>(gb->mpBats[i]), c::uEnemy3c::kBatType, static_cast<uint8_t>(i));
+        }
+        else if (parentType == kMarcusType)
+        {
+            auto m = reinterpret_cast<const c::uEnemy43*>(parent);
+            for (int i = 0; i < c::uEnemy43::kLeechCount; i++)
+                if (m->mLeeches[i].mpUnit != nullptr)
+                    f(reinterpret_cast<uint8_t*>(m->mLeeches[i].mpUnit), c::uEnemy43::kLeechType, static_cast<uint8_t>(i));
+        }
     }
+
+    bool IsChildVtable(uintptr_t vt) { return vt == ::game::chara::uEnemy35::kVtable || vt == ::game::chara::uEnemy43::kLeechVtable; }
 
     // An enemy unit's net id: arranged, or a child of an arranged parent in the same room (ForEachChild).
     bool EnemyIdOf(const uint8_t* unit, EnemyNetId& id, int* type = nullptr)
     {
         if (ArrangedIdOf(unit, id, type))
             return true;
-        if (unit == nullptr || Chara(unit)->mArrangeSlot >= 0 || *reinterpret_cast<const uintptr_t*>(unit) != ::game::chara::uEnemy35::kVtable)
+        if (unit == nullptr || Chara(unit)->mArrangeSlot >= 0 || !IsChildVtable(*reinterpret_cast<const uintptr_t*>(unit)))
             return false;
         auto gc = ::game::chara::sGameChara::m_instance;
         int room = UnitRoom(unit);
@@ -371,7 +385,8 @@ namespace
         bind(marcus->mpPiece0, kMarcusPieceType, 0);
         for (int i = 0; i < ::game::chara::uEnemy43::kPieceCount - 1; i++)
             bind(marcus->mPieces[i].mpUnit, kMarcusPieceType, i + 1);
-        bind(marcus->mpLeech, kMarcusLeechType, 0);
+        for (int i = 0; i < ::game::chara::uEnemy43::kLeechCount; i++)
+            bind(marcus->mLeeches[i].mpUnit, kMarcusLeechType, i);
     }
 
     // "345", or "345 child 0x35 #3" for a child, for the log.
@@ -463,6 +478,8 @@ namespace
             int32_t surface = Spider(unit)->mSurface;
             s.variant = static_cast<uint8_t>(surface >= 0 && surface <= 2 ? surface : 0xFF);
         }
+        else if (type == kMarcusLeechType)
+            s.variant = enemy::LeechVariant(Enemy(unit)->mActFlg, Chara(unit)->mModelHide);
         for (int i = 0; i < 4; i++)
             s.attr[i] = Enemy(unit)->mAttr[i];
         s.state = Enemy(unit)->mState & ~enemy::kStateNoCopy;
@@ -595,6 +612,15 @@ namespace
         // (dm00, Dec 2026).
         if (s.type == kSpiderType && enhanced::coop::game::ValidSpiderSurface(s.variant))
             Spider(unit)->mSurface = s.variant;
+        // Marcus's leech: parked in him (his update keeps it on him and his next throw picks it) and hidden by him,
+        // as on the owner (LeechVariant).
+        if (s.type == kMarcusLeechType)
+        {
+            Enemy(unit)->mActFlg = enemy::LeechActFlg(s.variant);
+            bool hidden = (Chara(unit)->mModelHide & enemy::kLeechHideBit) != 0;
+            if (hidden != enemy::LeechHidden(s.variant))
+                Chara(unit)->setModelVisible(1, !enemy::LeechHidden(s.variant));
+        }
         for (int i = 0; i < 4; i++)
             Enemy(unit)->mAttr[i] = s.attr[i];
         LeaveOutMissingTarget(unit, s);
@@ -796,6 +822,89 @@ namespace
         return it->second(unit, attacker, hitPos, info);
     }
 
+    // Marcus's leeches (0x41 children) on a PC that doesn't run him: one the owner has in slot i that this Marcus
+    // lacks is made here into the same slot with the game's own call (createLeech02: in his scene, at his place;
+    // only while our player is in his scene), then it is a child puppet like the others. His own throw code also
+    // makes them here from the synced piece flags, seconds later; that one is a puppet from the start.
+    uint32_t s_leechesMade, s_leechMakeFailed;
+    uint8_t* MakeMarcusLeech(uint8_t* marcusUnit, const EnemyNetId& id, int index, const char* why)
+    {
+        namespace c = ::game::chara;
+        auto m = static_cast<c::uEnemy43*>(Chara(marcusUnit));
+        if (index < 0 || index >= c::uEnemy43::kLeechCount || m->mLeeches[index].mpUnit != nullptr)
+            return nullptr;
+        auto leech = c::uEnemy43::createLeech02(m, &m->mPieceMatrix[0][0][0]);
+        if (leech == nullptr)
+        {
+            if (s_leechMakeFailed++ % 300 == 0)
+                enhanced::Log("coop: enemy: marcus slot %u: the owner's leech #%d isn't here and couldn't be made (%s; our player not in "
+                             "his scene, or no unit free; %u times)", id.slot, index, why, s_leechMakeFailed);
+            return nullptr;
+        }
+        m->mLeeches[index].mpUnit = leech;
+        s_leechesMade++;
+        enhanced::Log("coop: enemy: marcus slot %u: the owner's leech #%d made here (%s)", id.slot, index, why);
+        return reinterpret_cast<uint8_t*>(leech);
+    }
+
+    void EnsureMarcusLeeches(uint8_t* marcusUnit, const EnemyNetId& id)
+    {
+        namespace c = ::game::chara;
+        auto m = static_cast<c::uEnemy43*>(Chara(marcusUnit));
+        for (int i = 0; i < c::uEnemy43::kLeechCount; i++)
+        {
+            EnemyState st;
+            if (m->mLeeches[i].mpUnit == nullptr &&
+                s_es->Newest(EnemyNetId::Child(id.room, id.slot, static_cast<uint8_t>(c::uEnemy43::kLeechType), static_cast<uint8_t>(i)), st))
+                MakeMarcusLeech(marcusUnit, id, i, "in the owner's batch");
+        }
+    }
+
+    // A Marcus leech here that the owner never sends (its Marcus wasn't spawned there: he died, the owner left, and
+    // the room loaded without him when the owner came back; his live leeches stayed on this PC, held with no state)
+    // is parked after 2 s as the game parks a dead one (dead_Normal: act flag 0xFFFF; dead, hidden, routine 3/4).
+    std::map<uint32_t, uint32_t> s_leechUnknownSince;
+    uint32_t s_leechesParked;
+    void ParkOrphanLeech(uint8_t* unit, const EnemyNetId& id, bool unknown)
+    {
+        if (!unknown)
+        {
+            s_leechUnknownSince.erase(id.Key());
+            return;
+        }
+        if (Chara(unit)->mLife <= 0)
+            return;
+        uint32_t now = NowMs();
+        auto since = s_leechUnknownSince.emplace(id.Key(), now).first->second;
+        if (now - since < 2000)
+            return;
+        Chara(unit)->mLife = -1;
+        Enemy(unit)->mActFlg = enemy::kLeechActParked;
+        Enemy(unit)->mRoutine = 3;
+        Enemy(unit)->mSub = 4;
+        Enemy(unit)->mStep = 0;
+        if ((Chara(unit)->mModelHide & enemy::kLeechHideBit) == 0)
+            Chara(unit)->setModelVisible(1, false);
+        Chara(unit)->onCommonFlag(1);
+        s_leechesParked++;
+        s_leechUnknownSince.erase(id.Key());
+        enhanced::Log("coop: enemy: slot %s: the owner has no such leech (none sent for 2 s): parked here as a dead one", IdText(id).s);
+    }
+
+    // A unit by its net id, or a Marcus leech the owner has and this PC lacks, made (a takeover's states).
+    uint8_t* FindOrMakeEnemy(const EnemyNetId& sid, const char* why)
+    {
+        if (auto unit = FindEnemyId(sid))
+            return unit;
+        if (!sid.IsChild() || sid.childType != ::game::chara::uEnemy43::kLeechType)
+            return nullptr;
+        auto parent = FindEnemy(sid.room, sid.slot);
+        if (parent == nullptr || UnitType(parent) != kMarcusType)
+            return nullptr;
+        EnemyNetId pid = EnemyNetId::Arranged(sid.room, sid.slot);
+        return MakeMarcusLeech(parent, pid, sid.childIndex, why);
+    }
+
     // Owner: a hit the other player's PC sent, applied with our puppet of the shooter as attacker.
     void ApplyEnemyHit(const combat::EnemyHit& h)
     {
@@ -889,7 +998,7 @@ namespace
             s_pullLogMs = now;
         }
         if (g.phase != combat::kGrabNoPhase || g.damage != 0)
-            enhanced::Log("coop: enemy: grab #%u from slot %u: phase %u damage %d", g.seq, g.enemy.slot, g.phase, g.damage);
+            enhanced::Log("coop: enemy: grab #%u from slot %s: phase %u damage %d", g.seq, IdText(g.enemy).s, g.phase, g.damage);
     }
 
     // The unit that shows the other player here, in our room: its puppet, or while this player spectates the
@@ -1022,7 +1131,7 @@ namespace
             {
                 EnemyNetId sid = s.id;
                 sid.room = t.room;
-                auto unit = FindEnemyId(sid);
+                auto unit = FindOrMakeEnemy(sid, "at the takeover");
                 if (unit == nullptr)
                     continue;
                 enhanced::Log("coop: enemy: take over slot %u: (%.0f, %.0f) -> (%.0f, %.0f) routine %u/%u hp %d", s.id.slot,
@@ -1100,6 +1209,7 @@ namespace
         s_dyingCopiedAt.clear();
         s_corpseSnapped.clear();
         s_leech.clear();
+        s_leechUnknownSince.clear();
         s_boss.clear();
         s_qlOwner.clear();
         s_qlPuppet.clear();
@@ -1699,7 +1809,10 @@ namespace
                 return;
             }
             EnemyState st;
-            switch (s_es->Sample(id, NowMs(), st))
+            auto status = s_es->Sample(id, NowMs(), st);
+            if (id.IsChild() && type == kMarcusLeechType)
+                ParkOrphanLeech(unit, id, status == enemy::PuppetStatus::Unknown);
+            switch (status)
             {
             case enemy::PuppetStatus::Unknown:
                 // No state from the owner yet: hold. The init routine runs (it only picks the
@@ -1736,6 +1849,7 @@ namespace
                 if (type == kMarcusType && !id.IsChild())
                 {
                     MarcusDiagWrote(unit);
+                    EnsureMarcusLeeches(unit, id);
                     auto it = s_leech.find(id.slot);
                     uint32_t age = 0, ownerNow = 0;
                     const enemy::LeechPieces* lp = it != s_leech.end() && s_es->OwnerNow(NowMs(), ownerNow)
@@ -2694,7 +2808,7 @@ namespace enhanced::coop
                     s_dyingCopies, s_dyingRecopies, s_corpseSnaps, s_corpsesSettled, s_hitsToOwner, s_hitsApplied, s_hitsDropped, s_playerHitsSent, s_playerHitsApplied, s_shotsSent,
                     s_shotsPlayed, s_ammoBlocked, st.takeovers, st.takeoverTimeouts, st.handoffsSent, s_eventFrames, s_speedWrites);
                 if (s_leechSent + s_leechReceived != 0)
-                    Log("coop: enemy: leech pieces sent %u received %u applied %u", s_leechSent, s_leechReceived, s_leechApplied);
+                    Log("coop: enemy: leech pieces sent %u received %u applied %u; leeches made for the owner's %u (failed %u), parked %u", s_leechSent, s_leechReceived, s_leechApplied, s_leechesMade, s_leechMakeFailed, s_leechesParked);
                 EffectLogSummary();
                 if (s_bossSent + s_bossReceived + s_bossPuppetFrames != 0)
                     Log("coop: enemy: boss state sent %u received %u applied %u, Queen Leech puppet frames %u; sub-motions sent %u applied %u "
@@ -2872,7 +2986,7 @@ namespace enhanced::coop
             Chara(u)->mLife = hp;
             if (think != nullptr && (think->mState != st[0] || think->mSub != st[1]))
                 think->setRoutine(st[0], st[1], st[2]);
-            Log("coop: enemy: slot %u (type 0x%02X) hit the remote player (group %u index %u, puppet result %d): sent to its PC", id.slot,
+            Log("coop: enemy: slot %s (type 0x%02X) hit the remote player (group %u index %u, puppet result %d): sent to its PC", IdText(id).s,
                 type, group, index, result);
         });
         return result;
@@ -2897,7 +3011,7 @@ namespace enhanced::coop
             g.damage = static_cast<int16_t>(damage);
             s_es->SendGrab(g, s_out);
             Flush();
-            Log("coop: enemy: slot %u grab phase %u damage %d on the remote player: sent", id.slot, phase, damage);
+            Log("coop: enemy: slot %s grab phase %u damage %d on the remote player: sent", IdText(id).s, phase, damage);
         });
     }
 
