@@ -5170,4 +5170,64 @@ function Test-LeaveDoor([int]$Room, [int]$Trigger, [string]$Leaver = 'A', [int]$
         Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
 # ==== The regression suite (16 Dec 2026): Run-Regression [-Quick] (tools/coop-regression.ps1) ====
+# ==== A hung game's main thread (regression suite, 16 Dec 2026): where it is, without a debugger ====
+# Thread-Stack $I [-Tid n] [-Samples 3]: the thread's EIP and the stack's return candidates (dwords on the stack that point
+# into re0hd.exe or dinput8.dll), as module+offset, a few samples 200 ms apart. The thread is suspended for each read
+# (microseconds). -Tid: the log's thread id (the second number of each line; the game's main thread logs most); default
+# the thread with the most CPU time. Only this pair's processes.
+if (-not ('Re0Stack' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Text; using System.Collections.Generic;
+public static class Re0Stack {
+    [DllImport("kernel32")] static extern IntPtr OpenThread(int access, bool inherit, int tid);
+    [DllImport("kernel32")] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32")] static extern int Wow64SuspendThread(IntPtr h);
+    [DllImport("kernel32")] static extern int ResumeThread(IntPtr h);
+    [DllImport("kernel32")] static extern bool Wow64GetThreadContext(IntPtr h, byte[] ctx);
+    [DllImport("kernel32")] static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, int size, out IntPtr read);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("psapi")] static extern bool EnumProcessModulesEx(IntPtr h, IntPtr[] mods, int cb, out int needed, int filter);
+    [DllImport("psapi", CharSet = CharSet.Unicode)] static extern int GetModuleBaseNameW(IntPtr h, IntPtr mod, StringBuilder name, int size);
+    [DllImport("psapi")] static extern bool GetModuleInformation(IntPtr h, IntPtr mod, out MODINFO info, int cb);
+    [StructLayout(LayoutKind.Sequential)] struct MODINFO { public IntPtr Base; public int Size; public IntPtr Entry; }
+    public static string Sample(int pid, int tid, int depthBytes) {
+        IntPtr hp = OpenProcess(0x0410, false, pid); IntPtr ht = OpenThread(0x004A, false, tid);
+        if (hp == IntPtr.Zero || ht == IntPtr.Zero) return "open failed " + Marshal.GetLastWin32Error();
+        try {
+            var mods = new List<Tuple<string, long, long>>(); var arr = new IntPtr[512]; int need;
+            if (EnumProcessModulesEx(hp, arr, arr.Length * IntPtr.Size, out need, 1))
+                for (int i = 0; i < need / IntPtr.Size && i < arr.Length; i++) {
+                    var sb = new StringBuilder(260); GetModuleBaseNameW(hp, arr[i], sb, 260); MODINFO mi;
+                    GetModuleInformation(hp, arr[i], out mi, Marshal.SizeOf(typeof(MODINFO)));
+                    string n = sb.ToString().ToLowerInvariant();
+                    if (n == "re0hd.exe" || n == "dinput8.dll" || n == "ntdll.dll" || n == "kernelbase.dll" || n == "kernel32.dll" || n == "steam_api.dll")
+                        mods.Add(Tuple.Create(n, mi.Base.ToInt64(), (long)mi.Size));
+                }
+            Func<long, string> name = a => { foreach (var m in mods) if (a >= m.Item2 && a < m.Item2 + m.Item3) return m.Item1 == "re0hd.exe" ? "0x" + a.ToString("X") : m.Item1 + "+0x" + (a - m.Item2).ToString("X"); return null; };
+            var ctx = new byte[716]; BitConverter.GetBytes(0x10007).CopyTo(ctx, 0);
+            if (Wow64SuspendThread(ht) < 0) return "suspend failed";
+            bool ok; try { ok = Wow64GetThreadContext(ht, ctx); } finally { ResumeThread(ht); }
+            if (!ok) return "context failed " + Marshal.GetLastWin32Error();
+            long eip = BitConverter.ToUInt32(ctx, 184), esp = BitConverter.ToUInt32(ctx, 196);
+            var sbo = new StringBuilder("eip " + (name(eip) ?? "0x" + eip.ToString("X")) + " |");
+            var buf = new byte[depthBytes]; IntPtr rd;
+            if (ReadProcessMemory(hp, new IntPtr(esp), buf, buf.Length, out rd))
+                for (int o = 0; o + 4 <= rd.ToInt64(); o += 4) { long v = BitConverter.ToUInt32(buf, o); string s = name(v); if (s != null) sbo.Append(" " + s); }
+            return sbo.ToString();
+        } finally { CloseHandle(ht); CloseHandle(hp); }
+    }
+}
+"@
+}
+function Thread-Stack([string]$I, [int]$Tid = 0, [int]$Samples = 3, [int]$Bytes = 1024) {
+    $p = Proc $I; if (-not $p) { return "$I not running" }
+    if (-not $Tid) { $p.Refresh(); $Tid = ($p.Threads | Sort-Object { $_.TotalProcessorTime } -Descending | Select-Object -First 1).Id }
+    for ($k = 0; $k -lt $Samples; $k++) { "tid ${Tid}: $([Re0Stack]::Sample($p.Id, $Tid, $Bytes))"; Start-Sleep -Milliseconds 200 }
+}
+# The log's main thread id of $I (the thread of its last story, sync or warp line: the game's thread).
+function MainTid([string]$I) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -Tail 5000 | Select-String 'coop: (story|sync): |debug: warp to' | Select-Object -Last 1; if ("$l" -match '^\[\s*[\d.]+ (\d+)\]') { [int]$Matches[1] } else { 0 } }
+# Frames of $I advance (its frame counter over $Ms): $false = its game thread stands still.
+function FrameNo([string]$I) { if ("$(& $Insp -p $I coop)" -match 'frame (\d+)') { [int64]$Matches[1] } else { -1 } }
+function FramesMove([string]$I, [int]$Ms = 400) { $f0 = FrameNo $I; Start-Sleep -Milliseconds $Ms; (FrameNo $I) -gt $f0 }
+# ==== The regression suite (16 Dec 2026): Run-Regression [-Quick] (tools/coop-regression.ps1) ====
 . (Join-Path $PSScriptRoot 'coop-regression.ps1')

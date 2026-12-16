@@ -91,6 +91,9 @@ function Route-Split10([double]$TimeoutSec = 60) {
     -1
 }
 
+# The guest's timer minus the host's, in ticks (30 a second), both sampled at the same instants for 1.5 s (Timer-Offset);
+# NaN without samples. Two reads one after the other differ by the read's own time (0.3-0.5 s on a loaded machine).
+function Reg-TimerSkew { $o = Timer-Offset 1.5 2; if ("$o" -match 'median (-?[\d.]+)') { [double]$Matches[1] } else { [double]::NaN } }
 # ---- states -----------------------------------------------------------------------------------------------------------
 function Reg-Up { [bool]((Proc A) -and (Proc B)) }
 function Reg-Bad { @(foreach ($i in 'A', 'B') { if (-not (Proc $i)) { "$i gone" } elseif ($c = Wait-Log $i 'CRASH|GAME ASSERT' 0.01 -Any) { "${i}: $c" } }) }
@@ -163,7 +166,19 @@ function Reg-Tidy {
 # A case result: pass and a short detail.
 function Res([bool]$Pass, [string]$Detail = '') { [pscustomobject]@{ Pass = $Pass; Detail = $Detail } }
 function Reg-Text($o) { if ($null -eq $o) { '' } elseif ($o -is [string]) { $o } else { (($o | Format-List | Out-String -Width 400) -split "`r?`n" | ? { $_.Trim() } | % { $_.Trim() -replace '\s+:\s', '=' }) -join '; ' } }
-function Reg-Case([string]$Name, [string]$Needs, [scriptblock]$Body, [switch]$Full, [string]$Checks = '') {
+# A game whose frames stand still for 5 s after a case (a hung game thread: its log stops, the other PC takes its enemies
+# over): the main thread's stack samples are written beside the results (<stamp>-<case>-<I>-stack.txt).
+function Reg-Frozen([string]$Case) {
+    $up = @('A', 'B' | ? { Proc $_ }); $f0 = @{}; foreach ($i in $up) { $f0[$i] = FrameNo $i }; Start-Sleep -Milliseconds 250
+    foreach ($i in $up) {
+        if ((FrameNo $i) -gt $f0[$i]) { continue }
+        $ok = $false; for ($k = 0; $k -lt 12 -and -not $ok; $k++) { $ok = FramesMove $i 400 }
+        if ($ok) { continue }
+        $tid = MainTid $i; $s = @(Thread-Stack $i -Tid $tid -Samples 5)
+        $s | Set-Content (Join-Path $global:RegDir ("{0}-{1}-{2}-stack.txt" -f $global:RegStamp, $Case, $i))
+        "$i frozen: frames stand still 5 s, main thread $tid at $(($s[0] -replace '^tid \d+: ', '').Substring(0, [math]::Min(220, ($s[0] -replace '^tid \d+: ', '').Length)))"
+    }
+}function Reg-Case([string]$Name, [string]$Needs, [scriptblock]$Body, [switch]$Full, [string]$Checks = '') {
     if ($global:RegQuick -and $Full) { return }
     if ($global:RegOnly -and -not ($global:RegOnly | ? { $Name -like $_ })) { return }
     $row = [ordered]@{ Case = $Name; Result = 'FAIL'; Sec = $null; Detail = ''; Checks = $Checks }
@@ -177,6 +192,7 @@ function Reg-Case([string]$Name, [string]$Needs, [scriptblock]$Body, [switch]$Fu
         if (-not $res) { $res = Res $false ("no result: " + (Reg-Text $out)) }
         $global:M14Marks = $mark
         $bad = @(foreach ($i in 'A', 'B') { if (-not (Proc $i)) { "$i gone" } elseif ($c = LogAfter $i 'CRASH|GAME ASSERT' 1) { "${i}: $c" } })
+        if (-not $bad) { $bad = @(Reg-Frozen $Name) }
         $row.Result = if ($res.Pass -and -not $bad) { 'pass' } else { 'FAIL' }
         # A crash or an assert: the next case gets a new pair (the per-case check doesn't read the whole logs again).
         if ($bad) { $global:RegMode = $null }
@@ -210,7 +226,7 @@ function Reg-S1 {
     Reg-Case 'S1.spectating-label' prejoin -Checks 'swap: "Spectating A" on the guest before the join, pulsing' {
         $p = LabelPulse B 2800; Res ($p.Label -match '^Spectating' -and ($p.Max - $p.Min) -ge 0.15 -and $p.Max -le 1.01) "'$($p.Label)' alpha $($p.Min)..$($p.Max)"
     }
-    Reg-Case 'S1.swap-refused-spectating' prejoin -Checks 'swap: refused before the join (a player is spectating)' {
+    Reg-Case 'S1.swap-refused-spectating' prejoin -Full -Checks 'swap: refused before the join (a player is spectating)' {
         $r = Refuse-Swap 'spectating' B 2 -Also A; Res $r.Ok "refusal $($r.Refusal) (expect 2) '$($r.Log)'"
     }
     Reg-Case 'S1.spectator-freeze' prejoin -Checks 'spectator: the host''s inventory / map / pause stop the spectator''s view; it plays on after' {
@@ -293,7 +309,7 @@ function Reg-S1 {
     Reg-Case 'S1.sliding-door' joined -Full -Checks 'doors: tr15''s sliding door opens and shuts on both PCs (each player, both, apart)' {
         Setup-Tr15; $rows = @(Test-SlidingDoor); Res (@($rows | ? { -not $_.Pass }).Count -eq 0 -and $rows.Count -eq 4) (($rows | % { "$($_.Case): $($_.Pass)" }) -join '; ')
     }
-    Reg-Case 'S1.live-power' joined -Checks 'doors: the power from the roof swaps the other player''s kitchen (tr22 -> tr15) in place' {
+    Reg-Case 'S1.live-power' joined -Full -Checks 'doors: the power from the roof swaps the other player''s kitchen (tr22 -> tr15) in place' {
         $r = Test-LivePower; Res $r.Pass "$($r.Before) -> $($r.After) in $($r.SwapSec) s, door z $($r.DoorZ)"
     }
     Reg-Case 'S1.solo-skip' joined -Full -Checks 'cutscenes: a cutscene one player watches alone is skipped by that player''s Esc' {
@@ -327,7 +343,7 @@ function Reg-S1 {
         foreach ($k in 0, 1) { Act4 B SetBagSlot $c $k $slots[$k][0] $slots[$k][1] | Out-Null }; Act4 B EquipSlot $c 0 | Out-Null; Act4 B CoopTest 41 $slots[0][0] | Out-Null
         Res ($own -gt 0 -and [math]::Abs($own - $pup) -le 1 -and $ca.Shots -eq $cb.Shots) "flashes B $own / puppet on A $pup; shots A $($ca.Shots) B $($cb.Shots); back to $(BagLine B | % { ($_ -split ' / ' | ? { $_ -match "^$(if ($c) { 'Billy' } else { 'Rebecca' })" }) })"
     }
-    Reg-Case 'S1.kills' joined -Checks 'M5: tr1e''s zombies at HP 1, shot by the guest: dead on both PCs' {
+    Reg-Case 'S1.kills' joined -Full -Checks 'M5: tr1e''s zombies at HP 1, shot by the guest: dead on both PCs' {
         Warp-Both 30 A | Out-Null; Prep-Fight A | Out-Null; $k = Kill-All B 20; Start-Sleep 2
         $la = @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -in 1, 2 }).Count; $lb = @(Enemies B | ? { $_.Hp -gt 0 -and $_.Routine -in 1, 2 }).Count
         Res ($la -eq 0 -and $lb -eq 0) "$k; live A $la B $lb; kills A $(Kills A) B $(Kills B)"
@@ -385,21 +401,21 @@ function Reg-S2 {
 }
 # Splits 3 to 8 from a joined pair ($P: the session, for the case names).
 function Reg-SplitCases([string]$P) {
-    Reg-Case "$P.split3" joined -Checks 'M8 split 3: tr00''s choice, Demo 13, the brake''s timer on both PCs within 0.5 s' {
-        $s = Route-Split3; Start-Sleep 1.5; $ta = TimerTicks A; $tb = TimerTicks B; $st = "A '$(StatusOf A)' B '$(StatusOf B)'"
+    Reg-Case "$P.split3" joined -Checks 'M8 split 3: tr00''s choice, Demo 13, the brake''s timer on both PCs within 6 ticks (0.2 s, sampled together)' {
+        $s = Route-Split3; Start-Sleep 1.5; $ta = TimerTicks A; $tb = TimerTicks B; $sk = Reg-TimerSkew; $st = "A '$(StatusOf A)' B '$(StatusOf B)'"
         Stop-Timer; try { Away-Tr00 A; Away-Tr00 B; Reset-Tr00 } catch {}
-        Res ($s -ge 0 -and $ta -gt 0 -and $tb -gt 0 -and [math]::Abs($ta - $tb) -le 15) ("{0} s; timers {1:N0} / {2:N0}; {3}" -f $s, $ta, $tb, $st)
+        Res ($s -ge 0 -and $ta -gt 0 -and $tb -gt 0 -and [math]::Abs($sk) -le 6) ("{0} s; timers {1:N0} / {2:N0}, guest - host {3:N2} ticks; {4}" -f $s, $ta, $tb, $sk, $st)
     }
     Reg-Case "$P.split4" joined -Checks 'M7/M8 split 4: tr00''s panel solved; Demo 19, Movie 7, sh1e''s Demo 30; both play in sh1e, the timer stopped on both' {
         $s = Route-Split4 A; $ta = TimerTicks A; $tb = TimerTicks B
         Res ($s -ge 0 -and $ta -lt 0 -and $tb -lt 0 -and (StatusOf A) -notmatch 'spectat' -and (StatusOf B) -notmatch 'spectat') ("{0} s; timers {1} / {2}; A '{3}' B '{4}'" -f $s, $ta, $tb, (StatusOf A), (StatusOf B))
     }
-    Reg-Case "$P.split5-6" joined -Checks 'M9 splits 5-6: the winch and the key (Rebecca spectates, Billy fights the Centurion), its death rejoins them' {
+    Reg-Case "$P.split5-6" joined -Full -Checks 'M9 splits 5-6: the winch and the key (Rebecca spectates, Billy fights the Centurion), its death rejoins them' {
         $r5 = Route-Split5; $sp = (StatusOf $RebI) -match 'spectat'; $r6 = Route-Split6
         $back = (Wait-Log A 'Rebecca play, Billy play \(split 6' 0.01 -Any) -and (Wait-Log B 'Rebecca play, Billy play \(split 6' 0.01 -Any)
         Res ($sp -and $back) "$r5 | $r6"
     }
-    Reg-Case "$P.split7-8" joined -Checks 'M8 splits 7-8: the dm02 panel and the fall (Billy''s timed run, Rebecca spectates), the rescue in dm05' {
+    Reg-Case "$P.split7-8" joined -Full -Checks 'M8 splits 7-8: the dm02 panel and the fall (Billy''s timed run, Rebecca spectates), the rescue in dm05' {
         $r7 = Route-Fall; $sp = [bool](Wait-Log $RebI 'is out of play: spectating' 0.01 -Any); $t = TimerTicks $BilI
         $r8 = Route-Rescue; $back = (StatusOf $RebI) -notmatch 'spectat' -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1
         Stop-Timer; Res ($sp -and $t -gt 0 -and $back) "$r7 | $r8 | A '$(StatusOf A)' B '$(StatusOf B)'"
@@ -413,7 +429,7 @@ function Reg-S3 {
     Reg-Case 'S3.live-join' invite -Checks 'sessions 2 (protocol 19): the guest quits and is invited back; the host plays on (walks) during its load' {
         $r = Test-LiveJoin Walk -Rejoin; Res ($r.Joined -and $r.HostFrozen -lt 0.5 -and $r.HostMoved -gt 100 -and $r.Agree -eq 'ok') (Reg-Text $r)
     }
-    Reg-Case 'S3.reform-host-killed' invite -Checks 'sessions: the host crashes; the guest keeps its character and hosts; the old host joins back' {
+    Reg-Case 'S3.reform-host-killed' invite -Full -Checks 'sessions: the host crashes; the guest keeps its character and hosts; the old host joins back' {
         $r = Test-Reform A Kill; Res $r.Pass "stayer $($r.Stayer), joiner $($r.Joiner), join $($r.Join) s; $($r.Notes)"
     }
     Reg-Case 'S3.reform-apart' invite -Full -Checks 'sessions: the guest crashes in another room; the stayer reloads with the partner where it was; rejoin' {
@@ -437,17 +453,17 @@ function Reg-S4 {
 }
 # Split 9 (the cable car) to the ending, from slot 16 ($P: the session).
 function Reg-SaveCases([string]$P) {
-    Reg-Case "$P.cable-car" save -Checks 'splits night split 9: the cable car; Billy''s PC spectates Rebecca' {
+    Reg-Case "$P.cable-car" save -Full -Checks 'splits night split 9: the cable car; Billy''s PC spectates Rebecca' {
         $r = Route-CableCar; $global:RegSaveSpect = $true
         Res ([bool](Wait-Log $BilI 'is out of play: spectating' 0.01 -Any)) "$r; B '$(StatusOf B)'"
     }
-    Reg-Case "$P.split10" save -Checks 'M6c split 10: Rebecca into pl0f, Movie 31 skipped; the spectator plays again (flag 258 on both)' {
+    Reg-Case "$P.split10" save -Full -Checks 'M6c split 10: Rebecca into pl0f, Movie 31 skipped; the spectator plays again (flag 258 on both)' {
         $s = Route-Split10; $global:RegSaveSpect = $false
         Res ($s -ge 0 -and "$(& $Insp -p A 'flags 258')" -match '= 1' -and "$(& $Insp -p B 'flags 258')" -match '= 1') "$s s; A '$(StatusOf A)' B '$(StatusOf B)'"
     }
-    Reg-Case "$P.split11" save -Checks 'M10 split 11: the guest first into pl18 (Movie 34 skipped), then the host; the leech''s timer on both' {
-        $global:RegSaveSpect = $false; $r = Route-Split11 B; $ta = TimerTicks A; $tb = TimerTicks B
-        Res ((Room A) -eq 165 -and (Room B) -eq 165 -and $ta -gt 0 -and [math]::Abs($ta - $tb) -le 30) "$r"
+    Reg-Case "$P.split11" save -Checks 'M10 split 11: the guest first into pl18 (Movie 34 skipped), then the host; the leech''s timer on both within 6 ticks' {
+        $global:RegSaveSpect = $false; $r = Route-Split11 B; $ta = TimerTicks A; $tb = TimerTicks B; $sk = Reg-TimerSkew
+        Res ((Room A) -eq 165 -and (Room B) -eq 165 -and $ta -gt 0 -and $tb -gt 0 -and [math]::Abs($sk) -le 6) ("$r; guest - host {0:N2} ticks" -f $sk)
     }
     Reg-Case "$P.queen-leech2" save -Checks 'M10: the Queen Leech shot to HP 1 by the guest: Demo 124 on both, the valve phase (flag 377)' {
         if ((Room A) -ne 165) { Route-Split11 B | Out-Null }
