@@ -25,6 +25,7 @@
 #include "game/chara/enemy/uEnemyBase.h"
 #include "game/chara/enemy/uLeechBase.h"
 #include "game/chara/player/sPlayer.h"
+#include "game/chara/sWeapon.h"
 #include "game/chara/uCharaBase.h"
 #include "game/effect/sGameEffect.h"
 #include "game/item/sItem.h"
@@ -246,7 +247,8 @@ namespace
         }
     }
 
-    void Trace(uintptr_t caller, const void* unit, uint32_t no, const EffectHandle* out)
+    // `what`: the result's text ("spawned" or "nothing" from `out` when null).
+    void Trace(uintptr_t caller, const void* unit, uint32_t no, const EffectHandle* out, const char* what = nullptr)
     {
         int slot;
         int who = Classify(unit, slot);
@@ -275,7 +277,18 @@ namespace
             std::snprintf(who_, sizeof(who_), "%s", WhoName(who));
         enhanced::Log("coop: fx: from 0x%06X %s unit 0x%08X no %u at %.0f %.0f %.0f: %s", static_cast<unsigned>(caller), who_,
                       static_cast<unsigned>(reinterpret_cast<uintptr_t>(unit)), no, u != nullptr ? u->mPos[0] : 0.0f,
-                      u != nullptr ? u->mPos[1] : 0.0f, u != nullptr ? u->mPos[2] : 0.0f, spawned ? "spawned" : "nothing");
+                      u != nullptr ? u->mPos[1] : 0.0f, u != nullptr ? u->mPos[2] : 0.0f,
+                      what != nullptr ? what : spawned ? "spawned" : "nothing");
+    }
+
+    using WeaponSeFn = void(__thiscall*)(void* self, void* unit, uint32_t se, float f);
+
+    // The weapon sounds (the fire routines' sound requests), in the same trace: "no" is the sound.
+    void __fastcall Hook_WeaponSe(void* self, void* /*edx*/, void* unit, uint32_t se, float f)
+    {
+        reinterpret_cast<WeaponSeFn>(chara::sWeapon::kWeaponSeRequest)(self, unit, se, f);
+        uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress()) - 5;
+        enhanced::Guarded([&] { Trace(caller, unit, se, nullptr, "weapon sound"); });
     }
 
     EffectHandle* __fastcall Hook_CallEffect(void* self, void* /*edx*/, EffectHandle* out, void* unit, void* provider, uint32_t no, void* model,
@@ -331,7 +344,10 @@ namespace enhanced::coop
         int a = RedirectCalls(sGameEffect::kCallEffect, reinterpret_cast<void*>(&Hook_CallEffect));
         int b = RedirectCalls(sGameEffect::kCallEffectSet, reinterpret_cast<void*>(&Hook_CallEffectSet), sGameEffect::kCallEffectSetInCallEffect);
         int c = RedirectCalls(sGameEffect::kCallEffectCommon, reinterpret_cast<void*>(&Hook_CallEffectCommon));
-        Log("coop: fx: effect_log on: callEffect %d call sites, the effect-set spawn %d, the common-provider callEffect %d", a, b, c);
+        int d = RedirectCalls(chara::sWeapon::kWeaponSeRequest, reinterpret_cast<void*>(&Hook_WeaponSe));
+        Log("coop: fx: effect_log on: callEffect %d call sites, the effect-set spawn %d, the common-provider callEffect %d, "
+            "weapon sounds %d",
+            a, b, c, d);
     }
 
     void EffectDebugWear(int item)
