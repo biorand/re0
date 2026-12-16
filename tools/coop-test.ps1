@@ -3769,11 +3769,11 @@ function WhoLine([string]$I) { $w = Who $I; $cp = if ($w.CtrlPos) { $w.CtrlPos }
 function Dist2([double[]]$P, [double[]]$Q) { [math]::Sqrt([math]::Pow($P[0] - $Q[0], 2) + [math]::Pow($P[2] - $Q[2], 2)) }
 # The single-player zap on $I (bot CoopTest 24): control goes to the other character (same room, no session).
 function Zap([string]$I) { Mark $I; Act4 $I CoopTest 24 | Out-Null; Wait-Log $I 'debug zap' 5 }
-# A fresh invite pair (lobby=local): both dormant, B linked to A at the title, a New Game, Billy joined (Join-Fast2);
+# A fresh invite pair (lobby=local), the built loader deployed (as Fresh-Pair): both dormant, B linked to A at the title, a New Game, Billy joined (Join-Fast2);
 # A hosts Rebecca, B is the guest's Billy. ~45 s.
 function Fresh-Invite([string]$Extra = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Stop-Both; Set-InviteInis -Extra $Extra; Start-Dormant | Out-Host; Wait-Titles 30 | Out-Null
+    Stop-Both; Deploy; Set-InviteInis -Extra $Extra; Start-Dormant | Out-Host; Wait-Titles 30 | Out-Null
     Link-BA | Out-Null; Host-NewGame | Out-Null; Join-Fast2 | Out-Host
     "Fresh-Invite: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
