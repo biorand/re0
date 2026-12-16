@@ -1,18 +1,25 @@
 #pragma once
 
-// Hold to swap characters (pure, tested by coop_game_test). 16 Dec 2026.
+// Hold to swap characters (pure, tested by coop_game_test). 16 Dec 2026; the hold 2 s and the waiting request 17 Dec 2026.
 //
 // * The switch-character button (V; the pad's zap button) held for kHoldMs asks to swap characters: an indicator at the
 //   top right of both screens says so. A shorter press still toggles watching the other player (spectate.h Watch) on
-//   its release; letting go after kHoldMs ends the request. Once the swap is done or refused, the button must be let go
-//   before it asks again (no swap straight back while still held).
-// * When both players ask at once the host decides: SwapGo (with the host's own refusal, if any) -> the guest checks
-//   its side and answers SwapReady -> the host checks again, swaps and sends SwapCommit; the guest swaps on it. Each PC
-//   holds its characters still (sGameUnit's chara line) from its Go / Ready to the commit, a round trip.
+//   its release. The request stays after the button is let go, until the swap is done, a refusal that can't pass ends
+//   it, or the player presses the button again (that cancels it; the press is not a watch toggle). Once the swap is
+//   done or refused, the button must be let go before it asks again (no swap straight back while still held).
+// * When both players ask the host decides: SwapGo (with the host's own refusal, if any) -> the guest checks its side
+//   and answers SwapReady -> the host checks again, swaps and sends SwapCommit; the guest swaps on it. Each PC holds its
+//   characters still (sGameUnit's chara line) from its Go / Ready to the commit, a round trip.
+// * A refusal that passes by itself (Waits: a menu, a door, an event, a hit, a sync in flight, no answer) shows no box:
+//   the requests stay and the host asks again once it can (the session feedback of 16 Dec 2026: "if the other player
+//   is in a menu, the swap waits for them"). Only the refusals that last (no other player, a split's roles that keep a
+//   character where it is) show a box and end the requests.
 // * The swap itself: each PC's character option flips (the host stays the host), its own unit becomes the other
 //   one's (sPlayer::playerChange, as the single-player zap within a room), and, apart, each PC warps into the room of
 //   its new character, to the place the other PC gave in its Handover. Bags stay with their characters (their owner
-//   changes), enemies stay with their rooms.
+//   changes), enemies stay with their rooms. In a split where one character is out of play (the Centurion's cage, the
+//   basement fall: Conditions::handOver) the players trade the roles instead: nobody moves, the spectator plays the
+//   character in play from where it is, and the other player spectates (the roles stay with the characters).
 // * The labels: "Spectating <name>" breathes (PulseAlpha) at the top centre while this player controls no character;
 //   the indicator fades in and out (Fade).
 
@@ -23,8 +30,9 @@
 
 namespace enhanced::coop::swap
 {
-    inline constexpr uint32_t kHoldMs = 3000;
-    inline constexpr uint32_t kGoTimeoutMs = 3000;      // host: no SwapReady in this long: abandoned
+    inline constexpr uint32_t kHoldMs = 2000;           // 3 s until 17 Dec 2026 (the session feedback)
+    inline constexpr uint32_t kGoTimeoutMs = 3000;      // host: no SwapReady in this long: abandoned (and asked again)
+    inline constexpr uint32_t kRetryMs = 500;           // host: after a refusal that waits, the next Go no sooner
     inline constexpr uint32_t kCommitTimeoutMs = 10000; // guest: no SwapCommit in this long (the link's own timeout)
 
     // ---- The button --------------------------------------------------------------------------------------------
@@ -33,7 +41,7 @@ namespace enhanced::coop::swap
     {
         bool shortPress = false;   // let go before kHoldMs: the watch's toggle
         bool requestStart = false; // held for kHoldMs: this player asks to swap
-        bool requestEnd = false;   // the request ended (let go, or the frame no longer allows it)
+        bool requestEnd = false;   // the request ended: pressed again (cancelled) or out of the game
     };
 
     class Hold
@@ -44,21 +52,34 @@ namespace enhanced::coop::swap
             Idle,
             Down,       // held, not yet kHoldMs
             Requesting, // held past kHoldMs
-            Spent,      // the request was answered (swapped or refused): wait for the button to be let go
+            Waiting,    // let go after kHoldMs: the request stays (until answered, or a press cancels it)
+            Spent,      // the request was answered or cancelled: wait for the button to be let go
         };
 
-        // held: the button now; allowed: a playable frame of a live session (else a press is forgotten, a request ends).
+        // held: the button now; allowed: a frame of a game in a live session (else a press is forgotten and a request
+        // ends: the title, no session).
         HoldStep Update(bool held, bool allowed, uint32_t nowMs)
         {
             HoldStep s;
-            if (!held || !allowed)
+            if (!allowed)
             {
-                if (m_stage == Stage::Down && !held && allowed)
-                    s.shortPress = true;
-                if (m_stage == Stage::Requesting)
+                if (m_stage == Stage::Requesting || m_stage == Stage::Waiting)
                     s.requestEnd = true;
-                // Spent lasts until the button is let go, also across a frame that isn't playable.
+                // Spent lasts until the button is let go, also across a frame that isn't in a game.
                 if (m_stage != Stage::Spent || !held)
+                    m_stage = Stage::Idle;
+                return s;
+            }
+            if (!held)
+            {
+                if (m_stage == Stage::Down)
+                {
+                    s.shortPress = true;
+                    m_stage = Stage::Idle;
+                }
+                else if (m_stage == Stage::Requesting)
+                    m_stage = Stage::Waiting;
+                else if (m_stage == Stage::Spent)
                     m_stage = Stage::Idle;
                 return s;
             }
@@ -75,6 +96,11 @@ namespace enhanced::coop::swap
                     s.requestStart = true;
                 }
                 break;
+            case Stage::Waiting:
+                // Pressed again: the request is cancelled; this press toggles nothing.
+                s.requestEnd = true;
+                m_stage = Stage::Spent;
+                break;
             case Stage::Requesting:
             case Stage::Spent:
                 break;
@@ -85,7 +111,7 @@ namespace enhanced::coop::swap
         // The request was answered: no new one until the button is let go. Returns whether it was requesting.
         bool Spend()
         {
-            bool was = m_stage == Stage::Requesting;
+            bool was = Requesting();
             if (m_stage != Stage::Idle)
                 m_stage = Stage::Spent;
             return was;
@@ -93,7 +119,7 @@ namespace enhanced::coop::swap
         void Reset() { m_stage = Stage::Idle; }
 
         Stage Current() const { return m_stage; }
-        bool Requesting() const { return m_stage == Stage::Requesting; }
+        bool Requesting() const { return m_stage == Stage::Requesting || m_stage == Stage::Waiting; }
         uint32_t HeldMs(uint32_t nowMs) const { return m_stage == Stage::Down || m_stage == Stage::Requesting ? nowMs - m_since : 0; }
 
     private:
@@ -120,6 +146,24 @@ namespace enhanced::coop::swap
         Version = 12,        // a malformed answer
     };
     inline constexpr uint8_t kLastRefusal = 12;
+
+    // A refusal that passes by itself: the requests stay, no box, the host asks again (Coordinator). The others last
+    // (or need the players to do something else): a box, and the requests end.
+    inline constexpr bool Waits(Refusal r)
+    {
+        switch (r)
+        {
+        case Refusal::Event:
+        case Refusal::Door:
+        case Refusal::Menu:
+        case Refusal::Hurt:
+        case Refusal::Busy:
+        case Refusal::Timeout:
+            return true;
+        default:
+            return false;
+        }
+    }
 
     inline const char* RefusalText(Refusal r)
     {
@@ -156,6 +200,8 @@ namespace enhanced::coop::swap
         bool otherHurt = false;       // the other player's state: damage / dying
         bool otherBusy = false;       // the other player's state: not playable, frozen or in a door
         bool storyForced = false;     // a split's roles: not both characters Play
+        bool handOver = false;        // ... and the split lets the roles change hands (one character Spectate, the other
+                                      // Play, both units in the game: the Centurion's cage, the basement fall)
         bool syncBusy = false;        // bag proposals in flight, sync inbox not empty, a resync
     };
 
@@ -163,13 +209,15 @@ namespace enhanced::coop::swap
     {
         if (!c.connected)
             return Refusal::NoSession;
-        if (c.spectating)
+        // A split's spectator may swap when the split lets the roles change hands (item 18 of the session feedback:
+        // a guest who joined during the Centurion's fight spectated Rebecca's cage and couldn't take over Billy).
+        if (c.spectating && !c.handOver)
             return Refusal::Spectating;
-        if (c.otherSpectating)
+        if (c.otherSpectating && !c.handOver)
             return Refusal::OtherSpectating;
         if (c.event)
             return Refusal::Event;
-        if (c.storyForced)
+        if (c.storyForced && !c.handOver)
             return Refusal::Story;
         if (c.door)
             return Refusal::Door;
@@ -325,6 +373,7 @@ namespace enhanced::coop::swap
         Refusal refusal = Refusal::None; // of the send, or the outcome
         bool commit = false;             // swap now (with `peer`, the other PC's handover)
         bool refused = false;            // the request is over without a swap: show `refusal` (unless Released) and spend
+        bool waiting = false;            // a refusal that waits (Waits): no box, the requests stay, asked again later
         bool hold = false;               // this PC holds its characters still from now
         bool release = false;            // ... and lets them go now
         Handover peer;
@@ -352,18 +401,19 @@ namespace enhanced::coop::swap
                 m_waitRemoteLetGo = false;
             if (m_stage == Stage::HostAsked && nowMs - m_sinceMs >= kGoTimeoutMs)
             {
-                // The answer never came: abandoned on both (the guest's Commit tells it).
+                // The answer never came: abandoned on both for now (the guest's Commit tells it), asked again later.
                 s.sendCommit = true;
                 s.serial = m_serial;
                 s.refusal = Refusal::Timeout;
-                s.refused = true;
+                s.waiting = true;
                 s.release = true;
                 m_stage = Stage::Idle;
+                m_retryAtMs = nowMs + kRetryMs;
                 return s;
             }
             if (m_stage == Stage::GuestReady && nowMs - m_sinceMs >= kCommitTimeoutMs)
             {
-                s.refused = true;
+                s.waiting = true;
                 s.refusal = Refusal::Timeout;
                 s.release = true;
                 m_stage = Stage::Idle;
@@ -371,13 +421,22 @@ namespace enhanced::coop::swap
             }
             if (!m_host || m_stage != Stage::Idle || !localWant || !remoteWant || m_waitRemoteLetGo)
                 return s;
+            if (static_cast<int32_t>(nowMs - m_retryAtMs) < 0)
+                return s;
+            if (Waits(localRefusal))
+            {
+                // Not now here (or the other player's state says it can't): no Go, the requests stay.
+                s.waiting = true;
+                s.refusal = localRefusal;
+                return s;
+            }
             m_serial = static_cast<uint16_t>(m_serial + 1 == 0 ? 1 : m_serial + 1);
             s.sendGo = true;
             s.serial = m_serial;
             s.refusal = localRefusal;
             if (localRefusal != Refusal::None)
             {
-                // Refused here: both requests end (the guest shows the reason from the Go).
+                // Refused here for good: both requests end (the guest shows the reason from the Go).
                 s.refused = true;
                 return s;
             }
@@ -395,7 +454,7 @@ namespace enhanced::coop::swap
                 return s;
             if (m.refusal != Refusal::None)
             {
-                // The host can't: our request ends too, with its reason.
+                // The host can't for good: our request ends too, with its reason.
                 s.refused = localWant;
                 s.refusal = m.refusal;
                 return s;
@@ -405,7 +464,11 @@ namespace enhanced::coop::swap
             s.refusal = !localWant ? Refusal::Released : localRefusal;
             if (s.refusal != Refusal::None)
             {
-                s.refused = localWant; // Released: nothing to show or spend here
+                // Released: nothing to show or spend here. A refusal that waits: the host asks again later.
+                if (localWant && Waits(s.refusal))
+                    s.waiting = true;
+                else
+                    s.refused = localWant;
                 return s;
             }
             m_stage = Stage::GuestReady;
@@ -416,7 +479,7 @@ namespace enhanced::coop::swap
         }
 
         // Host: the guest's Ready. localRefusal: Evaluate() now (this PC held still since the Go).
-        Step OnReady(const Message& m, Refusal localRefusal)
+        Step OnReady(const Message& m, Refusal localRefusal, uint32_t nowMs = 0)
         {
             Step s;
             if (!m_host || m_stage != Stage::HostAsked || m.serial != m_serial)
@@ -432,8 +495,14 @@ namespace enhanced::coop::swap
             }
             if (m.refusal != Refusal::None)
             {
-                s.refused = true;
                 s.refusal = m.refusal;
+                if (Waits(m.refusal))
+                {
+                    s.waiting = true;
+                    m_retryAtMs = nowMs + kRetryMs;
+                }
+                else
+                    s.refused = true;
                 return s;
             }
             s.sendCommit = true;
@@ -441,7 +510,13 @@ namespace enhanced::coop::swap
             s.refusal = localRefusal;
             if (localRefusal != Refusal::None)
             {
-                s.refused = true;
+                if (Waits(localRefusal))
+                {
+                    s.waiting = true;
+                    m_retryAtMs = nowMs + kRetryMs;
+                }
+                else
+                    s.refused = true;
                 return s;
             }
             s.commit = true;
@@ -459,8 +534,11 @@ namespace enhanced::coop::swap
             s.release = true;
             if (m.refusal != Refusal::None)
             {
-                s.refused = true;
                 s.refusal = m.refusal;
+                if (Waits(m.refusal))
+                    s.waiting = true;
+                else
+                    s.refused = true;
                 return s;
             }
             s.commit = true;
@@ -474,6 +552,7 @@ namespace enhanced::coop::swap
             bool was = m_stage != Stage::Idle;
             m_stage = Stage::Idle;
             m_waitRemoteLetGo = false;
+            m_retryAtMs = 0;
             return was;
         }
 
@@ -483,6 +562,7 @@ namespace enhanced::coop::swap
         uint16_t m_serial = 0;
         uint32_t m_sinceMs = 0;
         bool m_waitRemoteLetGo = false; // a Released answer: no new Go until the other player's request is seen off
+        uint32_t m_retryAtMs = 0;       // after a refusal that waits: no new Go before this
     };
 
     // ---- The labels -----------------------------------------------------------------------------------------------

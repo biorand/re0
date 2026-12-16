@@ -447,8 +447,8 @@ namespace
     bool s_swapCoordHost = true;                      // the role s_swapCoord was made for
     bool s_swapHolding;                               // this PC holds its characters still for the handshake
     volatile uint32_t s_swapVirtualUntil;             // bot CoopTest 30: the button held until then
-    bool s_swapShortPress;                            // this frame: a press let go before 3 s (the watch's toggle)
-    bool s_swapStopWatch;                             // this frame: a hold reached 3 s while watching
+    bool s_swapShortPress;                            // this frame: a press let go before 2 s (the watch's toggle)
+    bool s_swapStopWatch;                             // this frame: a hold reached 2 s while watching
     uint32_t s_swapSettleUntilMs;                     // after a swap: the new puppet waits for the other PC's first state
     struct SwapPlace
     {
@@ -2129,7 +2129,7 @@ namespace
             if (f.otherConnected)
                 otherChar = s_remote.Latest().character;
             // The button as UpdateSwap read it from the real controls (they work while the hook blocks this player's keys):
-            // a press let go before 3 s toggles the watch; a hold that reaches 3 s is a swap request and ends a watch.
+            // a press let go before 2 s toggles the watch; a hold that reaches 2 s is a swap request and ends a watch.
             f.pressed = s_swapShortPress || (s_swapStopWatch && s_watch.On());
         });
         if (!ok)
@@ -2517,6 +2517,7 @@ namespace
     char s_otherName[32];
     uint32_t s_otherNameMs;
     sw::Refusal s_swapLastRefusal;
+    sw::Refusal s_swapWaitLogged; // the last refusal a waiting request logged (once per reason)
     bool s_remoteWantLogged;
 
     // The switch-character button held now, read from the real controls as the game's zap reads it pressed: the
@@ -2602,7 +2603,8 @@ namespace
             c.otherSpectating = co::RemotePlayerSpectating();
             int story = co::StorySwapBlocked();
             c.event = story == 1;
-            c.storyForced = story == 2;
+            c.storyForced = story >= 2;
+            c.handOver = story == 3;
             auto rc = ::game::room::sRoomControl::m_instance;
             auto gi = ::game::game_info::sGameInfo::m_instance;
             c.mainPhase = s_playableThisFrame && rc != nullptr && rc->mPhases.mPhase == co::menu::kPhaseMain;
@@ -2659,6 +2661,73 @@ namespace
                      refusal == sw::Refusal::None ? "ok" : sw::RefusalText(refusal), ok ? "" : " - SEND FAILED");
     }
 
+    // A split's roles change hands (SwapCommit, after the character and its parts flipped). Nobody moves and no unit
+    // changes control here: the spectator's controlled unit already is the character in play (driven by the other PC's
+    // states), and the player who played keeps its unit, now driven by the new player's states (Hook_ThinkUpdatePad).
+    // What changes is whose own character is out of play: the parks change hands.
+    void SwapHandOver(::game::chara::sPlayer* players, const sw::Handover& peer, bool selfOut, const float* outPlace, float outYaw, int oldChar,
+                      int newChar, uint32_t now)
+    {
+        auto ctrl = players->mpControlled;
+        auto partner = players->mpPartner;
+        if (selfOut)
+        {
+            // This player spectated: it plays the character in play from where the other PC had it, with its life,
+            // poison and weapon.
+            ResetDamageThink(ctrl, "(the swap: the roles change hands)");
+            ctrl->mLife = peer.hp > 0 ? peer.hp : 1;
+            ctrl->mStatus = (ctrl->mStatus & ~1u) | (peer.status & 1u);
+            if (peer.weapon != ctrl->mWeapon && game::ValidWeapon(peer.weapon))
+            {
+                s_localLoadUnit = ctrl;
+                s_localLoadWho = "swap";
+                s_localLoadAsInventory = false;
+                WearLoaded(s_localLoad, ctrl, peer.weapon, s_localLoadWho);
+            }
+            if (peer.room == RoomOf(ctrl))
+            {
+                for (int i = 0; i < 3; i++)
+                    ctrl->mPos[i] = peer.pos[i];
+                ctrl->setAngle(peer.yaw);
+            }
+            FollowCameraTo(ctrl, "the swap: the roles change hands");
+            // Its own character, out of play and parked, is the other player's now. Where single-player keeps it (the
+            // cage): shown there as the AI partner, as the PC that plays has it. Out of the world (the fall): it stays
+            // parked as the other player's puppet (ReconcilePuppet keeps it there, StoryPeerOutOfWorld).
+            if (partner != nullptr && partner == s_spectateParked)
+            {
+                s_spectateParked = nullptr;
+                s_spectateParkKnown = false;
+                if (outPlace != nullptr && SceneOf(ctrl) != nullptr)
+                {
+                    s_parkedByUs = true; // Unpark's state: the puppet's park
+                    Unpark(partner, SceneOf(ctrl), outPlace, outYaw, "the other player's character now, out of play: the AI partner where the game keeps it");
+                }
+                else
+                    s_parkedByUs = true;
+            }
+        }
+        else if (partner != nullptr && s_parkedByUs)
+        {
+            // This player played and spectates now: the other player's parked character (out of the world) is its own,
+            // parked where it is (UpdateSpectatorOwnUnit keeps it there). The cage's AI partner, shown, is parked by
+            // UpdateSpectatorOwnUnit below its place.
+            s_spectateParked = partner;
+            s_parkedByUs = false;
+            for (int k = 0; k < 3; k++)
+                s_spectateParkPos[k] = s_parkPos[k];
+            s_spectateParkKnown = true;
+        }
+        s_swapSettleUntilMs = now + kSwapSettleMs;
+        s_swaps++;
+        char code[16];
+        enhanced::FormatRoomCode(RoomOf(ctrl), code);
+        enhanced::Log("coop: swap %u done: the split's roles change hands: this player %s %s now (was %s) in %s; %s at (%.1f, %.1f, %.1f) hp %d",
+                     s_swaps, selfOut ? "plays" : "spectates", CharName(newChar), CharName(oldChar), code, CharName(CharacterOf(ctrl)), ctrl->mPos[0],
+                     ctrl->mPos[1], ctrl->mPos[2], static_cast<int>(ctrl->mLife));
+        CheckThinks(players, "after the hand-over");
+    }
+
     // The swap on this PC: our character becomes the other player's and back (the host stays the host).
     void SwapCommit(const sw::Handover& peer)
     {
@@ -2673,14 +2742,24 @@ namespace
                 enhanced::Log("coop: swap: FAILED: no controlled unit or partner here");
                 return;
             }
-            int oldChar = CharacterOf(ctrl);
-            int newChar = CharacterOf(partner);
+            // A split's roles change hands (swap.h, Conditions::handOver): one of the players spectates. Its controlled
+            // unit is the character in play, its own the one out of play; the characters swap, the units stay.
+            bool selfOut = co::StorySpectating();
+            bool handOver = selfOut || co::RemotePlayerSpectating();
+            int own = Opt().character == PlayerCharacter::Billy ? 2 : 1;
+            int oldChar = handOver ? own : CharacterOf(ctrl);
+            int newChar = handOver ? 3 - own : CharacterOf(partner);
             int ourRoom = RoomOf(ctrl);
-            bool apart = peer.room != ourRoom;
+            bool apart = !handOver && peer.room != ourRoom;
+            // Where single-player keeps the spectator's character in this split (the Centurion's cage), read while this
+            // PC is still its spectator; after the swap it is the other player's, the AI partner there.
+            float outPlace[3] = {}, outYaw = 0;
+            bool outHasPlace = selfOut && SceneOf(partner) != nullptr &&
+                               co::StorySpectatorPlace(static_cast<int>(SceneOf(partner)->mBaseRoom), outPlace, outYaw);
             char ourCode[16], peerCode[16];
             enhanced::FormatRoomCode(ourRoom, ourCode);
             enhanced::FormatRoomCode(peer.room, peerCode);
-            if (peer.character != newChar)
+            if (!handOver && peer.character != newChar)
                 enhanced::Log("coop: swap: the other PC hands over %s, our partner unit is %s", CharName(peer.character), CharName(newChar));
             // 1. A watch ends (its camera target was the partner's).
             if (s_watch.On())
@@ -2709,6 +2788,11 @@ namespace
             s_puppetLoad.Cancel(); // it waited for the old puppet, our character now
             s_puppetHpWritten = -1;
             s_puppetGrabPhase = 0;
+            if (handOver)
+            {
+                SwapHandOver(players, peer, selfOut, outHasPlace ? outPlace : nullptr, outYaw, oldChar, newChar, now);
+                return;
+            }
             // 4. The unit we take over (the other player's puppet): shown, solid, opaque, out of the held mirror, with the
             //    other PC's life, poison and weapon.
             if (s_parkedByUs)
@@ -2839,6 +2923,14 @@ namespace
             SwapShowRefusal(s.refusal);
             s_swapHold.Spend();
         }
+        // A refusal that waits: no box, both requests stay (logged when the reason changes).
+        if (s.waiting && s.refusal != s_swapWaitLogged)
+        {
+            enhanced::Log("coop: swap: waits (no box, the requests stay): %s", sw::RefusalText(s.refusal));
+            s_swapWaitLogged = s.refusal;
+        }
+        if (s.commit || s.refused)
+            s_swapWaitLogged = sw::Refusal::None;
     }
 
     // Our side's answer: our own conditions, or Released when this player let go meanwhile.
@@ -2870,7 +2962,7 @@ namespace
             break;
         }
         case sw::SwapMessage::Ready:
-            s = s_swapCoord.OnReady(m, SwapLocalRefusal());
+            s = s_swapCoord.OnReady(m, SwapLocalRefusal(), now);
             break;
         case sw::SwapMessage::Commit:
             s = s_swapCoord.OnCommit(m);
@@ -3009,18 +3101,24 @@ namespace
         s_swapStopWatch = hs.requestStart;
         if (hs.requestStart)
         {
-            // This player's own side first: a refusal at once (no indicator), else the request shows on both screens.
+            // This player's own side first: a refusal that lasts at once (no indicator); one that passes by itself
+            // (a menu, a door, the other player's menu...) shows nothing: the request shows on both screens and waits.
             auto r = sw::Evaluate(SwapConditions());
             enhanced::Log("coop: swap: this player held the switch-character button for %u ms: asks to swap characters%s%s",
-                         sw::kHoldMs, r == sw::Refusal::None ? "" : ", refused here: ", r == sw::Refusal::None ? "" : sw::RefusalText(r));
-            if (r != sw::Refusal::None)
+                         sw::kHoldMs, r == sw::Refusal::None ? "" : sw::Waits(r) ? "; waits: " : ", refused here: ",
+                         r == sw::Refusal::None ? "" : sw::RefusalText(r));
+            s_swapWaitLogged = sw::Waits(r) ? r : sw::Refusal::None;
+            if (r != sw::Refusal::None && !sw::Waits(r))
             {
                 SwapShowRefusal(r);
                 s_swapHold.Spend();
             }
         }
         if (hs.requestEnd)
-            enhanced::Log("coop: swap: this player let go: the request is cancelled");
+        {
+            enhanced::Log("coop: swap: %s: the request is cancelled", inGame ? "this player pressed the button again" : "out of the game");
+            s_swapWaitLogged = sw::Refusal::None;
+        }
         bool remoteWant = NetAlive() && (s_remote.Latest().flags & game::kStateSwapWant) != 0;
         if (remoteWant != s_remoteWantLogged)
         {

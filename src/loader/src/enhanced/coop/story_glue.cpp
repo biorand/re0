@@ -5271,7 +5271,10 @@ namespace enhanced::coop
     }
 
     // Hold to swap (swap.h, coop.cpp): 0 the story lets the players swap characters now, 1 an event holds or plays (the
-    // barrier, a pull, a direct playback waiting), 2 a split's roles keep a character where it is (not both Play).
+    // barrier, a pull, a direct playback waiting), 2 a split's roles keep a character where it is (not both Play), 3 a
+    // split's roles that can change hands: one character spectates while both units are in the game and the other plays
+    // (the Centurion's cage, the basement fall). Not the new game before Billy joins (no Billy to play), the train brake
+    // (a waiting role, both in play at their places) or the cable car (the spectator's character is deleted).
     int StorySwapBlocked()
     {
         if (!Opt().story || !GetConfig().session)
@@ -5281,15 +5284,23 @@ namespace enhanced::coop
         if (s_story->Barrier().Active() || s_pull.has || !s_directWaiting.empty())
             return 1;
         const auto& sp = s_story->Splits();
-        if (sp.RoleOf(story::kRebecca) != story::Role::Play || sp.RoleOf(story::kBilly) != story::Role::Play)
-            return 2;
-        return 0;
+        story::Role rb = sp.RoleOf(story::kRebecca), bl = sp.RoleOf(story::kBilly);
+        if (rb == story::Role::Play && bl == story::Role::Play)
+            return 0;
+        bool oneOut = (rb == story::Role::Spectate && bl == story::Role::Play) || (rb == story::Role::Play && bl == story::Role::Spectate);
+        if (oneOut && (sp.Current() == story::SplitId::Centurion || sp.Current() == story::SplitId::BasementTrapdoor))
+            return 3;
+        return 2;
     }
 
     void StorySetLocalCharacter(uint8_t character)
     {
-        if (s_story != nullptr)
-            s_story->SetLocalCharacter(character);
+        if (s_story == nullptr)
+            return;
+        s_story->SetLocalCharacter(character);
+        // The roles stay with the characters: whether this player spectates may have changed with its character (a
+        // split's roles that changed hands); the triggers' passive side follows it.
+        OnRolesChanged("the swap");
     }
 
     bool StoryReuniteWaiting() { return s_reunite.active && !s_reunite.cancelled && Active(); }

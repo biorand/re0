@@ -1183,47 +1183,70 @@ void TestSpectateWatch()
     CHECK(!w.On());
 }
 
-// Hold to swap (swap.h): the button's short press and hold, cancel, the spent request.
+// Hold to swap (swap.h): the button's short press and hold (2 s), the request that stays after the release, the
+// press that cancels it, the spent request.
 void TestSwapHold()
 {
     using namespace enhanced::coop::swap;
+    CHECK(kHoldMs == 2000);
     Hold h;
     // A short press: the watch's toggle on the release, no request.
     CHECK(!h.Update(true, true, 1000).shortPress);
     CHECK(!h.Update(true, true, 1200).requestStart);
     auto s = h.Update(false, true, 1300);
     CHECK(s.shortPress && !s.requestStart && !s.requestEnd && h.Current() == Hold::Stage::Idle);
-    // Held for 3 s: one requestStart at 3000 ms, none before; no shortPress on the release, a requestEnd instead.
+    // Held for 2 s: one requestStart at 2000 ms, none before; the release keeps the request (no shortPress, no end).
     h.Update(true, true, 2000);
-    CHECK(!h.Update(true, true, 4999).requestStart);
-    s = h.Update(true, true, 5000);
-    CHECK(s.requestStart && h.Requesting());
-    CHECK(!h.Update(true, true, 5100).requestStart);
-    CHECK(h.HeldMs(5100) == 3100);
-    s = h.Update(false, true, 5200);
-    CHECK(s.requestEnd && !s.shortPress && !h.Requesting());
-    // Cancel then hold again: a new request 3 s after the new press.
-    h.Update(true, true, 6000);
-    CHECK(!h.Update(true, true, 8000).requestStart);
-    CHECK(h.Update(true, true, 9000).requestStart);
+    CHECK(!h.Update(true, true, 3999).requestStart);
+    s = h.Update(true, true, 4000);
+    CHECK(s.requestStart && h.Requesting() && h.Current() == Hold::Stage::Requesting);
+    CHECK(!h.Update(true, true, 4100).requestStart);
+    CHECK(h.HeldMs(4100) == 2100);
+    s = h.Update(false, true, 4200);
+    CHECK(!s.requestEnd && !s.shortPress && h.Requesting() && h.Current() == Hold::Stage::Waiting);
+    s = h.Update(false, true, 9000); // it waits as long as it takes
+    CHECK(!s.requestEnd && h.Requesting());
+    // Pressed again: cancelled at once, the press toggles nothing, and holding it on asks nothing.
+    s = h.Update(true, true, 9100);
+    CHECK(s.requestEnd && !s.shortPress && !h.Requesting() && h.Current() == Hold::Stage::Spent);
+    CHECK(!h.Update(true, true, 12000).requestStart);
+    s = h.Update(false, true, 12100);
+    CHECK(!s.shortPress && h.Current() == Hold::Stage::Idle);
+    // Cancel then hold again: a new request 2 s after the new press.
+    h.Update(true, true, 13000);
+    CHECK(!h.Update(true, true, 14999).requestStart);
+    CHECK(h.Update(true, true, 15000).requestStart);
     // Answered (swapped or refused): spent until the button is let go, even held for long.
     CHECK(h.Spend());
     CHECK(h.Current() == Hold::Stage::Spent && !h.Requesting());
     s = h.Update(true, true, 20000);
     CHECK(!s.requestStart && !s.shortPress && !s.requestEnd && h.Current() == Hold::Stage::Spent);
-    s = h.Update(true, false, 21000); // a load while still held (the warp of an apart swap): still spent
+    s = h.Update(true, false, 21000); // out of the game while still held: still spent
     CHECK(h.Current() == Hold::Stage::Spent);
     s = h.Update(false, true, 22000); // let go: no short press for the spent hold
     CHECK(!s.shortPress && !s.requestEnd && h.Current() == Hold::Stage::Idle);
     CHECK(h.Update(true, true, 23000).requestStart == false);
-    CHECK(h.Update(true, true, 26000).requestStart);
-    // A frame that isn't playable (a menu, an event) ends a request and forgets a press (no short press after it).
-    s = h.Update(true, false, 26100);
+    CHECK(h.Update(true, true, 25000).requestStart);
+    // Answered after the release (waiting): spent, idle at once (the button is up).
+    h.Update(false, true, 25100);
+    CHECK(h.Spend() && h.Current() == Hold::Stage::Spent);
+    CHECK(h.Update(false, true, 25200).shortPress == false && h.Current() == Hold::Stage::Idle);
+    // Out of the game (the title, no session) ends a request, held or waiting, and forgets a press.
+    h.Update(true, true, 26000);
+    CHECK(h.Update(true, true, 28000).requestStart);
+    s = h.Update(true, false, 28100);
     CHECK(s.requestEnd && h.Current() == Hold::Stage::Idle);
-    h.Update(true, true, 27000);
-    s = h.Update(true, false, 27100);
+    h.Update(false, true, 28200);
+    h.Update(true, true, 29000);
+    h.Update(true, true, 31000);
+    h.Update(false, true, 31100);
+    CHECK(h.Current() == Hold::Stage::Waiting);
+    s = h.Update(false, false, 31200);
+    CHECK(s.requestEnd && h.Current() == Hold::Stage::Idle);
+    h.Update(true, true, 32000);
+    s = h.Update(true, false, 32100);
     CHECK(!s.shortPress && !s.requestEnd);
-    s = h.Update(false, true, 27200);
+    s = h.Update(false, true, 32200);
     CHECK(!s.shortPress);
     // Spend on an idle button does nothing.
     Hold idle;
@@ -1258,14 +1281,27 @@ void TestSwapEvaluate()
         {[](Conditions& c) { c.syncBusy = true; }, Refusal::Busy},
         // Spectating outranks the rest (before Billy joins there is an event now and then too).
         {[](Conditions& c) { c.spectating = true; c.event = true; c.hurt = true; }, Refusal::Spectating},
+        // A split that lets the roles change hands (the Centurion's cage): the spectator may swap, the split's roles
+        // don't refuse; the rest still does.
+        {[](Conditions& c) { c.spectating = true; c.storyForced = true; c.handOver = true; }, Refusal::None},
+        {[](Conditions& c) { c.otherSpectating = true; c.storyForced = true; c.handOver = true; }, Refusal::None},
+        {[](Conditions& c) { c.spectating = true; c.storyForced = true; c.handOver = true; c.event = true; }, Refusal::Event},
+        {[](Conditions& c) { c.otherSpectating = true; c.storyForced = true; c.handOver = true; c.menu = true; }, Refusal::Menu},
+        {[](Conditions& c) { c.spectating = true; c.storyForced = true; }, Refusal::Spectating},
     };
     for (const auto& c : cases)
     {
         Conditions k = ok;
         c.change(k);
         CHECK(Evaluate(k) == c.want);
-        CHECK(std::strcmp(RefusalText(c.want), "-") != 0);
+        CHECK(std::strcmp(RefusalText(c.want), "-") != 0 || c.want == Refusal::None);
     }
+    // Which refusals wait (no box, the requests stay) and which end them.
+    for (Refusal r : {Refusal::Event, Refusal::Door, Refusal::Menu, Refusal::Hurt, Refusal::Busy, Refusal::Timeout})
+        CHECK(Waits(r));
+    for (Refusal r : {Refusal::None, Refusal::NoSession, Refusal::Spectating, Refusal::OtherSpectating, Refusal::Story, Refusal::Released,
+                      Refusal::Version})
+        CHECK(!Waits(r));
 }
 
 // The handshake: both orders, refusals on either side, the race with a release, timeouts, the wire format.
@@ -1322,32 +1358,59 @@ void TestSwapHandshake()
         CHECK(!host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::None).commit);
     }
 
-    // The host can't (an event): the Go carries the refusal, both requests end, nobody holds.
+    // The host can't for good (the split's roles): the Go carries the refusal, both requests end, nobody holds.
     {
         Coordinator host(true), guest(false);
-        auto go = host.Frame(true, true, Refusal::Event, 100);
-        CHECK(go.sendGo && go.refused && !go.hold && go.refusal == Refusal::Event && host.Current() == Stage::Idle);
+        auto go = host.Frame(true, true, Refusal::Story, 100);
+        CHECK(go.sendGo && go.refused && !go.waiting && !go.hold && go.refusal == Refusal::Story && host.Current() == Stage::Idle);
         auto g = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 120);
-        CHECK(!g.sendReady && g.refused && g.refusal == Refusal::Event && guest.Current() == Stage::Idle);
+        CHECK(!g.sendReady && g.refused && g.refusal == Refusal::Story && guest.Current() == Stage::Idle);
     }
-    // The guest can't (hurt): the Ready says so, the host releases and shows it.
+    // The host can't now (a menu here, or the other player's menu in its state): no Go, nothing shown, the requests
+    // stay; the Go goes once it can.
+    {
+        Coordinator host(true), guest(false);
+        auto w = host.Frame(true, true, Refusal::Menu, 100);
+        CHECK(!w.sendGo && w.waiting && !w.refused && !w.hold && w.refusal == Refusal::Menu && host.Current() == Stage::Idle);
+        CHECK(host.Frame(true, true, Refusal::Door, 5000).waiting);
+        auto go = host.Frame(true, true, Refusal::None, 9000);
+        CHECK(go.sendGo && go.hold && host.Current() == Stage::HostAsked);
+        auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 9020);
+        CHECK(host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::None, 9040).commit);
+    }
+    // The guest can't now (hurt): the Ready says so, the host releases, shows nothing and asks again after kRetryMs.
     {
         Coordinator host(true), guest(false);
         auto go = host.Frame(true, true, Refusal::None, 100);
         auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::Hurt, 120);
-        CHECK(ready.sendReady && ready.refused && !ready.hold && ready.refusal == Refusal::Hurt);
-        auto r = host.OnReady(roundTrip(SwapMessage::Ready, ready, {}), Refusal::None);
-        CHECK(r.refused && r.release && !r.commit && r.refusal == Refusal::Hurt && !r.sendCommit);
+        CHECK(ready.sendReady && !ready.refused && ready.waiting && !ready.hold && ready.refusal == Refusal::Hurt);
+        auto r = host.OnReady(roundTrip(SwapMessage::Ready, ready, {}), Refusal::None, 140);
+        CHECK(!r.refused && r.waiting && r.release && !r.commit && r.refusal == Refusal::Hurt && !r.sendCommit);
+        CHECK(!host.Frame(true, true, Refusal::None, 140 + kRetryMs - 1).sendGo);
+        auto again = host.Frame(true, true, Refusal::None, 140 + kRetryMs);
+        CHECK(again.sendGo && again.serial != go.serial);
+        auto ready2 = guest.OnGo(roundTrip(SwapMessage::Go, again, {}), true, Refusal::None, 700);
+        CHECK(host.OnReady(roundTrip(SwapMessage::Ready, ready2, guestChar), Refusal::None, 720).commit);
     }
-    // The host became unable between its Go and the Ready: a refusing Commit; the guest releases.
+    // The guest can't for good (it spectates in a split that doesn't hand over): both requests end, shown.
+    {
+        Coordinator host(true), guest(false);
+        auto go = host.Frame(true, true, Refusal::None, 100);
+        auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::Spectating, 120);
+        CHECK(ready.sendReady && ready.refused && !ready.waiting && ready.refusal == Refusal::Spectating);
+        auto r = host.OnReady(roundTrip(SwapMessage::Ready, ready, {}), Refusal::None, 140);
+        CHECK(r.refused && !r.waiting && r.release && r.refusal == Refusal::Spectating);
+    }
+    // The host became unable between its Go and the Ready (a door): a refusing Commit; both release and wait.
     {
         Coordinator host(true), guest(false);
         auto go = host.Frame(true, true, Refusal::None, 100);
         auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 120);
-        auto c = host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::Door);
-        CHECK(c.sendCommit && c.refused && !c.commit && c.release && c.refusal == Refusal::Door);
+        auto c = host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::Door, 140);
+        CHECK(c.sendCommit && !c.refused && c.waiting && !c.commit && c.release && c.refusal == Refusal::Door);
         auto d = guest.OnCommit(roundTrip(SwapMessage::Commit, c, {}));
-        CHECK(d.refused && d.release && !d.commit && d.refusal == Refusal::Door);
+        CHECK(!d.refused && d.waiting && d.release && !d.commit && d.refusal == Refusal::Door);
+        CHECK(host.Frame(true, true, Refusal::None, 140 + kRetryMs).sendGo);
     }
     // The guest let go just before the Go: Released, nothing shown, the host keeps its request but asks again only
     // after the other player's request was seen to end.
@@ -1368,7 +1431,9 @@ void TestSwapHandshake()
         host.Frame(true, true, Refusal::None, 100);
         CHECK(!host.Frame(true, true, Refusal::None, 100 + kGoTimeoutMs - 1).refused);
         auto t = host.Frame(true, true, Refusal::None, 100 + kGoTimeoutMs);
-        CHECK(t.refused && t.release && t.sendCommit && t.refusal == Refusal::Timeout && host.Current() == Stage::Idle);
+        CHECK(!t.refused && t.waiting && t.release && t.sendCommit && t.refusal == Refusal::Timeout && host.Current() == Stage::Idle);
+        CHECK(!host.Frame(true, true, Refusal::None, 100 + kGoTimeoutMs + 1).sendGo);
+        CHECK(host.Frame(true, true, Refusal::None, 100 + kGoTimeoutMs + kRetryMs).sendGo); // asked again
     }
     // No Commit: the guest lets go of its characters after kCommitTimeoutMs.
     {
@@ -1377,7 +1442,7 @@ void TestSwapHandshake()
         guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 120);
         CHECK(!guest.Frame(true, true, Refusal::None, 120 + kCommitTimeoutMs - 1).release);
         auto t = guest.Frame(true, true, Refusal::None, 120 + kCommitTimeoutMs);
-        CHECK(t.release && t.refused && guest.Current() == Stage::Idle);
+        CHECK(t.release && t.waiting && !t.refused && guest.Current() == Stage::Idle);
     }
     // The guest never sends a Go; the host ignores Go / Commit; Reset forgets a handshake.
     {
