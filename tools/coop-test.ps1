@@ -2847,6 +2847,26 @@ function Story-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
 }
 # Doors and pickups by each player under the simulator: Soak-Doors (A's door full, B's skipped) and the six pickup
 # cases (each player alone, both on one item in either order, one dropping and the other taking). One line each.
+# Open items day (16 Dec 2026): two guest drops in flight at once in the host's tr07 (a $DelayMs one-way delay on both
+# PCs, so the host's answers come ~2x later), each taken back by the guest before its answer (from 40 units in front,
+# at x $X: a spot no earlier case left a bottle on). Pass: the guest's bag
+# +2 on both PCs, no bottle left on either floor, no undo and no room resync.
+function Test-TwoDropsInFlight([int]$DelayMs = 5000, [int]$X = 5500) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Stop-Timer
+    foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
+    Settle-All 10 | Out-Null; Invincible A 1; Invincible B 1; Kill-All A 10 | Out-Null; Clear-Bottles; Tp A 5900 0 189 0; Tp B $X 0 189 0; Start-Sleep -Milliseconds 400
+    $m = @{ A = (Get-Content "$CoopRoot\A\enhanced.log" -ReadCount 0).Count; B = (Get-Content "$CoopRoot\B\enhanced.log" -ReadCount 0).Count }
+    $a0 = Bottles A; $b0 = Bottles B; $fa0 = FloorBottles A; $fb0 = FloorBottles B
+    Set-SimBoth $DelayMs 0 0; Start-Sleep -Milliseconds 300; $t0 = $sw.Elapsed.TotalSeconds
+    Act4 B CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 300; Act4 B CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 500
+    $fbMid = FloorBottles B; Tp B $X 0 149 0; Start-Sleep -Milliseconds 300; $n1 = Press-Take @('B'); $n2 = Press-Take @('B'); $tTaken = $sw.Elapsed.TotalSeconds - $t0
+    Start-Sleep -Milliseconds (2 * $DelayMs + 1500); Set-SimBoth 0 0 0; Start-Sleep 2
+    $a1 = Bottles A; $b1 = Bottles B; $fa1 = FloorBottles A; $fb1 = FloorBottles B
+    $lines = foreach ($i in 'A', 'B') { LinesFrom $i $m[$i] | ? { $_ -match 'undo|refus|room tr0\w (resync:|applied \(\d+ nodes, reason 2)|ASSERT|CRASH' } | % { "$i $_" } }
+    $ok = $b1 -eq $b0 + 2 -and $a1 -eq $a0 + 2 -and $fa1 -eq $fa0 -and $fb1 -eq $fb0 -and $fbMid -eq $fb0 + 2 -and -not $lines
+    [pscustomobject]@{ Ok = $ok; Bags = "A $a0->$a1, B $b0->$b1"; Floor = "A $fa0->$fa1, B $fb0->$fbMid->$fb1"; TakenAfter = [math]::Round($tTaken, 1)
+        Presses = "$n1/$n2"; Lines = ($lines -join ' | '); Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
 function Items-Sim([int]$Delay = 75, [int]$Jitter = 25, [double]$LossPct = 2) {
     Set-SimBoth $Delay $Jitter $LossPct; $out = @()
     foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }

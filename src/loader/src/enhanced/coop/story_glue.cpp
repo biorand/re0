@@ -1013,7 +1013,12 @@ namespace
         if (caller >= 0)
             Log("coop: story: rest of %s T%d: the op is in a subroutine; its ret goes back to the gosub at 0x%X (%d frame%s)", code,
                 s_direct.triggerIndex, caller, frames, frames == 1 ? "" : "s");
-        if (EndSkippedTimer(script, caller >= 0 ? sub : entry, pos))
+        // Open items day (16 Dec 2026): on the host with the timer sync connected, the guest's run sent its
+        // TimeAttackEnd as a TimerOp when it ran it, before this playback; the straight-run read (which also
+        // reads a branch the guest didn't take) would end the real timer by mistake. The guest still reads it:
+        // a wrong stop there is undone by the host's next state after kReplayGraceMs.
+        bool timerByOp = IsHost() && s_story->Timer().Connected();
+        if (!timerByOp && EndSkippedTimer(script, caller >= 0 ? sub : entry, pos))
         {
             if (TimerFollows())
                 s_story->Timer().OnLocalReplayOp(NowMs());
