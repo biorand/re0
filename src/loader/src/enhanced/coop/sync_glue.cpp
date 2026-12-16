@@ -1314,6 +1314,28 @@ namespace
         }
     }
 
+    // Open items day (16 Dec 2026): after a save record for the guest, the rooms whose fixed objects this game has
+    // stored (ArrangeView::RoomsWithStoredFixed): the record doesn't carry them, and each was one room resync after the
+    // join (tr08's 1004-1006, +0x49 00>01). They wait in the guest's inbox behind the record.
+    void SendStoredFixedRooms(sync::Outbox& out)
+    {
+        auto view = View();
+        if (view == nullptr)
+            return;
+        char list[160] = "";
+        size_t n = 0;
+        for (auto room : view->RoomsWithStoredFixed())
+        {
+            s_session->SendRoomSnapshot(room, out, sync::RoomNodesReason::Resync);
+            char code[16];
+            enhanced::FormatRoomCode(room, code);
+            if (n + 20 < sizeof(list))
+                n += static_cast<size_t>(std::snprintf(list + n, sizeof(list) - n, "%s%s", n > 0 ? ", " : "", code));
+        }
+        if (n > 0)
+            enhanced::Log("coop: sync: rooms with stored fixed objects sent after the record: %s", list);
+    }
+
     // Applies s_apply. Returns false when a save record must be loaded first.
     void ApplyAll(sync::Outbox& out)
     {
@@ -1366,6 +1388,7 @@ namespace
                 enhanced::coop::JoinHostBegin();
                 enhanced::coop::StorySendRunsInProgress();
                 s_session->SendSave(record.data(), record.size(), out);
+                SendStoredFixedRooms(out);
                 enhanced::Log("coop: sync: save record captured and sent (%zu bytes) for a hard resync", record.size());
             }
         }
@@ -3450,6 +3473,7 @@ namespace enhanced::coop
                     s_session->SendSave(record.data(), record.size(), first);
                     for (auto& m : s_out)
                         first.push_back(std::move(m));
+                    SendStoredFixedRooms(first);
                     s_out = std::move(first);
                     enhanced::Log("coop: sync: join snapshot captured (%zu bytes) and sent", record.size());
                 }

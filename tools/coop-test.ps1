@@ -678,7 +678,7 @@ function Rejoin-BKnock([switch]$NoWait) {
     if ((Knock-Ask B A) -lt 0) { return -1 }
     Answer A $true
     if ($NoWait) { if (Wait-Log B 'loading the host''s save record' 30) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { return -1 } }
-    if ((Wait-Log A 'join: resumed' 45) -and (Wait-Log B 'join: resumed' 5)) { [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { -1 }
+    if ((Wait-Log A 'join: (resumed|the guest is in)' 45) -and (Wait-Log B 'join: resumed' 5)) { [math]::Round($sw.Elapsed.TotalSeconds, 1) } else { -1 }
 }
 # Review finding 2: a short hash of save slot $Slot's record in the save file's mirror (cSaveManager +0x23A7C8), the one
 # the next save writes: a join borrows the spare slot (20) and must put it back. Read only.
@@ -843,7 +843,7 @@ function JoinSkew { $a = (Log A 1 'freeze: off') -replace '.*tick (\d+).*', '$1'
 function Rejoin-B {
     Stop-I B; Start-DormantI B | Out-Null
     $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d) { $t = TitleState B; if ($t -and $t.State -ge 7) { break }; try { CoopSkip B 1 } catch {}; Start-Sleep -Milliseconds 300 }
-    Invite B A; $null = Wait-Log A 'join: resumed' 40; $null = Wait-Log B 'join: resumed' 5; Start-Sleep -Milliseconds 200
+    Invite B A; $null = Wait-Log A 'join: (resumed|the guest is in)' 40; $null = Wait-Log B 'join: resumed' 5; Start-Sleep -Milliseconds 200
     JoinSkew
 }
 # The last mid-game join on the host: how long it sat frozen (its "freeze: off after N s"), whether the guest
@@ -3732,7 +3732,7 @@ function Who([string]$I) {
     }
     [pscustomobject]$o
 }
-function WhoLine([string]$I) { $w = Who $I; '{0}: plays {1} in {2} ({3:N0},{4:N0}); partner {5} in {6} ({7:N0},{8:N0})' -f $I, $w.Ctrl, $w.CtrlRoom, $w.CtrlPos[0], $w.CtrlPos[2], $w.Partner, $w.PartnerRoom, $w.PartnerPos[0], $w.PartnerPos[2] }
+function WhoLine([string]$I) { $w = Who $I; $cp = if ($w.CtrlPos) { $w.CtrlPos } else { @(0, 0, 0) }; $pp = if ($w.PartnerPos) { $w.PartnerPos } else { @(0, 0, 0) }; '{0}: plays {1} in {2} ({3:N0},{4:N0}); partner {5} in {6} ({7:N0},{8:N0})' -f $I, $w.Ctrl, $w.CtrlRoom, $cp[0], $cp[2], $w.Partner, $w.PartnerRoom, $pp[0], $pp[2] }
 function Dist2([double[]]$P, [double[]]$Q) { [math]::Sqrt([math]::Pow($P[0] - $Q[0], 2) + [math]::Pow($P[2] - $Q[2], 2)) }
 # The single-player zap on $I (bot CoopTest 24): control goes to the other character (same room, no session).
 function Zap([string]$I) { Mark $I; Act4 $I CoopTest 24 | Out-Null; Wait-Log $I 'debug zap' 5 }
@@ -3798,7 +3798,7 @@ function Test-Reform([string]$Leaver = 'A', [ValidateSet('Quit', 'Kill', 'Timeou
     $t = [Diagnostics.Stopwatch]::StartNew()
     Start-DormantI $Leaver | Out-Null; Wait-Titles 20 @($Leaver) | Out-Null
     Link $Leaver $stayer | Out-Null
-    $ok = (Wait-Log $stayer 'join: resumed' 45) -and (Wait-Log $Leaver 'join: resumed' 10)
+    $ok = (Wait-Log $stayer 'join: (resumed|the guest is in)' 45) -and (Wait-Log $Leaver 'join: resumed' 10)
     $r.Join = if ($ok) { [math]::Round($t.Elapsed.TotalSeconds, 1) } else { -1 }
     Settle-All 20 | Out-Null; Start-Sleep -Milliseconds 600
     $s2 = Who $stayer; $j2 = Who $Leaver
@@ -3865,7 +3865,7 @@ function Join-FromGame([ValidateSet('Play', 'Menu', 'Event', 'Door', 'GameOver',
     if ($asked -match 'Leave your game') { Answer $Guest $true }
     $d = (Get-Date).AddSeconds($(if ($Moment -eq 'TitleHold') { 12 } else { 45 }))
     while ((Get-Date) -lt $d) {
-        if ((Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Log $HostI 'join: resumed' 0.01)) { $r.Outcome = 'joined'; break }
+        if ((Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Log $HostI 'join: (resumed|the guest is in)' 0.01)) { $r.Outcome = 'joined'; break }
         if (Wait-Log $Guest 'join: backed out|couldn''t join|didn''t join' 0.01) { $r.Outcome = 'backed out'; break }
         Start-Sleep -Milliseconds 200
     }
@@ -3877,7 +3877,7 @@ function Join-FromGame([ValidateSet('Play', 'Menu', 'Event', 'Door', 'GameOver',
             & $Insp -p $Guest ('write 0x{0:X} 00 00 00 00' -f ((TitleObj $Guest) + 0x2BC)) | Out-Null
             $r.Outcome = $null; $d = (Get-Date).AddSeconds(30)
             while ((Get-Date) -lt $d) {
-                if ((Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Log $HostI 'join: resumed' 0.01)) { $r.Outcome = 'joined after the release'; break }
+                if ((Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Log $HostI 'join: (resumed|the guest is in)' 0.01)) { $r.Outcome = 'joined after the release'; break }
                 Start-Sleep -Milliseconds 200
             }
             if (-not $r.Outcome) { $r.Outcome = 'STUCK after the release' }
@@ -4386,4 +4386,20 @@ function Test-LiveJoin([ValidateSet('Idle', 'Walk', 'Shoot', 'Warp', 'Event', 'F
     if (-not $NoAgree) { $a = @(Check-Agree 8 3); $r.Agree = if ($a.Count) { $a -join '; ' } else { 'ok' } }
     $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
+}
+
+# Split 3 (tr00's "who stays behind?", the brake's timer): from a session past Billy's join, both into tr00 (flags of the
+# choice cleared), the choice answered by whichever PC shows it (Enter: the first answer), Demo 13 skipped, until the timer
+# runs on both. Rebecca waits, Billy plays. Seconds, or -1.
+function Route-Split3([double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Invincible A 1; Invincible B 1
+    Away-Tr00 'A'; Away-Tr00 'B'; Reset-Tr00; Warp A 0 0; Start-Sleep -Milliseconds 400; Warp B 0 0
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if ((TimerTicks A) -gt 0 -and (TimerTicks B) -gt 0 -and (Wait-Settled 0.2)) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+        foreach ($i in 'A', 'B') { if ((PhaseNo $i) -in 2, 5 -and (StateOf $i).Status -notmatch 'chooses') { K Enter 4 $i } }
+        if ((EventOf A).InEvent -or (EventOf B).InEvent) { try { Skip-Event | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 300
+    }
+    -1
 }
