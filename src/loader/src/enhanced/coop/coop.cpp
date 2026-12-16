@@ -2274,6 +2274,7 @@ namespace
     };
     std::vector<SwapInMessage> s_swapInbox;
     sw::Fade s_labelFade, s_swapLocalFade, s_swapRemoteFade;
+    bool s_labelFromFlags; // the label follows the flags' split roles (no story session: logged once per gap)
     char s_labelText[48], s_swapLocalText[48], s_swapRemoteText[48];
     uint32_t s_labelSinceMs;
     char s_otherName[32];
@@ -2652,7 +2653,20 @@ namespace
     void UpdateSwapOverlay(uint32_t now, bool session, bool remoteWant)
     {
         using enhanced::debugdraw::Anchor;
-        bool spectating = session && (enhanced::coop::StorySpectating() || s_watch.On());
+        sw::LabelInputs in;
+        in.session = session;
+        in.watching = s_watch.On();
+        enhanced::coop::StoryLabelInputs(in.storyOn, in.storySpectating, in.flagsSpectating);
+        bool spectating = sw::LabelWanted(in);
+        bool fromFlags = spectating && !in.storyOn && !in.watching;
+        EnhancedDebugState.labelInputs = (in.session ? 1 : 0) | (in.storySpectating ? 2 : 0) | (in.watching ? 4 : 0) |
+                                         (in.storyOn ? 8 : 0) | (spectating ? 16 : 0) | (in.flagsSpectating ? 32 : 0);
+        if (fromFlags != s_labelFromFlags)
+        {
+            if (fromFlags)
+                enhanced::Log("coop: overlay: no story session (a resync or the join load): the label follows the split roles the flags give");
+            s_labelFromFlags = fromFlags;
+        }
         if (spectating)
         {
             char text[48];
@@ -2662,7 +2676,7 @@ namespace
                 if (!s_labelFade.Visible())
                     s_labelSinceMs = now;
                 enhanced::Log("coop: overlay: the label shows \"Spectating <the other player's name>\" at the top centre (%s)",
-                             enhanced::coop::StorySpectating() ? "spectating" : "watching");
+                             in.watching ? "watching" : fromFlags ? "spectating, from the flags" : "spectating");
             }
             SetLine(s_labelText, text);
         }

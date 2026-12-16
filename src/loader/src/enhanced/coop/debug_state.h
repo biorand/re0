@@ -9,7 +9,7 @@
 
 namespace enhanced::coop
 {
-    constexpr uint32_t kDebugStateVersion = 3;
+    constexpr uint32_t kDebugStateVersion = 4;
 
     struct DebugStateData
     {
@@ -49,8 +49,12 @@ namespace enhanced::coop
         float swapRemoteAlpha;    // 0x1A4
         int32_t lastRefusal;      // 0x1A8 the last swap refusal shown (swap::Refusal), 0 none
         int32_t character;        // 0x1AC the character this PC plays now (1 Rebecca, 2 Billy)
+        // Version 4 (16 Dec 2026, the label kept up while spectating): what decided the label this frame.
+        int32_t labelInputs;      // 0x1B0 bits (swap::LabelInputs): 1 a session, 2 the story roles: spectate, 4 the watch,
+                                  //       8 a story session, 16 the label wanted, 32 the flags' roles: spectate
+        int32_t reserved4;        // 0x1B4 (the struct is 8-aligned: ownLobby)
     };
-    static_assert(sizeof(DebugStateData) == 0x1B0);
+    static_assert(sizeof(DebugStateData) == 0x1B8);
 
     DebugStateData& DebugState();
 }

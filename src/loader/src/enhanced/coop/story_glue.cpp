@@ -4981,6 +4981,29 @@ namespace enhanced::coop
         return spectate;
     }
 
+    void StoryLabelInputs(bool& storyOn, bool& storySpectating, bool& flagsSpectating)
+    {
+        storyOn = storySpectating = flagsSpectating = false;
+        if (!Opt().story || !Opt().sync || !GetConfig().session)
+            return;
+        if (s_story != nullptr)
+        {
+            storyOn = true;
+            storySpectating = s_story->Splits().LocalSpectating();
+            return;
+        }
+        // No story session while connected: a resync or the join load. The split roles from the flags, as
+        // StartStory reads them first (for a new game before Billy joins, as StorySpectating's own fallback).
+        if (net::GetState() != net::State::Connected)
+            return;
+        Guarded([&]
+        {
+            story::SplitPolicy p(Self(), LocalChar());
+            p.FromFlags(GetFlag);
+            flagsSpectating = p.LocalSpectating();
+        });
+    }
+
     int StorySoloCharacter()
     {
         if (!Opt().story || !Opt().sync || !GetConfig().session || Opt().character == enhanced::coop::PlayerCharacter::Keep)

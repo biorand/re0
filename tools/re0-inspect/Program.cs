@@ -922,6 +922,9 @@ internal static class Program
                 " | label \"{0}\" alpha {1:0.00} | swap hold {2} stage {3} swaps {4} plays {5} refusal {6} | local \"{7}\" {8:0.00} | remote \"{9}\" {10:0.00}",
                 g.CStr(s + 0x100, 48), g.F32(s + 0x130), Name(SwapHolds, g.I32(s + 0x134)), Name(SwapStages, g.I32(s + 0x138)), g.U32(s + 0x13C),
                 Name(Characters, g.I32(s + 0x1AC)), g.I32(s + 0x1A8), g.CStr(s + 0x140, 48), g.F32(s + 0x170), g.CStr(s + 0x174, 48), g.F32(s + 0x1A4));
+        // Version 4 (16 Dec 2026): what decided the label (1 session, 2 story roles spectate, 4 watch, 8 story on, 16 wanted, 32 flags spectate).
+        if (g.U32(s + 0x08) >= 4)
+            swap += string.Format(CultureInfo.InvariantCulture, " | label inputs 0x{0:X2}", g.I32(s + 0x1B0));
         return CoopV1(g, s, net, join, Name) + invite + swap;
     }
     static readonly string[] SwapHolds = ["idle", "down", "requesting", "spent"];
