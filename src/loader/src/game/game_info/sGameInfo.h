@@ -44,8 +44,13 @@ namespace game::game_info
         /// 0x6099F2 and cRoomPhaseEvent::move; thinkMotSSubChrDie3 sets 1 when the partner dies), 2 a script's camera
         /// (evCmd_CamChange and the others; evCmd_CamChkTypeReset and aInGameStart::initCommon set 0).
         int32_t mCameraTarget;
-        uint8_t _5C[0x74 - 0x5C];
-        int32_t mMode; ///< +0x74, the start mode aInGameStart runs (0x81BED0): 0 new game, 1 load.
+        /// +0x5C, 1 in the Leech Hunter (cRoomPhaseExit goes to aLeechHunterStartup, the game over to phase 0x15; the
+        /// save screen copies a slot, op 4, while it is 1).
+        int32_t mOmake;
+        uint8_t _60[0x74 - 0x60];
+        /// +0x74, the start mode aInGameStart runs (0x81BED0): 0 new game, 1 load, 2 New Game from a clear save, 3 the
+        /// Leech Hunter.
+        int32_t mMode;
 
         /// The game's state.
         /// @address 0xDCBE9C
@@ -56,5 +61,6 @@ namespace game::game_info
     static_assert(offsetof(sGameInfo, mFlags) == 0x50);
     static_assert(offsetof(sGameInfo, mEventSkip) == 0x54);
     static_assert(offsetof(sGameInfo, mCameraTarget) == 0x58);
+    static_assert(offsetof(sGameInfo, mOmake) == 0x5C);
     static_assert(offsetof(sGameInfo, mMode) == 0x74);
 }

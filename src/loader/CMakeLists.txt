@@ -130,6 +130,7 @@ add_library(dinput8 SHARED
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
     src/game/achievement/sAchievementUnlocker.cpp
+    src/game/area/aInGameStart.cpp
     src/game/arrange/sArrange.cpp
     src/game/chara/enemy/uEnemy10.cpp
     src/game/chara/enemy/uEnemy2a.cpp
@@ -156,18 +157,25 @@ add_library(dinput8 SHARED
     src/game/collision/sEventCollision.cpp
     src/game/door/sDoorLoad.cpp
     src/game/event/cEventCmd.cpp
+    src/game/extra/sExtraData.cpp
     src/game/flag/sFlagManager.cpp
     src/game/game_info/sGameInfo.cpp
+    src/game/gui/cGUIObjMessageGame.cpp
     src/game/gui/dialog/sDialog.cpp
+    src/game/gui/option/uOptionManager.cpp
+    src/game/gui/pause/uGUIPause.cpp
     src/game/gui/save/uGUISave.cpp
+    src/game/gui/sGameGUI.cpp
     src/game/gui/sub/uGUISubMenu.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/gui/uGameGUI.cpp
     src/game/item/sItem.cpp
     src/game/item/sItemPut.cpp
     src/game/pad/sGamePad.cpp
+    src/game/room/phase/cRoomPhaseExit.cpp
     src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
+    src/game/save/sSaveManager.cpp
     src/game/scene/sSceneInfo.cpp
     src/game/script/sEventScript.cpp
     src/game/sound/sBH0Sound.cpp
@@ -177,7 +185,9 @@ add_library(dinput8 SHARED
     src/game/unit/sGameUnit.cpp
     src/game/unit/uGameModel.cpp
     src/game/utility/GameTimer.cpp
+    src/mt/cGUIInstance.cpp
     src/mt/cGUIVarInt.cpp
+    src/mt/uGUI.cpp
     ${version_rc}
     dinput8.def
 )

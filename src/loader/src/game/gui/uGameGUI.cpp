@@ -7,4 +7,12 @@
 namespace game::gui
 {
     int uGameGUI::SC_FXReq(uint32_t id) { return interop::call<0x5EECC0, &uGameGUI::SC_FXReq>(id); }
+    mt::cGUIInstAnimation* uGameGUI::getInstAnimationFromIndex(uint32_t index) { return interop::call<0x5EF150, &uGameGUI::getInstAnimationFromIndex>(this, index); }
+    mt::cGUIObject* uGameGUI::getObjMessageGameFromIndex(mt::cGUIInstAnimation* inst, uint32_t index) { return interop::call<0x5EF240, &uGameGUI::getObjMessageGameFromIndex>(this, inst, index); }
+    uint32_t uGameGUI::getPadRepeat() { return interop::call<0x5EF340, &uGameGUI::getPadRepeat>(); }
+    uint32_t uGameGUI::getPadTrigger() { return interop::call<0x5EF420, &uGameGUI::getPadTrigger>(); }
+    bool uGameGUI::isMouseOn(mt::cGUIInstAnimation* inst, mt::cGUIObject* area, int flag) { return interop::call<0x5EF7B0, &uGameGUI::isMouseOn>(this, inst, area, flag); }
+    bool uGameGUI::isMouseClick() { return interop::call<0x5EF9F0, &uGameGUI::isMouseClick>(); }
+    void uGameGUI::move() { interop::call<0x5EFB50, &uGameGUI::move>(this); }
+    void uGameGUI::setMessage(void* instMessage, int type, uint32_t id) { interop::call<0x5F0090, &uGameGUI::setMessage>(this, instMessage, type, id); }
 }

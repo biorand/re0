@@ -2,6 +2,7 @@
 
 // prog\game\gui\sub\sSubMenu.cpp
 
+#include "game/gui/option/uOptionManager.h"
 #include "game/gui/sub/uGUISubMenu.h"
 #include "interop/interop.h"
 
@@ -20,9 +21,15 @@ namespace game::gui
         /// item (0x60905F) and opens the item screen (phase 5).
         uint8_t mPickupRequest;
         uint8_t _29[0x2C - 0x29];
-        int32_t mMode; ///< +0x2C, 6 the inventory, 7 after a command (fade), 8 its map, 9 its second command's screen, 0xB / 0xC exit, 13 closed.
+        /// +0x2C, 6 the inventory, 7 after a command (fade), 8 its map, 9 its Options (isOption 0x5D7E80), 0xB / 0xC exit,
+        /// 13 closed.
+        int32_t mMode;
         uint8_t _30[0x60 - 0x30];
         uGUISubMenu* mpGUI; ///< +0x60
+        void* mpMap;        ///< +0x64, the map (uMapManager)
+        /// +0x68, the in-game Options (initialize 0x5D7D9A makes it, with mInGame set, on move line 22): the status
+        /// screen's Options starts it (0x5D84F5, mode 9) and waits for isEnd (0x5D855C).
+        uOptionManager* mpOption;
 
         /// The inventory screen.
         /// @address 0xDCEBD0
@@ -31,4 +38,5 @@ namespace game::gui
     static_assert(offsetof(sSubMenu, mPickupRequest) == 0x28);
     static_assert(offsetof(sSubMenu, mMode) == 0x2C);
     static_assert(offsetof(sSubMenu, mpGUI) == 0x60);
+    static_assert(offsetof(sSubMenu, mpOption) == 0x68);
 }

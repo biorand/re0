@@ -28,6 +28,10 @@ namespace game::unit
         /// 9; sGameChara::create adds them on it).
         static constexpr int kCharaLine = 9;
 
+        /// Whether pause mode `mode` is on.
+        /// @address 0x652BC0
+        bool isPauseType(int mode);
+
         /// Turns pause mode on or off. Mode 3 stops every move line but 30 (the join freeze); modes 7 and 8 are
         /// the inventory's and the map's.
         /// @address 0x652CE0
@@ -52,6 +56,18 @@ namespace game::unit
         uint32_t mPauseModes; ///< +0x33D8D0, the pause modes on (bit n = mode n).
         /// +0x33D8D4, the lines the pause modes stop (bit n = line n): the first masks (table 0xDB5EF0) of the modes on.
         uint32_t mNoMoveLines;
+
+        /// A pause mode's masks: the move lines it stops (bit n = line n) and the draw mask.
+        struct PauseMask
+        {
+            uint32_t mNoMove;
+            uint32_t mNoDraw;
+        };
+        static constexpr int kPauseModes = 14;
+        /// The pause modes' masks, by mode (setPauseType ORs those of the modes on into mNoMoveLines). 6 (the pause
+        /// menu) 0x9FEFFF7E, 7 (the inventory) 0xBE00, 8 (the inventory and the map) 0x13800000.
+        /// @address 0xDB5EF0
+        static inline const PauseMask (&sPauseMasks)[kPauseModes] = interop::ref<const PauseMask[kPauseModes]>(0xDB5EF0);
 
         /// The units.
         /// @address 0xE2D434

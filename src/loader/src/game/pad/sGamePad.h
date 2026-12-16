@@ -27,7 +27,10 @@ namespace game::pad
         /// @address 0x600630
         cPlayerPad* getPlayerPad(int ch);
 
-        uint8_t _00[0xBCD];
+        uint8_t _00[0xB6C];
+        uint32_t mConfirmMask; ///< +0xB6C, sPad's: the buttons that confirm in menus (uGameGUI::getPadTrigger adds Enter, F)
+        uint32_t mCancelMask;  ///< +0xB70, sPad's: the buttons that cancel (getPadTrigger adds Esc)
+        uint8_t _B74[0xBCD - 0xB74];
         /// +0xBCD, 1 while the player plays on a gamepad, 0 on the keyboard (inferred: the GUI's button prompts
         /// read it, 0x5F1AA1 and others; uEnemyBase::getLeverCheckConutBias weighs a struggle more on a gamepad).
         uint8_t mPadInput;
@@ -66,6 +69,8 @@ namespace game::pad
         static inline sGamePad*& mpInstance = interop::ref<sGamePad*>(0xE2D7C8);
     };
     static_assert(offsetof(sGamePad, mPadInput) == 0xBCD);
+    static_assert(offsetof(sGamePad, mConfirmMask) == 0xB6C);
+    static_assert(offsetof(sGamePad, mCancelMask) == 0xB70);
     static_assert(offsetof(sGamePad, mPlayers) == 0xC24);
     static_assert(offsetof(sGamePad, mNoInput) == 0xC34);
     static_assert(sizeof(sGamePad::Player) == 8);

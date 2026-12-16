@@ -31,6 +31,10 @@ namespace game::gui
     public:
         static constexpr int kGroupCount = 19;
 
+        /// The text language's short name ("eng", "jpn", "fre", "ger", "ita", "spa", "chS", "chT"), from +0x28.
+        /// @address 0x5D6400
+        const char* getLanguageShortName();
+
         uint8_t _00[0x158];
         mt::rGUIMessage* mpGroups[kGroupCount]; ///< +0x158, by group (0x11 win\hd_saveload).
         int32_t mGroupRefs[kGroupCount];    ///< +0x1A4, 0: the group isn't loaded.
