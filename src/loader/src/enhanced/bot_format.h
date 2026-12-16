@@ -151,7 +151,7 @@ namespace enhanced::bot
                                  // 46 test: the item box opened as a box's save point opens it in co-op: the lock first
                                  // (box_sync.h BoxLock; refused with a note while the other player has the box)
                                  // 47 test: op 1, a new empty save file (a whole-file write), only with save_file=
-                                 // 48 test: the host's record capture counts as busy for i1 ms (its save manager busy:
+                                 // 49 test: the host's record capture counts as busy for i1 ms (its save manager busy:
                                  // the retry of the guest's ask, review S2)
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
         // 17 and 18 are NewGame and SkipMovie (#171).
@@ -615,7 +615,7 @@ namespace enhanced::bot
             case 24: // the single-player zap
                 return true;
             case 25: // the hand-back reload: its title counts as busy for i1 ms (the give-up test)
-            case 48: // the host's record capture counts as busy for i1 ms
+            case 49: // the host's record capture counts as busy for i1 ms
                 return action.i1 >= 0 && action.i1 <= 300000;
             case 30: // hold to swap: the switch-character button held for i1 ms (0 lets go)
                 return action.i1 >= 0 && action.i1 <= 60000;

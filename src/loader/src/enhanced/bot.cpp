@@ -1032,7 +1032,7 @@ namespace
                 case 25:
                     enhanced::coop::SyncDebugHoldReload(static_cast<uint32_t>(a.i1)); // the hand-back reload waits at the title i1 ms
                     break;
-                case 48:
+                case 49:
                     enhanced::coop::SyncDebugBusyCapture(static_cast<uint32_t>(a.i1)); // the host's capture fails as busy for i1 ms
                     break;
                 case 30:
