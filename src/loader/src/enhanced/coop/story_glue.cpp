@@ -2845,15 +2845,39 @@ namespace
                 roomCode, trig == story::kNoTrigger ? -1 : trig, f, names, gs->mFlags);
     }
 
+    // A replay or the rest (tail) of the other player's run is running here in room scripts' room oom.
+    bool OtherPlayersRunHere(int room)
+    {
+        auto trig = ::game::script::sEventScript::m_instance;
+        if (trig == nullptr)
+            return false;
+        auto threads = reinterpret_cast<uint8_t*>(trig->mThreads);
+        for (int i = 0; i < ::game::script::sEventScript::kThreadCount; i++)
+        {
+            uint8_t* t = threads + static_cast<size_t>(i) * sizeof(::game::script::EV_CONTEXT);
+            if (ThreadAt(t)->mActive != 0 && ThreadAt(t)->mRoom == room && (IsReplayThread(t) || IsTailThread(t)))
+                return true;
+        }
+        return false;
+    }
+
     // CheckBgChange from ResumeAfterEnd, on playable frames until the variant is in place (10 s at most).
     void PumpBgChange(uint32_t now)
     {
         if (!s_bgChangePending)
             return;
-        if (BaseRoomOfUnit(LocalUnit()) != s_bgChangeRoom)
+        auto local = LocalUnit();
+        if (BaseRoomOfUnit(local) != s_bgChangeRoom)
         {
             s_bgChangePending = false;
             Log("coop: story: CheckBgChange dropped: this player left the room");
+            return;
+        }
+        // In the writer's room: a replay or tail of its run swaps the room at its own CheckBgChange (after its
+        // event); this one waits for it to end, and then finds the variant in place or puts it there.
+        if (local != nullptr && local->mpScene != nullptr && OtherPlayersRunHere(local->mpScene->mBaseRoom))
+        {
+            s_bgChangeSinceMs = now;
             return;
         }
         // CheckBgChange reads the partner's scene (0x5695CF) with no null check. The partner slot keeps a
@@ -3963,8 +3987,8 @@ namespace enhanced::coop
     }
 
     // A flag from the other player that swaps a room's variant live (story::kLiveBgChangeFlags: every
-    // writer runs CheckBgChange). With both players in one room the writer's trigger is replayed here and
-    // swaps the room itself; with this player elsewhere (tr11 T3's power reached Billy in tr22, whose door
+    // writer runs CheckBgChange). With both players in one room a replay or rest of the writer's run swaps
+    // the room itself, and PumpBgChange runs CheckBgChange after it (an Action has neither); with this player elsewhere (tr11 T3's power reached Billy in tr22, whose door
     // kept the unpowered script until he left and came back, 16 Dec 2026) CheckBgChange runs here, as it
     // does in single-player for the partner's room.
     void RunDebugTrigger();
@@ -3979,16 +4003,19 @@ namespace enhanced::coop
         uint16_t self = ta.RoomOf(ta.Self()), other = ta.RoomOf(sync::Other(ta.Self()));
         char code[16];
         RoomCode(BaseRoomOfUnit(local), code);
-        if (self == other && self != sync::kNoRoom)
-        {
-            Log("coop: story: flag %u from the other player selects another variant; in the same room (%s) its trigger's replay swaps it", flag, code);
-            return;
-        }
         if (!s_bgChangePending)
             s_bgChangeSinceMs = NowMs();
         s_bgChangePending = true;
         s_bgChangeRoom = BaseRoomOfUnit(local);
-        Log("coop: story: flag %u from the other player (in another room) selects another variant: CheckBgChange here (%s, pumped)", flag, code);
+        // In the same room the writer's replay or tail swaps it, if there is one; an Action trigger has neither (pl0d
+        // T6's lift: the presser went to pl1b, the other player stayed in pl0d, 16 Dec 2026). PumpBgChange waits for
+        // a replay or tail of the other player's run to end and then runs CheckBgChange (a no-op if it swapped).
+        if (self == other && self != sync::kNoRoom)
+            Log("coop: story: flag %u from the other player selects another variant in this room (%s): CheckBgChange here once no replay or rest of its run "
+                "runs (pumped)",
+                flag, code);
+        else
+            Log("coop: story: flag %u from the other player (in another room) selects another variant: CheckBgChange here (%s, pumped)", flag, code);
     }
 
     void StoryOnPlayable()
