@@ -373,7 +373,13 @@ function Tp([string]$I, [double]$X, [double]$Y, [double]$Z, [double]$YawDeg = [d
 }
 function TpZone([string]$I, [string]$Room, [int]$Index, [double]$YawDeg = [double]::NaN) { $z = Zone $Room $Index; Tp $I $z.X $z.Y $z.Z $YawDeg; $z }
 function Flag([string]$I, [int]$Id, [int]$V = 1) { Act $I SetFlag -I0 $Id -I1 $V | Out-Null }
-function Warp([string]$I, [int]$RoomId, [int]$Entry = 0) { Mark $I; Act $I WarpRoom -I0 $RoomId -I1 $Entry | Out-Null }
+# A warp into pl0f (156) out of story order: its T4 (RoomEntry at entry 0, flag 258 clear) sets enemy flag 95, which
+# respawns Billy from pl0f's arrange; in the story he was deleted by ch03 T2's SubDelete, here he isn't, and the second
+# Billy asserts cPlayerThink.cpp:1022 (0x4FADD0) on the PC that runs it (Open items day, robustness). Flag 258 set first.
+function Warp([string]$I, [int]$RoomId, [int]$Entry = 0) {
+    if ($RoomId -eq 156 -and -not ((& $Insp -p $I 'flags 258') -match '= 1')) { Act $I SetFlag -I0 258 -I1 1 | Out-Null; Write-Host "Warp: flag 258 set first (pl0f T4 would respawn a second Billy)" }
+    Mark $I; Act $I WarpRoom -I0 $RoomId -I1 $Entry | Out-Null
+}
 function Phase([string]$I) { & $Insp -p $I phase }
 function PhaseNo([string]$I) { $l = Phase $I; if ($l -match 'phase (-?\d+)') { [int]$Matches[1] } else { -1 } }
 function Room([string]$I) { $l = Phase $I; if ($l -match 'room \S+\((\d+)\)|room (\d+)') { if ($Matches[1]) { [int]$Matches[1] } else { [int]$Matches[2] } } else { -1 } }
@@ -4909,4 +4915,20 @@ function Lurker-Room([string]$Code, [int]$RoomId, [int]$Beh, [string]$Victim = '
     }
     "Lurker-Room: {0:N1} s" -f $sw.Elapsed.TotalSeconds
     LogAfter $Owner 'type 0x30|pulls' 8; LogAfter $Victim 'from slot .*0x30|pull|grab' 8
+}
+# ==== Open items day (16 Dec 2026), robustness: asserts and resync leftovers ===========================================
+# The guest's partner AI at a resync into a spectate (cPlayerSubThink.cpp:1867): B swaps to Rebecca, both go to tr1f
+# (its zombies), split 5's cage flags (178 = 1, 177 = 0) make B spectate after a resync; then B's parked own unit must
+# not run the AI (its routine stays put) and no assert. ~80 s from nothing, ~15 s on a running pair.
+function Test-SpectateResyncAi([switch]$Fresh, [switch]$NoSwap, [int]$Room = 7) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if ($Fresh -or -not ((Proc A) -and (Proc B))) { Fresh-Pair | Select-Object -Last 1 | Out-Host }
+    if (-not $NoSwap -and (Ctl2)[1].Plays -ne 'Rebecca') { $r = Do-Swap A B 600 4500; "swap $($r.Ok) $($r.Sec) s" | Out-Host }
+    Flag A 64 1; Warp-Both $Room A 0 | Out-Host
+    MarkBoth; Flag A 178 1; Flag A 177 0; Start-Sleep 1; Resync B
+    $ok = Wait-Log B 'join: resumed with the host' 30
+    $ai = 1..3 | % { Start-Sleep -Milliseconds 500; (& $Insp -p B 'u32 [[[0xDCBF3C]+0x3C]+0x67B8]+0xD0 ; u32 [[[0xDCBF3C]+0x3C]+0x67B8]+0xD4' | % { $_ -replace ' .*' }) -join '/' }
+    Start-Sleep 3
+    [pscustomobject]@{ Resync = [bool]$ok; ParkedAi = ($ai -join ' '); Crashes = (Crashes); Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        Log = @(LinesFrom B $global:M14Marks.B | Select-String 'GAME ASSERT|partner is now|parked|starts again from routine 0' | % { $_.Line -replace '^.*?coop: ', '' }) }
 }
