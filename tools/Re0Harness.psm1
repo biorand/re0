@@ -340,6 +340,9 @@ function Start-Re0 {
     # RE0_LAUNCHER: an exe that starts the game without the Steam client, e.g. gbe_fork's
     # steamclient_loader_x86.exe (wiki: Workflow, "Without the Steam client"). Default: Steam.
     if ($GameDir) {
+        # The loader appends every run to one enhanced.log; a test instance starts each launch with a fresh one.
+        $log = Join-Path $script:CurrentGameDir 'enhanced.log'
+        if (Test-Path -LiteralPath $log) { Move-Item -LiteralPath $log (Join-Path $script:CurrentGameDir 'enhanced-prev.log') -Force }
         $exe = Join-Path $script:CurrentGameDir 're0hd.exe'
         if ($Arguments) { Start-Process -FilePath $exe -ArgumentList $Arguments -WorkingDirectory $script:CurrentGameDir }
         else { Start-Process -FilePath $exe -WorkingDirectory $script:CurrentGameDir }

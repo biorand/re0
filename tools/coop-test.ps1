@@ -127,8 +127,15 @@ function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.P
 # Starts instance $I's re0hd.exe. A PC with a Steam emulator (gbe_fork's ColdClientLoader, D:\re0-test on
 # ted-inspiron) has a copy of the loader per instance in <root>\steam-<I>: its ini is pointed at the instance and
 # its command line, and the loader starts the game.
+# The loader appends every run to one enhanced.log. The harness reads each launch's log on its own, so it moves the
+# log aside before each launch, keeping the last five as enhanced-prev.log .. enhanced-prev5.log (test pairs only).
+function Rotate-InstanceLog([string]$Dir) {
+    if (-not (Test-Path "$Dir\enhanced.log")) { return }
+    for ($n = 5; $n -ge 2; $n--) { $from = if ($n -eq 2) { "$Dir\enhanced-prev.log" } else { "$Dir\enhanced-prev$($n - 1).log" }; if (Test-Path $from) { Move-Item $from "$Dir\enhanced-prev$n.log" -Force } }
+    Move-Item "$Dir\enhanced.log" "$Dir\enhanced-prev.log" -Force
+}
 function Start-GameExe([string]$I, [string]$CmdArgs = '') {
-    $dir = "$CoopRoot\$I"; $cc = "$CoopRoot\steam-$I\steamclient_loader_x86.exe"
+    $dir = "$CoopRoot\$I"; Rotate-InstanceLog $dir; $cc = "$CoopRoot\steam-$I\steamclient_loader_x86.exe"
     if (Test-Path $cc) {
         $ini = "$CoopRoot\steam-$I\ColdClientLoader.ini"
         $text = (Get-Content $ini -Raw) -replace '(?m)^Exe=[^\r\n]*', "Exe=$dir\re0hd.exe" -replace '(?m)^ExeRunDir=[^\r\n]*', "ExeRunDir=$dir" -replace '(?m)^ExeCommandLine=[^\r\n]*', "ExeCommandLine=$CmdArgs"

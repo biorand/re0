@@ -17,24 +17,24 @@ namespace enhanced
         wchar_t path[MAX_PATH * 2];
         if (!FormatPath(path, L"%s\\enhanced.log", dir))
             return;
-        // The last runs' logs are kept: enhanced-prev.log (the last run), then enhanced-prev2.log ..
-        // enhanced-prev5.log, so a player who restarts the game a few times after a problem still has
-        // the log of the run it happened in.
-        constexpr int kKeep = 5;
-        wchar_t from[MAX_PATH * 2], to[MAX_PATH * 2];
-        for (int n = kKeep; n >= 2; n--)
+        // One log, appended to and never cleared: each run starts with a dated header line, so no run's log
+        // is ever lost to a restart. Called before any file hooks are installed, so this is the real
+        // CreateFileW. FILE_APPEND_DATA makes every write land at the end, even with the file open elsewhere.
+        s_file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (s_file == INVALID_HANDLE_VALUE)
+            return;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char header[160];
+        int n = snprintf(header, sizeof(header), "\r\n======== %04u-%02u-%02u %02u:%02u:%02u  new run (pid %lu) ========\r\n",
+                         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
+        if (n > 0 && n < static_cast<int>(sizeof(header)))
         {
-            bool ok = n - 1 == 1 ? FormatPath(from, L"%s\\enhanced-prev.log", dir) : FormatPath(from, L"%s\\enhanced-prev%d.log", dir, n - 1);
-            if (ok && FormatPath(to, L"%s\\enhanced-prev%d.log", dir, n))
-                MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING);
+            DWORD written;
+            WriteFile(s_file, header, static_cast<DWORD>(n), &written, nullptr);
         }
-        if (FormatPath(to, L"%s\\enhanced-prev.log", dir))
-            MoveFileExW(path, to, MOVEFILE_REPLACE_EXISTING);
-        // Called before any file hooks are installed, so this is the real CreateFileW.
-        s_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
-
     void LogClose()
     {
         if (s_file != INVALID_HANDLE_VALUE)

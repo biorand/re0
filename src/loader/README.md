@@ -12,8 +12,8 @@ DirectInput exports to the system `dinput8.dll`.
   kept in the `[ENHANCED]` section of the game's `config.ini`), an item box for mods that ask for one
   (`item_box=` in `mod.ini`), and an in-game debug menu (F5).
 * **Co-op.** Two-player online co-op (Rebecca on one PC, Billy on the other), started from a Steam invite.
-* **Log.** `<game>\enhanced.log`, rewritten on every start; the last five runs' logs are kept as
-  `enhanced-prev.log` .. `enhanced-prev5.log`.
+* **Log.** `<game>\enhanced.log`, one file that every run is appended to (never cleared); each run starts with a
+  dated `======== <date time>  new run (pid N) ========` line. Test pairs' harness moves it aside before each launch.
 * **Tests and tools.** `<game>\enhanced-debug.ini` (or the file `RE0_ENHANCED_DEBUG_INI` names) turns on debug
   options, and with `bot=1` the bot channel (`\\.\pipe\re0-enhanced-bot`). It is never read from a mod.
 
