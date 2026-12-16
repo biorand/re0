@@ -3256,9 +3256,19 @@ namespace
             }
             if (previous != gui || std::memcmp(drawn, items->mBags, sizeof(drawn)) != 0)
             {
+                int own = players != nullptr && CharacterOf(players->mpControlled) == 2 ? 1 : 0;
+                auto slotChanged = [&](int character, int slot)
+                {
+                    return slot >= 0 && slot < 6 && std::memcmp(&drawn[character].mSlots[slot],
+                        &items->mBags[character].mSlots[slot], sizeof(cBaggage::Slot)) != 0;
+                };
+                bool staleDivision = previous == gui && gui->mState == 8 &&
+                    (slotChanged(own, gui->mMainCursor) || slotChanged(1 - own, gui->mPartnerCursor));
                 previous = gui;
                 std::memcpy(drawn, items->mBags, sizeof(drawn));
-                if (gui->mState == 8)
+                if (staleDivision)
+                    gui->cancelDivision();
+                else if (gui->mState == 8)
                     gui->setupItemBagOnDivide();
                 else
                     gui->setupItemBag();

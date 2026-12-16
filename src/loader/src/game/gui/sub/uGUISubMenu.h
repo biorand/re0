@@ -14,6 +14,8 @@ namespace game::chara
 
 namespace game::gui
 {
+    class cGUIObjMessageGame;
+
     /// The inventory's GUI (sSubMenu +0x60): the bags, the partner's window and both characters' condition.
     class uGUISubMenu
     {
@@ -33,6 +35,9 @@ namespace game::gui
         /// @address 0x5E7370
         void setupItemBagOnDivide();
 
+        /// Returns from stack division to Exchange selection, as the game's Cancel does.
+        void cancelDivision();
+
         /// Refreshes the command permissions, including Exchange, from sPlayer.
         /// @address 0x5E7940
         void setupPermit();
@@ -50,7 +55,11 @@ namespace game::gui
         uint8_t _28C[0x290 - 0x28C];
         int32_t mScreen;             ///< +0x290, 0 selects moveSubMenuMain.
         int32_t mState;              ///< +0x294, moveSubMenuMain's state (8 divides a stack for Exchange).
-        uint8_t _298[0x38C - 0x298];
+        uint8_t _298[0x2B4 - 0x298];
+        int32_t mMainCursor;         ///< +0x2B4
+        uint8_t _2B8[4];
+        int32_t mPartnerCursor;      ///< +0x2BC
+        uint8_t _2C0[0x38C - 0x2C0];
         /// +0x38C, the floor item the item screen offers (setupPickupItem 0x5E7C00, from sSubMenu::SubPict_Ready_Get);
         /// the screen's take deletes it (sItemPut::DeleteItem) and clears this (0x5D7950, 0x5E67A5).
         chara::uItem* mpPickupItem;
@@ -62,6 +71,8 @@ namespace game::gui
         void* mpSubCondition;  ///< +0x414, the partner's
         uint8_t _418[0x434 - 0x418];
         void* mpSubWindow;     ///< +0x434, the partner's window (shown with a partner, hidden on the item screen)
+        uint8_t _438[0x5E4 - 0x438];
+        cGUIObjMessageGame* mpDivisionMessages[7]; ///< +0x5E4, the stack division overlay.
     };
     static_assert(offsetof(uGUISubMenu, mpPickupItem) == 0x38C);
     static_assert(offsetof(uGUISubMenu, mExchangeBlock) == 0x28B);
@@ -69,4 +80,5 @@ namespace game::gui
     static_assert(offsetof(uGUISubMenu, mpMainStatus) == 0x408);
     static_assert(offsetof(uGUISubMenu, mpSubCondition) == 0x414);
     static_assert(offsetof(uGUISubMenu, mpSubWindow) == 0x434);
+    static_assert(offsetof(uGUISubMenu, mpDivisionMessages) == 0x5E4);
 }
