@@ -1678,6 +1678,19 @@ void TestPauseDeath()
         CHECK(h.Update(true, true, 20000 + TitleHold::kHoldMs + 1000)); // the host's word restarted the time
         CHECK(!h.Update(true, false, 37000) && h.TakeEnd() == TitleHold::End::Loaded);
     }
+    // A slow host (~5 fps, second PC acceptance): its word comes 45 s after the game over; the title stays held.
+    {
+        TitleHold h;
+        h.OnGameOver(0);
+        CHECK(h.Update(true, true, 16000));
+        CHECK(h.Update(true, true, 45000)); // past the 30 s the hold had
+        h.OnHost(true, 45000);
+        CHECK(h.Update(true, true, 46000));
+        CHECK(!h.Update(true, false, 50000) && h.TakeEnd() == TitleHold::End::Loaded);
+        h.OnGameOver(100000); // no word at all while connected: the title opens after kWordMs
+        CHECK(h.Update(true, true, 100000 + TitleHold::kWordMs));
+        CHECK(!h.Update(true, true, 100001 + TitleHold::kWordMs) && h.TakeEnd() == TitleHold::End::TimedOut);
+    }
 }
 
 void TestBetweenGames()

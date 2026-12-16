@@ -4227,7 +4227,9 @@ namespace
                 s_escInjectEdges = 2;
                 s_injectKey = kDikEscape;
                 s_escInjectArmed = true;
-                s_skipPressesLeft = 8;
+                // Again once a second while the event still plays here, for 30 s: at ~5 fps (second PC acceptance,
+                // 16 Dec 2026) Demo 26's fade-in ignored Esc for ~10 s, longer than the 8 presses there were.
+                s_skipPressesLeft = 30;
                 s_nextSkipPressMs = now + 1000;
                 Log("coop: story: event %u skipped by vote; pressing Esc here", r.serial);
             }

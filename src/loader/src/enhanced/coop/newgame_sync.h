@@ -306,7 +306,9 @@ namespace enhanced::coop::sync
     {
     public:
         static constexpr uint32_t kIntervalMs = 1000;
-        static constexpr int kPresses = 10;
+        // 30 s: at ~5 fps (second PC acceptance, 16 Dec 2026) a fade-in that ignores Esc lasted ~10 s of a
+        // demo; while the opening still plays, an Esc only skips it.
+        static constexpr int kPresses = 30;
 
         // The vote passed and Esc was pressed here.
         void OnSkip(uint32_t now)

@@ -69,10 +69,16 @@ namespace enhanced::coop::death
     // until this game leaves the title for the followed load, the host says it doesn't reload, the connection drops or
     // kHoldMs pass (the title then opens its menu, as without the reload). The guest's game over can reach its title
     // seconds before the host's exit decides (seen: 7 s, the guest's game over started from its inventory).
+    // Second PC acceptance (16 Dec 2026): the host's word comes at the end of its "You are dead", which counts frames:
+    // at ~5 fps that was 45 s after the game over, past the 30 s the hold had, and the guest's title would have opened
+    // its menu and asked the host for its game while it reloaded (the hard resync the hold is there for). Now the hold
+    // waits kWordMs for the host's word while connected (a host that hangs drops the connection), then kHoldMs for the
+    // followed load.
     class TitleHold
     {
     public:
-        static constexpr uint64_t kHoldMs = 30000;
+        static constexpr uint64_t kHoldMs = 30000;  // after the host's "reloading": its Load Game comes
+        static constexpr uint64_t kWordMs = 120000; // from this game's game over to the host's word
 
         enum class End : uint8_t
         {
@@ -88,6 +94,7 @@ namespace enhanced::coop::death
         {
             m_on = true;
             m_sawTitle = false;
+            m_word = false;
             m_sinceMs = now;
             m_end = End::None;
         }
@@ -98,6 +105,7 @@ namespace enhanced::coop::death
             {
                 m_on = true;
                 m_sawTitle = false;
+                m_word = true;
                 m_sinceMs = now;
                 m_end = End::None;
             }
@@ -116,7 +124,7 @@ namespace enhanced::coop::death
             End end = End::None;
             if (!connected)
                 end = End::Disconnected;
-            else if (now - m_sinceMs > kHoldMs)
+            else if (now - m_sinceMs > (m_word ? kHoldMs : kWordMs))
                 end = End::TimedOut;
             else if (onTitle)
                 m_sawTitle = true;
@@ -149,6 +157,7 @@ namespace enhanced::coop::death
     private:
         bool m_on = false;
         bool m_sawTitle = false;
+        bool m_word = false; // the host said it reloads: kHoldMs from then
         uint64_t m_sinceMs = 0;
         End m_end = End::None;
     };
@@ -161,7 +170,7 @@ namespace enhanced::coop::death
         case TitleHold::End::Loaded: return "the followed load started";
         case TitleHold::End::HostNoReload: return "the host doesn't reload, or its load failed";
         case TitleHold::End::Disconnected: return "disconnected";
-        case TitleHold::End::TimedOut: return "no load in 30 s";
+        case TitleHold::End::TimedOut: return "no word from the host in 120 s, or no load 30 s after it";
         }
         return "?";
     }
