@@ -493,6 +493,9 @@ namespace
         {
             CHECK(KindOf(kPhaseMain, 0, false, true) == Kind::Pause);
             CHECK(KindOf(13, 1, false, true) == Kind::None);
+            CHECK(KindOf(kPhaseSubScreen, kPhaseMain, true, true) == Kind::Pause); // a focus loss in the inventory
+            CHECK(KindOf(kPhaseMap, kPhaseMain, false, true) == Kind::Pause);
+            CHECK(KindOf(kPhaseSubScreen, 13, true, true) == Kind::None);
             CHECK(KindOf(kPhaseMain, 0, false, false) == Kind::None);
             CHECK(KindOf(kPhaseSubScreen, kPhaseMain, true, false) == Kind::SubScreen);
             MenuPause m;

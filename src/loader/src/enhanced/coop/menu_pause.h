@@ -63,12 +63,13 @@ namespace enhanced::coop::menu
     //
     // `pauseMenuOpen`: the pause menu (sGamePause state 1). Before 16 Dec 2026 it paused this PC in co-op whatever the
     // other player did (pause mode 6): the host's enemies stood still for both, and a guest's enemy messages piled up
-    // (161 after 5 s) and its hits all applied in the frame it closed. It follows the rule over the room's main phase;
-    // over an event or a movie it keeps the event's pause.
+    // (161 after 5 s) and its hits all applied in the frame it closed. It follows the rule over the room's main phase,
+    // and over an inventory or map of the rule (the window going inactive opens it over them: 0x6017E1); over an event
+    // or a movie it keeps the event's pause.
     inline Kind KindOf(int phase, int below, bool subMenuOpen, bool pauseMenuOpen = false)
     {
         if (pauseMenuOpen)
-            return phase == kPhaseMain ? Kind::Pause : Kind::None;
+            return phase == kPhaseMain || ((phase == kPhaseSubScreen || phase == kPhaseMap) && below == kPhaseMain) ? Kind::Pause : Kind::None;
         if (below != kPhaseMain || !subMenuOpen)
             return Kind::None;
         if (phase == kPhaseSubScreen)
