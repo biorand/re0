@@ -1162,6 +1162,14 @@ namespace enhanced::coop::invite
                 o.log = "the guest never reported its load in 90 s: the live join ends";
                 return o;
             }
+            // Review NET-07: a guest whose JoinHold came while it wasn't frozen (from its title) and whose record never
+            // did waited for good: the timeout below only ran once frozen, and the hold kept the title's ask off.
+            if (m_self == sync::Player::Guest && m_holdPending && !m_frozen && now - m_sinceMs > kHostTimeoutMs)
+            {
+                m_holdPending = false;
+                o.log = "no save record 90 s after the host's JoinHold: the hold ends";
+                return o;
+            }
             if (!m_frozen)
                 return o;
             if (m_self == sync::Player::Host && m_resumeAtMs != 0 && now >= m_resumeAtMs)
