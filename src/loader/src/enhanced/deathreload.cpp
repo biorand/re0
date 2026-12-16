@@ -204,7 +204,7 @@ namespace
         s.overDeadPhase = ExitOverDeadPhase(phases);
         if (!s.overDeadPhase)
             return;
-        s.toTitle = game::gui::uGUITitle::sBackToMenu == 1 && info != nullptr && info->mOmake != 1;
+        s.toTitle = game::area::aTitle::msbGameReset == 1 && info != nullptr && info->mOmake != 1;
         s.slot = s_tracker.Slot();
         const char* why = s_blocker != nullptr ? s_blocker() : nullptr;
         s.blocked = why != nullptr;

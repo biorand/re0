@@ -62,12 +62,6 @@ namespace game::gui
         game::utility::GameTimer mIdleTimer; ///< +0x28C, 15 s in state 7, then the attract.
         uint8_t _2A0[0x360 - 0x2A0];
         mt::cGUIVarInt* mpMenu; ///< +0x360, the title menu's sequence variable.
-
-        /// Set when a game goes back to the title so that it opens at its main menu (state 0x1F): the game over
-        /// (sGameOver::youAreDeadUpdate, 0x5AE775), the pause menu's Quit Game (0x6017BA), the Options' Quit Game
-        /// (0x5CBEA7). cRoomPhaseExit goes to the title only while it is 1. Our name.
-        /// @address 0xDCC131
-        static inline uint8_t& sBackToMenu = interop::ref<uint8_t>(0xDCC131);
     };
     static_assert(offsetof(uGUITitle, mUnitFlags) == 0x0C);
     static_assert(offsetof(uGUITitle, mState) == 0x27C);
