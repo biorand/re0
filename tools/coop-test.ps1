@@ -3849,6 +3849,14 @@ function GameOverInMenu([string]$M, [ValidateSet('inv', 'map', 'pause')][string]
 # ==== Test session fixes (16 Dec 2026): re-formed sessions, joins from a game, the guest's save =======================
 # Invite sessions (lobby=local) only: a session re-formed from a game that goes on needs the runtime roles.
 # Who plays what on $I: the controlled and the partner unit's character, room and position (re0-inspect players).
+# Each PC holds both player units, one Billy and one Rebecca (re0-inspect players). A PC without one of them
+# (a join record that left the player's own character out, 16 Dec 2026) crashes the first script op that asks it
+# for both, as sh1d T8's EventProc 28 did at 0x526490.
+function Both-Units([string[]]$Insts = @('A', 'B')) {
+    $txt = foreach ($i in $Insts) { $w = Who $i; "$i $(if ($w.Ctrl) { $w.Ctrl } else { 'none' })+$(if ($w.Partner) { $w.Partner } else { 'none' })" }
+    $ok = -not ($txt | ? { $_ -notmatch ' (Billy\+Rebecca|Rebecca\+Billy)$' })
+    [pscustomobject]@{ Ok = [bool]$ok; Text = ($txt -join ', ') }
+}
 function Who([string]$I) {
     $o = [ordered]@{ I = $I; Ctrl = $null; CtrlRoom = $null; CtrlPos = $null; Partner = $null; PartnerRoom = $null; PartnerPos = $null }
     foreach ($l in (& $Insp -p $I players)) {

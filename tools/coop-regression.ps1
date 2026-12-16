@@ -426,6 +426,14 @@ function Reg-SplitCases([string]$P) {
         Start-Sleep 1; $hid = @(foreach ($i in 'A', 'B') { Reg-Hide $i }) | ? { $_ -ge 0 -and ($_ -band 0x100) }
         Stop-Timer; Res ($sp -and $t -gt 0 -and $back -and -not ($watched -band 0x100) -and $hid.Count -eq 0) ("$r7 | $r8 | watched hide 0x{0:X}, parked-hidden after {1} | A '$(StatusOf A)' B '$(StatusOf B)'" -f $watched, $hid.Count)
     }
+    # Open items day (16 Dec 2026): a guest that rejoined mid-fall came back with no character of its own (the host's join
+    # capture lost that player's place before 83b8994): it played the other character with no partner, and sh1d T8's
+    # EventProc 28 (getSub()->getScene) crashed it at 0x526490 after Demo 38. In S5 the guest is the fall's spectator.
+    Reg-Case "$P.split7-rejoin" joined -Full -Checks 'M8 split 7 + rejoin: the guest restarts mid-fall and rejoins; after the rescue both PCs have both characters' {
+        Rearm-Fall; $r7 = Route-Fall; $j = Rejoin-BLan 97 90; Start-Sleep 2; $mid = Both-Units
+        $r8 = Route-Rescue; Start-Sleep 1; $end = Both-Units
+        Stop-Timer; Res ($j -ge 0 -and $mid.Ok -and $end.Ok -and (StatusOf $RebI) -notmatch 'spectat') "$r7 | rejoin $j s; $($mid.Text) | $r8 | $($end.Text)"
+    }
 }
 
 # S3: an invite (lobby=local) session: the live join and re-formed sessions.
