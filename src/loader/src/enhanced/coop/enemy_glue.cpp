@@ -1500,21 +1500,29 @@ namespace
     }
 
     // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
-    // The first Queen Leech picks its target between its two player slots every frame (its update's __BeforeMain),
-    // with no null check. In co-op its room can be loaded as the other player's scene with neither of this PC's
-    // units there (our player left, the other's puppet is hidden): both slots empty, a null read (the guest crashed
-    // at 0x522AF0 leaving pl17 during the fight, 16 Dec 2026). Then it keeps its last target.
+    // The first Queen Leech picks its target every frame (its update's __BeforeMain) with no null check: the nearer
+    // of its two player slots, or, while it is locked on a character, that character's slot. In co-op its room can be
+    // loaded as the other player's scene with only the other's hidden puppet there, or one character can be gone
+    // from it: the slot it would take is empty, a null read (the guest crashed at 0x522AF0 twice leaving pl17 during
+    // the fight, 16 Dec 2026: once with both slots empty, once locked on the Billy who had left). Then it keeps its
+    // last target.
     uint32_t s_queen1NoTarget;
     void __fastcall Hook_Queen1SetTarget(::game::chara::queen01::uEnemy46* self)
     {
-        if (self->mpMain != nullptr || self->mpSub != nullptr)
+        using ::game::chara::queen01::uEnemy46;
+        bool locked = (self->mAiFlags & uEnemy46::kLockOnCharacter) != 0;
+        auto pick = locked ? ((self->mAiFlags & uEnemy46::kLockOnRebecca) != 0 ? self->mpRebecca : self->mpBilly)
+                           : (self->mpMain != nullptr ? self->mpMain : self->mpSub);
+        if (pick != nullptr)
         {
             self->__SetTarget();
             return;
         }
         if (s_queen1NoTarget++ % 600 == 0)
-            enhanced::Log("coop: enemy: the Queen Leech 0x%08X has neither player in its scene: its target pick skipped (%u frames)",
-                static_cast<unsigned>(reinterpret_cast<uintptr_t>(self)), s_queen1NoTarget);
+            enhanced::Log("coop: enemy: the Queen Leech 0x%08X has no player to pick in its scene (%s): its target pick skipped (%u frames)",
+                static_cast<unsigned>(reinterpret_cast<uintptr_t>(self)),
+                locked ? ((self->mAiFlags & uEnemy46::kLockOnRebecca) != 0 ? "locked on Rebecca" : "locked on Billy") : "both slots empty",
+                s_queen1NoTarget);
     }
 
     int __cdecl PuppetRoutine(uint8_t* unit, int r)
