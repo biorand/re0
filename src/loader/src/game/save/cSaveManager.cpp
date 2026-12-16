@@ -6,6 +6,8 @@ namespace game::save
 {
     void cSaveManager::applyGameData(int slot) { interop::call<0x6127D0, &cSaveManager::applyGameData>(this, slot); }
 
+    bool cSaveManager::create() { return interop::call<0x612A50, &cSaveManager::create>(this); }
+
     void cSaveManager::execCreate() { interop::call<0x612AD0, &cSaveManager::execCreate>(this); }
 
     void cSaveManager::execDestroy() { interop::call<0x612C40, &cSaveManager::execDestroy>(this); }
@@ -13,6 +15,8 @@ namespace game::save
     void cSaveManager::execSave() { interop::call<0x613080, &cSaveManager::execSave>(this); }
 
     bool cSaveManager::load(int type) { return interop::call<0x613390, &cSaveManager::load>(this, type); }
+
+    bool cSaveManager::save(int type, int storeMode) { return interop::call<0x6134C0, &cSaveManager::save>(this, type, storeMode); }
 
     void cSaveManager::storeGameData(int slot) { interop::call<0x6136D0, &cSaveManager::storeGameData>(this, slot); }
 }

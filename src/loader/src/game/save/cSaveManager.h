@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace game::save
 {
@@ -22,6 +23,10 @@ namespace game::save
         /// @address 0x6127D0
         void applyGameData(int slot);
 
+        /// Requests op 1, a new, empty save file (slot 0x15), when no op runs: what the title's "Create save data?" Yes
+        /// does (0x613BE0 from 0x5EAB06). False while another op runs. (Our name: the exe has none.)
+        /// @address 0x612A50
+        bool create();
         /// Op 1: a new, empty save file (all 20 slots blank). __fastcall with this in ecx, which is __thiscall
         /// without arguments.
         /// @address 0x612AD0
@@ -42,9 +47,23 @@ namespace game::save
         /// @address 0x613390
         bool load(int type);
 
+        /// Starts op 3 (a save) of 	ype (a slot 0..0x13, the options 0x15, all slots 0x18) with the store mode
+        /// (the options list passes 0: sSaveManager::save 0x613CB0 jumps here). False while another op runs.
+        /// @address 0x6134C0
+        bool save(int type, int storeMode);
+
         /// Captures the game into slot's mirror record (execSave's only callers: 0x6131E1, 0x6131F9).
         /// @address 0x6136D0
         void storeGameData(int slot);
+
+        /// The SteamID in the file header's owner field (mFileHeader +0xA0, what 0x612600 compares): 0 while no save file
+        /// was read or made in this process (execSave then ends with result 5).
+        uint64_t fileOwner() const
+        {
+            uint64_t owner;
+            std::memcpy(&owner, mFileHeader + 0xA0, sizeof(owner));
+            return owner;
+        }
 
         uint8_t _00[0x04];
         int32_t mOp;     ///< +0x04, the op running (0 none).

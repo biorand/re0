@@ -2,6 +2,7 @@
 
 // prog\game\game_info\sGameInfo.cpp: the exe has no path for it; the path is a guess (its namespace is game::game_info).
 
+#include "game/game_info/GameState.h"
 #include "interop/interop.h"
 
 #include <cstddef>
@@ -13,6 +14,10 @@ namespace game::game_info
     class sGameInfo
     {
     public:
+        /// The results' counts (this + 0x38).
+        /// @address 0x59CF40
+        GameState* getGameState();
+
         /// Sets a game up the way the title's Load Game (0x5ECAFA) and New Game (0x5ED170) do before they start
         /// aInGameStart.
         /// @address 0x59D530
