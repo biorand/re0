@@ -447,6 +447,7 @@ internal static class Program
                 yield break;
             case "players": foreach (var l in Players(g)) yield return l; yield break;
             case "enemies": foreach (var l in Enemies(g)) yield return l; yield break;
+            case "weapons": foreach (var l in Weapons(g)) yield return l; yield break;
             case "objects": foreach (var l in Objects(g)) yield return l; yield break;
             case "refs": foreach (var l in Refs(g)) yield return l; yield break;
             case "fight": foreach (var l in Views["fight"](g)) yield return l; yield break;
@@ -554,6 +555,7 @@ internal static class Program
     {
         ["players"] = Players,
         ["enemies"] = Enemies,
+        ["weapons"] = Weapons,
         ["refs"] = Refs,
         ["threads"] = Threads,
         ["flags"] = g => Flags(g, null),
@@ -705,6 +707,54 @@ internal static class Program
                 label, who, RoomName(room), g.F32(u + 0x40), g.F32(u + 0x44), g.F32(u + 0x48), g.I32(u + 0x1030), g.U16(u + 0x4A4),
                 g.F32(u + 0x4EC), th, g.U32(u + 0x6A00), g.U32(u + 0x6950), g.U32(u + 0x16EC), g.U32(u + 0x68C4), u);
         }
+    }
+
+    // The players' weapons in the hand and their effects, and sGameChara's weapon resources (chara type 0x74): what
+    // decides whether the lit molotov shows (wiki Co-op, "The molotov's flame"). The weapon unit is uPlayerBase +0x6838,
+    // its effect provider +0x6790 (an rEffectProvider; +0x50 bit 0x1 loaded); the flame's sGameEffect handle +0x6A38
+    // (id, slot): live when sGameEffect (*0xE2DA7C) slot's entry (+0x3F4 + slot * 0x24) has the id at +0xC and an
+    // effect unit at +4 whose state (+0xC & 7) is 1 or 2 (getPointer 0x55DE00).
+    static IEnumerable<string> Weapons(Game g)
+    {
+        uint sp = g.P(0xDCBF3C), fx = g.P(0xE2DA7C);
+        if (sp == 0) { yield return "weapons: no sPlayer"; yield break; }
+        foreach (var (label, off) in new[] { ("controlled", 0x2Cu), ("partner", 0x3Cu) })
+        {
+            uint u = g.P(sp + off);
+            if (u == 0) { yield return $"{label}: none"; continue; }
+            uint w = g.P(u + 0x6838), prov = w != 0 ? g.P(w + 0x6790) : 0;
+            uint id = g.U32(u + 0x6A38), slot = g.U32(u + 0x6A3C);
+            string fire = "none";
+            if (id != g.U32(0xD963CC) || slot != g.U32(0xD963D0))
+            {
+                bool live = false;
+                if (fx != 0 && slot < 0x80)
+                {
+                    uint e = fx + 0x3F4 + slot * 0x24, unit = g.P(e + 4);
+                    live = g.U32Or(e + 0xC, 0) == id && unit != 0 && (g.U32Or(unit + 0xC, 0) & 7) is 1 or 2;
+                }
+                fire = $"0x{id:X}/{slot} {(live ? "live" : "dead")}";
+            }
+            yield return $"{label,-10} weapon {g.U32(u + 0x6950),2} unit 0x{w:X8} provider 0x{prov:X8}{(prov != 0 ? ((g.U32Or(prov + 0x50, 0) & 1) != 0 ? " loaded" : " not loaded") : "")} fire {fire}";
+        }
+        uint gc = g.P(0xDCC0D0);
+        if (gc == 0) yield break;
+        var res = new List<string>();
+        void Walk(uint n, uint head, int depth)
+        {
+            if (n == 0 || n == head || depth > 64 || g.U8(n + 0xD) != 0) return;
+            Walk(g.P(n), head, depth + 1);
+            if (g.I32(n + 0x10) == 0x74)
+            {
+                uint r = g.P(n + 0x18), m = r != 0 ? g.P(r + 0x630) : 0, p = r != 0 ? g.P(r + 0x1290) : 0;
+                string St(uint a) => a == 0 ? "-" : (g.U32Or(a + 0x50, 0) & 1) != 0 ? "loaded" : "loading";
+                res.Add($"(0x74, {g.U32(n + 0x14)}) 0x{r:X8} model {St(m)} provider {St(p)}");
+            }
+            Walk(g.P(n + 8), head, depth + 1);
+        }
+        uint headNode = g.P(gc + 0x5C0);
+        if (headNode != 0) Walk(g.P(headNode + 4), headNode, 0);
+        yield return "weapon resources: " + (res.Count == 0 ? "none" : string.Join("; ", res));
     }
 
     // The enemy children made without an arrange slot, by vtable: the small bat, Marcus's leech, body and pieces, the

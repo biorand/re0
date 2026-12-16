@@ -3633,6 +3633,32 @@ function FxCount([string]$I) {
         Group-Object | Sort-Object Name | % { "{0} x{1}" -f $_.Name, $_.Count }
 }
 
+# ==== The molotov's flame and the other weapons worn from the network (open items day, 16 Dec 2026) ====================
+# A weapon worn from the network loads its chara resource first, as the inventory does (coop/weapon_load.h): the weapon
+# unit's effect provider, the lit molotov. Insp <I> weapons shows each player's weapon unit, provider and the molotov
+# flame's handle (live or dead), and sGameChara's weapon resources.
+# FxOutcome <I>: effect_log lines after the mark, by caller, unit and outcome ("0x50D7F3 puppet spawned x1").
+function FxOutcome([string]$I) {
+    LogAfter $I 'coop: fx: from ' 100000 | % { if ($_ -match 'from (0x[0-9A-F]+) (us|puppet|partner|enemy|other|none) .*: (\w+)') { "$($Matches[1]) $($Matches[2]) $($Matches[3])" } } |
+        Group-Object | Sort-Object Name | % { "{0} x{1}" -f $_.Name, $_.Count }
+}
+# Weapon-Sweep <I> <items>: $I wears each item (Wear: the test wear, loaded first) and fires it ($Ms held); for each: how
+# long the other PC's puppet waited for the resource, both PCs' weapon lines, and the effect calls by outcome on both
+# (a "nothing" is a spawn that had no provider). Needs effect_log=1 (Set-CoopKeep 'effect_log=1').
+function Weapon-Sweep([string]$I = 'B', [int[]]$Items = @(5, 6, 7, 8, 9, 10, 11, 22, 23, 14), [int]$Ms = 400, [double]$WaitSec = 2.5) {
+    $o = if ($I -eq 'A') { 'B' } else { 'A' }
+    foreach ($item in $Items) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        MarkBoth; Wear $I $item | Out-Null; Start-Sleep -Milliseconds 800
+        $wait = "$(LogAfter $o 'puppet: weapon \d+ worn after' 1)" -replace '.*worn after (\d+ frames) \(([^)]*)\).*', '$1 ($2)'
+        $own = "$(Insp $I weapons | Select-Object -First 1)" -replace '^controlled\s+', ''
+        $pup = "$(Insp $o weapons | Select-Object -Skip 1 -First 1)" -replace '^partner\s+', ''
+        MarkBoth; Burst $I $Ms; Start-Sleep -Seconds $WaitSec
+        [pscustomobject]@{ Item = $item; PuppetWait = $wait; Own = $own; Puppet = $pup
+            OwnFx = (FxOutcome $I) -join ', '; PuppetFx = (FxOutcome $o) -join ', '; Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+    }
+}
+
 # ==== Menus under the co-op menu rule (M16; test session fixes, 16 Dec 2026) ===========================================
 # A menu (inventory, map, pause menu) runs while the other player is in the room, pauses otherwise; the menu
 # player's character reads the no-input pad (sGamePad +0xC34) meanwhile. State only: phases, sGamePause, pause modes.
