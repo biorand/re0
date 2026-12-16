@@ -4195,6 +4195,7 @@ function AreaCode([int]$Room) { $st = if ($Room -ge 141) { 'pl', 141 } elseif ($
 # phases each PC went through (distinct "phase N state 0xS" in order), the other PC's samples in a message or menu phase (2, 5), and times.
 function Test-Action([int]$Trigger, [string]$Runner = 'A', [string[]]$Keys = @('Enter'), [double]$TimeoutSec = 40, [string]$Name = '') {
     $other = if ($Runner -eq 'A') { 'B' } else { 'A' }; $sw = [Diagnostics.Stopwatch]::StartNew()
+    Invincible A 1; Invincible B 1 # the room's enemies (sh0e's lower floor) kill a player who rides into them
     MarkBoth; RunTrig $Runner $Trigger
     $ph = @{ A = [Collections.Generic.List[string]]::new(); B = [Collections.Generic.List[string]]::new() }; $otherMsg = 0; $keysSent = 0
     $d = (Get-Date).AddSeconds($TimeoutSec); $idle = [Diagnostics.Stopwatch]::StartNew(); $done = $false
