@@ -737,10 +737,11 @@ namespace
 
     // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once). `known`: the parked
     // partner's place (see FixPlayerNodes); `forSelf`: the record is for this game (the hand-back's reload), not swapped.
+    uint64_t s_testCaptureBusyMs; // bot CoopTest 48: the capture counts as busy until then
     bool CaptureRecord(std::vector<uint8_t>& record, const enhanced::coop::RemotePlace* known = nullptr, bool forSelf = false)
     {
         auto save = SaveObject();
-        if (save == nullptr || save->mOp != 0 || save->mStep != 0)
+        if (save == nullptr || save->mOp != 0 || save->mStep != 0 || NowMs64() < s_testCaptureBusyMs)
             return false;
         PreparePartnerForRecord("capture");
         int slot = Opt().spareSlot;
@@ -3321,6 +3322,12 @@ namespace enhanced::coop
     {
         s_testReloadHoldMs = NowMs64() + ms;
         Log("coop: sync: debug: the hand-back reload's title counts as busy for %u ms", ms);
+    }
+
+    void SyncDebugBusyCapture(uint32_t ms)
+    {
+        s_testCaptureBusyMs = NowMs64() + ms;
+        Log("coop: sync: debug: the record capture counts as busy for %u ms", ms);
     }
 
     bool SyncReloadWithPartnerAt(const RemotePlace& place)
