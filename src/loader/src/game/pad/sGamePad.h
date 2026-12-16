@@ -42,6 +42,14 @@ namespace game::pad
         /// The controls with nothing pressed (what getPlayerPad returns while a door loads or the game is paused).
         cPlayerPad* noInputPad() { return reinterpret_cast<cPlayerPad*>(&mNoInput); }
 
+        /// sPad slot `pad`'s buttons held now (+pad*0x2CC +0x198; +0x1A0 pressed this frame, +0x1A4 released).
+        uint32_t heldButtons(uint32_t pad) const
+        {
+            return pad < kPads ? *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(this) + pad * kPadSize + 0x198) : 0;
+        }
+        static constexpr uint32_t kPads = 4;
+        static constexpr uint32_t kPadSize = 0x2CC;
+
         /// The calls of getPlayerPad in the players' own logic: cRoomPhaseMain::move (player 1's Action button at
         /// 0x608DB5 / 0x608DCF, the inventory 0x609209, the map 0x609292, the switch-character button 0x60934F, the
         /// partner command 0x609517), cPlayerThink::getPlayerPad (the think's input, vtable +0x50, 0x4F9F18),
