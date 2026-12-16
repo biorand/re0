@@ -55,6 +55,9 @@ namespace
     bool s_installed;
     dr::Tracker s_tracker;
     enhanced::DeathReloadBlocker s_blocker;
+    enhanced::DeathReloadObserver s_observer;
+    bool s_holdTitle;  // DeathReloadHoldTitle: keep the title hidden (co-op's guest while the host reloads)
+    bool s_titleHeld;  // the hold hid the title (and parked it in kStateStarted at its menu)
 
     // The load in progress (game thread).
     dr::Step s_step = dr::Step::Idle;
@@ -106,6 +109,8 @@ namespace
         enhanced::Log("death: slot %d not loaded (%s); %s", s_slot + 1, why,
                       s_fromExit ? "the game goes to the title" : "nothing changed");
         s_step = dr::Step::Failed;
+        if (s_fromExit && s_observer != nullptr)
+            s_observer(false, s_slot);
     }
 
     // One step of the load.
@@ -235,6 +240,8 @@ namespace
         }
         enhanced::Log("death: game over -> reloading slot %d (through the hidden title)", s.slot + 1);
         Start(s.slot, true);
+        if (s_observer != nullptr)
+            s_observer(true, s.slot);
     }
 
     void __fastcall Hook_ExitMove(game::room::cRoomPhaseExit* self, void*, game::room::cRoomPhaseManager* phases)
@@ -290,6 +297,40 @@ namespace
             title->mUnitFlags |= uGUITitle::kUnitDrawn;
         }
     }
+
+    // DeathReloadHoldTitle: the title hidden and parked as the reload's own (not while this game reloads itself).
+    void HoldTitleFrame()
+    {
+        using game::gui::uGUITitle;
+        if (!s_holdTitle && !s_titleHeld)
+            return;
+        auto title = TitleGui();
+        if (title == nullptr)
+        {
+            s_titleHeld = false; // the title went (the load started) or isn't there yet
+            return;
+        }
+        if (s_fromExit && (s_step == dr::Step::Requested || s_step == dr::Step::Reading || s_step == dr::Step::Started))
+            return;
+        if (s_holdTitle)
+        {
+            if (!s_titleHeld)
+                enhanced::Log("death: the title is held hidden (another game decides what comes next; title state 0x%X)", title->mState);
+            s_titleHeld = true;
+            title->mUnitFlags &= ~uGUITitle::kUnitDrawn;
+            if (title->mState == uGUITitle::kStateMenuOpen || title->mState == uGUITitle::kStateMenu)
+                title->mState = uGUITitle::kStateStarted;
+            return;
+        }
+        // Released: a title we parked opens its menu, as it would have.
+        if (title->mState == uGUITitle::kStateStarted)
+        {
+            title->mState = uGUITitle::kStateMenuOpen;
+            enhanced::Log("death: the held title opens its menu");
+        }
+        title->mUnitFlags |= uGUITitle::kUnitDrawn;
+        s_titleHeld = false;
+    }
 }
 
 namespace enhanced
@@ -334,6 +375,16 @@ namespace enhanced
         s_blocker = blocker;
     }
 
+    void SetDeathReloadObserver(DeathReloadObserver observer)
+    {
+        s_observer = observer;
+    }
+
+    void DeathReloadHoldTitle(bool hold)
+    {
+        s_holdTitle = hold;
+    }
+
     void DeathReloadFrame()
     {
         Guarded([] {
@@ -367,6 +418,7 @@ namespace enhanced
                 else
                     Pump();
             }
+            HoldTitleFrame();
         });
     }
 

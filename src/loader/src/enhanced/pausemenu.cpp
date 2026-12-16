@@ -73,6 +73,7 @@ namespace
     constexpr int kPauseMode = 6;                     // the pause menu's
 
     bool s_installed;
+    enhanced::PauseEscBlocker s_escBlocker;
 
     // The menu's extra row and this opening's state. One menu at a time: sGamePause::initGamePause makes a new one
     // (and onLoadEnd binds it); our state follows the one onLoadEnd saw last.
@@ -128,6 +129,11 @@ namespace
         s.subMenuMode = SubMenuMode();
         if (!pm::EscOpensPause(s))
             return;
+        if (const char* why = s_escBlocker != nullptr ? s_escBlocker() : nullptr)
+        {
+            enhanced::Log("pause: Esc: not opened (%s)", why);
+            return;
+        }
         pause->enableGamePause();
         enhanced::Log("pause: Esc: %s", pause->mState == 1 ? "menu opened" : "the game refused (isPossibleGamePause)");
     }
@@ -567,6 +573,16 @@ namespace enhanced
     bool PauseMenuInstalled()
     {
         return s_installed;
+    }
+
+    void SetPauseEscBlocker(PauseEscBlocker blocker)
+    {
+        s_escBlocker = blocker;
+    }
+
+    bool PauseMenuOptionsBusy()
+    {
+        return OptionsBusy();
     }
 
     void PauseMenuReport(char* out, size_t size)

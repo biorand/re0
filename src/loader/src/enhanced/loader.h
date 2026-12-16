@@ -162,6 +162,13 @@ namespace enhanced
     // decrypted game code. The reload after a death is in deathreload.h.
     void InstallPauseMenu();
     bool PauseMenuInstalled();
+    // Something that may hold an Esc back from opening the pause menu, asked when Esc would open it (co-op: an Esc the
+    // co-op code pressed itself to close a menu or skip a movie, the other player's game over coming): returns why, or
+    // nullptr. Game thread.
+    using PauseEscBlocker = const char* (*)();
+    void SetPauseEscBlocker(PauseEscBlocker blocker);
+    // Whether the pause menu's Options are open, or fading out or in around it (game thread).
+    bool PauseMenuOptionsBusy();
     // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
     // 2.7, before the game opens its sound output.
     void InstallAudioFollow();

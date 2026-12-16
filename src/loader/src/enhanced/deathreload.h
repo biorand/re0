@@ -16,6 +16,15 @@ namespace enhanced
     using DeathReloadBlocker = const char* (*)();
     void SetDeathReloadBlocker(DeathReloadBlocker blocker);
 
+    // Told what a game over's exit chose (co-op: the host tells the guest, whose title then stays hidden): `reloading`
+    // with the slot (0..19) when the reload starts, false when that load failed (the title opens its menu then).
+    using DeathReloadObserver = void (*)(bool reloading, int slot);
+    void SetDeathReloadObserver(DeathReloadObserver observer);
+
+    // While held, the title is kept hidden and without input, as during the reload (co-op: the guest while the host
+    // reloads; the guest's game then follows the host's Load Game). Released, a title held at its menu opens it.
+    void DeathReloadHoldTitle(bool hold);
+
     // Bot LoaderTest (debug action 21, answered on the pipe thread, which reads no game memory: op 0 returns the report
     // the game thread made last frame, ops 2 and 3 are requests the next frame takes). op 0: a report; 2: load slot
     // `arg` from the title through the reload's path (as Load Game, with no screen); 3: forget the tracked slot (as a
