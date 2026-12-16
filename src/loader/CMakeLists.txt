@@ -110,11 +110,27 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/area/aInGameStart.cpp
     src/game/door/sDoorLoad.cpp
+    src/game/extra/sExtraData.cpp
+    src/game/game_info/sGameInfo.cpp
+    src/game/gui/cGUIObjMessageGame.cpp
+    src/game/gui/option/uOptionManager.cpp
+    src/game/gui/pause/uGUIPause.cpp
+    src/game/gui/sGameGUI.cpp
+    src/game/gui/sub/uGUISubMenu.cpp
     src/game/gui/title/uGUITitle.cpp
+    src/game/gui/uGameGUI.cpp
+    src/game/room/phase/cRoomPhaseExit.cpp
     src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
+    src/game/save/sSaveManager.cpp
+    src/game/system/sGameOver.cpp
+    src/game/system/sGamePause.cpp
+    src/game/unit/sGameUnit.cpp
     src/game/utility/GameTimer.cpp
+    src/mt/cGUIInstance.cpp
+    src/mt/uGUI.cpp
     ${version_rc}
     dinput8.def
 )

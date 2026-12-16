@@ -5,7 +5,13 @@
 #include "interop/interop.h"
 #include "mt/MtDTI.h"
 
+#include <cstddef>
 #include <cstdint>
+
+namespace game::gui
+{
+    class uGUITitle;
+}
 
 namespace game::area
 {
@@ -20,5 +26,10 @@ namespace game::area
         /// Its type, to change to it (mt::sArea::jump).
         /// @address 0xDCC140
         static inline mt::MtDTI& DTI = interop::ref<mt::MtDTI>(0xDCC140);
+
+        uint8_t _00[0x38];
+        /// +0x38, the title's GUI (its init, 0x4082E0, makes it; aTitle::move reads it here).
+        gui::uGUITitle* mpGUI;
     };
+    static_assert(offsetof(aTitle, mpGUI) == 0x38);
 }
