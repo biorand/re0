@@ -917,7 +917,11 @@ namespace
             return true;
         }
         if (current->mId != costume && !costumes->setCostume(charaId, costume))
-            return true; // this outfit isn't installed for this character
+        {
+            if (unit == players->mpControlled)
+                enhanced::Log("coop: test: outfit %u is unavailable for character %u", costume, charaId);
+            return true;
+        }
         CostumeLoad next{unit, scene, unit->getWeaponNo(), costume};
         if (pending != next)
         {
@@ -3498,7 +3502,11 @@ namespace enhanced::coop
         s_held.Reset();
     }
 
-    void DebugSetCostume(uint8_t costume) { s_testCostume = costume; }
+    void DebugSetCostume(uint8_t costume)
+    {
+        s_testCostume = costume;
+        enhanced::Log("coop: test: requested controlled outfit %u", costume);
+    }
 
     void OnRoomPlayable()
     {

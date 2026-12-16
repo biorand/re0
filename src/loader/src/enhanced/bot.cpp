@@ -1045,8 +1045,6 @@ namespace
                     break;
                 }
                 case 55:
-                    if (!inRoomPlayable)
-                        return false;
                     enhanced::coop::DebugSetCostume(static_cast<uint8_t>(a.i1));
                     break;
                 case 30:
