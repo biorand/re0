@@ -139,6 +139,12 @@ namespace game::chara
         uint8_t _6A04[0x6A38 - 0x6A04];
         /// +0x6A38, the molotov's flame: equipFireBottle lights it unless it is live, equipWeapon and the throw destroy it.
         effect::sGameEffect::EffectHandle mFireBottle;
+        uint8_t _6A40[0x6A44 - 0x6A40];
+        /// +0x6A44, a second model of the character's (a uAttachModel, vtable 0xCC1790), made by setCharaResource
+        /// (0x516ADA) when the character's resource has it, attached to the player (its +0x30 parent) and moved on
+        /// sUnit line 15. Its move (uAttachModel::move, 0x652E80) copies the parent's flags, motions and joints but
+        /// not its alpha (+0x158), and updateModelVisible (0x517AC0) copies the visibility. Null without one.
+        unit::uGameModel* mpAttachModel;
     };
     static_assert(offsetof(uPlayerBase, mpThink) == 0x67B8);
     static_assert(offsetof(uPlayerBase, mpWeaponModel) == 0x6838);
@@ -150,6 +156,7 @@ namespace game::chara
     static_assert(offsetof(uPlayerBase, mGrabPhase) == 0x69CC);
     static_assert(offsetof(uPlayerBase, mpHeld) == 0x6A00);
     static_assert(offsetof(uPlayerBase, mFireBottle) == 0x6A38);
+    static_assert(offsetof(uPlayerBase, mpAttachModel) == 0x6A44);
 }
 
 #ifdef __GNUC__

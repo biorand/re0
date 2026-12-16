@@ -456,12 +456,16 @@ namespace
     } s_swapPlace;                                    // apart: where our new character goes once its room is in
     uint32_t s_swaps;
 
-    // The puppet's alpha (uBaseModel +0x158) and its weapon's: the uWeapon unit whose parent is the puppet.
+    // The puppet's alpha (uBaseModel +0x158), its attached model's (the head model: it kept 1 and faded only when the
+    // puppet was parked, 0.5 s after the body, 16 Dec 2026) and its weapon's (the uWeapon unit whose parent is the puppet).
     void SetPuppetAlpha(::game::chara::uPlayerBase* unit, float alpha)
     {
-        if (alpha == s_puppetAlpha && unit->mTransparency == alpha)
+        auto attached = unit->mpAttachModel;
+        if (alpha == s_puppetAlpha && unit->mTransparency == alpha && (attached == nullptr || attached->transparency() == alpha))
             return;
         unit->mTransparency = alpha;
+        if (attached != nullptr)
+            attached->transparency() = alpha;
         if (auto chara = ::game::chara::sGameChara::m_instance)
             for (const auto& e : chara->mUnits)
                 if (e.mpUnit != nullptr && e.mpUnit->mpParent == unit)

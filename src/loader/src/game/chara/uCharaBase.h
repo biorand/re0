@@ -187,6 +187,7 @@ namespace game::chara
     static_assert(offsetof(uCharaBase, mpParent) == 0x30);
     static_assert(offsetof(uCharaBase, mPos) == 0x40);
     static_assert(offsetof(uCharaBase, mTransparency) == 0x158);
+    static_assert(offsetof(uCharaBase, mTransparency) == unit::uGameModel::kTransparencyOffset);
     static_assert(offsetof(uCharaBase, mModelHide) == 0xFC8);
     static_assert(offsetof(uCharaBase, mQuat) == 0x50);
     static_assert(offsetof(uCharaBase, mpModel) == 0xF0);

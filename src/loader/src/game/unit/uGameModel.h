@@ -17,5 +17,10 @@ namespace game::unit
         /// no reason is left: 2 a scene change (setCurrentScene), 8 is co-op's (the other player is elsewhere).
         /// @address 0x6534F0
         void setModelVisible(uint32_t bit, bool visible);
+
+        /// +0x158, MT's uBaseModel alpha, 1 opaque (uCharaBase::mTransparency is the same field): for a model that
+        /// isn't a chara, such as a player's attached model (uPlayerBase::mpAttachModel).
+        static constexpr uint32_t kTransparencyOffset = 0x158;
+        float& transparency() { return *reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(this) + kTransparencyOffset); }
     };
 }

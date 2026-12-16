@@ -3510,9 +3510,10 @@ function Test-SpectatorFollow([ValidateSet('always', 'off')][string]$Mode = 'alw
 function PuppetAlpha([string]$I) { $l = @(& $Insp -p $I 'f32 partner+0x158 ; u32 partner+0xFC8'); $a = if ("$($l[0])" -match '^\s*(-?[\d.]+)') { [double]$Matches[1] } else { $null }; $h = if ("$($l[1])" -match '^(\d+)') { [uint32]$Matches[1] } else { 0 }; [pscustomobject]@{ Alpha = $a; Drawn = (($h -band 0xFFFFFFFE) -eq 0) } }
 # Starts re0-inspect's watch of the puppet's alpha on $I in the background (every 15 ms, for $Sec s): Stop-AlphaWatch
 # returns its changes ("  0.250  0.48"). Returns once the first sample is written.
-function Start-AlphaWatch([string]$I, [double]$Sec = 6) {
-    $f = [IO.Path]::Combine($env:TEMP, "re0-alpha-$I-$PID.txt")
-    $p = Start-Process -FilePath $Insp -ArgumentList '-p', $I, '-t', "$Sec", 'watch', 'partner+0x158', '15', 'f32' -RedirectStandardOutput $f -NoNewWindow -PassThru
+# -Expr: another alpha, e.g. '[partner+0x6A44]+0x158' (the puppet's attached head model, uPlayerBase +0x6A44).
+function Start-AlphaWatch([string]$I, [double]$Sec = 6, [string]$Expr = 'partner+0x158', [string]$Tag = '') {
+    $f = [IO.Path]::Combine($env:TEMP, "re0-alpha-$I-$PID$Tag.txt")
+    $p = Start-Process -FilePath $Insp -ArgumentList '-p', $I, '-t', "$Sec", 'watch', $Expr, '15', 'f32' -RedirectStandardOutput $f -NoNewWindow -PassThru
     $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and -not ((Test-Path $f) -and (Get-Item $f).Length -gt 0)) { Start-Sleep -Milliseconds 20 }
     [pscustomobject]@{ Proc = $p; File = $f }
 }
@@ -3523,15 +3524,19 @@ function Test-PuppetFade([string]$Mover = 'A', [string]$Watcher = 'B', [Validate
     foreach ($i in 'A', 'B') { Set-DoorSkip $i $Mode; Invincible $i 1 }
     if ((Room A) -in 7, 31) { Clear-Enemies }
     Flag A 73 1; Tp $Watcher 4900 0 175 -90; Tp $Mover 4700 0 175 -90; Start-Sleep -Milliseconds 1500; MarkBoth
-    $w = Start-AlphaWatch $Watcher 5; Bot $Mover; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
-    $out = Stop-AlphaWatch $w
+    # The head (the attached model, uPlayerBase +0x6A44) watched beside the body: it must ramp with it (16 Dec 2026: it
+    # stayed opaque until the puppet was parked).
+    $head = '[partner+0x6A44]+0x158'
+    $w = Start-AlphaWatch $Watcher 5; $wh = Start-AlphaWatch $Watcher 5 $head 'h'; Bot $Mover; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    $out = Stop-AlphaWatch $w; $outHead = Stop-AlphaWatch $wh
     Wait-RoomIn $Mover 6, 30 30 | Out-Null; Wait-Settled 8 | Out-Null; Start-Sleep -Milliseconds 1200
-    $w = Start-AlphaWatch $Watcher 6; Warp $Mover 7 0
-    $in = Stop-AlphaWatch $w
+    $w = Start-AlphaWatch $Watcher 6; $wh = Start-AlphaWatch $Watcher 6 $head 'h'; Warp $Mover 7 0
+    $in = Stop-AlphaWatch $w; $inHead = Stop-AlphaWatch $wh
     Wait-Settled 8 | Out-Null
     $fadeLog = @(LogSince $Watcher | ? { $_ -match 'puppet (fades|parked|shown)' })
     $ramp = { param($l) @($l | ? { $_ -match '\s(0\.\d+)$' }).Count }
-    [pscustomobject]@{ Mode = $Mode; Mover = $Mover; Out = $out; In = $in; OutSteps = (& $ramp $out); InSteps = (& $ramp $in); Log = $fadeLog }
+    [pscustomobject]@{ Mode = $Mode; Mover = $Mover; Out = $out; In = $in; OutSteps = (& $ramp $out); InSteps = (& $ramp $in)
+        OutHead = $outHead; InHead = $inHead; OutHeadSteps = (& $ramp $outHead); InHeadSteps = (& $ramp $inHead); Log = $fadeLog }
 }
 # Both playing, both in tr1f at the west door (tr06): $Lead presses, the other $LagMs later ('both': A, then B at once).
 # Each PC runs its own door; Skew is B's start minus A's (polling ~70 ms a sample). Both back in tr1f after.
