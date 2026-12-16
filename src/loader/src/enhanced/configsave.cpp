@@ -127,6 +127,8 @@ namespace
     void __fastcall Hook_MainMove(sMain* main)
     {
         main->move();
+        // Before the snapshot: a Controls page that just closed has its keyboard type in sGamePad either way.
+        PadSettingsFrame();
 
         if (s_closed == 0 && s_haveBaseline)
             return; // every other frame (s_haveBaseline only goes from false to true)
@@ -290,5 +292,6 @@ namespace enhanced
             return;
         }
         Log("config: config.ini is written when the Options close, if a setting changed");
+        InstallPadSettings(); // needs the frame above
     }
 }

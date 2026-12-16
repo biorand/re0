@@ -4774,6 +4774,49 @@ function Open-PauseOptions([string]$I) {
 function OptListCur([string]$I, [int]$Set = -1) {
     if ($Set -ge 0) { & $Insp -p $I --write write '[[[0xDCEBD0]+0x68]+0x15C]+0x29C' ('{0:X2}000000' -f $Set) | Out-Null }
     (& $Insp -p $I 'i32 [[[0xDCEBD0]+0x68]+0x15C]+0x29C') -replace ' .*', '' }
+# ==== The Controls page in co-op (16 Dec 2026 evening feedback, items 5, 11, 19: Options Menu wiki page) ==========
+# The in-game Options manager's state ([[0xDCEBD0]+0x68]+0x54: 3 the list, 8/9 the Controls page opening/open).
+function OptMgrState([string]$I) { [int]((& $Insp -p $I 'i32 [[0xDCEBD0]+0x68]+0x54') -replace ' .*', '') }
+# The pause menu's Options, then the Controls page (list row 3) until the manager waits on it (state 9).
+function Open-PauseControls([string]$I) {
+    $r = Open-PauseOptions $I; if ($r -notmatch 'opt 2') { return "no Options: $r" }
+    Open-ListControls $I
+}
+# From the Options list (manager state 3): the cursor on Controls (row 3, read back before Enter: an Enter before the
+# write lands picks another page), then Enter until the page is open (state 9).
+function Open-ListControls([string]$I) {
+    for ($k = 0; $k -lt 3 -and (OptMgrState $I) -ne 9; $k++) {
+        $d = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $d -and ((OptMgrState $I) -ne 3 -or (OptListCur $I 3) -ne '3')) { Start-Sleep -Milliseconds 150 }
+        K Enter 6 $I; $d = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $d -and (OptMgrState $I) -ne 9) { Start-Sleep -Milliseconds 100 }
+    }
+    "manager state $(OptMgrState $I)"
+}
+# The control types: sGameConfig's (+0x34, saved in data0.bin), the pads' (sGamePad +0xBA0/+0xBA4), the keyboard type
+# (+0xBB8), and whether player 1's controls slot (+0xC24) holds the no-input pad (sGamePad +0xC34: the co-op menu's
+# pad block) or the game's own.
+function ControlTypes([string]$I) {
+    $v = @(& $Insp -p $I 'i32 [0xDCC06C]+0x34 ; i32 [0xE2D7C8]+0xBA0 ; i32 [0xE2D7C8]+0xBA4 ; i32 [0xE2D7C8]+0xBB8 ; u32 [0xE2D7C8]+0xC24 ; u32 0xE2D7C8' | % { if ($_ -match '\((0x[0-9A-F]+)\)') { [Convert]::ToUInt32($Matches[1], 16) } elseif ($_ -match '^\s*(-?\d+)') { [int64]$Matches[1] } else { -1 } })
+    $slot = if ($v[4] -eq $v[5] + 0xC34) { 'no-input pad' } else { 'game' }
+    "config $($v[0]) pads $($v[1])/$($v[2]) keyboard $($v[3]) slot $slot"
+}
+# On the open Controls page: its gamepad view (state 3), the type row (0), then Right ($Steps > 0) or Left, one press
+# each; the page calls sGameConfig::setControlType on each (its job thread). The page opens on the keyboard view
+# (state 4) when the last input was the keyboard, and the bot's keys are.
+function Step-PageControlType([string]$I, [int]$Steps) {
+    $page = '[[[0xDCEBD0]+0x68]+0x168]'
+    & $Insp -p $I --write write "$page+0x270" '00000000' | Out-Null # the view the page goes back to (0 the gamepad's)
+    & $Insp -p $I --write write "$page+0x268" '03000000' | Out-Null
+    & $Insp -p $I --write write "$page+0x26C" '00000000' | Out-Null
+    $key = if ($Steps -gt 0) { 'Right' } else { 'Left' }
+    for ($k = 0; $k -lt [Math]::Abs($Steps); $k++) { K $key 4 $I; Start-Sleep -Milliseconds 700 }
+    (& $Insp -p $I "i32 $page+0x274") -replace ' .*', ''
+}
+# Esc until the Controls page closed (its applyParam ran) and the list waits again (state 3).
+function Leave-Controls([string]$I) {
+    for ($k = 0; $k -lt 4 -and (OptMgrState $I) -ne 3; $k++) { K Esc 6 $I; $d = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $d -and (OptMgrState $I) -ne 3) { if (-not (Proc $I)) { return 'GONE' }; Start-Sleep -Milliseconds 100 } }
+    "manager state $(OptMgrState $I)"
+}
+
 # Quit Game on $I through the pause menu or its Options (Yes in the dialog); 10 s later where both are.
 function Quit-Case([string]$I, [ValidateSet('pause', 'options')][string]$Via) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth

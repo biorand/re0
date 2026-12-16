@@ -137,6 +137,11 @@ namespace enhanced
     // (configsave.cpp). Also the debug config_ini= redirect. After InstallRoomHooks (which reads enhanced-debug.ini),
     // before InstallOptionsMenu (which reads [ENHANCED] from GameConfigPath).
     void InstallConfigSave();
+    // The Controls page's rebuilds of the players' controls (sGamePad::setControlType, setKeyboardType) on the game
+    // thread between frames (padsettings.cpp). InstallConfigSave installs it once its frame hook is in, and that hook
+    // calls PadSettingsFrame after each frame's moves.
+    void InstallPadSettings();
+    void PadSettingsFrame();
     // The game's config.ini (%LOCALAPPDATA%\CAPCOM\RESIDENT EVIL 0 HD REMASTER\config.ini, as it builds it at 0xDC1FA4),
     // or the debug config_ini= file.
     bool GameConfigPath(wchar_t (&path)[MAX_PATH * 2]);

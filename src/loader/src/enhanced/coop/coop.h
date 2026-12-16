@@ -49,6 +49,11 @@ namespace enhanced::coop
     // Game thread, late in every frame, in every game phase (sGameTool::move, debugmenu.cpp):
     // receives network messages and updates the status line.
     void OnLateFrame();
+    // Game thread, around a rebuild of the players' controls (padsettings.cpp: the Options' control and keyboard
+    // types). Suspend gives the controls slot that a menu's pad block holds back to the game (true when it held it);
+    // Resume blocks the new controls again.
+    bool SuspendMenuPadBlock();
+    void ResumeMenuPadBlock();
     // Game thread, around sSceneInfo::transition (0x61E2C0) from changeRoom: a door or a warp.
     void OnRoomTransition(int room, int entry, unsigned flags);
     void OnRoomTransitionDone();

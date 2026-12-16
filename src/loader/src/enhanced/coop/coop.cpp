@@ -3388,6 +3388,18 @@ namespace enhanced::coop
         static const uint64_t s_first = ms; // the first reading in this process (thread-safe init)
         return ClockMs(ms, s_first);
     }
+
+    // The game rebuilds the players' controls (padsettings.cpp): the slot goes back to the game for it (the rebuild
+    // deletes what the slot holds, and the no-input pad lives inside sGamePad), and the new controls are blocked again.
+    bool SuspendMenuPadBlock()
+    {
+        if (s_menuSavedPad == nullptr)
+            return false;
+        SetMenuPadBlock(false);
+        return s_menuSavedPad == nullptr;
+    }
+    void ResumeMenuPadBlock() { SetMenuPadBlock(true); }
+
     bool s_gameHooksIn;
     bool s_sessionPatchesIn;
 
