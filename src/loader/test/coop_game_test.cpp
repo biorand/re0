@@ -3,7 +3,8 @@
 // the inventory / map pause rule (coop/menu_pause.h, M16), and where a spectator's own character comes
 // back and the camera cut a demo's end may set (coop/unpark.h), and when the other player's character is
 // solid (coop/player_push.h), and the puppet's damage and grab bits (coop/puppet_held.h), and the spectator's
-// freeze and the switch-character button's watch (coop/spectate.h).
+// freeze and the switch-character button's watch (coop/spectate.h), and a weapon worn from the network waiting for
+// its resource (coop/weapon_load.h).
 
 #include "enhanced/coop/config.h"
 #include "enhanced/coop/game_format.h"
@@ -15,6 +16,7 @@
 #include "enhanced/coop/spectate.h"
 #include "enhanced/coop/swap.h"
 #include "enhanced/coop/unpark.h"
+#include "enhanced/coop/weapon_load.h"
 
 #include <cmath>
 #include <cstdio>
@@ -1471,6 +1473,45 @@ void TestAiRoutineNeedsTarget()
         CHECK(!AiRoutineNeedsTarget(r));
 }
 
+void TestWeaponLoad()
+{
+    using enhanced::coop::WeaponLoad;
+    using Step = WeaponLoad::Step;
+    WeaponLoad w;
+    uint32_t weapon = 99, frames = 99;
+    int asked = 0;
+    auto no = [&] { asked++; return false; };
+    auto yes = [&] { asked++; return true; };
+    // Nothing waits: isLoadEnd isn't asked.
+    CHECK(w.Tick(yes, weapon, frames) == Step::Idle && asked == 0 && !w.Waiting());
+    // Already loaded: worn in the frame it starts.
+    w.Start(14);
+    CHECK(w.Waiting() && w.Weapon() == 14);
+    CHECK(w.Tick(yes, weapon, frames) == Step::Wear && weapon == 14 && frames == 0 && !w.Waiting());
+    CHECK(w.Tick(yes, weapon, frames) == Step::Idle);
+    // Loading: waits, then worn with the frames it waited.
+    w.Start(5);
+    CHECK(w.Tick(no, weapon, frames) == Step::Wait);
+    CHECK(w.Tick(no, weapon, frames) == Step::Wait);
+    CHECK(w.Tick(yes, weapon, frames) == Step::Wear && weapon == 5 && frames == 2);
+    // A newer weapon replaces the one that waits, and starts its count again.
+    w.Start(6);
+    CHECK(w.Tick(no, weapon, frames) == Step::Wait);
+    w.Start(7);
+    CHECK(w.Tick(yes, weapon, frames) == Step::Wear && weapon == 7 && frames == 0);
+    // Cancelled (the remote went back to the weapon in the hand): nothing is worn.
+    w.Start(8);
+    w.Cancel();
+    CHECK(w.Tick(yes, weapon, frames) == Step::Idle && !w.Waiting());
+    // Never loaded: worn anyway after kMaxFrames.
+    w.Start(9);
+    Step last = Step::Idle;
+    uint32_t n = 0;
+    while ((last = w.Tick(no, weapon, frames)) == Step::Wait)
+        n++;
+    CHECK(last == Step::WearLate && weapon == 9 && frames == WeaponLoad::kMaxFrames && n == WeaponLoad::kMaxFrames - 1);
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -1492,6 +1533,7 @@ int main()
     TestSwapEvaluate();
     TestSwapHandshake();
     TestSwapLabels();
+    TestWeaponLoad();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

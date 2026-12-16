@@ -11,6 +11,7 @@
 namespace game::chara
 {
     class uCharaBase;
+    class uPlayerBase;
 }
 
 namespace enhanced::coop
@@ -53,6 +54,9 @@ namespace enhanced::coop
     void OnRoomTransitionDone();
     // The puppet's weapon was changed by someone else: DrivePuppet sets the remote one again.
     void PuppetWeaponReset();
+    // Wears weapon on unit (one of this PC's two characters) as the inventory does: its chara resource loaded first, so
+    // its effects (the molotov's flame) work (weapon_load.h). The test wear (CoopTest 41) uses it.
+    void WearLocalLoaded(::game::chara::uPlayerBase* unit, uint32_t weapon, const char* who);
 
     // Shared world state (sync_glue.cpp, M2). All game thread.
     void InstallSyncHooks();

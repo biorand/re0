@@ -39,6 +39,7 @@
 #include "../coop/swap.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
+#include "../coop/weapon_load.h"
 #include "../debugdraw.h"
 #include "../guard.h"
 #include "../hook.h"
@@ -1190,6 +1191,58 @@ namespace
             puppet->onCommonFlag(1);
     }
 
+    // --- Weapons worn from the network, loaded first as the inventory's are (weapon_load.h) ---------------------------
+    enhanced::coop::WeaponLoad s_puppetLoad, s_specLoad, s_localLoad;
+    ::game::chara::uPlayerBase* s_localLoadUnit; // the unit s_localLoad wears its weapon on (a swap's, a test's)
+    const char* s_localLoadWho = "local";
+
+    void LogWorn(::game::chara::uPlayerBase* unit, uint32_t weapon, uint32_t frames, bool late, const char* who)
+    {
+        using ::game::chara::uPlayerBase;
+        auto model = unit->mpWeaponModel;
+        void* provider = model != nullptr ? model->getEffectProvider() : nullptr;
+        const auto& none = ::game::effect::sGameEffect::nullHandle;
+        bool lit = unit->mFireBottle.mId != none.mId || unit->mFireBottle.mSerial != none.mSerial;
+        enhanced::Log("coop: %s: weapon %u worn after %u frames%s: weapon unit 0x%08X effect provider 0x%08X%s", who, weapon, frames,
+                      late ? " (its resource still not loaded: worn anyway)" : " (its resource loaded)",
+                      static_cast<unsigned>(reinterpret_cast<uintptr_t>(model)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(provider)),
+                      weapon == uPlayerBase::kWeaponMolotov ? (lit ? ", the bottle's flame lit" : ", the bottle's flame NOT lit") : "");
+    }
+
+    // A frame of a wear that waits: equips once sGameChara has loaded it.
+    void TickWear(enhanced::coop::WeaponLoad& load, ::game::chara::uPlayerBase* unit, const char* who)
+    {
+        using Step = enhanced::coop::WeaponLoad::Step;
+        uint32_t weapon = 0, frames = 0;
+        Step step = load.Tick(
+            [] {
+                auto chara = ::game::chara::sGameChara::m_instance;
+                return chara != nullptr && chara->isLoadEnd();
+            },
+            weapon, frames);
+        if (step != Step::Wear && step != Step::WearLate)
+            return;
+        unit->equipWeapon(weapon);
+        LogWorn(unit, weapon, frames, step == Step::WearLate, who);
+    }
+
+    // Wears weapon on unit the inventory's way: its resource preloaded for the unit's scene, worn once loaded (now if
+    // it already is, else in a later TickWear).
+    void WearLoaded(enhanced::coop::WeaponLoad& load, ::game::chara::uPlayerBase* unit, uint32_t weapon, const char* who)
+    {
+        auto chara = ::game::chara::sGameChara::m_instance;
+        auto scene = unit->getScene();
+        if (chara == nullptr || scene == nullptr)
+        {
+            load.Cancel();
+            unit->equipWeapon(weapon);
+            return;
+        }
+        chara->preLoad(::game::chara::uPlayerBase::kWeaponCharaType, weapon, scene);
+        load.Start(weapon);
+        TickWear(load, unit, who);
+    }
+
     // Drives the partner from the remote state (think hook, the unit is in a scene).
     void DrivePuppet(::game::chara::uPlayerBase* unit)
     {
@@ -1336,10 +1389,14 @@ namespace
             if (t.weapon != unit->mWeapon && enhanced::coop::RemoteWeaponOk(t.weapon, "puppet"))
             {
                 enhanced::Log("coop: puppet weapon %u -> %u", unit->mWeapon, t.weapon);
-                unit->equipWeapon(t.weapon);
+                WearLoaded(s_puppetLoad, unit, t.weapon, "puppet");
             }
+            else
+                s_puppetLoad.Cancel();
             s_appliedWeapon = t.weapon;
         }
+        else
+            TickWear(s_puppetLoad, unit, "puppet");
         if (s_frame - s_puppetLogFrame >= 300)
         {
             s_puppetLogFrame = s_frame;
@@ -1665,9 +1722,13 @@ namespace
         if (t.weapon != s_specWeapon)
         {
             if (t.weapon != unit->mWeapon && enhanced::coop::RemoteWeaponOk(t.weapon, "spectating"))
-                unit->equipWeapon(t.weapon);
+                WearLoaded(s_specLoad, unit, t.weapon, "spectating");
+            else
+                s_specLoad.Cancel();
             s_specWeapon = t.weapon;
         }
+        else
+            TickWear(s_specLoad, unit, "spectating");
         if (s_frame - s_specLogFrame >= 300)
         {
             s_specLogFrame = s_frame;
@@ -2360,6 +2421,7 @@ namespace
             s_fade.Reset();
             s_appliedMotion1 = 0xFFFF;
             s_appliedWeapon = 0xFFFFFFFF;
+            s_puppetLoad.Cancel(); // it waited for the old puppet, our character now
             s_puppetHpWritten = -1;
             s_puppetGrabPhase = 0;
             // 4. The unit we take over (the other player's puppet): shown, solid, opaque, out of the held mirror, with the
@@ -2377,7 +2439,11 @@ namespace
             partner->mLife = peer.hp > 0 ? peer.hp : 1;
             partner->mStatus = (partner->mStatus & ~1u) | (peer.status & 1u);
             if (peer.weapon != partner->mWeapon && game::ValidWeapon(peer.weapon))
-                partner->equipWeapon(peer.weapon);
+            {
+                s_localLoadUnit = partner;
+                s_localLoadWho = "swap";
+                WearLoaded(s_localLoad, partner, peer.weapon, s_localLoadWho);
+            }
             // 5. Control, the way the game's zap changes it within a scene.
             ApplyCharacter(players);
             ctrl = players->mpControlled;
@@ -3231,6 +3297,16 @@ namespace enhanced::coop
         }
         UpdateMenuPause();
         UpdateSpectatorFreeze();
+        if (s_localLoad.Waiting())
+        {
+            // A swap's or a test's wear on one of our two units (only while it still is one).
+            auto players = ::game::chara::sPlayer::m_instance;
+            if (players != nullptr && s_localLoadUnit != nullptr &&
+                (players->mpControlled == s_localLoadUnit || players->mpPartner == s_localLoadUnit))
+                TickWear(s_localLoad, s_localLoadUnit, s_localLoadWho);
+            else
+                s_localLoad.Cancel();
+        }
         UpdateSwap(); // before the watch: the button's short press toggles it
         UpdateWatch();
         if (s_soloFrom != 0 && SyncArea() != 3)
@@ -3413,6 +3489,13 @@ namespace enhanced::coop
     void PuppetWeaponReset()
     {
         s_appliedWeapon = 0xFFFFFFFF;
+    }
+
+    void WearLocalLoaded(::game::chara::uPlayerBase* unit, uint32_t weapon, const char* who)
+    {
+        s_localLoadUnit = unit;
+        s_localLoadWho = who;
+        WearLoaded(s_localLoad, unit, weapon, who);
     }
 
     bool PuppetDriven()

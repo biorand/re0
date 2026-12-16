@@ -798,7 +798,7 @@ namespace enhanced::coop
             int32_t weapon = items->ItemtoWeapon(static_cast<int32_t>(static_cast<chara::uCharaBase*>(unit)->getCharaID()), item);
             Log("coop: fx: test: item %d is weapon %d; wearing it (was %u)", item, weapon, unit->mWeapon);
             if (weapon >= 0)
-                unit->equipWeapon(static_cast<uint32_t>(weapon));
+                enhanced::coop::WearLocalLoaded(unit, static_cast<uint32_t>(weapon), "test wear");
         });
     }
 
