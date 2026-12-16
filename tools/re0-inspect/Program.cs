@@ -704,8 +704,9 @@ internal static class Program
         }
     }
 
-    // The enemy children made without an arrange slot, by vtable: the small bat, Marcus's leech, body and pieces.
-    static uint ChildType(uint vtable) => vtable switch { 0xCC0458 => 0x35, 0xCC1E60 => 0x41, 0xCC2B38 => 0x44, 0xCC2F70 => 0x45, _ => 0 };
+    // The enemy children made without an arrange slot, by vtable: the small bat, Marcus's leech, body and pieces, the
+    // Centurion's captive Rebecca (uEnemy3bRebecca, a player-type unit).
+    static uint ChildType(uint vtable) => vtable switch { 0xCC0458 => 0x35, 0xCC1E60 => 0x41, 0xCC2B38 => 0x44, 0xCC2F70 => 0x45, 0xCC1618 => 0x3B, _ => 0 };
 
     static IEnumerable<string> Enemies(Game g)
     {

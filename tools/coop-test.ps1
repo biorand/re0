@@ -4856,3 +4856,20 @@ function Leech-Drift([double]$Sec = 6, [string]$Owner = 'A') {
         "#{0}: {1} samples, best lag {2} ms: mean {3} max {4} (hp owner {5} / here {6})" -f $k, $pp.Count, $best.Lag, $best.Mean, $best.Max, $oo[-1].Hp, $pp[-1].Hp
     }
 }
+
+# The Centurion's captive Rebecca (0x3B, its +0x6C98, hung from its joint 7) on $I: her layer-0 motion and frame, the
+# Centurion's routine/sub and motion, her world place (+0xE0). Split 5 (Route-Split5).
+function Captive([string]$I) {
+    $c = Ens $I | ? { $_.Type -eq 0x3A -and $_.Slot -ge 0 } | Select-Object -First 1; if (-not $c) { return 'no Centurion' }
+    $p = (& $Insp -p $I "u32 0x$($c.Unit)+0x6C98") -replace '.*\((0x[0-9A-F]+)\).*', '$1'; if ($p -eq '0x00000000') { return "C r$($c.R)/$($c.Sub) m$($c.Motion): no captive" }
+    $v = @(& $Insp -p $I ("u16 {0}+0x4A4 ; f32 {0}+0x4EC ; f32 {0}+0xE0 ; f32 {0}+0xE4 ; f32 {0}+0xE8 ; u32 {0}+0xC" -f $p) | % { ("$_" -split '\s+')[0] })
+    "C r{0}/{1} m{2} hp{3} | 3B m{4:X2} f{5:N0} at ({6:N0},{7:N0},{8:N0}){9}" -f $c.R, $c.Sub, $c.Motion, $c.Hp, [int]$v[0], [double]$v[1], [double]$v[2], [double]$v[3], [double]$v[4], $(if (([int64]$v[5] -band 0x4000) -eq 0) { ' hidden' } else { '' })
+}
+# Both PCs' captive Rebecca every ~0.7 s for $Sec, after forcing the Centurion's Rebecca attack (routine 1 sub 4) on its owner
+# unless -NoForce. One line per sample: A | B.
+function Captive-Watch([double]$Sec = 10, [switch]$NoForce) {
+    $o = AiOwner
+    if (-not $NoForce -and $o -ne '-') { $c = Ens $o | ? { $_.Type -eq 0x3A -and $_.Slot -ge 0 } | Select-Object -First 1; if ($c) { Force-Sub $o $c.Unit 1 4 } }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) { "{0,5:N1} s owner {1} | A {2} | B {3}" -f $sw.Elapsed.TotalSeconds, $o, (Captive A), (Captive B); Start-Sleep -Milliseconds 500 }
+}
