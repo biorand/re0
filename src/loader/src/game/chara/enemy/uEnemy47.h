@@ -24,8 +24,9 @@ namespace game::chara
     public:
         static constexpr uint32_t kMotionCount = 26;
         /// One-shot effects of its AI (callEffect, the handle dropped): move10routineRetreat's two,
-        /// move10routineThreat's and move10routineBigDamage's five.
-        static constexpr uintptr_t kRoutineSpawns[] = {0x4BD1B4, 0x4BD384, 0x4BD53E, 0x4BE6A0, 0x4BEE3F, 0x4BF362, 0x4BF54C, 0x4BFCB7};
+        /// move10routineThreat's and move10routineBigDamage's five, and pleatProc's (0x4C2D20, from its update at 0x4C23DF,
+        /// which a puppet skips: its pleat effect 2).
+        static constexpr uintptr_t kRoutineSpawns[] = {0x4BD1B4, 0x4BD384, 0x4BD53E, 0x4BE6A0, 0x4BEE3F, 0x4BF362, 0x4BF54C, 0x4BFCB7, 0x4C398F};
 
         /// A sound by motion frame: a motion's list ends at frame -1 (0x4C1670 plays them).
         struct SoundEvent
