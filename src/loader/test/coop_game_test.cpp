@@ -13,6 +13,7 @@
 #include "enhanced/coop/puppet_held.h"
 #include "enhanced/coop/puppet_struggle.h"
 #include "enhanced/coop/spectate.h"
+#include "enhanced/coop/swap.h"
 #include "enhanced/coop/unpark.h"
 
 #include <cmath>
@@ -1109,6 +1110,291 @@ void TestSpectateWatch()
     CHECK(!w.On());
 }
 
+// Hold to swap (swap.h): the button's short press and hold, cancel, the spent request.
+void TestSwapHold()
+{
+    using namespace enhanced::coop::swap;
+    Hold h;
+    // A short press: the watch's toggle on the release, no request.
+    CHECK(!h.Update(true, true, 1000).shortPress);
+    CHECK(!h.Update(true, true, 1200).requestStart);
+    auto s = h.Update(false, true, 1300);
+    CHECK(s.shortPress && !s.requestStart && !s.requestEnd && h.Current() == Hold::Stage::Idle);
+    // Held for 3 s: one requestStart at 3000 ms, none before; no shortPress on the release, a requestEnd instead.
+    h.Update(true, true, 2000);
+    CHECK(!h.Update(true, true, 4999).requestStart);
+    s = h.Update(true, true, 5000);
+    CHECK(s.requestStart && h.Requesting());
+    CHECK(!h.Update(true, true, 5100).requestStart);
+    CHECK(h.HeldMs(5100) == 3100);
+    s = h.Update(false, true, 5200);
+    CHECK(s.requestEnd && !s.shortPress && !h.Requesting());
+    // Cancel then hold again: a new request 3 s after the new press.
+    h.Update(true, true, 6000);
+    CHECK(!h.Update(true, true, 8000).requestStart);
+    CHECK(h.Update(true, true, 9000).requestStart);
+    // Answered (swapped or refused): spent until the button is let go, even held for long.
+    CHECK(h.Spend());
+    CHECK(h.Current() == Hold::Stage::Spent && !h.Requesting());
+    s = h.Update(true, true, 20000);
+    CHECK(!s.requestStart && !s.shortPress && !s.requestEnd && h.Current() == Hold::Stage::Spent);
+    s = h.Update(true, false, 21000); // a load while still held (the warp of an apart swap): still spent
+    CHECK(h.Current() == Hold::Stage::Spent);
+    s = h.Update(false, true, 22000); // let go: no short press for the spent hold
+    CHECK(!s.shortPress && !s.requestEnd && h.Current() == Hold::Stage::Idle);
+    CHECK(h.Update(true, true, 23000).requestStart == false);
+    CHECK(h.Update(true, true, 26000).requestStart);
+    // A frame that isn't playable (a menu, an event) ends a request and forgets a press (no short press after it).
+    s = h.Update(true, false, 26100);
+    CHECK(s.requestEnd && h.Current() == Hold::Stage::Idle);
+    h.Update(true, true, 27000);
+    s = h.Update(true, false, 27100);
+    CHECK(!s.shortPress && !s.requestEnd);
+    s = h.Update(false, true, 27200);
+    CHECK(!s.shortPress);
+    // Spend on an idle button does nothing.
+    Hold idle;
+    CHECK(!idle.Spend() && idle.Current() == Hold::Stage::Idle);
+}
+
+// The refusal rules: every case, in the order the box names them.
+void TestSwapEvaluate()
+{
+    using namespace enhanced::coop::swap;
+    Conditions ok;
+    ok.connected = true;
+    ok.mainPhase = true;
+    CHECK(Evaluate(ok) == Refusal::None);
+    struct Case
+    {
+        void (*change)(Conditions&);
+        Refusal want;
+    };
+    const Case cases[] = {
+        {[](Conditions& c) { c.connected = false; }, Refusal::NoSession},
+        {[](Conditions& c) { c.spectating = true; }, Refusal::Spectating},
+        {[](Conditions& c) { c.otherSpectating = true; }, Refusal::OtherSpectating},
+        {[](Conditions& c) { c.event = true; }, Refusal::Event},
+        {[](Conditions& c) { c.storyForced = true; }, Refusal::Story},
+        {[](Conditions& c) { c.door = true; }, Refusal::Door},
+        {[](Conditions& c) { c.menu = true; }, Refusal::Menu},
+        {[](Conditions& c) { c.mainPhase = false; }, Refusal::Menu},
+        {[](Conditions& c) { c.hurt = true; }, Refusal::Hurt},
+        {[](Conditions& c) { c.otherHurt = true; }, Refusal::Hurt},
+        {[](Conditions& c) { c.otherBusy = true; }, Refusal::Door},
+        {[](Conditions& c) { c.syncBusy = true; }, Refusal::Busy},
+        // Spectating outranks the rest (before Billy joins there is an event now and then too).
+        {[](Conditions& c) { c.spectating = true; c.event = true; c.hurt = true; }, Refusal::Spectating},
+    };
+    for (const auto& c : cases)
+    {
+        Conditions k = ok;
+        c.change(k);
+        CHECK(Evaluate(k) == c.want);
+        CHECK(std::strcmp(RefusalText(c.want), "-") != 0);
+    }
+}
+
+// The handshake: both orders, refusals on either side, the race with a release, timeouts, the wire format.
+void TestSwapHandshake()
+{
+    using namespace enhanced::coop::swap;
+    Handover hostChar;
+    hostChar.character = 1;
+    hostChar.hp = 120;
+    hostChar.room = 0x107;
+    hostChar.pos[0] = 7000.5f;
+    hostChar.pos[1] = 250.0f;
+    hostChar.pos[2] = -130.25f;
+    hostChar.yaw = 1.5f;
+    hostChar.status = 1;
+    hostChar.weapon = 0x11;
+    Handover guestChar = hostChar;
+    guestChar.character = 2;
+    guestChar.room = 0x121;
+    guestChar.hp = 250;
+
+    auto roundTrip = [](SwapMessage type, const Step& s, const Handover& h) {
+        Message m;
+        m.serial = s.serial;
+        m.refusal = s.refusal;
+        m.handover = h;
+        auto bytes = Encode(type, m);
+        Message d;
+        bool ok = Decode(type, bytes.data(), bytes.size(), d);
+        CHECK(ok);
+        return d;
+    };
+
+    // Host asks first, the guest later (and the other order: the Go only comes once both ask, whoever was first).
+    for (int order = 0; order < 2; order++)
+    {
+        Coordinator host(true), guest(false);
+        uint32_t t = 1000;
+        CHECK(!host.Frame(order == 0, order == 1, Refusal::None, t).sendGo);
+        auto go = host.Frame(true, true, Refusal::None, t + 500);
+        CHECK(go.sendGo && go.hold && go.refusal == Refusal::None && host.Current() == Stage::HostAsked);
+        CHECK(!host.Frame(true, true, Refusal::None, t + 600).sendGo); // one Go at a time
+        auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, t + 520);
+        CHECK(ready.sendReady && ready.hold && ready.refusal == Refusal::None && guest.Current() == Stage::GuestReady);
+        auto commit = host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::None);
+        CHECK(commit.sendCommit && commit.commit && commit.release && !commit.refused);
+        CHECK(commit.peer.character == 2 && commit.peer.room == 0x121 && commit.peer.hp == 250 && commit.peer.pos[2] == -130.25f);
+        auto done = guest.OnCommit(roundTrip(SwapMessage::Commit, commit, hostChar));
+        CHECK(done.commit && done.release && done.peer.character == 1 && done.peer.room == 0x107 && done.peer.status == 1);
+        CHECK(done.peer.weapon == 0x11 && done.peer.yaw == 1.5f && done.peer.pos[0] == 7000.5f);
+        CHECK(host.Current() == Stage::Idle && guest.Current() == Stage::Idle);
+        // A duplicate or stale Commit / Ready does nothing.
+        CHECK(!guest.OnCommit(roundTrip(SwapMessage::Commit, commit, hostChar)).commit);
+        CHECK(!host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::None).commit);
+    }
+
+    // The host can't (an event): the Go carries the refusal, both requests end, nobody holds.
+    {
+        Coordinator host(true), guest(false);
+        auto go = host.Frame(true, true, Refusal::Event, 100);
+        CHECK(go.sendGo && go.refused && !go.hold && go.refusal == Refusal::Event && host.Current() == Stage::Idle);
+        auto g = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 120);
+        CHECK(!g.sendReady && g.refused && g.refusal == Refusal::Event && guest.Current() == Stage::Idle);
+    }
+    // The guest can't (hurt): the Ready says so, the host releases and shows it.
+    {
+        Coordinator host(true), guest(false);
+        auto go = host.Frame(true, true, Refusal::None, 100);
+        auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::Hurt, 120);
+        CHECK(ready.sendReady && ready.refused && !ready.hold && ready.refusal == Refusal::Hurt);
+        auto r = host.OnReady(roundTrip(SwapMessage::Ready, ready, {}), Refusal::None);
+        CHECK(r.refused && r.release && !r.commit && r.refusal == Refusal::Hurt && !r.sendCommit);
+    }
+    // The host became unable between its Go and the Ready: a refusing Commit; the guest releases.
+    {
+        Coordinator host(true), guest(false);
+        auto go = host.Frame(true, true, Refusal::None, 100);
+        auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 120);
+        auto c = host.OnReady(roundTrip(SwapMessage::Ready, ready, guestChar), Refusal::Door);
+        CHECK(c.sendCommit && c.refused && !c.commit && c.release && c.refusal == Refusal::Door);
+        auto d = guest.OnCommit(roundTrip(SwapMessage::Commit, c, {}));
+        CHECK(d.refused && d.release && !d.commit && d.refusal == Refusal::Door);
+    }
+    // The guest let go just before the Go: Released, nothing shown, the host keeps its request but asks again only
+    // after the other player's request was seen to end.
+    {
+        Coordinator host(true), guest(false);
+        auto go = host.Frame(true, true, Refusal::None, 100);
+        auto ready = guest.OnGo(roundTrip(SwapMessage::Go, go, {}), false, Refusal::None, 120);
+        CHECK(ready.sendReady && !ready.refused && ready.refusal == Refusal::Released && guest.Current() == Stage::Idle);
+        auto r = host.OnReady(roundTrip(SwapMessage::Ready, ready, {}), Refusal::None);
+        CHECK(!r.refused && !r.commit && r.release && r.refusal == Refusal::Released);
+        CHECK(!host.Frame(true, true, Refusal::None, 200).sendGo); // the stale "wants" of its last state
+        CHECK(!host.Frame(true, false, Refusal::None, 300).sendGo);
+        CHECK(host.Frame(true, true, Refusal::None, 400).sendGo); // asked again
+    }
+    // No Ready: the host gives up after kGoTimeoutMs and tells the guest.
+    {
+        Coordinator host(true);
+        host.Frame(true, true, Refusal::None, 100);
+        CHECK(!host.Frame(true, true, Refusal::None, 100 + kGoTimeoutMs - 1).refused);
+        auto t = host.Frame(true, true, Refusal::None, 100 + kGoTimeoutMs);
+        CHECK(t.refused && t.release && t.sendCommit && t.refusal == Refusal::Timeout && host.Current() == Stage::Idle);
+    }
+    // No Commit: the guest lets go of its characters after kCommitTimeoutMs.
+    {
+        Coordinator host(true), guest(false);
+        auto go = host.Frame(true, true, Refusal::None, 100);
+        guest.OnGo(roundTrip(SwapMessage::Go, go, {}), true, Refusal::None, 120);
+        CHECK(!guest.Frame(true, true, Refusal::None, 120 + kCommitTimeoutMs - 1).release);
+        auto t = guest.Frame(true, true, Refusal::None, 120 + kCommitTimeoutMs);
+        CHECK(t.release && t.refused && guest.Current() == Stage::Idle);
+    }
+    // The guest never sends a Go; the host ignores Go / Commit; Reset forgets a handshake.
+    {
+        Coordinator host(true), guest(false);
+        CHECK(!guest.Frame(true, true, Refusal::None, 100).sendGo);
+        Message m;
+        m.serial = 1;
+        CHECK(!host.OnGo(m, true, Refusal::None, 100).sendReady);
+        CHECK(!host.OnCommit(m).commit);
+        host.Frame(true, true, Refusal::None, 100);
+        CHECK(host.Reset() && host.Current() == Stage::Idle && !host.Reset());
+    }
+    // Wire: sizes, a refusal without a handover, bad payloads.
+    {
+        Message m;
+        m.serial = 7;
+        m.handover = hostChar;
+        CHECK(Encode(SwapMessage::Go, m).size() == 4);
+        CHECK(Encode(SwapMessage::Ready, m).size() == 4 + kHandoverSize);
+        m.refusal = Refusal::Menu;
+        auto refused = Encode(SwapMessage::Commit, m);
+        CHECK(refused.size() == 4);
+        Message d;
+        CHECK(Decode(SwapMessage::Commit, refused.data(), refused.size(), d) && d.refusal == Refusal::Menu && d.serial == 7);
+        auto bad = refused;
+        bad[2] = kLastRefusal + 1;
+        CHECK(!Decode(SwapMessage::Commit, bad.data(), bad.size(), d));
+        bad = refused;
+        bad[0] = bad[1] = 0; // serial 0
+        CHECK(!Decode(SwapMessage::Commit, bad.data(), bad.size(), d));
+        m.refusal = Refusal::None;
+        auto full = Encode(SwapMessage::Ready, m);
+        CHECK(!Decode(SwapMessage::Ready, full.data(), full.size() - 1, d)); // short
+        auto noHandover = Encode(SwapMessage::Go, m);
+        CHECK(!Decode(SwapMessage::Ready, noHandover.data(), noHandover.size(), d)); // Ready without its handover
+        auto wrong = full;
+        wrong[4] = 3; // character 3
+        CHECK(!Decode(SwapMessage::Ready, wrong.data(), wrong.size(), d));
+        wrong = full;
+        float nan = std::nanf("");
+        std::memcpy(&wrong[4 + 0x08], &nan, 4);
+        CHECK(!Decode(SwapMessage::Ready, wrong.data(), wrong.size(), d));
+        CHECK(IsSwapMessage(0x196) && IsSwapMessage(0x198) && !IsSwapMessage(0x195) && !IsSwapMessage(0x199));
+    }
+}
+
+// The labels: the pulse's range and period, the fades, the name as drawn.
+void TestSwapLabels()
+{
+    using namespace enhanced::coop::swap;
+    CHECK(Near(PulseAlpha(0), 1.0f));
+    CHECK(Near(PulseAlpha(kPulseMs / 2), kPulseLow));
+    CHECK(Near(PulseAlpha(kPulseMs), 1.0f));
+    for (uint32_t t = 0; t < 2 * kPulseMs; t += 37)
+        CHECK(PulseAlpha(t) >= kPulseLow - 1e-4f && PulseAlpha(t) <= 1.0f + 1e-4f);
+    CHECK(kPulseMs >= 2000 && kPulseMs <= 3000 && Near(kPulseLow, 0.6f));
+
+    Fade f;
+    CHECK(f.Update(false, 1000) == 0.0f && !f.Visible());
+    f.Update(true, 1100);
+    CHECK(f.Alpha() > 0.0f && f.Alpha() < 1.0f); // 100 ms of a 350 ms fade in (first step 0: no last time)
+    for (uint32_t t = 1100; t <= 1600; t += 16)
+        f.Update(true, t);
+    CHECK(Near(f.Alpha(), 1.0f));
+    f.Update(false, 1796); // the last update was at 1596: 350 ms of the 700 ms fade out
+    f.Update(false, 1946);
+    CHECK(Near(f.Alpha(), 0.5f, 0.02f));
+    f.Update(false, 2200);
+    f.Update(false, 2400);
+    CHECK(f.Alpha() == 0.0f && !f.Visible());
+    // A stall of seconds (a load) counts as 250 ms.
+    f.Update(true, 2416);
+    f.Update(true, 9000);
+    CHECK(Near(f.Alpha(), 250.0f / kFadeInMs + 16.0f / kFadeInMs, 0.02f));
+
+    char out[32];
+    ScreenName("IntelOrca", out, sizeof(out));
+    CHECK(std::strcmp(out, "IntelOrca") == 0);
+    ScreenName("  ", out, sizeof(out));
+    CHECK(out[0] == '\0');
+    ScreenName("\xE3\x83\x86\xE3\x83\x89", out, sizeof(out)); // all non-ASCII: the character's name instead
+    CHECK(out[0] == '\0');
+    ScreenName("Ted \xC3\xA9 B\t", out, sizeof(out));
+    CHECK(std::strcmp(out, "Ted ? B") == 0);
+    ScreenName("A-very-long-name-that-goes-on-and-on", out, sizeof(out));
+    CHECK(std::strlen(out) == 24);
+    ScreenName(nullptr, out, sizeof(out));
+    CHECK(out[0] == '\0');
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -1125,6 +1411,10 @@ int main()
     TestPuppetStruggle();
     TestSpectateFreeze();
     TestSpectateWatch();
+    TestSwapHold();
+    TestSwapEvaluate();
+    TestSwapHandshake();
+    TestSwapLabels();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

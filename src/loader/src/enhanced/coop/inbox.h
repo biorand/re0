@@ -95,6 +95,7 @@ namespace enhanced::coop::net
             }
             m_bytes += size;
             m_queue.push_back(std::move(m));
+            m_pushed++;
             return dropped ? InboxPush::DroppedUnreliable : InboxPush::Queued;
         }
 
@@ -112,6 +113,7 @@ namespace enhanced::coop::net
                 if (!stale)
                     out = std::move(front);
                 m_queue.pop_front();
+                m_removed++;
                 if (!stale)
                     return true;
                 m_stats.droppedStale++;
@@ -121,6 +123,7 @@ namespace enhanced::coop::net
 
         void Clear()
         {
+            m_removed += m_queue.size();
             m_queue.clear();
             m_bytes = 0;
             m_overflowEpoch = 0;
@@ -128,6 +131,10 @@ namespace enhanced::coop::net
         }
 
         size_t Count() const { return m_queue.size(); }
+        // Messages queued so far, and taken out (popped, dropped or cleared): a message queued as number n has left
+        // once Removed() >= n (another queue's message that must come after it waits for that: hold to swap).
+        uint64_t Pushed() const { return m_pushed; }
+        uint64_t Removed() const { return m_removed; }
         size_t Bytes() const { return m_bytes; }
         const InboxStats& Stats() const { return m_stats; }
 
@@ -158,6 +165,7 @@ namespace enhanced::coop::net
                 m_stats.droppedUnreliable++;
             m_bytes -= victim->payload.size();
             m_queue.erase(victim);
+            m_removed++;
             return true;
         }
 
@@ -169,6 +177,7 @@ namespace enhanced::coop::net
                 {
                     m_bytes -= it->payload.size();
                     m_stats.droppedOverflow++;
+                    m_removed++;
                     it = m_queue.erase(it);
                 }
                 else
@@ -182,6 +191,8 @@ namespace enhanced::coop::net
         size_t m_bytes = 0;
         uint32_t m_overflowEpoch = 0; // 0: none (epochs count from 1)
         uint32_t m_newestEpoch = 0;
+        uint64_t m_pushed = 0;
+        uint64_t m_removed = 0;
         InboxStats m_stats;
     };
 

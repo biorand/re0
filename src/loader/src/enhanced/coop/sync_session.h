@@ -85,6 +85,15 @@ namespace enhanced::coop::sync
         }
 
         Player Self() const { return m_config.self; }
+        // The players swapped characters (swap.h): the bags' owners flip with them. False (nothing changed) while a
+        // bag change is in flight.
+        bool SwapLocalCharacter()
+        {
+            if (!m_bags.SwapOwner())
+                return false;
+            m_config.local = m_config.local == net::Character::Billy ? net::Character::Rebecca : net::Character::Billy;
+            return true;
+        }
         FlagSync& Flags() { return m_flags; }
         const FlagSync& Flags() const { return m_flags; }
         BagSync& Bags() { return m_bags; }

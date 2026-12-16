@@ -1782,6 +1782,8 @@ namespace enhanced::coop::story
 
         Player Self() const { return m_self; }
         uint8_t LocalCharacter() const { return m_local; }
+        // The players swapped characters (swap.h): the roles stay with the characters.
+        void SetLocalCharacter(uint8_t character) { m_local = character; }
         void SetConnected(bool c) { m_connected = c; }
         void SetRoom(Player p, uint16_t room) { m_rooms[static_cast<int>(p)] = room; }
         uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
@@ -2054,6 +2056,7 @@ namespace enhanced::coop::story
 
         bool Over() const { return m_over; }
         uint8_t WhoDied() const { return m_who; }
+        void SetLocalCharacter(uint8_t character) { m_local = character; } // a swap (swap.h)
         void SetConnected(bool c) { m_connected = c; }
 
         // The local character died (0x5ADCA0 reached for the local unit; blocked for puppets).
@@ -2693,6 +2696,14 @@ namespace enhanced::coop::story
         }
         StorySync(const StorySync&) = delete;
         StorySync& operator=(const StorySync&) = delete;
+
+        // The players swapped characters (swap.h): this PC plays `character` now.
+        void SetLocalCharacter(uint8_t character)
+        {
+            m_cfg.localCharacter = character;
+            m_splits.SetLocalCharacter(character);
+            m_gameOver.SetLocalCharacter(character);
+        }
 
         TriggerAuthority& Triggers() { return m_triggers; }
         EventBarrier& Barrier() { return m_barrier; }

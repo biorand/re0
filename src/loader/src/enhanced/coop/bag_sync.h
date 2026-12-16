@@ -317,6 +317,19 @@ namespace enhanced::coop::sync
 
         bool Owns(uint8_t character) const { return character == m_local; }
 
+        // The players swapped characters (swap.h): each bag stays with its character and its owner changes. Only with
+        // nothing in flight (the caller checks Idle on both PCs first): our version becomes the mirrored one and back,
+        // so both PCs count the same versions on.
+        bool Idle() const { return m_pending.empty() && m_awaiting.empty(); }
+        bool SwapOwner()
+        {
+            if (!Idle())
+                return false;
+            m_local = static_cast<uint8_t>(1 - m_local);
+            std::swap(m_version, m_mirrorVersion);
+            return true;
+        }
+
         // Adopts the bags without sending (after a load / resync / at connect).
         void Reset(const BagData bags[2])
         {

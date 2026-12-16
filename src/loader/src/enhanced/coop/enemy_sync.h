@@ -431,6 +431,8 @@ namespace enhanced::coop::enemy
         using Collector = std::function<void(uint16_t room, std::vector<EnemyState>& out)>;
 
         explicit EnemySync(const EnemySyncConfig& config = {}) : m_cfg(config) {}
+        // The players swapped characters (swap.h): hits and states name this PC's new character.
+        void SetLocalCharacter(uint8_t character) { m_cfg.localCharacter = character; }
 
         void SetCollector(Collector c) { m_collect = std::move(c); }
 
