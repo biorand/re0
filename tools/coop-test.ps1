@@ -2910,11 +2910,12 @@ function Grab-Episodes([string]$File, [string]$Who = 'controlled') {
 # (Grab-Episodes) and the owner's grab/hit lines. Stops early once the victim is dead (a game over).
 function Test-Pin([string]$Victim = 'B', [string]$Owner = 'A', [switch]$NoStruggle, [double]$Sec = 20, [string]$Code = 'tr09', [int[]]$Types = @(),
                   [double]$VX = [double]::NaN, [double]$VZ = 0, [double]$VY = [double]::NaN, [double]$FX = [double]::NaN, [double]$FZ = 0,
-                  [double]$Near = 70, [double]$ReplaceSec = 6, [switch]$NoWarp, [int]$Entry = 0, [switch]$FarEntry) {
+                  [double]$Near = 70, [double]$ReplaceSec = 6, [switch]$NoWarp, [int]$Entry = 0, [switch]$FarEntry, [int]$VictimHp = 999) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); $far = if ($Victim -eq 'A') { 'B' } else { 'A' }
     if (-not $NoWarp) { Arm-Room $Code | Out-Null; Warp-Both (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId $Owner $Entry | Out-Null }
-    Act4 $Victim CoopTest 17 900 999 $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; Act4 $far CoopTest 17 900 999 1 | Out-Null
-    SetHp $Victim 999; SetHp $far 999
+    # -VictimHp: the victim's HP kept at it (floor 10 below) instead of 999: low-HP attacks (the Hunter's neck attack).
+    Act4 $Victim CoopTest 17 ([math]::Min(900, $VictimHp - 10)) $VictimHp $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; Act4 $far CoopTest 17 900 999 1 | Out-Null
+    SetHp $Victim $VictimHp; SetHp $far 999
     if (-not [double]::IsNaN($FX)) { Tp $far $FX $(if ([double]::IsNaN($VY)) { 0 } else { $VY }) $FZ }
     elseif ($FarEntry) {
         # The room entry (walkable) farthest from the live enemies: the other player out of their way.
