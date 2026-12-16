@@ -34,6 +34,7 @@
 #include "game/chara/enemy/uEnemy35.h"
 #include "game/chara/enemy/uEnemy37.h"
 #include "game/chara/enemy/uEnemy39.h"
+#include "game/chara/enemy/uEnemy3c.h"
 #include "game/chara/enemy/uEnemy3a.h"
 #include "game/chara/enemy/uEnemy43.h"
 #include "game/chara/enemy/uEnemy46.h"
@@ -213,7 +214,7 @@ namespace
     bool IsZombieType(int t) { return (t >= 0x10 && t <= 0x1A) || (t >= 0x50 && t <= 0x6B); }
 
     // An enemy unit spawned from the arrange table: its net id (room from its scene).
-    bool EnemyIdOf(const uint8_t* unit, EnemyNetId& id, int* type = nullptr)
+    bool ArrangedIdOf(const uint8_t* unit, EnemyNetId& id, int* type)
     {
         if (unit == nullptr)
             return false;
@@ -227,6 +228,55 @@ namespace
         return true;
     }
 
+    // The children this PC syncs, by their parent's array (net id: parent slot, child type, array index): the Infected
+    // Bat's eight small bats, made at its init on both PCs (asleep) and woken by its routines, which only the owner
+    // runs; on the other PC they stayed asleep, so the owner's bats were never seen there and their hits on the other
+    // player were dropped. (Marcus's 0x44/0x45 have LeechPieces; his 0x41 leeches and the Centurion's 0x3B aren't
+    // made on the other PC at all.)
+    template <class F>
+    void ForEachChild(const uint8_t* parent, int parentType, F f)
+    {
+        namespace c = ::game::chara;
+        if (parentType != c::uEnemy3c::kType)
+            return;
+        auto gb = reinterpret_cast<const c::uEnemy3c*>(parent);
+        for (int i = 0; i < c::uEnemy3c::kBatCount; i++)
+            if (gb->mpBats[i] != nullptr)
+                f(reinterpret_cast<uint8_t*>(gb->mpBats[i]), c::uEnemy3c::kBatType, static_cast<uint8_t>(i));
+    }
+
+    // An enemy unit's net id: arranged, or a child of an arranged parent in the same room (ForEachChild).
+    bool EnemyIdOf(const uint8_t* unit, EnemyNetId& id, int* type = nullptr)
+    {
+        if (ArrangedIdOf(unit, id, type))
+            return true;
+        if (unit == nullptr || Chara(unit)->mArrangeSlot >= 0 || *reinterpret_cast<const uintptr_t*>(unit) != ::game::chara::uEnemy35::kVtable)
+            return false;
+        auto gc = ::game::chara::sGameChara::m_instance;
+        int room = UnitRoom(unit);
+        if (gc == nullptr || room < 0 || room >= sync::kRoomCount)
+            return false;
+        bool found = false;
+        for (const auto& e : gc->mUnits)
+        {
+            auto parent = reinterpret_cast<const uint8_t*>(e.mpUnit);
+            EnemyNetId pid;
+            int ptype = 0;
+            if (found || parent == nullptr || !ArrangedIdOf(parent, pid, &ptype) || pid.room != room)
+                continue;
+            ForEachChild(parent, ptype, [&](const uint8_t* child, int ctype, uint8_t index)
+            {
+                if (child != unit || found)
+                    return;
+                found = true;
+                id = EnemyNetId::Child(pid.room, pid.slot, static_cast<uint8_t>(ctype), index);
+                if (type != nullptr)
+                    *type = ctype;
+            });
+        }
+        return found;
+    }
+
     template <class F>
     void ForEachEnemy(int room, F f)
     {
@@ -238,9 +288,14 @@ namespace
             auto unit = reinterpret_cast<uint8_t*>(e.mpUnit);
             EnemyNetId id;
             int type = 0;
-            if (unit == nullptr || !EnemyIdOf(unit, id, &type) || (room >= 0 && id.room != room))
+            if (unit == nullptr || !ArrangedIdOf(unit, id, &type) || (room >= 0 && id.room != room))
                 continue;
             f(unit, id, type);
+            ForEachChild(unit, type, [&](uint8_t* child, int ctype, uint8_t index)
+            {
+                if (UnitRoom(child) == id.room)
+                    f(child, EnemyNetId::Child(id.room, id.slot, static_cast<uint8_t>(ctype), index), ctype);
+            });
         }
     }
 
@@ -319,10 +374,32 @@ namespace
         bind(marcus->mpLeech, kMarcusLeechType, 0);
     }
 
+    // "345", or "345 child 0x35 #3" for a child, for the log.
+    struct IdText
+    {
+        char s[32];
+        explicit IdText(const EnemyNetId& id)
+        {
+            if (id.IsChild())
+                std::snprintf(s, sizeof(s), "%u child 0x%02X #%u", id.slot, id.childType, id.childIndex);
+            else
+                std::snprintf(s, sizeof(s), "%u", id.slot);
+        }
+    };
+
+    // An arranged enemy by its slot (not its children).
     uint8_t* FindEnemy(uint16_t room, uint16_t slot)
     {
         uint8_t* found = nullptr;
-        ForEachEnemy(room, [&](uint8_t* unit, const EnemyNetId& id, int) { if (id.slot == slot) found = unit; });
+        ForEachEnemy(room, [&](uint8_t* unit, const EnemyNetId& id, int) { if (id.slot == slot && !id.IsChild()) found = unit; });
+        return found;
+    }
+
+    // An enemy or a child by its net id.
+    uint8_t* FindEnemyId(const EnemyNetId& want)
+    {
+        uint8_t* found = nullptr;
+        ForEachEnemy(want.room, [&](uint8_t* unit, const EnemyNetId& id, int) { if (id.Key() == want.Key()) found = unit; });
         return found;
     }
 
@@ -722,10 +799,10 @@ namespace
     // Owner: a hit the other player's PC sent, applied with our puppet of the shooter as attacker.
     void ApplyEnemyHit(const combat::EnemyHit& h)
     {
-        auto unit = FindEnemy(h.target.room, h.target.slot);
+        auto unit = FindEnemyId(h.target);
         if (unit == nullptr)
         {
-            enhanced::Log("coop: enemy: hit on slot %u: no such unit here; dropped", h.target.slot);
+            enhanced::Log("coop: enemy: hit on slot %s: no such unit here; dropped", IdText(h.target).s);
             return;
         }
         auto attacker = PlayerUnit(false);
@@ -743,18 +820,18 @@ namespace
         CallEnemyDamage(unit, attacker, pos, &info);
         s_fromNetwork = false;
         s_hitsApplied++;
-        enhanced::Log("coop: enemy: applied %s's hit #%u on slot %u (weapon %u level %d): hp %d -> %d", h.attacker == 2 ? "Billy" : "Rebecca",
-                     h.seq, h.target.slot, h.weapon, h.level, before, Chara(unit)->mLife);
+        enhanced::Log("coop: enemy: applied %s's hit #%u on slot %s (weapon %u level %d): hp %d -> %d", h.attacker == 2 ? "Billy" : "Rebecca",
+                     h.seq, IdText(h.target).s, h.weapon, h.level, before, Chara(unit)->mLife);
     }
 
     // Target's PC: an owned enemy's hit on our player, with our puppet of that enemy as attacker.
     void ApplyPlayerHit(const combat::PlayerHit& h)
     {
         auto local = LocalUnit();
-        auto enemyUnit = FindEnemy(h.enemy.room, h.enemy.slot);
+        auto enemyUnit = FindEnemyId(h.enemy);
         if (local == nullptr || enemyUnit == nullptr)
         {
-            enhanced::Log("coop: enemy: player hit from slot %u: %s; dropped", h.enemy.slot, local == nullptr ? "no player" : "no such enemy here");
+            enhanced::Log("coop: enemy: player hit from slot %s: %s; dropped", IdText(h.enemy).s, local == nullptr ? "no player" : "no such enemy here");
             return;
         }
         float pos[4] = {h.hitPos[0], h.hitPos[1], h.hitPos[2], h.hitPos[3]};
@@ -763,8 +840,8 @@ namespace
         Player(local)->onHit(enemyUnit, pos, h.group, h.index, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(enemyUnit)));
         s_fromNetwork = false;
         s_playerHitsApplied++;
-        enhanced::Log("coop: enemy: hit #%u from slot %u (type 0x%02X) applied to our player: group %u index %u hp %d -> %d", h.seq,
-                     h.enemy.slot, h.enemyType, h.group, h.index, before, Chara(local)->mLife);
+        enhanced::Log("coop: enemy: hit #%u from slot %s (type 0x%02X) applied to our player: group %u index %u hp %d -> %d", h.seq,
+                     IdText(h.enemy).s, h.enemyType, h.group, h.index, before, Chara(local)->mLife);
     }
 
     // What uEnemy30::pull does to its target: forward by distance (scaled by the frame's delta) through the
@@ -943,7 +1020,9 @@ namespace
             int n = 0, actions = 0;
             for (const auto& s : t.states)
             {
-                auto unit = FindEnemy(t.room, s.id.slot);
+                EnemyNetId sid = s.id;
+                sid.room = t.room;
+                auto unit = FindEnemyId(sid);
                 if (unit == nullptr)
                     continue;
                 enhanced::Log("coop: enemy: take over slot %u: (%.0f, %.0f) -> (%.0f, %.0f) routine %u/%u hp %d", s.id.slot,
@@ -984,7 +1063,7 @@ namespace
         for (const auto& g : s_apply.grabs)
             ApplyGrab(g);
         for (const auto& d : s_apply.deaths)
-            enhanced::Log("coop: enemy: the owner reports slot %u dead (routine %u sub %u)", d.id.slot, d.routine, d.sub);
+            enhanced::Log("coop: enemy: the owner reports slot %s dead (routine %u sub %u)", IdText(d.id).s, d.routine, d.sub);
         for (const auto& r : s_apply.shots)
             PlayShots(r);
         for (auto room : s_apply.rosterChanged)
@@ -1581,6 +1660,20 @@ namespace
                 s_queen1NoTarget);
     }
 
+    // A puppet child bat the owner has awake while it sleeps here: woken by the game's own call, at the owner's place,
+    // before the state is written (the state alone leaves its sleep bit and its draw bit off: not drawn, not hit).
+    uint32_t s_batsWoken;
+    void WakePuppetBat(uint8_t* unit, const EnemyNetId& id, const EnemyState& st)
+    {
+        auto bat = static_cast<::game::chara::uEnemy35*>(Chara(unit));
+        if (st.hp <= 0 || (bat->mBatFlags & ::game::chara::uEnemy35::kSleeping) == 0)
+            return;
+        bat->smallBatRevive(st.pos);
+        if (s_batsWoken++ < 40)
+            enhanced::Log("coop: enemy: the owner's bat %u of slot %u is awake: woken here at (%.0f, %.0f, %.0f)", id.childIndex, id.slot, st.pos[0],
+                          st.pos[1], st.pos[2]);
+    }
+
     int __cdecl PuppetRoutine(uint8_t* unit, int r)
     {
         if (s_es == nullptr || unit == nullptr)
@@ -1628,10 +1721,12 @@ namespace
                     s_motionMismatchSince.erase(id.Key());
                     s_corpseDriven.erase(id.Key());
                     s_dyingCopiedAt.erase(id.Key());
-                    enhanced::Log("coop: enemy: puppet slot %u is alive again on the owner (hp %d): driven again", id.slot, st.hp);
+                    enhanced::Log("coop: enemy: puppet slot %s is alive again on the owner (hp %d): driven again", IdText(id).s, st.hp);
                 }
                 if (type == kMarcusType && !id.IsChild())
                     MarcusDiagLog(unit, id.slot, true);
+                if (id.IsChild() && type == kSmallBatType)
+                    WakePuppetBat(unit, id, st);
                 WriteState(unit, st, false);
                 if (type == ::game::chara::uEnemy30::kType && !id.IsChild())
                     TurnSwallowed(unit, st);
@@ -1689,7 +1784,7 @@ namespace
                     s_dyingCopiedAt[id.Key()] = NowMs();
                     s_ownerDeathRoutine[id.Key()] = {copy.routine, 0};
                     s_dyingCopies++;
-                    enhanced::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d%s)", id.slot, copy.routine, copy.sub, copy.hp,
+                    enhanced::Log("coop: enemy: puppet slot %s dies (routine %u sub %u hp %d%s)", IdText(id).s, copy.routine, copy.sub, copy.hp,
                                  &copy != &st && copy.routine != st.routine ? ", the owner's newest" : "");
                 }
                 else if (!id.IsChild() && type != kMarcusType)
@@ -2922,7 +3017,7 @@ namespace enhanced::coop
             float bestD = 0;
             ForEachEnemy(UnitRoom(local), [&](uint8_t* unit, const EnemyNetId& id, int)
             {
-                if (slot >= 0 ? id.slot != slot : Chara(unit)->mLife <= 0)
+                if (slot >= 0 ? id.slot != slot || id.IsChild() : Chara(unit)->mLife <= 0)
                     return;
                 float dx = Chara(unit)->mPos[0] - Chara(local)->mPos[0];
                 float dz = Chara(unit)->mPos[2] - Chara(local)->mPos[2];
