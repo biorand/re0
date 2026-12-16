@@ -687,6 +687,36 @@ namespace
         return cut;
     }
 
+    // The camera onto a unit's place, as CharChange2 does after a swap within a scene (0x569B36 / 0x569B8F): the cut
+    // whose zone holds the place (the scene's cut, if its zone still does) is asked for through sRoomControl::mNextCut,
+    // and the room's main phase changes the camera to it on its next frame. A bare checkCameraAtari only rewrites the
+    // scene's cut: the camera stayed on the old cut, and its follow (which only answers a change of zone) didn't move
+    // it until the character left the new cut's zone (the swap's wrong cut, session feedback 16 Dec 2026).
+    const char* CharName(int c);
+    int32_t FollowCameraTo(::game::chara::uPlayerBase* unit, const char* why)
+    {
+        auto rc = ::game::room::sRoomControl::m_instance;
+        auto sceneInfo = ::game::scene::sSceneInfo::m_instance;
+        auto camera = ::game::collision::sEventCollision::m_instance;
+        auto scene = unit != nullptr ? SceneOf(unit) : nullptr;
+        if (rc == nullptr || sceneInfo == nullptr || camera == nullptr || scene == nullptr || scene != sceneInfo->mpCurrent ||
+            scene->mpCameraData == nullptr)
+            return -1;
+        int32_t before = scene->mCut;
+        camera->checkCameraAtari(scene, unit->mPos);
+        int32_t cut = scene->mCut;
+        if (static_cast<uint32_t>(cut) >= enhanced::coop::unpark::kCameraCuts)
+        {
+            enhanced::Log("coop: camera: no camera zone holds %s's place (%.1f, %.1f, %.1f) (%s): the camera stays on cut %d",
+                         CharName(CharacterOf(unit)), unit->mPos[0], unit->mPos[1], unit->mPos[2], why, static_cast<int>(before));
+            return -1;
+        }
+        rc->mNextCut = cut;
+        enhanced::Log("coop: camera: cut %d asked for at %s's place (%.1f, %.1f, %.1f) (%s; the scene's cut was %d)", static_cast<int>(cut),
+                     CharName(CharacterOf(unit)), unit->mPos[0], unit->mPos[1], unit->mPos[2], why, static_cast<int>(before));
+        return cut;
+    }
+
     // A demo's end (cRoomPhaseEventDemo_update 0x6081C0, state 2) back in the controlled unit's scene
     // sets the cut that 0x53F7A0 found at its position, without checking that it found one: with the
     // unit outside every camera zone the cut is -1 and 0x618C10 asserts (tsl/array.h:50 at 0x618C94,
@@ -2459,9 +2489,8 @@ namespace
         players->resetAfterChg();
         ctrl = players->mpControlled;
         partner = players->mpPartner;
-        auto camera = ::game::collision::sEventCollision::m_instance;
-        if (camera != nullptr && ctrl != nullptr && partner != nullptr && ctrl->getScene() == partner->getScene())
-            camera->checkCameraAtari(ctrl->getScene(), ctrl->mPos);
+        if (ctrl != nullptr && partner != nullptr && ctrl->getScene() == partner->getScene())
+            FollowCameraTo(ctrl, "the character change");
         enhanced::Log("coop: controlled is now %s (unit %p), partner %p", CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
                      ctrl, partner);
         CheckThinks(players, "after the swap");
@@ -2717,8 +2746,7 @@ namespace
                 for (int i = 0; i < 3; i++)
                     ctrl->mPos[i] = peer.pos[i];
                 ctrl->setAngle(peer.yaw);
-                if (auto camera = ::game::collision::sEventCollision::m_instance; camera != nullptr && SceneOf(ctrl) != nullptr)
-                    camera->checkCameraAtari(SceneOf(ctrl), ctrl->mPos);
+                FollowCameraTo(ctrl, "the swap, in one room");
             }
             else
             {
@@ -2767,8 +2795,7 @@ namespace
         for (int i = 0; i < 3; i++)
             ctrl->mPos[i] = s_swapPlace.pos[i];
         ctrl->setAngle(s_swapPlace.yaw);
-        if (auto camera = ::game::collision::sEventCollision::m_instance)
-            camera->checkCameraAtari(SceneOf(ctrl), ctrl->mPos);
+        FollowCameraTo(ctrl, "the swap, apart: placed in its room");
         char code[16];
         enhanced::FormatRoomCode(room, code);
         enhanced::Log("coop: swap: apart: %s placed in %s at (%.1f, %.1f, %.1f) after %.2f s", CharName(CharacterOf(ctrl)), code, ctrl->mPos[0],
