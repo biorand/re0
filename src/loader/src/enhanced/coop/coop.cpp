@@ -2126,8 +2126,6 @@ namespace
         auto step = s_watch.Update(f);
         if (step.start)
             s_watchForReunite = reuniteAsk;
-        if (step.stop)
-            s_watchForReunite = false;
         if (step.start)
         {
             enhanced::Guarded([&] {
@@ -2138,13 +2136,15 @@ namespace
         }
         else if (step.stop)
         {
+            bool forReunite = s_watchForReunite && step.why == sp::StopWhy::Pressed;
             if (step.restoreCamera)
                 enhanced::Guarded([&] {
                     if (auto gi = ::game::game_info::sGameInfo::m_instance)
                         gi->mCameraTarget = sp::kCameraControlled;
                 });
-            enhanced::Log("coop: watch: back to our character (%s)%s", sp::StopWhyText(step.why),
+            enhanced::Log("coop: watch: back to our character (%s)%s", forReunite ? "the reunite wait ended" : sp::StopWhyText(step.why),
                          step.restoreCamera ? "" : "; the camera target was changed by the game, left as it is");
+            s_watchForReunite = false;
         }
         else if (step.refused != sp::Refusal::None && !wasOn && !reuniteAsk)
         {
@@ -2861,7 +2861,8 @@ namespace
         using enhanced::debugdraw::Anchor;
         sw::LabelInputs in;
         in.session = session;
-        in.watching = s_watch.On();
+        // A watch kept only for a reunite wait that just ended stops this frame (UpdateWatch): no "Spectating" in between.
+        in.watching = s_watch.On() && !(s_watchForReunite && !enhanced::coop::StoryReuniteWaiting());
         enhanced::coop::StoryLabelInputs(in.storyOn, in.storySpectating, in.flagsSpectating);
         // The reunite wait (a together door): its own text, the same breathing label.
         bool reunite = session && enhanced::coop::StoryReuniteWaiting();
