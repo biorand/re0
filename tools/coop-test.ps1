@@ -3659,7 +3659,10 @@ function Test-SoloSkip([string]$I = 'B') {
     $ev = (EventOf $I).Key; Start-Sleep 1.5
     $t = [Diagnostics.Stopwatch]::StartNew(); CoopSkip $I
     $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (EventOf $I).InEvent) { Start-Sleep -Milliseconds 50 }
-    [pscustomobject]@{ Who = $I; Event = $ev; EndAfterVote = [math]::Round($t.Elapsed.TotalSeconds, 2); Vote = "$(LogAfter $I 'Esc: skip vote' 1)" -replace '.*\); ', ''
+    # SkipToEnd: the vote to the event's end in the voter's own log (game time). EndAfterVote also waits out tr0b's reload
+    # after Demo 4, ~0.3 s alone but 1.6-2 s on the loaded test machine (16 Dec 2026: 3.03 and 3.45 s, the skip itself 1.1 s).
+    $skipEnd = (LogSec "$(LogAfter $I '(Demo|Movie) finished here' 1)") - (LogSec "$(LogAfter $I 'Esc: skip vote' 1)")
+    [pscustomobject]@{ Who = $I; Event = $ev; SkipToEnd = [math]::Round($skipEnd, 2); EndAfterVote = [math]::Round($t.Elapsed.TotalSeconds, 2); Vote = "$(LogAfter $I 'Esc: skip vote' 1)" -replace '.*\); ', ''
         OtherPressed = @(LogAfter $o 'pressing Esc' 5).Count; Status = StatusOf $I }
 }
 

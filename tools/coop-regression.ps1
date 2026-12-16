@@ -318,7 +318,7 @@ function Reg-S1 {
         $r = Test-LivePower; Res $r.Pass "$($r.Before) -> $($r.After) in $($r.SwapSec) s, door z $($r.DoorZ)"
     }
     Reg-Case 'S1.solo-skip' joined -Full -Checks 'cutscenes: a cutscene one player watches alone is skipped by that player''s Esc' {
-        $r = Test-SoloSkip B; Res ($r.Event -match '^1[0-3]:' -and $r.EndAfterVote -lt 3 -and $r.OtherPressed -eq 0) (Reg-Text $r)
+        $r = Test-SoloSkip B; Res ($r.Event -match '^1[0-3]:' -and $r.SkipToEnd -lt 3 -and $r.OtherPressed -eq 0) (Reg-Text $r)
     }
     Reg-Case 'S1.warp-trigger' joined -Full -Checks 'M6/mixed door skip: tr06 T8 fired during the other player''s load is replayed; Movie 2 once on both' {
         # The PC whose load ends first runs T8 (not always the one warped first): one runs it, the other replays it.
