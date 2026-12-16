@@ -278,6 +278,19 @@ namespace enhanced
     uint32_t ItemBoxContents(ItemBoxItems& out);
     // Replaces the box. False while it is open or when the box is off.
     bool ItemBoxReplace(const ItemBoxItems& items);
+    // While the box is open: the box as it is now, the view's changes included. False when it isn't open, or while the
+    // game is between the steps of an exchange (the next frame has it).
+    bool ItemBoxLiveContents(ItemBoxItems& out);
+    // Called at the typewriter's choice (item_box=typewriter), with box true when the box was chosen. For the box,
+    // false refuses it: the choice is then a No. For a save or a No, the return value is ignored.
+    void ItemBoxSetChoiceListener(bool (*listener)(bool box));
+    // The blank-mirror guard (save_guard.h, the save write hook in itembox.cpp): this game's copy of data0.bin is the
+    // file's (it read the whole file, or wrote the file). Until then a write of data0.bin is refused while the file
+    // exists. Any thread.
+    bool SaveFileReadHere();
+    // The mod's item box mode: 0 none (or not installed), 1 typewriter (the typewriter's choice), 2 box (its own save
+    // points, bit 0x80).
+    int ItemBoxMode();
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.

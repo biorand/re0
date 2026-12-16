@@ -36,10 +36,13 @@
 #include "hook.h"
 #include "itembox_logic.h"
 #include "itemboxscreen.h"
+#include "save_guard.h"
+#include "game/save/sSaveManager.h"
 #include "loader.h"
 #include "log.h"
 #include "x86emit.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -212,6 +215,18 @@ namespace
     std::vector<ib::Item> s_atOpen;
     uint32_t s_generation;
     void (*s_closeListener)(const enhanced::ItemBoxItems&, const enhanced::ItemBoxItems&);
+    bool (*s_choiceListener)(bool box);
+
+    // The blank-mirror guard (save_guard.h): this game's copy of data0.bin is the file's (a whole read, or a write
+    // that made the file). Set on the save worker, read anywhere.
+    std::atomic<bool> s_mirrorRead;
+
+    // The save manager's op now (-1: none yet).
+    int32_t CurrentSaveOp()
+    {
+        auto sm = ::game::save::sSaveManager::m_instance;
+        return sm != nullptr && sm->mpSave != nullptr ? sm->mpSave->mOp : -1;
+    }
 
     enhanced::ItemBoxItems ToPairs(const std::vector<ib::Item>& items)
     {
@@ -434,8 +449,15 @@ namespace
         // With a ribbon: 1 Yes (save), 2 No, 3 Use (box). Without: 1 Yes (box), 2 No.
         s_openRequested = ribbon ? choice == 3 : choice == 1;
         bool proceed = ribbon ? choice == 1 || choice == 3 : choice == 1;
+        // Co-op: the box is one player's at a time (coop/box_sync.h); refused, the choice is a No.
+        bool allowed = s_choiceListener == nullptr || s_choiceListener(s_openRequested) || !s_openRequested;
         enhanced::Log("itembox: typewriter choice %d (%s ink ribbon): %s", choice, ribbon ? "with" : "without",
-                     s_openRequested ? "open the box" : proceed ? "save" : "cancel");
+                     !allowed ? "the box, refused (co-op: the other player has it)" : s_openRequested ? "open the box" : proceed ? "save" : "cancel");
+        if (!allowed)
+        {
+            s_openRequested = false;
+            return 0;
+        }
         return proceed ? 1 : 0;
     }
 
@@ -598,6 +620,14 @@ namespace
             enhanced::Log("itembox: read %s (%u bytes): not the save file, left alone", name != nullptr ? name : "?", size);
             return size;
         }
+        int32_t op = CurrentSaveOp();
+        if (enhanced::saveguard::ReadFillsMirror(op, size))
+        {
+            if (!s_mirrorRead.exchange(true))
+                enhanced::Log("itembox: save guard: data0.bin read whole (op %d, %u bytes): this game's copy is the file's", op, size);
+        }
+        else
+            enhanced::Log("itembox: save guard: data0.bin read by op %d (%u bytes): not a whole read into the copy", op, size);
         Lock lock;
         ib::ReadOutcome read = ib::ReadSave(s_mode, buf, size, s_saves);
         s_tailMode = read.tailMode;
@@ -627,8 +657,34 @@ namespace
     bool __stdcall Hook_SaveWrite(void* storage, const char* name, const void* data, int32_t size)
     {
         auto fileWrite = (*reinterpret_cast<FileWriteFn**>(storage))[0];
+        if (ib::IsSaveFile(name))
+        {
+            // The blank-mirror guard (save_guard.h): a whole write from a game that never read the file would replace it.
+            bool read = s_mirrorRead.load();
+            int exists = -1;
+            if (!read)
+            {
+                using FileExistsFn = bool(__thiscall*)(void* self, const char* name);
+                constexpr size_t kFileExists = 10; // ISteamRemoteStorage012
+                exists = (*reinterpret_cast<FileExistsFn**>(storage))[kFileExists](storage, name) ? 1 : 0;
+            }
+            if (enhanced::saveguard::Decide(read, exists) == enhanced::saveguard::Verdict::Refuse)
+            {
+                enhanced::Log("itembox: save guard: a write of %s (%d bytes, op %d) REFUSED: this game never read the file, "
+                             "and its copy is blank (every slot and the system data would be replaced)",
+                             name, size, CurrentSaveOp());
+                return false;
+            }
+            if (!read)
+                enhanced::Log("itembox: save guard: %s written without a read: there is no file yet (op %d)", name, CurrentSaveOp());
+        }
         if (!ib::IsVanillaSaveWrite(name, data, size))
-            return fileWrite(storage, name, data, size);
+        {
+            bool ok = fileWrite(storage, name, data, size);
+            if (ok && ib::IsSaveFile(name))
+                s_mirrorRead = true;
+            return ok;
+        }
 
         std::vector<uint8_t> tail;
         {
@@ -636,11 +692,18 @@ namespace
             tail = ib::TailToWrite(s_tailMode, s_saves);
         }
         if (tail.empty())
-            return fileWrite(storage, name, data, size);
+        {
+            bool ok = fileWrite(storage, name, data, size);
+            if (ok)
+                s_mirrorRead = true; // the file is this copy now
+            return ok;
+        }
 
         std::vector<uint8_t> file(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
         file.insert(file.end(), tail.begin(), tail.end());
         bool ok = fileWrite(storage, name, file.data(), static_cast<int32_t>(file.size()));
+        if (ok)
+            s_mirrorRead = true;
         enhanced::Log("itembox: wrote %s: %d + %zu bytes (%s)%s", name != nullptr ? name : "?", size, tail.size(),
                      s_tailMode == TailMode::Boxes ? "IBOX" : "kept as read", ok ? "" : " FAILED");
         return ok;
@@ -1426,6 +1489,33 @@ namespace enhanced
     bool ItemBoxIsOpen()
     {
         return s_open != 0;
+    }
+
+    bool ItemBoxLiveContents(ItemBoxItems& out)
+    {
+        Lock lock;
+        std::vector<ib::Item> items;
+        if (!s_open || !s_box.LiveContents(items))
+            return false;
+        out = ToPairs(items);
+        return true;
+    }
+
+    void ItemBoxSetChoiceListener(bool (*listener)(bool box))
+    {
+        s_choiceListener = listener;
+    }
+
+    bool SaveFileReadHere()
+    {
+        return s_mirrorRead.load();
+    }
+
+    int ItemBoxMode()
+    {
+        if (!ItemBoxEnabled())
+            return 0;
+        return s_mode == Mode::Typewriter ? 1 : s_mode == Mode::Box ? 2 : 0;
     }
 
     uint32_t ItemBoxContents(ItemBoxItems& out)

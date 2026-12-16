@@ -41,6 +41,12 @@ namespace game::save
         /// @address 0x613080
         void execSave();
 
+        /// Op 5's step (the save dispatch 0x6133D0 calls it for op 5 at 0x6133F8): reads the file into the mirror, then
+        /// applies or copies it by type (see load). Ends with mStep 0 (the next call clears mOp). __fastcall, as
+        /// execCreate. (Our name, as execCreate / execSave: the symbols have none for it.)
+        /// @address 0x612E30
+        void execLoad();
+
         /// Op 5: reads the save file into the mirror (+0x23A718: its header, then the 20 slots), then by type: a slot
         /// (0..0x13) or all of them (0x15 with the options, 0x18) applied to the game, or 0x16 only copied to the 20
         /// records (+0xC8), nothing applied (what the save screen's slot list shows). False while another op runs.
@@ -70,7 +76,8 @@ namespace game::save
         int32_t mStep;   ///< +0x08, its step (0 when none runs).
         int32_t mResult; ///< +0x0C, the op's result (5 refused).
         int32_t mSlot;   ///< +0x10, the op's slot.
-        uint8_t _14[0x04];
+        int32_t mStoreMode; ///< +0x14, save's store mode (load sets 0).
+
         /// +0x18, the system data (the file header's live copy): options (sSystem, 0x545360) and sGameInfo's
         /// records (0x5871F0) from +0x20, the owner's SteamID at +0xA0 of it (+0xB8). The title's read fills it
         /// (applySystemData 0x612910 copies mFileHeader + 8 here); the system data save (execSave type 0x15,
@@ -88,6 +95,7 @@ namespace game::save
     static_assert(offsetof(cSaveManager, mStep) == 0x08);
     static_assert(offsetof(cSaveManager, mResult) == 0x0C);
     static_assert(offsetof(cSaveManager, mSlot) == 0x10);
+    static_assert(offsetof(cSaveManager, mStoreMode) == 0x14);
     static_assert(offsetof(cSaveManager, mSystem) == 0x18);
     static_assert(offsetof(cSaveManager, mRecords) == 0xC8);
     static_assert(offsetof(cSaveManager, mFileHeader) == 0x23A718);

@@ -1869,6 +1869,117 @@ void TestBoxSync()
     bad = Encode(req);
     bad[2] = 1;
     CHECK(!Decode(bad, back)); // a Request has no items (and the count is short as well)
+    // The lock kinds (protocol 21): a seq, no items; other kinds have seq 0.
+    BoxItems lock{BoxItemsKind::LockGrant, {}, {}, 0x1234};
+    bytes = Encode(lock);
+    CHECK(bytes.size() == 8 && bytes[0] == 5 && bytes[6] == 0x34 && bytes[7] == 0x12);
+    CHECK(Decode(bytes, back) && back == lock && IsLockKind(back.kind));
+    bad = bytes;
+    bad[0] = 7;
+    CHECK(!Decode(bad, back));
+    bad = Encode(req);
+    bad[6] = 1;
+    CHECK(!Decode(bad, back)); // a seq only on a lock kind
+
+    // Changes sent while the box was open: the close sends only what is left; the merge uses the whole change.
+    bx::BoxSync s2;
+    std::vector<I> open{herb, ammo};
+    std::vector<I> sentSoFar{ammo}; // the herb's removal went already
+    s2.OnRemoteChange(bx::BoxChange{{}, {gun}}, true, open);
+    r = s2.OnLocalClose(open, std::vector<I>{ammo, I{30, 3}}, mine, &sentSoFar);
+    CHECK((mine.added == std::vector<I>{I{30, 3}}) && mine.removed.empty());
+    CHECK(r.replace && r.missing == 0 && (r.contents == std::vector<I>{ammo, gun, I{30, 3}}));
+}
+
+void TestBoxLock()
+{
+    namespace bx = enhanced::coop::box;
+    using S = bx::BoxLock::Send;
+    using M = bx::LockMsg;
+    bx::BoxLock host(true), guest(false);
+    std::vector<S> toHost, toGuest;
+    auto deliver = [&] {
+        // Ordered, as the reliable stream delivers them.
+        for (size_t guard = 0; guard < 8 && (!toHost.empty() || !toGuest.empty()); guard++)
+        {
+            auto h = std::move(toHost);
+            toHost.clear();
+            for (const S& m : h)
+                host.OnMessage(m.msg, m.seq, toGuest);
+            auto g = std::move(toGuest);
+            toGuest.clear();
+            for (const S& m : g)
+                guest.OnMessage(m.msg, m.seq, toHost);
+        }
+    };
+
+    // The host takes it at once; the guest asks and is told the host has it.
+    CHECK(host.Try(0, toGuest) == bx::Acquire::Held && toGuest.empty() && host.HeldHere());
+    CHECK(guest.Try(0, toHost) == bx::Acquire::Waiting && (toHost == std::vector<S>{{M::Request, 1}}));
+    CHECK(guest.Try(10, toHost) == bx::Acquire::Waiting && toHost.size() == 1); // no second request
+    deliver();
+    CHECK(guest.Try(20, toHost) == bx::Acquire::Busy && !guest.TimedOut() && !guest.HeldHere());
+    host.Release(toGuest);
+    CHECK(!host.HeldHere() && toGuest.empty());
+
+    // The guest gets it; the host is refused until the guest gives it back.
+    CHECK(guest.Try(30, toHost) == bx::Acquire::Waiting);
+    deliver();
+    CHECK(guest.Try(40, toHost) == bx::Acquire::Held && guest.HeldHere() && host.HeldByOther());
+    CHECK(host.Try(40, toGuest) == bx::Acquire::Busy);
+    guest.Release(toHost);
+    CHECK((toHost == std::vector<S>{{M::Release, 2}}));
+    deliver();
+    CHECK(!host.HeldByOther() && host.Try(50, toGuest) == bx::Acquire::Held);
+    host.Release(toGuest);
+
+    // Both at once: the host's own Try comes before the guest's request reaches it: the guest is refused.
+    CHECK(guest.Try(60, toHost) == bx::Acquire::Waiting);
+    CHECK(host.Try(60, toGuest) == bx::Acquire::Held);
+    deliver();
+    CHECK(guest.Try(70, toHost) == bx::Acquire::Busy);
+    host.Release(toGuest);
+    // ... and the other order: the request first, the host refused.
+    CHECK(guest.Try(80, toHost) == bx::Acquire::Waiting);
+    deliver();
+    CHECK(host.Try(80, toGuest) == bx::Acquire::Busy);
+    CHECK(guest.Try(90, toHost) == bx::Acquire::Held);
+    guest.Release(toHost);
+    deliver();
+
+    // No answer (the link is down): Busy after the timeout, and a release follows the request, so a late grant is
+    // given back.
+    CHECK(guest.Try(1000, toHost) == bx::Acquire::Waiting);
+    auto lost = std::move(toHost);
+    toHost.clear();
+    CHECK(guest.Try(1000 + bx::BoxLock::kAskTimeoutMs, toHost) == bx::Acquire::Busy && guest.TimedOut());
+    CHECK((toHost == std::vector<S>{{M::Release, 5}}));
+    auto release = std::move(toHost);
+    toHost = lost;
+    toHost.insert(toHost.end(), release.begin(), release.end());
+    deliver(); // the late request is granted, then given back; the guest ignores the old grant
+    CHECK(!host.HeldByOther() && !guest.HeldHere());
+    CHECK(host.Try(5000, toGuest) == bx::Acquire::Held);
+    host.Release(toGuest);
+
+    // An answer to an older request is ignored; a release with an old seq doesn't free a newer grant.
+    CHECK(guest.Try(6000, toHost) == bx::Acquire::Waiting);
+    guest.OnMessage(M::Grant, 5, toHost);
+    CHECK(!guest.HeldHere());
+    deliver();
+    CHECK(guest.HeldHere());
+    host.OnMessage(M::Release, 5, toGuest);
+    CHECK(host.HeldByOther());
+
+    // A reset (the session isn't live) forgets it on both sides.
+    host.Reset();
+    guest.Reset();
+    CHECK(!host.HeldByOther() && !guest.HeldHere() && host.Try(7000, toGuest) == bx::Acquire::Held);
+    // A role change resets too.
+    bx::BoxLock flip(true);
+    flip.Try(0, toGuest);
+    flip.SetRole(false);
+    CHECK(!flip.HeldHere());
 }
 void TestTeamStats()
 {
@@ -2721,6 +2832,7 @@ int main()
     TestDecideSaveOp();
     TestTeamStats();
     TestBoxSync();
+    TestBoxLock();
     TestNewGameFollow();
     TestOpeningSkipVote();
     TestOpeningSkipRetry();

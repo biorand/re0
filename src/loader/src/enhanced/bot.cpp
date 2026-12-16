@@ -1047,6 +1047,9 @@ namespace
                 case 45:
                     enhanced::coop::SyncTestOptionsSave(); // the options save (op 3, slot 0x15), without the options screen
                     break;
+                case 46:
+                    enhanced::coop::SyncTestBoxOpen(); // the item box opened as a box save point does: the lock first
+                    break;
                 case 44:
                 {
                     const char* reason = "";

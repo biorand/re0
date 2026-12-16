@@ -1,5 +1,6 @@
 #include "enhanced/itembox_list.h"
 #include "enhanced/itembox_logic.h"
+#include "enhanced/save_guard.h"
 #include "enhanced/x86emit.h"
 
 #include <cstdint>
@@ -306,6 +307,37 @@ namespace
         CHECK(box.Top() == 0);
         box.Open();
         CHECK(box.Top() == 0);
+    }
+
+    // The live contents while open: the view's change included, the box itself unchanged; not while untidy.
+    void TestLiveContents()
+    {
+        ItemBox box;
+        box.SetContents({I(kGreenHerb, 1), I(kHandgunAmmo, 15)});
+        box.Open();
+        std::vector<Item> live;
+        CHECK(box.LiveContents(live) && live.size() == 2);
+        box.View().items[1] = Item{}; // the ammo taken by an exchange
+        CHECK(box.LiveContents(live) && live.size() == 1 && live[0].id == kGreenHerb);
+        CHECK(box.Contents().size() == 2); // the box itself only at the next sync
+        box.View().items[0] = Item{};
+        box.View().items[1] = I(kHandgunAmmo, 15); // a gap before an item: untidy (before the organize pass)
+        CHECK(!box.LiveContents(live));
+    }
+
+    // The blank-mirror guard: a whole-file write is refused while this game never read the file and the file exists.
+    void TestSaveGuard()
+    {
+        namespace sg = enhanced::saveguard;
+        CHECK(sg::ReadFillsMirror(5, 2337008));
+        CHECK(!sg::ReadFillsMirror(5, 0));
+        CHECK(!sg::ReadFillsMirror(6, 2337008)); // another op's read (the save screen's header check)
+        CHECK(!sg::ReadFillsMirror(-1, 2337008));
+        CHECK(sg::Decide(true, 1) == sg::Verdict::Write);
+        CHECK(sg::Decide(true, -1) == sg::Verdict::Write);
+        CHECK(sg::Decide(false, 0) == sg::Verdict::Write); // no file to lose: a new one
+        CHECK(sg::Decide(false, 1) == sg::Verdict::Refuse);
+        CHECK(sg::Decide(false, -1) == sg::Verdict::Refuse);
     }
 
     void TestSaveFormat()
@@ -854,6 +886,8 @@ int main()
     TestSyncKeepsTwoSlotAligned();
     TestMakeRoomForTwoSlot();
     TestOpenCloseAndContents();
+    TestLiveContents();
+    TestSaveGuard();
     TestSaveFormat();
     TestLoadedBoxIsOrganized();
     TestEmitter();

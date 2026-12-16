@@ -180,6 +180,25 @@ namespace enhanced::itembox
             return result;
         }
 
+        // The items as they are now, the view's change included (without changing the box), as Contents gives them.
+        // False while the view isn't tidy (the game is between the steps of an exchange).
+        bool LiveContents(std::vector<Item>& out) const
+        {
+            if (!IsTidy(view_.items, kViewSlots))
+                return false;
+            std::vector<Item> slots = slots_;
+            size_t end = static_cast<size_t>(top_ + kViewSlots);
+            if (slots.size() < end)
+                slots.resize(end);
+            for (int i = 0; i < kViewSlots; i++)
+                slots[static_cast<size_t>(top_ + i)] = view_.items[i];
+            out.clear();
+            for (const Item& item : slots)
+                if (!item.Empty())
+                    out.push_back(item);
+            return true;
+        }
+
         // Replaces the contents (a loaded save or a new game). Closes the box.
         void SetContents(const std::vector<Item>& items)
         {

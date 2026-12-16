@@ -1889,6 +1889,19 @@ namespace enhanced::coop
     // Hook sites: the dispatch's calls of execCreate, execDestroy and execSave.
     constexpr uintptr_t kExecCreate = 0x612AD0, kExecDestroy = 0x612C40, kExecSave = 0x613080;
     constexpr uintptr_t kExecCreateSite = 0x6133E0, kExecDestroySite = 0x6133E8, kExecSaveSite = 0x6133F0;
+    constexpr uintptr_t kExecLoad = 0x612E30, kExecLoadSite = 0x6133F8; // op 5 (cSaveManager::execLoad)
+
+    // Follow-ups (16 Dec 2026): an options save (op 3, slot 0x15) in a game that never read the save file (a guest that
+    // joined before its title read it): the file is read first, as the typewriter's save does (op 5 type 0x16: the
+    // mirror and the slot list, nothing applied), then the options save goes on in the same op slot. Without the read
+    // the game refused it (result 5: the header's owner is 0) and the blank mirror would replace every slot.
+    struct OptionsAfterRead
+    {
+        bool active = false;
+        int32_t slot = 0;
+        int32_t storeMode = 0;
+        uint64_t startMs = 0;
+    } s_optionsAfterRead;
     constexpr int32_t kSaveResultRefused = 5; // as execSave's owner check (0x612600)
 
     bool GuestNoSave() { return GetConfig().session && !IsHost(); }
@@ -1961,6 +1974,25 @@ namespace enhanced::coop
             mgr->mResult = result;
             mgr->mStep = 0;
         };
+        // The options save in a game that never read the file while one exists: the file is read first (Hook_ExecLoad
+        // turns the op back into this save when the read is done). Not when the verdict refuses it anyway.
+        if (q.exec == sync::SaveExec::Save && q.firstStep && mgr->mOp == 3 && mgr->mSlot == 0x15 && !SaveFileReadHere() &&
+            !s_optionsAfterRead.active && SaveFileExists() == 1)
+        {
+            sync::SaveVerdict v = sync::DecideSaveOp(q);
+            if (v == sync::SaveVerdict::Run || v == sync::SaveVerdict::GuestOptions)
+            {
+                s_optionsAfterRead = {true, mgr->mSlot, mgr->mStoreMode, NowMs64()};
+                mgr->mOp = 5;
+                mgr->mSlot = 0x16;
+                mgr->mStoreMode = 0;
+                mgr->mResult = 0;
+                mgr->mStep = 1;
+                Log("coop: sync: the options save: this game never read the save file: it is read first (op 5 type 0x16), then "
+                    "the save goes on");
+                return;
+            }
+        }
         switch (sync::DecideSaveOp(q))
         {
         case sync::SaveVerdict::Run:
@@ -2016,6 +2048,28 @@ namespace enhanced::coop
     void __fastcall Hook_ExecCreate(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execCreate); }
     void __fastcall Hook_ExecDestroy(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execDestroy); }
     void __fastcall Hook_ExecSave(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execSave); }
+    void __fastcall Hook_ExecLoad(::game::save::cSaveManager* mgr)
+    {
+        mgr->execLoad();
+        if (!s_optionsAfterRead.active || mgr->mOp != 5 || mgr->mStep != 0)
+            return;
+        OptionsAfterRead o = s_optionsAfterRead;
+        s_optionsAfterRead = {};
+        if (mgr->mResult != 0)
+        {
+            Log("coop: sync: the options save: reading the save file first failed (result %d): not saved", mgr->mResult);
+            return;
+        }
+        // The read is done (the next call would end op 5): the options save from its first step, in the same op slot, so
+        // the Options screen sees one op that ends with the save's result.
+        mgr->mOp = 3;
+        mgr->mSlot = o.slot;
+        mgr->mStoreMode = o.storeMode;
+        mgr->mResult = 0;
+        mgr->mStep = 1;
+        Log("coop: sync: the options save: the save file read first (%llu ms): the save goes on",
+            static_cast<unsigned long long>(NowMs64() - o.startMs));
+    }
 
     // The game's own save captures the game with 0x6136D0 too (its only callers, in the save op
     // 0x613080): the players' nodes are put right first (FixPlayerNodes), or the save has the same
@@ -2248,6 +2302,15 @@ namespace enhanced::coop
     uint32_t s_boxGeneration;  // ItemBoxContents' number at the last tick
     std::vector<box::BoxChange> s_boxOut; // this player's changes, sent at the next tick
     bool s_boxFullDue;         // host: the guest asked for the whole box
+    // Follow-ups (16 Dec 2026): the box is one player's at a time (box_sync.h BoxLock), and while it is open here each
+    // change goes at once (s_boxSent: the box as the last change sent left it).
+    box::BoxLock s_boxLock;
+    bool s_boxWasOpen;
+    bool s_boxSentValid;
+    std::vector<box::Item> s_boxSent;
+    uint64_t s_boxHeartbeatMs; // the last frame a save point op asked for or held the box (SyncBoxLockHeartbeat)
+    bool s_boxTestOpen;        // CoopTest 46: open the box once the lock is ours
+    uint64_t s_boxNoteMs;
 
     std::vector<box::Item> BoxItemsOf(const ItemBoxItems& pairs)
     {
@@ -2291,19 +2354,79 @@ namespace enhanced::coop
             Log("coop: sync: item box: %s: %zu item(s) now", what, r.contents.size());
     }
 
+    void SendLockMessages(std::vector<box::BoxLock::Send>& msgs)
+    {
+        if (msgs.empty())
+            return;
+        sync::Outbox out;
+        for (const auto& m : msgs)
+        {
+            sync::BoxItems b;
+            b.kind = static_cast<sync::BoxItemsKind>(m.msg);
+            b.seq = m.seq;
+            sync::Post(out, sync::SyncMessage::BoxItems, b);
+        }
+        msgs.clear();
+        Send(out);
+    }
+
+    // The player here can't have the box now: a short note (once per 2 s).
+    void BoxBusyNote(bool timedOut)
+    {
+        uint64_t now = NowMs64();
+        Log("coop: sync: item box: %s", timedOut ? "the host didn't answer: no box now" : "the other player is using it: not opened here");
+        if (now - s_boxNoteMs < 2000)
+            return;
+        s_boxNoteMs = now;
+        InviteShowNote(timedOut ? "The item box can't be opened now." : "The other player is using the item box.", 2.5f);
+    }
+
+    void BoxLockRelease(const char* why)
+    {
+        bool held = s_boxLock.HeldHere() || s_boxLock.Asking();
+        std::vector<box::BoxLock::Send> msgs;
+        s_boxLock.Release(msgs);
+        SendLockMessages(msgs);
+        if (held)
+            Log("coop: sync: item box: given back (%s)", why);
+    }
+
+    // The typewriter's choice (item_box=typewriter): the box only with the lock, which its save point asked for.
+    bool OnTypewriterChoice(bool boxChosen)
+    {
+        if (!s_boxLive)
+            return true;
+        if (!boxChosen)
+        {
+            BoxLockRelease("the typewriter's choice wasn't the box");
+            return true;
+        }
+        if (s_boxLock.HeldHere())
+            return true;
+        BoxLockRelease("the box was refused");
+        BoxBusyNote(s_boxLock.TimedOut());
+        return false;
+    }
+
     // The box screen closed here (itembox.cpp, game thread).
     void OnBoxClosed(const ItemBoxItems& atOpen, const ItemBoxItems& atClose)
     {
+        bool sent = s_boxSentValid;
+        s_boxSentValid = false;
+        s_boxWasOpen = false;
         if (!s_boxLive)
             return;
         box::BoxChange change;
-        auto r = s_boxSync.OnLocalClose(BoxItemsOf(atOpen), BoxItemsOf(atClose), change);
+        auto r = s_boxSync.OnLocalClose(BoxItemsOf(atOpen), BoxItemsOf(atClose), change, sent ? &s_boxSent : nullptr);
         if (!change.Empty())
         {
             Log("coop: sync: item box: closed here: -%zu +%zu item(s), sent", change.removed.size(), change.added.size());
             s_boxOut.push_back(std::move(change));
         }
+        else
+            Log("coop: sync: item box: closed here (its changes went while it was open)");
         ApplyBoxResult(r, "the other player's changes made while it was open");
+        BoxLockRelease("its box closed");
     }
 
     void OnBoxItems(const std::vector<uint8_t>& payload)
@@ -2316,6 +2439,25 @@ namespace enhanced::coop
         }
         if (!ItemBoxEnabled())
             return; // the mods differ (the join checks their hash)
+        if (sync::IsLockKind(m.kind))
+        {
+            if (!s_boxLive)
+                return;
+            s_boxLock.SetRole(IsHost());
+            std::vector<box::BoxLock::Send> msgs;
+            s_boxLock.OnMessage(static_cast<box::LockMsg>(m.kind), m.seq, msgs);
+            for (const auto& a : msgs)
+                Log("coop: sync: item box: the other player asked for it (request %u): %s", a.seq,
+                    a.msg == box::LockMsg::Grant ? "theirs" : "this player has it");
+            if (m.kind == sync::BoxItemsKind::LockGrant || m.kind == sync::BoxItemsKind::LockBusy)
+                Log("coop: sync: item box: the host's answer to request %u: %s%s", m.seq,
+                    m.kind == sync::BoxItemsKind::LockGrant ? "ours" : "the host's player has it",
+                    s_boxLock.HeldHere() || m.kind == sync::BoxItemsKind::LockBusy ? "" : " (an old request: ignored)");
+            if (m.kind == sync::BoxItemsKind::LockRelease)
+                Log("coop: sync: item box: the other player gave it back (request %u)", m.seq);
+            SendLockMessages(msgs);
+            return;
+        }
         bool open = ItemBoxIsOpen();
         if (m.kind == sync::BoxItemsKind::Request)
         {
@@ -2351,14 +2493,71 @@ namespace enhanced::coop
         uint32_t generation = ItemBoxContents(now);
         bool joined = live && !s_boxLive;
         s_boxLive = live;
+        bool open = ItemBoxIsOpen();
+        if (open && !s_boxWasOpen)
+        {
+            s_boxSent = BoxItemsOf(now); // the box as it opened
+            s_boxSentValid = true;
+        }
+        s_boxWasOpen = open;
         if (!live)
         {
             s_boxSync.Reset();
             s_boxOut.clear();
             s_boxGeneration = generation;
+            s_boxLock.Reset();
+            s_boxTestOpen = false;
+            s_boxSentValid = false;
             return;
         }
+        s_boxLock.SetRole(IsHost());
+        uint64_t nowMs = NowMs64();
+        // CoopTest 46: the box opens the way a box save point opens it, the lock first.
+        if (s_boxTestOpen && !open)
+        {
+            std::vector<box::BoxLock::Send> msgs;
+            auto a = s_boxLock.Try(nowMs, msgs);
+            SendLockMessages(msgs);
+            if (a != box::Acquire::Waiting)
+            {
+                s_boxTestOpen = false;
+                if (a == box::Acquire::Busy)
+                    BoxBusyNote(s_boxLock.TimedOut());
+                else
+                {
+                    const char* reason = "";
+                    if (!ItemBoxDebugOpen(&reason))
+                    {
+                        Log("coop: sync: test (CoopTest 46): the box didn't open: %s", reason);
+                        BoxLockRelease("the box didn't open");
+                    }
+                    else
+                        Log("coop: sync: test (CoopTest 46): the box is ours: opened");
+                }
+            }
+            else
+                s_boxHeartbeatMs = nowMs;
+        }
+        // The lock held with no box open and no save point asking for it (a typewriter's run that ended some other way).
+        if ((s_boxLock.HeldHere() || s_boxLock.Asking()) && !open && !s_boxTestOpen && nowMs - s_boxHeartbeatMs > 1500)
+            BoxLockRelease("no box open and no save point asking for it");
         sync::Outbox out;
+        // While the box is open here, each change goes at once (the other PC's box is closed: this player has it).
+        if (open && s_boxSentValid)
+        {
+            ItemBoxItems liveItems;
+            if (ItemBoxLiveContents(liveItems))
+            {
+                std::vector<box::Item> cur = BoxItemsOf(liveItems);
+                box::BoxChange c = box::Diff(s_boxSent, cur);
+                if (!c.Empty())
+                {
+                    Log("coop: sync: item box: open here: -%zu +%zu item(s), sent", c.removed.size(), c.added.size());
+                    s_boxOut.push_back(std::move(c));
+                    s_boxSent = std::move(cur);
+                }
+            }
+        }
         for (const box::BoxChange& c : s_boxOut)
             sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Change, WireOf(c.removed), WireOf(c.added)});
         s_boxOut.clear();
@@ -2386,6 +2585,7 @@ namespace enhanced::coop
         n += PatchCall(kExecCreateSite, kExecCreate, reinterpret_cast<void*>(&Hook_ExecCreate)) ? 1 : 0;
         n += PatchCall(kExecDestroySite, kExecDestroy, reinterpret_cast<void*>(&Hook_ExecDestroy)) ? 1 : 0;
         n += PatchCall(kExecSaveSite, kExecSave, reinterpret_cast<void*>(&Hook_ExecSave)) ? 1 : 0;
+        n += PatchCall(kExecLoadSite, kExecLoad, reinterpret_cast<void*>(&Hook_ExecLoad)) ? 1 : 0;
         int captures = 0;
         for (auto site : kSaveCaptureSites)
             captures += PatchCall(site, kStoreGameData, reinterpret_cast<void*>(&Hook_StoreGameData)) ? 1 : 0;
@@ -2396,7 +2596,7 @@ namespace enhanced::coop
             if (*slot == kSaveScreenMove && WriteMemory(slot, &hook, sizeof(hook)))
                 screens++;
         }
-        Log("coop: save guard (%s): write ops %d/3, clear-save list and create prompt %d/2, the players' nodes before a save %d/2",
+        Log("coop: save guard (%s): save ops %d/4, clear-save list and create prompt %d/2, the players' nodes before a save %d/2",
             IsHost() ? "host: saves as usual" : "guest: never writes", n, screens, captures);
     }
 
@@ -2691,6 +2891,7 @@ namespace enhanced::coop
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
         InstallTeamStats();
         ItemBoxSetCloseListener(&OnBoxClosed); // one item box for both players (box_sync.h)
+        ItemBoxSetChoiceListener(&OnTypewriterChoice); // the box one player's at a time
         {
             auto slot = reinterpret_cast<uintptr_t*>(kTitleMoveSlot);
             void* hook = reinterpret_cast<void*>(&Hook_TitleMove);
@@ -3793,6 +3994,54 @@ namespace enhanced::coop
         if (ReadFrame(g))
             s_session->Rebase(g);
         Log("coop: sync: desync test: flag 0x%03X set to %d on this PC only (not sent)", flag, value ? 1 : 0);
+    }
+
+    int SyncBoxLockTry()
+    {
+        if (!s_boxLive || !ItemBoxEnabled())
+            return 1;
+        s_boxLock.SetRole(IsHost());
+        uint64_t now = NowMs64();
+        s_boxHeartbeatMs = now;
+        bool wasAsking = s_boxLock.Asking();
+        std::vector<box::BoxLock::Send> msgs;
+        auto a = s_boxLock.Try(now, msgs);
+        SendLockMessages(msgs);
+        if (a == box::Acquire::Waiting)
+        {
+            if (!wasAsking)
+                Log("coop: sync: item box: a save point asks the host for it");
+            return 0;
+        }
+        if (a == box::Acquire::Busy)
+        {
+            BoxBusyNote(s_boxLock.TimedOut());
+            return -1;
+        }
+        if (wasAsking || IsHost())
+            Log("coop: sync: item box: this player has it");
+        return 1;
+    }
+
+    void SyncBoxLockHeartbeat() { s_boxHeartbeatMs = NowMs64(); }
+
+    void SyncBoxLockDone(const char* why)
+    {
+        if (!ItemBoxIsOpen())
+            BoxLockRelease(why);
+    }
+
+    void SyncTestBoxOpen()
+    {
+        if (!s_boxLive)
+        {
+            const char* reason = "";
+            if (!ItemBoxDebugOpen(&reason))
+                Log("coop: sync: test (CoopTest 46): no session; the box didn't open: %s", reason);
+            return;
+        }
+        s_boxTestOpen = true;
+        Log("coop: sync: test (CoopTest 46): the box opens once it is this player's");
     }
 
     void SyncTestOptionsSave()

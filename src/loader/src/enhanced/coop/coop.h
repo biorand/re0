@@ -284,6 +284,15 @@ namespace enhanced::coop
     void StoryTestPressKey(uint8_t dik);
     // Tests (bot CoopTest 45): starts the options save (op 3, slot 0x15) as leaving the Options list with a change does.
     void SyncTestOptionsSave();
+    // The item box is one player's at a time (box_sync.h BoxLock; follow-ups, 16 Dec 2026). A save point that may open
+    // it asks first: 1 this player has it (or no session), 0 the host's answer is awaited (ask again next frame), -1
+    // the other player has it (a note is shown). Heartbeat: a save point op still runs (the lock is given back 1.5 s
+    // after the last one with no box open). Done: the save point ended (given back unless the box is open).
+    int SyncBoxLockTry();
+    void SyncBoxLockHeartbeat();
+    void SyncBoxLockDone(const char* why);
+    // Tests (bot CoopTest 46): opens the box as a box save point does, the lock first.
+    void SyncTestBoxOpen();
     // Test (bot CoopTest 8): the nearest live enemy hits our player or the other player's puppet through
     // the player's damage entry (the co-op routing included); group/index of pl_damage.inl's hit table.
     void EnemyDebugHit(bool ownPlayer, int group, int index);

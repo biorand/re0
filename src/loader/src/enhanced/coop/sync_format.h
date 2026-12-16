@@ -888,16 +888,23 @@ namespace enhanced::coop::sync
 
     // ---- BoxItems (0x19A) -----------------------------------------------------------------------------
     // The loader's item box, one box for both players (box_sync.h, 16 Dec 2026). Kind 0 (Change): the items the
-    // sender's box lost and gained while it was open. Kind 1 (Full, host -> guest): the host's whole box, in
-    // `added`. Kind 2 (Request, guest -> host): no items; asks for a Full.
-    //   0x00 u8 kind  0x01 u8 reserved  0x02 u16 removed  0x04 u16 added  0x06 u16 reserved
+    // sender's box lost and gained while it was open (since the last one: while the box is open each change goes at
+    // once). Kind 1 (Full, host -> guest): the host's whole box, in `added`. Kind 2 (Request, guest -> host): no
+    // items; asks for a Full. Kinds 3..6 (protocol 21): the box is one player's at a time (box_sync.h BoxLock):
+    // LockRequest and LockRelease (guest -> host), LockGrant and LockBusy (host -> guest), no items, `seq` the request.
+    //   0x00 u8 kind  0x01 u8 reserved  0x02 u16 removed  0x04 u16 added  0x06 u16 seq (0 but for the lock kinds)
     //   0x08 (removed + added) x { i32 id; i32 count }   removed first; ids 1..179, counts 0..0xFFFF
     enum class BoxItemsKind : uint8_t
     {
         Change = 0,
         Full = 1,
         Request = 2,
+        LockRequest = 3,
+        LockRelease = 4,
+        LockGrant = 5,
+        LockBusy = 6,
     };
+    inline constexpr bool IsLockKind(BoxItemsKind k) { return k >= BoxItemsKind::LockRequest && k <= BoxItemsKind::LockBusy; }
     struct BoxItem
     {
         int32_t id = 0;
@@ -910,6 +917,7 @@ namespace enhanced::coop::sync
         BoxItemsKind kind = BoxItemsKind::Change;
         std::vector<BoxItem> removed;
         std::vector<BoxItem> added;
+        uint16_t seq = 0; // the lock kinds' request
         bool operator==(const BoxItems&) const = default;
     };
     inline size_t EncodedSize(const BoxItems& m) { return 8 + 8 * (m.removed.size() + m.added.size()); }
@@ -919,7 +927,7 @@ namespace enhanced::coop::sync
         w.U8(0);
         w.U16(static_cast<uint16_t>(m.removed.size()));
         w.U16(static_cast<uint16_t>(m.added.size()));
-        w.U16(0);
+        w.U16(m.seq);
         for (const auto* list : {&m.removed, &m.added})
             for (const BoxItem& item : *list)
             {
@@ -933,11 +941,14 @@ namespace enhanced::coop::sync
         r.U8();
         uint16_t removed = r.U16();
         uint16_t added = r.U16();
-        r.U16();
-        if (!r.Ok() || kind > 2 || removed + added > BoxItems::kMaxItems || r.Remaining() < 8u * (removed + added))
+        m.seq = r.U16();
+        if (!r.Ok() || kind > static_cast<uint8_t>(BoxItemsKind::LockBusy) || removed + added > BoxItems::kMaxItems ||
+            r.Remaining() < 8u * (removed + added))
             return false;
         m.kind = static_cast<BoxItemsKind>(kind);
-        if (m.kind == BoxItemsKind::Request && removed + added != 0)
+        if ((m.kind == BoxItemsKind::Request || IsLockKind(m.kind)) && removed + added != 0)
+            return false;
+        if (!IsLockKind(m.kind) && m.seq != 0)
             return false;
         if (m.kind == BoxItemsKind::Full && removed != 0)
             return false;

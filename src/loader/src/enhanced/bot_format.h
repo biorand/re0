@@ -148,6 +148,8 @@ namespace enhanced::bot
                                  // 44 test: the open item box: the controlled character's bag slot i1 into it, or
                                  // (0x100 + slot) its view slot into the bag (one-slot items; co-op box sync)
                                  // 45 test: the options save (op 3, slot 0x15) as leaving the Options list starts it
+                                 // 46 test: the item box opened as a box's save point opens it in co-op: the lock first
+                                 // (box_sync.h BoxLock; refused with a note while the other player has the box)
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
         // 17 and 18 are NewGame and SkipMovie (#171).
         AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
@@ -620,6 +622,7 @@ namespace enhanced::bot
             case 43: // DirectInput key i1 through the story's injection (the keyboard state and its buffered data)
                 return action.i1 > 0 && action.i1 <= 0xFF;
             case 45: // the options save (op 3, slot 0x15), as the Options list starts it
+            case 46: // the item box through the co-op lock
                 return true;
             case 44: // the open item box: bag slot i1 into it, or (0x100 + slot) its view slot into the bag
                 return (action.i1 >= 0 && action.i1 < 6) || (action.i1 >= 0x100 && action.i1 < 0x106);

@@ -1760,6 +1760,9 @@ namespace
     uint32_t s_saveNoteUntil;
     const uint8_t* s_typewriterLogged; // the save point (its thread) whose typewriter was logged
     const char* s_saveNote = "only the host saves";
+    const uint8_t* s_boxGateThread; // the save point that asked for the item box (one ask per run)
+    int s_boxGateResult;
+    uint32_t s_boxGateLastMs; // its last call (a thread reused by a later save point asks again)
 
     int __cdecl Hook_SavePoint(uint8_t* t)
     {
@@ -1780,6 +1783,39 @@ namespace
         // the controlled unit's bag, 0x57AD03). The file is read first (SyncTypewriterRead): on the guest the save
         // screen writes the whole file from a mirror that was never read, or is older than the host's last save.
         bool typewriter = false;
+        // Follow-ups (16 Dec 2026): the item box is one player's at a time (box_sync.h BoxLock). A save point that can
+        // open it (a box's with item_box=box, a typewriter's with item_box=typewriter) asks for it before it starts;
+        // the guest waits for the host's answer here. A box's save point the other player has does nothing (a note
+        // says so); a typewriter's goes on, and its "Use" is refused at the choice.
+        int boxMode = enhanced::ItemBoxMode();
+        if (t != nullptr && Active() && boxMode != 0)
+        {
+            if (ThreadAt(t)->mStep == 0 && (s_boxGateThread != t || NowMs() - s_boxGateLastMs > 1000))
+            {
+                uint32_t a = 0, b = 0;
+                ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
+                bool boxPoint = (a & kSavePointItemBox) != 0;
+                if (boxPoint == (boxMode == 2))
+                {
+                    int lock = enhanced::coop::SyncBoxLockTry();
+                    if (lock == 0)
+                        return 0; // the host's answer: this op again next frame
+                    s_boxGateThread = t;
+                    s_boxGateResult = lock;
+                    if (lock < 0 && boxPoint)
+                    {
+                        s_boxGateThread = nullptr;
+                        AdvanceOp(t);
+                        return 1;
+                    }
+                }
+            }
+            if (s_boxGateThread == t)
+            {
+                s_boxGateLastMs = NowMs();
+                enhanced::coop::SyncBoxLockHeartbeat();
+            }
+        }
         if (t != nullptr && Active() && ThreadAt(t)->mStep == 0)
         {
             uint32_t a = 0, b = 0;
@@ -1817,6 +1853,12 @@ namespace
         {
             enhanced::coop::SyncTypewriterEnd();
             s_typewriterLogged = nullptr;
+        }
+        if (r != 0 && t != nullptr && t == s_boxGateThread)
+        {
+            s_boxGateThread = nullptr;
+            if (s_boxGateResult > 0)
+                enhanced::coop::SyncBoxLockDone("the save point ended");
         }
         return r;
     }

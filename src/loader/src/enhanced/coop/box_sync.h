@@ -112,18 +112,20 @@ namespace enhanced::coop::box
             int missing = 0;           // removals that found nothing
         };
 
-        // The box here closed. `send` gets this player's change (empty: nothing to send). If a change or a
-        // full box arrived while it was open, the result says what the box becomes.
-        Result OnLocalClose(const std::vector<Item>& atOpen, const std::vector<Item>& atClose, BoxChange& send)
+        // The box here closed. `send` gets this player's change (empty: nothing to send): since `sent` (what
+        // the box held at the last change sent while it was open; null: none was sent, the box at the open). If a
+        // change or a full box arrived while it was open, the result says what the box becomes.
+        Result OnLocalClose(const std::vector<Item>& atOpen, const std::vector<Item>& atClose, BoxChange& send,
+                            const std::vector<Item>* sent = nullptr)
         {
-            send = Diff(atOpen, atClose);
+            send = Diff(sent != nullptr ? *sent : atOpen, atClose);
             Result r;
             if (!fullPending_ && pending_.empty())
                 return r;
             std::vector<Item> base = fullPending_ ? full_ : RealItems(atOpen);
             for (const BoxChange& c : pending_)
                 r.missing += Apply(base, c);
-            r.missing += Apply(base, send);
+            r.missing += Apply(base, Diff(atOpen, atClose));
             r.replace = true;
             r.contents = std::move(base);
             Reset();
@@ -175,5 +177,153 @@ namespace enhanced::coop::box
         bool fullPending_ = false;
         std::vector<Item> full_;
         std::vector<BoxChange> pending_;
+    };
+
+    // ---- One player at the box at a time (follow-ups, 16 Dec 2026) -------------------------------------------------
+    // With both boxes open, both players could take the same item: it was then in both bags. Now the box is one
+    // player's at a time, and the host decides. The host takes it at once when the guest doesn't have it; the guest
+    // asks the host (a request with a number) and waits, before the box opens, for the answer: Grant, or Busy (the
+    // host has it). A player who can't have it gets a short note. The holder gives it back when its box closes (or
+    // its typewriter's choice wasn't the box). While the box is open, each change goes across at once, so the other
+    // PC's box (closed: the holder has it) is right even if the link drops before the close.
+    //
+    // A guest asking gets no answer for kAskTimeoutMs (the link is down): no box, and a release goes after the
+    // request so a late grant is given back. The lock is forgotten when the session isn't live (a drop, a join):
+    // the guest's game is then loaded from the host's record, the box's whole contents included.
+    enum class LockMsg : uint8_t
+    {
+        Request = 3, // guest -> host: this player wants the box (seq)
+        Release = 4, // guest -> host: this player is done with it (the request's seq)
+        Grant = 5,   // host -> guest: yours (the request's seq)
+        Busy = 6,    // host -> guest: the host's player has it (the request's seq)
+    };
+
+    enum class Acquire : uint8_t
+    {
+        Held,    // this player has the box
+        Waiting, // the guest's request is out: ask again next frame
+        Busy,    // the other player has it (or the host didn't answer): no box now
+    };
+
+    class BoxLock
+    {
+    public:
+        static constexpr uint64_t kAskTimeoutMs = 3000;
+
+        struct Send
+        {
+            LockMsg msg;
+            uint16_t seq;
+            bool operator==(const Send&) const = default;
+        };
+
+        explicit BoxLock(bool host = true) : host_(host) {}
+        void SetRole(bool host)
+        {
+            if (host != host_)
+            {
+                host_ = host;
+                Reset();
+            }
+        }
+
+        // This player wants the box. The guest polls it every frame while it waits.
+        Acquire Try(uint64_t now, std::vector<Send>& out)
+        {
+            if (host_)
+            {
+                if (holder_ == Holder::Guest)
+                    return Acquire::Busy;
+                holder_ = Holder::Host;
+                return Acquire::Held;
+            }
+            switch (state_)
+            {
+            case State::Held:
+                return Acquire::Held;
+            case State::Refused:
+                state_ = State::None;
+                return Acquire::Busy;
+            case State::Asking:
+                if (now - askedMs_ < kAskTimeoutMs)
+                    return Acquire::Waiting;
+                out.push_back({LockMsg::Release, seq_}); // a grant still on its way is given back
+                state_ = State::None;
+                timedOut_ = true;
+                return Acquire::Busy;
+            case State::None:
+                break;
+            }
+            seq_ = static_cast<uint16_t>(seq_ + 1);
+            state_ = State::Asking;
+            askedMs_ = now;
+            timedOut_ = false;
+            out.push_back({LockMsg::Request, seq_});
+            return Acquire::Waiting;
+        }
+
+        // This player is done with the box (or no longer waits for it).
+        void Release(std::vector<Send>& out)
+        {
+            if (host_)
+            {
+                if (holder_ == Holder::Host)
+                    holder_ = Holder::None;
+                return;
+            }
+            if (state_ == State::Held || state_ == State::Asking)
+                out.push_back({LockMsg::Release, seq_});
+            state_ = State::None;
+        }
+
+        // The other PC's lock message.
+        void OnMessage(LockMsg msg, uint16_t seq, std::vector<Send>& out)
+        {
+            if (host_)
+            {
+                if (msg == LockMsg::Request)
+                {
+                    if (holder_ == Holder::Host)
+                    {
+                        out.push_back({LockMsg::Busy, seq});
+                        return;
+                    }
+                    holder_ = Holder::Guest;
+                    guestSeq_ = seq;
+                    out.push_back({LockMsg::Grant, seq});
+                }
+                else if (msg == LockMsg::Release && holder_ == Holder::Guest && seq == guestSeq_)
+                    holder_ = Holder::None;
+                return;
+            }
+            if (state_ != State::Asking || seq != seq_)
+                return; // an answer to an older request (released already)
+            if (msg == LockMsg::Grant)
+                state_ = State::Held;
+            else if (msg == LockMsg::Busy)
+                state_ = State::Refused;
+        }
+
+        bool HeldHere() const { return host_ ? holder_ == Holder::Host : state_ == State::Held; }
+        bool HeldByOther() const { return host_ && holder_ == Holder::Guest; }
+        bool Asking() const { return !host_ && state_ == State::Asking; }
+        bool TimedOut() const { return timedOut_; } // the last Busy was no answer, not the host's player
+        void Reset()
+        {
+            holder_ = Holder::None;
+            state_ = State::None;
+            timedOut_ = false;
+        }
+
+    private:
+        enum class Holder : uint8_t { None, Host, Guest };
+        enum class State : uint8_t { None, Asking, Held, Refused };
+        bool host_;
+        Holder holder_ = Holder::None; // host
+        uint16_t guestSeq_ = 0;        // host: the guest's request that holds it
+        State state_ = State::None;    // guest
+        uint16_t seq_ = 0;             // guest: its last request
+        uint64_t askedMs_ = 0;
+        bool timedOut_ = false;
     };
 }
