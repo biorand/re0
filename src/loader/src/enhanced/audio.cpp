@@ -75,8 +75,10 @@ namespace
     std::atomic<int> s_forceIndex{-2}; // -2 none, -1 the default device, else an XAudio2 device index
     std::atomic<unsigned> s_rebinds{0};
     std::atomic<unsigned> s_failures{0};
+    // Under s_lock: XAudio2 stopped with a critical error and hasn't been started again yet; failed rebinds in a row.
+    bool s_needsStart;
+    unsigned s_failStreak;
     HANDLE s_wake;
-    bool s_installed;
 
     template <typename T>
     bool PatchSlot(void** vtable, int slot, T hook, T& original)
@@ -84,11 +86,10 @@ namespace
         void* current = vtable[slot];
         if (current == reinterpret_cast<void*>(hook))
             return true;
-        void* value = reinterpret_cast<void*>(hook);
-        if (!enhanced::WriteMemory(&vtable[slot], &value, sizeof(value)))
-            return false;
+        // The original first: another thread may call through the slot as soon as it points at the hook.
         original = reinterpret_cast<T>(current);
-        return true;
+        void* value = reinterpret_cast<void*>(hook);
+        return enhanced::WriteMemory(&vtable[slot], &value, sizeof(value));
     }
 
     // --- Devices ----------------------------------------------------------------------------------------
@@ -222,6 +223,17 @@ namespace
         s_master = nullptr;
     }
 
+    // A failed rebind (under s_lock): what the next try needs again, and a log line for the first failure in a row and
+    // every 30th (the worker retries with a growing wait while there is no output).
+    bool Failed(const logic::State& st)
+    {
+        if (st.boundLost)
+            s_boundLost = true;
+        if (st.criticalError)
+            s_criticalError = true;
+        return s_failStreak++ % 30 == 0;
+    }
+
     // Makes the real mastering voice again on the device logic::Decide picks, and points our submix voice at it.
     // Returns false when it should be tried again later (no device, or XAudio2 refused).
     bool Rebind(IMMDeviceEnumerator* enumerator)
@@ -235,6 +247,8 @@ namespace
         st.boundId = s_master != nullptr ? s_boundId : L"";
         st.boundLost = s_boundLost.exchange(false) || s_master == nullptr;
         st.criticalError = s_criticalError.exchange(false);
+        if (st.criticalError)
+            s_needsStart = true;
         st.forced = forced != -2;
         s_defaultChanged = false;
         std::wstring defaultId = DefaultEndpointId(enumerator);
@@ -250,9 +264,9 @@ namespace
         int index = forced >= 0 ? forced : logic::PickDevice(devices, defaultId);
         if (index < 0 || index >= static_cast<int>(devices.size()))
         {
-            enhanced::Log("audio: no output device to move to (%zu devices); trying again later", devices.size());
-            if (st.boundLost)
-                s_boundLost = true;
+            if (Failed(st))
+                enhanced::Log("audio: no output device to move to (%zu devices, index %d); trying again later",
+                              devices.size(), index);
             ReleaseSRWLockExclusive(&s_lock);
             return false;
         }
@@ -274,8 +288,9 @@ namespace
         {
             s_failures++;
             NoteBound(-1, nullptr);
-            enhanced::Log("audio: could not make the mastering voice (0x%08lX); no sound until the next try",
-                         static_cast<unsigned long>(hr));
+            if (Failed(st))
+                enhanced::Log("audio: could not make the mastering voice (0x%08lX); no sound until the next try",
+                              static_cast<unsigned long>(hr));
             ReleaseSRWLockExclusive(&s_lock);
             return false;
         }
@@ -283,14 +298,26 @@ namespace
         SendDescriptor send{0, master};
         VoiceSends sends{1, &send};
         hr = s_submixSetOutputVoices(proxy, &sends);
-        if (st.criticalError)
-            Slot<StartEngineFn>(engine, kStartEngine)(engine);
+        if (FAILED(hr))
+        {
+            // Not connected: the game would stay silent. Undo, so the next try makes it again (as a lost device).
+            DestroyMaster();
+            s_failures++;
+            NoteBound(-1, nullptr);
+            if (Failed(st))
+                enhanced::Log("audio: the submix voice could not be connected (0x%08lX); no sound until the next try",
+                              static_cast<unsigned long>(hr));
+            ReleaseSRWLockExclusive(&s_lock);
+            return false;
+        }
+        if (s_needsStart && SUCCEEDED(Slot<StartEngineFn>(engine, kStartEngine)(engine)))
+            s_needsStart = false;
         NoteBound(index, &details[static_cast<size_t>(index)]);
         s_rebinds++;
-        enhanced::LogW(L"audio: output moved to device %d, %s (%hs)%hs", index, s_boundName, logic::ReasonName(reason),
-                      SUCCEEDED(hr) ? "" : ", but the submix voice could not be connected");
+        s_failStreak = 0;
+        enhanced::LogW(L"audio: output moved to device %d, %s (%hs)", index, s_boundName, logic::ReasonName(reason));
         ReleaseSRWLockExclusive(&s_lock);
-        return SUCCEEDED(hr);
+        return true;
     }
 
     DWORD WINAPI Worker(void*)
@@ -305,7 +332,8 @@ namespace
             WaitForSingleObject(s_wake, wait);
             // Windows reports a change once per role and may switch twice in a row: let it settle.
             Sleep(150);
-            wait = Rebind(enumerator) ? INFINITE : 2000;
+            // A failed try is retried after 2 s, doubling up to a minute; a device change wakes it at once.
+            wait = Rebind(enumerator) ? INFINITE : (wait == INFINITE ? 2000 : (wait < 60000 ? wait * 2 : 60000));
         }
     }
 
@@ -511,13 +539,8 @@ namespace enhanced
         s_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         s_realCoCreateInstance = reinterpret_cast<decltype(&CoCreateInstance)>(HookImport(
             GetModuleHandleW(nullptr), "ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(&Hook_CoCreateInstance)));
-        s_installed = s_realCoCreateInstance != nullptr && s_wake != nullptr;
-        Log("audio: CoCreateInstance hook: %s", s_installed ? "ok" : "FAILED");
-    }
-
-    bool AudioFollowInstalled()
-    {
-        return s_installed;
+        bool installed = s_realCoCreateInstance != nullptr && s_wake != nullptr;
+        Log("audio: CoCreateInstance hook: %s", installed ? "ok" : "FAILED");
     }
 
     void AudioTest(int op, int index, char* message, size_t size)
@@ -530,6 +553,10 @@ namespace enhanced
                 SetEvent(s_wake);
             for (int i = 0; i < 100 && s_rebinds == before && s_forceIndex != -2; i++)
                 Sleep(20);
+            // Not taken (no output yet, or the hooks failed): withdraw it, or a later real device change would be
+            // treated as this test.
+            int pending = op == 2 ? index : -1;
+            s_forceIndex.compare_exchange_strong(pending, -2);
             Sleep(30);
         }
         AcquireSRWLockShared(&s_lock);
