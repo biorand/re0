@@ -1924,6 +1924,7 @@ $global:DropMoments['Choice'] = { param($Leaver) $global:DropCtx.Tr00 = $true
         $pa = PhaseNo A
         if ($pa -eq 2 -and (StateOf B).Status -match 'chooses') { return }
         if ($pa -eq 5) { K Enter 4 A }
+        elseif ((PhaseNo B) -eq 5) { K Enter 4 B } # the guest ran T3 first (its room loaded first): its item screen
         elseif ((EventOf A).InEvent -or (EventOf B).InEvent) { try { Skip-Event | Out-Null } catch {} }
         Start-Sleep -Milliseconds 300
     }
@@ -2256,7 +2257,7 @@ $global:DropMoments['Valve'] = { param($Leaver)
     $here = (Room A) -eq 165 -and (Room B) -eq 165 -and "$(& $Insp -p A 'flags 377')" -match '= 1'
     if (-not $here) { Start-BossFight QueenLeech2 | Out-Null; End-QueenLeech2 B A | Out-Host; Settle-All 30 | Out-Null }
     foreach ($f in 378..381) { Flag A $f 0 }; Start-Sleep -Milliseconds 600
-    Mark A; Tp A 421.6 2700 -5393.5 | Out-Null; Start-Sleep 0.3; Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    Mark A; Tp A 421.6 2700 -5393.5 -90 | Out-Null; Start-Sleep 0.3; Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
     if (-not (Wait-Log A 'valve 1 \(flag' 3)) { Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; if (-not (Wait-Log A 'valve 1 \(flag' 3)) { throw 'the valve turn did not start' } }
     Start-Sleep 2; $global:DropCtx.Room = 165
 }
@@ -2268,7 +2269,7 @@ function Test-ValveAlone {
     if (-not $here) { Start-BossFight QueenLeech2 | Out-Null; End-QueenLeech2 B A | Out-Host; Settle-All 30 | Out-Null }
     if (Proc B) { Stop-I B; Wait-NetDown A 8 | Out-Null }
     foreach ($f in 378..381) { Flag A $f 0 }; Start-Sleep -Milliseconds 600
-    Mark A; Tp A 421.6 2700 -5393.5 | Out-Null; Start-Sleep 0.3
+    Mark A; Tp A 421.6 2700 -5393.5 -90 | Out-Null; Start-Sleep 0.3
     for ($k = 0; $k -lt 2 -and -not (Wait-Log A 'valve 1 \(flag' 0.01); $k++) { Bot A; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Wait-Log A 'valve 1 \(flag' 3 | Out-Null }
     if (-not (Wait-Log A 'valve 1 \(flag' 0.01)) { return 'FAIL: the turn did not start' }
     if (-not (Wait-Log A 'valve 1 turned' 20)) { return 'FAIL: not turned in 20 s' }
@@ -2488,10 +2489,11 @@ function End-QueenLeech2([string]$Shooter = 'B', [string]$Owner = 'A', [int]$Hp 
 # results and the clear save come next. ~100 s.
 function Turn-Valves([string]$I = 'A') {
     $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $I
-    $valves = @(@(421.6, -5393.5), @(217.7, -6778.2), @(2279.1, -5403.8), @(123.7, -6026.2))
+    # x, z, and the stand's facing (the loader's ValveYaw in degrees: since 16 Dec 2026 the turn needs her to face it).
+    $valves = @(@(421.6, -5393.5, -90), @(217.7, -6778.2, 0), @(2279.1, -5403.8, 180), @(123.7, -6026.2, 0))
     for ($n = 0; $n -lt 4; $n++) {
         $v = $valves[$n]; $t = [Diagnostics.Stopwatch]::StartNew()
-        Tp $I $v[0] 2700 $v[1] | Out-Null; Start-Sleep 0.3; Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+        Tp $I $v[0] 2700 $v[1] $v[2] | Out-Null; Start-Sleep 0.3; Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
         if (-not (Wait-Log $I "valve $($n + 1) \(flag" 3)) { Send-Re0Input -Keys F -TtlFrames 6 | Out-Null }
         $done = [bool](Wait-Log $I "valve $($n + 1) turned" 30)
         $t2 = [Diagnostics.Stopwatch]::StartNew(); while ($t2.Elapsed.TotalSeconds -lt 6 -and -not ((EventOf A).InEvent -or (EventOf B).InEvent)) { Start-Sleep 0.2 }
@@ -4476,5 +4478,20 @@ function Test-ReloadHold([string]$Leaver = 'A', [double]$HoldSec = 40) {
     Settle-All 20 @($stayer) | Out-Null
     $s = Who $stayer; $r.Stayer = "{0} in {1}; partner {2} in {3} (left at {4})" -f $s.Ctrl, $s.CtrlRoom, $s.Partner, $s.PartnerRoom, $lv.CtrlRoom
     $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+
+# Open items day (16 Dec 2026): the valve turn needs Rebecca to face the valve (kValveFacing, 80 degrees). In pl18's valve
+# phase (flag 377), Rebecca's player ($I) at valve 1's stand point facing away (yaw +90, the stand's facing is -90), then
+# 60 degrees off, then facing it: Action each time. Flags 378.. cleared first.
+function Test-ValveFacing([string]$I = 'A') {
+    $r = [ordered]@{ Away = $null; Off60 = $null; Facing = $null }
+    foreach ($f in 378..381) { Flag $I $f 0 }; Start-Sleep -Milliseconds 600
+    foreach ($c in @(@('Away', 90), @('Off60', -30), @('Facing', -90))) {
+        Mark $I; Tp $I 421.6 2700 -5393.5 $c[1] | Out-Null; Start-Sleep 0.4; Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+        $l = Wait-Log $I 'valve 1( \(flag|: Action)' 3
+        $r[$c[0]] = if ($l -match 'facing (\d+) degrees away') { "refused ($($Matches[1]) deg)" } elseif ($l -match 'valve 1 \(flag') { 'turn started' } else { 'nothing' }
+        if ($r[$c[0]] -eq 'turn started') { [void](Wait-Log $I 'valve 1 turned' 20) }
+    }
     [pscustomobject]$r
 }
