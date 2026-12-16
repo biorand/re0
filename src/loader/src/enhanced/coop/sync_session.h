@@ -126,7 +126,10 @@ namespace enhanced::coop::sync
             m_hp[1] = g.hp[1];
         }
 
-        void OnLocalFrame(const GameFrame& g, uint64_t nowMs, Outbox& out)
+        // hashes = false: no state hashes this frame (the glue: this PC's room changes in it). Our own room is updated
+        // after this (OnLocalRoom), so the room just entered, with the units its load spawned, would be hashed as a room
+        // nobody is in, against the other PC's stored copy: one unconfirmed mismatch per room entered (resync audit).
+        void OnLocalFrame(const GameFrame& g, uint64_t nowMs, Outbox& out, bool hashes = true)
         {
             size_t before = out.size();
             m_flags.OnLocalFrame(g.flags, out);
@@ -134,7 +137,7 @@ namespace enhanced::coop::sync
             m_hp[0] = g.hp[0];
             m_hp[1] = g.hp[1];
             Count(out, before);
-            if (m_desync.Due(nowMs))
+            if (hashes && m_desync.Due(nowMs))
             {
                 auto h = Local();
                 StateHashes s;

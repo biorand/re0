@@ -197,6 +197,7 @@ namespace enhanced::coop::sync
             m_stats.compared++;
             auto diff = DiffHashes(remote, local, EmptyRoomHash);
             m_stats.mismatches += static_cast<uint32_t>(diff.size());
+            m_lastDiff = diff;
             std::map<uint32_t, uint32_t> streaks;
             for (const auto& b : diff)
             {
@@ -219,6 +220,8 @@ namespace enhanced::coop::sync
 
         const DesyncStats& Stats() const { return m_stats; }
         const DesyncConfig& Config() const { return m_config; }
+        // The blocks that differed at the last comparison (before confirmation; empty when they matched).
+        const std::vector<BlockId>& LastDiff() const { return m_lastDiff; }
 
     private:
         static uint32_t Key(const BlockId& b)
@@ -231,6 +234,7 @@ namespace enhanced::coop::sync
         uint64_t m_lastSend = 0;
         std::map<uint32_t, uint32_t> m_streak;
         std::map<uint32_t, uint64_t> m_lastResync;
+        std::vector<BlockId> m_lastDiff;
         DesyncStats m_stats;
     };
 }

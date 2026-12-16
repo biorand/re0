@@ -1606,6 +1606,21 @@ namespace
             uint64_t now = NowMs64();
             if (d.mismatches != s_seenMismatches)
             {
+                // Which blocks differed (unconfirmed: a second comparison in a row makes it a resync).
+                char what[160] = "";
+                size_t n = 0;
+                for (const auto& b : s_session->Desync().LastDiff())
+                {
+                    char room[16] = "";
+                    if (b.kind == sync::BlockKind::Room)
+                        enhanced::FormatRoomCode(b.room, room);
+                    static const char* const kKind[] = {"?", "flags", "bag", "room", "hp", "save"};
+                    unsigned k = static_cast<unsigned>(b.kind);
+                    if (n < sizeof(what))
+                        n += static_cast<size_t>(std::snprintf(what + n, sizeof(what) - n, " %s%s%s", k < 6 ? kKind[k] : "?",
+                                                               b.kind == sync::BlockKind::Room ? " " : "", b.kind == sync::BlockKind::Room ? room : ""));
+                }
+                enhanced::Log("coop: sync: hashes differ (%u -> %u, not confirmed yet):%s", s_seenMismatches, d.mismatches, what);
                 s_seenMismatches = d.mismatches;
                 s_lastMismatchMs = now;
             }
@@ -3881,8 +3896,8 @@ namespace enhanced::coop
                 }
         }
         s_session->SetArrange(View());
-        s_session->OnLocalFrame(g, now, s_out);
         uint16_t room = LocalListRoom();
+        s_session->OnLocalFrame(g, now, s_out, room == s_lastRoom || room == sync::kNoRoom);
         if (room != s_lastRoom && room != sync::kNoRoom)
         {
             s_lastRoom = room;

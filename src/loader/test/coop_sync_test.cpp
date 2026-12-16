@@ -2783,9 +2783,31 @@ void TestPlayerNodesStayOut()
     CHECK(!plain.MoveToRoom(46, 6, &track)); // already there
 }
 
-int main()
+// Resync audit (16 Dec 2026): no state hashes in the frame this PC's room changes (the glue passes false). Its own
+// room is updated after OnLocalFrame, so the room just entered would be hashed as one nobody is in.
+void TestNoHashesOnRoomChange()
 {
-    TestFormat();
+    Peer p{Player::Host};
+    p.s.Start(p.Frame(), p.out);
+    p.out.clear();
+    auto hashes = [&] {
+        int n = 0;
+        for (const auto& m : p.out)
+            n += m.type == static_cast<uint16_t>(SyncMessage::StateHashes) ? 1 : 0;
+        p.out.clear();
+        return n;
+    };
+    uint64_t now = 100000;
+    p.s.OnLocalFrame(p.Frame(), now, p.out, false);
+    CHECK(hashes() == 0);
+    p.s.OnLocalFrame(p.Frame(), now + 16, p.out); // due still: sent on the next frame
+    CHECK(hashes() == 1);
+    p.s.OnLocalFrame(p.Frame(), now + 32, p.out); // the interval
+    CHECK(hashes() == 0);
+}
+
+int main()
+{    TestFormat();
     TestMoveToRoom();
     TestRecordPlayers();
     TestPlayerNodesStayOut();
@@ -2795,6 +2817,7 @@ int main()
     TestTwoOwnDropsTakenBeforeAnswer();
     TestPickupClaims();
     TestRoomHashTolerance();
+    TestNoHashesOnRoomChange();
     TestStoredFixedRooms();
     TestFlagsNoEcho();
     TestPerPcFlags();
