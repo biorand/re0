@@ -2902,9 +2902,63 @@ void TestObjectMirror()
     CHECK(apply.objects.size() == 1 && apply.objects[0].SameState(s));
 }
 
+// A crate both players push (16 Dec 2026, follow-ups): the pusher's own crate never takes the other's states, and
+// the host's crate wins when both stop.
+void TestPushArbiter()
+{
+    ObjectState crate;
+    crate.room = 73;
+    crate.type = 112;
+    crate.id = 3;
+    ObjectState other = crate;
+    other.id = 4;
+
+    PushArbiter guest;
+    guest.SetRole(false);
+    CHECK(guest.Accept(crate, 1000)); // not pushing: the host's states apply
+    guest.SetLocal(&crate, 1000);
+    CHECK(!guest.Accept(crate, 1016) && guest.Accept(other, 1016)); // pushing: that crate's wait, others apply
+    guest.SetLocal(nullptr, 1100);
+    CHECK(guest.Accept(crate, 1116)); // the guest has no grace
+    ObjectState key;
+    CHECK(!guest.ResendDue(5000, key));
+
+    PushArbiter host;
+    host.SetRole(true);
+    host.SetLocal(&crate, 1000);
+    CHECK(!host.Accept(crate, 1016));
+    host.SetLocal(nullptr, 1100);
+    CHECK(!host.Accept(crate, 1200) && host.Accept(other, 1200)); // the grace
+    CHECK(!host.ResendDue(1500, key));
+    CHECK(host.ResendDue(1100 + kPushGraceMs, key) && key.SameObject(crate)); // refused some: its own state again
+    CHECK(!host.ResendDue(3000, key)); // once
+    CHECK(host.Accept(crate, 3000));
+
+    PushArbiter alone; // a push the other player never answered: nothing to send again
+    alone.SetRole(true);
+    alone.SetLocal(&crate, 1000);
+    alone.SetLocal(nullptr, 1100);
+    CHECK(!alone.ResendDue(5000, key));
+
+    // The resend goes out though the other PC was already sent that state.
+    ObjectMirror m;
+    Outbox out;
+    crate.pos[0] = 409.8f;
+    m.OnLocalChange(crate);
+    CHECK(m.Update(1000, out) == 1);
+    m.OnLocalChange(crate);
+    CHECK(m.Update(1100, out) == 0);
+    m.OnLocalChange(crate, true);
+    CHECK(m.Update(1200, out) == 1);
+    crate.flags = kObjectPushed; // the flag of a pushed crate (sent again to a player who comes into the room)
+    ObjectState got;
+    CHECK(Decode(Encode(crate), got) && got.SameState(crate));
+}
+
 int main()
 {
     TestObjectMirror();
+    TestPushArbiter();
     TestSoloCharacter();
     TestTimerRefreshUnreliable();
     TestReloadedRuns();

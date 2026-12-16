@@ -4715,3 +4715,78 @@ function TwSave([string]$I, [int]$SlotIdx = 17, [int]$Char = 0) {
     "screen: $((SaveScr $I).Line)"
 }
 function FileHash([string]$P) { if (Test-Path $P) { (Get-FileHash $P -Algorithm SHA1).Hash.Substring(0, 12) } else { 'none' } }
+
+# A pushable crate (sh0f, warp 51: obj 3 at (496, 600, 2280), pushed along x). Its position on $I.
+function CratePos([string]$I, [int]$Id = 3) { $l = Objs $I $Id | Select-Object -First 1; if ($l -match 'pos \(([-\d.]+),([-\d.]+),([-\d.]+)\)') { , [double[]]@($Matches[1], $Matches[2], $Matches[3]) } }
+# Puts $I against the crate's side to push it $Dir (-x from its +x side, +x from its -x side) and starts holding the
+# movement key that pushes it that way there (camera-relative controls: PushKey) for $Ms (bot input; returns at once).
+$script:PushKeys = @{}
+function Start-Push([string]$I, [ValidateSet('-x', '+x')][string]$Dir, [int]$Ms = 2000, [int]$Id = 3, [string]$Key = '', [double]$DZ = 0) {
+    $c = CratePos $I $Id
+    $s = if ($Dir -eq '-x') { 1 } else { -1 }
+    if (-not $Key) { $Key = $script:PushKeys["$I$Dir"] }
+    Tp $I ($c[0] + $s * 124) $c[1] ($c[2] + $DZ) (-90 * $s)
+    Start-Sleep -Milliseconds 250
+    Bot $I; Send-Re0Input -Keys $Key -TtlFrames ([Math]::Min(300, [int]($Ms * 60 / 1000))) | Out-Null
+}
+# The key that pushes the crate $Dir for $I (found once per process and cached): each of S, W, A, D is held from the
+# push spot until one moves the crate (a real push, which is fine: callers read the crate afterwards).
+function PushKey([string]$I, [ValidateSet('-x', '+x')][string]$Dir, [int]$Id = 3) {
+    if ($script:PushKeys["$I$Dir"]) { return $script:PushKeys["$I$Dir"] }
+    foreach ($k in 'S', 'W', 'A', 'D') {
+        $c0 = CratePos $I $Id
+        Start-Push $I $Dir 2500 $Id $k
+        Start-Sleep -Milliseconds 2700
+        $c1 = CratePos $I $Id
+        if ([Math]::Abs($c1[0] - $c0[0]) -gt 1) { $script:PushKeys["$I$Dir"] = $k; return $k }
+    }
+    $script:PushKeys["$I$Dir"] = 'W'; 'W'
+}
+# One push case in sh0f (both players there, joined): $Pusher pushes the crate $Dir; the other player meanwhile
+# watches (none), is in the inventory (inv), or pushes the same crate from the other side (both) or beside it the same way
+# (same; for both and same its key must be known,
+# from an earlier case of that player and direction). Then the crate on both PCs: pass when the two agree (within 1 unit)
+# and it moved (or both pushed).
+function Test-Push([string]$Pusher = 'A', [ValidateSet('-x', '+x')][string]$Dir = '-x', [ValidateSet('none', 'inv', 'both', 'same')][string]$Other = 'none', [int]$Ms = 2000, [int]$Id = 3) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $o = if ($Pusher -eq 'A') { 'B' } else { 'A' }
+    if ($Other -notin 'both', 'same') { Tp $o 250 600 2650 } # out of the crate's way (a push stops at the other player's character)
+    PushKey $Pusher $Dir $Id | Out-Null
+    Start-Sleep -Milliseconds 600
+    $before = CratePos $Pusher $Id
+    if ($Other -eq 'inv') { Open-Inv $o | Out-Null }
+    if ($Other -eq 'same') {
+        Start-Push $Pusher $Dir $Ms $Id '' -40; Start-Push $o $Dir $Ms $Id $script:PushKeys["$o$Dir"] 40
+    }
+    else { Start-Push $Pusher $Dir $Ms $Id }
+    if ($Other -eq 'both') { Start-Push $o $(if ($Dir -eq '-x') { '+x' } else { '-x' }) $Ms $Id }
+    Start-Sleep -Milliseconds ($Ms + 1600) # the push, the last slide and the host's grace (kPushGraceMs)
+    $menu = if ($Other -eq 'inv') { "$o's menu $(MenuOf $o)" } else { '' }
+    if ($Other -eq 'inv') { Close-Menu $o | Out-Null; Start-Sleep -Milliseconds 300 }
+    $a = CratePos 'A' $Id; $b = CratePos 'B' $Id
+    $same = [Math]::Abs($a[0] - $b[0]) -lt 1 -and [Math]::Abs($a[2] - $b[2]) -lt 1
+    $moved = [Math]::Abs($a[0] - $before[0]) -gt 1 -or [Math]::Abs($a[2] - $before[2]) -gt 1
+    '{0}: {1} pushes {2}, other {3}: crate {4:N1} -> A {5:N1} B {6:N1} {7} ({8:N1} s){9}' -f $(if ($same -and ($moved -or $Other -in 'both', 'same')) { 'PASS' } else { 'FAIL' }), $Pusher, $Dir, $Other, $before[0], $a[0], $b[0], $menu, $sw.Elapsed.TotalSeconds, $(if (-not $moved) { ' (not moved)' } else { '' })
+}
+# A crate pushed while the other player is in another room (tr21) and that player comes back: the pusher's PC sends it
+# again (ResendRoomCrates), and the newcomer's crate is where the pusher's is, not where the room starts it.
+function Test-PushRoomReturn([string]$Pusher = 'A', [ValidateSet('-x', '+x')][string]$Dir = '-x', [int]$Id = 3) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $o = if ($Pusher -eq 'A') { 'B' } else { 'A' }
+    PushKey $Pusher $Dir $Id | Out-Null
+    Warp $o 33; Wait-Room $o 33 20 | Out-Null
+    Start-Push $Pusher $Dir 3000 $Id; Start-Sleep -Milliseconds 3500
+    $pp = CratePos $Pusher $Id
+    Warp $o 51; Wait-Room $o 51 20 | Out-Null; Start-Sleep -Milliseconds 1800 # kRoomCratesDelayMs and the send
+    $a = CratePos 'A' $Id; $b = CratePos 'B' $Id
+    '{0}: {1} pushed while {2} was away, {2} came back: A {3:N1} B {4:N1} (the pusher had {5:N1}) ({6:N1} s)' -f $(if ([Math]::Abs($a[0] - $b[0]) -lt 1 -and [Math]::Abs($a[0] - $pp[0]) -lt 1) { 'PASS' } else { 'FAIL' }), $Pusher, $o, $a[0], $b[0], $pp[0], $sw.Elapsed.TotalSeconds
+}
+# Every push case (both joined in sh0f: Warp-Both 51). The keys found are cached in this process; S / D were the ones
+# on 16 Dec 2026 (-x / +x, both players).
+function Test-PushAll {
+    foreach ($c in @(@('A', '-x', 'none'), @('B', '+x', 'none'), @('B', '-x', 'none'), @('A', '+x', 'none'), @('A', '-x', 'inv'), @('B', '+x', 'inv'),
+            @('A', '-x', 'both'), @('B', '-x', 'both'), @('A', '-x', 'same'), @('B', '+x', 'same'), @('A', '+x', 'same'), @('B', '-x', 'same'))) {
+        Test-Push $c[0] $c[1] $c[2] 3000
+    }
+    Test-PushRoomReturn 'A' '-x'; Test-PushRoomReturn 'B' '+x'
+}

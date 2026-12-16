@@ -2434,6 +2434,152 @@ namespace
                 }
             });
     }
+    // A crate this player pushes (uPlayerBase::mpHeld, setPushObst 0x5175C0; resetPushObst 0x516600 clears it): its
+    // state goes to the other PC like an Action run's object, once it moved, and for kPushTailMs after the player let
+    // go (its last slide). The pushes before 16 Dec 2026 moved it on this PC only. pl18's valve (held too) is not a crate.
+    struct PushedCrate
+    {
+        bool active = false;
+        int threadRoom = -1;
+        story::ObjectState key;
+        float start[3] = {};
+        bool moved = false;
+        uint32_t heldMs = 0;
+        bool waitLogged = false;
+    };
+    PushedCrate s_pushed;
+    const void* s_heldNotObject = nullptr; // the last held unit that is no room object (looked up once)
+    story::ObjectState s_pushApplied; // the last state of the other player's applied here (not this player's push)
+    story::PushArbiter s_pushArbiter;
+    constexpr uint32_t kPushTailMs = 500;
+    // The crates pushed in this player's room since it came in (its own pushes and the other player's applied here),
+    // sent again kRoomCratesDelayMs after the other player comes into the room (its load put them back at the start).
+    std::vector<story::ObjectState> s_roomCrates;
+    uint16_t s_roomCratesRoom = sync::kNoRoom;
+    bool s_peerHere = false;
+    uint32_t s_roomCratesDueMs = 0;
+    bool s_roomCratesDue = false;
+    constexpr uint32_t kRoomCratesDelayMs = 1000;
+
+    void NoteRoomCrate(const story::ObjectState& s)
+    {
+        for (auto& c : s_roomCrates)
+            if (c.SameObject(s))
+            {
+                c = s;
+                return;
+            }
+        s_roomCrates.push_back(s);
+    }
+
+    void ResendRoomCrates(uint32_t now)
+    {
+        if (s_localRoom != s_roomCratesRoom)
+        {
+            s_roomCrates.clear();
+            s_roomCratesRoom = s_localRoom;
+            s_roomCratesDue = false;
+        }
+        bool here = s_localRoom != sync::kNoRoom && s_peerRoom == s_localRoom;
+        if (here && !s_peerHere)
+        {
+            s_roomCratesDue = true;
+            s_roomCratesDueMs = now + kRoomCratesDelayMs;
+        }
+        s_peerHere = here;
+        if (!here)
+            s_roomCratesDue = false;
+        if (!s_roomCratesDue || static_cast<int32_t>(now - s_roomCratesDueMs) < 0)
+            return;
+        s_roomCratesDue = false;
+        for (const auto& c : s_roomCrates)
+            s_objects.OnLocalChange(c, true);
+        if (!s_roomCrates.empty())
+            Log("coop: story: the other player came into this room: %u pushed crate(s) sent again", static_cast<unsigned>(s_roomCrates.size()));
+    }
+
+    // The arrange id of a room object unit (type kArrangeObject) in room `room`, or -1.
+    int ArrangeIdOf(int room, const ::game::chara::uCharaBase* unit)
+    {
+        for (int id = 0; id <= 0xFF; id++)
+            if (ObjectUnit(room, kArrangeObject, static_cast<uint8_t>(id), 0, false) == unit)
+                return id;
+        return -1;
+    }
+
+    void WatchPush(uint32_t now)
+    {
+        s_pushArbiter.SetRole(IsHost());
+        auto local = LocalUnit();
+        int scriptRoom = local != nullptr && local->mpScene != nullptr ? local->mpScene->mBaseRoom : -1;
+        ::game::chara::uCharaBase* held = local != nullptr && BaseRoomOfUnit(local) != kRoomPl18 ? local->mpHeld : nullptr;
+        if (s_pushed.active && (scriptRoom != s_pushed.threadRoom || (held == nullptr && now - s_pushed.heldMs > kPushTailMs)))
+            s_pushed.active = false;
+        if (held == nullptr)
+            s_heldNotObject = nullptr; // a later unit at that address may be a crate
+        else
+        {
+            bool same = s_pushed.active && ObjectUnit(s_pushed.threadRoom, s_pushed.key.type, s_pushed.key.id, 0, false) == held;
+            if (!same)
+            {
+                int id = scriptRoom >= 0 && held != s_heldNotObject ? ArrangeIdOf(scriptRoom, held) : -1;
+                if (id >= 0)
+                {
+                    s_pushed = {};
+                    s_pushed.active = true;
+                    s_pushed.threadRoom = scriptRoom;
+                    s_pushed.key.room = ObjectRoomKey(scriptRoom);
+                    s_pushed.key.type = kArrangeObject;
+                    s_pushed.key.id = static_cast<uint8_t>(id);
+                    std::memcpy(s_pushed.start, held->mPos, sizeof s_pushed.start);
+                }
+                else
+                {
+                    s_heldNotObject = held;
+                    held = nullptr; // not a room object
+                }
+            }
+            if (held != nullptr)
+                s_pushed.heldMs = now;
+        }
+        if (s_pushed.active)
+            enhanced::Guarded([&]
+            {
+                story::ObjectState s = s_pushed.key;
+                if (!ReadObjectState(ObjectUnit(s_pushed.threadRoom, s.type, s.id, 0, false), s))
+                    return;
+                if (s_pushApplied.SameObject(s) && std::memcmp(s.pos, s_pushApplied.pos, sizeof s.pos) == 0)
+                    return; // where the other player's push put it
+                if (!s_pushed.moved && std::memcmp(s.pos, s_pushed.start, sizeof s.pos) != 0)
+                {
+                    s_pushed.moved = true;
+                    Log("coop: story: this player pushes object %u/%u from (%.0f, %.0f, %.0f): its state goes to the other player", s.type, s.id,
+                        s_pushed.start[0], s_pushed.start[1], s_pushed.start[2]);
+                }
+                s.flags |= story::kObjectPushed;
+                if (s_pushed.moved)
+                {
+                    s_objects.OnLocalChange(s);
+                    NoteRoomCrate(s);
+                }
+            });
+        // A player holding the crate without moving it (blocked: the other player's character, or the other's push from the
+        // far side) doesn't claim it: the other player's states apply here meanwhile.
+        s_pushArbiter.SetLocal(held != nullptr && s_pushed.active && s_pushed.moved ? &s_pushed.key : nullptr, now);
+        story::ObjectState key;
+        if (s_pushArbiter.ResendDue(now, key))
+        {
+            auto unit = ObjectUnit(scriptRoom, key.type, key.id, 0, false);
+            if (scriptRoom >= 0 && ObjectRoomKey(scriptRoom) == key.room && ReadObjectState(unit, key))
+            {
+                key.flags |= story::kObjectPushed;
+                NoteRoomCrate(key);
+                s_objects.OnLocalChange(key, true);
+                Log("coop: story: both players pushed object %u/%u: the host's crate at (%.0f, %.0f, %.0f) goes to the guest again", key.type,
+                    key.id, key.pos[0], key.pos[1], key.pos[2]);
+            }
+        }
+    }
     // A room object's state from the other player's action: put this PC's unit there if this player is in that room.
     // Its own scripts would find the unit with this PC's room scripts' room (the variant it shows).
     void ApplyObjectState(const story::ObjectState& s, uint32_t now)
@@ -2441,6 +2587,16 @@ namespace
         auto local = LocalUnit();
         auto scene = local != nullptr ? local->mpScene : nullptr;
         int scriptRoom = scene != nullptr ? scene->mBaseRoom : -1;
+        if (!s_pushArbiter.Accept(s, now))
+        {
+            if (!s_pushed.waitLogged)
+            {
+                s_pushed.waitLogged = true;
+                Log("coop: story: object %u/%u: the other player's state waits (%s)", s.type, s.id,
+                    s_pushArbiter.Pushing() ? "this player pushes it" : "the host just pushed it");
+            }
+            return;
+        }
         bool due = ObjectLogDue(s_objectApplyLog, s, now);
         if (scriptRoom < 0 || ObjectRoomKey(scriptRoom) != s.room)
         {
@@ -2459,6 +2615,9 @@ namespace
         std::memcpy(unit->mPos, s.pos, sizeof s.pos);
         std::memcpy(unit->mQuat, s.quat, sizeof s.quat);
         NoteObjectRun(s_objectsApplied, s, now);
+        s_pushApplied = s;
+        if ((s.flags & story::kObjectPushed) != 0)
+            NoteRoomCrate(s);
         bool hidden = (s.flags & story::kObjectHidden) != 0;
         if (hidden != ((unit->mModelHide & kHideScript) != 0))
             unit->setModelVisible(1, !hidden);
@@ -4220,6 +4379,8 @@ namespace enhanced::coop
                 UpdateTimer(now);
                 ApplyStory(now);
                 WatchObjects(now);
+                WatchPush(now);
+                ResendRoomCrates(now);
                 std::vector<story::ObjectState> sentObjects;
                 s_objects.Update(now, s_out, &sentObjects);
                 for (const auto& o : sentObjects)

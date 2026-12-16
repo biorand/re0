@@ -36,11 +36,13 @@ namespace enhanced::coop::story
     //   0x04 u8   nth      the nth node with that type and id (ObjPosSetOff, the TypeNo ops); 0 the first
     //   0x05 u8   flags    kObjectHidden: the script's hide reason is set; kObjectCarriesOther: the sender's script
     //                      attached the receiver's character to it (PlayerAddChild 0x30000: pl01 T7's lift takes the
-    //                      partner standing on it along), so the receiver's player rides it
+    //                      partner standing on it along), so the receiver's player rides it; kObjectPushed: a crate a
+    //                      player pushed (sent again when the other player comes into the room)
     //   0x06 f32  pos[3]
     //   0x12 f32  quat[4]
     inline constexpr uint8_t kObjectHidden = 0x1;
     inline constexpr uint8_t kObjectCarriesOther = 0x2;
+    inline constexpr uint8_t kObjectPushed = 0x4;
     inline constexpr uint32_t kObjectIntervalMs = 100;
 
     struct ObjectState
@@ -83,7 +85,7 @@ namespace enhanced::coop::story
             f = ReadF32(r);
         for (float& f : m.quat)
             f = ReadF32(r);
-        return r.Ok() && ValidRoom(m.room) && (m.flags & ~(kObjectHidden | kObjectCarriesOther)) == 0;
+        return r.Ok() && ValidRoom(m.room) && (m.flags & ~(kObjectHidden | kObjectCarriesOther | kObjectPushed)) == 0;
     }
 
     // The sending side: the objects this PC's own Action runs changed, and when each one's state goes out.
@@ -91,13 +93,14 @@ namespace enhanced::coop::story
     {
     public:
         // An object op of this PC's own Action run left the object in state s.
-        void OnLocalChange(const ObjectState& s)
+        // force: it goes out even if the other PC was already sent this state (PushArbiter::ResendDue).
+        void OnLocalChange(const ObjectState& s, bool force = false)
         {
             for (Entry& e : m_entries)
                 if (e.state.SameObject(s))
                 {
                     e.state = s;
-                    e.pending = !e.hasSent || !e.sent.SameState(s);
+                    e.pending = force || !e.hasSent || !e.sent.SameState(s);
                     e.touched = true;
                     return;
                 }
@@ -144,5 +147,80 @@ namespace enhanced::coop::story
             uint32_t lastSentMs;
         };
         std::vector<Entry> m_entries;
+    };
+
+    // ---- Pushed crates (16 Dec 2026, follow-ups) --------------------------------------------------
+    //
+    // A crate one player pushes (uPlayerBase::mpHeld) moved on that PC only: nothing synced it, and the other PC's
+    // crate stayed where it was (and blocked or let through that player there). The pusher's PC now sends the crate's
+    // state like an Action run's object (ObjectMirror), and the other PC puts its unit there.
+    //
+    // Both players can push the same crate. While this player pushes it (and its push moved it), the other player's
+    // states for it are not applied here (the pusher's own crate must not jump under it). That alone can leave the two crates apart when
+    // both stop at about the same time (each PC applies the other's last state), so the host wins: for
+    // kPushGraceMs after its push ends the host still refuses the guest's states for that crate, and if it refused
+    // any it sends its own state again (ResendDue), which the guest, no longer pushing, applies.
+    //
+    // A room's load puts its crates back where the room starts them (the game keeps no pushed position), so a player
+    // who comes into a room where the other player is had them there while the other player's were pushed: the other
+    // player's PC sends the crates pushed there since it came in (its own pushes and the ones it applied) again, a
+    // second after the newcomer's PlayerState shows it in the room.
+    inline constexpr uint32_t kPushGraceMs = 1000;
+
+    class PushArbiter
+    {
+    public:
+        void SetRole(bool host) { m_host = host; }
+
+        // Every frame: the crate this player pushes now (its room, type, id and nth), or null.
+        void SetLocal(const ObjectState* pushed, uint32_t nowMs)
+        {
+            if (pushed != nullptr)
+            {
+                if (!m_pushing || !m_key.SameObject(*pushed))
+                    m_refused = false;
+                m_key = *pushed;
+                m_pushing = true;
+                m_endMs = nowMs;
+            }
+            else if (m_pushing)
+            {
+                m_pushing = false;
+                m_ended = true;
+                m_endMs = nowMs;
+            }
+        }
+
+        // The other player's state s arrived: true if it applies here.
+        bool Accept(const ObjectState& s, uint32_t nowMs)
+        {
+            if (!m_key.SameObject(s))
+                return true;
+            bool refuse = m_pushing || (m_host && m_ended && nowMs - m_endMs < kPushGraceMs);
+            if (refuse)
+                m_refused = true;
+            return !refuse;
+        }
+
+        // True once when the host's grace after a push ended and it refused the other player's states meanwhile: key
+        // is the crate, whose state the host must send again.
+        bool ResendDue(uint32_t nowMs, ObjectState& key)
+        {
+            if (!m_host || m_pushing || !m_refused || nowMs - m_endMs < kPushGraceMs)
+                return false;
+            m_refused = false;
+            key = m_key;
+            return true;
+        }
+
+        bool Pushing() const { return m_pushing; }
+
+    private:
+        bool m_host = false;
+        bool m_pushing = false;
+        bool m_refused = false;
+        bool m_ended = false;
+        ObjectState m_key;
+        uint32_t m_endMs = 0;
     };
 }
