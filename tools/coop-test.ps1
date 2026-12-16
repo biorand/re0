@@ -4790,3 +4790,69 @@ function Test-PushAll {
     }
     Test-PushRoomReturn 'A' '-x'; Test-PushRoomReturn 'B' '+x'
 }
+
+# ==== Open items day: Marcus's leeches, the Centurion's Rebecca, the last effects and grabs (16 Dec 2026, t3/coop-enemies-5) ====
+# Marcus's five leech slots (+0x73AC, stride 0x10) on $I: per slot its routine/sub, hp, x/y/z, act flag (P = 0xFFFF, parked in
+# him) and Marcus's hide bit (H). One inspector call. Objects: Idx, Unit, R, Sub, Hp, X, Y, Z, Parked, Hidden.
+function MarcusLeeches([string]$I) {
+    $m = Ens $I | ? { $_.Type -eq 0x43 -and $_.Slot -ge 0 } | Select-Object -First 1; if (-not $m) { return }
+    $u = [Convert]::ToInt64($m.Unit, 16)
+    $ptrs = @(& $Insp -p $I ((0..4 | % { "u32 0x{0:X}" -f ($u + 0x73AC + 0x10 * $_) }) -join ' ; ') | % { [Convert]::ToInt64(($_ -replace '.*\(0x([0-9A-F]+)\).*', '$1'), 16) })
+    foreach ($k in 0..4) {
+        $p = $ptrs[$k]; if ($p -eq 0) { continue }
+        $r = @(& $Insp -p $I ("u32 0x{0:X}+0x67A4 ; u32 0x{0:X}+0x67A8 ; i32 0x{0:X}+0x1030 ; f32 0x{0:X}+0x40 ; f32 0x{0:X}+0x44 ; f32 0x{0:X}+0x48 ; u32 0x{0:X}+0x67C4 ; u32 0x{0:X}+0xFC8" -f $p) | % { ("$_" -split '\s+')[0] })
+        [pscustomobject]@{ Idx = $k; Unit = '{0:X8}' -f $p; R = [int]$r[0]; Sub = [int]$r[1]; Hp = [int]$r[2]; X = [int][double]$r[3]; Y = [int][double]$r[4]; Z = [int][double]$r[5]
+            Parked = ([int64]$r[6] -eq 0xFFFF); Hidden = (([int64]$r[7] -band 2) -ne 0) }
+    }
+}
+function LeechLine([string]$I) { (@(MarcusLeeches $I) | % { "#{0} r{1}/{2} hp{3} ({4},{5},{6}){7}{8}" -f $_.Idx, $_.R, $_.Sub, $_.Hp, $_.X, $_.Y, $_.Z, $(if ($_.Parked) { ' P' } else { '' }), $(if ($_.Hidden) { ' H' } else { '' }) }) -join ' | ' }
+# Marcus in $Code (sh05 by default) armed, both warped in (A first: A owns), $Victim placed next to him, his leech armour (+0x6AB4)
+# set to 3 and one shot from A: his pieces fly and the leeches are thrown. Then both PCs' leech slots every ~0.6 s for $Sec:
+# per slot the owner's and the other PC's place, and the distance; then the hits from a leech each PC applied.
+function Leech-Case([string]$Code = 'sh05', [string]$Victim = 'B', [double]$Sec = 20, [switch]$NoWarp) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $id = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId
+    if (-not $NoWarp) { Arm-Room $Code -Types 0x43 | Out-Null; Warp-Both $id | Out-Host; Skip-All 10 1 | Out-Null }
+    Hp-Floor
+    $m = Ens A | ? { $_.Type -eq 0x43 -and $_.Hp -gt 0 } | Select-Object -First 1; if (-not $m) { return "Leech-Case: no live Marcus on A" }
+    $far = Other $Victim
+    Tp $Victim ($m.X + 60) $m.Y $m.Z; Tp $far ($m.X - 250) $m.Y $m.Z
+    & $Insp -p A --write write "0x$($m.Unit)+0x6AB4" (Hex32 3) | Out-Null
+    MarkBoth; Shoot A $m.Slot 3 1
+    $t = [Diagnostics.Stopwatch]::StartNew(); $out = @()
+    while ($t.Elapsed.TotalSeconds -lt $Sec) {
+        $a = @(MarcusLeeches A); $b = @(MarcusLeeches B)
+        $cells = foreach ($k in 1..4) {
+            $x = $a | ? Idx -eq $k; $y = $b | ? Idx -eq $k
+            if (-not $x -and -not $y) { continue }
+            $d = if ($x -and $y) { [int][math]::Sqrt(($x.X - $y.X) * ($x.X - $y.X) + ($x.Z - $y.Z) * ($x.Z - $y.Z)) } else { '-' }
+            "#$k A " + $(if ($x) { "r$($x.R)/$($x.Sub) hp$($x.Hp)$(if ($x.Parked) { 'P' })" } else { 'none' }) + " B " + $(if ($y) { "r$($y.R)/$($y.Sub) hp$($y.Hp)$(if ($y.Parked) { 'P' })" } else { 'none' }) + " d$d"
+        }
+        $out += "{0,5:N1} s {1}" -f $t.Elapsed.TotalSeconds, ($cells -join ' | ')
+        Start-Sleep -Milliseconds 300
+    }
+    $out | Select-Object -Unique
+    "A: $(@(LogAfter A 'leech|child 0x41' 8) -join ' / ')"
+    "B: $(@(LogAfter B 'leech #|child 0x41|leeches made' 12) -join ' / ')"
+    "Leech-Case {0}: {1:N1} s, crashes {2}" -f $Code, $sw.Elapsed.TotalSeconds, (Crashes)
+}
+# Marcus's leeches on both PCs sampled together (two 33 ms samplers, wall clock): for each of the other PC's leech samples, the
+# owner's same slot at the same time minus a lag (0..500 ms, nearest sample); per slot the mean and max distance at the best lag.
+function Leech-Drift([double]$Sec = 6, [string]$Owner = 'A') {
+    $o = $Owner; $p = Other $Owner
+    $mo = @{}; MarcusLeeches $o | % { $mo["0x$($_.Unit)"] = $_.Idx }; $mp = @{}; MarcusLeeches $p | % { $mp["0x$($_.Unit)"] = $_.Idx }
+    $dir = Join-Path $env:TEMP "re0-ldrift-$CoopTag"; New-Item -ItemType Directory -Force $dir | Out-Null
+    $pa = Start-Process -FilePath $Insp -ArgumentList '-p', $o, '-t', $Sec, 'sample', 'enemies', '33' -RedirectStandardOutput "$dir\o.txt" -NoNewWindow -PassThru
+    $pb = Start-Process -FilePath $Insp -ArgumentList '-p', $p, '-t', $Sec, 'sample', 'enemies', '33' -RedirectStandardOutput "$dir\p.txt" -NoNewWindow -PassThru
+    $pa.WaitForExit(); $pb.WaitForExit()
+    $parse = { param($f, $map) foreach ($l in Get-Content $f) { if ($l -match '^(\d+) #\d+\s+type 0x41 .* hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) .* unit (0x[0-9A-F]+)') { $k = $map[$Matches[6]]; if ($null -ne $k) { [pscustomobject]@{ T = [long]$Matches[1]; I = $k; Hp = [int]$Matches[2]; X = [int]$Matches[3]; Z = [int]$Matches[5] } } } } }
+    $so = @(& $parse "$dir\o.txt" $mo); $sp = @(& $parse "$dir\p.txt" $mp)
+    foreach ($k in ($sp | Select-Object -ExpandProperty I -Unique | Sort-Object)) {
+        $oo = @($so | ? I -eq $k); $pp = @($sp | ? I -eq $k); if (-not $oo) { "#${k}: no owner samples"; continue }
+        $best = $null
+        foreach ($lag in 0, 100, 200, 300, 400, 500) {
+            $ds = foreach ($s in $pp) { $t = $s.T - $lag; $n = $oo | Sort-Object { [math]::Abs($_.T - $t) } | Select-Object -First 1; [math]::Sqrt(($n.X - $s.X) * ($n.X - $s.X) + ($n.Z - $s.Z) * ($n.Z - $s.Z)) }
+            $m = ($ds | Measure-Object -Average -Maximum); if (-not $best -or $m.Average -lt $best.Mean) { $best = [pscustomobject]@{ Lag = $lag; Mean = [int]$m.Average; Max = [int]$m.Maximum } }
+        }
+        "#{0}: {1} samples, best lag {2} ms: mean {3} max {4} (hp owner {5} / here {6})" -f $k, $pp.Count, $best.Lag, $best.Mean, $best.Max, $oo[-1].Hp, $pp[-1].Hp
+    }
+}

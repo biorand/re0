@@ -704,6 +704,9 @@ internal static class Program
         }
     }
 
+    // The enemy children made without an arrange slot, by vtable: the small bat, Marcus's leech, body and pieces.
+    static uint ChildType(uint vtable) => vtable switch { 0xCC0458 => 0x35, 0xCC1E60 => 0x41, 0xCC2B38 => 0x44, 0xCC2F70 => 0x45, _ => 0 };
+
     static IEnumerable<string> Enemies(Game g)
     {
         uint gc = g.P(0xDCC0D0), arr = g.P(0xDCC010), sp = g.P(0xDCBF3C);
@@ -717,6 +720,7 @@ internal static class Program
             int slot = g.I32Or(u + 0xFF0, -1);
             uint type = arr != 0 && slot >= 0 && slot < 0x4E8 ? g.U32Or(arr + 0x28 + (uint)slot * 0x5C + 0x0C, 0) : 0;
             if (type == 0 && g.P(u) == 0xCC7CE0) continue; // floor items
+            if (type == 0) type = ChildType(g.P(u)); // children (no arrange slot): by their vtable
             uint scene = g.P(u + 0xFF4);
             int room = scene != 0 ? g.I32Or(scene + 0x0C, -1) : -1;
             // After the unit: the arrange slot (the co-op net id, the same on both PCs), the yaw in degrees from
