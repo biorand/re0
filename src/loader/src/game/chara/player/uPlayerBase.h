@@ -62,6 +62,16 @@ namespace game::chara
         /// The molotov's weapon id.
         static constexpr uint32_t kWeaponMolotov = 14;
 
+        /// The hide reason (uGameModel::setModelVisible) of the weapon unit in the hand: hideWeapon (0x50F8B0, e.g. the
+        /// molotov's throw) sets it, dispWeapon (0x50D670) and equipFireBottle take it back.
+        static constexpr uint32_t kWeaponHideReason = 1;
+
+        /// Lights the molotov's flame (effect 6 of the weapon unit's effect provider) unless its handle mFireBottle is
+        /// live, and shows the bottle; a live flame is moved to the bottle's scene (+0x234 of the effect). The game calls
+        /// it from equipWeapon, dispWeapon, the throw's relight (0x504462), a hit and resetPlayerState.
+        /// @address 0x50D6E0
+        void equipFireBottle();
+
         /// Wears weapon (an item id: what sItem::ItemtoWeapon gives). The molotov's flame is lit here (equipFireBottle
         /// 0x50D6E0: effect 6 of the bottle unit's effect provider, handle mFireBottle), so it gets nothing unless the
         /// weapon's resource was loaded before (sGameChara::preLoad, then isLoadEnd).
