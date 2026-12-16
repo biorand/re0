@@ -1435,6 +1435,10 @@ namespace
     constexpr float kValveFirstEnd = 280.0f, kValveRepeatStart = 100.0f, kValveSeFrame = 40.0f;
     constexpr float kValveWheelLo = 35.0f, kValveWheelHi = 90.0f, kValveWheelLate = 215.0f;
     constexpr float kValveReach = 110.0f;         // Action this close to the stand point (xz)
+    // Open items day (16 Dec 2026): and facing the valve, within this of the stand's facing (M10 had no facing check:
+    // an Action with her back to the wheel turned it). 80 degrees: the stand's facing is the wheel's normal, and a
+    // player beside the wheel looks at it from up to ~60 degrees off it.
+    constexpr float kValveFacing = 1.40f;
     constexpr uint16_t kValveSe = 0xF524;
     struct ValveStand
     {
@@ -1616,6 +1620,14 @@ namespace
             float stand[3];
             if (!ValveStandWorld(local, next, stand) || DistXZ(local, stand) > kValveReach)
                 return;
+            float yaw = 2.0f * std::atan2(local->mQuat[1], local->mQuat[3]);
+            float off = std::remainder(yaw - ValveYaw(next), 6.2831853f);
+            if (std::fabs(off) > kValveFacing)
+            {
+                Log("coop: story: valve %d: Action %.0f units from it, but facing %.0f degrees away: not turned", next + 1, DistXZ(local, stand),
+                    std::fabs(off) * 57.29578f);
+                return;
+            }
             int state = 0, sub = 0;
             ThinkState(local, state, sub);
             if (state != 0 || local->mpThink == nullptr)
@@ -2493,6 +2505,7 @@ namespace
     constexpr int kMenuPhases[] = {2, 5, 11};
 
     uint32_t s_menuCloseMs; // the host's timer ran out in a menu: when Esc was last pressed (0: not)
+    uint32_t s_choiceShownMs; // the last frame this player's own script choice was on screen (ChoiceOp)
 
     bool TimerFollows() { return Active() && s_story->Timer().Follows(); }
 
@@ -2657,17 +2670,20 @@ namespace
                 // dm02's Demo 63 or pl18's Movie 39) runs only once the menu is closed, so the
                 // inventory and the map are closed here with Esc, as the player would (once a second
                 // until they are). Starting the game over inside the inventory instead (initGameOver
-                // 0x5ADCA0, which the GameOver op calls) crashed its screen (0x522AF0 from 0x4DC917). A
-                // message (phase 2) belongs to a script and closes with the player's key.
-                if (IsHost() && t <= story::TimerSync::kMenuFloorTicks && (phase == 5 || phase == 11) && now - s_menuCloseMs >= 1000)
+                // 0x5ADCA0, which the GameOver op calls) crashed its screen (0x522AF0 from 0x4DC917).
+                // Open items day (16 Dec 2026): a message (phase 2) is closed too, with Enter, page by page, as the
+                // player would (before, the other player waited at 0:00.01 until this one closed it). Not a choice
+                // (Enter would answer it): a choice is left to the player, as in single-player.
+                bool message = phase == 2 && now - s_choiceShownMs > 500;
+                if (IsHost() && t <= story::TimerSync::kMenuFloorTicks && (phase == 5 || phase == 11 || message) && now - s_menuCloseMs >= 1000)
                 {
                     if (s_menuCloseMs == 0)
-                        Log("coop: story: timer: ran out while this player is in the %s: closing it (Esc) so the room's game over runs",
-                            phase == 5 ? "inventory" : "map");
+                        Log("coop: story: timer: ran out while this player is in %s: closing it (%s) so the room's game over runs",
+                            phase == 5 ? "the inventory" : phase == 11 ? "the map" : "a message", message ? "Enter" : "Esc");
                     s_menuCloseMs = now == 0 ? 1 : now;
                     s_escInjectUntil = now + kSkipPressMs;
                     s_escInjectEdges = 2;
-                    s_injectKey = kDikEscape;
+                    s_injectKey = message ? kDikReturn : kDikEscape;
                     s_escInjectArmed = true;
                 }
             }
@@ -3314,9 +3330,13 @@ namespace
     constexpr size_t kChoiceOpCount = sizeof(kChoiceOps) / sizeof(kChoiceOps[0]);
     constexpr unsigned kOpRegRes = 0x1B;
     constexpr uint32_t kChoiceWaitMaxMs = 120000; // then the guest shows the choice itself
+    // Open items day (16 Dec 2026): the other player out of the choice's room this long (continuously) won't reach
+    // it: this player answers itself then, not after the whole 120 s (M6c's design limit).
+    constexpr uint32_t kChoiceAwayMs = 10000;
     OpFn s_origChoice[kChoiceOpCount];
     const uint8_t* s_choiceWaitThread;
     uint32_t s_choiceWaitSinceMs;
+    uint32_t s_choicePeerAwayMs; // since when the other player is out of the waiting choice's room (0: in it)
     bool s_choiceWaiting; // for the status line
 
     // The message op at the thread's pc is a choice: the next op reads the result (RegRes), directly or
@@ -3363,12 +3383,21 @@ namespace
         auto& choices = s_story->Choices();
         char code[16];
         RoomCode(room, code);
-        bool waitedOut = s_choiceWaitThread == t && NowMs() - s_choiceWaitSinceMs > kChoiceWaitMaxMs;
+        uint32_t nowMs = NowMs();
+        if (s_choiceWaitThread == t)
+        {
+            if (s_peerRoom == room)
+                s_choicePeerAwayMs = 0;
+            else if (s_choicePeerAwayMs == 0)
+                s_choicePeerAwayMs = nowMs;
+        }
+        bool peerAway = s_choiceWaitThread == t && s_choicePeerAwayMs != 0 && nowMs - s_choicePeerAwayMs > kChoiceAwayMs;
+        bool waitedOut = s_choiceWaitThread == t && (nowMs - s_choiceWaitSinceMs > kChoiceWaitMaxMs || peerAway);
         if (passiveCopy && waitedOut && ThreadAt(t)->mStep == 0)
         {
             // Never shown on a spectator: no answer came (the other player's run took another branch).
-            Log("coop: story: %s choice in %s T%d: no answer from the other player after %u s; not shown here (this player spectates), 0 taken",
-                kChoiceOps[i].name, code, trig, kChoiceWaitMaxMs / 1000);
+            Log("coop: story: %s choice in %s T%d: no answer from the other player after %u s%s; not shown here (this player spectates), 0 taken",
+                kChoiceOps[i].name, code, trig, (nowMs - s_choiceWaitSinceMs) / 1000, peerAway ? " (it is in another room)" : "");
             s_choiceWaitThread = nullptr;
             s_choiceWaiting = false;
             ThreadAt(t)->mResult = 0.0f;
@@ -3384,9 +3413,10 @@ namespace
         bool decides = choices.Decides(replay, automatic, s_story->Triggers().Owner(room)) && !passiveCopy;
         if (decides || (waitedOut && !passiveCopy) || ThreadAt(t)->mStep != 0)
         {
+            s_choiceShownMs = nowMs; // the timer's message close leaves a choice alone
             if (waitedOut && ThreadAt(t)->mStep == 0)
-                Log("coop: story: choice in %s T%d: no answer from the other player after %u s; this player answers", code, trig,
-                    kChoiceWaitMaxMs / 1000);
+                Log("coop: story: choice in %s T%d: no answer from the other player after %u s%s; this player answers", code, trig,
+                    (nowMs - s_choiceWaitSinceMs) / 1000, peerAway ? " (it is in another room)" : "");
             int r = orig(t);
             if (r == 1)
             {
@@ -3417,6 +3447,7 @@ namespace
         {
             s_choiceWaitThread = t;
             s_choiceWaitSinceMs = NowMs();
+            s_choicePeerAwayMs = s_peerRoom == room ? 0 : s_choiceWaitSinceMs;
             Log("coop: story: %s choice in %s T%d: waiting for the other player's answer", kChoiceOps[i].name, code, trig);
         }
         s_choiceWaiting = true;

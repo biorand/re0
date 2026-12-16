@@ -38,7 +38,7 @@ namespace enhanced::coop::push
     constexpr float kGiveWayStep = 6.0f;     // per frame (delta 1), ~180 units/s
     constexpr uint32_t kNoProgressMs = 600;  // a GiveWay that gains less than kProgress in this time
     constexpr float kProgress = 3.0f;
-    constexpr uint32_t kStallMs = 2500;      // pushing into a puppet that doesn't move for this long
+    constexpr uint32_t kStallMs = 1000;      // pushing into a puppet that doesn't move for this long (2500 until 16 Dec 2026)
     constexpr float kStallMove = 20.0f;      // the puppet moved: the stall starts again
     constexpr float kStallTouch = 4.0f;      // "in contact" for the stall: touching + this
 
