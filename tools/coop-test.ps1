@@ -3650,14 +3650,30 @@ function Test-SoloSkip([string]$I = 'B') {
 }
 
 # ==== Combat effects (16 Dec 2026): weapons in hand, bursts, effect spawn counts ======================
-# Wear <I> <item> [amount]: the controlled player's bag slot 0 gets the item and is equipped, and the weapon goes in the
-# hand (bot CoopTest 41: the bot's EquipSlot alone leaves the old weapon in the hand). Items (Item IDs): 2 knife, 3/4
-# handguns, 5 hunting gun, 6 shotgun, 7/8/9 grenade launcher (grenade / napalm / acid), 10 magnum, 11 sub-machine gun,
-# 14 molotov, 22 magnum revolver, 23 rocket launcher.
+# Wear <I> <item> [amount]: the controlled player equips the item as the inventory's Equip does (bot CoopTest 41: the
+# item's bag slot becomes the equipped one, $Amount of it added first as a pickup places it when it isn't in the bag, and
+# the weapon is loaded, then worn: the bag and the hand agree, and the weapon's motions are there). The item an earlier
+# Wear added is taken out first, so a sweep doesn't fill the bag. Items (Item IDs): 2 knife, 3/4 handguns, 5 hunting
+# gun, 6 shotgun, 7/8/9 grenade launcher (grenade / napalm / acid), 10 magnum, 11 sub-machine gun, 14 molotov, 22 magnum
+# revolver, 23 rocket launcher.
+if ($null -eq $global:WearAdded) { $global:WearAdded = @{} }
+# The first bag grid slot of $I's character (Billy on $BilI) holding $Item, or -1.
+function BagSlot([string]$I, [int]$Item) {
+    $who = if ($I -eq $global:BilI) { 'Billy' } else { 'Rebecca' }
+    $l = "$(Insp $I bag | Select-String "^$who")" -replace '.*slots ', '' -replace ' personal.*', ''
+    [array]::IndexOf(@([regex]::Matches($l, '(\d+)x(\d+)') | % { [int]$_.Groups[1].Value }), $Item)
+}
 function Wear([string]$I, [int]$Item, [int]$Amount = 100) {
     $c = if ($I -eq $global:BilI) { 1 } else { 0 }
-    Act4 $I SetBagSlot $c 0 $Item $Amount | Out-Null; Act4 $I EquipSlot $c 0 | Out-Null; Act4 $I CoopTest 41 $Item | Out-Null
+    $prev = $global:WearAdded[$I]; $had = (BagSlot $I $Item) -ge 0
+    # The bot's SetBagSlot can run after a CoopTest sent behind it: wait until the bag shows the old item gone.
+    if (-not $had -and $prev -and $prev -ne $Item) {
+        $s = BagSlot $I $prev
+        if ($s -ge 0) { Act4 $I SetBagSlot $c $s 0 0 | Out-Null; for ($k = 0; $k -lt 20 -and (BagSlot $I $prev) -ge 0; $k++) { Start-Sleep -Milliseconds 50 } }
+    }
+    Act4 $I CoopTest 41 $Item $Amount | Out-Null
     Start-Sleep -Milliseconds 300
+    if (-not $had -and (BagSlot $I $Item) -ge 0) { $global:WearAdded[$I] = $Item }
     $w = & $Insp -p $I 'u32 [[0xDCBF3C]+0x2C]+0x6950'; "Wear ${I}: item $Item -> weapon $w"
 }
 # Aim, then hold fire for $Ms (an automatic weapon's burst), then lower the weapon.

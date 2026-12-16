@@ -330,22 +330,18 @@ function Reg-S1 {
         $rows = @(Test-ObjAction 152 3 @(125) A @{ 240 = 0 } -Via 33)
         Res (@($rows | ? { $_.Other -eq $_.Before }).Count -eq 0 -and $rows.Count -gt 0) (($rows | % { "obj $($_.Obj): $($_.Before) -> $($_.After), other $($_.Other) ($($_.OtherSeen) states seen)" }) -join '; ')
     }
-    Reg-Case 'S1.shots-effects' joined -Checks 'effects: the guest''s SMG burst: the host''s puppet draws the same flashes; team shot counts equal' {
-        # The SMG takes two bag slots: slot 2 (the knife) cleared first, or SetBagSlot refuses it and CoopTest 41 leaves the SMG in a
-        # hand whose bag has the handgun (the character then stands stuck in its aim motion 0x0266).
-        Warp-Both 33 A | Out-Null; $c = if ($BilI -eq 'B') { 1 } else { 0 }
-        $bl = "$(Insp B bag | Select-String "^$(if ($c) { 'Billy' } else { 'Rebecca' })")"; $slots = @([regex]::Matches(($bl -replace '.*slots ', ''), '(\d+)x(\d+)') | Select -First 2 | % { , @([int]$_.Groups[1].Value, [int]$_.Groups[2].Value) })
-        if ($slots.Count -lt 2) { $slots = @(@(3, 15), @(2, 1)) }
-        Act4 B SetBagSlot $c 1 0 0 | Out-Null; Wear B 11 | Out-Null; Start-Sleep 0.5; MarkBoth
+    Reg-Case 'S1.shots-effects' joined -Checks 'effects: the guest''s SMG burst: the host''s puppet draws the same flashes; team shot counts equal; the guest walks with it' {
+        # Wear equips as the inventory does (Open items day, the SMG walk): the SMG goes where the bag has room.
+        Warp-Both 33 A | Out-Null; Wear B 11 | Out-Null; Start-Sleep 0.5; MarkBoth
         Burst B 1200; Start-Sleep 1.5
         # The SMG's flash (0x5053C8) is spawned on the weapon's unit ('other' in effect_log) on both PCs.
         $cnt = { param($i) $n = 0; FxCount $i | ? { $_ -match '^0x5053C8 \w+ x(\d+)' } | % { $n += [int]$Matches[1] }; $n }
         # The puppet's burst starts a little later and ends with the owner's: it can draw up to 2 flashes fewer (14 against 14-16 over 15 runs).
         $own = & $cnt B; $pup = & $cnt A; $ca = Counts A; $cb = Counts B
-        # The guest's first two slots and weapon back: with the bot's SMG in hand its player doesn't walk (W/S/A/D; motion
-        # 0x0309, then 0x0266), which failed the reconnect and the kills after this case.
-        foreach ($k in 0, 1) { Act4 B SetBagSlot $c $k $slots[$k][0] $slots[$k][1] | Out-Null }; Act4 B EquipSlot $c 0 | Out-Null; Act4 B CoopTest 41 $slots[0][0] | Out-Null
-        Res ($own -gt 0 -and [math]::Abs($own - $pup) -le 2 -and $ca.Shots -eq $cb.Shots) "flashes B $own / puppet on A $pup; shots A $($ca.Shots) B $($cb.Shots); back to $(BagLine B | % { ($_ -split ' / ' | ? { $_ -match "^$(if ($c) { 'Billy' } else { 'Rebecca' })" }) })"
+        # The guest walks with the SMG in hand (open floor, ~300 units in 0.8 s): the old test wear equipped it before its
+        # resource was loaded, without its motion lists, and the guest couldn't walk.
+        Tp B 7739 250 130 0; Start-Sleep 0.4; $walk = Moved B 800; $wpn = (Insp B players | Select-String '^controlled').Line -replace '.* weapon (\d+).*', '$1'
+        Res ($own -gt 0 -and [math]::Abs($own - $pup) -le 2 -and $ca.Shots -eq $cb.Shots -and $walk -gt 100) "flashes B $own / puppet on A $pup; shots A $($ca.Shots) B $($cb.Shots); B walked $walk with weapon $wpn"
     }
     Reg-Case 'S1.kills' joined -Full -Checks 'M5: tr1e''s zombies at HP 1, shot by the guest: dead on both PCs' {
         Warp-Both 30 A | Out-Null; Prep-Fight A | Out-Null; $k = Kill-All B 20; Start-Sleep 2
