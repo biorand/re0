@@ -1428,7 +1428,42 @@ void TestSwapLabels()
     CHECK(Near(PulseAlpha(kPulseMs), 1.0f));
     for (uint32_t t = 0; t < 2 * kPulseMs; t += 37)
         CHECK(PulseAlpha(t) >= kPulseLow - 1e-4f && PulseAlpha(t) <= 1.0f + 1e-4f);
-    CHECK(kPulseMs >= 2000 && kPulseMs <= 3000 && Near(kPulseLow, 0.6f));
+    // Half to full, slowly (Ted, 16 Dec 2026): never below 0.5 once faded in.
+    CHECK(kPulseMs >= 2000 && kPulseMs <= 3500 && Near(kPulseLow, 0.5f));
+    float lo = 1.0f, hi = 0.0f;
+    for (uint32_t t = 0; t < 3 * kPulseMs; t += 16)
+        lo = PulseAlpha(t) < lo ? PulseAlpha(t) : lo, hi = PulseAlpha(t) > hi ? PulseAlpha(t) : hi;
+    CHECK(lo >= 0.5f - 1e-4f && Near(lo, 0.5f, 0.01f) && Near(hi, 1.0f, 0.01f));
+
+    // The label is wanted the whole time this player has no character of its own.
+    LabelInputs in;
+    CHECK(!LabelWanted(in));
+    in.session = true;
+    CHECK(!LabelWanted(in));
+    in.storyOn = true;
+    in.storySpectating = true;
+    CHECK(LabelWanted(in));
+    in.flagsSpectating = false; // the story's roles decide while it exists (the other player's directive)
+    CHECK(LabelWanted(in));
+    in.storySpectating = false;
+    in.flagsSpectating = true;
+    CHECK(!LabelWanted(in));
+    // Between story sessions (a resync, the join load): the flags' split roles keep it up.
+    in.storyOn = false;
+    in.storySpectating = false;
+    in.flagsSpectating = true;
+    CHECK(LabelWanted(in));
+    in.flagsSpectating = false;
+    CHECK(!LabelWanted(in));
+    // The voluntary watch, story or not.
+    in.watching = true;
+    CHECK(LabelWanted(in));
+    in.storyOn = true;
+    CHECK(LabelWanted(in));
+    // No session (disconnected, or the session ended): never.
+    in.session = false;
+    in.storySpectating = in.flagsSpectating = true;
+    CHECK(!LabelWanted(in));
 
     Fade f;
     CHECK(f.Update(false, 1000) == 0.0f && !f.Visible());

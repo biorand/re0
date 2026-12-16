@@ -487,9 +487,31 @@ namespace enhanced::coop::swap
 
     // ---- The labels -----------------------------------------------------------------------------------------------
 
+    // What decides "Spectating <name>": this player controls no character of its own.
+    struct LabelInputs
+    {
+        bool session = false;          // a session with the other player connected
+        bool storyOn = false;          // a story session (StorySync) exists
+        bool storySpectating = false;  // its split roles: this player spectates
+        bool flagsSpectating = false;  // the split roles the story flags give (what StartStory will read)
+        bool watching = false;         // the voluntary watch (the switch-character button's short press)
+    };
+
+    // The label is wanted the whole time this player has no character. Between story sessions (a resync, the join
+    // load: the story is off for ~2-4 s while connected) the split roles come from the flags, as the next story
+    // session reads them; StorySpectating alone said "plays" there, and a split's spectator lost the label (16 Dec 2026).
+    inline bool LabelWanted(const LabelInputs& in)
+    {
+        if (!in.session)
+            return false;
+        if (in.watching)
+            return true;
+        return in.storyOn ? in.storySpectating : in.flagsSpectating;
+    }
+
     // "Spectating <name>": the alpha breathes between kPulseLow and 1 over kPulseMs (a cosine, 1 at t = 0).
     inline constexpr uint32_t kPulseMs = 2600;
-    inline constexpr float kPulseLow = 0.6f;
+    inline constexpr float kPulseLow = 0.5f;
     inline float PulseAlpha(uint32_t ms)
     {
         float phase = static_cast<float>(ms % kPulseMs) / static_cast<float>(kPulseMs);
