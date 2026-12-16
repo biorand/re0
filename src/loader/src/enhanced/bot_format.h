@@ -137,6 +137,7 @@ namespace enhanced::bot
                                  // i3 1: it struggles (keys mashed) while in a damage state (a dog's pin)
                                  // 18 test: enemy arrange slot i1 of our room moved i2 units up (the fall guard's test)
                                  // 24 test: the single-player zap (control to the other character in this room; no session)
+                                 // 30 test: the switch-character button held for i1 ms as if pressed (hold to swap; 0 lets go)
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
         // 17 and 18 are NewGame and SkipMovie (#171).
         AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
@@ -589,6 +590,8 @@ namespace enhanced::bot
                 return action.i1 >= 0 && action.i1 < 1256 && action.i2 >= -100000 && action.i2 <= 100000;
             case 24: // the single-player zap
                 return true;
+            case 30: // hold to swap: the switch-character button held for i1 ms (0 lets go)
+                return action.i1 >= 0 && action.i1 <= 60000;
             case 41: // our player wears the weapon of item i1 (combat effects)
                 return action.i1 > 0 && action.i1 < 256;
             default:

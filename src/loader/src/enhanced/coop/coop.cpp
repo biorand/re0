@@ -36,6 +36,7 @@
 #include "../coop/puppet_struggle.h"
 #include "../coop/spectate.h"
 #include "../coop/steam_link.h"
+#include "../coop/swap.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
 #include "../debugdraw.h"
@@ -58,6 +59,7 @@
 #include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
 #include "mt/sApp.h"
+#include "mt/sKeyboard.h"
 #include "mt/sMain.h"
 
 #include <psapi.h>
@@ -424,6 +426,24 @@ namespace
     enhanced::coop::PuppetFade s_fade;                // the puppet's fade out / in at the remote player's doors (puppet_fade.h)
     float s_puppetAlpha = 1.0f;                       // the alpha last written (puppet and weapon)
     uint32_t s_localArrivedMs;                        // when this player's last door or warp ended (OnRoomTransitionDone)
+    // Hold to swap characters (swap.h; UpdateSwap below).
+    enhanced::coop::swap::Hold s_swapHold;            // the switch-character button
+    enhanced::coop::swap::Coordinator s_swapCoord;    // the host's decision, the handshake
+    bool s_swapCoordHost = true;                      // the role s_swapCoord was made for
+    bool s_swapHolding;                               // this PC holds its characters still for the handshake
+    volatile uint32_t s_swapVirtualUntil;             // bot CoopTest 30: the button held until then
+    bool s_swapShortPress;                            // this frame: a press let go before 3 s (the watch's toggle)
+    bool s_swapStopWatch;                             // this frame: a hold reached 3 s while watching
+    uint32_t s_swapSettleUntilMs;                     // after a swap: the new puppet waits for the other PC's first state
+    struct SwapPlace
+    {
+        bool has = false;
+        int room = -1;
+        float pos[3] = {};
+        float yaw = 0;
+        uint32_t sinceMs = 0;
+    } s_swapPlace;                                    // apart: where our new character goes once its room is in
+    uint32_t s_swaps;
 
     // The puppet's alpha (uBaseModel +0x158) and its weapon's: the uWeapon unit whose parent is the puppet.
     void SetPuppetAlpha(::game::chara::uPlayerBase* unit, float alpha)
@@ -796,6 +816,8 @@ namespace
             st.doorModel = static_cast<uint8_t>(doorModel);
             st.doorDir = static_cast<uint8_t>(doorDir);
         }
+        if (s_swapHold.Requesting())
+            st.flags |= game::kStateSwapWant;
         st.struggles = s_localStruggles;
     }
 
@@ -1298,11 +1320,20 @@ namespace
 
     // Playable frames: parks the puppet while the remote player is in another room, brings it in
     // when they are in the same room, and gives a parked partner back when the AI takes over.
+    // Right after a swap: the new puppet (our old character) waits where it is for the other PC's first state of it, with
+    // no AI and no hand-over to the AI (the other PC swaps a moment later: until then its states are of our new character,
+    // and ReceiveMessages drops them).
+    constexpr uint32_t kSwapSettleMs = 3000;
+    bool SwapSettling()
+    {
+        return s_swapSettleUntilMs != 0 && static_cast<int32_t>(s_swapSettleUntilMs - NowMs()) > 0 && s_remote.Count() == 0;
+    }
+
     void ReconcilePuppet(::game::chara::sPlayer* players)
     {
         auto local = players->mpControlled;
         auto partner = players->mpPartner;
-        if (local == nullptr || partner == nullptr || SceneOf(local) == nullptr)
+        if (local == nullptr || partner == nullptr || SceneOf(local) == nullptr || SwapSettling())
             return;
         bool driven = NetDriven();
         if (driven != s_driven)
@@ -1455,6 +1486,8 @@ namespace
         bool partner = players != nullptr && players->mpPartner == unit;
         if (partner && NetPartner() && !enhanced::coop::StorySpectating())
         {
+            if (SwapSettling())
+                return; // a swap just happened: no AI on the other player's new character (it holds its pose)
             if (!NetDriven())
             {
                 // A parked unit out of the world (ReconcilePuppet) gets no AI: it would walk off from
@@ -1610,7 +1643,8 @@ namespace
     // This player controls no character of its own now.
     bool LocalNotInControl()
     {
-        return enhanced::coop::GetConfig().session && (s_watch.On() || enhanced::coop::StorySpectating());
+        // s_swapHolding: a swap's handshake holds both PCs still for a round trip.
+        return enhanced::coop::GetConfig().session && (s_watch.On() || enhanced::coop::StorySpectating() || s_swapHolding);
     }
 
     ::game::pad::cPlayerPad* __fastcall Hook_PlayerLogicPad(::game::pad::sGamePad* pad, void* /*edx*/, int ch)
@@ -1719,10 +1753,9 @@ namespace
             }
             if (f.otherConnected)
                 otherChar = s_remote.Latest().character;
-            // The real pad (not the hooked calls): the button works while the hook blocks this player's keys.
-            auto pad = ::game::pad::sGamePad::mpInstance;
-            if (s_playableThisFrame && f.mainPhase && pad != nullptr)
-                f.pressed = pad->getPlayerPad(0)->changeCharacterPressed();
+            // The button as UpdateSwap read it from the real controls (they work while the hook blocks this player's keys):
+            // a press let go before 3 s toggles the watch; a hold that reaches 3 s is a swap request and ends a watch.
+            f.pressed = s_swapShortPress || (s_swapStopWatch && s_watch.On());
         });
         if (!ok)
             return;
@@ -2047,6 +2080,521 @@ namespace
         enhanced::Log("coop: controlled is now %s (unit %p), partner %p", CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
                      ctrl, partner);
         CheckThinks(players, "after the swap");
+    }
+
+    // --- Hold to swap characters (swap.h) --------------------------------------------------------------------------
+    //
+    // UpdateSwap, every late frame before UpdateWatch: the button (real controls, or the bot's CoopTest 30), the
+    // request's flag in our PlayerState, the host's decision and the handshake (SwapGo / SwapReady / SwapCommit), the
+    // swap itself (SwapCommit), and the labels (UpdateSwapOverlay).
+
+    namespace sw = enhanced::coop::swap;
+    struct SwapInMessage
+    {
+        uint16_t type;
+        std::vector<uint8_t> payload;
+        uint64_t ticket; // the sync inbox's messages before it (SyncInboxTicket): applied first
+    };
+    std::vector<SwapInMessage> s_swapInbox;
+    sw::Fade s_labelFade, s_swapLocalFade, s_swapRemoteFade;
+    char s_labelText[48], s_swapLocalText[48], s_swapRemoteText[48];
+    uint32_t s_labelSinceMs;
+    char s_otherName[32];
+    uint32_t s_otherNameMs;
+    sw::Refusal s_swapLastRefusal;
+    bool s_remoteWantLogged;
+
+    // The switch-character button held now, read from the real controls as the game's zap reads it pressed: the
+    // keyboard's key 16 of the keymap (sKeyboard held bits) or the pad's zap button (sPad held buttons & the control
+    // type's mask), player 1's.
+    bool SwitchCharacterHeld(uint32_t now)
+    {
+        uint32_t virtualUntil = s_swapVirtualUntil;
+        if (virtualUntil != 0 && static_cast<int32_t>(virtualUntil - now) > 0)
+            return true;
+        bool held = false;
+        enhanced::Guarded([&] {
+            using namespace ::game::pad;
+            auto gp = sGamePad::mpInstance;
+            auto pad = gp != nullptr ? gp->mPlayers[0].mpPad : nullptr;
+            if (pad == nullptr || pad == gp->noInputPad())
+                return;
+            auto keys = pad->mpKeyControl;
+            auto kb = ::mt::sKeyboard::mpInstance;
+            if (keys != nullptr && keys->mVtable == cKeyControl::kVtable && kb != nullptr)
+                held = kb->on(keys->mKeys[cKeyControl::kChangeCharacter]);
+            auto pc = pad->mpPadControl;
+            if (pc != nullptr && (pc->mVtable == cPadControl::kVtables[0] || pc->mVtable == cPadControl::kVtables[1]) &&
+                pc->mType < cPadControl::kMaxTypes)
+            {
+                uint32_t mask = (&ButtonMasks::mRows)[pc->mType].mMasks[ButtonMasks::kChangeCharacter];
+                held = held || (mask != 0 && (gp->heldButtons(pc->mPad) & mask) != 0);
+            }
+        });
+        return held;
+    }
+
+    // The other player's name as the overlay can draw it (its session name: the Steam persona, or --name), else its
+    // character's. Read again every 2 s (a name never goes to the log).
+    const char* OtherName(uint32_t now)
+    {
+        if (s_otherName[0] == '\0' || now - s_otherNameMs >= 2000)
+        {
+            s_otherNameMs = now;
+            std::string peer = net::PeerName();
+            sw::ScreenName(peer.c_str(), s_otherName, sizeof(s_otherName));
+            if (s_otherName[0] == '\0')
+            {
+                int c = NetAlive() ? s_remote.Latest().character : (Opt().character == PlayerCharacter::Billy ? 1 : 2);
+                std::snprintf(s_otherName, sizeof(s_otherName), "%s", CharName(c));
+            }
+        }
+        return s_otherName;
+    }
+
+    // Our character as the other PC takes it over.
+    sw::Handover OwnHandover()
+    {
+        sw::Handover h;
+        enhanced::Guarded([&] {
+            auto players = Players();
+            auto ctrl = players != nullptr ? players->mpControlled : nullptr;
+            if (ctrl == nullptr)
+                return;
+            h.character = static_cast<uint8_t>(CharacterOf(ctrl));
+            int32_t life = ctrl->mLife;
+            h.hp = static_cast<int16_t>(life < 1 ? 1 : life > 32767 ? 32767 : life);
+            h.room = RoomOf(ctrl);
+            for (int i = 0; i < 3; i++)
+                h.pos[i] = ctrl->mPos[i];
+            h.yaw = YawOf(ctrl);
+            h.status = ctrl->mStatus;
+            h.weapon = ctrl->mWeapon;
+        });
+        return h;
+    }
+
+    // What this PC sees for a swap now (swap::Evaluate).
+    sw::Conditions SwapConditions()
+    {
+        sw::Conditions c;
+        enhanced::Guarded([&] {
+            namespace co = enhanced::coop;
+            c.connected = co::GetConfig().session && NetPartner() && net::GetState() == net::State::Connected && NetAlive();
+            if (!c.connected)
+                return;
+            c.spectating = co::StorySpectating();
+            c.otherSpectating = co::RemotePlayerSpectating();
+            int story = co::StorySwapBlocked();
+            c.event = story == 1;
+            c.storyForced = story == 2;
+            auto rc = ::game::room::sRoomControl::m_instance;
+            auto gi = ::game::game_info::sGameInfo::m_instance;
+            c.mainPhase = s_playableThisFrame && rc != nullptr && rc->mPhases.mPhase == co::menu::kPhaseMain;
+            if (gi != nullptr && gi->mCameraTarget == 2)
+                c.event = true; // a script's camera
+            int doorRoom = -1, e = 0, m = 0, d = 0;
+            c.door = enhanced::DoorInProgress(doorRoom, e, m, d) || !enhanced::CanRequestWarp() || s_swapPlace.has;
+            auto gu = ::game::unit::sGameUnit::mpInstance;
+            c.menu = s_menuPause.Menu() != co::menu::Kind::None || (gu != nullptr && gu->lineStopped(::game::unit::sGameUnit::kCharaLine));
+            auto players = Players();
+            auto ctrl = players != nullptr ? players->mpControlled : nullptr;
+            if (ctrl == nullptr)
+                c.mainPhase = false;
+            else
+            {
+                auto think = ctrl->mpThink;
+                c.hurt = ctrl->mLife <= 0 || (ctrl->mCollision & kCollisionHeld) != 0 || (think != nullptr && (think->mState == 2 || think->mState == 3));
+            }
+            const auto& r = s_remote.Latest();
+            c.otherHurt = (r.flags & (game::kStateDamage | game::kStateDying)) != 0;
+            c.otherBusy = (r.flags & game::kStatePlayable) == 0 || (r.flags & (game::kStateFrozen | game::kStateDoor)) != 0;
+            // Apart: the other player's room must be one this PC can warp into.
+            if (ctrl != nullptr && r.room != RoomOf(ctrl) && (r.room < 0 || enhanced::WarpRoomProblem(r.room) != nullptr))
+                c.door = true;
+            const char* why = nullptr;
+            c.syncBusy = !co::SyncSwapReady(why);
+        });
+        return c;
+    }
+
+    void SwapHoldCharacters(bool hold)
+    {
+        if (hold == s_swapHolding)
+            return;
+        s_swapHolding = hold;
+        enhanced::Guarded([&] {
+            if (auto gu = ::game::unit::sGameUnit::mpInstance)
+                gu->holdLine(::game::unit::sGameUnit::kCharaLine, hold);
+        });
+        enhanced::Log("coop: swap: %s", hold ? "this PC's characters hold still for the handshake (no input)" : "the characters move again");
+    }
+
+    void SwapSend(sw::SwapMessage type, uint16_t serial, sw::Refusal refusal)
+    {
+        sw::Message m;
+        m.serial = serial;
+        m.refusal = refusal;
+        if (type != sw::SwapMessage::Go && refusal == sw::Refusal::None)
+            m.handover = OwnHandover();
+        auto bytes = sw::Encode(type, m);
+        bool ok = net::SendReliable(static_cast<uint16_t>(type), bytes.data(), bytes.size());
+        static const char* const kNames[] = {"SwapGo", "SwapReady", "SwapCommit"};
+        enhanced::Log("coop: swap: %s %u sent (%s)%s", kNames[static_cast<uint16_t>(type) - static_cast<uint16_t>(sw::SwapMessage::Go)], serial,
+                     refusal == sw::Refusal::None ? "ok" : sw::RefusalText(refusal), ok ? "" : " - SEND FAILED");
+    }
+
+    // The swap on this PC: our character becomes the other player's and back (the host stays the host).
+    void SwapCommit(const sw::Handover& peer)
+    {
+        namespace co = enhanced::coop;
+        uint32_t now = NowMs();
+        enhanced::Guarded([&] {
+            auto players = Players();
+            auto ctrl = players != nullptr ? players->mpControlled : nullptr;
+            auto partner = players != nullptr ? players->mpPartner : nullptr;
+            if (ctrl == nullptr || partner == nullptr)
+            {
+                enhanced::Log("coop: swap: FAILED: no controlled unit or partner here");
+                return;
+            }
+            int oldChar = CharacterOf(ctrl);
+            int newChar = CharacterOf(partner);
+            int ourRoom = RoomOf(ctrl);
+            bool apart = peer.room != ourRoom;
+            char ourCode[16], peerCode[16];
+            enhanced::FormatRoomCode(ourRoom, ourCode);
+            enhanced::FormatRoomCode(peer.room, peerCode);
+            if (peer.character != newChar)
+                enhanced::Log("coop: swap: the other PC hands over %s, our partner unit is %s", CharName(peer.character), CharName(newChar));
+            // 1. A watch ends (its camera target was the partner's).
+            if (s_watch.On())
+            {
+                if (auto gi = ::game::game_info::sGameInfo::m_instance; gi != nullptr && gi->mCameraTarget == enhanced::coop::spectate::kCameraPartner)
+                    gi->mCameraTarget = 0;
+                s_watch.Reset();
+                enhanced::Log("coop: watch: back to our character (the swap)");
+            }
+            // 2. The session's character and every part that follows it.
+            co::SetSessionCharacter(newChar == 2 ? PlayerCharacter::Billy : PlayerCharacter::Rebecca);
+            bool bags = co::SyncSwapCharacters();
+            co::StorySetLocalCharacter(static_cast<uint8_t>(newChar));
+            co::EnemySetLocalCharacter(static_cast<uint8_t>(newChar));
+            // 3. The other player's states so far were of our new character: gone, and the puppet's mirrors with them.
+            s_remote.Reset();
+            s_struggleRelay.Reset();
+            s_held.Reset();
+            s_push.Reset();
+            s_pushPresent = false;
+            s_fade.Reset();
+            s_appliedMotion1 = 0xFFFF;
+            s_appliedWeapon = 0xFFFFFFFF;
+            s_puppetHpWritten = -1;
+            s_puppetGrabPhase = 0;
+            // 4. The unit we take over (the other player's puppet): shown, solid, opaque, out of the held mirror, with the
+            //    other PC's life, poison and weapon.
+            if (s_parkedByUs)
+            {
+                partner->setModelVisible(kHideParked, true);
+                s_parkedByUs = false;
+            }
+            SetPuppetAlpha(partner, 1.0f);
+            if (partner->mCollision & 1)
+                partner->offCommonFlag(1);
+            ReleaseHeld(partner, "swap");
+            ResetDamageThink(partner, "(the swap)");
+            partner->mLife = peer.hp > 0 ? peer.hp : 1;
+            partner->mStatus = (partner->mStatus & ~1u) | (peer.status & 1u);
+            if (peer.weapon != partner->mWeapon && game::ValidWeapon(peer.weapon))
+                partner->equipWeapon(peer.weapon);
+            // 5. Control, the way the game's zap changes it within a scene.
+            ApplyCharacter(players);
+            ctrl = players->mpControlled;
+            partner = players->mpPartner;
+            if (ctrl == nullptr || CharacterOf(ctrl) != newChar)
+            {
+                enhanced::Log("coop: swap: FAILED: the controlled unit is %s, not %s", ctrl != nullptr ? CharName(CharacterOf(ctrl)) : "none",
+                             CharName(newChar));
+                return;
+            }
+            // 6. Our new character where the other PC had it: here, or in its room after a warp.
+            if (!apart)
+            {
+                for (int i = 0; i < 3; i++)
+                    ctrl->mPos[i] = peer.pos[i];
+                ctrl->setAngle(peer.yaw);
+                if (auto camera = ::game::collision::sEventCollision::m_instance; camera != nullptr && SceneOf(ctrl) != nullptr)
+                    camera->checkCameraAtari(SceneOf(ctrl), ctrl->mPos);
+            }
+            else
+            {
+                s_swapPlace.has = true;
+                s_swapPlace.room = peer.room;
+                for (int i = 0; i < 3; i++)
+                    s_swapPlace.pos[i] = peer.pos[i];
+                s_swapPlace.yaw = peer.yaw;
+                s_swapPlace.sinceMs = now;
+                bool ok = enhanced::RequestRoomWarp(peer.room, 0);
+                enhanced::Log("coop: swap: apart: into %s (warp %s), then to (%.1f, %.1f, %.1f)", peerCode, ok ? "requested" : "REFUSED", peer.pos[0],
+                             peer.pos[1], peer.pos[2]);
+                if (!ok)
+                    s_swapPlace.has = false;
+            }
+            s_swapSettleUntilMs = now + kSwapSettleMs;
+            s_swaps++;
+            enhanced::Log("coop: swap %u done: this PC plays %s now (was %s; %s) at (%.1f, %.1f, %.1f) hp %d%s; the other player plays %s in %s; "
+                         "bags %s",
+                         s_swaps, CharName(newChar), CharName(oldChar), apart ? "apart" : "in one room", peer.pos[0], peer.pos[1], peer.pos[2],
+                         static_cast<int>(ctrl->mLife), (ctrl->mStatus & 1) ? " poisoned" : "", CharName(oldChar), ourCode,
+                         bags ? "follow their characters" : "NOT SWAPPED (a change was in flight)");
+            CheckThinks(players, "after the swap of players");
+        });
+    }
+
+    // Apart: once our new character's room is in, it goes where the other PC had it.
+    void UpdateSwapPlace(::game::chara::sPlayer* players)
+    {
+        if (!s_swapPlace.has)
+            return;
+        auto ctrl = players->mpControlled;
+        if (ctrl == nullptr || SceneOf(ctrl) == nullptr)
+            return;
+        uint32_t now = NowMs();
+        int room = RoomOf(ctrl);
+        if (room != s_swapPlace.room && enhanced::BaseRoom(room) != enhanced::BaseRoom(s_swapPlace.room))
+        {
+            if (now - s_swapPlace.sinceMs >= 15000)
+            {
+                enhanced::Log("coop: swap: apart: the warp didn't arrive in 15 s; our character stays where it is");
+                s_swapPlace.has = false;
+            }
+            return;
+        }
+        for (int i = 0; i < 3; i++)
+            ctrl->mPos[i] = s_swapPlace.pos[i];
+        ctrl->setAngle(s_swapPlace.yaw);
+        if (auto camera = ::game::collision::sEventCollision::m_instance)
+            camera->checkCameraAtari(SceneOf(ctrl), ctrl->mPos);
+        char code[16];
+        enhanced::FormatRoomCode(room, code);
+        enhanced::Log("coop: swap: apart: %s placed in %s at (%.1f, %.1f, %.1f) after %.2f s", CharName(CharacterOf(ctrl)), code, ctrl->mPos[0],
+                     ctrl->mPos[1], ctrl->mPos[2], (now - s_swapPlace.sinceMs) / 1000.0f);
+        s_swapPlace.has = false;
+    }
+
+    void SwapShowRefusal(sw::Refusal r)
+    {
+        s_swapLastRefusal = r;
+        char text[96];
+        std::snprintf(text, sizeof(text), "Can't swap characters: %s.", sw::RefusalText(r));
+        enhanced::coop::InviteShowNote(text, 2.5f);
+        const char* why = nullptr;
+        if (r == sw::Refusal::Busy)
+            enhanced::coop::SyncSwapReady(why);
+        enhanced::Log("coop: swap: refused: %s%s%s (box shown)", sw::RefusalText(r), why != nullptr ? ": " : "", why != nullptr ? why : "");
+    }
+
+    // A step of the coordinator: sends, holds, the swap, a refusal.
+    void ApplySwapStep(const sw::Step& s)
+    {
+        if (s.sendGo)
+            SwapSend(sw::SwapMessage::Go, s.serial, s.refusal);
+        if (s.sendReady)
+            SwapSend(sw::SwapMessage::Ready, s.serial, s.refusal);
+        if (s.sendCommit)
+            SwapSend(sw::SwapMessage::Commit, s.serial, s.refusal); // our handover before our swap
+        if (s.hold)
+            SwapHoldCharacters(true);
+        if (s.release)
+            SwapHoldCharacters(false);
+        if (s.commit)
+        {
+            SwapCommit(s.peer);
+            s_swapHold.Spend();
+        }
+        // Released: the other player let go; nothing to show, our request goes on.
+        if (s.refused && s.refusal != sw::Refusal::Released)
+        {
+            SwapShowRefusal(s.refusal);
+            s_swapHold.Spend();
+        }
+    }
+
+    // Our side's answer: our own conditions, or Released when this player let go meanwhile.
+    sw::Refusal SwapLocalRefusal()
+    {
+        if (!s_swapHold.Requesting())
+            return sw::Refusal::Released;
+        return sw::Evaluate(SwapConditions());
+    }
+
+    void HandleSwapMessage(const SwapInMessage& in, uint32_t now)
+    {
+        auto type = static_cast<sw::SwapMessage>(in.type);
+        sw::Message m;
+        if (!sw::Decode(type, in.payload.data(), in.payload.size(), m))
+        {
+            enhanced::Log("coop: swap: a malformed message 0x%03X (%zu bytes) dropped", in.type, in.payload.size());
+            return;
+        }
+        enhanced::Log("coop: swap: %s %u received (%s)", type == sw::SwapMessage::Go ? "SwapGo" : type == sw::SwapMessage::Ready ? "SwapReady" : "SwapCommit",
+                     m.serial, m.refusal == sw::Refusal::None ? "ok" : sw::RefusalText(m.refusal));
+        sw::Step s;
+        switch (type)
+        {
+        case sw::SwapMessage::Go:
+        {
+            bool want = s_swapHold.Requesting();
+            s = s_swapCoord.OnGo(m, want, want ? sw::Evaluate(SwapConditions()) : sw::Refusal::Released, now);
+            break;
+        }
+        case sw::SwapMessage::Ready:
+            s = s_swapCoord.OnReady(m, SwapLocalRefusal());
+            break;
+        case sw::SwapMessage::Commit:
+            s = s_swapCoord.OnCommit(m);
+            break;
+        }
+        ApplySwapStep(s);
+    }
+
+    void SetLine(char (&dst)[48], const char* src)
+    {
+        std::snprintf(dst, sizeof(dst), "%s", src);
+    }
+
+    // The labels: "Spectating <name>" at the top centre (breathing), the swap requests at the top right (fading).
+    void UpdateSwapOverlay(uint32_t now, bool session, bool remoteWant)
+    {
+        using enhanced::debugdraw::Anchor;
+        bool spectating = session && (enhanced::coop::StorySpectating() || s_watch.On());
+        if (spectating)
+        {
+            char text[48];
+            std::snprintf(text, sizeof(text), "Spectating %s", OtherName(now));
+            if (std::strcmp(text, s_labelText) != 0 || !s_labelFade.Visible())
+            {
+                if (!s_labelFade.Visible())
+                    s_labelSinceMs = now;
+                enhanced::Log("coop: overlay: the label shows \"Spectating <the other player's name>\" at the top centre (%s)",
+                             enhanced::coop::StorySpectating() ? "spectating" : "watching");
+            }
+            SetLine(s_labelText, text);
+        }
+        float labelFade = s_labelFade.Update(spectating, now);
+        float labelAlpha = labelFade * sw::PulseAlpha(now - s_labelSinceMs);
+        if (!spectating && labelFade == 0.0f && s_labelText[0] != '\0')
+        {
+            enhanced::Log("coop: overlay: the label faded out");
+            s_labelText[0] = '\0';
+        }
+        enhanced::debugdraw::SetOverlay(0, s_labelText, Anchor::TopCentre, labelAlpha, 0xFFFFFF);
+
+        bool localWant = session && s_swapHold.Requesting();
+        if (localWant)
+        {
+            if (s_swapLocalText[0] == '\0' || !s_swapLocalFade.Visible())
+                enhanced::Log("coop: overlay: the swap request shows at the top right (this player)");
+            SetLine(s_swapLocalText, "You want to swap characters");
+        }
+        float localAlpha = s_swapLocalFade.Update(localWant, now);
+        if (!localWant && localAlpha == 0.0f && s_swapLocalText[0] != '\0')
+        {
+            enhanced::Log("coop: overlay: this player's swap request faded out");
+            s_swapLocalText[0] = '\0';
+        }
+        remoteWant = session && remoteWant;
+        if (remoteWant)
+        {
+            char text[48];
+            std::snprintf(text, sizeof(text), "%s wants to swap characters", OtherName(now));
+            if (s_swapRemoteText[0] == '\0' || !s_swapRemoteFade.Visible())
+                enhanced::Log("coop: overlay: the other player's swap request shows at the top right");
+            SetLine(s_swapRemoteText, text);
+        }
+        float remoteAlpha = s_swapRemoteFade.Update(remoteWant, now);
+        if (!remoteWant && remoteAlpha == 0.0f && s_swapRemoteText[0] != '\0')
+        {
+            enhanced::Log("coop: overlay: the other player's swap request faded out");
+            s_swapRemoteText[0] = '\0';
+        }
+        enhanced::debugdraw::SetOverlay(1, s_swapRemoteText, Anchor::TopRight, remoteAlpha, 0xFFD27F, true);
+        enhanced::debugdraw::SetOverlay(2, s_swapLocalText, Anchor::TopRight, localAlpha, 0xFFFFFF, true);
+
+        auto& d = EnhancedDebugState;
+        std::memcpy(d.label, s_labelText, sizeof(d.label));
+        d.labelAlpha = labelAlpha;
+        d.swapHold = static_cast<int32_t>(s_swapHold.Current());
+        d.swapStage = static_cast<int32_t>(s_swapCoord.Current());
+        d.swaps = s_swaps;
+        std::memcpy(d.swapLocal, s_swapLocalText, sizeof(d.swapLocal));
+        d.swapLocalAlpha = localAlpha;
+        std::memcpy(d.swapRemote, s_swapRemoteText, sizeof(d.swapRemote));
+        d.swapRemoteAlpha = remoteAlpha;
+        d.lastRefusal = static_cast<int32_t>(s_swapLastRefusal);
+        d.character = Opt().character == PlayerCharacter::Billy ? 2 : Opt().character == PlayerCharacter::Rebecca ? 1 : 0;
+    }
+
+    void UpdateSwap()
+    {
+        namespace co = enhanced::coop;
+        uint32_t now = NowMs();
+        bool host = co::GetConfig().role == net::Role::Host;
+        bool session = co::GetConfig().session && NetPartner() && net::GetState() == net::State::Connected;
+        if (host != s_swapCoordHost)
+        {
+            s_swapCoord.SetHost(host);
+            s_swapCoordHost = host;
+        }
+        s_swapShortPress = s_swapStopWatch = false;
+        if (!session)
+        {
+            if (s_swapCoord.Reset() || s_swapHolding)
+                SwapHoldCharacters(false);
+            s_swapHold.Reset();
+            s_swapInbox.clear();
+            s_remoteWantLogged = false;
+            UpdateSwapOverlay(now, false, false);
+            return;
+        }
+        // The button counts in every frame of a game (not the title or a load): held through a cutscene, a menu or a
+        // door it asks, and the check says why it can't be now (the watch's short press needs the main phase itself).
+        bool inGame = co::SyncArea() == 3;
+        bool held = SwitchCharacterHeld(now);
+        auto hs = s_swapHold.Update(held, inGame, now);
+        s_swapShortPress = hs.shortPress;
+        s_swapStopWatch = hs.requestStart;
+        if (hs.requestStart)
+        {
+            // This player's own side first: a refusal at once (no indicator), else the request shows on both screens.
+            auto r = sw::Evaluate(SwapConditions());
+            enhanced::Log("coop: swap: this player held the switch-character button for %u ms: asks to swap characters%s%s",
+                         sw::kHoldMs, r == sw::Refusal::None ? "" : ", refused here: ", r == sw::Refusal::None ? "" : sw::RefusalText(r));
+            if (r != sw::Refusal::None)
+            {
+                SwapShowRefusal(r);
+                s_swapHold.Spend();
+            }
+        }
+        if (hs.requestEnd)
+            enhanced::Log("coop: swap: this player let go: the request is cancelled");
+        bool remoteWant = NetAlive() && (s_remote.Latest().flags & game::kStateSwapWant) != 0;
+        if (remoteWant != s_remoteWantLogged)
+        {
+            enhanced::Log("coop: swap: the other player %s", remoteWant ? "asks to swap characters" : "no longer asks to swap");
+            s_remoteWantLogged = remoteWant;
+        }
+        // Swap messages in order with the shared state's (a bag change sent before a Go applies before it).
+        while (!s_swapInbox.empty() && co::SyncInboxPassed(s_swapInbox.front().ticket))
+        {
+            SwapInMessage in = std::move(s_swapInbox.front());
+            s_swapInbox.erase(s_swapInbox.begin());
+            HandleSwapMessage(in, now);
+        }
+        bool localWant = s_swapHold.Requesting();
+        sw::Refusal r = localWant && host && remoteWant ? sw::Evaluate(SwapConditions()) : sw::Refusal::None;
+        ApplySwapStep(s_swapCoord.Frame(localWant, remoteWant, r, now));
+        UpdateSwapOverlay(now, true, remoteWant);
     }
 
     void LogState(::game::chara::sPlayer* players)
@@ -2563,6 +3111,7 @@ namespace enhanced::coop
                 ApplyCharacter(players);
             if (spectating)
                 UpdateSpectatorOwnUnit(players, true);
+            UpdateSwapPlace(players);
             CheckThinks(players, nullptr);
             if (Opt().blockZap && players->mTeamMode != 0)
             {
@@ -2603,6 +3152,7 @@ namespace enhanced::coop
         }
         UpdateMenuPause();
         UpdateSpectatorFreeze();
+        UpdateSwap(); // before the watch: the button's short press toggles it
         UpdateWatch();
         if (GetConfig().session)
         {
@@ -2627,6 +3177,22 @@ namespace enhanced::coop
     }
 
     DebugStateData& DebugState() { return EnhancedDebugState; }
+
+    bool SwapQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
+    {
+        if (!swap::IsSwapMessage(type))
+            return false;
+        // Handled in UpdateSwap, in order with the shared state's inbox.
+        if (s_swapInbox.size() < 16)
+            s_swapInbox.push_back({type, payload, SyncInboxTicket()});
+        return true;
+    }
+
+    void SwapDebugHold(uint32_t ms)
+    {
+        s_swapVirtualUntil = ms == 0 ? 0 : NowMs() + ms;
+        Log("coop: swap: test: the switch-character button %s", ms == 0 ? "let go" : "held (CoopTest 30)");
+    }
 
     bool RemoteMotionOk(const ::game::chara::uCharaBase* unit, uint16_t packed, const char* who)
     {

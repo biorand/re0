@@ -1024,6 +1024,9 @@ namespace
                 case 24:
                     enhanced::coop::DebugSwapCharacter(); // the single-player zap (Change), in a room both characters are in
                     break;
+                case 30:
+                    enhanced::coop::SwapDebugHold(static_cast<uint32_t>(a.i1)); // hold to swap: the button held i1 ms (0 lets go)
+                    break;
                 case 41:
                     enhanced::coop::EffectDebugWear(a.i1);
                     break;

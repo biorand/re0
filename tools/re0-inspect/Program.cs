@@ -832,8 +832,18 @@ internal static class Program
             invite = string.Format(CultureInfo.InvariantCulture, " | invite {0} session {1} frozen {2} serial {3} lobby 0x{4:X16} lobbies {5} box {6}",
                 Name(InviteStages, g.I32(s + 0xE0)), Name(RuntimeStates, g.I32(s + 0xE4)), g.I32(s + 0xE8), g.U32(s + 0xEC),
                 (ulong)g.U32(s + 0xF0) | ((ulong)g.U32(s + 0xF4) << 32), Name(LobbyStates, g.I32(s + 0xF8)), g.I32(s + 0xFC));
-        return invite.Length == 0 ? CoopV1(g, s, net, join, Name) : CoopV1(g, s, net, join, Name) + invite;
+        // Version 3 (16 Dec 2026): hold to swap and the spectating label, as the overlay draws them.
+        string swap = "";
+        if (g.U32(s + 0x08) >= 3)
+            swap = string.Format(CultureInfo.InvariantCulture,
+                " | label \"{0}\" alpha {1:0.00} | swap hold {2} stage {3} swaps {4} plays {5} refusal {6} | local \"{7}\" {8:0.00} | remote \"{9}\" {10:0.00}",
+                g.CStr(s + 0x100, 48), g.F32(s + 0x130), Name(SwapHolds, g.I32(s + 0x134)), Name(SwapStages, g.I32(s + 0x138)), g.U32(s + 0x13C),
+                Name(Characters, g.I32(s + 0x1AC)), g.I32(s + 0x1A8), g.CStr(s + 0x140, 48), g.F32(s + 0x170), g.CStr(s + 0x174, 48), g.F32(s + 0x1A4));
+        return CoopV1(g, s, net, join, Name) + invite + swap;
     }
+    static readonly string[] SwapHolds = ["idle", "down", "requesting", "spent"];
+    static readonly string[] SwapStages = ["idle", "host-asked", "guest-ready"];
+    static readonly string[] Characters = ["-", "Rebecca", "Billy"];
     static readonly string[] InviteStages = ["idle", "entering", "asking", "connecting", "connected"];
     static readonly string[] RuntimeStates = ["none", "armed", "live"];
     static readonly string[] LobbyStates = ["off", "on", "open"];

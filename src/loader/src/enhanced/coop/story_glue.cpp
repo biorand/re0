@@ -3801,6 +3801,28 @@ namespace enhanced::coop
         *count = n;
     }
 
+    // Hold to swap (swap.h, coop.cpp): 0 the story lets the players swap characters now, 1 an event holds or plays (the
+    // barrier, a pull, a direct playback waiting), 2 a split's roles keep a character where it is (not both Play).
+    int StorySwapBlocked()
+    {
+        if (!Opt().story || !GetConfig().session)
+            return 0;
+        if (s_story == nullptr)
+            return 1; // the story session isn't up yet (the join)
+        if (s_story->Barrier().Active() || s_pull.has || !s_directWaiting.empty())
+            return 1;
+        const auto& sp = s_story->Splits();
+        if (sp.RoleOf(story::kRebecca) != story::Role::Play || sp.RoleOf(story::kBilly) != story::Role::Play)
+            return 2;
+        return 0;
+    }
+
+    void StorySetLocalCharacter(uint8_t character)
+    {
+        if (s_story != nullptr)
+            s_story->SetLocalCharacter(character);
+    }
+
     bool StorySpectating()
     {
         if (!Opt().story || !Opt().sync || !GetConfig().session)

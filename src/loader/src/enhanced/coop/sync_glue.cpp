@@ -2766,6 +2766,8 @@ namespace enhanced::coop
             return true;
         if (StoryQueueMessage(type, payload))
             return true;
+        if (SwapQueueMessage(type, payload)) // hold to swap (0x196..0x198, coop.cpp)
+            return true;
         if (!sync::IsSyncMessage(type))
             return false;
         // M14: the new-game follow and the opening's skip vote are handled as they come, outside the
@@ -3103,6 +3105,8 @@ namespace enhanced::coop
     bool SyncRemoteGameOverPending() { return s_remoteGameOver; }
 
     size_t SyncInboxCount() { return s_inbox.Count(); }
+    uint64_t SyncInboxTicket() { return s_inbox.Pushed(); }
+    bool SyncInboxPassed(uint64_t ticket) { return s_inbox.Removed() >= ticket; }
 
     // The synced part of a playable frame (SyncOnPlayable) or of a running menu's frame (SyncOnLiveMenu).
     void SyncedStep(const sync::GameFrame& g, uint64_t now)
@@ -3192,6 +3196,24 @@ namespace enhanced::coop
     }
 
     bool SyncActive() { return s_session != nullptr && s_join == Join::Synced; }
+
+    // Hold to swap (swap.h, coop.cpp): the shared state is in step (synced, no bag change in flight, nothing waiting).
+    bool SyncSwapReady(const char*& why)
+    {
+        why = s_session == nullptr || s_join != Join::Synced ? "the shared state isn't synced (a join or a resync)"
+              : !s_session->Bags().Idle()                     ? "a bag change is in flight"
+                                                              : nullptr;
+        return why == nullptr;
+    }
+
+    bool SyncSwapCharacters()
+    {
+        if (s_session == nullptr || !s_session->SwapLocalCharacter())
+            return false;
+        Log("coop: sync: swap: this PC owns %s's bag now (version %u)", Opt().character == PlayerCharacter::Billy ? "Billy" : "Rebecca",
+            s_session->Bags().Version());
+        return true;
+    }
 
     int SyncPlayerRoom(bool self)
     {

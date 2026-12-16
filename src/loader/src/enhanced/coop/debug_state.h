@@ -9,7 +9,7 @@
 
 namespace enhanced::coop
 {
-    constexpr uint32_t kDebugStateVersion = 2;
+    constexpr uint32_t kDebugStateVersion = 3;
 
     struct DebugStateData
     {
@@ -37,8 +37,20 @@ namespace enhanced::coop
         uint64_t ownLobby;        // 0xF0 our own lobby (lobby=local: the id a test feeds to the other game's CoopTest 9)
         int32_t invitesOn;        // 0xF8 0 off, 1 on (no lobby yet), 2 on with our lobby open
         int32_t box;              // 0xFC our message box (invite::Box)
+        // Version 3 (16 Dec 2026, hold to swap and the spectating label; swap.h): what the overlay draws, as drawn.
+        char label[48];           // 0x100 the top-centre label ("Spectating <name>"; "" none)
+        float labelAlpha;         // 0x130 its alpha now (the pulse times the fade)
+        int32_t swapHold;         // 0x134 the button: swap::Hold::Stage (0 idle, 1 down, 2 requesting, 3 spent)
+        int32_t swapStage;        // 0x138 the handshake: swap::Stage (0 idle, 1 host asked, 2 guest ready)
+        uint32_t swaps;           // 0x13C swaps done since the start
+        char swapLocal[48];       // 0x140 the indicator's line for this player's request ("" none)
+        float swapLocalAlpha;     // 0x170
+        char swapRemote[48];      // 0x174 the indicator's line for the other player's request
+        float swapRemoteAlpha;    // 0x1A4
+        int32_t lastRefusal;      // 0x1A8 the last swap refusal shown (swap::Refusal), 0 none
+        int32_t character;        // 0x1AC the character this PC plays now (1 Rebecca, 2 Billy)
     };
-    static_assert(sizeof(DebugStateData) == 0x100);
+    static_assert(sizeof(DebugStateData) == 0x1B0);
 
     DebugStateData& DebugState();
 }

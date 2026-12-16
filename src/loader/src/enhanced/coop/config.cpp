@@ -74,6 +74,12 @@ namespace enhanced::coop
         return s_config;
     }
 
+    void SetSessionCharacter(PlayerCharacter character)
+    {
+        // Hold to swap (swap.h): the players swapped characters; the host stays the host.
+        s_config.game.character = character;
+    }
+
     bool LoadConfig(const wchar_t* debugIniPath, const std::string& commandLine, const std::vector<std::string>& commandLineWarnings)
     {
         for (const auto& w : commandLineWarnings)

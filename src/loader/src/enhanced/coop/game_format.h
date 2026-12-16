@@ -63,6 +63,8 @@ namespace enhanced::coop::game
                                                           // the pause menu): a spectator there stops its own (spectate.h)
     inline constexpr uint16_t kStateDoor = 0x0100;       // the sender is in a door transition (sDoorLoad, room phase
                                                           // 4) to doorRoom: its puppet fades out, a spectator follows
+    inline constexpr uint16_t kStateSwapWant = 0x0200;   // the sender held the switch-character button for 3 s: it asks
+                                                          // to swap characters (swap.h); the other PC shows it
 
     // The sender's own character, sent unreliably about 30 times a second.
     //

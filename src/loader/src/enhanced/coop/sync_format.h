@@ -165,7 +165,8 @@ namespace enhanced::coop::sync
         CaptionGo = 0x193,    // host -> guest: open it now (the host opens it delayMs later)
         CaptionVote = 0x194,  // either way: a skip vote while the caption shows
         CaptionSkip = 0x195,  // host -> guest: both voted: close it now
-        // 0x196..0x1BF reserved for state sync.
+        // 0x196..0x198: hold to swap characters (swap.h SwapMessage: Go, Ready, Commit; 16 Dec 2026).
+        // 0x199..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;

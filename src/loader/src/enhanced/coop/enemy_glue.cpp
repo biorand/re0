@@ -2210,6 +2210,12 @@ namespace enhanced::coop
         return true;
     }
 
+    void EnemySetLocalCharacter(uint8_t character)
+    {
+        if (s_es != nullptr)
+            s_es->SetLocalCharacter(character);
+    }
+
     void EnemyReset(const char* why)
     {
         if (s_es != nullptr && net::GetState() != net::State::Connected)

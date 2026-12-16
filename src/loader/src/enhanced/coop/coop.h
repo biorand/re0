@@ -61,6 +61,10 @@ namespace enhanced::coop
     // Messages waiting in the sync and enemy inboxes (M16 measurements, EnhancedDebugState).
     size_t SyncInboxCount();
     size_t EnemyInboxCount();
+    // Hold to swap: the sync inbox's count of messages queued so far (a ticket), and whether every message queued up to
+    // that ticket has been applied or dropped (a swap message waits for the shared state that came before it).
+    uint64_t SyncInboxTicket();
+    bool SyncInboxPassed(uint64_t ticket);
     const char* SyncStatus();
     // Queue and container sizes for the once-a-minute health line (coop.cpp).
     void SyncHealth(char* out, size_t size);
@@ -76,6 +80,22 @@ namespace enhanced::coop
     void SyncOpeningEsc(uint32_t now);
     bool SyncCaptionOwnsEsc();
     void SyncCaptionEsc();
+    // Hold to swap characters (coop.cpp, swap.h; 16 Dec 2026). The character this session plays changes live (config.cpp;
+    // the host stays the host), and each part follows: the bags' owners (sync_glue), the story's splits and game over
+    // (story_glue), the enemies' hits and states (enemy_glue).
+    void SetSessionCharacter(PlayerCharacter character);
+    // A swap message (swap::SwapMessage 0x196..0x198); false if `type` isn't one.
+    bool SwapQueueMessage(uint16_t type, const std::vector<uint8_t>& payload);
+    // Test (bot CoopTest 30): the switch-character button is held for `ms` as if pressed (0 lets it go).
+    void SwapDebugHold(uint32_t ms);
+    // The shared state is in step for a swap; else why not.
+    bool SyncSwapReady(const char*& why);
+    // The bags' owners flip (after SetSessionCharacter). False if a bag change is in flight (nothing changed).
+    bool SyncSwapCharacters();
+    // 0 the story lets the players swap now, 1 an event holds or plays, 2 a split's roles keep a character in place.
+    int StorySwapBlocked();
+    void StorySetLocalCharacter(uint8_t character); // 1 Rebecca, 2 Billy
+    void EnemySetLocalCharacter(uint8_t character); // 1 Rebecca, 2 Billy
     // Debug menu: the guest asks the host for a hard resync; a flag flipped on this PC only.
     void SyncRequestResync();
     void SyncDesyncTest(int flag);
