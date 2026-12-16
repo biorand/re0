@@ -737,7 +737,7 @@ namespace
 
     // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once). `known`: the parked
     // partner's place (see FixPlayerNodes); `forSelf`: the record is for this game (the hand-back's reload), not swapped.
-    uint64_t s_testCaptureBusyMs; // bot CoopTest 48: the capture counts as busy until then
+    uint64_t s_testCaptureBusyMs; // bot CoopTest 49: the capture counts as busy until then
     bool CaptureRecord(std::vector<uint8_t>& record, const enhanced::coop::RemotePlace* known = nullptr, bool forSelf = false)
     {
         auto save = SaveObject();
