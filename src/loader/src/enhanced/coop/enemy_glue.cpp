@@ -164,6 +164,7 @@ namespace
     const ::game::chara::uEnemy10* Zombie(const void* p) { return static_cast<const ::game::chara::uEnemy10*>(p); }
     ::game::chara::uEnemy34* Spider(void* p) { return static_cast<::game::chara::uEnemy34*>(p); }
     const ::game::chara::uEnemy34* Spider(const void* p) { return static_cast<const ::game::chara::uEnemy34*>(p); }
+    ::game::chara::uEnemy2c* Crawler(void* p) { return static_cast<::game::chara::uEnemy2c*>(p); }
     ::game::chara::uEnemy43* Marcus(void* p) { return static_cast<::game::chara::uEnemy43*>(p); }
     const ::game::chara::uEnemy43* Marcus(const void* p) { return static_cast<const ::game::chara::uEnemy43*>(p); }
     ::game::chara::uEnemy47* QueenLeech(void* p) { return static_cast<::game::chara::uEnemy47*>(p); }
@@ -643,6 +644,16 @@ namespace
         }
         Enemy(unit)->mpLastAttacker = reinterpret_cast<::game::chara::uCharaBase*>(killer);
         Enemy(unit)->mLastWeapon = s.lastWeapon;
+        // A Plague Crawler's own routines face the attacker of its last hit (enemy::KeepsHitBy), which only a hit
+        // on this PC sets: the owner's killer here, else a player of ours (never left NULL or stale).
+        if (enemy::KeepsHitBy(s.type))
+        {
+            auto pick = enemy::HitByOnThisPc(enemy::AttackerOnThisPc(s.lastAttacker, LocalChar()), LocalUnit() != nullptr,
+                                             PlayerUnit(false) != nullptr);
+            if (pick != enemy::AttackerUnit::None)
+                Crawler(unit)->mpHitBy = reinterpret_cast<::game::chara::uCharaBase*>(
+                    pick == enemy::AttackerUnit::Local ? LocalUnit() : PlayerUnit(false));
+        }
         uint32_t st = Enemy(unit)->mState;
         Enemy(unit)->mState = (st & enemy::kStateNoCopy) | (s.state & ~enemy::kStateNoCopy);
         Chara(unit)->mMeshBits[0] = s.meshBits[0];
@@ -1911,6 +1922,12 @@ namespace
                     // owner (ch00, Dec 2026: the guest's kill wasn't counted).
                     if (type == kSmallBatType)
                         Enemy(unit)->mState |= enemy::kStateHitThisFrame;
+                    // No player unit here to face (enemy::KeepsHitBy): its corpse follows the owner's states instead.
+                    if (enemy::KeepsHitBy(type) && Crawler(unit)->mpHitBy == nullptr)
+                    {
+                        s_corpseDriven.insert(id.Key());
+                        skip = 1;
+                    }
                     s_dyingCopiedAt[id.Key()] = NowMs();
                     s_ownerDeathRoutine[id.Key()] = {copy.routine, 0};
                     s_dyingCopies++;

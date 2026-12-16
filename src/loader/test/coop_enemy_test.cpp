@@ -2025,6 +2025,22 @@ void TestAttackerOnThisPc()
     CHECK(!DeathCopyWaits(0x34, 2) && !DeathCopyWaits(0x34, 4) && !DeathCopyWaits(0x10, 1) && !DeathCopyWaits(0x35, 1));
 }
 
+// A Plague Crawler puppet's last attacker (+0x6A50): the reported killer, else any player of this PC, never NULL
+// while one is there (its death at 0x43EC30 reads it; the guest crashed in sh2f, 16 Dec 2026).
+void TestCrawlerHitBy()
+{
+    CHECK(KeepsHitBy(0x2C) && KeepsHitBy(0x2D) && KeepsHitBy(0x2E));
+    CHECK(!KeepsHitBy(0x2B) && !KeepsHitBy(0x2F) && !KeepsHitBy(0x10) && !KeepsHitBy(0x34) && !KeepsHitBy(0x43));
+    CHECK(HitByOnThisPc(AttackerUnit::Local, true, true) == AttackerUnit::Local);
+    CHECK(HitByOnThisPc(AttackerUnit::Partner, true, true) == AttackerUnit::Partner);
+    // No killer reported (a kill by something else, or no hit yet): our controlled unit.
+    CHECK(HitByOnThisPc(AttackerUnit::None, true, true) == AttackerUnit::Local);
+    // The killer's unit missing here: whichever is.
+    CHECK(HitByOnThisPc(AttackerUnit::Partner, true, false) == AttackerUnit::Local);
+    CHECK(HitByOnThisPc(AttackerUnit::Local, false, true) == AttackerUnit::Partner);
+    CHECK(HitByOnThisPc(AttackerUnit::None, false, false) == AttackerUnit::None);
+}
+
 // An enemy this PC doesn't run as a puppet, outside its room, with no player of this PC in its scene (the
 // other player's room loaded by a record, only the parked puppet there): its AI is held. In this PC's room,
 // a puppet (the owner's states drive it), or with a player there, it runs as before.
@@ -2271,6 +2287,7 @@ int main()
     TestForcedTarget();
     TestPuppetRotation();
     TestAttackerOnThisPc();
+    TestCrawlerHitBy();
     TestHoldAiWithoutPlayer();
     TestRetargetFromDeparted();
     TestFallGuard();

@@ -4,7 +4,13 @@
 
 #include "game/chara/enemy/uEnemyBase.h"
 
+#include <cstddef>
 #include <cstdint>
+
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof" // a subclass isn't standard-layout; the offsets are the exe's
+#endif
 
 namespace game::chara
 {
@@ -27,5 +33,16 @@ namespace game::chara
         static constexpr uintptr_t kDispEffectDamage = 0x441A60;
         /// +0x6AB0, the player it goes for (selectTarget 0x444470, from onUpdate every frame).
         static constexpr uint32_t kTargetField = 0x6AB0;
+
+        uint8_t _6A10[0x6A50 - 0x6A10];
+        /// +0x6A50, the attacker of its last hit: only its hit entry sets it (onHit2 0x442B68). Its damage routines
+        /// (damageLarge 0x43E400) and its deaths (routine 2's dead table 0xD7C830: subs 4-9, 14, 15 and 20-23 run
+        /// 0x43EC30) turn it to face that attacker with no null check.
+        uCharaBase* mpHitBy;
     };
+    static_assert(offsetof(uEnemy2c, mpHitBy) == 0x6A50);
 }
+
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif

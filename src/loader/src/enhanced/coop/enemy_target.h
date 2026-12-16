@@ -93,6 +93,26 @@ namespace enhanced::coop::enemy
         return lastAttacker == localCharacter ? AttackerUnit::Local : AttackerUnit::Partner;
     }
 
+    // Whether a class keeps the attacker of its last hit in a field that its own routines read with no NULL
+    // check (a sweep of every enemy class's hit entry, Jan 28 2025 build): the Plague Crawler (0x2C..0x2E,
+    // uEnemy2c::mpHitBy +0x6A50, set only by its hit entry 0x442B68). A puppet's hits go to the owner, so it
+    // stayed NULL, and the owner's death copied to the puppet (routine 2 sub 4, a shotgun kill) faced it:
+    // the guest crashed at 0x522AF0 from 0x43ED61 (sh2f, 16 Dec 2026). Its damage routines (damageLarge
+    // 0x43E400) read it too, for a taken-over crawler. The others' such fields (0x2B +0x6ABC, 0x31 +0x6A48,
+    // 0x34 +0x6B20, 0x43 +0x6FE4) are read only inside their hit entries.
+    constexpr bool KeepsHitBy(int type) { return type >= 0x2C && type <= 0x2E; }
+
+    // The unit such a field is given on this PC: the killer the owner reports, else this PC's controlled
+    // unit, else the partner. Only a NULL one is never given.
+    constexpr AttackerUnit HitByOnThisPc(AttackerUnit killer, bool haveLocal, bool havePartner)
+    {
+        if (killer == AttackerUnit::Local && haveLocal)
+            return AttackerUnit::Local;
+        if (killer == AttackerUnit::Partner && havePartner)
+            return AttackerUnit::Partner;
+        return haveLocal ? AttackerUnit::Local : havePartner ? AttackerUnit::Partner : AttackerUnit::None;
+    }
+
     // Whether a puppet reported dead in `routine` waits (driven by the owner's states) before its
     // death state is copied and its own routines run. A giant spider (0x34) shot off a wall or the
     // ceiling is reported in routine 1 (sub 17 of the ceiling's table, its fall), a live routine:
