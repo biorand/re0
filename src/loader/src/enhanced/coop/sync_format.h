@@ -168,7 +168,8 @@ namespace enhanced::coop::sync
         // 0x196..0x198: hold to swap characters (swap.h SwapMessage: Go, Ready, Commit; 16 Dec 2026).
         TeamStats = 0x199,    // either way: this player's kills, shots and recoveries since the last one; host -> guest: its saves and time (team_stats.h)
         BoxItems = 0x19A,     // either way: what the loader's item box lost and gained; host -> guest: the whole box (box_sync.h)
-        // 0x19B..0x1BF reserved for state sync.
+        DeathReload = 0x19B, // host -> guest: after a shared game over the host reloads its last save (1), or not (0) (pause_death.h)
+        // 0x19C..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;
@@ -811,7 +812,8 @@ namespace enhanced::coop::sync
         return r.Ok() && kind <= 1;
     }
 
-    // LoadGame (0x190) and LoadGameAck (0x191) are laid out as NewGame (difficulty 0) and NewGameAck.
+    // LoadGame (0x190) and LoadGameAck (0x191) are laid out as NewGame (difficulty 0) and NewGameAck; DeathReload (0x199)
+    // as NewGameAck (following: 1 the host reloads its last save, 0 that load failed).
     // CaptionReady, CaptionGo, CaptionVote and CaptionSkip (0x192..0x195) as JoinSignal (serial = the game start's;
     // delayMs: CaptionReady the guest's take-in time, CaptionGo the host's delay).
 

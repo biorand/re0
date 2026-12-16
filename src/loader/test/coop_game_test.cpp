@@ -503,6 +503,20 @@ namespace
             CHECK(s.interrupted && s.pressEsc && s.pause && alone.Latched() == Interrupt::Spectating);
             CHECK(InterruptOf(100, 0, 0, false, true) == Interrupt::Spectating && InterruptOf(100, 0, 0, false, false) == Interrupt::None);
         }
+        // A spectator's pause menu stays open (it holds no bag or map; Quit Game and the Options are reachable), and runs
+        // with the watched player in the room. The other player's game over still closes it.
+        {
+            MenuPause m;
+            auto f = MenuFrame(Kind::Pause, true);
+            f.spectating = true;
+            auto s = m.Update(f, 0);
+            CHECK(s.opened && !s.interrupted && !s.pressEsc && !s.pause && s.live && m.Latched() == Interrupt::None);
+            s = m.Update(f, 1000);
+            CHECK(!s.pressEsc && !s.interrupted);
+            f.gameOverPending = true;
+            s = m.Update(f, 1016);
+            CHECK(s.interrupted && s.startGameOver && s.pressEsc && m.Latched() == Interrupt::GameOver);
+        }
         // 16 Dec 2026: the menu player's character reads no input while a menu is open, running or paused, interrupted
         // or not (the Action that confirmed an item screen took the item again from the think: the crash at 0x60905F),
         // and reads it again from the frame the menu is closed.

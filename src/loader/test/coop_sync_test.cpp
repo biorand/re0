@@ -7,6 +7,7 @@
 #include "enhanced/coop/reliable.h"
 #include "enhanced/coop/newgame_sync.h"
 #include "enhanced/coop/caption_sync.h"
+#include "enhanced/coop/pause_death.h"
 #include "enhanced/coop/sync_session.h"
 #include "enhanced/coop/team_stats.h"
 #include "enhanced/coop/box_sync.h"
@@ -1598,6 +1599,72 @@ bool TakeOne(Outbox& out, SyncMessage type, T& m)
     return false;
 }
 
+// The pause menu and the death reload in a session (pause_death.h).
+void TestPauseDeath()
+{
+    using namespace enhanced::coop::death;
+    // Esc: only the co-op code's own presses and a coming game over hold it back, and only in a session.
+    EscState e;
+    CHECK(EscBlockedBy(e) == nullptr);
+    e.injecting = true;
+    CHECK(EscBlockedBy(e) == nullptr); // no session: single-player
+    e.session = true;
+    CHECK(EscBlockedBy(e) != nullptr);
+    e.injecting = false;
+    CHECK(EscBlockedBy(e) == nullptr);
+    e.remoteGameOver = true;
+    CHECK(EscBlockedBy(e) != nullptr);
+
+    // The reload: single-player as before; in a session the host's alone (followed), never the guest's, never a
+    // game loaded from a record.
+    ReloadState r;
+    CHECK(ReloadBlockedBy(r) == nullptr);
+    r.session = true;
+    CHECK(ReloadBlockedBy(r) != nullptr); // guest, connected or not
+    r.connected = true;
+    r.follows = true;
+    CHECK(ReloadBlockedBy(r) != nullptr);
+    r.host = true;
+    CHECK(ReloadBlockedBy(r) == nullptr);
+    r.follows = false;
+    CHECK(ReloadBlockedBy(r) != nullptr); // the guest couldn't follow
+    r.connected = false;
+    CHECK(ReloadBlockedBy(r) == nullptr); // the host alone: its own game
+    r.gameFromRecord = true;
+    CHECK(ReloadBlockedBy(r) != nullptr);
+
+    // The guest's hidden title.
+    {
+        TitleHold h;
+        CHECK(!h.Update(true, true, 0) && h.TakeEnd() == TitleHold::End::None);
+        h.OnHost(true, 100);
+        CHECK(h.Update(true, false, 150)); // still in the game over: held once the title comes
+        CHECK(h.Update(true, true, 2000));
+        CHECK(h.Update(true, true, 5000));
+        CHECK(!h.Update(true, false, 6000)); // left the title: the followed load
+        CHECK(h.TakeEnd() == TitleHold::End::Loaded && h.TakeEnd() == TitleHold::End::None);
+        CHECK(!h.Update(true, false, 7000));
+    }
+    {
+        TitleHold h;
+        h.OnHost(true, 0);
+        CHECK(h.Update(true, true, 10));
+        h.OnHost(false, 20);
+        CHECK(!h.On() && !h.Update(true, true, 30) && h.TakeEnd() == TitleHold::End::HostFailed);
+        h.OnHost(false, 40); // a failure with no hold: nothing
+        CHECK(h.TakeEnd() == TitleHold::End::None);
+    }
+    {
+        TitleHold h;
+        h.OnHost(true, 0);
+        CHECK(h.Update(true, true, 10));
+        CHECK(!h.Update(false, true, 20) && h.TakeEnd() == TitleHold::End::Disconnected);
+        h.OnHost(true, 1000);
+        CHECK(h.Update(true, true, 1000 + TitleHold::kHoldMs));
+        CHECK(!h.Update(true, true, 1001 + TitleHold::kHoldMs) && h.TakeEnd() == TitleHold::End::TimedOut);
+    }
+}
+
 void TestBetweenGames()
 {
     CHECK(BetweenGames(true, true, false));
@@ -2633,6 +2700,7 @@ int main()
     TestNodeRanges();
     TestTwoDropsInFlight();
     TestBetweenGames();
+    TestPauseDeath();
     TestBorrowedSlotReturns();
     TestGuestMayWriteSave();
     TestDecideSaveOp();

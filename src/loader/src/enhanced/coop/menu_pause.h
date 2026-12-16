@@ -252,7 +252,10 @@ namespace enhanced::coop::menu
             // other player's game over is the one reason to close a paused menu too.
             if (m_latched == Interrupt::None)
             {
-                Interrupt i = InterruptOf(f.hp, f.thinkState, f.thinkSub, f.gameOverPending, f.spectating);
+                // A spectator's pause menu stays: it holds no character's bag or map, and its Esc and the pad's Start
+                // reach it like a player's (spectate.h). Closing it at once left a spectator no way to Quit Game.
+                bool spectatorMenu = f.spectating && f.menu != Kind::Pause;
+                Interrupt i = InterruptOf(f.hp, f.thinkState, f.thinkSub, f.gameOverPending, spectatorMenu);
                 if (i == Interrupt::GameOver || i == Interrupt::Spectating || (i != Interrupt::None && !m_paused))
                 {
                     m_latched = i;

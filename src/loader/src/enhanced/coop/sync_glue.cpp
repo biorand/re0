@@ -15,9 +15,11 @@
 #include "../coop/box_sync.h"
 #include "../coop/caption_sync.h"
 #include "../coop/newgame_sync.h"
+#include "../coop/pause_death.h"
 #include "../coop/sync_session.h"
 #include "../coop/team_stats.h"
 #include "../coop/transport.h"
+#include "../deathreload.h"
 #include "../guard.h"
 #include "../hook.h"
 #include "../loader.h"
@@ -69,6 +71,7 @@ namespace
     namespace sync = enhanced::coop::sync;
     namespace net = enhanced::coop::net;
     namespace combat = enhanced::coop::combat;
+    namespace death = enhanced::coop::death;
     using enhanced::coop::PlayerCharacter;
 
     // Hook sites: the calls of sItemPut::DeleteItem and sItemPut::CreateItem.
@@ -283,6 +286,12 @@ namespace
     int s_borrowedSlot = -1;  // the slot borrowed (the session's spare slot then: the config can change before the restore)
     bool s_slotBorrowed;
     bool s_guestLoadPending;     // LoadRecord ran; the borrowed slot goes back once the game area returns
+    // The reload after a death (pause_death.h): LoadRecord's game comes from the other player's record (its slot here is
+    // the spare one), the host's DeathReload serial, the guest's hidden title while the host reloads.
+    bool s_nextGameFromRecord;
+    bool s_gameFromRecord;
+    uint32_t s_deathReloadSerial;
+    death::TitleHold s_deathHold;
     // Statistics.
     uint32_t s_roomDiffLogs;
     uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
@@ -809,6 +818,7 @@ namespace
         // the slot sSaveManager+0x24 again and starts its room).
         s_guestLoadPending = true;
         s_loadSawOtherArea = false;
+        s_nextGameFromRecord = true;
         save->applyGameData(slot);
         gameState->setWeskerMode(record[8] != 0);
         gameState->setGameStartMode(1);
@@ -2608,10 +2618,52 @@ namespace enhanced::coop
         ApplyCaption(Caption().OnRemote(type, m, net::RttMs(), NowMs64()));
     }
 
+    // The reload of the last save after a game over (deathreload.cpp) in a session: the host's only, followed by the guest
+    // (pause_death.h). Asked at the game over's exit (game thread).
+    const char* DeathReloadBlockedByCoop()
+    {
+        death::ReloadState s;
+        s.session = enhanced::coop::Enabled() && GetConfig().session;
+        s.host = IsHost();
+        s.connected = net::GetState() == net::State::Connected;
+        s.follows = Opt().sync && Opt().join;
+        s.gameFromRecord = s_gameFromRecord;
+        return death::ReloadBlockedBy(s);
+    }
+
+    // The host's reload: the guest keeps its title hidden until the host's Load Game comes (or shows it if the load failed).
+    void OnDeathReload(bool reloading, int slot)
+    {
+        if (!enhanced::coop::Enabled() || !GetConfig().session || !IsHost() || net::GetState() != net::State::Connected || !Opt().sync)
+            return;
+        sync::NewGameAck m;
+        m.serial = ++s_deathReloadSerial;
+        m.following = reloading ? 1 : 0;
+        auto bytes = sync::Encode(m);
+        bool ok = net::SendReliable(static_cast<uint16_t>(sync::SyncMessage::DeathReload), bytes.data(), bytes.size());
+        Log("coop: death: %s slot %d: told the guest (%s)", reloading ? "reloading" : "the reload failed for", slot + 1, ok ? "ok" : "send failed");
+    }
+
+    // Esc opens the pause menu in plain play (pausemenu.cpp), but not an Esc the co-op code pressed itself (pause_death.h).
+    const char* PauseEscBlockedByCoop()
+    {
+        death::EscState s;
+        s.session = enhanced::coop::Enabled() && GetConfig().session;
+        if (s.session)
+        {
+            s.injecting = StoryInjectingInput();
+            s.remoteGameOver = s_remoteGameOver;
+        }
+        return death::EscBlockedBy(s);
+    }
+
     void InstallSyncHooks()
     {
         if (!GetConfig().session)
             return;
+        enhanced::SetPauseEscBlocker(&PauseEscBlockedByCoop);
+        enhanced::SetDeathReloadBlocker(&DeathReloadBlockedByCoop);
+        enhanced::SetDeathReloadObserver(&OnDeathReload);
         InstallSaveGuard();
         AddVectoredExceptionHandler(1, CrashLogger);
         {
@@ -2738,6 +2790,16 @@ namespace enhanced::coop
         case sync::SyncMessage::CaptionGo:
         case sync::SyncMessage::CaptionVote:
         case sync::SyncMessage::CaptionSkip: OnCaptionMessage(static_cast<sync::SyncMessage>(type), payload); break;
+        case sync::SyncMessage::DeathReload:
+        {
+            sync::NewGameAck m;
+            if (IsHost() || !sync::Decode(payload, m))
+                break;
+            s_deathHold.OnHost(m.following != 0, NowMs64());
+            Log("coop: death: %s", m.following != 0 ? "the host reloads its last save after the game over: this title stays hidden until its Load Game comes"
+                                                     : "the host's reload failed: its title opens its menu");
+            break;
+        }
         case sync::SyncMessage::OpeningSkip:
         {
             sync::OpeningSkip k;
@@ -3218,7 +3280,8 @@ namespace enhanced::coop
         // session (which doesn't run yet). This is the game thread (OnLateFrame's receive).
         if (type == static_cast<uint16_t>(sync::SyncMessage::NewGame) || type == static_cast<uint16_t>(sync::SyncMessage::NewGameAck) ||
             type == static_cast<uint16_t>(sync::SyncMessage::OpeningSkip) ||
-            (type >= static_cast<uint16_t>(sync::SyncMessage::LoadGame) && type <= static_cast<uint16_t>(sync::SyncMessage::CaptionSkip)))
+            (type >= static_cast<uint16_t>(sync::SyncMessage::LoadGame) && type <= static_cast<uint16_t>(sync::SyncMessage::CaptionSkip)) ||
+            type == static_cast<uint16_t>(sync::SyncMessage::DeathReload))
         {
             if (Opt().sync)
                 Guarded([&] { OnFollowMessage(type, payload); });
@@ -3260,6 +3323,11 @@ namespace enhanced::coop
                 Follow().Reset();
             if (area != s_lastArea)
             {
+                if (area == Area::InGameStart)
+                {
+                    s_gameFromRecord = s_nextGameFromRecord;
+                    s_nextGameFromRecord = false;
+                }
                 // Host: a New Game starts (aInGameStart, mode 0): offer it to the guest. A load (mode 1)
                 // joins by the save record, as before.
                 auto gameState = ::game::game_info::sGameInfo::m_instance;
@@ -3295,6 +3363,14 @@ namespace enhanced::coop
                     }
                 }
                 s_lastArea = area;
+            }
+            // The guest's title stays hidden while the host reloads its last save after the game over.
+            if (!IsHost())
+            {
+                bool hold = s_deathHold.Update(connected, area == Area::Title, NowMs64());
+                if (auto end = s_deathHold.TakeEnd(); end != death::TitleHold::End::None)
+                    Log("coop: death: the title is shown again here (%s)", death::EndName(end));
+                enhanced::DeathReloadHoldTitle(hold);
             }
             if (area != Area::Title)
                 s_titleObject = nullptr;
