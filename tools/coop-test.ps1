@@ -4944,3 +4944,46 @@ function Test-TriggerAfterMenu([double]$MenuSec = 2.5) {
     [pscustomobject]@{ SentBefore = $before; SentAfterMenu = (LogCount A $re); Repeats = ((& $Insp -p A coop) -replace '.*?(repeats? \d+).*', '$1'); Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
         Log = @(LinesFrom A $global:M14Marks.A | Select-String 'tr06 T8' | select -First 4 | % { $_.Line -replace '^.*?coop: ', '' }) }
 }
+# Resync audit (Open items day, robustness): every resync / mismatch line in $I's log since the mark, grouped by kind
+# (numbers stripped), plus the sync counters' change (mismatches, blocks received, requests) between the first and the
+# last stats line. -Lines: the raw lines too.
+function Audit-Counts([string]$I, [switch]$Lines) {
+    $l = @(LogSince $I)
+    $stats = @($l | ? { $_ -match 'coop: sync: sent \d+ received' })
+    $num = { param($s, $re) if ($s -match $re) { [int]$Matches[1] } else { 0 } }
+    $d = if ($stats.Count -ge 1) { $f = $stats[0]; $e = $stats[-1]
+        'mismatches {0} -> {1}, blocks received {2} -> {3}, requests {4} -> {5}' -f (& $num $f 'mismatches (\d+)'), (& $num $e 'mismatches (\d+)'), (& $num $f 'blocks sent \d+ received (\d+)'), (& $num $e 'blocks sent \d+ received (\d+)'), (& $num $f 'requests (\d+)'), (& $num $e 'requests (\d+)') } else { 'no stats line' }
+    $hits = @($l | ? { $_ -match '(resync|mismatch|desync|hashes differ|roster of .*(missing [1-9]|extra [1-9])|GAME ASSERT|CRASH)' -and $_ -notmatch 'coop: sync: sent \d+ received|coop: net connected|roster of .*\(ok\)' })
+    $kinds = $hits | % { ($_ -replace '^\[[^\]]*\]\s*', '' -replace '(first differing hashed byte per node \(~: raw only\)):.*', '$1' -replace '\d+(\.\d+)?', '#') } | Group-Object | Sort-Object Count -Descending | % { '{0,3} x {1}' -f $_.Count, $_.Name.Substring(0, [Math]::Min(170, $_.Name.Length)) }
+    [pscustomobject]@{ I = $I; Counters = $d; Kinds = @($kinds); Raw = $(if ($Lines) { $hits } else { @() }) }
+}
+# A medium session for the audit: from a joined pair, pickups and doors in tr07/tr06, then warps through rooms in every
+# area (each entry's events skipped), a few kills, a menu on each PC and one guest resync; then the counts on both PCs.
+$global:AuditRoute = @(6, 8, 9, 12, 36, 40, 44, 50, 86, 96, 103, 151, 156)
+function Audit-Session([int[]]$Route = $global:AuditRoute, [int[]]$KillIn = @(12, 40, 86), [int]$ResyncAt = 44) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $steps = @(); $m0 = @{ A = $global:M14Marks.A; B = $global:M14Marks.B }
+    Invincible A 1; Invincible B 1; Hp-Floor
+    foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0; Wait-RoomIn $i 7, 31 20 | Out-Null } }
+    Settle-All 10 | Out-Null; Clear-Bottles
+    $p = @(Pickup-Case A @('A') 0; Pickup-Case B @('B') 1)
+    $steps += "pickups: $(($p | % { "$($_.Takers):$(if ($_.Ok) { 'ok' } else { 'FAIL' })" }) -join ' ') ({0:N0} s)" -f $sw.Elapsed.TotalSeconds
+    $steps += "doors tr07 -> tr06: $(Soak-Doors) ({0:N0} s)" -f $sw.Elapsed.TotalSeconds
+    $k = 0
+    foreach ($r in $Route) {
+        $owner = if ($k++ % 2) { 'B' } else { 'A' }
+        $w = Warp-Both $r $owner 0; Settle-All 20 | Out-Null
+        $note = "$r ($(Room A)/$(Room B))"
+        if ($KillIn -contains $r) {
+            $k0 = (Kills A) + (Kills B)
+            foreach ($j in 1..3) { Shoot A -1 9 3; Start-Sleep -Milliseconds 500; Shoot B -1 9 3; Start-Sleep -Milliseconds 500 }
+            Start-Sleep 1; $note += " kills +$((Kills A) + (Kills B) - $k0)"
+        }
+        if ($r -eq $Route[3]) { $note += " menus A $([bool](Open-Inv A)) $(Start-Sleep 1.5; [bool](Close-Menu A)) B $([bool](Open-Map B)) $(Start-Sleep 1.5; [bool](Close-Menu B))" }
+        if ($r -eq $ResyncAt) { Mark B; Resync B; $note += " resync $([bool](Wait-Log B 'join: resumed with the host' 40))"; Settle-All 15 | Out-Null }
+        $steps += "$note ({0:N0} s)" -f $sw.Elapsed.TotalSeconds
+    }
+    Start-Sleep 6
+    $agree = Check-Agree 4 1
+    $global:M14Marks.A = $m0.A; $global:M14Marks.B = $m0.B   # the warps moved the marks: counted from the start
+    [pscustomobject]@{ Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); Steps = $steps; Agree = ($agree -join ' ; '); A = (Audit-Counts A); B = (Audit-Counts B) }
+}
