@@ -242,6 +242,25 @@ namespace
         return done();
     }
 
+    // Protocol 13: a host that keeps Billy (a session re-formed from a game that goes on) gives the guest Rebecca.
+    void TestAssignedCharacter()
+    {
+        MemoryNetwork net(11);
+        EndpointConfig hc = MakeConfig(true, "Host");
+        hc.guestCharacter = Character::Rebecca;
+        Side host(net, kHostAddr, {}, hc, 100);
+        Side guest(net, kGuestAddr, kHostAddr, MakeConfig(false, "Guest"), 200);
+        uint64_t now = 1000;
+        host.endpoint.Start(now);
+        guest.endpoint.Start(now);
+        CHECK(guest.endpoint.AssignedCharacter() == Character::Billy); // before any reply
+        bool connected = RunUntil(now, 10000, {&host, &guest}, [&] {
+            return host.endpoint.GetState() == State::Connected && guest.endpoint.GetState() == State::Connected;
+        });
+        CHECK(connected);
+        CHECK(guest.endpoint.AssignedCharacter() == Character::Rebecca);
+    }
+
     void TestHandshakeAndMessages()
     {
         MemoryNetwork net(7);
@@ -262,6 +281,7 @@ namespace
         CHECK(connected);
         CHECK(host.endpoint.PeerName() == "Billy player");
         CHECK(guest.endpoint.PeerName() == "Rebecca player");
+        CHECK(guest.endpoint.AssignedCharacter() == Character::Billy); // the host's default (it plays Rebecca)
         CHECK(host.endpoint.ConnectionCount() == 1 && guest.endpoint.ConnectionCount() == 1);
         CHECK(host.endpoint.Peer() == kGuestAddr);
         CHECK(guest.endpoint.Peer() == kHostAddr);
@@ -1069,6 +1089,7 @@ namespace
 int main()
 {
     TestHandshakeAndMessages();
+    TestAssignedCharacter();
     TestRejectAndHostFull();
     TestPeerLeftVersusReset();
     TestRoleConflict();

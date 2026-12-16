@@ -231,7 +231,7 @@ void TestHeaderLayout()
     CHECK(buf[8] == 0xD4 && buf[11] == 0xA1);
     CHECK(buf[12] == 0x22 && buf[14] == 0x44 && buf[16] == 0x88 && buf[19] == 0x55);
     CHECK(kPacketHeaderSize == 24 && buf[20] == 0xCC && buf[23] == 0x99);
-    CHECK(kProtocolVersion == 15);
+    CHECK(kProtocolVersion == 16);
 
     Reader r(buf, w.Size());
     PacketHeader g;
@@ -307,6 +307,9 @@ void TestHandshake()
     HelloReply ok = EvaluateHello(host, guest, false);
     CHECK(ok.accepted && ok.reason == RejectReason::None);
     CHECK(ok.character == Character::Billy && ok.role == Role::Guest);
+    // Protocol 13: the host gives the guest the character it doesn't control.
+    CHECK(EvaluateHello(host, guest, false, Character::Rebecca).character == Character::Rebecca);
+    CHECK(EvaluateHello(host, guest, false, Character::Billy).character == Character::Billy);
     CHECK(std::strcmp(ok.hostName, "Rebecca player") == 0);
 
     Writer rw(buf, sizeof(buf));

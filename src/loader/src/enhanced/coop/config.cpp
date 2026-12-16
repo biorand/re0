@@ -191,6 +191,8 @@ namespace enhanced::coop
         nc.gameFrames = true;
         nc.impair = cfg.impair;
         nc.hideNames = hideNames;
+        // The guest plays the character the host doesn't control (protocol 16).
+        nc.guestCharacter = cfg.game.character == PlayerCharacter::Billy ? net::Character::Rebecca : net::Character::Billy;
         const char* shownName = hideNames ? "(hidden)" : nc.playerName;
         if (cfg.steam)
         {
@@ -245,6 +247,10 @@ namespace enhanced::coop
             return false;
         std::string ini = s_baseText + "\n[coop]\n";
         ini += rs.host ? "role=host\n" : "role=guest\n";
+        // The host keeps the character it controls (a game re-formed after a drop); the guest's comes from the
+        // host's HelloReply when it goes live (GoLiveRuntimeSession).
+        if (rs.host)
+            ini += rs.character == 2 ? "character=billy\n" : "character=rebecca\n";
         if (rs.steam)
         {
             ini += "transport=steam\n";
@@ -332,6 +338,16 @@ namespace enhanced::coop
         s_config = s_pending;
         s_loaded = true;
         s_runtime = 2;
+        if (s_config.role == net::Role::Guest)
+        {
+            // Protocol 13: the host chose our character (the one it doesn't control: it keeps its own when a
+            // session is re-formed from a game that goes on).
+            auto c = net::AssignedCharacter() == net::Character::Rebecca ? PlayerCharacter::Rebecca : PlayerCharacter::Billy;
+            if (c != s_config.game.character)
+                Log("coop: invite: the host plays %s: this game plays %s", c == PlayerCharacter::Billy ? "Rebecca" : "Billy",
+                    c == PlayerCharacter::Billy ? "Billy" : "Rebecca");
+            s_config.game.character = c;
+        }
         const GameOptions& g = s_config.game;
         Log("coop: invite: the session is live as %s: co-op hooks go in now (character=%s sync=%d story=%d enemies=%d)",
             s_config.role == net::Role::Host ? "host" : "guest", g.character == PlayerCharacter::Billy ? "billy" : "rebecca",

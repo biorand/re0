@@ -238,6 +238,10 @@ void TestDebugActionValidation()
     CHECK(!ValidateDebugAction(act, false));
     act.i0 = 19;
     CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 24; // the single-player zap
+    CHECK(ValidateDebugAction(act, false));
+    act.i0 = 23;
+    CHECK(!ValidateDebugAction(act, false));
     act.i0 = 6;
     CHECK(!ValidateDebugAction(act, false));
 

@@ -70,6 +70,8 @@ namespace enhanced::coop::net
         Hello hello{};
         // #176: names from Steam stay out of the log.
         bool hideNames = false;
+        // Host: the character the guest plays, sent in every HelloReply (the one the host doesn't control).
+        Character guestCharacter = Character::Billy;
     };
 
     class Endpoint
@@ -185,6 +187,8 @@ namespace enhanced::coop::net
         // The last connection ended because the other player left (its Disconnect said so), not a reset or a
         // timeout. Cleared by the next connection.
         bool PeerLeft() const { return m_peerLeft; }
+        // Guest: the character the host gave us in its last accepting HelloReply (Billy before one).
+        Character AssignedCharacter() const { return m_assigned; }
         const std::string& RejectText() const { return m_rejectText; }
         const LinkAddress& Peer() const { return m_peer; }
 
@@ -199,6 +203,7 @@ namespace enhanced::coop::net
         Inbox m_inbox;
         std::string m_peerName;
         bool m_peerLeft = false;
+        Character m_assigned = Character::Billy;
         std::string m_rejectText;
         uint32_t m_connections = 0;
         LinkAddress m_peer{};
@@ -385,7 +390,7 @@ namespace enhanced::coop::net
             {
                 Hello same = m_config.hello;
                 same.role = Role::Guest;
-                HelloReply reply = EvaluateHello(m_config.hello, same, false);
+                HelloReply reply = EvaluateHello(m_config.hello, same, false, m_config.guestCharacter);
                 SendControl(from, PacketKind::HelloReply, h.session, m_conn->Epoch(), nullptr, &reply);
                 return;
             }
@@ -406,7 +411,7 @@ namespace enhanced::coop::net
             if (h.protocol != kProtocolVersion)
             {
                 remote.protocolVersion = h.protocol;
-                reply = EvaluateHello(m_config.hello, remote, false);
+                reply = EvaluateHello(m_config.hello, remote, false, m_config.guestCharacter);
             }
             else if (!ReadHello(r, remote))
             {
@@ -423,7 +428,7 @@ namespace enhanced::coop::net
                 // silent long enough.
                 bool otherHost = m_conn && !from.SameHost(m_peer);
                 bool sameHostActive = m_conn && !otherHost && now - m_conn->LastReceiveMs() < kReplaceSilentMs;
-                reply = EvaluateHello(m_config.hello, remote, otherHost);
+                reply = EvaluateHello(m_config.hello, remote, otherHost, m_config.guestCharacter);
                 if (reply.accepted && sameHostActive)
                 {
                     reply.accepted = false;
@@ -475,6 +480,7 @@ namespace enhanced::coop::net
             {
                 if (h.epoch == 0)
                     return; // an accepting reply always assigns an epoch
+                m_assigned = reply.character == Character::Rebecca ? Character::Rebecca : Character::Billy;
                 OnConnected(m_session, h.epoch, from, reply.hostName, now);
                 return;
             }

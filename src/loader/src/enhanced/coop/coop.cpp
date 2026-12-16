@@ -2649,6 +2649,44 @@ namespace enhanced::coop
         return settled;
     }
 
+    void DebugSwapCharacter()
+    {
+        Guarded([] {
+            auto players = Players();
+            auto ctrl = players != nullptr ? players->mpControlled : nullptr;
+            auto partner = players != nullptr ? players->mpPartner : nullptr;
+            const char* why = nullptr;
+            if (ctrl == nullptr || partner == nullptr)
+                why = "no partner";
+            else if (GetConfig().session && RuntimeSessionState() != 0)
+                why = "a co-op session is live";
+            else if (SceneOf(ctrl) != SceneOf(partner))
+                why = "the other character is in another room";
+            if (why != nullptr)
+            {
+                Log("coop: debug zap refused: %s", why);
+                return;
+            }
+            int to = CharacterOf(ctrl) == 2 ? 1 : 2;
+            players->playerChange(to);
+            players->resetAfterChg();
+            Log("coop: debug zap: control goes to %s", to == 2 ? "Billy" : "Rebecca");
+        });
+    }
+
+    int ControlledCharacterNow()
+    {
+        int c = 0;
+        if (SyncArea() != 3)
+            return 0;
+        Guarded([&] {
+            auto players = Players();
+            auto ctrl = players != nullptr ? players->mpControlled : nullptr;
+            c = ctrl != nullptr ? CharacterOf(ctrl) : 0;
+        });
+        return c == 1 || c == 2 ? c : 0;
+    }
+
     void MenuDebugPolicy(int policy)
     {
         auto p = policy == 1 ? menu::Policy::Always : policy == 2 ? menu::Policy::Never : menu::Policy::Coop;

@@ -67,6 +67,8 @@ namespace enhanced::coop::net
         Impairment impair{};
         // #176: a session from a Steam invite: the player names come from Steam and stay out of the log.
         bool hideNames = false;
+        // Host: the character the guest plays (the one the host doesn't control), sent in the HelloReply.
+        Character guestCharacter = Character::Billy;
     };
 
     // Queue sizes and counters for the long-run log (any thread).
@@ -118,6 +120,8 @@ namespace enhanced::coop::net
         // The last connection ended because the other player left on purpose (its game closed or ended the
         // session; endpoint.h kDisconnectLeaving), not a reset or a timeout. False again once connected.
         bool PeerLeft() const;
+        // Guest: the character the host gave us in the HelloReply of the current (or last) connection.
+        Character AssignedCharacter() const;
         // The local UDP port actually bound (useful with port 0); 0 for Steam.
         uint16_t BoundPort() const;
 
@@ -151,6 +155,7 @@ namespace enhanced::coop::net
     // The other player's name from the handshake ("" when not connected).
     std::string PeerName();
     bool PeerLeft();
+    Character AssignedCharacter();
     void SetImpairment(const Impairment& s);
     Impairment GetImpairment();
     void Blackhole(uint32_t ms);

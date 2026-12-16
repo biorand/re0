@@ -284,6 +284,7 @@ namespace enhanced::coop::net
         ImpairmentStats impairStats{};
         std::atomic<int> state{static_cast<int>(State::Off)};
         std::atomic<bool> peerLeft{false}; // Endpoint::PeerLeft, copied every tick
+        std::atomic<int> assigned{static_cast<int>(Character::Billy)}; // Endpoint::AssignedCharacter, at each new connection
         std::atomic<float> rtt{0.0f};
         std::atomic<uint32_t> lost{0};
         std::atomic<uint32_t> connections{0};
@@ -348,7 +349,10 @@ namespace enhanced::coop::net
                 }
             }
             if (newConnection)
+            {
                 peerName = ep.PeerName();
+                assigned.store(static_cast<int>(ep.AssignedCharacter()));
+            }
             rejectText = ep.RejectText();
             inboxPeak = std::max(inboxPeak, inbox.Count());
             impairStats = impaired->Stats();
@@ -506,6 +510,7 @@ namespace enhanced::coop::net
         JoinText(ec.hello.playerName, sizeof(ec.hello.playerName), m.config.playerName);
         ec.hello.modsHash = config.modsHash;
         ec.hideNames = config.hideNames;
+        ec.guestCharacter = config.guestCharacter;
         m.endpoint = std::make_unique<Endpoint>(*m.impaired, ec, log, &NewSession);
 
         m.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -641,6 +646,11 @@ namespace enhanced::coop::net
         return m_impl->peerLeft.load();
     }
 
+    Character Transport::AssignedCharacter() const
+    {
+        return static_cast<Character>(m_impl->assigned.load());
+    }
+
     uint16_t Transport::BoundPort() const
     {
         return m_impl->boundPort.load();
@@ -718,6 +728,7 @@ namespace enhanced::coop::net
     uint32_t ConnectionCount() { return Game().ConnectionCount(); }
     std::string PeerName() { return Game().PeerName(); }
     bool PeerLeft() { return Game().PeerLeft(); }
+    Character AssignedCharacter() { return Game().AssignedCharacter(); }
     void SetImpairment(const Impairment& s) { Game().SetImpairment(s); }
     Impairment GetImpairment() { return Game().GetImpairment(); }
     void Blackhole(uint32_t ms) { Game().Blackhole(ms); }

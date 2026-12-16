@@ -27,7 +27,7 @@ namespace enhanced::coop::net
     // 2: the header carries the host's connection epoch (0x14); HelloReply assigns it.
     // 3: LeechPieces (0x1CC) for the leech-form Marcus.
     // 4: TimerState (0x209) and TimerOp (0x20A): the host's TimeAttack timer.
-    inline constexpr uint16_t kProtocolVersion = 15; // 5: TimerState.hostMs (M13); 6: NewGame, NewGameAck, OpeningSkip (M14); 7: JoinHold, JoinReady, JoinResume (#176); 8: LoadGame, Caption* (M19); 9: EnemyDied.seq (review S10); 10: RejectReason::StillConnected (review S6); 11: rooms (RoomNodes, room hashes) without the players' own nodes, TimerState refreshes unreliable; 12: the room state (PlayerRoom, NodeEvent, RoomNodes, ownership) keyed by the arrange list room (tr1f -> tr07); 13: PlayerState kStateFrozen (a spectator stops with the other player's characters); 14: PlayerState 4 (kStateDoor, the door's room, entry, model and direction); 15: HitEffect (the owner's enemy hit effects, 16 Dec 2026)
+    inline constexpr uint16_t kProtocolVersion = 16; // 5: TimerState.hostMs (M13); 6: NewGame, NewGameAck, OpeningSkip (M14); 7: JoinHold, JoinReady, JoinResume (#176); 8: LoadGame, Caption* (M19); 9: EnemyDied.seq (review S10); 10: RejectReason::StillConnected (review S6); 11: rooms (RoomNodes, room hashes) without the players' own nodes, TimerState refreshes unreliable; 12: the room state (PlayerRoom, NodeEvent, RoomNodes, ownership) keyed by the arrange list room (tr1f -> tr07); 13: PlayerState kStateFrozen (a spectator stops with the other player's characters); 14: PlayerState 4 (kStateDoor, the door's room, entry, model and direction); 15: HitEffect (the owner's enemy hit effects, 16 Dec 2026); 16: HelloReply.character is the host's choice (the character it doesn't control), the guest plays it (16 Dec 2026)
     inline constexpr uint16_t kDefaultPort = 27350;
 
     // Largest datagram we send. Below the 1280-byte IPv6 minimum MTU less IP/UDP headers, so no
@@ -66,7 +66,8 @@ namespace enhanced::coop::net
         Guest = 1,
     };
 
-    // The character a player controls. The host plays Rebecca, the guest Billy (for now).
+    // The character a player controls. The host keeps the one it controls (Rebecca from the title); the guest gets
+    // the other one in the HelloReply (protocol 16).
     enum class Character : uint8_t
     {
         Rebecca = 0,
@@ -454,7 +455,7 @@ namespace enhanced::coop::net
     //   0x00 u8       accepted         1 or 0
     //   0x01 u8       reason           RejectReason (None when accepted)
     //   0x02 u8       role             the role assigned to the guest (Role::Guest)
-    //   0x03 u8       character        the guest's character (Character::Billy)
+    //   0x03 u8       character        the guest's character: the one the host doesn't control (protocol 16)
     //   0x04 u16      protocolVersion  the host's
     //   0x06 u16      reserved
     //   0x08 char[96] reasonText       why it was refused, for both logs ("" when accepted)
@@ -510,11 +511,13 @@ namespace enhanced::coop::net
 
     // The host's decision on a guest's Hello. Pure, so the rules are unit tested.
     // `local` holds the host's own exe build, loader version, mods hash and name.
-    inline HelloReply EvaluateHello(const Hello& local, const Hello& remote, bool hostHasOtherGuest)
+    // `guestCharacter`: the character the guest plays (the one the host doesn't control).
+    inline HelloReply EvaluateHello(const Hello& local, const Hello& remote, bool hostHasOtherGuest,
+                                    Character guestCharacter = Character::Billy)
     {
         HelloReply reply;
         reply.role = Role::Guest;
-        reply.character = Character::Billy;
+        reply.character = guestCharacter == Character::Rebecca ? Character::Rebecca : Character::Billy;
         JoinText(reply.hostName, sizeof(reply.hostName), local.playerName);
         auto reject = [&](RejectReason why, const char* what, const char* mine, const char* theirs) {
             reply.accepted = false;

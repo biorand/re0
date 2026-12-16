@@ -262,6 +262,9 @@ namespace enhanced::coop
     void EffectDebugWear(int item);
     // Test (bot CoopTest 7): the inventory / map pause policy (0 the co-op rule, 1 always, 2 never).
     void MenuDebugPolicy(int policy);
+    // Test (bot CoopTest 24): the single-player zap: control goes to the other character (both in this room). Refused
+    // in a live session (co-op blocks the zap) and with the other character in another room.
+    void DebugSwapCharacter();
 
     // ---- #176: Steam invites, a session started at runtime, the join freeze ----------------------------
     // config.cpp: the session a Steam invite (or the local test lobby) starts while the game runs.
@@ -273,6 +276,7 @@ namespace enhanced::coop
         std::string peerHost;       // UDP guest: the host's address
         uint16_t port = 0;          // UDP: the port
         std::string name;           // this player's name for the other player (Steam: persona; never logged)
+        int character = 1;          // host: the character it plays (1 Rebecca, 2 Billy): the one it controls now
     };
     const char* LoaderVersionText();
     void SetExeBuild(const char* exeBuild);
@@ -300,6 +304,9 @@ namespace enhanced::coop
     // coop.cpp, M19: this PC's characters are handed back after a drop: the partner is the AI and in play,
     // this player controls its own character (not spectating, nothing parked by co-op).
     bool CoopSoloSettled();
+    // coop.cpp: the character this PC controls in its game now (1 Rebecca, 2 Billy), 0 when it isn't in a game
+    // (the title, a load). What a host keeps when its session starts.
+    int ControlledCharacterNow();
     // Review finding 3: whether `unit` can play the remote packed motion (bank loaded, index below the
     // bank's count: the check of the game's own script op 0x579A90). False is logged (a few times per
     // `who`); 0xFFFF is never playable (callers skip it, or pass it on for layer 1, which it clears).

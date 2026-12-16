@@ -755,6 +755,12 @@ namespace
             rs.host = true;
             rs.steam = !s_local;
             rs.peerSteamId = s_local ? 0 : o.peer;
+            // The host keeps the character it controls (the old guest that hosts after a drop goes on as Billy); at
+            // the title, Rebecca.
+            int controlled = ControlledCharacterNow();
+            rs.character = controlled == 2 ? 2 : 1;
+            Log("coop: invite: host: this game plays %s (%s); the guest gets %s", rs.character == 2 ? "Billy" : "Rebecca",
+                controlled != 0 ? "the character it controls" : "not in a game", rs.character == 2 ? "Rebecca" : "Billy");
             rs.port = s_local ? GetConfig().lobbyPort : 0;
             std::string self = invite::SanitizeName(s_lobby->SelfName(), "Player", 31);
             for (auto& c : self)
