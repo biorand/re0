@@ -3291,10 +3291,19 @@ namespace
                 def.op == story::SplitOp::TimeAttack ? TimerText(static_cast<float>(n), tt) : "stop", IsReplayThread(t) ? ", a replay" : "");
             return r;
         }
-        if (def.op == story::SplitOp::SubDelete && !SubDeleteHasSpareNode())
+        if (def.op == story::SplitOp::SubDelete)
         {
-            AdvanceOp(t);
-            return 1;
+            if (!SubDeleteHasSpareNode())
+            {
+                AdvanceOp(t);
+                return 1;
+            }
+            // The partner here is the other player's puppet, and its arrange node is still in the room list where
+            // this PC last put it (a capture or a load), not where the unit is: single-player moves it with the
+            // partner. SubDelete clears that node's type, which takes it out of the players' nodes and into its
+            // room's hash, so that room differed from the other PC's for one resync (the resync audit: sh08 node 46,
+            // room 0x2C here and 0x66 there; M6c: sh00 after the pl0f respawn). First into the room the unit is in.
+            enhanced::coop::SyncFixPlayerNodes("SubDelete");
         }
         return orig(t);
     }

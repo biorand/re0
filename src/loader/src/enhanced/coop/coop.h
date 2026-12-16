@@ -62,6 +62,8 @@ namespace enhanced::coop
     void SyncOnPlayable();
     // M16: a frame of a running (not paused) inventory or map: the synced step of a playable frame.
     void SyncOnLiveMenu();
+    // The players' arrange nodes into the room lists of the rooms their units are in (parked units stay), as before a capture.
+    void SyncFixPlayerNodes(const char* why);
     // The other player's GameOver arrived and waits for a playable frame here (or a menu's frame).
     bool SyncRemoteGameOverPending();
     // Starts that game over now (a playable frame, or an open menu's: M16). `where` ends the log line.

@@ -3868,6 +3868,12 @@ namespace enhanced::coop
         SyncedStep(g, NowMs64());
     }
 
+    void SyncFixPlayerNodes(const char* why)
+    {
+        if (s_session != nullptr && Opt().sync)
+            FixPlayerNodes(why);
+    }
+
     bool SyncRemoteGameOverPending() { return s_remoteGameOver; }
 
     size_t SyncInboxCount() { return s_inbox.Count(); }
