@@ -3523,10 +3523,11 @@ function Take-Tr02Item([string]$Taker = 'A', [double]$TimeoutSec = 15) {
 # both in tr10. -SampleDir: Start-Samplers from the item screen on.
 function To-Tr10([string]$Taker = 'A', [string]$SampleDir = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Invincible A 1; Invincible B 1
+    # Invincible alone didn't keep Rebecca alive through the dogs (game over at 0x5037F1): the HP floor too.
+    Invincible A 1; Invincible B 1; Hp-Floor
     if ((Room A) -ne 2) { Warp A 2 0; Wait-Room A 2 20 | Out-Null }
     Wait-Room B 2 20 | Out-Null; Wait-Settled 8 | Out-Null
-    if ($SampleDir) { Start-Samplers 25 $SampleDir }
+    if ($SampleDir) { Start-Samplers 45 $SampleDir }
     MarkBoth; Take-Tr02Item $Taker
     $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d) { if (-not (Skip-Event)) { if ((Room A) -eq 16 -and (Room B) -eq 16 -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 100 } }
     "To-Tr10: {0:N1} s (A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (Phase A), (Phase B)
