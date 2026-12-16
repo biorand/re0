@@ -1289,6 +1289,13 @@ namespace
         }
     }
 
+    // Test session fixes (16 Dec 2026): where the other player was while its puppet is parked here because it is in
+    // another room, from the last driven frame (RemotePlayerElsewhere). Kept when its states stop, so the hand-back
+    // still knows it once the session is over.
+    enhanced::coop::RemotePlace s_apart;
+    bool s_apartKnown;
+    bool s_apartWaitLogged;
+
     // Playable frames: parks the puppet while the remote player is in another room, brings it in
     // when they are in the same room, and gives a parked partner back when the AI takes over.
     void ReconcilePuppet(::game::chara::sPlayer* players)
@@ -1333,6 +1340,39 @@ namespace
                 partner->mPos[2] = s_parkPos[2];
                 return;
             }
+            if (s_parkedByUs && SceneOf(partner) == SceneOf(local) && s_apartKnown && s_apart.room != RoomOf(local))
+            {
+                // The other player is in another room (its puppet was moved along with this player, hidden): not next
+                // to this player. While the session may still come back (a stale state, a reconnect) it stays hidden
+                // there, as a partner that stayed behind; once the session is over (the network stopped for good, M19)
+                // this game reloads with it as the AI partner in its own room (SyncReloadWithPartnerAt).
+                bool over = enhanced::coop::GetConfig().session && net::GetState() == net::State::Off;
+                if (over && enhanced::coop::SyncReloadWithPartnerAt(s_apart))
+                {
+                    s_parkedByUs = false;
+                    s_apartKnown = false;
+                    s_apartWaitLogged = false;
+                    return;
+                }
+                if (!over)
+                {
+                    if (!s_apartWaitLogged)
+                    {
+                        char room[16];
+                        enhanced::FormatRoomCode(s_apart.room, room);
+                        enhanced::Log("coop: the other player's states stopped while it is in %s: its character stays hidden (it is there, "
+                                     "not here) until it comes back or the session is over",
+                                     room);
+                    }
+                    s_apartWaitLogged = true;
+                    partner->mPos[0] = s_parkPos[0];
+                    partner->mPos[1] = s_parkPos[1];
+                    partner->mPos[2] = s_parkPos[2];
+                    return;
+                }
+                enhanced::Log("coop: the hand-back's reload didn't start: the partner comes back next to this player");
+                s_apartKnown = false;
+            }
             if (s_parkedByUs)
             {
                 if (SceneOf(partner) == SceneOf(local))
@@ -1356,6 +1396,13 @@ namespace
                 }
             }
             return;
+        }
+        s_apartWaitLogged = false;
+        {
+            enhanced::coop::RemotePlace place;
+            s_apartKnown = enhanced::coop::RemotePlayerElsewhere(place);
+            if (s_apartKnown)
+                s_apart = place;
         }
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
@@ -2635,7 +2682,8 @@ namespace enhanced::coop
         bool settled = false;
         Guarded([&] {
             auto players = Players();
-            settled = players != nullptr && !s_driven && !s_parkedByUs && s_spectateParked == nullptr && !StorySpectating();
+            settled = players != nullptr && !s_driven && !s_parkedByUs && s_spectateParked == nullptr && !StorySpectating() &&
+                      !SyncSelfReloadBusy();
             if (!settled || players == nullptr)
                 return;
             // The swap back after a spectate comes a frame after the unpark: our own character in control, unless it

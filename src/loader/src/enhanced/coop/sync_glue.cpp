@@ -593,7 +593,8 @@ namespace
     // room for it too and a resync loaded the guest as Rebecca with no Billy (15 Dec 2026). Its
     // node goes into the list of the room that player is in, and with `elsewhere` set the caller
     // gives the captured node that player's place (PlacePartner). Returns true then.
-    bool FixPlayerNodes(const char* why, enhanced::coop::RemotePlace* elsewhere = nullptr)
+    // `known`: that place given by the caller (the other player's last one, its session over: the hand-back's reload).
+    bool FixPlayerNodes(const char* why, enhanced::coop::RemotePlace* elsewhere = nullptr, const enhanced::coop::RemotePlace* known = nullptr)
     {
         auto players = ::game::chara::sPlayer::m_instance;
         auto view = View();
@@ -610,8 +611,11 @@ namespace
             int32_t room = scene != nullptr ? static_cast<int32_t>(scene->mBaseRoom) : -1;
             if (enhanced::coop::PlayerUnitParked(unit))
             {
-                if (controlled || elsewhere == nullptr || !enhanced::coop::RemotePlayerElsewhere(*elsewhere) || slot < 0 ||
-                    slot >= sync::kRecordNodes)
+                if (controlled || elsewhere == nullptr || slot < 0 || slot >= sync::kRecordNodes)
+                    continue;
+                if (known != nullptr)
+                    *elsewhere = *known;
+                else if (!enhanced::coop::RemotePlayerElsewhere(*elsewhere))
                     continue;
                 room = elsewhere->listRoom;
                 apart = true;
@@ -642,8 +646,9 @@ namespace
                      why, ok ? "placed" : "NOT placed", room, p.listRoom, p.pos[0], p.pos[1], p.pos[2], p.yaw);
     }
 
-    // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once).
-    bool CaptureRecord(std::vector<uint8_t>& record)
+    // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once). `known`: the parked
+    // partner's place (see FixPlayerNodes); `forSelf`: the record is for this game (the hand-back's reload), not swapped.
+    bool CaptureRecord(std::vector<uint8_t>& record, const enhanced::coop::RemotePlace* known = nullptr, bool forSelf = false)
     {
         auto save = SaveObject();
         if (save == nullptr || save->mOp != 0 || save->mStep != 0)
@@ -714,7 +719,7 @@ namespace
         for (const auto& r : kOutside)
             before.insert(before.end(), bytes + r.at, bytes + r.at + r.size);
         enhanced::coop::RemotePlace elsewhere;
-        bool apart = FixPlayerNodes("capture", &elsewhere);
+        bool apart = FixPlayerNodes("capture", &elsewhere, known);
         // A spectator's own character is kept below the floor: the capture stores the units' positions,
         // and a guest loaded it there (sh2a: Rebecca fell from y -99000 with her AI on). Captured at its
         // place instead (for the Centurion's cage the place the game put her, coop.cpp).
@@ -738,7 +743,7 @@ namespace
         {
             sync::RecordPlayers was;
             sync::ReadRecordPlayers(record.data(), record.size(), was);
-            if (!enhanced::coop::StorySpectating() && !enhanced::coop::RemotePlayerSpectating() &&
+            if (!forSelf && !enhanced::coop::StorySpectating() && !enhanced::coop::RemotePlayerSpectating() &&
                 sync::SwapRecordPlayers(record.data(), record.size()))
                 enhanced::Log("coop: sync: capture: the characters are in different rooms (lists %d and %d): the record's players swapped, "
                              "so the other player loads its own character's room (node %d)",
@@ -786,6 +791,27 @@ namespace
         return true;
     }
 
+    // ---- Test session fixes (16 Dec 2026): the hand-back with the players apart ------------------------------
+    // The other player's session ended (it left, crashed or timed out) while it was in another room. Its character
+    // (the puppet) was then hidden below the floor in this player's room (OnRoomTransitionDone moves it along, so
+    // the room it really is in can be torn down), and the AI's hand-back put it next to this player: the old host's
+    // character "teleported" into the old guest's room. The vanilla game keeps a partner that stayed behind in its
+    // own room. So this game reloads itself from a capture with the partner at the other player's last place (the
+    // resync-apart record: FixPlayerNodes + PlacePartner, not swapped), through the title like the guest's hard
+    // resync (a load from inside the game asserts), its start caption closed at once (SyncReloadWithPartnerAt).
+    enum class SelfReload
+    {
+        Idle,
+        ToTitle, // jumped to the title; the record loads once the title can take it
+        Loading, // LoadRecord ran; done at the first room frame after the load
+    };
+    SelfReload s_self = SelfReload::Idle;
+    const char* s_goTitleWhy; // SyncGoToTitle waits for the save manager
+    std::vector<uint8_t> s_selfRecord;
+    uint64_t s_selfStartMs;
+    bool s_selfBusyLogged;
+    bool s_selfRoomStarting; // the loaded room's start was seen (RoomStartState below 2)
+    bool s_selfCaptionClose; // the reloaded room's start caption is closed once it shows (SelfReloadTick)
     // Guest: the host's New Game, started the way the title's New Game does (0x5ED170 after the Game
     // Setup screen): the difficulty (title state 0x22 writes sGameInfo +0x34), 0x59D530(false),
     // setGameStartMode(0), jump(aInGameStart). aInGameStart's mode 0 (0x4057A0) then sets up the new game
@@ -1332,14 +1358,53 @@ namespace
     // attract movie crashed in the movie player (M14), and a load changes the area the same way.
     uint64_t s_loadEscMs;
     bool s_loadWaitLogged;
+    // Test session fixes (16 Dec 2026): "Loading content" stayed open for good after a join. The title's save
+    // steps open a box that only the title's next state closes: state 0x13 (0x5EA940) opens "Loading content"
+    // (0x12/4) and starts the read, 0x14 (0x5EBF20) waits out a minimum time (+0x2BC) and then the read
+    // (0x613C30), then 0x19 closes the box. A record that came in between (the read done, the timer not) loaded
+    // with the save manager idle, the title went, and its box stayed open in the game. 0xF (the DLC check) and
+    // 0x17 (creating the file) are the same kind. So the load waits for those states and for the save manager,
+    // and a box the title (or the save screen) left open is closed before the area changes.
+    bool TitleInSaveStep(int32_t state) { return state == 0xF || state == 0x13 || state == 0x14 || state == 0x17; }
+    bool s_saveStepWaitLogged;
+    uint64_t s_loadWaitSinceMs; // the host's record waits for the title's save step or a busy save manager (0: not)
+
+    void NoteLoadWait(bool waiting)
+    {
+        if (!waiting)
+            s_loadWaitSinceMs = 0;
+        else if (s_loadWaitSinceMs == 0)
+            s_loadWaitSinceMs = NowMs64();
+    }
+
+    bool SaveManagerBusy()
+    {
+        auto save = SaveObject();
+        return save != nullptr && (save->mOp != 0 || save->mStep != 0);
+    }
+
     bool TitleReadyForLoad()
     {
-        if (s_titleObject == nullptr || CurrentArea() != Area::Title)
+        if (CurrentArea() != Area::Title)
             return true;
-        int32_t state = s_titleObject->mState;
+        int32_t state = s_titleObject != nullptr ? s_titleObject->mState : 6;
         if (state >= 6)
         {
             s_loadWaitLogged = false;
+            if (TitleInSaveStep(state) || SaveManagerBusy())
+            {
+                if (!s_saveStepWaitLogged)
+                    enhanced::Log("coop: sync: the record load waits for the title's save step (title state 0x%X%s)", state,
+                        SaveManagerBusy() ? ", the save manager busy" : "");
+                s_saveStepWaitLogged = true;
+                NoteLoadWait(true);
+                return false;
+            }
+            NoteLoadWait(false);
+            if (s_saveStepWaitLogged)
+                enhanced::Log("coop: sync: the title's save step is over (title state 0x%X)", state);
+            s_saveStepWaitLogged = false;
+            enhanced::coop::CloseLeftoverGameBox("the title screen goes for the loaded game");
             return true;
         }
         uint64_t now = NowMs64();
@@ -1365,6 +1430,10 @@ namespace
             auto area = ::mt::sArea::mpInstance;
             if (area == nullptr)
                 return;
+            NoteLoadWait(SaveManagerBusy());
+            if (SaveManagerBusy())
+                return; // a save screen reads or writes: the next frame
+            enhanced::coop::CloseLeftoverGameBox("this game goes to the title screen for the host's game");
             enhanced::Log("coop: sync: going to the title screen to load the host's save record: %s", why);
             if (s_join == Join::Synced)
                 enhanced::coop::EnemyHoldForReload();
@@ -2024,6 +2093,13 @@ namespace enhanced::coop
     // after this returns).
     void JoinCaptionOpened()
     {
+        if (s_self == SelfReload::Loading)
+        {
+            // The hand-back's reload of this game (SyncReloadWithPartnerAt): its caption is this game's alone.
+            s_selfCaptionClose = true;
+            Log("coop: sync: the reload with the partner in its own room: its start caption skipped");
+            return;
+        }
         if (!Opt().sync || IsHost())
             return;
         auto& c = Caption();
@@ -2358,12 +2434,107 @@ namespace enhanced::coop
 
     int SyncJoinState() { return static_cast<int>(s_join); }
 
+    void SelfReloadTick()
+    {
+        Area a = CurrentArea();
+        uint64_t now = NowMs64();
+        if (s_self == SelfReload::ToTitle)
+        {
+            if (now - s_selfStartMs > 30000)
+            {
+                Log("coop: sync: hand-back: the reload didn't reach the title in 30 s: given up");
+                s_self = SelfReload::Idle;
+                s_selfRecord.clear();
+                return;
+            }
+            if (a != Area::Title || !TitleReadyForLoad())
+                return;
+            if (!LoadRecord(s_selfRecord))
+            {
+                if (!s_selfBusyLogged)
+                    Log("coop: sync: hand-back: the save manager is busy; the reload waits");
+                s_selfBusyLogged = true;
+                return;
+            }
+            s_selfRecord.clear();
+            s_self = SelfReload::Loading;
+            s_selfRoomStarting = false;
+            s_loadSawOtherArea = false;
+            Log("coop: sync: hand-back: loading this game again (%llu ms after the session's end)", static_cast<unsigned long long>(now - s_selfStartMs));
+            return;
+        }
+        // Its own flag: the session's CaptionTick drops s_captionSkipPending on the frame it is set (the area is still
+        // aInGameStart, the start state the old room's). The close waits for the game area and start state 1.
+        if (s_selfCaptionClose && a == Area::Game && (CloseCaptionNow() || (s_selfRoomStarting && RoomStartState() >= 2)))
+            s_selfCaptionClose = false;
+        // Done once the loaded room's start has run: its state is seen below 2 first (right after the area change it
+        // still reads the old room's).
+        int start = RoomStartState();
+        if (a == Area::Game && s_loadSawOtherArea && start >= 0 && start < 2)
+            s_selfRoomStarting = true;
+        if (s_selfRoomStarting && a == Area::Game && start >= 2)
+        {
+            s_self = SelfReload::Idle;
+            s_selfCaptionClose = false;
+            Log("coop: sync: hand-back: reloaded in %llu ms: the other player's character is the AI partner in its own room",
+                static_cast<unsigned long long>(now - s_selfStartMs));
+        }
+        else if (now - s_selfStartMs > 60000)
+        {
+            Log("coop: sync: hand-back: the reload didn't finish in 60 s");
+            s_self = SelfReload::Idle;
+            s_selfCaptionClose = false;
+        }
+    }
+
     void SyncSlotTick()
     {
+        if (s_goTitleWhy != nullptr && !SaveManagerBusy())
+        {
+            const char* why = s_goTitleWhy;
+            Guarded([&] { SyncGoToTitle(why); });
+        }
+        if (s_self != SelfReload::Idle)
+            Guarded([] { SelfReloadTick(); });
         if (!s_slotBorrowed && !s_guestLoadPending)
             return;
         Guarded([] { SlotTick(CurrentArea()); });
     }
+
+    bool SyncReloadWithPartnerAt(const RemotePlace& place)
+    {
+        if (s_self != SelfReload::Idle)
+            return false;
+        auto area = ::mt::sArea::mpInstance;
+        if (area == nullptr || CurrentArea() != Area::Game)
+            return false;
+        std::vector<uint8_t> record;
+        if (!CaptureRecord(record, &place, true))
+        {
+            Log("coop: sync: hand-back: the save manager is busy: no reload");
+            return false;
+        }
+        char room[16];
+        enhanced::FormatRoomCode(place.room, room);
+        s_selfRecord = std::move(record);
+        s_self = SelfReload::ToTitle;
+        s_selfStartMs = NowMs64();
+        s_selfBusyLogged = false;
+        Log("coop: sync: hand-back: the other player's character goes back to %s, where it was: this game reloads itself with it "
+            "there (through the title, as a resync)",
+            room);
+        area->jump(&::game::area::aTitle::DTI);
+        return true;
+    }
+
+    uint64_t SyncLoadWaitMs()
+    {
+        if (s_loadWaitSinceMs == 0 || s_pendingRecord.empty() || IsHost())
+            return 0;
+        return NowMs64() - s_loadWaitSinceMs;
+    }
+
+    bool SyncSelfReloadBusy() { return s_self != SelfReload::Idle; }
 
     void SyncSessionEnded()
     {
@@ -2420,6 +2591,17 @@ namespace enhanced::coop
         Area a = CurrentArea();
         if (area == nullptr || (a != Area::Game && a != Area::InGameStart))
             return;
+        // Test session fixes (16 Dec 2026): not in the middle of a save screen's read or write (its box would stay
+        // open, and the file half written); SyncSlotTick jumps once the save manager is idle.
+        if (SaveManagerBusy())
+        {
+            if (s_goTitleWhy == nullptr)
+                Log("coop: going to the title screen once the save manager is idle: %s", why);
+            s_goTitleWhy = why;
+            return;
+        }
+        s_goTitleWhy = nullptr;
+        enhanced::coop::CloseLeftoverGameBox("this game goes to the title screen");
         Log("coop: going to the title screen: %s", why);
         area->jump(&::game::area::aTitle::DTI);
     }

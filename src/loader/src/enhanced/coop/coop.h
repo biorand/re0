@@ -315,8 +315,18 @@ namespace enhanced::coop
     bool RemoteWeaponOk(uint32_t weapon, const char* who);
     // sync_glue.cpp, M19: the session ended: the role-bound state (the new-game follow) is made again.
     void SyncSessionEnded();
-    // Every frame, session or not: puts back a save slot a join load borrowed once that load is over.
+    // Every frame, session or not: puts back a save slot a join load borrowed once that load is over, and runs the
+    // hand-back's reload (SyncReloadWithPartnerAt).
     void SyncSlotTick();
+    // sync_glue.cpp, test session fixes: the session is over while the other player was in another room (its puppet
+    // parked here): this game reloads itself with that character as the AI partner at `place` (through the title).
+    // Game thread, a playable frame. False when it can't (the save manager is busy, not in a game).
+    bool SyncReloadWithPartnerAt(const RemotePlace& place);
+    // That reload runs (the characters aren't handed back yet).
+    bool SyncSelfReloadBusy();
+    // Guest: how long the host's record has waited for this game's title (its save step: "Loading content") or a
+    // busy save manager; 0 when it doesn't wait. The invite glue backs out of the join after 45 s.
+    uint64_t SyncLoadWaitMs();
     // The armed session's connection is up: its config becomes the game's (Enabled() from now on).
     bool GoLiveRuntimeSession();
     // M19: the game is closing (its SteamAPI_Shutdown, hooked in main.cpp; once): the network thread stops
@@ -341,6 +351,12 @@ namespace enhanced::coop
     bool InviteOpenOverlay(const char* from);
     // A status box with `text` for `seconds` (the invite boxes' message box; dropped if it can't open now). Game thread.
     void InviteShowNote(const std::string& text, float seconds);
+    // Test session fixes (16 Dec 2026). The game's message box is one of the invite flow's own boxes.
+    bool InviteOwnBoxOpen();
+    // Closes the game's message box if one is open and it isn't the invite flow's own (a box of the screen this
+    // game leaves: the title's or the save screen's "Loading content" is closed only by that screen's next state,
+    // so it stayed open in the game for good). True if one was closed. Game thread.
+    bool CloseLeftoverGameBox(const char* why);
     // The join freeze (invite.h JoinFreeze). Host: a save record goes to the guest now (JoinHold is sent
     // at once, so call it before the record is sent). Guest: the host's record is loaded (first playable
     // frame). Messages JoinHold / JoinReady / JoinResume: true when `type` was one of them.

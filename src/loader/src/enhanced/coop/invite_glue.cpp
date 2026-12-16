@@ -807,6 +807,9 @@ namespace
         }
     }
 
+    constexpr uint64_t kJoinLoadWaitMs = 45000; // the host's join hold gives up after 90 s
+    bool s_joinBackedOut;
+
     void SessionEndTick(uint64_t now)
     {
         bool live = RuntimeSessionState() == 2;
@@ -822,16 +825,32 @@ namespace
             if (s_end.GetStage() == invite::SessionEnd::Stage::Settling)
                 drop = s_end.Why();
         }
-        bool settled = SyncArea() != 3 || CoopSoloSettled();
+        // The hand-back's reload (the players were apart) goes through the title: not settled until it is back.
+        bool settled = !SyncSelfReloadBusy() && (SyncArea() != 3 || CoopSoloSettled());
+        // Test session fixes (16 Dec 2026): the guest's game can't take the host's record (its title or a save screen
+        // stays busy): it backs out rather than waiting for good; the host's join hold ends when the guest leaves.
+        if (live && !IsHostRole() && !s_joinBackedOut && SyncLoadWaitMs() > kJoinLoadWaitMs)
+        {
+            s_joinBackedOut = true;
+            Log("coop: join: backed out: this game's title or save screen stayed busy for %llu s: the host's game can't load here",
+                static_cast<unsigned long long>(kJoinLoadWaitMs / 1000));
+            net::Stop();
+        }
         auto o = s_end.Update(now, live, drop, settled);
         if (o.log != nullptr)
             Log("coop: invite: %s", o.log);
         if (o.stopNetwork)
             net::Stop(); // no reconnecting: the glue's own disconnect handling runs on the next frames
-        if (o.showLeft)
+        if (o.showLeft && !s_joinBackedOut)
             ShowBox(Box::Left, s_peerName);
         if (o.end)
+        {
+            bool backedOut = s_joinBackedOut;
+            s_joinBackedOut = false;
             EndLiveSession(now, invite::SessionEnd::WhyText(s_end.Why()));
+            if (backedOut)
+                ShowBox(Box::Failed, s_peerName);
+        }
     }
 
     // ---- Going live ---------------------------------------------------------------------------------
@@ -1079,6 +1098,19 @@ namespace enhanced::coop
     bool InviteOpenOverlay(const char* from) { return OpenInviteDialog(from); }
 
     void InviteShowNote(const std::string& text, float seconds) { ShowBox(Box::Note, text, false, seconds); }
+
+    bool InviteOwnBoxOpen() { return OurBoxOpen(); }
+
+    bool CloseLeftoverGameBox(const char* why)
+    {
+        auto gui = DialogGui();
+        if (gui == nullptr || gui->mOpen == 0 || OurBoxOpen())
+            return false;
+        int group = gui->mGroup, id = gui->mId;
+        Guarded([&] { ::game::gui::sDialog::m_instance->closeDialog(); });
+        Log("coop: the game's box %X/%X closed: %s", group, id, why);
+        return true;
+    }
 
 
     void JoinHostBegin()
