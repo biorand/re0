@@ -31,6 +31,7 @@
 #include "game/chara/enemy/uEnemy35.h"
 #include "game/chara/enemy/uEnemy39.h"
 #include "game/chara/enemy/uEnemy43.h"
+#include "game/chara/enemy/uEnemy46.h"
 #include "game/chara/enemy/uEnemy47.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
@@ -1499,6 +1500,23 @@ namespace
     }
 
     // Routine thunk r for `unit`: nonzero = skip the AI routine (a puppet).
+    // The first Queen Leech picks its target between its two player slots every frame (its update's __BeforeMain),
+    // with no null check. In co-op its room can be loaded as the other player's scene with neither of this PC's
+    // units there (our player left, the other's puppet is hidden): both slots empty, a null read (the guest crashed
+    // at 0x522AF0 leaving pl17 during the fight, 16 Dec 2026). Then it keeps its last target.
+    uint32_t s_queen1NoTarget;
+    void __fastcall Hook_Queen1SetTarget(::game::chara::queen01::uEnemy46* self)
+    {
+        if (self->mpMain != nullptr || self->mpSub != nullptr)
+        {
+            self->__SetTarget();
+            return;
+        }
+        if (s_queen1NoTarget++ % 600 == 0)
+            enhanced::Log("coop: enemy: the Queen Leech 0x%08X has neither player in its scene: its target pick skipped (%u frames)",
+                static_cast<unsigned>(reinterpret_cast<uintptr_t>(self)), s_queen1NoTarget);
+    }
+
     int __cdecl PuppetRoutine(uint8_t* unit, int r)
     {
         if (s_es == nullptr || unit == nullptr)
@@ -2197,10 +2215,13 @@ namespace enhanced::coop
                                    ::game::chara::uEnemyBase::kCodeEnd);
         int subs = PatchAllCalls(::game::chara::cPlayerThink::kGetAction, reinterpret_cast<void*>(&Hook_GetAction), ::game::chara::uEnemyBase::kCodeBegin,
                                  ::game::chara::uEnemyBase::kCodeEnd);
+        namespace queen01 = ::game::chara::queen01;
+        bool queen1 = RedirectBranch(queen01::uEnemy46::kSetTargetInBeforeMain, kCallRel32, queen01::uEnemy46::kSetTarget,
+                                     CodeAddress(&Hook_Queen1SetTarget));
         Log("coop: enemy: routine thunks hooked %d/5, damage slots %d/%d, ammo call sites %d, reload call sites %d, Centurion motion events %d/1, "
             "Queen Leech update, sub-motions and spit hit test %d/3, small bat update %d/1, target guards %d/2, struggle checks %d/22, "
-            "struggle weights %d/27, target think state reads %d/32 and sub reads %d/15, Lurker pulls %d/3",
-            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights, states, subs, pulls);
+            "struggle weights %d/27, target think state reads %d/32 and sub reads %d/15, Lurker pulls %d/3, Queen Leech 1 target pick %d/1",
+            thunks, slots, total, ammo, reload, centurion, queenLeech, bat, target, struggles, weights, states, subs, pulls, queen1 ? 1 : 0);
     }
 
     bool EnemyQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
