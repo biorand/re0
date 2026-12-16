@@ -3801,7 +3801,7 @@ function Test-Reform([string]$Leaver = 'A', [ValidateSet('Quit', 'Kill', 'Timeou
     $stayer = Other $Leaver
     if (-not $global:ReformResults) { $global:ReformResults = @() }
     $r = [ordered]@{ Leaver = $Leaver; How = $How; Zap = [bool]$Zap; Apart = $(if ($StayerMoves) { 'stayer' } elseif ($Apart) { 'leaver' } else { '-' }); Ended = $null; Reload = $null; Join = $null
-        Stayer = $null; Joiner = $null; Pass = $false; Notes = @() }
+        Stayer = $null; Joiner = $null; Pass = $false; Notes = @(); Info = @() }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     if (-not $Apart -and (Room $Leaver) -ne (Room $stayer)) {
         # Together first: the leaver into the stayer's room (WarpRoom takes the room as Room reports it, e.g. 33 = tr21).
@@ -3822,11 +3822,15 @@ function Test-Reform([string]$Leaver = 'A', [ValidateSet('Quit', 'Kill', 'Timeou
     if ($Apart) { $l = Wait-Log $stayer 'hand-back: reloaded in (\d+) ms' 30; $r.Reload = if ($l -match 'reloaded in (\d+) ms') { [int]$Matches[1] / 1000 } else { -1 } }
     if (-not (Settle-All 20 @($stayer))) { $r.Notes += 'stayer not settled' }
     $st1 = Who $stayer
+    # Alone in a split the stayer plays the character the story has in play (coop.cpp ApplyCharacter): expected, and
+    # the left character is then the stayer's controlled one; the re-form gives the stayer its own character back.
+    $alone = [bool](LinesFrom $stayer | Select-String -SimpleMatch 'alone: the character the story has in play')
+    $left = if ($st1.Ctrl -eq $lv.Ctrl) { @{ Room = $st1.CtrlRoom; Pos = $st1.CtrlPos } } else { @{ Room = $st1.PartnerRoom; Pos = $st1.PartnerPos } }
     # The left player's character: where the leaver had it (apart: its room and place), else where it was here.
     $keptRoom = if ($Apart) { $lv.CtrlRoom } else { $st0.PartnerRoom }
-    if ($st1.Ctrl -ne $st0.Ctrl) { $r.Notes += "stayer's control changed at the drop: $($st0.Ctrl) -> $($st1.Ctrl)" }
-    if ($st1.PartnerRoom -ne $keptRoom) { $r.Notes += "the left character is in $($st1.PartnerRoom), not $keptRoom" }
-    elseif ($Apart -and (Dist2 $st1.PartnerPos $lv.CtrlPos) -gt 150) { $r.Notes += "the left character moved {0:N0} from its place" -f (Dist2 $st1.PartnerPos $lv.CtrlPos) }
+    if ($st1.Ctrl -ne $st0.Ctrl) { if ($alone) { $r.Info += "stayer plays $($st1.Ctrl) alone (split)" } else { $r.Notes += "stayer's control changed at the drop: $($st0.Ctrl) -> $($st1.Ctrl)" } }
+    if ($left.Room -ne $keptRoom) { $r.Notes += "the left character is in $($left.Room), not $keptRoom" }
+    elseif ((Dist2 $left.Pos $lv.CtrlPos) -gt 150) { $r.Notes += "the left character moved {0:N0} from its place" -f (Dist2 $left.Pos $lv.CtrlPos) }
     if ($Zap) { if ($st1.PartnerRoom -ne $st1.CtrlRoom) { $r.Notes += 'zap: apart, not swapped' } else { Zap $stayer | Out-Null; Start-Sleep -Milliseconds 500; $st1 = Who $stayer } }
     $t = [Diagnostics.Stopwatch]::StartNew()
     Start-DormantI $Leaver | Out-Null; Wait-Titles 20 @($Leaver) | Out-Null
@@ -3836,15 +3840,16 @@ function Test-Reform([string]$Leaver = 'A', [ValidateSet('Quit', 'Kill', 'Timeou
     Settle-All 20 | Out-Null; Start-Sleep -Milliseconds 600
     $s2 = Who $stayer; $j2 = Who $Leaver
     $r.Stayer = "$($s2.Ctrl) in $($s2.CtrlRoom)"; $r.Joiner = "$($j2.Ctrl) in $($j2.CtrlRoom)"
-    if ($s2.Ctrl -ne $st1.Ctrl) { $r.Notes += "the new host's character changed: $($st1.Ctrl) -> $($s2.Ctrl)" }
+    if ($s2.Ctrl -ne $st1.Ctrl -and -not ($alone -and $s2.Ctrl -eq $st0.Ctrl)) { $r.Notes += "the new host's character changed: $($st1.Ctrl) -> $($s2.Ctrl)" }
     if ($j2.Ctrl -eq $s2.Ctrl -or -not $j2.Ctrl) { $r.Notes += "the joiner plays $($j2.Ctrl)" }
-    if ($j2.CtrlRoom -ne $st1.PartnerRoom) { $r.Notes += "the joiner is in $($j2.CtrlRoom), its character was in $($st1.PartnerRoom)" }
-    elseif ((Dist2 $j2.CtrlPos $st1.PartnerPos) -gt 150) { $r.Notes += "the joiner is {0:N0} from where its character was" -f (Dist2 $j2.CtrlPos $st1.PartnerPos) }
+    if ($j2.CtrlRoom -ne $left.Room) { $r.Notes += "the joiner is in $($j2.CtrlRoom), its character was in $($left.Room)" }
+    elseif ((Dist2 $j2.CtrlPos $left.Pos) -gt 150) { $r.Notes += "the joiner is {0:N0} from where its character was" -f (Dist2 $j2.CtrlPos $left.Pos) }
     if ($s2.CtrlRoom -ne $st1.CtrlRoom) { $r.Notes += "the host moved rooms: $($st1.CtrlRoom) -> $($s2.CtrlRoom)" }
     $crash = foreach ($i in 'A', 'B') { if (Proc $i) { $c = Wait-Log $i 'CRASH|GAME ASSERT' 0.01; if ($c) { "${i}: $c" } } }
     $r.Notes += @($crash)
     $r.Pass = $ok -and $r.Notes.Count -eq 0
     $r.Notes = $r.Notes -join '; '
+    $r.Info = $r.Info -join '; '
     $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     $global:ReformResults += [pscustomobject]$r
     [pscustomobject]$r
