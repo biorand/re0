@@ -2543,8 +2543,9 @@ namespace enhanced::coop
         }
         s_boxLock.SetRole(IsHost());
         uint64_t nowMs = NowMs64();
-        // CoopTest 46: the box opens the way a box save point opens it, the lock first.
-        if (s_boxTestOpen && !open)
+        // CoopTest 46: the box opens the way a box save point opens it, the lock first; asked for on a playable frame
+        // (as a player at the save point), so a grant doesn't come while a box is still closing.
+        if (s_boxTestOpen && !open && (s_boxLock.Asking() || enhanced::CanRequestWarp()))
         {
             std::vector<box::BoxLock::Send> msgs;
             auto a = s_boxLock.Try(nowMs, msgs);

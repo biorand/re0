@@ -37,6 +37,7 @@
 #include "itembox_logic.h"
 #include "itemboxscreen.h"
 #include "save_guard.h"
+#include "game/room/sRoomControl.h"
 #include "game/save/sSaveManager.h"
 #include "loader.h"
 #include "log.h"
@@ -86,6 +87,7 @@ namespace
     constexpr int kMoveSound = 0x802;
     constexpr uint32_t kFailSound = 0x805;
     constexpr int kInventoryPhase = 5;
+    constexpr int kMainPhase = 1; // cRoomPhaseManager::mPhase: the room plays
 
     // Patch sites. `expect` is the original code.
     struct Site
@@ -1400,6 +1402,16 @@ namespace enhanced
         if (s_open)
         {
             *reason = "the item box is already open";
+            return false;
+        }
+        // Only from the room's main phase with no change pending. Second PC acceptance (16 Dec 2026): CoopTest 46's
+        // open came with the host's grant while the last box was still closing (its inventory phase on the stack,
+        // seconds at ~5 fps; s_open is cleared at the close's start); each pushed one more inventory phase
+        // ([1,5,5,5,5]) and the game stayed in a sub-screen, its co-op inboxes filling.
+        auto rc = game::room::sRoomControl::m_instance;
+        if (rc == nullptr || rc->mPhases.mPhase != kMainPhase || !CanRequestWarp())
+        {
+            *reason = "the room is not in its main phase (a menu, a door or an event)";
             return false;
         }
         // What the typewriter's Yes does (Hook_TypewriterOpenBox), then its request for the inventory phase.
