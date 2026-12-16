@@ -2165,6 +2165,54 @@ void TestOwnDropTakenBeforeAnswer()
     CHECK(w.guest.undoPickups == 0 && w.RoomsEqual());
 }
 
+// Open items day (16 Dec 2026): two guest drops in flight at once, each taken back before its answer, with both
+// answers on other slots than the guest's temporary ones (the host's game holds 1000 and 1001). Then two more,
+// of which only the first is taken back: the second stays on the floor on both PCs.
+void TestTwoOwnDropsTakenBeforeAnswer()
+{
+    World w(23);
+    w.latencyMs = 300;
+    w.Start();
+    w.host.MoveTo(1);
+    w.guest.MoveTo(1);
+    w.Run(1000);
+    w.host.freeDynamic.erase(1000);
+    w.host.freeDynamic.erase(1001);
+    uint16_t t1 = w.guest.Drop(1, 0x62);
+    uint16_t t2 = w.guest.Drop(1, 0x63);
+    CHECK(t1 != t2);
+    CHECK(w.guest.s.Rooms().PendingDrops() == 2);
+    CHECK(!w.guest.Pickup(1, t1));
+    CHECK(!w.guest.Pickup(1, t2));
+    w.Run(2000);
+    CHECK(w.guest.pickupsSent == 2 && w.guest.undoPickups == 0 && w.host.claimsKept == 0);
+    CHECK(w.guest.s.Rooms().PendingDrops() == 0);
+    auto onHostFloor = [&](int32_t id)
+    {
+        int n = 0;
+        for (auto s : w.host.view.Slots(1))
+            n += LoadI32(w.host.view.NodePtr(s) + kNodeRecordId) == id;
+        return n;
+    };
+    CHECK(onHostFloor(0x62) == 0 && onHostFloor(0x63) == 0);
+    w.host.freeDynamic.insert({1000, 1001}); // RoomsEqual compares the free lists too
+    CHECK(w.RoomsEqual());
+    w.host.freeDynamic.erase(1000);
+    w.host.freeDynamic.erase(1001);
+
+    uint16_t t3 = w.guest.Drop(1, 0x64);
+    uint16_t t4 = w.guest.Drop(1, 0x65);
+    CHECK(t3 != t4 && w.guest.s.Rooms().PendingDrops() == 2);
+    CHECK(!w.guest.Pickup(1, t3));
+    w.Run(2000);
+    CHECK(w.guest.pickupsSent == 3 && w.guest.undoPickups == 0);
+    CHECK(w.guest.s.Rooms().PendingDrops() == 0);
+    CHECK(onHostFloor(0x64) == 0 && onHostFloor(0x65) == 1);
+    w.host.freeDynamic.insert(1000);
+    w.host.freeDynamic.insert(1001);
+    CHECK(w.RoomsEqual());
+}
+
 // The owner refuses a claim only for an item in its own bag.
 void TestPickupClaims()
 {
@@ -2340,6 +2388,7 @@ int main()
     TestVariantRoomItems();
     TestPickupGuard();
     TestOwnDropTakenBeforeAnswer();
+    TestTwoOwnDropsTakenBeforeAnswer();
     TestPickupClaims();
     TestRoomHashTolerance();
     TestStoredFixedRooms();
