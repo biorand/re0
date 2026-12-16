@@ -182,7 +182,8 @@ namespace
     bool s_escWasDown = false;
     // Gamepad (XInput): Start or Back during a synced event is the skip vote too (held back from the
     // game like Esc); the skip itself is still pressed as Esc on the keyboard.
-    constexpr uint16_t kPadSkipButtons = 0x0010 | 0x0020; // XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK
+    // XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_BACK. Back only gets here with menu=0: else it is the debug menu's button.
+    constexpr uint16_t kPadSkipButtons = 0x0010 | 0x0020;
     uint16_t s_padWasDown[4];
     int s_skipPressesLeft = 0;                  // the game ignores Esc at times (a demo's fade-in): press again
     uint32_t s_nextSkipPressMs = 0;
