@@ -220,6 +220,7 @@ namespace enhanced
         RunStep("mod.ini", [] { LoadModSettings(); });
         RunStep("patches.dat", [] { ApplyMemoryPatches(s_exe); });
         RunStep("room hooks", [] { InstallRoomHooks(); });
+        RunStep("config save", [] { InstallConfigSave(); });
         RunStep("options menu", [] { InstallOptionsMenu(); });
         RunStep("door skip", [] { InstallDoorSkip(); });
         RunStep("title", [] { InstallTitleHooks(); });
