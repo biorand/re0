@@ -268,8 +268,8 @@ function Reg-S1 {
         Open-Inv A | Out-Null; $r = Refuse-Swap 'menu' A 6; Close-Menu A | Out-Null; Res $r.Ok "refusal $($r.Refusal) '$($r.Log)'"
     }
     Reg-Case 'S1.menu-inventory' joined -Checks 'M16/menus: the guest''s inventory runs while the host walks; the menu player doesn''t move' {
-        # A turn tap restarts B's idle timer: after ~34 s without input Billy's idle motion (0x020C) walks ~35 units, and the map doesn't pause it in co-op.
-        Warp-Both 33 A | Out-Null; Tp B 7739 250 130; Tp A 7221 250 161 -90; K Left 2 B; Start-Sleep -Milliseconds 500
+        # A short walk restarts B's idle timer (a turn doesn't): after ~25-60 s without walking, Billy's idle motion (0x020C) walks ~35 units, and the map doesn't pause it in co-op.
+        Warp-Both 33 A | Out-Null; K W 4 B; Start-Sleep -Milliseconds 300; Tp B 7739 250 130; Tp A 7221 250 161 -90; Start-Sleep -Milliseconds 500
         $r = PhaseCase B 'inventory' { param($M) Open-Inv $M }
         Res ($r.Opened -and $r.Moved -lt 8 -and $r.PuppetMoved -gt 20 -and $r.Mask -match '^0x0+>0x0+$' -and $r.Closed -and -not $r.Bad) (Reg-Text $r)
     }
@@ -286,8 +286,8 @@ function Reg-S1 {
         Res ($r -match 'opt 2' -and $m -eq '0x00000000' -and $back -notmatch 'TIMEOUT' -and $c) "$r; modes $m; back: $back; closed $c"
     }
     Reg-Case 'S1.menu-map-take' joined -Full -Checks 'menus/items: the other player drops and takes an item while the map runs; bags equal, no push' {
-        # A turn tap restarts B's idle timer: after ~34 s without input Billy's idle motion (0x020C) walks ~35 units, and the map doesn't pause it in co-op.
-        Warp-Both 33 A | Out-Null; Tp B 7739 250 130; Tp A 7221 250 161 -90; K Left 2 B; Start-Sleep -Milliseconds 500
+        # A short walk restarts B's idle timer (a turn doesn't): after ~25-60 s without walking, Billy's idle motion (0x020C) walks ~35 units, and the map doesn't pause it in co-op.
+        Warp-Both 33 A | Out-Null; K W 4 B; Start-Sleep -Milliseconds 300; Tp B 7739 250 130; Tp A 7221 250 161 -90; Start-Sleep -Milliseconds 500
         $r = MenuCase map B 'other takes' $global:MenuActTake; Res ($r.Opened -and $r.Note -match '^item screen True' -and $r.Moved -lt 8 -and $r.BagsEq -and $r.Closed -and -not $r.Bad) (Reg-Text $r)
     }
     Reg-Case 'S1.item-screen' joined -Checks 'menus: tr03''s herb item screen with Action and W held: no crash (0x60905F), no movement' {
