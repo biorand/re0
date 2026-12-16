@@ -1288,6 +1288,21 @@ namespace
                 float length = unit->mLastFrame0 + 1.0f;
                 if (game::FrameDistance(unit->mFrame0, t.frame0, length) > 8.0f)
                 {
+                    // Follow-ups (16 Dec 2026): which motions are pulled back (the host counted 95 in pl18): one line a
+                    // second at most.
+                    static uint32_t s_resyncLogMs;
+                    static uint32_t s_resyncQuiet;
+                    uint32_t nowMs = NowMs();
+                    if (nowMs - s_resyncLogMs >= 1000)
+                    {
+                        enhanced::Log("coop: puppet: animation frame pulled back: motion %04X frame %.1f -> %.1f (length %.0f, speed %.2f; "
+                                      "%u more since the last line)",
+                                      want, unit->mFrame0, t.frame0, length, unit->mSpeed0, s_resyncQuiet);
+                        s_resyncLogMs = nowMs;
+                        s_resyncQuiet = 0;
+                    }
+                    else
+                        s_resyncQuiet++;
                     unit->::game::chara::uCharaBase::animSet(want, 0, 2.0f, t.frame0);
                     s_resyncs++;
                 }
