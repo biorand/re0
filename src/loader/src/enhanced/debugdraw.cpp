@@ -55,6 +55,20 @@ namespace
     constexpr int kStatusColumns = 112;
     char s_status[kStatusColumns + 1];
     volatile LONG s_hasStatus;
+    // The players' labels (SetOverlay).
+    using enhanced::debugdraw::Anchor;
+    using enhanced::debugdraw::kOverlayColumns;
+    using enhanced::debugdraw::kOverlaySlots;
+    struct Overlay
+    {
+        char text[kOverlayColumns + 1];
+        Anchor anchor;
+        float alpha;
+        unsigned rgb;
+        bool icon;
+    };
+    Overlay s_overlays[kOverlaySlots];
+    volatile LONG s_overlayMask; // bit n: slot n is shown
 
     IDirect3DTexture9* s_font;
     bool s_fontManaged;
@@ -69,7 +83,9 @@ namespace
         float u, v;
     };
     constexpr DWORD kFvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
-    Vertex s_vertices[(kMaxLines * (kMaxColumns + 1) + 2 + kStatusColumns + 2) * 6];
+    // The icon: 12 quads; each overlay its box and text.
+    constexpr int kIconQuads = 12;
+    Vertex s_vertices[(kMaxLines * (kMaxColumns + 1) + 2 + kStatusColumns + 2 + kOverlaySlots * (kOverlayColumns + 2 + kIconQuads)) * 6];
 
     void InitLock()
     {
@@ -206,6 +222,50 @@ namespace
         return n;
     }
 
+    // A horizontal arrow from x0 to x1 (the head at x1) around yc: a shaft and a stepped head, 6 quads.
+    int AddArrow(int n, float x0, float x1, float yc, float t, DWORD color)
+    {
+        float dir = x1 > x0 ? 1.0f : -1.0f;
+        float head = 2.5f * t;
+        float shaftEnd = x1 - dir * head;
+        n = AddQuad(n, (std::min)(x0, shaftEnd), yc - t / 2, (std::max)(x0, shaftEnd), yc + t / 2, color, kSolidChar);
+        for (int i = 0; i < 5; i++)
+        {
+            float a = shaftEnd + dir * head * i / 5.0f, b = shaftEnd + dir * head * (i + 1) / 5.0f;
+            float half = t * 1.4f * (5 - i) / 5.0f;
+            n = AddQuad(n, (std::min)(a, b), yc - half, (std::max)(a, b), yc + half, color, kSolidChar);
+        }
+        return n;
+    }
+
+    // Text with alpha `alpha` (0..1) and colour rgb in a translucent box; returns the quad count. x, y: the box's top left.
+    int AddLabel(int n, const Overlay& o, float x, float y, float s, float boxW, float boxH, float textX)
+    {
+        auto a = static_cast<unsigned>(o.alpha * 255.0f + 0.5f);
+        a = a > 255 ? 255 : a;
+        DWORD box = (static_cast<DWORD>(a * 0x90 / 255) << 24) | 0x101018;
+        DWORD color = (static_cast<DWORD>(a) << 24) | (o.rgb & 0xFFFFFF);
+        n = AddQuad(n, x, y, x + boxW, y + boxH, box, kSolidChar);
+        if (o.icon)
+        {
+            float h = boxH * 0.5f, t = boxH * 0.09f;
+            float ix = x + boxH * 0.3f, iw = boxH * 0.9f;
+            n = AddArrow(n, ix, ix + iw, y + boxH / 2 - h / 4, t, color);
+            n = AddArrow(n, ix + iw, ix, y + boxH / 2 + h / 4, t, color);
+        }
+        float advance = s_advance * s;
+        float top = y + (boxH - kCellH * s) / 2 + 2 * s;
+        float cx = textX;
+        for (const char* p = o.text; *p != '\0'; p++, cx += advance)
+        {
+            int ch = static_cast<unsigned char>(*p);
+            if (ch <= kFirstChar || ch >= kSolidChar)
+                continue;
+            n = AddQuad(n, cx, top, cx + kCellW * s, top + kCellH * s, color, ch);
+        }
+        return n;
+    }
+
     DWORD TextColor(Style style)
     {
         switch (style)
@@ -269,12 +329,16 @@ namespace
         Line lines[kMaxLines];
         int count;
         char status[kStatusColumns + 1];
+        Overlay overlays[kOverlaySlots];
+        LONG overlayMask;
         EnterCriticalSection(&s_lock);
         count = s_lineCount;
         std::memcpy(lines, s_lines, sizeof(Line) * count);
         std::memcpy(status, s_status, sizeof(status));
+        std::memcpy(overlays, s_overlays, sizeof(overlays));
+        overlayMask = s_overlayMask;
         LeaveCriticalSection(&s_lock);
-        if (count == 0 && status[0] == '\0')
+        if (count == 0 && status[0] == '\0' && overlayMask == 0)
             return;
 
         if (s_font == nullptr && !s_fontFailed && !CreateFontTexture(device))
@@ -343,6 +407,36 @@ namespace
                 n = AddQuad(n, x, top, x + kCellW * ss, top + kCellH * ss, 0xFF8CE68C, ch);
             }
         }
+        // The players' labels: the top centre one below the screen's top edge, the top-right ones stacked.
+        {
+            float os = scale * 0.9f;
+            float oAdvance = s_advance * os;
+            float oHeight = (s_glyphHeight + 10) * os;
+            float margin = 22 * scale;
+            float rightY = margin;
+            for (int i = 0; i < kOverlaySlots; i++)
+            {
+                if ((overlayMask & (1 << i)) == 0)
+                    continue;
+                const Overlay& o = overlays[i];
+                float textW = std::strlen(o.text) * oAdvance;
+                float iconW = o.icon ? oHeight * 1.5f : 0.0f;
+                float boxW = textW + iconW + 16 * os;
+                float x, y;
+                if (o.anchor == Anchor::TopCentre)
+                {
+                    x = (desc.Width - boxW) / 2;
+                    y = margin * 2.5f;
+                }
+                else
+                {
+                    x = desc.Width - boxW - margin;
+                    y = rightY;
+                    rightY += oHeight + 6 * os;
+                }
+                n = AddLabel(n, o, x, y, os, boxW, oHeight, x + iconW + 8 * os);
+            }
+        }
         for (int i = 0; i < count; i++)
         {
             float y = y0 + pad + i * lineHeight;
@@ -395,7 +489,7 @@ namespace
     HRESULT STDMETHODCALLTYPE Hook_Present(IDirect3DDevice9* device, const RECT* src, const RECT* dst, HWND window,
                                            const RGNDATA* dirty)
     {
-        if (s_lineCount > 0 || s_hasStatus != 0)
+        if (s_lineCount > 0 || s_hasStatus != 0 || s_overlayMask != 0)
             DrawGuarded(device);
         return s_realPresent(device, src, dst, window, dirty);
     }
@@ -439,6 +533,30 @@ namespace enhanced::debugdraw
         }
         s_status[n] = '\0';
         InterlockedExchange(&s_hasStatus, n != 0 ? 1 : 0);
+        LeaveCriticalSection(&s_lock);
+    }
+
+    void SetOverlay(int slot, const char* text, Anchor anchor, float alpha, unsigned rgb, bool icon)
+    {
+        if (slot < 0 || slot >= kOverlaySlots)
+            return;
+        InitLock();
+        EnterCriticalSection(&s_lock);
+        Overlay& o = s_overlays[slot];
+        size_t n = 0;
+        while (text != nullptr && n < static_cast<size_t>(kOverlayColumns) && text[n] != '\0')
+        {
+            o.text[n] = text[n];
+            n++;
+        }
+        o.text[n] = '\0';
+        o.anchor = anchor;
+        o.alpha = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
+        o.rgb = rgb;
+        o.icon = icon;
+        LONG bit = 1L << slot;
+        LONG mask = (n != 0 && o.alpha > 0.0f) ? (s_overlayMask | bit) : (s_overlayMask & ~bit);
+        InterlockedExchange(&s_overlayMask, mask);
         LeaveCriticalSection(&s_lock);
     }
 

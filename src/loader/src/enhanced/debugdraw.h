@@ -27,6 +27,18 @@ namespace enhanced::debugdraw
     // shown (co-op state). nullptr or "" hides it. Any thread.
     void SetStatus(const char* text);
 
+    // Labels over the game for players (co-op: "Spectating <name>", the swap request), drawn in every build once the
+    // device is hooked. Slot n of kOverlaySlots; an empty text or alpha 0 hides it. Top-right slots stack in slot
+    // order; `icon` draws the two-arrow swap icon before the text. rgb is 0xRRGGBB. Any thread.
+    enum class Anchor : unsigned char
+    {
+        TopCentre,
+        TopRight,
+    };
+    constexpr int kOverlaySlots = 4;
+    constexpr int kOverlayColumns = 48;
+    void SetOverlay(int slot, const char* text, Anchor anchor, float alpha, unsigned rgb, bool icon = false);
+
     // Hooks the game's Direct3D 9 device (Present, Reset) once it exists. Call each frame from the
     // game thread; returns true once hooked (or once it gave up).
     bool TryInstall();
