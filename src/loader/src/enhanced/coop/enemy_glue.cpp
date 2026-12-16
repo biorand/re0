@@ -635,6 +635,13 @@ namespace
     uint32_t s_dyingRecopies, s_corpseSnaps; // M13: dying puppets pulled back to the owner's death
     uint32_t s_eventFrames; // M14: event/movie frames that still exchanged states (EnemyOnEventFrame)
     std::map<uint32_t, uint32_t> s_dyingMismatchSince; // dying puppet -> since when its routine differs from the owner's
+    // Dying puppet -> the owner's newest routine and when this PC first saw it (0: not seen change; RecopyFromRoutineStart).
+    struct OwnerRoutine
+    {
+        uint32_t routine;
+        uint32_t sinceMs;
+    };
+    std::map<uint32_t, OwnerRoutine> s_ownerDeathRoutine;
     std::map<uint32_t, uint32_t> s_motionMismatchSince; // M14: dying puppet -> since when its motion differs from the owner's
     std::set<uint32_t> s_corpseDriven;                  // M14: corpses driven from the owner's state (DyingFix::Settle)
     std::map<uint32_t, uint32_t> s_dyingCopiedAt;       // M14: dying puppet -> when its death was copied
@@ -947,6 +954,7 @@ namespace
         s_spiderDeathHeld.clear();
         s_fall.Clear();
         s_dyingMismatchSince.clear();
+        s_ownerDeathRoutine.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
         s_dyingCopiedAt.clear();
@@ -1529,6 +1537,7 @@ namespace
                 if (s_dyingCopied.erase(id.Key()) != 0)
                 {
                     s_dyingMismatchSince.erase(id.Key());
+                    s_ownerDeathRoutine.erase(id.Key());
                     s_motionMismatchSince.erase(id.Key());
                     s_corpseDriven.erase(id.Key());
                     s_dyingCopiedAt.erase(id.Key());
@@ -1588,6 +1597,7 @@ namespace
                     if (type == kSmallBatType)
                         Enemy(unit)->mState |= enemy::kStateHitThisFrame;
                     s_dyingCopiedAt[id.Key()] = NowMs();
+                    s_ownerDeathRoutine[id.Key()] = {copy.routine, 0};
                     s_dyingCopies++;
                     enhanced::Log("coop: enemy: puppet slot %u dies (routine %u sub %u hp %d%s)", id.slot, copy.routine, copy.sub, copy.hp,
                                  &copy != &st && copy.routine != st.routine ? ", the owner's newest" : "");
@@ -1608,6 +1618,10 @@ namespace
                     float pos[3] = {Chara(unit)->mPos[0], Chara(unit)->mPos[1], Chara(unit)->mPos[2]};
                     int32_t hp = Chara(unit)->mLife;
                     uint32_t routine = Enemy(unit)->mRoutine;
+                    auto seen = s_ownerDeathRoutine.emplace(id.Key(), OwnerRoutine{newest.routine, 0}).first;
+                    if (seen->second.routine != newest.routine)
+                        seen->second = {newest.routine, NowMs()};
+                    uint32_t ownerRoutineAgeMs = seen->second.sinceMs != 0 ? NowMs() - seen->second.sinceMs : 0xFFFFFFFFu;
                     uint32_t mismatchMs = 0;
                     if (routine != newest.routine && newest.Dead())
                     {
@@ -1642,23 +1656,33 @@ namespace
                         skip = 1;
                         break;
                     case enemy::DyingFix::Recopy:
+                    {
+                        // The owner's has only just entered this death routine: this one starts it too
+                        // (its first step draws the death's effects), and its own routines play it out.
+                        bool fromStart = enemy::RecopyFromRoutineStart(routine, newest, ownerRoutineAgeMs);
                         if (s_dyingRecopies++ < 50)
                             enhanced::Log("coop: enemy: puppet slot %u %s here (routine %u sub %u hp %d); the owner's is dead "
-                                         "(routine %u sub %u hp %d): its death state again",
+                                         "(routine %u sub %u hp %d, for %u ms): its death state again%s",
                                          id.slot, hp > 0 ? "got back up" : "is still in another routine", routine,
-                                         Enemy(unit)->mSub, hp, newest.routine, newest.sub, newest.hp);
-                        WriteState(unit, newest, false);
+                                         Enemy(unit)->mSub, hp, newest.routine, newest.sub, newest.hp,
+                                         ownerRoutineAgeMs == 0xFFFFFFFFu ? 0u : ownerRoutineAgeMs,
+                                         fromStart ? ", from the routine's first step" : "");
+                        EnemyState copy = newest;
+                        if (fromStart)
+                            copy.sub = 0;
+                        WriteState(unit, copy, false);
                         Enemy(unit)->mStep = 0;
                         s_dyingMismatchSince.erase(id.Key());
                         // M14: the owner's corpse rests already: keep this one on its state (its own
                         // death routine from step 0 would play the fall again).
-                        if (atRest)
+                        if (atRest && !fromStart)
                         {
                             s_corpseDriven.insert(id.Key());
                             s_motionMismatchSince.erase(id.Key());
                             skip = 1;
                         }
                         break;
+                    }
                     case enemy::DyingFix::SnapPosition:
                         // Once per corpse: in game one kept drifting 60-90 units from the owner's
                         // after each move (32 moves in 10 s), which only shows as a jumping corpse.
@@ -2421,6 +2445,7 @@ namespace enhanced::coop
                 s_spiderDeathHeld.clear();
                 s_fall.Clear();
         s_dyingMismatchSince.clear();
+        s_ownerDeathRoutine.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
         s_dyingCopiedAt.clear();
@@ -2688,6 +2713,7 @@ namespace enhanced::coop
             s_spiderDeathHeld.clear();
             s_fall.Clear();
         s_dyingMismatchSince.clear();
+        s_ownerDeathRoutine.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
         s_dyingCopiedAt.clear();
