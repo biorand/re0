@@ -1294,6 +1294,71 @@ namespace
     // KeepReplay: the peer's run stays recent while its replay waits and runs, and a restart streak
     // after it stays the peer's (tr06 T8 ran a second time on the guest: its own run after the
     // replay's record expired, then once more after the replayed script ended).
+    // A type 6 trigger's streak across an unrelated cutscene (Mixed door skip's leftover): tr06 T8 restarts every
+    // frame on camera cut 0; Movie 8 (no trigger scans during it) lasts 6 s; T8's restart after it is a repeat.
+    void TestTriggerWindowHoldsInCutscene()
+    {
+        TriggerConfig cfg;
+        cfg.self = Player::Host;
+        for (int hold = 0; hold < 2; hold++)
+        {
+            TriggerAuthority ta(cfg);
+            ta.SetConnected(true);
+            ta.SetRoom(Player::Host, 6);
+            ta.SetRoom(Player::Guest, 6);
+            Outbox out;
+            uint32_t now = 20000;
+            CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == 1);
+            for (int i = 0; i < 30; i++)
+            {
+                now += 16;
+                ta.Update(now);
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunLocal);
+            }
+            // The cutscene: 6 s with no trigger scan.
+            for (int i = 0; i < 375; i++)
+            {
+                now += 16;
+                if (hold)
+                    ta.HoldWindow(now);
+                ta.Update(now);
+            }
+            now += 16;
+            ta.Update(now);
+            if (hold)
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunLocal && out.size() == 1);
+            else
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == 2); // the old behaviour
+            // After the cutscene the window runs again: a condition false for a whole window ends the streak.
+            now += 1100;
+            ta.Update(now);
+            CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast);
+            // The peer's record holds still too: its run replayed here before the cutscene stays the peer's streak.
+            TriggerAuthority g(TriggerConfig{Player::Guest});
+            g.SetConnected(true);
+            g.SetRoom(Player::Host, 6);
+            g.SetRoom(Player::Guest, 6);
+            TriggerFired f;
+            f.seq = 1;
+            f.room = 6;
+            f.index = 8;
+            f.type = 6;
+            f.who = Player::Host;
+            f.cls = TriggerClass::PlayerAuto;
+            uint32_t t = 30000;
+            CHECK(g.OnRemoteTrigger(f, t) == RemoteTriggerResult::Replay);
+            for (int i = 0; i < 375; i++)
+            {
+                t += 16;
+                if (hold)
+                    g.HoldWindow(t);
+                g.Update(t);
+            }
+            Outbox o;
+            CHECK(g.OnLocalTrigger(6, 8, 6, 0, t + 16, o) == (hold ? TriggerDecision::Suppress : TriggerDecision::RunAndBroadcast));
+        }
+    }
+
     void TestTriggerKeepReplay()
     {
         TriggerConfig cfg;
@@ -2987,6 +3052,7 @@ int main()
     TestBarrierTwoRooms();
     TestReplayQueue();
     TestTriggerKeepReplay();
+    TestTriggerWindowHoldsInCutscene();
     TestBarrierWaitsForDoorLoad();
     TestBarrierDirectWaitsForLoad();
     TestSplitTable();

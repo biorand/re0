@@ -2661,6 +2661,7 @@ namespace
     // (EventPhaseIn, the map, EventPhaseOut) its room stayed in phase 13 with nothing to end it. In a
     // tail or a replay the op is skipped when no Event phase is current, pending or stacked.
     constexpr int kPhaseEvent = 13;
+    constexpr int kPhaseMain = 1; // cRoomPhaseMain: the only phase that scans the room's triggers (0x6097E7)
     OpFn s_origEventPhaseOut;
 
     bool EventPhasePushed()
@@ -3821,6 +3822,14 @@ namespace
         // The peer's run stays recent here while its replay waits or its replayed script runs: this
         // PC's own scanner doesn't start the trigger as a run of its own meanwhile, nor right after.
         s_replayQueue.ForEach([&](const story::TriggerFired& r) { s_story->Triggers().KeepReplay(r.room, r.index, now); });
+        // Any room phase but Main (a cutscene, a script's event, a menu, a message, a door): the room's triggers
+        // aren't scanned, so the dedupe window holds still (HoldWindow).
+        if (auto rc = ::game::room::sRoomControl::m_instance)
+        {
+            int phase = rc->mPhases.mPhase;
+            if (phase >= 0 && phase != kPhaseMain)
+                s_story->Triggers().HoldWindow(now);
+        }
         // Every running trigger's record stays recent while it runs (KeepRunning).
         if (trig != nullptr)
         {

@@ -564,6 +564,16 @@ namespace enhanced::coop::story
             Renew(room, index, Source::Remote, nowMs);
         }
 
+        // The glue, every frame the room isn't in its Main phase (a cutscene, an event, a menu, a door: the game scans
+        // the room's triggers from cRoomPhaseMain only, 0x6097E7 -> 0x57EA70): the dedupe window counts the frames a
+        // trigger can restart in, so it holds still meanwhile. A type 6 trigger whose condition still held after an
+        // unrelated cutscene longer than the window (tr06 T8 after Movie 8) was sent as a new run of this PC.
+        void HoldWindow(uint32_t nowMs)
+        {
+            for (Record& r : m_recent)
+                r.timeMs = nowMs;
+        }
+
         // Every frame: an armed replay the glue didn't run through the hook (in the frame it was
         // returned, after this Update) expires at the next one.
         void Update(uint32_t nowMs)
