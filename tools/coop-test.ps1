@@ -4873,3 +4873,40 @@ function Captive-Watch([double]$Sec = 10, [switch]$NoForce) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $Sec) { "{0,5:N1} s owner {1} | A {2} | B {3}" -f $sw.Elapsed.TotalSeconds, $o, (Captive A), (Captive B); Start-Sleep -Milliseconds 500 }
 }
+
+# The Lurker in any of its rooms (pl0f behaviours 0-2, pl0a 3-4, pl0c 5, pl16 6-7; 0x451B80 picks one by room and
+# +0x6D94 / +0x6D98). State 0 comes up once per behaviour (done mask +0x6E20) by the behaviour's gate (+0x6D24 + 4 b):
+# 0x2000 always, 0x4000 never, else a 1-in-N roll (MtRandom::nrand), so a warp in usually leaves it in its dead-end
+# state 26. Lurker-Room forces gate bit 0x2000 for $Beh on $Owner, clears the done mask and state, puts $Victim on the
+# behaviour's trigger point (+0x6AD0 + 16 b, room-local) and, once it is up (state 6/7), at room-local $Back (the
+# swallow wants a target in front of it, on its level, more than 310 away); the other player at room-local $FarPos (else 400 along x from the trigger). Log of its states and the victim's think.
+function Lurker-Room([string]$Code, [int]$RoomId, [int]$Beh, [string]$Victim = 'B', [string]$Owner = 'A', [double[]]$Back = @(), [double[]]$FarPos = @(), [double]$Sec = 20,
+                     [switch]$NoWarp, [switch]$NoStruggle) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $NoWarp) { Arm-Room $Code | Out-Null; Warp-Both $RoomId $Owner | Out-Null; Start-Sleep 1 }
+    $far = if ($Victim -eq 'A') { 'B' } else { 'A' }
+    Act4 $Victim CoopTest 17 900 999 $(if ($NoStruggle) { 0 } else { 1 }) | Out-Null; Act4 $far CoopTest 17 900 999 1 | Out-Null
+    $l = LurkerState $Owner; if (-not $l) { return "no Lurker" }
+    $g = [int64](("$(& $Insp -p $Owner ('u32 0x{0}+0x{1:X}' -f $l.Unit, (0x6D24 + 4 * $Beh)))" -split '\s+')[0])
+    & $Insp -p $Owner --write write ('0x{0}+0x{1:X}' -f $l.Unit, (0x6D24 + 4 * $Beh)) (Hex32 ($g -bor 0x2000)) | Out-Null
+    & $Insp -p $Owner --write write "0x$($l.Unit)+0x6E20" '00000000' | Out-Null; & $Insp -p $Owner --write write "0x$($l.Unit)+0x6DC4" '00000000' | Out-Null
+    $o = @(& $Insp -p $Owner 'f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x20 ; f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x24 ; f32 [[[0xDCBF3C]+0x2C]+0xFF4]+0x28' | % { [double](("$_" -split '\s+')[0]) })
+    $tr = 0x6AD0 + 0x10 * $Beh
+    $tx = @(& $Insp -p $Owner ('f32 0x{0}+0x{1:X} ; f32 0x{0}+0x{2:X} ; f32 0x{0}+0x{3:X}' -f $l.Unit, $tr, ($tr + 4), ($tr + 8)) | % { [double](("$_" -split '\s+')[0]) })
+    "Lurker-Room {0} beh {1}: gate 0x{2:X} -> 0x{3:X}, trigger local ({4}, {5}, {6})" -f $Code, $Beh, $g, ($g -bor 0x2000), $tx[0], $tx[1], $tx[2]
+    MarkBoth
+    if ($FarPos.Count -ge 3) { Tp $far ($o[0] + $FarPos[0]) ($o[1] + $FarPos[1]) ($o[2] + $FarPos[2]) } else { Tp $far ($o[0] + $tx[0] + 400) ($o[1] + $tx[1]) ($o[2] + $tx[2]) }
+    Tp $Victim ($o[0] + $tx[0]) ($o[1] + $tx[1]) ($o[2] + $tx[2])
+    $t = [Diagnostics.Stopwatch]::StartNew(); $moved = $Back.Count -lt 3; $last = ''
+    while ($t.Elapsed.TotalSeconds -lt $Sec) {
+        $l = LurkerState $Owner; if (-not $l) { break }
+        $k = "R{0}/{1} state {2} hp {3} ({4},{5},{6}) yaw {7} | {8} think {9}" -f $l.R, $l.Sub, $l.State, $l.Hp, $l.X, $l.Y, $l.Z, $l.Yaw, $Victim, "$(Think $Victim)"
+        if ($k -ne $last) { $last = $k; "{0,5:N1} s {1}" -f $t.Elapsed.TotalSeconds, $k }
+        if (-not $moved -and $l.State -ge 6 -and $l.State -le 7) { Tp $Victim ($o[0] + $Back[0]) ($o[1] + $Back[1]) ($o[2] + $Back[2]); $moved = $true; "  $Victim to local ($($Back -join ', '))" }
+        if ($l.State -eq 26 -and $t.Elapsed.TotalSeconds -gt 2) { break }
+        if ((PhaseNo $Victim) -ne 1) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    "Lurker-Room: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+    LogAfter $Owner 'type 0x30|pulls' 8; LogAfter $Victim 'from slot .*0x30|pull|grab' 8
+}
