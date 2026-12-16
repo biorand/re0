@@ -375,6 +375,52 @@ namespace
         CHECK(!sync::Decode(shortMsg, bad));
     }
 
+    // Open items day (16 Dec 2026): the live join. The host never freezes; JoinHold and JoinResume say so; the guest
+    // still settles and reports; the host's answer ends the join at once.
+    void TestFreezeLive()
+    {
+        JoinFreeze host(sync::Player::Host), guest(sync::Player::Guest);
+        auto h = host.HostBegin(1000, true);
+        CHECK(!h.freeze && h.send && h.type == sync::SyncMessage::JoinHold && h.message.serial == 1 && (h.message.flags & sync::kJoinLive));
+        CHECK(!host.Frozen() && host.LivePending());
+        auto g = guest.OnHold(Roundtrip(h.message), 1100);
+        CHECK(guest.HoldPending() && guest.Live());
+        CHECK(!host.Update(5000).unfreeze && host.LivePending());
+        g = guest.GuestLoaded(7600);
+        CHECK(g.freeze && guest.Frozen()); // the guest settles frozen as before
+        g = guest.GuestSettled(8001, true, 20);
+        CHECK(g.send && g.type == sync::SyncMessage::JoinReady && g.message.serial == 1);
+        auto r = host.OnReady(Roundtrip(g.message), 60.0f, 8030);
+        CHECK(r.send && r.type == sync::SyncMessage::JoinResume && r.message.delayMs == 0 && (r.message.flags & sync::kJoinLive));
+        CHECK(r.unfreeze && !host.LivePending() && !host.Frozen()); // the join ends here at once
+        CHECK(!host.OnReady(g.message, 60.0f, 8031).send);        // a duplicate: nothing
+        CHECK(guest.OnResume(Roundtrip(r.message)).unfreeze && !guest.Frozen());
+        // A second live hold before the first's ready: the old ready is stale, the new one ends it.
+        auto a1 = host.HostBegin(20000, true);
+        auto a2 = host.HostBegin(20015, true);
+        CHECK(a2.message.serial == a1.message.serial + 1 && host.LivePending());
+        sync::JoinSignal old{a1.message.serial, 0, 0};
+        CHECK(!host.OnReady(old, 0.0f, 23000).send && host.LivePending());
+        sync::JoinSignal cur{a2.message.serial, 0, 0};
+        CHECK(host.OnReady(cur, 0.0f, 23001).send && !host.LivePending());
+        // A guest that never reports: the live join ends after the host's timeout; a drop ends it at once.
+        host.HostBegin(30000, true);
+        CHECK(!host.Update(30000 + JoinFreeze::kHostTimeoutMs).unfreeze && host.LivePending());
+        CHECK(host.Update(30000 + JoinFreeze::kHostTimeoutMs + 1).unfreeze && !host.LivePending());
+        host.HostBegin(40000, true);
+        host.OnDisconnected();
+        CHECK(!host.LivePending());
+        // A live hold while a frozen one waits stays frozen (no thaw in the middle of a frozen join).
+        JoinFreeze h3(sync::Player::Host);
+        h3.HostBegin(0);
+        auto l = h3.HostBegin(100, true);
+        CHECK(h3.Frozen() && !h3.LivePending() && !(l.message.flags & sync::kJoinLive));
+        // The flags survive the wire; unknown bits are refused.
+        sync::JoinSignal bad;
+        auto bytes = sync::Encode(sync::JoinSignal{1, 0, 2});
+        CHECK(!sync::Decode(bytes, bad));
+    }
+
     // The resume handshake: hold, record, ready, resume on both at the same moment.
     void TestFreezeHandshake()
     {
@@ -742,6 +788,7 @@ int main()
     TestSessionEnd();
     TestFreezeMessages();
     TestFreezeHandshake();
+    TestFreezeLive();
     TestFreezeSecondHold();
     TestBoxBlocks();
     TestFreezeTimeouts();

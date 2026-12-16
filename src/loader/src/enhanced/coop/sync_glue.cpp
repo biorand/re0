@@ -1348,6 +1348,14 @@ namespace
             // into the staff roll. The game is over; the guest stays at its title.
             enhanced::Log("coop: sync: the guest asked for this game during the ending: not sent (the game is over here)");
         }
+        else if (s_apply.saveRequested && IsHost() && enhanced::coop::JoinLivePending())
+        {
+            // Open items day (16 Dec 2026): the guest is loading our record while this game plays on (a live join);
+            // its title's ask for our game crossed that record. Before, the join freeze kept it in the inbox until
+            // the resume, which drops asks for 3 s; now it came in at once and a second record went out 15 ms
+            // after the first (the guest loaded twice).
+            enhanced::Log("coop: sync: an ask for our game while the guest loads our record: dropped");
+        }
         else if (s_apply.saveRequested && IsHost())
         {
             std::vector<uint8_t> record;
@@ -2519,7 +2527,7 @@ namespace enhanced::coop
         if (!sync::SkipJoinCaption(sync::Player::Guest, s_join == Join::Loading, JoinHoldPending(), c.Stage()))
             return;
         s_captionSkipPending = true;
-        Log("coop: sync: joining the host's game: its start caption skipped here (the host is frozen for us; tick %llu)",
+        Log("coop: sync: joining the host's game: its start caption skipped here (a join; tick %llu)",
             static_cast<unsigned long long>(NowMs64()));
     }
 
@@ -3355,7 +3363,7 @@ namespace enhanced::coop
                 {
                     s_recordEscMs = now;
                     if (!s_recordEscLogged)
-                        enhanced::Log("coop: sync: the host's record waits for a playable frame here (the host is frozen for it): Esc / Enter");
+                        enhanced::Log("coop: sync: the host's record waits for a playable frame here: Esc / Enter");
                     s_recordEscLogged = true;
                     auto rc = ::game::room::sRoomControl::m_instance;
                     bool message = rc != nullptr && rc->mPhases.mPhase == kPhaseMessage;

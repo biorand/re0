@@ -383,7 +383,7 @@ namespace enhanced::coop
     void InviteDebugRequest(uint64_t lobby, uint64_t friendId);
     void InviteDebugAnswer(bool yes);
     // Bot CoopTest 12: the join freeze on or off by itself (what it stops: sound, effects, movies).
-    void InviteDebugFreeze(bool on);
+    void InviteDebugFreeze(int mode); // 1 freeze, 0 unfreeze, 2 room hold on, 3 off
     // Test (bot CoopTest 13): Steam's overlay invite dialog for our lobby. Players invite from Steam's
     // friends list (Invite to Play); no key or menu opens it. Game thread. Opens it, or says why not in a
     // status box; both go to the log. True when opened.
@@ -404,6 +404,8 @@ namespace enhanced::coop
     bool JoinOnMessage(uint16_t type, const std::vector<uint8_t>& payload);
     bool JoinFrozen();
     bool JoinHoldPending();
+    // Host: a live join is on (the record went out, this game plays on until the guest reports its load).
+    bool JoinLivePending();
     // sync_glue.cpp: the area (0 other, 1 title, 2 aInGameStart, 3 game) and leaving our own game.
     int SyncArea();
     // Bot CoopTest 11: a New Game straight from an idle title screen (tests).

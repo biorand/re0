@@ -1000,11 +1000,19 @@ namespace enhanced::coop::invite
 
         bool Frozen() const { return m_frozen; }
         uint32_t Serial() const { return m_serial; }
+        // Host: a live join is on (the record went out, this game plays on, the guest hasn't reported its load).
+        bool LivePending() const { return m_livePending; }
+        // Guest: the hold that came (or the record loaded) is a live one: the host plays on meanwhile.
+        bool Live() const { return m_live; }
         // Guest: a JoinHold came and its record isn't loaded yet.
         bool HoldPending() const { return m_holdPending; }
 
         // Host: a save record goes to the guest now. Freezes and sends JoinHold (before the record).
-        FreezeOut HostBegin(uint64_t now)
+        // Open items day (16 Dec 2026): `live`: this game doesn't freeze; it plays on while the guest loads, and
+        // everything it changes meanwhile reaches the guest after the record (the guest's inboxes hold it until
+        // its game is loaded). JoinHold says so (kJoinLive); the guest still settles and reports, and the
+        // resume that answers it ends the join at once. A live hold while a frozen one waits stays frozen.
+        FreezeOut HostBegin(uint64_t now, bool live = false)
         {
             FreezeOut o;
             if (m_self != sync::Player::Host)
@@ -1012,11 +1020,19 @@ namespace enhanced::coop::invite
             m_serial++;
             m_sinceMs = now;
             m_resumeAtMs = 0;
-            o.freeze = !m_frozen;
-            m_frozen = true;
             o.send = true;
             o.type = sync::SyncMessage::JoinHold;
             o.message.serial = m_serial;
+            if (live && !m_frozen)
+            {
+                m_livePending = true;
+                o.message.flags = sync::kJoinLive;
+                o.log = "the guest joins: this game plays on while it loads; the save record follows";
+                return o;
+            }
+            m_livePending = false;
+            o.freeze = !m_frozen;
+            m_frozen = true;
             o.log = "frozen for the guest's join; the save record follows";
             return o;
         }
@@ -1027,6 +1043,18 @@ namespace enhanced::coop::invite
         FreezeOut OnReady(const sync::JoinSignal& m, float rttMs, uint64_t now)
         {
             FreezeOut o;
+            if (m_self == sync::Player::Host && m_livePending && m.serial == m_serial)
+            {
+                // Live: nothing to resume here; the guest resumes as the answer arrives.
+                m_livePending = false;
+                o.send = true;
+                o.type = sync::SyncMessage::JoinResume;
+                o.message.serial = m_serial;
+                o.message.flags = sync::kJoinLive;
+                o.unfreeze = true; // the join is over: the box closes, asks for our game are held off
+                o.log = "the guest is in (this game played on): resume sent";
+                return o;
+            }
             if (m_self != sync::Player::Host || !m_frozen || m.serial != m_serial || m_resumeAtMs != 0)
             {
                 o.log = "a stale JoinReady: ignored";
@@ -1062,7 +1090,9 @@ namespace enhanced::coop::invite
             m_holdPending = true;
             m_readySent = false;
             m_sinceMs = now;
-            o.log = m_frozen ? "the host froze again for another record: waiting for it" : "the host froze for our join; its save record follows";
+            m_live = (m.flags & sync::kJoinLive) != 0;
+            o.log = m_frozen ? (m_live ? "the host sends another record (it plays on): waiting for it" : "the host froze again for another record: waiting for it")
+                             : (m_live ? "the host sends its save record for our join (it plays on meanwhile)" : "the host froze for our join; its save record follows");
             return o;
         }
 
@@ -1125,6 +1155,13 @@ namespace enhanced::coop::invite
         FreezeOut Update(uint64_t now)
         {
             FreezeOut o;
+            if (m_livePending && now - m_sinceMs > kHostTimeoutMs)
+            {
+                m_livePending = false;
+                o.unfreeze = true;
+                o.log = "the guest never reported its load in 90 s: the live join ends";
+                return o;
+            }
             if (!m_frozen)
                 return o;
             if (m_self == sync::Player::Host && m_resumeAtMs != 0 && now >= m_resumeAtMs)
@@ -1152,6 +1189,7 @@ namespace enhanced::coop::invite
         {
             FreezeOut o;
             m_holdPending = false;
+            m_livePending = false;
             m_resumeAtMs = 0;
             if (m_frozen)
             {
@@ -1165,6 +1203,8 @@ namespace enhanced::coop::invite
     private:
         sync::Player m_self;
         bool m_frozen = false;
+        bool m_livePending = false; // host: a live join's record is out, the guest's JoinReady not in yet
+        bool m_live = false;        // guest: the last JoinHold was live
         bool m_holdPending = false;
         bool m_readySent = false;
         uint32_t m_serial = 0;       // host: the last JoinHold sent; guest: the last one received

@@ -819,25 +819,29 @@ namespace enhanced::coop::sync
     // #176: a join freezes both games. The host freezes and sends JoinHold before the save record; the
     // guest loads it, freezes in its first room and answers JoinReady; the host sends JoinResume and
     // resumes delayMs later (half the round trip), the guest as JoinResume arrives: the same moment.
-    //   0x00 u32 serial (+1 per hold on the host)  0x04 u16 delayMs (JoinResume; 0 otherwise)  0x06 u16 0
+    //   0x00 u32 serial (+1 per hold on the host)  0x04 u16 delayMs (JoinResume; 0 otherwise)  0x06 u16 flags
+    //   flags (protocol 17): kJoinLive on JoinHold / JoinResume: the host doesn't freeze, it plays on while the
+    //   guest loads (the guest still settles and sends JoinReady; JoinResume ends the join). Other bits 0.
+    inline constexpr uint16_t kJoinLive = 1;
     struct JoinSignal
     {
         uint32_t serial = 0;
         uint16_t delayMs = 0;
+        uint16_t flags = 0;
     };
     inline size_t EncodedSize(const JoinSignal&) { return 8; }
     inline void Write(Writer& w, const JoinSignal& m)
     {
         w.U32(m.serial);
         w.U16(m.delayMs);
-        w.U16(0);
+        w.U16(m.flags);
     }
     inline bool Read(Reader& r, JoinSignal& m)
     {
         m.serial = r.U32();
         m.delayMs = r.U16();
-        r.U16();
-        return r.Ok() && m.serial != 0 && m.delayMs <= 1000;
+        m.flags = r.U16();
+        return r.Ok() && m.serial != 0 && m.delayMs <= 1000 && (m.flags & ~kJoinLive) == 0;
     }
 
     // ---- TeamStats (0x199) ----------------------------------------------------------------------------

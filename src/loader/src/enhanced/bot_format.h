@@ -127,7 +127,7 @@ namespace enhanced::bot
                                  // 9 invite: a join request as Steam's callback 333 delivers it (#176): lobby
                                  // = i1 | i2 << 32, friend = i3 (0 = unknown); 10 invite: answer the open
                                  // Yes/No (i1 1 Yes, 2 No); 11 title: a New Game at once from an idle title
-                                 // screen, difficulty i1; 12 invite: the join freeze by itself (i1 1 on, 0 off);
+                                 // screen, difficulty i1; 12 invite: the join freeze by itself (i1 1 on, 0 off; 2/3 the room hold alone on/off);
                                  // 13 invite: Steam's invite dialog for our lobby (only the bot opens it);
                                  // 14 sync: the guest's resync, as its F5 menu asks (the host captures its game);
                                  // 15 door: door skip mode i1 (0 off, 1 always, 2 press, -1 as at start-up)
@@ -584,8 +584,8 @@ namespace enhanced::bot
                 return action.i1 == 1 || action.i1 == 2;
             case 11: // title: New Game at once, difficulty
                 return action.i1 >= 0 && action.i1 <= 2;
-            case 12: // the join freeze: 1 on, 0 off
-                return action.i1 == 0 || action.i1 == 1;
+            case 12: // the join freeze: 1 on, 0 off; the room hold alone: 2 on, 3 off
+                return action.i1 >= 0 && action.i1 <= 3;
             case 13: // Steam's invite dialog
             case 14: // sync: the guest's resync (the F5 menu's item)
                 return true;

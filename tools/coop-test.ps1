@@ -637,6 +637,15 @@ function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     foreach ($i in 'A', 'B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
     [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
     $a = Wait-Log A 'invite: our local lobby' 30; $b = Wait-Log B 'invite: our local lobby' 30
+    # A start-up that stalls at Steam's start (the log stops after the invite line for minutes, seen on a busy PC):
+    # that instance again, up to twice. Open items day (16 Dec 2026).
+    foreach ($i in 'A', 'B') {
+        for ($n = 0; $n -lt 2 -and -not (Wait-Log $i 'invite: our local lobby' 0.01); $n++) {
+            "Start-Dormant: $i stalled at the start: restarted"; $p = Proc $i
+            if ($p -and $p.Path -like "$CoopRoot\*") { $p.Kill(); [void]$p.WaitForExit(10000) }
+            if (Start-DormantI $i) { if ($i -eq 'A') { $a = $true } else { $b = $true } }
+        }
+    }
     "Start-Dormant: {0:N1} s (A lobby {1}, B lobby {2})" -f $sw.Elapsed.TotalSeconds, [bool]$a, [bool]$b
 }
 # The coop view's invite part (EnhancedDebugState v2).
@@ -847,6 +856,14 @@ function Join-Freeze([string]$HostI = 'A', [string]$GuestI = 'B') {
 function Start-DormantI([string]$I) {
     if (Proc $I) { throw "$I already running" }
     $d = "$CoopRoot\$I"; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force }
+    $global:M14Marks[$I] = 0
+    Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
+    for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
+    [M14.Win]::MoveNoActivate((Hwnd $I), $(if ($I -eq 'A') { 0 } else { 1300 }), 0)
+    if (Wait-Log $I 'invite: our local lobby' 30) { return $true }
+    # Stalled at Steam's start (see Start-Dormant): once more.
+    $p = Proc $I; if ($p -and $p.Path -like "$CoopRoot\*") { $p.Kill(); [void]$p.WaitForExit(10000) }
+    if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force }
     $global:M14Marks[$I] = 0
     Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
     for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
@@ -1710,6 +1727,7 @@ function Compare-State([int]$Near = 120) {
     if ($a.Bags -ne $b.Bags) { $d += "bags: A [$($a.Bags)] B [$($b.Bags)]" }
     foreach ($c in 'Rebecca', 'Billy') {
         $pa = $a.Players[$c]; $pb = $b.Players[$c]
+        if (-not $pa -and -not $pb) { continue } # not in the story yet (Billy before his join)
         if (-not $pa -or -not $pb) { $d += "${c}: missing on $(if (-not $pa) { 'A' } else { 'B' })"; continue }
         # The players in different rooms: the other PC keeps this character's puppet parked (hidden) in its own scene,
         # which `players` reports as its room. Only the HP is compared then.
@@ -3996,8 +4014,7 @@ function Load-TitleSlot([string]$I = 'B', [int]$Slot = 19, [switch]$NoRestart, [
     "Load-TitleSlot ${I}: {0:N1} s [{1}] -> {2}" -f $sw.Elapsed.TotalSeconds, ($trace -join ' '), (WhoLine $I)
 }
 
-# ==== Hold to swap and the spectating label (16 Dec 2026, swap.h) ===================================================
-# Reads EnhancedDebugState v3 (re0-inspect coop): the label and the indicator as drawn (text, alpha), the button's stage,
+# ==== Hold to swap and the spectating label (16 Dec 2026, swap.h) ============================================# Reads EnhancedDebugState v3 (re0-inspect coop): the label and the indicator as drawn (text, alpha), the button's stage,
 # the handshake, swaps done, the character this PC plays, the last refusal shown (swap::Refusal).
 function SwapSt([string]$I) {
     $c = "$(& $Insp -p $I coop)"
@@ -4325,3 +4342,48 @@ function Inv-Combine([string]$I, [int]$From, [int]$To) {
 }
 # The options save (op 3, slot 0x15) as leaving the Options list starts it (CoopTest 45; refused unless save_file=).
 function Options-Save([string]$I) { Mark $I; Act4 $I CoopTest 45 | Out-Null; Wait-Log $I 'options are saved|CoopTest 45\): refused|didn.t start' 5 }
+# ==== Open items day (16 Dec 2026): the live join (the host plays on during the guest's load) ==========
+# Test-LiveJoin <What>: both in their own games (Solo-NewGame2; -NoSetup keeps the games), the guest invited, Yes; right
+# after the answer the host does <What> while the guest loads: Idle, Walk (W 4 s), Shoot (tr07's enemies at HP 1, shots
+# until 3 kills), Warp (the host into tr06 during the load), Event (the host into tr08: Demo 2 starts), Flag (flag 300 set).
+# Reports the host's freeze (none expected), how far the host moved meanwhile, the guest's load and its own freeze, and
+# Check-Agree after the join (flags, bags, rooms, HP, positions, no new mismatch).
+# -Rejoin: from a session (Fresh-Invite: both past Billy's join), the guest quits, starts again and is invited back from
+# its title (the mid-game join of a re-formed session).
+function Test-LiveJoin([ValidateSet('Idle', 'Walk', 'Shoot', 'Warp', 'Event', 'Flag')][string]$What = 'Walk', [switch]$NoSetup, [switch]$NoAgree, [switch]$Rejoin) {
+    $r = [ordered]@{ What = $What; Joined = $false; HostFrozen = $null; HostMoved = $null; GuestLoad = $null; GuestFrozen = $null; JoinSec = $null; Agree = $null; Sec = $null }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if ($Rejoin) {
+        if (-not (Proc A) -or -not (Proc B)) { throw 'Test-LiveJoin -Rejoin: needs a session (Fresh-Invite)' }
+        MarkBoth; Drop-I B Quit; [void](Wait-SessionEnd A 30); $p = Proc B; if ($p) { [void]$p.WaitForExit(15000) }
+        Settle-All 20 @('A') | Out-Null
+        Start-DormantI B | Out-Null; Wait-Titles 30 @('B') | Out-Null
+    } elseif (-not $NoSetup) { Stop-Both; Set-InviteInis; Start-Dormant | Out-Null; Wait-Titles 30 | Out-Null; Solo-NewGame2 | Out-Null }
+    if ($What -eq 'Shoot') { Prep-Fight A | Out-Null }
+    if ($What -eq 'Event') { Flag A 73 0 } # tr06 T8 (Movie 2) runs again on the next entry
+    $p0 = PlayerPos A; $k0 = @(Enemies A | ? { $_.Hp -gt 0 }).Count
+    $t0 = [Diagnostics.Stopwatch]::StartNew(); Invite B A
+    $asked = Wait-Log B 'Leave your game and join|guest: connected: the session is live' 15
+    if ($asked -match 'Leave your game') { Answer B $true }
+    [void](Wait-Log A 'join: (the guest joins|frozen for)' 15)
+    switch ($What) {
+        'Walk' { Bot A; Send-Re0Input -Keys W -TtlFrames 240 | Out-Null }
+        'Shoot' { for ($n = 0; $n -lt 12; $n++) { Shoot A -1 3 1; Start-Sleep -Milliseconds 200 } }
+        'Warp' { Warp A $(if ((Room A) -eq 33) { 34 } else { 33 }) 0 }
+        'Event' { Warp A 6 1 }
+        'Flag' { Flag A 300 1 }
+    }
+    $d = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $d) { if ((Wait-Log B 'join: resumed' 0.01) -and (Wait-Log A 'join: (resumed|the guest is in)' 0.01)) { $r.Joined = $true; break }; Start-Sleep -Milliseconds 100 }
+    $r.JoinSec = [math]::Round($t0.Elapsed.TotalSeconds, 1)
+    $p1 = PlayerPos A; $r.HostMoved = [math]::Round([math]::Abs($p1.X - $p0.X) + [math]::Abs($p1.Z - $p0.Z))
+    $f = Wait-Log A 'freeze: off after ([\d.]+) s \((resumed|the guest)' 0.01; $r.HostFrozen = if ($f -match 'after ([\d.]+) s') { [double]$Matches[1] } else { 0 }
+    $f = Wait-Log B 'freeze: off after ([\d.]+) s \(resumed' 0.01; $r.GuestFrozen = if ($f -match 'after ([\d.]+) s') { [double]$Matches[1] } else { -1 }
+    $l0 = Wait-Log B 'loading the host''s save record' 0.01; $l1 = Wait-Log B 'session started as guest' 0.01
+    if ($l0 -and $l1) { $r.GuestLoad = [math]::Round((LogSec $l1) - (LogSec $l0), 2) }
+    if ($What -eq 'Event') { Settle-All 30 | Out-Null }
+    if ($What -eq 'Shoot') { $r.What = "Shoot (live enemies $k0 -> $(@(Enemies A | ? { $_.Hp -gt 0 }).Count))" }
+    if (-not $NoAgree) { $a = @(Check-Agree 8 3); $r.Agree = if ($a.Count) { $a -join '; ' } else { 'ok' } }
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
