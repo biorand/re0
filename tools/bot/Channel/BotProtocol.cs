@@ -129,6 +129,7 @@ public enum BotDebugActionKind : uint
     OpenItemBox = 16,
     AudioTest = 19,
     SaveGame = 20,
+    LoaderTest = 21, // the pause menu and the reload after a death: i0 = 0 report, 1 game over, 2 load slot i1 from the title, 3 forget the slot
 }
 
 [Flags]
