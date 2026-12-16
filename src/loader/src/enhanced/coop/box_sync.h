@@ -110,6 +110,7 @@ namespace enhanced::coop::box
             bool replace = false;      // set the box to `contents`
             std::vector<Item> contents;
             int missing = 0;           // removals that found nothing
+            bool full = false;         // a close that used a full box that came while it was open
         };
 
         // The box here closed. `send` gets this player's change (empty: nothing to send): since `sent` (what
@@ -125,7 +126,11 @@ namespace enhanced::coop::box
             std::vector<Item> base = fullPending_ ? full_ : RealItems(atOpen);
             for (const BoxChange& c : pending_)
                 r.missing += Apply(base, c);
-            r.missing += Apply(base, Diff(atOpen, atClose));
+            // A full box has the changes this player sent before it came (BOX-1b, 16 Dec 2026): only the rest goes
+            // on it, or a deposit sent while the box was open was in the box twice.
+            const std::vector<Item>& since = fullPending_ && sentAtFullValid_ ? sentAtFull_ : atOpen;
+            r.missing += Apply(base, Diff(since, atClose));
+            r.full = fullPending_;
             r.replace = true;
             r.contents = std::move(base);
             Reset();
@@ -149,8 +154,10 @@ namespace enhanced::coop::box
         }
 
         // The host's whole box (guest only). Replaces the box now, or when it closes: the changes that
-        // came before it are in it already.
-        Result OnRemoteFull(const std::vector<Item>& full, bool localOpen)
+        // came before it are in it already, this player's too (`sent`: the box as the last change sent while it was
+        // open left it; null: none was sent). One that was still on its way isn't, so the close's result is
+        // marked `full` and the glue asks the host for its box again.
+        Result OnRemoteFull(const std::vector<Item>& full, bool localOpen, const std::vector<Item>* sent = nullptr)
         {
             Result r;
             if (localOpen)
@@ -158,6 +165,9 @@ namespace enhanced::coop::box
                 fullPending_ = true;
                 full_ = RealItems(full);
                 pending_.clear();
+                sentAtFullValid_ = sent != nullptr;
+                if (sent != nullptr)
+                    sentAtFull_ = *sent;
                 return r;
             }
             r.replace = true;
@@ -171,11 +181,15 @@ namespace enhanced::coop::box
             fullPending_ = false;
             full_.clear();
             pending_.clear();
+            sentAtFullValid_ = false;
+            sentAtFull_.clear();
         }
 
     private:
         bool fullPending_ = false;
         std::vector<Item> full_;
+        bool sentAtFullValid_ = false;
+        std::vector<Item> sentAtFull_; // the box as this player's changes sent before the full box left it
         std::vector<BoxChange> pending_;
     };
 

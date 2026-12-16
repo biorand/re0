@@ -1902,6 +1902,42 @@ void TestBoxSync()
     r = s2.OnLocalClose(open, std::vector<I>{ammo, I{30, 3}}, mine, &sentSoFar);
     CHECK((mine.added == std::vector<I>{I{30, 3}}) && mine.removed.empty());
     CHECK(r.replace && r.missing == 0 && (r.contents == std::vector<I>{ammo, gun, I{30, 3}}));
+    CHECK(!r.full);
+
+    // BOX-1 (16 Dec 2026): the host's box open, the host took the herb (its change posted at once), and the guest
+    // joined: the Full after it is the box as the host's changes left it (BoxTick's s_boxSent). The box at the open
+    // (ItemBoxContents while open) gave the guest the herb back.
+    bx::BoxSync g;
+    std::vector<I> guestBox{herb, ammo};
+    std::vector<I> hostSent{ammo}; // the host's box as its last change left it
+    r = g.OnRemoteChange(bx::Diff(guestBox, hostSent), false, guestBox);
+    CHECK(r.replace && (r.contents == std::vector<I>{ammo}));
+    r = g.OnRemoteFull(hostSent, false);
+    CHECK(r.replace && (r.contents == std::vector<I>{ammo}));
+    r = g.OnRemoteFull(guestBox, false); // what the Full built from the box at the open gave
+    CHECK((r.contents == std::vector<I>{herb, ammo}));
+
+    // BOX-1b: a Full that comes while this player's box is open has this player's changes sent before it: the close
+    // puts on it only what came after. The guest put the gun in (sent), the host's Full had it, then the guest took
+    // the herb (not sent yet): the gun once, not twice; the close asks for the host's box again.
+    bx::BoxSync s3;
+    std::vector<I> sentNow{herb, ammo, gun};
+    s3.OnRemoteFull(std::vector<I>{herb, ammo, gun}, true, &sentNow);
+    r = s3.OnLocalClose(open, std::vector<I>{ammo, gun}, mine, &sentNow);
+    CHECK((mine.removed == std::vector<I>{herb}) && mine.added.empty());
+    CHECK(r.replace && r.full && r.missing == 0 && (r.contents == std::vector<I>{ammo, gun}));
+    CHECK(!s3.Waiting());
+    // A change sent after the Full came isn't in it: it goes on it at the close.
+    std::vector<I> sentAtFull{herb, ammo};
+    s3.OnRemoteFull(std::vector<I>{herb, ammo, filler}, true, &sentAtFull);
+    std::vector<I> later{herb, ammo, gun};
+    r = s3.OnLocalClose(open, later, mine, &later);
+    CHECK(mine.Empty());
+    CHECK(r.replace && r.full && (r.contents == std::vector<I>{herb, ammo, gun}));
+    // Without a sent box (nothing sent while open), the close's whole change goes on the Full, as before.
+    s3.OnRemoteFull(std::vector<I>{ammo}, true);
+    r = s3.OnLocalClose(open, std::vector<I>{herb, ammo, gun}, mine);
+    CHECK(r.replace && r.full && (r.contents == std::vector<I>{ammo, gun}));
 }
 
 void TestBoxLock()

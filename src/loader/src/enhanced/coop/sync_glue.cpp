@@ -2332,7 +2332,7 @@ namespace enhanced::coop
     bool s_boxLive;            // the last tick saw TeamStatsLive (a session past its join)
     uint32_t s_boxGeneration;  // ItemBoxContents' number at the last tick
     std::vector<box::BoxChange> s_boxOut; // this player's changes, sent at the next tick
-    bool s_boxFullDue;         // host: the guest asked for the whole box
+    bool s_boxFullDue;         // host: the guest asked for the whole box; guest: ask the host for it
     // Follow-ups (16 Dec 2026): the box is one player's at a time (box_sync.h BoxLock), and while it is open here each
     // change goes at once (s_boxSent: the box as the last change sent left it).
     box::BoxLock s_boxLock;
@@ -2457,6 +2457,10 @@ namespace enhanced::coop
         else
             Log("coop: sync: item box: closed here (its changes went while it was open)");
         ApplyBoxResult(r, "the other player's changes made while it was open");
+        // The host's box came while it was open: a change of this player's still on its way then isn't in it, but is
+        // in the host's box now (BOX-1b). Asked for after this close's change, it settles it.
+        if (r.full && !IsHost())
+            s_boxFullDue = true;
         BoxLockRelease("its box closed");
     }
 
@@ -2500,7 +2504,8 @@ namespace enhanced::coop
         {
             if (IsHost())
                 return;
-            ApplyBoxResult(s_boxSync.OnRemoteFull(ItemsOf(m.added), open), "the host's box");
+            ApplyBoxResult(s_boxSync.OnRemoteFull(ItemsOf(m.added), open, open && s_boxSentValid ? &s_boxSent : nullptr),
+                           "the host's box");
             if (open)
                 Log("coop: sync: item box: the host's box waits until the box here closes");
             return;
@@ -2598,11 +2603,16 @@ namespace enhanced::coop
         s_boxOut.clear();
         if (joined || s_boxFullDue || generation != s_boxGeneration)
         {
+            bool asked = s_boxFullDue;
             s_boxFullDue = false;
             if (IsHost())
             {
-                sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Full, {}, WireOf(BoxItemsOf(now))});
-                Log("coop: sync: item box: the whole box sent (%zu item(s)%s)", now.size(), joined ? ", the guest joined" : "");
+                // With the box open here, `now` is the box at the open (ItemBoxContents): the box as the changes
+                // posted above left it goes instead, or a guest that joined or loaded now had the change twice (BOX-1).
+                std::vector<box::Item> whole = open && s_boxSentValid ? s_boxSent : BoxItemsOf(now);
+                sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Full, {}, WireOf(whole)});
+                Log("coop: sync: item box: the whole box sent (%zu item(s)%s%s)", whole.size(), joined ? ", the guest joined" : "",
+                    open && s_boxSentValid ? ", open here: as it is now" : "");
             }
             else
             {
@@ -2610,7 +2620,8 @@ namespace enhanced::coop
                 // host's record, whose load empties the box (seen at a rejoin with the box open: the guest's box stayed
                 // empty). Asked for once live, it comes after the load.
                 sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Request, {}, {}});
-                Log("coop: sync: item box: %s: the host's box asked for", joined ? "joined" : "replaced here (a load or a new game)");
+                Log("coop: sync: item box: %s: the host's box asked for",
+                    joined ? "joined" : asked ? "its box came while it was open here" : "replaced here (a load or a new game)");
             }
             s_boxGeneration = generation;
         }
