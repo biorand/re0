@@ -1797,7 +1797,7 @@ namespace
                 bool boxPoint = (a & kSavePointItemBox) != 0;
                 if (boxPoint == (boxMode == 2))
                 {
-                    int lock = enhanced::coop::SyncBoxLockTry();
+                    int lock = enhanced::coop::SyncBoxLockTry(boxPoint);
                     if (lock == 0)
                         return 0; // the host's answer: this op again next frame
                     s_boxGateThread = t;

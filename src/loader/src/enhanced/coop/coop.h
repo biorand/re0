@@ -286,9 +286,9 @@ namespace enhanced::coop
     void SyncTestOptionsSave();
     // The item box is one player's at a time (box_sync.h BoxLock; follow-ups, 16 Dec 2026). A save point that may open
     // it asks first: 1 this player has it (or no session), 0 the host's answer is awaited (ask again next frame), -1
-    // the other player has it (a note is shown). Heartbeat: a save point op still runs (the lock is given back 1.5 s
+    // the other player has it (with `note`, a note is shown; a typewriter's shows it at its choice). Heartbeat: a save point op still runs (the lock is given back 1.5 s
     // after the last one with no box open). Done: the save point ended (given back unless the box is open).
-    int SyncBoxLockTry();
+    int SyncBoxLockTry(bool note);
     void SyncBoxLockHeartbeat();
     void SyncBoxLockDone(const char* why);
     // Tests (bot CoopTest 46): opens the box as a box save point does, the lock first.

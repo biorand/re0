@@ -2532,7 +2532,10 @@ namespace enhanced::coop
                         BoxLockRelease("the box didn't open");
                     }
                     else
+                    {
                         Log("coop: sync: test (CoopTest 46): the box is ours: opened");
+                        open = true; // its changes are tracked from the next tick
+                    }
                 }
             }
             else
@@ -2569,10 +2572,13 @@ namespace enhanced::coop
                 sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Full, {}, WireOf(BoxItemsOf(now))});
                 Log("coop: sync: item box: the whole box sent (%zu item(s)%s)", now.size(), joined ? ", the guest joined" : "");
             }
-            else if (!joined)
+            else
             {
+                // Also at the join: the host's box sent when the host saw the join can come before this game loaded the
+                // host's record, whose load empties the box (seen at a rejoin with the box open: the guest's box stayed
+                // empty). Asked for once live, it comes after the load.
                 sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Request, {}, {}});
-                Log("coop: sync: item box: replaced here (a load or a new game): the host's box asked for");
+                Log("coop: sync: item box: %s: the host's box asked for", joined ? "joined" : "replaced here (a load or a new game)");
             }
             s_boxGeneration = generation;
         }
@@ -3996,7 +4002,7 @@ namespace enhanced::coop
         Log("coop: sync: desync test: flag 0x%03X set to %d on this PC only (not sent)", flag, value ? 1 : 0);
     }
 
-    int SyncBoxLockTry()
+    int SyncBoxLockTry(bool note)
     {
         if (!s_boxLive || !ItemBoxEnabled())
             return 1;
@@ -4015,7 +4021,10 @@ namespace enhanced::coop
         }
         if (a == box::Acquire::Busy)
         {
-            BoxBusyNote(s_boxLock.TimedOut());
+            if (note)
+                BoxBusyNote(s_boxLock.TimedOut());
+            else
+                Log("coop: sync: item box: the other player has it: this typewriter's box will be refused");
             return -1;
         }
         if (wasAsking || IsHost())
