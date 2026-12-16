@@ -53,6 +53,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace enhanced::coop
@@ -344,10 +345,33 @@ namespace
         }
     }
 
+    std::optional<sync::BagWrite> s_heldBags[2]; // FlushHeldBags, below
     void DropPendingSpawns()
     {
         s_pendingSpawns.clear();
         ReleaseSpawnLoad();
+        for (auto& h : s_heldBags)
+            h.reset();
+    }
+
+    // A spawn (setEnemyAsync, ours or a script's SetEnemyFlag) loads a character's resources for the weapon its
+    // bag has equipped, and its set step looks them up again by the weapon equipped then. A remote bag write that
+    // changes that weapon in between left Billy's unit without motions: ResourcePtr.h:181 from 0x50DFFB, after
+    // tr08's Demo 2 with the spectating guest in the room (16 Dec 2026). Such a write waits here (the latest per
+    // character) until no load is in flight (FlushHeldBags); ReadFrame shows it meanwhile, as for s_pendingSpawns.
+    void WriteBag(const sync::BagWrite& w);
+    void FlushHeldBags(bool force)
+    {
+        auto flags = ::game::flag::sFlagManager::m_instance;
+        if (!force && flags != nullptr && flags->mLoadState != 0)
+            return;
+        for (auto& h : s_heldBags)
+            if (h)
+            {
+                auto w = *h;
+                h.reset();
+                WriteBag(w);
+            }
     }
 
     void ResetSession(const char* why)
@@ -445,7 +469,8 @@ namespace
             sync::SetBit(s_frameFlags, p.id, p.value != 0);
         g.flags = s_frameFlags;
         for (int c = 0; c < 2; c++)
-            g.bags[c] = sync::BagData::From(reinterpret_cast<const uint8_t*>(&items->mBags[c]), items->mToggle[c]);
+            g.bags[c] = s_heldBags[c] ? s_heldBags[c]->bag
+                                      : sync::BagData::From(reinterpret_cast<const uint8_t*>(&items->mBags[c]), items->mToggle[c]);
         // HP isn't compared: the puppet's HP is the remote HP shown with a delay, so it would
         // always differ for a moment. PlayerState carries HP.
         g.hp[0] = g.hp[1] = 0;
@@ -879,7 +904,7 @@ namespace
                      static_cast<int>(b.Word(15)));
     }
 
-    void ApplyBag(const sync::BagWrite& w)
+    void WriteBag(const sync::BagWrite& w)
     {
         auto items = ::game::chara::sItem::m_instance;
         if (items == nullptr || w.character > 1)
@@ -890,12 +915,34 @@ namespace
         LogBag("wrote", w.character, w.bag);
     }
 
+    void ApplyBag(const sync::BagWrite& w)
+    {
+        auto items = ::game::chara::sItem::m_instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
+        if (items == nullptr || w.character > 1)
+            return;
+        bool loading = flags != nullptr && flags->mLoadState != 0;
+        auto now = sync::BagData::From(reinterpret_cast<const uint8_t*>(&items->mBags[w.character]), items->mToggle[w.character]);
+        if (s_heldBags[w.character] || (loading && w.bag.Word(15) != now.Word(15)))
+        {
+            if (!s_heldBags[w.character])
+                enhanced::Log("coop: sync: %s's bag waits: a spawn is loading resources for the weapon equipped now (%d, the write has %d)",
+                              w.character == 0 ? "Rebecca" : "Billy", static_cast<int>(now.Word(15)), static_cast<int>(w.bag.Word(15)));
+            s_heldBags[w.character] = w;
+            FlushHeldBags(false);
+            return;
+        }
+        WriteBag(w);
+    }
+
     // Our half of a rejected bag action (the owner refused the other half and no retry fits):
     // with the game's SubItem/GetItem on our own bag, so the next diff sends it (our bag: an
     // owner change, not an echo). What doesn't fit goes on the floor at our feet through the
     // inventory's drop (sItemPut::CreateItem via Hook_CreateItem, so the peer gets the drop too).
     void UndoBag(const sync::BagUndo& u)
     {
+        if (u.character <= 1 && s_heldBags[u.character])
+            FlushHeldBags(true); // the undo edits the game's bag: the write before it goes first
         auto items = ::game::chara::sItem::m_instance;
         if (items == nullptr || u.character > 1)
             return;
@@ -1219,10 +1266,8 @@ namespace
     // Applies s_apply. Returns false when a save record must be loaded first.
     void ApplyAll(sync::Outbox& out)
     {
-        // Bags before flags: an enemy flag's spawn (setEnemyAsync) loads the character's resources for the
-        // weapon its bag has equipped, and its set step looks them up by the weapon equipped then. A bag
-        // written in between (the same batch: the other PC's tr08 T11 sets 0x32F and changes Billy's bag)
-        // left Billy's unit without motions: ResourcePtr.h:181 from 0x50DFFB (16 Dec 2026).
+        // Bags before flags: a spawn started by a flag of this batch loads for the bag that came with it
+        // (s_heldBags: a write during a load waits).
         for (const auto& b : s_apply.bags)
             ApplyBag(b);
         ApplyFlags(s_apply.flags);
@@ -2510,8 +2555,11 @@ namespace enhanced::coop
             else
                 s_openingRetry.Reset();
             if (area == Area::Game)
+            {
+                FlushHeldBags(false);
                 PumpSpawns();
-            else if (!s_pendingSpawns.empty() || s_spawnOwnsLoad)
+            }
+            else if (!s_pendingSpawns.empty() || s_spawnOwnsLoad || s_heldBags[0] || s_heldBags[1])
             {
                 // A spawn that waited belongs to the game that just ended (game over, title, load).
                 enhanced::Log("coop: sync: dropping %zu waiting enemy flag(s): the game area ended", s_pendingSpawns.size());
