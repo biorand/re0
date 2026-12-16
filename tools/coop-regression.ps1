@@ -95,6 +95,8 @@ function Route-Split10([double]$TimeoutSec = 60) {
 # NaN without samples. Two reads one after the other differ by the read's own time (0.3-0.5 s on a loaded machine).
 function Reg-TimerSkew { $o = Timer-Offset 1.5 2; if ("$o" -match 'median (-?[\d.]+)') { [double]$Matches[1] } else { [double]::NaN } }
 # ---- states -----------------------------------------------------------------------------------------------------------
+# $I's controlled and partner units' hide reasons (uCharaBase +0xFC8; 0x100 co-op's park), as two numbers (-1: none).
+function Reg-Hide([string]$I) { @(& $Insp -p $I 'u32 [[0xDCBF3C]+0x2C]+0xFC8 ; u32 [[0xDCBF3C]+0x3C]+0xFC8') | % { if ("$_" -match '^\s*(\d+)') { [int64]$Matches[1] } else { -1 } } }
 function Reg-Up { [bool]((Proc A) -and (Proc B)) }
 function Reg-Bad { @(foreach ($i in 'A', 'B') { if (-not (Proc $i)) { "$i gone" } elseif ($c = Wait-Log $i 'CRASH|GAME ASSERT' 0.01 -Any) { "${i}: $c" } }) }
 # Both playing in one session (net connected, the guest's join done, neither spectating unless -Spectating), settled.
@@ -415,10 +417,14 @@ function Reg-SplitCases([string]$P) {
         $back = (Wait-Log A 'Rebecca play, Billy play \(split 6' 0.01 -Any) -and (Wait-Log B 'Rebecca play, Billy play \(split 6' 0.01 -Any)
         Res ($sp -and $back) "$r5 | $r6"
     }
-    Reg-Case "$P.split7-8" joined -Full -Checks 'M8 splits 7-8: the dm02 panel and the fall (Billy''s timed run, Rebecca spectates), the rescue in dm05' {
+    # The fall starts with the players apart (the puppet parked): the watched Billy is shown on the spectator's PC and,
+    # after the rescue, no unit on either PC keeps co-op's park hide (reason 8, 0x100) (review P1, 16 Dec 2026).
+    Reg-Case "$P.split7-8" joined -Full -Checks 'M8 splits 7-8: the dm02 panel and the fall (Billy''s timed run, Rebecca spectates, the watched Billy shown), the rescue in dm05 (no unit hidden)' {
         $r7 = Route-Fall; $sp = [bool](Wait-Log $RebI 'is out of play: spectating' 0.01 -Any); $t = TimerTicks $BilI
+        $watched = (Reg-Hide $RebI)[0]
         $r8 = Route-Rescue; $back = (StatusOf $RebI) -notmatch 'spectat' -and (PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1
-        Stop-Timer; Res ($sp -and $t -gt 0 -and $back) "$r7 | $r8 | A '$(StatusOf A)' B '$(StatusOf B)'"
+        Start-Sleep 1; $hid = @(foreach ($i in 'A', 'B') { Reg-Hide $i }) | ? { $_ -ge 0 -and ($_ -band 0x100) }
+        Stop-Timer; Res ($sp -and $t -gt 0 -and $back -and -not ($watched -band 0x100) -and $hid.Count -eq 0) ("$r7 | $r8 | watched hide 0x{0:X}, parked-hidden after {1} | A '$(StatusOf A)' B '$(StatusOf B)'" -f $watched, $hid.Count)
     }
 }
 
