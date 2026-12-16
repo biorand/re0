@@ -3993,3 +3993,74 @@ function Load-TitleSlot([string]$I = 'B', [int]$Slot = 19, [switch]$NoRestart, [
     }
     "Load-TitleSlot ${I}: {0:N1} s [{1}] -> {2}" -f $sw.Elapsed.TotalSeconds, ($trace -join ' '), (WhoLine $I)
 }
+
+# ==== Hold to swap and the spectating label (16 Dec 2026, swap.h) ===================================================
+# Reads EnhancedDebugState v3 (re0-inspect coop): the label and the indicator as drawn (text, alpha), the button's stage,
+# the handshake, swaps done, the character this PC plays, the last refusal shown (swap::Refusal).
+function SwapSt([string]$I) {
+    $c = "$(& $Insp -p $I coop)"
+    if ($c -match 'label "([^"]*)" alpha ([-\d.]+) \| swap hold (\S+) stage (\S+) swaps (\d+) plays (\S+) refusal (\d+) \| local "([^"]*)" ([-\d.]+) \| remote "([^"]*)" ([-\d.]+)') {
+        [pscustomobject]@{ I = $I; Label = $Matches[1]; LabelA = [double]$Matches[2]; Hold = $Matches[3]; Stage = $Matches[4]; Swaps = [int]$Matches[5]
+            Plays = $Matches[6]; Refusal = [int]$Matches[7]; Local = $Matches[8]; LocalA = [double]$Matches[9]; Remote = $Matches[10]; RemoteA = [double]$Matches[11] }
+    }
+}
+# The switch-character button held for $Ms on $I (bot CoopTest 30: the loader's own hold, no window or key needed; returns at
+# once); LetGoV lets it go early. KeyV holds the real V key through DirectInput instead (the keyboard path).
+function HoldV([string]$I, [int]$Ms) { Act4 $I CoopTest 30 $Ms | Out-Null }
+function LetGoV([string]$I) { Act4 $I CoopTest 30 0 | Out-Null }
+function KeyV([string]$I, [int]$Ms) { Bot $I; Send-Re0Input -Keys V -TtlFrames ([int]($Ms * 60 / 1000)) | Out-Null }
+# Who plays what where, on both PCs: controlled / partner, room, places.
+function Ctl2 {
+    foreach ($i in 'A', 'B') {
+        $p = PlayersXZ $i; $s = SwapSt $i
+        [pscustomobject]@{ I = $i; Plays = $p.controlled.Name; Config = $s.Plays; Room = (Room $i); At = "$($p.controlled.X),$($p.controlled.Z)"; Partner = $p.partner.Name; PartnerAt = "$($p.partner.X),$($p.partner.Z)"; Swaps = $s.Swaps }
+    }
+}
+function Wait-Swaps([int]$N, [double]$TimeoutSec = 10) {
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) { if ((SwapSt A).Swaps -ge $N -and (SwapSt B).Swaps -ge $N) { return $true }; Start-Sleep -Milliseconds 100 }
+    $false
+}
+# The label's alpha over $Ms (every ~100 ms): min, max and the text, to check the breathing (0.6..1.0, 2.6 s).
+function LabelPulse([string]$I, [int]$Ms = 3000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $a = @(); $text = ''
+    while ($sw.ElapsedMilliseconds -lt $Ms) { $s = SwapSt $I; $a += $s.LabelA; $text = $s.Label; Start-Sleep -Milliseconds 80 }
+    [pscustomobject]@{ I = $I; Label = $text; Min = [math]::Round(($a | Measure-Object -Minimum).Minimum, 2); Max = [math]::Round(($a | Measure-Object -Maximum).Maximum, 2); Samples = $a.Count }
+}
+# One swap: $First holds, then $Second after $GapMs (both for $HoldMs); waits for the swap (or not). Returns the time from the
+# first press to both swapped, both PCs' state after, and the swap log lines.
+function Do-Swap([string]$First = 'A', [string]$Second = 'B', [int]$GapMs = 600, [int]$HoldMs = 4500, [switch]$ExpectRefusal) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
+    HoldV $First $HoldMs; Start-Sleep -Milliseconds $GapMs; HoldV $Second $HoldMs
+    $ok = if ($ExpectRefusal) { [bool](Wait-Log A 'coop: swap: refused' ($HoldMs / 1000 + 3)) } else { Wait-Swaps ($n + 1) ($HoldMs / 1000 + 6) }
+    $t = $sw.Elapsed.TotalSeconds
+    LetGoV A; LetGoV B
+    [pscustomobject]@{ Ok = $ok; Sec = [math]::Round($t, 1); A = (SwapSt A); B = (SwapSt B)
+        LogA = @(LinesFrom A $global:M14Marks.A | Select-String 'coop: (swap|overlay|watch)' | % { $_.Line -replace '^.*?coop: ', '' })
+        LogB = @(LinesFrom B $global:M14Marks.B | Select-String 'coop: (swap|overlay|watch)' | % { $_.Line -replace '^.*?coop: ', '' }) }
+}
+# The same-room cases (both play in one room): swaps in both orders, a cancel by either player, a cancel then a new
+# hold, the real V key. One row per case: Ok, seconds, both PCs' character afterwards and the indicator as seen.
+function Test-SwapRoom {
+    $rows = @()
+    $row = { param($case, $ok, $sec, $note) $c = Ctl2; [pscustomobject]@{ Case = $case; Ok = $ok; Sec = $sec; A = "$($c[0].Plays)@$($c[0].Room)"; B = "$($c[1].Plays)@$($c[1].Room)"; Swaps = $c[0].Swaps; Note = $note } }
+    $r = Do-Swap A B 600 4500; $rows += & $row 'A holds first' $r.Ok $r.Sec ''
+    $r = Do-Swap B A 600 4500; $rows += & $row 'B holds first (swap back)' $r.Ok $r.Sec ''
+    foreach ($c in @(@('A', 'B'), @('B', 'A'))) {
+        # $c[0] asks (shown on both), lets go at 3.8 s; $c[1] holds from 3.6 s: no swap.
+        $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
+        HoldV $c[0] 3800; Start-Sleep -Milliseconds 3200
+        $seen = SwapSt $c[1]; Start-Sleep -Milliseconds 400; HoldV $c[1] 4200; Start-Sleep -Milliseconds 4600
+        $after = SwapSt $c[1]; $ok = (SwapSt A).Swaps -eq $n -and (LinesFrom $c[0] $global:M14Marks[$c[0]] | Select-String 'let go: the request is cancelled')
+        $rows += & $row "cancel by $($c[0])" ([bool]$ok) ([math]::Round($sw.Elapsed.TotalSeconds, 1)) "other saw '$($seen.Remote)' $($seen.RemoteA); then '$($after.Remote)' $($after.RemoteA)"
+        LetGoV A; LetGoV B; Start-Sleep -Milliseconds 800
+    }
+    # A cancel, then a new hold by the same player: swaps.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); HoldV A 3400; Start-Sleep -Milliseconds 3800
+    $r = Do-Swap A B 500 4500; $rows += & $row 'cancel by A, then hold again' $r.Ok ([math]::Round($sw.Elapsed.TotalSeconds, 1)) ''
+    # The real V key (DirectInput, the keymap's key 16) on both.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps; KeyV A 4500; Start-Sleep -Milliseconds 500; KeyV B 4500
+    $ok = Wait-Swaps ($n + 1) 10; $rows += & $row 'real V key on both' $ok ([math]::Round($sw.Elapsed.TotalSeconds, 1)) ''
+    Start-Sleep 2
+    $rows
+}
