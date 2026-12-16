@@ -14,6 +14,8 @@ namespace game::chara
 
     uint32_t cBaggage::UseBulletNum(uCharaBase* unit, uint32_t n) { return interop::call<0x4DB9C0, &cBaggage::UseBulletNum>(this, unit, n); }
 
+    uint8_t cBaggage::UseRecoveryItem(uPlayerBase* player, int32_t id) { return interop::call<0x4DBBE0, &cBaggage::UseRecoveryItem>(this, player, id); }
+
     cBaggage* sItem::GetCharBag(int32_t charaId) { return interop::call<0x4DC8B0, &sItem::GetCharBag>(this, charaId); }
 
     int32_t sItem::ItemtoWeapon(int32_t charId, int32_t item) { return interop::call<0x4DD580, &sItem::ItemtoWeapon>(this, charId, item); }

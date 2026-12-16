@@ -6,6 +6,10 @@ namespace game::chara
 {
     void uPlayerBase::animSet(uint32_t motion, uint32_t flags, float interp, float start) { interop::call<0x509730, &uPlayerBase::animSet>(this, motion, flags, interp, start); }
 
+    void uPlayerBase::updateCondition() { interop::call<0x50A710, &uPlayerBase::updateCondition>(this); }
+
+    uint32_t uPlayerBase::checkCondition() { return interop::call<0x50A810, &uPlayerBase::checkCondition>(this); }
+
     void uPlayerBase::dispWeapon() { interop::call<0x50D670, &uPlayerBase::dispWeapon>(this); }
 
     void uPlayerBase::equipFireBottle() { interop::call<0x50D6E0, &uPlayerBase::equipFireBottle>(this); }

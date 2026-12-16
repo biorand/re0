@@ -89,6 +89,17 @@ namespace game::chara
         /// @address 0x50D870
         void equipWeapon(uint32_t weapon);
 
+        /// The condition the life and the poison give (what mCondition gets): 0 Fine, 1 Caution (life under 100, or
+        /// poisoned), 2 Danger (life under 40).
+        /// @address 0x50A810
+        uint32_t checkCondition();
+
+        /// Stores checkCondition() in mCondition and has the think play that condition's motions
+        /// (cPlayerThink::changeCondition, 0x4F8960). The inventory calls it when a heal changed the condition (0x5D789D).
+        /// Our name.
+        /// @address 0x50A710
+        void updateCondition();
+
         /// mStatus &= ~bits, under the lock (+0x67A0).
         /// @address 0x512050
         void offPlayerFlag(uint32_t bits);

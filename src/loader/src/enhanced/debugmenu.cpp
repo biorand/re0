@@ -17,6 +17,8 @@
 #include "game/area/aGame.h"
 #include "game/area/aInGameStart.h"
 #include "game/area/aTitle.h"
+#include "game/chara/player/sPlayer.h"
+#include "game/item/sItem.h"
 #include "game/room/sRoomControl.h"
 #include "game/save/sSaveManager.h"
 #include "guard.h"
@@ -156,6 +158,7 @@ namespace
     std::vector<Pending> s_pending;
     bool s_invincible;
     bool s_clearInvincible;
+    bool s_healPending; // the menu turned invincibility on: full health at the next playable frame
     bool s_inputHooksEnabled;
     bool s_botXInputHooksInstalled;
     bool s_invincibilityHooksInstalled;
@@ -450,6 +453,32 @@ namespace
             }
         }
         s_clearInvincible = false;
+    }
+
+    // Full health with the game's own recovery item code, as a Green+Red+Blue mix: the life to the character's maximum
+    // and the poison off, then the condition (Fine) and its motions, as the inventory does after a heal. A dead unit
+    // stays dead. In co-op only the own player: the partner's life is the other PC's.
+    void FullHealPlayers()
+    {
+        constexpr int32_t kFullHealAndCure = 0x33;
+        auto players = game::chara::sPlayer::m_instance;
+        auto items = game::chara::sItem::m_instance;
+        if (players == nullptr || items == nullptr)
+            return;
+        bool session = enhanced::coop::GetConfig().session;
+        for (auto unit : {players->mpControlled, session ? nullptr : players->mpPartner})
+        {
+            if (unit == nullptr || unit->mLife <= 0)
+                continue;
+            int before = unit->mLife;
+            uint32_t condition = unit->mCondition;
+            items->mBags[0].UseRecoveryItem(unit, kFullHealAndCure);
+            if (unit->checkCondition() != condition)
+                unit->updateCondition();
+            enhanced::Log("debug menu: full health for the %s player (life %d -> %d, condition %u -> %u)",
+                          unit == players->mpControlled ? "controlled" : "partner", before, static_cast<int>(unit->mLife),
+                          condition, unit->mCondition);
+        }
     }
 
     bool IsInvinciblePlayer(const uint8_t* unit)
@@ -848,6 +877,7 @@ namespace
                 EnterCriticalSection(&s_lock);
                 s_invincible = !s_invincible;
                 s_clearInvincible = !s_invincible;
+                s_healPending = s_invincible;
                 LeaveCriticalSection(&s_lock);
                 SetStatus("Invincibility %s", s_invincible ? "on" : "off");
             }
@@ -1594,7 +1624,11 @@ namespace enhanced
             return false;
         EnterCriticalSection(&s_lock);
         ApplyInvincibility();
+        bool heal = s_healPending && s_invincible;
+        s_healPending = false;
         LeaveCriticalSection(&s_lock);
+        if (heal)
+            FullHealPlayers();
 
         // In the order they were chosen; a warp or save ends the frame (it starts a phase change).
         for (;;)

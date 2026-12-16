@@ -10,6 +10,7 @@
 namespace game::chara
 {
     class uCharaBase;
+    class uPlayerBase;
 
     /// A character's bag (sItem holds Rebecca's and Billy's).
     class cBaggage
@@ -46,6 +47,13 @@ namespace game::chara
         /// @return the rounds left.
         /// @address 0x4DB9C0
         uint32_t UseBulletNum(uCharaBase* unit, uint32_t n);
+
+        /// Uses recovery item id (42..53, 136) on player: its life up by the item's amount to the character's maximum
+        /// (tables 0xCC697C), its poison off for a curing one (0xCC69AC). 0x33, the Green+Red+Blue mix, heals fully and
+        /// cures; 0x35, the First-Aid Spray, heals fully only. The bag itself isn't read or changed.
+        /// @return 1 when the item does anything.
+        /// @address 0x4DBBE0
+        uint8_t UseRecoveryItem(uPlayerBase* player, int32_t id);
 
         int32_t mCharId;  ///< +0x00, 1 Rebecca, 5 Billy.
         Slot mSlots[7];   ///< +0x04, the grid (0..5) and the personal slot (6).
