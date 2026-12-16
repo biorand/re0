@@ -812,7 +812,7 @@ namespace enhanced::coop::sync
         return r.Ok() && kind <= 1;
     }
 
-    // LoadGame (0x190) and LoadGameAck (0x191) are laid out as NewGame (difficulty 0) and NewGameAck; DeathReload (0x199)
+    // LoadGame (0x190) and LoadGameAck (0x191) are laid out as NewGame (difficulty 0) and NewGameAck; DeathReload (0x19B)
     // as NewGameAck (following: 1 the host reloads its last save, 0 that load failed).
     // CaptionReady, CaptionGo, CaptionVote and CaptionSkip (0x192..0x195) as JoinSignal (serial = the game start's;
     // delayMs: CaptionReady the guest's take-in time, CaptionGo the host's delay).

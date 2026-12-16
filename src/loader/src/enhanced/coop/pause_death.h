@@ -62,7 +62,7 @@ namespace enhanced::coop::death
         return nullptr;
     }
 
-    // DeathReload (0x199), host -> guest, laid out as NewGameAck: serial, reloading (1 the host reloads its last save,
+    // DeathReload (0x19B), host -> guest, laid out as NewGameAck: serial, reloading (1 the host reloads its last save,
     // 0 it doesn't (no slot) or its load failed: the title opens its menu).
 
     // Guest: the title stays hidden after a shared game over: from this game's game over (or the host's DeathReload(1))
