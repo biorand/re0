@@ -21,6 +21,12 @@ namespace game::chara
             int32_t mAmount; ///< +0x04
         };
 
+        /// The inventory's Equip (applyPlayerStatus 0x5D7720 wears what it returns): slot becomes the equipped one if
+        /// its item is a weapon of this character; -1 unequips.
+        /// @return the weapon id to wear (0 for slot -1), or -1 when the slot's item isn't a weapon (nothing changes).
+        /// @address 0x4DB2F0
+        int32_t EquipWeapon(int32_t slot);
+
         /// Adds amount of item id.
         /// @return the slot, 7 for a file or a map (a flag only), -1 when full.
         /// @address 0x4DB4C0
@@ -58,6 +64,10 @@ namespace game::chara
         /// @return the weapon id, or -1.
         /// @address 0x4DD580
         int32_t ItemtoWeapon(int32_t charId, int32_t item);
+
+        /// The bag of a player unit's chara id (uCharaBase::getCharaID).
+        /// @address 0x4DC8B0
+        cBaggage* GetCharBag(int32_t charaId);
 
         uint8_t _00[0x20];
         cBaggage mBags[2];      ///< +0x20, Rebecca's and Billy's.

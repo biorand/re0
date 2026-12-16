@@ -72,6 +72,17 @@ namespace game::chara
         /// @address 0x50D6E0
         void equipFireBottle();
 
+        /// Shows the weapon worn: the hand's parts for it (cPartsSelector +0x67CC), the weapon unit visible, the molotov lit
+        /// (equipFireBottle). Nothing for weapon 0. The inventory calls it after equipWeapon (applyPlayerStatus 0x5D7720),
+        /// cPlayerThink::notifyActionChange on an action change.
+        /// @address 0x50D670
+        void dispWeapon();
+
+        /// The hand pose of the weapon worn (vtable +0xC4 on motion layer 3: the handguns, the shotgun's and grenade
+        /// launchers' kinds; nothing for the others, the SMG among them). The inventory calls it after dispWeapon.
+        /// @address 0x516630
+        void resetWeaponAnim();
+
         /// Wears weapon (an item id: what sItem::ItemtoWeapon gives). The molotov's flame is lit here (equipFireBottle
         /// 0x50D6E0: effect 6 of the bottle unit's effect provider, handle mFireBottle), so it gets nothing unless the
         /// weapon's resource was loaded before (sGameChara::preLoad, then isLoadEnd).

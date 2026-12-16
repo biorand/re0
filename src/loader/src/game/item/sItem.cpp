@@ -4,6 +4,8 @@
 
 namespace game::chara
 {
+    int32_t cBaggage::EquipWeapon(int32_t slot) { return interop::call<0x4DB2F0, &cBaggage::EquipWeapon>(this, slot); }
+
     int cBaggage::GetItem(int id, int amount) { return interop::call<0x4DB4C0, &cBaggage::GetItem>(this, id, amount); }
 
     uint32_t cBaggage::ReloadBullet() { return interop::call<0x4DB6B0, &cBaggage::ReloadBullet>(this); }
@@ -11,6 +13,8 @@ namespace game::chara
     int cBaggage::SubItem(int id, int amount) { return interop::call<0x4DB910, &cBaggage::SubItem>(this, id, amount); }
 
     uint32_t cBaggage::UseBulletNum(uCharaBase* unit, uint32_t n) { return interop::call<0x4DB9C0, &cBaggage::UseBulletNum>(this, unit, n); }
+
+    cBaggage* sItem::GetCharBag(int32_t charaId) { return interop::call<0x4DC8B0, &sItem::GetCharBag>(this, charaId); }
 
     int32_t sItem::ItemtoWeapon(int32_t charId, int32_t item) { return interop::call<0x4DD580, &sItem::ItemtoWeapon>(this, charId, item); }
 }
