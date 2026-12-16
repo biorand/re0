@@ -61,7 +61,11 @@ foreach (var (stem, file, walks) in scripts)
             .Where(o => o.Opcode is O.SetLocalFlag or O.GetLocalFlag).Select(LocalFlagOf).ToHashSet();
         var localFlags = written.Where(n => !read.Contains(n) || cleared.Contains(n) || others.Contains(n)).OrderBy(n => n).ToList();
         bool partnerZone = trig.ConditionType is 4 or 5 && (trig.Param2 & 0xFFFF0000u) == 0x30000;
-        var verdict = objectTriggers.Contains((stem, t)) ? "Local:object"
+        // A partner-zone trigger whose code is a controlled-zone trigger's of the same zone with the subjects swapped
+        // (sh06 T11 = T10 on the partner): each PC's own twin already does it for its player.
+        int twin = partnerZone ? TwinOf(file, walks, t) : -1;
+        var verdict = twin >= 0 ? "PartnerOnly:twin"
+            : objectTriggers.Contains((stem, t)) ? "Local:object"
             : sceneTriggers.Contains((stem, t)) ? "Local:scene"
             : effects.Count > 0
             ? (cats.Contains(Cat.Partner) ? "effect+partner" : "effect")
@@ -85,7 +89,12 @@ foreach (var (stem, file, walks) in scripts)
             if (RoomId(stem) is not int room)
                 break;
             string? cls = null, why = null;
-            if (verdict == "PartnerOnly")
+            if (verdict == "PartnerOnly:twin")
+            {
+                cls = "PartnerOnly";
+                why = $"the partner's copy of T{twin} (subject 0x20000, zone {trig.Param1}), which each PC runs for its own player";
+            }
+            else if (verdict == "PartnerOnly")
             {
                 cls = "PartnerOnly";
                 why = string.Join(", ", ops.Where((_, k) => cats[k] == Cat.Partner).Select(Short).Distinct());
@@ -120,6 +129,23 @@ if (mode == "cpp")
     Console.WriteLine($"        {string.Join(", ", liveBgFlags.OrderBy(n => n))},");
 }
 Console.Error.WriteLine(string.Join(", ", counts.Select(kv => $"{kv.Key} {kv.Value}")));
+
+// The type 4/5 trigger of the same zone with subject 0x20000 whose reachable code is trigger t's with 0x30000 and
+// 0x20000 swapped, or -1.
+static int TwinOf(EventScriptFile file, Dictionary<int, List<EventScriptInstruction>> walks, int t)
+{
+    var trig = file.Triggers[t];
+    string Code(int k, bool swap) => string.Join("\n", walks[k].Select(o => o.Info.Name + " " + (o.Info.Name is "jmp" or "je" or "jne" or "gosub" or "loop" ? "" : string.Join(",", Enumerable.Range(0, o.Info.Operands.Count)
+        .Select(i => o.GetOperandValue(i)?.ToString() is string v && swap && (v == "196608" || v == "131072") ? (v == "196608" ? "131072" : "196608") : o.GetOperandValue(i)?.ToString())))));
+    var mine = Code(t, true);
+    foreach (var (k, _) in walks)
+    {
+        var o = file.Triggers[k];
+        if (k != t && o.ConditionType == trig.ConditionType && o.Param1 == trig.Param1 && (o.Param2 & 0xFFFF0000u) == 0x20000 && Code(k, false) == mine)
+            return k;
+    }
+    return -1;
+}
 
 // Engine room id (0..174) of a main-game script stem: stage base + the two hex digits. Leech Hunter
 // scripts (sh00b, ...) aren't loaded by the main game.

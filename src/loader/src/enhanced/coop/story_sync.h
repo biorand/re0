@@ -204,7 +204,7 @@ namespace enhanced::coop::story
 
     // Built-in per-trigger classes (after TriggerConfig::overrides). GENERATED from the vanilla room
     // scripts by tools/coop/trigger-audit (`-- <game dir> cpp`); regenerate, don't edit by hand. Of
-    // the 1483 active triggers (152 scripts), 12 are PartnerOnly and 120 Local (main game: 12 and 73;
+    // the 1483 active triggers (152 scripts), 13 are PartnerOnly and 120 Local (main game: 13 and 73;
     // the Leech Hunter scripts aren't loaded by the main game). A trigger in a room with bgchange
     // variants gets one row per room id. Handler addresses: wiki Co-op "M6c trigger audit".
     // PartnerOnly: every op reachable from the trigger is control flow, a read, this PC's camera,
@@ -220,7 +220,10 @@ namespace enhanced::coop::story
     //     tr0a / pl17 with the puzzle's flags, playerChange(0), PlayerEventStart 4 / 1 / 8, playerChange(0)
     //     poses it (motion 0x73 / 0x71 / 0x78, think state 15; 34 also poses tr0a's objects 0x28/0x29
     //     with it). zap=0 blocks those playerChange(0) calls, so in co-op they would pose this PC's own
-    //     player. tr00 T4 restarted every second and moved the other player back to the brake panel.
+    //     player. tr00 T4 restarted every second and moved the other player back to the brake panel;
+    //   - a partner-subject zone trigger that is a controlled-subject zone trigger of the same zone with
+    //     the subjects swapped (sh06 T11 = T10's PlayerDamage on the partner): each PC runs the twin for its
+    //     own player, and the replay hit the non-owner's player a second time (16 Dec 2026).
     // Local (every PC runs its own, never sent):
     //   - partner-subject zone triggers (types 4/5, 0x30000) that only set a room local flag
     //     (*0xDCBEBC + 0x58, not synced): "the other player stands on the lift / at the spot", read by
@@ -321,6 +324,7 @@ namespace enhanced::coop::story
         {40, 3, TriggerClass::Local}, // sh04 T3 (type 11): EventProc 19
         {41, 3, TriggerClass::Local}, // sh05 T3 (type 11): EventProc 19
         {42, 3, TriggerClass::Local}, // sh06 T3 (type 11): EventProc 19
+        {42, 11, TriggerClass::PartnerOnly}, // sh06 T11 (type 4): the partner's copy of T10 (subject 0x20000, zone 5), which each PC runs for its own player
         {43, 3, TriggerClass::Local}, // sh07 T3 (type 11): EventProc 19
         {68, 3, TriggerClass::Local}, // sh07 T3 (type 11): EventProc 19
         {44, 3, TriggerClass::Local}, // sh08 T3 (type 11): EventProc 19

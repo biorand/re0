@@ -2050,10 +2050,12 @@ namespace
             for (size_t j = i + 1; j < std::size(kBuiltInTriggerClasses); j++)
                 CHECK(kBuiltInTriggerClasses[i].room != kBuiltInTriggerClasses[j].room || kBuiltInTriggerClasses[i].index != kBuiltInTriggerClasses[j].index);
         }
-        CHECK(partnerOnly == 22); // 12 triggers (+ bgchange variant rooms)
+        CHECK(partnerOnly == 23); // 13 triggers (+ bgchange variant rooms)
         CHECK(local == 118);      // 73 triggers (+ variants)
         TriggerAuthority ta;
         CHECK(ta.Classify(0, 4, 11, 0x71) == TriggerClass::PartnerOnly);
+        CHECK(ta.Classify(42, 11, 4, 0x30000) == TriggerClass::PartnerOnly); // sh06 T11, T10's twin
+        CHECK(ta.Classify(42, 10, 4, 0x20000) == TriggerClass::PlayerAuto);
         // EventProc 35 / 33+35 / 34 (pose the partner left in pl17 / sh1d / tr0a), with a local-flag
         // guard: bt04 T11 and T12 (one code block, one guard), sh00 T28 and its variant 77, dm03 T7,
         // pl01 T17 (type 35, Local by type), tr04 T4 and its variant 28.
@@ -2096,13 +2098,12 @@ namespace
         CHECK(!LiveBgChangeFlag(192) && !LiveBgChangeFlag(247) && !LiveBgChangeFlag(253) && !LiveBgChangeFlag(103) && !LiveBgChangeFlag(88) &&
               !LiveBgChangeFlag(242) && !LiveBgChangeFlag(282));
         // Partner-subject zones that set a story flag stay RoomAuto (one writer of a synced flag; both
-        // PCs would fight over it every frame): pl0d T7/T8 (flag 269), sh0e T12/T13 (flag 147). So
-        // does sh06 T11 (PlayerDamage 0x30000).
+        // PCs would fight over it every frame): pl0d T7/T8 (flag 269), sh0e T12/T13 (flag 147). sh06 T11
+        // (PlayerDamage 0x30000) is T10's twin on the partner: PartnerOnly (16 Dec 2026).
         CHECK(ta.Classify(154, 7, 4, kSubjectPartner) == TriggerClass::RoomAuto);
         CHECK(ta.Classify(154, 8, 5, kSubjectPartner) == TriggerClass::RoomAuto);
         CHECK(ta.Classify(50, 12, 4, kSubjectPartner) == TriggerClass::RoomAuto);
         CHECK(ta.Classify(50, 13, 5, kSubjectPartner) == TriggerClass::RoomAuto);
-        CHECK(ta.Classify(42, 11, 4, kSubjectPartner) == TriggerClass::RoomAuto);
         // Triggers that also move or pose the partner but have other effects keep their type's class:
         // tr00 T3 (type 6: Demo_Start, flags), tr08 T11 (type 6: Demo 2, PlayerEquip 0x30000),
         // tr0f T5 (type 12: Billy joins).
