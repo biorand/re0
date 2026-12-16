@@ -180,6 +180,9 @@ namespace enhanced::coop
     bool SpectateActive();
     // The remote player's think state and action in its last state (PlayerState); false (0, 0) without one.
     bool RemotePlayerThink(uint8_t& state, uint8_t& sub);
+    // The remote player's motion (PlayerState motion0, the unit's +0x4A4 with its bank) in its last state; false (0xFFFF)
+    // without one.
+    bool RemotePlayerMotion(uint16_t& motion);
     // Owner: an enemy here asks whether the other player's puppet struggles this frame (puppet_struggle.h):
     // one of the remote player's struggle presses, if one waits.
     bool PuppetStruggles();

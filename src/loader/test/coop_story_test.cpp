@@ -3,6 +3,7 @@
 // the game over policy.
 
 #include "enhanced/coop/clock.h"
+#include "enhanced/coop/pose_pending.h"
 #include "enhanced/coop/combat_format.h"
 #include "enhanced/coop/script_walk.h"
 #include "enhanced/coop/story_format.h"
@@ -3607,6 +3608,49 @@ void TestStoryRestart(int who)
     CHECK(!Decode(bytes, r));
 }
 
+// pose_pending.h: sh1d's winch (16 Dec 2026 session, item 16). The rest of Billy's T8 on the Rebecca PC skips
+// PlayerEventStart 4 and sets flag 185 at once; T17's EventProc 10 must count Billy as holding (motion 0x73) until his
+// PC's states show the pose, then follow them (letting go drops the cage).
+void TestPendingPose()
+{
+    CHECK(PoseMotion(1) == 0x71 && PoseMotion(4) == 0x73 && PoseMotion(8) == 0x78 && PoseMotion(6) == 0 && PoseMotion(0) == 0);
+    const uint16_t sh1d = 65, sh2a = 69;
+    PendingPose p;
+    // No note: only the other player's latest state counts.
+    CHECK(!p.Plays(0x73, true, sh1d, 0x0209, 1000));
+    CHECK(p.Plays(0x73, true, sh1d, 0x0173, 1000)); // the bank doesn't matter
+    CHECK(!p.Plays(0x73, false, sh1d, 0x0173, 1000)); // not in this room
+    CHECK(!p.Plays(0x73, true, sh1d, 0xFFFF, 1000)); // no state
+    // The skipped pose: held while the states still show the motion from before it (the race that dropped the cage).
+    p.Note(1, PoseMotion(4), sh1d, 2000);
+    CHECK(p.Active());
+    CHECK(p.Plays(0x73, true, sh1d, 0x0209, 2000));
+    CHECK(p.Plays(0x73, true, sh1d, 0x0209, 2600));
+    CHECK(!p.Plays(0x71, true, sh1d, 0x0209, 2600)); // another pose's motion
+    CHECK(!p.Plays(0x73, true, sh2a, 0x0209, 2600)); // asked about another room
+    // The pose arrives: confirmed, and from then on the states decide (Billy lets go: the cage drops).
+    CHECK(p.Plays(0x73, true, sh1d, 0x0173, 2650));
+    CHECK(!p.Active());
+    CHECK(!p.Plays(0x73, true, sh1d, 0x0203, 9000));
+    // The pose never arrives: the note runs out after kTimeoutMs.
+    p.Note(1, 0x73, sh1d, 10000);
+    CHECK(p.Plays(0x73, true, sh1d, 0x0209, 10000 + PendingPose::kTimeoutMs - 1));
+    CHECK(!p.Plays(0x73, true, sh1d, 0x0209, 10000 + PendingPose::kTimeoutMs));
+    CHECK(!p.Active());
+    // The other player leaves the room: the note ends.
+    p.Note(1, 0x73, sh1d, 20000);
+    CHECK(!p.Plays(0x73, false, sh1d, 0x0209, 20100));
+    CHECK(!p.Active());
+    CHECK(!p.Plays(0x73, true, sh1d, 0x0209, 20200));
+    // Across the clock's wrap.
+    p.Note(1, 0x73, sh1d, 0xFFFFFF00u);
+    CHECK(p.Plays(0x73, true, sh1d, 0x0209, 0x100));
+    CHECK(!p.Plays(0x73, true, sh1d, 0x0209, 0xFFFFFF00u + PendingPose::kTimeoutMs));
+    // A note of no pose (PlayerEventStart 6: the valve job) holds nothing.
+    p.Note(1, PoseMotion(6), sh1d, 30000);
+    CHECK(!p.Active());
+}
+
 int main()
 {
     for (int who = 0; who < 4; who++)
@@ -3658,6 +3702,7 @@ int main()
     TestScriptCallerGosub();
     TestCoopClock();
     TestDirectiveWaitsForLocalCopy();
+    TestPendingPose();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

@@ -23,6 +23,7 @@
 
 #include "../coop/clock.h"
 #include "../coop/coop.h"
+#include "../coop/pose_pending.h"
 #include "../coop/script_walk.h"
 #include "../coop/story_sync.h"
 #include "../coop/transport.h"
@@ -1473,7 +1474,67 @@ namespace
         return orig(t);
     }
 
-    int __cdecl Hook_EventProc(uint8_t* t) { return EventProcOp(t, s_origEventProc, "EventProc"); }
+    // --- sh1d's winch: EventProc 10 and the other player's pending pose (16 Dec 2026 session, item 16) -----------------
+    // EventProc 10 (sEventScript::pool, 0x5831C0) answers r0 = 0 when the main or the sub unit plays motion 0x73
+    // (getPlayerAnimNo2: Billy holding the winch), else 1. sh1d T17 (RoomAuto, started by flag 185) lowers the cage on
+    // 1, and sh1d T15 (Rebecca takes the Facility Key) only goes on with 0. Here the sub unit is the other player's
+    // puppet, whose motion lags that player's by the network, and right after the winch (the rest of T8 skipped the
+    // pose on this PC: s_pendingPose) it still played Billy's motion from before it: the host's T17 dropped the cage
+    // there 0.6 s before the pose arrived (pose_pending.h). So the other player's character also counts while its
+    // latest state plays 0x73 or its pose is pending; this PC's own unit and the puppet are what the game reads.
+    constexpr uint16_t kEventProcPool = 10;
+    constexpr uint16_t kMotionWinch = 0x73;
+    story::PendingPose s_pendingPose;
+    bool s_poolHeldByOther = false; // the last EventProc 10 answered "held" only because of the other player (logged on change)
+    bool PeerSpectating();
+
+    int PoolOp(uint8_t* t)
+    {
+        int r = EventProcOp(t, s_origEventProc, "EventProc");
+        uint16_t remote = 0xFFFF;
+        enhanced::coop::RemotePlayerMotion(remote);
+        bool here = s_localRoom != sync::kNoRoom && s_peerRoom == s_localRoom && !PeerSpectating();
+        uint32_t since = NowMs() - s_pendingPose.SinceMs();
+        bool other = s_pendingPose.Plays(kMotionWinch, here, s_localRoom, remote, NowMs());
+        bool overridden = other && ThreadAt(t)->mResult != 0.0f;
+        uint16_t room;
+        uint8_t index;
+        ThreadTrigger(t, room, index);
+        char code[16];
+        RoomCode(room, code);
+        if (overridden)
+        {
+            ThreadAt(t)->mResult = 0.0f;
+            if (!s_poolHeldByOther)
+            {
+                char why[96];
+                if ((remote & 0xFF) == kMotionWinch)
+                    std::snprintf(why, sizeof why, "its latest state plays 0x%04X", remote);
+                else
+                    std::snprintf(why, sizeof why, "its pose (the skipped PlayerEventStart, %u ms ago) hasn't arrived yet", since);
+                Log("coop: story: EventProc 10 in %s T%d: %s holds the winch on the other PC (%s; the puppet here plays 0x%04X): held", code,
+                    index == story::kNoTrigger ? -1 : index, CharName(LocalChar() == story::kBilly ? story::kRebecca : story::kBilly), why,
+                    PartnerUnit() != nullptr ? PartnerUnit()->mMotion0 : 0xFFFF);
+            }
+        }
+        else if (s_poolHeldByOther)
+            Log("coop: story: EventProc 10 in %s T%d: %s (the other player's latest motion 0x%04X)", code, index == story::kNoTrigger ? -1 : index,
+                ThreadAt(t)->mResult != 0.0f ? "nobody holds the winch now" : "held here", remote);
+        s_poolHeldByOther = overridden;
+        return r;
+    }
+
+    int __cdecl Hook_EventProc(uint8_t* t)
+    {
+        if (t != nullptr && Active())
+        {
+            uint32_t a = 0, b = 0;
+            ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
+            if ((a & 0xFFFF) == kEventProcPool)
+                return PoolOp(t);
+        }
+        return EventProcOp(t, s_origEventProc, "EventProc");
+    }
 
     // pl18 T2's EventProcWait 24 (one per valve, see below) passes only while Rebecca's unit plays the turn
     // live. A PC that reaches the wait for valve n after she has finished it (its shutter movie for the
@@ -2150,9 +2211,13 @@ namespace
         RoomCode(tr->room, code);
         if (kSubjectOps[i].opcode == static_cast<int>(kOpPlayerEventStart))
         {
+            int32_t n = static_cast<int32_t>(ReadBE32(script + pc + 2));
             if (log)
-                Log("coop: story: PlayerEventStart %d in the %s of %s T%d skipped here: it poses %s, the other player's character", static_cast<int32_t>(ReadBE32(script + pc + 2)),
+                Log("coop: story: PlayerEventStart %d in the %s of %s T%d skipped here: it poses %s, the other player's character", n,
                     tr->tail ? "rest" : "replay", code, tr->index, CharName(scriptChar));
+            // Its PC poses that character now; this PC's puppet shows it once that PC's states arrive (EventProc 10).
+            if (story::PoseMotion(n) != 0)
+                s_pendingPose.Note(scriptChar, story::PoseMotion(n), s_localRoom, NowMs());
             AdvanceOp(t);
             return 1;
         }

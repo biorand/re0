@@ -4290,6 +4290,15 @@ namespace enhanced::coop
         sub = s_remote.Latest().thinkSub;
         return true;
     }
+    bool RemotePlayerMotion(uint16_t& motion)
+    {
+        motion = 0xFFFF;
+        if (!NetAlive() || s_remote.Count() == 0)
+            return false;
+        motion = s_remote.Latest().motion0;
+        return true;
+    }
+
     bool PuppetStruggles()
     {
         return NetAlive() && s_struggleRelay.Take(NowMs());
