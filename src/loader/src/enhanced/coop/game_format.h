@@ -300,6 +300,30 @@ namespace enhanced::coop::game
         int Count() const { return m_count; }
         const PlayerState& Latest() const { return At(m_count - 1); }
 
+        // Layer 0's speed as the newest states' frames show it (frames a second / 30, the unit of speed0), when they
+        // play one motion forward over at least minSpanMs (no wrap, no other motion, no gap over maxSpanMs); -1
+        // otherwise. For a motion whose frames a think or the loader drives (the pl18 valve turn: speed0 2, the frames
+        // 10 a second), speed0 says nothing.
+        float MeasuredLayerSpeed(uint32_t minSpanMs = 150, uint32_t maxSpanMs = 600) const
+        {
+            if (m_count < 2)
+                return -1.0f;
+            const PlayerState& n = At(m_count - 1);
+            for (int i = m_count - 2; i >= 0; i--)
+            {
+                const PlayerState& o = At(i);
+                const PlayerState& next = At(i + 1);
+                if (o.motion0 != n.motion0 || o.room != n.room || o.frame0 > next.frame0)
+                    return -1.0f;
+                uint32_t span = n.timeMs - o.timeMs;
+                if (span > maxSpanMs)
+                    return -1.0f;
+                if (span >= minSpanMs)
+                    return (n.frame0 - o.frame0) * 1000.0f / static_cast<float>(span) / 30.0f;
+            }
+            return -1.0f;
+        }
+
         // The state to show at local time nowMs: interpolated between the two states around
         // (now - offset - delay) when both are in the same room, else the nearest older one. False
         // when empty.
@@ -339,12 +363,39 @@ namespace enhanced::coop::game
     };
 
     // Frames between two motion frames of a looping motion of length `length` (lastFrame + 1),
-    // the short way round. Used to decide when the puppet's frame drifted too far.
-    inline float FrameDistance(float a, float b, float length)
+    // the short way round. Used to decide when the puppet's frame drifted too far. A motion that
+    // loops from `loopStart` (Rebecca's idle: 90..200) wraps from its last frame to loopStart, so
+    // two frames in the loop are that much shorter apart (16 Dec 2026: 199 and 90 were 92 apart,
+    // and the puppet was pulled back once each loop).
+    inline float FrameDistance(float a, float b, float length, float loopStart = 0)
     {
         float d = std::fabs(a - b);
-        if (length > 1 && d > length / 2)
-            d = length - d;
+        float span = length;
+        if (loopStart > 0 && loopStart < length && a >= loopStart && b >= loopStart)
+            span = length - loopStart;
+        if (span > 1 && d > span / 2)
+            d = span - d;
         return d;
+    }
+
+    // The speed a puppet's motion control gets for the other player's layer-0 speed (PlayerState
+    // speed0, unit +0x4FC = the control's speed times the scale), or a negative value when there is
+    // nothing to set: an unusable speed, or the puppet's layer 0 already within 0.01 of it.
+    // The layer speed a puppet should play the other player's motion at: its speed0, unless its frames say otherwise
+    // (measured, from StateBuffer::MeasuredLayerSpeed; -1 unknown) by more than a third of a layer speed unit.
+    inline float PuppetLayerSpeed(float speed0, float measured)
+    {
+        if (measured >= 0.0f && std::fabs(measured - speed0) > 0.33f)
+            return measured;
+        return speed0;
+    }
+
+    inline float PuppetControlSpeed(float remoteLayerSpeed, float puppetLayerSpeed, float scale)
+    {
+        if (!(remoteLayerSpeed >= 0.0f && remoteLayerSpeed <= 16.0f) || !(scale > 0.0f))
+            return -1.0f;
+        if (std::fabs(remoteLayerSpeed - puppetLayerSpeed) <= 0.01f)
+            return -1.0f;
+        return remoteLayerSpeed / scale;
     }
 }

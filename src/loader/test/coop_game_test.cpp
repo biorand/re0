@@ -184,6 +184,48 @@ namespace
         CHECK(Near(FrameDistance(1.0f, 39.0f, 40.0f), 2.0f));
         CHECK(Near(FrameDistance(10.0f, 20.0f, 40.0f), 10.0f));
         CHECK(Near(FrameDistance(10.0f, 20.0f, 0.0f), 10.0f));
+    // A loop from frame 90 (Rebecca's idle, 0..200): 199 and 90 are 2 apart, not 92; outside the loop as before.
+    CHECK(Near(FrameDistance(199.0f, 90.0f, 201.0f, 90.0f), 2.0f));
+    CHECK(Near(FrameDistance(199.0f, 90.0f, 201.0f), 92.0f));
+    CHECK(Near(FrameDistance(100.0f, 91.7f, 201.0f, 90.0f), 8.3f));
+    CHECK(Near(FrameDistance(10.0f, 195.0f, 201.0f, 90.0f), 16.0f)); // 10 is before the loop: the whole length
+    // The puppet's control speed for the other player's layer speed (scale 2): 0.667 -> 0.333; nothing to set when equal
+    // or unusable.
+    CHECK(Near(PuppetControlSpeed(0.667f, 2.0f, 2.0f), 0.3335f));
+    CHECK(PuppetControlSpeed(2.0f, 2.005f, 2.0f) < 0);
+    CHECK(Near(PuppetControlSpeed(0.0f, 2.0f, 2.0f), 0.0f)); // a held pose
+    CHECK(PuppetControlSpeed(-1.0f, 2.0f, 2.0f) < 0);
+    CHECK(PuppetControlSpeed(100.0f, 2.0f, 2.0f) < 0);
+    CHECK(PuppetControlSpeed(1.0f, 2.0f, 0.0f) < 0);
+    // The measured speed: 30 states a second, the valve's frames 10 a second (layer speed 1/3) while speed0 says 2.
+    {
+        StateBuffer rate;
+        PlayerState st;
+        st.room = 0x1205;
+        st.motion0 = 0x75;
+        st.speed0 = 2.0f;
+        CHECK(rate.MeasuredLayerSpeed() < 0);
+        for (int i = 0; i < 10; i++)
+        {
+            st.timeMs = 1000 + i * 33;
+            st.frame0 = 100.0f + i * 0.333f;
+            rate.Push(st, 5000 + i * 33);
+        }
+        CHECK(Near(rate.MeasuredLayerSpeed(), 0.3367f, 0.01f));
+        CHECK(Near(PuppetLayerSpeed(2.0f, rate.MeasuredLayerSpeed()), 0.3367f, 0.01f));
+        CHECK(Near(PuppetLayerSpeed(2.0f, 1.9f), 2.0f)); // close enough: speed0
+        CHECK(Near(PuppetLayerSpeed(2.0f, -1.0f), 2.0f));
+        // A wrap (280 -> 100) in the window: unknown until the window is past it.
+        st.timeMs += 33;
+        st.frame0 = 90.0f;
+        rate.Push(st, 6000);
+        CHECK(rate.MeasuredLayerSpeed() < 0);
+        // Another motion: unknown.
+        st.timeMs += 33;
+        st.motion0 = 0x0C;
+        rate.Push(st, 6033);
+        CHECK(rate.MeasuredLayerSpeed() < 0);
+    }
     }
 
     void TestStateBuffer()

@@ -113,6 +113,11 @@ namespace game::chara
         /// @address vtable +0xE4
         void turnToDest(const float* pos, float maxAngle) { interop::vcall<0xE4, &uCharaBase::turnToDest>(this, pos, maxAngle); }
 
+        /// The motion speed scale (cAnimControl::animSet 0x4144D0, animSetSpeed 0x4148C0): a layer's speed (mSpeed0) is the
+        /// control's speed (animSetSpeed) times this, 2 (the motions are 30 frames a second, the game runs 60).
+        /// @address 0xCBA414
+        static inline const float& sMotionSpeedScale = interop::ref<float>(0xCBA414);
+
         /// The motion flags word the AIs pass with their motions (the partner AI's animSet, the Queen Leech's
         /// sub-model idles).
         /// @address 0xDCF33C
@@ -145,8 +150,9 @@ namespace game::chara
         float mFrame0;     ///< +0x4EC, layer 0's frame.
         uint8_t _4F0[0x4F4 - 0x4F0];
         float mLastFrame0; ///< +0x4F4, layer 0's frame count - 1.
-        uint8_t _4F8[0x4FC - 0x4F8];
-        float mSpeed0;     ///< +0x4FC, layer 0's speed.
+        float mLoopFrame0; ///< +0x4F8, layer 0's loop start: a looping motion goes on from here after its last frame
+                           ///< (Rebecca's idle 0x020C: 90 of 0..200).
+        float mSpeed0;     ///< +0x4FC, layer 0's speed: the control's speed (animSetSpeed) times sMotionSpeedScale.
         uint8_t _500[0x5E4 - 0x500];
         uint16_t mMotion1; ///< +0x5E4, layer 1's motion.
         uint8_t _5E6[0x62C - 0x5E6];
@@ -189,6 +195,7 @@ namespace game::chara
     static_assert(offsetof(uCharaBase, mMotionState0) == 0x4AC);
     static_assert(offsetof(uCharaBase, mFrame0) == 0x4EC);
     static_assert(offsetof(uCharaBase, mLastFrame0) == 0x4F4);
+    static_assert(offsetof(uCharaBase, mLoopFrame0) == 0x4F8);
     static_assert(offsetof(uCharaBase, mSpeed0) == 0x4FC);
     static_assert(offsetof(uCharaBase, mMotion1) == 0x5E4);
     static_assert(offsetof(uCharaBase, mFrame1) == 0x62C);

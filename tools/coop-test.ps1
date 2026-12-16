@@ -4647,3 +4647,71 @@ function Reload-Case([string]$V, [switch]$NoSlot) {
         return "titles after {0:N1} s: A 0x{1:X} B 0x{2:X}" -f $sw.Elapsed.TotalSeconds, (TitleState A).State, (TitleState B).State }
     Wait-Reloaded $sw
 }
+
+# ==== Follow-ups (16 Dec 2026): the item box one player's at a time, the blank-mirror guard, push blocks ==========================
+# Item box lock tests (follow-ups, 16 Dec 2026). Item $Id (default 32, handgun ammo) is the one item both want.
+function Box-Lock([string]$I) { Act4 $I CoopTest 46 | Out-Null }
+# On $I: how many stacks of $Id are in Rebecca's bag, Billy's bag and the box (as $I's log last showed it).
+function ItemCount([string]$I, [int]$Id = 32) {
+    $bags = BagLine $I; $nb = ([regex]::Matches($bags, "(?<![0-9])${Id}x\d+")).Count
+    $box = BoxLine $I; $nx = ([regex]::Matches($box, "(?<![0-9])${Id}:\d+")).Count
+    [pscustomobject]@{ I = $I; Bags = $nb; Box = $nx; Total = $nb + $nx }
+}
+function BoxOpenNow([string]$I) { (PhaseNo $I) -eq 5 }
+# The view slot of item $Id in $I's open box (0..5), from its last "opened" line; -1 none.
+function BoxSlotOf([string]$I, [int]$Id = 32) {
+    $l = (Get-Content "$CoopRoot\$I\enhanced.log" -Tail 4000 | Select-String 'itembox: opened' | Select -Last 1).Line
+    if ($l -notmatch '\[([^\[\]]*)\]\s*$') { return -1 }; $items = @($Matches[1] -split ' ' | ?{ $_ })
+    for ($k = 0; $k -lt $items.Count -and $k -lt 6; $k++) { if ($items[$k] -like "${Id}:*") { return $k } }; -1
+}
+# The bag slot of $Id in $I's own character's bag (the controlled one: Rebecca on A, Billy on B here).
+function BagSlotOf([string]$I, [int]$Id = 32) {
+    $who = if ($I -eq 'A') { 'Rebecca' } else { 'Billy' }
+    $l = (Insp $I bag | Select-String "^$who").Line; if ($l -notmatch 'slots (.*) personal') { return -1 }
+    $s = @($Matches[1] -split ' ' | ?{ $_ }); for ($k = 0; $k -lt $s.Count; $k++) { if ($s[$k] -like "${Id}x*") { return $k } }; -1
+}
+# One case: $First asks for the box, $Second asks $GapMs later (-1: not at all). The one whose box opened takes item
+# $Id; then $Second tries again after the first closed. Returns who opened, notes, counts on both PCs.
+function Test-BoxLock([string]$First, [string]$Second, [int]$GapMs = 0, [int]$Id = 32, [switch]$NoRetry) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    Box-Lock $First; if ($GapMs -gt 0) { Start-Sleep -Milliseconds $GapMs }; if ($GapMs -ge 0) { Box-Lock $Second }
+    Start-Sleep -Milliseconds 1500
+    $openF = BoxOpenNow $First; $openS = BoxOpenNow $Second
+    $taker = if ($openF) { $First } elseif ($openS) { $Second } else { $null }
+    $took = $false
+    if ($taker) { $slot = BoxSlotOf $taker $Id; if ($slot -ge 0) { Box-Move $taker $slot -Out; $took = $true } }
+    # The other one, if it opened too (the old dupe), takes the same item.
+    $both = $openF -and $openS
+    if ($both) { $o = Other $taker; $slot = BoxSlotOf $o $Id; if ($slot -ge 0) { Box-Move $o $slot -Out } }
+    Start-Sleep -Milliseconds 500
+    foreach ($i in $First, $Second) { if (BoxOpenNow $i) { Close-Any $i | Out-Null } }
+    Start-Sleep -Milliseconds 800
+    $notes = @('A', 'B' | % { $n = (LogSince $_ | Select-String 'item box: (the other player is using it|the host didn.t answer)' | Measure-Object).Count; "${_}:$n" }) -join ' '
+    $ca = ItemCount A $Id; $cb = ItemCount B $Id
+    [pscustomobject]@{ Case = "$First then $Second ($GapMs ms)"; Opened = "$(if ($openF) { $First })$(if ($openS) { $Second })"; Took = $took; Notes = $notes
+        A = "bags $($ca.Bags) box $($ca.Box)"; B = "bags $($cb.Bags) box $($cb.Box)"; Ok = (-not $both -and $ca.Total -eq 1 -and $cb.Total -eq 1 -and ((BagLine A) -eq (BagLine B)))
+        Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# Puts item $Id from $I's own bag back into the box through the lock.
+function Box-PutBack([string]$I, [int]$Id = 32) {
+    Box-Lock $I; if (-not (Wait-Phase $I 5 6)) { return "Box-PutBack: $I's box didn't open" }; Start-Sleep -Milliseconds 600
+    $slot = BagSlotOf $I $Id; if ($slot -ge 0) { Box-Move $I $slot }; Start-Sleep -Milliseconds 400; Close-Any $I | Out-Null; Start-Sleep -Milliseconds 700
+    "put back from $I (bag slot $slot): A $(BoxLine A) | B $(BoxLine B)"
+}
+# A save at tr04's typewriter into list slot $SlotIdx (0-based) of $I's save screen, ink ribbon given. Returns the save
+# screen's last line and the log's save lines.
+function TwSave([string]$I, [int]$SlotIdx = 17, [int]$Char = 0) {
+    if ((Room $I) -ne 28) { Warp $I 4 0; $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and -not ((Room $I) -eq 28 -and (PhaseNo $I) -eq 1)) { Start-Sleep -Milliseconds 150 } }
+    Act4 $I SetBagSlot $Char 5 55 2 | Out-Null; Start-Sleep -Milliseconds 400
+    Tp $I 2627 0 100 180; Start-Sleep -Milliseconds 300; Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d) { $s = SaveScr $I; if ($s.Mode -eq 4) { break }; if ((PhaseNo $I) -eq 2) { K Enter 4 $I } else { Start-Sleep -Milliseconds 100 } }
+    if ($s.Mode -ne 4) { return "no save screen ($((SaveScr $I).Line))" }
+    & $Insp --write -p $I ('write 0x{0:X} {1:X2} 00 00 00 ; write 0x{2:X} 05 00 00 00' -f ($s.Obj + 0x3D0), $SlotIdx, ($s.Obj + 0x3D4)) | Out-Null
+    K Enter 4 $I
+    $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and -not (($s = SaveScr $I).Mode -eq 5 -and $s.Step -ge 1)) { Start-Sleep -Milliseconds 100 }
+    & $Insp --write -p $I ('write 0x{0:X} 01 00 00 00' -f ($s.Obj + 0x3D8)) | Out-Null
+    K Enter 4 $I; Start-Sleep 3
+    "screen: $((SaveScr $I).Line)"
+}
+function FileHash([string]$P) { if (Test-Path $P) { (Get-FileHash $P -Algorithm SHA1).Hash.Substring(0, 12) } else { 'none' } }

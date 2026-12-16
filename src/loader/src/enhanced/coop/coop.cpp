@@ -409,7 +409,7 @@ namespace
     uint32_t s_frameCounter;           // every late frame
     // Statistics for the periodic log line and the status line.
     uint32_t s_statSince;
-    uint32_t s_sent, s_received, s_rejected, s_parks, s_unparks, s_motionSets, s_resyncs;
+    uint32_t s_sent, s_received, s_rejected, s_parks, s_unparks, s_motionSets, s_resyncs, s_speedSets;
     float s_sendRate, s_recvRate;
     uint32_t s_lastStatusFrame;
     // The health line (once a minute): frame time and queue sizes, for long sessions.
@@ -1001,10 +1001,10 @@ namespace
             if (s_remote.Count() > 0)
                 enhanced::FormatRoomCode(s_remote.Latest().room, room);
             enhanced::Log("coop: net %s rtt %.1f ms lost %u | sent %u (%.1f/s) received %u (%.1f/s) rejected %u | "
-                         "remote %s | driven %d parks %u unparks %u motion sets %u resyncs %u",
+                         "remote %s | driven %d parks %u unparks %u motion sets %u resyncs %u speed sets %u",
                          net::StateText(), net::RttMs(), static_cast<unsigned>(net::PacketsLost()), s_sent, s_sendRate,
                          s_received, s_recvRate, s_rejected, room, NetDriven() ? 1 : 0, s_parks, s_unparks,
-                         s_motionSets, s_resyncs);
+                         s_motionSets, s_resyncs, s_speedSets);
         }
         s_sent = s_received = s_rejected = 0;
         s_statSince = now;
@@ -1286,7 +1286,7 @@ namespace
             else
             {
                 float length = unit->mLastFrame0 + 1.0f;
-                if (game::FrameDistance(unit->mFrame0, t.frame0, length) > 8.0f)
+                if (game::FrameDistance(unit->mFrame0, t.frame0, length, unit->mLoopFrame0) > 8.0f)
                 {
                     // Follow-ups (16 Dec 2026): which motions are pulled back (the host counted 95 in pl18): one line a
                     // second at most.
@@ -1305,6 +1305,18 @@ namespace
                         s_resyncQuiet++;
                     unit->::game::chara::uCharaBase::animSet(want, 0, 2.0f, t.frame0);
                     s_resyncs++;
+                }
+            }
+            // Follow-ups (16 Dec 2026): the other player's motion speed. The player's think slows some motions (Rebecca's
+            // idle plays at a third: layer speed 0.667), the puppet's control stayed at 1 (2.0), so its motion ran three
+            // times too fast and was pulled back 4-5 times a second (the net line's "resyncs").
+            {
+                float speed = game::PuppetLayerSpeed(t.speed0, s_remote.MeasuredLayerSpeed());
+                float control = game::PuppetControlSpeed(speed, unit->mSpeed0, ::game::chara::uCharaBase::sMotionSpeedScale);
+                if (control >= 0.0f && unit->mMotion0 == want)
+                {
+                    unit->animSetSpeed(control);
+                    s_speedSets++;
                 }
             }
             if (Opt().puppetMotion == 1 && t.motion1 != s_appliedMotion1)
@@ -1615,9 +1627,13 @@ namespace
             else
             {
                 float length = unit->mLastFrame0 + 1.0f;
-                if (game::FrameDistance(unit->mFrame0, t.frame0, length) > 8.0f)
+                if (game::FrameDistance(unit->mFrame0, t.frame0, length, unit->mLoopFrame0) > 8.0f)
                     unit->::game::chara::uCharaBase::animSet(t.motion0, 0, 2.0f, t.frame0);
             }
+            float speed = game::PuppetLayerSpeed(t.speed0, s_remote.MeasuredLayerSpeed());
+            float control = game::PuppetControlSpeed(speed, unit->mSpeed0, ::game::chara::uCharaBase::sMotionSpeedScale);
+            if (control >= 0.0f && unit->mMotion0 == t.motion0)
+                unit->animSetSpeed(control);
             if (t.motion1 != s_specMotion1)
             {
                 if (t.motion1 == game::kNoMotion || enhanced::coop::RemoteMotionOk(unit, t.motion1, "spectating layer 1"))
