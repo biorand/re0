@@ -3638,7 +3638,9 @@ function Take-Case([string]$I, [double]$X, [double]$Z, [double]$Yaw, [string]$Ta
 }
 # Act blocks for MenuCase (param($M, $O): the menu player and the other one).
 # $O drops a test item (CoopTest 5), steps 40 units back facing it and takes it.
-$global:MenuActTake = { param($M, $O) Act4 $O CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700; $p = (PlayersXZ $O).controlled; Tp $O $p.X $p.Y ($p.Z - 40) 0 | Out-Null; Start-Sleep -Milliseconds 400; K F 6 $O; $op = Wait-Phase $O 5 4; $n = 0; $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $O) -eq 5) { K F 4 $O; $n++; Start-Sleep -Milliseconds 300 }; Start-Sleep -Milliseconds 1500; $pk = (LogSince $O | Select-String 'local pickup' | Select -Last 1).Line -replace '^\[[^\]]*\]\s*', ''; "item screen $op, $n presses; $pk" }
+# The step back goes away from $M (open items day, 16 Dec 2026): 40 units towards $M put $O's puppet inside the menu player's
+# contact (50), and the players' push-out moved the menu player 16-32 units (the "map player moved" open item).
+$global:MenuActTake = { param($M, $O) Act4 $O CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700; $p = (PlayersXZ $O).controlled; $m = (PlayersXZ $M).controlled; $dz = if ($m -and $m.Z -lt $p.Z) { 40 } else { -40 }; Tp $O $p.X $p.Y ($p.Z + $dz) $(if ($dz -lt 0) { 0 } else { 180 }) | Out-Null; Start-Sleep -Milliseconds 400; K F 6 $O; $op = Wait-Phase $O 5 4; $n = 0; $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $O) -eq 5) { K F 4 $O; $n++; Start-Sleep -Milliseconds 300 }; Start-Sleep -Milliseconds 1500; $pk = (LogSince $O | Select-String 'local pickup' | Select -Last 1).Line -replace '^\[[^\]]*\]\s*', ''; "item screen $op, $n presses; $pk" }
 # $O kills the room's live enemies (HP 1 on the owner A, then shots).
 $global:MenuActKill = { param($M, $O) $live = @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }); foreach ($e in $live) { & $Insp -p A --write write "0x$($e.Unit)+0x1030" '01000000' | Out-Null }; $n = 0; while ($n -lt 12 -and @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count -gt 0) { Shoot $O -1 3 3; $n++; Start-Sleep -Milliseconds 350 }; Start-Sleep -Milliseconds 800; "live before $($live.Count), shots $n, live after A $(@(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count) B $(@(Enemies B | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count)" }
 # One case: $M opens the inventory or map, $Act runs, then the menu's state, the menu player's movement, both
@@ -4247,3 +4249,79 @@ function Test-WarpTrigger([string]$First = 'A', [double]$LateSec = 0.3) {
         T8OwnLate = @($l | ? { $_ -match 'trigger tr06 T8 .* runs here' }).Count; Over = [bool]($l + $lf | ? { $_ -match 'GameOver|game over' }); End = "A $(Room A) phase $(PhaseNo A) | B $(Room B) phase $(PhaseNo B)"
         Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
+# ==== Open items day (16 Dec 2026): menus while the world runs, the results' counts, saves without a file =================
+# The results' counts of $I (sGameInfo's GameState, +0x38): saves, play time (frames), kills, shots, recoveries.
+function Counts([string]$I) {
+    $v = @(& $Insp -p $I 'i32 [0xDCBE9C]+0x38 ; f32 [0xDCBE9C]+0x3C ; u16 [0xDCBE9C]+0x4A ; u16 [0xDCBE9C]+0x4C ; u16 [0xDCBE9C]+0x4E' | % { ($_ -split '\s+')[0] })
+    [pscustomobject]@{ Saves = [int]$v[0]; Time = [double]$v[1]; Kills = [int]$v[2]; Shots = [int]$v[3]; Recoveries = [int]$v[4]; Line = "saves $($v[0]) kills $($v[2]) shots $($v[3]) rec $($v[4]) time $([int][double]$v[1])" }
+}
+# The F5 debug menu open (1) or closed (0) on $I, without the focus (bot CoopTest 42).
+function DebugMenu([string]$I, [int]$Open) { Act4 $I CoopTest 42 $Open | Out-Null }
+# The typewriter of tr04 (tr1c): $I stands at it facing it and presses F: "There is a typewriter." (phase 2). Warps there unless -NoWarp.
+function Open-Typewriter([string]$I, [switch]$NoWarp) {
+    if (-not $NoWarp -and (Room $I) -ne 28) { Warp $I 4 0; $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and -not ((Room $I) -eq 28 -and (PhaseNo $I) -eq 1)) { Start-Sleep -Milliseconds 150 } }
+    Tp $I 2627 0 100 180; Start-Sleep -Milliseconds 300; Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; Wait-Phase $I 2 4
+}
+# The save screen (phase 6): through the typewriter's messages (an ink ribbon needed), or with -Debug the bot's SaveGame
+# (debug action 20, anywhere, no ribbon). Returns when the list shows (uGUISave mode 4).
+function Open-SaveScreen([string]$I, [switch]$Debug) {
+    if ($Debug) { Bot $I; Send-Re0DebugAction -Action SaveGame | Out-Null }
+    $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d) { $s = SaveScr $I; if ($s.Mode -eq 4) { return $true }; if ((PhaseNo $I) -eq 2) { K F 4 $I } else { Start-Sleep -Milliseconds 150 } }
+    $false
+}
+# Closes whatever menu phase $I is in (inventory, map, message, save screen, pause menu) with the story's Esc.
+function Close-Any([string]$I, [double]$Sec = 8) {
+    $d = (Get-Date).AddSeconds($Sec)
+    while ((Get-Date) -lt $d) {
+        if ((PauseMenuState $I) -eq '1') { CoopSkip $I 1; Start-Sleep -Milliseconds 500; continue }
+        $ph = PhaseNo $I; if ($ph -eq 1 -and (MenuOf $I) -eq '-') { return $true }
+        if ($ph -in 2, 5, 6, 11) { CoopSkip $I 1 }; Start-Sleep -Milliseconds 400
+    }
+    $false
+}
+# One case of a menu phase while the other player walks: $Open (param $M) opens it on $M; then $O walks for 1.2 s ($Act
+# instead when given). Read on $M: the menu state, the pause mask, whether the other player's puppet moved there (the world
+# runs), the menu player's own movement (must be 0: no input) with W held, the enemy inbox; then it is closed.
+function PhaseCase([string]$M, [string]$What, [scriptblock]$Open, [scriptblock]$Act, [switch]$NoClose) {
+    $O = Other $M; $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    $opened = & $Open $M; Start-Sleep -Milliseconds 500
+    $ph = Phase $M; $menu0 = MenuOf $M; $mask0 = PauseModes $M
+    $me0 = (PlayersXZ $M).controlled; $pup0 = (PlayersXZ $M).partner
+    Hold W 800 $M
+    $note = if ($Act) { "$(& $Act $M $O)" } else { Bot $O; Send-Re0Hold -Keys @('W') -Ms 1200 | Out-Null; '' }
+    Start-Sleep -Milliseconds 400
+    $me1 = (PlayersXZ $M).controlled; $pup1 = (PlayersXZ $M).partner; $menu1 = MenuOf $M; $mask1 = PauseModes $M; $ib = EnemyInbox $M
+    $closed = if ($NoClose) { $null } else { Close-Any $M }
+    Start-Sleep -Milliseconds 500
+    $bad = @('A', 'B' | % { LogSince $_ | Select-String 'CRASH|ASSERT|fatal' | Select -First 1 | % { "$_" } }) | ? { $_ }
+    [pscustomobject]@{ M = $M; What = $What; Opened = $opened; Phase = ($ph -replace '^room \S+ ', '' -replace ' state.*', ''); Menu = "$menu0>$menu1"; Mask = "$mask0>$mask1"
+        PuppetMoved = [Math]::Abs($pup1.X - $pup0.X) + [Math]::Abs($pup1.Z - $pup0.Z); Moved = [Math]::Abs($me1.X - $me0.X) + [Math]::Abs($me1.Z - $me0.Z); Inbox = $ib
+        Closed = $closed; Up = "$(IsUp A)/$(IsUp B)"; Bad = ($bad -join ' | '); BagsEq = ((BagLine A) -eq (BagLine B)); Note = $note; Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# --- One item box for both players (open items day, 16 Dec 2026; needs a mod with item_box) -------------------------
+# A key through the story's injection (CoopTest 43): DirectInput code, state and buffered data (the inventory's command
+# lists read the buffered data; the bot's key input doesn't reach them). 0x1C Enter, 0x01 Esc, 0xC8/0xD0/0xCB/0xCD arrows.
+function BK([string]$I, [int]$Dik) { Act $I CoopTest 43 $Dik | Out-Null; Start-Sleep -Milliseconds 350 }
+# Inventory flow switch (uGUISubMenu +0x2AC next / +0x290 = 7): 1 map, 2 options. Files: +0x290 = 4 (moveFileList).
+function Inv-Next([string]$I, [int]$Next) { & $Insp -p $I --write write '[[0xDCEBD0]+0x60]+0x2AC' ('{0:X2}000000' -f $Next) | Out-Null; & $Insp -p $I --write write '[[0xDCEBD0]+0x60]+0x290' '07000000' | Out-Null }
+function Open-Files([string]$I) { & $Insp -p $I --write write '[[0xDCEBD0]+0x60]+0x290' '04000000' | Out-Null }
+function Open-Box([string]$I) { Bot $I; Send-Re0DebugAction -Action OpenItemBox | Out-Null; Wait-Phase $I 5 4 }
+# CoopTest 44: the controlled character's bag slot $Slot into the open box, or with -Out the box's view slot into the bag.
+function Box-Move([string]$I, [int]$Slot, [switch]$Out) { Act $I CoopTest 44 ($(if ($Out) { 0x100 } else { 0 }) + $Slot) | Out-Null; Start-Sleep -Milliseconds 300 }
+# The box as the last itembox log line shows it ("(n slots) [id x count, ...]").
+function BoxLine([string]$I) { (Get-Content "$CoopRoot\$I\enhanced.log" -Tail 6000 | Select-String 'itembox: (closed|opened|replaced|loaded|filled|new game)' | Select -Last 1).Line -replace '^.*itembox: ', '' }
+# Inventory combine (open items day): the combine target cursor (uGUISubMenu +0x2B8, state 11) and a combine of bag slot
+# $From into $To through the command list (cmd 1 Combine; cmd 2 is the 3D check view, whose arrows rotate the model).
+function CombineCur([string]$I) { [int]((& $Insp -p $I 'i32 [[0xDCEBD0]+0x60]+0x2B8') -split '\s+')[0] }
+function CurKey([int]$C, [int]$T) { if ([int][Math]::Floor($C / 2) -lt [int][Math]::Floor($T / 2)) { 0xD0 } elseif ([int][Math]::Floor($C / 2) -gt [int][Math]::Floor($T / 2)) { 0xC8 } elseif ($C -lt $T) { 0xCD } else { 0xCB } }
+function Inv-Combine([string]$I, [int]$From, [int]$To) {
+    if ((InvState $I).State -eq 3) { BK $I 0xD0 }
+    for ($k = 0; $k -lt 6 -and (InvState $I).Cur -ne $From; $k++) { BK $I (CurKey (InvState $I).Cur $From) }
+    BK $I 0x1C; for ($k = 0; $k -lt 4 -and (InvState $I).Cmd -ne 1; $k++) { BK $I $(if ((InvState $I).Cmd -lt 1) { 0xD0 } else { 0xC8 }) }
+    BK $I 0x1C; Start-Sleep -Milliseconds 300
+    for ($k = 0; $k -lt 6 -and (CombineCur $I) -ne $To; $k++) { BK $I (CurKey (CombineCur $I) $To) }
+    BK $I 0x1C; Start-Sleep -Milliseconds 1500; InvState $I
+}
+# The options save (op 3, slot 0x15) as leaving the Options list starts it (CoopTest 45; refused unless save_file=).
+function Options-Save([string]$I) { Mark $I; Act4 $I CoopTest 45 | Out-Null; Wait-Log $I 'options are saved|CoopTest 45\): refused|didn.t start' 5 }
