@@ -152,8 +152,12 @@ namespace enhanced::bot
         // 17 and 18 are NewGame and SkipMovie (#171).
         AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
                                  // XAudio2 device i1. Answered at once: the ack's message is the state (audio.cpp)
-        SaveGame = 20            // no arguments: the debug menu's Save game (the save screen, no Ink Ribbon). Refused
+        SaveGame = 20,           // no arguments: the debug menu's Save game (the save screen, no Ink Ribbon). Refused
                                  // at once with the reason when saving makes no sense (title, door, event, game over)
+        LoaderTest = 21          // the pause menu and the reload after a death (deathreload.cpp): i0 = 0 report (the
+                                 // ack's message), 1 start the game over for the controlled player (queued: playable
+                                 // room), 2 load slot i1 (0..19) from the title through the reload's path, 3 forget
+                                 // the tracked slot (as a new game)
     };
 
 #pragma pack(push, 1)
@@ -556,6 +560,9 @@ namespace enhanced::bot
         case DebugActionKind::OpenItemBox:
         case DebugActionKind::SaveGame:
             return true;
+        case DebugActionKind::LoaderTest:
+            return (action.i0 >= 0 && action.i0 <= 3 && action.i0 != 2) ||
+                   (action.i0 == 2 && action.i1 >= 0 && action.i1 <= kMaxSaveSlot);
         case DebugActionKind::AudioTest:
             return (action.i0 >= 0 && action.i0 <= 1) || (action.i0 == 2 && action.i1 >= 0 && action.i1 < 64);
         case DebugActionKind::SetSpeedMultiplier:
