@@ -3741,20 +3741,21 @@ function Inv-Command([string]$I, [int]$Slot, [int]$Cmd) {
 function Take-Case([string]$I, [double]$X, [double]$Z, [double]$Yaw, [string]$Tag) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $I
     Tp $I $X 0 $Z $Yaw | Out-Null; Start-Sleep -Milliseconds 300
-    K F 6 $I; $opened = Wait-Phase $I 5 4
+    # The first Action press is sometimes ignored on the S1 path (16 Dec 2026, cause not found): press again, up to 4 times.
+    K F 6 $I; $opened = Wait-Phase $I 5 1.5; $tries = 1; while (-not $opened -and $tries -lt 4) { K F 6 $I; $tries++; $opened = Wait-Phase $I 5 1.5 }
     Start-Sleep -Milliseconds 300; $p0 = PlayerPos $I
     Hold W 800 $I; $p1 = PlayerPos $I
     $d = (Get-Date).AddSeconds(12); $presses = 0
     while ((Get-Date) -lt $d -and (PhaseNo $I) -eq 5) { K F 4 $I; $presses++; Start-Sleep -Milliseconds 300 }
     Start-Sleep -Milliseconds 1200
-    [pscustomobject]@{ Case = $Tag; I = $I; Opened = $opened; MovedInMenu = [Math]::Abs($p1.X - $p0.X) + [Math]::Abs($p1.Z - $p0.Z); Presses = $presses; PhaseAfter = (PhaseNo $I)
+    [pscustomobject]@{ Case = $Tag; I = $I; Opened = $opened; Tries = $tries; MovedInMenu = [Math]::Abs($p1.X - $p0.X) + [Math]::Abs($p1.Z - $p0.Z); Presses = $presses; PhaseAfter = (PhaseNo $I)
         Up = "$(IsUp A)/$(IsUp B)"; Pickup = ((LogSince $I) | Select-String 'local pickup' | Select -Last 1).Line; Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
 # Act blocks for MenuCase (param($M, $O): the menu player and the other one).
 # $O drops a test item (CoopTest 5), steps 40 units back facing it and takes it.
 # The step back goes away from $M (open items day, 16 Dec 2026): 40 units towards $M put $O's puppet inside the menu player's
 # contact (50), and the players' push-out moved the menu player 16-32 units (the "map player moved" open item).
-$global:MenuActTake = { param($M, $O) Act4 $O CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700; $p = (PlayersXZ $O).controlled; $m = (PlayersXZ $M).controlled; $dz = if ($m -and $m.Z -lt $p.Z) { 40 } else { -40 }; Tp $O $p.X $p.Y ($p.Z + $dz) $(if ($dz -lt 0) { 0 } else { 180 }) | Out-Null; Start-Sleep -Milliseconds 400; K F 6 $O; $op = Wait-Phase $O 5 4; $n = 0; $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $O) -eq 5) { K F 4 $O; $n++; Start-Sleep -Milliseconds 300 }; Start-Sleep -Milliseconds 1500; $pk = (LogSince $O | Select-String 'local pickup' | Select -Last 1).Line -replace '^\[[^\]]*\]\s*', ''; "item screen $op, $n presses; $pk" }
+$global:MenuActTake = { param($M, $O) Act4 $O CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700; $p = (PlayersXZ $O).controlled; $m = (PlayersXZ $M).controlled; $dz = if ($m -and $m.Z -lt $p.Z) { 40 } else { -40 }; Tp $O $p.X $p.Y ($p.Z + $dz) $(if ($dz -lt 0) { 0 } else { 180 }) | Out-Null; Start-Sleep -Milliseconds 400; K F 6 $O; $op = Wait-Phase $O 5 1.5; $tr = 1; while (-not $op -and $tr -lt 4) { K F 6 $O; $tr++; $op = Wait-Phase $O 5 1.5 }; $n = 0; $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $O) -eq 5) { K F 4 $O; $n++; Start-Sleep -Milliseconds 300 }; Start-Sleep -Milliseconds 1500; $pk = (LogSince $O | Select-String 'local pickup' | Select -Last 1).Line -replace '^\[[^\]]*\]\s*', ''; "item screen $op ($tr tries), $n presses; $pk" }
 # $O kills the room's live enemies (HP 1 on the owner A, then shots).
 $global:MenuActKill = { param($M, $O) $live = @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }); foreach ($e in $live) { & $Insp -p A --write write "0x$($e.Unit)+0x1030" '01000000' | Out-Null }; $n = 0; while ($n -lt 12 -and @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count -gt 0) { Shoot $O -1 3 3; $n++; Start-Sleep -Milliseconds 350 }; Start-Sleep -Milliseconds 800; "live before $($live.Count), shots $n, live after A $(@(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count) B $(@(Enemies B | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count)" }
 # One case: $M opens the inventory or map, $Act runs, then the menu's state, the menu player's movement, both
