@@ -3268,6 +3268,11 @@ namespace enhanced::coop
                 return;
             }
             s_selfRecord.clear();
+            // Review S6: this is this PC's own game, not the other player's record. LoadRecord marked it as one, so a
+            // death after the hand-back was refused; and the game start would track the borrowed spare slot (the
+            // user's other save once it goes back): the slot this game was saved to or loaded from stays tracked.
+            s_nextGameFromRecord = false;
+            enhanced::DeathReloadKeepSlotOnLoadOf(s_borrowedSlot);
             s_self = SelfReload::Loading;
             s_selfRoomStarting = false;
             s_loadSawOtherArea = false;

@@ -387,6 +387,11 @@ namespace enhanced
         s_holdTitle = hold;
     }
 
+    void DeathReloadKeepSlotOnLoadOf(int borrowedSlot)
+    {
+        s_tracker.KeepOnLoadOf(borrowedSlot);
+    }
+
     void DeathReloadFrame()
     {
         Guarded([] {
