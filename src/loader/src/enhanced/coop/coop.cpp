@@ -2250,12 +2250,16 @@ namespace
         else if (st.interrupted)
         {
             auto why = s_menuPause.Latched();
-            enhanced::Log("coop: menu: %s: %s (life %d, think %d/%d): paused, closing it (Esc); the %s plays once it is closed", MenuName(kind),
-                why == menu::Interrupt::Death ? "our player died in it"
-                : why == menu::Interrupt::Grab ? "an enemy grabbed our player"
-                                               : "the other player died",
-                f.hp, f.thinkState, f.thinkSub, menu::InterruptName(why));
+            if (why == menu::Interrupt::GameOver)
+                enhanced::Log("coop: menu: %s: the other player died (life %d, think %d/%d): the game over starts from the menu (running)",
+                    MenuName(kind), f.hp, f.thinkState, f.thinkSub);
+            else
+                enhanced::Log("coop: menu: %s: %s (life %d, think %d/%d): paused, closing it (Esc); the %s plays once it is closed", MenuName(kind),
+                    why == menu::Interrupt::Death ? "our player died in it" : "an enemy grabbed our player", f.hp, f.thinkState, f.thinkSub,
+                    menu::InterruptName(why));
         }
+        if (st.startGameOver)
+            enhanced::Guarded([&] { enhanced::coop::SyncStartRemoteGameOver(" from the menu"); });
         if (st.pressEsc)
             enhanced::coop::StoryPressEsc(s_menuPause.ClosePresses() == 1 ? "M16: closing the menu" : "M16: closing the menu (again)");
         // Both characters' condition in the inventory follows their life as it changes under the menu (a hit, the

@@ -341,6 +341,7 @@ namespace
         CHECK(!ShouldPause(Policy::Never, false, Interrupt::None));
         CHECK(ShouldPause(Policy::Never, true, Interrupt::Death)); // an interrupt pauses until the menu is closed
         CHECK(ShouldPause(Policy::Coop, true, Interrupt::Grab));
+        CHECK(!ShouldPause(Policy::Always, false, Interrupt::GameOver)); // the game over starts from the running menu
 
         // Interrupts: death first, then a hold, then the other player's game over.
         CHECK(InterruptOf(100, 0, 0, false) == Interrupt::None);
@@ -446,12 +447,28 @@ namespace
             s = p.Update(MenuFrame(Kind::SubScreen, false, 0, 3, 0), 0);
             CHECK(!s.interrupted && s.pause && !s.pressEsc);
         }
-        // The other player's game over closes any menu, paused or not.
+        // The other player's game over starts from any menu, paused or not: the menu runs (the game over takes it
+        // down), and the Esc comes only as a fallback after kGameOverCloseMs.
         {
             MenuPause m;
             m.Update(MenuFrame(Kind::Map, false), 0);
             auto s = m.Update(MenuFrame(Kind::Map, false, 100, 0, 0, true), 16);
-            CHECK(s.interrupted && s.pause && s.pressEsc && m.Latched() == Interrupt::GameOver);
+            CHECK(s.interrupted && s.startGameOver && !s.pause && s.live && !s.pressEsc && m.Latched() == Interrupt::GameOver);
+            s = m.Update(MenuFrame(Kind::Map, false), 1000);
+            CHECK(!s.startGameOver && !s.pause && !s.pressEsc && s.blockPad);
+            s = m.Update(MenuFrame(Kind::Map, false), 16 + MenuPause::kGameOverCloseMs);
+            CHECK(s.pressEsc && !s.pause && m.ClosePresses() == 1);
+            s = m.Update(MenuFrame(Kind::Map, false), 16 + MenuPause::kGameOverCloseMs + MenuPause::kCloseRetryMs);
+            CHECK(s.pressEsc && m.ClosePresses() == 2);
+            MenuPause p;
+            p.Update(MenuFrame(Kind::SubScreen, true), 0);
+            s = p.Update(MenuFrame(Kind::SubScreen, true, 100, 0, 0, true), 16);
+            CHECK(s.startGameOver && !s.pause && s.live);
+            // The pause menu: closed at once (the room control doesn't change its phase while it is open).
+            MenuPause q;
+            q.Update(MenuFrame(Kind::Pause, true), 0);
+            s = q.Update(MenuFrame(Kind::Pause, true, 100, 0, 0, true), 16);
+            CHECK(s.startGameOver && !s.pause && s.pressEsc);
         }
         // A spectator's inventory or map (its controlled unit is the other player's character, and its Esc
         // is held back): closed at once, every kCloseRetryMs; it doesn't pause the game for it.

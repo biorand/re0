@@ -92,7 +92,7 @@ namespace enhanced::coop::menu
         None,
         Death,    // the menu player's life reached 0 (or its think is dying)
         Grab,     // an enemy grabbed the menu player
-        GameOver, // the other player died: the game over starts here once the menu is closed
+        GameOver, // the other player died: the game over starts from the menu (which runs)
         Spectating, // this player spectates: the menu is the other player's character's (its bag, its map)
     };
 
@@ -134,9 +134,15 @@ namespace enhanced::coop::menu
         return Interrupt::None;
     }
 
-    // Pause or not, for a frame in a menu.
+    // Pause or not, for a frame in a menu. A death or a grab pauses the menu while it closes. The other
+    // player's death runs it: the game over starts from the menu, as a death of the menu player's own
+    // character does in single-player (the open inventory goes to the dead phase). Paused and closing,
+    // the inventory waited in its closing state on a message that never came, and the game over waited
+    // for a playable frame: both games stayed in the inventory.
     inline bool ShouldPause(Policy p, bool otherHere, Interrupt latched)
     {
+        if (latched == Interrupt::GameOver)
+            return false;
         if (latched != Interrupt::None && latched != Interrupt::Spectating)
             return true;
         switch (p)
@@ -167,6 +173,7 @@ namespace enhanced::coop::menu
         bool live = false;     // a running menu: take in and apply messages as on a playable frame
         bool blockPad = false; // the menu player's character reads no input (in a menu, paused or running)
         bool pressEsc = false; // close the menu (an interrupt; again every kCloseRetryMs)
+        bool startGameOver = false; // the other player died: start the game over now (from the menu)
         // For the log: what changed this frame.
         bool opened = false, closed = false, pauseChanged = false, interrupted = false;
     };
@@ -177,6 +184,11 @@ namespace enhanced::coop::menu
         // The inventory ignores an Esc while it is still in its main mode (sub-menu mode 6) for a moment;
         // the exit then fades out for ~1 s (modes 7 -> 0xB -> 0xC -> 0xD). Seen in game: 2-4 presses.
         static constexpr uint32_t kCloseRetryMs = 300;
+        // The other player's game over takes an inventory or map down itself (the dead phase): the Esc is a
+        // fallback only, should the menu still be open after this long. The pause menu is closed at once: while
+        // it is open the room control sees a paused game (isGamePause) and doesn't change its phase, and its
+        // Esc closes it on the frame.
+        static constexpr uint32_t kGameOverCloseMs = 3000;
 
         explicit MenuPause(Policy policy = Policy::Coop) : m_policy(policy) {}
 
@@ -207,7 +219,9 @@ namespace enhanced::coop::menu
                 if (i == Interrupt::GameOver || i == Interrupt::Spectating || (i != Interrupt::None && !m_paused))
                 {
                     m_latched = i;
+                    m_latchMs = now;
                     s.interrupted = true;
+                    s.startGameOver = i == Interrupt::GameOver;
                 }
             }
             bool pause = ShouldPause(m_policy, f.otherHere, m_latched);
@@ -217,7 +231,8 @@ namespace enhanced::coop::menu
             m_paused = pause;
             s.live = !pause;
             s.blockPad = true;
-            if (m_latched != Interrupt::None && (m_closeMs == 0 || now - m_closeMs >= kCloseRetryMs))
+            bool closeNow = m_latched != Interrupt::GameOver || m_menu == Kind::Pause || now - m_latchMs >= kGameOverCloseMs;
+            if (m_latched != Interrupt::None && closeNow && (m_closeMs == 0 || now - m_closeMs >= kCloseRetryMs))
             {
                 m_closeMs = now == 0 ? 1 : now;
                 m_closePresses++;
@@ -237,6 +252,7 @@ namespace enhanced::coop::menu
         Kind m_menu = Kind::None;
         bool m_paused = false;
         Interrupt m_latched = Interrupt::None;
+        uint32_t m_latchMs = 0;
         uint32_t m_closeMs = 0;
         uint32_t m_closePresses = 0;
     };

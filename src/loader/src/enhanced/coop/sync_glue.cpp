@@ -2672,23 +2672,27 @@ namespace enhanced::coop
 
     void SyncedStep(const sync::GameFrame& g, uint64_t now);
 
+    void SyncStartRemoteGameOver(const char* where)
+    {
+        if (!s_remoteGameOver)
+            return;
+        s_remoteGameOver = false;
+        auto players = ::game::chara::sPlayer::m_instance;
+        auto local = players != nullptr ? players->mpControlled : nullptr;
+        auto mgr = ::game::gui::sGameOver::m_instance;
+        if (local != nullptr && mgr != nullptr && !s_gameOverSent)
+        {
+            s_gameOverSent = true; // don't send it back
+            mgr->initGameOver(local, 0);
+            Log("coop: game over started (the other player died)%s", where);
+        }
+    }
+
     // Playable frames: the sync step.
     void SyncOnPlayable()
     {
         s_playableFrame = true;
-        if (s_remoteGameOver)
-        {
-            s_remoteGameOver = false;
-            auto players = ::game::chara::sPlayer::m_instance;
-            auto local = players != nullptr ? players->mpControlled : nullptr;
-            auto mgr = ::game::gui::sGameOver::m_instance;
-            if (local != nullptr && mgr != nullptr && !s_gameOverSent)
-            {
-                s_gameOverSent = true; // don't send it back
-                mgr->initGameOver(local, 0);
-                Log("coop: game over started (the other player died)");
-            }
-        }
+        SyncStartRemoteGameOver("");
         if (!Opt().sync || net::GetState() != net::State::Connected || s_connection != net::ConnectionCount())
             return;
         uint64_t now = NowMs64();

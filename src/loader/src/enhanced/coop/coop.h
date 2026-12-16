@@ -54,8 +54,10 @@ namespace enhanced::coop
     void SyncOnPlayable();
     // M16: a frame of a running (not paused) inventory or map: the synced step of a playable frame.
     void SyncOnLiveMenu();
-    // The other player's GameOver arrived and waits for a playable frame here.
+    // The other player's GameOver arrived and waits for a playable frame here (or a menu's frame).
     bool SyncRemoteGameOverPending();
+    // Starts that game over now (a playable frame, or an open menu's: M16). `where` ends the log line.
+    void SyncStartRemoteGameOver(const char* where);
     // Messages waiting in the sync and enemy inboxes (M16 measurements, EnhancedDebugState).
     size_t SyncInboxCount();
     size_t EnemyInboxCount();
