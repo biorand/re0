@@ -58,7 +58,6 @@ namespace enhanced::audio
 
     struct State
     {
-        bool enabled = true;    // Options > Enhanced > Follow default audio device
         bool haveGraph = false; // the game's engine and our output voices exist
         std::wstring boundId;   // the endpoint the real mastering voice plays on
         bool boundLost = false; // that endpoint was removed or disabled since
@@ -67,8 +66,8 @@ namespace enhanced::audio
     };
 
     // Whether (and why) the real mastering voice has to be made again, given Windows' default render endpoint now.
-    // A critical error and a forced test always rebuild (the engine needs it); the setting only gates following
-    // Windows' default and a lost device. With the setting off the game keeps the device it has, as without the loader.
+    // A forced test and a critical error rebuild even on the same device (the engine needs it); otherwise a lost device
+    // or a new Windows default does.
     inline Reason Decide(const State& s, std::wstring_view defaultId)
     {
         if (!s.haveGraph)
@@ -77,8 +76,6 @@ namespace enhanced::audio
             return Reason::Forced;
         if (s.criticalError)
             return Reason::CriticalError;
-        if (!s.enabled)
-            return Reason::None;
         if (s.boundLost)
             return Reason::DeviceLost;
         if (!defaultId.empty() && !SameId(s.boundId, defaultId))

@@ -64,19 +64,15 @@ namespace
         CHECK(Decide(lost, kHeadset) == Reason::DeviceLost);
     }
 
-    void DecideRespectsTheSetting()
+    void DecideRebuildsOnErrorAndTest()
     {
-        State off = Bound(kSpeakers);
-        off.enabled = false;
-        CHECK(Decide(off, kHeadset) == Reason::None);
-        off.boundLost = true;
-        CHECK(Decide(off, kHeadset) == Reason::None);
-        // A stopped engine is rebuilt even with the setting off: otherwise the game stays silent.
-        off.criticalError = true;
-        CHECK(Decide(off, kSpeakers) == Reason::CriticalError);
+        // A stopped engine is rebuilt even on the same device: otherwise the game stays silent.
+        State error = Bound(kSpeakers);
+        error.criticalError = true;
+        CHECK(Decide(error, kSpeakers) == Reason::CriticalError);
         State forced = Bound(kSpeakers);
-        forced.enabled = false;
         forced.forced = true;
+        forced.criticalError = true;
         CHECK(Decide(forced, kSpeakers) == Reason::Forced);
     }
 
@@ -94,7 +90,7 @@ int main()
     SameIdIgnoresCase();
     PickDeviceFindsTheDefault();
     DecideFollowsTheDefault();
-    DecideRespectsTheSetting();
+    DecideRebuildsOnErrorAndTest();
     DecideNeedsTheGraph();
     if (g_failures == 0)
         std::printf("audio_logic_test: all passed\n");

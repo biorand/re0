@@ -132,7 +132,6 @@ namespace
         kDoorSkip,
         kSkipIntro,
         kDisableDemos,
-        kFollowAudio,
     };
     Setting s_settings[] = {
         {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0,
@@ -141,11 +140,6 @@ namespace
          kIniOffOn, 2, 0, enhanced::TitleHooksInstalled},
         {"DisableDemos", "Disable demos", "<CNTR>Do not play the demo movies when the title screen is left idle.",
          kOffOn, kIniOffOn, 2, 0, enhanced::TitleHooksInstalled},
-        // On by default. Read when the game opens its sound output (at start): turning it on applies from the next
-        // start, turning it off at once (audio.cpp). Always shown, so it can be turned on again.
-        {"FollowAudioDevice", "Follow default audio device",
-         "<CNTR>Play the sound on the Windows default output device, also after it changes.",
-         kOffOn, kIniOffOn, 2, 1, [] { return true; }},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     static_assert(kSettingCount <= kVideoRows);
@@ -598,11 +592,6 @@ namespace enhanced
     bool DisableDemosSetting()
     {
         return s_settings[kDisableDemos].value != 0;
-    }
-
-    bool FollowDefaultAudioSetting()
-    {
-        return s_settings[kFollowAudio].value != 0;
     }
 
     void InstallOptionsMenu()

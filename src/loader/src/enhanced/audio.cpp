@@ -1,5 +1,4 @@
-// The game's sound follows Windows' default output device (Options > Enhanced > Follow default audio device, on by
-// default). See the Audio wiki page.
+// The game's sound follows Windows' default output device (always; there is no option). See the Audio wiki page.
 //
 // The game (sSound::NativeSystemXAudio2, Jan 28 2025 build) creates an XAudio2 2.7 engine with CoCreateInstance and
 // one mastering voice on XAudio2 device 0, the default device at that moment, and never looks at the device again:
@@ -232,7 +231,6 @@ namespace
         void* proxy = s_proxy;
         int forced = s_forceIndex.exchange(-2);
         logic::State st;
-        st.enabled = enhanced::FollowDefaultAudioSetting();
         st.haveGraph = engine != nullptr && proxy != nullptr;
         st.boundId = s_master != nullptr ? s_boundId : L"";
         st.boundLost = s_boundLost.exchange(false) || s_master == nullptr;
@@ -510,11 +508,6 @@ namespace enhanced
 {
     void InstallAudioFollow()
     {
-        if (!FollowDefaultAudioSetting())
-        {
-            Log("audio: Follow default audio device is off; the game keeps the device it starts on");
-            return;
-        }
         s_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         s_realCoCreateInstance = reinterpret_cast<decltype(&CoCreateInstance)>(HookImport(
             GetModuleHandleW(nullptr), "ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(&Hook_CoCreateInstance)));

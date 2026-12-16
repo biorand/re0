@@ -137,8 +137,6 @@ namespace enhanced
     // Options > Enhanced > Skip intro video / Disable demos are On.
     bool SkipIntroSetting();
     bool DisableDemosSetting();
-    // Options > Enhanced > Follow default audio device is On (the default).
-    bool FollowDefaultAudioSetting();
     // The door skip's hooks are in (doorskip.cpp). The Enhanced page shows a setting only when its hooks are in,
     // and the entry is offered only when it has one.
     bool DoorSkipInstalled();
@@ -146,9 +144,8 @@ namespace enhanced
     // Needs decrypted game code; after InstallOptionsMenu (which reads the settings).
     void InstallTitleHooks();
     bool TitleHooksInstalled();
-    // The game's sound follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2 2.7 when
-    // Follow default audio device is on. After InstallOptionsMenu (which reads the settings), before the game opens
-    // its sound output.
+    // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
+    // 2.7, before the game opens its sound output.
     void InstallAudioFollow();
     bool AudioFollowInstalled();
     // Bot AudioTest (debug action 19): op 0 reports, 1 makes the output again on Windows' default device (as a device
