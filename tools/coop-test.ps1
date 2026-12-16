@@ -375,9 +375,12 @@ function TpZone([string]$I, [string]$Room, [int]$Index, [double]$YawDeg = [doubl
 function Flag([string]$I, [int]$Id, [int]$V = 1) { Act $I SetFlag -I0 $Id -I1 $V | Out-Null }
 # A warp into pl0f (156) out of story order: its T4 (RoomEntry at entry 0, flag 258 clear) sets enemy flag 95, which
 # respawns Billy from pl0f's arrange; in the story he was deleted by ch03 T2's SubDelete, here he isn't, and the second
-# Billy asserts cPlayerThink.cpp:1022 (0x4FADD0) on the PC that runs it (Open items day, robustness). Flag 258 set first.
+# Billy asserts cPlayerThink.cpp:1022 (0x4FADD0) on the PC that runs it (Open items day, robustness). Flag 258 set first
+# when a Billy unit exists on that PC.
 function Warp([string]$I, [int]$RoomId, [int]$Entry = 0) {
-    if ($RoomId -eq 156 -and -not ((& $Insp -p $I 'flags 258') -match '= 1')) { Act $I SetFlag -I0 258 -I1 1 | Out-Null; Write-Host "Warp: flag 258 set first (pl0f T4 would respawn a second Billy)" }
+    # Only while a Billy unit exists here: after the cable car (ch03 T2's SubDelete) T4's respawn is the story's.
+    if ($RoomId -eq 156 -and -not ((& $Insp -p $I 'flags 258') -match '= 1') -and ((& $Insp -p $I players) -match '^(controlled|partner)\s+Billy\s')) {
+        Act $I SetFlag -I0 258 -I1 1 | Out-Null; Write-Host "Warp: flag 258 set first (pl0f T4 would respawn a second Billy)" }
     Mark $I; Act $I WarpRoom -I0 $RoomId -I1 $Entry | Out-Null
 }
 function Phase([string]$I) { & $Insp -p $I phase }
@@ -4986,4 +4989,16 @@ function Audit-Session([int[]]$Route = $global:AuditRoute, [int[]]$KillIn = @(12
     $agree = Check-Agree 4 1
     $global:M14Marks.A = $m0.A; $global:M14Marks.B = $m0.B   # the warps moved the marks: counted from the start
     [pscustomobject]@{ Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); Steps = $steps; Agree = ($agree -join ' ; '); A = (Audit-Counts A); B = (Audit-Counts B) }
+}
+# Billy's arrange node across the cable car and the pl0f reunion (resync audit; M6c's sh00 resync): Route-CableCar, then
+# Rebecca's player to pl0f entry 0 (T4: Movie 31, the respawn, TraceOn); every resync / hash difference on both PCs.
+function Test-CableCarNodes {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $m0 = @{ A = $global:M14Marks.A; B = $global:M14Marks.B }
+    Route-CableCar | Out-Host
+    Warp $RebI 156 0; $d = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $d) { if (-not (Skip-Event)) { if ((Room A) -eq 156 -and (Room B) -eq 156 -and (Wait-Settled 0.5) -and (LogSince $BilI | Select-String 'Billy plays again')) { break } }; Start-Sleep -Milliseconds 300 }
+    Start-Sleep 8; $global:M14Marks.A = $m0.A; $global:M14Marks.B = $m0.B
+    [pscustomobject]@{ Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); Crashes = (Crashes); Agree = ((Check-Agree 2 0) -join ' ; ')
+        A = @(LogSince A | Select-String 'hashes differ|room \w+ resync|arrange node \d+ moved' | % { $_.Line -replace '^.*?coop: ', '' })
+        B = @(LogSince B | Select-String 'hashes differ|room \w+ resync|arrange node \d+ moved' | % { $_.Line -replace '^.*?coop: ', '' }) }
 }
