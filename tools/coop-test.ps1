@@ -4591,3 +4591,59 @@ function Watch-Bats([double]$Sec = 30, [int]$Ms = 1000) {
     }
     if ($lines) { $lines } else { "no bat awake on either PC in $Sec s" }
 }
+
+# ==== The pause menu's Esc and Options, the reload after a death, in co-op (16 Dec 2026, Pause-Menu wiki page) ========
+# LoaderTest (bot debug action 21): 0 the report ("slot 16 step 0 pause 1 gui 3 row 1/3 opt 2 mgr 3 phase 1": tracked
+# slot, reload step, sGamePause and uGUIPause states, our row/rows, the Options step (0 closed, 1 fading out, 2 open,
+# 3 fading in), the Options manager's state, the room phase), 1 the game over for the controlled player (queued until a
+# playable frame), 2 load slot $Arg (0..19) from the title, 3 forget the tracked slot.
+function LoaderTest([string]$I, [int]$Op = 0, [int]$Arg = 0) { (Act $I LoaderTest -I0 $Op -I1 $Arg).Message }
+function Wait-LoaderTest([string]$I, [string]$Re, [double]$Sec = 6) {
+    $d = (Get-Date).AddSeconds($Sec); while ((Get-Date) -lt $d) { $r = LoaderTest $I; if ($r -match $Re) { return $r }; Start-Sleep -Milliseconds 100 }; "TIMEOUT($Re): $(LoaderTest $I)" }
+# The screen fade's alpha (sFade's uGUIFade +0x274), the sound manager's pause byte (+0xED8), move line 22's flags (0x2:
+# stopped) and the pause modes: what the pause menu's Options change.
+function PauseScr([string]$I) {
+    $r = @(& $Insp -p $I 'u32 [[0xDCBEA4]+0x20]+0x274 ; u8 [0xDD20A0]+0xED8 ; u32 [0xE2D434]+0x238 ; u32 [0xE2D434]+0x33D8D0')
+    $v = @($r | % { if ($_ -match '\((0x[0-9A-F]+)\)') { [Convert]::ToUInt32($Matches[1], 16) } elseif ($_ -match '=\s*(\d+)') { [uint32]$Matches[1] } else { 0 } })
+    'alpha {0} snd {1} l22 0x{2:X} modes 0x{3:X}' -f ($v[0] -shr 24), $v[1], $v[2], $v[3]
+}
+function PauseOpt([string]$I) { if ((LoaderTest $I) -match 'opt (\d)') { [int]$Matches[1] } else { -1 } }
+# The pause menu by Esc (the bot's DirectInput key), then its Options row (Down, Enter) until the list is open.
+function Open-PauseEsc([string]$I) {
+    for ($k = 0; $k -lt 3 -and (PauseMenuState $I) -ne '1'; $k++) { K Esc 4 $I; $d = (Get-Date).AddSeconds(2); while ((Get-Date) -lt $d -and (PauseMenuState $I) -ne '1') { Start-Sleep -Milliseconds 100 } }
+    Wait-LoaderTest $I 'pause 1 gui 3' }
+function Open-PauseOptions([string]$I) {
+    $r = Open-PauseEsc $I; if ($r -notmatch 'row \d/3') { return "no Options row: $r" }
+    if ($r -notmatch 'row 1/3') { K Down 4 $I }; K Enter 4 $I; Wait-LoaderTest $I 'opt 2' 8 }
+# The in-game Options list's cursor (its list object +0x29C): 0 Enhanced, 1 Display, 2 Audio, 3 Controls, 4 Brightness,
+# 5 Video, 6 Quit Game, 7 Back. Written, Enter picks that row (the list draws its highlight from it too).
+function OptListCur([string]$I, [int]$Set = -1) {
+    if ($Set -ge 0) { & $Insp -p $I --write write '[[[0xDCEBD0]+0x68]+0x15C]+0x29C' ('{0:X2}000000' -f $Set) | Out-Null }
+    (& $Insp -p $I 'i32 [[[0xDCEBD0]+0x68]+0x15C]+0x29C') -replace ' .*', '' }
+# Quit Game on $I through the pause menu or its Options (Yes in the dialog); 10 s later where both are.
+function Quit-Case([string]$I, [ValidateSet('pause', 'options')][string]$Via) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    if ($Via -eq 'options') { [void](Open-PauseOptions $I); Start-Sleep -Milliseconds 500; [void](OptListCur $I 6); K Enter 8 $I }
+    else { [void](Open-PauseEsc $I); for ($k = 0; $k -lt 3 -and (LoaderTest $I) -notmatch 'row 2/3'; $k++) { K Down 6 $I }; K Enter 8 $I }
+    $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and (Dlg $I).Open -ne 1) { Start-Sleep -Milliseconds 100 }
+    K Left 8 $I; K Enter 8 $I
+    $d = (Get-Date).AddSeconds(15); while ((Get-Date) -lt $d -and (AreaOf $I) -eq 'game') { Start-Sleep -Milliseconds 100 }
+    $t = $sw.Elapsed.TotalSeconds; Start-Sleep 10
+    "$I quit via ${Via}: left the game at {0:N1} s; now $I $(AreaOf $I), other $(AreaOf (Other $I)) room $(Room (Other $I)) | $(PauseScr $I)" -f $t
+}
+# After a game over: both left the game and play again (or $Sec passed); the PCs compared, hard resyncs and asserts counted.
+function Wait-Reloaded([Diagnostics.Stopwatch]$Sw, [double]$Sec = 90) {
+    $d = (Get-Date).AddSeconds($Sec); $left = @{}
+    while ((Get-Date) -lt $d) { foreach ($i in 'A', 'B') { if ((AreaOf $i) -ne 'game') { $left[$i] = 1 } }; if ($left.Count -eq 2 -and (AreaOf A) -eq 'game' -and (AreaOf B) -eq 'game' -and (Wait-Settled 0.2)) { break }; Start-Sleep -Milliseconds 150 }
+    $r = Check-Agree 4 1
+    "both play {0:N1} s, rooms $(Room A)/$(Room B), agree [$($r -join ' ; ')], hard resync $(@('A','B' | % { LogSince $_ | Select-String 'hard resync' }).Count), asserts $(@('A','B' | % { LogSince $_ | Select-String 'CRASH|ASSERT' }).Count)" -f $Sw.Elapsed.TotalSeconds
+}
+# $V's game over (LoaderTest 1) with the host's tracked slot: both reload it and play on. -NoSlot forgets it first
+# (both titles open their menus, as before the reload).
+function Reload-Case([string]$V, [switch]$NoSlot) {
+    if ($NoSlot) { [void](LoaderTest A 3); Start-Sleep -Milliseconds 300 }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; [void](LoaderTest $V 1)
+    if ($NoSlot) { $d = (Get-Date).AddSeconds(40); while ((Get-Date) -lt $d -and -not ((AreaOf A) -eq 'title' -and (AreaOf B) -eq 'title' -and (LogSince B | Select-String 'title hold ends'))) { Start-Sleep -Milliseconds 200 }
+        return "titles after {0:N1} s: A 0x{1:X} B 0x{2:X}" -f $sw.Elapsed.TotalSeconds, (TitleState A).State, (TitleState B).State }
+    Wait-Reloaded $sw
+}
