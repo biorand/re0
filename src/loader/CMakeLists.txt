@@ -53,6 +53,7 @@ loader_test(itembox_test)
 loader_test(audio_logic_test)
 loader_test(pausemenu_test)
 loader_test(deathreload_test)
+loader_test(configsave_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 # The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
 loader_test(layout_test)
@@ -101,6 +102,7 @@ add_library(dinput8 SHARED
     src/enhanced/room.cpp
     src/enhanced/doorskip.cpp
     src/enhanced/optionsmenu.cpp
+    src/enhanced/configsave.cpp
     src/enhanced/optionstex.cpp
     src/enhanced/title.cpp
     src/enhanced/pausemenu.cpp
@@ -137,6 +139,9 @@ add_library(dinput8 SHARED
     src/game/unit/sGameUnit.cpp
     src/game/utility/GameTimer.cpp
     src/mt/cGUIInstance.cpp
+    src/mt/MtProperty.cpp
+    src/mt/sApp.cpp
+    src/mt/sMain.cpp
     src/mt/uGUI.cpp
     ${version_rc}
     dinput8.def

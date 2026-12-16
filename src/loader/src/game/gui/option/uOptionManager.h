@@ -20,6 +20,11 @@ namespace game::gui
         /// @address 0x5CB320
         bool isEnd();
 
+        /// The menu's frame: runs mState (table 0x5CC08C). mState 0x15 releases the pages, then sets mState 0 and
+        /// mEnded, or 0x16 after Quit Game.
+        /// @address 0x5CB5A0
+        void move();
+
         /// Opens the top list (from mState 0 only): copies the options (sGameConfig::outputSaveData) and the key
         /// bindings to compare them on closing, stops the sounds (FXStopAll), loads the option archives, mState 1.
         /// @address 0x5CC350
