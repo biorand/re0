@@ -4,7 +4,7 @@
 
 namespace enhanced
 {
-    // Opens <dir>\enhanced.log, truncating any previous log.
+    // Opens <dir>\enhanced.log for appending (never cleared) and writes a dated line marking the new run.
     void LogOpen(const wchar_t* dir);
     void LogClose();
 
