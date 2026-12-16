@@ -3353,7 +3353,7 @@ namespace
         Flush();
         char code[16];
         RoomCode(room, code);
-        static const char* const kAction[] = {"RunAsIs", "KeepOwn", "Skip", "SpectateBegin", "SpectateEnd", "PullOther", "BothPresent", "HostTimer", "EndBoth"};
+        static const char* const kAction[] = {"RunAsIs", "KeepOwn", "Skip", "SpectateBegin", "SpectateEnd", "PullOther", "BothPresent", "HostTimer", "EndBoth", "NotFollowing"};
         unsigned a = static_cast<unsigned>(o.action);
         // SubMove: the partner is the other player's character. The op also puts the partner unit
         // into the room (tr0f T4 brings Billy in for the first time), so it runs whenever there is a
@@ -3375,7 +3375,7 @@ namespace
         if (!repeat)
         {
             s_lastSplitLog = {room, trig, static_cast<uint8_t>(i), a, nowMs};
-            Log("coop: story: %s in %s T%d: %s%s%s%s%s", def.name, code, trig == story::kNoTrigger ? -1 : trig, a < 9 ? kAction[a] : "?",
+            Log("coop: story: %s in %s T%d: %s%s%s%s%s", def.name, code, trig == story::kNoTrigger ? -1 : trig, a < std::size(kAction) ? kAction[a] : "?",
                 o.runOriginal || runSubMove ? ", op runs" : ", op skipped", o.endScript ? ", script ends here" : "", o.pulled ? ", pulled the other player" : "",
                 o.rolesChanged ? ", roles changed" : "");
         }

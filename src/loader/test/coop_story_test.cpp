@@ -217,7 +217,7 @@ namespace
             b.billy = static_cast<Role>(4);
             CHECK(Rejects(b));
             b = s;
-            b.action = static_cast<CoopAction>(9);
+            b.action = static_cast<CoopAction>(10);
             CHECK(Rejects(b));
             b = s;
             b.phase = static_cast<DirectivePhase>(0);
@@ -1608,6 +1608,10 @@ namespace
         CHECK(r && r->split == SplitId::None && r->action == CoopAction::KeepOwn);
         r = FindSplitRule(30, 1, SplitOp::SubAreaCheck);
         CHECK(r && r->action == CoopAction::BothPresent);
+        r = FindSplitRule(30, 1, SplitOp::TraceCheck);
+        CHECK(r && r->action == CoopAction::NotFollowing);
+        r = FindSplitRule(rooms::tr02, 1, SplitOp::TraceCheck);
+        CHECK(r && r->action == CoopAction::BothPresent);
         r = FindSplitRule(30, 1, SplitOp::GameOver);
         CHECK(r && r->action == CoopAction::EndBoth);
         r = FindSplitRule(30, 1, SplitOp::TimeAttack);
@@ -1637,6 +1641,20 @@ namespace
         // ch03 T2 gate: SubAreaCheck against real players.
         o = host.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
         CHECK(!o.runOriginal && o.result == 1);
+        // TraceCheck: the other player never follows this PC's player through a door, also with both in the room
+        // (sh12 T4 / dm0a T4 must not clear their room's flags under the player who stays); tr02 T1's gate keeps
+        // "both in the room".
+        o = host.story.Splits().OnLocalOp(rooms::ch03, 4, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
+        CHECK(!o.runOriginal && o.result == 0 && o.action == CoopAction::NotFollowing);
+        link.SetRoom(host, rooms::tr02);
+        link.SetRoom(guest, rooms::tr02);
+        o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
+        CHECK(!o.runOriginal && o.result == 1 && o.action == CoopAction::BothPresent);
+        link.SetRoom(guest, rooms::tr02 + 1);
+        o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
+        CHECK(o.result == 0);
+        link.SetRoom(host, rooms::ch03);
+        link.SetRoom(guest, rooms::ch03);
         // CharChange2 forcing Rebecca: the Rebecca PC goes on, the Billy PC ends its script copy.
         o = host.story.Splits().OnLocalOp(rooms::ch03, 2, SplitOp::CharChange2, noFlags, pos, 0, host.out);
         CHECK(!o.runOriginal && !o.endScript);
