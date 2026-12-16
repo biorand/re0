@@ -47,7 +47,8 @@ namespace enhanced::coop::story
         TimerOp = 0x20A,        // guest -> host: the guest's own script started or ended the timer
         RunsInProgress = 0x20B, // host -> guest, just before a save record: the host's trigger runs and their events so far
         ObjectState = 0x20C,    // either way: a room object after an object op of the sender's own Action run (object_mirror.h)
-        // 0x20D..0x23F reserved.
+        ItemFetch = 0x20D,      // either way: the sender's run gives an item to the receiver's character (its item screen)
+        // 0x20E..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;
@@ -580,6 +581,47 @@ namespace enhanced::coop::story
         r.U8();
         m.answer = static_cast<int32_t>(r.U32());
         return r.Ok() && ValidRoom(m.room) && m.trigger != kNoTrigger && m.answer >= 0 && m.answer < 16;
+    }
+
+    // ---- ItemFetch (0x20D) ---------------------------------------------------------------------------
+
+    // The sender's own Action run gives an item to the other character after a skipped CharChange2 (KeepOwn: in
+    // single-player control goes to the partner, whose item screen opens: pl0c T4 / T5, the partner on the lift
+    // fetches item 76). The receiver's player is that character: its PC opens its own item screen for the item
+    // (Sub_ReadyGet, Sub, Sub_GetResult on a private script thread) and answers with a ChoiceResult for (room,
+    // trigger), which the sender's run takes at its Sub_GetResult. The item goes into the receiver's own bag, so the
+    // bag sync carries it to the sender like any pickup.
+    //
+    // Wire layout (8 bytes):
+    //   0x00 u16  room          the sender's trigger room (the ChoiceResult's)
+    //   0x02 u8   trigger
+    //   0x03 u8   reserved (0)
+    //   0x04 u16  item          the item id (Sub_ReadyGet's first argument)
+    //   0x06 i16  count
+    struct ItemFetch
+    {
+        uint16_t room = kNoRoom;
+        uint8_t trigger = kNoTrigger;
+        uint16_t item = 0;
+        int16_t count = 0;
+    };
+    inline size_t EncodedSize(const ItemFetch&) { return 8; }
+    inline void Write(Writer& w, const ItemFetch& m)
+    {
+        w.U16(m.room);
+        w.U8(m.trigger);
+        w.U8(0);
+        w.U16(m.item);
+        w.U16(static_cast<uint16_t>(m.count));
+    }
+    inline bool Read(Reader& r, ItemFetch& m)
+    {
+        m.room = r.U16();
+        m.trigger = r.U8();
+        r.U8();
+        m.item = r.U16();
+        m.count = static_cast<int16_t>(r.U16());
+        return r.Ok() && ValidRoom(m.room) && m.trigger != kNoTrigger && m.item != 0 && m.item < 256 && m.count > 0;
     }
 
     // ---- TimerState (0x209) / TimerOp (0x20A) ------------------------------------------------------

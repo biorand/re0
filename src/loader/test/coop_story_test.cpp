@@ -2024,6 +2024,12 @@ namespace
         guest.OnRemote(ChoiceResult{0, 3, 1}, 410);
         CHECK(guest.TakeAnswer(0, 3, 500, a) && a == 0);
         CHECK(guest.TakeAnswer(0, 3, 500, a) && a == 1);
+        // A rest of the run (after a directly played event at 450) drops the answers from before the event only.
+        guest.OnRemote(ChoiceResult{0, 3, 1}, 440);
+        guest.OnRemote(ChoiceResult{0, 4, 1}, 440);
+        guest.OnRemote(ChoiceResult{0, 3, 0}, 460);
+        CHECK(guest.DropBefore(0, 3, 450) == 1);
+        CHECK(guest.TakeAnswer(0, 3, 500, a) && a == 0 && guest.TakeAnswer(0, 4, 500, a) && a == 1);
         // Old answers expire; the queue is bounded.
         guest.OnRemote(ChoiceResult{0, 3, 1}, 1000);
         CHECK(!guest.TakeAnswer(0, 3, 1000 + ChoiceAuthority::kAnswerTtlMs + 1, a));
@@ -2071,6 +2077,29 @@ namespace
         auto tb = Encode(tf);
         gs.OnMessage(static_cast<uint16_t>(StoryMessage::TriggerFired), tb.data(), tb.size(), 80, o2, apply);
         CHECK(gs.Choices().Pending() == 0);
+
+        // ItemFetch (pl0c T4: the partner on the lift fetches item 76): the presser's PC asks, the other PC's player gets
+        // the item screen and answers with a ChoiceResult that the presser's run takes.
+        ItemFetch f{153, 4, 76, 1};
+        auto fb = Encode(f);
+        CHECK(fb.size() == 8);
+        ItemFetch fd;
+        CHECK(Decode(fb, fd) && fd.room == 153 && fd.trigger == 4 && fd.item == 76 && fd.count == 1);
+        CHECK(!Decode(Encode(ItemFetch{153, kNoTrigger, 76, 1}), fd));
+        CHECK(!Decode(Encode(ItemFetch{153, 4, 0, 1}), fd) && !Decode(Encode(ItemFetch{153, 4, 76, 0}), fd));
+        CHECK(!Decode(Encode(ItemFetch{kNoRoom, 4, 76, 1}), fd) && !Decode(Encode(ItemFetch{153, 4, 300, 1}), fd));
+        StoryApply fa;
+        hs.OnMessage(static_cast<uint16_t>(StoryMessage::ItemFetch), fb.data(), fb.size(), 90, o2, fa);
+        CHECK(fa.fetches.size() == 1 && fa.fetches[0].item == 76);
+        Outbox fo;
+        hs.Choices().OnLocalAnswer(153, 4, 1, fo); // the host's player took it
+        gs.OnMessage(fo[0].type, fo[0].payload.data(), fo[0].payload.size(), 100, o2, apply);
+        CHECK(gs.Choices().TakeAnswer(153, 4, 110, a) && a == 1);
+        // Not connected: not applied.
+        StorySync lone(hc);
+        StoryApply la;
+        lone.OnMessage(static_cast<uint16_t>(StoryMessage::ItemFetch), fb.data(), fb.size(), 90, o2, la);
+        CHECK(la.fetches.empty());
     }
 }
 

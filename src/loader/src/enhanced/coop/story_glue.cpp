@@ -1035,6 +1035,11 @@ namespace
         }
         NoteReplayThread(t, s_direct.triggerRoom, s_direct.triggerIndex);
         ForgetSwapped(t);
+        // The other player's answers for this trigger that came before the event started here are for ops before it, which
+        // this rest doesn't run (pl14 T4: its Sub_GetResult took the mes choice's 1 and ran on to Demo 114, whose wait closed
+        // the presser's item screen with Esc: the item wasn't taken). They come before the event on the ordered channel.
+        if (size_t stale = s_story->Choices().DropBefore(s_direct.triggerRoom, s_direct.triggerIndex, s_direct.startMs))
+            Log("coop: story: rest of %s T%d: %zu answer(s) of the other player's run from before the event dropped", code, s_direct.triggerIndex, stale);
         NoteTailRunner(t, s_direct.triggerRoom, s_direct.triggerIndex, LocalChar() == story::kBilly ? story::kRebecca : story::kBilly);
         if (auto o = OrdinalOf(t))
             *o = {t, pos, s_direct.ordinal}; // the played op counts: the next event op is the following number
@@ -1925,6 +1930,7 @@ namespace
         {0xAE, 0x56D510, "PlayerAddChild"}, {0xD1, 0x5700B0, "CorrectPos"},      {0xE7, 0x572120, "PlayerAnimPause"},
         {0x10A, 0x574020, "DispWeapon"},    {0x10B, 0x574100, "HideWeapon"},     {0x114, 0x5747E0, "CorrectPos2"},
         {0x119, 0x574C80, "MemoryWeapon"},  {0x11A, 0x574D10, "CompWeapon"},
+        {::game::script::cEventCmd::kOpResetAccessary, ::game::script::cEventCmd::kResetAccessary, "ResetAccessary"},
         // M15: on the controlled character too (U4 subject first): sh06 T10 (zone) damages it, tr11 T3
         // climbs it onto the roof after the cable (a tail on the PC that didn't use the cable).
         {0xF6, 0x5731A0, "PlayerDamage"},   {0x99, 0x56B6E0, "PlayerClimb"},
@@ -2011,7 +2017,30 @@ namespace
             return 1;
         TailRunner* tr = TailRunnerOf(t);
         if (tr == nullptr)
+        {
+            // This PC's own run after its skipped CharChange2 (KeepOwn): the script's 0x20000 is the character it switched
+            // to, the other player's (pl0c T4: ResetAccessary 0x20000 on the partner it attached to the lift reset the
+            // presser's parts). That character's own PC resets it (RunPlayerAddChild, with the carry).
+            if (kSubjectOps[i].opcode == ::game::script::cEventCmd::kOpResetAccessary && IsSwapped(t) && !IsReplayThread(t))
+            {
+                const uint8_t* script = ThreadAt(t)->mpScript;
+                int32_t pc = ThreadAt(t)->mPc;
+                if (script != nullptr && pc >= 0 && ReadBE32(script + pc + 2) == kSubjectControlledBE)
+                {
+                    uint16_t room;
+                    uint8_t index;
+                    ThreadTrigger(t, room, index);
+                    char code[16];
+                    RoomCode(room, code);
+                    Log("coop: story: ResetAccessary 0x20000 in %s T%d skipped here: after the skipped character change it is the other "
+                        "player's character, whose PC resets it",
+                        code, index == story::kNoTrigger ? -1 : index);
+                    AdvanceOp(t);
+                    return 1;
+                }
+            }
             return orig(t);
+        }
         uint8_t scriptChar = IsSwapped(t) ? static_cast<uint8_t>(tr->runner == story::kBilly ? story::kRebecca : story::kBilly) : tr->runner;
         int local = UnitChar(LocalUnit());
         if (local < 0 || local == scriptChar)
@@ -2333,6 +2362,10 @@ namespace
         if (!attach)
             RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerContinue)});
         RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerAddChild), 0x00, 0x02, 0x00, 0x00, type, id, 0xFF, 0xFF});
+        // The script resets the rider's parts after each attach and detach (pl0c T4: ResetAccessary 0x20000 after its
+        // character change; sh0e T10: ResetAccessary 0x30000).
+        constexpr int kReset = ::game::script::cEventCmd::kOpResetAccessary;
+        RunScriptOp(scriptRoom, {static_cast<uint8_t>(kReset >> 8), static_cast<uint8_t>(kReset & 0xFF), 0x00, 0x02, 0x00, 0x00});
         auto local = LocalUnit();
         if (attach && local != nullptr && local->mpParent != nullptr)
             RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerPause)});
@@ -3446,11 +3479,182 @@ namespace
         return fns[i];
     }
 
+    // --- The item screen of the other player's character (16 Dec 2026, ItemFetch) -------------------------------------
+    // After a skipped CharChange2 (KeepOwn) the script's controlled character is the other player's. pl0c T4 / T5 (the
+    // partner on the lift fetches item 76) and pl14 T4 (item 129 after Demo 113) then open the item screen, which in
+    // single-player is the partner's, now controlled: the item went into the presser's bag. Now the presser's run skips
+    // Sub_ReadyGet and Sub and sends ItemFetch; the other PC opens its own item screen for the item on a private script
+    // thread (RunFetch) and answers with a ChoiceResult, which the presser's Sub_GetResult takes. The item goes into the
+    // other player's own bag (an owner change: the bag sync carries it). If the run played an event, the other PC runs
+    // the rest of it (a tail) and waits at its own Sub_GetResult: the presser's answer is sent on to it.
+    struct FetchWait
+    {
+        uint8_t* thread = nullptr;
+        uint16_t room = sync::kNoRoom;
+        uint8_t index = story::kNoTrigger;
+        uint32_t sinceMs = 0;
+        bool tail = false; // the run played an event: the other PC's rest of it waits for this answer
+    };
+    FetchWait s_fetchWait;
+    bool FetchWaits(uint8_t* t) { return t != nullptr && s_fetchWait.thread == t && LiveThreadMark(t, s_fetchWait.room, s_fetchWait.index); }
+
+    OpFn s_origSubReadyGet;
+    int __cdecl Hook_SubReadyGet(uint8_t* t)
+    {
+        uint16_t room;
+        uint8_t index;
+        if (t == nullptr || !Active() || !IsSwapped(t) || IsReplayThread(t) || !ThreadTrigger(t, room, index) || room == sync::kNoRoom ||
+            index == story::kNoTrigger || !s_story->Choices().Connected())
+            return s_origSubReadyGet(t);
+        char code[16];
+        RoomCode(room, code);
+        auto& ta = s_story->Triggers();
+        if (ta.RoomOf(sync::Other(Self())) != ta.RoomOf(Self()))
+        {
+            Log("coop: story: Sub_ReadyGet in %s T%d after the skipped character change: the other player isn't in this room; the "
+                "item screen is this player's",
+                code, index);
+            return s_origSubReadyGet(t);
+        }
+        int32_t a = 0, b = 0;
+        ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
+        story::ItemFetch m{room, index, static_cast<uint16_t>(a & 0xFFFF), static_cast<int16_t>(b & 0xFFFF)};
+        if (m.item == 0 || m.item >= 256 || m.count <= 0)
+            return s_origSubReadyGet(t);
+        s_story->Choices().OnRemoteTrigger(room, index); // an older answer for this trigger isn't this one's
+        story::Post(s_out, story::StoryMessage::ItemFetch, m);
+        Flush();
+        s_fetchWait = {t, room, index, NowMs(), RunPlayedEvent(t)};
+        Log("coop: story: Sub_ReadyGet %u, %d in %s T%d after the skipped character change: the other player's character gets it; its "
+            "item screen opens on its PC%s",
+            m.item, m.count, code, index, s_fetchWait.tail ? " (the rest of this run there waits for its answer)" : "");
+        AdvanceOp(t);
+        return 1;
+    }
+
+    // The other PC's item screen for this player's character (an ItemFetch): Sub_ReadyGet, Sub and Sub_GetResult on a
+    // private script thread, from the first playable frame; the answer goes back as a ChoiceResult.
+    OpFn s_origResult[2];
     OpFn s_origSub;
+    struct FetchRun
+    {
+        bool active = false;
+        story::ItemFetch m;
+        int stage = 0; // 0 wait for a playable frame, 1 Sub until it has pushed the screen, 2 Sub until it closed, 3 result
+        uint32_t sinceMs = 0;
+        ::game::script::EV_CONTEXT thread = {};
+        alignas(4) uint8_t script[16] = {};
+    };
+    FetchRun s_fetchRun;
+    constexpr uint32_t kFetchStartMaxMs = 30000;
+
+    void AnswerFetch(const story::ItemFetch& m, int32_t answer, const char* why)
+    {
+        s_story->Choices().OnLocalAnswer(m.room, m.trigger, answer, s_out);
+        Flush();
+        char code[16];
+        RoomCode(m.room, code);
+        Log("coop: story: item %u for the other player's %s T%d: %d sent (%s)", m.item, code, m.trigger, answer, why);
+    }
+
+    void StartFetch(const story::ItemFetch& m, uint32_t now)
+    {
+        char code[16];
+        RoomCode(m.room, code);
+        auto local = LocalUnit();
+        bool here = local != nullptr && local->mpScene != nullptr && enhanced::BaseRoom(local->mpScene->mBaseRoom) == enhanced::BaseRoom(m.room);
+        if (s_fetchRun.active || !here || PassiveHere())
+        {
+            AnswerFetch(m, 0, s_fetchRun.active ? "another item screen of the other player's runs here" : !here ? "this player isn't in that room"
+                                                                                                           : "this player spectates");
+            return;
+        }
+        s_fetchRun = {};
+        s_fetchRun.active = true;
+        s_fetchRun.m = m;
+        s_fetchRun.sinceMs = now;
+        const uint8_t op[] = {0x00, static_cast<uint8_t>(::game::script::cEventCmd::kOpSubReadyGet), static_cast<uint8_t>(m.item >> 8),
+                              static_cast<uint8_t>(m.item), static_cast<uint8_t>(static_cast<uint16_t>(m.count) >> 8), static_cast<uint8_t>(m.count),
+                              0x00, static_cast<uint8_t>(::game::script::cEventCmd::kOpSub), 0x00,
+                              static_cast<uint8_t>(::game::script::cEventCmd::kOpSubGetResult)};
+        std::memcpy(s_fetchRun.script, op, sizeof op);
+        s_fetchRun.thread.mpScript = s_fetchRun.script;
+        s_fetchRun.thread.mTrigger = -1;
+        s_fetchRun.thread.mRoom = local->mpScene->mBaseRoom;
+        Log("coop: story: the other player's %s T%d gives this player's character item %u, %d: its item screen opens here", code, m.trigger, m.item,
+            m.count);
+    }
+
+    void RunFetch(uint32_t now)
+    {
+        if (!s_fetchRun.active)
+            return;
+        auto& f = s_fetchRun;
+        if (!Active())
+        {
+            f.active = false; // disconnected: the screen, if open, is the game's own now
+            return;
+        }
+        auto* th = &f.thread;
+        auto* t = reinterpret_cast<uint8_t*>(th);
+        bool ok = enhanced::Guarded([&]
+        {
+            if (f.stage == 0)
+            {
+                if (!s_playableThisFrame)
+                {
+                    if (now - f.sinceMs > kFetchStartMaxMs)
+                    {
+                        f.active = false;
+                        AnswerFetch(f.m, 0, "this player wasn't playable for 30 s");
+                    }
+                    return;
+                }
+                th->mPc = 0;
+                s_origSubReadyGet(t); // prepares the screen's pickup; the pc goes to Sub
+                th->mStep = 0;
+                f.stage = 1;
+            }
+            if (f.stage == 1)
+            {
+                s_origSub(t); // pushes phase 5 at step 0 (unless the game state holds it)
+                if (th->mStep != 0)
+                    f.stage = 2;
+                else if (now - f.sinceMs > kFetchStartMaxMs)
+                {
+                    f.active = false;
+                    AnswerFetch(f.m, 0, "the item screen didn't open");
+                }
+                return;
+            }
+            if (f.stage == 2)
+            {
+                int32_t pc = th->mPc;
+                if (s_origSub(t) == 0 && th->mPc == pc)
+                    return; // the screen is open
+                f.stage = 3;
+            }
+            th->mStep = 0;
+            s_origResult[0](t); // Sub_GetResult: 1 taken
+            f.active = false;
+            AnswerFetch(f.m, static_cast<int32_t>(th->mResult), "this player's item screen");
+        });
+        if (!ok)
+        {
+            f.active = false;
+            AnswerFetch(f.m, 0, "the item screen faulted");
+        }
+    }
+
     int __cdecl Hook_Sub(uint8_t* t)
     {
         uint16_t room;
         uint8_t trig;
+        if (t != nullptr && Active() && FetchWaits(t))
+        {
+            AdvanceOp(t); // the other player's item screen (ItemFetch)
+            return 1;
+        }
         if (t != nullptr && Active() && ThreadAt(t)->mStep == 0 && IsReplayThread(t) && ThreadTrigger(t, room, trig))
             return SkipShown(t, room, trig, "Sub", "the item screen");
         return s_origSub(t);
@@ -3459,7 +3663,7 @@ namespace
     // Ops whose result (+0x30) the runner's PC sends and a copy takes.
     constexpr PlainOpDef kResultOps[] = {{0x78, 0x568E30, "Sub_GetResult"}, {0x58, 0x57B3C0, "UpCutProc"}};
     constexpr size_t kResultOpCount = sizeof(kResultOps) / sizeof(kResultOps[0]);
-    OpFn s_origResult[kResultOpCount];
+    static_assert(kResultOpCount == sizeof(s_origResult) / sizeof(s_origResult[0]) && kResultOps[0].opcode == 0x78);
     const uint8_t* s_resultWaitThread;
     uint32_t s_resultWaitSinceMs;
     constexpr uint32_t kResultWaitMaxMs = 120000;
@@ -3474,6 +3678,30 @@ namespace
         auto& choices = s_story->Choices();
         char code[16];
         RoomCode(room, code);
+        if (kResultOps[i].opcode == ::game::script::cEventCmd::kOpSubGetResult && FetchWaits(t))
+        {
+            // The other player's item screen (ItemFetch): its answer.
+            uint32_t now = NowMs();
+            int32_t answer = 0;
+            auto& ta = s_story->Triggers();
+            bool got = choices.TakeAnswer(room, trig, now, answer);
+            const char* why = got ? nullptr
+                              : !choices.Connected() ? "disconnected"
+                              : ta.RoomOf(sync::Other(Self())) != ta.RoomOf(Self()) ? "the other player left the room"
+                              : now - s_fetchWait.sinceMs > kResultWaitMaxMs ? "no answer in 120 s"
+                                                                             : "";
+            if (why != nullptr && why[0] == '\0')
+                return 0;
+            ThreadAt(t)->mResult = static_cast<float>(answer);
+            AdvanceOp(t);
+            if (got && s_fetchWait.tail)
+                choices.OnLocalAnswer(room, trig, answer, s_out); // the rest of this run on the other PC takes it too
+            Flush();
+            Log("coop: story: Sub_GetResult in %s T%d: the other player's item screen gave %d after %u ms%s%s", code, trig, answer,
+                now - s_fetchWait.sinceMs, why != nullptr ? "; not taken: " : "", why != nullptr ? why : "");
+            s_fetchWait = {};
+            return 1;
+        }
         if (!IsReplayThread(t))
         {
             int r = orig(t);
@@ -3844,6 +4072,8 @@ namespace
         }
         for (const auto& o : a.objects)
             ApplyObjectState(o, now);
+        for (const auto& f : a.fetches)
+            StartFetch(f, now);
         for (const auto& r : a.replays)
         {
             if (static_cast<int32_t>(s_dropReplaysUntil - now) > 0)
@@ -4228,7 +4458,9 @@ namespace enhanced::coop
             void* hook = reinterpret_cast<void*>(MakeResultHook(i, std::make_index_sequence<kResultOpCount>{}));
             m15 += hookOp(kResultOps[i].opcode, kResultOps[i].handler, hook, s_origResult[i]);
         }
-        m15 += hookOp(0x73, 0x568980, reinterpret_cast<void*>(&Hook_Sub), s_origSub);
+        m15 += hookOp(::game::script::cEventCmd::kOpSub, ::game::script::cEventCmd::kSub, reinterpret_cast<void*>(&Hook_Sub), s_origSub);
+        m15 += hookOp(::game::script::cEventCmd::kOpSubReadyGet, ::game::script::cEventCmd::kSubReadyGet, reinterpret_cast<void*>(&Hook_SubReadyGet),
+                      s_origSubReadyGet);
         int tc = 0;
         auto hookCond = [&](int type, uintptr_t expected, void* hook, CondFn& orig) {
             auto entry = reinterpret_cast<void**>(&::game::script::sEventScript::sConditions[type]);
@@ -4257,8 +4489,8 @@ namespace enhanced::coop
         }
         Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
             "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3, save_point %d, valve turner %d, "
-            "door + result + Sub ops %d/%zu",
-            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep, sv, vp, m15, kDoorOpCount + kResultOpCount + 1);
+            "door + result + Sub + Sub_ReadyGet ops %d/%zu",
+            n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep, sv, vp, m15, kDoorOpCount + kResultOpCount + 2);
     }
 
     bool StoryQueueMessage(uint16_t type, const std::vector<uint8_t>& payload)
@@ -4486,6 +4718,7 @@ namespace enhanced::coop
                 s_escFilter = opening || caption;
             }
             RunDirect(NowMs());
+            RunFetch(NowMs());
             UpdateStatus();
         });
         s_playableThisFrame = false;

@@ -67,6 +67,32 @@ namespace game::script
         static constexpr uintptr_t kObjPosSetOff = 0x572CA0;
         static constexpr int kOpObjPosSetOff = 0xF1;
 
+        // The item screen ops. A pickup goes into the controlled character's bag (sSubMenu::SubPict_Ready_Get adds it
+        // when the screen takes it; a file at once).
+
+        /// Sub (op 0x73): step 0 pushes room phase 5 (the item-get / select screen; sUpCut::subCall in an up-cut) and
+        /// yields; then yields while the phase is 5, and goes on when the screen has closed.
+        /// @address 0x568980
+        static constexpr uintptr_t kSub = 0x568980;
+        static constexpr int kOpSub = 0x73;
+        /// Sub_ReadyGet (op 0x74, U2S2 item, count): sSubMenu::SubPict_Ready_Get(nullptr, item, count), the screen's
+        /// pickup (mode 2, no world item). Doesn't open it.
+        /// @address 0x568B80
+        static constexpr uintptr_t kSubReadyGet = 0x568B80;
+        static constexpr int kOpSubReadyGet = 0x74;
+        /// Sub_GetResult (op 0x78): the screen's result (sSubMenu::SubPict_Get_Result) to thread +0x30 (1 taken).
+        /// @address 0x568E30
+        static constexpr uintptr_t kSubGetResult = 0x568E30;
+        static constexpr int kOpSubGetResult = 0x78;
+        /// ResetAccessary (op 0x105, U4 subject): uPlayerBase::resetAccessary on the character (its attached parts).
+        /// @address 0x56DF80
+        static constexpr uintptr_t kResetAccessary = 0x56DF80;
+        static constexpr int kOpResetAccessary = 0x105;
+        /// player_check_animno (op 0xF5, U4 subject, U2 motion): thread +0x30 = 1 if the character's motion is that one.
+        /// @address 0x573030
+        static constexpr uintptr_t kPlayerCheckAnimNo = 0x573030;
+        static constexpr int kOpPlayerCheckAnimNo = 0xF5;
+
         /// The bytes of an op's arguments, by its signature (our name).
         /// @address 0x57CC10
         static int argSize(const char* signature);

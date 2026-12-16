@@ -2612,6 +2612,7 @@ namespace enhanced::coop::story
         std::vector<TimerOp> timerOps;              // host: the guest's TimeAttack / TimeAttackEnd (TimerSync::OnOp)
         uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
         std::vector<ObjectState> objects;           // room objects the other player's action moved (object_mirror.h)
+        std::vector<ItemFetch> fetches;             // the other player's run gives this player's character an item
 
         void Clear() { *this = StoryApply{}; }
     };
@@ -2678,6 +2679,17 @@ namespace enhanced::coop::story
                 else
                     i++;
             }
+        }
+
+        // This PC's rest of the other player's run (after a directly played event) starts: the answers it received
+        // before the event started here are for ops before the event, which the rest doesn't run. Returns how many.
+        size_t DropBefore(uint16_t room, uint8_t trigger, uint32_t beforeMs)
+        {
+            size_t n = m_answers.size();
+            std::erase_if(m_answers, [&](const Answer& a) {
+                return a.m.room == room && a.m.trigger == trigger && static_cast<int32_t>(beforeMs - a.ms) >= 0;
+            });
+            return n - m_answers.size();
         }
 
         void OnRemote(const ChoiceResult& m, uint32_t nowMs)
@@ -2867,6 +2879,18 @@ namespace enhanced::coop::story
                 }
                 if (m_triggers.Connected())
                     apply.objects.push_back(m);
+                return;
+            }
+            case StoryMessage::ItemFetch:
+            {
+                ItemFetch m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                if (m_triggers.Connected())
+                    apply.fetches.push_back(m);
                 return;
             }
             case StoryMessage::SplitDirective:

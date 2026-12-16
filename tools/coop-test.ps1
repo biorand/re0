@@ -5055,3 +5055,38 @@ function Timer-Offset([double]$Sec = 6, [int]$Ms = 2) {
     $sorted = $d | Sort-Object; $mean = ($d | Measure-Object -Average).Average; $med = $sorted[[int]($sorted.Count / 2)]
     "Timer-Offset: {0} guest samples, host steps {1} ({2:N1} ms apart); guest - host mean {3:N3} ticks ({4:N2} frames), median {5:N3} ({6:N2} frames)" -f $d.Count, $steps.Count, (($steps[-1].T - $steps[0].T) / [math]::Max(1, $steps.Count - 1)), $mean, ($mean / 0.5), $med, ($med / 0.5)
 }
+# ==== Open items day, leftovers (16 Dec 2026): the other player's item screen, puppet reads, re-forms, box mode ==============
+# The item a run gives the other player's character after its skipped CharChange2 (ItemFetch): pl0c T4 (the partner on the
+# lift fetches item 76; flags 254 = 1, 255 = 0) or pl14 T4 (item 129 after Demo 113; flag 261 = 0). Both warped in (via
+# $Via, so the room's set-up reads the flags), $Runner at its examine zone, the other at $OtherZone; $Runner starts the
+# trigger (CoopTest 19). The runner's messages and choices take Enter; the other PC's item screen (phase 5) takes Enter
+# ($Decline: Esc, the item isn't taken). Returns where the item went (each PC's two bags) and the flag.
+function Test-Fetch([string]$Runner = 'A', [string]$Code = 'pl0c', [int]$Trigger = 4, [int]$Item = 76, [int]$Flag = 255, [hashtable]$Flags = @{ 254 = 1; 255 = 0 },
+    [int]$RunnerZone = 2, [int]$OtherZone = 4, [int]$Via = 152, [switch]$Decline, [switch]$NoWarp, [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $other = Other $Runner; $room = (Zone $Code 0).RoomId
+    Invincible A 1; Invincible B 1
+    Set-Flags A $Flags
+    if (-not $NoWarp) { Warp-Both $Via A 0 | Out-Null; Warp-Both $room A 0 | Out-Null }
+    TpZone $Runner $Code $RunnerZone | Out-Null; TpZone $other $Code $OtherZone | Out-Null
+    Start-Sleep -Milliseconds 700
+    $before = @{ A = BagLine A; B = BagLine B }; $setup = $sw.Elapsed.TotalSeconds
+    MarkBoth; RunTrig $Runner $Trigger
+    $d = (Get-Date).AddSeconds($TimeoutSec); $keys = 0; $otherScreen = 0; $idle = [Diagnostics.Stopwatch]::StartNew(); $t0 = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-Date) -lt $d) {
+        if ((PhaseNo $other) -eq 5) { $otherScreen++; K $(if ($Decline) { 'Esc' } else { 'Enter' }) 4 $other; Start-Sleep -Milliseconds 350; $idle.Restart(); continue }
+        $p = PhaseNo $Runner
+        if (($p -in 2, 5 -or ($p -eq 7 -and ((Insp $Runner ui) -match 'msg vis 1'))) -and $keys -lt 20) { K Enter 4 $Runner; $keys++; Start-Sleep -Milliseconds 300; $idle.Restart(); continue }
+        if ((EventOf $Runner).InEvent -or (EventOf $other).InEvent) { try { Skip-Event | Out-Null } catch { Write-Host $_ }; $idle.Restart(); continue }
+        if ($p -ne 1 -or ((Insp $Runner threads) -match "T$Trigger ")) { $idle.Restart() }
+        if ($t0.Elapsed.TotalSeconds -gt 2 -and $idle.Elapsed.TotalSeconds -gt 1.5) { break }
+        Start-Sleep -Milliseconds 150
+    }
+    Start-Sleep -Milliseconds 800 # the bag sync
+    $after = @{ A = BagLine A; B = BagLine B }
+    $who = { param($l) (($l -split ' / ') | ? { $_ -match "(?<![0-9])${Item}x\d+" } | % { ($_ -split '\s+')[0] }) -join '+' }
+    [pscustomobject]@{ Case = "$Code T$Trigger"; Runner = $Runner; Decline = [bool]$Decline; OtherScreen = $otherScreen; Keys = $keys
+        ItemOnA = (& $who $after.A); ItemOnB = (& $who $after.B); BagsAgree = ($after.A -eq $after.B)
+        Flag = "$((& $Insp -p A "flags $Flag") -replace '.*= ', '')/$((& $Insp -p B "flags $Flag") -replace '.*= ', '')"
+        FetchLog = ((Log $other 400 'item screen opens here|item \d+ for the other player') | Select-Object -Last 2) -join ' | '
+        Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
