@@ -139,6 +139,7 @@ namespace enhanced::bot
                                  // 19 story: trigger i1 of our room starts as if its condition fired (an examine or item use,
                                  // through the co-op trigger hook: the authority decides and sends it)
                                  // 24 test: the single-player zap (control to the other character in this room; no session)
+                                 // 25 test: the hand-back reload's title counts as busy for i1 ms (its give-up)
                                  // 30 test: the switch-character button held for i1 ms as if pressed (hold to swap; 0 lets go)
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
         // 17 and 18 are NewGame and SkipMovie (#171).
@@ -594,6 +595,8 @@ namespace enhanced::bot
                 return action.i1 >= 0 && action.i1 < 255;
             case 24: // the single-player zap
                 return true;
+            case 25: // the hand-back reload: its title counts as busy for i1 ms (the give-up test)
+                return action.i1 >= 0 && action.i1 <= 300000;
             case 30: // hold to swap: the switch-character button held for i1 ms (0 lets go)
                 return action.i1 >= 0 && action.i1 <= 60000;
             case 41: // our player wears the weapon of item i1 (combat effects)

@@ -4325,3 +4325,78 @@ function Route-Split3([double]$TimeoutSec = 60) {
     }
     -1
 }
+
+# Open items day (16 Dec 2026): $Guest, in its own game (not linked), at tr04's typewriter's save screen when the invite
+# comes. $When: List (the save list open; the question answered Yes by the bot), ListKeys (the same, answered by keys: Left,
+# Enter, as a player does, to see whether they reach the save screen under the box), Write (slot 19's save started, the
+# invite sent at once: the question and the Yes land while the save worker runs). The list's cursor is put on slot 19 by
+# memory before any key (no session yet: no save guard; slot 19 is the only one this pair may write).
+function Test-SaveInvite([ValidateSet('List', 'ListKeys', 'Write')][string]$When = 'List', [string]$Guest = 'B', [string]$HostI = 'A', [switch]$NoSetup) {
+    $r = [ordered]@{ When = $When; Screen = $null; Outcome = $null; JoinSec = $null; GuestBox = $null; Saved = $null; Notes = ''; Sec = $null }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $NoSetup) { Stop-Both; Set-InviteInis; Start-Dormant | Out-Null; Wait-Titles 30 | Out-Null; Title-ReadSaves $Guest | Out-Null; Solo-NewGame2 | Out-Null }
+    $c = if ((WhoLine $Guest) -match ': plays Billy') { 1 } else { 0 }
+    if ((Room $Guest) -ne 28) { Warp $Guest 4 0; $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and -not ((Room $Guest) -eq 28 -and (PhaseNo $Guest) -eq 1)) { Start-Sleep -Milliseconds 150 } }
+    Act4 $Guest SetBagSlot $c 5 55 2 | Out-Null; Start-Sleep -Milliseconds 400
+    Tp $Guest 2627 0 100 180; Start-Sleep -Milliseconds 300; Bot $Guest; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d) { $s = SaveScr $Guest; if ($s.Mode -eq 4) { break }; if ((PhaseNo $Guest) -eq 2) { K Enter 4 $Guest } else { Start-Sleep -Milliseconds 100 } }
+    if ($s.Mode -ne 4) { $r.Screen = 'no save screen'; return [pscustomobject]$r }
+    & $Insp --write -p $Guest ('write 0x{0:X} 12 00 00 00 ; write 0x{1:X} 05 00 00 00' -f ($s.Obj + 0x3D0), ($s.Obj + 0x3D4)) | Out-Null
+    $hash0 = SlotHash $Guest 19
+    MarkBoth
+    if ($When -eq 'Write') {
+        K Enter 4 $Guest
+        $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and -not (($s = SaveScr $Guest).Mode -eq 5 -and $s.Step -ge 1)) { Start-Sleep -Milliseconds 100 }
+        & $Insp --write -p $Guest ('write 0x{0:X} 01 00 00 00' -f ($s.Obj + 0x3D8)) | Out-Null
+        K Enter 4 $Guest; Invite $Guest $HostI
+    } else { Invite $Guest $HostI }
+    $r.Screen = "mode $((SaveScr $Guest).Mode)"
+    $asked = Wait-Log $Guest 'Leave your game and join' 10
+    $r.Screen += " -> asked: $((SaveScr $Guest).Line)"
+    if ($asked) {
+        if ($When -eq 'ListKeys') { K Left 4 $Guest; Start-Sleep -Milliseconds 200; K Enter 4 $Guest } else { Answer $Guest $true }
+    }
+    $t0 = [Diagnostics.Stopwatch]::StartNew(); $d = (Get-Date).AddSeconds(50)
+    while ((Get-Date) -lt $d) {
+        if (Wait-Log $Guest 'join: resumed' 0.01) { $r.Outcome = 'joined'; break }
+        if (Wait-Log $Guest 'join: backed out|couldn''t join|didn''t join|declined' 0.01) { $r.Outcome = 'not joined'; break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $r.Outcome) { $r.Outcome = "STUCK (area $(AreaOf $Guest), mode $((SaveScr $Guest).Mode))" }
+    $r.JoinSec = [math]::Round($t0.Elapsed.TotalSeconds, 1)
+    Start-Sleep 2; $r.GuestBox = (Dlg $Guest).Text
+    $r.Saved = "slot 19 {0}" -f $(if ((SlotHash $Guest 19) -eq $hash0) { 'unchanged' } else { 'WRITTEN' })
+    $r.Notes = ((LogAfter $Guest 'going to the title|save manager|save op|typewriter|leftover|box .*closed' 6) -join ' / ')
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+
+# Open items day (16 Dec 2026): a re-form whose hand-back reload is held at the title. From a session, $Leaver goes into
+# another room (tr21/tr22) and is killed; the stayer reloads itself through the title (SyncReloadWithPartnerAt). As soon
+# as the stayer's title shows, it is held in its save step (0x13 -> 0x14 with a minimum time of 100000 frames: as a key at
+# "Press any key" would start it, held) for $HoldSec, then released. Before, the reload gave up after 30 s and left the
+# player at the title with no game. Result: what the stayer did, the reload time, where its partner ended up.
+function Test-ReloadHold([string]$Leaver = 'A', [double]$HoldSec = 40) {
+    $stayer = Other $Leaver; $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = [ordered]@{ Leaver = $Leaver; Held = $null; Outcome = $null; Stayer = $null; Notes = ''; Sec = $null }
+    if ((Room $Leaver) -eq (Room $stayer)) {
+        $to = if ((Room $Leaver) -eq 34) { 33 } else { 34 }; Warp $Leaver $to 0
+        $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and ((Room $Leaver) -ne $to -or (PhaseNo $Leaver) -ne 1)) { Start-Sleep -Milliseconds 200 }
+        Settle-All 20 | Out-Null; Start-Sleep -Milliseconds 800
+    }
+    # The reload reaches a ready title in ~0.4 s, quicker than a memory hold can be put in: CoopTest 25 holds it instead
+    # (the title counts as busy, as in a held save step).
+    Act4 $stayer CoopTest 25 ([int]($HoldSec * 1000)) | Out-Null
+    $lv = Who $Leaver; MarkBoth; Drop-I $Leaver Kill
+    $d = (Get-Date).AddSeconds(30); while ((Get-Date) -lt $d -and (AreaOf $stayer) -ne 'title') { Start-Sleep -Milliseconds 30 }
+    $r.Held = "title after {0:N1} s" -f $sw.Elapsed.TotalSeconds
+    Start-Sleep -Milliseconds ([int](($HoldSec - 5) * 1000))
+    $r.Notes = "{0} s into the hold: {1}; " -f ($HoldSec - 5), ((LogAfter $stayer 'hand-back' 3) -join ' / ')
+    $l = Wait-Log $stayer 'hand-back: reloaded in (\d+) ms' 40
+    $r.Outcome = if ($l) { $l -replace '^.*hand-back: ', '' } else { "not reloaded: area $(AreaOf $stayer)" }
+    Settle-All 20 @($stayer) | Out-Null
+    $s = Who $stayer; $r.Stayer = "{0} in {1}; partner {2} in {3} (left at {4})" -f $s.Ctrl, $s.CtrlRoom, $s.Partner, $s.PartnerRoom, $lv.CtrlRoom
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
