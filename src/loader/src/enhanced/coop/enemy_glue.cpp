@@ -913,7 +913,8 @@ namespace
         return MakeMarcusLeech(parent, pid, sid.childIndex, why);
     }
 
-    // Owner: a hit the other player's PC sent, applied with our puppet of the shooter as attacker.
+    // Owner: a hit the other player's PC sent, applied with our puppet of the shooter as attacker. A takeover's
+    // unacked hits are this player's own (ES-7): its own unit is their attacker.
     void ApplyEnemyHit(const combat::EnemyHit& h)
     {
         auto unit = FindEnemyId(h.target);
@@ -922,7 +923,12 @@ namespace
             enhanced::Log("coop: enemy: hit on slot %s: no such unit here; dropped", IdText(h.target).s);
             return;
         }
-        auto attacker = PlayerUnit(false);
+        auto attacker = h.attacker == LocalChar() ? LocalUnit() : PlayerUnit(false);
+        if (attacker == nullptr)
+        {
+            enhanced::Log("coop: enemy: hit #%u on slot %s: no unit of its attacker here; dropped", h.seq, IdText(h.target).s);
+            return;
+        }
         HitInfo info = {};
         info.mLevel = h.level;
         info.mWeapon = h.weapon;
@@ -1205,6 +1211,7 @@ namespace
         s_inbox.Clear();
         s_out.Clear();
         s_apply.Clear();
+        s_fromNetwork = false;
         s_localRoom = s_peerRoom = enemy::kNoRoom;
         s_dyingCopied.clear();
         s_spiderDeathHeld.clear();
@@ -2707,7 +2714,7 @@ namespace enhanced::coop
     {
         if (!Opt().enemies)
             return;
-        Guarded([&]
+        bool ran = Guarded([&]
         {
             bool fresh = s_es == nullptr;
             if (fresh)
@@ -2825,6 +2832,13 @@ namespace enhanced::coop
                         s_qlSpitsSent, s_qlSpitsPlayed);
             }
         });
+        if (!ran)
+        {
+            // A fault caught mid-frame (ES-8): a hit being applied left the damage hooks letting everything through,
+            // and this frame's queued work would run again next frame on top of the next one's.
+            s_fromNetwork = false;
+            s_apply.Clear();
+        }
     }
 
     // M14 (bug 2): frames of an event or a movie in the local room, which have no EnemyOnPlayable.
