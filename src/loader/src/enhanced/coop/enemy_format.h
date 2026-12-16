@@ -168,7 +168,8 @@ namespace enhanced::coop::enemy
     //   0x18 u16  motion0       layer 0 packed motion +0x4A4 (0xFFFF none)
     //   0x1A u16  motion1       layer 1 packed motion +0x5E4 (0xFFFF none)
     //   0x1C f32  frame0        +0x4EC
-    //   0x20 f32  frame1        +0x62C
+    //   0x20 f32  frame1        +0x62C (motion1 / frame1: Marcus 0x43 his body's layer 0, the Centurion 0x3A its captive
+    //                           Rebecca's layer 0; neither uses layer 1)
     //   0x24 f32  speed         motion speed +0x1004 (cMotionCtrl +0x0C; vtable +0xCC sets it)
     //   0x28 i16  hp            +0x1030
     //   0x2A u8   target        +0x6B80 as a character (0 none, 1 Rebecca, 2 Billy), look-at only

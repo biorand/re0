@@ -463,6 +463,13 @@ namespace
             s.motion1 = body != nullptr ? Chara(body)->mMotion0 : 0xFFFF;
             s.frame1 = body != nullptr ? Finite(Chara(body)->mFrame0) : 0.0f;
         }
+        else if (type == ::game::chara::uEnemy3a::kType)
+        {
+            // The Centurion never uses layer 1: it carries its captive Rebecca's layer 0 (only its routines set it).
+            auto rebecca = static_cast<const ::game::chara::uEnemy3a*>(Chara(unit))->mpRebecca;
+            s.motion1 = rebecca != nullptr ? rebecca->mMotion0 : 0xFFFF;
+            s.frame1 = rebecca != nullptr ? Finite(rebecca->mFrame0) : 0.0f;
+        }
         s.speed = Finite(Chara(unit)->mSpeed);
         int32_t hp = Chara(unit)->mLife;
         s.hp = static_cast<int16_t>(hp < -32768 ? -32768 : hp > 32767 ? 32767 : hp);
@@ -588,6 +595,13 @@ namespace
                 // motion (0x653560 -> 0x73E650, 0x73EC00).
                 PlayLayer0(body, s.motion1, s.frame1);
             }
+        }
+        else if (s.type == ::game::chara::uEnemy3a::kType)
+        {
+            // Its captive Rebecca (0x3B, made on each PC, hung from its joint): a puppet's routines don't run, so she
+            // stood in one pose on the other PC while the owner's struggled in its grip (split 5).
+            if (auto rebecca = reinterpret_cast<uint8_t*>(static_cast<::game::chara::uEnemy3a*>(Chara(unit))->mpRebecca))
+                PlayLayer0(rebecca, s.motion1, s.frame1);
         }
         else if (s.motion1 != 0xFFFF && Chara(unit)->mMotion1 != s.motion1 &&
                  enhanced::coop::RemoteMotionOk(reinterpret_cast<::game::chara::uCharaBase*>(unit), s.motion1, "enemy puppet layer 1"))
