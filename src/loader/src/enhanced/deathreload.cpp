@@ -38,6 +38,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace
 {
@@ -61,6 +62,22 @@ namespace
     bool s_fromExit;      // the game over's exit asked for it (else the test action)
     ULONGLONG s_startMs;
     volatile LONG s_testRequest = -1; // a slot the test action asks for (pipe thread -> game thread)
+    volatile LONG s_testForget;       // the test action asks to forget the tracked slot (pipe thread -> game thread)
+
+    // The test action's report, made on the game thread each frame (DeathReloadFrame) and read on the pipe thread.
+    SRWLOCK s_reportLock = SRWLOCK_INIT;
+    char s_report[64] = "no frame yet";
+
+    void UpdateReport()
+    {
+        char pause[64];
+        enhanced::PauseMenuReport(pause, sizeof(pause));
+        char report[sizeof(s_report)];
+        std::snprintf(report, sizeof(report), "slot %d step %d %s", s_tracker.Slot() + 1, static_cast<int>(s_step), pause);
+        AcquireSRWLockExclusive(&s_reportLock);
+        std::memcpy(s_report, report, sizeof(s_report));
+        ReleaseSRWLockExclusive(&s_reportLock);
+    }
 
     bool AreaIs(uintptr_t vtable)
     {
@@ -319,6 +336,14 @@ namespace enhanced
 
     void DeathReloadFrame()
     {
+        Guarded([] {
+            if (InterlockedExchange(&s_testForget, 0) != 0)
+            {
+                s_tracker.OnGameStart(dr::kModeNewGame, dr::kNoSlot);
+                Log("death: test: tracked slot cleared");
+            }
+            UpdateReport();
+        });
         if (!s_installed)
             return;
         Guarded([] {
@@ -350,12 +375,11 @@ namespace enhanced
         switch (op)
         {
         case 0:
-        {
-            char pause[96];
-            PauseMenuReport(pause, sizeof(pause));
-            std::snprintf(message, size, "slot %d step %d %s", s_tracker.Slot() + 1, static_cast<int>(s_step), pause);
+            // Made on the game thread (the last frame's).
+            AcquireSRWLockShared(&s_reportLock);
+            std::snprintf(message, size, "%s", s_report);
+            ReleaseSRWLockShared(&s_reportLock);
             return true;
-        }
         case 2:
             if (!s_installed || !dr::ValidSlot(arg))
             {
@@ -366,8 +390,8 @@ namespace enhanced
             std::snprintf(message, size, "load of slot %d queued", arg + 1);
             return true;
         case 3:
-            s_tracker.OnGameStart(dr::kModeNewGame, dr::kNoSlot);
-            std::snprintf(message, size, "tracked slot cleared");
+            InterlockedExchange(&s_testForget, 1);
+            std::snprintf(message, size, "tracked slot clear queued");
             return true;
         default:
             std::snprintf(message, size, "unknown op");
