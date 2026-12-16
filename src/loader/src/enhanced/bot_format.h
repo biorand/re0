@@ -140,6 +140,13 @@ namespace enhanced::bot
                                  // through the co-op trigger hook: the authority decides and sends it)
                                  // 24 test: the single-player zap (control to the other character in this room; no session)
                                  // 30 test: the switch-character button held for i1 ms as if pressed (hold to swap; 0 lets go)
+                                 // 41 effects: our player wears the weapon of item i1; 42 test: the F5 debug menu open (i1 1)
+                                 // or closed (0), as F5 does without the keyboard focus
+                                 // 43 test: DirectInput key i1 pressed through the story's injection (state and buffered
+                                 // data: the inventory's command lists read the buffered data)
+                                 // 44 test: the open item box: the controlled character's bag slot i1 into it, or
+                                 // (0x100 + slot) its view slot into the bag (one-slot items; co-op box sync)
+                                 // 45 test: the options save (op 3, slot 0x15) as leaving the Options list starts it
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
         // 17 and 18 are NewGame and SkipMovie (#171).
         AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
@@ -598,6 +605,14 @@ namespace enhanced::bot
                 return action.i1 >= 0 && action.i1 <= 60000;
             case 41: // our player wears the weapon of item i1 (combat effects)
                 return action.i1 > 0 && action.i1 < 256;
+            case 42: // the F5 debug menu open (1) or closed (0), without the keyboard focus
+                return action.i1 == 0 || action.i1 == 1;
+            case 43: // DirectInput key i1 through the story's injection (the keyboard state and its buffered data)
+                return action.i1 > 0 && action.i1 <= 0xFF;
+            case 45: // the options save (op 3, slot 0x15), as the Options list starts it
+                return true;
+            case 44: // the open item box: bag slot i1 into it, or (0x100 + slot) its view slot into the bag
+                return (action.i1 >= 0 && action.i1 < 6) || (action.i1 >= 0x100 && action.i1 < 0x106);
             default:
                 return false;
             }

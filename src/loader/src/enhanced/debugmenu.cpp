@@ -1489,6 +1489,24 @@ namespace enhanced
         return RunSave();
     }
 
+    bool DebugMenuTestOpen(bool open)
+    {
+        if (!s_installed)
+            return false;
+        // As F5 does (HandleInput, on the game thread's late frame): the page, the log line, and the game's keyboard
+        // blocked from the next frame on while it is open.
+        EnterCriticalSection(&s_lock);
+        if (open != s_open)
+        {
+            s_open = open;
+            if (open)
+                s_page = Page::Main;
+            enhanced::Log("debug menu: %s (bot CoopTest 42)", open ? "open" : "close");
+        }
+        LeaveCriticalSection(&s_lock);
+        return true;
+    }
+
     bool DebugMenuOnPlayable()
     {
         if (!s_installed)

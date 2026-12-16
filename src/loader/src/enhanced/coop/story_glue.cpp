@@ -3280,6 +3280,8 @@ namespace
         // under the co-op menu rule mode 6 can be off while it is open).
         auto pauseState = ::game::pause::sGamePause::m_instance;
         bool pauseMenu = pauseState != nullptr && pauseState->isMenuOpen();
+        // Not a message (phase 2) or the typewriter's save screen (6): an Esc would answer a choice ("Use the key?" No) or
+        // cancel a save; the event waits until the player closes them, as before.
         const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;
         if (what == nullptr || (s_eventMenuCloseMs != 0 && now - s_eventMenuCloseMs < 1000))
             return;
@@ -4219,6 +4221,19 @@ namespace enhanced::coop
         Log("coop: story: %s; pressing %s here", why, enter ? "Enter" : "Esc");
     }
     void StoryPressEsc(const char* why) { StoryPressKey(false, why); }
+
+    // Tests (bot CoopTest 43): any key through the same injection, the keyboard state and the buffered data both. The
+    // inventory's command lists and the combine pick read the buffered data, which the bot's own key input (the state
+    // only) doesn't reach.
+    void StoryTestPressKey(uint8_t dik)
+    {
+        uint32_t now = NowMs();
+        s_escInjectUntil = now + kSkipPressMs;
+        s_escInjectEdges = 2;
+        s_injectKey = dik;
+        s_escInjectArmed = true;
+        Log("coop: story: bot key 0x%02X (CoopTest 43): pressing it here", dik);
+    }
 
     void StoryHealth(char* out, size_t size)
     {

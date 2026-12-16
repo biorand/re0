@@ -173,6 +173,33 @@ void TestDebugActionValidation()
     CHECK(act.kind == 16); // 15 is CoopTest on the co-op branches
     CHECK(ValidateDebugAction(act, false));
 
+    // CoopTest 42: the F5 debug menu open or closed (tests without the keyboard focus).
+    act = {};
+    act.kind = static_cast<uint32_t>(DebugActionKind::CoopTest);
+    act.i0 = 42;
+    act.i1 = 1;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 0;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 2;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 43; // a key through the story's injection
+    act.i1 = 0x1C;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 0;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i1 = 0x100;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 44; // the open item box: bag slot 2 in, view slot 0 out
+    act.i1 = 2;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 0x100;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 6;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i1 = 0x106;
+    CHECK(!ValidateDebugAction(act, false));
+
     // CoopTest: 1 story replays, 2 simulated network, 3 link cut, 4 reset.
     act = {};
     act.kind = static_cast<uint32_t>(DebugActionKind::CoopTest);

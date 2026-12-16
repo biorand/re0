@@ -1033,6 +1033,22 @@ namespace
                 case 41:
                     enhanced::coop::EffectDebugWear(a.i1);
                     break;
+                case 42:
+                    enhanced::DebugMenuTestOpen(a.i1 != 0); // the F5 debug menu open (i1 1) or closed (0), without the focus
+                    break;
+                case 43:
+                    enhanced::coop::StoryTestPressKey(static_cast<uint8_t>(a.i1)); // DirectInput key i1, buffered data too
+                    break;
+                case 45:
+                    enhanced::coop::SyncTestOptionsSave(); // the options save (op 3, slot 0x15), without the options screen
+                    break;
+                case 44:
+                {
+                    const char* reason = "";
+                    if (!enhanced::ItemBoxDebugMove(a.i1, &reason)) // an item into the open box, or (0x100 + slot) out
+                        enhanced::Log("bot: CoopTest 44: nothing moved: %s", reason);
+                    break;
+                }
                 default:
                     enhanced::coop::StoryTestDropReplays(static_cast<uint32_t>(a.i1));
                     break;
