@@ -182,6 +182,9 @@ namespace enhanced
     // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
     // 2.7, before the game opens its sound output.
     void InstallAudioFollow();
+    // The game is made per-monitor DPI aware before it makes its window (dpi.cpp), so Windows doesn't stretch it on a
+    // monitor scaled above 100%.
+    void InstallDpiAwareness();
     // Bot AudioTest (debug action 19): op 0 reports, 1 makes the output again on Windows' default device (as a device
     // change would), 2 on XAudio2 device `index`. message: "on dev 0/1 rebinds 1 fail 0 src 3/9 cyc y". Any thread.
     void AudioTest(int op, int index, char* message, size_t size);

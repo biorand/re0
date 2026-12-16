@@ -231,6 +231,7 @@ namespace enhanced
                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(s_exe)));
             RunStep("dropping zip mods", [] { DropZipMods("the game's code is not as expected"); });
         }
+        RunStep("dpi", [] { InstallDpiAwareness(); }); // before WinMain makes the window
         RunStep("mod.ini", [] { LoadModSettings(); });
         RunStep("patches.dat", [] { ApplyMemoryPatches(s_exe); });
         RunStep("room hooks", [] { InstallRoomHooks(); });
