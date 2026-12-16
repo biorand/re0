@@ -179,7 +179,8 @@ function Reg-Case([string]$Name, [string]$Needs, [scriptblock]$Body, [switch]$Fu
 }
 # Keeps the session's logs beside the results.
 function Reg-KeepLogs([string]$Session) {
-    foreach ($i in 'A', 'B') { $p = "$CoopRoot\$i\enhanced.log"; if (Test-Path $p) { Copy-Item $p (Join-Path $global:RegDir "$($global:RegStamp)-$Session-$i.log") -Force } }
+    # The loader keeps the last logs as enhanced-prev*.log: every one written since the suite started.
+    foreach ($i in 'A', 'B') { Get-ChildItem "$CoopRoot\$i" -Filter 'enhanced*.log' | ? { $_.LastWriteTime -ge $global:RegSessStart } | % { Copy-Item $_.FullName (Join-Path $global:RegDir ("{0}-{1}-{2}-{3}" -f $global:RegStamp, $Session, $i, $_.Name)) -Force } }
 }
 
 # S1: one --host/--join pair, from the title to a game over.
@@ -234,11 +235,21 @@ function Reg-S1 {
         Open-Inv A | Out-Null; $r = Refuse-Swap 'menu' A 6; Close-Menu A | Out-Null; Res $r.Ok "refusal $($r.Refusal) '$($r.Log)'"
     }
     Reg-Case 'S1.menu-inventory' joined -Checks 'M16/menus: the guest''s inventory runs while the host walks; the menu player doesn''t move' {
+        Warp-Both 33 A | Out-Null; Tp B 7739 250 130; Tp A 7221 250 161 -90; Start-Sleep -Milliseconds 500
         $r = PhaseCase B 'inventory' { param($M) Open-Inv $M }
-        Res ($r.Opened -and $r.Moved -lt 8 -and $r.PuppetMoved -gt 20 -and $r.Mask -match '0x0>0x0' -and $r.Closed -and -not $r.Bad) (Reg-Text $r)
+        Res ($r.Opened -and $r.Moved -lt 8 -and $r.PuppetMoved -gt 20 -and $r.Mask -match '^0x0+>0x0+$' -and $r.Closed -and -not $r.Bad) (Reg-Text $r)
     }
     Reg-Case 'S1.menu-pause' joined -Full -Checks 'menus: the pause menu runs under the menu rule (no freeze, no backlog), W does nothing' {
         $r = PauseCase A 'pause'; Res ($r.Opened -and $r.MovedByW -lt 8 -and $r.Closed -and $r.Inbox -le 3 -and -not $r.Bad) (Reg-Text $r)
+    }
+    Reg-Case 'S1.pause-esc' joined -Checks 'pause menu (PR #188 in co-op): Esc opens it on the guest; it runs (no pause mode) and closes' {
+        $r = Open-PauseEsc B; $m = PauseModes B; $c = Close-Pause B
+        Res ($r -match 'pause 1 gui 3' -and $m -eq '0x00000000' -and $c) "$r; modes $m; closed $c"
+    }
+    Reg-Case 'S1.pause-options' joined -Full -Checks 'pause menu: its Options row opens the list on the host while the game runs; Back and close' {
+        $r = Open-PauseOptions A; $m = PauseModes A; Start-Sleep -Milliseconds 400; [void](OptListCur A 7); K Enter 8 A
+        $back = Wait-LoaderTest A 'opt 0' 8; $c = Close-Pause A
+        Res ($r -match 'opt 2' -and $m -eq '0x00000000' -and $back -notmatch 'TIMEOUT' -and $c) "$r; modes $m; back: $back; closed $c"
     }
     Reg-Case 'S1.menu-map-take' joined -Full -Checks 'menus/items: the other player drops and takes an item while the map runs; bags equal, no push' {
         $r = MenuCase map B 'other takes' $global:MenuActTake; Res ($r.Opened -and $r.Moved -lt 8 -and $r.BagsEq -and $r.Closed -and -not $r.Bad) (Reg-Text $r)
@@ -257,10 +268,10 @@ function Reg-S1 {
         Res ($r.Saved -match 'saves at a typewriter|saved' -and $r.Header -eq 'file header unchanged' -and $r.After -match 'B: 1 / A: 1') "$($r.Before) -> $($r.After); $($r.Header); $($r.Saved)"
     }
     Reg-Case 'S1.door-together' joined -Checks 'doors: both press the tr1f west door at once: both through it, skew = press skew' {
-        $r = Test-DoorTogether both; Res ($null -ne $r.Skew -and [math]::Abs($r.Skew) -le 0.6 -and $r.RoomA -in 6, 30 -and $r.RoomB -in 6, 30) (Reg-Text $r)
+        Warp-Both 7 A | Out-Null; $r = Test-DoorTogether both; Res ($null -ne $r.Skew -and [math]::Abs($r.Skew) -le 0.6 -and $r.RoomA -in 6, 30 -and $r.RoomB -in 6, 30) (Reg-Text $r)
     }
     Reg-Case 'S1.puppet-fade' joined -Full -Checks 'doors: the other player fades out at its door and in when it comes back' {
-        $r = Test-PuppetFade A B; Res ($r.OutSteps -ge 3 -and $r.InSteps -ge 3) "out $($r.OutSteps) steps, in $($r.InSteps) steps"
+        Warp-Both 7 A | Out-Null; $r = Test-PuppetFade A B; Res ($r.OutSteps -ge 3 -and $r.InSteps -ge 3) "out $($r.OutSteps) steps, in $($r.InSteps) steps"
     }
     Reg-Case 'S1.sliding-door' joined -Full -Checks 'doors: tr15''s sliding door opens and shuts on both PCs (each player, both, apart)' {
         Setup-Tr15; $rows = @(Test-SlidingDoor); Res (@($rows | ? { -not $_.Pass }).Count -eq 0 -and $rows.Count -eq 4) (($rows | % { "$($_.Case): $($_.Pass)" }) -join '; ')
@@ -275,14 +286,18 @@ function Reg-S1 {
         $r = Test-WarpTrigger A 0.3; Res ($r.T8Late -and $r.Movie2First -and -not $r.Over) (Reg-Text $r)
     }
     Reg-Case 'S1.object-action' joined -Full -Checks 'world: pl0b T3''s turning wall (an Action) turns on the other PC too' {
+        # The wall carries its runner into pl13 (where the object reads elsewhere): the check is the other PC's wall turning.
         $rows = @(Test-ObjAction 152 3 @(125) A @{ 240 = 0 } -Via 33)
-        Res (@($rows | ? { -not ($_.Agree -and $_.Moved) }).Count -eq 0 -and $rows.Count -gt 0) (($rows | % { "obj $($_.Obj): $($_.Before) -> $($_.After), other $($_.Other), agree $($_.Agree)" }) -join '; ')
+        Res (@($rows | ? { $_.Other -eq $_.Before -or $_.OtherSeen -lt 2 }).Count -eq 0 -and $rows.Count -gt 0) (($rows | % { "obj $($_.Obj): $($_.Before) -> $($_.After), other $($_.Other), agree $($_.Agree)" }) -join '; ')
     }
     Reg-Case 'S1.shots-effects' joined -Checks 'effects: the guest''s SMG burst: the host''s puppet draws the same flashes; team shot counts equal' {
-        Warp-Both 33 A | Out-Null; Wear B 11 | Out-Null; Start-Sleep 0.5; MarkBoth
+        # The SMG takes two bag slots: slot 2 (the knife) cleared first, or SetBagSlot refuses it and CoopTest 41 leaves the SMG in a
+        # hand whose bag has the handgun (the character then stands stuck in its aim motion 0x0266).
+        Warp-Both 33 A | Out-Null; $c = if ($BilI -eq 'B') { 1 } else { 0 }; Act4 B SetBagSlot $c 1 0 0 | Out-Null; Wear B 11 | Out-Null; Start-Sleep 0.5; MarkBoth
         Burst B 1200; Start-Sleep 1.5
-        $cnt = { param($i, $who) $l = @(FxCount $i | ? { $_ -match "^0x5053C8 $who x(\d+)" }); if ($l) { [int]($l[0] -replace '.* x', '') } else { 0 } }
-        $own = & $cnt B us; $pup = & $cnt A puppet; $ca = Counts A; $cb = Counts B
+        # The SMG's flash (0x5053C8) is spawned on the weapon's unit ('other' in effect_log) on both PCs.
+        $cnt = { param($i) $n = 0; FxCount $i | ? { $_ -match '^0x5053C8 \w+ x(\d+)' } | % { $n += [int]$Matches[1] }; $n }
+        $own = & $cnt B; $pup = & $cnt A; $ca = Counts A; $cb = Counts B
         Res ($own -gt 0 -and [math]::Abs($own - $pup) -le 1 -and $ca.Shots -eq $cb.Shots) "flashes B $own / puppet on A $pup; shots A $($ca.Shots) B $($cb.Shots)"
     }
     Reg-Case 'S1.kills' joined -Checks 'M5: tr1e''s zombies at HP 1, shot by the guest: dead on both PCs' {
@@ -291,14 +306,18 @@ function Reg-S1 {
         Res ($la -eq 0 -and $lb -eq 0) "$k; live A $la B $lb; kills A $(Kills A) B $(Kills B)"
     }
     Reg-Case 'S1.reconnect' joined -Checks 'M13: the link cut 10+ s while idle: both play on alone, reconnect, agree' {
-        $r = Test-Drop Idle B Cut; Res $r.Pass "plays on $($r.PlaysOn); rejoin $($r.Rejoin); agree $($r.Agree); $($r.Notes)"
+        # In open floor (tr21): after the kills case B stood against tr1e's west wall, where W and S both stay put.
+        Warp-Both 33 A | Out-Null; Tp B 7739 250 130; Tp A 7221 250 161; $r = Test-Drop Idle B Cut; Res $r.Pass "plays on $($r.PlaysOn); rejoin $($r.Rejoin); agree $($r.Agree); $($r.Notes)"
     }
     Reg-Case 'S1.guest-quits' joined -Full -Checks 'M13/M19: the guest quits apart; the host plays on; the guest rejoins; agree' {
         $r = Test-Drop DiffRooms B Quit; Res $r.Pass "plays on $($r.PlaysOn); rejoin $($r.Rejoin); agree $($r.Agree)"
     }
     Reg-Case 'S1.gameover-in-menu' joined -Checks 'menus/M7: the guest dies while the host''s inventory runs: game over on both' {
-        Warp-Both 33 A | Out-Null; $r = GameOverInMenu A inv B
-        Res ($null -ne $r.DeadPhaseA -and $null -ne $r.DeadPhaseB) "dead phase A $($r.DeadPhaseA) s B $($r.DeadPhaseB) s; $($r.Before)"
+        # GameOverInMenu's test hit needs a live enemy in the room; the loader's own game over (LoaderTest 1) doesn't.
+        Warp-Both 33 A | Out-Null; Hp-Floor 0 0 0 0 -NoStruggle; Invincible B 0; $o = Open-Inv A; Start-Sleep -Milliseconds 300; $how = "$(MenuOf A) modes $(PauseModes A)"
+        [void](LoaderTest B 1); $sw = [Diagnostics.Stopwatch]::StartNew(); $at = @{}
+        while ($sw.Elapsed.TotalSeconds -lt 20 -and $at.Count -lt 2) { foreach ($i in 'A', 'B') { if (-not $at.ContainsKey($i) -and ((PhaseNo $i) -eq 14 -or (AreaOf $i) -eq 'title')) { $at[$i] = [math]::Round($sw.Elapsed.TotalSeconds, 1) } }; Start-Sleep -Milliseconds 100 }
+        Res ($o -and $at.Count -eq 2) "inventory $o ($how); game over A $($at['A']) s B $($at['B']) s"
     }
     Reg-KeepLogs S1
 }
@@ -377,6 +396,10 @@ function Reg-S4 {
     Reg-Case 'S4.load-in-step' save -Checks 'M19/M2: the host''s Load Game (slot 16); the guest follows; both play in ch14 and agree' {
         $d = @(Check-Agree 4 1); Res ((Room A) -gt 0 -and $d.Count -eq 0) "A $(Phase A) | B $(Phase B); $($d -join '; ')"
     }
+    Reg-Case 'S4.death-reload' save -Checks 'pause-death (protocol 22): the guest dies; the host reloads its slot 16, the guest follows; both play, agree' {
+        $r = Reload-Case B; Invincible A 1; Invincible B 1; Hp-Floor
+        Res ($r -match 'agree \[\]' -and $r -match 'hard resync 0' -and $r -match 'asserts 0' -and (Room A) -gt 0) $r
+    }
     Reg-Case 'S4.cable-car' save -Checks 'splits night split 9: the cable car; Billy''s PC spectates Rebecca' {
         $r = Route-CableCar; $global:RegSaveSpect = $true
         Res ([bool](Wait-Log $BilI 'is out of play: spectating' 0.01 -Any)) "$r; B '$(StatusOf B)'"
@@ -402,7 +425,7 @@ function Reg-S4 {
 # The suite. -Quick: the key case of each area only. -Only: case name patterns. -Sessions: which sessions (S1..S4).
 function Run-Regression([switch]$Quick, [string[]]$Only = @(), [string[]]$Sessions = @('S1', 'S2', 'S3', 'S4'), [switch]$NoDeploy, [switch]$KeepGames) {
     $global:RegQuick = [bool]$Quick; $global:RegOnly = $Only; $global:RegRows = [Collections.Generic.List[object]]::new()
-    $global:RegStamp = Get-Date -Format 'yyyyMMdd-HHmmss'; $global:RegClock = [Diagnostics.Stopwatch]::StartNew(); $global:RegMode = $null
+    $global:RegStamp = Get-Date -Format 'yyyyMMdd-HHmmss'; $global:RegClock = [Diagnostics.Stopwatch]::StartNew(); $global:RegStart = Get-Date; $global:RegMode = $null
     New-Item -ItemType Directory -Force $global:RegDir | Out-Null
     if (UserGame) { Write-Host '[suite] note: the user''s game is running (not touched)' }
     $head = "$(git -C $repo rev-parse --short HEAD) $(git -C $repo log -1 --format=%s)"
@@ -412,7 +435,7 @@ function Run-Regression([switch]$Quick, [string[]]$Only = @(), [string[]]$Sessio
     try {
         foreach ($s in $Sessions) {
             if ($Only -and -not ($Only | ? { $_ -like "$s*" -or "$s.x" -like $_ })) { continue }
-            Write-Host "[suite] ---- $s ----"; & "Reg-$s"
+            Write-Host "[suite] ---- $s ----"; $global:RegSessStart = Get-Date; & "Reg-$s"
         }
     } finally {
         if (-not $KeepGames) { Reg-Stop; Restore-Inis }

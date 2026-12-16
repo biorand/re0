@@ -1285,7 +1285,8 @@ function Rejoin-BLan([int]$Room = 30, [double]$TimeoutSec = 60) {
     while ((Get-Date) -lt $d) {
         if (-not (Proc B)) { return -1 }
         $p = PhaseNo B
-        if ((Room B) -in @($Room, (Room A)) -and $p -eq 1) { $ok = $true; break }
+        # In the host's room, or (since the hand-back keeps the other character where it was, 16 Dec 2026) back in its own.
+        if ($p -eq 1 -and ((Room B) -in @($Room, (Room A)) -or (Wait-Log B 'join: resumed' 0.01))) { $ok = $true; break }
         if ($p -in 10, 12, 13) { try { CoopSkip B 1 } catch {} }
         $t = TitleState B; if ($t -and $t.State -lt 7) { try { CoopSkip B 1 } catch {} }
         Start-Sleep -Milliseconds 200
