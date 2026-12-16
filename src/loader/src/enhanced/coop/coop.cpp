@@ -214,6 +214,13 @@ namespace
         return enhanced::WriteMemory(reinterpret_cast<void*>(site), code, sizeof(code));
     }
 
+    // Open items day (16 Dec 2026): the character this game played before it was alone in a split and took the one
+    // the story has in play (1 Rebecca, 2 Billy; 0 none). A re-formed session gives it back (OwnCharacterForSession):
+    // after the playing guest left in split 3, the waiting host was swapped to Billy, hosted the rejoin as Billy and the
+    // joiner, who had played Billy, got Rebecca. Cleared by a swap of the player's own (a zap), a session's own swap,
+    // and when the game is left.
+    int s_soloFrom;
+
     // The session is down (the other player left, or the link is gone): this PC plays alone, with the
     // character the story's flags have in play. A player whose character waits (the train brake, split 3)
     // or spectates takes the other one, as the single-player zap would; -1 when that doesn't apply.
@@ -258,6 +265,8 @@ namespace
             {
                 enhanced::Log("coop: alone: the game's zap from 0x%08X passes (to %s, the character the story has in play)",
                              static_cast<unsigned>(from), solo == 2 ? "billy" : "rebecca");
+                if (s_soloFrom == 0)
+                    s_soloFrom = CharacterOf(players->mpControlled);
                 players->playerChange(0);
                 return;
             }
@@ -2073,6 +2082,10 @@ namespace
         }
         enhanced::Log("coop: playerChange(%d): controlled %s -> %s%s", desired, CharacterOf(ctrl) == 2 ? "billy" : "rebecca",
                      desired == 2 ? "billy" : "rebecca", solo ? " (alone: the character the story has in play)" : "");
+        if (solo && s_soloFrom == 0)
+            s_soloFrom = CharacterOf(ctrl);
+        else if (!solo)
+            s_soloFrom = 0;
         players->playerChange(desired);
         players->resetAfterChg();
         ctrl = players->mpControlled;
@@ -3159,6 +3172,8 @@ namespace enhanced::coop
         UpdateSpectatorFreeze();
         UpdateSwap(); // before the watch: the button's short press toggles it
         UpdateWatch();
+        if (s_soloFrom != 0 && SyncArea() != 3)
+            s_soloFrom = 0; // another game comes
         if (GetConfig().session)
         {
             SyncOnLateFrame();
@@ -3258,12 +3273,15 @@ namespace enhanced::coop
             if (!settled || players == nullptr)
                 return;
             // The swap back after a spectate comes a frame after the unpark: our own character in control, unless it
-            // isn't in this game at all (Billy before he joins the story: this player goes on with Rebecca).
+            // isn't in this game at all (Billy before he joins the story: this player goes on with Rebecca), or the
+            // story has the other one in play (alone in a split where ours waits: split 3's brake; open items day,
+            // 16 Dec 2026: the hand-back waited out its 20 s there).
             auto ctrl = players->mpControlled;
             auto partner = players->mpPartner;
             int own = Opt().character == PlayerCharacter::Billy ? 2 : Opt().character == PlayerCharacter::Rebecca ? 1 : 0;
+            int solo = SoloMode();
             bool ownInGame = (ctrl != nullptr && CharacterOf(ctrl) == own) || (partner != nullptr && CharacterOf(partner) == own);
-            settled = ctrl != nullptr && (own == 0 || CharacterOf(ctrl) == own || !ownInGame);
+            settled = ctrl != nullptr && (own == 0 || CharacterOf(ctrl) == own || (solo > 0 && CharacterOf(ctrl) == solo) || !ownInGame);
         });
         return settled;
     }
@@ -3287,17 +3305,33 @@ namespace enhanced::coop
                 return;
             }
             int to = CharacterOf(ctrl) == 2 ? 1 : 2;
+            s_soloFrom = 0; // the player's own choice from here
             players->playerChange(to);
             players->resetAfterChg();
             Log("coop: debug zap: control goes to %s", to == 2 ? "Billy" : "Rebecca");
         });
     }
 
+    int OwnCharacterForSession()
+    {
+        int c = ControlledCharacterNow();
+        if (c != 0 && s_soloFrom != 0 && s_soloFrom != c)
+        {
+            enhanced::Log("coop: this game plays %s since it was alone in a split; its own character was %s: it keeps that one",
+                         c == 2 ? "Billy" : "Rebecca", s_soloFrom == 2 ? "Billy" : "Rebecca");
+            return s_soloFrom;
+        }
+        return c;
+    }
+
     int ControlledCharacterNow()
     {
         int c = 0;
         if (SyncArea() != 3)
+        {
+            s_soloFrom = 0;
             return 0;
+        }
         Guarded([&] {
             auto players = Players();
             auto ctrl = players != nullptr ? players->mpControlled : nullptr;

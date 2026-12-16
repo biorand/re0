@@ -2232,6 +2232,36 @@ void TestRoomHashTolerance()
     StoreI32(other.nodes[0].node.bytes.data() + kNodeRecordId, 39);
     CHECK(HashRoom(other) != base);
 }
+// Open items day (16 Dec 2026): the rooms a join sends after the record: a fixed object (slot from 1000, type 0x70)
+// with its store word (+0x48) set. Not: a fixed object never stored, an item, a slot below 1000.
+void TestStoredFixedRooms()
+{
+    std::vector<uint8_t> mem(kArrangeSize);
+    ArrangeView v(mem.data(), mem.size());
+    for (uint16_t r = 0; r < kRoomCount; r++)
+        v.SetHead(r, -1);
+    for (uint16_t slot = 0; slot < kArrangeNodes; slot++)
+    {
+        StoreI32(v.NodePtr(slot) + kNodeNext, -1);
+        StoreI32(v.NodePtr(slot) + kNodeRoom, -1);
+    }
+    FreeList none;
+    auto node = [](int32_t type, int32_t stored) {
+        Node n;
+        StoreI32(n.bytes.data() + kNodeRecordType, type);
+        StoreI32(n.bytes.data() + kNodeFixedStored, stored);
+        return n;
+    };
+    v.WriteNode(8, 1004, node(kFixedRecordType, 0x100), none);  // tr08, stored
+    v.WriteNode(8, 1005, node(kFixedRecordType, 0x100), none);
+    v.WriteNode(24, 1087, node(kFixedRecordType, 0), none);     // pl18, never stored here
+    v.WriteNode(7, 1010, node(kItemRecordType, 0x100), none);   // a dropped item
+    v.WriteNode(6, 200, node(kFixedRecordType, 0x100), none);   // below the first dynamic slot
+    CHECK((v.RoomsWithStoredFixed() == std::vector<uint16_t>{8}));
+    v.WriteNode(24, 1087, node(kFixedRecordType, 0x100), none);
+    CHECK((v.RoomsWithStoredFixed() == std::vector<uint16_t>{8, 24}));
+}
+
 void TestPlayerNodesStayOut()
 {
     auto fresh = [](std::vector<uint8_t>& a) {
@@ -2312,6 +2342,7 @@ int main()
     TestOwnDropTakenBeforeAnswer();
     TestPickupClaims();
     TestRoomHashTolerance();
+    TestStoredFixedRooms();
     TestFlagsNoEcho();
     TestPerPcFlags();
     TestFlagConflict();

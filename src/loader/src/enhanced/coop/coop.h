@@ -328,6 +328,9 @@ namespace enhanced::coop
     // coop.cpp: the character this PC controls in its game now (1 Rebecca, 2 Billy), 0 when it isn't in a game
     // (the title, a load). What a host keeps when its session starts.
     int ControlledCharacterNow();
+    // What a host keeps when its invite session starts: the controlled character, unless this game took the other one
+    // only because it was alone in a split where its own waits (then its own: the joiner gets back the one it played).
+    int OwnCharacterForSession();
     // Review finding 3: whether `unit` can play the remote packed motion (bank loaded, index below the
     // bank's count: the check of the game's own script op 0x579A90). False is logged (a few times per
     // `who`); 0xFFFF is never playable (callers skip it, or pass it on for layer 1, which it clears).

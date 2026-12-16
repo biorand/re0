@@ -50,6 +50,8 @@ namespace enhanced::coop::sync
     inline constexpr size_t kNodeRecordType = 0x0C;
     inline constexpr size_t kNodeRecordId = 0x10;      // record +0x08: the item id of a floor item
     inline constexpr int32_t kItemRecordType = 0x71;   // a floor item (0x78: a script item)
+    inline constexpr int32_t kFixedRecordType = 0x70;  // a fixed object (locfix)
+    inline constexpr size_t kNodeFixedStored = 0x48;   // fixed objects: 0x100 once the room was stored (record +0x40)
 
     // The glue's free-list hooks: Take removes a free slot from its free list (it is about to be
     // used), Release puts a slot back.
@@ -150,6 +152,26 @@ namespace enhanced::coop::sync
         }
 
         uint64_t HashOf(uint16_t room) const { return HashRoom(Snapshot(room)); }
+
+        // Open items day (16 Dec 2026): the rooms with a fixed object (a slot from FirstDynamicSlot, record type 0x70)
+        // whose word at node +0x48 is set (0x100 once the game has stored that room; tr08's 1004-1006, pl18's
+        // 1087-1091). A save record doesn't carry fixed objects, so a guest whose process never stored the room has 0
+        // there: one room resync after each such join. The join sends these rooms with the record instead.
+        std::vector<uint16_t> RoomsWithStoredFixed() const
+        {
+            std::vector<uint16_t> out;
+            if (!Valid())
+                return out;
+            for (uint16_t room = 0; room < kRoomCount; room++)
+                for (auto s : Slots(room))
+                    if (s >= m_firstDynamic && LoadI32(NodePtr(s) + kNodeRecordType) == kFixedRecordType &&
+                        LoadI32(NodePtr(s) + kNodeFixedStored) != 0)
+                    {
+                        out.push_back(room);
+                        break;
+                    }
+            return out;
+        }
 
         // Hashes of the non-empty rooms, except `skipA`/`skipB` (the players' rooms).
         std::vector<RoomHash> RoomHashes(uint16_t skipA, uint16_t skipB) const
