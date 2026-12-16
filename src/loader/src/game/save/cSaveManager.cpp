@@ -12,5 +12,7 @@ namespace game::save
 
     void cSaveManager::execSave() { interop::call<0x613080, &cSaveManager::execSave>(this); }
 
+    bool cSaveManager::load(int type) { return interop::call<0x613390, &cSaveManager::load>(this, type); }
+
     void cSaveManager::storeGameData(int slot) { interop::call<0x6136D0, &cSaveManager::storeGameData>(this, slot); }
 }

@@ -327,6 +327,12 @@ namespace enhanced::coop
     // Guest: how long the host's record has waited for this game's title (its save step: "Loading content") or a
     // busy save manager; 0 when it doesn't wait. The invite glue backs out of the join after 45 s.
     uint64_t SyncLoadWaitMs();
+    // A typewriter in a session (Test session fixes, 16 Dec 2026): reads the save file into the mirror first (the
+    // save screen reads only its header). Called every frame from the save point's op (its script thread): 0 still
+    // reading, 1 read (on the guest the save screen's execSave of one slot may write now), -1 failed.
+    // SyncTypewriterEnd: the save point is over.
+    int SyncTypewriterRead(const void* thread);
+    void SyncTypewriterEnd();
     // The armed session's connection is up: its config becomes the game's (Enabled() from now on).
     bool GoLiveRuntimeSession();
     // M19: the game is closing (its SteamAPI_Shutdown, hooked in main.cpp; once): the network thread stops

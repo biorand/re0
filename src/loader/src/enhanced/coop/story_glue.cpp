@@ -1741,6 +1741,8 @@ namespace
     constexpr uint32_t kSaveNoteMs = 5000;
     OpFn s_origSavePoint;
     uint32_t s_saveNoteUntil;
+    const uint8_t* s_typewriterLogged; // the save point (its thread) whose typewriter was logged
+    const char* s_saveNote = "only the host saves";
 
     int __cdecl Hook_SavePoint(uint8_t* t)
     {
@@ -1756,24 +1758,50 @@ namespace
             AdvanceOp(t);
             return 1;
         }
-        if (t != nullptr && Active() && !IsHost() && ThreadAt(t)->mStep == 0)
+        // Test session fixes (16 Dec 2026): both players save at a typewriter, each to its own save file, as in
+        // single player (the ink ribbon from the bag of the character this player controls: the save point checks
+        // the controlled unit's bag, 0x57AD03). The file is read first (SyncTypewriterRead): on the guest the save
+        // screen writes the whole file from a mirror that was never read, or is older than the host's last save.
+        bool typewriter = false;
+        if (t != nullptr && Active() && ThreadAt(t)->mStep == 0)
         {
             uint32_t a = 0, b = 0;
             ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
-            if ((a & kSavePointItemBox) != 0)
-                return s_origSavePoint(t);
-            uint16_t room;
-            uint8_t index;
-            ThreadTrigger(t, room, index);
-            char code[16];
-            RoomCode(room, code);
-            Log("coop: story: typewriter in %s T%d: only the host saves in co-op; nothing saved here", code, index);
-            uint32_t now = NowMs();
-            s_saveNoteUntil = (now + kSaveNoteMs) == 0 ? 1 : now + kSaveNoteMs;
-            AdvanceOp(t);
-            return 1;
+            if ((a & kSavePointItemBox) == 0)
+            {
+                typewriter = true;
+                int read = enhanced::coop::SyncTypewriterRead(t);
+                if (read == 0)
+                    return 0; // the read runs: this op again next frame
+                if (read < 0)
+                {
+                    s_saveNote = "no save: the save file couldn't be read";
+                    uint32_t now = NowMs();
+                    s_saveNoteUntil = (now + kSaveNoteMs) == 0 ? 1 : now + kSaveNoteMs;
+                    enhanced::coop::SyncTypewriterEnd();
+                    AdvanceOp(t);
+                    return 1;
+                }
+                if (s_typewriterLogged != t)
+                {
+                    uint16_t room;
+                    uint8_t index;
+                    ThreadTrigger(t, room, index);
+                    char code[16];
+                    RoomCode(room, code);
+                    Log("coop: story: typewriter in %s T%d: %s saves here (its own save file, its own character's ink ribbon)", code, index,
+                        IsHost() ? "the host" : "the guest");
+                    s_typewriterLogged = t;
+                }
+            }
         }
-        return s_origSavePoint(t);
+        int r = s_origSavePoint(t);
+        if (r != 0 && (typewriter || (t != nullptr && t == s_typewriterLogged)))
+        {
+            enhanced::coop::SyncTypewriterEnd();
+            s_typewriterLogged = nullptr;
+        }
+        return r;
     }
 
     // --- Character ops in the rest of the other player's run (M9) ---------------------------------------
@@ -3289,7 +3317,7 @@ namespace
         if (s_saveNoteUntil != 0)
         {
             if (static_cast<int32_t>(NowMs() - s_saveNoteUntil) < 0)
-                std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%sonly the host saves", s_status[0] ? ", " : "");
+                std::snprintf(s_status + std::strlen(s_status), sizeof(s_status) - std::strlen(s_status), "%s%s", s_status[0] ? ", " : "", s_saveNote);
             else
                 s_saveNoteUntil = 0;
         }
@@ -3673,6 +3701,7 @@ namespace enhanced::coop
 
     void StoryNoteOnlyHostSaves()
     {
+        s_saveNote = "only the host saves";
         uint32_t until = NowMs() + kSaveNoteMs;
         s_saveNoteUntil = until == 0 ? 1 : until;
     }

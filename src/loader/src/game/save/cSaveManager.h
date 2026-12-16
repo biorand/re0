@@ -36,6 +36,12 @@ namespace game::save
         /// @address 0x613080
         void execSave();
 
+        /// Op 5: reads the save file into the mirror (+0x23A718: its header, then the 20 slots), then by type: a slot
+        /// (0..0x13) or all of them (0x15 with the options, 0x18) applied to the game, or 0x16 only copied to the 20
+        /// records (+0xC8), nothing applied (what the save screen's slot list shows). False while another op runs.
+        /// @address 0x613390
+        bool load(int type);
+
         /// Captures the game into slot's mirror record (execSave's only callers: 0x6131E1, 0x6131F9).
         /// @address 0x6136D0
         void storeGameData(int slot);
@@ -45,9 +51,17 @@ namespace game::save
         int32_t mStep;   ///< +0x08, its step (0 when none runs).
         int32_t mResult; ///< +0x0C, the op's result (5 refused).
         int32_t mSlot;   ///< +0x10, the op's slot.
-        uint8_t _14[0xC8 - 0x14];
+        uint8_t _14[0x04];
+        /// +0x18, the system data (the file header's live copy): options (sSystem, 0x545360) and sGameInfo's
+        /// records (0x5871F0) from +0x20, the owner's SteamID at +0xA0 of it (+0xB8). The title's read fills it
+        /// (applySystemData 0x612910 copies mFileHeader + 8 here); the system data save (execSave type 0x15,
+        /// 0x6139F0) rebuilds it from the game and copies it to mFileHeader + 8, then sets the owner here (0x6126E0).
+        uint8_t mSystem[0xB0];
         uint8_t mRecords[20][kRecordSize]; ///< +0xC8
-        uint8_t _23A708[0x23A7C8 - 0x23A708];
+        uint8_t _23A708[0x10];
+        /// +0x23A718, the save file's header as on disk (the read fills it; execSave checks its owner +0xA0 with
+        /// 0x612600, copies mSystem's first dword here and writes the file from here on, 0x8B3280).
+        uint8_t mFileHeader[0xB0];
         uint8_t mMirror[20][kRecordSize]; ///< +0x23A7C8, the file's slots as they are on disk.
         uint8_t _474E08[0xB8];            // the tail, to the end of the object
     };
@@ -55,7 +69,9 @@ namespace game::save
     static_assert(offsetof(cSaveManager, mStep) == 0x08);
     static_assert(offsetof(cSaveManager, mResult) == 0x0C);
     static_assert(offsetof(cSaveManager, mSlot) == 0x10);
+    static_assert(offsetof(cSaveManager, mSystem) == 0x18);
     static_assert(offsetof(cSaveManager, mRecords) == 0xC8);
+    static_assert(offsetof(cSaveManager, mFileHeader) == 0x23A718);
     static_assert(offsetof(cSaveManager, _23A708) == 0xC8 + 20 * cSaveManager::kRecordSize);
     static_assert(offsetof(cSaveManager, mMirror) == 0x23A7C8);
     static_assert(sizeof(cSaveManager) == 0x474EC0);

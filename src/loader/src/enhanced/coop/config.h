@@ -33,6 +33,7 @@
 //   net_jitter=25        values on both games give a symmetric link (round trip = 2 x net_delay).
 //   net_loss=2           Delay and jitter in ms, loss in percent (0.01 steps), net_reorder=1 lets
 //   net_reorder=0        jitter reorder datagrams (default: in order).
+//   save_slot_only=19    tests: a game save (execSave of one slot) to any other slot is refused, on host and guest
 //   ...                  and the in-game keys of GameOptions below (character=, partner=, puppet_*,
 //                        sync=, story=, enemies=, state_log= ...)
 //   The keys above don't turn co-op on by themselves; any in-game key does (Enabled() from the start,
@@ -124,6 +125,7 @@ namespace enhanced::coop
         uint16_t localPort = 0;
         std::string bindAddress = "127.0.0.1";
         std::string name = "Player";
+        int saveSlotOnly = -1; // save_slot_only=<1..20> in enhanced-debug.ini (tests): a save to any other slot is refused
         bool steam = false;            // transport=steam
         uint64_t peerSteamId = 0;      // peer_steamid
         std::string steamApi = "auto"; // steam_api: auto | messages | p2p
@@ -394,6 +396,12 @@ namespace enhanced::coop
                 cfg.impair.lossPermyriad = percent(key, v);
             else if (key == "net_reorder")
                 cfg.impair.reorder = flag(v);
+            if (key == "save_slot_only")
+            {
+                // Tests (16 Dec 2026): a game save to any other slot is refused. Not an in-game key.
+                cfg.saveSlotOnly = number(key, v, 0, 1, 20) - 1;
+                continue;
+            }
             if (key.rfind("net_", 0) == 0 && key != "net_log")
             {
                 if (key != "net_delay" && key != "net_jitter" && key != "net_loss" && key != "net_reorder")

@@ -646,13 +646,11 @@ namespace
                      why, ok ? "placed" : "NOT placed", room, p.listRoom, p.pos[0], p.pos[1], p.pos[2], p.yaw);
     }
 
-    // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once). `known`: the parked
-    // partner's place (see FixPlayerNodes); `forSelf`: the record is for this game (the hand-back's reload), not swapped.
-    bool CaptureRecord(std::vector<uint8_t>& record, const enhanced::coop::RemotePlace* known = nullptr, bool forSelf = false)
+    // The partner's state that the network gives the puppet, put right for a record: a capture for the other player
+    // (CaptureRecord) and, Test session fixes (16 Dec 2026), the game's own save in a session (Hook_StoreGameData),
+    // the guest's typewriter save included.
+    void PreparePartnerForRecord(const char* why)
     {
-        auto save = SaveObject();
-        if (save == nullptr || save->mOp != 0 || save->mStep != 0)
-            return false;
         // The puppet partner wears the remote player's weapon (M1 copies it with equipWeapon), which
         // before the join comes from the guest's own save and needn't be in that character's bag
         // here. A record with such a partner crashed the guest's load at 0x5120B2 (room init ->
@@ -674,7 +672,7 @@ namespace
                     {
                         partner->equipWeapon(static_cast<uint32_t>(weapon));
                         enhanced::coop::PuppetWeaponReset();
-                        enhanced::Log("coop: sync: capture: partner weapon %u -> %d (its bag's) for the record", worn, weapon);
+                        enhanced::Log("coop: sync: %s: partner weapon %u -> %d (its bag's) for the record", why, worn, weapon);
                     }
                 }
         // The puppet is not solid while the network drives it (+0x16EC bit 0x1, which the player's
@@ -685,7 +683,7 @@ namespace
                 if (partner->mCollision & 1)
                 {
                     partner->offCommonFlag(1);
-                    enhanced::Log("coop: sync: capture: puppet made solid again for the record");
+                    enhanced::Log("coop: sync: %s: puppet made solid again for the record", why);
                 }
                 // The damage and grab bits 0x100 / 0x200 and the status 0x100 go into the record too (record
                 // +0x10 0x100 / 0x800 / 0x200, 0x512EC0): the puppet's come from the remote player's state
@@ -700,10 +698,20 @@ namespace
                     if (status != 0)
                         partner->offPlayerFlag(kStatusHeld);
                     if (bits != 0 || status != 0)
-                        enhanced::Log("coop: sync: capture: the puppet's damage bits 0x%X and status 0x%X cleared for the record", bits,
-                                     status);
+                        enhanced::Log("coop: sync: %s: the puppet's damage bits 0x%X and status 0x%X cleared for the record", why,
+                                     bits, status);
                 }
             }
+    }
+
+    // Host: the game as a save record (0x6136D0 into the spare slot, which is put back at once). `known`: the parked
+    // partner's place (see FixPlayerNodes); `forSelf`: the record is for this game (the hand-back's reload), not swapped.
+    bool CaptureRecord(std::vector<uint8_t>& record, const enhanced::coop::RemotePlace* known = nullptr, bool forSelf = false)
+    {
+        auto save = SaveObject();
+        if (save == nullptr || save->mOp != 0 || save->mStep != 0)
+            return false;
+        PreparePartnerForRecord("capture");
         int slot = Opt().spareSlot;
         // cSaveManager outside the 20 records and the 20 mirrors (header, the gap between them, the
         // tail): a capture into the borrowed slot must leave it as it was. Checked on every capture.
@@ -1823,8 +1831,65 @@ namespace enhanced::coop
         return !cfg.steam && sync::IsLoopbackPeer(cfg.peer.c_str());
     }
 
+    // Test session fixes (16 Dec 2026): the guest saves at a typewriter, as in single player, to its own save file.
+    // The save screen reads only the file's header before it saves (op 6, 0x612A10: "Loading content" and the
+    // owner check), and execSave writes the whole file from the mirror. A guest that joined from the title never
+    // read its mirror (every slot "No Data", the owner 0: result 5, or its other saves blanked), and on one PC
+    // the host's saves since its boot read aren't in it. So the guest's typewriter reads the file into the mirror
+    // first (load 0x16: mirror and records, nothing applied to the game; SyncTypewriterRead), and only then,
+    // while that save screen is open (not the clear save's), its execSave of one slot goes through.
+    enum class TypewriterRead
+    {
+        Idle,
+        Reading,
+        Done,
+    };
+    TypewriterRead s_twState = TypewriterRead::Idle;
+    const void* s_twThread; // the save point's script thread
+    uint64_t s_twStartMs;
+    uint64_t s_typewriterReadMs; // the typewriter read the file (0: no)
+    uint64_t s_saveScreenMs;     // the save screen's last update (Hook_SaveScreen)
+
+    bool TypewriterSaveAllowed(const ::game::save::cSaveManager* mgr)
+    {
+        auto sm = ::game::save::sSaveManager::m_instance;
+        uint64_t now = NowMs64();
+        // A slot (0..19), then the system data (0x15: the options, the counters; the save worker writes it right after
+        // the slot, and refused it ends the save as failed).
+        return s_typewriterReadMs != 0 && now - s_saveScreenMs < 1000 && sm != nullptr && sm->mSavePoint != 0x0C && mgr->mOp == 3 &&
+               ((mgr->mSlot >= 0 && mgr->mSlot < 20) || mgr->mSlot == 0x15);
+    }
+
     void RefusedSaveOp(::game::save::cSaveManager* mgr, void (::game::save::cSaveManager::*orig)())
     {
+        // The test guard (save_slot_only=): no other slot, no new or deleted file.
+        int only = GetConfig().saveSlotOnly;
+        if (only >= 0 && mgr->mStep == 1 && (orig != &::game::save::cSaveManager::execSave || (mgr->mSlot >= 0 && mgr->mSlot < 20 && mgr->mSlot != only)))
+        {
+            Log("coop: sync: save op %d (slot %d) refused: save_slot_only=%d (a test)", mgr->mOp, mgr->mSlot + 1, only + 1);
+            mgr->mResult = kSaveResultRefused;
+            mgr->mStep = 0;
+            return;
+        }
+        // The save worker's second write is the system data (type 0x15, 0x6139F0: the options and sGameInfo's records
+        // from this game, the owner set only after the copy). In a co-op typewriter save it isn't written, on either
+        // PC: the file keeps the system data it had (the slot's write keeps the header the read brought, mSystem is
+        // that same copy). Reported as done (result 0), so the save screen says the save worked.
+        if (GetConfig().session && mgr->mStep == 1 && orig == &::game::save::cSaveManager::execSave && mgr->mSlot == 0x15 &&
+            TypewriterSaveAllowed(mgr))
+        {
+            Log("coop: sync: typewriter save: the system data (type 0x15) not written: the file keeps its own");
+            mgr->mResult = 0;
+            mgr->mStep = 0;
+            return;
+        }
+        if (GuestNoSave() && mgr->mStep == 1 && orig == &::game::save::cSaveManager::execSave && TypewriterSaveAllowed(mgr))
+        {
+            Log("coop: sync: the guest saves at a typewriter: slot %d of its own save file (read %llu ms before)", mgr->mSlot + 1,
+                static_cast<unsigned long long>(NowMs64() - s_typewriterReadMs));
+            (mgr->*orig)();
+            return;
+        }
         if (!GuestNoSave() || mgr->mStep != 1)
         {
             (mgr->*orig)();
@@ -1853,9 +1918,18 @@ namespace enhanced::coop
     void __fastcall Hook_StoreGameData(::game::save::cSaveManager* mgr, void* /*edx*/, int slot)
     {
         enhanced::coop::RemotePlace elsewhere;
-        bool apart = false;
-        Guarded([&] { apart = FixPlayerNodes("save", &elsewhere); });
+        bool apart = false, lifted = false;
+        Guarded([&] {
+            if (GetConfig().session)
+            {
+                PreparePartnerForRecord("save");
+                lifted = enhanced::coop::SpectatorParkForCapture(true);
+            }
+            apart = FixPlayerNodes("save", &elsewhere);
+        });
         mgr->storeGameData(slot);
+        if (lifted)
+            Guarded([] { enhanced::coop::SpectatorParkForCapture(false); });
         if (apart && slot >= 0 && slot < 20)
             Guarded([&]
             {
@@ -1885,6 +1959,7 @@ namespace enhanced::coop
 
     void __fastcall Hook_SaveScreen(::game::gui::uGUISave* screen)
     {
+        s_saveScreenMs = NowMs64();
         Guarded([&]
         {
             auto mgr = ::game::save::sSaveManager::m_instance;
@@ -2525,6 +2600,65 @@ namespace enhanced::coop
             room);
         area->jump(&::game::area::aTitle::DTI);
         return true;
+    }
+
+    int SyncTypewriterRead(const void* thread)
+    {
+        auto save = SaveObject();
+        if (save == nullptr)
+            return -1;
+        uint64_t now = NowMs64();
+        bool busy = save->mOp != 0 || save->mStep != 0;
+        // A read for another save point, or an old one (its save point ended some other way): read again.
+        if (s_twState == TypewriterRead::Done && (thread != s_twThread || now - s_typewriterReadMs > 5000))
+            s_twState = TypewriterRead::Idle;
+        switch (s_twState)
+        {
+        case TypewriterRead::Idle:
+            s_typewriterReadMs = 0;
+            if (busy || !save->load(0x16))
+                return 0; // another op runs: the next frame
+            s_twState = TypewriterRead::Reading;
+            s_twThread = thread;
+            s_twStartMs = now;
+            return 0;
+        case TypewriterRead::Reading:
+            if (busy)
+            {
+                if (now - s_twStartMs < 15000)
+                    return 0;
+                Log("coop: sync: typewriter: the save file's read didn't end in 15 s: no save here");
+                s_twState = TypewriterRead::Idle;
+                return -1;
+            }
+            if (save->mResult != 0)
+            {
+                Log("coop: sync: typewriter: reading the save file failed (result %d): no save here", save->mResult);
+                s_twState = TypewriterRead::Idle;
+                return -1;
+            }
+            // The system data as the file has it, as the title's read leaves it (applySystemData, without applying the
+            // options to the game): a game that never read the file (a guest that joined from the title, a test host's
+            // debug New Game) has none, and the slot's write copies its first dword into the file's header. 16 Dec 2026:
+            // the guest's typewriter save wrote the file with that empty system data (its second write, type 0x15),
+            // the owner 0 included, and no game could read the shared data0.bin until it was written again.
+            std::memcpy(save->mSystem, save->mFileHeader, sizeof(save->mSystem));
+            s_twState = TypewriterRead::Done;
+            s_typewriterReadMs = now;
+            Log("coop: sync: typewriter: the save file read first (%llu ms; op 5 type 0x16: the mirror and the slot list, nothing "
+                "applied to the game)",
+                static_cast<unsigned long long>(now - s_twStartMs));
+            return 1;
+        case TypewriterRead::Done:
+            return 1;
+        }
+        return -1;
+    }
+
+    void SyncTypewriterEnd()
+    {
+        s_twState = TypewriterRead::Idle;
+        s_typewriterReadMs = 0;
     }
 
     uint64_t SyncLoadWaitMs()
