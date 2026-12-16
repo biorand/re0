@@ -162,6 +162,9 @@ namespace enhanced
     // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
     // 2.7, before the game opens its sound output.
     void InstallAudioFollow();
+    // The game is made per-monitor DPI aware before it makes its window (dpi.cpp), so Windows doesn't stretch it on a
+    // monitor scaled above 100%.
+    void InstallDpiAwareness();
     // Full screen borderless or exclusive (the Fullscreen setting), Alt+Enter, and Alt opening nothing (display.cpp).
     // Before WinMain makes the window and the device; after InstallOptionsMenu (which reads the setting) and
     // InstallConfigSave.
