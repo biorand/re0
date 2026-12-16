@@ -543,6 +543,8 @@ namespace
             if (RuntimeSessionState() == 1 && IsHostRole())
                 DisarmRuntimeSession("this game joins someone else's");
             s_host.Forget();
+            // Review NET-09: a delayed leave of this lobby from the last join would take this new join out of it.
+            std::erase_if(s_leaves, [&](const DelayedLeave& l) { return l.lobby == o.lobby; });
             s_lobby->Enter(o.lobby);
         }
         if (o.setMemberState)
