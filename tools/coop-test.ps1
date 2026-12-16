@@ -2777,6 +2777,10 @@ function Press-Take([string[]]$Takers) {
     # 1.5 s for the bags to cross, and the pickup guard's take-back (0.5 s after normal play) under the simulator.
     Start-Sleep -Milliseconds 2000
     $b1 = @{ A = (Bottles A); B = (Bottles B) }; $f1 = @{ A = (FloorBottles A); B = (FloorBottles B) }
+    # Under loss the guard's take-back of a late double take can come 0.8-0.9 s after the other's pickup lands (the
+    # regression soak, 16 Dec 2026): up to 3 s more for the bags to settle before a double counts.
+    $d = (Get-Date).AddSeconds(3)
+    while ((Get-Date) -lt $d -and -not (($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1)) { Start-Sleep -Milliseconds 500; $b1 = @{ A = (Bottles A); B = (Bottles B) }; $f1 = @{ A = (FloorBottles A); B = (FloorBottles B) } }
     # Kept: bags + floor grew by exactly the one drop on each PC (0: an item lost, 2: one doubled).
     $kept = @('A', 'B' | % { ($b1[$_] + $f1[$_]) - ($b0[$_] + $f0[$_]) })
     [pscustomobject]@{ Who = $Who; Takers = ($Takers -join '+'); A = "$($b0.A)->$($b1.A)"; B = "$($b0.B)->$($b1.B)"; Ok = ($b1.A - $b0.A) -eq 1 -and ($b1.B - $b0.B) -eq 1
