@@ -139,6 +139,7 @@ namespace enhanced::coop::enemy
     };
 
     inline constexpr uint8_t kTypeCrow = 0x2B;
+    inline constexpr uint8_t kTypeQueenLeech = 0x47;
 
     inline TakeoverAction ChooseTakeoverAction(const EnemyState& s)
     {
@@ -151,6 +152,18 @@ namespace enhanced::coop::enemy
             // crow, whose routine 2 is the fall (it plays out).
             if (s.type == kTypeCrow)
                 return a;
+            a.setAction = true;
+            a.routine = 1;
+            return a;
+        }
+        if (s.type == kTypeQueenLeech && s.routine == 1)
+        {
+            // The Queen Leech's AI pushes some of its subs (0x4C4350 saves the action at +0x67B4..+0x67C0, arg 1) and
+            // they pop back at their end (0x4C4320); one entered with any other arg ends in setAction(1, 16), and sub
+            // 16's handler is empty (0x9E2AC0): its dispatcher (0x4C24D0..0x4C251E) runs while step is 0, so the frame
+            // never ended. A takeover can't restart a pushed sub (a puppet has no saved action): the host taking the
+            // leech over from the guest in sub 11 (the guest in pl18 first, split 11) hung (16 Dec 2026). Its AI
+            // starts again at its decide state, sub 0.
             a.setAction = true;
             a.routine = 1;
             return a;

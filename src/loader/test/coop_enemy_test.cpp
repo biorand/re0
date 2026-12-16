@@ -538,6 +538,14 @@ void TestTakeoverAction()
     CHECK(a.setAction && a.routine == 1 && a.sub == 0 && a.arg == 0);
     s.type = kTypeCrow;
     CHECK(!ChooseTakeoverAction(s).setAction);
+    // The Queen Leech in a pushed sub (11): its AI starts again at sub 0 (a sub restarted without its saved action
+    // ends in the empty sub 16).
+    s.type = kTypeQueenLeech;
+    s.routine = 1;
+    s.sub = 11;
+    s.arg = 0;
+    a = ChooseTakeoverAction(s);
+    CHECK(a.setAction && a.routine == 1 && a.sub == 0 && a.arg == 0);
     s.type = 0x10;
     s.routine = 4;
     CHECK(!ChooseTakeoverAction(s).setAction);
