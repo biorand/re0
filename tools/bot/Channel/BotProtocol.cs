@@ -127,6 +127,8 @@ public enum BotDebugActionKind : uint
     CoopTest = 15, // co-op tests: i0 = 1 drop the other player's story trigger replays for i1 ms; 2 simulate i1 ms delay +- i2 ms
                    // jitter and i3/100 % loss (flags & 1: reorder); 3 cut the link both ways for i1 ms; 4 end the connection now; 5 drop the test item here
     OpenItemBox = 16,
+    AudioTest = 19,
+    SaveGame = 20,
 }
 
 [Flags]
