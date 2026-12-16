@@ -22,11 +22,34 @@
 // So such a wear goes the inventory's way: Start (after preLoad), then Tick every frame with isLoadEnd until it says
 // loaded, and equip then. kMaxFrames bounds the wait (a resource that never loads, as a missing file): the weapon is
 // worn anyway, as before.
+//
+// The weapon's motions come with it too: equipWeapon sets the player's weapon motion lists (uModel +0xEF4 banks 2 and 3,
+// setPlayerWeaponMotionList 0x517360), which it only looks up (sResource +0x30 with flag 0x80: no load) and sets null
+// when they aren't loaded; the player then can't play its weapon's walk (the bot's SMG before the load came first:
+// Open items day, the SMG walk).
+//
+// The test wear (CoopTest 41) equips as the inventory's Equip does: the item's slot in the bag (BagSlotOf) becomes the
+// equipped one (cBaggage::EquipWeapon 0x4DB2F0), so the bag and the hand agree.
 
 #include <cstdint>
 
 namespace enhanced::coop
 {
+    // The bag's grid (cBaggage +0x04, then the personal slot); the second half of a two-slot item holds kBagFiller.
+    constexpr int kBagGridSlots = 6;
+    constexpr int32_t kBagFiller = 180;
+
+    // The first grid slot holding item, or -1 (none, or item is empty or the filler).
+    inline int BagSlotOf(const int32_t (&ids)[kBagGridSlots], int32_t item)
+    {
+        if (item <= 0 || item == kBagFiller)
+            return -1;
+        for (int i = 0; i < kBagGridSlots; i++)
+            if (ids[i] == item)
+                return i;
+        return -1;
+    }
+
     class WeaponLoad
     {
     public:

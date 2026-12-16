@@ -55,8 +55,9 @@ namespace enhanced::coop
     // The puppet's weapon was changed by someone else: DrivePuppet sets the remote one again.
     void PuppetWeaponReset();
     // Wears weapon on unit (one of this PC's two characters) as the inventory does: its chara resource loaded first, so
-    // its effects (the molotov's flame) work (weapon_load.h). The test wear (CoopTest 41) uses it.
-    void WearLocalLoaded(::game::chara::uPlayerBase* unit, uint32_t weapon, const char* who);
+    // its effects (the molotov's flame) and its motions work (weapon_load.h). asInventory: it ends as the inventory's Equip
+    // does for our own player (dispWeapon, resetWeaponAnim). The test wear (CoopTest 41) uses it.
+    void WearLocalLoaded(::game::chara::uPlayerBase* unit, uint32_t weapon, const char* who, bool asInventory);
 
     // Shared world state (sync_glue.cpp, M2). All game thread.
     void InstallSyncHooks();
@@ -318,9 +319,11 @@ namespace enhanced::coop
     // so a long fight never ends in a game over (the hits still show in the log); 0 0 turns it off.
     void EnemyDebugKeepHp(int min, int set, bool struggle);
     void EnemyDebugDrop(int slot, int dy);
-    // Test (bot CoopTest 41): our player wears the weapon of `item` (sItem::ItemtoWeapon), as closing the inventory
-    // does after an Equip (the bot's EquipSlot changes only the bag's equipped slot, not the weapon in the hand).
-    void EffectDebugWear(int item);
+    // Test (bot CoopTest 41): our player equips `item` as the inventory's Equip does: the item's slot in its bag (`amount`
+    // of it added first, as a pickup places it, when it isn't there) becomes the equipped one (cBaggage::EquipWeapon), and
+    // the weapon is loaded and worn as closing the inventory does (applyPlayerStatus). The bag and the hand always agree
+    // (the bot's EquipSlot changes only the bag's equipped slot, not the weapon in the hand).
+    void EffectDebugWear(int item, int amount);
     // Test (bot CoopTest 7): the inventory / map pause policy (0 the co-op rule, 1 always, 2 never).
     void MenuDebugPolicy(int policy);
     // Test (bot CoopTest 24): the single-player zap: control goes to the other character (both in this room). Refused

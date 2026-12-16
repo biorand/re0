@@ -1512,6 +1512,17 @@ void TestWeaponLoad()
     CHECK(last == Step::WearLate && weapon == 9 && frames == WeaponLoad::kMaxFrames && n == WeaponLoad::kMaxFrames - 1);
 }
 
+// The test wear's bag slot (CoopTest 41 equips the item where the bag has it).
+void TestBagSlotOf()
+{
+    using enhanced::coop::BagSlotOf;
+    const int32_t billy[6] = {3, 2, 32, 0, 0, 0};
+    CHECK(BagSlotOf(billy, 3) == 0 && BagSlotOf(billy, 32) == 2 && BagSlotOf(billy, 11) == -1);
+    const int32_t smg[6] = {3, 2, 11, 180, 11, 180}; // two-slot items: the filler after each; the first one counts
+    CHECK(BagSlotOf(smg, 11) == 2);
+    CHECK(BagSlotOf(smg, 180) == -1 && BagSlotOf(smg, 0) == -1 && BagSlotOf(billy, 0) == -1);
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -1534,6 +1545,7 @@ int main()
     TestSwapHandshake();
     TestSwapLabels();
     TestWeaponLoad();
+    TestBagSlotOf();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

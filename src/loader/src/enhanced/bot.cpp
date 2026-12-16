@@ -1036,7 +1036,7 @@ namespace
                     enhanced::coop::SwapDebugHold(static_cast<uint32_t>(a.i1)); // hold to swap: the button held i1 ms (0 lets go)
                     break;
                 case 41:
-                    enhanced::coop::EffectDebugWear(a.i1);
+                    enhanced::coop::EffectDebugWear(a.i1, a.i2);
                     break;
                 case 42:
                     enhanced::DebugMenuTestOpen(a.i1 != 0); // the F5 debug menu open (i1 1) or closed (0), without the focus

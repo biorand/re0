@@ -25,6 +25,7 @@
 
 #include "../coop/combat_format.h"
 #include "../coop/coop.h"
+#include "../coop/weapon_load.h"
 #include "../guard.h"
 #include "../hook.h"
 #include "../log.h"
@@ -787,7 +788,7 @@ namespace enhanced::coop
             a, b, c, d);
     }
 
-    void EffectDebugWear(int item)
+    void EffectDebugWear(int item, int amount)
     {
         Guarded([&] {
             auto players = chara::sPlayer::m_instance;
@@ -795,10 +796,30 @@ namespace enhanced::coop
             auto unit = players != nullptr ? players->mpControlled : nullptr;
             if (unit == nullptr || items == nullptr)
                 return;
-            int32_t weapon = items->ItemtoWeapon(static_cast<int32_t>(static_cast<chara::uCharaBase*>(unit)->getCharaID()), item);
-            Log("coop: fx: test: item %d is weapon %d; wearing it (was %u)", item, weapon, unit->mWeapon);
+            auto bag = items->GetCharBag(static_cast<int32_t>(static_cast<chara::uCharaBase*>(unit)->getCharaID()));
+            if (bag == nullptr)
+                return;
+            int32_t ids[enhanced::coop::kBagGridSlots];
+            for (int i = 0; i < enhanced::coop::kBagGridSlots; i++)
+                ids[i] = bag->mSlots[i].mId;
+            int slot = enhanced::coop::BagSlotOf(ids, item);
+            bool added = false;
+            if (slot < 0)
+            {
+                int got = bag->GetItem(item, amount > 0 ? amount : 1);
+                added = got >= 0 && got < enhanced::coop::kBagGridSlots;
+                slot = added ? got : -1;
+            }
+            if (slot < 0)
+            {
+                Log("coop: fx: test: item %d isn't in the bag and doesn't fit: nothing worn", item);
+                return;
+            }
+            int32_t weapon = bag->EquipWeapon(slot);
+            Log("coop: fx: test: item %d in bag slot %d%s is weapon %d; equipped as the inventory does (was %u)", item, slot,
+                added ? " (added)" : "", weapon, unit->mWeapon);
             if (weapon >= 0)
-                enhanced::coop::WearLocalLoaded(unit, static_cast<uint32_t>(weapon), "test wear");
+                enhanced::coop::WearLocalLoaded(unit, static_cast<uint32_t>(weapon), "test wear", true);
         });
     }
 
