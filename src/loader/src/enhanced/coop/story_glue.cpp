@@ -2171,7 +2171,14 @@ namespace
         int32_t pc = ThreadAt(t)->mPc;
         uint16_t room;
         uint8_t index;
-        if (script == nullptr || pc < 0 || ReadBE32(script + pc + 2) != kSubjectPartnerBE || !OwnActionRun(t, room, index))
+        if (script == nullptr || pc < 0)
+            return false;
+        // After a skipped CharChange2 (KeepOwn) the script's 0x20000 is the partner it switched to (pl0c T4: the
+        // partner on the lift rides it while the presser stays).
+        uint32_t subject = ReadBE32(script + pc + 2);
+        if (IsSwapped(t))
+            subject = subject == kSubjectControlledBE ? kSubjectPartnerBE : subject == kSubjectPartnerBE ? kSubjectControlledBE : subject;
+        if (subject != kSubjectPartnerBE || !OwnActionRun(t, room, index))
             return false;
         uint8_t type = script[pc + 6], id = script[pc + 7];
         int threadRoom = ThreadAt(t)->mRoom;
