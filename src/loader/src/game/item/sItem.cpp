@@ -19,4 +19,6 @@ namespace game::chara
     cBaggage* sItem::GetCharBag(int32_t charaId) { return interop::call<0x4DC8B0, &sItem::GetCharBag>(this, charaId); }
 
     int32_t sItem::ItemtoWeapon(int32_t charId, int32_t item) { return interop::call<0x4DD580, &sItem::ItemtoWeapon>(this, charId, item); }
+
+    void sItem::trade(int mainSlot, int partnerSlot) { interop::call<0x4DDFC0, &sItem::trade>(this, mainSlot, partnerSlot); }
 }

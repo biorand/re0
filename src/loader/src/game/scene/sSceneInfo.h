@@ -40,6 +40,12 @@ namespace game::scene
         /// @address 0x61DDE0
         void sceneDelete(SceneInfo* scene);
 
+        /// @address 0x61A4A0
+        static int getRoomNo(uint32_t sceneRoom);
+
+        /// @address 0x61A520
+        static int getStageNo(uint32_t sceneRoom);
+
         uint8_t _00[0x20];
         SceneInfo* mpCurrent; ///< +0x20, the current scene.
         uint8_t _24[0x2DC70 - 0x24];

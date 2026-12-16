@@ -56,6 +56,10 @@ namespace game::chara
         /// @address 0x509730
         void animSet(uint32_t motion, uint32_t flags, float interp, float start);
 
+        /// The weapon number used with the player type to select a character resource.
+        /// @address 0x50F740
+        uint32_t getWeaponNo() const;
+
         /// The chara type of the weapon in the hand: equipWeapon makes it with sGameChara::create(kWeaponCharaType, weapon),
         /// which binds the resource as it is then (sGameChara::charLoad, once).
         static constexpr int kWeaponCharaType = 0x74;

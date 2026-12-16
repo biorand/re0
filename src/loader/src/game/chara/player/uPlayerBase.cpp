@@ -16,6 +16,8 @@ namespace game::chara
 
     void uPlayerBase::equipWeapon(uint32_t weapon) { interop::call<0x50D870, &uPlayerBase::equipWeapon>(this, weapon); }
 
+    uint32_t uPlayerBase::getWeaponNo() const { return interop::call<0x50F740, &uPlayerBase::getWeaponNo>(this); }
+
     void uPlayerBase::offPlayerFlag(uint32_t bits) { interop::call<0x512050, &uPlayerBase::offPlayerFlag>(this, bits); }
 
     uint32_t uPlayerBase::onHit(void* attacker, float* hitPos, uint32_t group, uint32_t index, uint32_t extra) { return interop::call<0x512570, &uPlayerBase::onHit>(this, attacker, hitPos, group, index, extra); }

@@ -23,6 +23,10 @@ namespace game::chara
         /// @address 0x4ECCF0
         void resetAfterChg();
 
+        /// Reloads the costume of a player type (0 Rebecca, 1 Billy) from sPlayerCostume.
+        /// @address 0x4EBCC0
+        void changePlayerCostume(int type);
+
         /// Sets the team mode: follow (1) or stay (0).
         /// @address 0x4ECDF0
         void setPlayerTrace(uint8_t follow);

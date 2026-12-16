@@ -164,6 +164,7 @@ add_library(dinput8 SHARED
     src/game/chara/sGameChara.cpp
     src/game/chara/uCharaBase.cpp
     src/game/collision/sEventCollision.cpp
+    src/game/costume/sPlayerCostume.cpp
     src/game/door/sDoorLoad.cpp
     src/game/event/cEventCmd.cpp
     src/game/extra/sExtraData.cpp
@@ -172,6 +173,7 @@ add_library(dinput8 SHARED
     src/game/gui/cGUIObjMessageGame.cpp
     src/game/gui/dialog/sDialog.cpp
     src/game/gui/fade/uGUIFade.cpp
+    src/game/gui/map/uMapManager.cpp
     src/game/gui/option/uOptionManager.cpp
     src/game/gui/pause/uGUIPause.cpp
     src/game/gui/save/uGUISave.cpp

@@ -3,6 +3,7 @@
 // prog\game\gui\sub\sSubMenu.cpp
 
 #include "game/gui/option/uOptionManager.h"
+#include "game/gui/map/uMapManager.h"
 #include "game/gui/sub/uGUISubMenu.h"
 #include "interop/interop.h"
 
@@ -26,7 +27,7 @@ namespace game::gui
         int32_t mMode;
         uint8_t _30[0x60 - 0x30];
         uGUISubMenu* mpGUI; ///< +0x60
-        void* mpMap;        ///< +0x64, the map (uMapManager)
+        uMapManager* mpMap; ///< +0x64, the map.
         /// +0x68, the in-game Options (initialize 0x5D7D9A makes it, with mInGame set, on move line 22): the status
         /// screen's Options starts it (0x5D84F5, mode 9) and waits for isEnd (0x5D855C).
         uOptionManager* mpOption;

@@ -4,6 +4,8 @@
 
 namespace game::chara
 {
+    void sPlayer::changePlayerCostume(int type) { interop::call<0x4EBCC0, &sPlayer::changePlayerCostume>(this, type); }
+
     void sPlayer::playerChange(int mode) { interop::call<0x4ECC30, &sPlayer::playerChange>(this, mode); }
 
     void sPlayer::resetAfterChg() { interop::call<0x4ECCF0, &sPlayer::resetAfterChg>(this); }

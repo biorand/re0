@@ -25,6 +25,18 @@ namespace game::gui
         /// @address 0x5E7C30
         void setupPlayerStatus();
 
+        /// Redraws both bag grids from sItem.
+        /// @address 0x5E7240
+        void setupItemBag();
+
+        /// Updates both grids with the current stack division preview.
+        /// @address 0x5E7370
+        void setupItemBagOnDivide();
+
+        /// Refreshes the command permissions, including Exchange, from sPlayer.
+        /// @address 0x5E7940
+        void setupPermit();
+
         /// Whether the parts setupPlayerStatus sets exist: not in the first frames of the first opening (the GUI still
         /// loads; seen in game: null for ~80 ms of the join's item-get screen).
         bool statusReady() const
@@ -33,7 +45,12 @@ namespace game::gui
                    mpSubWindow != nullptr;
         }
 
-        uint8_t _00[0x38C];
+        uint8_t _00[0x28B];
+        uint8_t mExchangeBlock;     ///< +0x28B, sPlayer's permit check 8 (0 permits Exchange).
+        uint8_t _28C[0x290 - 0x28C];
+        int32_t mScreen;             ///< +0x290, 0 selects moveSubMenuMain.
+        int32_t mState;              ///< +0x294, moveSubMenuMain's state (8 divides a stack for Exchange).
+        uint8_t _298[0x38C - 0x298];
         /// +0x38C, the floor item the item screen offers (setupPickupItem 0x5E7C00, from sSubMenu::SubPict_Ready_Get);
         /// the screen's take deletes it (sItemPut::DeleteItem) and clears this (0x5D7950, 0x5E67A5).
         chara::uItem* mpPickupItem;
@@ -47,6 +64,8 @@ namespace game::gui
         void* mpSubWindow;     ///< +0x434, the partner's window (shown with a partner, hidden on the item screen)
     };
     static_assert(offsetof(uGUISubMenu, mpPickupItem) == 0x38C);
+    static_assert(offsetof(uGUISubMenu, mExchangeBlock) == 0x28B);
+    static_assert(offsetof(uGUISubMenu, mState) == 0x294);
     static_assert(offsetof(uGUISubMenu, mpMainStatus) == 0x408);
     static_assert(offsetof(uGUISubMenu, mpSubCondition) == 0x414);
     static_assert(offsetof(uGUISubMenu, mpSubWindow) == 0x434);

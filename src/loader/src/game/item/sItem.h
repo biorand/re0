@@ -68,6 +68,10 @@ namespace game::chara
     class sItem
     {
     public:
+        /// Exchanges two grid slots (the main player's and the partner's).
+        /// @address 0x4DDFC0
+        void trade(int mainSlot, int partnerSlot);
+
         /// The weapon of item for character charId (0x4DD580 is what equipping maps it with).
         /// @return the weapon id, or -1.
         /// @address 0x4DD580
