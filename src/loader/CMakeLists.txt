@@ -117,6 +117,7 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/coop/instance.cpp
+    src/enhanced/coop/save_redirect.cpp
     src/enhanced/coop/config.cpp
     src/enhanced/coop/transport.cpp
     src/enhanced/coop/steam_link.cpp

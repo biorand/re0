@@ -303,7 +303,10 @@ static void Init(HMODULE self)
         wchar_t debugIni[MAX_PATH * 2];
         bool haveDebugIni = enhanced::DebugIniPath(debugIni);
         if (enhanced::coop::LoadConfig(haveDebugIni ? debugIni : nullptr, coopArgs, coopArgWarnings))
+        {
             enhanced::coop::InstallInstanceHooks(s_exe);
+            enhanced::coop::InstallSaveRedirect(s_exe);
+        }
     }}
 
 // extern "C": MinGW otherwise links its own empty DllMain instead.

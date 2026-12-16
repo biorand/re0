@@ -34,6 +34,8 @@
 //   net_loss=2           Delay and jitter in ms, loss in percent (0.01 steps), net_reorder=1 lets
 //   net_reorder=0        jitter reorder datagrams (default: in order).
 //   save_slot_only=19    tests: a game save (execSave of one slot) to any other slot is refused, on host and guest
+//   save_file=<path>     tests: this game's data0.bin is that local file, not the Steam Cloud's (ISteamRemoteStorage's
+//                        calls for data0.bin go to it; save_redirect.cpp): a PC with its own save file, or none yet
 //   ...                  and the in-game keys of GameOptions below (character=, partner=, puppet_*,
 //                        sync=, story=, enemies=, state_log= ...)
 //   The keys above don't turn co-op on by themselves; any in-game key does (Enabled() from the start,
@@ -126,6 +128,7 @@ namespace enhanced::coop
         std::string bindAddress = "127.0.0.1";
         std::string name = "Player";
         int saveSlotOnly = -1; // save_slot_only=<1..20> in enhanced-debug.ini (tests): a save to any other slot is refused
+        std::string saveFile;  // save_file=<path> in enhanced-debug.ini (tests): data0.bin is this local file (save_redirect.cpp)
         bool steam = false;            // transport=steam
         uint64_t peerSteamId = 0;      // peer_steamid
         std::string steamApi = "auto"; // steam_api: auto | messages | p2p
@@ -400,6 +403,12 @@ namespace enhanced::coop
             {
                 // Tests (16 Dec 2026): a game save to any other slot is refused. Not an in-game key.
                 cfg.saveSlotOnly = number(key, v, 0, 1, 20) - 1;
+                continue;
+            }            if (key == "save_file")
+            {
+                // Tests (16 Dec 2026): data0.bin is this local file (a guest PC with its own save file, or none). Not an
+                // in-game key.
+                cfg.saveFile = v;
                 continue;
             }
             if (key.rfind("net_", 0) == 0 && key != "net_log")
