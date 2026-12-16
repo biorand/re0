@@ -588,7 +588,7 @@ void TestFlagsNoEcho()
 // runs its own door (16 Dec 2026).
 void TestPerPcFlags()
 {
-    CHECK(PerPcFlag(103) && PerPcFlag(104) && !PerPcFlag(92) && !PerPcFlag(105));
+    CHECK(PerPcFlag(103) && PerPcFlag(104) && PerPcFlag(408) && !PerPcFlag(92) && !PerPcFlag(105) && !PerPcFlag(240));
     World w(1);
     w.Start();
     w.Run(200);

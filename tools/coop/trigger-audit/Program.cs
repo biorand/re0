@@ -39,6 +39,8 @@ foreach (var path in Directory.GetFiles(Path.Combine(game, "nativePC", "event"),
     scripts.Add((Path.GetFileNameWithoutExtension(path), file, w));
 }
 var (objectTriggers, perPcFlags) = FindObjectTriggers(scripts);
+var (sceneTriggers, handoffFlags) = FindSceneTriggers(scripts);
+perPcFlags.UnionWith(handoffFlags);
 var liveBgFlags = FindLiveBgChangeFlags(scripts, bgRules);
 foreach (var (stem, file, walks) in scripts)
 {
@@ -60,6 +62,7 @@ foreach (var (stem, file, walks) in scripts)
         var localFlags = written.Where(n => !read.Contains(n) || cleared.Contains(n) || others.Contains(n)).OrderBy(n => n).ToList();
         bool partnerZone = trig.ConditionType is 4 or 5 && (trig.Param2 & 0xFFFF0000u) == 0x30000;
         var verdict = objectTriggers.Contains((stem, t)) ? "Local:object"
+            : sceneTriggers.Contains((stem, t)) ? "Local:scene"
             : effects.Count > 0
             ? (cats.Contains(Cat.Partner) ? "effect+partner" : "effect")
             : cats.Contains(Cat.Partner) ? (localFlags.Count > 0 ? "partner+localflag" : "PartnerOnly")
@@ -95,6 +98,9 @@ foreach (var (stem, file, walks) in scripts)
                     : verdict == "Local:object"
                     ? $"{string.Join(", ", ops.Where(o => o.Opcode == O.obj_move).Select(o => $"obj_move {o.GetOperandValue(0)}/{o.GetOperandValue(1)}").Distinct())}" +
                       $" (state flags {string.Join("/", ops.Where(o => o.Opcode is O.FlagSet or O.ResFlag).Select(StoryFlagOf).Distinct().Where(perPcFlags.Contains).OrderBy(n => n))}, per PC)"
+                    : verdict == "Local:scene"
+                    ? $"this PC's scene setup: {string.Join(", ", ops.Where(o => Categorize(o) == Cat.Effect && o.Opcode != O.FlagSet).Select(o => o.Info.Name).Distinct())}" +
+                      string.Concat(ops.Where(o => o.Opcode == O.FlagSet && handoffFlags.Contains(StoryFlagOf(o))).Select(o => $", clears door flag {StoryFlagOf(o)} (per PC)").Distinct())
                     : string.Join(", ", ops.Where((_, k) => cats[k] is Cat.Presentation or Cat.Derived).Select(Short).Distinct());
             }
             if (cls != null)
@@ -192,11 +198,51 @@ static (HashSet<(string, int)>, HashSet<int>) FindObjectTriggers(
     }
 }
 
+// Scene triggers (co-op, open items day 16 Dec 2026): type 41 ("this PC's scene changed": it fires on the PC whose
+// player came into the room) whose effects only set up that PC's view of the room: object ops (from synced flags),
+// BGM flags, scene_disp_on, and clearing a door hand-off flag. As RoomAuto the second player into a room didn't run
+// them (the room's owner had arrived earlier, and its scene didn't change): pl0b T8 / pl13 T11 turn the display back
+// on after pl0b T3 / pl13 T4's door (scene_disp_off) and put the turning wall (112/125) and the lift (112/87) where
+// the flags say. They become Local. A hand-off flag (408) is set to 1 only by door Action triggers (type 31) and
+// read and cleared only by these: it means "this PC came through that door", so it is per PC (two players crossing
+// the same pair of doors would clear each other's).
+static (HashSet<(string, int)>, HashSet<int>) FindSceneTriggers(
+    List<(string Stem, EventScriptFile File, Dictionary<int, List<EventScriptInstruction>> Walks)> scripts)
+{
+    var cand = new HashSet<(string, int)>();
+    foreach (var (stem, file, walks) in scripts)
+        foreach (var (t, ops) in walks)
+            if (file.Triggers[t].ConditionType == 41 && ops.Any(o => Categorize(o) == Cat.Effect))
+                cand.Add((stem, t));
+    // Flags the candidates clear: hand-off flags if every nonzero write is in a door trigger and every other op is in a candidate.
+    var handoff = new HashSet<int>();
+    foreach (var f in cand.SelectMany(c => scripts.First(s => s.Stem == c.Item1).Walks[c.Item2])
+                 .Where(o => o.Opcode == O.FlagSet && Convert.ToInt32(o.GetOperandValue(1)) == 0).Select(StoryFlagOf).Distinct())
+    {
+        bool ok = true;
+        foreach (var (stem, file, walks) in scripts)
+            foreach (var (t, ops) in walks)
+                foreach (var o in ops.Where(o => IsStoryFlagOp(o) && StoryFlagOf(o) == f))
+                {
+                    bool setsNonZero = o.Opcode is O.FlagSet or O.FlagSetMB or O.FlagSetF && Convert.ToInt32(o.GetOperandValue(1)) != 0;
+                    if (setsNonZero ? file.Triggers[t].ConditionType != 31 : !cand.Contains((stem, t)))
+                        ok = false;
+                }
+        if (ok)
+            handoff.Add(f);
+    }
+    var allowed = new HashSet<O> { O.obj_move, O.obj_rotate, O.ObjVisibleType, O.ObjInvisibleType, O.anim_settype, O.anim_settype2,
+        O.anim_settypeend, O.SetBGMFlag, O.EnvBgmSet };
+    cand.RemoveWhere(c => scripts.First(s => s.Stem == c.Item1).Walks[c.Item2]
+        .Any(o => Categorize(o) == Cat.Effect && !allowed.Contains(o.Opcode) && !(o.Opcode == O.FlagSet && handoff.Contains(StoryFlagOf(o)))));
+    return (cand, handoff);
+}
 // bgchange flags that change a room's variant live (co-op, tr15's power): every trigger that writes the flag
 // also runs CheckBgChange (0x569270), which in single-player swaps the controlled character's room and the
 // partner's to the new variant at once. The other player's PC gets only the flag (the trigger isn't replayed
 // in another room), so it runs CheckBgChange itself when one of these flags arrives. tr07 T7 (the new game's
-// set-up, before anybody is in those rooms) doesn't count. A flag with a writer that doesn't swap (dm02 T5's
+// set-up, before anybody is in those rooms) doesn't count, nor bt00 T4 (the Training Facility's first visit, once:
+// it sets 129 again in case; 129's writers are sh07 T7-T9, the observatory's dome, which swap sh07 and sh1c). A flag with a writer that doesn't swap (dm02 T5's
 // 192, bt02 T14's 247, pl0b T6's 253, ...) keeps the old variant until the next load, as in single-player.
 static HashSet<int> FindLiveBgChangeFlags(
     List<(string Stem, EventScriptFile File, Dictionary<int, List<EventScriptInstruction>> Walks)> scripts,
@@ -205,7 +251,7 @@ static HashSet<int> FindLiveBgChangeFlags(
     var live = new HashSet<int>();
     foreach (var f in rules.Select(r => r.Flag).Distinct())
     {
-        var writers = scripts.SelectMany(s => s.Walks.Where(kv => !(s.Stem == "tr07" && kv.Key == 7)
+        var writers = scripts.SelectMany(s => s.Walks.Where(kv => !(s.Stem == "tr07" && kv.Key == 7) && !(s.Stem == "bt00" && kv.Key == 4)
                 && kv.Value.Any(o => o.Opcode is O.FlagSet or O.FlagSetMB or O.FlagSetF && StoryFlagOf(o) == f))
             .Select(kv => kv.Value)).ToList();
         if (writers.Count > 0 && writers.All(ops => ops.Any(o => o.Opcode is O.CheckBgChange or O.CheckBgChange2)))

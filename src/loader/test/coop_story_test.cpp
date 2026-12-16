@@ -2051,7 +2051,7 @@ namespace
                 CHECK(kBuiltInTriggerClasses[i].room != kBuiltInTriggerClasses[j].room || kBuiltInTriggerClasses[i].index != kBuiltInTriggerClasses[j].index);
         }
         CHECK(partnerOnly == 22); // 12 triggers (+ bgchange variant rooms)
-        CHECK(local == 111);      // 69 triggers (+ variants)
+        CHECK(local == 118);      // 73 triggers (+ variants)
         TriggerAuthority ta;
         CHECK(ta.Classify(0, 4, 11, 0x71) == TriggerClass::PartnerOnly);
         // EventProc 35 / 33+35 / 34 (pose the partner left in pl17 / sh1d / tr0a), with a local-flag
@@ -2077,6 +2077,12 @@ namespace
         CHECK(ta.Classify(86, 3, 11, 0) == TriggerClass::Local);
         CHECK(ta.Classify(101, 3, 41, 0) == TriggerClass::Local);
         CHECK(ta.Classify(155, 4, 41, 0) == TriggerClass::Local);
+        // Type 41 scene setups (open items day): pl0b T8 / pl13 T11 (the turning wall, the lift, door flag 408 per PC),
+        // ch05 T15 (obj_rotate, all four variants), ch0a T9 (BGM flags).
+        CHECK(ta.Classify(152, 8, 41, 0) == TriggerClass::Local);
+        CHECK(ta.Classify(160, 11, 41, 0) == TriggerClass::Local);
+        CHECK(ta.Classify(122, 15, 41, 0) == TriggerClass::Local);
+        CHECK(ta.Classify(109, 9, 41, 0) == TriggerClass::Local);
         CHECK(ta.Classify(50, 28, 11, 0) == TriggerClass::Local);
         // Object triggers: tr08's powered sliding door (T9 start, T17 open, T10 close; tr15 21, tr22 34),
         // each PC animates its own (16 Dec 2026). The examine of the same door (T12, "no power") is an Action.
@@ -2086,8 +2092,9 @@ namespace
         CHECK(ta.Classify(21, 12, 2, 0) == TriggerClass::Action);
         // Live bgchange flags: tr11 T3's power (92 -> tr15), the join's 64; not dm02 T5's 192 (no
         // CheckBgChange in it), nor flags that select no variant.
-        CHECK(LiveBgChangeFlag(92) && LiveBgChangeFlag(64) && LiveBgChangeFlag(178));
-        CHECK(!LiveBgChangeFlag(192) && !LiveBgChangeFlag(247) && !LiveBgChangeFlag(253) && !LiveBgChangeFlag(103));
+        CHECK(LiveBgChangeFlag(92) && LiveBgChangeFlag(64) && LiveBgChangeFlag(178) && LiveBgChangeFlag(129));
+        CHECK(!LiveBgChangeFlag(192) && !LiveBgChangeFlag(247) && !LiveBgChangeFlag(253) && !LiveBgChangeFlag(103) && !LiveBgChangeFlag(88) &&
+              !LiveBgChangeFlag(242) && !LiveBgChangeFlag(282));
         // Partner-subject zones that set a story flag stay RoomAuto (one writer of a synced flag; both
         // PCs would fight over it every frame): pl0d T7/T8 (flag 269), sh0e T12/T13 (flag 147). So
         // does sh06 T11 (PlayerDamage 0x30000).
