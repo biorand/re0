@@ -322,6 +322,72 @@ void TestFormat()
         badRoom.enemy.room = sync::kRoomCount;
         CHECK(!combat::Decode(combat::Encode(badRoom), bad));
     }
+    // An attack effect: the player it hit (a character) and a float argument in b.
+    {
+        combat::HitEffect at;
+        at.enemy = EnemyNetId::Arranged(12, 7);
+        at.type = 0x2C;
+        at.fn = combat::HitEffectFn::CrawlerAttack;
+        at.target = kBilly;
+        at.pos[1] = 95.5f;
+        at.a = 3;
+        float scale = 1.25f;
+        std::memcpy(&at.b, &scale, 4);
+        auto at2 = CombatRoundTrip(at);
+        float scale2 = 0;
+        std::memcpy(&scale2, &at2.b, 4);
+        CHECK(at2.fn == combat::HitEffectFn::CrawlerAttack && at2.target == kBilly && at2.pos[1] == 95.5f && at2.a == 3 && scale2 == 1.25f);
+        combat::HitEffect bad;
+        combat::HitEffect noTarget = at;
+        noTarget.target = 0; // an attack effect needs the player it hit
+        CHECK(!combat::Decode(combat::Encode(noTarget), bad));
+        combat::HitEffect badTarget = at;
+        badTarget.target = 3;
+        CHECK(!combat::Decode(combat::Encode(badTarget), bad));
+        combat::HitEffect sound = at;
+        sound.fn = combat::HitEffectFn::HunterHitSound; // no target needed
+        sound.target = 0;
+        CHECK(combat::Decode(combat::Encode(sound), bad) && bad.fn == combat::HitEffectFn::HunterHitSound);
+        CHECK(combat::HitEffectPosOnTarget(combat::HitEffectFn::TyrantAttack) && !combat::HitEffectPosOnTarget(combat::HitEffectFn::CenturionDamage) &&
+              !combat::HitEffectPosOnTarget(combat::HitEffectFn::DispEffectDamage));
+        CHECK(combat::HitEffectNeedsTarget(combat::HitEffectFn::CenturionDamage) && !combat::HitEffectNeedsTarget(combat::HitEffectFn::ZombieBurst) &&
+              !combat::HitEffectNeedsTarget(combat::HitEffectFn::LeechCrush));
+    }
+    // EffectSpawn: a routine's one-shot effect, replayed on the puppet.
+    {
+        combat::EffectSpawn sp;
+        sp.enemy = EnemyNetId::Arranged(40, 12);
+        sp.type = 0x31;
+        sp.site = 7;
+        sp.model = combat::SpawnModel::Player;
+        sp.modelChar = kRebecca;
+        sp.no = 2;
+        sp.joint = 14;
+        sp.pos[2] = -3.5f;
+        sp.rot[1] = 1.5f;
+        sp.color[0] = 0xFFFFFFFF;
+        sp.color[1] = 0x10;
+        auto sp2 = CombatRoundTrip(sp);
+        CHECK(sp2.enemy == sp.enemy && sp2.type == 0x31 && sp2.site == 7 && sp2.model == combat::SpawnModel::Player && sp2.modelChar == kRebecca &&
+              sp2.no == 2 && sp2.joint == 14 && sp2.pos[2] == -3.5f && sp2.rot[1] == 1.5f && sp2.color[0] == 0xFFFFFFFF && sp2.color[1] == 0x10 &&
+              sp2.common == 0 && sp2.flags == 0);
+        CHECK(combat::Encode(sp).size() == 60);
+        combat::EffectSpawn none = sp;
+        none.model = combat::SpawnModel::None;
+        none.modelChar = 0;
+        none.joint = -1;
+        CHECK(CombatRoundTrip(none).joint == -1);
+        combat::EffectSpawn bad;
+        combat::EffectSpawn noChar = sp;
+        noChar.modelChar = 0; // a player model needs its character
+        CHECK(!combat::Decode(combat::Encode(noChar), bad));
+        combat::EffectSpawn badSite = sp;
+        badSite.site = combat::kSpawnSiteLimit;
+        CHECK(!combat::Decode(combat::Encode(badSite), bad));
+        combat::EffectSpawn nan = sp;
+        nan.rot[0] = std::numeric_limits<float>::quiet_NaN();
+        CHECK(!combat::Decode(combat::Encode(nan), bad));
+    }
     // The classes whose damage entry draws the generic blood (the shooter draws its own at once).
     CHECK(combat::DrawsGenericBlood(0x10) && combat::DrawsGenericBlood(0x1A) && combat::DrawsGenericBlood(0x50) && combat::DrawsGenericBlood(0x6B));
     CHECK(combat::DrawsGenericBlood(0x2A) && combat::DrawsGenericBlood(0x2F) && combat::DrawsGenericBlood(0x47));

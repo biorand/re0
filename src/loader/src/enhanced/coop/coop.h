@@ -163,7 +163,8 @@ namespace enhanced::coop
     // Combat effects (effect_glue.cpp). Game thread.
     void InstallEffectHooks();
     void EffectLogSummary(); // effect_log's totals (with the enemy stats line)
-    void EffectOnHitEffect(const std::vector<uint8_t>& payload); // a received HitEffect (0x1D6)
+    void EffectOnHitEffect(const std::vector<uint8_t>& payload);   // a received HitEffect (0x1D6)
+    void EffectOnEffectSpawn(const std::vector<uint8_t>& payload); // a received EffectSpawn (0x1D7)
     // An enemy for HitEffect: its arrange slot and type in a room.
     struct EnemyEffectRef
     {
@@ -176,6 +177,10 @@ namespace enhanced::coop
     bool EnemyEffectSource(const void* unit, EnemyEffectRef& ref, bool& fromPeerHit);
     // (enemy_glue.cpp) The puppet unit of ref in our room (the other PC runs it), of the same type; null if none.
     void* EnemyEffectTarget(const EnemyEffectRef& ref);
+    // (enemy_glue.cpp) The character (1 Rebecca, 2 Billy) of `unit` if it is our player or the other player's
+    // puppet, else 0; and this PC's unit of a character (null if neither).
+    uint32_t EnemyEffectCharOf(const void* unit);
+    void* EnemyEffectPlayer(uint32_t character);
     // (enemy_glue.cpp) A combat message, reliable, out with the enemy sync's next flush.
     void EnemyPostCombat(uint16_t type, std::vector<uint8_t> payload);
     // Queues an enemy/combat message (0x1C0..0x1FF); false if `type` isn't one.

@@ -29,8 +29,9 @@ namespace enhanced::coop::combat
         Grab = 0x1D3,      // room owner -> the PC of the grabbed player
         PlayerDied = 0x1D4,
         GameOver = 0x1D5,
-        HitEffect = 0x1D6, // room owner -> other PC: an enemy's hit effect to replay on its puppet
-        // 0x1D7..0x1DF reserved.
+        HitEffect = 0x1D6,   // room owner -> other PC: an enemy's hit effect to replay on its puppet
+        EffectSpawn = 0x1D7, // room owner -> other PC: a one-shot effect an enemy's routine spawned, to replay on its puppet
+        // 0x1D8..0x1DF reserved.
     };
 
     // ---- ShotFired (0x1D0) ------------------------------------------------------------------------
@@ -397,6 +398,9 @@ namespace enhanced::coop::combat
     // effects (blood, sparks, the zombie's fire and acid) from inside its damage entry, which only
     // runs on the room's owner (the other PC's enemies are puppets, and the hits it routes are
     // dropped there): the owner sends each call, and the other PC makes the same call on its puppet.
+    // The attack effects (claws, bites, whips and the blood they draw on the player they hit) are
+    // drawn from the attack routines and their hit checks, which a puppet doesn't run either: the
+    // same way, with the player they hit (`target`, a character).
     enum class HitEffectFn : uint8_t
     {
         DispEffectDamage = 0, // uEnemyBase::enemyDispEffectDamage(pos, part = a, weapon = b), 0x4C8B80 (10 classes and the 1st Queen Leech)
@@ -406,8 +410,50 @@ namespace enhanced::coop::combat
         SpiderDamage = 4,     // uEnemy34::putDamageEffect() at pos (its hit position +0x6B30), 0x462F60
         LeechDamage = 5,      // uLeechBase::dispEffectDamage(a), 0x49BDC0
         MarcusDamage = 6,     // uEnemy43::dispEffectDamage(a), 0x4A7AB0
-        Count = 7,
+        // Attack effects (target: the player hit; pos relative to it).
+        HunterAttack = 7,     // hunter::uEnemy2f::__PutAttackEffect(target, kind = a), 0x44BA50
+        HunterHitSound = 8,   // hunter::uEnemy2f::__PlayHitSE(kind = a), 0x44ABC0
+        StingerAttack = 9,    // uEnemy31::dispEffectAttack(target, pos, no = a, c != 0), 0x4599C0
+        CerberusAttack = 10,  // uEnemy2a::dispEffectAttack(target, pos, kind = a), 0x4D4C70
+        TyrantAttack = 11,    // uEnemy37::dispEffectAttack(target, pos, type = a, c != 0), 0x472910 (both Proto-Tyrants)
+        CrawlerAttack = 12,   // uEnemy2c::dispEffectAttack(target, pos, kind = a, scale = b's bits), 0x441890
+        SpiderAttack = 13,    // uEnemy34::putAttackEffect(target), 0x462C70
+        MarcusAttack = 14,    // uEnemy43::dispEffectAttack(target, pos, kind = a, scale = b's bits), 0x4A78D0
+        QueenHitSound = 15,   // queen01::uEnemy46::__PlayHitSE(kind = a), 0x4B7FF0 (1st Queen Leech; its blow's effect goes as EffectSpawn)
+        EliminatorAttack = 16, // monkey::uEnemy39::__PutAttackEffect(target, kind = a), 0x47E2B0
+        EliminatorHitSound = 17, // monkey::uEnemy39::__PlayHitSE(kind = a), 0x47E060
+        LeechAttack = 18,     // uLeechBase::dispEffectAttack(scale = b's bits), 0x49BB00
+        LeechCrush = 19,      // uLeechBase::dispEffectCrush(), 0x49BBD0
+        // Effects of other owner-only code.
+        ZombieBurst = 20,     // uEnemy10::effectBomb(part = a, b) drawn only (no kill count, no death report), 0x4256A0
+        CenturionDamage = 21, // uEnemy3a's hit effect (kind = a, attacker = target) at pos (+0x6CA0, relative to the enemy), 0x485E00
+        Count = 22,
     };
+
+    // Whether fn's pos is relative to its target player (the attack effects), else to the enemy.
+    inline bool HitEffectPosOnTarget(HitEffectFn fn)
+    {
+        return fn >= HitEffectFn::HunterAttack && fn <= HitEffectFn::EliminatorHitSound;
+    }
+    // Whether fn needs its target player (a character) on the receiver.
+    inline bool HitEffectNeedsTarget(HitEffectFn fn)
+    {
+        switch (fn)
+        {
+        case HitEffectFn::HunterAttack:
+        case HitEffectFn::StingerAttack:
+        case HitEffectFn::CerberusAttack:
+        case HitEffectFn::TyrantAttack:
+        case HitEffectFn::CrawlerAttack:
+        case HitEffectFn::SpiderAttack:
+        case HitEffectFn::MarcusAttack:
+        case HitEffectFn::EliminatorAttack:
+        case HitEffectFn::CenturionDamage:
+            return true;
+        default:
+            return false;
+        }
+    }
 
     // flags
     inline constexpr uint8_t kHitEffectFromPeer = 1; // the receiver's own player made the hit (it went there as EnemyHit)
@@ -428,10 +474,11 @@ namespace enhanced::coop::combat
     //   0x06 u8  type           its arrange type (the receiver's unit must be the same)
     //   0x07 u8  fn             HitEffectFn
     //   0x08 u8  flags          kHitEffectFromPeer
-    //   0x09 u8  c              StingerDamage's bool (0 / 1)
-    //   0x0A u16 reserved
-    //   0x0C f32 pos[3]         the effect's position minus the enemy's (fns with a position)
-    //   0x18 i32 a, 0x1C i32 b  the call's other arguments (by fn)
+    //   0x09 u8  c              StingerDamage's, StingerAttack's and TyrantAttack's bool (0 / 1)
+    //   0x0A u8  target         the player the effect is on, a character (1 Rebecca, 2 Billy; 0 none)
+    //   0x0B u8  reserved
+    //   0x0C f32 pos[3]         the effect's position minus the target's (HitEffectPosOnTarget) or the enemy's
+    //   0x18 i32 a, 0x1C i32 b  the call's other arguments (by fn; a float argument as its bits in b)
     struct HitEffect
     {
         EnemyNetId enemy;
@@ -439,6 +486,7 @@ namespace enhanced::coop::combat
         HitEffectFn fn = HitEffectFn::DispEffectDamage;
         uint8_t flags = 0;
         uint8_t c = 0;
+        uint8_t target = 0;
         float pos[3] = {};
         int32_t a = 0;
         int32_t b = 0;
@@ -452,7 +500,8 @@ namespace enhanced::coop::combat
         w.U8(static_cast<uint8_t>(m.fn));
         w.U8(m.flags);
         w.U8(m.c);
-        w.U16(0);
+        w.U8(m.target);
+        w.U8(0);
         for (float p : m.pos)
             WriteF32(w, p);
         w.U32(static_cast<uint32_t>(m.a));
@@ -467,12 +516,106 @@ namespace enhanced::coop::combat
         m.fn = static_cast<HitEffectFn>(fn);
         m.flags = r.U8();
         m.c = r.U8();
-        r.U16();
+        m.target = r.U8();
+        r.U8();
         for (float& p : m.pos)
             p = ReadF32(r);
         m.a = static_cast<int32_t>(r.U32());
         m.b = static_cast<int32_t>(r.U32());
-        return r.Ok() && fn < static_cast<uint8_t>(HitEffectFn::Count) && !enemy::BadRoom(room) && m.enemy.Valid() && enemy::Finite(m.pos, 3);
+        return r.Ok() && fn < static_cast<uint8_t>(HitEffectFn::Count) && !enemy::BadRoom(room) && m.enemy.Valid() && enemy::Finite(m.pos, 3) &&
+               m.target <= enemy::kBilly && (m.target != 0 || !HitEffectNeedsTarget(m.fn));
+    }
+
+    // ---- EffectSpawn (0x1D7) ----------------------------------------------------------------------
+
+    // A one-shot effect an enemy's routine (or damage entry) spawns itself with sGameEffect::callEffect at one of a
+    // known list of call sites (the handle dropped, so the effect plays out alone). The owner sends the call; the
+    // other PC makes it with its puppet as the unit (and its provider), the model mapped the same way.
+    enum class SpawnModel : uint8_t
+    {
+        None = 0,   // no model (pos is in the world, sent relative to the enemy)
+        Enemy = 1,  // the enemy itself
+        Player = 2, // a player (modelChar), e.g. the one a hit landed on
+    };
+    inline constexpr uint8_t kSpawnSiteLimit = 64;
+
+    // Wire layout (60 bytes):
+    //   0x00 u16 room, 0x02 u16 slot, u8 childType, u8 childIndex   the enemy's net id
+    //   0x06 u8  type           its arrange type
+    //   0x07 u8  site           the call site (an index into both PCs' list)
+    //   0x08 u8  model          SpawnModel
+    //   0x09 u8  modelChar      the player's character for SpawnModel::Player (1 Rebecca, 2 Billy)
+    //   0x0A u8  common         1: callEffectCommon (provider is a common provider id), 0: the enemy's provider
+    //   0x0B u8  reserved
+    //   0x0C u32 no             the effect number
+    //   0x10 i32 joint          the model's joint (-1 none)
+    //   0x14 u32 provider       the common provider id (common = 1)
+    //   0x18 f32 pos[3]         the position (relative to the enemy when there is no model)
+    //   0x24 f32 rot[3]
+    //   0x30 u32 color[2]       the ColorParam's first two words
+    //   0x38 u32 flags
+    struct EffectSpawn
+    {
+        EnemyNetId enemy;
+        uint8_t type = 0;
+        uint8_t site = 0;
+        SpawnModel model = SpawnModel::None;
+        uint8_t modelChar = 0;
+        uint8_t common = 0;
+        uint32_t no = 0;
+        int32_t joint = -1;
+        uint32_t provider = 0;
+        float pos[3] = {};
+        float rot[3] = {};
+        uint32_t color[2] = {};
+        uint32_t flags = 0;
+    };
+    inline size_t EncodedSize(const EffectSpawn&) { return 60; }
+    inline void Write(Writer& w, const EffectSpawn& m)
+    {
+        w.U16(m.enemy.room);
+        WriteNetId(w, m.enemy);
+        w.U8(m.type);
+        w.U8(m.site);
+        w.U8(static_cast<uint8_t>(m.model));
+        w.U8(m.modelChar);
+        w.U8(m.common);
+        w.U8(0);
+        w.U32(m.no);
+        w.U32(static_cast<uint32_t>(m.joint));
+        w.U32(m.provider);
+        for (float p : m.pos)
+            WriteF32(w, p);
+        for (float p : m.rot)
+            WriteF32(w, p);
+        w.U32(m.color[0]);
+        w.U32(m.color[1]);
+        w.U32(m.flags);
+    }
+    inline bool Read(Reader& r, EffectSpawn& m)
+    {
+        uint16_t room = r.U16();
+        ReadNetId(r, m.enemy, room);
+        m.type = r.U8();
+        m.site = r.U8();
+        uint8_t model = r.U8();
+        m.model = static_cast<SpawnModel>(model);
+        m.modelChar = r.U8();
+        m.common = r.U8();
+        r.U8();
+        m.no = r.U32();
+        m.joint = static_cast<int32_t>(r.U32());
+        m.provider = r.U32();
+        for (float& p : m.pos)
+            p = ReadF32(r);
+        for (float& p : m.rot)
+            p = ReadF32(r);
+        m.color[0] = r.U32();
+        m.color[1] = r.U32();
+        m.flags = r.U32();
+        bool modelOk = model <= 2 && m.modelChar <= enemy::kBilly && (m.model != SpawnModel::Player || m.modelChar != 0);
+        return r.Ok() && m.site < kSpawnSiteLimit && modelOk && m.common <= 1 && !enemy::BadRoom(room) && m.enemy.Valid() &&
+               enemy::Finite(m.pos, 3) && enemy::Finite(m.rot, 3);
     }
 
     // ---- Encode / decode --------------------------------------------------------------------------

@@ -29,6 +29,7 @@
 #include "game/chara/enemy/uEnemy30.h"
 #include "game/chara/enemy/uEnemy34.h"
 #include "game/chara/enemy/uEnemy35.h"
+#include "game/chara/enemy/uEnemy39.h"
 #include "game/chara/enemy/uEnemy43.h"
 #include "game/chara/enemy/uEnemy47.h"
 #include "game/chara/player/sPlayer.h"
@@ -70,6 +71,7 @@ namespace
     constexpr int kMarcusType = 0x43;
     constexpr int kSpiderType = 0x34;
     constexpr int kSmallBatType = 0x35;
+    constexpr int kEliminatorType = 0x39;
     constexpr int kMarcusBodyType = 0x44, kMarcusPieceType = 0x45, kMarcusLeechType = 0x41;
     // A chara's model and motion banks come from its chara resource: sGameChara::create (0x51FA40)
     // binds it through 0x51F570, which calls uCharaBase::setCharaResource (vtable +0xB0, 0x5291A0).
@@ -1551,6 +1553,9 @@ namespace
                 WriteState(unit, st, false);
                 if (type == ::game::chara::uEnemy30::kType && !id.IsChild())
                     TurnSwallowed(unit, st);
+                // The Eliminator drools at the end of its routine 1, on its own random timer: the puppet too.
+                if (type == kEliminatorType && r == 1)
+                    static_cast<::game::chara::monkey::uEnemy39*>(Chara(unit))->__PutSlaverEffect();
                 if (type == kMarcusType && !id.IsChild())
                 {
                     MarcusDiagWrote(unit);
@@ -2275,6 +2280,11 @@ namespace enhanced::coop
                 enhanced::coop::EffectOnHitEffect(m.payload);
                 continue;
             }
+            if (m.type == static_cast<uint16_t>(combat::CombatMessage::EffectSpawn))
+            {
+                enhanced::coop::EffectOnEffectSpawn(m.payload);
+                continue;
+            }
             if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
                 Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
         }
@@ -2916,6 +2926,28 @@ namespace enhanced::coop
                 found = unit;
         });
         return found;
+    }
+
+    // By the units' own character ids (a spectator's controlled unit is the character it watches; Rebecca's chara
+    // ids are 1..3, her costumes).
+    uint8_t CharacterOf(uint8_t* unit) { return enemy::IsRebeccaCharId(LocalCharId(unit)) ? enemy::kRebecca : enemy::kBilly; }
+
+    uint32_t EnemyEffectCharOf(const void* unit)
+    {
+        if (unit == nullptr || (unit != PlayerUnit(true) && unit != PlayerUnit(false)))
+            return 0;
+        return CharacterOf(static_cast<uint8_t*>(const_cast<void*>(unit)));
+    }
+
+    void* EnemyEffectPlayer(uint32_t character)
+    {
+        for (bool controlled : {true, false})
+        {
+            uint8_t* unit = PlayerUnit(controlled);
+            if (unit != nullptr && character != 0 && CharacterOf(unit) == character)
+                return unit;
+        }
+        return nullptr;
     }
 
     void EnemyPostCombat(uint16_t type, std::vector<uint8_t> payload)
