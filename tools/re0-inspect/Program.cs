@@ -351,7 +351,7 @@ internal static class Program
             Console.WriteLine("usage: re0-inspect -p A|B|<pid> <command> [; <command>...]   (- reads commands from stdin)");
             Console.WriteLine("       re0-inspect diff A B <view | expr len>");
             Console.WriteLine("commands: read <expr> [len] | u8/u16/i16/i32/u32/f32/ptr <expr> | <symbol> | players | enemies | threads |");
-            Console.WriteLine("          flags [id|from-to] | bag | title | phase | event | area | ui | coop | all | syms | watch <expr|symbol> [ms] [type] |");
+            Console.WriteLine("          flags [id|from-to] | bag | title | save | phase | event | area | ui | coop | all | syms | watch <expr|symbol> [ms] [type] |");
             Console.WriteLine("          write <expr> <hex bytes> | setflag <id> <0|1>   (writes need --write and a game under the co-op root)");
             return 1;
         }
@@ -453,6 +453,7 @@ internal static class Program
             case "flags": foreach (var l in Flags(g, c.Count > 1 ? c[1] : null)) yield return l; yield break;
             case "bag": foreach (var l in Bags(g)) yield return l; yield break;
             case "title": yield return Title(g); yield break;
+            case "save": yield return SaveScreen(g); yield break;
             case "phase": yield return Phase(g); yield break;
             case "event": yield return Event(g); yield break;
             case "area": yield return $"area {AreaName(g)}"; yield break;
@@ -655,6 +656,20 @@ internal static class Program
         if (all.Count == 0) return 0;
         File.WriteAllText(cache, all[0].ToString("X"));
         return all[0];
+    }
+
+    // The save screen (uGUISave, vtable 0xCE07E0, update 0x5D2A70: a page by mode +0x3E8, step +0x3EC). The list
+    // (mode 4, 0x5D42B0): the selected slot +0x3D0 (0..19; Down after 19 wraps to 0), its row on screen +0x3D4
+    // (0..5). sSaveManager (*0xDCC018): the save point +0x28, the save op (cSaveManager +0x20: op +0x04, step +0x08,
+    // result +0x0C, slot +0x10). Not cached: a new screen each time.
+    static string SaveScreen(Game g)
+    {
+        uint sm = g.P(0xDCC018), cm = sm != 0 ? g.P(sm + 0x20) : 0;
+        string mgr = cm == 0 ? "no save manager" : $"save point 0x{g.U8(sm + 0x28):X} op {g.I32(cm + 4)} step {g.I32(cm + 8)} result {g.I32(cm + 0xC)} slot {g.I32(cm + 0x10)}";
+        var all = g.FindByVtable(0xCE07E0, a => g.I32Or(a + 0x3E8, -1) is >= 1 and <= 11, 1);
+        if (all.Count == 0) return $"save: no save screen | {mgr}";
+        uint o = all[0];
+        return $"save screen mode {g.I32(o + 0x3E8)} step {g.I32(o + 0x3EC)} slot {g.I32(o + 0x3D0) + 1} row {g.I32(o + 0x3D4)} (object 0x{o:X8}) | {mgr}";
     }
 
     static string Title(Game g)

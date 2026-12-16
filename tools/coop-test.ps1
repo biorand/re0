@@ -3698,3 +3698,298 @@ function GameOverInMenu([string]$M, [ValidateSet('inv', 'map', 'pause')][string]
     [pscustomobject]@{ M = $M; Menu = $Menu; Opened = $o; Before = $how; DeadPhaseA = $at['A']; DeadPhaseB = $at['B']
         Log = (LogSince $M | Select-String 'game over started|menu: .*other player died' | % { $_.Line -replace '^\[[^\]]*\]\s*', '' }) -join ' | ' }
 }
+
+# ==== Test session fixes (16 Dec 2026): re-formed sessions, joins from a game, the guest's save =======================
+# Invite sessions (lobby=local) only: a session re-formed from a game that goes on needs the runtime roles.
+# Who plays what on $I: the controlled and the partner unit's character, room and position (re0-inspect players).
+function Who([string]$I) {
+    $o = [ordered]@{ I = $I; Ctrl = $null; CtrlRoom = $null; CtrlPos = $null; Partner = $null; PartnerRoom = $null; PartnerPos = $null }
+    foreach ($l in (& $Insp -p $I players)) {
+        if ($l -match '^(controlled|partner)\s+(\w+)\s+room (\S+)\s+pos \(([-\d.]+),([-\d.]+),([-\d.]+)\)') {
+            $k = if ($Matches[1] -eq 'controlled') { 'Ctrl' } else { 'Partner' }
+            $o[$k] = $Matches[2]; $o["${k}Room"] = $Matches[3]; $o["${k}Pos"] = @([double]$Matches[4], [double]$Matches[5], [double]$Matches[6])
+        }
+    }
+    [pscustomobject]$o
+}
+function WhoLine([string]$I) { $w = Who $I; '{0}: plays {1} in {2} ({3:N0},{4:N0}); partner {5} in {6} ({7:N0},{8:N0})' -f $I, $w.Ctrl, $w.CtrlRoom, $w.CtrlPos[0], $w.CtrlPos[2], $w.Partner, $w.PartnerRoom, $w.PartnerPos[0], $w.PartnerPos[2] }
+function Dist2([double[]]$P, [double[]]$Q) { [math]::Sqrt([math]::Pow($P[0] - $Q[0], 2) + [math]::Pow($P[2] - $Q[2], 2)) }
+# The single-player zap on $I (bot CoopTest 24): control goes to the other character (same room, no session).
+function Zap([string]$I) { Mark $I; Act4 $I CoopTest 24 | Out-Null; Wait-Log $I 'debug zap' 5 }
+# A fresh invite pair (lobby=local): both dormant, B linked to A at the title, a New Game, Billy joined (Join-Fast2);
+# A hosts Rebecca, B is the guest's Billy. ~45 s.
+function Fresh-Invite([string]$Extra = '') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Stop-Both; Set-InviteInis -Extra $Extra; Start-Dormant | Out-Host; Wait-Titles 30 | Out-Null
+    Link-BA | Out-Null; Host-NewGame | Out-Null; Join-Fast2 | Out-Host
+    "Fresh-Invite: {0:N1} s" -f $sw.Elapsed.TotalSeconds
+}
+# $Leaver leaves the session: Quit (the window's X), Kill (a crash), Timeout (suspended until the other times out
+# after 10 s, then killed). Returns once $Stayer's session has ended (the characters handed back); seconds or -1.
+function Leave-Session([string]$Leaver, [ValidateSet('Quit', 'Kill', 'Timeout')][string]$How) {
+    $stayer = Other $Leaver; Mark $stayer
+    switch ($How) {
+        'Quit' { Drop-I $Leaver Quit }
+        'Kill' { Drop-I $Leaver Kill }
+        'Timeout' { Drop-I $Leaver Suspend }
+    }
+    $t = Wait-SessionEnd $stayer 40
+    if ($How -eq 'Timeout') { $p = Proc $Leaver; if ($p -and $p.Path -like "$CoopRoot\*") { $p.Kill(); [void]$p.WaitForExit(10000) } }
+    elseif ($How -eq 'Quit') { $p = Proc $Leaver; if ($p) { [void]$p.WaitForExit(15000) } }
+    $t
+}
+# One re-formed session: [$Apart: $Leaver warped to another room first] -> $Leaver leaves ($How) -> the stayer plays on
+# [$Zap: swaps character first] -> $Leaver restarts and the stayer invites it (the leaver joins as the guest). Checks:
+# the stayer keeps the character it controlled, the joiner gets the other one, the other character stays where it
+# was (its room, its place: no teleport into the stayer's room), both connected and playing. One result object.
+# $StayerMoves (with $Apart): the stayer goes to the other room instead (its game moves the hidden puppet along).
+function Test-Reform([string]$Leaver = 'A', [ValidateSet('Quit', 'Kill', 'Timeout')][string]$How = 'Kill', [switch]$Zap, [switch]$Apart,
+    [switch]$StayerMoves, [int]$ApartRoom = 0) {
+    $stayer = Other $Leaver
+    if (-not $global:ReformResults) { $global:ReformResults = @() }
+    $r = [ordered]@{ Leaver = $Leaver; How = $How; Zap = [bool]$Zap; Apart = $(if ($StayerMoves) { 'stayer' } elseif ($Apart) { 'leaver' } else { '-' }); Ended = $null; Reload = $null; Join = $null
+        Stayer = $null; Joiner = $null; Pass = $false; Notes = @() }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $Apart -and (Room $Leaver) -ne (Room $stayer)) {
+        # Together first: the leaver into the stayer's room (WarpRoom takes the room as Room reports it, e.g. 33 = tr21).
+        Warp $Leaver (Room $stayer) 0; $d = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $d -and ((Room $Leaver) -ne (Room $stayer) -or (PhaseNo $Leaver) -ne 1)) { Start-Sleep -Milliseconds 200 }
+        Settle-All 20 | Out-Null; Start-Sleep -Milliseconds 800
+    }
+    if ($Apart -and (Room $Leaver) -eq (Room $stayer)) {
+        # tr21 (33, tr0f's room after Billy's join) and tr22 (34, tr08's): either is the other one.
+        $mover = if ($StayerMoves) { $stayer } else { $Leaver }
+        $from = Room $mover; $to = if ($ApartRoom) { $ApartRoom } elseif ($from -eq 34) { 33 } else { 34 }; Warp $mover $to 0
+        $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and ((Room $mover) -eq $from -or (PhaseNo $mover) -ne 1)) { Start-Sleep -Milliseconds 200 }
+        if ((Room $mover) -eq $from) { $r.Notes += 'warp failed' }
+        Settle-All 20 | Out-Null; Start-Sleep -Milliseconds 800
+    }
+    $lv = Who $Leaver; $st0 = Who $stayer
+    MarkBoth; $r.Ended = Leave-Session $Leaver $How
+    if ($Apart) { $l = Wait-Log $stayer 'hand-back: reloaded in (\d+) ms' 30; $r.Reload = if ($l -match 'reloaded in (\d+) ms') { [int]$Matches[1] / 1000 } else { -1 } }
+    if (-not (Settle-All 20 @($stayer))) { $r.Notes += 'stayer not settled' }
+    $st1 = Who $stayer
+    # The left player's character: where the leaver had it (apart: its room and place), else where it was here.
+    $keptRoom = if ($Apart) { $lv.CtrlRoom } else { $st0.PartnerRoom }
+    if ($st1.Ctrl -ne $st0.Ctrl) { $r.Notes += "stayer's control changed at the drop: $($st0.Ctrl) -> $($st1.Ctrl)" }
+    if ($st1.PartnerRoom -ne $keptRoom) { $r.Notes += "the left character is in $($st1.PartnerRoom), not $keptRoom" }
+    elseif ($Apart -and (Dist2 $st1.PartnerPos $lv.CtrlPos) -gt 150) { $r.Notes += "the left character moved {0:N0} from its place" -f (Dist2 $st1.PartnerPos $lv.CtrlPos) }
+    if ($Zap) { if ($st1.PartnerRoom -ne $st1.CtrlRoom) { $r.Notes += 'zap: apart, not swapped' } else { Zap $stayer | Out-Null; Start-Sleep -Milliseconds 500; $st1 = Who $stayer } }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Start-DormantI $Leaver | Out-Null; Wait-Titles 20 @($Leaver) | Out-Null
+    Link $Leaver $stayer | Out-Null
+    $ok = (Wait-Log $stayer 'join: resumed' 45) -and (Wait-Log $Leaver 'join: resumed' 10)
+    $r.Join = if ($ok) { [math]::Round($t.Elapsed.TotalSeconds, 1) } else { -1 }
+    Settle-All 20 | Out-Null; Start-Sleep -Milliseconds 600
+    $s2 = Who $stayer; $j2 = Who $Leaver
+    $r.Stayer = "$($s2.Ctrl) in $($s2.CtrlRoom)"; $r.Joiner = "$($j2.Ctrl) in $($j2.CtrlRoom)"
+    if ($s2.Ctrl -ne $st1.Ctrl) { $r.Notes += "the new host's character changed: $($st1.Ctrl) -> $($s2.Ctrl)" }
+    if ($j2.Ctrl -eq $s2.Ctrl -or -not $j2.Ctrl) { $r.Notes += "the joiner plays $($j2.Ctrl)" }
+    if ($j2.CtrlRoom -ne $st1.PartnerRoom) { $r.Notes += "the joiner is in $($j2.CtrlRoom), its character was in $($st1.PartnerRoom)" }
+    elseif ((Dist2 $j2.CtrlPos $st1.PartnerPos) -gt 150) { $r.Notes += "the joiner is {0:N0} from where its character was" -f (Dist2 $j2.CtrlPos $st1.PartnerPos) }
+    if ($s2.CtrlRoom -ne $st1.CtrlRoom) { $r.Notes += "the host moved rooms: $($st1.CtrlRoom) -> $($s2.CtrlRoom)" }
+    $crash = foreach ($i in 'A', 'B') { if (Proc $i) { $c = Wait-Log $i 'CRASH|GAME ASSERT' 0.01; if ($c) { "${i}: $c" } } }
+    $r.Notes += @($crash)
+    $r.Pass = $ok -and $r.Notes.Count -eq 0
+    $r.Notes = $r.Notes -join '; '
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    $global:ReformResults += [pscustomobject]$r
+    [pscustomobject]$r
+}
+# The game's message box (sDialog's uGUIDialog): open, group, id ("Loading content" is group 0x12 id 4).
+function TitleObj([string]$I) { $l = & $Insp -p $I title; if ($l -match 'object 0x([0-9A-F]+)') { [Convert]::ToInt64($Matches[1], 16) } else { 0 } }
+function Dlg([string]$I) {
+    $v = & $Insp -p $I 'u8 [[0xDCBEA0]+0x20]+0x280 ; u32 [[0xDCBEA0]+0x20]+0x290 ; u32 [[0xDCBEA0]+0x20]+0x294'
+    $n = @($v | % { if ("$_" -match '^\s*(-?\d+)') { [int64]$Matches[1] } else { $null } })
+    [pscustomobject]@{ Open = $n[0]; Group = $n[1]; Id = $n[2]; Text = ('open {0} group 0x{1:X} id {2}' -f $n[0], $n[1], $n[2]) }
+}
+# Bug 2 (16 Dec 2026): $Guest joins $HostI's game from a game of its own at a $Moment, answering Yes. Both play their own
+# single-player game first (Solo-NewGame2 unless -NoSetup). Moments: Play, Menu (inventory open), Event (tr08's Demo 2),
+# Door (a warp starts as Yes is answered), GameOver (its game over screen), TitleRead (back at the title, its save file
+# being read: "Loading content"). Result: joined or backed out, seconds, any message box left open, the host unfrozen.
+function Join-FromGame([ValidateSet('Play', 'Menu', 'Event', 'Door', 'GameOver', 'TitleRead', 'TitleNotice', 'TitleHold')][string]$Moment, [string]$Guest = 'B',
+    [string]$HostI = 'A', [switch]$NoSetup) {
+    $r = [ordered]@{ Moment = $Moment; Reach = $null; Outcome = $null; Sec = $null; GuestBox = $null; HostFrozen = $null; Notes = '' }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $NoSetup) {
+        Stop-Both; Set-InviteInis; Start-Dormant | Out-Null; Wait-Titles 30 | Out-Null
+        if ($Moment -like 'Title*') { Solo-NewGame $HostI | Out-Null } else { Solo-NewGame2 | Out-Null }
+    }
+    switch ($Moment) {
+        'Menu' { Inv $Guest; $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and (PhaseNo $Guest) -notin 5, 11) { Start-Sleep -Milliseconds 100 } }
+        'Event' { Warp $Guest 8 0; $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf $Guest).InEvent) { Start-Sleep -Milliseconds 150 } }
+        'GameOver' { SetHp $Guest 1; TestHit $Guest 1 3 7; $d = (Get-Date).AddSeconds(15); while ((Get-Date) -lt $d -and (PhaseNo $Guest) -ne 14) { Start-Sleep -Milliseconds 150 }; Start-Sleep 2 }
+        { $_ -in 'TitleRead', 'TitleNotice', 'TitleHold' } {
+            # The guest stays at its title (never read its saves): "Press any key" starts the read.
+            $d = (Get-Date).AddSeconds(30); while ((Get-Date) -lt $d) { $t = TitleState $Guest; if ($t -and $t.State -ge 6) { break }; try { CoopSkip $Guest 1 } catch {}; Start-Sleep -Milliseconds 200 }
+            Bot $Guest; Send-Re0Input -Keys Enter -TtlFrames 3 | Out-Null
+            if ($Moment -eq 'TitleNotice') { $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and -not (($t = TitleState $Guest) -and $t.State -ge 8)) { Start-Sleep -Milliseconds 50 }; break }
+            # Through the save notice (Enter) to "Loading content" (0x13: the read runs).
+            $d = (Get-Date).AddSeconds(15)
+            while ((Get-Date) -lt $d) { $t = TitleState $Guest; if ($t -and $t.State -ge 0x13) { break }; if ($t -and $t.State -ge 8 -and $t.State -lt 0x13) { Send-Re0Input -Keys Enter -TtlFrames 2 | Out-Null }; Start-Sleep -Milliseconds 40 }
+            if ($Moment -eq 'TitleHold') {
+                # Ted's stuck "Loading content": state 0x14 shows the box for a minimum time (+0x2BC, a float, counts down)
+                # after the read is done (~1 s here, too short to hit). Held: once the read is over (0x1F, its box open),
+                # timer 100000 frames and state 0x14 again: the save manager idle, a box open, the title in 0x14.
+                $obj = TitleObj $Guest
+                $d = (Get-Date).AddSeconds(10); while ((Get-Date) -lt $d -and (TitleState $Guest).State -lt 0x1F) { Start-Sleep -Milliseconds 50 }
+                & $Insp -p $Guest ('write 0x{0:X} 00 50 C3 47 ; write 0x{1:X} 14 00 00 00' -f ($obj + 0x2BC), ($obj + 0x27C)) | Out-Null
+                $r.Notes = 'title held at 0x14; '
+            }
+        }
+    }
+    $r.Reach = "{0} ({1}, phase {2}, title {3})" -f [math]::Round($sw.Elapsed.TotalSeconds, 1), (AreaOf $Guest), (PhaseNo $Guest), $(if ($t = TitleState $Guest) { '0x{0:X}' -f $t.State } else { '-' })
+    $t0 = [Diagnostics.Stopwatch]::StartNew(); Invite $Guest $HostI
+    $asked = Wait-Log $Guest 'Leave your game and join|guest: connected: the session is live' 10
+    if ($Moment -eq 'Door') { Warp $Guest 7 0 }
+    if ($asked -match 'Leave your game') { Answer $Guest $true }
+    $d = (Get-Date).AddSeconds($(if ($Moment -eq 'TitleHold') { 12 } else { 45 }))
+    while ((Get-Date) -lt $d) {
+        if ((Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Log $HostI 'join: resumed' 0.01)) { $r.Outcome = 'joined'; break }
+        if (Wait-Log $Guest 'join: backed out|couldn''t join|didn''t join' 0.01) { $r.Outcome = 'backed out'; break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $r.Outcome) { $r.Outcome = 'STUCK' }
+    if ($Moment -eq 'TitleHold') {
+        # Held: the fix waits (no load) until the title's step ends; let it end and see the join through.
+        $r.Notes += "held: {0} ({1}, box {2}); " -f $r.Outcome, (AreaOf $Guest), (Dlg $Guest).Text
+        if ((AreaOf $Guest) -eq 'title') {
+            & $Insp -p $Guest ('write 0x{0:X} 00 00 00 00' -f ((TitleObj $Guest) + 0x2BC)) | Out-Null
+            $r.Outcome = $null; $d = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $d) {
+                if ((Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Log $HostI 'join: resumed' 0.01)) { $r.Outcome = 'joined after the release'; break }
+                Start-Sleep -Milliseconds 200
+            }
+            if (-not $r.Outcome) { $r.Outcome = 'STUCK after the release' }
+        }
+    }
+    $r.Sec = [math]::Round($t0.Elapsed.TotalSeconds, 1)
+    Start-Sleep 2
+    $box = Dlg $Guest; $r.GuestBox = $box.Text
+    $r.HostFrozen = (GsFlags $HostI) -band 0x8000
+    $r.Notes += "guest {0} phase {1}; host {2} phase {3}" -f (AreaOf $Guest), (PhaseNo $Guest), (AreaOf $HostI), (PhaseNo $HostI)
+    [pscustomobject]$r
+}
+# Bug 2 (16 Dec 2026), Ted's stuck "Loading content": $HostI plays; $Guest (restarted, dormant, at its title) is invited
+# with net_delay so its connection takes ~3 s. After our "Joining game" box shows, the title's read starts (state 0x13
+# opens "Loading content" over our box), and 0x14 is held (its minimum time +0x2BC = 100000 frames: the read done, the save
+# manager idle, the box open) as a player pressing a key at "Press any key" while joining. The old build loaded then and
+# the box stayed open in the game. -Release lets the title go on after -HoldSec. Result: area, phase, box, times.
+function Test-TitleBoxJoin([string]$Guest = 'B', [string]$HostI = 'A', [double]$HoldSec = 8, [switch]$NoRelease) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $r = [ordered]@{ Case = 'TitleBoxJoin'; Held = $null; Outcome = $null; Sec = $null; Box = $null; Notes = '' }
+    Stop-I $Guest
+    Set-CoopDebug $Guest "lobby=local`r`nlobby_port=$CoopPort`r`nlobby_dir=$(LobbyDir)`r`nname=$Guest`r`nnet_delay=3000"
+    Start-DormantI $Guest | Out-Null; Wait-Titles 30 @($Guest) | Out-Null
+    $o = TitleObj $Guest; Mark $Guest; Mark $HostI; Invite $Guest $HostI
+    Wait-Log $Guest 'box "Joining game"' 10 | Out-Null
+    & $Insp --write -p $Guest ('write 0x{0:X} 13 00 00 00' -f ($o + 0x27C)) | Out-Null
+    $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and (TitleState $Guest).State -lt 0x14) { Start-Sleep -Milliseconds 10 }
+    & $Insp --write -p $Guest ('write 0x{0:X} 00 50 C3 47' -f ($o + 0x2BC)) | Out-Null
+    $r.Held = "{0:N1} s: title 0x{1:X}, {2}" -f $sw.Elapsed.TotalSeconds, (TitleState $Guest).State, (Dlg $Guest).Text
+    $t0 = [Diagnostics.Stopwatch]::StartNew(); $d = (Get-Date).AddSeconds($HoldSec)
+    while ((Get-Date) -lt $d) { if (Wait-Log $Guest 'join: resumed' 0.01) { break }; Start-Sleep -Milliseconds 200 }
+    $r.Notes = "after {0:N1} s held: {1} phase {2}, {3}; " -f $t0.Elapsed.TotalSeconds, (AreaOf $Guest), (PhaseNo $Guest), (Dlg $Guest).Text
+    if (-not $NoRelease -and (AreaOf $Guest) -eq 'title') {
+        & $Insp --write -p $Guest ('write 0x{0:X} 00 00 00 00' -f ($o + 0x2BC)) | Out-Null
+        $t0.Restart(); $d = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $d) { if (Wait-Log $Guest 'join: resumed' 0.01) { break }; Start-Sleep -Milliseconds 200 }
+        $r.Notes += "released: {0:N1} s to the join; " -f $t0.Elapsed.TotalSeconds
+    }
+    Start-Sleep 1.5
+    $r.Outcome = if (Wait-Log $Guest 'join: resumed' 0.01) { 'joined' } else { 'not joined' }
+    $r.Box = (Dlg $Guest).Text; $r.Notes += "{0} phase {1}" -f (AreaOf $Guest), (PhaseNo $Guest)
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+# Bug 3 (16 Dec 2026): $I saves at tr04's typewriter (T2; the room shows as tr1c) into slot 19, as in single player. Needs
+# save_slot_only=19 in both inis (Fresh-Invite -Extra 'save_slot_only=19': any other slot is refused by the loader).
+# Its own character gets $Ribbons ink ribbons (bag slot 5) unless -NoRibbon; F at (2627, 0, 100) facing 180; Enter
+# through the messages; the save list's cursor (uGUISave +0x3D0 slot, +0x3D4 row) put on slot 19 by memory; the
+# overwrite question's cursor (+0x3D8, 1 = Yes) by memory. Result: the log's save lines, the ribbons before and after
+# on both PCs, both phases, the slot-19 header in the save file mirror.
+function SaveScr([string]$I) { $l = & $Insp -p $I save; $o = if ($l -match 'object 0x([0-9A-F]+)') { [Convert]::ToInt64($Matches[1], 16) } else { 0 }
+    [pscustomobject]@{ Line = $l; Obj = $o; Mode = $(if ($l -match 'mode (\d+)') { [int]$Matches[1] } else { 0 }); Step = $(if ($l -match 'step (\d+) slot') { [int]$Matches[1] } else { -1 }) } }
+function Ribbons([string]$I, [int]$Char) { $l = @(& $Insp -p $I bag)[$Char]; $n = 0; foreach ($m in [regex]::Matches("$l", '\b55x(\d+)')) { $n += [int]$m.Groups[1].Value }; $n }
+function LogTail([string]$I, [string]$Re, [int]$N = 60) { Get-Content "$CoopRoot\$I\enhanced.log" -Tail $N | Where-Object { $_ -match $Re } }
+function Test-Typewriter([string]$I = 'B', [int]$Ribbons = 2, [switch]$NoRibbon, [switch]$NoWarp) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = Other $I
+    $r = [ordered]@{ Saver = $I; Char = $null; Before = $null; After = $null; Saved = $null; Header = $null; Sec = $null; OtherPhase = $null; Notes = '' }
+    $c = if ((WhoLine $I) -match ': plays Billy') { 1 } else { 0 }; $r.Char = @('Rebecca', 'Billy')[$c]
+    if (-not $NoWarp -and (Room $I) -ne 28) { Warp $I 4 0; $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and -not ((Room $I) -eq 28 -and (PhaseNo $I) -eq 1)) { Start-Sleep -Milliseconds 150 } }
+    if (-not $NoRibbon) { Act4 $I SetBagSlot $c 5 55 $Ribbons | Out-Null; Start-Sleep -Milliseconds 400 }
+    $r.Before = "{0}: {1} / {2}: {3}" -f $I, (Ribbons $I $c), $o, (Ribbons $o $c)
+    Tp $I 2627 0 100 180; Start-Sleep -Milliseconds 300
+    $t0 = [Diagnostics.Stopwatch]::StartNew(); Bot $I; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+    # The messages (phase 2) to the save screen's list (mode 4); its textures load first (up to ~12 s on a busy PC).
+    $d = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $d) { $s = SaveScr $I; if ($s.Mode -eq 4) { break }; if ((PhaseNo $I) -eq 2) { K Enter 4 $I } else { Start-Sleep -Milliseconds 100 } }
+    if ($s.Mode -ne 4) { $r.Saved = 'no save screen'; $r.Notes = (LogTail $I 'typewriter|save' 20) -join ' / '; $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); return [pscustomobject]$r }
+    $r.Notes += "list after {0:N1} s; " -f $t0.Elapsed.TotalSeconds
+    # The file's header as the typewriter's read brought it; after the save the written one must be the same bytes.
+    $hb = Join-Path $env:TEMP "re0-hdr-$I-before.bin"; $ha = Join-Path $env:TEMP "re0-hdr-$I-after.bin"
+    & $Insp -p $I "dump [[0xDCC018]+0x20]+0x23A718 0xB0 $hb" | Out-Null
+    & $Insp --write -p $I ('write 0x{0:X} 12 00 00 00 ; write 0x{1:X} 05 00 00 00' -f ($s.Obj + 0x3D0), ($s.Obj + 0x3D4)) | Out-Null
+    K Enter 4 $I
+    $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and -not (($s = SaveScr $I).Mode -eq 5 -and $s.Step -ge 1)) { Start-Sleep -Milliseconds 100 }
+    & $Insp --write -p $I ('write 0x{0:X} 01 00 00 00' -f ($s.Obj + 0x3D8)) | Out-Null
+    K Enter 4 $I
+    # The save (mode 6) and its message, Enter on it; done when the screen is gone or back at the list.
+    $d = (Get-Date).AddSeconds(30); $modes = @()
+    while ((Get-Date) -lt $d) {
+        $s = SaveScr $I; if ($modes.Count -eq 0 -or $modes[-1] -ne $s.Mode) { $modes += $s.Mode }
+        if ($s.Mode -eq 0 -or ($s.Mode -eq 4 -and $modes -contains 6)) { break }
+        if ((Dlg $I).Open -eq 1) { K Enter 4 $I } else { Start-Sleep -Milliseconds 150 }
+    }
+    $r.Notes += "modes {0}; " -f ($modes -join ' ')
+    if ((SaveScr $I).Mode -ne 0) { K Esc 4 $I; $d = (Get-Date).AddSeconds(10); while ((Get-Date) -lt $d -and (PhaseNo $I) -ne 1) { if ((Dlg $I).Open -eq 1) { K Left 4 $I; K Enter 4 $I } else { Start-Sleep -Milliseconds 150 } } }
+    & $Insp -p $I "dump [[0xDCC018]+0x20]+0x23A718 0xB0 $ha" | Out-Null
+    $x = [IO.File]::ReadAllBytes($hb); $y = [IO.File]::ReadAllBytes($ha); $diff = @(0..0xAF | Where-Object { $x[$_] -ne $y[$_] } | ForEach-Object { '{0:X2}' -f $_ })
+    $r.Header = if ($diff.Count -eq 0) { 'file header unchanged' } else { 'file header CHANGED at ' + ($diff -join ' ') }
+    Remove-Item $hb, $ha -ErrorAction SilentlyContinue
+    $r.Saved = (LogTail $I 'saves at a typewriter|system data|refused|typewriter: ' 80) -join ' / '
+    $r.After = "{0}: {1} / {2}: {3}" -f $I, (Ribbons $I $c), $o, (Ribbons $o $c)
+    $r.OtherPhase = "{0} phase {1}, {2} phase {3}" -f $I, (PhaseNo $I), $o, (PhaseNo $o)
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
+# Bug 3 (16 Dec 2026): $I (restarted unless -NoRestart, single player, invites on) loads slot $Slot through the title's
+# menus, as a player does: Enter through "Press any key" and the save notices, Load Game (main menu cursor 0), the load
+# list's cursor put on the slot by memory (uGUISave +0x3D0/+0x3D4), Enter, then Continue (title state 0x25). Not the bot's
+# LoadSlot. Returns the trace and where the game starts.
+function Load-TitleSlot([string]$I = 'B', [int]$Slot = 19, [switch]$NoRestart, [double]$TimeoutSec = 90) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $trace = @(); $last = ''; $placed = $false
+    if (-not $NoRestart) { Stop-I $I; Start-DormantI $I | Out-Null; Wait-Titles 30 @($I) | Out-Null }
+    Bot $I
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        $area = AreaOf $I
+        if ($area -eq 'game' -and (PhaseNo $I) -eq 1) { break }
+        if ($area -ne 'title') { Start-Sleep -Milliseconds 200; continue }
+        $t = TitleState $I; $s = SaveScr $I; $box = Dlg $I
+        $key = $null
+        if ($t -and $t.State -eq 0x25) {
+            # Continue / Restart / Back after the slot's read: Continue only for the wanted slot, else Esc (back to the list).
+            $state = "title 0x25"; $key = if ($s.Line -match "slot $($Slot - 1)$") { 'Enter' } else { 'Esc' }
+        }
+        elseif ($s.Mode -gt 0) {
+            $state = "save {0}/{1}" -f $s.Mode, $s.Step
+            if ($s.Mode -eq 4 -and $s.Step -eq 0) {
+                # The list resets its cursor while it opens and ignores keys for a moment: the cursor is written once
+                # the list has settled, and Enter only while the view shows the wanted slot (never another one).
+                if ($s.Line -match "slot $Slot row") { if (-not $placed) { $placed = $true; Start-Sleep -Milliseconds 300 }; $key = 'Enter' }
+                else { Start-Sleep -Milliseconds 1200; & $Insp --write -p $I ('write 0x{0:X} {1:X2} 00 00 00 ; write 0x{2:X} 05 00 00 00' -f ($s.Obj + 0x3D0), ($Slot - 1), ($s.Obj + 0x3D4)) | Out-Null }
+            }
+            elseif ($box.Open -eq 1) { $key = 'Enter' }
+        }
+        elseif ($t) {
+            $state = "title 0x{0:X}" -f $t.State
+            $key = switch ($t.State) {
+                7 { 'Enter' }
+                0x20 { if ($t.Menu -gt 0) { 'Up' } else { 'Enter' } }
+                default { if ($t.State -ge 8 -and $t.State -le 0x1F -and $box.Open -eq 1) { 'Enter' } else { $null } }
+            }
+        }
+        if ($state -ne $last) { $trace += "{0:N1}:{1}" -f $sw.Elapsed.TotalSeconds, $state; $last = $state }
+        if ($key) { Send-Re0Input -Keys $key -TtlFrames 4 | Out-Null; Start-Sleep -Milliseconds 650 } else { Start-Sleep -Milliseconds 150 }
+    }
+    "Load-TitleSlot ${I}: {0:N1} s [{1}] -> {2}" -f $sw.Elapsed.TotalSeconds, ($trace -join ' '), (WhoLine $I)
+}
