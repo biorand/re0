@@ -15,6 +15,13 @@
 // and handle the returned hand-offs (SendRoomSnapshot for those with snapshot && from == Self()).
 // On pickup/drop/node edits of the local game: session.LocalEvent(out, [&](RoomSync& r, Outbox& o) {...}).
 // On connect: session.Start(g, out). After a load or hard resync: session.Rebase(g).
+//
+// Restart marker (SyncRestart, open items day 16 Dec 2026): a session can be made anew on one PC while the other's goes
+// on, on the same connection (the guest's Quit to title, then its rejoin). Its first call that can post anything posts
+// SyncRestart{0} first; the receiver starts its count of received messages (and the flags' receive seq, the desync
+// streaks) again and answers with SyncRestart{1}. Whoever posts a SyncRestart starts its sent count again, and whoever
+// receives one its received count, so the counts StateHashes compare (Comparable) match again from the markers on.
+// The glue must send `out` in the order it was posted (a marker stays ahead of what follows it).
 
 #include "bag_sync.h"
 #include "flag_sync.h"
@@ -56,11 +63,12 @@ namespace enhanced::coop::sync
         bool saveRequested = false;         // host: capture a save record and call SendSave
         std::vector<RejectedProposal> rejectedProposals; // for the log (what was done is in outcome)
         std::vector<BagUndo> bagUndos;      // after `bags`: remove/add in our own bag (GetItem; floor if full)
+        uint8_t peerRestart = 0;            // SyncRestart received: 1 a new session there (answered), 2 the answer (for the log)
 
         bool Empty() const
         {
             return flags.ops.empty() && bags.empty() && nodes.empty() && rooms.empty() && handoffs.empty() &&
-                   hp.empty() && !saveRecord && !saveRequested && rejectedProposals.empty() && bagUndos.empty();
+                   hp.empty() && !saveRecord && !saveRequested && rejectedProposals.empty() && bagUndos.empty() && peerRestart == 0;
         }
         void Clear() { *this = SyncApply{}; }
     };
@@ -74,6 +82,8 @@ namespace enhanced::coop::sync
         uint32_t blocksReceived = 0;
         uint32_t requestsSent = 0;
         uint32_t blocksRefused = 0; // well formed, but not from the block's authority (dropped)
+        uint32_t restartsSent = 0;     // SyncRestart posted (ours, and answers)
+        uint32_t restartsReceived = 0; // SyncRestart received
     };
 
     class SyncSession
@@ -110,6 +120,7 @@ namespace enhanced::coop::sync
         void Start(const GameFrame& g, Outbox& out)
         {
             Rebase(g);
+            Begin(out);
             size_t before = out.size();
             if (Self() == Player::Host)
                 Post(out, SyncMessage::FlagFull, m_flags.MakeFull());
@@ -131,6 +142,7 @@ namespace enhanced::coop::sync
         // nobody is in, against the other PC's stored copy: one unconfirmed mismatch per room entered (resync audit).
         void OnLocalFrame(const GameFrame& g, uint64_t nowMs, Outbox& out, bool hashes = true)
         {
+            Begin(out);
             size_t before = out.size();
             m_flags.OnLocalFrame(g.flags, out);
             m_bags.OnLocalFrame(g.bags, out);
@@ -155,6 +167,7 @@ namespace enhanced::coop::sync
 
         std::vector<Handoff> OnLocalRoom(uint16_t room, Outbox& out)
         {
+            Begin(out);
             size_t before = out.size();
             auto h = m_rooms.OnLocalRoom(room, out);
             Count(out, before);
@@ -165,6 +178,7 @@ namespace enhanced::coop::sync
         {
             if (m_view == nullptr)
                 return;
+            Begin(out);
             size_t before = out.size();
             m_rooms.SendSnapshot(*m_view, room, reason, out);
             Count(out, before);
@@ -178,6 +192,7 @@ namespace enhanced::coop::sync
         // Host: a captured save record for a hard resync (after saveRequested, or on join).
         void SendSave(const uint8_t* record, size_t size, Outbox& out)
         {
+            Begin(out);
             ResyncBlock b;
             b.block = BlockId{BlockKind::Save, 0, 0};
             b.payload.assign(record, record + size);
@@ -190,6 +205,7 @@ namespace enhanced::coop::sync
         template <class F>
         void LocalEvent(Outbox& out, F&& f)
         {
+            Begin(out);
             size_t before = out.size();
             f(m_rooms, out);
             Count(out, before);
@@ -201,7 +217,11 @@ namespace enhanced::coop::sync
             if (!IsSyncMessage(type))
                 return false;
             auto kind = static_cast<SyncMessage>(type);
-            if (kind != SyncMessage::StateHashes)
+            // A new session here answers the peer's marker with its own answer (below); anything else it
+            // receives first goes after its own marker.
+            if (kind != SyncMessage::Restart)
+                Begin(out);
+            if (Counted(type))
                 m_stats.received++;
             size_t before = out.size();
             bool ok = Dispatch(kind, payload, nowMs, apply, out);
@@ -246,6 +266,21 @@ namespace enhanced::coop::sync
         {
             switch (kind)
             {
+            case SyncMessage::Restart:
+            {
+                SyncRestart m;
+                if (!Decode(payload, m))
+                    return false;
+                // Every counted message the peer posted before this is behind us (ordered channel).
+                m_stats.received = 0;
+                m_stats.restartsReceived++;
+                m_flags.OnPeerRestart();
+                m_desync.ResetStreaks();
+                apply.peerRestart = static_cast<uint8_t>(m.reply == 0 ? 1 : 2);
+                if (m.reply == 0)
+                    PostRestart(out, 1); // also our own marker when this session is new too
+                return true;
+            }
             case SyncMessage::FlagDelta:
             {
                 FlagDelta d;
@@ -478,12 +513,32 @@ namespace enhanced::coop::sync
             m_stats.sent++;
         }
 
-        // Counts messages appended since `before` (StateHashes excluded).
+        // The quiescence counts leave out StateHashes (they carry the counts) and SyncRestart (it resets them).
+        static bool Counted(uint16_t type)
+        {
+            return type != static_cast<uint16_t>(SyncMessage::StateHashes) && type != static_cast<uint16_t>(SyncMessage::Restart);
+        }
+
+        // Counts messages appended since `before`.
         void Count(const Outbox& out, size_t before)
         {
             for (size_t i = before; i < out.size(); i++)
-                if (out[i].type != static_cast<uint16_t>(SyncMessage::StateHashes))
+                if (Counted(out[i].type))
                     m_stats.sent++;
+        }
+
+        // The marker of a new session, ahead of its first message (see the top of this file).
+        void Begin(Outbox& out)
+        {
+            if (!m_begun)
+                PostRestart(out, 0);
+        }
+        void PostRestart(Outbox& out, uint8_t reply)
+        {
+            Post(out, SyncMessage::Restart, SyncRestart{reply});
+            m_begun = true;
+            m_stats.sent = 0;
+            m_stats.restartsSent++;
         }
 
         SyncConfig m_config;
@@ -495,5 +550,6 @@ namespace enhanced::coop::sync
         int32_t m_hp[2] = {};
         std::map<uint32_t, uint64_t> m_blockSent; // block key -> last ResyncBlock time
         SyncStats m_stats;
+        bool m_begun = false; // our SyncRestart is posted
     };
 }

@@ -48,7 +48,8 @@ namespace enhanced::coop::enemy
         SpawnRequest = 0x1CB, // reliable: the non-owner asks for the roster again
         LeechPieces = 0x1CC,  // unreliable: the leech pieces of an owned leech-form Marcus (0x43)
         BossState = 0x1CD,    // unreliable: a boss's own state words (the Queen Leech, 0x47)
-        // 0x1CE..0x1CF reserved.
+        Restart = 0x1CE,      // reliable: a new EnemySync on the sender: its seqs start again (EnemyRestart)
+        // 0x1CF reserved.
         // 0x1D0..0x1DF: combat_format.h.
         // 0x1E0..0x1FF reserved.
     };
@@ -634,6 +635,24 @@ namespace enhanced::coop::enemy
         m.room = r.U16();
         r.U16();
         return r.Ok() && !BadRoom(m.room);
+    }
+
+    // ---- EnemyRestart (0x1CE, reliable) -----------------------------------------------------------
+
+    // Open items day (16 Dec 2026): the EnemySync on one PC is made anew while the other PC's goes on, on the same
+    // connection (the guest's Quit to title and rejoin). The new one posts it before anything else (EnemySync::Begin);
+    // the receiver forgets what it took from the sender's old one: the newest EnemyHit, PlayerHit / Grab and ShotFired
+    // seqs, its hit ack, and each puppet's batch seq. Before it the host dropped the new guest's first hits on its
+    // enemies, and its enemies' hits on the host, as duplicates. Wire layout (4 bytes): 0x00 u32 reserved.
+    struct EnemyRestart
+    {
+    };
+    inline size_t EncodedSize(const EnemyRestart&) { return 4; }
+    inline void Write(Writer& w, const EnemyRestart&) { w.U32(0); }
+    inline bool Read(Reader& r, EnemyRestart&)
+    {
+        r.U32();
+        return r.Ok();
     }
 
     // ---- LeechPieces (0x1CC, unreliable) ---------------------------------------------------------

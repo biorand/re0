@@ -169,7 +169,8 @@ namespace enhanced::coop::sync
         TeamStats = 0x199,    // either way: this player's kills, shots and recoveries since the last one; host -> guest: its saves and time (team_stats.h)
         BoxItems = 0x19A,     // either way: what the loader's item box lost and gained; host -> guest: the whole box (box_sync.h)
         DeathReload = 0x19B, // host -> guest: after a shared game over the host reloads its last save (1), or not (0) (pause_death.h)
-        // 0x19C..0x1BF reserved for state sync.
+        Restart = 0x19C,     // either way: a new SyncSession on the sender starts its counts here (reply 0: answer with one; 1: the answer)
+        // 0x19D..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;
@@ -963,6 +964,31 @@ namespace enhanced::coop::sync
                     return false;
             }
         return r.Ok();
+    }
+
+    // ---- Restart (0x19C) -------------------------------------------------------------------------
+    // Open items day (16 Dec 2026): a SyncSession made anew on one PC (the guest's Quit to title and rejoin) while the
+    // other PC's goes on, on the same connection. A new session posts it before anything else, and the receiver starts
+    // its counts of the sender's messages (and the flags' receive seq) again; a reply 0 is answered once with reply 1,
+    // and the poster of either starts its own sent count again, so both directions count from the marker on.
+    //   0x00 u8 reply (0: a new session; 1: the answer)  0x01 u8[3] 0
+    struct SyncRestart
+    {
+        uint8_t reply = 0;
+    };
+    inline size_t EncodedSize(const SyncRestart&) { return 4; }
+    inline void Write(Writer& w, const SyncRestart& m)
+    {
+        w.U8(m.reply);
+        w.U8(0);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, SyncRestart& m)
+    {
+        m.reply = r.U8();
+        r.U8();
+        r.U16();
+        return r.Ok() && m.reply <= 1;
     }
 
     template <class T>

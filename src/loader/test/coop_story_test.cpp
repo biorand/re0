@@ -14,6 +14,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -3274,8 +3275,104 @@ void TestPushArbiter()
     CHECK(Decode(Encode(crate), got) && got.SameState(crate));
 }
 
+// Open items day (16 Dec 2026): a StorySync made anew on one PC while the other's goes on, on the same connection (the
+// guest's Quit to title and rejoin; an F5 Resync restarts only the guest's story). Its StoryRestart, the first thing it
+// sends, makes the other PC forget the old one's seqs. Before, the host dropped the new guest's first TriggerFired,
+// SplitDirective and TimerOp as duplicates (a lost TimeAttackEnd ran the host's timer out: a game over on both), and a
+// guest the new host's TimerStates. who: 0 the guest restarts, 1 the host, 2 both at once, 3 the guest twice in a row
+// (two markers arrive).
+void TestStoryRestart(int who)
+{
+    StoryConfig hc, gc;
+    hc.self = Player::Host;
+    hc.localCharacter = kRebecca;
+    gc.self = Player::Guest;
+    gc.localCharacter = kBilly;
+    std::unique_ptr<StorySync> h, g;
+    Outbox ho, go;
+    StoryApply ha, ga;
+    uint32_t now = 1000;
+    uint32_t guestDirectiveSeq = 0; // the guest's directives are made by hand here (its SplitPolicy sends them from an op)
+    auto start = [&](std::unique_ptr<StorySync>& s, const StoryConfig& c, Outbox& o, StoryApply& a) {
+        s = std::make_unique<StorySync>(c);
+        s->SetRoom(Player::Host, 7, now);
+        s->SetRoom(Player::Guest, 7, now);
+        size_t before = o.size();
+        s->SetConnected(true, o, a);
+        CHECK(o.size() > before && o[before].type == static_cast<uint16_t>(StoryMessage::Restart)); // before anything else
+        if (c.self == Player::Guest)
+            guestDirectiveSeq = 0;
+    };
+    auto deliver = [&](Outbox& from, StorySync& to, Outbox& toOut, StoryApply& a) {
+        Outbox msgs = std::move(from);
+        from.clear();
+        for (auto& m : msgs)
+            to.OnMessage(m.type, m.payload.data(), m.payload.size(), now, toOut, a);
+    };
+    start(h, hc, ho, ha);
+    start(g, gc, go, ga);
+    deliver(ho, *g, go, ga);
+    deliver(go, *h, ho, ha);
+    deliver(ho, *g, go, ga);
+
+    uint8_t next = 20;
+    // One of each from the guest (a zone trigger, a directive, a TimeAttackEnd) and a timer state from the host.
+    auto round = [&]() {
+        now += 3000; // past the dedupe window
+        ha.Clear();
+        ga.Clear();
+        CHECK(g->Triggers().OnLocalTrigger(7, next++, 6, 0, now, go) == TriggerDecision::RunAndBroadcast);
+        SplitDirective d;
+        d.seq = ++guestDirectiveSeq;
+        d.phase = DirectivePhase::State;
+        Post(go, StoryMessage::SplitDirective, d);
+        g->Timer().OnLocalOp(TimerOpKind::End, 0, 0, now, go);
+        h->Timer().HostStep(now, 900.0f, 0, ho);
+        uint32_t states = g->Timer().GetStats().received;
+        deliver(go, *h, ho, ha);
+        deliver(ho, *g, go, ga);
+        bool replay = ha.replays.size() == 1;
+        bool directive = ha.directives.size() == 1;
+        bool op = ha.timerOps.size() == 1 && h->Timer().OnOp(ha.timerOps[0], 900.0f, 0).write; // the timer stops
+        bool state = g->Timer().GetStats().received == states + 1;
+        CHECK(replay);
+        CHECK(directive);
+        CHECK(op);
+        CHECK(state);
+        return replay && directive && op && state;
+    };
+    for (int i = 0; i < 3; i++)
+        round();
+
+    if (who == 0 || who == 2 || who == 3)
+        start(g, gc, go, ga);
+    if (who == 1 || who == 2)
+        start(h, hc, ho, ha);
+    if (who == 3)
+        start(g, gc, go, ga); // the first one's marker is still on its way: two arrive
+    uint32_t restarts = h->Stats().restartsReceived + g->Stats().restartsReceived;
+    deliver(go, *h, ho, ha);
+    deliver(ho, *g, go, ga);
+    deliver(go, *h, ho, ha);
+    CHECK(h->Stats().restartsReceived + g->Stats().restartsReceived >= restarts + (who == 2 ? 2u : who == 3 ? 2u : 1u));
+    bool ok = true;
+    for (int i = 0; i < 3; i++)
+        ok = round() && ok;
+    std::printf("story restart %d: %s (restarts received: host %u, guest %u)\n", who, ok ? "every stream goes on" : "FAILED",
+                h->Stats().restartsReceived, g->Stats().restartsReceived);
+
+    // The marker's format: 4 bytes.
+    StoryRestart r;
+    auto bytes = Encode(r);
+    CHECK(bytes.size() == 4 && Decode(bytes, r));
+    bytes.pop_back();
+    CHECK(!Decode(bytes, r));
+}
+
 int main()
 {
+    for (int who = 0; who < 4; who++)
+        TestStoryRestart(who);
     TestObjectMirror();
     TestPushArbiter();
     TestSoloCharacter();

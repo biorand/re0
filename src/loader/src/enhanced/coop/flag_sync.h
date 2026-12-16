@@ -134,6 +134,20 @@ namespace enhanced::coop::sync
             m_pending.fill(0);
         }
 
+        // The peer's SyncSession was made anew (SyncRestart): its deltas count from seq 1 again. The host's ack of
+        // the old one (up to the old seq) would have answered the new guest's first deltas before it had them, so
+        // its newer changes lost to the host's; and a guest's changes the old host had acked no longer hold back
+        // the new host's (its acks start at 0). Changes not acked yet stay pending.
+        void OnPeerRestart()
+        {
+            m_recvSeq = 0;
+            m_ackDirty = false;
+            for (auto& s : m_pending)
+                if (s <= m_ackedByPeer)
+                    s = 0;
+            m_ackedByPeer = 0;
+        }
+
         // Diffs the live bitset; sends a FlagDelta (and the host's pending ack). Returns the local
         // changes sorted by id (and so grouped by range).
         std::vector<LocalFlagChange> OnLocalFrame(const uint8_t* bits, Outbox& out)

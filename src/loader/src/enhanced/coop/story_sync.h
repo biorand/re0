@@ -600,6 +600,13 @@ namespace enhanced::coop::story
             m_sendSeq = 0;
         }
 
+        // The peer's StorySync was made anew (StoryRestart): its TriggerFired seqs start at 1 again.
+        void OnPeerRestart()
+        {
+            m_haveRecv = false;
+            m_recvSeq = 0;
+        }
+
         const TriggerStats& Stats() const { return m_stats; }
 
     private:
@@ -2034,6 +2041,13 @@ namespace enhanced::coop::story
             m_sendSeq = 0;
         }
 
+        // The peer's StorySync was made anew (StoryRestart): its SplitDirective seqs start at 1 again.
+        void OnPeerRestart()
+        {
+            m_haveRecv = false;
+            m_recvSeq = 0;
+        }
+
     private:
         bool SetRoles(SplitId split, Role rebecca, Role billy, SplitId endsAt)
         {
@@ -2283,6 +2297,20 @@ namespace enhanced::coop::story
             ClearSamples();
         }
         bool Connected() const { return m_connected; }
+        // The peer's StorySync was made anew (StoryRestart). Host: the new guest's TimerOp seqs start at 1 again (the
+        // old ack dropped them: a guest's TimeAttackEnd never stopped the host's timer). Guest: the new host's
+        // TimerState seqs start at 1 again (the host's own seq needs nothing more: a new guest has no state yet).
+        // Our own seqs go on: a message of ours already on its way to the new peer stays older than our next.
+        void OnPeerRestart()
+        {
+            if (m_self == Player::Host)
+                m_ackOp = 0;
+            else
+            {
+                m_haveState = false;
+                m_stateSeq = 0;
+            }
+        }
         // The guest's timer shows the host's and must not run out by itself.
         bool Follows() const { return m_connected && m_self == Player::Guest; }
         // One-way delay to the other PC (half the round trip): the guest moves the host's value on by it.
@@ -2626,6 +2654,7 @@ namespace enhanced::coop::story
         uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
         std::vector<ObjectState> objects;           // room objects the other player's action moved (object_mirror.h)
         std::vector<ItemFetch> fetches;             // the other player's run gives this player's character an item
+        bool peerRestart = false;                   // the peer's StorySync was made anew: its seqs start again (log)
 
         void Clear() { *this = StoryApply{}; }
     };
@@ -2634,6 +2663,8 @@ namespace enhanced::coop::story
     {
         uint32_t received = 0;
         uint32_t rejected = 0;
+        uint32_t restartsSent = 0;
+        uint32_t restartsReceived = 0;
     };
 
     // Script choices (a `mes` with a choice): the PC that ran the trigger decides. Its player answers
@@ -2796,6 +2827,12 @@ namespace enhanced::coop::story
                 m_heldDirectives.clear();
                 m_localOps.clear();
             }
+            // A new session here (or a connection again): the peer's receive seqs start again before anything of ours.
+            if (connected && !was)
+            {
+                Post(out, StoryMessage::Restart, StoryRestart{});
+                m_stats.restartsSent++;
+            }
             if (connected && !was && m_cfg.self == Player::Host)
                 m_splits.SendState(out);
         }
@@ -2818,6 +2855,21 @@ namespace enhanced::coop::story
             m_nowMs = nowMs;
             switch (static_cast<StoryMessage>(type))
             {
+            case StoryMessage::Restart:
+            {
+                StoryRestart m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                m_triggers.OnPeerRestart();
+                m_splits.OnPeerRestart();
+                m_timer.OnPeerRestart();
+                m_stats.restartsReceived++;
+                apply.peerRestart = true;
+                return;
+            }
             case StoryMessage::TriggerFired:
             {
                 TriggerFired m;

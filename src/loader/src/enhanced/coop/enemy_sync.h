@@ -423,6 +423,7 @@ namespace enhanced::coop::enemy
         uint32_t spawnRequests = 0;
         uint32_t deathsSent = 0;
         uint32_t revived = 0;          // puppets whose owner state was alive again after a death
+        uint32_t restartsReceived = 0; // EnemyRestart: the peer's EnemySync was made anew
     };
 
     // ---- EnemySync --------------------------------------------------------------------------------
@@ -448,6 +449,10 @@ namespace enhanced::coop::enemy
         void SetLocalCharacter(uint8_t character) { m_cfg.localCharacter = character; }
 
         void SetCollector(Collector c) { m_collect = std::move(c); }
+
+        // Right after construction, before anything else is sent: the peer forgets the seqs of this PC's
+        // EnemySync before this one (EnemyRestart).
+        void Begin(EnemyOutbox& out) { Post(out.reliable, EnemyMessage::Restart, EnemyRestart{}); }
 
         Player Self() const { return m_cfg.self; }
         Player Peer() const { return sync::Other(m_cfg.self); }
@@ -1140,6 +1145,14 @@ namespace enhanced::coop::enemy
             }
             switch (type)
             {
+            case static_cast<uint16_t>(EnemyMessage::Restart):
+            {
+                EnemyRestart m;
+                if (!Decode(data, size, m))
+                    return false;
+                OnPeerRestart();
+                return true;
+            }
             case static_cast<uint16_t>(EnemyMessage::SpawnInfo):
             {
                 EnemySpawnInfo m;
@@ -1276,6 +1289,19 @@ namespace enhanced::coop::enemy
             default:
                 return IsEnemyMessage(type); // reserved ids: ignored
             }
+        }
+
+        // The peer's EnemySync was made anew: its EnemyHit, PlayerHit / Grab, ShotFired and batch seqs start again.
+        // Our own seqs go on (a message of ours already on its way to the new one stays older than our next).
+        void OnPeerRestart()
+        {
+            m_lastHitIn = 0;
+            m_lastPlayerHitIn = 0;
+            m_lastBatchHitAck = 0;
+            for (auto& kv : m_remote)
+                kv.second.haveSeq = false;
+            m_shots.Reset();
+            m_stats.restartsReceived++;
         }
 
         void PruneAckedFor(uint16_t room, uint32_t ack)

@@ -48,7 +48,8 @@ namespace enhanced::coop::story
         RunsInProgress = 0x20B, // host -> guest, just before a save record: the host's trigger runs and their events so far
         ObjectState = 0x20C,    // either way: a room object after an object op of the sender's own Action run (object_mirror.h)
         ItemFetch = 0x20D,      // either way: the sender's run gives an item to the receiver's character (its item screen)
-        // 0x20E..0x23F reserved.
+        Restart = 0x20E,        // either way: a new StorySync on the sender: its seqs start again (StoryRestart)
+        // 0x20F..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;
@@ -623,6 +624,25 @@ namespace enhanced::coop::story
         m.item = r.U16();
         m.count = static_cast<int16_t>(r.U16());
         return r.Ok() && ValidRoom(m.room) && m.trigger != kNoTrigger && m.item != 0 && m.item < 256 && m.count > 0;
+    }
+
+    // ---- Restart (0x20E) -----------------------------------------------------------------------------
+    // Open items day (16 Dec 2026): the story session on one PC is made anew while the other PC's goes on, on the same
+    // connection (the guest's Quit to title and rejoin, an F5 Resync: only the guest's story restarts). A new StorySync
+    // posts it before anything else (SetConnected); the receiver forgets the seqs it took from the sender's old one
+    // (TriggerFired, SplitDirective; the host's TimerOp ack, the guest's TimerState seq). Before it the host dropped the
+    // new guest's first TriggerFired, SplitDirective and TimerOp as duplicates: a lost TimeAttackEnd ran the host's
+    // timer out (a game over on both).
+    //   0x00 u32 reserved (0)
+    struct StoryRestart
+    {
+    };
+    inline size_t EncodedSize(const StoryRestart&) { return 4; }
+    inline void Write(Writer& w, const StoryRestart&) { w.U32(0); }
+    inline bool Read(Reader& r, StoryRestart&)
+    {
+        r.U32();
+        return r.Ok();
     }
 
     // ---- TimerState (0x209) / TimerOp (0x20A) ------------------------------------------------------

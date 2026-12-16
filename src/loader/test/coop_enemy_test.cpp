@@ -1048,6 +1048,93 @@ void TestSharedRoom(double loss, uint32_t jitter, uint32_t seed, const char* nam
     CHECK(w.guest.es.Sample(w.guest.units[k1].s.id, w.Now(), t) == PuppetStatus::Dying);
 }
 
+// Open items day (16 Dec 2026): an EnemySync made anew on one PC while the other's goes on, on the same connection (the
+// guest's Quit to title and rejoin). Its EnemyRestart, the first thing it sends, makes the other PC forget the old one's
+// seqs. Before, the host dropped the new guest's first hits on its enemies, its enemies' hits on the host and its
+// shots as duplicates (and a guest the new host's states as stale). who: 0 the guest restarts, 1 the host, 2 both at
+// once, 3 the guest twice in a row (two markers arrive).
+void TestEnemyRestart(int who)
+{
+    World w(80 + static_cast<uint32_t>(who));
+    w.host.SpawnRoom(10, 2, 1);
+    w.guest.SpawnRoom(10, 2, 2);
+    w.Move(Player::Host, 10);
+    w.Move(Player::Guest, 10);
+    w.Run(1000);
+    CHECK(w.host.es.Mode() == RoomMode::Owner && w.guest.es.Mode() == RoomMode::Puppet);
+    uint32_t k0 = EnemyNetId::Arranged(10, 200).Key();
+    EnemyNetId attacker = w.host.units[k0].s.id;
+    // Each kind once both ways: the guest's hit on a host enemy and its shot, the host enemy's hit on the guest, and a
+    // hit of an enemy the guest runs on the host (posted directly: no room of the guest's here).
+    auto exchange = [&]() {
+        int hits = w.host.units[k0].hitsTaken, shots = w.host.shotsReplayed;
+        int guestTaken = w.guest.playerHitsTaken, hostTaken = w.host.playerHitsTaken;
+        w.guest.Shoot(k0);
+        combat::ShotFired sf;
+        sf.room = 10;
+        w.guest.es.SendShot(sf, w.guest.out);
+        combat::PlayerHit ph;
+        ph.target = kBilly;
+        ph.enemy = attacker;
+        w.host.es.SendPlayerHit(ph, w.host.out);
+        ph.target = kRebecca;
+        ph.enemy = EnemyNetId::Arranged(20, 200);
+        w.guest.es.SendPlayerHit(ph, w.guest.out);
+        w.Run(1500);
+        bool ok = w.host.units[k0].hitsTaken == hits + 1 && w.host.shotsReplayed == shots + 1 &&
+                  w.guest.playerHitsTaken == guestTaken + 1 && w.host.playerHitsTaken == hostTaken + 1;
+        CHECK(w.host.units[k0].hitsTaken == hits + 1);
+        CHECK(w.host.shotsReplayed == shots + 1);
+        CHECK(w.guest.playerHitsTaken == guestTaken + 1);
+        CHECK(w.host.playerHitsTaken == hostTaken + 1);
+        return ok;
+    };
+    for (int i = 0; i < 3; i++)
+        exchange();
+
+    // A new EnemySync on that PC, in the same room as before (the glue's first playable frame: both rooms).
+    auto restart = [&](Peer& p) {
+        p.es = EnemySync(Peer::Config(p.es.Self()));
+        p.es.SetCollector([&p](uint16_t r, std::vector<EnemyState>& states) {
+            if (r != p.room)
+                return;
+            for (auto& [k, u] : p.units)
+                states.push_back(u.s);
+        });
+        p.out.Clear();
+        p.es.Begin(p.out);
+        CHECK(p.out.reliable.size() == 1 && p.out.reliable[0].type == static_cast<uint16_t>(EnemyMessage::Restart));
+        p.SetRoom(Player::Host, 10, w.Now());
+        p.SetRoom(Player::Guest, 10, w.Now());
+    };
+    if (who == 0 || who == 2 || who == 3)
+        restart(w.guest);
+    if (who == 1 || who == 2)
+        restart(w.host);
+    if (who == 3)
+    {
+        w.Flush(1);
+        restart(w.guest);
+    }
+    w.Run(1500); // a new host waits out the hand-off it expects, then runs the room
+    CHECK(w.host.es.Mode() == RoomMode::Owner && w.guest.es.Mode() == RoomMode::Puppet);
+    CHECK(w.host.es.Stats().restartsReceived + w.guest.es.Stats().restartsReceived >= (who >= 2 ? 2u : 1u));
+    uint32_t stale = w.guest.es.Stats().statesStale;
+    bool ok = true;
+    for (int i = 0; i < 3; i++)
+        ok = exchange() && ok;
+    CHECK(w.guest.es.Stats().statesStale == stale); // a new host's states aren't older than the old one's
+    float worst = 0, best = 0;
+    CHECK(PuppetsFollow(w, worst, best));
+    std::printf("enemy restart %d: %s (restarts received: host %u, guest %u; duplicates: hits %u, player hits %u)\n", who,
+                ok ? "every stream goes on" : "FAILED", w.host.es.Stats().restartsReceived, w.guest.es.Stats().restartsReceived,
+                w.host.es.Stats().hitsDuplicate, w.host.es.Stats().playerHitsDuplicate + w.guest.es.Stats().playerHitsDuplicate);
+
+    EnemyRestart r;
+    auto bytes = Encode(r);
+    CHECK(bytes.size() == 4 && Decode(bytes, r));
+}
+
 // M14: which non-playable frames still exchange states and deaths (tr06 T10 fires with the last
 // kill and waits for it on both PCs).
 void TestEventFrames()
@@ -2154,6 +2241,8 @@ void TestLeechVariant()
 
 int main()
 {
+    for (int who = 0; who < 4; who++)
+        TestEnemyRestart(who);
     TestDyingPuppet();
     TestDelayedLatest();
     TestFormat();

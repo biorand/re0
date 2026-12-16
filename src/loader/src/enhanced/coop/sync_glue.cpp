@@ -1367,6 +1367,15 @@ namespace
             enhanced::Log("coop: sync: rooms with stored fixed objects sent after the record: %s", list);
     }
 
+    // The other PC's SyncRestart (sync_session.h): the counts start again from it.
+    void LogPeerRestart()
+    {
+        if (s_apply.peerRestart == 1)
+            enhanced::Log("coop: sync: the other PC's session started anew: its counts and the flags' seq start again here (answered)");
+        else if (s_apply.peerRestart == 2)
+            enhanced::Log("coop: sync: the other PC answered our session's restart: the counts start again both ways");
+    }
+
     // Applies s_apply. Returns false when a save record must be loaded first.
     void ApplyAll(sync::Outbox& out)
     {
@@ -1395,6 +1404,7 @@ namespace
             UndoBag(u);
         if (!s_apply.bagUndos.empty())
             s_ownBagEdited = true;
+        LogPeerRestart();
         if (s_apply.saveRequested && IsHost() && InEnding())
         {
             // A guest back at its title after the ending asks for this game (M14): a record of the ending would put it back
@@ -1556,6 +1566,7 @@ namespace
         while (s_pendingRecord.empty() && s_inbox.Pop(1, m))
         {
             s_session->OnMessage(m.type, m.payload, now, s_apply, s_out);
+            LogPeerRestart();
             if (s_apply.saveRecord)
                 s_pendingRecord = std::move(*s_apply.saveRecord);
             s_apply.Clear();
@@ -3735,8 +3746,11 @@ namespace enhanced::coop
                     s_recordAsked = true;
                     sync::ResyncRequest q;
                     q.blocks.push_back(sync::BlockId{sync::BlockKind::Save, 0, 0});
+                    // Through the session (open items day, 16 Dec 2026): counted, as the host counts it, and after the
+                    // new session's SyncRestart. Posted past the session, the host's received count stayed one ahead of
+                    // our sent count, and the state hashes were never compared again.
                     sync::Outbox out;
-                    sync::Post(out, sync::SyncMessage::ResyncRequest, q);
+                    s_session->LocalEvent(out, [&](sync::RoomSync&, sync::Outbox& o) { sync::Post(o, sync::SyncMessage::ResyncRequest, q); });
                     Send(out);
                     enhanced::Log("coop: sync: on the title screen: asked the host for its game (it sends it if it plays)");
                 }
@@ -3839,8 +3853,17 @@ namespace enhanced::coop
                     enhanced::coop::JoinHostBegin();
                     enhanced::coop::StorySendRunsInProgress();
                     // The record goes first: the guest replaces its game with it, then takes the
-                    // FlagFull and BagState that Start queued.
+                    // FlagFull and BagState that Start queued. Only the session's SyncRestart, posted
+                    // before everything, stays ahead of it: the counts start at the marker on both PCs.
                     sync::Outbox first;
+                    for (auto it = s_out.begin(); it != s_out.end();)
+                        if (it->type == static_cast<uint16_t>(sync::SyncMessage::Restart))
+                        {
+                            first.push_back(std::move(*it));
+                            it = s_out.erase(it);
+                        }
+                        else
+                            ++it;
                     s_session->SendSave(record.data(), record.size(), first);
                     for (auto& m : s_out)
                         first.push_back(std::move(m));
@@ -3975,11 +3998,12 @@ namespace enhanced::coop
         {
             s_lastLogMs = now32;
             const auto& st = s_session->Stats();
+            const auto& ds = s_session->Desync().Stats();
             enhanced::Log("coop: sync: sent %u received %u | flags applied %u bags %u nodes %u rooms %u snapshots %u | "
-                         "blocks sent %u received %u requests %u | mismatches %u | flags %016llX",
+                         "blocks sent %u received %u requests %u | hashes compared %u busy %u, mismatches %u | restarts sent %u received %u | flags %016llX",
                          st.sent, st.received, s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent,
-                         st.blocksSent, st.blocksReceived, st.requestsSent, s_session->Desync().Stats().mismatches,
-                         static_cast<unsigned long long>(s_session->Flags().Hash()));
+                         st.blocksSent, st.blocksReceived, st.requestsSent, ds.compared, ds.skippedBusy, ds.mismatches, st.restartsSent,
+                         st.restartsReceived, static_cast<unsigned long long>(s_session->Flags().Hash()));
         }
     }
 

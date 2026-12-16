@@ -4073,6 +4073,8 @@ namespace
     void ApplyStory(uint32_t now)
     {
         auto& a = s_apply;
+        if (a.peerRestart)
+            Log("coop: story: the other PC's story session started anew: its trigger, split and timer seqs start again here");
         for (const auto& h : a.heard)
         {
             static const char* const kWhy[] = {"replay", "duplicate", "this player is in another room", "ran here too (dedupe)",

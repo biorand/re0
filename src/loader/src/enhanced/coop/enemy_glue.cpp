@@ -1242,6 +1242,7 @@ namespace
         cfg.self = IsHost() ? sync::Player::Host : sync::Player::Guest;
         cfg.localCharacter = LocalChar();
         s_es = std::make_unique<enemy::EnemySync>(cfg);
+        s_es->Begin(s_out); // EnemyRestart: the other PC's EnemySync forgets the seqs of ours before this one
         s_es->SetCollector([](uint16_t room, std::vector<EnemyState>& out)
         {
             ForEachEnemy(room, [&](uint8_t* unit, const EnemyNetId& id, int type)
@@ -2594,8 +2595,11 @@ namespace enhanced::coop
                 enhanced::coop::EffectOnEffectSpawn(m.payload);
                 continue;
             }
+            uint32_t restarts = s_es->Stats().restartsReceived;
             if (!s_es->OnMessage(m.type, m.payload, now, s_apply, s_out))
                 Log("coop: enemy: message 0x%03X (%zu bytes) malformed", m.type, m.payload.size());
+            else if (s_es->Stats().restartsReceived != restarts)
+                Log("coop: enemy: the other PC's enemy sync started anew: its hit, shot and state seqs start again here");
         }
     }
 

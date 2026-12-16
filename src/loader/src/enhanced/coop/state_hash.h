@@ -218,6 +218,13 @@ namespace enhanced::coop::sync
             return out;
         }
 
+        // The peer's session was made anew (SyncRestart): mismatches seen before don't count toward a confirmation.
+        void ResetStreaks()
+        {
+            m_streak.clear();
+            m_lastDiff.clear();
+        }
+
         const DesyncStats& Stats() const { return m_stats; }
         const DesyncConfig& Config() const { return m_config; }
         // The blocks that differed at the last comparison (before confirmation; empty when they matched).

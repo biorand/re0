@@ -103,6 +103,7 @@ namespace
         int undone = 0;
         std::vector<ItemStack> floor; // bag undos that didn't fit (the glue drops them)
         std::deque<net::Message> inbox;
+        uint64_t offUntil = 0; // no session here before this: what comes is dropped (the glue's ResetSession clears its inbox)
         int bgmRefreshes = 0;
         std::vector<FlagOp> lastFlagOps;
         Outbox out;
@@ -322,7 +323,7 @@ namespace
             now += ms;
             for (int i = 0; i < 2; i++)
             {
-                if (frames)
+                if (frames && now >= P(i).offUntil)
                     P(i).s.OnLocalFrame(P(i).Frame(), now, P(i).out);
                 Flush(i);
             }
@@ -338,6 +339,8 @@ namespace
                 net::Message m;
                 while (C(i).Receive(m))
                     P(i).inbox.push_back(std::move(m));
+                if (now < P(i).offUntil)
+                    P(i).inbox.clear();
                 // As the glue: after a bag undo (the game edits our own bag) the rest waits for
                 // the next diff.
                 while (!P(i).inbox.empty())
@@ -401,6 +404,12 @@ namespace
             return true;
         }
     };
+
+    // What a new session posts before anything else (sync_session.h), and nothing more.
+    bool OnlyRestartMarker(const Outbox& out)
+    {
+        return out.size() == 1 && out[0].type == static_cast<uint16_t>(SyncMessage::Restart);
+    }
 
     template <class T>
     T RoundTrip(const T& m)
@@ -1268,6 +1277,159 @@ void TestDesyncHeal()
     CHECK(w.host.s.Desync().Stats().resyncs + w.guest.s.Desync().Stats().resyncs == before);
 }
 
+// Open items day (16 Dec 2026): a SyncSession made anew on one PC while the other's goes on, on the same connection
+// (the guest's Quit to title and rejoin). The SyncRestart markers start both counts again, so the state hashes are
+// compared again: before, Comparable never held again, and no desync was found for the rest of the connection.
+// who: 0 the guest restarts, 1 the host, 2 both at once, 3 the guest twice in a row (two markers back to back).
+void TestSessionRestart(int who)
+{
+    World w(60 + static_cast<uint32_t>(who));
+    w.loss = 0.1;
+    w.latencyMs = 20;
+    w.jitterMs = 10;
+    w.Start();
+    w.host.MoveTo(1);
+    w.guest.MoveTo(1);
+    for (uint16_t f = 10; f < 20; f++) // counted traffic both ways
+    {
+        SetBit(w.P(f & 1).flags.data(), f, true);
+        w.Run(200);
+    }
+    w.Run(4000);
+    auto countsMatch = [&] {
+        return w.host.s.Stats().sent == w.guest.s.Stats().received && w.guest.s.Stats().sent == w.host.s.Stats().received;
+    };
+    CHECK(w.FlagsEqual());
+    CHECK(countsMatch());
+    CHECK(w.host.s.Desync().Stats().compared > 0 && w.guest.s.Desync().Stats().compared > 0);
+
+    // The old session goes (its inbox with it); for 300 ms there is none, then a new one starts.
+    bool guest = who == 0 || who == 2 || who == 3, host = who == 1 || who == 2;
+    auto restart = [&](Peer& p) {
+        p.s = SyncSession(Peer::Config(p.s.Self()));
+        p.s.SetArrange(&p.view);
+        p.out.clear();
+        p.s.Start(p.Frame(), p.out);
+        p.MoveTo(p.room); // the glue's first frame after the start (its last room is none)
+    };
+    for (Peer* p : {&w.guest, &w.host})
+        if (p == &w.guest ? guest : host)
+        {
+            p->out.clear();
+            p->inbox.clear();
+            p->offUntil = w.now + 300;
+        }
+    // Changes the guest never hears of (dropped with its inbox): only a hash comparison finds them.
+    for (uint16_t f = 30; f < 34; f++)
+    {
+        SetBit(w.host.flags.data(), f, true);
+        w.Run(64);
+    }
+    if (guest)
+        restart(w.guest);
+    if (host)
+        restart(w.host);
+    if (who == 3)
+    {
+        w.Flush(1); // the first new session's marker is on its way
+        w.Step();
+        restart(w.guest);
+    }
+    w.Run(2000);
+    SetBit(w.guest.flags.data(), 40, true); // the new guest's changes reach the host
+    w.Run(12000);
+    CHECK(w.FlagsEqual());
+    CHECK(GetBit(w.host.flags.data(), 40) && GetBit(w.guest.flags.data(), 33));
+    CHECK(w.BagsEqual() && w.RoomsEqual());
+    CHECK(countsMatch());
+    CHECK(w.host.s.Stats().restartsReceived >= 1 || w.guest.s.Stats().restartsReceived >= 1);
+    // And the comparisons go on.
+    uint32_t hc = w.host.s.Desync().Stats().compared, gc = w.guest.s.Desync().Stats().compared;
+    w.Run(6000);
+    CHECK(w.host.s.Desync().Stats().compared >= hc + 2);
+    CHECK(w.guest.s.Desync().Stats().compared >= gc + 2);
+    std::printf("session restart %d: host sent %u received %u (restarts %u/%u), guest sent %u received %u (restarts %u/%u), "
+                "compared %u/%u, resyncs %u/%u\n",
+                who, w.host.s.Stats().sent, w.host.s.Stats().received, w.host.s.Stats().restartsSent, w.host.s.Stats().restartsReceived,
+                w.guest.s.Stats().sent, w.guest.s.Stats().received, w.guest.s.Stats().restartsSent, w.guest.s.Stats().restartsReceived,
+                w.host.s.Desync().Stats().compared, w.guest.s.Desync().Stats().compared, w.host.s.Desync().Stats().resyncs,
+                w.guest.s.Desync().Stats().resyncs);
+}
+
+// The flags across a peer's restart (FlagSync::OnPeerRestart): the host's ack of the old guest doesn't answer the new
+// guest's changes, and the old host's acks don't hold the new host's changes back.
+void TestFlagPeerRestart()
+{
+    std::vector<uint8_t> hb(kFlagBytes), gb(kFlagBytes);
+    EnemyFlagInRoom none;
+    auto send = [](FlagSync& from, std::vector<uint8_t>& bits) {
+        Outbox o;
+        from.OnLocalFrame(bits.data(), o);
+        FlagDelta d;
+        CHECK(o.size() == 1 && Decode(o[0].payload, d));
+        return d;
+    };
+    auto apply = [](const FlagApply& a, std::vector<uint8_t>& bits) {
+        for (const auto& op : a.ops)
+            SetBit(bits.data(), op.id, op.value != 0);
+        return a.ops.size();
+    };
+    {
+        // The guest restarts after the host applied 10 of its old deltas.
+        FlagSync host(Player::Host), old(Player::Guest);
+        host.Reset(hb.data());
+        old.Reset(gb.data());
+        for (uint16_t f = 0; f < 10; f++)
+        {
+            SetBit(gb.data(), static_cast<uint16_t>(120 + f), true); // not the per-PC 103 / 104
+            apply(host.OnDelta(send(old, gb), none), hb);
+        }
+        FlagSync guest(Player::Guest);
+        guest.Reset(gb.data());
+        host.OnPeerRestart();
+        // Both change flag 6: the guest first in its game, the host's change is older in the host's order.
+        SetBit(gb.data(), 6, true);
+        FlagDelta g1 = send(guest, gb);
+        CHECK(g1.seq == 1);
+        SetBit(hb.data(), 6, true);
+        send(host, hb);
+        SetBit(hb.data(), 6, false);
+        FlagDelta h = send(host, hb);
+        CHECK(h.ack == 0); // not the old guest's 10: the new guest's seq 1 isn't applied there yet
+        CHECK(apply(guest.OnDelta(h, none), gb) == 0);
+        apply(host.OnDelta(g1, none), hb);
+        CHECK(GetBit(gb.data(), 6) && GetBit(hb.data(), 6));
+    }
+    {
+        // The host restarts after the old one acked the guest's changes.
+        std::fill(hb.begin(), hb.end(), uint8_t{0});
+        std::fill(gb.begin(), gb.end(), uint8_t{0});
+        FlagSync old(Player::Host), guest(Player::Guest);
+        old.Reset(hb.data());
+        guest.Reset(gb.data());
+        SetBit(gb.data(), 200, true);
+        apply(old.OnDelta(send(guest, gb), none), hb);
+        apply(guest.OnDelta(send(old, hb), none), gb); // an ack-only delta: seq 1 acked
+        CHECK(guest.PendingCount() == 0);
+        FlagSync host(Player::Host);
+        host.Reset(hb.data());
+        guest.OnPeerRestart();
+        SetBit(hb.data(), 200, false);
+        FlagDelta h = send(host, hb);
+        CHECK(h.ack == 0);
+        CHECK(apply(guest.OnDelta(h, none), gb) == 1); // no longer held back by the old host's ack
+        CHECK(!GetBit(gb.data(), 200));
+    }
+    {
+        // The marker's format.
+        SyncRestart r{1}, back;
+        auto bytes = Encode(r);
+        CHECK(bytes.size() == 4 && Decode(bytes, back) && back.reply == 1);
+        bytes[0] = 2;
+        CHECK(!Decode(bytes, back));
+    }
+}
+
 // A mismatch must be confirmed twice before it is resynced, and is skipped while busy.
 void TestDetectorRules()
 {
@@ -1366,7 +1528,7 @@ void TestMalformed()
     CHECK(!s.OnMessage(static_cast<uint16_t>(SyncMessage::FlagDelta), {1, 2, 3}, 0, apply, out));
     CHECK(!s.OnMessage(0x1A0, {}, 0, apply, out)); // reserved id
     CHECK(s.Stats().malformed == 2);
-    CHECK(apply.Empty() && out.empty());
+    CHECK(apply.Empty() && OnlyRestartMarker(out)); // a new session's first message posts its SyncRestart
     // A FlagFull with a wrong hash is ignored.
     FlagFull f;
     f.bits[0] = 1;
@@ -1543,7 +1705,7 @@ void TestResyncAuthority()
     ArrangeView view(arrange.data(), arrange.size());
     h.SetArrange(&view);
     CHECK(!h.OnMessage(static_cast<uint16_t>(SyncMessage::ResyncRequest), requestOf(BlockId{BlockKind::Room, 0, 0x7FFF}), 0, apply, out));
-    CHECK(out.empty() && h.Stats().malformed == 1);
+    CHECK(OnlyRestartMarker(out) && h.Stats().malformed == 1);
     CHECK(view.Slots(0x7FFF).empty()); // and the view itself won't index past its table
 
     // Blocks: the guest takes the host's flags and the host's bag; not a block about its own bag or HP.
@@ -2891,6 +3053,9 @@ int main()
     TestRandomConvergence(11, 0.0, "random clean");
     TestRandomConvergence(12, 0.2, "random lossy");
     TestDesyncHeal();
+    for (int who = 0; who < 4; who++)
+        TestSessionRestart(who);
+    TestFlagPeerRestart();
     TestLargeResyncBlock();
     TestMalformed();
     TestResyncAuthority();
