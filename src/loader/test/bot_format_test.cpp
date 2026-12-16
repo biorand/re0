@@ -210,6 +210,13 @@ void TestDebugActionValidation()
     CHECK(ValidateDebugAction(act, false));
     act.i1 = 3;
     CHECK(!ValidateDebugAction(act, false));
+    act.i0 = 19; // start a trigger of our room: index 0..254
+    act.i1 = 9;
+    CHECK(ValidateDebugAction(act, false));
+    act.i1 = 255;
+    CHECK(!ValidateDebugAction(act, false));
+    act.i1 = -1;
+    CHECK(!ValidateDebugAction(act, false));
     act.i0 = 16; // enemy test shot: slot -1..1255, weapon 0..0x3F, level 0..3
     act.i1 = -1;
     act.i2 = 3;

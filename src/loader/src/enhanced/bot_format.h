@@ -136,6 +136,8 @@ namespace enhanced::bot
                                  // 17 test: our player's HP back to i2 whenever it is below i1 (each playable frame; 0 0 off),
                                  // i3 1: it struggles (keys mashed) while in a damage state (a dog's pin)
                                  // 18 test: enemy arrange slot i1 of our room moved i2 units up (the fall guard's test)
+                                 // 19 story: trigger i1 of our room starts as if its condition fired (an examine or item use,
+                                 // through the co-op trigger hook: the authority decides and sends it)
                                  // 24 test: the single-player zap (control to the other character in this room; no session)
                                  // 30 test: the switch-character button held for i1 ms as if pressed (hold to swap; 0 lets go)
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
@@ -588,6 +590,8 @@ namespace enhanced::bot
                 return action.i1 >= 0 && action.i1 <= 9999 && action.i2 >= 0 && action.i2 <= 9999 && (action.i3 == 0 || action.i3 == 1);
             case 18: // move enemy arrange slot i1 of our room i2 units up (the fall guard's test)
                 return action.i1 >= 0 && action.i1 < 1256 && action.i2 >= -100000 && action.i2 <= 100000;
+            case 19: // story: start trigger i1 of our room as if its condition fired (through the co-op trigger hook)
+                return action.i1 >= 0 && action.i1 < 255;
             case 24: // the single-player zap
                 return true;
             case 30: // hold to swap: the switch-character button held for i1 ms (0 lets go)

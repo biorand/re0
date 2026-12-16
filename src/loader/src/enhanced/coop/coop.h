@@ -262,6 +262,7 @@ namespace enhanced::coop
     // Test (bot CoopTest 1): the other player's trigger replays are dropped for `ms`, so this PC
     // has no script copy at the next event and plays it directly.
     void StoryTestDropReplays(uint32_t ms);
+    void StoryDebugRunTrigger(int index); // test: start trigger index of this player's room (bot CoopTest 19)
     // Test (bot CoopTest 6): skips the current event, movie or opening here. During a synced event or
     // the opening (Esc is a skip vote there) it is this player's vote, unless `force`; otherwise, and
     // with `force`, Esc goes in through the story's injection (what a passed vote presses).

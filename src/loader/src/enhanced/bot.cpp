@@ -1021,6 +1021,9 @@ namespace
                 case 18:
                     enhanced::coop::EnemyDebugDrop(a.i1, a.i2);
                     break;
+                case 19:
+                    enhanced::coop::StoryDebugRunTrigger(a.i1); // start a trigger of this player's room as if its condition fired
+                    break;
                 case 24:
                     enhanced::coop::DebugSwapCharacter(); // the single-player zap (Change), in a room both characters are in
                     break;

@@ -46,7 +46,8 @@ namespace enhanced::coop::story
         TimerState = 0x209,     // host -> guest: the TimeAttack timer (running, remaining time)
         TimerOp = 0x20A,        // guest -> host: the guest's own script started or ended the timer
         RunsInProgress = 0x20B, // host -> guest, just before a save record: the host's trigger runs and their events so far
-        // 0x20C..0x23F reserved.
+        ObjectState = 0x20C,    // either way: a room object after an object op of the sender's own Action run (object_mirror.h)
+        // 0x20D..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;

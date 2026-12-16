@@ -28,6 +28,7 @@
 //   every frame: story.Update(now, out, apply); act on apply.
 
 #include "combat_format.h"
+#include "object_mirror.h"
 #include "story_format.h"
 #include "sync_format.h"
 
@@ -2570,6 +2571,7 @@ namespace enhanced::coop::story
         std::vector<SplitDirective> directives;     // roles changed by the peer
         std::vector<TimerOp> timerOps;              // host: the guest's TimeAttack / TimeAttackEnd (TimerSync::OnOp)
         uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
+        std::vector<ObjectState> objects;           // room objects the other player's action moved (object_mirror.h)
 
         void Clear() { *this = StoryApply{}; }
     };
@@ -2813,6 +2815,18 @@ namespace enhanced::coop::story
                 }
                 if (m_timer.Connected())
                     apply.timerOps.push_back(m);
+                return;
+            }
+            case StoryMessage::ObjectState:
+            {
+                ObjectState m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                if (m_triggers.Connected())
+                    apply.objects.push_back(m);
                 return;
             }
             case StoryMessage::SplitDirective:

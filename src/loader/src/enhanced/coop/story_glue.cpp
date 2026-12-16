@@ -1960,6 +1960,275 @@ namespace
         return fns[i];
     }
 
+    // --- Room objects the other player's action moves (16 Dec 2026, object_mirror.h) ---------------------------
+    // An Action trigger runs on the presser's PC only, and nothing sent the room objects its script moves: ch04
+    // T9's bust, bt02 T6's lift, pl0b T3 / pl13 T4's turning wall, pl0b T4 / T6's and pl0c T4 / T5's lifts stayed
+    // put on the other PC until that player came into the room again. After each object op of this PC's own
+    // Action run (not a replay, nor a direct playback's tail: the other PC runs those itself) the object's state
+    // goes to the other PC, which puts its unit there (ApplyObjectState).
+    bool IsTailThread(uint8_t* t);
+    enum class ObjectArgs : uint8_t
+    {
+        TypeId8,    // U1 type, U1 id
+        TypeId8Nth, // U1 type, U1 id, U4 nth
+        TypeId16,   // U2 type, U2 id
+        TypeId16Nth // U2 type, U2 id, S4 nth
+    };
+    struct ObjectOpDef
+    {
+        int opcode;
+        uintptr_t handler;
+        ObjectArgs args;
+        const char* name;
+    };
+    using EventCmd = ::game::script::cEventCmd;
+    constexpr ObjectOpDef kObjectOps[] = {
+        {EventCmd::kOpObjMove, EventCmd::kObjMove, ObjectArgs::TypeId8, "obj_move"},
+        {EventCmd::kOpObjRotate, EventCmd::kObjRotate, ObjectArgs::TypeId8, "obj_rotate"},
+        {EventCmd::kOpObjInvisibleType, EventCmd::kObjInvisibleType, ObjectArgs::TypeId8, "ObjInvisibleType"},
+        {EventCmd::kOpObjVisibleType, EventCmd::kObjVisibleType, ObjectArgs::TypeId8, "ObjVisibleType"},
+        {EventCmd::kOpObjInvisibleTypeNo, EventCmd::kObjInvisibleTypeNo, ObjectArgs::TypeId8Nth, "ObjInvisibleTypeNo"},
+        {EventCmd::kOpObjVisibleTypeNo, EventCmd::kObjVisibleTypeNo, ObjectArgs::TypeId8Nth, "ObjVisibleTypeNo"},
+        {EventCmd::kOpObjPosSet, EventCmd::kObjPosSet, ObjectArgs::TypeId16, "ObjPosSet"},
+        {EventCmd::kOpObjPosSetOff, EventCmd::kObjPosSetOff, ObjectArgs::TypeId16Nth, "ObjPosSetOff"},
+    };
+    constexpr size_t kObjectOpCount = sizeof(kObjectOps) / sizeof(kObjectOps[0]);
+    OpFn s_origObject[kObjectOpCount];
+    constexpr uint8_t kArrangeObject = 112; // the room objects (doors, lifts, busts...); not the items or enemies
+    constexpr uint32_t kHideScript = 0x2;   // setModelVisible's reason 1, the script's
+    story::ObjectMirror s_objects;
+    struct ObjectLog
+    {
+        uint16_t room;
+        uint8_t id;
+        uint8_t nth;
+        uint32_t ms;
+    };
+    ObjectLog s_objectSendLog, s_objectApplyLog;
+    // A run's summary, logged once its object has been still for kObjectRunEndMs: the states sent (or applied) and the last.
+    struct ObjectRun
+    {
+        int count = 0;
+        story::ObjectState last;
+        uint32_t ms = 0;
+    };
+    ObjectRun s_objectsSent, s_objectsApplied;
+    // Objects an own Action run touched, watched for kObjectWatchMs after its last op there: whatever moves them meanwhile
+    // goes out too. ch04 T9's bust stops short of its end on the presser's PC (obj_move's steps scale with the frame
+    // time) and the room's own setup (T17, a Local trigger, after the run's camera cut) snaps it there: only the watch
+    // sent that.
+    struct WatchedObject
+    {
+        int threadRoom;
+        uint16_t room;
+        uint8_t type, id, nth;
+        bool byNth;
+        uint32_t untilMs;
+    };
+    std::vector<WatchedObject> s_watchedObjects;
+    constexpr uint32_t kObjectWatchMs = 1500;
+
+    bool ReadObjectState(::game::chara::uCharaBase* unit, story::ObjectState& s)
+    {
+        if (unit == nullptr)
+            return false;
+        s.flags = (unit->mModelHide & 0x2) != 0 ? story::kObjectHidden : 0;
+        std::memcpy(s.pos, unit->mPos, sizeof s.pos);
+        std::memcpy(s.quat, unit->mQuat, sizeof s.quat);
+        return true;
+    }    constexpr uint32_t kObjectRunEndMs = 500;
+    void NoteObjectRun(ObjectRun& r, const story::ObjectState& s, uint32_t now)
+    {
+        r.count++;
+        r.last = s;
+        r.ms = now;
+    }
+    void EndObjectRuns(uint32_t now)
+    {
+        for (ObjectRun* r : {&s_objectsSent, &s_objectsApplied})
+            if (r->count > 0 && now - r->ms >= kObjectRunEndMs)
+            {
+                Log("coop: story: object %u/%u: %d state(s) %s, the last at (%.0f, %.0f, %.0f)%s", r->last.type, r->last.id, r->count,
+                    r == &s_objectsSent ? "sent to the other player" : "from the other player applied here", r->last.pos[0], r->last.pos[1], r->last.pos[2],
+                    (r->last.flags & story::kObjectHidden) != 0 ? ", hidden" : "");
+                r->count = 0;
+            }
+    }
+    // Logs once per object and run (a gap of 2 s starts a new one).
+    bool ObjectLogDue(ObjectLog& l, const story::ObjectState& s, uint32_t now)
+    {
+        bool due = l.room != s.room || l.id != s.id || l.nth != s.nth || now - l.ms > 2000;
+        l = {s.room, s.id, s.nth, now};
+        return due;
+    }
+
+    // The unit of the room scripts' arrange node (type, id), the nth one with byNth, in room `room` (a script
+    // thread's room), or null.
+    ::game::chara::uCharaBase* ObjectUnit(int room, uint8_t type, uint8_t id, uint8_t nth, bool byNth)
+    {
+        auto arrange = ::game::arrange::sArrange::m_instance;
+        auto chara = ::game::chara::sGameChara::m_instance;
+        if (arrange == nullptr || chara == nullptr || room < 0)
+            return nullptr;
+        int uid = byNth ? arrange->getUID_AreaTypeOffset(static_cast<uint32_t>(room), type, id, nth)
+                        : arrange->getUID_AreaType(static_cast<uint32_t>(room), type, id);
+        return uid >= 0 ? chara->getInfoUID(uid) : nullptr;
+    }
+
+    uint16_t ObjectRoomKey(int room)
+    {
+        int base = room >= 0 && room < sync::kRoomCount ? enhanced::BaseRoom(room) : -1;
+        return static_cast<uint16_t>(base >= 0 && base < sync::kRoomCount ? base : room);
+    }
+
+    // The thread runs an Action trigger as this PC's own run.
+    bool OwnActionRun(uint8_t* t, uint16_t& room, uint8_t& index)
+    {
+        auto trig = ::game::script::sEventScript::m_instance;
+        if (trig == nullptr || !ThreadTrigger(t, room, index) || room == sync::kNoRoom || index == story::kNoTrigger)
+            return false;
+        if (IsReplayThread(t) || IsTailThread(t))
+            return false;
+        auto rec = trig->getTrigInfo(room, index);
+        return rec != nullptr && rec->mType < story::kTriggerTypeCount &&
+               s_story->Triggers().Classify(room, index, static_cast<uint8_t>(rec->mType), rec->mSubject) == story::TriggerClass::Action;
+    }
+
+    int ObjectOp(size_t i, uint8_t* t)
+    {
+        OpFn orig = s_origObject[i];
+        if (t == nullptr || !Active())
+            return orig(t);
+        const uint8_t* script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc;
+        uint16_t room;
+        uint8_t index;
+        if (script == nullptr || pc < 0 || !OwnActionRun(t, room, index))
+            return orig(t);
+        const ObjectOpDef& d = kObjectOps[i];
+        const uint8_t* a = script + pc + 2;
+        uint32_t type = 0, id = 0, nth = 0;
+        bool byNth = d.args == ObjectArgs::TypeId8Nth || d.args == ObjectArgs::TypeId16Nth;
+        if (d.args == ObjectArgs::TypeId8 || d.args == ObjectArgs::TypeId8Nth)
+        {
+            type = a[0];
+            id = a[1];
+            if (byNth)
+                nth = ReadBE32(a + 2);
+        }
+        else
+        {
+            type = (uint32_t{a[0]} << 8) | a[1];
+            id = (uint32_t{a[2]} << 8) | a[3];
+            if (byNth)
+                nth = ReadBE32(a + 4);
+        }
+        int threadRoom = ThreadAt(t)->mRoom;
+        int r = orig(t);
+        if (type != kArrangeObject || id > 0xFF || nth > 0xFF)
+            return r;
+        enhanced::Guarded([&]
+        {
+            auto unit = ObjectUnit(threadRoom, static_cast<uint8_t>(type), static_cast<uint8_t>(id), static_cast<uint8_t>(nth), byNth);
+            if (unit == nullptr)
+                return;
+            story::ObjectState s;
+            s.room = ObjectRoomKey(threadRoom);
+            s.type = static_cast<uint8_t>(type);
+            s.id = static_cast<uint8_t>(id);
+            s.nth = static_cast<uint8_t>(nth);
+            ReadObjectState(unit, s);
+            s_objects.OnLocalChange(s);
+            uint32_t until = NowMs() + kObjectWatchMs;
+            bool watched = false;
+            for (auto& w : s_watchedObjects)
+                if (w.room == s.room && w.type == s.type && w.id == s.id && w.nth == s.nth)
+                {
+                    w.untilMs = until;
+                    watched = true;
+                }
+            if (!watched)
+                s_watchedObjects.push_back({threadRoom, s.room, s.type, s.id, s.nth, byNth, until});
+            if (ObjectLogDue(s_objectSendLog, s, NowMs()))
+            {
+                char code[16];
+                RoomCode(room, code);
+                Log("coop: story: %s T%d (this player's action) %s object %u/%u%s: its state goes to the other player (at (%.0f, %.0f, %.0f)%s)", code,
+                    index, d.name, type, id, byNth ? " (nth)" : "", s.pos[0], s.pos[1], s.pos[2], s.flags != 0 ? ", hidden" : "");
+            }
+        });
+        return r;
+    }
+
+    template <size_t I>
+    int __cdecl Hook_ObjectOp(uint8_t* t)
+    {
+        return ObjectOp(I, t);
+    }
+    template <size_t... I>
+    OpFn MakeObjectHook(size_t i, std::index_sequence<I...>)
+    {
+        OpFn fns[] = {&Hook_ObjectOp<I>...};
+        return fns[i];
+    }
+
+    // The watched objects' states now (the mirror sends only what changed); a watch ends kObjectWatchMs after its last op,
+    // or when this player left that room.
+    void WatchObjects(uint32_t now)
+    {
+        if (s_watchedObjects.empty())
+            return;
+        auto local = LocalUnit();
+        int scriptRoom = local != nullptr && local->mpScene != nullptr ? local->mpScene->mBaseRoom : -1;
+        std::erase_if(s_watchedObjects, [&](const WatchedObject& w) { return static_cast<int32_t>(now - w.untilMs) > 0 || w.threadRoom != scriptRoom; });
+        for (const auto& w : s_watchedObjects)
+            enhanced::Guarded([&]
+            {
+                story::ObjectState s;
+                s.room = w.room;
+                s.type = w.type;
+                s.id = w.id;
+                s.nth = w.nth;
+                if (ReadObjectState(ObjectUnit(w.threadRoom, w.type, w.id, w.nth, w.byNth), s))
+                    s_objects.OnLocalChange(s);
+            });
+    }
+    // A room object's state from the other player's action: put this PC's unit there if this player is in that room.
+    // Its own scripts would find the unit with this PC's room scripts' room (the variant it shows).
+    void ApplyObjectState(const story::ObjectState& s, uint32_t now)
+    {
+        auto local = LocalUnit();
+        auto scene = local != nullptr ? local->mpScene : nullptr;
+        int scriptRoom = scene != nullptr ? scene->mBaseRoom : -1;
+        bool due = ObjectLogDue(s_objectApplyLog, s, now);
+        if (scriptRoom < 0 || ObjectRoomKey(scriptRoom) != s.room)
+        {
+            if (due)
+                Log("coop: story: the other player's action moved object %u/%u in room %u; not here (this player is in another room)", s.type, s.id, s.room);
+            return;
+        }
+        auto unit = ObjectUnit(scriptRoom, s.type, s.id, s.nth, s.nth != 0);
+        if (unit == nullptr)
+        {
+            if (due)
+                Log("coop: story: the other player's action moved object %u/%u; no such unit here", s.type, s.id);
+            return;
+        }
+        std::memcpy(unit->mPos, s.pos, sizeof s.pos);
+        std::memcpy(unit->mQuat, s.quat, sizeof s.quat);
+        NoteObjectRun(s_objectsApplied, s, now);
+        bool hidden = (s.flags & story::kObjectHidden) != 0;
+        if (hidden != ((unit->mModelHide & kHideScript) != 0))
+            unit->setModelVisible(1, !hidden);
+        if (due)
+        {
+            char code[16];
+            RoomCode(scriptRoom, code);
+            Log("coop: story: the other player's action moved object %u/%u in %s: put at (%.0f, %.0f, %.0f)%s here", s.type, s.id, code, s.pos[0],
+                s.pos[1], s.pos[2], hidden ? ", hidden" : "");
+        }
+    }
+
     // --- EventPhaseOut without its EventPhaseIn (M9) ----------------------------------------------------------
     // sRoomControl keeps a stack of phases: pushPhase (0x610E00 -> 0x60A340) pushes the current one
     // (+0xCC, or the pending +0xD0) at +0xD4 + depth*4 (depth +0xF4) and sets the pending phase; EventPhaseIn (0xA5)
@@ -2977,6 +3246,8 @@ namespace
         s_choiceWaiting = false;
         s_tailRunners.clear();
         s_tailParamSlots.clear();
+        s_objects.Clear();
+        s_watchedObjects.clear();
         // A valve turn in progress gives the player back (think state, held object, solid bit): the game
         // goes on without co-op, and nothing else would.
         if (s_valve.stage != ValveStage::Idle)
@@ -3051,6 +3322,8 @@ namespace
             s_dropReplaysUntil = now + ms;
             Log("coop: story: test: the other player's trigger replays are dropped for %u ms", ms);
         }
+        for (const auto& o : a.objects)
+            ApplyObjectState(o, now);
         for (const auto& r : a.replays)
         {
             if (static_cast<int32_t>(s_dropReplaysUntil - now) > 0)
@@ -3403,6 +3676,13 @@ namespace enhanced::coop
             void* hook = reinterpret_cast<void*>(MakeSubjectHook(i, std::make_index_sequence<kSubjectOpCount>{}));
             so += hookOp(kSubjectOps[i].opcode, kSubjectOps[i].handler, hook, s_origSubject[i]);
         }
+        int ob = 0;
+        for (size_t i = 0; i < kObjectOpCount; i++)
+        {
+            void* hook = reinterpret_cast<void*>(MakeObjectHook(i, std::make_index_sequence<kObjectOpCount>{}));
+            ob += hookOp(kObjectOps[i].opcode, kObjectOps[i].handler, hook, s_origObject[i]);
+        }
+        Log("coop: story: room object ops hooked %d/%zu (the other player's action moves this PC's objects too)", ob, kObjectOpCount);
         int ch = 0;
         for (size_t i = 0; i < kChoiceOpCount; i++)
         {
@@ -3531,6 +3811,7 @@ namespace enhanced::coop
     // swaps the room itself; with this player elsewhere (tr11 T3's power reached Billy in tr22, whose door
     // kept the unpowered script until he left and came back, 16 Dec 2026) CheckBgChange runs here, as it
     // does in single-player for the partner's room.
+    void RunDebugTrigger();
     void StoryRemoteBgChangeFlag(uint16_t flag)
     {
         if (!Active() || !story::LiveBgChangeFlag(flag))
@@ -3564,6 +3845,7 @@ namespace enhanced::coop
             return;
         }
         PumpBgChange(NowMs());
+        RunDebugTrigger();
         ValveOnPlayable(NowMs());
         // A pull: put the player where the event wants it once the room is ours.
         if (s_pull.has)
@@ -3624,6 +3906,12 @@ namespace enhanced::coop
                 s_story->Update(now, s_out, s_apply);
                 UpdateTimer(now);
                 ApplyStory(now);
+                WatchObjects(now);
+                std::vector<story::ObjectState> sentObjects;
+                s_objects.Update(now, s_out, &sentObjects);
+                for (const auto& o : sentObjects)
+                    NoteObjectRun(s_objectsSent, o, now);
+                EndObjectRuns(now);
                 UpdateSkipVote(now);
                 UpdateEventMenuClose(now);
                 Flush();
@@ -3687,6 +3975,31 @@ namespace enhanced::coop
     }
 
     void StoryTestDropReplays(uint32_t ms) { s_dropReplaysMs = ms == 0 ? 1 : ms; }
+
+    // Test (bot CoopTest 19, open items day): trigger `index` of this player's room starts on the next playable frame as if
+    // its condition had fired here (an examine or item use without the facing, the key and the item screen), through the
+    // co-op trigger hook, so the authority decides and sends it as for a real press.
+    std::atomic<int> s_debugRunTrigger{-1};
+    void StoryDebugRunTrigger(int index) { s_debugRunTrigger = index; }
+    void RunDebugTrigger()
+    {
+        int index = s_debugRunTrigger.exchange(-1);
+        if (index < 0)
+            return;
+        auto trig = ::game::script::sEventScript::m_instance;
+        auto local = LocalUnit();
+        int room = local != nullptr && local->mpScene != nullptr ? local->mpScene->mBaseRoom : -1;
+        auto rec = trig != nullptr && room >= 0 ? trig->getTrigInfo(room, index) : nullptr;
+        char code[16];
+        RoomCode(room, code);
+        if (rec == nullptr || rec->mType >= story::kTriggerTypeCount)
+        {
+            Log("coop: story: test: no trigger %d in %s", index, code);
+            return;
+        }
+        uint32_t r = Hook_EventScriptExec(trig, nullptr, room, index, static_cast<int>(rec->mType));
+        Log("coop: story: test: %s T%d (type %u) started as if its condition fired here: %s", code, index, rec->mType, r != 0 ? "running" : "not started");
+    }
 
     void StoryDebugSkip(bool force)
     {

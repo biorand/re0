@@ -149,7 +149,11 @@ namespace game::chara
         float mFrame1;     ///< +0x62C, layer 1's frame.
         uint8_t _630[0xEF4 - 0x630];
         mt::rMotionList* mpMotionBanks[16]; ///< +0xEF4, by bank.
-        uint8_t _F34[0xFE8 - 0xF34];
+        uint8_t _F34[0xFC8 - 0xF34];
+        /// +0xFC8, uGameModel's hide reasons (setModelVisible): drawn while none is left. 0x2 a script's
+        /// (ObjInvisibleType), 0x4 a scene change, 0x100 co-op's.
+        uint32_t mModelHide;
+        uint8_t _FCC[0xFE8 - 0xFCC];
         uint32_t mResourceId; ///< +0xFE8, the id passed to sGameChara's create (0x529110).
         uint8_t _FEC[0xFF0 - 0xFEC];
         int32_t mArrangeSlot; ///< +0xFF0, its sArrange node, -1 none.
@@ -173,6 +177,7 @@ namespace game::chara
     static_assert(offsetof(uCharaBase, mpParent) == 0x30);
     static_assert(offsetof(uCharaBase, mPos) == 0x40);
     static_assert(offsetof(uCharaBase, mTransparency) == 0x158);
+    static_assert(offsetof(uCharaBase, mModelHide) == 0xFC8);
     static_assert(offsetof(uCharaBase, mQuat) == 0x50);
     static_assert(offsetof(uCharaBase, mpModel) == 0xF0);
     static_assert(offsetof(uCharaBase, mMeshBits) == 0x110);

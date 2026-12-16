@@ -2822,8 +2822,69 @@ void TestTimerRefreshUnreliable()
     CHECK(out.empty());
 }
 
+// Room objects moved by this PC's own Action run (object_mirror.h): the first change goes out at once, an animation
+// at most every kObjectIntervalMs, its last state a frame after the last step; an unchanged state isn't sent. The
+// state round-trips, and StorySync hands a received one to the glue.
+void TestObjectMirror()
+{
+    ObjectMirror m;
+    Outbox out;
+    ObjectState s;
+    s.room = 103; // ch04
+    s.type = 112;
+    s.id = 75;
+    s.pos[1] = -10.0f;
+    s.quat[3] = 1.0f;
+    m.OnLocalChange(s);
+    CHECK(m.Update(1000, out) == 1); // the first step at once
+    ObjectState got;
+    CHECK(out.size() == 1 && !out[0].unreliable && Decode(out[0].payload, got) && got.SameState(s));
+    out.clear();
+    int sent = 0;
+    for (uint32_t t = 1016; t <= 1016 + 16 * 30; t += 16) // 30 more frames of steps
+    {
+        s.pos[1] -= 2.6f;
+        m.OnLocalChange(s);
+        sent += m.Update(t, out);
+    }
+    CHECK(sent >= 4 && sent <= 5); // ~480 ms at one every 100 ms
+    out.clear();
+    CHECK(m.Update(1016 + 16 * 31, out) == 1); // the frame after the last step: the end state
+    CHECK(Decode(out[0].payload, got) && got.SameState(s));
+    out.clear();
+    CHECK(m.Update(1016 + 16 * 32, out) == 0);
+    m.OnLocalChange(s); // an op that left it as it was (ObjVisibleType on a visible object)
+    CHECK(m.Update(1600, out) == 0);
+    ObjectState other = s; // another object in the same frame goes out too
+    other.id = 76;
+    other.flags = kObjectHidden;
+    m.OnLocalChange(other);
+    CHECK(m.Update(1616, out) == 1 && Decode(out[0].payload, got) && got.id == 76 && got.flags == kObjectHidden);
+    out.clear();
+    CHECK(m.Update(9000, out) == 0 && m.Size() == 0); // at rest: forgotten
+
+    std::vector<uint8_t> bad = Encode(s);
+    bad[5] = 0x80; // an unknown flag
+    CHECK(!Decode(bad, got));
+    bad = Encode(s);
+    bad[0] = 0xFF; // no such room
+    bad[1] = 0x7F;
+    CHECK(!Decode(bad, got));
+
+    StoryConfig cfg;
+    StorySync story(cfg);
+    StoryApply apply;
+    story.SetConnected(true, out, apply);
+    out.clear();
+    apply.Clear();
+    std::vector<uint8_t> bytes = Encode(s);
+    story.OnMessage(static_cast<uint16_t>(StoryMessage::ObjectState), bytes.data(), bytes.size(), 0, out, apply);
+    CHECK(apply.objects.size() == 1 && apply.objects[0].SameState(s));
+}
+
 int main()
 {
+    TestObjectMirror();
     TestSoloCharacter();
     TestTimerRefreshUnreliable();
     TestReloadedRuns();
