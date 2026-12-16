@@ -470,7 +470,11 @@ namespace enhanced::coop::story
         HostTimer = 7,   // TimeAttack / TimeAttackEnd: the op runs; the host's timer is the real one (TimerSync)
         EndBoth = 8,     // GameOver: ends the game on both PCs (GameOverPolicy)
         NotFollowing = 9, // TraceCheck: 0. The other player never follows this PC's player through a door (team mode)
+        BothNear = 10,    // a together door's gate: both players in the room and close (TogetherDoors)
+        GatherHere = 11,  // SubAreaCheck that waits for the partner: BothPresent, and the other player is pulled in
     };
+    // 10 and 11 never go out (their rows change no roles, and only role changes send a directive): a directive
+    // keeps 0..9 (no format change, no protocol bump).
     inline bool ValidAction(uint8_t a) { return a <= 9; }
 
     enum class Role : uint8_t

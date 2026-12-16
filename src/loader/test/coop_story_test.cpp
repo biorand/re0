@@ -1690,7 +1690,11 @@ namespace
         for (const SplitRule& r : SplitTable())
         {
             splits.insert(static_cast<int>(r.split));
-            CHECK(ValidSplit(static_cast<uint8_t>(r.split)) && ValidOp(static_cast<uint8_t>(r.op)) && ValidAction(static_cast<uint8_t>(r.action)));
+            // A row's action goes out in a directive only when the row changes roles: the local-only actions (BothNear,
+            // GatherHere) are kept to rows that change none.
+            bool sent = r.rebecca != Role::Unchanged || r.billy != Role::Unchanged;
+            CHECK(ValidSplit(static_cast<uint8_t>(r.split)) && ValidOp(static_cast<uint8_t>(r.op)) &&
+                  (ValidAction(static_cast<uint8_t>(r.action)) || (!sent && static_cast<uint8_t>(r.action) <= 11)));
             CHECK(r.room == kNoRoom || r.room < kRoomCount);
             CHECK(r.what && r.what[0]);
             // A row that starts a spectate says when it ends, and that split ends it.
@@ -1724,13 +1728,136 @@ namespace
         r = FindSplitRule(30, 1, SplitOp::TraceCheck);
         CHECK(r && r->action == CoopAction::NotFollowing);
         r = FindSplitRule(rooms::tr02, 1, SplitOp::TraceCheck);
-        CHECK(r && r->action == CoopAction::BothPresent);
+        CHECK(r && r->action == CoopAction::BothNear);
         r = FindSplitRule(30, 1, SplitOp::GameOver);
         CHECK(r && r->action == CoopAction::EndBoth);
         r = FindSplitRule(30, 1, SplitOp::TimeAttack);
         CHECK(r && r->action == CoopAction::HostTimer);
         CHECK(FindSplitRule(kNoRoom, kNoTrigger, SplitOp::Start)->split == SplitId::PreJoin);
         CHECK(FindSplitRule(30, 1, SplitOp::None) == nullptr);
+    }
+
+    // 16 Dec 2026 session (items 10, 14): the doors both players go through together.
+    void TestTogetherDoors()
+    {
+        const TogetherDoor* d = FindTogetherDoor(rooms::tr02, 1);
+        CHECK(d && d->toRoom == rooms::tr01 && d->toEntry == 1 && d->model == 7 && d->direction == 1 && d->gate == TogetherGate::Check);
+        d = FindTogetherDoor(rooms::tr01, 1);
+        CHECK(d && d->toRoom == rooms::tr00 && d->toEntry == 0 && d->gate == TogetherGate::Start);
+        d = FindTogetherDoor(rooms::tr00, 2);
+        CHECK(d && d->toRoom == rooms::sh1e && d->gate == TogetherGate::None);
+        d = FindTogetherDoor(rooms::sh1f, 4);
+        CHECK(d && d->toRoom == rooms::sh00 && d->toEntry == 3 && d->model == 89 && d->gate == TogetherGate::Check);
+        CHECK(FindTogetherDoorTo(rooms::sh00, 3) == d && FindTogetherDoorTo(rooms::sh00, 0) == nullptr);
+        CHECK(FindTogetherDoor(rooms::dm0b, 5) == nullptr && FindTogetherDoor(rooms::tr02, 2) == nullptr);
+        // Every Check door's partner check answers BothNear.
+        for (const TogetherDoor& t : TogetherDoors())
+            if (t.gate == TogetherGate::Check)
+            {
+                const SplitRule* r = FindSplitRule(t.room, t.trigger, SplitOp::SubAreaCheck);
+                CHECK(r && r->action == CoopAction::BothNear);
+            }
+
+        Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+        Link link{host, guest};
+        auto noFlags = [](uint16_t) { return false; };
+        float pos[3] = {1, 2, 3};
+        link.Connect();
+        link.Run(100);
+        auto& hp = host.story.Splits();
+        // The gate: both in the room and close. 16 Dec: each PC said "both in the room" at its own moment, and the
+        // guest went on alone.
+        link.SetRoom(host, rooms::tr02);
+        link.SetRoom(guest, 3); // tr03
+        hp.SetPeerDistance(-1);
+        SplitOutcome o = hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(o.action == CoopAction::BothNear && o.result == 0 && !o.runOriginal);
+        link.SetRoom(guest, rooms::tr02);
+        hp.SetPeerDistance(kTogetherDistance + 500);
+        CHECK(hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out).result == 0);
+        CHECK(!hp.TogetherGateOpen(rooms::tr02, 1));
+        hp.SetPeerDistance(kTogetherDistance - 100);
+        CHECK(hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out).result == 1);
+        CHECK(hp.OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out).result == 1);
+        // No distance known with both in the room (no puppet unit): the room decides, never a gate that stays shut.
+        hp.SetPeerDistance(-1);
+        CHECK(hp.TogetherGateOpen(rooms::tr02, 1));
+        // The other one already through the door: open from anywhere.
+        link.SetRoom(guest, rooms::tr01);
+        CHECK(hp.TogetherGateOpen(rooms::tr02, 1) && !hp.BothNear(rooms::tr02));
+        // The door op: the other player is pulled through the same door (entry set), not when it is there already.
+        host.out.clear();
+        CHECK(!hp.OnTogetherDoor(rooms::tr02, 1, host.out) && host.out.empty());
+        link.SetRoom(guest, rooms::tr02);
+        CHECK(hp.OnTogetherDoor(rooms::tr02, 1, host.out));
+        CHECK(!hp.OnTogetherDoor(rooms::tr02, 2, host.out)); // not a together door
+        link.Flush();
+        link.Run(100);
+        CHECK(guest.pulls.size() == 1 && guest.pulls[0].room == rooms::tr01 && guest.pulls[0].entry == 1 &&
+              guest.pulls[0].reason == PullReason::Split);
+        // tr00 T3 (the softlock's fallback): before the brake (Flag 121) the other player is pulled in, once while it
+        // stays in the room it was in; not once the brake started, and not with both there.
+        link.SetRoom(host, rooms::tr00);
+        link.SetRoom(guest, rooms::tr01);
+        host.out.clear();
+        o = hp.OnLocalOp(rooms::tr00, 3, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(o.action == CoopAction::GatherHere && o.result == 0 && o.pulled && host.out.size() == 1);
+        o = hp.OnLocalOp(rooms::tr00, 3, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(o.result == 0 && !o.pulled && host.out.size() == 1);
+        auto brake = [](uint16_t f) { return f == flags::kBrakeStarted; };
+        link.SetRoom(guest, rooms::tr02);
+        o = hp.OnLocalOp(rooms::tr00, 3, SplitOp::SubAreaCheck, brake, pos, 0, host.out);
+        CHECK(o.result == 0 && !o.pulled);
+        link.SetRoom(guest, rooms::tr00);
+        o = hp.OnLocalOp(rooms::tr00, 3, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(o.result == 1 && !o.pulled);
+    }
+
+    // 16 Dec 2026 session (items 12, 21): events both players see wherever they are.
+    void TestTogetherEvents()
+    {
+        CHECK(TogetherEventOf(rooms::tr00, 2) == TogetherEvent::Pull);
+        CHECK(TogetherEventOf(rooms::dm02, 5) == TogetherEvent::Watch);
+        CHECK(TogetherEventOf(rooms::tr00, 3) == TogetherEvent::No && TogetherEventOf(kNoRoom, kNoTrigger) == TogetherEvent::No);
+        // Pull: the train crash at the brake (the host) pulls the runner in from tr0a; then it plays on both.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, rooms::tr00);
+            s.link.SetRoom(s.guest, rooms::tr0a);
+            s.hs.Start(s.host, Demo(rooms::tr00, 20, 0x196, 2));
+            s.Run(200);
+            CHECK(!s.hs.playing && s.guest.pulls.size() == 1 && s.guest.pulls[0].room == rooms::tr00 &&
+                  s.guest.pulls[0].reason == PullReason::Event);
+            s.Run(2500);
+            CHECK(s.guest.room == rooms::tr00 && s.hs.playing && s.gd.plays == 1);
+        }
+        // Watch: Rebecca's fall (Movie 17 in dm02) on the host; Billy's player in dm0b watches it there: waited for,
+        // not pulled, played directly, still in dm0b.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, rooms::dm02);
+            s.link.SetRoom(s.guest, rooms::dm0b);
+            LocalOp movie = Demo(rooms::dm02, 17, 0x654, 5);
+            movie.kind = EventKind::Movie;
+            s.hs.Start(s.host, movie);
+            s.Run(100);
+            CHECK(!s.hs.playing && s.guest.pulls.empty());
+            s.Run(1200);
+            CHECK(s.hs.playing && s.guest.directs.size() == 1 && s.guest.directs[0].id == 17 && s.gd.plays == 1);
+            CHECK(s.guest.room == rooms::dm0b && s.host.story.Barrier().Stats().pulls == 0);
+            s.Run(6000);
+            CHECK(s.hs.done && !s.guest.story.Barrier().ShouldHold());
+        }
+        // Watch with the roles the other way (the guest plays Rebecca): the host watches from dm0b.
+        {
+            Scene s;
+            s.link.SetRoom(s.host, rooms::dm0b);
+            s.link.SetRoom(s.guest, rooms::dm02);
+            s.gs.Start(s.guest, Demo(rooms::dm02, 57, 0x659, 5));
+            s.Run(1500);
+            CHECK(s.gs.playing && s.host.directs.size() == 1 && s.host.directs[0].id == 57 && s.host.pulls.empty());
+            CHECK(s.host.room == rooms::dm0b);
+        }
     }
 
     void TestSplitPolicy()
@@ -1762,7 +1889,7 @@ namespace
         link.SetRoom(host, rooms::tr02);
         link.SetRoom(guest, rooms::tr02);
         o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
-        CHECK(!o.runOriginal && o.result == 1 && o.action == CoopAction::BothPresent);
+        CHECK(!o.runOriginal && o.result == 1 && o.action == CoopAction::BothNear);
         link.SetRoom(guest, rooms::tr02 + 1);
         o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
         CHECK(o.result == 0);
@@ -3522,6 +3649,8 @@ int main()
     TestBarrierDirectWaitsForLoad();
     TestSplitTable();
     TestSplitPolicy();
+    TestTogetherDoors();
+    TestTogetherEvents();
     TestGameOver();
     TestStorySyncMessages();
     TestTimerFormats();

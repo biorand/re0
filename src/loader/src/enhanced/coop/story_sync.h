@@ -790,6 +790,15 @@ namespace enhanced::coop::story
 
     // ---- Event barrier (Plan task 32) -------------------------------------------------------------
 
+    // Events both players see wherever they are (the table is TogetherEvents, after the split table's rooms).
+    enum class TogetherEvent : uint8_t
+    {
+        No,
+        Pull,  // the other player is pulled into the event's room for it
+        Watch, // the other player watches it where it is (a direct playback in its own room)
+    };
+    inline TogetherEvent TogetherEventOf(uint16_t triggerRoom, uint8_t trigger);
+
     // Per kind: hold at the start, pull the other player in, wait for both at the end.
     struct KindPolicy
     {
@@ -1034,7 +1043,7 @@ namespace enhanced::coop::story
         bool AwaitsLocal() const
         {
             return m_ev.stage == BarrierStage::WaitStart && !m_ev.localReady && !m_ev.selfExcused &&
-                   (RoomOf(m_cfg.self) == m_ev.start.room || NeedsIn(m_cfg.self, m_ev.start));
+                   (RoomOf(m_cfg.self) == m_ev.start.room || NeedsIn(m_cfg.self, m_ev.start) || WatchedFromAfar(m_ev.start));
         }
 
         BarrierStage Stage() const { return m_ev.stage; }
@@ -1057,7 +1066,7 @@ namespace enhanced::coop::story
                 return m_ev.stage == BarrierStage::Playing && !m_ev.missed;
             if (IsHost())
                 return m_ev.peerPlays && !m_ev.peerDone;
-            return RoomOf(p) == m_ev.start.room || NeedsIn(p, m_ev.start);
+            return RoomOf(p) == m_ev.start.room || NeedsIn(p, m_ev.start) || WatchedFromAfar(m_ev.start);
         }
 
         // True while the local player must stay paused: an event is waiting to start, or this PC
@@ -1070,7 +1079,8 @@ namespace enhanced::coop::story
             if (m_localPending.has)
                 return true;
             if (m_ev.stage == BarrierStage::WaitStart)
-                return !(RoomOf(m_cfg.self) != m_ev.start.room && !m_ev.localScript && !NeedsIn(m_cfg.self, m_ev.start));
+                return !(RoomOf(m_cfg.self) != m_ev.start.room && !m_ev.localScript && !NeedsIn(m_cfg.self, m_ev.start) &&
+                         !WatchedFromAfar(m_ev.start));
             if (m_ev.stage == BarrierStage::WaitEnd)
                 return !m_ev.missed;
             return false;
@@ -1452,11 +1462,20 @@ namespace enhanced::coop::story
         {
             if (!PolicyOf(ev.kind).pull)
                 return false;
+            if (TogetherEventOf(ev.triggerRoom, ev.triggerIndex) == TogetherEvent::Pull)
+                return true; // the story both see (the train crash): pulled in wherever it is
             int i = static_cast<int>(p);
             if (m_spectating[i])
                 return true;
             const PulledInto& q = m_pulled[i];
             return q.valid && q.room == ev.room && m_nowMs - q.ms < m_cfg.pullMemoryMs;
+        }
+
+        // A Watch event (TogetherEventOf): a player in another room plays it directly where it is, and is waited for
+        // like one in the room (not excused, not pulled).
+        static bool WatchedFromAfar(const EventStart& ev)
+        {
+            return PolicyOf(ev.kind).pull && TogetherEventOf(ev.triggerRoom, ev.triggerIndex) == TogetherEvent::Watch;
         }
 
         // Host: the other player is excused when it doesn't need to be there (elsewhere, and the
@@ -1465,14 +1484,15 @@ namespace enhanced::coop::story
         {
             Player peer = Other(m_cfg.self);
             bool elsewhere = RoomOf(peer) != m_ev.start.room;
-            if (elsewhere && !NeedsIn(peer, m_ev.start))
+            if (elsewhere && !NeedsIn(peer, m_ev.start) && !WatchedFromAfar(m_ev.start))
                 return true;
             return elsewhere && m_pendingProposal.has && m_pendingProposal.start.room != m_ev.start.room;
         }
         bool SelfExcused() const
         {
             return RoomOf(m_cfg.self) != m_ev.start.room &&
-                   (!NeedsIn(m_cfg.self, m_ev.start) || (m_localPending.has && m_localPending.start.room != m_ev.start.room));
+                   ((!NeedsIn(m_cfg.self, m_ev.start) && !WatchedFromAfar(m_ev.start)) ||
+                    (m_localPending.has && m_localPending.start.room != m_ev.start.room));
         }
 
         // Host: create the event (host's own op, or a guest proposal) and announce it.
@@ -1490,12 +1510,12 @@ namespace enhanced::coop::story
                 m_localPending = {};
             Post(out, StoryMessage::EventStart, ev);
             KindPolicy pol = PolicyOf(ev.kind);
-            if (pol.pull && RoomOf(Player::Guest) != ev.room && !PeerExcused())
+            if (pol.pull && RoomOf(Player::Guest) != ev.room && !PeerExcused() && !WatchedFromAfar(ev))
             {
                 m_stats.pulls++;
                 Post(out, StoryMessage::PullRequest, PullFor(ev));
             }
-            if (pol.pull && RoomOf(Player::Host) != ev.room && !SelfExcused())
+            if (pol.pull && RoomOf(Player::Host) != ev.room && !SelfExcused() && !WatchedFromAfar(ev))
             {
                 m_stats.pulls++;
                 m_selfPulls.push_back(PullFor(ev));
@@ -1544,7 +1564,8 @@ namespace enhanced::coop::story
                 return;
             }
             int i = static_cast<int>(m_cfg.self);
-            if (RoomOf(m_cfg.self) != m_ev.start.room || !m_localPlayable)
+            // A Watch event (TogetherEventOf) is played directly where this player is: no room to be in.
+            if ((RoomOf(m_cfg.self) != m_ev.start.room && !WatchedFromAfar(m_ev.start)) || !m_localPlayable)
                 return;
             // In the room, playable there and the event known, all for `grace`: elapsed times, which
             // survive the 32-bit clock's wrap (review S11: the later of two timestamps by max() doesn't).
@@ -1696,17 +1717,135 @@ namespace enhanced::coop::story
         uint16_t roleFlag = 0xFFFF;
         SplitId endsAt = SplitId::None;
         const char* what = "";
+        uint16_t pullUnlessFlag = 0xFFFF; // GatherHere: no pull while this story flag is 1
     };
 
     // Room indices (Room-IDs).
     namespace rooms
     {
         inline constexpr uint16_t tr00 = 0, tr01 = 1, tr02 = 2, tr06 = 6, tr07 = 7, tr0a = 10, tr0e = 14, tr0f = 15, tr11 = 17;
-        inline constexpr uint16_t sh0b = 47, sh0e = 50, sh1a = 62, sh1d = 65, sh1e = 66;
+        inline constexpr uint16_t sh00 = 36, sh0b = 47, sh0e = 50, sh1a = 62, sh1d = 65, sh1e = 66, sh1f = 67;
         inline constexpr uint16_t dm02 = 88, dm05 = 91, dm0a = 96, dm0b = 97;
         inline constexpr uint16_t ch00 = 99, ch01 = 100, ch03 = 102, ch0d = 112;
         inline constexpr uint16_t bt02 = 134;
-        inline constexpr uint16_t pl01 = 142, pl0b = 152, pl0c = 153, pl0f = 156, pl13 = 160, pl14 = 161, pl17 = 164, pl18 = 165, pl20 = 173;
+        inline constexpr uint16_t pl01 = 142, pl0b = 152, pl0c = 153, pl0f = 156, pl13 = 160, pl14 = 161, pl17 = 164, pl18 = 165, pl20 = 173,
+                                  pl21 = 174;
+    }
+
+    // ---- Doors both players go through together (16 Dec 2026 session, items 10 and 14) -------------------
+    //
+    // Story doors whose script brings the AI partner along in single-player (SubMove, TraceOn or TraceCheck
+    // before the `door` op) into a room whose story needs both characters there: a first-entry cutscene with
+    // both (sh1e T6 Demo 30, sh00 T14 Movie 13, pl17 T11 Movie 33, pl18 T2 Movie 34), or a check that waits
+    // for the partner (tr00 T3's SubAreaCheck after tr01 T1's fade to black: alone there, the screen stayed
+    // black and the controls paused for good, the 16 Dec softlock). In co-op the door takes the other player
+    // too: when this PC's own run reaches the door op, the other player is pulled through the same door into
+    // the same room (PullRequest, reason Split, with the door's entry), and that room's events wait for it
+    // (EventBarrier::NotePulled). The gate keeps either player from going in alone (Ted, 16 Dec: "whenever one
+    // player NEEDS to wait for the other to join them, it just spectates the other player"): the gate is open
+    // with both players in the room and close (CoopAction::BothNear), or with the other one already through the
+    // door. Shut, the player who pressed waits by the door watching the other player ("Waiting for <name> to
+    // reunite", the glue's reunite wait) until the other one comes close, then both go through. The switch-
+    // character button gives up the wait (a Check door then says its single-player message).
+    //   Check: the script's own partner check (SubAreaCheck / TraceCheck, whose 0 shows "It's too dangerous to
+    //          go alone.") holds at the op while the wait lasts, and goes on with 1 once the gate opens.
+    //   Start: the script pauses or fades before any check (tr01 T1, pl21 T2): the trigger doesn't start while
+    //          the gate is shut; the wait starts it once the gate opens.
+    // Found with tools/coop/trigger-audit dump (every trigger with `door` and a partner op); the doors left
+    // out keep their single-player meaning with a player as the partner: dm0b T5 and ch03 T2 (only Rebecca
+    // goes on), dm0a T4 and sh12 T4 (NotFollowing), pl0b T3 / pl13 T4 (lifts: the operator stays) and
+    // pl17 T4-T7 (out of pl17 after the Queen Leech: no event in pl20 needs both).
+    enum class TogetherGate : uint8_t
+    {
+        None,  // the door takes both; no gate (tr00 T2: the runner can't walk to sh1e, the crash puts it there)
+        Check, // the script's partner check holds while the gate is shut (BothNear)
+        Start, // the trigger starts only with the gate open
+    };
+
+    struct TogetherDoor
+    {
+        uint16_t room;
+        uint8_t trigger;
+        uint16_t toRoom; // the door op's target (base room) and entry
+        uint8_t toEntry;
+        uint8_t model; // the door op's animation (the pulled player goes through the same door)
+        uint8_t direction;
+        TogetherGate gate;
+        const char* what;
+    };
+
+    // "Close enough" for a gate: about the length of a train car's corridor section.
+    inline constexpr float kTogetherDistance = 1000.0f;
+
+    inline std::span<const TogetherDoor> TogetherDoors()
+    {
+        namespace r = rooms;
+        using G = TogetherGate;
+        static const TogetherDoor table[] = {
+            {r::tr02, 1, r::tr01, 1, 7, 1, G::Check, "the key card door (after Movie 6): into tr01, which can't be left backwards before the brake"},
+            {r::tr01, 1, r::tr00, 0, 1, 1, G::Start, "into tr00: its T3 waits for the partner behind tr01 T1's fade to black (Demo 29, the brake)"},
+            {r::tr00, 2, r::sh1e, 0, 0, 0, G::None, "after the train crash (Movie 7): sh1e T6's Demo 30 with both"},
+            {r::sh1f, 4, r::sh00, 3, 89, 0, G::Check, "into the Main Hall (after the ladder's choice): sh00 T14's Movie 13 with both"},
+            {r::pl21, 2, r::pl17, 0, 121, 0, G::Start, "into the Queen Leech's room (it fades out first): pl17 T11's Movie 33 with both"},
+            {r::pl20, 4, r::pl18, 0, 0, 0, G::Check, "the lift to the second Queen Leech (after Demo 123): pl18 T2's Movie 34 with both"},
+        };
+        return table;
+    }
+
+    inline const TogetherDoor* FindTogetherDoor(uint16_t room, uint8_t trigger)
+    {
+        for (const TogetherDoor& d : TogetherDoors())
+            if (d.room == room && d.trigger == trigger)
+                return &d;
+        return nullptr;
+    }
+
+    // The door a pull into (room, entry) is for, if it is a together door (the pulled PC takes its animation).
+    inline const TogetherDoor* FindTogetherDoorTo(uint16_t toRoom, uint8_t toEntry)
+    {
+        for (const TogetherDoor& d : TogetherDoors())
+            if (d.toRoom == toRoom && d.toEntry == toEntry)
+                return &d;
+        return nullptr;
+    }
+
+    // ---- Events both players see (16 Dec 2026 session, items 12 and 21) ----------------------------------
+    //
+    // M15 excuses a playing player in another room from an event (it plays on where it is). These triggers'
+    // events are the story both players must see:
+    //   Pull:  the other player is pulled into the event's room for it (as a spectator is). tr00 T2: the train
+    //          crash (Demo 20 / 19, then Movie 7) runs on the PC at the brake; the runner, back in tr0a or on
+    //          the way, missed both and was pulled into tr00 only after them, by the SubMove before the door,
+    //          when the presser was already on its way to sh1e.
+    //   Watch: the other player watches it where it is, without moving (a direct playback in its own room).
+    //          dm02 T5: Rebecca's fall (Movie 17, Demo 57, Movie 18) plays in dm02 while Billy stays in dm0b,
+    //          where single-player keeps him for his 5:00 run (dm0b T1). Billy's player saw none of the three.
+    // (TogetherEvent is declared before EventBarrier.)
+    struct TogetherEventRow
+    {
+        uint16_t room; // the trigger whose script reaches the event ops
+        uint8_t trigger;
+        TogetherEvent mode;
+        const char* what;
+    };
+
+    inline std::span<const TogetherEventRow> TogetherEvents()
+    {
+        static const TogetherEventRow table[] = {
+            {rooms::tr00, 2, TogetherEvent::Pull, "the train crash: Demo 20 / 19 and Movie 7"},
+            {rooms::dm02, 5, TogetherEvent::Watch, "Rebecca's fall: Movie 17, Demo 57, Movie 18"},
+        };
+        return table;
+    }
+
+    inline TogetherEvent TogetherEventOf(uint16_t triggerRoom, uint8_t trigger)
+    {
+        if (triggerRoom == kNoRoom || trigger == kNoTrigger)
+            return TogetherEvent::No;
+        for (const TogetherEventRow& e : TogetherEvents())
+            if (e.room == triggerRoom && e.trigger == trigger)
+                return e.mode;
+        return TogetherEvent::No;
     }
 
     // The table, from Billy-and-Rebecca-Splits (Normal campaign). Specific rows first; the generic
@@ -1775,7 +1914,8 @@ namespace enhanced::coop::story
             {PlantReunion, O::TraceOn, r::pl0f, 4, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None,
              "Billy is back: the Billy PC (already in pl0f, following Rebecca) puts him back in play next to her"},
             // #11 pl18 T2 (gated by pl20 T4): TimeAttack 5:00, CharChange2 to Billy. AI Rebecca turns 4 valves.
-            {QueenLeech2, O::SubAreaCheck, r::pl20, 4, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Both players to the lift"},
+            {QueenLeech2, O::SubAreaCheck, r::pl20, 4, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Both players to the lift, close (a together door: TogetherDoors)"},
             {QueenLeech2, O::TraceOn, r::pl20, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to call"},
             {QueenLeech2, O::TimeAttack, r::pl18, 2, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "5:00 timer: the host's (TimerSync)"},
             {QueenLeech2, O::CharChange2, r::pl18, 2, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
@@ -1796,8 +1936,16 @@ namespace enhanced::coop::story
             {PuzzleTraceOff, O::TraceOff, r::pl0b, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Lift (T3), Rebecca-only gondola (T4)"},
             {PuzzleTraceOff, O::TraceOff, r::pl13, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Platform lift"},
             // Section 5: gates that need both characters: SubAreaCheck / TraceCheck against real players.
-            {CoopGate, O::SubAreaCheck, r::tr02, 1, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split"},
-            {CoopGate, O::TraceCheck, r::tr02, 1, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split"},
+            // tr02 T1 (the key card door) and tr00 T3: the together doors (TogetherDoors). Only both players close go
+            // through tr02 T1 (16 Dec: each PC answered "both in the room" at its own moment; the guest went on
+            // alone and the host was left with the message). tr00 T3 waits behind tr01 T1's fade to black for
+            // the partner: before the brake (Flag 121) the other player is pulled in, the softlock's fallback.
+            {CoopGate, O::SubAreaCheck, r::tr02, 1, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split: both close"},
+            {CoopGate, O::TraceCheck, r::tr02, 1, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split: both close"},
+            {CoopGate, O::SubAreaCheck, r::sh1f, 4, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Into the Main Hall: both close (a together door), not the SubMove that called the partner from anywhere"},
+            {CoopGate, O::SubAreaCheck, r::tr00, 3, A::GatherHere, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "The brake split waits for both: the other player is pulled into tr00 (not once the brake started)", 121},
             {CoopGate, O::TraceOn, r::tr01, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "tr01 T1 calls the partner"},
             // Generic fallbacks (any room).
             {None, O::CharChange, kNoRoom, kNoTrigger, A::KeepOwn, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Each keeps their own character"},
@@ -1890,6 +2038,36 @@ namespace enhanced::coop::story
         void SetConnected(bool c) { m_connected = c; }
         void SetRoom(Player p, uint16_t room) { m_rooms[static_cast<int>(p)] = room; }
         uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
+        // The distance between the two players' characters when both are in this PC's room (the puppet's place
+        // here), negative when not known. Set by the glue before a gate's op (BothNear, TogetherGate::Start).
+        void SetPeerDistance(float d) { m_peerDistance = d; }
+        float PeerDistance() const { return m_peerDistance; }
+        // A together door's gate (TogetherDoors): both players in `room` and close. With both in the room and no
+        // distance known (no puppet unit here), the room decides: a gate that never opens would be a softlock.
+        bool BothNear(uint16_t room) const { return BothIn(room) && m_peerDistance <= kTogetherDistance; }
+        // A together door's gate is open: both close, or the other player already in the door's room (it went
+        // through first some other way: a load, a resync, a pull); not a together door: BothNear.
+        bool TogetherGateOpen(uint16_t room, uint8_t trigger) const
+        {
+            const TogetherDoor* d = FindTogetherDoor(room, trigger);
+            return BothNear(room) || (d != nullptr && RoomOf(Other(m_self)) == d->toRoom);
+        }
+
+        // This PC's own run of a together door's trigger reached its door op (TogetherDoors): the other player goes
+        // through the same door into the same room (PullRequest, reason Split, with the door's entry), unless it is
+        // there already. True when the pull was sent (the glue notes it: that room's events wait for the player).
+        bool OnTogetherDoor(uint16_t room, uint8_t trigger, Outbox& out)
+        {
+            const TogetherDoor* d = FindTogetherDoor(room, trigger);
+            if (!m_connected || d == nullptr || RoomOf(Other(m_self)) == d->toRoom)
+                return false;
+            PullRequest p;
+            p.room = d->toRoom;
+            p.entry = d->toEntry;
+            p.reason = PullReason::Split;
+            Post(out, StoryMessage::PullRequest, p);
+            return true;
+        }
 
         Role RoleOf(uint8_t character) const { return m_roles[CharacterIndex(character)]; }
         SplitId EndsAt(uint8_t character) const { return m_endsAt[CharacterIndex(character)]; }
@@ -2018,6 +2196,35 @@ namespace enhanced::coop::story
                 o.runOriginal = false;
                 o.result = BothIn(room) ? 1 : 0;
                 break;
+            case CoopAction::BothNear:
+                o.runOriginal = false;
+                o.result = TogetherGateOpen(room, trigger) ? 1 : 0;
+                break;
+            case CoopAction::GatherHere:
+            {
+                o.runOriginal = false;
+                o.result = BothIn(room) ? 1 : 0;
+                Player peer = Other(m_self);
+                bool flagSays = r.pullUnlessFlag != 0xFFFF && getFlag && getFlag(r.pullUnlessFlag);
+                if (o.result == 1 || flagSays || RoomOf(m_self) != room)
+                {
+                    m_gather = {};
+                    break;
+                }
+                // The check runs every frame: one pull while the other player stays in the room it was in.
+                if (m_gather.valid && m_gather.room == room && m_gather.peerRoom == RoomOf(peer))
+                    break;
+                m_gather = {room, RoomOf(peer), true};
+                PullRequest p;
+                p.room = room;
+                p.reason = PullReason::Split;
+                for (int i = 0; i < 3; i++)
+                    p.pos[i] = pos[i];
+                p.yaw = yaw;
+                Post(out, StoryMessage::PullRequest, p);
+                o.pulled = true;
+                break;
+            }
             case CoopAction::NotFollowing:
                 o.runOriginal = false;
                 o.result = 0;
@@ -2093,6 +2300,7 @@ namespace enhanced::coop::story
 
         void OnDisconnect()
         {
+            m_gather = {};
             m_haveRecv = false;
             m_recvSeq = 0;
             m_sendSeq = 0;
@@ -2140,6 +2348,13 @@ namespace enhanced::coop::story
         uint8_t m_local;
         bool m_connected = false;
         uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
+        float m_peerDistance = -1.0f;
+        struct Gather
+        {
+            uint16_t room = kNoRoom;
+            uint16_t peerRoom = kNoRoom;
+            bool valid = false;
+        } m_gather; // GatherHere's last pull
         Role m_roles[2] = {Role::Play, Role::Play};
         SplitId m_endsAt[2] = {SplitId::None, SplitId::None};
         SplitId m_split = SplitId::None;

@@ -235,18 +235,87 @@ namespace
     constexpr size_t kSplitOpCount = sizeof(kSplitOps) / sizeof(kSplitOps[0]);
     OpFn s_origSplit[kSplitOpCount];
 
-    // A pull: warp, then put the local player at the position once the room is playable.
+    // A pull: warp, then put the local player at the position once the room is playable. A together door's pull
+    // (story::TogetherDoors) comes with the door's entry: the player goes through the same door (its animation)
+    // and stays at the entry. A warp that can't start yet (a message, a menu, a door already under way) is tried
+    // again on the next playable frames, for 15 s.
     struct PendingPull
     {
         bool has = false;
         uint16_t room = sync::kNoRoom;
+        uint8_t entry = story::kNoEntry;
+        int model = 0;
+        int direction = 0;
+        bool warpPending = false;
         float pos[3] = {};
         float yaw = 0;
         uint32_t sinceMs = 0;
     };
     PendingPull s_pull;
 
+    // The reunite wait (Ted, 16 Dec 2026: "whenever one player NEEDS to wait for the other to join them, it just
+    // spectates the other player"): a together door's gate is shut (story::TogetherDoors), so the player who
+    // pressed it waits by the door watching the other player, "Waiting for <name> to reunite" (coop.cpp: the
+    // watch, the label, no input to its own character), until the gate opens; then the door takes both. A Check
+    // door's thread holds at its partner check meanwhile; a Start door's trigger is started by the wait.
+    struct ReuniteWait
+    {
+        bool active = false;
+        bool cancelled = false; // given up (the switch-character button): a Check door's held op answers 0, its message
+        story::TogetherGate gate = story::TogetherGate::None;
+        uint16_t room = sync::kNoRoom;
+        uint8_t trigger = story::kNoTrigger;
+        int type = 0;         // a Start door's trigger type (for the exec)
+        uint32_t sinceMs = 0;
+        uint32_t seenMs = 0;  // a Check door: the last frame its held op ran
+    };
+    ReuniteWait s_reunite;
+
+    void EndReunite(const char* why)
+    {
+        if (!s_reunite.active)
+            return;
+        char code[16];
+        RoomCode(s_reunite.room, code);
+        Log("coop: story: reunite wait at %s T%d over after %.1f s: %s", code, s_reunite.trigger, (NowMs() - s_reunite.sinceMs) / 1000.0f, why);
+        s_reunite = {};
+    }
+
+    void StartReunite(story::TogetherGate gate, uint16_t room, uint8_t trigger, int type)
+    {
+        uint32_t now = NowMs();
+        if (s_reunite.active && s_reunite.room == room && s_reunite.trigger == trigger)
+        {
+            s_reunite.seenMs = now;
+            return;
+        }
+        s_reunite = {true, false, gate, room, trigger, type, now, now};
+        char code[16], apart[32];
+        RoomCode(room, code);
+        float d = s_story != nullptr ? s_story->Splits().PeerDistance() : -1.0f;
+        if (d < 0)
+            std::snprintf(apart, sizeof(apart), "in another room");
+        else
+            std::snprintf(apart, sizeof(apart), "%.0f apart, over %.0f", d, story::kTogetherDistance);
+        Log("coop: story: together door %s T%d: the other player isn't close (%s): this player waits by the door, watching them "
+            "(\"Waiting for <name> to reunite\"; %s)",
+            code, trigger, apart, gate == story::TogetherGate::Check ? "the script holds at its partner check" : "the trigger starts once they are");
+    }
+
     bool Active() { return s_story != nullptr && s_story->Triggers().Connected(); }
+
+    // The distance between the players' characters when both are in this PC's room (the other one's puppet here),
+    // or -1 (story::SplitPolicy::SetPeerDistance).
+    float PeerDistanceHere()
+    {
+        auto local = LocalUnit();
+        auto partner = PartnerUnit();
+        if (local == nullptr || partner == nullptr || s_localRoom == sync::kNoRoom || s_peerRoom != s_localRoom ||
+            BaseRoomOfUnit(local) != s_localRoom || BaseRoomOfUnit(partner) != s_localRoom)
+            return -1.0f;
+        float dx = local->mPos[0] - partner->mPos[0], dy = local->mPos[1] - partner->mPos[1], dz = local->mPos[2] - partner->mPos[2];
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
     bool TimerFollows();
     story::ReloadedRuns s_reloaded; // guest: the host's runs in progress at its last record (EventOp skips their shown events)
     void ResumeAfterEnd(uint8_t* t, const char* roomCode, uint8_t trig, int32_t stopPc);
@@ -607,6 +676,19 @@ namespace
         // Already running: the original does nothing (0x57F840), and it is no new start.
         if (trig->running(room, index) != nullptr)
             return orig(room, index, type);
+        // A together door that starts only with its gate open (TogetherGate::Start: tr01 T1 fades to black first):
+        // shut, this player waits by the door instead, and the reunite wait starts the trigger once the other is close.
+        if (!s_replaying)
+            if (const story::TogetherDoor* d = story::FindTogetherDoor(static_cast<uint16_t>(room), static_cast<uint8_t>(index));
+                d != nullptr && d->gate == story::TogetherGate::Start)
+            {
+                s_story->Splits().SetPeerDistance(PeerDistanceHere());
+                if (!s_story->Splits().TogetherGateOpen(static_cast<uint16_t>(room), static_cast<uint8_t>(index)))
+                {
+                    StartReunite(story::TogetherGate::Start, static_cast<uint16_t>(room), static_cast<uint8_t>(index), type);
+                    return 0;
+                }
+            }
         uint32_t subject = 0, p1 = 0;
         if (auto rec = trig->getTrigInfo(room, index))
         {
@@ -959,14 +1041,24 @@ namespace
         uint8_t script[] = {0x00, op, static_cast<uint8_t>(e.id >> 8), static_cast<uint8_t>(e.id), 0x00, 0x00, 0x00, 0x00};
         std::memcpy(s_direct.script, script, sizeof(script));
         s_direct.thread[0] = 1;
-        ThreadAt(s_direct.thread)->mRoom = e.room;
+        // A Watch event (story::TogetherEventOf) from another room: played in this player's own room, which stays.
+        bool afar = e.room != s_localRoom && s_localRoom != sync::kNoRoom;
+        ThreadAt(s_direct.thread)->mRoom = afar ? s_localRoom : e.room;
         ThreadAt(s_direct.thread)->mpScript = reinterpret_cast<uint8_t*>(s_direct.script);
         ThreadAt(s_direct.thread)->mPc = 0;
         ThreadAt(s_direct.thread)->mTrigger = -1;
         s_direct.active = true;
         char code[16];
         RoomCode(e.room, code);
-        Log("coop: story: %s %u in %s plays here directly (no script at the op on this PC)", KindName(e.kind), e.id, code);
+        if (afar)
+        {
+            char here[16];
+            RoomCode(s_localRoom, here);
+            Log("coop: story: %s %u in %s plays here directly, in %s (the story both players see; this player stays where it is)",
+                KindName(e.kind), e.id, code, here);
+        }
+        else
+            Log("coop: story: %s %u in %s plays here directly (no script at the op on this PC)", KindName(e.kind), e.id, code);
         RunPreEventOpsHere(e);
     }
 
@@ -3347,6 +3439,7 @@ namespace
             yaw = 2.0f * std::atan2(qy, qw);
         }
         uint16_t room = s_localRoom;
+        s_story->Splits().SetPeerDistance(PeerDistanceHere()); // a together door's gate (BothNear)
         story::SplitOutcome o = s_story->Splits().OnLocalOp(room, trig, def.op, GetFlag, pos, yaw, s_out);
         s_story->OnLocalSplitOp(room, trig, def.op, NowMs());
         if (o.pulled)
@@ -3382,6 +3475,35 @@ namespace
         }
         if (o.rolesChanged)
             OnRolesChanged(def.name);
+        // A together door's partner check (TogetherGate::Check): shut, this player waits by the door (the op runs
+        // again next frame) until the other one comes close; given up, the op answers 0 as single-player does.
+        if (o.action == story::CoopAction::BothNear && !IsReplayThread(t) && !IsTailThread(t))
+        {
+            const story::TogetherDoor* d = story::FindTogetherDoor(room, trig);
+            bool ours = s_reunite.active && s_reunite.room == room && s_reunite.trigger == trig;
+            // The other player went through this door first and pulls this one through it: this copy of the script
+            // ends here (its own door would be a second room change on top of the pull's).
+            if (d != nullptr && s_pull.has && s_pull.room == d->toRoom)
+            {
+                Log("coop: story: %s in %s T%d: the other player took this player through the door already (pulled): script ends here",
+                    def.name, code, trig);
+                ResumeAfterEnd(t, code, trig, -1);
+                ThreadAt(t)->mActive = 0;
+                return 0;
+            }
+            if (o.result == 1 && ours)
+                EndReunite("the gate is open: both go through together");
+            else if (o.result == 0 && d != nullptr && d->gate == story::TogetherGate::Check)
+            {
+                if (ours && s_reunite.cancelled)
+                    EndReunite("given up: the door's own message");
+                else
+                {
+                    StartReunite(story::TogetherGate::Check, room, trig, 0);
+                    return 0;
+                }
+            }
+        }
         if (o.result >= 0)
         {
             ThreadAt(t)->mResult = static_cast<float>(o.result);
@@ -3509,11 +3631,48 @@ namespace
     constexpr size_t kDoorOpCount = sizeof(kDoorOps) / sizeof(kDoorOps[0]);
     OpFn s_origDoor[kDoorOpCount];
 
+    // This PC's own run of a together door's trigger reached its door (story::TogetherDoors): the other player goes
+    // through it too, pulled into the same room through the same door, and that room's events wait for it.
+    void PullThroughTogetherDoor(uint8_t* t, uint16_t room, uint8_t trig)
+    {
+        const story::TogetherDoor* d = story::FindTogetherDoor(room, trig);
+        if (d == nullptr)
+            return;
+        static struct
+        {
+            const uint8_t* thread;
+            uint32_t ms;
+        } s_last{};
+        uint32_t now = NowMs();
+        if (s_last.thread == t && now - s_last.ms < 3000)
+            return; // the op's first call again (it yielded at step 0)
+        s_last = {t, now};
+        EndReunite("the door goes");
+        char code[16], to[16];
+        RoomCode(room, code);
+        RoomCode(d->toRoom, to);
+        if (!s_story->Splits().OnTogetherDoor(room, trig, s_out))
+        {
+            Log("coop: story: together door %s T%d into %s:%d: the other player is there already", code, trig, to, d->toEntry);
+            return;
+        }
+        s_story->Barrier().NotePulled(sync::Other(Self()), d->toRoom, now);
+        Flush();
+        Log("coop: story: together door %s T%d: the other player goes through it too (pulled into %s:%d, door model %d); the events "
+            "there wait for them",
+            code, trig, to, d->toEntry, d->model);
+    }
+
     int DoorOp(size_t i, uint8_t* t)
     {
         OpFn orig = s_origDoor[i];
         uint16_t room;
         uint8_t trig;
+        if (t != nullptr && Active() && ThreadAt(t)->mStep == 0 && !IsReplayThread(t) && !IsTailThread(t) && ThreadTrigger(t, room, trig))
+        {
+            PullThroughTogetherDoor(t, room, trig);
+            return orig(t);
+        }
         if (t == nullptr || !Active() || ThreadAt(t)->mStep != 0 || !IsReplayThread(t) || IsTailThread(t) || !ThreadTrigger(t, room, trig))
             return orig(t);
         // A spectator's controlled unit is the other player's character: it goes through with it.
@@ -3831,7 +3990,9 @@ namespace
     void UpdateEventMenuClose(uint32_t now)
     {
         auto& b = s_story->Barrier();
-        if (!b.AwaitsLocal())
+        // A together door's pull waits for this player too (its warp can't start in a menu).
+        bool pullWaits = s_pull.has && s_pull.warpPending && s_pull.entry != story::kNoEntry;
+        if (!b.AwaitsLocal() && !pullWaits)
         {
             s_eventMenuCloseMs = 0;
             return;
@@ -3847,7 +4008,18 @@ namespace
         const char* what = pauseMenu ? "pause menu" : phase == 5 ? "inventory" : phase == 11 ? "map" : nullptr;
         if (what == nullptr || (s_eventMenuCloseMs != 0 && now - s_eventMenuCloseMs < 1000))
             return;
-        if (s_eventMenuSerial != b.Serial())
+        if (!b.AwaitsLocal())
+        {
+            static uint32_t s_pullLogged;
+            if (s_pullLogged != s_pull.sinceMs)
+            {
+                s_pullLogged = s_pull.sinceMs;
+                char code[16];
+                RoomCode(s_pull.room, code);
+                Log("coop: story: the together door into %s waits for this player, who is in the %s: closing it (Esc)", code, what);
+            }
+        }
+        else if (s_eventMenuSerial != b.Serial())
         {
             s_eventMenuSerial = b.Serial();
             Log("coop: story: %s %u waits for this player, who is in the %s: closing it (Esc)", KindName(b.Current().kind), b.Current().id, what);
@@ -4046,6 +4218,8 @@ namespace
         s_story->SetConnected(false, out, apply);
         s_story.reset();
         s_eventWatch.Clear();
+        s_reunite = {};
+        s_pull.warpPending = false;
         // Review ST3: a direct playback still on finishes (the game's demo or movie phase waits for its op), without
         // this session's end barrier or the rest of the trigger. An item screen for the other player's run is the game's own.
         if (s_direct.active)
@@ -4123,6 +4297,79 @@ namespace
         s_peerRoom = peer >= 0 && peer < sync::kRoomCount ? static_cast<uint16_t>(enhanced::BaseRoom(peer)) : sync::kNoRoom;
         if (s_peerRoom >= sync::kRoomCount)
             s_peerRoom = sync::kNoRoom;
+    }
+
+    // A pull's warp: at once for an event's or a split's pull (as before), a together door's on a playable frame (not
+    // under a message or a menu); one that can't start now is tried again on the next playable frames, for 15 s
+    // (16 Dec 2026: the pull's single try was the only one).
+    void TryPullWarp(uint32_t now, bool first)
+    {
+        if (!s_pull.has || !s_pull.warpPending)
+            return;
+        if (s_pull.room == s_localRoom)
+        {
+            s_pull.warpPending = false; // there already (this player's own door went the same way)
+            return;
+        }
+        if (now - s_pull.sinceMs > 15000)
+        {
+            s_pull.warpPending = false;
+            char code[16];
+            RoomCode(s_pull.room, code);
+            Log("coop: story: pull into %s dropped: no warp could start within 15 s", code);
+            return;
+        }
+        bool door = s_pull.entry != story::kNoEntry;
+        if ((door || !first) && !s_playableThisFrame)
+            return;
+        char code[16], what[40];
+        RoomCode(s_pull.room, code);
+        if (door)
+            std::snprintf(what, sizeof(what), "%s:%d (door, model %d)", code, s_pull.entry, s_pull.model);
+        else
+            std::snprintf(what, sizeof(what), "%s (%s)", code, first ? "event or split" : "again");
+        if (!enhanced::CanRequestWarp())
+        {
+            if (first)
+                Log("coop: story: pulled into %s: warp not possible now; tried again on the next playable frames", what);
+            return;
+        }
+        bool ok = enhanced::RequestRoomWarp(s_pull.room, door ? s_pull.entry : 0, s_pull.model, s_pull.direction);
+        s_pull.warpPending = false; // a refusal (a room the warp can't take) isn't tried again
+        Log("coop: story: pulled into %s: warp %s", what, ok ? "requested" : "refused");
+        s_lastWarpMs = now;
+    }
+
+    // Every late frame while a reunite wait is on: it ends when this player leaves the room or the held script stops;
+    // a Start door's trigger is started here once its gate opens (the exec hook lets it through then).
+    void UpdateReunite(uint32_t now)
+    {
+        if (!s_reunite.active)
+            return;
+        if (s_localRoom != s_reunite.room)
+        {
+            EndReunite("this player left the room");
+            return;
+        }
+        if (s_reunite.gate == story::TogetherGate::Check)
+        {
+            if (now - s_reunite.seenMs > 1500)
+                EndReunite("the door's script stopped holding at its check");
+            return;
+        }
+        if (s_reunite.cancelled)
+        {
+            EndReunite("given up");
+            return;
+        }
+        s_story->Splits().SetPeerDistance(PeerDistanceHere());
+        auto trig = ::game::script::sEventScript::m_instance;
+        if (trig == nullptr || !s_playableThisFrame || s_story->Barrier().Active() || s_pull.has ||
+            !s_story->Splits().TogetherGateOpen(s_reunite.room, s_reunite.trigger))
+            return;
+        ReuniteWait w = s_reunite;
+        EndReunite("the gate is open: the door goes, both through together");
+        Hook_EventScriptExec(trig, nullptr, w.room, w.trigger, w.type);
     }
 
     void ApplyStory(uint32_t now)
@@ -4240,20 +4487,36 @@ namespace
         {
             char code[16];
             RoomCode(p.room, code);
+            const char* why = p.reason == story::PullReason::Event ? "event" : p.entry != story::kNoEntry ? "door" : "split";
             if (p.room == s_localRoom)
             {
-                Log("coop: story: pull to %s (%s): already here", code, p.reason == story::PullReason::Event ? "event" : "split");
+                Log("coop: story: pull to %s (%s): already here", code, why);
                 continue;
             }
+            // Both players pressed a together door at once, or a split's SubMove and the door after it: one warp.
+            if (s_pull.has && s_pull.room == p.room && now - s_pull.sinceMs < 15000)
+            {
+                Log("coop: story: pull to %s (%s): already on the way", code, why);
+                continue;
+            }
+            EndReunite("pulled into another room");
+            s_pull = {};
             s_pull.has = true;
             s_pull.room = p.room;
+            s_pull.entry = p.entry;
+            if (const story::TogetherDoor* d = p.entry != story::kNoEntry ? story::FindTogetherDoorTo(p.room, p.entry) : nullptr)
+            {
+                s_pull.model = d->model;
+                s_pull.direction = d->direction;
+            }
             std::memcpy(s_pull.pos, p.pos, sizeof(s_pull.pos));
             s_pull.yaw = p.yaw;
             s_pull.sinceMs = now;
-            bool ok = enhanced::CanRequestWarp() && enhanced::RequestRoomWarp(p.room, 0);
-            Log("coop: story: pulled into %s (%s): warp %s", code, p.reason == story::PullReason::Event ? "event" : "split", ok ? "requested" : "not possible now");
-            s_lastWarpMs = now;
+            s_pull.warpPending = true;
+            TryPullWarp(now, true);
         }
+        TryPullWarp(now, false);
+        UpdateReunite(now);
         // A direct playback starts on a playable frame (the barrier releases this PC only once it
         // was playable in the room; this covers a load that began after the release).
         for (const auto& e : a.playDirect)
@@ -4704,13 +4967,18 @@ namespace enhanced::coop
             auto local = LocalUnit();
             if (local != nullptr && BaseRoomOfUnit(local) == s_pull.room)
             {
-                local->mPos[0] = s_pull.pos[0];
-                local->mPos[1] = s_pull.pos[1];
-                local->mPos[2] = s_pull.pos[2];
-                local->setAngle(s_pull.yaw);
                 char code[16];
                 RoomCode(s_pull.room, code);
-                Log("coop: story: pulled player placed in %s at (%.0f, %.0f, %.0f)", code, s_pull.pos[0], s_pull.pos[1], s_pull.pos[2]);
+                if (s_pull.entry != story::kNoEntry)
+                    Log("coop: story: pulled player in %s through the door (entry %d)", code, s_pull.entry);
+                else
+                {
+                    local->mPos[0] = s_pull.pos[0];
+                    local->mPos[1] = s_pull.pos[1];
+                    local->mPos[2] = s_pull.pos[2];
+                    local->setAngle(s_pull.yaw);
+                    Log("coop: story: pulled player placed in %s at (%.0f, %.0f, %.0f)", code, s_pull.pos[0], s_pull.pos[1], s_pull.pos[2]);
+                }
                 s_pull.has = false;
             }
             else if (now - s_pull.sinceMs > 15000)
@@ -5022,6 +5290,18 @@ namespace enhanced::coop
     {
         if (s_story != nullptr)
             s_story->SetLocalCharacter(character);
+    }
+
+    bool StoryReuniteWaiting() { return s_reunite.active && !s_reunite.cancelled && Active(); }
+
+    void StoryReuniteCancel(const char* why)
+    {
+        if (!s_reunite.active || s_reunite.cancelled)
+            return;
+        s_reunite.cancelled = true; // a Check door's held op answers 0 next (its message); a Start door's wait ends
+        char code[16];
+        RoomCode(s_reunite.room, code);
+        Log("coop: story: reunite wait at %s T%d given up (%s)", code, s_reunite.trigger, why);
     }
 
     bool StorySpectating()

@@ -1982,7 +1982,9 @@ namespace
     bool LocalNotInControl()
     {
         // s_swapHolding: a swap's handshake holds both PCs still for a round trip.
-        return enhanced::coop::GetConfig().session && (s_watch.On() || enhanced::coop::StorySpectating() || s_swapHolding);
+        // The reunite wait: this player waits by a together door for the other one (story_glue.cpp), its character still.
+        return enhanced::coop::GetConfig().session &&
+               (s_watch.On() || enhanced::coop::StorySpectating() || s_swapHolding || enhanced::coop::StoryReuniteWaiting());
     }
 
     ::game::pad::cPlayerPad* __fastcall Hook_PlayerLogicPad(::game::pad::sGamePad* pad, void* /*edx*/, int ch)
@@ -2060,6 +2062,9 @@ namespace
         }
     }
 
+    bool s_watchForReunite;  // the watch on now was started for the reunite wait (it ends with it)
+    uint32_t s_reuniteTryMs; // the last time the reunite wait asked the watch to start
+
     void UpdateWatch()
     {
         namespace sp = enhanced::coop::spectate;
@@ -2097,8 +2102,32 @@ namespace
         });
         if (!ok)
             return;
+        // The reunite wait (story_glue.cpp, a together door's shut gate): this player watches the other one while it lasts
+        // (the watch is asked as the button would, once a second while it can't start), and the watch ends with it. The
+        // button itself gives the wait up.
+        bool reuniteAsk = false;
+        if (enhanced::coop::StoryReuniteWaiting())
+        {
+            uint32_t now = NowMs();
+            if (f.pressed)
+            {
+                enhanced::coop::StoryReuniteCancel("the switch-character button");
+                f.pressed = s_watch.On() && s_watchForReunite;
+            }
+            else if (!s_watch.On() && now - s_reuniteTryMs >= 1000)
+            {
+                s_reuniteTryMs = now;
+                f.pressed = reuniteAsk = true;
+            }
+        }
+        else if (s_watchForReunite && s_watch.On())
+            f.pressed = true;
         bool wasOn = s_watch.On();
         auto step = s_watch.Update(f);
+        if (step.start)
+            s_watchForReunite = reuniteAsk;
+        if (step.stop)
+            s_watchForReunite = false;
         if (step.start)
         {
             enhanced::Guarded([&] {
@@ -2117,7 +2146,7 @@ namespace
             enhanced::Log("coop: watch: back to our character (%s)%s", sp::StopWhyText(step.why),
                          step.restoreCamera ? "" : "; the camera target was changed by the game, left as it is");
         }
-        else if (step.refused != sp::Refusal::None && !wasOn)
+        else if (step.refused != sp::Refusal::None && !wasOn && !reuniteAsk)
         {
             enhanced::Log("coop: watch: the switch-character button does nothing now: %s", sp::RefusalText(step.refused));
             char text[96] = "";
@@ -2834,8 +2863,10 @@ namespace
         in.session = session;
         in.watching = s_watch.On();
         enhanced::coop::StoryLabelInputs(in.storyOn, in.storySpectating, in.flagsSpectating);
-        bool spectating = sw::LabelWanted(in);
-        bool fromFlags = spectating && !in.storyOn && !in.watching;
+        // The reunite wait (a together door): its own text, the same breathing label.
+        bool reunite = session && enhanced::coop::StoryReuniteWaiting();
+        bool spectating = sw::LabelWanted(in) || reunite;
+        bool fromFlags = spectating && !in.storyOn && !in.watching && !reunite;
         EnhancedDebugState.labelInputs = (in.session ? 1 : 0) | (in.storySpectating ? 2 : 0) | (in.watching ? 4 : 0) |
                                          (in.storyOn ? 8 : 0) | (spectating ? 16 : 0) | (in.flagsSpectating ? 32 : 0);
         if (fromFlags != s_labelFromFlags)
@@ -2847,13 +2878,19 @@ namespace
         if (spectating)
         {
             char text[48];
-            std::snprintf(text, sizeof(text), "Spectating %s", OtherName(now));
+            if (reunite)
+                std::snprintf(text, sizeof(text), "Waiting for %s to reunite", OtherName(now));
+            else
+                std::snprintf(text, sizeof(text), "Spectating %s", OtherName(now));
             if (std::strcmp(text, s_labelText) != 0 || !s_labelFade.Visible())
             {
                 if (!s_labelFade.Visible())
                     s_labelSinceMs = now;
-                enhanced::Log("coop: overlay: the label shows \"Spectating <the other player's name>\" at the top centre (%s)",
-                             in.watching ? "watching" : fromFlags ? "spectating, from the flags" : "spectating");
+                if (reunite)
+                    enhanced::Log("coop: overlay: the label shows \"Waiting for <the other player's name> to reunite\" at the top centre");
+                else
+                    enhanced::Log("coop: overlay: the label shows \"Spectating <the other player's name>\" at the top centre (%s)",
+                                 in.watching ? "watching" : fromFlags ? "spectating, from the flags" : "spectating");
             }
             SetLine(s_labelText, text);
         }
