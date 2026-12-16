@@ -315,6 +315,7 @@ namespace
     bool s_followInit;
     Area s_lastArea = Area::Other;
     bool s_recordAsked;          // guest: asked the host for its save record since the last reset
+    uint64_t s_saveAskPendingMs; // host, review S2: the guest's ask whose capture failed (the save manager busy), since
     uint64_t s_connectedAtMs;    // guest: when this connection was first seen idle (the ask waits 3 s)
     // Guest: the host's NewGame waits for an idle title menu (the attract demo's movie must end first:
     // starting the opening over it crashed in the movie player, 0xC443CA from 0x8AA129).
@@ -417,6 +418,7 @@ namespace
         s_pendingRecord.clear();
         s_remoteGameOver = false;
         s_recordAsked = false;
+        s_saveAskPendingMs = 0;
         s_pendingFollow.active = false;
         DropPendingSpawns();
         enhanced::coop::EnemyReset(why);
@@ -1368,6 +1370,22 @@ namespace
     }
 
     // Applies s_apply. Returns false when a save record must be loaded first.
+    // Host: the guest asked for our game (its title, a resync): capture it and send it. False when the save manager is busy.
+    bool SendAskedRecord(sync::Outbox& out)
+    {
+        std::vector<uint8_t> record;
+        if (!CaptureRecord(record))
+            return false;
+        // #176: the guest loads this record from its title: both games freeze until it has.
+        // JoinHold goes out now, ahead of the record (queued in `out`, sent after this).
+        enhanced::coop::JoinHostBegin();
+        enhanced::coop::StorySendRunsInProgress();
+        s_session->SendSave(record.data(), record.size(), out);
+        SendStoredFixedRooms(out);
+        enhanced::Log("coop: sync: save record captured and sent (%zu bytes) for a hard resync", record.size());
+        return true;
+    }
+
     void ApplyAll(sync::Outbox& out)
     {
         // Bags before flags: a spawn started by a flag of this batch loads for the bag that came with it
@@ -1411,21 +1429,36 @@ namespace
         }
         else if (s_apply.saveRequested && IsHost())
         {
-            std::vector<uint8_t> record;
-            if (CaptureRecord(record))
+            if (SendAskedRecord(out))
+                s_saveAskPendingMs = 0;
+            else if (s_saveAskPendingMs == 0)
             {
-                // #176: the guest loads this record from its title: both games freeze until it has.
-                // JoinHold goes out now, ahead of the record (queued in `out`, sent after this).
-                enhanced::coop::JoinHostBegin();
-                enhanced::coop::StorySendRunsInProgress();
-                s_session->SendSave(record.data(), record.size(), out);
-                SendStoredFixedRooms(out);
-                enhanced::Log("coop: sync: save record captured and sent (%zu bytes) for a hard resync", record.size());
+                s_saveAskPendingMs = NowMs64();
+                enhanced::Log("coop: sync: the guest asked for our game; the save manager is busy: the capture is tried again each frame");
             }
         }
         if (s_apply.saveRecord)
             s_pendingRecord = std::move(*s_apply.saveRecord);
         s_apply.Clear();
+    }
+
+    // Review S2: an ask the capture failed for (the save manager busy: a save, the save screen) is tried again each frame
+    // for kSaveAskRetryMs. Before, the guest at its title asked once and waited for good.
+    constexpr uint64_t kSaveAskRetryMs = 10000;
+    void RetryAskedRecord(uint64_t now)
+    {
+        if (s_saveAskPendingMs == 0)
+            return;
+        const char* drop = !IsHost() ? "not the host" : InEnding() ? "the game is over here (the ending)"
+                           : enhanced::coop::JoinLivePending() ? "the guest loads our record already"
+                           : now - s_saveAskPendingMs > kSaveAskRetryMs ? "the save manager stayed busy for 10 s" : nullptr;
+        if (drop == nullptr && !SendAskedRecord(s_out))
+            return;
+        if (drop != nullptr)
+            enhanced::Log("coop: sync: the guest's ask for our game dropped: %s", drop);
+        else
+            enhanced::Log("coop: sync: the guest's ask for our game: captured after %llu ms", static_cast<unsigned long long>(now - s_saveAskPendingMs));
+        s_saveAskPendingMs = 0;
     }
 
     // Feeds queued messages to the session, stopping after a save record (the rest waits for the load).
@@ -3964,6 +3997,7 @@ namespace enhanced::coop
         // (they follow TriggerFired on the ordered channel): the inbox waits one frame after a replay.
         if (!StoryDeferSyncInbox())
             ProcessInbox(now);
+        RetryAskedRecord(now);
         Send(s_out);
         if (!s_pendingRecord.empty() && !IsHost())
             StartGuestLoad("hard resync");
