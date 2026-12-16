@@ -114,8 +114,9 @@ namespace
     // map's (cRoomPhaseMap 0x60A530) turn sGameUnit pause modes 7 and 8 on; cRoomPhaseMain's update
     // already did before it requested the phase. Their leave turns them off (0x60C5B4/0x60C5C3, the
     // map's update 0x60A6E9/0x60A6F8) and stays as it is. Each late frame in such a menu sets the two
-    // modes to the co-op rule's answer.
-    constexpr int kMenuPauseModes[] = {7, 8};
+    // modes to the co-op rule's answer. A message (cRoomPhaseMessage) has modes 7 and 12, the typewriter's
+    // save screen (cRoomPhaseSave) 7 and 8 (menu::PauseModesOf).
+    constexpr int kMenuPauseModes[] = {7, 8, 12};
     // The menu is read from sRoomControl's phases (game::room::cRoomPhaseManager) and sSubMenu's mode (13
     // closed: 0x5D7E70 tests 13).
 
@@ -2638,7 +2639,12 @@ namespace
 
     const char* MenuName(enhanced::coop::menu::Kind k)
     {
-        return k == enhanced::coop::menu::Kind::Map ? "map" : k == enhanced::coop::menu::Kind::Pause ? "pause menu" : "inventory";
+        namespace menu = enhanced::coop::menu;
+        return k == menu::Kind::Map       ? "map"
+               : k == menu::Kind::Pause   ? "pause menu"
+               : k == menu::Kind::Message ? "message"
+               : k == menu::Kind::Save    ? "save screen"
+                                          : "inventory";
     }
 
     // The pause menu running on (menu::Kind::Pause): this code turned pause mode 6 off under it. The game reads mode 6 as
@@ -2785,6 +2791,8 @@ namespace
                 }
                 for (int mode : kMenuPauseModes)
                 {
+                    if ((menu::PauseModesOf(kind) >> mode & 1) == 0)
+                        continue;
                     bool on = (gu->mPauseModes >> mode & 1) != 0;
                     if (on != st.pause)
                     {
@@ -2801,20 +2809,21 @@ namespace
             {
                 auto gu = ::game::unit::sGameUnit::mpInstance;
                 uint32_t mask = gu != nullptr ? gu->mPauseModes : 0;
-                if ((mask & ((1u << 7) | (1u << 8))) == 0 || phase != menu::kPhaseMain)
+                if ((mask & menu::kMenuModes) == 0 || phase != menu::kPhaseMain)
                 {
                     s_menuStaleFrames = 0;
-                    if ((mask & ((1u << 7) | (1u << 8))) == 0)
+                    if ((mask & menu::kMenuModes) == 0)
                         s_menuPausedByUs = false;
                     return;
                 }
                 if (++s_menuStaleFrames < 2)
                     return;
                 for (int mode : kMenuPauseModes)
-                    gu->setPauseType(mode, 0);
+                    if ((mask >> mode & 1) != 0)
+                        gu->setPauseType(mode, 0);
                 s_menuPausedByUs = false;
                 s_menuStaleFrames = 0;
-                enhanced::Log("coop: menu: pause modes 7/8 were still on in the main phase after the menu (mask 0x%X): turned off", mask);
+                enhanced::Log("coop: menu: pause modes 7/8/12 were still on in the main phase after the menu (mask 0x%X): turned off", mask);
             });
         auto& L = s_menuLog;
         size_t enemyInbox = enhanced::coop::EnemyInboxCount(), syncInbox = enhanced::coop::SyncInboxCount();

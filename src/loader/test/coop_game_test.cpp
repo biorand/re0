@@ -320,7 +320,17 @@ namespace
         CHECK(KindOf(5, 1, true) == Kind::SubScreen);
         CHECK(KindOf(11, 1, true) == Kind::Map);
         CHECK(KindOf(1, -1, true) == Kind::None);
-        CHECK(KindOf(2, 1, true) == Kind::None);   // a message belongs to a script
+        // 16 Dec 2026: a message or the typewriter's save screen over the room is a menu of the rule (the host's paused the
+        // enemies for both players); its phase has no closing frames, so the sub-menu doesn't matter.
+        CHECK(KindOf(2, 1, true) == Kind::Message);
+        CHECK(KindOf(2, 1, false) == Kind::Message);
+        CHECK(KindOf(6, 1, false) == Kind::Save);
+        CHECK(KindOf(2, 13, false) == Kind::None); // a message of an event keeps the event's pause
+        CHECK(KindOf(6, 17, false) == Kind::None); // the clear save's list (after the results) isn't over the room
+        CHECK(KindOf(2, 1, false, true) == Kind::Pause && KindOf(6, 1, false, true) == Kind::Pause);
+        CHECK(PauseModesOf(Kind::Message) == ((1u << 7) | (1u << 12)) && PauseModesOf(Kind::Save) == ((1u << 7) | (1u << 8)));
+        CHECK(PauseModesOf(Kind::SubScreen) == PauseModesOf(Kind::Map) && PauseModesOf(Kind::None) == 0);
+        CHECK((PauseModesOf(Kind::Message) | PauseModesOf(Kind::Save) | PauseModesOf(Kind::Map)) == kMenuModes);
         CHECK(KindOf(5, 13, true) == Kind::None);  // a sub-screen over an event keeps the event's pause
         CHECK(KindOf(11, 13, true) == Kind::None);
         CHECK(KindOf(5, -1, true) == Kind::None);  // no phase under it: not opened from the room

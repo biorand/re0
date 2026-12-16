@@ -33,7 +33,9 @@ namespace enhanced::coop::menu
 {
     // Room phases (sRoomControl +0xCC).
     constexpr int kPhaseMain = 1;
+    constexpr int kPhaseMessage = 2;   // cRoomPhaseMessage: an examine message, the typewriter's question (pause modes 7, 12)
     constexpr int kPhaseSubScreen = 5; // inventory, Files, item get (the script op Sub)
+    constexpr int kPhaseSave = 6;      // cRoomPhaseSave: the typewriter's save screen (enter 0x60B8C0: pause modes 7, 8)
     constexpr int kPhaseMap = 11;
     constexpr int kSubMenuClosed = 13; // sSubMenu +0x2C
 
@@ -49,8 +51,28 @@ namespace enhanced::coop::menu
         None,
         SubScreen,
         Map,
-        Pause, // the pause menu (sGamePause, pause mode 6 instead of 7 and 8)
+        Pause,   // the pause menu (sGamePause, pause mode 6 instead of 7 and 8)
+        Message, // a message over the room (examine, the typewriter's question): modes 7 and 12
+        Save,    // the typewriter's save screen: modes 7 and 8
     };
+
+    // The sGameUnit pause modes (a mask of mode bits) a menu's phase turns on in its enter and off in its leave, and that
+    // the rule turns off while the menu runs. The pause menu's is mode 6 (sGamePause, handled on its own).
+    inline uint32_t PauseModesOf(Kind k)
+    {
+        switch (k)
+        {
+        case Kind::SubScreen:
+        case Kind::Map:
+        case Kind::Save: return (1u << 7) | (1u << 8);
+        case Kind::Message: return (1u << 7) | (1u << 12);
+        case Kind::Pause: return 1u << 6;
+        case Kind::None: return 0;
+        }
+        return 0;
+    }
+    // Every mode a menu phase of the rule turns on (the safety net after a menu).
+    inline constexpr uint32_t kMenuModes = (1u << 7) | (1u << 8) | (1u << 12);
 
     // The menu the room is in, if it was opened over the room's main phase (by the player or by a
     // script's Sub in the main phase). One pushed over an event (phase 13 below it) keeps the event's
@@ -66,11 +88,26 @@ namespace enhanced::coop::menu
     // (161 after 5 s) and its hits all applied in the frame it closed. It follows the rule over the room's main phase,
     // and over an inventory or map of the rule (the window going inactive opens it over them: 0x6017E1); over an event
     // or a movie it keeps the event's pause.
+    //
+    // A message (phase 2) and the typewriter's save screen (phase 6) over the main phase are menus too (16 Dec 2026, open
+    // items day): they paused their PC whatever the other player did, so the host's "There is a typewriter." or save
+    // screen stopped the room's enemies for both players, and a guest's queued the enemy messages until it closed. The
+    // script that opened one waits for it as before (the main phase, and so the room's triggers, still don't run under
+    // it). Their phases end in their leave, with no closing frames of their own. One over an event keeps the event's pause.
     inline Kind KindOf(int phase, int below, bool subMenuOpen, bool pauseMenuOpen = false)
     {
+        bool overMain = below == kPhaseMain;
         if (pauseMenuOpen)
-            return phase == kPhaseMain || ((phase == kPhaseSubScreen || phase == kPhaseMap) && below == kPhaseMain) ? Kind::Pause : Kind::None;
-        if (below != kPhaseMain || !subMenuOpen)
+            return phase == kPhaseMain || ((phase == kPhaseSubScreen || phase == kPhaseMap || phase == kPhaseMessage || phase == kPhaseSave) && overMain)
+                       ? Kind::Pause
+                       : Kind::None;
+        if (!overMain)
+            return Kind::None;
+        if (phase == kPhaseMessage)
+            return Kind::Message;
+        if (phase == kPhaseSave)
+            return Kind::Save;
+        if (!subMenuOpen)
             return Kind::None;
         if (phase == kPhaseSubScreen)
             return Kind::SubScreen;
