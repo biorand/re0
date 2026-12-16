@@ -85,7 +85,10 @@ namespace game::chara
         uint32_t mSub;     ///< +0x67A8
         uint32_t mStep;    ///< +0x67AC
         uint32_t mArg;     ///< +0x67B0
-        uint8_t _67B4[0x67C8 - 0x67B4];
+        uint8_t _67B4[0x67C4 - 0x67B4];
+        /// +0x67C4 (getActFlg 0x4CA520, setActFlg 0x4CC1D0). Marcus's 0x41 leech: 0xFFFF while parked in Marcus,
+        /// ready to be thrown; 0 once thrown (uEnemy43::leechUpdate); its death (dead_Normal 0x4985D0) parks it again.
+        uint32_t mActFlg;
         uint32_t mPose; ///< +0x67C8
         uint8_t _67CC[0x6810 - 0x67CC];
         float mVelocity[4]; ///< +0x6810
@@ -102,6 +105,7 @@ namespace game::chara
     static_assert(offsetof(uEnemyBase::HitInfo, mMelee) == 0x14);
     static_assert(offsetof(uEnemyBase, mRoutine) == 0x67A4);
     static_assert(offsetof(uEnemyBase, mArg) == 0x67B0);
+    static_assert(offsetof(uEnemyBase, mActFlg) == 0x67C4);
     static_assert(offsetof(uEnemyBase, mPose) == 0x67C8);
     static_assert(offsetof(uEnemyBase, mVelocity) == 0x6810);
     static_assert(offsetof(uEnemyBase, mAttr) == 0x6840);
