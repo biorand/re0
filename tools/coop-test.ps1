@@ -4189,3 +4189,25 @@ function Test-ObjAction([int]$Room, [int]$Trigger, [int[]]$Obj, [string]$Runner 
     $rows
 }
 function AreaCode([int]$Room) { $st = if ($Room -ge 141) { 'pl', 141 } elseif ($Room -ge 132) { 'bt', 132 } elseif ($Room -ge 99) { 'ch', 99 } elseif ($Room -ge 86) { 'dm', 86 } elseif ($Room -ge 36) { 'sh', 36 } else { 'tr', 0 }; '{0}{1:x2}' -f $st[0], ($Room - $st[1]) }
+
+# One trigger run where both players already are: $Runner starts trigger $Trigger (CoopTest 19), its messages are answered
+# (Enter, then $Keys), events skipped; until the runner is back in play with no T$Trigger thread for 1 s. Returns the
+# phases each PC went through (distinct "phase N state 0xS" in order), the other PC's samples in a message or menu phase (2, 5), and times.
+function Test-Action([int]$Trigger, [string]$Runner = 'A', [string[]]$Keys = @('Enter'), [double]$TimeoutSec = 40, [string]$Name = '') {
+    $other = if ($Runner -eq 'A') { 'B' } else { 'A' }; $sw = [Diagnostics.Stopwatch]::StartNew()
+    MarkBoth; RunTrig $Runner $Trigger
+    $ph = @{ A = [Collections.Generic.List[string]]::new(); B = [Collections.Generic.List[string]]::new() }; $otherMsg = 0; $keysSent = 0
+    $d = (Get-Date).AddSeconds($TimeoutSec); $idle = [Diagnostics.Stopwatch]::StartNew(); $done = $false
+    while ((Get-Date) -lt $d) {
+        foreach ($i in 'A', 'B') { $s = (Phase $i) -replace '.*(phase -?\d+ main state 0x[0-9A-F]+).*', '$1'; if ($ph[$i].Count -eq 0 -or $ph[$i][$ph[$i].Count - 1] -ne $s) { $ph[$i].Add($s) } }
+        if ((PhaseNo $other) -in 2, 5) { $otherMsg++ }
+        $p = PhaseNo $Runner
+        if (($p -in 2, 5 -or ($p -eq 7 -and ((Insp $Runner ui) -match 'msg vis 1'))) -and $keysSent -lt 20) { if ($keysSent -eq 0) { K Enter 4 $Runner } else { foreach ($k in $Keys) { K $k 4 $Runner } }; $keysSent++; $idle.Restart(); Start-Sleep -Milliseconds 250; continue }
+        if ((EventOf $Runner).InEvent -or (EventOf $other).InEvent) { try { Skip-Event | Out-Null } catch { Write-Host $_ }; $idle.Restart(); continue }
+        if ($p -ne 1 -or ((Insp $Runner threads) -match "T$Trigger ")) { $idle.Restart() }
+        if ($sw.Elapsed.TotalSeconds -gt 1.5 -and $idle.Elapsed.TotalSeconds -gt 1.0) { $done = $true; break }
+        Start-Sleep -Milliseconds 150
+    }
+    [pscustomobject]@{ Case = $(if ($Name) { $Name } else { "T$Trigger" }); Runner = $Runner; Done = $done; Keys = $keysSent
+        RunnerPhases = ($ph[$Runner] -join ' > '); OtherPhases = ($ph[$other] -join ' > '); OtherInMsg = $otherMsg; Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
