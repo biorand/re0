@@ -34,10 +34,13 @@ namespace enhanced::coop::story
     //   0x02 u8   type     arrange type (112: the room objects)
     //   0x03 u8   id
     //   0x04 u8   nth      the nth node with that type and id (ObjPosSetOff, the TypeNo ops); 0 the first
-    //   0x05 u8   flags    kObjectHidden: the script's hide reason is set
+    //   0x05 u8   flags    kObjectHidden: the script's hide reason is set; kObjectCarriesOther: the sender's script
+    //                      attached the receiver's character to it (PlayerAddChild 0x30000: pl01 T7's lift takes the
+    //                      partner standing on it along), so the receiver's player rides it
     //   0x06 f32  pos[3]
     //   0x12 f32  quat[4]
     inline constexpr uint8_t kObjectHidden = 0x1;
+    inline constexpr uint8_t kObjectCarriesOther = 0x2;
     inline constexpr uint32_t kObjectIntervalMs = 100;
 
     struct ObjectState
@@ -80,7 +83,7 @@ namespace enhanced::coop::story
             f = ReadF32(r);
         for (float& f : m.quat)
             f = ReadF32(r);
-        return r.Ok() && ValidRoom(m.room) && (m.flags & ~kObjectHidden) == 0;
+        return r.Ok() && ValidRoom(m.room) && (m.flags & ~(kObjectHidden | kObjectCarriesOther)) == 0;
     }
 
     // The sending side: the objects this PC's own Action runs changed, and when each one's state goes out.

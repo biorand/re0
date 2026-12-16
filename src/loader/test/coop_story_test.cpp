@@ -2870,6 +2870,18 @@ void TestObjectMirror()
     out.clear();
     CHECK(m.Update(9000, out) == 0 && m.Size() == 0); // at rest: forgotten
 
+    // pl01 T7: the presser's run lets the other player's character off its lift: the same place without the carry goes out.
+    ObjectState lift = s;
+    lift.id = 86;
+    lift.flags = kObjectCarriesOther;
+    m.OnLocalChange(lift);
+    CHECK(m.Update(10000, out) == 1 && Decode(out[0].payload, got) && got.flags == kObjectCarriesOther);
+    out.clear();
+    lift.flags = 0;
+    m.OnLocalChange(lift);
+    CHECK(m.Update(10200, out) == 1 && Decode(out[0].payload, got) && got.flags == 0 && got.SameState(lift));
+    out.clear();
+
     std::vector<uint8_t> bad = Encode(s);
     bad[5] = 0x80; // an unknown flag
     CHECK(!Decode(bad, got));

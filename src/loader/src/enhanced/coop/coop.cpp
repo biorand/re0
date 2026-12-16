@@ -763,9 +763,12 @@ namespace
         st.room = scene != nullptr ? scene->mRoom : -1;
         st.cameraCut = scene != nullptr ? scene->mCut : -1;
         st.listRoom = scene != nullptr ? scene->mBaseRoom : -1;
+        // A player a script attached to a room object (PlayerAddChild: a lift, bt02 T6, pl01 T7, pl0c T4) keeps its position
+        // relative to the object (0x56D510 subtracts the object's): the other PC gets the world position.
+        auto parent = unit->mpParent;
         for (int i = 0; i < 3; i++)
         {
-            st.pos[i] = unit->mPos[i];
+            st.pos[i] = unit->mPos[i] + (parent != nullptr ? parent->mPos[i] : 0.0f);
             st.origin[i] = scene != nullptr ? scene->mOrigin[i] : 0.0f;
         }
         st.yaw = YawOf(unit);

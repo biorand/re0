@@ -1904,11 +1904,18 @@ namespace
         p[3] = static_cast<uint8_t>(v);
     }
 
+    bool CarryOp(uint8_t* t);
+    constexpr unsigned kOpPlayerAddChild = 0xAE;
+
     int SubjectOp(size_t i, uint8_t* t)
     {
         OpFn orig = s_origSubject[i];
         if (t == nullptr || !Active())
             return orig(t);
+        // The other player's character attached to a room object by this PC's own action (object_mirror.h): its own PC
+        // takes it along.
+        if (kSubjectOps[i].opcode == static_cast<int>(kOpPlayerAddChild) && CarryOp(t))
+            return 1;
         TailRunner* tr = TailRunnerOf(t);
         if (tr == nullptr)
             return orig(t);
@@ -2036,7 +2043,8 @@ namespace
         std::memcpy(s.pos, unit->mPos, sizeof s.pos);
         std::memcpy(s.quat, unit->mQuat, sizeof s.quat);
         return true;
-    }    constexpr uint32_t kObjectRunEndMs = 500;
+    }
+    constexpr uint32_t kObjectRunEndMs = 500;
     void NoteObjectRun(ObjectRun& r, const story::ObjectState& s, uint32_t now)
     {
         r.count++;
@@ -2094,6 +2102,135 @@ namespace
                s_story->Triggers().Classify(room, index, static_cast<uint8_t>(rec->mType), rec->mSubject) == story::TriggerClass::Action;
     }
 
+    // The sender: an own Action run attached the other player's character to this object (pl01 T7's lift with the partner
+    // on it). The script's attach and detach of the partner (the other player's puppet here) are skipped: the puppet's
+    // position comes from its own PC, which attaches its player instead (ApplyObjectState).
+    struct Carry
+    {
+        bool active = false;
+        int threadRoom = -1;
+        uint16_t room = sync::kNoRoom;
+        uint8_t type = 0, id = 0;
+        uint8_t* thread = nullptr; // the sender's run (its trigger: trigRoom / index)
+        uint16_t trigRoom = sync::kNoRoom;
+        uint8_t index = 0;
+    };
+    Carry s_carry;   // this PC's run carries the other player on this object
+    Carry s_carried; // this PC's player rides the other player's object
+    uint32_t s_carriedMs = 0;
+    constexpr uint32_t kCarryTimeoutMs = 30000; // a safety net: the sender's end always sends a state without the carry
+
+    void AddCarryFlag(story::ObjectState& s)
+    {
+        if (s_carry.active && s_carry.room == s.room && s_carry.type == s.type && s_carry.id == s.id && s.nth == 0)
+            s.flags |= story::kObjectCarriesOther;
+    }
+
+    // The object's state now goes to the other PC (and the object is watched for kObjectWatchMs).
+    bool NoteObject(int threadRoom, uint8_t type, uint8_t id, uint8_t nth, bool byNth, story::ObjectState& s)
+    {
+        s.room = ObjectRoomKey(threadRoom);
+        s.type = type;
+        s.id = id;
+        s.nth = nth;
+        if (!ReadObjectState(ObjectUnit(threadRoom, type, id, nth, byNth), s))
+            return false;
+        AddCarryFlag(s);
+        s_objects.OnLocalChange(s);
+        uint32_t until = NowMs() + kObjectWatchMs;
+        bool watched = false;
+        for (auto& w : s_watchedObjects)
+            if (w.room == s.room && w.type == s.type && w.id == s.id && w.nth == s.nth)
+            {
+                w.untilMs = until;
+                watched = true;
+            }
+        if (!watched)
+            s_watchedObjects.push_back({threadRoom, s.room, s.type, s.id, s.nth, byNth, until});
+        return true;
+    }
+
+    // PlayerAddChild 0x30000 in this PC's own Action run: note the carry (attach) or end it (detach, type 255) and skip
+    // the op. False: not such an op (the original runs).
+    bool CarryOp(uint8_t* t)
+    {
+        const uint8_t* script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc;
+        uint16_t room;
+        uint8_t index;
+        if (script == nullptr || pc < 0 || ReadBE32(script + pc + 2) != kSubjectPartnerBE || !OwnActionRun(t, room, index))
+            return false;
+        uint8_t type = script[pc + 6], id = script[pc + 7];
+        int threadRoom = ThreadAt(t)->mRoom;
+        char code[16];
+        RoomCode(room, code);
+        bool done = enhanced::Guarded([&]
+        {
+            story::ObjectState s;
+            if (type == 0xFF)
+            {
+                if (!s_carry.active)
+                    return; // not ours: the original runs
+                Carry c = s_carry;
+                s_carry.active = false;
+                NoteObject(c.threadRoom, c.type, c.id, 0, false, s); // the same state without the carry: the other PC lets go
+                Log("coop: story: %s T%d lets the other player's character off object %u/%u: its PC lets its player go", code, index, c.type, c.id);
+                return;
+            }
+            if (type != kArrangeObject || ObjectUnit(threadRoom, type, id, 0, false) == nullptr)
+                return;
+            s_carry = {true, threadRoom, ObjectRoomKey(threadRoom), type, id, t, room, index};
+            NoteObject(threadRoom, type, id, 0, false, s);
+            Log("coop: story: %s T%d attaches the other player's character to object %u/%u: skipped here, its PC attaches its player", code,
+                index, type, id);
+        });
+        if (!done || (type != 0xFF && !s_carry.active))
+            return false;
+        AdvanceOp(t);
+        return true;
+    }
+
+    // The receiver: runs one script op on a private thread of this PC's room scripts' room.
+    constexpr unsigned kOpPlayerPause = 0x9E, kOpPlayerContinue = 0x9F;
+    void RunScriptOp(int scriptRoom, const uint8_t (&op)[10])
+    {
+        ::game::script::EV_CONTEXT thread = {};
+        alignas(4) uint8_t script[16] = {};
+        std::memcpy(script, op, sizeof op);
+        thread.mpScript = script;
+        thread.mPc = 0;
+        thread.mRoom = scriptRoom;
+        unsigned opcode = (static_cast<unsigned>(script[0]) << 8) | script[1];
+        enhanced::Guarded([&] { ::game::script::sEventScript::sOps[opcode].mpHandler(&thread); });
+    }
+    // PlayerAddChild 0x20000 on this PC's player (to object type / id; type 255 lets go). The ride pauses the player, as
+    // the run's PlayerPause does the riders on the presser's PC (in single-player the partner too): a player attached to a
+    // moving object and still walking fell through the floor (pl01 T7, Billy at y -3012).
+    void RunPlayerAddChild(int scriptRoom, uint8_t type, uint8_t id)
+    {
+        bool attach = type != 0xFF;
+        if (!attach)
+            RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerContinue)});
+        RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerAddChild), 0x00, 0x02, 0x00, 0x00, type, id, 0xFF, 0xFF});
+        auto local = LocalUnit();
+        if (attach && local != nullptr && local->mpParent != nullptr)
+            RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerPause)});
+    }
+    void ReleaseCarried(const char* why)
+    {
+        if (!s_carried.active)
+            return;
+        s_carried.active = false;
+        auto local = LocalUnit();
+        if (local == nullptr)
+            return; // the unit is gone (a room or title change)
+        if (local->mpParent != nullptr)
+            RunPlayerAddChild(s_carried.threadRoom, 0xFF, 0);
+        else
+            RunScriptOp(s_carried.threadRoom, {0x00, static_cast<uint8_t>(kOpPlayerContinue)});
+        Log("coop: story: this player gets off object %u/%u (%s)", s_carried.type, s_carried.id, why);
+    }
+
     int ObjectOp(size_t i, uint8_t* t)
     {
         OpFn orig = s_origObject[i];
@@ -2129,32 +2266,15 @@ namespace
             return r;
         enhanced::Guarded([&]
         {
-            auto unit = ObjectUnit(threadRoom, static_cast<uint8_t>(type), static_cast<uint8_t>(id), static_cast<uint8_t>(nth), byNth);
-            if (unit == nullptr)
-                return;
             story::ObjectState s;
-            s.room = ObjectRoomKey(threadRoom);
-            s.type = static_cast<uint8_t>(type);
-            s.id = static_cast<uint8_t>(id);
-            s.nth = static_cast<uint8_t>(nth);
-            ReadObjectState(unit, s);
-            s_objects.OnLocalChange(s);
-            uint32_t until = NowMs() + kObjectWatchMs;
-            bool watched = false;
-            for (auto& w : s_watchedObjects)
-                if (w.room == s.room && w.type == s.type && w.id == s.id && w.nth == s.nth)
-                {
-                    w.untilMs = until;
-                    watched = true;
-                }
-            if (!watched)
-                s_watchedObjects.push_back({threadRoom, s.room, s.type, s.id, s.nth, byNth, until});
+            if (!NoteObject(threadRoom, static_cast<uint8_t>(type), static_cast<uint8_t>(id), static_cast<uint8_t>(nth), byNth, s))
+                return;
             if (ObjectLogDue(s_objectSendLog, s, NowMs()))
             {
                 char code[16];
                 RoomCode(room, code);
                 Log("coop: story: %s T%d (this player's action) %s object %u/%u%s: its state goes to the other player (at (%.0f, %.0f, %.0f)%s)", code,
-                    index, d.name, type, id, byNth ? " (nth)" : "", s.pos[0], s.pos[1], s.pos[2], s.flags != 0 ? ", hidden" : "");
+                    index, d.name, type, id, byNth ? " (nth)" : "", s.pos[0], s.pos[1], s.pos[2], (s.flags & story::kObjectHidden) != 0 ? ", hidden" : "");
             }
         });
         return r;
@@ -2176,11 +2296,20 @@ namespace
     // or when this player left that room.
     void WatchObjects(uint32_t now)
     {
+        // A run that ended without letting the other player's character go (its thread was stopped) ends the carry too.
+        if (s_carry.active && !LiveThreadMark(s_carry.thread, s_carry.trigRoom, s_carry.index))
+        {
+            s_carry.active = false;
+            story::ObjectState s;
+            NoteObject(s_carry.threadRoom, s_carry.type, s_carry.id, 0, false, s);
+            Log("coop: story: the run that carried the other player's character on object %u/%u ended: its PC lets its player go", s_carry.type, s_carry.id);
+        }
         if (s_watchedObjects.empty())
             return;
         auto local = LocalUnit();
         int scriptRoom = local != nullptr && local->mpScene != nullptr ? local->mpScene->mBaseRoom : -1;
         std::erase_if(s_watchedObjects, [&](const WatchedObject& w) { return static_cast<int32_t>(now - w.untilMs) > 0 || w.threadRoom != scriptRoom; });
+
         for (const auto& w : s_watchedObjects)
             enhanced::Guarded([&]
             {
@@ -2190,7 +2319,10 @@ namespace
                 s.id = w.id;
                 s.nth = w.nth;
                 if (ReadObjectState(ObjectUnit(w.threadRoom, w.type, w.id, w.nth, w.byNth), s))
+                {
+                    AddCarryFlag(s);
                     s_objects.OnLocalChange(s);
+                }
             });
     }
     // A room object's state from the other player's action: put this PC's unit there if this player is in that room.
@@ -2203,6 +2335,7 @@ namespace
         bool due = ObjectLogDue(s_objectApplyLog, s, now);
         if (scriptRoom < 0 || ObjectRoomKey(scriptRoom) != s.room)
         {
+            ReleaseCarried("the other player's object is in another room");
             if (due)
                 Log("coop: story: the other player's action moved object %u/%u in room %u; not here (this player is in another room)", s.type, s.id, s.room);
             return;
@@ -2220,6 +2353,27 @@ namespace
         bool hidden = (s.flags & story::kObjectHidden) != 0;
         if (hidden != ((unit->mModelHide & kHideScript) != 0))
             unit->setModelVisible(1, !hidden);
+        // The other player's run carries this player on the object (it was in the script's zone there): this PC's
+        // player rides it, as the partner does in single-player.
+        bool carries = (s.flags & story::kObjectCarriesOther) != 0;
+        bool same = s_carried.active && s_carried.type == s.type && s_carried.id == s.id;
+        if (carries && same)
+            s_carriedMs = now;
+        else if (carries && local->mpParent == nullptr)
+        {
+            ReleaseCarried("another object carries it");
+            RunPlayerAddChild(scriptRoom, s.type, s.id);
+            if (local->mpParent == unit)
+            {
+                s_carried = {true, scriptRoom, s.room, s.type, s.id};
+                s_carriedMs = now;
+                Log("coop: story: the other player's action carries this player on object %u/%u: attached here", s.type, s.id);
+            }
+            else
+                Log("coop: story: the other player's action carries this player on object %u/%u; attaching failed here", s.type, s.id);
+        }
+        else if (!carries && same)
+            ReleaseCarried("the other player's run let it go");
         if (due)
         {
             char code[16];
@@ -3248,6 +3402,8 @@ namespace
         s_tailParamSlots.clear();
         s_objects.Clear();
         s_watchedObjects.clear();
+        s_carry.active = false;
+        ReleaseCarried("the session ended");
         // A valve turn in progress gives the player back (think state, held object, solid bit): the game
         // goes on without co-op, and nothing else would.
         if (s_valve.stage != ValveStage::Idle)
@@ -3912,6 +4068,15 @@ namespace enhanced::coop
                 for (const auto& o : sentObjects)
                     NoteObjectRun(s_objectsSent, o, now);
                 EndObjectRuns(now);
+        if (s_carried.active)
+        {
+            auto local = LocalUnit();
+            int scriptRoom = local != nullptr && local->mpScene != nullptr ? local->mpScene->mBaseRoom : -1;
+            if (scriptRoom != s_carried.threadRoom)
+                ReleaseCarried("this player left the room");
+            else if (now - s_carriedMs > kCarryTimeoutMs)
+                ReleaseCarried("no state from the other player's run");
+        }
                 UpdateSkipVote(now);
                 UpdateEventMenuClose(now);
                 Flush();
