@@ -3254,6 +3254,7 @@ function Enemy-Case([string]$Code, [int]$Type, [switch]$Grab, [double]$Sec = 6, 
     foreach ($st in $Steps) {
         switch ($st) {
             'Walk' { Test-Walk $Type -Sec $Sec -Grab:$Grab }
+            'Retarget' { Retarget-Walk $Type -Sec $Sec }
             'Cut' { $e = Ens A | ? { $_.Type -eq $Type -and $_.Hp -gt 0 } | Select-Object -First 1; if ($e) { Set-Pos A ($e.X + 150) $e.Y $e.Z; Set-Pos B ($e.X - 150) $e.Y $e.Z; Start-Sleep 1 }; Test-Drop2 $Type Cut -Sec $Sec -Grab:$Grab }
         }
     }
@@ -4514,4 +4515,55 @@ function Test-ValveFacing([string]$I = 'A') {
         if ($r[$c[0]] -eq 'turn started') { [void](Wait-Log $I 'valve 1 turned' 20) }
     }
     [pscustomobject]$r
+}
+
+# ==== Open items day: enemy attack effects, grabs (16 Dec 2026, t3/coop-enemies-4) ==========================================
+# Fx-Case: Test-Pin in a room (owner A), then what each PC drew: the attack effects and routine spawns B played
+# (HitEffect / EffectSpawn log lines, by function), and effect_log's spawn counts by caller on both PCs ($Range: a
+# regex on "caller unit", e.g. '0x4D' for Cerberus's code). Needs effect_log=1 (Set-CoopKeep "effect_log=1").
+function Fx-Case([string]$Code, [string]$Victim = 'B', [double]$Sec = 15, [string]$Range = '', [int[]]$Types = @(), [double]$VY = [double]::NaN, [switch]$NoWarp) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Test-Pin $Victim A -Sec $Sec -Code $Code -Types $Types -VY $VY -NoWarp:$NoWarp *>&1 | Select-Object -First 1 | Out-Host
+    $sent = @(LogAfter A "fx: .* not sent" 1000).Count
+    $played = LogAfter B "owner's (attack effect|spawn)" 1000 | % { if ($_ -match '\(type 0x\w+\): (.+?) \((-?\d+)') { "$($Matches[1]) $($Matches[2])" } elseif ($_ -match "spawn at (0x\w+) .*effect (\d+)") { "spawn $($Matches[1]) e$($Matches[2])" } } | Group-Object | % { "$($_.Name) x$($_.Count)" }
+    $fa = FxCount A | ? { $Range -eq '' -or $_ -match $Range }; $fb = FxCount B | ? { $Range -eq '' -or $_ -match $Range }
+    [pscustomobject]@{ Code = $Code; Victim = $Victim; Sec = [int]$sw.Elapsed.TotalSeconds; NotSent = $sent; PlayedOnB = ($played -join ', '); OwnerFx = ($fa -join ', '); OtherFx = ($fb -join ', ') } | Format-List | Out-String -Width 250
+}
+function Hex32([int]$v) { ([BitConverter]::GetBytes([int32]$v) | % { $_.ToString('X2') }) -join '' }
+# An enemy's routine, sub, step 0 and arg 0 written on its owner: the sub starts from its first step (its checks run).
+function Force-Sub([string]$I, [string]$Unit, [int]$R, [int]$S) { & $Insp -p $I --write write "0x$Unit+0x67A4" ((Hex32 $R) + (Hex32 $S) + (Hex32 0) + (Hex32 0)) | Out-Null }
+# The first live enemy of $Type on $Owner starts routine 1 sub $Sub with $Victim $Dist in front of it, facing away (a
+# grab from behind, the Eliminator's) or toward it (-Facing); $Victim's fight view for $Sec, cut into damage episodes.
+function Grab-Force([string]$Owner, [string]$Victim, [int]$Type, [int]$Sub, [double]$Dist = 75, [double]$Sec = 10, [switch]$Facing) {
+    $e = Ens $Owner | ? { $_.Type -eq $Type -and $_.Hp -gt 0 } | Select-Object -First 1
+    if (-not $e) { return "no live enemy 0x$('{0:X2}' -f $Type)" }
+    $yaw = $e.Yaw * [math]::PI / 180
+    $vy = if ($Facing) { $e.Yaw + 180 } else { $e.Yaw }
+    Tp $Victim ($e.X + $Dist * [math]::Sin($yaw)) $e.Y ($e.Z + $Dist * [math]::Cos($yaw)) $vy; Start-Sleep -Milliseconds 200
+    MarkBoth; Force-Sub $Owner $e.Unit 1 $Sub
+    $d = Join-Path $env:TEMP "re0-grab-$CoopTag"; New-Item -ItemType Directory -Force $d | Out-Null
+    $p = Start-Process -FilePath $Insp -ArgumentList '-p', $Victim, '-t', $Sec, 'sample', 'fight', 50 -RedirectStandardOutput "$d\$Victim.txt" -NoNewWindow -PassThru
+    $p.WaitForExit()
+    $eps = @(Grab-Episodes "$d\$Victim.txt" 'controlled'); "slot $($e.Slot) sub ${Sub}: $($eps.Count) episode(s)"; $eps | ft -AutoSize | Out-String -Width 200
+}
+# The player-unit fields (refs) of $I's enemies of $Type every ~100 ms for $Sec: one line per change, with the time
+# since the start. P = the partner (after a walk-out: the departed player's parked unit), C = the controlled unit.
+function Watch-Refs([string]$I, [int]$Type, [double]$Sec = 8) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $last = @{}
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+        foreach ($r in @(Refs $I | ? Type -eq $Type)) { $k = "$($r.R) $($r.Refs)"; if ($last[$r.Slot] -ne $k) { $last[$r.Slot] = $k; "{0,5:N1} s slot {1} r{2} {3}" -f $sw.Elapsed.TotalSeconds, $r.Slot, $r.R, $r.Refs } }
+        Start-Sleep -Milliseconds 80
+    }
+}
+# The owner of $Type's room walks out once it targets a player (any field but the last attacker); the stayer's refs
+# timeline after its takeover: how long a field keeps the departed player's parked unit (P). Then the owner comes back.
+function Retarget-Walk([int]$Type, [int]$OutRoom = 33, [double]$Sec = 6) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = AiOwner; if ($o -eq '-') { return "Retarget-Walk: no owner" }; $s = Other $o
+    $room = Room $o; MarkBoth
+    "owner ${o}: $(Wait-Targeting $o $Type)"; "owner refs: $((Refs $o | ? Type -eq $Type | % { $_.Refs }) -join ' | ')"
+    Warp $o $OutRoom; $t = Wait-Log $s 'took over' 15
+    "$s took over: $(if ($t) { $t -replace '.*took over ', '' } else { 'NO TAKEOVER' })"; Watch-Refs $s $Type $Sec
+    $re = LogAfter $s 'retarget' 20; if ($re) { $re }
+    MarkBoth; Warp $o $room; Wait-Log $o 'took over' 20 | Out-Null; Wait-Settled 5 | Out-Null
+    "Retarget-Walk 0x{0:X2}: {1:N1} s, crashes {2}" -f $Type, $sw.Elapsed.TotalSeconds, (Crashes)
 }
