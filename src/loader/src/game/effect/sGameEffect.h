@@ -5,6 +5,7 @@
 // __thiscall on the instance (*0xE2DA7C, sEffect::mpInstance in the symbol list) and return an EffectHandle through a
 // hidden pointer (the first stack argument).
 
+#include "game/chara/uCharaBase.h"
 #include "interop/interop.h"
 
 #include <cstddef>
@@ -45,6 +46,29 @@ namespace game::effect
         static constexpr uintptr_t kCallEffectCommon = 0x55A800;
         /// The call in it that goes to kCallEffect.
         static constexpr uintptr_t kCallEffectInCallEffectCommon = 0x55A84F;
+
+        /// callEffect (kCallEffect), for a call the game makes elsewhere (co-op replays an enemy routine's one-shot
+        /// effects on the other PC's puppet). `color` is a ColorParam (its first words: the colour, 0x10).
+        EffectHandle* callEffect(EffectHandle* out, chara::uCharaBase* unit, void* provider, uint32_t no, void* model, int joint,
+                                 const float* pos, const float* rot, const void* color, uint32_t flags)
+        {
+            return reinterpret_cast<CallEffectFn>(kCallEffect)(this, out, unit, provider, no, model, joint, pos, rot, color, flags);
+        }
+        /// callEffect with a common provider (kCallEffectCommon), as above.
+        EffectHandle* callEffectCommon(EffectHandle* out, chara::uCharaBase* unit, uint32_t providerId, uint32_t no, void* model, int joint,
+                                       const float* pos, const float* rot, const void* color, uint32_t flags)
+        {
+            return reinterpret_cast<CallEffectCommonFn>(kCallEffectCommon)(this, out, unit, providerId, no, model, joint, pos, rot, color, flags);
+        }
+        using CallEffectFn = EffectHandle*(__thiscall*)(sGameEffect* self, EffectHandle* out, chara::uCharaBase* unit, void* provider, uint32_t no,
+                                                         void* model, int joint, const float* pos, const float* rot, const void* color, uint32_t flags);
+        using CallEffectCommonFn = EffectHandle*(__thiscall*)(sGameEffect* self, EffectHandle* out, chara::uCharaBase* unit, uint32_t providerId,
+                                                               uint32_t no, void* model, int joint, const float* pos, const float* rot, const void* color,
+                                                               uint32_t flags);
+
+        /// The effect system (sEffect::mpInstance in the symbol list).
+        /// @address 0xE2DA7C
+        static inline sGameEffect*& m_instance = interop::ref<sGameEffect*>(0xE2DA7C);
 
         /// The null handle (what a spawn returns when nothing was spawned).
         /// @address 0xD963CC

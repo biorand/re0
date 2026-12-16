@@ -14,6 +14,8 @@ namespace game::chara
     {
     public:
         static constexpr int kType = 0x30;
+        /// One-shot effects of its routine (callEffect, the handle dropped): routineTurn's two.
+        static constexpr uintptr_t kRoutineSpawns[] = {0x44E904, 0x44E9A1};
 
         /// A counted reference to a unit, as the Lurker keeps its target (+0x6DF4) and passes it by value. The
         /// callee releases its copy.

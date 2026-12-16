@@ -12,6 +12,16 @@ namespace game::chara
     class uLeechBase : public uEnemyBase
     {
     public:
+        /// The effect of its lunge (move10_Brush 0x495984).
+        /// @address 0x49BB00
+        void dispEffectAttack(float scale);
+        static constexpr uintptr_t kDispEffectAttack = 0x49BB00;
+
+        /// The effect of it landing on the floor (move10_Walk_Floor 0x49395D).
+        /// @address 0x49BBD0
+        void dispEffectCrush();
+        static constexpr uintptr_t kDispEffectCrush = 0x49BBD0;
+
         /// Its hit effect, drawn from its damage entry (0x49F43A).
         /// @address 0x49BDC0
         void dispEffectDamage(int32_t kind);

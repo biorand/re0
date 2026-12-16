@@ -129,14 +129,21 @@ add_library(dinput8 SHARED
     src/enhanced/coop/lobby.cpp
     src/enhanced/coop/invite_glue.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/achievement/sAchievementUnlocker.cpp
     src/game/arrange/sArrange.cpp
     src/game/chara/enemy/uEnemy10.cpp
+    src/game/chara/enemy/uEnemy2a.cpp
     src/game/chara/enemy/uEnemy2c.cpp
+    src/game/chara/enemy/uEnemy2f.cpp
     src/game/chara/enemy/uEnemy30.cpp
     src/game/chara/enemy/uEnemy31.cpp
     src/game/chara/enemy/uEnemy34.cpp
     src/game/chara/enemy/uEnemy35.cpp
+    src/game/chara/enemy/uEnemy37.cpp
+    src/game/chara/enemy/uEnemy39.cpp
+    src/game/chara/enemy/uEnemy3a.cpp
     src/game/chara/enemy/uEnemy43.cpp
+    src/game/chara/enemy/uEnemy46.cpp
     src/game/chara/enemy/uEnemy47.cpp
     src/game/chara/enemy/uEnemyBase.cpp
     src/game/chara/enemy/uLeechBase.cpp

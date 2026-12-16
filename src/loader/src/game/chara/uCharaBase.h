@@ -64,6 +64,10 @@ namespace game::chara
         /// @address 0x522AF0
         uint32_t getCharaID();
 
+        /// The unit's effect provider (rEffectProvider*): what its effects are spawned from (sGameEffect::callEffect).
+        /// @address 0x522D20
+        void* getEffectProvider();
+
         /// The unit's scene.
         /// @address 0x526490
         scene::SceneInfo* getScene();

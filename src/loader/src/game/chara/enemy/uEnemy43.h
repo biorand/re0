@@ -22,6 +22,14 @@ namespace game::chara
     public:
         static constexpr int kPieceCount = 18;
 
+        /// The effect of its whip `kind` on `target` at `pos`, from its hit check (checkWhipHit 0x4A6CAB).
+        /// @address 0x4A78D0
+        void dispEffectAttack(uCharaBase* target, const float* pos, uint32_t kind, float scale);
+        static constexpr uintptr_t kDispEffectAttack = 0x4A78D0;
+        /// One-shot effect of its grab (move10Hold, callEffect with the handle dropped; its effect-set spawns there
+        /// keep their handles and aren't listed).
+        static constexpr uintptr_t kRoutineSpawns[] = {0x4A2696};
+
         /// Its hit effect, drawn from its damage entry (0x4AF4E9).
         /// @address 0x4A7AB0
         void dispEffectDamage(int32_t kind);

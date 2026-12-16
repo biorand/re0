@@ -23,6 +23,9 @@ namespace game::chara
     {
     public:
         static constexpr uint32_t kMotionCount = 26;
+        /// One-shot effects of its AI (callEffect, the handle dropped): move10routineRetreat's two,
+        /// move10routineThreat's and move10routineBigDamage's five.
+        static constexpr uintptr_t kRoutineSpawns[] = {0x4BD1B4, 0x4BD384, 0x4BD53E, 0x4BE6A0, 0x4BEE3F, 0x4BF362, 0x4BF54C, 0x4BFCB7};
 
         /// A sound by motion frame: a motion's list ends at frame -1 (0x4C1670 plays them).
         struct SoundEvent

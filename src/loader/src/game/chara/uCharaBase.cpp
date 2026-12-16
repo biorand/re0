@@ -18,6 +18,8 @@ namespace game::chara
 
     uint32_t uCharaBase::getCharaID() { return interop::call<0x522AF0, &uCharaBase::getCharaID>(this); }
 
+    void* uCharaBase::getEffectProvider() { return interop::call<0x522D20, &uCharaBase::getEffectProvider>(this); }
+
     scene::SceneInfo* uCharaBase::getScene() { return interop::call<0x526490, &uCharaBase::getScene>(this); }
 
     const float* uCharaBase::getScrAtari(uint32_t i) { return interop::call<0x5264A0, &uCharaBase::getScrAtari>(this, i); }

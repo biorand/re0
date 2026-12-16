@@ -33,6 +33,11 @@ namespace game::chara
             uint8_t _15[3];
         };
 
+        /// Reports the enemy's death once its HP is out (the kill count, the death flags; sEnemy::notifyEnemyDead).
+        /// @address 0x4C81B0
+        void deadCheck();
+        static constexpr uintptr_t kDeadCheck = 0x4C81B0;
+
         /// The hit effect for weapon at hitPos (what the zombie's damage entry shows, 0x4203D6).
         /// @address 0x4C8B80
         void enemyDispEffectDamage(float* hitPos, int part, uint32_t weapon);

@@ -19,6 +19,11 @@ namespace game::chara
     class uEnemy34 : public uEnemyBase
     {
     public:
+        /// The effect of its bite on `target`, from its hit check (isAttackHitMain 0x45F6E1).
+        /// @address 0x462C70
+        void putAttackEffect(uCharaBase* target);
+        static constexpr uintptr_t kPutAttackEffect = 0x462C70;
+
         /// Its hit effect at mDamagePos, drawn from its damage entry (0x460D73) after it stored the hit there.
         /// @address 0x462F60
         void putDamageEffect();
