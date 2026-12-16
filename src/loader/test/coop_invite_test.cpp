@@ -415,6 +415,20 @@ namespace
         h3.HostBegin(0);
         auto l = h3.HostBegin(100, true);
         CHECK(h3.Frozen() && !h3.LivePending() && !(l.message.flags & sync::kJoinLive));
+        // Review NET-07: a hold whose record never comes, taken at the title (not frozen), ends after the host's
+        // timeout (it kept the title's ask for the record off for good); a record that comes in time is waited for.
+        {
+            JoinFreeze g2(sync::Player::Guest);
+            g2.OnHold(sync::JoinSignal{5, 0, 0}, 1000);
+            CHECK(g2.HoldPending() && !g2.Frozen());
+            auto u = g2.Update(1000 + JoinFreeze::kHostTimeoutMs);
+            CHECK(u.log == nullptr && g2.HoldPending());
+            u = g2.Update(1001 + JoinFreeze::kHostTimeoutMs);
+            CHECK(u.log != nullptr && !u.unfreeze && !g2.HoldPending() && !g2.Frozen());
+            g2.OnHold(sync::JoinSignal{6, 0, 0}, 200000);
+            CHECK(g2.GuestLoaded(250000).freeze && g2.Frozen() && !g2.HoldPending());
+            CHECK(g2.Update(250001 + JoinFreeze::kHostTimeoutMs).log == nullptr && g2.Frozen()); // loaded: settles, no hold timeout
+        }
         // The flags survive the wire; unknown bits are refused.
         sync::JoinSignal bad;
         auto bytes = sync::Encode(sync::JoinSignal{1, 0, 2});
