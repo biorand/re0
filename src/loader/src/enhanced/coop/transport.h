@@ -122,6 +122,8 @@ namespace enhanced::coop::net
         bool PeerLeft() const;
         // Guest: the character the host gave us in the HelloReply of the current (or last) connection.
         Character AssignedCharacter() const;
+        // Host, any thread: the character the guest gets in later HelloReplies (a reconnect after a hold to swap).
+        void SetGuestCharacter(Character c);
         // The local UDP port actually bound (useful with port 0); 0 for Steam.
         uint16_t BoundPort() const;
 
@@ -156,6 +158,7 @@ namespace enhanced::coop::net
     std::string PeerName();
     bool PeerLeft();
     Character AssignedCharacter();
+    void SetGuestCharacter(Character c);
     void SetImpairment(const Impairment& s);
     Impairment GetImpairment();
     void Blackhole(uint32_t ms);

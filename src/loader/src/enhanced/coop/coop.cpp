@@ -2277,6 +2277,8 @@ namespace
             }
             // 2. The session's character and every part that follows it.
             co::SetSessionCharacter(newChar == 2 ? PlayerCharacter::Billy : PlayerCharacter::Rebecca);
+            if (s_swapCoordHost) // a reconnect gives the guest the character it plays now (protocol 16's HelloReply.character)
+                net::SetGuestCharacter(newChar == 2 ? net::Character::Rebecca : net::Character::Billy);
             bool bags = co::SyncSwapCharacters();
             co::StorySetLocalCharacter(static_cast<uint8_t>(newChar));
             co::EnemySetLocalCharacter(static_cast<uint8_t>(newChar));

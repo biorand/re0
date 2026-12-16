@@ -189,6 +189,8 @@ namespace enhanced::coop::net
         bool PeerLeft() const { return m_peerLeft; }
         // Guest: the character the host gave us in its last accepting HelloReply (Billy before one).
         Character AssignedCharacter() const { return m_assigned; }
+        // Host: the character later HelloReplies give the guest (hold to swap: the players swapped characters).
+        void SetGuestCharacter(Character c) { m_config.guestCharacter = c; }
         const std::string& RejectText() const { return m_rejectText; }
         const LinkAddress& Peer() const { return m_peer; }
 

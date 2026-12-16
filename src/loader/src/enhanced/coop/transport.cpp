@@ -285,6 +285,7 @@ namespace enhanced::coop::net
         std::atomic<int> state{static_cast<int>(State::Off)};
         std::atomic<bool> peerLeft{false}; // Endpoint::PeerLeft, copied every tick
         std::atomic<int> assigned{static_cast<int>(Character::Billy)}; // Endpoint::AssignedCharacter, at each new connection
+        std::atomic<int> guestCharacter{-1}; // host: SetGuestCharacter's character for the endpoint's next HelloReplies (-1 none)
         std::atomic<float> rtt{0.0f};
         std::atomic<uint32_t> lost{0};
         std::atomic<uint32_t> connections{0};
@@ -401,6 +402,8 @@ namespace enhanced::coop::net
             {
                 WaitForMultipleObjects(count, events, FALSE, kTickMs);
                 Flush();
+                if (int c = guestCharacter.exchange(-1); c >= 0)
+                    endpoint->SetGuestCharacter(static_cast<Character>(c));
                 endpoint->Poll(NowMs());
                 Publish();
             }
@@ -651,6 +654,11 @@ namespace enhanced::coop::net
         return static_cast<Character>(m_impl->assigned.load());
     }
 
+    void Transport::SetGuestCharacter(Character c)
+    {
+        m_impl->guestCharacter.store(static_cast<int>(c));
+    }
+
     uint16_t Transport::BoundPort() const
     {
         return m_impl->boundPort.load();
@@ -732,5 +740,6 @@ namespace enhanced::coop::net
     void SetImpairment(const Impairment& s) { Game().SetImpairment(s); }
     Impairment GetImpairment() { return Game().GetImpairment(); }
     void Blackhole(uint32_t ms) { Game().Blackhole(ms); }
+    void SetGuestCharacter(Character c) { Game().SetGuestCharacter(c); }
     TransportStats GetStats() { return Game().GetStats(); }
 }
