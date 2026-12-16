@@ -9,7 +9,7 @@
 
 namespace mt
 {
-    /// The main loop.
+    /// The main loop. The game counts its sound fades in frames of mFps.
     class sMain
     {
     public:

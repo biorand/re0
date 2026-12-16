@@ -166,6 +166,7 @@ add_library(dinput8 SHARED
     src/game/game_info/sGameInfo.cpp
     src/game/gui/cGUIObjMessageGame.cpp
     src/game/gui/dialog/sDialog.cpp
+    src/game/gui/fade/uGUIFade.cpp
     src/game/gui/option/uOptionManager.cpp
     src/game/gui/pause/uGUIPause.cpp
     src/game/gui/save/uGUISave.cpp
@@ -183,6 +184,7 @@ add_library(dinput8 SHARED
     src/game/scene/sSceneInfo.cpp
     src/game/script/sEventScript.cpp
     src/game/sound/sBH0Sound.cpp
+    src/game/sound/sSoundManager.cpp
     src/game/system/sAccountManager.cpp
     src/game/system/sGameOver.cpp
     src/game/system/sGamePause.cpp
