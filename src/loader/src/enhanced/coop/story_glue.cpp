@@ -189,8 +189,7 @@ namespace
 
     // Event ops.
     OpFn s_origDemo, s_origMovie;
-    uint8_t* s_eventThread; // the thread whose event op was let run
-    int32_t s_eventPc;
+    story::EventEndWatch s_eventWatch; // the thread whose event op was let run
     struct EndHold
     {
         uint8_t* thread;
@@ -688,6 +687,8 @@ namespace
         }
     }
 
+    void NoteEventOpEnd(uint8_t* t, story::EventKind kind, uint32_t now);
+
     int EventOp(uint8_t* t, story::EventKind kind, OpFn orig)
     {
         if (t == nullptr)
@@ -766,7 +767,11 @@ namespace
             return orig(t);
         auto gs = ::game::game_info::sGameInfo::m_instance;
         if (gs != nullptr && gs->mEventSkip != 0)
-            return orig(t); // the game's event skip fast-forwards the script: let it
+        {
+            int r = orig(t); // the game's event skip fast-forwards the script: let it
+            NoteEventOpEnd(t, kind, NowMs());
+            return r;
+        }
         int32_t pc = ThreadAt(t)->mPc;
         uint32_t now = NowMs();
         if (step == 0)
@@ -830,29 +835,55 @@ namespace
             if (h != nullptr)
                 *h = {nullptr, -1, 0};
             if (s_story->Barrier().Stage() != story::BarrierStage::Idle)
-            {
-                s_eventThread = t;
-                s_eventPc = pc;
-            }
+                s_eventWatch.Start(t, ThreadAt(t)->mpScript, pc, s_story->Barrier().Serial());
         }
         int r = orig(t);
-        if (t == s_eventThread && ThreadAt(t)->mPc != s_eventPc && Active())
-        {
-            s_eventThread = nullptr;
-            int32_t next = ThreadAt(t)->mPc;
-            if (s_story->Barrier().OnLocalEnd(now, s_out))
-            {
-                s_endHolds.push_back({t, s_eventPc, next});
-                ThreadAt(t)->mPc = s_eventPc;
-                ThreadAt(t)->mStep = kStepEndHold;
-                s_holdSinceMs = now;
-                Log("coop: story: %s finished here; waiting for the other player (end barrier)", KindName(kind));
-            }
-            else
-                Log("coop: story: %s finished here", KindName(kind));
-            Flush();
-        }
+        NoteEventOpEnd(t, kind, now);
         return r;
+    }
+
+    // After the event op ran on `t`: when it moved the pc on, the event is over here; the thread waits at the op for
+    // the other PC (end barrier).
+    void NoteEventOpEnd(uint8_t* t, story::EventKind kind, uint32_t now)
+    {
+        if (t != s_eventWatch.thread || ThreadAt(t)->mPc == s_eventWatch.pc || !Active())
+            return;
+        int32_t at = s_eventWatch.pc;
+        bool same = s_eventWatch.serial == s_story->Barrier().Serial();
+        s_eventWatch.Clear();
+        if (!same)
+            return; // the barrier is on another event now
+        int32_t next = ThreadAt(t)->mPc;
+        if (s_story->Barrier().OnLocalEnd(now, s_out))
+        {
+            s_endHolds.push_back({t, at, next});
+            ThreadAt(t)->mPc = at;
+            ThreadAt(t)->mStep = kStepEndHold;
+            s_holdSinceMs = now;
+            Log("coop: story: %s finished here; waiting for the other player (end barrier)", KindName(kind));
+        }
+        else
+            Log("coop: story: %s finished here", KindName(kind));
+        Flush();
+    }
+
+    // Review ST2: the thread the event plays on stopped, or left the op without the hook seeing it (EventEndWatch).
+    void WatchEventThread(uint32_t now)
+    {
+        if (!s_eventWatch.Watching())
+            return;
+        auto th = ThreadAt(s_eventWatch.thread);
+        if (!s_eventWatch.Ended(th->mActive != 0, th->mpScript, th->mPc))
+            return;
+        bool same = s_eventWatch.serial == s_story->Barrier().Serial() && s_story->Barrier().Stage() == story::BarrierStage::Playing;
+        s_eventWatch.Clear();
+        if (!same)
+            return;
+        bool hold = s_story->Barrier().OnLocalEnd(now, s_out);
+        s_holdSinceMs = now;
+        Log("coop: story: event %u ended here without its op finishing (its script thread %s)%s", s_story->Barrier().Serial(),
+            th->mActive == 0 ? "stopped" : "left the op", hold ? "; waiting for the other player (end barrier)" : "");
+        Flush();
     }
 
     int __cdecl Hook_DemoStart(uint8_t* t) { return EventOp(t, story::EventKind::Demo, s_origDemo); }
@@ -3996,7 +4027,7 @@ namespace
         sync::Outbox out;
         s_story->SetConnected(false, out, apply);
         s_story.reset();
-        s_eventThread = nullptr;
+        s_eventWatch.Clear();
         s_endHolds.clear();
         s_replayQueue.Clear();
         s_directWaiting.clear();
@@ -4699,6 +4730,7 @@ namespace enhanced::coop
                     s_story->OnMessage(m.type, m.payload.data(), m.payload.size(), now, s_out, s_apply);
                 }
                 s_story->Update(now, s_out, s_apply);
+                WatchEventThread(now);
                 UpdateTimer(now);
                 ApplyStory(now);
                 WatchObjects(now);

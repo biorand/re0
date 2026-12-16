@@ -755,6 +755,49 @@ namespace
         CHECK(s.host.out.empty());
     }
 
+    // Review ST2: the host's script thread stopped during the event (a room change, a game over) or the game's event skip
+    // ran its op past the hook's end check: OnLocalEnd never came, and the host's barrier stayed in Playing for good.
+    // The glue's EventEndWatch sees the thread gone and ends the event here.
+    void TestBarrierEndWatch()
+    {
+        int thread = 0;
+        const uint8_t scriptA[4] = {}, scriptB[4] = {};
+        EventEndWatch w;
+        CHECK(!w.Watching() && !w.Ended(false, nullptr, 0));
+        w.Start(&thread, scriptA, 0x40, 7);
+        CHECK(w.Watching() && w.serial == 7);
+        CHECK(!w.Ended(true, scriptA, 0x40));  // still at the op
+        CHECK(w.Ended(false, scriptA, 0x40));  // the thread was freed
+        CHECK(w.Ended(true, scriptB, 0x40));   // the thread runs another script
+        CHECK(w.Ended(true, scriptA, 0x44));   // its pc left the op
+        w.Clear();
+        CHECK(!w.Watching());
+
+        Scene s;
+        s.link.SetRoom(s.host, 15);
+        s.link.SetRoom(s.guest, 15);
+        s.hs.Start(s.host, Demo(15, 26));
+        s.gs.Start(s.guest, Demo(15, 26));
+        s.Run(500);
+        CHECK(s.hs.playing && s.gs.playing);
+        CHECK(s.host.story.Barrier().Stage() == BarrierStage::Playing);
+        w.Start(&thread, scriptA, 0x40, s.host.story.Barrier().Serial());
+        // The host's thread stops: its script never reports the end. The guest finishes; the host stays in Playing.
+        s.hs.active = false;
+        s.Run(30000);
+        CHECK(s.gs.waitingEnd && !s.gs.done); // the guest waits at its end barrier: the host never releases it
+        CHECK(s.host.story.Barrier().Stage() == BarrierStage::Playing);
+        CHECK(!s.Released(s.host, ReleasePhase::End));
+        // The watch: the thread is gone, the barrier is on the same event -> OnLocalEnd; the guest's done is in: released.
+        CHECK(w.Ended(false, scriptA, 0x40) && w.serial == s.host.story.Barrier().Serial());
+        s.host.story.Barrier().OnLocalEnd(s.link.now, s.host.out);
+        s.Run(200);
+        CHECK(s.host.story.Barrier().Stage() == BarrierStage::Idle && s.guest.story.Barrier().Stage() == BarrierStage::Idle);
+        CHECK(s.Released(s.host, ReleasePhase::End) && s.Released(s.guest, ReleasePhase::End));
+        CHECK(!s.host.story.Barrier().ShouldHold() && !s.guest.story.Barrier().ShouldHold());
+        CHECK(s.gs.done && s.host.story.Barrier().Stats().endTimeouts == 0);
+    }
+
     void TestBarrierCharacterBranches()
     {
         // ch03 T6 branches by character: the host's script reaches Demo 82 (Rebecca) at 0x48C, the
@@ -3393,6 +3436,7 @@ int main()
     TestBarrierBothInRoom();
     TestBarrierCrossingProposals();
     TestBarrierCharacterBranches();
+    TestBarrierEndWatch();
     TestBarrierPull();
     TestBarrierPlayingElsewhere();
     TestBarrierGuestProposal();
