@@ -568,7 +568,8 @@ function Skip-Event([double]$CheckSec = 1.5) {
     # Demos (phase 10) didn't pass by vote within 1.5 s in cycle 2 (2.1 s each): the injection at once there.
     # A demo ignores Esc in its fade-in; two presses 1.5 s apart sometimes both fell into it (Demo 26 then
     # played in full): four tries for a demo.
-    $tries = if ($ea.Phase -eq 10 -or $eb.Phase -eq 10) { @(1, 1, 1, 1) } else { @(0, 1) }
+    # Eight at ~5 fps (ted-inspiron): Demo 26's fade-in ignored Esc for ~10 s.
+    $tries = if ($ea.Phase -eq 10 -or $eb.Phase -eq 10) { @(1, 1, 1, 1, 1, 1, 1, 1) } else { @(0, 1) }
     foreach ($force in $tries) {
         CoopSkip A $force; CoopSkip B $force
         $d = (Get-Date).AddSeconds($CheckSec)
@@ -3421,7 +3422,7 @@ function Test-SlidingDoor {
     $go = { param($w) foreach ($i in $w) { Tp $i $Tr15Zone7.X 0 $Tr15Zone7.Z 90 } }
     $back = { param($w) foreach ($i in $w) { Tp $i $Tr15Away[$i].X 0 $Tr15Away[$i].Z 90 } }
     foreach ($case in @(@('B'), @('A'), @('A', 'B'))) {
-        $o = Watch-Door { & $go $case } 2.5
+        $o = Watch-Door { & $go $case } 4.0 # 2.5 s missed a door still opening at ~5 fps (ted-inspiron)
         $c = Watch-Door { & $back $case } 3.0
         $ok = $o.EndA -le 100 -and $o.EndB -le 100 -and $c.EndA -ge 180 -and $c.EndB -ge 180
         $res += [pscustomobject]@{ Case = "together, $($case -join '+') walks up"; Open = "A $($o.OpenA) B $($o.OpenB) (end $($o.EndA)/$($o.EndB))"; Shut = "A $($c.ShutA) B $($c.ShutB) (end $($c.EndA)/$($c.EndB))"; Pass = $ok }
