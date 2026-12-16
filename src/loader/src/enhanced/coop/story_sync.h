@@ -915,6 +915,24 @@ namespace enhanced::coop::story
         uint32_t m_sinceMs = 0;
     };
 
+    // Review ST2 (16 Dec 2026): the script thread an event op was let run on (the barrier is Playing). The glue's end
+    // check runs after the op handler; it missed the end when the game's event skip fast-forwarded the script, and when
+    // the thread stopped (a room change, a game over), so the host's barrier stayed in Playing for good. Each frame the
+    // glue reads the thread back: freed, running another script, or its pc off the op means the event is over on this
+    // PC (OnLocalEnd), if the barrier is still on the same event (serial). The glue passes the thread's fields.
+    struct EventEndWatch
+    {
+        const void* thread = nullptr;
+        const void* script = nullptr;
+        int32_t pc = -1;
+        uint32_t serial = 0;
+
+        void Start(const void* t, const void* s, int32_t at, uint32_t eventSerial) { *this = {t, s, at, eventSerial}; }
+        void Clear() { *this = {}; }
+        bool Watching() const { return thread != nullptr; }
+        bool Ended(bool active, const void* s, int32_t at) const { return thread != nullptr && (!active || s != script || at != pc); }
+    };
+
     class EventBarrier
     {
     public:
