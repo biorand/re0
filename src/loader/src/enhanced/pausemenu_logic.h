@@ -92,18 +92,112 @@ namespace enhanced::pausemenu
 
     // Whether Options can open from the pause menu: the menu was opened over the room's main phase (pause mode 6
     // keeps move line 22 stopped, and only line 22 is let run while Options is open; over the map or a message their
-    // own GUIs on that line would run too), and the status screen's Options manager is free.
+    // own GUIs on that line would run too), the status screen's Options manager is free, and no other pause mode stops
+    // line 22 (else it can't be let run: the Options would freeze with the menu hidden).
     struct OptionsState
     {
         bool haveManager;   // sSubMenu::mpOption exists
         int managerState;   // its mState (0 closed)
         int subMenuMode;    // sSubMenu::mMode
         int roomPhase;      // the room's current phase
+        bool lineFree;      // no other pause mode stops line 22 (LineFreeOfOtherModes)
     };
 
     inline bool OptionsAvailable(const OptionsState& s)
     {
-        return s.haveManager && s.managerState == 0 && s.subMenuMode != kSubMenuOptions && s.roomPhase == kPhaseMain;
+        return s.haveManager && s.managerState == 0 && s.subMenuMode != kSubMenuOptions && s.roomPhase == kPhaseMain &&
+               s.lineFree;
+    }
+
+    // Whether move line `line` can be let run while pause mode `ownMode` is on: no other pause mode that is on
+    // (bit n of `modesOn` = mode n) stops it too (masks: sGameUnit::sPauseMasks' first words, by mode).
+    inline bool LineFreeOfOtherModes(uint32_t modesOn, const uint32_t* noMoveMasks, int modes, int ownMode, int line)
+    {
+        uint32_t others = 0;
+        for (int mode = 0; mode < modes; mode++)
+        {
+            if (mode != ownMode && (modesOn >> mode & 1) != 0)
+                others |= noMoveMasks[mode];
+        }
+        return (others >> line & 1) == 0;
+    }
+
+    // Opening and closing the Options, as the status screen does (0x5D8498 .. 0x5D83FD): the screen fades to black,
+    // the manager starts (its top list fades in from black, 0x5C7D88); it fades out on every exit and waits for it
+    // (0x5C7FDF, 0x5C8780), so it ends black, and whoever opened it fades back in. The fade runs on move line 22 too,
+    // so the line is let run until the fade back in is done.
+    enum class OptionsStep
+    {
+        Closed,     // the menu's own input
+        FadingOut,  // the menu hidden, the screen going black
+        Open,       // the manager runs
+        FadingIn,   // the manager ended (black), the menu shown again, the screen coming back; no input yet
+    };
+
+    struct OptionsFrame
+    {
+        bool pauseOpen;     // sGamePause::mState is still 1 (the Options' Quit Game closes it, state 0x15)
+        bool haveFade;      // sFade's uGUIFade is up (else no fading: each fade step ends at once)
+        bool fadeDone;      // uGUIFade::mFadeDone
+        bool managerEnded;  // the manager ended (isEnd, or its mState back to 0)
+    };
+
+    enum class OptionsAction
+    {
+        None,
+        StartManager,   // the screen is black: start the manager
+        FadeIn,         // the manager ended: fade in, show the menu with the cursor on Options
+        Done,           // faded in: give line 22 back, the menu's input again
+        PauseClosed,    // the pause menu closed under us (the Options' Quit Game): give line 22 back and the sound
+                        // (the menu's state 5 didn't run)
+    };
+
+    struct OptionsResult
+    {
+        OptionsStep step;
+        OptionsAction action;
+    };
+
+    inline OptionsResult NextOptionsStep(OptionsStep step, const OptionsFrame& f)
+    {
+        if (step == OptionsStep::Closed)
+            return {step, OptionsAction::None};
+        if (!f.pauseOpen)
+            return {OptionsStep::Closed, OptionsAction::PauseClosed};
+        bool faded = !f.haveFade || f.fadeDone;
+        switch (step)
+        {
+        case OptionsStep::FadingOut:
+            if (faded)
+                return {OptionsStep::Open, OptionsAction::StartManager};
+            break;
+        case OptionsStep::Open:
+            if (f.managerEnded)
+                return {OptionsStep::FadingIn, OptionsAction::FadeIn};
+            break;
+        case OptionsStep::FadingIn:
+            if (faded)
+                return {OptionsStep::Closed, OptionsAction::Done};
+            break;
+        default:
+            break;
+        }
+        return {step, OptionsAction::None};
+    }
+
+    // The fades' length: the Options list's own and the status screen's fade back in (0.5 s).
+    constexpr float kFadeSeconds = 0.5f;
+
+    // The pause menu's volume fade back (phaseGameReset: uGUIPause::mFadeTime x sMain::mFps frames, cut to an
+    // unsigned short).
+    inline uint16_t VolumeFadeFrames(float fadeTime, float fps)
+    {
+        float frames = fadeTime * fps;
+        if (!(frames > 0.0f))
+            return 0;
+        if (frames >= 65535.0f)
+            return 65535;
+        return static_cast<uint16_t>(static_cast<int>(frames));
     }
 
     // The language's word for the row (the game's text is pictures in the title's Options; its words are in every

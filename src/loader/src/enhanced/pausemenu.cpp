@@ -14,19 +14,27 @@
 //    can open (the pause is over the main phase and the Options manager is free), else the game's two rows.
 //  * move, state 3 (input), with Options: ours instead of the game's (0x5CCC60): three rows; Back and Quit Game do
 //    what the game's do (mCursor holds the game's row for its later states).
-//  * Options: the menu is hidden (not drawn, it still moves) and the manager starts. Its units run on move line 22,
-//    which pause mode 6 stops: while it is open, line 22 is let run each frame unless another pause mode stops it
-//    too. The room stays paused (sRoomControl::move stops while mode 6 is on), and so do the charas and the play time.
+//  * Options, as the status screen opens them (0x5D8498 .. 0x5D83FD): the menu is hidden (not drawn, it still moves),
+//    the screen fades to black, then the manager starts (its list fades in from black). It fades out on every exit
+//    and waits for it, so it ends black: the screen fades back in under the menu, whose input comes back once that is
+//    done. The manager, its pages and the fade run on move line 22, which pause mode 6 stops: from the fade out to the
+//    end of the fade in, line 22 is let run each frame (Options don't open when another pause mode stops it too). The
+//    room stays paused (sRoomControl::move stops while mode 6 is on), and so do the charas and the play time.
+//  * The Options' Quit Game closes the pause menu itself (sGamePause::forceDisableGamePause) and goes to the title:
+//    the menu's state 5 (phaseGameReset), which brings back the volume and the paused sounds, doesn't run then, so
+//    ours does what it does.
 //  * sGamePause::move: Esc. It also gives deathreload.cpp its per-frame step (it runs in every area).
 
 #include "deathreload.h"
 #include "game_area.h"
 #include "game/gui/cGUIObjMessageGame.h"
+#include "game/gui/fade/sFade.h"
 #include "game/gui/pause/uGUIPause.h"
 #include "game/gui/sGameGUI.h"
 #include "game/gui/sub/sSubMenu.h"
 #include "game/pad/sGamePad.h"
 #include "game/room/sRoomControl.h"
+#include "game/sound/sBH0Sound.h"
 #include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
 #include "guard.h"
@@ -35,6 +43,7 @@
 #include "log.h"
 #include "mt/cGUIInstance.h"
 #include "mt/sKeyboard.h"
+#include "mt/sMain.h"
 #include "mt/uGUI.h"
 #include "pausemenu_logic.h"
 
@@ -77,7 +86,7 @@ namespace
         float arrow0Y;        // the arrow's y on row 0 (state 1 puts it there)
         bool withOptions;     // this opening has the Options row
         int cursor;           // our row
-        bool optionsOpen;     // the Options manager runs
+        pm::OptionsStep step; // the Options: Closed, or fading out, open, fading in
         game::gui::uOptionManager* manager;
         uint32_t managerFlagsAdded; // the cUnit bits we turned on for it (the status screen's are off while it is closed)
         bool lineReleased;    // line 22 was let run this opening
@@ -142,12 +151,13 @@ namespace
         }
     }
 
-    void CloseOptions(uGUIPause* gui, const char* why);
+    bool OptionsBusy();
+    void StepOptions(uGUIPause* gui, bool pauseOpen);
 
     void BindOptionsRow(uGUIPause* gui)
     {
-        if (s_menu.optionsOpen)
-            CloseOptions(nullptr, "a new pause menu");
+        if (OptionsBusy())
+            StepOptions(nullptr, false);
         s_menu = Menu{};
         s_menu.gui = gui;
         if (gui->mpExit == nullptr || gui->mpReset == nullptr || gui->mpArrow == nullptr || gui->mpExit->mpParent == nullptr)
@@ -191,6 +201,24 @@ namespace
 
     // --- Options -------------------------------------------------------------------------------------------------
 
+    bool OptionsBusy()
+    {
+        return s_menu.step != pm::OptionsStep::Closed;
+    }
+
+    // Whether line 22 can be let run: no pause mode but the menu's stops it.
+    bool OptionsLineFree()
+    {
+        using game::unit::sGameUnit;
+        auto units = sGameUnit::mpInstance;
+        if (units == nullptr)
+            return false;
+        uint32_t masks[sGameUnit::kPauseModes];
+        for (int mode = 0; mode < sGameUnit::kPauseModes; mode++)
+            masks[mode] = sGameUnit::sPauseMasks[mode].mNoMove;
+        return pm::LineFreeOfOtherModes(units->mPauseModes, masks, sGameUnit::kPauseModes, kPauseMode, kOptionsLine);
+    }
+
     bool OptionsAvailable()
     {
         auto sub = game::gui::sSubMenu::m_instance;
@@ -199,6 +227,7 @@ namespace
         s.managerState = s.haveManager ? sub->mpOption->mState : -1;
         s.subMenuMode = sub != nullptr ? sub->mMode : -1;
         s.roomPhase = RoomPhase();
+        s.lineFree = OptionsLineFree();
         return s_menu.optionsRow != nullptr && pm::OptionsAvailable(s);
     }
 
@@ -206,18 +235,16 @@ namespace
     void ReleaseOptionsLine()
     {
         auto units = game::unit::sGameUnit::mpInstance;
-        if (units == nullptr)
-            return;
-        uint32_t others = 0;
-        for (int mode = 0; mode < game::unit::sGameUnit::kPauseModes; mode++)
-        {
-            if (mode != kPauseMode && (units->mPauseModes >> mode & 1) != 0)
-                others |= game::unit::sGameUnit::sPauseMasks[mode].mNoMove;
-        }
-        if ((others >> kOptionsLine & 1) != 0)
+        if (units == nullptr || !OptionsLineFree())
             return;
         units->mLines[kOptionsLine].mFlags &= ~game::unit::sGameUnit::kLineNoMove;
         s_menu.lineReleased = true;
+    }
+
+    game::gui::uGUIFade* ScreenFade()
+    {
+        auto fade = game::gui::sFade::m_instance;
+        return fade != nullptr ? fade->mpGUIFade : nullptr;
     }
 
     // Gives line 22 back to the pause modes.
@@ -253,37 +280,107 @@ namespace
         ShowRowHelp(gui);
     }
 
-    void OpenOptions(uGUIPause* gui)
+    // Options chosen: the menu hidden, the screen to black; the manager starts once it is (StepOptions). False when
+    // they can't open now.
+    bool OpenOptions(uGUIPause* gui)
     {
-        auto manager = game::gui::sSubMenu::m_instance->mpOption;
+        // Checked again: the rows were laid out when the menu opened.
+        if (!OptionsAvailable())
+        {
+            enhanced::Log("pause: Options can't open now (the manager is busy, or a pause mode holds move line 22)");
+            return false;
+        }
+        s_menu.manager = game::gui::sSubMenu::m_instance->mpOption;
+        s_menu.step = pm::OptionsStep::FadingOut;
         gui->mUnitFlags &= ~uGUIPause::kUnitDrawn;
-        s_menu.manager = manager;
-        s_menu.optionsOpen = true;
+        ReleaseOptionsLine();
+        if (auto fade = ScreenFade())
+            fade->startBlackOutFromCurrent(pm::kFadeSeconds);
+        return true;
+    }
+
+    void StartManager()
+    {
+        auto manager = s_menu.manager;
         // As the status screen does when the inventory opens (0x5D8315): the manager moves and draws.
         constexpr uint32_t kBits = game::gui::uOptionManager::kUnitActive | game::gui::uOptionManager::kUnitDrawn;
         s_menu.managerFlagsAdded = kBits & ~manager->mUnitFlags;
         manager->mUnitFlags |= kBits;
-        ReleaseOptionsLine();
         manager->start();
         enhanced::Log("pause: Options opened");
     }
 
-    void CloseOptions(uGUIPause* gui, const char* why)
+    // Our manager flags off again. Not while it still runs: its Quit Game closes the pause menu first (state 0x15),
+    // then goes to the title in state 0x16, which needs it to move. The next game's sSubMenu::initialize makes a new
+    // one anyway.
+    void ReleaseManager()
     {
-        RestoreOptionsLine();
-        // Not while it still runs: its Quit Game closes the pause menu first (state 0x15), then goes to the title in
-        // state 0x16, which needs it to move. The next game's sSubMenu::initialize makes a new one anyway.
         if (s_menu.manager != nullptr && s_menu.manager->mState == 0)
             s_menu.manager->mUnitFlags &= ~s_menu.managerFlagsAdded;
         s_menu.managerFlagsAdded = 0;
-        s_menu.optionsOpen = false;
-        s_menu.manager = nullptr;
-        if (gui != nullptr)
+    }
+
+    // What the menu's state 5 (phaseGameReset, 0x5CC9B0) does for the sound, when it can't run: the BGM and ambience
+    // volumes back over its fade time, the paused sounds resumed and the queued ones played.
+    void RestoreSound(uGUIPause* gui)
+    {
+        auto sound = game::sound::sBH0Sound::mpInstance;
+        auto main = mt::sMain::mpInstance;
+        if (sound == nullptr || main == nullptr)
+            return;
+        float fadeTime = gui != nullptr ? gui->mFadeTime : 0.0f;
+        sound->DemoMasterVolReset(pm::VolumeFadeFrames(fadeTime, main->mFps));
+        if (sound->mPaused != 0)
+            sound->resumeSound(false);
+    }
+
+    // The Options' steps, each frame while they are busy: `gui` is the menu (it moves), `pause` is still open.
+    void StepOptions(uGUIPause* gui, bool pauseOpen)
+    {
+        auto fade = ScreenFade();
+        pm::OptionsFrame f{};
+        f.pauseOpen = pauseOpen;
+        f.haveFade = fade != nullptr;
+        f.fadeDone = fade != nullptr && fade->mFadeDone != 0;
+        f.managerEnded = s_menu.step == pm::OptionsStep::Open && (s_menu.manager->isEnd() || s_menu.manager->mState == 0);
+        auto r = pm::NextOptionsStep(s_menu.step, f);
+        s_menu.step = r.step;
+        switch (r.action)
         {
+        case pm::OptionsAction::None:
+            break;
+        case pm::OptionsAction::StartManager:
+            StartManager();
+            break;
+        case pm::OptionsAction::FadeIn:
+            ReleaseManager();
+            if (fade != nullptr)
+                fade->startBlackIn(pm::kFadeSeconds);
             gui->mUnitFlags |= uGUIPause::kUnitDrawn;
             MoveCursor(gui, s_menu.cursor);
+            enhanced::Log("pause: Options closed (back to the pause menu)");
+            break;
+        case pm::OptionsAction::Done:
+            RestoreOptionsLine();
+            s_menu.manager = nullptr;
+            break;
+        case pm::OptionsAction::PauseClosed:
+        {
+            bool quit = s_menu.manager != nullptr && s_menu.manager->mQuit != 0;
+            RestoreOptionsLine();
+            ReleaseManager();
+            s_menu.manager = nullptr;
+            RestoreSound(s_menu.gui);
+            // The title fades in by itself; else the screen would stay black.
+            if (!quit && fade != nullptr)
+                fade->startBlackIn(pm::kFadeSeconds);
+            enhanced::Log("pause: Options closed (the pause menu was closed%s); volume and sounds back",
+                          quit ? " by their Quit Game" : "");
+            break;
         }
-        enhanced::Log("pause: Options closed (%s)", why);
+        }
+        if (OptionsBusy())
+            ReleaseOptionsLine();
     }
 
     // The game's menu input (0x5CCC60) for three rows.
@@ -341,8 +438,10 @@ namespace
         if (chosen < 0)
             return;
 
-        gui->SC_FXReq(kSoundDecide);
-        switch (pm::RowAt(chosen, s_menu.withOptions))
+        auto row = pm::RowAt(chosen, s_menu.withOptions);
+        if (row != pm::Row::Options)
+            gui->SC_FXReq(kSoundDecide);
+        switch (row)
         {
         case pm::Row::Back:
             // As the game's Back: the pause key's grace, then closing.
@@ -358,7 +457,8 @@ namespace
             gui->mStep = 0;
             break;
         case pm::Row::Options:
-            OpenOptions(gui);
+            if (OpenOptions(gui))
+                gui->SC_FXReq(kSoundDecide);
             break;
         }
     }
@@ -379,21 +479,11 @@ namespace
 
     void GuiMove(uGUIPause* gui)
     {
-        if (Ours(gui) && s_menu.optionsOpen)
+        if (Ours(gui) && OptionsBusy())
         {
             static_cast<game::gui::uGameGUI*>(gui)->move();
             auto pause = game::pause::sGamePause::m_instance;
-            if (pause == nullptr || pause->mState != 1)
-            {
-                CloseOptions(nullptr, "the pause menu was closed");
-                return;
-            }
-            if (s_menu.manager->isEnd() || s_menu.manager->mState == 0)
-            {
-                CloseOptions(gui, "back to the pause menu");
-                return;
-            }
-            ReleaseOptionsLine();
+            StepOptions(gui, pause != nullptr && pause->mState == 1);
             return;
         }
 
@@ -434,9 +524,9 @@ namespace
         pause->move();
         enhanced::Guarded([&] {
             // The menu closed under the Options (their Quit Game: sGamePause::forceDisableGamePause, then the title).
-            // The menu's move doesn't run any more, so this is where ours ends.
-            if (s_menu.optionsOpen && pause->mState != 1)
-                CloseOptions(nullptr, "the pause menu was closed");
+            // The menu's move may not run any more, so ours ends here too.
+            if (OptionsBusy() && pause->mState != 1)
+                StepOptions(nullptr, false);
         });
         enhanced::DeathReloadFrame();
     }
@@ -486,7 +576,7 @@ namespace enhanced
         int gui = pause != nullptr && pause->mpGUI != nullptr ? pause->mpGUI->mState : -1;
         auto manager = game::gui::sSubMenu::m_instance != nullptr ? game::gui::sSubMenu::m_instance->mpOption : nullptr;
         std::snprintf(out, size, "pause %d gui %d row %d/%d opt %d mgr %d phase %d", state, gui, s_menu.cursor,
-                      pm::RowCount(s_menu.withOptions), s_menu.optionsOpen ? 1 : 0, manager != nullptr ? manager->mState : -1,
-                      RoomPhase());
+                      pm::RowCount(s_menu.withOptions), static_cast<int>(s_menu.step),
+                      manager != nullptr ? manager->mState : -1, RoomPhase());
     }
 }
