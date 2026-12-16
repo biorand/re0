@@ -5274,7 +5274,7 @@ function Start-LabelSample([string]$Tag) {
 function Stop-LabelSample { foreach ($p in $global:LabelProcs) { try { if (-not $p.HasExited) { $p.Kill() } } catch {} }; $global:LabelProcs = @() }
 function LabelMark([string]$Name) { Add-Content (Join-Path $LabelDir "$LabelTag-marks.txt") "$(LabelNow) $Name"; Write-Host ("[{0:HH:mm:ss.f}] {1}" -f (Get-Date), $Name) }
 function Read-LabelSamples([string]$Tag, [string]$I) {
-    $files = @(Join-Path $LabelDir "$Tag-$I.txt") + @(Get-ChildItem $LabelDir -Filter "$Tag-$I-*.txt" | % FullName)
+    $files = @(Join-Path $LabelDir "$Tag-$I.txt") + @(Get-ChildItem $LabelDir -Filter "$Tag-$I-*.txt" -ErrorAction SilentlyContinue | % FullName)
     $s = @($files | ? { Test-Path $_ } | % { Get-Content $_ } | % {
         if ($_ -match '^(\d+) coop: frame (\d+) \| net (\S+).*?\| story (on|off)( spectating)?.*label "([^"]*)" alpha ([-\d.]+).*label inputs 0x([0-9A-F]+)') {
             [pscustomobject]@{ T = [int64]$Matches[1]; Frame = [int]$Matches[2]; Net = $Matches[3]; Story = $Matches[4]; Label = $Matches[6]; A = [double]$Matches[7]; In = [Convert]::ToInt32($Matches[8], 16) }
