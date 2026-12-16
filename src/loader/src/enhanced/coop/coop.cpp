@@ -908,14 +908,16 @@ namespace
             return false;
         uint32_t charaId = unit->getCharaID();
         auto current = costumes->getCurrentCostume(charaId);
-        if (current == nullptr || (current->mId != costume && !costumes->setCostume(charaId, costume)))
-            return true; // this outfit isn't installed for this character
+        if (current == nullptr)
+            return false;
         auto& pending = s_costumeLoads[character - 1];
-        if ((unit->mResourceId >> 16 & 0xFF) == costume)
+        if (current->mId == costume && (pending.costume != costume || pending.unit != unit))
         {
             pending = {};
             return true;
         }
+        if (current->mId != costume && !costumes->setCostume(charaId, costume))
+            return true; // this outfit isn't installed for this character
         CostumeLoad next{unit, scene, unit->getWeaponNo(), costume};
         if (pending != next)
         {
@@ -924,9 +926,10 @@ namespace
         }
         if (!resources->isLoadEnd())
             return false;
+        auto before = unit->mpModel;
         players->changePlayerCostume(character - 1);
         pending = {};
-        enhanced::Log("coop: %s costume %u applied (resource 0x%08X)", character == 1 ? "Rebecca" : "Billy", costume, unit->mResourceId);
+        enhanced::Log("coop: %s costume %u applied (model %p -> %p)", character == 1 ? "Rebecca" : "Billy", costume, before, unit->mpModel);
         return true;
     }
 
