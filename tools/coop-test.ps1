@@ -1604,11 +1604,12 @@ function Skip-All([double]$TimeoutSec = 60, [double]$QuietSec = 2.5) {
 }
 $global:RebI = 'A'; $global:BilI = 'B'
 function Moved([string]$I, [int]$Ms = 800) { $p0 = (PlayersXZ $I).controlled; Hold W $Ms $I; $p1 = (PlayersXZ $I).controlled; [int][math]::Sqrt(($p1.X - $p0.X) * ($p1.X - $p0.X) + ($p1.Z - $p0.Z) * ($p1.Z - $p0.Z)) }
-# From the joined state: the basement fall (split 7) up to Billy's 5:00 run with his map closed.
-function Route-Fall {
+# From the joined state: the basement fall (split 7) up to Billy's 5:00 run with his map closed. $BillyRoom: where Billy
+# waits (dm0b; sh06 = 42 takes dm02 T5's InRoomCheck 0x30000, sh06 branch: SetEnemyFlag 117, 0).
+function Route-Fall([int]$BillyRoom = 97) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Flag $RebI 204 1; Invincible A; Invincible B
-    Warp $RebI 88 0; Warp $BilI 97 0; Wait-Room $RebI 88 30 | Out-Null; Wait-Room $BilI 97 30 | Out-Null; Wait-Settled 5 | Out-Null
+    Warp $RebI 88 0; Warp $BilI $BillyRoom 0; Wait-Room $RebI 88 30 | Out-Null; Wait-Room $BilI $BillyRoom 30 | Out-Null; Wait-Settled 5 | Out-Null
     MarkBoth
     Solve-Dm02 $RebI | Out-Host
     $d = (Get-Date).AddSeconds(60)
@@ -5105,4 +5106,33 @@ function P0d-State([string]$I) {
 # $I teleported to each spot (world x, y, z), then both PCs' P0d-State.
 function P0d-Probe([string]$I, [object[]]$Spots, [int]$SettleMs = 700) {
     foreach ($s in $Spots) { Tp $I $s[0] $s[1] $s[2]; Start-Sleep -Milliseconds $SettleMs; "[$($s -join ',')] $(P0d-State A) | $(P0d-State B)" }
+}
+# ==== Open items day (16 Dec 2026), partner checks: TraceCheck / InRoomCheck at the doors out of a room ==================
+# sh12 T4 / dm0a T4 (the doors out) clean their room up (flag 411, BGM flag 22; flag 394) when the partner isn't in the room
+# or follows (TraceCheck); the doors into tr08 clear the per-PC flag 103 unless the partner is in tr08 (InRoomCheck).
+# Test-LeaveDoor: $Leaver in $Room starts door trigger $Trigger (CoopTest 19); the other player is in $Room (-OtherIn) or in
+# $OtherRoom (warped first). $Flags are set first (on $FlagOn, synced unless per PC), then $Watch is sampled on both PCs
+# until the leaver is playable in another room. Returns each watched flag's values seen (distinct, in order) per PC.
+function FlagVal([string]$I, [int]$Id) { $l = & $Insp -p $I "flags $Id"; if ("$l" -match '= (\d+)') { [int]$Matches[1] } else { -1 } }
+function Test-LeaveDoor([int]$Room, [int]$Trigger, [string]$Leaver = 'A', [int]$OtherRoom = -1, [hashtable]$Flags = @{}, [int[]]$Watch = @(),
+    [string]$FlagOn = '', [int]$Entry = 0, [double[]]$LeaverTp = @(), [double]$TimeoutSec = 25, [string]$Name = '') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $other = Other $Leaver; if (-not $FlagOn) { $FlagOn = $Leaver }
+    Invincible A 1; Invincible B 1
+    if ((Room $Leaver) -ne $Room -or ((Room $other) -ne $Room -and $OtherRoom -lt 0)) { Warp-Both $Room $Leaver $Entry | Out-Null }
+    if ($OtherRoom -ge 0 -and (Room $other) -ne $OtherRoom) { Warp $other $OtherRoom 0; Wait-Room $other $OtherRoom 25 | Out-Null; Wait-Settled 5 | Out-Null }
+    if ($LeaverTp.Count -ge 3) { Tp $Leaver $LeaverTp[0] $LeaverTp[1] $LeaverTp[2] }
+    foreach ($k in $Flags.Keys) { foreach ($i in @($FlagOn -split ',')) { Flag $i ([int]$k) ([int]$Flags[$k]) } }; Start-Sleep -Milliseconds 600
+    $seen = @{}; foreach ($i in 'A', 'B') { foreach ($f in $Watch) { $seen["$i$f"] = [Collections.Generic.List[int]]::new(); $seen["$i$f"].Add((FlagVal $i $f)) } }
+    $setup = $sw.Elapsed.TotalSeconds; MarkBoth; RunTrig $Leaver $Trigger
+    $d = (Get-Date).AddSeconds($TimeoutSec); $left = $null
+    while ((Get-Date) -lt $d) {
+        foreach ($i in 'A', 'B') { foreach ($f in $Watch) { $v = FlagVal $i $f; $l = $seen["$i$f"]; if ($l[$l.Count - 1] -ne $v) { $l.Add($v) } } }
+        if (-not $left -and (Room $Leaver) -notin $Room, -1 -and (PhaseNo $Leaver) -eq 1) { $left = [Diagnostics.Stopwatch]::StartNew() }
+        if ($left -and $left.Elapsed.TotalSeconds -gt 1.5) { break }
+    }
+    $code = { param($i) ((Phase $i) -replace '^room (\S+).*', '$1') }
+    [pscustomobject]@{ Case = $(if ($Name) { $Name } else { "room $Room T$Trigger" }); Leaver = $Leaver; Other = "$(& $code $other)"; LeaverNow = "$(& $code $Leaver)"
+        Flags = ($Watch | % { "$_ A " + ($seen["A$_"] -join '>') + " B " + ($seen["B$_"] -join '>') }) -join '; '
+        Log = ((Log $Leaver 300 "story: (TraceCheck|InRoomCheck|SubAreaCheck)") | Select-Object -Last 2 | % { $_ -replace '^\[[^\]]*\]\s*', '' }) -join ' | '
+        Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
