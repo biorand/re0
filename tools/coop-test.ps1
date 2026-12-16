@@ -820,6 +820,20 @@ function InviteDialog([string]$I) { Mark $I; Act4 $I CoopTest 13 | Out-Null; Wai
 # the local lobby invite only; the guest knocks and the host writes its lobby invite.
 # The guest's resync (the debug menu's item, bot CoopTest 14): the host captures its game and the guest loads it.
 function Resync([string]$Guest = 'B') { Act4 $Guest CoopTest 14 | Out-Null }
+# Open items day (16 Dec 2026, restart markers): the guest quits to its title (CoopTest 48, as Quit Game) while the host plays
+# on, on the same connection; its title asks for the host's game and it rejoins. Its events, item screens and the map a
+# room start can open (dm0b's TimeAttack, phase 11) are closed. Seconds until it plays again after the join's resume, or -1.
+function Quit-Rejoin([string]$Guest = 'B', [double]$TimeoutSec = 90) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $Guest; Act4 $Guest CoopTest 48 | Out-Null
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        $p = PhaseNo $Guest
+        if ($p -eq 1 -and (Wait-Log $Guest 'join: resumed' 0.01) -and (Wait-Settled 0.3 @($Guest))) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+        if ($p -in 10, 11, 12, 13) { try { CoopSkip $Guest 1 } catch {} } elseif ($p -in 2, 5) { try { K Enter 4 $Guest } catch {} }
+        Start-Sleep -Milliseconds 250
+    }
+    -1
+}
 function TestFreeze([string]$I, [bool]$On) { Act4 $I CoopTest 12 $(if ($On) { 1 } else { 0 }) | Out-Null }
 # Solo-NewGame on both dormant instances at once (two single-player games in tr07): ~16 s instead of 32.
 function Solo-NewGame2([double]$TimeoutSec = 60) {

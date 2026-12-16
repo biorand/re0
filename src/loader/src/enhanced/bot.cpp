@@ -1053,6 +1053,9 @@ namespace
                 case 47:
                     enhanced::coop::SyncTestCreateSave(); // op 1, a whole-file write (save_file= only): the blank-mirror guard
                     break;
+                case 48:
+                    enhanced::coop::SyncGoToTitle("test: Quit Game"); // the guest quits to its title while the host plays on
+                    break;
                 case 44:
                 {
                     const char* reason = "";

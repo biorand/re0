@@ -625,6 +625,7 @@ namespace enhanced::bot
             case 45: // the options save (op 3, slot 0x15), as the Options list starts it
             case 46: // the item box through the co-op lock
             case 47: // op 1 (save_file= only): the blank-mirror guard's test
+            case 48: // this game goes to the title screen (as Quit Game: the restart markers' test)
                 return true;
             case 44: // the open item box: bag slot i1 into it, or (0x100 + slot) its view slot into the bag
                 return (action.i1 >= 0 && action.i1 < 6) || (action.i1 >= 0x100 && action.i1 < 0x106);
