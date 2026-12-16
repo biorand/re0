@@ -48,10 +48,14 @@ namespace enhanced
     {
         if (s_file == INVALID_HANDLE_VALUE)
             return;
+        // [<local wall clock> <seconds since the run's start> <thread id>]: the wall clock lines the two players'
+        // logs up with each other and with what they saw. tools/ parses this prefix.
         char line[2048];
         auto elapsed = GetTickCount64() - s_start;
-        int n = snprintf(line, sizeof(line), "[%6llu.%03llu %5lu] %s\r\n", elapsed / 1000, elapsed % 1000,
-                         GetCurrentThreadId(), text);
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        int n = snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u %6llu.%03llu %5lu] %s\r\n", t.wHour, t.wMinute,
+                         t.wSecond, t.wMilliseconds, elapsed / 1000, elapsed % 1000, GetCurrentThreadId(), text);
         if (n < 0)
             return;
         if (n >= static_cast<int>(sizeof(line)))

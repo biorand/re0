@@ -948,7 +948,7 @@ function Close-Check([string]$I, [double]$TimeoutSec = 20) {
     $sec = $sw.Elapsed.TotalSeconds; $code = try { $p.ExitCode } catch { $null }
     Start-Sleep -Milliseconds 300
     $new = @(Get-ChildItem $dumps -Filter 're0hd*' -ErrorAction SilentlyContinue | ?{ $before -notcontains $_.Name } | % Name)
-    $tail = Get-Content "$CoopRoot\$I\enhanced.log" -Tail 12 | Select-String 'shutdown|unloading|disconnected|left' | % { $_.Line -replace '^\[\s*[\d.]+\s+\d+\]\s*', '' }
+    $tail = Get-Content "$CoopRoot\$I\enhanced.log" -Tail 12 | Select-String 'shutdown|unloading|disconnected|left' | % { $_.Line -replace '^\[[^\]]*\]\s*', '' }
     [pscustomobject]@{ I = $I; Sec = [math]::Round($sec, 2); Exit = if ($null -ne $code) { '0x{0:X8}' -f ([int64]$code -band 0xFFFFFFFFL) } else { '?' }
         Hung = $hung; Dumps = ($new -join ','); Log = ($tail -join ' | ') }
 }
@@ -1455,9 +1455,9 @@ function Test-JoinAiGrabbed([int]$Count = 2, [double]$TimeoutSec = 40) {
 function Set-DoorSkip([string]$I, [ValidateSet('off', 'always', 'press', 'ini')][string]$Mode) {
     Act4 $I CoopTest 15 (@{ off = 0; always = 1; press = 2; ini = -1 }[$Mode]) | Out-Null
 }
-# The log lines of $I since its Mark, and the seconds stamp of a log line ("[    88.375 493776] ...").
+# The log lines of $I since its Mark, and the seconds stamp of a log line ("[22:48:46.123    88.375 493776] ...": local time, seconds, thread id).
 function LogSince([string]$I) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -ReadCount 0; $from = if ($global:M14Marks.ContainsKey($I)) { $global:M14Marks[$I] } else { 0 }; if ($from -lt $l.Count) { $l[$from..($l.Count - 1)] } else { @() } }
-function LogSec([string]$Line) { if ($Line -match '^\[\s*([\d.]+) ') { [double]$Matches[1] } else { [double]::NaN } }
+function LogSec([string]$Line) { if ($Line -match '^\[(?:[\d:.]+\s+)?\s*([\d.]+)\s+\d+\]') { [double]$Matches[1] } else { [double]::NaN } }
 # Phase, base room (tr06 = 6 whatever its variant) and position, from one re0-inspect call.
 function DoorSample([string]$I) {
     $l = & $Insp -p $I 'phase ; players' 2>$null
@@ -1899,7 +1899,7 @@ function Test-Drop([string]$Moment, [ValidateSet('A', 'B')][string]$Leaver, [Val
     $o = @{}; $alive = Alive-Check $stay 30 $o
     $r.PlaysOn = if ($alive) { "FAIL: $alive" } else { "ok ($($o.Sec) s)" }
     if ($global:DropCtx.Timer) { $t1 = TimerTicks $stay; Start-Sleep 1; $t2 = TimerTicks $stay; $r.PlaysOn += "; timer {0:N0} -> {1:N0}" -f $t1, $t2; if (-not ($t2 -lt $t1 - 15 -and $t2 -gt 0)) { $r.PlaysOn += ' FAIL: the timer stands' } }
-    $notes = @(LogSince $stay | ? { $_ -match 'story: off|partner is now|release: .*timed out|answers? (it )?(itself|here)|CRASH|ASSERT|the session ended|single-player' } | % { $_ -replace '^\[\s*[\d.]+\s+\d+\]\s*coop: ', '' } | Select-Object -First 6)
+    $notes = @(LogSince $stay | ? { $_ -match 'story: off|partner is now|release: .*timed out|answers? (it )?(itself|here)|CRASH|ASSERT|the session ended|single-player' } | % { $_ -replace '^\[[^\]]*\]\s*coop: ', '' } | Select-Object -First 6)
     if ($How -in 'Suspend', 'Cut') {
         $o2 = @{}; $al2 = if ($How -eq 'Cut') { Alive-Check $Leaver 20 $o2 } else { $null }
         if ($al2) { $r.PlaysOn += "; leaver FAIL: $al2" }
@@ -3244,7 +3244,7 @@ function Finish-Boss([string]$I, [int]$Type, [int]$Hp = 1, [double]$Sec = 6) {
     $t = [Diagnostics.Stopwatch]::StartNew(); $evs = @{}
     while ($t.Elapsed.TotalSeconds -lt $Sec) { foreach ($i in 'A', 'B') { if (Proc $i) { $ev = EventOf $i; if ($ev.InEvent) { $evs["$i $($ev.Key)"] = 1 } } }; try { Skip-Event | Out-Null } catch {}; Start-Sleep 0.4 }
     $x = Ens $I | ? Slot -eq $e.Slot
-    "Finish-Boss 0x{0:X2} on {1}: hp {2} routine {3}/{4}; events seen: {5}; log: {6}" -f $Type, $I, $x.Hp, $x.R, $x.Sub, (($evs.Keys) -join ', '), ((@('A', 'B') | ? { Proc $_ } | % { $j = $_; LogAfter $j 'story: (event|Demo|Movie)|reports slot \d+ dead' 3 | % { "${j}: " + ($_ -replace '^\[\s*[\d.]+\s+\d+\]\s*coop: ', '') } }) -join ' / ')
+    "Finish-Boss 0x{0:X2} on {1}: hp {2} routine {3}/{4}; events seen: {5}; log: {6}" -f $Type, $I, $x.Hp, $x.R, $x.Sub, (($evs.Keys) -join ', '), ((@('A', 'B') | ? { Proc $_ } | % { $j = $_; LogAfter $j 'story: (event|Demo|Movie)|reports slot \d+ dead' 3 | % { "${j}: " + ($_ -replace '^\[[^\]]*\]\s*coop: ', '') } }) -join ' / ')
 }
 # The guest owns the fight (the host walked out), then the guest leaves ($How: Quit or Cut); the host comes back into
 # the room alone and fights on; then the guest rejoins (Quit) or reconnects (Cut).
@@ -3300,7 +3300,7 @@ function QL2-Cycle([switch]$Swap) {
     "B: $(Wait-Targeting B $type)"; MarkBoth; Drop-I B Quit; Wait-NetDown A 14 | Out-Null
     Warp A 165; $d = (Get-Date).AddSeconds(30)
     while ((Get-Date) -lt $d -and -not ((Room A) -eq 165 -and (PhaseNo A) -eq 1 -and -not (EventOf A).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 }
-    "A alone after B quit: $(Watch-Fight A $type 6); events: $((LogAfter A 'story: (Demo|Movie) \d+' 3 | % { $_ -replace '^\[\s*[\d.]+\s+\d+\]\s*coop: ', '' }) -join ' / ')"
+    "A alone after B quit: $(Watch-Fight A $type 6); events: $((LogAfter A 'story: (Demo|Movie) \d+' 3 | % { $_ -replace '^\[[^\]]*\]\s*coop: ', '' }) -join ' / ')"
     if (Proc B) { $null = (Proc B).WaitForExit(15000) }; "rejoin $(Rejoin-BLan 165 60) s"; try { Invincible B 1 } catch {}; Hp-Floor; Wait-Settled 5 | Out-Null
     "B rejoined in $(Room B); held on B: $((LogAfter B 'AI is held' 1) -join '')"; if ((Room B) -ne 165) { Mark B; Warp B 165; $d = (Get-Date).AddSeconds(30); while ((Get-Date) -lt $d -and -not ((Room B) -eq 165 -and (PhaseNo B) -eq 1 -and -not (EventOf B).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 250 } }
     "after rejoin: owner $(AiOwner): $(Watch-Fight (AiOwner) $type 4); B: $(Watch-Fight B $type 3)"
@@ -3840,7 +3840,7 @@ function Wait-GrabInMenu([string]$I, [double]$Sec = 25) {
     $t = $sw.Elapsed.TotalSeconds
     $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $I) -ne 1) { Start-Sleep -Milliseconds 200 }
     $closedAt = $sw.Elapsed.TotalSeconds
-    [pscustomobject]@{ I = $I; Opened = $o; Interrupt = "$hit" -replace '^\[\s*[\d.]+\s+\d+\]\s+coop: menu: inventory: ', ''; AtSec = [Math]::Round($t, 1); ClosedAtSec = [Math]::Round($closedAt, 1); Phase = (PhaseNo $I) }
+    [pscustomobject]@{ I = $I; Opened = $o; Interrupt = "$hit" -replace '^\[[^\]]*\]\s+coop: menu: inventory: ', ''; AtSec = [Math]::Round($t, 1); ClosedAtSec = [Math]::Round($closedAt, 1); Phase = (PhaseNo $I) }
 }
 # The other player's game over while $M is in a menu ('inv', 'map' or 'pause'): $Dier ('A' or 'B') takes a death hit
 # (CoopTest 8 group 3 index 7) from the nearest enemy of its room, which must be active (routine 1 or 2: a dormant zombie's
@@ -4433,7 +4433,7 @@ function Test-TriggerStall([int]$Ms = 1500) {
     Tp A 4640 0 203 -90 | Out-Null; Tp B 4590 0 203 -90 | Out-Null; Start-Sleep 1.5; MarkBoth
     $setup = $sw.Elapsed.TotalSeconds
     foreach ($i in 'B', 'A') { Suspend-I $i; Start-Sleep -Milliseconds $Ms; Resume-I $i; Start-Sleep 1.5 }
-    $own = @(foreach ($i in 'A', 'B') { LogAfter $i 'trigger tr06 T8 .* runs here' 10 | % { "${i}: $($_ -replace '^\[\s*([0-9.]+).*', '$1')" } })
+    $own = @(foreach ($i in 'A', 'B') { LogAfter $i 'trigger tr06 T8 .* runs here' 10 | % { "${i}: $($_ -replace '^\[(?:[\d:.]+\s+)?\s*([\d.]+)\s+\d+\].*', '$1')" } })
     $rep = @(foreach ($i in 'A', 'B') { LogAfter $i 'replayed from the other player' 10 | ? { $_ -match 'tr06 T8' } }).Count
     [pscustomobject]@{ Ms = $Ms; Runs = $own.Count; At = ($own -join ' '); Replays = $rep; End = "A $(Room A) phase $(PhaseNo A) | B $(Room B) phase $(PhaseNo B)"
         Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
@@ -5300,7 +5300,7 @@ function Thread-Stack([string]$I, [int]$Tid = 0, [int]$Samples = 3, [int]$Bytes 
     for ($k = 0; $k -lt $Samples; $k++) { "tid ${Tid}: $([Re0Stack]::Sample($p.Id, $Tid, $Bytes))"; Start-Sleep -Milliseconds 200 }
 }
 # The log's main thread id of $I (the thread of its last story, sync or warp line: the game's thread).
-function MainTid([string]$I) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -Tail 5000 | Select-String 'coop: (story|sync): |debug: warp to' | Select-Object -Last 1; if ("$l" -match '^\[\s*[\d.]+ (\d+)\]') { [int]$Matches[1] } else { 0 } }
+function MainTid([string]$I) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -Tail 5000 | Select-String 'coop: (story|sync): |debug: warp to' | Select-Object -Last 1; if ("$l" -match '^\[(?:[\d:.]+\s+)?\s*[\d.]+\s+(\d+)\]') { [int]$Matches[1] } else { 0 } }
 # Frames of $I advance (its frame counter over $Ms): $false = its game thread stands still.
 function FrameNo([string]$I) { if ("$(& $Insp -p $I coop)" -match 'frame (\d+)') { [int64]$Matches[1] } else { -1 } }
 function FramesMove([string]$I, [int]$Ms = 400) { $f0 = FrameNo $I; Start-Sleep -Milliseconds $Ms; (FrameNo $I) -gt $f0 }

@@ -13,7 +13,9 @@ DirectInput exports to the system `dinput8.dll`.
   (`item_box=` in `mod.ini`), and an in-game debug menu (F5).
 * **Co-op.** Two-player online co-op (Rebecca on one PC, Billy on the other), started from a Steam invite.
 * **Log.** `<game>\enhanced.log`, one file that every run is appended to (never cleared); each run starts with a
-  dated `======== <date time>  new run (pid N) ========` line. Test pairs' harness moves it aside before each launch.
+  dated `======== <date time>  new run (pid N) ========` line, and every other line with
+  `[<local time> <seconds since the run's start> <thread id>]`, as in `[22:48:46.123     6.109 79624] text`. Test
+  pairs' harness moves the file aside before each launch.
 * **Tests and tools.** `<game>\enhanced-debug.ini` (or the file `RE0_ENHANCED_DEBUG_INI` names) turns on debug
   options, and with `bot=1` the bot channel (`\\.\pipe\re0-enhanced-bot`). It is never read from a mod.
 
