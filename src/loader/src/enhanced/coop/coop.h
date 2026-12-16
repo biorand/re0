@@ -133,6 +133,9 @@ namespace enhanced::coop
         float yaw = 0;
     };
     bool RemotePlayerElsewhere(RemotePlace& out);
+    // Where the other player was when its states stopped in another room (its puppet still parked here), while a new
+    // connection (its rejoin) has sent no state yet: a join's capture puts its character there.
+    bool RemotePlayerLastPlace(RemotePlace& out);
     // The other player is in a door transition (PlayerState kStateDoor): where it goes (a base room), its model and
     // direction as it started, and the base room it leaves.
     struct RemoteDoorInfo

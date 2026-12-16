@@ -1553,10 +1553,16 @@ namespace
         }
         s_apartWaitLogged = false;
         {
+            // A new connection (the guest rejoining) has no states yet: the place it left from stays known until its
+            // first one, so the join's capture can still put its character there (RemotePlayerLastPlace).
             enhanced::coop::RemotePlace place;
-            s_apartKnown = enhanced::coop::RemotePlayerElsewhere(place);
-            if (s_apartKnown)
+            if (enhanced::coop::RemotePlayerElsewhere(place))
+            {
                 s_apart = place;
+                s_apartKnown = true;
+            }
+            else if (s_remote.Count() > 0)
+                s_apartKnown = false;
         }
         game::PlayerState t;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), t))
@@ -3634,6 +3640,14 @@ namespace enhanced::coop
         out.model = st.doorModel;
         out.direction = st.doorDir;
         out.fromRoom = st.listRoom;
+        return true;
+    }
+
+    bool RemotePlayerLastPlace(RemotePlace& out)
+    {
+        if (!s_apartKnown || !s_parkedByUs || s_remote.Count() != 0 || enhanced::coop::StorySpectating())
+            return false;
+        out = s_apart;
         return true;
     }
 

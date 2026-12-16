@@ -644,7 +644,7 @@ namespace
                     continue;
                 if (known != nullptr)
                     *elsewhere = *known;
-                else if (!enhanced::coop::RemotePlayerElsewhere(*elsewhere))
+                else if (!enhanced::coop::RemotePlayerElsewhere(*elsewhere) && !enhanced::coop::RemotePlayerLastPlace(*elsewhere))
                     continue;
                 room = elsewhere->listRoom;
                 apart = true;
