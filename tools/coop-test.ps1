@@ -4128,3 +4128,64 @@ function Test-SwapResync {
         Before = "A $($before[0].Plays) B $($before[1].Plays)"; After = "A $($after[0].Plays) B $($after[1].Plays)"
         Log = @(LinesFrom B $global:M14Marks.B | Select-String 'host gives us|assigned|playerChange|plays (Billy|Rebecca)' | select -First 4 | % { $_.Line -replace '^.*?coop: ', '' }) }
 }
+# ==== Open items day (16 Dec 2026): room objects the other player's action moves, variant flags, story paths ======
+# The room objects (re0-inspect `objects`: arrange type 112 with a unit): id, slot, position, yaw, hide reasons, drawn.
+function Objs([string]$I, [int]$Id = -1) { Insp $I objects | ? { $Id -lt 0 -or $_ -match "^obj $Id " } }
+function ObjState([string]$I, [int]$Id) {
+    $l = Objs $I $Id | Select-Object -First 1
+    if ($l -match 'pos \(([-\d.]+),([-\d.]+),([-\d.]+)\) yaw ([-\d.]+) hide 0x([0-9A-F]+) drawn (\d)') {
+        [pscustomobject]@{ X = [double]$Matches[1]; Y = [double]$Matches[2]; Z = [double]$Matches[3]; Yaw = [double]$Matches[4]; Hide = [Convert]::ToInt32($Matches[5], 16); Drawn = [int]$Matches[6] }
+    }
+}
+function ObjText($o) { if ($o) { '({0:0},{1:0},{2:0}) yaw {3:0} hide 0x{4:X}' -f $o.X, $o.Y, $o.Z, $o.Yaw, $o.Hide } else { 'none' } }
+function ObjSame($a, $b) { $a -and $b -and [math]::Abs($a.X - $b.X) -lt 1 -and [math]::Abs($a.Y - $b.Y) -lt 1 -and [math]::Abs($a.Z - $b.Z) -lt 1 -and [math]::Abs((Norm (($a.Yaw - $b.Yaw) * [math]::PI / 180))) -lt 0.02 -and (($a.Hide -band 2) -eq ($b.Hide -band 2)) }
+# Starts trigger $Index of $I's room as if its condition fired there (bot CoopTest 19, through the co-op trigger hook).
+function RunTrig([string]$I, [int]$Index) { Act4 $I CoopTest 19 $Index | Out-Null }
+# Sets story flags on $I (they sync); $Flags: @{ id = value }.
+function Set-Flags([string]$I, [hashtable]$Flags) { foreach ($k in $Flags.Keys) { Flag $I ([int]$k) ([int]$Flags[$k]) }; if ($Flags.Count) { Start-Sleep -Milliseconds 400 } }
+# One action with room objects: both in $Room (warped, so the room's setup reads $Flags, set first), $Runner at $Tp
+# (x, y, z, yaw) if given, the other at $OtherTp; $Runner starts trigger $Trigger (CoopTest 19); a message or choice
+# on the runner is answered with $Keys, events are skipped (Skip-Event). Samples objects $Obj on both every ~250 ms
+# until the runner is back in play and its objects have been still for 1.5 s; then both PCs' objects must agree.
+# Returns a row: the runner's object before / after, the other PC's distinct states seen (a live move shows several).
+function Test-ObjAction([int]$Room, [int]$Trigger, [int[]]$Obj, [string]$Runner = 'A', [hashtable]$Flags = @{}, [double[]]$Tp = @(), [double[]]$OtherTp = @(),
+    [string[]]$Keys = @('Enter'), [int]$Entry = 0, [double]$TimeoutSec = 45, [switch]$NoWarp, [string]$Name = '', [int]$Via = -1) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $other = Other $Runner
+    Invincible A 1; Invincible B 1   # a long examine in a room with enemies ended in a game over once (ch04)
+    Set-Flags A $Flags
+    # A warp into the loaded room is refused: -Via first (another room), so the room's setup reads $Flags again.
+    if ($Via -ge 0) { Warp-Both $Via A 0 | Out-Null }
+    if (-not $NoWarp) { Warp-Both $Room A $Entry | Out-Null }
+    if ($Tp.Count -ge 3) { if ($Tp.Count -ge 4) { Tp $Runner $Tp[0] $Tp[1] $Tp[2] $Tp[3] } else { Tp $Runner $Tp[0] $Tp[1] $Tp[2] } }
+    if ($OtherTp.Count -ge 3) { if ($OtherTp.Count -ge 4) { Tp $other $OtherTp[0] $OtherTp[1] $OtherTp[2] $OtherTp[3] } else { Tp $other $OtherTp[0] $OtherTp[1] $OtherTp[2] } }
+    Start-Sleep -Milliseconds 400
+    $before = @{}; foreach ($o in $Obj) { $before[$o] = @{ A = (ObjState A $o); B = (ObjState B $o) } }
+    $setup = $sw.Elapsed.TotalSeconds
+    MarkBoth; RunTrig $Runner $Trigger
+    $seen = @{}; foreach ($o in $Obj) { $seen[$o] = [Collections.Generic.HashSet[string]]::new() }
+    $last = @{}; $still = [Diagnostics.Stopwatch]::StartNew(); $d = (Get-Date).AddSeconds($TimeoutSec); $keysSent = 0; $t0 = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-Date) -lt $d) {
+        $changed = $false
+        foreach ($o in $Obj) {
+            $ra = ObjState $Runner $o; $rb = ObjState $other $o
+            [void]$seen[$o].Add((ObjText $rb))
+            if ((ObjText $ra) -ne $last[$o]) { $changed = $true; $last[$o] = ObjText $ra }
+        }
+        if ($changed) { $still.Restart() }
+        $p = PhaseNo $Runner
+        # A message: Enter ends its text, the next one takes the choice's default (yes); $Keys go after the first.
+        if (($p -in 2, 5 -or ($p -eq 7 -and ((Insp $Runner ui) -match 'msg vis 1'))) -and $keysSent -lt 20) { if ($keysSent -eq 0) { K Enter 4 $Runner } else { foreach ($k in $Keys) { K $k 4 $Runner } }; $keysSent++; $still.Restart(); continue }
+        if ((EventOf $Runner).InEvent -or (EventOf $other).InEvent) { try { Skip-Event | Out-Null } catch { Write-Host $_ }; $still.Restart(); continue }
+        if ($t0.Elapsed.TotalSeconds -gt 2.5 -and $still.Elapsed.TotalSeconds -gt 1.5 -and $p -eq 1 -and -not ((Insp $Runner threads) -match "T$Trigger ")) { break }
+        Start-Sleep -Milliseconds 150
+    }
+    $rows = foreach ($o in $Obj) {
+        $fa = ObjState A $o; $fb = ObjState B $o
+        [pscustomobject]@{ Case = $(if ($Name) { $Name } else { "$(AreaCode $Room) T$Trigger" }); Runner = $Runner; Obj = $o
+            Before = ObjText $before[$o][$Runner]; After = ObjText $(if ($Runner -eq 'A') { $fa } else { $fb })
+            Other = ObjText $(if ($Runner -eq 'A') { $fb } else { $fa }); OtherSeen = $seen[$o].Count; Agree = (ObjSame $fa $fb)
+            Moved = -not (ObjSame $before[$o][$Runner] $(if ($Runner -eq 'A') { $fa } else { $fb })); Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+    }
+    $rows
+}
+function AreaCode([int]$Room) { $st = if ($Room -ge 141) { 'pl', 141 } elseif ($Room -ge 132) { 'bt', 132 } elseif ($Room -ge 99) { 'ch', 99 } elseif ($Room -ge 86) { 'dm', 86 } elseif ($Room -ge 36) { 'sh', 36 } else { 'tr', 0 }; '{0}{1:x2}' -f $st[0], ($Room - $st[1]) }
