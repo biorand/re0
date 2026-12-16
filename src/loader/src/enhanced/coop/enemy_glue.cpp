@@ -614,6 +614,7 @@ namespace
         uint32_t sinceMs;
     };
     std::map<uint32_t, OwnerRoutine> s_ownerDeathRoutine;
+    std::set<uint32_t> s_recopiedFromStart; // dying puppets recopied at a death routine's first step (once each)
     std::map<uint32_t, uint32_t> s_motionMismatchSince; // M14: dying puppet -> since when its motion differs from the owner's
     std::set<uint32_t> s_corpseDriven;                  // M14: corpses driven from the owner's state (DyingFix::Settle)
     std::map<uint32_t, uint32_t> s_dyingCopiedAt;       // M14: dying puppet -> when its death was copied
@@ -927,6 +928,7 @@ namespace
         s_fall.Clear();
         s_dyingMismatchSince.clear();
         s_ownerDeathRoutine.clear();
+        s_recopiedFromStart.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
         s_dyingCopiedAt.clear();
@@ -1510,6 +1512,7 @@ namespace
                 {
                     s_dyingMismatchSince.erase(id.Key());
                     s_ownerDeathRoutine.erase(id.Key());
+                    s_recopiedFromStart.erase(id.Key());
                     s_motionMismatchSince.erase(id.Key());
                     s_corpseDriven.erase(id.Key());
                     s_dyingCopiedAt.erase(id.Key());
@@ -1631,7 +1634,10 @@ namespace
                     {
                         // The owner's has only just entered this death routine: this one starts it too
                         // (its first step draws the death's effects), and its own routines play it out.
-                        bool fromStart = enemy::RecopyFromRoutineStart(routine, newest, ownerRoutineAgeMs);
+                        // Once: a puppet that leaves it again (a burning zombie's went back to routine 1
+                        // sub 2 the next frame) is copied as it was before.
+                        bool fromStart = enemy::RecopyFromRoutineStart(routine, newest, ownerRoutineAgeMs) &&
+                                         s_recopiedFromStart.insert(id.Key()).second;
                         if (s_dyingRecopies++ < 50)
                             enhanced::Log("coop: enemy: puppet slot %u %s here (routine %u sub %u hp %d); the owner's is dead "
                                          "(routine %u sub %u hp %d, for %u ms): its death state again%s",
@@ -2418,6 +2424,7 @@ namespace enhanced::coop
                 s_fall.Clear();
         s_dyingMismatchSince.clear();
         s_ownerDeathRoutine.clear();
+        s_recopiedFromStart.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
         s_dyingCopiedAt.clear();
@@ -2686,6 +2693,7 @@ namespace enhanced::coop
             s_fall.Clear();
         s_dyingMismatchSince.clear();
         s_ownerDeathRoutine.clear();
+        s_recopiedFromStart.clear();
         s_motionMismatchSince.clear();
         s_corpseDriven.clear();
         s_dyingCopiedAt.clear();
