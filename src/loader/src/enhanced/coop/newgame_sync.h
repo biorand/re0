@@ -55,6 +55,68 @@ namespace enhanced::coop::sync
         return op == kSaveOpSave && slot == kSaveSlotOptions && !slotBorrowed && !saveFileShared;
     }
 
+    // The save guard's verdict for one op of the save manager at its first step (sync_glue.cpp's RefusedSaveOp; the
+    // dispatch's calls of execCreate, execDestroy and execSave are hooked). Later steps of an op always run.
+    enum class SaveExec : uint8_t
+    {
+        Create,  // op 1: a new, empty file
+        Destroy, // op 2: deletes the file
+        Save,    // ops 3, 4: a slot, a copy, the system data (0x15) or all slots (0x18)
+    };
+    struct SaveOpQuery
+    {
+        SaveExec exec = SaveExec::Save;
+        int32_t op = 0, slot = 0;
+        bool firstStep = true;         // the op's first step (+0x08 == 1)
+        bool session = false;          // a co-op session
+        bool guest = false;            // this PC is the session's guest
+        int saveSlotOnly = -1;         // the test switch save_slot_only (0-based), -1 off (and off with save_file)
+        bool typewriter = false;       // a co-op typewriter's save screen is open, after its read of the file
+        bool typewriterCreate = false; // that typewriter's read found no file and asked for a new one
+        bool slotBorrowed = false;     // a join load borrowed a slot (the host's record is in the mirror)
+        bool fileShared = false;       // both instances use one data0.bin (the one-PC rig)
+        bool fileMissing = false;      // a read of this PC's file said there is none
+    };
+    enum class SaveVerdict : uint8_t
+    {
+        Run,                // as the game does
+        RefuseTestSlot,     // save_slot_only: another slot, or a new or deleted file
+        SkipSystemData,     // a co-op typewriter save's system data (type 0x15): not written, reported done
+        GuestTypewriter,    // the guest's typewriter save of one slot, to its own file
+        GuestCreate,        // the guest's typewriter found no file: its new file
+        GuestOptionsCreate, // the guest's Options save with no file yet: the new file instead (it holds the options)
+        GuestOptions,       // the guest's Options save into its own file
+        Refuse,             // the guest never writes otherwise (result 5, the game's own failure)
+    };
+
+    inline SaveVerdict DecideSaveOp(const SaveOpQuery& q)
+    {
+        if (!q.firstStep)
+            return SaveVerdict::Run;
+        if (q.saveSlotOnly >= 0 && (q.exec != SaveExec::Save || (q.slot >= 0 && q.slot < 20 && q.slot != q.saveSlotOnly)))
+            return SaveVerdict::RefuseTestSlot;
+        if (q.session && q.exec == SaveExec::Save && q.slot == kSaveSlotOptions && q.typewriter)
+            return SaveVerdict::SkipSystemData;
+        if (q.guest && q.exec == SaveExec::Save && q.typewriter)
+            return SaveVerdict::GuestTypewriter;
+        if (q.guest && q.exec == SaveExec::Create && q.typewriterCreate && !q.fileShared)
+            return SaveVerdict::GuestCreate;
+        if (!q.guest)
+            return SaveVerdict::Run;
+        if (q.exec == SaveExec::Save && q.op == kSaveOpSave && q.slot == kSaveSlotOptions && q.fileMissing && !q.fileShared && !q.slotBorrowed)
+            return SaveVerdict::GuestOptionsCreate;
+        if (q.exec == SaveExec::Save && GuestMayWriteSave(q.op, q.slot, q.slotBorrowed, q.fileShared))
+            return SaveVerdict::GuestOptions;
+        return SaveVerdict::Refuse;
+    }
+
+    // A typewriter's read of the save file found none (result 3): a new file is made first where this PC owns its file:
+    // always on the host, on the guest only when its file isn't the host's too (the one-PC rig: the host's file).
+    inline bool TypewriterCreatesFile(int32_t readResult, bool guest, bool fileShared)
+    {
+        return readResult == 3 && (!guest || !fileShared);
+    }
+
     // Whether a guest's UDP peer address is this PC (127.x.x.x, localhost or ::1): both instances then use the same
     // Steam account's data0.bin.
     inline bool IsLoopbackPeer(const char* address)

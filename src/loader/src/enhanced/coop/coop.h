@@ -19,6 +19,14 @@ namespace enhanced::coop
     // line or with a [coop] section in enhanced-debug.ini.
     void InstallInstanceHooks(HMODULE exe);
 
+    // Tests (save_redirect.cpp): save_file=<path> in enhanced-debug.ini's [coop] makes data0.bin that local file. From
+    // DllMain, after the config. SaveRedirected: it is on (this game's save file is its own, not the shared one).
+    void InstallSaveRedirect(HMODULE exe);
+    bool SaveRedirected();
+    // Whether data0.bin exists for this PC (ISteamRemoteStorage FileExists, or the save_file= test file): 1 yes, 0 no,
+    // -1 no storage interface.
+    int SaveFileExists();
+
     // From DllMain, always (config.cpp): the [coop] section of enhanced-debug.ini (debugIniPath; null
     // or a missing file = none) and then the command line's session (CoopArgsToSettings: --host /
     // --join / --name / --steam, which win). Logs which co-op source is active. Returns true when
@@ -267,6 +275,10 @@ namespace enhanced::coop
     // the opening (Esc is a skip vote there) it is this player's vote, unless `force`; otherwise, and
     // with `force`, Esc goes in through the story's injection (what a passed vote presses).
     void StoryDebugSkip(bool force);
+    // Tests (bot CoopTest 43): presses DirectInput key dik here through the story's injection (state and buffered data).
+    void StoryTestPressKey(uint8_t dik);
+    // Tests (bot CoopTest 45): starts the options save (op 3, slot 0x15) as leaving the Options list with a change does.
+    void SyncTestOptionsSave();
     // Test (bot CoopTest 8): the nearest live enemy hits our player or the other player's puppet through
     // the player's damage entry (the co-op routing included); group/index of pl_damage.inl's hit table.
     void EnemyDebugHit(bool ownPlayer, int group, int index);

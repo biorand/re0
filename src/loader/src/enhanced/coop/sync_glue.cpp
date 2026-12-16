@@ -12,9 +12,11 @@
 #include "../coop/coop.h"
 #include "../coop/combat_format.h"
 #include "../coop/invite.h"
+#include "../coop/box_sync.h"
 #include "../coop/caption_sync.h"
 #include "../coop/newgame_sync.h"
 #include "../coop/sync_session.h"
+#include "../coop/team_stats.h"
 #include "../coop/transport.h"
 #include "../guard.h"
 #include "../hook.h"
@@ -96,6 +98,21 @@ namespace
     constexpr int kPhaseDead = 14;
     constexpr int kPhaseMessage = 2;                  // cRoomPhaseMessage: a message or a choice
     constexpr int kPhaseSubScreen = 5;                // the item screen (a take prompt) or the inventory
+    constexpr int kPhaseSave = 6;                     // cRoomPhaseSave: the save screen
+    constexpr uint8_t kClearSavePoint = 0x0C;         // sSaveManager::mSavePoint of the clear save's list
+
+    // The game is over here: the staff roll, the results, or the clear save's list after them (open items day, 16 Dec 2026).
+    bool InEnding()
+    {
+        auto rc = ::game::room::sRoomControl::m_instance;
+        if (rc == nullptr)
+            return false;
+        int phase = rc->mPhases.mPhase;
+        if (phase == sync::kPhaseStaffRoll || phase == sync::kPhaseResults)
+            return true;
+        auto sm = ::game::save::sSaveManager::m_instance;
+        return phase == kPhaseSave && sm != nullptr && sm->mSavePoint == kClearSavePoint;
+    }
     constexpr uintptr_t kInitGameOver = 0x5ADCA0;    // hooked at its call sites: sGameOver::initGameOver
 
     template <class T>
@@ -1325,7 +1342,13 @@ namespace
             UndoBag(u);
         if (!s_apply.bagUndos.empty())
             s_ownBagEdited = true;
-        if (s_apply.saveRequested && IsHost())
+        if (s_apply.saveRequested && IsHost() && InEnding())
+        {
+            // A guest back at its title after the ending asks for this game (M14): a record of the ending would put it back
+            // into the staff roll. The game is over; the guest stays at its title.
+            enhanced::Log("coop: sync: the guest asked for this game during the ending: not sent (the game is over here)");
+        }
+        else if (s_apply.saveRequested && IsHost())
         {
             std::vector<uint8_t> record;
             if (CaptureRecord(record))
@@ -1828,8 +1851,13 @@ namespace enhanced::coop
     bool SaveFileShared()
     {
         const auto& cfg = GetConfig();
-        return !cfg.steam && sync::IsLoopbackPeer(cfg.peer.c_str());
+        return !cfg.steam && sync::IsLoopbackPeer(cfg.peer.c_str()) && !SaveRedirected();
     }
+
+    // This PC has no save file (open items day, 16 Dec 2026): a read said so (result 3: the title's boot read, whose
+    // "Create save data?" the guest answers No, or a typewriter's read). Cleared once a write made one.
+    bool s_saveFileMissing;
+    constexpr int32_t kSaveResultNoFile = 3;
 
     // Test session fixes (16 Dec 2026): the guest saves at a typewriter, as in single player, to its own save file.
     // The save screen reads only the file's header before it saves (op 6, 0x612A10: "Loading content" and the
@@ -1842,6 +1870,7 @@ namespace enhanced::coop
     {
         Idle,
         Reading,
+        Creating, // the read found no save file: a new one first (op 1), as the title's "Create save data?" Yes does
         Done,
     };
     TypewriterRead s_twState = TypewriterRead::Idle;
@@ -1862,49 +1891,80 @@ namespace enhanced::coop
 
     void RefusedSaveOp(::game::save::cSaveManager* mgr, void (::game::save::cSaveManager::*orig)())
     {
-        // The test guard (save_slot_only=): no other slot, no new or deleted file.
-        int only = GetConfig().saveSlotOnly;
-        if (only >= 0 && mgr->mStep == 1 && (orig != &::game::save::cSaveManager::execSave || (mgr->mSlot >= 0 && mgr->mSlot < 20 && mgr->mSlot != only)))
+        using ::game::save::cSaveManager;
+        const auto& cfg = GetConfig();
+        sync::SaveOpQuery q;
+        q.exec = orig == &cSaveManager::execCreate ? sync::SaveExec::Create : orig == &cSaveManager::execDestroy ? sync::SaveExec::Destroy : sync::SaveExec::Save;
+        q.op = mgr->mOp;
+        q.slot = mgr->mSlot;
+        q.firstStep = mgr->mStep == 1;
+        q.session = cfg.session;
+        q.guest = GuestNoSave();
+        q.saveSlotOnly = SaveRedirected() ? -1 : cfg.saveSlotOnly; // a redirected file is the test's own
+        q.typewriter = q.exec == sync::SaveExec::Save && TypewriterSaveAllowed(mgr);
+        q.typewriterCreate = s_twState == TypewriterRead::Creating;
+        q.slotBorrowed = s_slotBorrowed;
+        q.fileShared = SaveFileShared();
+        // No file on this PC: the title said so (its create prompt), the typewriter's read found none, or nothing was read or
+        // made in this process and the storage has none (a guest that joined before its title read the file: the header has
+        // no owner, and a save would end with result 5, "Failed to save"). With a file there, nothing is made (it would
+        // replace that file).
+        q.fileMissing = s_saveFileMissing || (mgr->fileOwner() == 0 && SaveFileExists() == 0);
+        auto refuse = [&](int32_t result)
         {
-            Log("coop: sync: save op %d (slot %d) refused: save_slot_only=%d (a test)", mgr->mOp, mgr->mSlot + 1, only + 1);
-            mgr->mResult = kSaveResultRefused;
+            mgr->mResult = result;
             mgr->mStep = 0;
-            return;
-        }
-        // The save worker's second write is the system data (type 0x15, 0x6139F0: the options and sGameInfo's records
-        // from this game, the owner set only after the copy). In a co-op typewriter save it isn't written, on either
-        // PC: the file keeps the system data it had (the slot's write keeps the header the read brought, mSystem is
-        // that same copy). Reported as done (result 0), so the save screen says the save worked.
-        if (GetConfig().session && mgr->mStep == 1 && orig == &::game::save::cSaveManager::execSave && mgr->mSlot == 0x15 &&
-            TypewriterSaveAllowed(mgr))
+        };
+        switch (sync::DecideSaveOp(q))
         {
+        case sync::SaveVerdict::Run:
+            if (q.firstStep && q.exec == sync::SaveExec::Create)
+                s_saveFileMissing = false;
+            (mgr->*orig)();
+            return;
+        case sync::SaveVerdict::RefuseTestSlot:
+            // The test guard (save_slot_only=): no other slot, no new or deleted file.
+            Log("coop: sync: save op %d (slot %d) refused: save_slot_only=%d (a test)", mgr->mOp, mgr->mSlot + 1, cfg.saveSlotOnly + 1);
+            refuse(kSaveResultRefused);
+            return;
+        case sync::SaveVerdict::SkipSystemData:
+            // The save worker's second write is the system data (type 0x15, 0x6139F0: the options and sGameInfo's records
+            // from this game, the owner set only after the copy). In a co-op typewriter save it isn't written, on either
+            // PC: the file keeps the system data it had (the slot's write keeps the header the read brought, mSystem is
+            // that same copy). Reported as done (result 0), so the save screen says the save worked.
             Log("coop: sync: typewriter save: the system data (type 0x15) not written: the file keeps its own");
-            mgr->mResult = 0;
-            mgr->mStep = 0;
+            refuse(0);
             return;
-        }
-        if (GuestNoSave() && mgr->mStep == 1 && orig == &::game::save::cSaveManager::execSave && TypewriterSaveAllowed(mgr))
-        {
+        case sync::SaveVerdict::GuestTypewriter:
             Log("coop: sync: the guest saves at a typewriter: slot %d of its own save file (read %llu ms before)", mgr->mSlot + 1,
                 static_cast<unsigned long long>(NowMs64() - s_typewriterReadMs));
             (mgr->*orig)();
             return;
-        }
-        if (!GuestNoSave() || mgr->mStep != 1)
-        {
+        case sync::SaveVerdict::GuestCreate:
+            Log("coop: sync: the guest's typewriter: this PC has no save file: a new one (op 1), then the save");
+            s_saveFileMissing = false;
             (mgr->*orig)();
             return;
-        }
-        // The Options menu's save (op 3, slot 0x15): this PC's options, written into its own file.
-        if (sync::GuestMayWriteSave(mgr->mOp, mgr->mSlot, s_slotBorrowed, SaveFileShared()))
-        {
+        case sync::SaveVerdict::GuestOptionsCreate:
+            // No file yet, so nothing in it to keep: the new file (op 1) is written with this game's system data, the
+            // options just set included (execCreate's storeSystemData 0x6139F0), and this user as its owner. The op is
+            // run as op 1 from here on (the request's state is create's: slot 0x15, step 1).
+            Log("coop: sync: the options are saved on the guest: this PC has no save file yet: a new one with them (op 3 -> op 1)");
+            s_saveFileMissing = false;
+            mgr->mOp = 1;
+            mgr->execCreate();
+            return;
+        case sync::SaveVerdict::GuestOptions:
+            // The Options menu's save (op 3, slot 0x15): this PC's options, written into its own file.
             Log("coop: sync: the options are saved on the guest (op %d, slot 0x%X)", mgr->mOp, mgr->mSlot);
+            if (mgr->fileOwner() == 0)
+                Log("coop: sync: note: this PC's save file was never read here (joined before the title read it): the game will refuse the write (result 5)");
             (mgr->*orig)();
             return;
+        case sync::SaveVerdict::Refuse: break;
         }
         Log("coop: sync: save op %d (slot %d) refused: only the host writes the save file in co-op", mgr->mOp, mgr->mSlot);
-        mgr->mResult = kSaveResultRefused;
-        mgr->mStep = 0;
+        refuse(kSaveResultRefused);
         StoryNoteOnlyHostSaves();
     }
     void __fastcall Hook_ExecCreate(::game::save::cSaveManager* mgr) { RefusedSaveOp(mgr, &::game::save::cSaveManager::execCreate); }
@@ -1990,10 +2050,288 @@ namespace enhanced::coop
             title->createPrompt();
             return;
         }
-        Log("coop: sync: no save file on this PC: not created (the co-op guest never writes the save file)");
+        // Open items day (16 Dec 2026): where this PC's file is its own, the first typewriter or Options save makes it.
+        s_saveFileMissing = true;
+        Log("coop: sync: no save file on this PC: not created now (%s)",
+            SaveFileShared() ? "the co-op guest never writes the host's save file" : "the first save here makes it: a typewriter or the Options");
         if (auto menu = title->mpMenu)
             menu->set(0x0B, false);
         title->mState = 6;
+    }
+
+    // --- The results' counts as the team's (team_stats.h, open items day 16 Dec 2026) ---------------------------------
+    // The three increments of the results' counts read sGameInfo::getGameState right before `inc word [eax+n]`: their
+    // calls go through a hook that counts the increment for the other player, then returns the state as before.
+    constexpr uintptr_t kGetGameState = 0x59CF40;
+    constexpr uintptr_t kKillCountSite = 0x417CD4;     // sEnemy::notifyEnemyDead: a kill by the main player (+0x12)
+    constexpr uintptr_t kShotCountSite = 0x4FA7CA;     // cPlayerThink::notifyAttack(player, weapon): a shot (+0x14)
+    constexpr uintptr_t kRecoveryCountSite = 0x404293; // sAchievementUnlocker::onUseItem: a recovery item used (+0x16)
+    // notifyAttack (`ret 8`) did `sub esp, 8` before the call: its first argument, the player who fired, is 0x10 above
+    // the hook's return address.
+    constexpr size_t kShotPlayerArgOffset = 0x10;
+    sync::TeamStatsSync s_teamStats;
+    ::game::game_info::GameState s_otherShots; // a shot of the other player's puppet counts here, not in the game
+    uint32_t s_otherShotsSkipped;
+    int s_teamLastPhase = -1;
+    // The play time the results show, held from the staff roll on (the game's clock runs on through the staff roll and the
+    // results, at each PC's own frame rate): the host's at its staff roll; -1 outside the ending.
+    float s_endTime = -1.0f;
+
+    bool TeamStatsLive() { return s_session != nullptr && s_join == Join::Synced; }
+
+    ::game::game_info::GameState* __fastcall Hook_KillCount(::game::game_info::sGameInfo* gi)
+    {
+        if (TeamStatsLive())
+            s_teamStats.OnLocal(sync::Stat::Kill);
+        return gi->getGameState();
+    }
+    ::game::game_info::GameState* __fastcall Hook_ShotCount(::game::game_info::sGameInfo* gi)
+    {
+        // A shot replayed by the other player's puppet: that player's own PC counts it and sends it. Every shot of this
+        // player's own character counts here.
+        auto shooter = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(_AddressOfReturnAddress()) + kShotPlayerArgOffset);
+        auto players = ::game::chara::sPlayer::m_instance;
+        bool own = players == nullptr || players->mpControlled == nullptr || shooter == players->mpControlled;
+        if (!own && GetConfig().session)
+        {
+            if (s_otherShotsSkipped++ % 50 == 0)
+                Log("coop: sync: results: a shot of the other player's puppet: not counted here (its own PC counts it; %u so far)", s_otherShotsSkipped);
+            return &s_otherShots;
+        }
+        if (TeamStatsLive())
+            s_teamStats.OnLocal(sync::Stat::Shot);
+        return gi->getGameState();
+    }
+    ::game::game_info::GameState* __fastcall Hook_RecoveryCount(::game::game_info::sGameInfo* gi)
+    {
+        if (TeamStatsLive())
+            s_teamStats.OnLocal(sync::Stat::Recovery);
+        return gi->getGameState();
+    }
+
+    ::game::game_info::GameState* GameCounts()
+    {
+        auto gi = ::game::game_info::sGameInfo::m_instance;
+        return gi != nullptr && CurrentArea() == Area::Game ? gi->getGameState() : nullptr;
+    }
+
+    void OnTeamStats(const std::vector<uint8_t>& payload)
+    {
+        sync::TeamStats m;
+        if (!sync::Decode(payload, m))
+        {
+            Log("coop: sync: results: a malformed TeamStats (%zu bytes)", payload.size());
+            return;
+        }
+        auto gs = GameCounts();
+        if (gs == nullptr)
+            return; // not in a game: the next game's counts come from its start (a new game or the host's record)
+        if (m.kind == sync::TeamStatsKind::Add)
+        {
+            sync::StatCounts c{gs->mKillCount, gs->mShotCount, gs->mRecoveryCount};
+            auto n = sync::AddRemote(c, m);
+            gs->mKillCount = n.kills;
+            gs->mShotCount = n.shots;
+            gs->mRecoveryCount = n.recoveries;
+            if (m.kills != 0 || m.recoveries != 0)
+                Log("coop: sync: results: the other player's +%u kill(s), +%u shot(s), +%u recover(ies): kills %u, shots %u, recoveries %u",
+                    m.kills, m.shots, m.recoveries, n.kills, n.shots, n.recoveries);
+            return;
+        }
+        if (IsHost())
+            return;
+        float t;
+        std::memcpy(&t, &m.playTimeBits, sizeof(t));
+        Log("coop: sync: results: the host's saves %u and play time %.0f frames shown here (were %d, %.0f)", m.saves, t, gs->mSaveCount,
+            gs->mPlayTime);
+        gs->mSaveCount = static_cast<int32_t>(m.saves);
+        gs->mPlayTime = t;
+        s_endTime = t; // held from here (TeamStatsTick)
+    }
+
+    // Every late frame: what this player added goes to the other one; the host's saves and time at the ending.
+    void TeamStatsTick(Area area)
+    {
+        if (!TeamStatsLive())
+        {
+            s_teamStats.Reset();
+            s_teamLastPhase = -1;
+            s_endTime = -1.0f;
+            return;
+        }
+        sync::Outbox out;
+        s_teamStats.Flush(out);
+        auto rc = ::game::room::sRoomControl::m_instance;
+        int phase = area == Area::Game && rc != nullptr ? rc->mPhases.mPhase : -1;
+        if (IsHost() && sync::HostTotalsDue(s_teamLastPhase, phase))
+            if (auto gs = GameCounts())
+            {
+                uint32_t bits;
+                std::memcpy(&bits, &gs->mPlayTime, sizeof(bits));
+                sync::Post(out, sync::SyncMessage::TeamStats, sync::TeamStatsSync::HostTotals(static_cast<uint32_t>(gs->mSaveCount), bits));
+                if (s_endTime < 0.0f)
+                    s_endTime = gs->mPlayTime;
+                Log("coop: sync: results: room phase %d: the host's saves %d and play time %.0f frames sent (kills %u, shots %u, recoveries %u)", phase,
+                    gs->mSaveCount, gs->mPlayTime, gs->mKillCount, gs->mShotCount, gs->mRecoveryCount);
+            }
+        s_teamLastPhase = phase;
+        // Both results show the same time: the clock held at the host's staff-roll time (a safe default; in single player
+        // the staff roll's time counts too, and it differs with each PC's frame rate and skip).
+        // The held time is the game's: forgotten outside a game (the title after the ending, a load). The guest's can come
+        // before its own staff roll.
+        auto held = GameCounts();
+        if (held == nullptr)
+            s_endTime = -1.0f;
+        else if (s_endTime >= 0.0f && InEnding())
+            held->mPlayTime = s_endTime;
+        Send(out);
+    }
+
+    void InstallTeamStats()
+    {
+        int n = 0;
+        n += PatchCall(kKillCountSite, kGetGameState, reinterpret_cast<void*>(&Hook_KillCount)) ? 1 : 0;
+        n += PatchCall(kShotCountSite, kGetGameState, reinterpret_cast<void*>(&Hook_ShotCount)) ? 1 : 0;
+        n += PatchCall(kRecoveryCountSite, kGetGameState, reinterpret_cast<void*>(&Hook_RecoveryCount)) ? 1 : 0;
+        Log("coop: sync: the results' kills, shots and recoveries are the team's: count sites %d/3", n);
+    }
+
+    // ---- One item box for both players (box_sync.h) ----
+    box::BoxSync s_boxSync;
+    bool s_boxLive;            // the last tick saw TeamStatsLive (a session past its join)
+    uint32_t s_boxGeneration;  // ItemBoxContents' number at the last tick
+    std::vector<box::BoxChange> s_boxOut; // this player's changes, sent at the next tick
+    bool s_boxFullDue;         // host: the guest asked for the whole box
+
+    std::vector<box::Item> BoxItemsOf(const ItemBoxItems& pairs)
+    {
+        std::vector<box::Item> out;
+        for (const auto& [id, count] : pairs)
+            out.push_back(box::Item{id, count});
+        return out;
+    }
+    ItemBoxItems PairsOf(const std::vector<box::Item>& items)
+    {
+        ItemBoxItems out;
+        for (const box::Item& item : items)
+            out.emplace_back(item.id, item.count);
+        return out;
+    }
+    std::vector<sync::BoxItem> WireOf(const std::vector<box::Item>& items)
+    {
+        std::vector<sync::BoxItem> out;
+        for (const box::Item& item : items)
+            if (out.size() < sync::BoxItems::kMaxItems)
+                out.push_back(sync::BoxItem{item.id, item.count});
+        return out;
+    }
+    std::vector<box::Item> ItemsOf(const std::vector<sync::BoxItem>& wire)
+    {
+        std::vector<box::Item> out;
+        for (const sync::BoxItem& item : wire)
+            out.push_back(box::Item{item.id, item.count});
+        return out;
+    }
+
+    void ApplyBoxResult(const box::BoxSync::Result& r, const char* what)
+    {
+        if (r.missing != 0)
+            Log("coop: sync: item box: %d item(s) the other player took were not in the box here (both took them)", r.missing);
+        if (!r.replace)
+            return;
+        if (!ItemBoxReplace(PairsOf(r.contents)))
+            Log("coop: sync: item box: error: could not set the box (%s)", what);
+        else
+            Log("coop: sync: item box: %s: %zu item(s) now", what, r.contents.size());
+    }
+
+    // The box screen closed here (itembox.cpp, game thread).
+    void OnBoxClosed(const ItemBoxItems& atOpen, const ItemBoxItems& atClose)
+    {
+        if (!s_boxLive)
+            return;
+        box::BoxChange change;
+        auto r = s_boxSync.OnLocalClose(BoxItemsOf(atOpen), BoxItemsOf(atClose), change);
+        if (!change.Empty())
+        {
+            Log("coop: sync: item box: closed here: -%zu +%zu item(s), sent", change.removed.size(), change.added.size());
+            s_boxOut.push_back(std::move(change));
+        }
+        ApplyBoxResult(r, "the other player's changes made while it was open");
+    }
+
+    void OnBoxItems(const std::vector<uint8_t>& payload)
+    {
+        sync::BoxItems m;
+        if (!sync::Decode(payload, m))
+        {
+            Log("coop: sync: item box: a malformed BoxItems (%zu bytes)", payload.size());
+            return;
+        }
+        if (!ItemBoxEnabled())
+            return; // the mods differ (the join checks their hash)
+        bool open = ItemBoxIsOpen();
+        if (m.kind == sync::BoxItemsKind::Request)
+        {
+            if (IsHost())
+                s_boxFullDue = true; // the next tick sends the whole box
+            return;
+        }
+        if (m.kind == sync::BoxItemsKind::Full)
+        {
+            if (IsHost())
+                return;
+            ApplyBoxResult(s_boxSync.OnRemoteFull(ItemsOf(m.added), open), "the host's box");
+            if (open)
+                Log("coop: sync: item box: the host's box waits until the box here closes");
+            return;
+        }
+        ItemBoxItems now;
+        ItemBoxContents(now);
+        box::BoxChange c{ItemsOf(m.removed), ItemsOf(m.added)};
+        ApplyBoxResult(s_boxSync.OnRemoteChange(c, open, BoxItemsOf(now)), "the other player's change");
+        if (open)
+            Log("coop: sync: item box: the other player's change (-%zu +%zu) waits until the box here closes", c.removed.size(), c.added.size());
+    }
+
+    // Every late frame: this player's changes go out; the host sends its whole box when the guest joins and after
+    // its own load or new game; the guest asks for it after its own.
+    void BoxTick()
+    {
+        if (!ItemBoxEnabled())
+            return;
+        bool live = TeamStatsLive();
+        ItemBoxItems now;
+        uint32_t generation = ItemBoxContents(now);
+        bool joined = live && !s_boxLive;
+        s_boxLive = live;
+        if (!live)
+        {
+            s_boxSync.Reset();
+            s_boxOut.clear();
+            s_boxGeneration = generation;
+            return;
+        }
+        sync::Outbox out;
+        for (const box::BoxChange& c : s_boxOut)
+            sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Change, WireOf(c.removed), WireOf(c.added)});
+        s_boxOut.clear();
+        if (joined || s_boxFullDue || generation != s_boxGeneration)
+        {
+            s_boxFullDue = false;
+            if (IsHost())
+            {
+                sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Full, {}, WireOf(BoxItemsOf(now))});
+                Log("coop: sync: item box: the whole box sent (%zu item(s)%s)", now.size(), joined ? ", the guest joined" : "");
+            }
+            else if (!joined)
+            {
+                sync::Post(out, sync::SyncMessage::BoxItems, sync::BoxItems{sync::BoxItemsKind::Request, {}, {}});
+                Log("coop: sync: item box: replaced here (a load or a new game): the host's box asked for");
+            }
+            s_boxGeneration = generation;
+        }
+        Send(out);
     }
 
     void InstallSaveGuard()
@@ -2263,6 +2601,8 @@ namespace enhanced::coop
         for (auto site : kCreateItemSites)
             m += PatchCall(site, kCreateItem, reinterpret_cast<void*>(&Hook_CreateItem)) ? 1 : 0;
         Log("coop: sync: pickup call sites hooked %d/4, drop call sites %d/2", n, m);
+        InstallTeamStats();
+        ItemBoxSetCloseListener(&OnBoxClosed); // one item box for both players (box_sync.h)
         {
             auto slot = reinterpret_cast<uintptr_t*>(kTitleMoveSlot);
             void* hook = reinterpret_cast<void*>(&Hook_TitleMove);
@@ -2631,6 +2971,19 @@ namespace enhanced::coop
                 s_twState = TypewriterRead::Idle;
                 return -1;
             }
+            if (sync::TypewriterCreatesFile(save->mResult, GuestNoSave(), SaveFileShared()))
+            {
+                // Open items day (16 Dec 2026): no save file on this PC (a guest PC that never saved, or a "Create save
+                // data?" answered No): a new one first, as the title's Yes does; then the save as with a file.
+                s_saveFileMissing = true;
+                int32_t readResult = save->mResult; // create() starts a new op
+                if (!save->create())
+                    return 0;
+                Log("coop: sync: typewriter: this PC has no save file (read result %d): a new one first (op 1)", readResult);
+                s_twState = TypewriterRead::Creating;
+                s_twStartMs = now;
+                return 0;
+            }
             if (save->mResult != 0)
             {
                 Log("coop: sync: typewriter: reading the save file failed (result %d): no save here", save->mResult);
@@ -2648,6 +3001,28 @@ namespace enhanced::coop
             Log("coop: sync: typewriter: the save file read first (%llu ms; op 5 type 0x16: the mirror and the slot list, nothing "
                 "applied to the game)",
                 static_cast<unsigned long long>(now - s_twStartMs));
+            return 1;
+        case TypewriterRead::Creating:
+            if (busy)
+            {
+                if (now - s_twStartMs < 15000)
+                    return 0;
+                Log("coop: sync: typewriter: the new save file wasn't made in 15 s: no save here");
+                s_twState = TypewriterRead::Idle;
+                return -1;
+            }
+            if (save->mResult != 0)
+            {
+                Log("coop: sync: typewriter: making the save file failed (result %d): no save here", save->mResult);
+                s_twState = TypewriterRead::Idle;
+                return -1;
+            }
+            // The new file: 20 blank slots in the mirror, the system data from this game with this user as the owner, in
+            // mSystem and the file's header both (execCreate's storeSystemData). The save goes on as after a read.
+            s_saveFileMissing = false;
+            s_twState = TypewriterRead::Done;
+            s_typewriterReadMs = now;
+            Log("coop: sync: typewriter: a new save file made (%llu ms): the save goes on", static_cast<unsigned long long>(now - s_twStartMs));
             return 1;
         case TypewriterRead::Done:
             return 1;
@@ -2770,6 +3145,20 @@ namespace enhanced::coop
             return true;
         if (!sync::IsSyncMessage(type))
             return false;
+        // The other player's counts (team_stats.h): as they come, in any game frame (menus, events, the ending).
+        if (type == static_cast<uint16_t>(sync::SyncMessage::TeamStats))
+        {
+            if (Opt().sync)
+                Guarded([&] { OnTeamStats(payload); });
+            return true;
+        }
+        // The other player's item box changes (box_sync.h): as they come; a change waits while the box here is open.
+        if (type == static_cast<uint16_t>(sync::SyncMessage::BoxItems))
+        {
+            if (Opt().sync)
+                Guarded([&] { OnBoxItems(payload); });
+            return true;
+        }
         // M14: the new-game follow and the opening's skip vote are handled as they come, outside the
         // session (which doesn't run yet). This is the game thread (OnLateFrame's receive).
         if (type == static_cast<uint16_t>(sync::SyncMessage::NewGame) || type == static_cast<uint16_t>(sync::SyncMessage::NewGameAck) ||
@@ -2983,6 +3372,8 @@ namespace enhanced::coop
                 EnemyOnEventFrame(rc != nullptr ? rc->mPhases.mPhase : -1, LocalRoom());
             }
             s_playableFrame = false;
+            TeamStatsTick(area);
+            BoxTick();
             CaptionTick(area);
             UpdateStatusText();
         });
@@ -3249,5 +3640,22 @@ namespace enhanced::coop
         if (ReadFrame(g))
             s_session->Rebase(g);
         Log("coop: sync: desync test: flag 0x%03X set to %d on this PC only (not sent)", flag, value ? 1 : 0);
+    }
+
+    void SyncTestOptionsSave()
+    {
+        // The options save writes the whole file: only a redirected one (save_file=), never the shared data0.bin.
+        if (!SaveRedirected())
+        {
+            Log("coop: sync: test (CoopTest 45): refused: only with save_file= (a local test file)");
+            return;
+        }
+        auto save = SaveObject();
+        if (save == nullptr || !save->save(0x15, 0))
+        {
+            Log("coop: sync: test (CoopTest 45): the options save didn't start (no save manager, or another op runs)");
+            return;
+        }
+        Log("coop: sync: test (CoopTest 45): the options save started (op 3, slot 0x15), as the Options list does");
     }
 }

@@ -8,6 +8,8 @@
 #include "enhanced/coop/newgame_sync.h"
 #include "enhanced/coop/caption_sync.h"
 #include "enhanced/coop/sync_session.h"
+#include "enhanced/coop/team_stats.h"
+#include "enhanced/coop/box_sync.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1630,6 +1632,215 @@ void TestBorrowedSlotReturns()
     CHECK(returnedAt == 3);
 }
 
+// The save guard (sync_glue.cpp's RefusedSaveOp) as a decision (open items day, 16 Dec 2026): what each PC may write.
+void TestDecideSaveOp()
+{
+    auto q = [](SaveExec exec, int32_t op, int32_t slot) {
+        SaveOpQuery s;
+        s.exec = exec;
+        s.op = op;
+        s.slot = slot;
+        s.session = true;
+        return s;
+    };
+    // The host saves as in single player; later steps of any op run on any PC.
+    CHECK(DecideSaveOp(q(SaveExec::Save, 3, 4)) == SaveVerdict::Run);
+    CHECK(DecideSaveOp(q(SaveExec::Create, 1, 0x15)) == SaveVerdict::Run);
+    CHECK(DecideSaveOp(q(SaveExec::Destroy, 2, 0x15)) == SaveVerdict::Run);
+    auto g = q(SaveExec::Save, 3, 4);
+    g.guest = true;
+    CHECK(DecideSaveOp(g) == SaveVerdict::Refuse); // a slot without a typewriter (a debug save, the clear save's list)
+    g.firstStep = false;
+    CHECK(DecideSaveOp(g) == SaveVerdict::Run);
+    // The guest: never a new or deleted file, never all slots, unless as below.
+    auto c = q(SaveExec::Create, 1, 0x15);
+    c.guest = true;
+    CHECK(DecideSaveOp(c) == SaveVerdict::Refuse);
+    auto d = q(SaveExec::Destroy, 2, 0x15);
+    d.guest = true;
+    CHECK(DecideSaveOp(d) == SaveVerdict::Refuse);
+    auto all = q(SaveExec::Save, 3, 0x18);
+    all.guest = true;
+    CHECK(DecideSaveOp(all) == SaveVerdict::Refuse);
+    // A typewriter's save screen (after its read): the slot on both PCs, the system data kept as the file has it.
+    auto tw = q(SaveExec::Save, 3, 18);
+    tw.typewriter = true;
+    CHECK(DecideSaveOp(tw) == SaveVerdict::Run);
+    tw.guest = true;
+    CHECK(DecideSaveOp(tw) == SaveVerdict::GuestTypewriter);
+    auto sys = q(SaveExec::Save, 3, 0x15);
+    sys.typewriter = true;
+    CHECK(DecideSaveOp(sys) == SaveVerdict::SkipSystemData);
+    sys.guest = true;
+    CHECK(DecideSaveOp(sys) == SaveVerdict::SkipSystemData);
+    // The typewriter found no file: the guest makes its own, unless it is the host's too (one PC).
+    c.typewriterCreate = true;
+    CHECK(DecideSaveOp(c) == SaveVerdict::GuestCreate);
+    c.fileShared = true;
+    CHECK(DecideSaveOp(c) == SaveVerdict::Refuse);
+    // The Options: into the guest's own file; with no file yet, the new file holds them; never the host's file.
+    auto opt = q(SaveExec::Save, 3, 0x15);
+    opt.guest = true;
+    CHECK(DecideSaveOp(opt) == SaveVerdict::GuestOptions);
+    opt.fileMissing = true;
+    CHECK(DecideSaveOp(opt) == SaveVerdict::GuestOptionsCreate);
+    opt.fileShared = true;
+    CHECK(DecideSaveOp(opt) == SaveVerdict::Refuse);
+    opt.fileShared = false;
+    opt.slotBorrowed = true;
+    CHECK(DecideSaveOp(opt) == SaveVerdict::Refuse);
+    auto copy = q(SaveExec::Save, 4, 0x15); // op 4 (a copy) writes slots
+    copy.guest = true;
+    copy.fileMissing = true;
+    CHECK(DecideSaveOp(copy) == SaveVerdict::Refuse);
+    // The test switch: only its slot, no new or deleted file, on either PC (before anything else).
+    auto t = q(SaveExec::Save, 3, 5);
+    t.saveSlotOnly = 17;
+    CHECK(DecideSaveOp(t) == SaveVerdict::RefuseTestSlot);
+    t.slot = 17;
+    CHECK(DecideSaveOp(t) == SaveVerdict::Run);
+    t.slot = 0x15; // the system data isn't a slot
+    CHECK(DecideSaveOp(t) == SaveVerdict::Run);
+    auto tc = q(SaveExec::Create, 1, 0x15);
+    tc.saveSlotOnly = 17;
+    CHECK(DecideSaveOp(tc) == SaveVerdict::RefuseTestSlot);
+    // Without a session the guard lets everything through.
+    SaveOpQuery solo;
+    solo.exec = SaveExec::Create;
+    CHECK(DecideSaveOp(solo) == SaveVerdict::Run);
+    // A typewriter's read: no file (3) -> a new one, where the file is this PC's.
+    CHECK(TypewriterCreatesFile(3, false, true));
+    CHECK(TypewriterCreatesFile(3, true, false));
+    CHECK(!TypewriterCreatesFile(3, true, true));
+    CHECK(!TypewriterCreatesFile(5, false, false) && !TypewriterCreatesFile(0, true, false));
+}
+
+// team_stats.h: the results' counts are the team's.
+// One item box for both players (box_sync.h) and its message (BoxItems 0x197).
+void TestBoxSync()
+{
+    namespace bx = enhanced::coop::box;
+    using I = bx::Item;
+    const I herb{40, 1}, ammo{30, 15}, gun{5, 6}, filler{180, 0};
+
+    // A diff ignores order and fillers; a stack with another count is a removal and an addition.
+    std::vector<I> before{herb, gun, filler, ammo};
+    std::vector<I> after{ammo, herb, I{30, 7}};
+    auto d = bx::Diff(before, after);
+    CHECK((d.removed == std::vector<I>{gun}));
+    CHECK((d.added == std::vector<I>{I{30, 7}}));
+    CHECK(bx::Diff(before, std::vector<I>{ammo, gun, herb}).Empty());
+
+    // Applied to the other box: exact match first, else the same id; nothing to remove counts as missing.
+    std::vector<I> other{gun, filler, herb};
+    CHECK(bx::Apply(other, d) == 0);
+    CHECK((other == std::vector<I>{herb, I{30, 7}}));
+    std::vector<I> empty;
+    CHECK(bx::Apply(empty, bx::BoxChange{{herb}, {ammo}}) == 1);
+    CHECK((empty == std::vector<I>{ammo}));
+    std::vector<I> stack{I{30, 3}};
+    CHECK(bx::Apply(stack, bx::BoxChange{{ammo}, {}}) == 0 && stack.empty());
+
+    // Both boxes open at once: the other player's change waits and merges with this player's at the close.
+    bx::BoxSync s;
+    std::vector<I> start{herb, ammo};
+    auto r = s.OnRemoteChange(bx::BoxChange{{herb}, {}}, true, start); // the other player took the herb
+    CHECK(!r.replace && s.Waiting());
+    bx::BoxChange mine;
+    r = s.OnLocalClose(start, std::vector<I>{herb, ammo, gun, filler}, mine); // this player put the gun in
+    CHECK((mine.added == std::vector<I>{gun}) && mine.removed.empty());
+    CHECK(r.replace && r.missing == 0 && !s.Waiting());
+    CHECK((r.contents == std::vector<I>{ammo, gun}));
+    // Both took the herb: one removal finds nothing.
+    s.OnRemoteChange(bx::BoxChange{{herb}, {}}, true, start);
+    r = s.OnLocalClose(start, std::vector<I>{ammo}, mine);
+    CHECK(r.replace && r.missing == 1 && (r.contents == std::vector<I>{ammo}));
+    // Closed here: applied at once. Nothing waiting: the close changes nothing here.
+    r = s.OnRemoteChange(bx::BoxChange{{}, {herb}}, false, start);
+    CHECK(r.replace && (r.contents == std::vector<I>{herb, ammo, herb}));
+    r = s.OnLocalClose(start, start, mine);
+    CHECK(!r.replace && mine.Empty());
+    // The host's whole box replaces the guest's, now or at the close (the changes before it are in it).
+    r = s.OnRemoteFull(std::vector<I>{gun, filler}, false);
+    CHECK(r.replace && (r.contents == std::vector<I>{gun}));
+    s.OnRemoteChange(bx::BoxChange{{}, {herb}}, true, start);
+    s.OnRemoteFull(std::vector<I>{gun, filler}, true);
+    r = s.OnLocalClose(start, std::vector<I>{herb}, mine); // this player took the ammo
+    CHECK(r.replace && r.missing == 1 && (r.contents == std::vector<I>{gun}));
+
+    // The message.
+    BoxItems m{BoxItemsKind::Change, {BoxItem{40, 1}}, {BoxItem{5, 6}, BoxItem{30, 15}}};
+    auto bytes = Encode(m);
+    CHECK(bytes.size() == 8 + 3 * 8 && bytes[0] == 0 && bytes[2] == 1 && bytes[4] == 2);
+    BoxItems back;
+    CHECK(Decode(bytes, back) && back == m);
+    auto bad = bytes;
+    bad[8] = 180; // the filler never goes over the wire
+    CHECK(!Decode(bad, back));
+    bad = bytes;
+    bad[0] = 3;
+    CHECK(!Decode(bad, back));
+    BoxItems full{BoxItemsKind::Full, {BoxItem{40, 1}}, {}};
+    CHECK(!Decode(Encode(full), back)); // a Full has no removals
+    BoxItems req{BoxItemsKind::Request, {}, {}};
+    CHECK(Decode(Encode(req), back) && back.kind == BoxItemsKind::Request);
+    bad = Encode(req);
+    bad[2] = 1;
+    CHECK(!Decode(bad, back)); // a Request has no items (and the count is short as well)
+}
+void TestTeamStats()
+{
+    TeamStats m;
+    m.kind = TeamStatsKind::Add;
+    m.kills = 3;
+    m.shots = 200;
+    m.recoveries = 1;
+    auto bytes = Encode(m);
+    CHECK(bytes.size() == 12 && bytes[0] == 0 && bytes[1] == 3 && bytes[2] == 200 && bytes[3] == 1);
+    TeamStats back;
+    CHECK(Decode(bytes, back) && back == m);
+    bytes[0] = 2;
+    CHECK(!Decode(bytes, back));
+    auto h = TeamStatsSync::HostTotals(7, 0x4A000000);
+    auto hb = Encode(h);
+    CHECK(Decode(hb, back) && back.kind == TeamStatsKind::HostTotals && back.saves == 7 && back.playTimeBits == 0x4A000000);
+
+    // The other player's Add with the game's caps; a HostTotals adds nothing.
+    StatCounts c{10, 100, 2};
+    CHECK((AddRemote(c, m) == StatCounts{13, 300, 3}));
+    CHECK((AddRemote(StatCounts{998, 9990, 999}, m) == StatCounts{999, 9999, 999}));
+    CHECK(AddRemote(c, h) == c);
+
+    // Batching: one Add a frame with what is pending, nothing when nothing is.
+    TeamStatsSync s;
+    Outbox out;
+    CHECK(!s.Flush(out) && out.empty());
+    s.OnLocal(Stat::Kill);
+    s.OnLocal(Stat::Shot);
+    s.OnLocal(Stat::Shot);
+    s.OnLocal(Stat::Recovery);
+    CHECK(s.Flush(out) && out.size() == 1 && out[0].type == static_cast<uint16_t>(SyncMessage::TeamStats) && !out[0].unreliable);
+    CHECK(Decode(out[0].payload, back) && back.kills == 1 && back.shots == 2 && back.recoveries == 1);
+    CHECK(!s.Pending() && !s.Flush(out) && out.size() == 1);
+    // More than 255 of one in a frame: the rest in the next one; none lost.
+    for (int i = 0; i < 300; i++)
+        s.OnLocal(Stat::Shot);
+    out.clear();
+    CHECK(s.Flush(out) && s.Flush(out) && !s.Flush(out) && out.size() == 2);
+    uint32_t total = 0;
+    for (auto& o : out)
+        if (Decode(o.payload, back))
+            total += back.shots;
+    CHECK(total == 300);
+    // A session's end drops what wasn't sent.
+    s.OnLocal(Stat::Kill);
+    s.Reset();
+    CHECK(!s.Pending());
+
+    // The host's totals at the staff roll and again at the results, once each.
+    CHECK(HostTotalsDue(1, kPhaseStaffRoll) && HostTotalsDue(kPhaseStaffRoll, kPhaseResults));
+    CHECK(!HostTotalsDue(kPhaseStaffRoll, kPhaseStaffRoll) && !HostTotalsDue(16, 1) && !HostTotalsDue(-1, 1));
+}
 // Failed-to-save on the guest's Options: only the options save (op 3, slot 0x15) goes through, and only from its own file.
 void TestGuestMayWriteSave()
 {
@@ -2344,6 +2555,9 @@ int main()
     TestBetweenGames();
     TestBorrowedSlotReturns();
     TestGuestMayWriteSave();
+    TestDecideSaveOp();
+    TestTeamStats();
+    TestBoxSync();
     TestNewGameFollow();
     TestOpeningSkipVote();
     TestOpeningSkipRetry();

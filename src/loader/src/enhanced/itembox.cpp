@@ -208,6 +208,20 @@ namespace
 
     void* s_realGetPartnerBag; // trampoline to the original function
 
+    // Co-op (ItemBoxSetCloseListener): the box when it opened, and the number of times this PC replaced it.
+    std::vector<ib::Item> s_atOpen;
+    uint32_t s_generation;
+    void (*s_closeListener)(const enhanced::ItemBoxItems&, const enhanced::ItemBoxItems&);
+
+    enhanced::ItemBoxItems ToPairs(const std::vector<ib::Item>& items)
+    {
+        enhanced::ItemBoxItems out;
+        for (const ib::Item& item : items)
+            if (!item.Empty() && !item.IsFiller())
+                out.emplace_back(item.id, item.count);
+        return out;
+    }
+
     struct Lock
     {
         Lock() { EnterCriticalSection(&s_lock); }
@@ -440,6 +454,7 @@ namespace
         reinterpret_cast<bool(__thiscall*)(void*)>(kSubPictReadyButton)(inventory);
         Lock lock;
         s_box.Open();
+        s_atOpen = s_box.Contents();
         s_open = 1;
         LogBox("opened");
         return 1;
@@ -500,13 +515,20 @@ namespace
     {
         if (!s_open)
             return;
-        Lock lock;
-        s_open = 0;
-        s_menu = nullptr;
-        s_box.Close();
-        if (s_listScreen)
-            enhanced::itemboxscreen::Hide();
-        LogBox("closed");
+        enhanced::ItemBoxItems atOpen, atClose;
+        {
+            Lock lock;
+            s_open = 0;
+            s_menu = nullptr;
+            s_box.Close();
+            if (s_listScreen)
+                enhanced::itemboxscreen::Hide();
+            LogBox("closed");
+            atOpen = ToPairs(s_atOpen);
+            atClose = ToPairs(s_box.Contents());
+        }
+        if (s_closeListener)
+            s_closeListener(atOpen, atClose);
     }
 
     // The exchange checks the free slots of both bags. Before a two-slot item goes into the box, make a
@@ -534,6 +556,7 @@ namespace
         Lock lock;
         CloseList();
         s_box.SetContents({});
+        s_generation++;
         enhanced::Log("itembox: new game, box emptied");
     }
 
@@ -560,6 +583,7 @@ namespace
         if (size_t dropped = ib::DropInvalidItems(items))
             enhanced::Log("itembox: slot %d: dropped %zu items with an unknown id or a negative count", slot, dropped);
         s_box.SetContents(items);
+        s_generation++;
         char what[48];
         std::snprintf(what, sizeof(what), "loaded from slot %d", slot);
         LogBox(what);
@@ -1312,6 +1336,7 @@ namespace enhanced
         {
             Lock lock;
             s_box.Open();
+            s_atOpen = s_box.Contents();
             s_open = 1;
             LogBox("opened (debug)");
         }
@@ -1336,6 +1361,92 @@ namespace enhanced
         Lock lock;
         s_open = 0;
         s_box.SetContents(contents);
+        s_generation++;
         LogBox("filled from enhanced-debug.ini");
+    }
+
+    bool ItemBoxDebugMove(int arg, const char** reason)
+    {
+        *reason = "";
+        if (!ItemBoxEnabled() || !s_open)
+        {
+            *reason = "the item box is not open";
+            return false;
+        }
+        constexpr size_t kPlayerControlled = 0x2C; // sPlayer::mpControlled
+        auto player = *reinterpret_cast<uint8_t**>(kPlayerManager);
+        void* controlled = player != nullptr ? *reinterpret_cast<void**>(player + kPlayerControlled) : nullptr;
+        auto bag = controlled != nullptr ? reinterpret_cast<ib::Bag*(__thiscall*)(void*)>(kGetBag)(controlled) : nullptr;
+        if (bag == nullptr)
+        {
+            *reason = "no bag";
+            return false;
+        }
+        Lock lock;
+        ib::Bag& view = s_box.View();
+        bool deposit = arg < 0x100;
+        int from = arg & 0xFF;
+        ib::Item* src = from < ib::kViewSlots ? &(deposit ? bag->items : view.items)[from] : nullptr;
+        ib::Item* dst = nullptr;
+        for (ib::Item& slot : deposit ? view.items : bag->items)
+            if (slot.Empty())
+            {
+                dst = &slot;
+                break;
+            }
+        if (src == nullptr || src->Empty() || src->IsFiller() || ib::IsTwoSlot(src->id))
+        {
+            *reason = "no one-slot item there";
+            return false;
+        }
+        if (dst == nullptr)
+        {
+            *reason = "no empty slot";
+            return false;
+        }
+        *dst = *src;
+        *src = ib::Item{};
+        // Keep the source tidy (items first): the items after it move up a slot.
+        ib::Item* items = deposit ? bag->items : view.items;
+        for (int i = from; i + 1 < ib::kViewSlots; i++)
+            items[i] = items[i + 1];
+        items[ib::kViewSlots - 1] = ib::Item{};
+        s_box.SyncFromView();
+        if (s_menu != nullptr)
+            DrawBags(s_menu);
+        enhanced::Log("itembox: debug: %s item %d x%d", deposit ? "put into the box:" : "taken from the box:", dst->id, dst->count);
+        return true;
+    }
+
+    void ItemBoxSetCloseListener(void (*listener)(const ItemBoxItems& atOpen, const ItemBoxItems& atClose))
+    {
+        s_closeListener = listener;
+    }
+
+    bool ItemBoxIsOpen()
+    {
+        return s_open != 0;
+    }
+
+    uint32_t ItemBoxContents(ItemBoxItems& out)
+    {
+        Lock lock;
+        out = ToPairs(s_open ? s_atOpen : s_box.Contents());
+        return s_generation;
+    }
+
+    bool ItemBoxReplace(const ItemBoxItems& items)
+    {
+        if (!ItemBoxEnabled())
+            return false;
+        std::vector<ib::Item> contents;
+        for (const auto& [id, count] : items)
+            contents.push_back(ib::Item{id, count});
+        Lock lock;
+        if (s_open)
+            return false;
+        s_box.SetContents(contents); // its layout puts the fillers back
+        LogBox("replaced (co-op)");
+        return true;
     }
 }

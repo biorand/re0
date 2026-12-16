@@ -206,6 +206,8 @@ namespace enhanced
     // Opens the save screen without an Ink Ribbon, after checking DebugSaveRefusal again. From the cRoomPhaseMain hook
     // with the room playable (bot SaveGame, debug action 20).
     bool DebugOpenSaveScreen();
+    // Tests (bot CoopTest 42): opens or closes the debug menu as F5 does, without the keyboard focus F5 needs.
+    bool DebugMenuTestOpen(bool open);
     // Called by the DirectInput8Create proxy with the new IDirectInput8 object.
     void OnDirectInputCreated(void* directInput);
     // Shared debugmenu/bot helpers (debugmenu.cpp).
@@ -251,6 +253,19 @@ namespace enhanced
     // Debug only (debug menu, bot): opens the item box screen from anywhere, as a typewriter does. Game
     // thread, room playable. On false, *reason says why (the item box is off, already open, ...).
     bool ItemBoxDebugOpen(const char** reason);
+    // Debug only (bot CoopTest 44): while the box is open, moves the one-slot item in the controlled character's bag
+    // slot arg into the box's first free view slot, or (arg 0x100 + slot) the view slot's item into the bag.
+    bool ItemBoxDebugMove(int arg, const char** reason);
+    // Co-op (coop/box_sync.h): one box for both players. Items are (id, count) without fillers. Game thread.
+    using ItemBoxItems = std::vector<std::pair<int, int>>;
+    // Called after the box screen closed, with the box when it opened and now.
+    void ItemBoxSetCloseListener(void (*listener)(const ItemBoxItems& atOpen, const ItemBoxItems& atClose));
+    bool ItemBoxIsOpen();
+    // The box (while it is open: as it was when it opened). Returns a number that changes when this PC
+    // replaced the box itself (a new game, a loaded slot, box_items=), not when ItemBoxReplace did.
+    uint32_t ItemBoxContents(ItemBoxItems& out);
+    // Replaces the box. False while it is open or when the box is off.
+    bool ItemBoxReplace(const ItemBoxItems& items);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).
     // Game thread only.

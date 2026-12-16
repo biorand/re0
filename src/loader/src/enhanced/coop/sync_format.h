@@ -166,7 +166,9 @@ namespace enhanced::coop::sync
         CaptionVote = 0x194,  // either way: a skip vote while the caption shows
         CaptionSkip = 0x195,  // host -> guest: both voted: close it now
         // 0x196..0x198: hold to swap characters (swap.h SwapMessage: Go, Ready, Commit; 16 Dec 2026).
-        // 0x199..0x1BF reserved for state sync.
+        TeamStats = 0x199,    // either way: this player's kills, shots and recoveries since the last one; host -> guest: its saves and time (team_stats.h)
+        BoxItems = 0x19A,     // either way: what the loader's item box lost and gained; host -> guest: the whole box (box_sync.h)
+        // 0x19B..0x1BF reserved for state sync.
     };
     inline constexpr uint16_t kFirstSyncMessage = 0x180;
     inline constexpr uint16_t kLastSyncMessage = 0x1BF;
@@ -836,6 +838,114 @@ namespace enhanced::coop::sync
         m.delayMs = r.U16();
         r.U16();
         return r.Ok() && m.serial != 0 && m.delayMs <= 1000;
+    }
+
+    // ---- TeamStats (0x199) ----------------------------------------------------------------------------
+    // The results' counts as the team's (team_stats.h, 16 Dec 2026). Kind 0 (Add): what this player's own play added
+    // to its counts since the last one, the peer adds it to its own. Kind 1 (HostTotals, host -> guest): the host's
+    // save count and play time, which the guest's results show.
+    //   0x00 u8 kind  0x01 u8 kills  0x02 u8 shots  0x03 u8 recoveries  0x04 u32 saves  0x08 u32 play time (float bits)
+    enum class TeamStatsKind : uint8_t
+    {
+        Add = 0,
+        HostTotals = 1,
+    };
+    struct TeamStats
+    {
+        TeamStatsKind kind = TeamStatsKind::Add;
+        uint8_t kills = 0, shots = 0, recoveries = 0;
+        uint32_t saves = 0;
+        uint32_t playTimeBits = 0; // sGameInfo's play time (GameState +0x04), a float, as its bits
+        bool operator==(const TeamStats&) const = default;
+    };
+    inline size_t EncodedSize(const TeamStats&) { return 12; }
+    inline void Write(Writer& w, const TeamStats& m)
+    {
+        w.U8(static_cast<uint8_t>(m.kind));
+        w.U8(m.kills);
+        w.U8(m.shots);
+        w.U8(m.recoveries);
+        w.U32(m.saves);
+        w.U32(m.playTimeBits);
+    }
+    inline bool Read(Reader& r, TeamStats& m)
+    {
+        uint8_t kind = r.U8();
+        m.kind = static_cast<TeamStatsKind>(kind);
+        m.kills = r.U8();
+        m.shots = r.U8();
+        m.recoveries = r.U8();
+        m.saves = r.U32();
+        m.playTimeBits = r.U32();
+        return r.Ok() && kind <= 1;
+    }
+
+    // ---- BoxItems (0x19A) -----------------------------------------------------------------------------
+    // The loader's item box, one box for both players (box_sync.h, 16 Dec 2026). Kind 0 (Change): the items the
+    // sender's box lost and gained while it was open. Kind 1 (Full, host -> guest): the host's whole box, in
+    // `added`. Kind 2 (Request, guest -> host): no items; asks for a Full.
+    //   0x00 u8 kind  0x01 u8 reserved  0x02 u16 removed  0x04 u16 added  0x06 u16 reserved
+    //   0x08 (removed + added) x { i32 id; i32 count }   removed first; ids 1..179, counts 0..0xFFFF
+    enum class BoxItemsKind : uint8_t
+    {
+        Change = 0,
+        Full = 1,
+        Request = 2,
+    };
+    struct BoxItem
+    {
+        int32_t id = 0;
+        int32_t count = 0;
+        bool operator==(const BoxItem&) const = default;
+    };
+    struct BoxItems
+    {
+        inline static constexpr size_t kMaxItems = 512;
+        BoxItemsKind kind = BoxItemsKind::Change;
+        std::vector<BoxItem> removed;
+        std::vector<BoxItem> added;
+        bool operator==(const BoxItems&) const = default;
+    };
+    inline size_t EncodedSize(const BoxItems& m) { return 8 + 8 * (m.removed.size() + m.added.size()); }
+    inline void Write(Writer& w, const BoxItems& m)
+    {
+        w.U8(static_cast<uint8_t>(m.kind));
+        w.U8(0);
+        w.U16(static_cast<uint16_t>(m.removed.size()));
+        w.U16(static_cast<uint16_t>(m.added.size()));
+        w.U16(0);
+        for (const auto* list : {&m.removed, &m.added})
+            for (const BoxItem& item : *list)
+            {
+                w.U32(static_cast<uint32_t>(item.id));
+                w.U32(static_cast<uint32_t>(item.count));
+            }
+    }
+    inline bool Read(Reader& r, BoxItems& m)
+    {
+        uint8_t kind = r.U8();
+        r.U8();
+        uint16_t removed = r.U16();
+        uint16_t added = r.U16();
+        r.U16();
+        if (!r.Ok() || kind > 2 || removed + added > BoxItems::kMaxItems || r.Remaining() < 8u * (removed + added))
+            return false;
+        m.kind = static_cast<BoxItemsKind>(kind);
+        if (m.kind == BoxItemsKind::Request && removed + added != 0)
+            return false;
+        if (m.kind == BoxItemsKind::Full && removed != 0)
+            return false;
+        m.removed.resize(removed);
+        m.added.resize(added);
+        for (auto* list : {&m.removed, &m.added})
+            for (BoxItem& item : *list)
+            {
+                item.id = static_cast<int32_t>(r.U32());
+                item.count = static_cast<int32_t>(r.U32());
+                if (item.id < 1 || item.id >= kMaxItemId || item.count < 0 || item.count > 0xFFFF)
+                    return false;
+            }
+        return r.Ok();
     }
 
     template <class T>
