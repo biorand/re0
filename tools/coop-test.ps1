@@ -22,7 +22,11 @@ if (-not (Test-Path $Insp)) { Build-Insp }
 # A second pair: set RE0_COOP_ROOT to a folder under F:\re0-coop (e.g. F:\re0-coop\p2, with A and B in it) and
 # RE0_COOP_PORT (e.g. 27360) before dot-sourcing; the bot pipes then get the folder's name in them.
 $CoopRoot = if ($env:RE0_COOP_ROOT) { $env:RE0_COOP_ROOT.TrimEnd('\') } else { 'F:\re0-coop' }
-if ($CoopRoot -ne 'F:\re0-coop' -and $CoopRoot -notlike 'F:\re0-coop\*') { throw "RE0_COOP_ROOT must be F:\re0-coop or a folder under it" }
+# Another PC: any folder that holds instance folders but isn't a game install itself (e.g. D:\re0-test\coop).
+if ($CoopRoot -ne 'F:\re0-coop' -and $CoopRoot -notlike 'F:\re0-coop\*' -and
+    ((-not (Test-Path $CoopRoot -PathType Container)) -or (Test-Path "$CoopRoot\re0hd.exe"))) { throw "RE0_COOP_ROOT must be F:\re0-coop, a folder under it, or a folder of instance folders" }
+# Only processes under this folder are ever stopped, suspended or killed.
+$CoopSafe = if ($CoopRoot -like 'F:\re0-coop*') { 'F:\re0-coop\*' } else { "$CoopRoot\*" }
 $env:RE0_COOP_ROOT = $CoopRoot
 $CoopTag = if ($CoopRoot -eq 'F:\re0-coop') { '' } else { (Split-Path $CoopRoot -Leaf) + '-' }
 $CoopPort = if ($env:RE0_COOP_PORT) { [int]$env:RE0_COOP_PORT } else { 27350 }
@@ -110,8 +114,22 @@ public static class Audio {
 
 function Proc([string]$I) { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq "$CoopRoot\$I\re0hd.exe" } catch { $false } } | Select-Object -First 1 }
 function Hwnd([string]$I) { $p = Proc $I; if (-not $p) { throw "$I not running" }; $p.Refresh(); $p.MainWindowHandle }
-function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.Path)" -notlike 'F:\re0-coop\*' } }
+function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.Path)" -notlike $CoopSafe } }
 
+# Starts instance $I's re0hd.exe. A PC with a Steam emulator (gbe_fork's ColdClientLoader, D:\re0-test on
+# ted-inspiron) has a copy of the loader per instance in <root>\steam-<I>: its ini is pointed at the instance and
+# its command line, and the loader starts the game.
+function Start-GameExe([string]$I, [string]$CmdArgs = '') {
+    $dir = "$CoopRoot\$I"; $cc = "$CoopRoot\steam-$I\steamclient_loader_x86.exe"
+    if (Test-Path $cc) {
+        $ini = "$CoopRoot\steam-$I\ColdClientLoader.ini"
+        $text = (Get-Content $ini -Raw) -replace '(?m)^Exe=[^\r\n]*', "Exe=$dir\re0hd.exe" -replace '(?m)^ExeRunDir=[^\r\n]*', "ExeRunDir=$dir" -replace '(?m)^ExeCommandLine=[^\r\n]*', "ExeCommandLine=$CmdArgs"
+        [IO.File]::WriteAllText($ini, $text)
+        Start-Process -FilePath $cc -WorkingDirectory (Split-Path $cc) | Out-Null
+    }
+    elseif ($CmdArgs) { Start-Process -FilePath "$dir\re0hd.exe" -ArgumentList $CmdArgs -WorkingDirectory $dir | Out-Null }
+    else { Start-Process -FilePath "$dir\re0hd.exe" -WorkingDirectory $dir | Out-Null }
+}
 function Deploy { foreach ($i in 'A', 'B') { if (Proc $i) { throw "$i is running" }; Copy-Item "$repo\artifacts\loader\Release\dinput8.dll" "$CoopRoot\$i\dinput8.dll" -Force } }
 
 # enhanced-debug.ini per instance, written whole from three parts: the bot lines (bot=1, bot_pipe; Set-Bot $I $false
@@ -157,7 +175,7 @@ function Start-I([string]$I, [string]$CmdArgs) {
     try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {} # a session of the game before (it quit or was killed)
     $dir = "$CoopRoot\$I"
     if (Test-Path "$dir\enhanced.log") { Move-Item "$dir\enhanced.log" "$dir\enhanced-prev.log" -Force }
-    Start-Process -FilePath "$dir\re0hd.exe" -ArgumentList $CmdArgs -WorkingDirectory $dir | Out-Null
+    Start-GameExe $I $CmdArgs
     for ($t = 0; $t -lt 120; $t++) { Start-Sleep -Milliseconds 500; $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } } }
     Start-Sleep 2
     $h = Hwnd $I
@@ -169,7 +187,7 @@ function Start-Both([string]$HostArgs = "--host 127.0.0.1:$CoopPort --name A", [
 }
 function Stop-I([string]$I) {
     $p = Proc $I; if (-not $p) { return }
-    if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
+    if ($p.Path -notlike $CoopSafe) { throw 'refusing' }
     # Every instance's bot session is closed: a restarted game's first call on a kept session failed ("Pipe is broken").
     try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {}
     [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(15000)) { $p.Kill(); [void]$p.WaitForExit(10000) }
@@ -245,8 +263,8 @@ function Start-Pair([string]$HostArgs = "--host 127.0.0.1:$CoopPort --name A", [
     Set-Bot A $true; Set-Bot B ([bool]$BotB)
     foreach ($i in 'A','B') { $d = "$CoopRoot\$i"; if (Proc $i) { throw "$i already running" }; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force } }
     $global:M14Marks = @{ A = 0; B = 0 }
-    Start-Process -FilePath "$CoopRoot\A\re0hd.exe" -ArgumentList $HostArgs -WorkingDirectory "$CoopRoot\A" | Out-Null
-    Start-Process -FilePath "$CoopRoot\B\re0hd.exe" -ArgumentList $GuestArgs -WorkingDirectory "$CoopRoot\B" | Out-Null
+    Start-GameExe A $HostArgs
+    Start-GameExe B $GuestArgs
     foreach ($i in 'A','B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
     [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
     [M14.Win]::ToTop((Hwnd A)); [M14.Win]::ToTop((Hwnd B))
@@ -593,6 +611,11 @@ function Join-Fast2([switch]$PlayDemo26, [string]$StopI = '', [string]$StopRe = 
         MarkBoth; Warp A 8 0
         $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf A).InEvent) { Start-Sleep -Milliseconds 150 }
         while ((Get-Date) -lt $d.AddSeconds(20)) { if (-not (Skip-Event)) { if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 150 } }
+        # T11 goes on after the demo (PlayerEquip 0x30000: Billy's unit, then AfterDemo2, the fade-in). At ~5 fps
+        # (ted-inspiron, 16 Dec 2026) phase 1 came one frame before PlayerEquip, the warp below cut the script, and
+        # with no partner unit both games faulted at 0x57F61F (EventProc 13 in tr0f T6). Wait for its end.
+        $d2 = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $d2 -and ((@(& $Insp -p A threads) + @(& $Insp -p B threads)) -match 'room tr08 T11 ')) { Start-Sleep -Milliseconds 150 }
         $global:SkipLog += "Demo 2 step: {0:N1} s" -f $t.Elapsed.TotalSeconds
     }
     Flag A 98 1
@@ -640,8 +663,7 @@ function Start-Dormant([string]$ArgsA = '', [string]$ArgsB = '') {
     $global:M14Marks = @{ A = 0; B = 0 }
     foreach ($i in 'A', 'B') {
         $a = if ($i -eq 'A') { $ArgsA } else { $ArgsB }
-        if ($a) { Start-Process -FilePath "$CoopRoot\$i\re0hd.exe" -ArgumentList $a -WorkingDirectory "$CoopRoot\$i" | Out-Null }
-        else { Start-Process -FilePath "$CoopRoot\$i\re0hd.exe" -WorkingDirectory "$CoopRoot\$i" | Out-Null }
+        Start-GameExe $i $a
     }
     foreach ($i in 'A', 'B') { for ($t = 0; $t -lt 240; $t++) { $p = Proc $i; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 } }
     [M14.Win]::MoveNoActivate((Hwnd A), 0, 0); [M14.Win]::MoveNoActivate((Hwnd B), 1300, 0)
@@ -701,8 +723,8 @@ function SlotHash([string]$I, [int]$Slot = 20) {
 if (-not ('M14.Proc' -as [type])) {
     Add-Type -Namespace M14 -Name Proc -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);'
 }
-function Suspend-I([string]$I) { $p = Proc $I; if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }; [void][M14.Proc]::NtSuspendProcess($p.Handle) }
-function Resume-I([string]$I) { $p = Proc $I; if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }; [void][M14.Proc]::NtResumeProcess($p.Handle) }
+function Suspend-I([string]$I) { $p = Proc $I; if ($p.Path -notlike $CoopSafe) { throw 'refusing' }; [void][M14.Proc]::NtSuspendProcess($p.Handle) }
+function Resume-I([string]$I) { $p = Proc $I; if ($p.Path -notlike $CoopSafe) { throw 'refusing' }; [void][M14.Proc]::NtResumeProcess($p.Handle) }
 # Review finding 2: the session ends while the guest loads the host's record (its borrowed slot not back yet). The
 # load gets back to the game area ~1.06 s after it starts and the host needs ~1.1 s from WM_CLOSE to its Disconnect,
 # so the guest is suspended as its load starts (log polled every 20 ms), the host closed, and the guest resumed: the
@@ -713,7 +735,7 @@ function Quit-HostMidLoad([string]$HostI = 'A', [string]$GuestI = 'B', [double]$
         if ((Get-Content $p -Tail 6) -match 'loading the host''s save record') {
             Suspend-I $GuestI
             try {
-                $h = Proc $HostI; if ($h.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
+                $h = Proc $HostI; if ($h.Path -notlike $CoopSafe) { throw 'refusing' }
                 [void]$h.CloseMainWindow(); if (-not $h.WaitForExit(20000)) { $h.Kill() }
             } finally { Resume-I $GuestI }
             return "closed $HostI while $GuestI loaded"
@@ -866,7 +888,7 @@ function Start-DormantI([string]$I) {
     if (Proc $I) { throw "$I already running" }
     $d = "$CoopRoot\$I"; if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force }
     $global:M14Marks[$I] = 0
-    Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
+    Start-GameExe $I
     for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
     [M14.Win]::MoveNoActivate((Hwnd $I), $(if ($I -eq 'A') { 0 } else { 1300 }), 0)
     if (Wait-Log $I 'invite: our local lobby' 30) { return $true }
@@ -874,7 +896,7 @@ function Start-DormantI([string]$I) {
     $p = Proc $I; if ($p -and $p.Path -like "$CoopRoot\*") { $p.Kill(); [void]$p.WaitForExit(10000) }
     if (Test-Path "$d\enhanced.log") { Move-Item "$d\enhanced.log" "$d\enhanced-prev.log" -Force }
     $global:M14Marks[$I] = 0
-    Start-Process -FilePath "$d\re0hd.exe" -WorkingDirectory $d | Out-Null
+    Start-GameExe $I
     for ($t = 0; $t -lt 240; $t++) { $p = Proc $I; if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break } }; Start-Sleep -Milliseconds 250 }
     [M14.Win]::MoveNoActivate((Hwnd $I), $(if ($I -eq 'A') { 0 } else { 1300 }), 0)
     [bool](Wait-Log $I 'invite: our local lobby' 30)
@@ -886,7 +908,7 @@ function Start-DormantI([string]$I) {
 # crash dump written meanwhile (%LOCALAPPDATA%\CrashDumps). Kills it only after $TimeoutSec (a hang).
 function Close-Check([string]$I, [double]$TimeoutSec = 20) {
     $p = Proc $I; if (-not $p) { return "Close-Check ${I}: not running" }
-    if ($p.Path -notlike 'F:\re0-coop\*') { throw 'refusing' }
+    if ($p.Path -notlike $CoopSafe) { throw 'refusing' }
     $null = $p.Handle # keeps the exit code readable
     if (Has-Bot $I) { try { Use-Re0Instance -Instance $I; Disconnect-Re0Bot } catch {} }
     $dumps = "$env:LOCALAPPDATA\CrashDumps"; $before = @(Get-ChildItem $dumps -Filter 're0hd*' -ErrorAction SilentlyContinue | % Name)
