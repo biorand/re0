@@ -327,6 +327,9 @@ function Reg-S1 {
         $rep = @(foreach ($i in 'A', 'B') { LogAfter $i "replayed from the other player|other player's trigger tr06 T8|replay of tr06 T8" 10 | ? { $_ -match 'tr06 T8' } }).Count
         Res ($own -eq 1 -and $rep -ge 1 -and $r.Movie2First -and $r.Movie2Late -and -not $r.Over) "T8 run $own, replayed $rep; $(Reg-Text $r)"
     }
+    Reg-Case 'S1.trigger-stall' joined -Full -Checks 'open items day: each PC frozen 1.5 s while tr06 T8 restarts every frame: no new run of T8 sent' {
+        $r = Test-TriggerStall 1500; Res ($r.Runs -eq 0 -and $r.Replays -eq 0) (Reg-Text $r)
+    }
     Reg-Case 'S1.object-action' joined -Full -Checks 'world: pl0b T3''s turning wall (an Action) turns on the other PC too' {
         # The wall carries its runner into pl13 (where the object reads elsewhere): the check is the other PC's wall turning.
         $rows = @(Test-ObjAction 152 3 @(125) A @{ 240 = 0 } -Via 33)

@@ -4406,6 +4406,28 @@ function Test-WarpTrigger([string]$First = 'A', [double]$LateSec = 0.3) {
         T8OwnLate = @($l | ? { $_ -match 'trigger tr06 T8 .* runs here' }).Count; Over = [bool]($l + $lf | ? { $_ -match 'GameOver|game over' }); End = "A $(Room A) phase $(PhaseNo A) | B $(Room B) phase $(PhaseNo B)"
         Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
+# A stalled frame (Open items day, S1.warp-trigger's "T8 run 2"): both in tr06 with flag 73 set, where T8 (type 6, camera
+# cut 0) restarts every frame and exits at once. Each PC's process is frozen $Ms (one game frame of $Ms) and resumed, then
+# the other's. The restart after the stall is the same streak (the dedupe window counts a frame at most 200 ms): no
+# "tr06 T8 ... runs here" after the first second on either PC. Before, the record expired in that frame and T8 went out
+# as a new run (and the other PC replayed it). Warps both into tr06 entry 1 unless both are in it with flag 73 set.
+function Test-TriggerStall([int]$Ms = 1500) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not ((Room A) -eq 30 -and (Room B) -eq 30 -and (FlagVal A 73) -eq 1 -and (FlagVal B 73) -eq 1)) {
+        Flag A 73 1; Flag B 73 1; Start-Sleep -Milliseconds 300
+        Act A WarpRoom -I0 6 -I1 1 | Out-Null; Act B WarpRoom -I0 6 -I1 1 | Out-Null
+        Wait-RoomIn A 30 30 | Out-Null; Wait-RoomIn B 30 30 | Out-Null
+    }
+    # Both where Movie 2 leaves Billy (camera cut 0: the guest suppressed T8's restarts there in the failed run): one PC
+    # runs the streak, the other suppresses it.
+    Tp A 4640 0 203 -90 | Out-Null; Tp B 4590 0 203 -90 | Out-Null; Start-Sleep 1.5; MarkBoth
+    $setup = $sw.Elapsed.TotalSeconds
+    foreach ($i in 'B', 'A') { Suspend-I $i; Start-Sleep -Milliseconds $Ms; Resume-I $i; Start-Sleep 1.5 }
+    $own = @(foreach ($i in 'A', 'B') { LogAfter $i 'trigger tr06 T8 .* runs here' 10 | % { "${i}: $($_ -replace '^\[\s*([0-9.]+).*', '$1')" } })
+    $rep = @(foreach ($i in 'A', 'B') { LogAfter $i 'replayed from the other player' 10 | ? { $_ -match 'tr06 T8' } }).Count
+    [pscustomobject]@{ Ms = $Ms; Runs = $own.Count; At = ($own -join ' '); Replays = $rep; End = "A $(Room A) phase $(PhaseNo A) | B $(Room B) phase $(PhaseNo B)"
+        Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
 # ==== Open items day (16 Dec 2026): menus while the world runs, the results' counts, saves without a file =================
 # The results' counts of $I (sGameInfo's GameState, +0x38): saves, play time (frames), kills, shots, recoveries.
 function Counts([string]$I) {
