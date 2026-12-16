@@ -1243,6 +1243,31 @@ namespace
         TickWear(load, unit, who);
     }
 
+    // The molotov's flame on a unit driven from the network (the puppet, the spectated player). A player's own think keeps
+    // it: dispWeapon (0x50D670, from notifyActionChange 0x4FA5EA) and the throw's relight (0x504462) call equipFireBottle.
+    // A puppet doesn't run those, so its flame, lit in the room it was in, died with that room's scene (a door or warp:
+    // the effect stays in the old scene, which goes) and nothing lit it again. So while the bottle is in the hand and
+    // shown, equipFireBottle runs every frame, as the game's relight: it lights a dead flame and moves a live one to the
+    // bottle's scene (a spawn only when dead). Not while the throw hides the bottle (hideWeapon: the throw's own relight
+    // comes later), a wear waits, the unit is hidden or the bottle has no effect provider (nothing to light).
+    uint32_t s_flameRelights;
+    void KeepMolotovFlame(::game::chara::uPlayerBase* unit, const enhanced::coop::WeaponLoad& load, bool shown, const char* who)
+    {
+        using ::game::chara::uPlayerBase;
+        auto bottle = unit->mpWeaponModel;
+        if (!shown || unit->mWeapon != uPlayerBase::kWeaponMolotov || bottle == nullptr || load.Waiting() ||
+            (bottle->mModelHide & (1u << uPlayerBase::kWeaponHideReason)) != 0 || ::game::effect::sGameEffect::m_instance == nullptr ||
+            bottle->getEffectProvider() == nullptr)
+            return;
+        auto before = unit->mFireBottle;
+        unit->equipFireBottle();
+        if (unit->mFireBottle.mId == before.mId && unit->mFireBottle.mSerial == before.mSerial)
+            return;
+        s_flameRelights++;
+        if (s_flameRelights <= 20 || s_flameRelights % 100 == 0)
+            enhanced::Log("coop: %s: the molotov's flame lit again (it was out; %u so far)", who, s_flameRelights);
+    }
+
     // Drives the partner from the remote state (think hook, the unit is in a scene).
     void DrivePuppet(::game::chara::uPlayerBase* unit)
     {
@@ -1397,6 +1422,7 @@ namespace
         }
         else
             TickWear(s_puppetLoad, unit, "puppet");
+        KeepMolotovFlame(unit, s_puppetLoad, !s_parkedByUs, "puppet");
         if (s_frame - s_puppetLogFrame >= 300)
         {
             s_puppetLogFrame = s_frame;
@@ -1729,6 +1755,7 @@ namespace
         }
         else
             TickWear(s_specLoad, unit, "spectating");
+        KeepMolotovFlame(unit, s_specLoad, true, "spectating");
         if (s_frame - s_specLogFrame >= 300)
         {
             s_specLogFrame = s_frame;
