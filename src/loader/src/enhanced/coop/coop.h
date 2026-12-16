@@ -413,6 +413,8 @@ namespace enhanced::coop
     int SyncArea();
     // Bot CoopTest 11: a New Game straight from an idle title screen (tests).
     void SyncDebugNewGame(int difficulty);
+    // Bot CoopTest 25: the next hand-back reload's title counts as busy for `ms` from now (a title held in its save step).
+    void SyncDebugHoldReload(uint32_t ms);
     void SyncGoToTitle(const char* why);
     // The host resumed after a join: the guest's asks for its game that crossed the record are dropped.
     void SyncJoinResumed();

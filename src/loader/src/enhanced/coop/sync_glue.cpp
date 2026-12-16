@@ -831,6 +831,8 @@ namespace
         Loading, // LoadRecord ran; done at the first room frame after the load
     };
     SelfReload s_self = SelfReload::Idle;
+    uint64_t s_selfWaitLogMs; // the last "the reload waits at the title" line
+    uint64_t s_testReloadHoldMs; // bot CoopTest 25: the reload's title counts as busy until then
     const char* s_goTitleWhy; // SyncGoToTitle waits for the save manager
     std::vector<uint8_t> s_selfRecord;
     uint64_t s_selfStartMs;
@@ -2886,15 +2888,30 @@ namespace enhanced::coop
         uint64_t now = NowMs64();
         if (s_self == SelfReload::ToTitle)
         {
-            if (now - s_selfStartMs > 30000)
+            // Open items day (16 Dec 2026): given up only while the game never reached the title (it plays on, the
+            // partner comes back next to the player). At the title the record is this player's game: given up there,
+            // the player sat at the title with its game gone. A title held in a save step (a key at "Press any key"
+            // starts the title's read) or a busy save manager is waited out however long it takes.
+            if (a != Area::Title && now - s_selfStartMs > 30000)
             {
-                Log("coop: sync: hand-back: the reload didn't reach the title in 30 s: given up");
+                Log("coop: sync: hand-back: the reload didn't reach the title in 30 s: given up (this game plays on)");
                 s_self = SelfReload::Idle;
                 s_selfRecord.clear();
                 return;
             }
-            if (a != Area::Title || !TitleReadyForLoad())
+            if (a != Area::Title)
                 return;
+            if (!TitleReadyForLoad() || now < s_testReloadHoldMs)
+            {
+                if (now - s_selfWaitLogMs > 30000)
+                {
+                    s_selfWaitLogMs = now;
+                    Log("coop: sync: hand-back: the reload waits at the title (%llu ms; title state 0x%X%s)",
+                        static_cast<unsigned long long>(now - s_selfStartMs), s_titleObject != nullptr ? s_titleObject->mState : -1,
+                        SaveManagerBusy() ? ", the save manager busy" : "");
+                }
+                return;
+            }
             if (!LoadRecord(s_selfRecord))
             {
                 if (!s_selfBusyLogged)
@@ -2947,6 +2964,12 @@ namespace enhanced::coop
         Guarded([] { SlotTick(CurrentArea()); });
     }
 
+    void SyncDebugHoldReload(uint32_t ms)
+    {
+        s_testReloadHoldMs = NowMs64() + ms;
+        Log("coop: sync: debug: the hand-back reload's title counts as busy for %u ms", ms);
+    }
+
     bool SyncReloadWithPartnerAt(const RemotePlace& place)
     {
         if (s_self != SelfReload::Idle)
@@ -2965,6 +2988,7 @@ namespace enhanced::coop
         s_selfRecord = std::move(record);
         s_self = SelfReload::ToTitle;
         s_selfStartMs = NowMs64();
+        s_selfWaitLogMs = s_selfStartMs;
         s_selfBusyLogged = false;
         Log("coop: sync: hand-back: the other player's character goes back to %s, where it was: this game reloads itself with it "
             "there (through the title, as a resync)",
