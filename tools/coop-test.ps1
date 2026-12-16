@@ -4932,3 +4932,15 @@ function Test-SpectateResyncAi([switch]$Fresh, [switch]$NoSwap, [int]$Room = 7) 
     [pscustomobject]@{ Resync = [bool]$ok; ParkedAi = ($ai -join ' '); Crashes = (Crashes); Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
         Log = @(LinesFrom B $global:M14Marks.B | Select-String 'GAME ASSERT|partner is now|parked|starts again from routine 0' | % { $_.Line -replace '^.*?coop: ', '' }) }
 }
+# A type 6 trigger's streak across a stretch where the room isn't in its Main phase (Mixed door skip's leftover): both in
+# tr06 (entry 1, camera cut 0, flag 73 set so T8 exits at once), the inventory open on A for $MenuSec; how often A sent
+# tr06 T8 before / after the menu. Fixed: 1 / 0 (the streak goes on); before: a second send after the menu.
+function Test-TriggerAfterMenu([double]$MenuSec = 2.5) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Flag A 73 1; Flag B 73 1; Warp-Both 6 A 1 | Out-Null; Start-Sleep 1.5
+    $re = 'trigger tr06 T8 .*(sent to the other player|runs here)'
+    $before = LogCount A $re
+    MarkBoth; [void](Open-Inv A); Start-Sleep -Milliseconds ([int]($MenuSec * 1000)); [void](Close-Menu A); Start-Sleep 2
+    [pscustomobject]@{ SentBefore = $before; SentAfterMenu = (LogCount A $re); Repeats = ((& $Insp -p A coop) -replace '.*?(repeats? \d+).*', '$1'); Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        Log = @(LinesFrom A $global:M14Marks.A | Select-String 'tr06 T8' | select -First 4 | % { $_.Line -replace '^.*?coop: ', '' }) }
+}
