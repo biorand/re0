@@ -20,15 +20,15 @@ namespace game::sound
         /// @address 0x643490
         void BgmPlay();
 
-        /// Plays sound effect se at pos (x, y, z, w).
-        /// @address 0x644740
-        void FXReq3D(const float* pos, uint32_t se, uint32_t volume, uint32_t flags);
-
         /// Brings the BGM and ambience volumes back over `frames`, after the pause menu's start turned them down to 30%
         /// (0x643C10, 0x5CCC2A). The pause menu's phaseGameReset (0x5CCA04) calls it with uGUIPause::mFadeTime x
         /// mt::sMain::mFps. Our name (between DemoBGMFade and DemoMasterVolSet in the exe's name order).
         /// @address 0x643B00
         void DemoMasterVolReset(uint16_t frames);
+
+        /// Plays sound effect se at pos (x, y, z, w).
+        /// @address 0x644740
+        void FXReq3D(const float* pos, uint32_t se, uint32_t volume, uint32_t flags);
 
         /// The sound system.
         /// @address 0xDD20A0
