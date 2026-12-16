@@ -1748,8 +1748,12 @@ namespace enhanced::coop::story
              "Only in ch03: see CableCar"},
             {None, O::SubAreaCheck, kNoRoom, kNoTrigger, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
              "Partner here = the other player is in this room"},
-            {None, O::TraceCheck, kNoRoom, kNoTrigger, A::BothPresent, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
-             "Partner following = the other player is in this room"},
+            // TraceCheck (0x569F80) is sPlayer::isPlayerTrace() (team mode) with a partner whose think state isn't 2: "the
+            // partner walks through the next door with me". The other player never does: dm0a T4 and sh12 T4 (the doors
+            // out) clear their room's flags (394; 411, effects 37-40) when the partner isn't in the room or follows, so
+            // "both in the room" cleared them under the other player who stays. tr02 T1 keeps its gate (section 5).
+            {None, O::TraceCheck, kNoRoom, kNoTrigger, A::NotFollowing, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "The other player doesn't follow through this PC's door"},
             {None, O::TimeAttack, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "The host's timer (TimerSync)"},
             {None, O::TimeAttackEnd, kNoRoom, kNoTrigger, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "The host's timer (TimerSync)"},
             {None, O::GameOver, kNoRoom, kNoTrigger, A::EndBoth, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Game over for both"},
@@ -1949,6 +1953,10 @@ namespace enhanced::coop::story
             case CoopAction::BothPresent:
                 o.runOriginal = false;
                 o.result = BothIn(room) ? 1 : 0;
+                break;
+            case CoopAction::NotFollowing:
+                o.runOriginal = false;
+                o.result = 0;
                 break;
             }
             if (r.rebecca != Role::Unchanged || r.billy != Role::Unchanged)
