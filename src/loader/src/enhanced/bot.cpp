@@ -8,6 +8,8 @@
 // Game addresses verified statically against the Jan 28 2025 Steam build (base 0x400000).
 
 #include "bot_format.h"
+#include "deathreload.h"
+#include "game/system/sGameOver.h"
 #include "guard.h"
 #include "hook.h"
 #include "loader.h"
@@ -978,6 +980,19 @@ namespace
             case DebugActionKind::SaveGame:
                 return inRoomPlayable && enhanced::DebugOpenSaveScreen();
 
+            case DebugActionKind::LoaderTest:
+            {
+                // i0 1: the game over for the controlled player, as its death would start it (the think's call at
+                // 0x5037F1), without the death's own motion.
+                if (!inRoomPlayable || game::gui::sGameOver::m_instance == nullptr)
+                    return false;
+                uint8_t* unit = ResolveTargetPlayerUnit(-1);
+                if (unit == nullptr)
+                    return false;
+                game::gui::sGameOver::m_instance->initGameOver(reinterpret_cast<game::chara::uCharaBase*>(unit), 0);
+                return true;
+            }
+
             default:
                 return false;
             }
@@ -1501,6 +1516,16 @@ namespace
                 uint32_t frame = s_frameNumber;
                 LeaveCriticalSection(&s_lock);
                 return SendAck(pipe, hdr.seq, Status::Ok, frame, 0, state);
+            }
+            if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::LoaderTest && act.i0 != 1)
+            {
+                char state[64];
+                bool ok = enhanced::DeathReloadTest(act.i0, act.i1, state, sizeof(state));
+                enhanced::Log("bot: LoaderTest %d: %s", act.i0, state);
+                EnterCriticalSection(&s_lock);
+                uint32_t frame = s_frameNumber;
+                LeaveCriticalSection(&s_lock);
+                return SendAck(pipe, hdr.seq, ok ? Status::Ok : Status::Rejected, frame, 0, state);
             }
             if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::SaveGame)
             {

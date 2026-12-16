@@ -144,6 +144,11 @@ namespace enhanced
     // Needs decrypted game code; after InstallOptionsMenu (which reads the settings).
     void InstallTitleHooks();
     bool TitleHooksInstalled();
+
+    // The pause menu (pausemenu.cpp): Esc opens it during play, and an Options row opens the in-game Options. Needs
+    // decrypted game code. The reload after a death is in deathreload.h.
+    void InstallPauseMenu();
+    bool PauseMenuInstalled();
     // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
     // 2.7, before the game opens its sound output.
     void InstallAudioFollow();

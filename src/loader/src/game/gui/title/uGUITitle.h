@@ -2,6 +2,8 @@
 
 // prog\game\gui\title\uGUITitle.cpp: the path is a guess, after gui\save\uGUISave and gui\file\uGUIFile.
 
+#include "interop/interop.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -36,8 +38,19 @@ namespace game::gui
         /// @address 0x5EDA00
         void movieToPressStart();
 
-        uint8_t _00[0x27C];
+        /// mState: the main menu (0x1F opens it, 0x20 takes input), and the end of the Extras' start (0x3A, which
+        /// does nothing more: the title waits for the area change).
+        static constexpr int kStateMenuOpen = 0x1F;
+        static constexpr int kStateMenu = 0x20;
+        static constexpr int kStateStarted = 0x3A;
+        /// mUnitFlags: drawn.
+        static constexpr uint32_t kUnitDrawn = 0x800;
+
+        uint8_t _00[0x0C];
+        uint32_t mUnitFlags; ///< +0x0C, cUnit's flags (0x800 drawn)
+        uint8_t _10[0x27C - 0x10];
         int mState; ///< +0x27C, 0..0x3A: see the class.
     };
+    static_assert(offsetof(uGUITitle, mUnitFlags) == 0x0C);
     static_assert(offsetof(uGUITitle, mState) == 0x27C);
 }

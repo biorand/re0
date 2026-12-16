@@ -15,6 +15,12 @@ namespace game::area
     class aInGameStart
     {
     public:
+        /// Starts the game the way sGameInfo::mMode says (vtable +0x18): initCommon (0x4051D0), then 0 initNewGame,
+        /// 1 initLoad (applies sSaveManager::mSlot), 2 initRestart (New Game from a clear save), 3 initOmake (the Leech
+        /// Hunter).
+        /// @address 0x405140
+        void init();
+
         /// Its vtable: an area's first word.
         static constexpr uintptr_t kVtable = 0xCB5A68;
 

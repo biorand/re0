@@ -51,6 +51,8 @@ loader_test(bot_format_test)
 loader_test(mod_format_test)
 loader_test(itembox_test)
 loader_test(audio_logic_test)
+loader_test(pausemenu_test)
+loader_test(deathreload_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 # The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
 loader_test(layout_test)
@@ -101,6 +103,8 @@ add_library(dinput8 SHARED
     src/enhanced/optionsmenu.cpp
     src/enhanced/optionstex.cpp
     src/enhanced/title.cpp
+    src/enhanced/pausemenu.cpp
+    src/enhanced/deathreload.cpp
     src/enhanced/audio.cpp
     src/enhanced/patches.cpp
     src/enhanced/debugmenu.cpp
@@ -110,11 +114,30 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
+    src/game/area/aInGameStart.cpp
     src/game/door/sDoorLoad.cpp
+    src/game/extra/sExtraData.cpp
+    src/game/game_info/sGameInfo.cpp
+    src/game/gui/cGUIObjMessageGame.cpp
+    src/game/gui/fade/uGUIFade.cpp
+    src/game/gui/option/uOptionManager.cpp
+    src/game/gui/pause/uGUIPause.cpp
+    src/game/gui/sGameGUI.cpp
+    src/game/gui/sub/uGUISubMenu.cpp
     src/game/gui/title/uGUITitle.cpp
+    src/game/gui/uGameGUI.cpp
+    src/game/room/phase/cRoomPhaseExit.cpp
     src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
+    src/game/save/sSaveManager.cpp
+    src/game/sound/sBH0Sound.cpp
+    src/game/sound/sSoundManager.cpp
+    src/game/system/sGameOver.cpp
+    src/game/system/sGamePause.cpp
+    src/game/unit/sGameUnit.cpp
     src/game/utility/GameTimer.cpp
+    src/mt/cGUIInstance.cpp
+    src/mt/uGUI.cpp
     ${version_rc}
     dinput8.def
 )
