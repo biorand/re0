@@ -2218,7 +2218,7 @@ namespace enhanced::coop::story
         static constexpr uint32_t kReplayGraceMs = 1000;
         static constexpr float kMenuFloorTicks = 0.01f; // counted in a menu: runs out at the next cond 18
         static constexpr float kSlewRate = 0.25f;       // inside the snap band: up to 0.25 s corrected a second
-        static constexpr float kSlewDeadTicks = 0.3f;   // 10 ms: closer than this is left alone
+        static constexpr float kSlewDeadTicks = 0.1f;   // 3 ms: closer than this is left alone
         static constexpr uint32_t kSlewWindowMs = 1200; // the offset estimate: the smallest sample of the last ~6 states
         static constexpr uint8_t kMaxSamples = 8;
         // M13: the least-delayed state of the last kDelayWindowMs sets the guest's view of the
@@ -2271,6 +2271,12 @@ namespace enhanced::coop::story
         bool Follows() const { return m_connected && m_self == Player::Guest; }
         // One-way delay to the other PC (half the round trip): the guest moves the host's value on by it.
         void SetLatencyMs(uint32_t ms) { m_latencyMs = ms < 2000 ? ms : 2000; }
+        // The game's frames on top of the transport (the glue: half a frame of this PC). A host state made in the host's
+        // frame waits for the start of one of this PC's to be taken in, and the half round trip (the network threads'
+        // ping) doesn't hold that: measured in game (16 Dec 2026, Timer-Offset), the guest's timer stood 0.93-0.95 frames
+        // above the host's with none, 0.8 below with a whole frame. The unit model's frames are this delay already (a state
+        // sent in a frame is taken in at the next), so it leaves it at 0.
+        void SetFrameLagMs(uint32_t ms) { m_frameLagMs = ms < 100 ? ms : 100; }
 
         // Host, every frame: the game's timer. Sends a TimerState when needed.
         void HostStep(uint32_t nowMs, float ticks, uint8_t mode, Outbox& out)
@@ -2491,7 +2497,7 @@ namespace enhanced::coop::story
                 uint32_t since = nowMs - m_stateMs;
                 if (since > kMaxExtrapolateMs)
                     since = kMaxExtrapolateMs;
-                v -= static_cast<float>(since + m_stateExcessMs + m_latencyMs) * kTimerTicksPerSecond / 1000.0f;
+                v -= static_cast<float>(since + m_stateExcessMs + m_latencyMs + m_frameLagMs) * kTimerTicksPerSecond / 1000.0f;
             }
             return v < kFloorTicks ? kFloorTicks : v;
         }
@@ -2516,6 +2522,7 @@ namespace enhanced::coop::story
         Player m_self;
         bool m_connected = false;
         uint32_t m_latencyMs = 0;
+        uint32_t m_frameLagMs = 0;
         // Host
         bool m_haveSent = false;
         bool m_force = false;

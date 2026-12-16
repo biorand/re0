@@ -2918,6 +2918,14 @@ namespace
         else
         {
             tm.SetLatencyMs(static_cast<uint32_t>(net::RttMs() / 2.0f));
+            // Half a frame of this PC on top (TimerSync::SetFrameLagMs): a state waits that long on average for the frame
+            // that takes it in. Measured in game (Timer-Offset): no lag +0.47 ticks, a whole frame -0.41, half ~0.
+            static uint32_t s_frameMs, s_lastFrameNow;
+            uint32_t fdt = static_cast<uint32_t>(now - s_lastFrameNow);
+            s_lastFrameNow = static_cast<uint32_t>(now);
+            if (fdt >= 8 && fdt <= 50)
+                s_frameMs = s_frameMs == 0 ? fdt : (s_frameMs * 7 + fdt) / 8;
+            tm.SetFrameLagMs((s_frameMs != 0 ? s_frameMs : 17) / 2);
             story::TimerWrite w = tm.GuestStep(now, ticks, mode);
             if (w.write)
             {

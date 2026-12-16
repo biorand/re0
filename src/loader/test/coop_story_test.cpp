@@ -2436,8 +2436,36 @@ namespace
         }
     };
 
-    void TestTimerSync()
+    // M12's leftover: the guest's timer stood ~1 frame above the host's in game (Timer-Offset 0.93-0.95 frames). A
+    // state sent in a host frame is taken in at the start of a guest frame up to a frame later, which the half round
+    // trip doesn't hold. Here with no transport delay: each state is taken in one 16 ms frame after it was made.
+    void TestTimerFrameLag()
     {
+        for (uint32_t lag : {0u, 16u})
+        {
+            TimerSim s;
+            s.latency = 0;
+            s.guest.SetLatencyMs(0);
+            s.guest.SetFrameLagMs(lag);
+            s.h = 6300.0f;
+            s.Run(4000);
+            double sum = 0;
+            int n = 0;
+            for (int i = 0; i < 125; i++)
+            {
+                s.Frame();
+                sum += s.g - s.h;
+                n++;
+            }
+            double mean = sum / n; // ticks, + the guest's above
+            if (lag == 0)
+                CHECK(mean > 0.4 && mean < 0.6); // one frame (0.48 ticks) above: the bias seen in game
+            else
+                CHECK(std::fabs(mean) < 0.1);
+        }
+    }
+
+    void TestTimerSync()    {
         {
             // M13: 200 ms each way and a reliable channel at 10% loss: one state in ten is resent
             // ~450 ms later and the next ones wait behind it. Aged by their arrival those states
@@ -3026,6 +3054,7 @@ int main()
     TestPushArbiter();
     TestSoloCharacter();
     TestTimerRefreshUnreliable();
+    TestTimerFrameLag();
     TestReloadedRuns();
     TestEitherCharacterZones();
     TestTriggerStreakAndPartnerOnly();
