@@ -41,6 +41,15 @@ using sync::Player;
 
 namespace
 {
+    // `ms` of game frames (16 ms each) after `now`, each ending with the glue's Update; returns the new time. The trigger
+    // dedupe window counts frames (TriggerAuthority::Clock: one frame at most maxFrameMs), so a jump stands for one stall.
+    uint32_t RunFrames(TriggerAuthority& ta, uint32_t now, uint32_t ms)
+    {
+        for (uint32_t e = 0; e < ms; e += 16)
+            ta.Update(now += 16);
+        return now;
+    }
+
     // ---- Wire formats -----------------------------------------------------------------------------
 
     template <class T>
@@ -473,11 +482,10 @@ namespace
             f.type = 1;
             f.cls = TriggerClass::Action;
             CHECK(ta.OnRemoteTrigger(f, 0) == RemoteTriggerResult::Replay);
-            ta.Update(16);
-            ta.Update(32);
+            uint32_t t = RunFrames(ta, 0, 2000);
             Outbox o;
-            CHECK(ta.OnLocalTrigger(50, 2, 1, 0, 2000, o) == TriggerDecision::RunAndBroadcast);
-            CHECK(ta.OnLocalTrigger(50, 1, 1, 0, 2000, o) == TriggerDecision::RunAndBroadcast); // not taken as the replay
+            CHECK(ta.OnLocalTrigger(50, 2, 1, 0, t, o) == TriggerDecision::RunAndBroadcast);
+            CHECK(ta.OnLocalTrigger(50, 1, 1, 0, t, o) == TriggerDecision::RunAndBroadcast); // not taken as the replay
         }
         link.Run(1100);
 
@@ -1376,8 +1384,7 @@ namespace
             else
                 CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == 2); // the old behaviour
             // After the cutscene the window runs again: a condition false for a whole window ends the streak.
-            now += 1100;
-            ta.Update(now);
+            now = RunFrames(ta, now, 1100);
             CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast);
             // The peer's record holds still too: its run replayed here before the cutscene stays the peer's streak.
             TriggerAuthority g(TriggerConfig{Player::Guest});
@@ -1402,6 +1409,68 @@ namespace
             }
             Outbox o;
             CHECK(g.OnLocalTrigger(6, 8, 6, 0, t + 16, o) == (hold ? TriggerDecision::Suppress : TriggerDecision::RunAndBroadcast));
+        }
+    }
+
+    // A stalled frame (S1.warp-trigger, 16 Dec 2026): tr06 T8 replayed from the host, then restarted every frame on the
+    // guest (camera cut 0; it exits on flag 73) and suppressed as the host's streak. A frame of 1.4 s (the game thread
+    // stalled on the busy test machine) is one scan: the streak stays the host's, nothing is sent. A condition false for
+    // a whole window of normal frames still ends it.
+    void TestTriggerWindowStall()
+    {
+        for (int own = 0; own < 2; own++)
+        {
+            TriggerConfig cfg;
+            cfg.self = Player::Guest;
+            TriggerAuthority ta(cfg);
+            ta.SetConnected(true);
+            ta.SetRoom(Player::Guest, 6);
+            ta.SetRoom(Player::Host, 6);
+            Outbox out;
+            uint32_t now = 830000;
+            if (own)
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == 1);
+            else
+            {
+                TriggerFired f;
+                f.seq = 1;
+                f.room = 6;
+                f.index = 8;
+                f.type = 6;
+                f.who = Player::Host;
+                f.cls = TriggerClass::PlayerAuto;
+                CHECK(ta.OnRemoteTrigger(f, now) == RemoteTriggerResult::Replay);
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunLocal); // the armed replay
+            }
+            const TriggerDecision repeat = own ? TriggerDecision::RunLocal : TriggerDecision::Suppress;
+            for (int i = 0; i < 60; i++)
+            {
+                now += 16;
+                ta.Update(now);
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == repeat);
+            }
+            // Stalls of 1.4 s and 2.1 s, each a single frame: the restart after each is still the same streak.
+            for (uint32_t stall : {1400u, 2100u})
+            {
+                now += stall;
+                CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == repeat); // the scan runs before the late-frame Update
+                ta.Update(now);
+                for (int i = 0; i < 30; i++)
+                {
+                    now += 16;
+                    ta.Update(now);
+                    CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == repeat);
+                }
+            }
+            CHECK(out.size() == static_cast<size_t>(own));
+            CHECK(ta.Stats().stalls == 2);
+            // The condition false for a whole window of normal frames: the next start is a new run of this PC.
+            for (int i = 0; i < 70; i++)
+            {
+                now += 16;
+                ta.Update(now);
+            }
+            CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == static_cast<size_t>(own) + 1);
         }
     }
 
@@ -1449,8 +1518,7 @@ namespace
         }
         CHECK(out.empty());
         // The condition false for a whole window: the next start is this player's own.
-        now += 1100;
-        ta.Update(now);
+        now = RunFrames(ta, now, 1100);
         CHECK(ta.OnLocalTrigger(6, 8, 6, 0, now, out) == TriggerDecision::RunAndBroadcast && out.size() == 1);
         // This PC's own run of T8 (it arrived first): 9 s held at the movie, played, end barrier. Its
         // restart once the script ends is a repeat of that run, not a second one sent to the peer.
@@ -1484,9 +1552,8 @@ namespace
             old.SetRoom(Player::Host, 6);
             Outbox o2;
             CHECK(old.OnRemoteTrigger(f, 10000) == RemoteTriggerResult::Replay);
-            old.Update(10016);
-            old.Update(17000);
-            CHECK(old.OnLocalTrigger(6, 8, 6, 0, 17000, o2) == TriggerDecision::RunAndBroadcast);
+            uint32_t t = RunFrames(old, 10000, 7000);
+            CHECK(old.OnLocalTrigger(6, 8, 6, 0, t, o2) == TriggerDecision::RunAndBroadcast);
         }
     }
 
@@ -2192,7 +2259,8 @@ namespace
                 sent++;
         CHECK(sent == 1);
         // False for longer than the dedupe window, then true again: sent again.
-        CHECK(host.OnLocalTrigger(0, 3, 6, 0, 1000 + 3000 + cfg.dedupeWindowMs + 10, out) == TriggerDecision::RunAndBroadcast);
+        uint32_t t = RunFrames(host, 1000 + 3000, cfg.dedupeWindowMs + 10);
+        CHECK(host.OnLocalTrigger(0, 3, 6, 0, t, out) == TriggerDecision::RunAndBroadcast);
     }
 
     // kBuiltInTriggerClasses is generated by tools/coop/trigger-audit (wiki Co-op "M6c trigger audit").
@@ -3449,6 +3517,7 @@ int main()
     TestReplayQueue();
     TestTriggerKeepReplay();
     TestTriggerWindowHoldsInCutscene();
+    TestTriggerWindowStall();
     TestBarrierWaitsForDoorLoad();
     TestBarrierDirectWaitsForLoad();
     TestSplitTable();

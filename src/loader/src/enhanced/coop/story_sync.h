@@ -398,6 +398,7 @@ namespace enhanced::coop::story
     {
         Player self = Player::Host;
         uint32_t dedupeWindowMs = 1000; // the same (room, index) from both PCs within this: one run
+        uint32_t maxFrameMs = 200;      // one frame counts at most this much of the window (TriggerAuthority::Clock)
         bool replayActions = true;       // false: Action triggers are never replayed (M15: not on a passive PC either)
         std::vector<TriggerOverride> overrides;
     };
@@ -409,6 +410,7 @@ namespace enhanced::coop::story
         uint32_t replayed = 0;
         uint32_t ignored = 0;
         uint32_t repeats = 0; // automatic re-runs within the dedupe window (run, not sent)
+        uint32_t stalls = 0;  // frames longer than maxFrameMs (counted as maxFrameMs in the window)
     };
 
     class TriggerAuthority
@@ -450,6 +452,7 @@ namespace enhanced::coop::story
         // 0x57F800 hook, for a trigger that isn't running yet.
         TriggerDecision OnLocalTrigger(uint16_t room, uint8_t index, uint8_t type, uint32_t subject, uint32_t nowMs, Outbox& out)
         {
+            nowMs = Clock(nowMs);
             if (m_armed && m_armedRoom == room && m_armedIndex == index)
             {
                 m_armed = false;
@@ -516,6 +519,7 @@ namespace enhanced::coop::story
         // made (they follow on the ordered channel) and takes the same branches.
         RemoteTriggerResult OnRemoteTrigger(const TriggerFired& m, uint32_t nowMs)
         {
+            nowMs = Clock(nowMs);
             if (!m_connected)
                 return Ignore(RemoteTriggerResult::Disconnected);
             if (m_haveRecv && static_cast<int32_t>(m.seq - m_recvSeq) <= 0)
@@ -542,6 +546,7 @@ namespace enhanced::coop::story
         // still reach an event the peer announced.
         bool RanRecently(uint16_t room, uint8_t index, uint32_t nowMs)
         {
+            nowMs = Clock(nowMs);
             Prune(nowMs);
             return Recent(room, index, Source::Local) || Recent(room, index, Source::Remote);
         }
@@ -553,6 +558,7 @@ namespace enhanced::coop::story
         // script that ran longer than the window was followed by a "new" run of the trigger.
         void KeepReplay(uint16_t room, uint8_t index, uint32_t nowMs)
         {
+            nowMs = Clock(nowMs);
             Prune(nowMs);
             if (Recent(room, index, Source::Remote))
                 Renew(room, index, Source::Remote, nowMs);
@@ -567,6 +573,7 @@ namespace enhanced::coop::story
         // held, played, end barrier); its restart when it ended went out as a second run.
         void KeepRunning(uint16_t room, uint8_t index, uint32_t nowMs)
         {
+            nowMs = Clock(nowMs);
             Prune(nowMs);
             Renew(room, index, Source::Local, nowMs);
             Renew(room, index, Source::Remote, nowMs);
@@ -578,6 +585,7 @@ namespace enhanced::coop::story
         // unrelated cutscene longer than the window (tr06 T8 after Movie 8) was sent as a new run of this PC.
         void HoldWindow(uint32_t nowMs)
         {
+            nowMs = Clock(nowMs);
             for (Record& r : m_recent)
                 r.timeMs = nowMs;
         }
@@ -586,6 +594,7 @@ namespace enhanced::coop::story
         // returned, after this Update) expires at the next one.
         void Update(uint32_t nowMs)
         {
+            nowMs = Clock(nowMs);
             if (m_armed && ++m_armedAge > 1)
                 m_armed = false;
             Prune(nowMs);
@@ -628,6 +637,33 @@ namespace enhanced::coop::story
             m_stats.ignored++;
             return r;
         }
+        // The window's clock: the wall clock, but one frame (the time between two calls) counts at most maxFrameMs. The
+        // window stands for the frames a trigger can restart in; a frame the game thread stalled in (a load spike on a
+        // busy PC, ~1.4-2.8 s on the shared test machine, 16 Dec 2026; a movie played to its end, 37 s without a late
+        // frame) is one scan, not seconds without one. The record expired in that frame's Update, before the glue's
+        // HoldWindow / KeepRunning (which only renew) could keep it: tr06 T8, replayed from the other player and then
+        // restarted every frame on camera cut 0 (it exits on flag 73), or this PC's own run after Movie 2, was sent as
+        // a new run of this PC after each such frame (S1.warp-trigger: T8 run 2; tr0b T10 twice the same way).
+        uint32_t Clock(uint32_t wallMs)
+        {
+            if (!m_haveClock)
+            {
+                m_haveClock = true;
+                m_wallMs = m_clockMs = wallMs;
+                return m_clockMs;
+            }
+            uint32_t d = wallMs - m_wallMs;
+            if (static_cast<int32_t>(d) <= 0)
+                return m_clockMs; // the same frame (or an older time): no time passed
+            m_wallMs = wallMs;
+            if (d > m_cfg.maxFrameMs)
+            {
+                d = m_cfg.maxFrameMs;
+                m_stats.stalls++;
+            }
+            m_clockMs += d;
+            return m_clockMs;
+        }
         void Prune(uint32_t nowMs)
         {
             std::erase_if(m_recent, [&](const Record& r) { return nowMs - r.timeMs >= m_cfg.dedupeWindowMs; });
@@ -645,6 +681,9 @@ namespace enhanced::coop::story
         }
 
         TriggerConfig m_cfg;
+        bool m_haveClock = false;
+        uint32_t m_wallMs = 0;  // the last wall time Clock saw
+        uint32_t m_clockMs = 0; // the window's clock (Clock)
         bool m_connected = false;
         bool m_passive = false;
         bool m_peerPassive = false;
