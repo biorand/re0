@@ -1300,6 +1300,49 @@ void TestHandoffHostEnters(double loss, uint32_t seed)
     CHECK(PuppetsFollow(w, worst, best));
 }
 
+// The glue's order: SetRoom, then Update, then the apply (ApplyAll) in the same frame. The guest's hand-off came
+// before the host's own SetRoom (kept), so the takeover is made by that SetRoom: Update must not send a batch before
+// the takeover is written, or it sends the host's fresh spawns (sh15, 16 Dec 2026: a dead crawler sent alive).
+void TestNoBatchBeforeTakeoverWritten()
+{
+    World w(7);
+    w.host.SpawnRoom(5, 1, 1);
+    w.Move(Player::Host, 5);
+    w.guest.SpawnRoom(30, 2, 2);
+    w.Move(Player::Guest, 30);
+    w.Run(500);
+    uint32_t k = EnemyNetId::Arranged(30, 201).Key();
+    w.guest.units[k].s.hp = -1; // the guest killed it
+    w.guest.units[k].s.state |= kStateDead;
+    w.Run(200);
+    // The guest learns that the host is in room 30 first: its hand-off reaches the host before the host's own room change.
+    w.guest.SetRoom(Player::Host, 30, w.Now());
+    CHECK(w.guest.es.Mode() == RoomMode::Puppet);
+    w.Flush(1);
+    w.Run(100);
+    // The host's room load: fresh units (alive), then its SetRoom, Update and only then the apply.
+    w.host.SpawnRoom(30, 2, 1);
+    w.host.room = 30;
+    CHECK(w.host.units[k].s.hp > 0);
+    EnemyApply a;
+    w.host.es.SetRoom(Player::Host, 30, w.Now(), w.host.out, a);
+    CHECK(a.takeovers.size() == 1 && a.takeovers[0].fromHandoff);
+    CHECK(w.host.es.Mode() == RoomMode::Owner);
+    uint32_t batches = w.host.es.Stats().batchesSent;
+    w.host.es.Update(w.Now(), w.host.out, a);
+    CHECK(w.host.es.Stats().batchesSent == batches); // held: the units aren't the takeover's yet
+    w.host.Apply(a);
+    CHECK(w.host.units[k].s.hp == -1);
+    EnemyApply b;
+    w.host.es.Update(w.Now() + 16, w.host.out, b);
+    CHECK(w.host.es.Stats().batchesSent == batches + 1); // the next frame sends, from the written states
+    w.Flush(0);
+    w.Run(300);
+    EnemyState t;
+    CHECK(w.guest.es.Sample(EnemyNetId::Arranged(30, 201), w.Now(), t) == PuppetStatus::Dying);
+    CHECK(t.hp == -1);
+}
+
 // The new owner never gets EnemyHandoff (it was lost with the connection): it takes over from the
 // last batch after handoffWaitMs; and a disconnect makes every puppet ours at once.
 void TestHandoffTimeoutAndDisconnect()
@@ -1873,6 +1916,31 @@ void TestDelayedLatest()
 // M13: a puppet that dies runs its own routines after the copy; CheckDyingPuppet keeps it on the
 // owner's death (a local "get back up", a corpse at rest elsewhere), and Newest gives the owner's
 // newest state with whether it is at rest.
+// The first Dying frame of a puppet that may be dead here already (the guest's crawler corpses in sh15 when the host
+// came in and took the room, 16 Dec 2026: they fell again from step 0).
+void TestFirstDeathCopy()
+{
+    EnemyState owner = MakeState(206, 0x2C);
+    owner.hp = -1;
+    owner.routine = 4;
+    owner.sub = 1;
+    // Alive here: the death from its first step, as before (at rest or not).
+    CHECK(FirstDeathCopy(120, owner, true) == FirstDeath::FromStart);
+    CHECK(FirstDeathCopy(1, owner, false) == FirstDeath::FromStart);
+    // Dead here already: the owner's corpse rests -> placed and driven; still falling -> its own death goes on.
+    CHECK(FirstDeathCopy(-1, owner, true) == FirstDeath::Corpse);
+    CHECK(FirstDeathCopy(0, owner, true) == FirstDeath::Corpse);
+    CHECK(FirstDeathCopy(-20, owner, false) == FirstDeath::GoOn);
+    // The owner's not dead (a stale report): nothing special.
+    EnemyState up = owner;
+    up.hp = 50;
+    CHECK(FirstDeathCopy(-1, up, true) == FirstDeath::FromStart);
+    // Dead by its state word alone counts as dead.
+    EnemyState flagged = up;
+    flagged.state |= kStateDead;
+    CHECK(FirstDeathCopy(-1, flagged, true) == FirstDeath::Corpse);
+}
+
 void TestDyingPuppet()
 {
     EnemyState owner = MakeState(7, 3);
@@ -2052,6 +2120,13 @@ void TestHoldAiWithoutPlayer()
     CHECK(!HoldAiWithoutPlayer(false, false, true, false));  // our player there (a scene not yet our room)
     CHECK(!HoldAiWithoutPlayer(false, false, false, true));  // the other player's unit there, not parked
     CHECK(!HoldAiWithoutPlayer(false, true, true, true));
+    // Coming into the room the other player is in (the enemy sync's room is still the last one): held until the
+    // hand-off; once the sync has the room (or with the other player elsewhere, or our player not there), not.
+    CHECK(HoldAiEntering(false, false, true, true));
+    CHECK(!HoldAiEntering(false, true, true, true));
+    CHECK(!HoldAiEntering(false, false, true, false));
+    CHECK(!HoldAiEntering(false, false, false, true));
+    CHECK(!HoldAiEntering(true, false, true, true));
 }
 // A takeover after a walk-out: the target field and the forced bits that name the departed player (the partner's
 // parked unit here) go to our player; nothing changes while the partner is still in the room or ours isn't.
@@ -2260,6 +2335,7 @@ int main()
     for (int who = 0; who < 4; who++)
         TestEnemyRestart(who);
     TestDyingPuppet();
+    TestFirstDeathCopy();
     TestDelayedLatest();
     TestFormat();
     TestBossState();
@@ -2278,6 +2354,7 @@ int main()
     TestHandoffHostEnters(0.0, 6);
     TestHandoffHostEnters(0.2, 7);
     TestHandoffTimeoutAndDisconnect();
+    TestNoBatchBeforeTakeoverWritten();
     TestBoundedMaps();
     TestLateDeath();
     TestDedupe();

@@ -133,6 +133,18 @@ namespace enhanced::coop::enemy
         return !puppet && !inLocalRoom && !controlledHere && !partnerHere;
     }
 
+    // Whether this PC holds an enemy's AI because its room is the one this PC's player is coming into while the other
+    // player is in it already: the room's units are this PC's fresh spawns from its own (stale) records until the
+    // enemy sync, at the first playable frame, takes them over from the other PC's hand-off or makes them puppets.
+    // Until then the game ran their AI: the host that came into sh15 had the crawler the guest had killed up and
+    // crawling at its spawn point for two frames before the takeover laid it down (16 Dec 2026).
+    // `controlledHere`: our controlled unit is in the unit's scene; `peerInRoom`: the enemy sync has the other player
+    // in the unit's room.
+    constexpr bool HoldAiEntering(bool puppet, bool inLocalRoom, bool controlledHere, bool peerInRoom)
+    {
+        return !puppet && !inLocalRoom && controlledHere && peerInRoom;
+    }
+
     // The forced bits of `attr` to leave out while the unit they name is missing here (0: keep all).
     // Without a controlled unit the target choices return before choosing, so nothing is read; the
     // bits are dropped anyway, as nothing can be targeted.

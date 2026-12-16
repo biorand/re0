@@ -267,6 +267,24 @@ namespace enhanced::coop::enemy
         return owner.Dead() && localRoutine != owner.routine && (owner.sub == 0 || ownerRoutineAgeMs < kDeathRoutineFreshMs);
     }
 
+    // The first frame a puppet is Dying here: what the death copy does. A unit can be dead here already when it
+    // becomes a puppet: its room was this PC's and the other player's arrival handed it over (a shared room is
+    // the host's), or a takeover went back and forth. Copied from step 0, the corpse played its death fall again
+    // and was pulled back to the owner's resting one 1.5 s later (DyingFix::Settle): the guest's two Plague
+    // Crawler corpses in sh15 when the host came in (16 Dec 2026, motion 0x0D for 1.5 s, then 0x19).
+    enum class FirstDeath : uint8_t
+    {
+        FromStart,   // alive here: copy the owner's death state at step 0, its own routines play the death
+        GoOn,        // dead here already, the owner's still plays its death: its own death goes on as it is
+        Corpse,      // dead here already and the owner's corpse rests: placed on the owner's state, driven from it
+    };
+    inline FirstDeath FirstDeathCopy(int32_t localHp, const EnemyState& owner, bool ownerAtRest)
+    {
+        if (localHp > 0 || !owner.Dead())
+            return FirstDeath::FromStart;
+        return ownerAtRest ? FirstDeath::Corpse : FirstDeath::GoOn;
+    }
+
     struct PuppetTarget
     {
         EnemyNetId id;
@@ -639,6 +657,12 @@ namespace enhanced::coop::enemy
                 m_stats.spawnRequests++;
             }
             if (m_mode != RoomMode::Owner || !PeerHere() || !m_collect)
+                return;
+            // A takeover in `apply` isn't written into the units yet (the glue applies it after Update): a batch now
+            // would send the units as this PC had them before, its own fresh spawns (m_forceSend keeps the send for
+            // the next frame). The host that came into sh15 sent the guest's crawler corpse as alive at its spawn
+            // point: the guest's puppet stood up there, then fell again (16 Dec 2026).
+            if (!apply.takeovers.empty())
                 return;
             if (!m_forceSend && m_sentOnce && nowMs - m_lastSend < m_cfg.sendIntervalMs)
                 return;

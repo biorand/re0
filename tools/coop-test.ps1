@@ -5379,3 +5379,64 @@ function Rejoin-LabelSampled([int]$Room, [double]$TimeoutSec = 90) {
     }
     -1
 }
+
+# Session feedback 16 Dec 2026, items 20 and 15, sh15's two Plague Crawlers (room 57; $OutRoom 65 sh1d next door).
+# (1) Both in, the host owning: the guest kills crawler 1 with weapon $Weapon (the shotgun: a death sub of the dead
+#     table that faces the attacker, 0x43EC30); its hit goes to the owner and its puppet plays the owner's death. The
+#     guest crashed there at 0x522AF0 (uEnemy2c +0x6A50 null). Its +0x6A50 is read on the guest.
+# (2) The host leaves; the guest owns the room and kills crawler 2 itself. Both corpses rest.
+# (3) The host comes back (the room becomes the host's: the guest hands it over) with samplers on both from before
+#     the warp: on the guest, the corpses (now puppets) must not move; on the host, from its first sample in the
+#     room, the crawlers must lie where the guest's do, dead, with no motion change after.
+# -Door: in (3) the host comes in through sh1d's door (T5, door skip always, as in the session) instead of a warp; a
+# phase sampler on the host gives the phase of each of its changes.
+function Test-CrawlerCorpses([int]$Room = 57, [int]$OutRoom = 65, [int]$Weapon = 4, [double]$SampleSec = 7, [switch]$Door) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $r = [ordered]@{}
+    Hp-Floor; Invincible A 1; Invincible B 1
+    if ((Room A) -eq $Room -or (Room B) -eq $Room) { Warp A $OutRoom; Warp B $OutRoom; Wait-Settled 8 | Out-Null; Start-Sleep 1 }
+    $r.Enter = Warp-Both $Room 'A'
+    $live = @(Ens A | ? { $_.Type -eq 0x2C -and $_.Hp -gt 0 } | Sort-Object Slot)
+    if ($live.Count -lt 2) { $r.Note = "live crawlers on A: $($live.Count)"; return [pscustomobject]$r }
+    $s1 = $live[0].Slot; $s2 = $live[1].Slot
+    # (1)
+    MarkBoth; $shots = 0
+    while ($shots -lt 6 -and @(Ens A | ? { $_.Slot -eq $s1 -and $_.Hp -gt 0 }).Count -gt 0) { Shoot B $s1 $Weapon 0; $shots++; Start-Sleep -Milliseconds 700 }
+    Start-Sleep 2.5
+    $dies = LogAfter B "puppet slot $s1 dies" 1
+    $e1 = @(Ens B | ? { $_.Slot -eq $s1 })[0]
+    $hitBy = if ($e1) { (& $Insp -p B "u32 0x$($e1.Unit)+0x6A50") -replace '\s.*', '' } else { '-' }
+    $r.Kill1 = "slot $s1, $shots shot(s): B $(if ($dies) { $dies -replace '.*dies ', 'dies ' } else { 'NO DEATH COPY' }); B's +0x6A50 $hitBy; B r$($e1.R)/$($e1.Sub) hp $($e1.Hp) m$($e1.Motion); crashes $(Crashes)"
+    if (-not (Proc B)) { return [pscustomobject]$r }
+    # (2)
+    Warp A $OutRoom; Wait-Log A 'room=' 25 | Out-Null; Wait-Log B "took over" 15 | Out-Null; Start-Sleep 1
+    $shots = 0
+    while ($shots -lt 6 -and @(Ens B | ? { $_.Slot -eq $s2 -and $_.Hp -gt 0 }).Count -gt 0) { Shoot B $s2 $Weapon 0; $shots++; Start-Sleep -Milliseconds 700 }
+    Start-Sleep 4
+    $r.Kill2 = "slot $s2 by B as owner, $shots shot(s): " + ((Ens B | ? { $_.Type -eq 0x2C } | % { "s$($_.Slot) r$($_.R)/$($_.Sub) hp$($_.Hp) ($($_.X),$($_.Y),$($_.Z)) m$($_.Motion)" }) -join '; ')
+    # (3)
+    if ($Door) { Warp A $OutRoom 1; Wait-Log A 'room=' 25 | Out-Null; Wait-Settled 8 @('A') | Out-Null; Set-DoorSkip A always; Start-Sleep 0.5 }
+    $dir = Join-Path $env:TEMP "re0-corpses-$CoopTag"; New-Item -ItemType Directory -Force $dir | Out-Null
+    $pa = Start-Process -FilePath $Insp -ArgumentList '-p', 'A', '-t', $SampleSec, 'sample', 'enemies', '16' -RedirectStandardOutput "$dir\A.txt" -NoNewWindow -PassThru
+    $pb = Start-Process -FilePath $Insp -ArgumentList '-p', 'B', '-t', $SampleSec, 'sample', 'enemies', '16' -RedirectStandardOutput "$dir\B.txt" -NoNewWindow -PassThru
+    $pp = Start-Process -FilePath $Insp -ArgumentList '-p', 'A', '-t', $SampleSec, 'sample', 'phase', '16' -RedirectStandardOutput "$dir\Aphase.txt" -NoNewWindow -PassThru
+    Start-Sleep -Milliseconds 400; MarkBoth
+    if ($Door) { RunTrig A 5 } else { Warp A $Room }
+    $pa.WaitForExit(); $pb.WaitForExit(); $pp.WaitForExit()
+    $phases = @(Get-Content "$dir\Aphase.txt" | % { if ($_ -match '^(\d+) .*phase (-?\d+) (\S+)') { [pscustomobject]@{ T = [long]$Matches[1]; P = "$($Matches[2]) $($Matches[3])" } } })
+    $phaseAt = { param($t) $p = '?'; foreach ($x in $phases) { if ($x.T -le $t) { $p = $x.P } else { break } }; $p }
+    $parse = { param($f) foreach ($l in Get-Content $f) {
+            if ($l -match '^(\d+) #\d+\s+type 0x2C room (\S+)\s+routine (-?\d+)/(-?\d+)/(-?\d+) .* hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) motion 0x([0-9A-F]+) f ([-\d.]+) .* slot (-?\d+)') {
+                [pscustomobject]@{ T = [long]$Matches[1]; Room = $Matches[2]; R = "$($Matches[3])/$($Matches[4])/$($Matches[5])"; Hp = [int]$Matches[6]; P = "$($Matches[7]),$($Matches[8]),$($Matches[9])"; M = $Matches[10]; F = [double]$Matches[11]; Slot = [int]$Matches[12] } } } }
+    foreach ($i in 'A', 'B') {
+        $rows = @(& $parse "$dir\$i.txt" | ? { $_.Slot -in $s1, $s2 }); $t0 = if ($rows) { $rows[0].T } else { 0 }
+        $r["Samples$i"] = foreach ($s in $s1, $s2) {
+            $last = ''; $chg = foreach ($q in ($rows | ? { $_.Slot -eq $s })) { $k = "$($q.R) hp$($q.Hp) ($($q.P)) m$($q.M)"; if ($k -ne $last) { $last = $k; "{0:N2}s {1}{2}" -f (($q.T - $t0) / 1000.0), $k, $(if ($i -eq 'A') { " [phase $(& $phaseAt $q.T)]" } else { '' }) } }
+            "s${s}: " + ($chg -join ' | ') }
+    }
+    $r.LogB = @(LogAfter B "slot ($s1|$s2) (was dead here|dies|corpse|is still|got back)" 8)
+    $r.LogA = @(LogAfter A "take over slot ($s1|$s2)|slot ($s1|$s2) (was dead here|dies|corpse)|slot ($s1|$s2) .*coming into" 8)
+    $r.PhasesA = (($phases | % -Begin { $l = '' } -Process { if ($_.P -ne $l) { $l = $_.P; "{0:N2}s {1}" -f (($_.T - $phases[0].T) / 1000.0), $_.P } }) -join ' | ')
+    $r.Crashes = Crashes
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}

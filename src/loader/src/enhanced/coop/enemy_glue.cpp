@@ -682,6 +682,16 @@ namespace
         }
     }
 
+    // A corpse put where the owner's lies, as it lies: its state, and its resting motion at the owner's frame with no
+    // blend (WriteState blends a new motion in over 4 frames, which shows as a corpse that moves).
+    void PlaceCorpse(uint8_t* unit, const EnemyState& s)
+    {
+        uint16_t before = Chara(unit)->mMotion0;
+        WriteState(unit, s, false);
+        if (s.motion0 != 0xFFFF && before != s.motion0 && Chara(unit)->mMotion0 == s.motion0)
+            Chara(unit)->animSet(s.motion0, 0, 0.0f, s.frame0);
+    }
+
     // Owner: the piece states, flags and matrices of a leech-form Marcus.
     void ReadLeechPieces(const uint8_t* unit, enemy::LeechPieces& m)
     {
@@ -1489,11 +1499,27 @@ namespace
     // ours in its scene, its AI is held (the routine thunks skip routines 1..4; the Queen Leech's update runs with
     // routine 0, as a puppet's does). Logged at the first hold and then every 10 s.
     uint32_t s_aiHeld, s_aiHeldLogMs;
+    uint32_t s_aiHeldEntering;              // frames of units held in the room this player is coming into
+    std::set<uint32_t> s_aiHeldEnteringLogged; // their slots logged (cleared when this PC's room changes)
 
     bool HoldsAi(uint8_t* unit, const EnemyNetId& id, int type)
     {
         int room = UnitRoom(unit);
-        if (!enemy::HoldAiWithoutPlayer(false, id.room == s_es->LocalRoom(), PlayerInRoom(LocalUnit(), room), PlayerInRoom(PlayerUnit(false), room)))
+        bool inLocalRoom = id.room == s_es->LocalRoom();
+        if (enemy::HoldAiEntering(false, inLocalRoom, PlayerInRoom(LocalUnit(), room), id.room != enemy::kNoRoom && s_es->PeerRoom() == id.room))
+        {
+            s_aiHeldEntering++;
+            if (s_aiHeldEnteringLogged.insert(id.Key()).second)
+            {
+                char code[16];
+                enhanced::FormatRoomCode(id.room, code);
+                enhanced::Log("coop: enemy: slot %u (type 0x%02X, routine %u/%u, hp %d) in %s, the room this player is coming into: "
+                              "its AI is held until the other player's PC hands it over",
+                              id.slot, type, Enemy(unit)->mRoutine, Enemy(unit)->mSub, Chara(unit)->mLife, code);
+            }
+            return true;
+        }
+        if (!enemy::HoldAiWithoutPlayer(false, inLocalRoom, PlayerInRoom(LocalUnit(), room), PlayerInRoom(PlayerUnit(false), room)))
             return false;
         uint32_t now = NowMs();
         if (s_aiHeld++ == 0 || now - s_aiHeldLogMs >= 10000)
@@ -1912,6 +1938,36 @@ namespace
                                          "driven until the owner's death routine", id.slot, copy.sub, copy.variant);
                         skip = 1;
                         break;
+                    }
+                    // Dead here already (enemy::FirstDeathCopy): no death from its first step again.
+                    if (!id.IsChild() && type != kMarcusType)
+                    {
+                        EnemyState rest;
+                        bool atRest = false;
+                        auto first = enemy::FirstDeathCopy(Chara(unit)->mLife, haveNewest ? newest : copy,
+                                                           haveNewest && s_es->Newest(id, rest, &atRest) && atRest);
+                        if (first != enemy::FirstDeath::FromStart)
+                        {
+                            s_dyingCopied.insert(id.Key());
+                            s_spiderDeathHeld.erase(id.Key());
+                            s_dyingCopiedAt[id.Key()] = NowMs();
+                            s_ownerDeathRoutine[id.Key()] = {(haveNewest ? newest : copy).routine, 0};
+                            enhanced::Log("coop: enemy: puppet slot %s was dead here already (routine %u/%u step %u, motion 0x%04X); "
+                                         "the owner's %s (routine %u/%u, motion 0x%04X): %s",
+                                         IdText(id).s, Enemy(unit)->mRoutine, Enemy(unit)->mSub, Enemy(unit)->mStep,
+                                         Chara(unit)->mMotion0, first == enemy::FirstDeath::Corpse ? "rests" : "still falls",
+                                         (haveNewest ? newest : copy).routine, (haveNewest ? newest : copy).sub,
+                                         (haveNewest ? newest : copy).motion0,
+                                         first == enemy::FirstDeath::Corpse ? "placed on the owner's corpse and driven from it"
+                                                                             : "its own death goes on");
+                            if (first == enemy::FirstDeath::Corpse)
+                            {
+                                s_corpseDriven.insert(id.Key());
+                                PlaceCorpse(unit, rest);
+                                skip = 1;
+                            }
+                            break;
+                        }
                     }
                     s_dyingCopied.insert(id.Key());
                     s_spiderDeathHeld.erase(id.Key());
@@ -2793,6 +2849,7 @@ namespace enhanced::coop
             if (localRoom != s_localRoom)
             {
                 s_localRoom = localRoom;
+                s_aiHeldEnteringLogged.clear();
                 s_dyingCopied.clear();
                 s_spiderDeathHeld.clear();
                 s_fall.Clear();
