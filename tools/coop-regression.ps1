@@ -223,8 +223,8 @@ function Reg-S1 {
         $r = Reg-SetupPrejoin -Fx
         Res ($r.Decided -ne 'no' -and $r.A -match 'phase 1 main' -and $r.B -match 'phase 1 main' -and $r.A -match 'tr07|tr1f') "decided $($r.Decided) s, tr07 at $($r.Tr07) s; again A $($r.AgainA) B $($r.AgainB)"
     }
-    Reg-Case 'S1.spectating-label' prejoin -Checks 'swap: "Spectating A" on the guest before the join, pulsing' {
-        $p = LabelPulse B 2800; Res ($p.Label -match '^Spectating' -and ($p.Max - $p.Min) -ge 0.15 -and $p.Max -le 1.01) "'$($p.Label)' alpha $($p.Min)..$($p.Max)"
+    Reg-Case 'S1.spectating-label' prejoin -Checks 'swap: "Spectating A" on the guest before the join, pulsing half to full' {
+        $p = LabelPulse B 2800; Res ($p.Label -match '^Spectating' -and ($p.Max - $p.Min) -ge 0.15 -and $p.Min -ge 0.45 -and $p.Max -le 1.01) "'$($p.Label)' alpha $($p.Min)..$($p.Max)"
     }
     Reg-Case 'S1.swap-refused-spectating' prejoin -Full -Checks 'swap: refused before the join (a player is spectating)' {
         $r = Refuse-Swap 'spectating' B 2 -Also A; Res $r.Ok "refusal $($r.Refusal) (expect 2) '$($r.Log)'"
