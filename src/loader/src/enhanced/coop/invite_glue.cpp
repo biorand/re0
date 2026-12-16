@@ -302,13 +302,14 @@ namespace
 
 
     bool s_frozen;
+    bool s_roomHold; // the room phase manager (scripts, triggers, doors, menus) waits; units run (a live join)
     uint32_t s_flagsWeSet;
     uint64_t s_frozenAtMs;
     bool s_freezeHooks;
 
     bool __fastcall Hook_IsExecTitleReturn(::game::account::sAccountManager* account, void*)
     {
-        return s_frozen || account->isExecTitleReturn();
+        return s_frozen || s_roomHold || account->isExecTitleReturn();
     }
 
     void __fastcall Hook_EnableGamePause(::game::pause::sGamePause* pause, void*)
@@ -1087,12 +1088,18 @@ namespace enhanced::coop
         ApplyGuest(s_guest.OnAnswer(yes, NowMs()), NowMs());
     }
 
-    void InviteDebugFreeze(bool on)
+    void InviteDebugFreeze(int mode)
     {
-        if (on)
+        if (mode == 1)
             FreezeGame("bot test");
-        else
+        else if (mode == 0)
             UnfreezeGame("bot test");
+        else
+        {
+            InstallFreezeHooks();
+            s_roomHold = mode == 2;
+            Log("coop: freeze: room hold %s (bot test)", s_roomHold ? "on" : "off");
+        }
     }
 
     bool InviteOpenOverlay(const char* from) { return OpenInviteDialog(from); }
@@ -1117,7 +1124,8 @@ namespace enhanced::coop
     {
         if (!SessionOn())
             return;
-        ApplyFreeze(Freeze().HostBegin(NowMs()));
+        // Open items day (16 Dec 2026): live; the host plays on during the guest's load (invite.h JoinFreeze).
+        ApplyFreeze(Freeze().HostBegin(NowMs(), true));
         ShowBox(Box::HostJoining, s_peerName.empty() ? Sanitized(net::PeerName()) : s_peerName, true);
     }
 
@@ -1178,4 +1186,5 @@ namespace enhanced::coop
 
     bool JoinFrozen() { return s_freeze != nullptr && s_freeze->Frozen(); }
     bool JoinHoldPending() { return s_freeze != nullptr && s_freeze->HoldPending(); }
+    bool JoinLivePending() { return s_freeze != nullptr && s_freeze->LivePending(); }
 }

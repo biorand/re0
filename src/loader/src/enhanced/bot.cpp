@@ -1001,7 +1001,7 @@ namespace
                     enhanced::coop::SyncDebugNewGame(a.i1);
                     break;
                 case 12:
-                    enhanced::coop::InviteDebugFreeze(a.i1 == 1);
+                    enhanced::coop::InviteDebugFreeze(a.i1);
                     break;
                 case 13:
                     enhanced::coop::InviteOpenOverlay("bot (CoopTest 13)");
