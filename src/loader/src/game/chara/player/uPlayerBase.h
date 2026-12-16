@@ -4,6 +4,7 @@
 
 #include "game/chara/player/think/cPlayerThink.h"
 #include "game/chara/uCharaBase.h"
+#include "game/effect/sGameEffect.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -55,7 +56,15 @@ namespace game::chara
         /// @address 0x509730
         void animSet(uint32_t motion, uint32_t flags, float interp, float start);
 
-        /// Wears weapon (an item id: what sItem::ItemtoWeapon gives).
+        /// The chara type of the weapon in the hand: equipWeapon makes it with sGameChara::create(kWeaponCharaType, weapon),
+        /// which binds the resource as it is then (sGameChara::charLoad, once).
+        static constexpr int kWeaponCharaType = 0x74;
+        /// The molotov's weapon id.
+        static constexpr uint32_t kWeaponMolotov = 14;
+
+        /// Wears weapon (an item id: what sItem::ItemtoWeapon gives). The molotov's flame is lit here (equipFireBottle
+        /// 0x50D6E0: effect 6 of the bottle unit's effect provider, handle mFireBottle), so it gets nothing unless the
+        /// weapon's resource was loaded before (sGameChara::preLoad, then isLoadEnd).
         /// @address 0x50D870
         void equipWeapon(uint32_t weapon);
 
@@ -80,7 +89,9 @@ namespace game::chara
 
         uint8_t _67A0[0x67B8 - 0x67A0]; // +0x67A0 the lock of mStatus
         cPlayerThink* mpThink;          ///< +0x67B8
-        uint8_t _67BC[0x68BC - 0x67BC];
+        uint8_t _67BC[0x6838 - 0x67BC];
+        uCharaBase* mpWeaponModel; ///< +0x6838, the weapon unit in the hand (a CharaSubInfo: getModel 0x7EB9F0 reads it).
+        uint8_t _683C[0x68BC - 0x683C];
         uint32_t mCondition; ///< +0x68BC
         uint8_t _68C0[0x68C4 - 0x68C0];
         uint32_t mStatus; ///< +0x68C4, 0x1 poison, 0x100 a hit only takes life, 0x1C0 cleared by the release (0x516440).
@@ -93,8 +104,12 @@ namespace game::chara
         uint32_t mGrabPhase; ///< +0x69CC, written by setLeverFlag.
         uint8_t _69D0[0x6A00 - 0x69D0];
         uCharaBase* mpHeld; ///< +0x6A00, the object the player holds (0x5175C0 / 0x516600).
+        uint8_t _6A04[0x6A38 - 0x6A04];
+        /// +0x6A38, the molotov's flame: equipFireBottle lights it unless it is live, equipWeapon and the throw destroy it.
+        effect::sGameEffect::EffectHandle mFireBottle;
     };
     static_assert(offsetof(uPlayerBase, mpThink) == 0x67B8);
+    static_assert(offsetof(uPlayerBase, mpWeaponModel) == 0x6838);
     static_assert(offsetof(uPlayerBase, mCondition) == 0x68BC);
     static_assert(offsetof(uPlayerBase, mStatus) == 0x68C4);
     static_assert(offsetof(uPlayerBase, mpAttacker) == 0x68FC);
@@ -102,6 +117,7 @@ namespace game::chara
     static_assert(offsetof(uPlayerBase, mAimDir) == 0x6954);
     static_assert(offsetof(uPlayerBase, mGrabPhase) == 0x69CC);
     static_assert(offsetof(uPlayerBase, mpHeld) == 0x6A00);
+    static_assert(offsetof(uPlayerBase, mFireBottle) == 0x6A38);
 }
 
 #ifdef __GNUC__

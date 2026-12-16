@@ -45,6 +45,20 @@ namespace game::chara
         /// @address 0x51FED0
         uCharaBase* getInfoUID(int slot);
 
+        /// Asks for every resource in mpResourceMap and mpResourceDeps to be loaded (cCharaResource::load each, files
+        /// read in the background) and tells whether all of them are. Its callers poll it after preLoad until it is
+        /// true: the inventory before it equips a new weapon (sSubMenu::move 0x5D8955), the room and door loads, the
+        /// event scripts' equip (evCmd_PlayerEquip). Nothing else loads a resource that preLoad registers. Our name: the
+        /// symbol list's match (isExistPlayerLoadError(CharaID::Type*)) is wrong, this takes no argument.
+        /// @address 0x520240
+        bool isLoadEnd();
+
+        /// Registers the chara resource of (type, id) for scene in mpResourceMap (made and initialized if it isn't
+        /// there) and those it relates to (a weapon's bullets); isLoadEnd then loads them. What the inventory does for
+        /// both players' new weapons (type 0x74) before it equips them (sSubMenu::move 0x5D8686).
+        /// @address 0x5203D0
+        void preLoad(int type, uint32_t id, const scene::SceneInfo* scene);
+
         uint8_t _00[0x20];
         Entry mUnits[0x5A]; ///< +0x20
         ResourceNode* mpResourceMap; ///< +0x5C0, the loaded chara resources by (type, id): the map's head node.
