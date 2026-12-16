@@ -4053,6 +4053,24 @@ namespace enhanced::coop
         Log("coop: sync: test (CoopTest 46): the box opens once it is this player's");
     }
 
+    void SyncTestCreateSave()
+    {
+        // A whole-file write (op 1 writes a new, empty file from this game's copy): only a redirected file (save_file=).
+        if (!SaveRedirected())
+        {
+            Log("coop: sync: test (CoopTest 47): refused: only with save_file= (a local test file)");
+            return;
+        }
+        auto save = SaveObject();
+        if (save == nullptr || !save->create())
+        {
+            Log("coop: sync: test (CoopTest 47): op 1 didn't start (no save manager, or another op runs)");
+            return;
+        }
+        Log("coop: sync: test (CoopTest 47): op 1 started (a new, empty save file: a whole-file write; this game %s the file)",
+            SaveFileReadHere() ? "read" : "never read");
+    }
+
     void SyncTestOptionsSave()
     {
         // The options save writes the whole file: only a redirected one (save_file=), never the shared data0.bin.

@@ -1050,6 +1050,9 @@ namespace
                 case 46:
                     enhanced::coop::SyncTestBoxOpen(); // the item box opened as a box save point does: the lock first
                     break;
+                case 47:
+                    enhanced::coop::SyncTestCreateSave(); // op 1, a whole-file write (save_file= only): the blank-mirror guard
+                    break;
                 case 44:
                 {
                     const char* reason = "";

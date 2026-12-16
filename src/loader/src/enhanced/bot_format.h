@@ -150,6 +150,7 @@ namespace enhanced::bot
                                  // 45 test: the options save (op 3, slot 0x15) as leaving the Options list starts it
                                  // 46 test: the item box opened as a box's save point opens it in co-op: the lock first
                                  // (box_sync.h BoxLock; refused with a note while the other player has the box)
+                                 // 47 test: op 1, a new empty save file (a whole-file write), only with save_file=
         OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
         // 17 and 18 are NewGame and SkipMovie (#171).
         AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
@@ -623,6 +624,7 @@ namespace enhanced::bot
                 return action.i1 > 0 && action.i1 <= 0xFF;
             case 45: // the options save (op 3, slot 0x15), as the Options list starts it
             case 46: // the item box through the co-op lock
+            case 47: // op 1 (save_file= only): the blank-mirror guard's test
                 return true;
             case 44: // the open item box: bag slot i1 into it, or (0x100 + slot) its view slot into the bag
                 return (action.i1 >= 0 && action.i1 < 6) || (action.i1 >= 0x100 && action.i1 < 0x106);

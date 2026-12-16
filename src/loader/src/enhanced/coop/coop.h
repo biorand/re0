@@ -284,6 +284,9 @@ namespace enhanced::coop
     void StoryTestPressKey(uint8_t dik);
     // Tests (bot CoopTest 45): starts the options save (op 3, slot 0x15) as leaving the Options list with a change does.
     void SyncTestOptionsSave();
+    // Tests (bot CoopTest 47): op 1 (a new, empty save file, a whole-file write), only with save_file= (the blank-mirror
+    // guard's test).
+    void SyncTestCreateSave();
     // The item box is one player's at a time (box_sync.h BoxLock; follow-ups, 16 Dec 2026). A save point that may open
     // it asks first: 1 this player has it (or no session), 0 the host's answer is awaited (ask again next frame), -1
     // the other player has it (with `note`, a note is shown; a typewriter's shows it at its choice). Heartbeat: a save point op still runs (the lock is given back 1.5 s
