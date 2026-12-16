@@ -231,7 +231,7 @@ void TestHeaderLayout()
     CHECK(buf[8] == 0xD4 && buf[11] == 0xA1);
     CHECK(buf[12] == 0x22 && buf[14] == 0x44 && buf[16] == 0x88 && buf[19] == 0x55);
     CHECK(kPacketHeaderSize == 24 && buf[20] == 0xCC && buf[23] == 0x99);
-    CHECK(kProtocolVersion == 26);
+    CHECK(kProtocolVersion == 27);
 
     Reader r(buf, w.Size());
     PacketHeader g;

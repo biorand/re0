@@ -624,6 +624,10 @@ namespace enhanced::bot
             case 25: // the hand-back reload: its title counts as busy for i1 ms (the give-up test)
             case 49: // the host's record capture counts as busy for i1 ms
                 return action.i1 >= 0 && action.i1 <= 300000;
+            case 54: // native trade: own grid slot i1 and partner grid slot i2
+                return action.i1 >= 0 && action.i1 < 6 && action.i2 >= 0 && action.i2 < 6;
+            case 55: // select the controlled character's costume i1
+                return action.i1 >= 0 && action.i1 < 255;
             case 30: // hold to swap: the switch-character button held for i1 ms (0 lets go)
                 return action.i1 >= 0 && action.i1 <= 60000;
             case 41: // our player equips item i1 as the inventory does (i2 of it added first when it isn't in the bag)

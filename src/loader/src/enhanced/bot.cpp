@@ -10,6 +10,7 @@
 #include "bot_format.h"
 #include "coop/coop.h"
 #include "deathreload.h"
+#include "game/item/sItem.h"
 #include "game/system/sGameOver.h"
 #include "guard.h"
 #include "hook.h"
@@ -1034,6 +1035,19 @@ namespace
                     break;
                 case 49:
                     enhanced::coop::SyncDebugBusyCapture(static_cast<uint32_t>(a.i1)); // the host's capture fails as busy for i1 ms
+                    break;
+                case 54:
+                {
+                    auto items = ::game::chara::sItem::m_instance;
+                    if (!enhanced::coop::SyncActive() || items == nullptr || a.i1 < 0 || a.i1 >= 6 || a.i2 < 0 || a.i2 >= 6)
+                        return false;
+                    items->trade(a.i1, a.i2);
+                    break;
+                }
+                case 55:
+                    if (!inRoomPlayable)
+                        return false;
+                    enhanced::coop::DebugSetCostume(static_cast<uint8_t>(a.i1));
                     break;
                 case 30:
                     enhanced::coop::SwapDebugHold(static_cast<uint32_t>(a.i1)); // hold to swap: the button held i1 ms (0 lets go)

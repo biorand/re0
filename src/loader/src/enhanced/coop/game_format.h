@@ -46,7 +46,9 @@ namespace enhanced::coop::game
     inline constexpr float kMaxMotionSpeed = 8.0f;
     inline bool ValidMotionSpeed(float speed) { return speed >= 0.0f && speed <= kMaxMotionSpeed; }
 
-    inline constexpr uint8_t kPlayerStateVersion = 4; // 3: struggles, kStatePadInput (enemies 3); 4: kStateDoor, door*
+    inline constexpr uint8_t kPlayerStateVersion = 5; // 5: outfit id and map floor
+    inline constexpr uint8_t kUnknownCostume = 0xFF;
+    inline constexpr uint8_t kUnknownMapFloor = 0xFF;
 
     // PlayerState flags.
     inline constexpr uint16_t kStatePlayable = 0x0001; // the sender's room is playable (cRoomPhaseMain)
@@ -68,7 +70,7 @@ namespace enhanced::coop::game
 
     // The sender's own character, sent unreliably about 30 times a second.
     //
-    // Wire layout (92 bytes):
+    // Wire layout (93 bytes):
     //   0x00 u8   version       kPlayerStateVersion
     //   0x01 u8   character     1 Rebecca, 2 Billy (playerChange numbers), 0 unknown
     //   0x02 u16  flags         kState*
@@ -101,7 +103,8 @@ namespace enhanced::coop::game
     //   0x58 u8   doorEntry     its entry (+0x24)
     //   0x59 u8   doorModel     the door model (+0x34) as the door started, before door skip made it 0
     //   0x5A u8   doorDir       its direction (+0x38)
-    //   0x5B u8   (0)
+    //   0x5B u8   costume       character's selected costume id, 0xFF unknown
+    //   0x5C u8   mapFloor      the map floor of the sender's camera cut, 0xFF unknown
     struct PlayerState
     {
         uint8_t version = kPlayerStateVersion;
@@ -133,8 +136,10 @@ namespace enhanced::coop::game
         uint8_t doorEntry = 0;
         uint8_t doorModel = 0;
         uint8_t doorDir = 0;
+        uint8_t costume = kUnknownCostume;
+        uint8_t mapFloor = kUnknownMapFloor;
     };
-    inline constexpr size_t kPlayerStateSize = 92;
+    inline constexpr size_t kPlayerStateSize = 93;
 
     inline uint32_t FloatBits(float f)
     {
@@ -182,7 +187,8 @@ namespace enhanced::coop::game
         w.U8(s.doorEntry);
         w.U8(s.doorModel);
         w.U8(s.doorDir);
-        w.U8(0);
+        w.U8(s.costume);
+        w.U8(s.mapFloor);
     }
 
     // False for a short or newer-version message, or a non-finite position (a bad packet must
@@ -220,7 +226,8 @@ namespace enhanced::coop::game
         s.doorEntry = r.U8();
         s.doorModel = r.U8();
         s.doorDir = r.U8();
-        r.U8();
+        s.costume = r.U8();
+        s.mapFloor = r.U8();
         if (!r.Ok() || s.version != kPlayerStateVersion)
             return false;
         for (float f : {s.pos[0], s.pos[1], s.pos[2], s.yaw, s.frame0, s.frame1, s.speed0, s.origin[0], s.origin[1], s.origin[2]})

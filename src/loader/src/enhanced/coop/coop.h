@@ -66,7 +66,7 @@ namespace enhanced::coop
     void SyncOnLateFrame();
     void SyncOnPlayable();
     // M16: a frame of a running (not paused) inventory or map: the synced step of a playable frame.
-    void SyncOnLiveMenu();
+    void SyncOnMenu(bool worldRunning);
     // The players' arrange nodes into the room lists of the rooms their units are in (parked units stay), as before a capture.
     void SyncFixPlayerNodes(const char* why);
     // The other player's GameOver arrived and waits for a playable frame here (or a menu's frame).
@@ -332,6 +332,7 @@ namespace enhanced::coop
     // Test (bot CoopTest 24): the single-player zap: control goes to the other character (both in this room). Refused
     // in a live session (co-op blocks the zap) and with the other character in another room.
     void DebugSwapCharacter();
+    void DebugSetCostume(uint8_t costume);
 
     // ---- #176: Steam invites, a session started at runtime, the join freeze ----------------------------
     // config.cpp: the session a Steam invite (or the local test lobby) starts while the game runs.

@@ -329,14 +329,17 @@ namespace enhanced::coop::sync
     }
 
     // ---- BagProposal (0x183) --------------------------------------------------------------------
-    // A change the sender made to a bag it doesn't own (exchange/give). Word-level compare-and-set:
-    // the owner applies it only if every `old` still matches its bag, all words or none.
+    // A change to the other player's bag. Transfers are replayed by the receiver on its own bag.
+    // Other edits use word-level compare-and-set.
     //   0x00 u8  character
     //   0x01 u8  count          1..17
-    //   0x02 u16 reserved
+    //   0x02 u8  move count     0..28
+    //   0x03 u8  reserved
     //   0x04 u32 id             proposer's proposal id, +1 each (never 0)
     //   0x08 u32 baseVersion    the owner's version the proposer had applied (diagnostics)
     //   0x0C count x { u8 word (0..16); u8[3] reserved; u32 old; u32 new }
+    //   moves x { u8 slot (0..6); u8 flags (give/whole/two-slot); u16 id; i32 count;
+    //             i32 stackTo; i32 fillerCount }
     struct WordChange
     {
         uint8_t word = 0;
@@ -344,19 +347,33 @@ namespace enhanced::coop::sync
         uint32_t newValue = 0;
         bool operator==(const WordChange&) const = default;
     };
+    struct BagMove
+    {
+        int32_t id = 0;
+        int32_t count = 0;
+        bool toPartner = true;
+        uint8_t slot = 0;
+        bool whole = true;
+        int32_t stackTo = 0;
+        bool twoSlot = false;
+        int32_t fillerCount = 0;
+        bool operator==(const BagMove&) const = default;
+    };
     struct BagProposal
     {
         uint8_t character = 0;
         uint32_t id = 0;
         uint32_t baseVersion = 0;
         std::vector<WordChange> words;
+        std::vector<BagMove> moves;
     };
-    inline size_t EncodedSize(const BagProposal& m) { return 0x0C + m.words.size() * 12; }
+    inline size_t EncodedSize(const BagProposal& m) { return 0x0C + m.words.size() * 12 + m.moves.size() * 16; }
     inline void Write(Writer& w, const BagProposal& m)
     {
         w.U8(m.character);
         w.U8(static_cast<uint8_t>(m.words.size()));
-        w.U16(0);
+        w.U8(static_cast<uint8_t>(m.moves.size()));
+        w.U8(0);
         w.U32(m.id);
         w.U32(m.baseVersion);
         for (const auto& c : m.words)
@@ -367,15 +384,25 @@ namespace enhanced::coop::sync
             w.U32(c.oldValue);
             w.U32(c.newValue);
         }
+        for (const auto& move : m.moves)
+        {
+            w.U8(move.slot);
+            w.U8(static_cast<uint8_t>((move.toPartner ? 1 : 0) | (move.whole ? 2 : 0) | (move.twoSlot ? 4 : 0)));
+            w.U16(static_cast<uint16_t>(move.id));
+            w.U32(static_cast<uint32_t>(move.count));
+            w.U32(static_cast<uint32_t>(move.stackTo));
+            w.U32(static_cast<uint32_t>(move.fillerCount));
+        }
     }
     inline bool Read(Reader& r, BagProposal& m)
     {
         m.character = r.U8();
         uint8_t count = r.U8();
-        r.U16();
+        uint8_t moves = r.U8();
+        r.U8();
         m.id = r.U32();
         m.baseVersion = r.U32();
-        if (!r.Ok() || m.character > 1 || count == 0 || count > kBagWords)
+        if (!r.Ok() || m.character > 1 || m.id == 0 || count == 0 || count > kBagWords || moves > 28)
             return false;
         m.words.resize(count);
         for (auto& c : m.words)
@@ -385,7 +412,24 @@ namespace enhanced::coop::sync
             r.U16();
             c.oldValue = r.U32();
             c.newValue = r.U32();
-            if (c.word >= kBagWords || !ValidBagWord(c.word, c.newValue))
+            if (c.word >= kBagWords || !ValidBagWord(c.word, c.oldValue) || !ValidBagWord(c.word, c.newValue))
+                return false;
+        }
+        m.moves.resize(moves);
+        for (auto& move : m.moves)
+        {
+            move.slot = r.U8();
+            uint8_t flags = r.U8();
+            move.toPartner = (flags & 1) != 0;
+            move.whole = (flags & 2) != 0;
+            move.twoSlot = (flags & 4) != 0;
+            move.id = r.U16();
+            move.count = static_cast<int32_t>(r.U32());
+            move.stackTo = static_cast<int32_t>(r.U32());
+            move.fillerCount = static_cast<int32_t>(r.U32());
+            if (move.slot > 6 || flags > 7 || move.id == 0 || move.id == 180 || !ValidBagWord(1, move.id) ||
+                !ValidBagWord(2, move.count) || !ValidBagWord(2, move.stackTo) || !ValidBagWord(2, move.fillerCount) ||
+                (!move.whole && move.count == 0) || (move.twoSlot && (!move.toPartner || !move.whole || move.slot >= 5)))
                 return false;
         }
         return r.Ok();

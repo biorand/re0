@@ -9,9 +9,9 @@
 //  * Owner: a changed bag is sent whole (BagState, version + 1).
 //  * Non-owner: mirrors the owner's BagState. A local change to the bag it doesn't own (exchange,
 //    give, a script on the wrong PC) becomes a BagProposal: the changed words with their old and new
-//    values. The local change stays (optimistic). The owner applies a proposal only if every old
-//    word still matches its bag (all or nothing), and always answers with a BagState carrying
-//    the proposal id and Accepted/Rejected.
+//    values. The local change stays optimistic until the owner replies. The owner replays the
+//    transfer against its current bag, choosing a different free slot if needed. Other edits
+//    still require matching old words. The owner always answers with a BagState.
 //  * While the non-owner has proposals in flight, owner BagStates that don't answer the newest
 //    one are held (not applied), so the optimistic change doesn't flicker; the answer applies.
 //    A resync block for the mirrored bag is held the same way: proposals in flight are still
@@ -19,15 +19,12 @@
 //  * Moves: when both bags change in the same frame, the items that left one bag and arrived in
 //    the other (same id and amount: a give or an exchange through 0x5E1D10) are recorded with the
 //    proposal as BagMoves, the two halves of one in-game action.
-//  * A rejected proposal's moves are compensated once the owner's bag is applied: first retried
-//    against that bag (an item given goes to another free slot, an item taken must still be
-//    there), as a new proposal, at most kMaxBagRetries times; if that's impossible, our own half
-//    is undone (BagUndo: put the given items back into our bag, take the taken ones out). The
+//  * A rejected transfer is compensated once the owner's bag is applied. Our own half is
+//    undone (BagUndo: put the given items back into our bag, take the taken ones out). The
 //    glue runs a BagUndo with the game's GetItem/SubItem on its own bag, and drops what
 //    doesn't fit on the floor; the next diff sends the result (our bag, so it's an owner change).
-//    Each action is retried or undone as a whole, so an exchange never duplicates an item.
 //    Proposal changes that aren't moves (a script on the wrong PC) are only reported.
-//  * No echo: everything applied is written into the shadow first (the retry's optimistic bag too).
+//  * No echo: everything applied is written into the shadow first.
 
 #include "state_hash.h"
 #include "sync_format.h"
@@ -47,7 +44,6 @@ namespace enhanced::coop::sync
     inline constexpr int kBagPersonalSlot = 6;
     inline constexpr int32_t kBagFiller = 180; // the second half of a two-slot item
     inline constexpr size_t kBagEquippedWord = 15;
-    inline constexpr uint8_t kMaxBagRetries = 3;
 
     inline int32_t SlotId(const BagData& b, int s) { return static_cast<int32_t>(b.Word(1 + s * 2)); }
     inline int32_t SlotCount(const BagData& b, int s) { return static_cast<int32_t>(b.Word(2 + s * 2)); }
@@ -62,20 +58,6 @@ namespace enhanced::coop::sync
     {
         uint8_t character = 0;
         BagData bag; // write words 0..15 to the bag, word 16 to sItem + 0xA0 + character
-    };
-
-    // One item that went between the two bags in one local action, seen from the partner's bag.
-    struct BagMove
-    {
-        int32_t id = 0;
-        int32_t count = 0;
-        bool toPartner = true;  // true: from our bag into the partner's (give); false: taken from it
-        uint8_t slot = 0;       // the partner's slot it went to / came from
-        bool whole = true;      // give: into an empty slot (false: onto a stack); take: the slot was emptied
-        int32_t stackTo = 0;    // give onto a stack: the stack's count after the original action
-        bool twoSlot = false;   // give: a filler (kBagFiller) followed it in slot + 1
-        int32_t fillerCount = 0;
-        bool operator==(const BagMove&) const = default;
     };
 
     struct ItemStack
@@ -98,7 +80,6 @@ namespace enhanced::coop::sync
     enum class BagOutcome : uint8_t
     {
         Dropped, // no moves: nothing of ours to compensate (e.g. a script on the wrong PC)
-        Retried, // the moves were sent again as proposal `retry`
         Undone,  // our half was undone (a BagUndo)
     };
 
@@ -106,8 +87,6 @@ namespace enhanced::coop::sync
     {
         BagProposal proposal;
         BagOutcome outcome = BagOutcome::Dropped;
-        uint32_t retry = 0;     // Retried: the new proposal's id
-        uint8_t attempts = 0;   // retries of this action so far (before this one)
     };
 
     // The words that differ between two bags, with their old and new values.
@@ -153,6 +132,35 @@ namespace enhanced::coop::sync
         std::vector<Change> ownLost, ownGained, otherLost, otherGained;
         changes(ownBefore, ownAfter, ownLost, ownGained);
         changes(otherBefore, otherAfter, otherLost, otherGained);
+
+        // Empty-slot compaction and stack reordering can accompany a trade. Account for moves
+        // within each bag before looking for a transfer between characters.
+        auto cancelWithinBag = [](auto& lost, auto& gained)
+        {
+            for (auto& from : lost)
+                for (auto& to : gained)
+                {
+                    if (from.id != to.id || from.count < 0 || to.count < 0)
+                        continue;
+                    if (from.count == 0 && to.count == 0)
+                    {
+                        from.count = to.count = -1;
+                        continue;
+                    }
+                    if (from.count == 0 || to.count == 0)
+                        continue;
+                    auto amount = std::min(from.count, to.count);
+                    from.count -= amount;
+                    to.count -= amount;
+                    from.whole = to.whole = false;
+                    if (from.count == 0)
+                        from.count = -1;
+                    if (to.count == 0)
+                        to.count = -1;
+                }
+        };
+        cancelWithinBag(ownLost, ownGained);
+        cancelWithinBag(otherLost, otherGained);
 
         auto makeMove = [&](const Change& c, int32_t amount, bool toPartner)
         {
@@ -293,8 +301,8 @@ namespace enhanced::coop::sync
                         continue;
                     if (m.twoSlot)
                     {
-                        // the same column as the original (s and s + 1 in one row)
-                        if (s % 2 != m.slot % 2 || s + 1 >= kBagGridSlots || SlotId(b, s + 1) != 0)
+                        // Both cells must be free and in one row.
+                        if (s % 2 != 0 || s + 1 >= kBagGridSlots || SlotId(b, s + 1) != 0)
                             continue;
                         SetSlot(b, s + 1, kBagFiller, m.fillerCount);
                     }
@@ -369,7 +377,7 @@ namespace enhanced::coop::sync
                 }
                 else
                 {
-                    Propose(c, DiffWords(m_shadow[c], bags[c]), std::move(moves), 0, out);
+                    Propose(c, DiffWords(m_shadow[c], bags[c]), std::move(moves), out);
                     m_shadow[c] = bags[c];
                 }
                 sent = true;
@@ -377,31 +385,30 @@ namespace enhanced::coop::sync
             return sent;
         }
 
-        // A BagState from the owner (we are the non-owner). Returns the bag to write, if any
-        // (the owner's, or the owner's with a retry of rejected moves on top). May send a retry.
-        std::optional<BagWrite> OnState(const BagState& s, Outbox& out)
+        // A BagState from the owner (we are the non-owner). Returns the bag to write, if any.
+        std::optional<BagWrite> OnState(const BagState& s, Outbox&)
         {
             if (Owns(s.character))
                 return std::nullopt; // only the owner sends BagStates for its bag
             if (s.proposal != 0)
             {
-                while (!m_pending.empty() && m_pending.front().proposal.id <= s.proposal)
+                while (!m_pending.empty() && m_pending.front().id <= s.proposal)
                 {
-                    if (m_pending.front().proposal.id == s.proposal && s.answer == BagAnswer::Rejected)
+                    if (m_pending.front().id == s.proposal && s.answer == BagAnswer::Rejected)
                         m_awaiting.push_back(std::move(m_pending.front()));
                     m_pending.pop_front();
                 }
             }
-            return Adopt(s, out);
+            return Adopt(s);
         }
 
         // A resync block for the bag we mirror: the authority's bag. Held like any BagState while
         // our proposals are in flight: the owner gets them after this block and answers each.
-        std::optional<BagWrite> OnResync(const BagState& s, Outbox& out)
+        std::optional<BagWrite> OnResync(const BagState& s, Outbox&)
         {
             if (Owns(s.character))
                 return std::nullopt;
-            return Adopt(s, out);
+            return Adopt(s);
         }
 
         // A BagProposal for our bag. Returns the bag to write if accepted; always answers.
@@ -410,9 +417,11 @@ namespace enhanced::coop::sync
             if (!Owns(p.character))
                 return std::nullopt;
             BagData& bag = m_shadow[p.character];
-            bool ok = true;
-            for (const auto& w : p.words)
-                ok = ok && bag.Word(w.word) == w.oldValue;
+            // The displayed slot can have been free when the exchange screen opened, even if
+            // its mirrored contents have since changed. Only the owning PC chooses where to give.
+            bool ok = p.moves.empty()
+                ? std::all_of(p.words.begin(), p.words.end(), [&](const auto& w) { return bag.Word(w.word) == w.oldValue; })
+                : PlaceMoves(bag, p.moves);
             BagState s;
             s.character = p.character;
             s.proposal = p.id;
@@ -420,8 +429,9 @@ namespace enhanced::coop::sync
             std::optional<BagWrite> write;
             if (ok)
             {
-                for (const auto& w : p.words)
-                    bag.SetWord(w.word, w.newValue);
+                if (p.moves.empty())
+                    for (const auto& w : p.words)
+                        bag.SetWord(w.word, w.newValue);
                 m_version++;
                 write = BagWrite{p.character, bag};
             }
@@ -451,81 +461,46 @@ namespace enhanced::coop::sync
         uint32_t Version() const { return m_version; }
 
     private:
-        struct Pending
+        void Propose(uint8_t c, std::vector<WordChange> words, std::vector<BagMove> moves, Outbox& out)
         {
-            BagProposal proposal;
-            std::vector<BagMove> moves;
-            uint8_t attempts = 0; // retries before this proposal
-        };
-
-        void Propose(uint8_t c, std::vector<WordChange> words, std::vector<BagMove> moves, uint8_t attempts, Outbox& out)
-        {
-            Pending p;
-            p.proposal.character = c;
-            p.proposal.id = ++m_proposalId;
-            p.proposal.baseVersion = m_mirrorVersion;
-            p.proposal.words = std::move(words);
+            BagProposal p;
+            p.character = c;
+            p.id = ++m_proposalId;
+            p.baseVersion = m_mirrorVersion;
+            p.words = std::move(words);
             p.moves = std::move(moves);
-            p.attempts = attempts;
-            Post(out, SyncMessage::BagProposal, p.proposal);
+            Post(out, SyncMessage::BagProposal, p);
             m_pending.push_back(std::move(p));
         }
 
-        std::optional<BagWrite> Adopt(const BagState& s, Outbox& out)
+        std::optional<BagWrite> Adopt(const BagState& s)
         {
             m_mirrorVersion = s.version;
             if (!m_pending.empty())
                 return std::nullopt; // wait for the answer to our newest proposal (a newer state)
-            BagData bag = s.bag;
-            Compensate(s.character, bag, out);
-            if (m_shadow[s.character] == bag)
+            Compensate();
+            if (m_shadow[s.character] == s.bag)
                 return std::nullopt;
-            m_shadow[s.character] = bag;
-            return BagWrite{s.character, bag};
+            m_shadow[s.character] = s.bag;
+            return BagWrite{s.character, s.bag};
         }
 
-        // The owner's bag `bag` is about to be applied with nothing in flight: retry or undo the
-        // moves of every rejected proposal. A retry is put on `bag` (optimistic) and proposed.
-        void Compensate(uint8_t c, BagData& bag, Outbox& out)
+        void Compensate()
         {
-            if (m_awaiting.empty())
-                return;
-            BagData base = bag;
-            std::vector<BagMove> retried;
-            uint8_t attempts = 0;
-            size_t first = m_rejected.size();
             for (auto& a : std::exchange(m_awaiting, {}))
             {
-                RejectedProposal r;
-                r.proposal = a.proposal;
-                r.attempts = a.attempts;
                 if (!a.moves.empty())
                 {
-                    if (a.attempts < kMaxBagRetries && PlaceMoves(bag, a.moves))
-                    {
-                        retried.insert(retried.end(), a.moves.begin(), a.moves.end());
-                        attempts = std::max(attempts, static_cast<uint8_t>(a.attempts + 1));
-                        r.outcome = BagOutcome::Retried;
-                    }
-                    else
-                    {
-                        BagUndo u;
-                        u.character = m_local;
-                        u.proposal = a.proposal.id;
-                        for (const auto& m : a.moves)
-                            (m.toPartner ? u.add : u.remove).push_back(ItemStack{m.id, m.count});
-                        m_undos.push_back(std::move(u));
-                        r.outcome = BagOutcome::Undone;
-                    }
+                    BagUndo u;
+                    u.character = m_local;
+                    u.proposal = a.id;
+                    for (const auto& m : a.moves)
+                        (m.toPartner ? u.add : u.remove).push_back(ItemStack{m.id, m.count});
+                    m_undos.push_back(std::move(u));
                 }
-                m_rejected.push_back(std::move(r));
+                auto outcome = a.moves.empty() ? BagOutcome::Dropped : BagOutcome::Undone;
+                m_rejected.push_back(RejectedProposal{std::move(a), outcome});
             }
-            if (retried.empty())
-                return;
-            Propose(c, DiffWords(base, bag), std::move(retried), attempts, out);
-            for (size_t i = first; i < m_rejected.size(); i++)
-                if (m_rejected[i].outcome == BagOutcome::Retried)
-                    m_rejected[i].retry = m_proposalId;
         }
 
         uint8_t m_local;
@@ -533,8 +508,8 @@ namespace enhanced::coop::sync
         uint32_t m_version = 0;       // our bag's version
         uint32_t m_mirrorVersion = 0; // the owner's version of the other bag, as last received
         uint32_t m_proposalId = 0;
-        std::deque<Pending> m_pending;
-        std::vector<Pending> m_awaiting; // rejected, compensated when the owner's bag applies
+        std::deque<BagProposal> m_pending;
+        std::vector<BagProposal> m_awaiting; // rejected, compensated when the owner's bag applies
         std::vector<RejectedProposal> m_rejected;
         std::vector<BagUndo> m_undos;
     };

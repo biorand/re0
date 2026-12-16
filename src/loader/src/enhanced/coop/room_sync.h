@@ -550,6 +550,9 @@ namespace enhanced::coop::sync
             if (m_armed && item == m_item)
                 m_local += amount > 0 ? amount : 1;
         }
+
+        // A confirmed transfer can change the count of this item while the take prompt is open.
+        void OnBagTransfer(int32_t delta) { m_base = std::max(0, m_base + delta); }
         // `playing`: the game is in normal play (no item screen or message open).
         int32_t Check(int32_t ownCount, bool playing, uint64_t nowMs)
         {

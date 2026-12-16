@@ -38,6 +38,7 @@
 #include "../coop/spectate.h"
 #include "../coop/steam_link.h"
 #include "../coop/swap.h"
+#include "../coop/sync_format.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
 #include "../coop/weapon_load.h"
@@ -51,9 +52,12 @@
 #include "game/chara/player/think/cPlayerSubThink.h"
 #include "game/chara/sGameChara.h"
 #include "game/collision/sEventCollision.h"
+#include "game/costume/sPlayerCostume.h"
 #include "game/event/cEventCmd.h"
+#include "game/flag/sFlagManager.h"
 #include "game/game_info/sGameInfo.h"
 #include "game/gui/sub/sSubMenu.h"
+#include "game/item/sItem.h"
 #include "game/pad/sGamePad.h"
 #include "game/room/sRoomControl.h"
 #include "game/scene/sSceneInfo.h"
@@ -772,12 +776,22 @@ namespace
         bool spectating = enhanced::coop::StorySpectating();
         if (spectating)
             st.character = static_cast<uint8_t>(Opt().character == PlayerCharacter::Billy ? 2 : 1);
+        if (!spectating && st.character != 0)
+            if (auto costumes = ::game::costume::sPlayerCostume::m_instance)
+                if (auto costume = costumes->getCurrentCostume(st.character == 1 ? 1u : 5u))
+                    st.costume = costume->mId;
         st.frame = s_frameCounter;
         st.timeMs = NowMs();
         auto scene = unit->mpScene;
         st.room = scene != nullptr ? scene->mRoom : -1;
         st.cameraCut = scene != nullptr ? scene->mCut : -1;
         st.listRoom = scene != nullptr ? scene->mBaseRoom : -1;
+        if (st.cameraCut >= 0 && st.cameraCut < ::game::scene::SceneInfo::kCutCount)
+        {
+            int floor = scene->mCuts[st.cameraCut].mMapFloor;
+            if (floor >= 0 && floor < ::game::gui::uMapManager::kFloors)
+                st.mapFloor = static_cast<uint8_t>(floor);
+        }
         // A player a script attached to a room object (PlayerAddChild: a lift, bt02 T6, pl01 T7, pl0c T4) keeps its position
         // relative to the object (0x56D510 subtracts the object's): the other PC gets the world position.
         auto parent = unit->mpParent;
@@ -869,6 +883,124 @@ namespace
             s_lastSendMs = now;
             s_sent++;
         }
+    }
+
+    struct CostumeLoad
+    {
+        const ::game::chara::uPlayerBase* unit = nullptr;
+        const ::game::scene::SceneInfo* scene = nullptr;
+        uint32_t weapon = 0;
+        uint8_t costume = game::kUnknownCostume;
+        bool operator==(const CostumeLoad&) const = default;
+    };
+    CostumeLoad s_costumeLoads[2];
+    uint8_t s_testCostume = game::kUnknownCostume;
+
+    bool UpdateCostume(::game::chara::sPlayer* players, ::game::chara::uPlayerBase* unit, uint8_t costume)
+    {
+        int character = CharacterOf(unit);
+        auto scene = SceneOf(unit);
+        auto costumes = ::game::costume::sPlayerCostume::m_instance;
+        auto resources = ::game::chara::sGameChara::m_instance;
+        auto flags = ::game::flag::sFlagManager::m_instance;
+        if (costumes == nullptr || resources == nullptr || character == 0 || scene == nullptr ||
+            (flags != nullptr && flags->mLoadState != 0))
+            return false;
+        uint32_t charaId = unit->getCharaID();
+        auto current = costumes->getCurrentCostume(charaId);
+        if (current == nullptr || (current->mId != costume && !costumes->setCostume(charaId, costume)))
+            return true; // this outfit isn't installed for this character
+        auto& pending = s_costumeLoads[character - 1];
+        if ((unit->mResourceId >> 16 & 0xFF) == costume)
+        {
+            pending = {};
+            return true;
+        }
+        CostumeLoad next{unit, scene, unit->getWeaponNo(), costume};
+        if (pending != next)
+        {
+            resources->preLoad(static_cast<int>(charaId), next.weapon, scene);
+            pending = next;
+        }
+        if (!resources->isLoadEnd())
+            return false;
+        players->changePlayerCostume(character - 1);
+        pending = {};
+        enhanced::Log("coop: %s costume %u applied (resource 0x%08X)", character == 1 ? "Rebecca" : "Billy", costume, unit->mResourceId);
+        return true;
+    }
+
+    void UpdateCostumes()
+    {
+        if (!s_playableThisFrame || !enhanced::coop::SyncActive() || enhanced::coop::StorySpectating())
+            return;
+        auto players = Players();
+        if (players == nullptr)
+            return;
+        if (s_testCostume != game::kUnknownCostume && UpdateCostume(players, players->mpControlled, s_testCostume))
+            s_testCostume = game::kUnknownCostume;
+        if (NetAlive())
+        {
+            const auto& peer = s_remote.Latest();
+            if (peer.costume != game::kUnknownCostume && (peer.flags & game::kStateSpectating) == 0 &&
+                CharacterOf(players->mpPartner) == peer.character)
+                UpdateCostume(players, players->mpPartner, peer.costume);
+        }
+    }
+
+    void UpdatePartnerMarker()
+    {
+        using ::game::gui::uMapManager;
+        using ::game::scene::sSceneInfo;
+        auto menu = ::game::gui::sSubMenu::m_instance;
+        auto map = menu != nullptr ? menu->mpMap : nullptr;
+        if (map == nullptr || map->mState != 5 || map->mpCommon == nullptr || !NetAlive())
+            return;
+        game::PlayerState peer;
+        if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), peer))
+            return;
+        auto marker = peer.character == 1 ? map->mpCommon->mpRebecca : map->mpCommon->mpBilly;
+        if (marker == nullptr)
+            return;
+        const auto& latest = s_remote.Latest();
+        if ((latest.flags & (game::kStateSpectating | game::kStateDoor)) != 0 || peer.listRoom < 0 ||
+            peer.listRoom >= static_cast<int>(enhanced::coop::sync::kRoomCount) || peer.room < 0 ||
+            peer.room >= static_cast<int>(enhanced::coop::sync::kRoomCount) || peer.mapFloor != map->mFloor)
+        {
+            marker->setVisible(false);
+            return;
+        }
+        int stage = sSceneInfo::getStageNo(static_cast<uint32_t>(peer.room));
+        int room = sSceneInfo::getRoomNo(static_cast<uint32_t>(peer.listRoom));
+        int floor = peer.mapFloor;
+        if (stage != map->mStage || stage < 0 || stage >= uMapManager::kStages || floor >= uMapManager::kFloors ||
+            room < 0 || (stage == 0 && floor != 11 && room >= 18 && room != 25))
+        {
+            marker->setVisible(false);
+            return;
+        }
+        auto atlas = uMapManager::sFloors[stage][floor];
+        if (atlas == nullptr)
+            return;
+        float x, y;
+        map->getRoomOffset(static_cast<uint16_t>(stage), floor, room, &x, &y);
+        x += atlas->mOriginX;
+        y += atlas->mOriginY + 240.0f;
+        map->setPlayerItemHosei(stage, floor, room, &x, &y);
+        // Same room-relative projection and GUI origin as uGUIMapCommon::onChangeFloor.
+        float dx = (peer.pos[0] - peer.origin[0]) * 0.07f;
+        float dz = (peer.pos[2] - peer.origin[2]) * 0.07f;
+        bool rotated = (map->mRotatedAxes & 2) != 0;
+        x += rotated ? dz : dx;
+        y += rotated ? 60.0f - dx : dz;
+        x = x * 1.5f + 163.0f;
+        y = y * 1.5f - 357.0f;
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return;
+        marker->setPositionX(x);
+        marker->setPositionY(y);
+        marker->setRotateZ(180.0f - peer.yaw * 180.0f / game::kPi + (rotated ? 90.0f : 0.0f));
+        marker->setVisible(true);
     }
 
     void ReceiveMessages()
@@ -3086,15 +3218,6 @@ namespace
             enhanced::Guarded([&] { enhanced::coop::SyncStartRemoteGameOver(" from the menu"); });
         if (st.pressEsc)
             enhanced::coop::StoryPressEsc(s_menuPause.ClosePresses() == 1 ? "M16: closing the menu" : "M16: closing the menu (again)");
-        // Both characters' condition in the inventory follows their life as it changes under the menu (a hit, the
-        // other player's herb): the game sets it at the screen's start only, single-player being paused there.
-        if (f.menu == menu::Kind::SubScreen && enhanced::coop::GetConfig().session)
-            enhanced::Guarded([&]
-            {
-                auto subMenu = ::game::gui::sSubMenu::m_instance;
-                if (subMenu != nullptr && subMenu->mpGUI != nullptr && subMenu->mpGUI->statusReady())
-                    subMenu->mpGUI->setupPlayerStatus();
-            });
         if (st.live && enhanced::coop::GetConfig().session)
         {
             L.liveFrames++;
@@ -3103,8 +3226,42 @@ namespace
                 if (players != nullptr && NetPartner() && !enhanced::coop::StorySpectating())
                     ReconcilePuppet(players);
             });
-            enhanced::coop::SyncOnLiveMenu();
         }
+        if ((st.live || ((f.menu == menu::Kind::SubScreen || f.menu == menu::Kind::Map) &&
+                         s_menuPause.Latched() == menu::Interrupt::None)) &&
+            enhanced::coop::GetConfig().session)
+            enhanced::coop::SyncOnMenu(st.live);
+        if ((f.menu == menu::Kind::Map || f.menu == menu::Kind::SubScreen) && enhanced::coop::GetConfig().session)
+            enhanced::Guarded([&] { UpdatePartnerMarker(); });
+        // The game normally draws the bags on open or after a local command. Mirror incoming
+        // changes into the open screen using the same drawing functions as its own commands.
+        enhanced::Guarded([&]
+        {
+            using ::game::chara::cBaggage;
+            static cBaggage drawn[2];
+            static ::game::gui::uGUISubMenu* previous;
+            auto subMenu = ::game::gui::sSubMenu::m_instance;
+            auto items = ::game::chara::sItem::m_instance;
+            auto gui = subMenu != nullptr && subMenu->mMode == 6 ? subMenu->mpGUI : nullptr;
+            if (f.menu == menu::Kind::SubScreen && enhanced::coop::GetConfig().session && gui != nullptr && gui->statusReady())
+                gui->setupPlayerStatus();
+            if (f.menu != menu::Kind::SubScreen || !enhanced::coop::SyncActive() || gui == nullptr ||
+                !gui->statusReady() || gui->mScreen != 0 || gui->mpPickupItem != nullptr || items == nullptr)
+            {
+                previous = nullptr;
+                return;
+            }
+            if (previous != gui || std::memcmp(drawn, items->mBags, sizeof(drawn)) != 0)
+            {
+                previous = gui;
+                std::memcpy(drawn, items->mBags, sizeof(drawn));
+                if (gui->mState == 8)
+                    gui->setupItemBagOnDivide();
+                else
+                    gui->setupItemBag();
+            }
+            gui->setupPermit();
+        });
         if (f.menu != menu::Kind::None && now - L.lastLogMs >= 2000)
         {
             L.lastLogMs = now;
@@ -3328,6 +3485,8 @@ namespace enhanced::coop
         s_held.Reset();
     }
 
+    void DebugSetCostume(uint8_t costume) { s_testCostume = costume; }
+
     void OnRoomPlayable()
     {
         if (s_handBackPending && !GetConfig().session)
@@ -3414,6 +3573,7 @@ namespace enhanced::coop
             SyncOnLateFrame();
             StoryOnLateFrame();
             WatchDeletedPartner();
+            Guarded([&] { UpdateCostumes(); });
             SendState();
             if (now - s_statSince >= 5000)
                 LogStats(now);

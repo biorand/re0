@@ -36,6 +36,7 @@
 #include "game/game_info/sGameInfo.h"
 #include "game/gui/save/uGUISave.h"
 #include "game/gui/sGameGUI.h"
+#include "game/gui/sub/sSubMenu.h"
 #include "game/gui/title/uGUITitle.h"
 #include "game/gui/uGameGUI.h"
 #include "game/item/sItem.h"
@@ -277,6 +278,14 @@ namespace
     uint64_t s_recordEscMs;      // guest: the last Esc while the host's record waits for a playable frame
     sync::PickupGuard s_pickupGuard; // the other player took an item while our take screen was open (room_sync.h)
     ::game::chara::cBaggage::Slot s_playBag[7]; // our own bag on the last frame of normal play (room phase 1)
+    struct BagReturn
+    {
+        uint8_t character;
+        uint32_t proposal;
+        sync::ItemStack item;
+    };
+    std::deque<BagReturn> s_bagReturns;
+    uint64_t s_nextBagReturnMs;
     bool s_recordEscLogged;
     bool s_loadSawOtherArea;
     std::vector<uint8_t> s_pendingRecord; // guest: received record, applied at a safe point
@@ -420,6 +429,7 @@ namespace
         s_recordAsked = false;
         s_saveAskPendingMs = 0;
         s_pendingFollow.active = false;
+        s_pickupGuard = {};
         DropPendingSpawns();
         enhanced::coop::EnemyReset(why);
     }
@@ -989,13 +999,25 @@ namespace
                      static_cast<int>(b.Word(15)));
     }
 
+    int32_t CountIn(const ::game::chara::cBaggage::Slot* slots, int32_t item);
+
     void WriteBag(const sync::BagWrite& w)
     {
         auto items = ::game::chara::sItem::m_instance;
         if (items == nullptr || w.character > 1)
             return;
-        std::memcpy(&items->mBags[w.character], w.bag.bytes.data(), sizeof(::game::chara::cBaggage));
+        auto& bag = items->mBags[w.character];
+        bool own = s_session != nullptr && s_session->Bags().Owns(w.character);
+        int32_t equipped = bag.mEquipped;
+        bool guarded = s_pickupGuard.Armed() && own;
+        int32_t before = guarded ? CountIn(bag.mSlots, s_pickupGuard.Item()) : 0;
+        std::memcpy(&bag, w.bag.bytes.data(), sizeof(bag));
+        if (guarded)
+            s_pickupGuard.OnBagTransfer(CountIn(bag.mSlots, s_pickupGuard.Item()) - before);
         items->mToggle[w.character] = static_cast<uint8_t>(w.bag.Word(16));
+        if (own && equipped >= 0 && bag.mEquipped == -1 && !enhanced::coop::StorySpectating())
+            if (auto players = ::game::chara::sPlayer::m_instance; players != nullptr && players->mpControlled != nullptr)
+                players->mpControlled->equipWeapon(0);
         s_bagWrites++;
         LogBag("wrote", w.character, w.bag);
     }
@@ -1020,10 +1042,37 @@ namespace
         WriteBag(w);
     }
 
-    // Our half of a rejected bag action (the owner refused the other half and no retry fits):
-    // with the game's SubItem/GetItem on our own bag, so the next diff sends it (our bag: an
-    // owner change, not an echo). What doesn't fit goes on the floor at our feet through the
-    // inventory's drop (sItemPut::CreateItem via Hook_CreateItem, so the peer gets the drop too).
+    bool ReturnBagItem(const BagReturn& refund)
+    {
+        auto items = ::game::chara::sItem::m_instance;
+        if (items == nullptr)
+            return false;
+        const auto& it = refund.item;
+        auto& bag = items->mBags[refund.character];
+        int slot = bag.GetItem(it.id, it.count);
+        if (slot >= 0)
+        {
+            if (s_pickupGuard.Armed() && s_pickupGuard.Item() == it.id)
+                s_pickupGuard.OnBagTransfer(it.count > 0 ? it.count : 1);
+            enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d returned in slot %d", refund.proposal, it.id, it.count, slot);
+            return true;
+        }
+        auto players = ::game::chara::sPlayer::m_instance;
+        auto local = players != nullptr ? players->mpControlled : nullptr;
+        auto put = ::game::chara::sItemPut::m_instance;
+        if (local == nullptr || put == nullptr || local->mpScene == nullptr)
+            return false;
+        int32_t item[2] = {it.id, it.count};
+        float pos[3] = {local->mPos[0], local->mPos[1], local->mPos[2]};
+        float rot[3] = {0, 0, 0};
+        if (enhanced::coop::Hook_CreateItem(put, nullptr, item, pos, rot) == nullptr)
+            return false;
+        enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d returned on the floor at %.0f %.0f %.0f",
+                     refund.proposal, it.id, it.count, pos[0], pos[1], pos[2]);
+        return true;
+    }
+
+    // Use the game's bag and floor writers so the next diff sends the refund as an owner change.
     void UndoBag(const sync::BagUndo& u)
     {
         if (u.character <= 1 && s_heldBags[u.character])
@@ -1041,28 +1090,12 @@ namespace
         }
         for (const auto& it : u.add)
         {
-            int r = bag.GetItem(it.id, it.count);
-            if (r >= 0)
+            BagReturn refund{u.character, u.proposal, it};
+            if (!ReturnBagItem(refund))
             {
-                enhanced::Log("coop: sync: bag proposal %u undone: item %d x%d put back into %s's bag (slot %d)", u.proposal,
-                             it.id, it.count, who, r);
-                continue;
+                s_bagReturns.push_back(refund);
+                enhanced::Log("coop: sync: bag proposal %u: keeping item %d x%d until it can be returned", u.proposal, it.id, it.count);
             }
-            auto players = ::game::chara::sPlayer::m_instance;
-            auto local = players != nullptr ? players->mpControlled : nullptr;
-            auto put = ::game::chara::sItemPut::m_instance;
-            if (local == nullptr || put == nullptr)
-            {
-                enhanced::Log("coop: sync: bag proposal %u undone: %s's bag is full and there is no player to drop "
-                             "item %d x%d at: ITEM LOST", u.proposal, who, it.id, it.count);
-                continue;
-            }
-            int32_t item[2] = {it.id, it.count};
-            float pos[3] = {local->mPos[0], local->mPos[1], local->mPos[2]};
-            float rot[3] = {0, 0, 0};
-            void* unit = enhanced::coop::Hook_CreateItem(put, nullptr, item, pos, rot);
-            enhanced::Log("coop: sync: bag proposal %u undone: %s's bag is full: item %d x%d dropped at %.0f %.0f %.0f%s",
-                         u.proposal, who, it.id, it.count, pos[0], pos[1], pos[2], unit != nullptr ? "" : " (put FAILED: item lost)");
         }
     }
 
@@ -1107,23 +1140,18 @@ namespace
         return bag != nullptr ? CountIn(bag->mSlots, item) : 0;
     }
 
-    // The other player's pickup takes `unit` off this floor: with this player's take screen or its "obtained" message
-    // open next to it (within 150 units), its confirm puts (or already put) the item into this bag too, and its pickup
-    // event never comes (the unit is gone). The bag's count before the screen opened is the last normal-play frame's
-    // (the confirm sends the bag ~1.5 s before the pickup event). PickupGuard.
+    // Only an item prompt for this exact unit can complete a late confirm. The ordinary inventory
+    // shares phase 5 and can receive the same item by Exchange, which must never be taken back out.
     void ArmPickupGuard(const ::game::chara::uItem* unit, int32_t item, int32_t amount)
     {
         auto rc = ::game::room::sRoomControl::m_instance;
-        auto players = ::game::chara::sPlayer::m_instance;
-        auto local = players != nullptr ? players->mpControlled : nullptr;
+        auto menu = ::game::gui::sSubMenu::m_instance;
+        auto gui = menu != nullptr ? menu->mpGUI : nullptr;
         int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
-        if (local == nullptr || (phase != kPhaseSubScreen && phase != kPhaseMessage))
-            return;
-        float dx = local->mPos[0] - unit->mPos[0], dz = local->mPos[2] - unit->mPos[2];
-        if (dx * dx + dz * dz > 150.0f * 150.0f)
+        if (gui == nullptr || gui->mpPickupItem != unit || (phase != kPhaseSubScreen && phase != kPhaseMessage))
             return;
         s_pickupGuard.Arm(item, amount, CountIn(s_playBag, item), NowMs64());
-        enhanced::Log("coop: sync: the other player took item %d x%d next to us while our item screen is open: "
+        enhanced::Log("coop: sync: the other player took item %d x%d while our pickup prompt targeted it: "
                      "a late take of it here goes back out", item, amount);
     }
 
@@ -1411,13 +1439,9 @@ namespace
             SendSnapshotsFor(s_apply.handoffs, out);
         for (const auto& rp : s_apply.rejectedProposals)
         {
-            char what[48];
-            if (rp.outcome == sync::BagOutcome::Retried)
-                std::snprintf(what, sizeof(what), "retried as proposal %u", rp.retry);
-            else
-                std::snprintf(what, sizeof(what), "%s", rp.outcome == sync::BagOutcome::Undone ? "our half undone" : "nothing of ours to undo");
-            enhanced::Log("coop: sync: our change to %s's bag (proposal %u, attempt %u) was rejected by its owner: %s",
-                         rp.proposal.character == 0 ? "Rebecca" : "Billy", rp.proposal.id, rp.attempts + 1u, what);
+            enhanced::Log("coop: sync: our change to %s's bag (proposal %u) was rejected by its owner: %s",
+                         rp.proposal.character == 0 ? "Rebecca" : "Billy", rp.proposal.id,
+                         rp.outcome == sync::BagOutcome::Undone ? "our half undone" : "nothing of ours to undo");
         }
         for (const auto& u : s_apply.bagUndos)
             UndoBag(u);
@@ -3634,6 +3658,7 @@ namespace enhanced::coop
             {
                 if (area == Area::InGameStart)
                 {
+                    s_bagReturns.clear(); // this is a new inventory from the game or a save record
                     s_gameFromRecord = s_nextGameFromRecord;
                     s_nextGameFromRecord = false;
                 }
@@ -3840,7 +3865,7 @@ namespace enhanced::coop
         });
     }
 
-    void SyncedStep(const sync::GameFrame& g, uint64_t now);
+    void SyncedStep(sync::GameFrame g, uint64_t now, bool worldRunning = true);
 
     void SyncStartRemoteGameOver(const char* where)
     {
@@ -3949,10 +3974,8 @@ namespace enhanced::coop
         SyncedStep(g, now);
     }
 
-    // M16: a frame of an inventory or map that doesn't pause the game (the other player is in this
-    // room): the synced step runs as on a playable frame, so the shared state, the room and the enemy
-    // messages (states, hits, grabs) are taken in and applied every frame instead of piling up.
-    void SyncOnLiveMenu()
+    // Both bags can change while this player is in a menu, including while the local world is paused.
+    void SyncOnMenu(bool worldRunning)
     {
         if (s_join != Join::Synced || s_session == nullptr || !Opt().sync || net::GetState() != net::State::Connected ||
             s_connection != net::ConnectionCount())
@@ -3960,8 +3983,8 @@ namespace enhanced::coop
         sync::GameFrame g;
         if (!ReadFrame(g))
             return;
-        s_playableFrame = true;
-        SyncedStep(g, NowMs64());
+        s_playableFrame = worldRunning;
+        SyncedStep(g, NowMs64(), worldRunning);
     }
 
     void SyncFixPlayerNodes(const char* why)
@@ -3976,9 +3999,21 @@ namespace enhanced::coop
     uint64_t SyncInboxTicket() { return s_inbox.Pushed(); }
     bool SyncInboxPassed(uint64_t ticket) { return s_inbox.Removed() >= ticket; }
 
-    // The synced part of a playable frame (SyncOnPlayable) or of a running menu's frame (SyncOnLiveMenu).
-    void SyncedStep(const sync::GameFrame& g, uint64_t now)
+    // The synced part of a playable frame or a menu opened over that phase.
+    void SyncedStep(sync::GameFrame g, uint64_t now, bool worldRunning)
     {
+        if (worldRunning && !s_bagReturns.empty() && now >= s_nextBagReturnMs)
+        {
+            s_nextBagReturnMs = now + 500;
+            bool returned = false;
+            while (!s_bagReturns.empty() && ReturnBagItem(s_bagReturns.front()))
+            {
+                s_bagReturns.pop_front();
+                returned = true;
+            }
+            if (returned && !ReadFrame(g))
+                return;
+        }
         if (auto rc = ::game::room::sRoomControl::m_instance; rc != nullptr && rc->mPhases.mPhase == 1 && !s_pickupGuard.Armed())
             if (auto bag = OwnBag())
                 std::memcpy(s_playBag, bag->mSlots, sizeof(s_playBag));
@@ -3995,6 +4030,8 @@ namespace enhanced::coop
                     s_applyingRemote = false;
                     s_ownBagEdited = true;
                     enhanced::Log("coop: sync: item %d x%d came into our bag after the other player took it: taken back out (%d)", item, n, r);
+                    if (!ReadFrame(g))
+                        return;
                 }
         }
         s_session->SetArrange(View());
@@ -4036,7 +4073,7 @@ namespace enhanced::coop
         Send(s_out);
         if (!s_pendingRecord.empty() && !IsHost())
             StartGuestLoad("hard resync");
-        if (s_join == Join::Synced && s_session != nullptr)
+        if (worldRunning && s_join == Join::Synced && s_session != nullptr)
             EnemyOnPlayable(LocalRoom());
 
         uint32_t now32 = static_cast<uint32_t>(now);
@@ -4071,7 +4108,7 @@ namespace enhanced::coop
     bool SyncSwapReady(const char*& why)
     {
         why = s_session == nullptr || s_join != Join::Synced ? "the shared state isn't synced (a join or a resync)"
-              : !s_session->Bags().Idle()                     ? "a bag change is in flight"
+              : (!s_session->Bags().Idle() || !s_bagReturns.empty()) ? "a bag change is in flight"
                                                               : nullptr;
         return why == nullptr;
     }
