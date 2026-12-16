@@ -27,5 +27,7 @@ namespace game::chara::monkey
         /// @address 0x47E2B0
         void __PutAttackEffect(uCharaBase* target, int32_t kind);
         static constexpr uintptr_t kPutAttackEffect = 0x47E2B0;
+        /// +0x6CB4, the player it goes for (__SetTarget 0x47FDC0; its grabs check it).
+        static constexpr uint32_t kTargetField = 0x6CB4;
     };
 }

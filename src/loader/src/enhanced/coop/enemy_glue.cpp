@@ -26,13 +26,19 @@
 #include "game/arrange/sArrange.h"
 #include "game/chara/enemy/uEnemy10.h"
 #include "game/chara/enemy/uEnemy2a.h"
+#include "game/chara/enemy/uEnemy2c.h"
+#include "game/chara/enemy/uEnemy2f.h"
 #include "game/chara/enemy/uEnemy30.h"
+#include "game/chara/enemy/uEnemy31.h"
 #include "game/chara/enemy/uEnemy34.h"
 #include "game/chara/enemy/uEnemy35.h"
+#include "game/chara/enemy/uEnemy37.h"
 #include "game/chara/enemy/uEnemy39.h"
+#include "game/chara/enemy/uEnemy3a.h"
 #include "game/chara/enemy/uEnemy43.h"
 #include "game/chara/enemy/uEnemy46.h"
 #include "game/chara/enemy/uEnemy47.h"
+#include "game/chara/enemy/uLeechBase.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/sGameChara.h"
 #include "game/item/sItem.h"
@@ -879,6 +885,55 @@ namespace
     }
 
     void QlOwnerPlayers(uint8_t* unit, uint16_t slot);
+    bool PlayerInRoom(uint8_t* player, int room);
+
+    // The field where a class keeps the player it goes for (its target choice writes it), or 0. Queen Leech 2 has
+    // QlOwnerPlayers; Queen Leech 1, the Lurker (0x455E60 every frame), the bats, Marcus: none here.
+    uint32_t TargetFieldOf(int type)
+    {
+        namespace c = ::game::chara;
+        if (IsZombieType(type))
+            return static_cast<uint32_t>(offsetof(c::uEnemy10, mpTarget));
+        switch (type)
+        {
+        case 0x2A: return static_cast<uint32_t>(offsetof(c::uEnemy2a, mpTarget));
+        case 0x2C: case 0x2D: case 0x2E: return c::uEnemy2c::kTargetField;
+        case 0x2F: return c::hunter::uEnemy2f::kTargetField;
+        case 0x31: return c::uEnemy31::kTargetField;
+        case 0x34: return c::uEnemy34::kTargetField;
+        case 0x37: case 0x38: return c::uEnemy37::kTargetField;
+        case 0x39: return c::monkey::uEnemy39::kTargetField;
+        case 0x3A: return c::uEnemy3a::kTargetField;
+        case 0x40: case 0x41: case 0x42: return c::uLeechBase::kTargetField;
+        default: return 0;
+        }
+    }
+
+    // enemy::RetargetFromDeparted for one enemy just taken over, before its sub is re-inited. The partner counts as
+    // gone once the other player's room is another (the walk-out's hand-off comes ~110 ms before its unit is parked).
+    void RetargetOnTakeover(uint8_t* unit, int type, uint16_t slot, uint16_t room)
+    {
+        uint8_t* controlled = LocalUnit();
+        uint8_t* partner = PlayerUnit(false);
+        int unitRoom = UnitRoom(unit);
+        bool partnerHere = s_es->PeerRoom() == room && PlayerInRoom(partner, unitRoom);
+        uint32_t field = TargetFieldOf(type);
+        auto target = field != 0 ? reinterpret_cast<uint8_t**>(unit + field) : nullptr;
+        enemy::TargetRule rule;
+        bool hasRule = enemy::TargetRuleOf(type, rule);
+        uint32_t attr = hasRule ? Enemy(unit)->mAttr[rule.word] : 0;
+        auto r = enemy::RetargetFromDeparted(hasRule, rule, attr, controlled != nullptr ? LocalCharId(controlled) : 0,
+                                             target != nullptr && partner != nullptr && *target == partner, partnerHere,
+                                             PlayerInRoom(controlled, unitRoom));
+        if (!r.field && r.drop == 0)
+            return;
+        if (r.field)
+            *target = controlled;
+        if (r.drop != 0)
+            Enemy(unit)->mAttr[rule.word] = attr & ~r.drop;
+        enhanced::Log("coop: enemy: take over slot %u (type 0x%02X): it went for the departed player's unit: retargeted to ours (%s%s)", slot, type,
+                      r.field ? "target field" : "", r.drop != 0 ? (r.field ? ", forced bits" : "forced bits") : "");
+    }
 
     void ApplyAll()
     {
@@ -895,6 +950,7 @@ namespace
                              Chara(unit)->mPos[0], Chara(unit)->mPos[2], s.pos[0], s.pos[2], s.routine, s.sub,
                              s.hp);
                 WriteState(unit, s, true);
+                RetargetOnTakeover(unit, s.type, s.id.slot, t.room);
                 auto a = enemy::ChooseTakeoverAction(s);
                 if (a.setAction)
                 {

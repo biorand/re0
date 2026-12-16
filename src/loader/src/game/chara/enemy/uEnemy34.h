@@ -36,6 +36,8 @@ namespace game::chara
         int32_t mSurface;
         uint8_t _6AEC[0x6B30 - 0x6AEC];
         float mDamagePos[3]; ///< +0x6B30, the last hit's position (the damage entry writes it, 0x460D33).
+        /// +0x6A5C, the player it goes for (selectTarget 0x464BE0).
+        static constexpr uint32_t kTargetField = 0x6A5C;
     };
     static_assert(offsetof(uEnemy34, mSurface) == 0x6AE8);
     static_assert(offsetof(uEnemy34, mDamagePos) == 0x6B30);

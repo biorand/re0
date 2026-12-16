@@ -11,6 +11,8 @@
 //   zombie       attrC (+0x6848) & 6: & 2 Rebecca, else Billy; then target+0x44 is read (0x421D27)
 //   Crawler      attrC & 6: & 2 Rebecca, else Billy; asserts "mpTarget != nullptr" (uEnemy2c.cpp)
 //   Cerberus, crow, Marcus   attrC & 3: & 1 Rebecca, else Billy (stored only)
+//   Proto-Tyrants (0x37, 0x38, 0x475E20)   attrC & 3: & 1 Rebecca, else Billy; each attack's first
+//                step sets it from its target's character
 //   leech        attrB (+0x6844) & 0xC: & 4 Rebecca, else Billy (stored only)
 // The character is the controlled unit's char id (0x522AF0): 1..3 Rebecca, 5 and 7 Billy.
 //
@@ -43,7 +45,7 @@ namespace enhanced::coop::enemy
             rule = TargetRule{2, 0x6, 0x2};
             return true;
         }
-        if (type == 0x2A || type == 0x2B || type == 0x43)
+        if (type == 0x2A || type == 0x2B || type == 0x43 || type == 0x37 || type == 0x38)
         {
             rule = TargetRule{2, 0x3, 0x1};
             return true;
@@ -126,5 +128,29 @@ namespace enhanced::coop::enemy
         default:
             return 0;
         }
+    }
+
+    // A takeover after a walk-out: on the new owner the departed player's unit is the partner, parked below the
+    // floor, and an enemy taken over mid-attack can still go for it (its target field, its forced bits). The
+    // Proto-Tyrant's attack re-inited at the takeover locked onto that character (attrC from its target field) and
+    // went for the parked unit for ~4 s (pl13, 16 Dec 2026). What the new owner changes before the re-init:
+    struct DepartedRetarget
+    {
+        bool field = false; // the target field held the departed unit: it gets our controlled unit
+        uint32_t drop = 0;  // forced bits naming the departed character, left out
+    };
+
+    // `fieldIsDeparted`: the class's target field holds the partner's unit. Only while the partner is not in the
+    // enemy's room (parked, or in another room) and our controlled unit is.
+    constexpr DepartedRetarget RetargetFromDeparted(bool hasRule, const TargetRule& rule, uint32_t attr, uint32_t controlledCharId,
+                                                    bool fieldIsDeparted, bool partnerHere, bool controlledHere)
+    {
+        DepartedRetarget r;
+        if (partnerHere || !controlledHere)
+            return r;
+        r.field = fieldIsDeparted;
+        if (hasRule)
+            r.drop = ForcedBitsToDrop(rule, attr, controlledCharId, true, false);
+        return r;
     }
 }

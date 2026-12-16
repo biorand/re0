@@ -24,5 +24,9 @@ namespace game::chara
         /// One-shot effects of its routines (callEffect, the handle dropped): move10Thrust's, move10Wait's,
         /// move10Walk's and checkAtHit's two.
         static constexpr uintptr_t kRoutineSpawns[] = {0x46EB32, 0x46F962, 0x46FDF7, 0x470E78, 0x47126C};
+        /// +0x6A9C, the player it goes for: selectTarget (0x475E20, from onUpdate every frame) takes the nearer player, or
+        /// while attrC (+0x6848) & 3 the character named by & 1 (Rebecca) else Billy. Each attack's first step locks it
+        /// on the character of this field (setAttackFlg(1 or 2), e.g. 0x46F766). The second Proto-Tyrant (0x38) too.
+        static constexpr uint32_t kTargetField = 0x6A9C;
     };
 }

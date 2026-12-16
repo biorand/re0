@@ -1942,6 +1942,31 @@ void TestHoldAiWithoutPlayer()
     CHECK(!HoldAiWithoutPlayer(false, false, false, true));  // the other player's unit there, not parked
     CHECK(!HoldAiWithoutPlayer(false, true, true, true));
 }
+// A takeover after a walk-out: the target field and the forced bits that name the departed player (the partner's
+// parked unit here) go to our player; nothing changes while the partner is still in the room or ours isn't.
+void TestRetargetFromDeparted()
+{
+    TargetRule tyrant;
+    CHECK(TargetRuleOf(0x38, tyrant) && TargetRuleOf(0x37, tyrant) && tyrant.word == 2 && tyrant.forced == 3 && tyrant.rebecca == 1);
+    // We are Billy (char 5); the Tyrant locked on the departed Rebecca (attrC 1), its field on her parked unit.
+    auto r = RetargetFromDeparted(true, tyrant, 0x1, 5, true, false, true);
+    CHECK(r.field && r.drop == 0x1);
+    // Locked on us: the bits stay; the field already ours.
+    r = RetargetFromDeparted(true, tyrant, 0x2, 5, false, false, true);
+    CHECK(!r.field && r.drop == 0);
+    // The partner still in the room (a cut: its unit stays) or our player not there: nothing.
+    r = RetargetFromDeparted(true, tyrant, 0x1, 5, true, true, true);
+    CHECK(!r.field && r.drop == 0);
+    r = RetargetFromDeparted(true, tyrant, 0x1, 5, true, false, false);
+    CHECK(!r.field && r.drop == 0);
+    // A class without forced bits (the Stinger): only the field. We are Rebecca (char 1), a zombie forced on Billy (& 4).
+    r = RetargetFromDeparted(false, TargetRule{}, 0x1, 5, true, false, true);
+    CHECK(r.field && r.drop == 0);
+    TargetRule zombie;
+    CHECK(TargetRuleOf(0x10, zombie));
+    r = RetargetFromDeparted(true, zombie, 0x4 | 0x100, 1, false, false, true);
+    CHECK(!r.field && r.drop == 0x4);
+}
 // FallGuard (enemy_fall.h): a dog standing, a spider dropping from the ceiling, a crow diving, a fall into nothing.
 // The other player's shots replayed here: one at a time, paced, ended by the shooter's state.
 void TestShotReplay()
@@ -2127,6 +2152,7 @@ int main()
     TestPuppetRotation();
     TestAttackerOnThisPc();
     TestHoldAiWithoutPlayer();
+    TestRetargetFromDeparted();
     TestFallGuard();
     TestShotReplay();
     if (g_failures != 0)

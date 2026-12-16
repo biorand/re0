@@ -26,5 +26,7 @@ namespace game::chara
         /// @address 0x459BD0
         void dispEffectDamage(uint32_t weapon, int32_t part, bool first);
         static constexpr uintptr_t kDispEffectDamage = 0x459BD0;
+        /// +0x6A30, the player it goes for (selectTarget 0x45B9B0, from onUpdate every frame).
+        static constexpr uint32_t kTargetField = 0x6A30;
     };
 }

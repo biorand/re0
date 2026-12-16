@@ -23,5 +23,8 @@ namespace game::chara::hunter
         /// @address 0x44ABC0
         void __PlayHitSE(int32_t kind);
         static constexpr uintptr_t kPlayHitSE = 0x44ABC0;
+        /// +0x6AC8, the player it goes for (__SetTarget 0x44CA60, from __BeforeMain every frame: the nearer of its scene's
+        /// players +0x6A88 / +0x6A98, or with +0x6A1C & 2 a character's, +0x6AA8 or +0x6AB8).
+        static constexpr uint32_t kTargetField = 0x6AC8;
     };
 }
