@@ -19,7 +19,8 @@ namespace game::chara
         void updatePad(uPlayerBase* unit);
 
         static constexpr uintptr_t kVtable = 0xCC99B8;
-        static constexpr int32_t kAiFight = 5; ///< routine 5 (0x4EF350): shoots, aims at the attacker
+        static constexpr int32_t kAiEscape = 4; ///< routine 4 (0x4EEB50): away from the target; asserts with none (0x4F4E9B)
+        static constexpr int32_t kAiFight = 5;  ///< routine 5 (0x4EF350): shoots, aims at the attacker
 
         uint8_t _14[0xD0 - 0x14];
         int32_t mAiType; ///< +0xD0, the SubThinkTable index (0..20)

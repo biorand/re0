@@ -39,6 +39,14 @@ namespace enhanced::coop::held
     constexpr uint32_t kHeldStatus = 0x1C0;  // +0x68C4: what 0x516440 clears besides the mask (0x80, 0x100 damage, 0x40)
     constexpr uint32_t kConfirmMs = 1500;    // a local hit holds the puppet this long without the remote's state
 
+    // The partner AI's routines (cPlayerSubThink +0xD0, SubThinkTable 0xD89988) that read the unit's target
+    // (+0x68FC, cleared by the release above) with no null check: 4, the escape (0x4EEB50; its
+    // getSubThinkParam(unit, null) asserts cPlayerSubThink.cpp:1867 "target != nullptr" at 0x4F4E9B), and 5,
+    // the fight (0x4EF702 reads it). Only the game's checkTarget (0x50B6A0) puts the AI there, and always with a
+    // target. When the loader clears the target of a unit the AI runs (or hands one to the AI), these start again
+    // from routine 0, as their own ways out do (0x4EF3DD).
+    constexpr bool AiRoutineNeedsTarget(int32_t routine) { return routine == 4 || routine == 5; }
+
     enum class Why : uint8_t
     {
         None,

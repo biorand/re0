@@ -497,14 +497,14 @@ namespace
         ReleaseDamageState(unit, status, phase);
         if (bits != 0 || status != 0 || phase != 0)
             enhanced::Log("coop: %s: the partner's damage bits 0x%X, status 0x%X and grab phase %u cleared", why, bits, status, phase);
-        // The attacker is gone now: an AI still in its fight routine from before the network drove it (routine 5
-        // reads the attacker at step 6 with no null check: a crash at 0x4EF702 0.6 s after a takeover, when the guest
-        // came back from a suspend during a grab) starts again from routine 0, as the routine's own way out does.
-        // Other routines (the story's waits) stay.
+        // The attacker is gone now: an AI still in its fight or escape routine from before the network drove it
+        // (routine 5 reads the attacker at step 6 with no null check: a crash at 0x4EF702 0.6 s after a takeover, when
+        // the guest came back from a suspend during a grab; routine 4 asserts cPlayerSubThink.cpp:1867) starts again
+        // from routine 0, as the routines' own ways out do. Other routines (the story's waits) stay.
         if (think != nullptr && *reinterpret_cast<const uintptr_t*>(think) == ::game::chara::cPlayerSubThink::kVtable)
         {
             auto sub = static_cast<::game::chara::cPlayerSubThink*>(think);
-            if (sub->mAiType == ::game::chara::cPlayerSubThink::kAiFight)
+            if (enhanced::coop::held::AiRoutineNeedsTarget(sub->mAiType))
             {
                 enhanced::Log("coop: %s: the partner AI's routine %d (step %d) starts again from routine 0", why, sub->mAiType, sub->mAiStep);
                 sub->mAiType = 0;
@@ -1524,6 +1524,27 @@ namespace
     {
         auto players = Players();
         bool partner = players != nullptr && players->mpPartner == unit;
+        if (partner && NetPartner() && enhanced::coop::GetConfig().session)
+        {
+            // This player's own character, parked below the floor while it spectates (a split): no AI. The game's AI
+            // there looked for enemies from 100000 units down; once, right after a resync into split 5's spectate in
+            // tr1f, its escape (routine 4) ran with no target and asserted (cPlayerSubThink.cpp:1867). Its triggers
+            // are suppressed while it spectates, and the swap back at the split's end resets its routine
+            // (resetAfterChg). Before the join (the story's NPC) it isn't parked and the AI runs as in single-player.
+            if (unit == s_spectateParked && enhanced::coop::StorySpectating())
+                return;
+            // A unit the network handed back to the AI (a swap, a resync, a drop) keeps the routine it had before
+            // the network drove it, while its target was cleared on the way (ReleaseHeld): routines 4 and 5 read it
+            // unchecked.
+            if (enhanced::coop::held::AiRoutineNeedsTarget(think->mAiType) && unit->mpAttacker == nullptr)
+            {
+                enhanced::Log("coop: the partner AI's routine %d (step %d) had no target: it starts again from routine 0", think->mAiType,
+                             think->mAiStep);
+                think->mAiType = 0;
+                think->mAiStep = 0;
+                think->mAiFC = 0;
+            }
+        }
         if (partner && NetPartner() && !enhanced::coop::StorySpectating())
         {
             if (SwapSettling())

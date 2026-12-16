@@ -1461,6 +1461,16 @@ void TestSwapLabels()
     CHECK(out[0] == '\0');
 }
 
+// The partner AI routines that read their unit's target unchecked (puppet_held.h).
+void TestAiRoutineNeedsTarget()
+{
+    using enhanced::coop::held::AiRoutineNeedsTarget;
+    CHECK(AiRoutineNeedsTarget(4)); // the escape: getSubThinkParam(unit, null) asserts
+    CHECK(AiRoutineNeedsTarget(5)); // the fight: reads the target at step 6
+    for (int32_t r : {0, 1, 2, 3, 6, 7, 8, 12, 18, 20})
+        CHECK(!AiRoutineNeedsTarget(r));
+}
+
 int main()
 {
     TestRemoteRanges();
@@ -1474,6 +1484,7 @@ int main()
     TestUnpark();
     TestPlayerPush();
     TestPuppetHeld();
+    TestAiRoutineNeedsTarget();
     TestPuppetStruggle();
     TestSpectateFreeze();
     TestSpectateWatch();
