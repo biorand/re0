@@ -627,6 +627,17 @@ namespace
         return n;
     }
 
+    // For the open log: the main page's row count, and whether the co-op test rows are on it.
+    void LogMenuOpen(const char* how)
+    {
+        MainRow rows[16];
+        int n = MainRows(rows);
+        bool tests = false;
+        for (int i = 0; i < n; i++)
+            tests = tests || rows[i] == MainRow::Desync;
+        enhanced::Log("debug menu: open%s (%d rows%s)", how, n, tests ? ", the co-op test rows" : "");
+    }
+
     int RowCount(Page page)
     {
         MainRow rows[16];
@@ -890,7 +901,7 @@ namespace
             if (s_open)
             {
                 s_page = Page::Main;
-                enhanced::Log("debug menu: open");
+                LogMenuOpen("");
             }
         }
         else if (s_open)
@@ -1505,8 +1516,12 @@ namespace enhanced
         {
             s_open = open;
             if (open)
+            {
                 s_page = Page::Main;
-            enhanced::Log("debug menu: %s (bot CoopTest 42)", open ? "open" : "close");
+                LogMenuOpen(" (bot CoopTest 42)");
+            }
+            else
+                enhanced::Log("debug menu: close (bot CoopTest 42)");
         }
         LeaveCriticalSection(&s_lock);
         return true;
