@@ -4212,3 +4212,38 @@ function Test-Action([int]$Trigger, [string]$Runner = 'A', [string[]]$Keys = @('
     [pscustomobject]@{ Case = $(if ($Name) { $Name } else { "T$Trigger" }); Runner = $Runner; Done = $done; Keys = $keysSent
         RunnerPhases = ($ph[$Runner] -join ' > '); OtherPhases = ($ph[$other] -join ' > '); OtherInMsg = $otherMsg; Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
+# Mixed door skip leftover: a TriggerFired in the first ~0.7 s of the late player's door. $First skips its door (~1.5 s),
+# $Late takes the full door, pressed $LateSec after $First's press, so $First's tr06 T8 (~1.9 s after its press) reaches
+# $Late early in its door. Returns the late PC's door start and the T8 message time (its log), what it did with T8 and
+# whether Movie 2 played there.
+function Test-EarlyTrigger([string]$First = 'A', [double]$LateSec = 1.2) {
+    $late = if ($First -eq 'A') { 'B' } else { 'A' }; $sw = [Diagnostics.Stopwatch]::StartNew()
+    Reset-Tr07; Set-DoorSkip $First always; Set-DoorSkip $late off
+    Tp $late 4550 0 300 -90 | Out-Null; Tp $First 4700 0 175 -90 | Out-Null; Start-Sleep -Milliseconds 300
+    $setup = $sw.Elapsed.TotalSeconds; MarkBoth
+    Bot $First; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; $t = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Milliseconds ([int]([math]::Max(0, $LateSec * 1000 - 250)))
+    Tp $late 4700 0 175 -90 | Out-Null; Bot $late; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null; $pressed = $t.Elapsed.TotalSeconds
+    Wait-RoomIn $late 6, 30 40 | Out-Null; Start-Sleep -Seconds 2
+    $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and ((EventOf A).InEvent -or (EventOf B).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 300 }
+    $l = LogSince $late
+    $door = $l | ? { $_ -match 'door: tr1f -> tr06' } | Select-Object -First 1; $fired = $l | ? { $_ -match "other player's trigger tr06 T8|replayed from the other player|replay of tr06 T8" } | Select-Object -First 1
+    [pscustomobject]@{ First = $First; LatePressedSec = [math]::Round($pressed, 1); LateDoorStart = LogSec $door; T8AtLate = LogSec $fired; T8Late = ($fired -replace '^\[[^\]]+\] coop: story: ', '')
+        Movie2Late = [bool]($l | ? { $_ -match 'Movie 2 .*(runs|plays here directly)|direct Movie 2' }); T8OwnLate = @($l | ? { $_ -match 'trigger tr06 T8 .* runs here' }).Count
+        Over = [bool]($l | ? { $_ -match 'GameOver|game over' }); End = "A $(Room A) B $(Room B)"; Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# Mixed door skip leftover: a room load other than a door. $First warps into tr06 (entry 1; T8 runs there, flag 73 clear),
+# $Late warps in $LateSec later, so T8's TriggerFired reaches it while it loads. Returns what the late PC did with T8.
+function Test-WarpTrigger([string]$First = 'A', [double]$LateSec = 0.3) {
+    $late = if ($First -eq 'A') { 'B' } else { 'A' }; $sw = [Diagnostics.Stopwatch]::StartNew()
+    Reset-Tr07; $setup = $sw.Elapsed.TotalSeconds; MarkBoth
+    Act $First WarpRoom -I0 6 -I1 1 | Out-Null; Start-Sleep -Milliseconds ([int]($LateSec * 1000)); Act $late WarpRoom -I0 6 -I1 1 | Out-Null
+    Wait-RoomIn $late 6, 30 30 | Out-Null; Start-Sleep -Seconds 2
+    $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and ((EventOf A).InEvent -or (EventOf B).InEvent)) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Seconds 1
+    $l = LogSince $late; $lf = LogSince $First
+    [pscustomobject]@{ First = $First; LateSec = $LateSec; T8Late = (($l | ? { $_ -match "other player's trigger tr06 T8|replayed from the other player|replay of tr06 T8" } | Select-Object -First 1) -replace '^\[[^\]]+\] coop: story: ', '')
+        Movie2First = [bool]($lf | ? { $_ -match 'Movie 2 .*runs' }); Movie2Late = [bool]($l | ? { $_ -match 'Movie 2 .*(runs|plays here directly)|direct Movie 2' })
+        T8OwnLate = @($l | ? { $_ -match 'trigger tr06 T8 .* runs here' }).Count; Over = [bool]($l + $lf | ? { $_ -match 'GameOver|game over' }); End = "A $(Room A) phase $(PhaseNo A) | B $(Room B) phase $(PhaseNo B)"
+        Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
