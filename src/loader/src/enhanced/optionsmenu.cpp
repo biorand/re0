@@ -26,8 +26,6 @@
 #include "loader.h"
 #include "log.h"
 
-#include <shlobj.h>
-
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -235,14 +233,11 @@ namespace
         }
     }
 
-    // The game's config.ini: the same path it builds (SHGetFolderPathA(CSIDL_LOCAL_APPDATA) + this, kept at 0xDC1FA4).
+    // The game's config.ini (enhanced::GameConfigPath, configsave.cpp).
     constexpr wchar_t kConfigSection[] = L"ENHANCED";
     bool ConfigPath(wchar_t (&path)[MAX_PATH * 2])
     {
-        wchar_t appData[MAX_PATH];
-        if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, appData)))
-            return false;
-        return enhanced::FormatPath(path, L"%s\\CAPCOM\\RESIDENT EVIL 0 HD REMASTER\\config.ini", appData);
+        return enhanced::GameConfigPath(path);
     }
 
     void LoadSettings()

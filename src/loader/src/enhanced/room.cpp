@@ -129,6 +129,7 @@ namespace
         int menuKey = VK_F5;
         std::string doorSkip; // door_skip= (doorskip.cpp), overrides the press and the [ENHANCED] DoorSkip setting
         bool doorSkipSet = false;
+        std::string configIni; // config_ini= (configsave.cpp): the game's config.ini goes to this file instead
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
         enhanced::bot::BotIniConfig bot;
@@ -280,6 +281,10 @@ namespace
         {
             s_debug.doorSkip = value;
             s_debug.doorSkipSet = true;
+        }
+        else if (_stricmp(key, "config_ini") == 0)
+        {
+            s_debug.configIni = value;
         }
         else if (_stricmp(key, "warp_list") == 0)
         {
@@ -890,6 +895,14 @@ namespace enhanced
         if (!s_debug.doorSkipSet)
             return false;
         value = s_debug.doorSkip;
+        return true;
+    }
+
+    bool DebugConfigIni(std::string& path)
+    {
+        if (s_debug.configIni.empty())
+            return false;
+        path = s_debug.configIni;
         return true;
     }
 

@@ -235,6 +235,7 @@ namespace enhanced
         RunStep("patches.dat", [] { ApplyMemoryPatches(s_exe); });
         RunStep("room hooks", [] { InstallRoomHooks(); });
         RunStep("co-op game hooks", [] { coop::InstallGameHooks(); });
+        RunStep("config save", [] { InstallConfigSave(); });
         RunStep("options menu", [] { InstallOptionsMenu(); });
         RunStep("door skip", [] { InstallDoorSkip(); });
         RunStep("title", [] { InstallTitleHooks(); });

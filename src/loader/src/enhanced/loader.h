@@ -130,6 +130,16 @@ namespace enhanced
     bool DebugIniPath(wchar_t (&path)[MAX_PATH * 2]);
     // door_skip= from enhanced-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
+    // config_ini= from enhanced-debug.ini, if it has one (room.cpp): a test instance's own config.ini.
+    bool DebugConfigIni(std::string& path);
+
+    // config.ini written when the Options menu closes, if a Video or Controls setting (an sApp item) changed
+    // (configsave.cpp). Also the debug config_ini= redirect. After InstallRoomHooks (which reads enhanced-debug.ini),
+    // before InstallOptionsMenu (which reads [ENHANCED] from GameConfigPath).
+    void InstallConfigSave();
+    // The game's config.ini (%LOCALAPPDATA%\CAPCOM\RESIDENT EVIL 0 HD REMASTER\config.ini, as it builds it at 0xDC1FA4),
+    // or the debug config_ini= file.
+    bool GameConfigPath(wchar_t (&path)[MAX_PATH * 2]);
 
     // Door skip (doorskip.cpp, biorand/re0#138): Action cuts a door short; with the Door skip setting every door
     // is a plain fade. Also the door timing log. Needs decrypted game code; after InstallRoomHooks (which reads
