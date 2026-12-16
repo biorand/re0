@@ -4567,3 +4567,26 @@ function Retarget-Walk([int]$Type, [int]$OutRoom = 33, [double]$Sec = 6) {
     MarkBoth; Warp $o $room; Wait-Log $o 'took over' 20 | Out-Null; Wait-Settled 5 | Out-Null
     "Retarget-Walk 0x{0:X2}: {1:N1} s, crashes {2}" -f $Type, $sw.Elapsed.TotalSeconds, (Crashes)
 }
+# The Infected Bat's eight small bats on $I (its array +0x1416C): routine/sub, hp, x/y, and z when -Z; 'asleep' for hp -1.
+function Bats([string]$I, [switch]$Brief) {
+    $gb = Ens $I | ? Type -eq 0x3C | Select-Object -First 1; if (-not $gb) { return 'no Infected Bat' }
+    $b = [Convert]::ToInt64($gb.Unit, 16) + 0x1416C
+    $out = foreach ($k in 0..7) {
+        $p = (& $Insp -p $I ("u32 0x{0:X}" -f ($b + 4 * $k))) -replace '.*\(0x([0-9A-F]+)\).*', '$1'; $u = [Convert]::ToInt64($p, 16)
+        if ($u -eq 0) { 'null'; continue }
+        $r = (& $Insp -p $I ("u32 0x{0:X}+0x67A4 ; u32 0x{0:X}+0x67A8 ; i32 0x{0:X}+0x1030 ; f32 0x{0:X}+0x40 ; f32 0x{0:X}+0x44 ; f32 0x{0:X}+0x48" -f $u)) | % { ($_ -split ' ')[0] }
+        if ([int]$r[2] -lt 0) { 'asleep' } elseif ($Brief) { 'awake' } else { "r{0}/{1} hp{2} ({3:N0},{4:N0},{5:N0})" -f $r[0], $r[1], $r[2], [double]$r[3], [double]$r[4], [double]$r[5] }
+    }
+    $out -join ' | '
+}
+# Samples both PCs' bats every $Ms for $Sec: the times each PC had some awake, and the most awake at once.
+function Watch-Bats([double]$Sec = 30, [int]$Ms = 1000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $lines = @()
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+        $a = Bats A; $b = Bats B
+        $na = ([regex]::Matches($a, 'hp\d')).Count; $nb = ([regex]::Matches($b, 'hp\d')).Count
+        if ($na -gt 0 -or $nb -gt 0) { $lines += "{0,5:N1} s A {1} awake, B {2} awake | A {3} || B {4}" -f $sw.Elapsed.TotalSeconds, $na, $nb, $a, $b }
+        Start-Sleep -Milliseconds $Ms
+    }
+    if ($lines) { $lines } else { "no bat awake on either PC in $Sec s" }
+}
