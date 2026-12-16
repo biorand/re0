@@ -2,7 +2,9 @@
 // barrier (two simulated peers over an ordered link with latency), the split table and roles, and
 // the game over policy.
 
+#include "enhanced/coop/clock.h"
 #include "enhanced/coop/combat_format.h"
+#include "enhanced/coop/script_walk.h"
 #include "enhanced/coop/story_format.h"
 #include "enhanced/coop/story_sync.h"
 
@@ -3029,6 +3031,180 @@ void TestObjectMirror()
 
 // A crate both players push (16 Dec 2026, follow-ups): the pusher's own crate never takes the other's states, and
 // the host's crate wins when both stop.
+// Script ops for the walk tests: 0x01 a 2-byte op, jmp / je / gosub 4 bytes (U2 target), exit / ret 2,
+// 0xE3 Demo_Start 4. Anything else is unknown (size 0).
+int32_t TestOpSize(const uint8_t* script, int32_t pc)
+{
+    switch ((static_cast<unsigned>(script[pc]) << 8) | script[pc + 1])
+    {
+    case 0x01: case kOpExit: case kOpRet: return 2;
+    case kOpJmp: case kOpJe: case kOpGosub: case 0xE3: return 4;
+    default: return 0;
+    }
+}
+
+struct TestScript
+{
+    std::vector<uint8_t> b = std::vector<uint8_t>(0x80, 0xFF);
+    void Op(int32_t pc, unsigned op) { b[pc] = static_cast<uint8_t>(op >> 8); b[pc + 1] = static_cast<uint8_t>(op); }
+    void Op(int32_t pc, unsigned op, int32_t arg) { Op(pc, op); b[pc + 2] = static_cast<uint8_t>(arg >> 8); b[pc + 3] = static_cast<uint8_t>(arg); }
+};
+
+// A tail's caller frame (script_walk.h, StartDirectTail): the gosub that leads to the played op.
+void TestScriptCallerGosub()
+{
+    // tr0f T6's layout (second PC acceptance, 16 Dec 2026): T0 (GameOver) at the start, the
+    // subroutine with the demo, then the trigger's entry, which reaches the gosub through jumps.
+    TestScript t;
+    t.Op(0x00, 0x01); t.Op(0x02, kOpExit);                                   // T0
+    t.Op(0x10, 0x01); t.Op(0x12, kOpJmp, 0x18); t.Op(0x16, 0x01);            // L_0010
+    t.Op(0x18, 0xE3, 26); t.Op(0x1C, 0x01); t.Op(0x1E, kOpRet);
+    t.Op(0x30, 0x01); t.Op(0x32, kOpJe, 0x3A); t.Op(0x36, kOpJmp, 0x3E);   // entry
+    t.Op(0x3A, kOpGosub, 0x10); t.Op(0x3E, kOpExit);
+    int32_t sub = 0;
+    CHECK(ScriptReaches(t.b.data(), 0x10, 0x18, TestOpSize));
+    CHECK(!ScriptReaches(t.b.data(), 0x30, 0x18, TestOpSize)); // the entry gets there only through the gosub
+    CHECK(ScriptCallerGosub(t.b.data(), 0x30, 0x18, sub, TestOpSize) == 0x3A && sub == 0x10);
+    CHECK(ScriptGosubs(t.b.data(), 0x30, TestOpSize) == std::vector<int32_t>{0x3A});
+    // The gosub itself is in the trigger's body: no outer frame.
+    CHECK(ScriptCallerGosub(t.b.data(), 0x30, 0x3A, sub, TestOpSize) == -1);
+
+    // The subroutine after the entry (tr00 T2's layout): found as before.
+    TestScript u;
+    u.Op(0x00, 0x01); u.Op(0x02, kOpGosub, 0x10); u.Op(0x06, kOpExit);
+    u.Op(0x10, 0x01); u.Op(0x12, 0xE3, 19); u.Op(0x16, kOpRet);
+    CHECK(ScriptCallerGosub(u.b.data(), 0x00, 0x12, sub, TestOpSize) == 0x02 && sub == 0x10);
+
+    // Two levels (sh0e T10's shape), the outer subroutine before the entry: the inner gosub first,
+    // then the one that leads to it.
+    TestScript v;
+    v.Op(0x10, 0x01); v.Op(0x12, 0xE3, 31); v.Op(0x16, kOpRet);              // L_0010 (inner)
+    v.Op(0x20, 0x01); v.Op(0x22, kOpGosub, 0x10); v.Op(0x26, kOpRet);         // L_0020 (outer)
+    v.Op(0x40, kOpGosub, 0x20); v.Op(0x44, kOpExit);                         // entry
+    CHECK(ScriptGosubs(v.b.data(), 0x40, TestOpSize) == (std::vector<int32_t>{0x22, 0x40}));
+    CHECK(ScriptCallerGosub(v.b.data(), 0x40, 0x12, sub, TestOpSize) == 0x22 && sub == 0x10);
+    CHECK(ScriptCallerGosub(v.b.data(), 0x40, 0x22, sub, TestOpSize) == 0x40 && sub == 0x20);
+    CHECK(ScriptCallerGosub(v.b.data(), 0x40, 0x40, sub, TestOpSize) == -1);
+
+    // The op in the trigger's own code: no frame.
+    TestScript w;
+    w.Op(0x00, 0x01); w.Op(0x02, 0xE3, 4); w.Op(0x06, kOpExit);
+    CHECK(ScriptCallerGosub(w.b.data(), 0x00, 0x02, sub, TestOpSize) == -1 && sub == -1);
+}
+
+// The co-op clock (clock.h) counts from the process's first reading, so a 0 deadline is in the past
+// and a 0 "since" is long ago, whatever the PC's uptime.
+void TestCoopClock()
+{
+    const uint64_t uptime38Days = 3306339859ull; // ted-inspiron, 16 Dec 2026
+    // The old clock, the uptime cut to 32 bits: a 0 deadline read as in the future.
+    CHECK(static_cast<int32_t>(0u - static_cast<uint32_t>(uptime38Days)) > 0);
+    uint32_t start = ClockMs(uptime38Days, uptime38Days);
+    CHECK(start == kClockStartMs && start != 0);
+    for (uint64_t later : {0ull, 1000ull, 3600000ull, 21ull * 86400000ull})
+    {
+        uint32_t now = ClockMs(uptime38Days + later, uptime38Days);
+        uint32_t zeroDeadline = 0;
+        CHECK(static_cast<int32_t>(zeroDeadline - now) < 0); // not in the future
+        CHECK(now - 0u >= kClockStartMs);                     // "never" is long ago
+        CHECK(now - start == static_cast<uint32_t>(later));
+    }
+}
+// The host's roles directive waits on the guest while the guest's own copy of that trigger runs
+// and hasn't reached the op (story_sync.h, HoldDirective): the TraceOn of Billy's join (tr0f T6)
+// on a guest at ~5 fps, second PC acceptance (16 Dec 2026).
+void TestDirectiveWaitsForLocalCopy()
+{
+    auto noFlags = [](uint16_t) { return false; };
+    const float pos[3] = {};
+    for (int scenario = 0; scenario < 4; scenario++)
+    {
+        // 0: the guest's copy runs TraceOn after the directive came; 1: its copy ends without it;
+        // 2: its copy never gets there (the hold ends after 3 s); 3: its copy ran TraceOn first (60 fps).
+        bool guestRuns = true;
+        StoryConfig hc;
+        hc.self = Player::Host;
+        hc.localCharacter = kRebecca;
+        StoryConfig gc;
+        gc.self = Player::Guest;
+        gc.localCharacter = kBilly;
+        gc.triggerRunning = [&guestRuns](uint16_t room, uint8_t trigger) { return guestRuns && room == rooms::tr0f && trigger == 6; };
+        StorySync host(hc), guest(gc);
+        Outbox ho, go;
+        StoryApply ha, ga;
+        host.Splits().FromFlags(noFlags); // PreJoin: Billy spectates
+        guest.Splits().FromFlags(noFlags);
+        host.SetConnected(true, ho, ha);
+        guest.SetConnected(true, go, ga);
+        uint32_t now = 0x10000000;
+        auto deliver = [&]
+        {
+            for (sync::OutMessage& m : ho)
+                guest.OnMessage(m.type, m.payload.data(), m.payload.size(), now, go, ga);
+            ho.clear();
+        };
+        deliver(); // the host's state on connect: not held (no op)
+        guest.Update(now, go, ga);
+        ga.Clear();
+        CHECK(guest.Splits().LocalSpectating());
+        if (scenario == 3)
+        {
+            guest.Splits().OnLocalOp(rooms::tr0f, 6, SplitOp::SubMove, noFlags, pos, 0, go);
+            guest.OnLocalSplitOp(rooms::tr0f, 6, SplitOp::SubMove, now);
+            guest.Splits().OnLocalOp(rooms::tr0f, 6, SplitOp::TraceOn, noFlags, pos, 0, go);
+            guest.OnLocalSplitOp(rooms::tr0f, 6, SplitOp::TraceOn, now);
+            CHECK(!guest.Splits().LocalSpectating());
+        }
+        // The host runs SubMove and TraceOn in tr0f T6: the TraceOn directive goes to the guest.
+        host.Splits().OnLocalOp(rooms::tr0f, 6, SplitOp::SubMove, noFlags, pos, 0, ho);
+        host.Splits().OnLocalOp(rooms::tr0f, 6, SplitOp::TraceOn, noFlags, pos, 0, ho);
+        CHECK(!host.Splits().LocalSpectating() && host.Splits().RoleOf(kBilly) == Role::Play);
+        now += 100;
+        deliver();
+        guest.Update(now, go, ga);
+        if (scenario == 3)
+        {
+            CHECK(guest.HeldDirectives() == 0 && ga.heldDirectives.empty());
+            CHECK(!guest.Splits().LocalSpectating());
+            continue;
+        }
+        CHECK(ga.heldDirectives.size() == 1 && ga.directives.empty());
+        CHECK(guest.Splits().LocalSpectating()); // still the spectator: its own SubMove comes first
+        ga.Clear();
+        now += 200;
+        guest.Update(now, go, ga);
+        CHECK(guest.HeldDirectives() == 1 && guest.Splits().LocalSpectating());
+        if (scenario == 0)
+        {
+            SplitOutcome o = guest.Splits().OnLocalOp(rooms::tr0f, 6, SplitOp::SubMove, noFlags, pos, 0, go);
+            guest.OnLocalSplitOp(rooms::tr0f, 6, SplitOp::SubMove, now);
+            CHECK(o.action == CoopAction::PullOther && !o.pulled); // the host is in no other room here
+            CHECK(guest.Splits().LocalSpectating() && guest.HeldDirectives() == 1);
+            o = guest.Splits().OnLocalOp(rooms::tr0f, 6, SplitOp::TraceOn, noFlags, pos, 0, go);
+            guest.OnLocalSplitOp(rooms::tr0f, 6, SplitOp::TraceOn, now);
+            CHECK(o.rolesChanged && !guest.Splits().LocalSpectating());
+            now += 16;
+            guest.Update(now, go, ga);
+            CHECK(guest.HeldDirectives() == 0 && ga.directives.empty()); // the same roles: nothing more to do
+        }
+        else if (scenario == 1)
+        {
+            guestRuns = false;
+            now += 16;
+            guest.Update(now, go, ga);
+            CHECK(guest.HeldDirectives() == 0 && ga.directives.size() == 1 && !guest.Splits().LocalSpectating());
+        }
+        else
+        {
+            now += 2500;
+            guest.Update(now, go, ga);
+            CHECK(guest.HeldDirectives() == 1);
+            now += 400;
+            guest.Update(now, go, ga);
+            CHECK(guest.HeldDirectives() == 0 && ga.directives.size() == 1 && !guest.Splits().LocalSpectating());
+        }
+    }
+}
 void TestPushArbiter()
 {
     ObjectState crate;
@@ -3122,6 +3298,9 @@ int main()
     TestStorySyncMessages();
     TestTimerFormats();
     TestTimerSync();
+    TestScriptCallerGosub();
+    TestCoopClock();
+    TestDirectiveWaitsForLocalCopy();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

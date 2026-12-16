@@ -21,7 +21,9 @@
 //
 // Game addresses (Jan 28 2025 build), see the Co-op wiki page "M6: story".
 
+#include "../coop/clock.h"
 #include "../coop/coop.h"
+#include "../coop/script_walk.h"
 #include "../coop/story_sync.h"
 #include "../coop/transport.h"
 #include "../guard.h"
@@ -91,15 +93,8 @@ namespace
     uint8_t PeerChar() { return LocalChar() == story::kBilly ? story::kRebecca : story::kBilly; }
     const char* CharName(uint8_t c) { return c == story::kBilly ? "Billy" : "Rebecca"; }
 
-    LARGE_INTEGER s_qpcFreq;
-    uint32_t NowMs()
-    {
-        if (s_qpcFreq.QuadPart == 0)
-            QueryPerformanceFrequency(&s_qpcFreq);
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return static_cast<uint32_t>(now.QuadPart * 1000 / s_qpcFreq.QuadPart);
-    }
+    // The co-op clock (clock.h): from the first reading in this process, not the PC's uptime.
+    uint32_t NowMs() { return enhanced::coop::CoopClockMs(); }
 
     // --- Game ---------------------------------------------------------------------------------------
 
@@ -342,39 +337,7 @@ namespace
     // The walk reads the script at jump targets it decoded itself, and a wrong guess (FindCallerGosub
     // tries both byte orders) can jump anywhere below 0x10000, past the end of the buffer: a fault
     // counts as "doesn't reach" here instead of ending the caller part-way through a tail start.
-    bool ReachesWithoutReturn(const uint8_t* script, int32_t from, int32_t pos)
-    {
-        std::vector<int32_t> todo{from};
-        std::vector<int32_t> seen;
-        bool reaches = false;
-        enhanced::Guarded([&]
-        {
-            for (int n = 0; !todo.empty() && n < 4096; n++)
-            {
-                int32_t pc = todo.back();
-                todo.pop_back();
-                if (pc == pos)
-                {
-                    reaches = true;
-                    return;
-                }
-                if (pc < 0 || pc >= 0x10000 || std::find(seen.begin(), seen.end(), pc) != seen.end())
-                    continue;
-                seen.push_back(pc);
-                unsigned op = OpAt(script, pc);
-                int32_t size = OpSize(script, pc);
-                if (op == kOpRet || op == kOpExit || size <= 0)
-                    continue;
-                bool jump = op == kOpJmp || op == kOpJe || op == kOpJl || op == kOpJg || op == kOpLoop || op == kOpLoopReg;
-                if (jump && size >= 4)
-                    todo.push_back((static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3]);
-                if (op != kOpJmp)
-                    todo.push_back(pc + size);
-            }
-        });
-        return reaches;
-    }
-
+    // The walk itself: story::ScriptReaches (script_walk.h).
     // The tail skips the ops before the event op, which ran only on the other PC. Their flags come
     // by the flag sync, but a TimeAttackEnd (0x91) among them must stop this PC's timer too (each PC
     // runs its own, HostTimer): tr00 T2 ends the 3:30 brake timer at 0x168, before Demo 19. With it
@@ -398,38 +361,26 @@ namespace
         return false;
     }
 
-    // The gosub between `entry` and `pos` whose subroutine reaches `pos` in a straight run, or -1.
-    // `sub`: that subroutine's start.
+    // The gosub whose subroutine reaches `pos` in a straight run, or -1. `sub`: that subroutine's start.
+    // story::ScriptCallerGosub (script_walk.h): the gosubs the trigger reaches from `entry`, into its
+    // subroutines, wherever they are in the file. Second PC acceptance (16 Dec 2026): only the
+    // straight run from the entry to the op was read, so a subroutine before the entry had no frame:
+    // tr0f T6 enters at 0x38F and plays Demo 26 in L_02A3 (gosub at 0x3A4); the guest's tail of it
+    // popped below the stack at 0x33F and ran tr0f T0 (`GameOver`) as Billy joined.
+    // A fault (a wrong byte-order guess read past the buffer) counts as no frame.
     int32_t FindCallerGosub(const uint8_t* script, int32_t entry, int32_t pos, int32_t& sub)
     {
-        if (script == nullptr || entry < 0 || entry >= pos)
+        int32_t site = -1;
+        sub = -1;
+        if (script == nullptr)
             return -1;
-        int32_t site = -1, best = -1;
-        for (int32_t pc = entry, n = 0; pc < pos && n < 4096; n++)
+        if (!enhanced::Guarded([&] { site = story::ScriptCallerGosub(script, entry, pos, sub, OpSize); }))
         {
-            int32_t size = OpSize(script, pc);
-            if (size <= 0)
-                return -1; // lost the op boundaries
-            if (OpAt(script, pc) == kOpGosub && size >= 4)
-            {
-                // The target's byte order as the choice code reads a jmp: either one.
-                int32_t be = (static_cast<int32_t>(script[pc + 2]) << 8) | script[pc + 3];
-                int32_t le = (static_cast<int32_t>(script[pc + 3]) << 8) | script[pc + 2];
-                for (int32_t to : {be, le})
-                {
-                    if (to <= pos && to > best && ReachesWithoutReturn(script, to, pos))
-                    {
-                        best = to;
-                        site = pc;
-                    }
-                }
-            }
-            pc += size;
+            sub = -1;
+            return -1;
         }
-        sub = best;
         return site;
     }
-
     // The other ops of that skipped run (M8, tr00 T2 before Demo 19/20, on the PC that didn't open the
     // panel): FlagSet 54/108, SetEffectFlag 0/1 and SetBGMFlag 40 are flags and come by the flag sync
     // (the BGM refresh with them), but only on a playable frame, after the demo; PlayerPause ends
@@ -3348,6 +3299,7 @@ namespace
         }
         uint16_t room = s_localRoom;
         story::SplitOutcome o = s_story->Splits().OnLocalOp(room, trig, def.op, GetFlag, pos, yaw, s_out);
+        s_story->OnLocalSplitOp(room, trig, def.op, NowMs());
         if (o.pulled)
             s_story->Barrier().NotePulled(sync::Other(Self()), room, NowMs()); // its events here wait for the pulled player
         Flush();
@@ -4085,6 +4037,13 @@ namespace
         c.triggers.replayActions = false; // see RemoteTriggerResult::ActionNotReplayed
         c.barrier.directGraceMs = 1500;
         c.barrier.scriptGraceMs = 6000;
+        // The other player's roles directive waits while this PC still runs that trigger (story_sync.h,
+        // HoldDirective): its own run makes the same change at the op.
+        c.triggerRunning = [](uint16_t room, uint8_t trigger)
+        {
+            auto trig = ::game::script::sEventScript::m_instance;
+            return trig != nullptr && trig->running(room, trigger) != nullptr;
+        };
         s_story = std::make_unique<story::StorySync>(c);
         s_story->Splits().FromFlags(GetFlag);
         s_wasSpectating = s_story->Splits().LocalSpectating();
@@ -4275,6 +4234,13 @@ namespace
         }
         for (const auto& v : a.peerVotes)
             Log("coop: story: the other player %s skipping event %u", v.skip ? "votes for" : "withdraws from", v.serial);
+        for (const auto& d : a.heldDirectives)
+        {
+            char code[16];
+            RoomCode(d.room, code);
+            Log("coop: story: the other player's roles directive (split op %u in %s T%d) waits: this PC's run of that trigger isn't there yet",
+                static_cast<unsigned>(d.op), code, d.trigger);
+        }
         if (!a.directives.empty())
             OnRolesChanged("the other player's directive");
         // Spectating: go through the other player's door with it, as it starts (its PlayerState says so,

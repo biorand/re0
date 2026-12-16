@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <span>
 #include <vector>
@@ -2595,6 +2596,9 @@ namespace enhanced::coop::story
         uint8_t localCharacter = kRebecca;
         TriggerConfig triggers;
         BarrierConfig barrier; // self / ranTrigger are filled in by StorySync
+        // Whether a script thread of (room, trigger) runs on this PC now (its own run, a replay of the
+        // other player's or the rest of one after a direct playback). Empty: never (no directive waits).
+        std::function<bool(uint16_t room, uint8_t trigger)> triggerRunning;
     };
 
     struct HeardTrigger
@@ -2609,6 +2613,7 @@ namespace enhanced::coop::story
         std::vector<TriggerFired> replays;          // 0x57F800(room, index, type) through the hook,
                                                     // then apply the rest of the received messages next frame
         std::vector<SplitDirective> directives;     // roles changed by the peer
+        std::vector<SplitDirective> heldDirectives; // the peer's directives that wait for this PC's copy of their trigger (log)
         std::vector<TimerOp> timerOps;              // host: the guest's TimeAttack / TimeAttackEnd (TimerSync::OnOp)
         uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
         std::vector<ObjectState> objects;           // room objects the other player's action moved (object_mirror.h)
@@ -2778,7 +2783,11 @@ namespace enhanced::coop::story
             m_choices.SetConnected(connected);
             m_timer.SetConnected(connected); // the host's next HostStep sends its timer
             if (!connected && was)
+            {
                 m_splits.OnDisconnect();
+                m_heldDirectives.clear();
+                m_localOps.clear();
+            }
             if (connected && !was && m_cfg.self == Player::Host)
                 m_splits.SendState(out);
         }
@@ -2901,7 +2910,15 @@ namespace enhanced::coop::story
                     m_stats.rejected++;
                     return;
                 }
-                if (m_triggers.Connected() && m_splits.OnDirective(m))
+                if (!m_triggers.Connected())
+                    return;
+                if (HoldDirective(m))
+                {
+                    m_heldDirectives.push_back({m, nowMs, false});
+                    apply.heldDirectives.push_back(m);
+                    return;
+                }
+                if (m_splits.OnDirective(m))
                     apply.directives.push_back(m);
                 return;
             }
@@ -2911,10 +2928,25 @@ namespace enhanced::coop::story
             m_barrier.OnMessage(type, data, size, nowMs, out, apply);
         }
 
+        // A split op ran in a script on this PC (after Splits().OnLocalOp): a held directive of that op
+        // goes now (its roles are this PC's own by then, so it changes nothing).
+        void OnLocalSplitOp(uint16_t room, uint8_t trigger, SplitOp op, uint32_t nowMs)
+        {
+            for (HeldDirective& h : m_heldDirectives)
+                if (h.d.room == room && h.d.trigger == trigger && h.d.op == op)
+                    h.opRan = true;
+            std::erase_if(m_localOps, [nowMs](const LocalOp& l) { return static_cast<int32_t>(nowMs - l.ms) > static_cast<int32_t>(kLocalOpMemoryMs); });
+            if (m_localOps.size() >= 16)
+                m_localOps.pop_front();
+            m_localOps.push_back({room, trigger, op, nowMs});
+        }
+        size_t HeldDirectives() const { return m_heldDirectives.size(); }
+
         // Every frame, after OnMessage.
         void Update(uint32_t nowMs, Outbox& out, StoryApply& apply)
         {
             m_nowMs = nowMs;
+            ReleaseDirectives(nowMs, apply);
             m_triggers.Update(nowMs);
             m_barrier.SetSpectating(m_cfg.self, m_splits.LocalSpectating());
             m_barrier.SetSpectating(Other(m_cfg.self), m_splits.RoleOf(OtherCharacter(m_splits.LocalCharacter())) == Role::Spectate);
@@ -2939,6 +2971,62 @@ namespace enhanced::coop::story
             b.self = c.self;
             b.ranTrigger = [this](uint16_t room, uint8_t index) { return m_triggers.RanRecently(room, index, m_nowMs); };
             return b;
+        }
+
+        // Second PC acceptance (16 Dec 2026): the peer's directive from an op in a trigger this PC is
+        // running a copy of waits until this PC's copy runs that op itself, ends, or kDirectiveHoldMs
+        // pass. Both PCs compute the same roles from the same ops; the directive only stands in for
+        // a PC whose script doesn't get there. Seen on the guest at ~5 fps: the host's TraceOn
+        // directive (tr0f T6, Billy's join) came in the frame the Movie 4 barrier released, before
+        // the guest's own replay reached SubMove. The guest took Billy over in tr08, where Demo 2 left
+        // him, and its SubMove then ran as tr08's and pulled the host out of tr0f into tr08 (at 60 fps
+        // the guest's SubMove ran a frame before the directive came).
+        static constexpr uint32_t kDirectiveHoldMs = 3000;
+        struct HeldDirective
+        {
+            SplitDirective d;
+            uint32_t sinceMs = 0;
+            bool opRan = false;
+        };
+        std::deque<HeldDirective> m_heldDirectives;
+        // The split ops this PC's scripts ran lately: a directive of one of them doesn't wait (this PC's
+        // copy got there first, the order at 60 fps).
+        static constexpr uint32_t kLocalOpMemoryMs = 10000;
+        struct LocalOp
+        {
+            uint16_t room;
+            uint8_t trigger;
+            SplitOp op;
+            uint32_t ms;
+        };
+        std::deque<LocalOp> m_localOps;
+
+        bool HoldDirective(const SplitDirective& d) const
+        {
+            if (!m_heldDirectives.empty())
+                return true; // after one that waits: in order
+            if (d.phase != DirectivePhase::Apply || d.room == kNoRoom || d.trigger == kNoTrigger || !m_cfg.triggerRunning)
+                return false;
+            for (const LocalOp& l : m_localOps)
+                if (l.room == d.room && l.trigger == d.trigger && l.op == d.op &&
+                    static_cast<int32_t>(m_nowMs - l.ms) <= static_cast<int32_t>(kLocalOpMemoryMs))
+                    return false;
+            return m_cfg.triggerRunning(d.room, d.trigger);
+        }
+
+        void ReleaseDirectives(uint32_t nowMs, StoryApply& apply)
+        {
+            while (!m_heldDirectives.empty())
+            {
+                const HeldDirective& h = m_heldDirectives.front();
+                bool running = h.d.room != kNoRoom && h.d.trigger != kNoTrigger && m_cfg.triggerRunning && m_cfg.triggerRunning(h.d.room, h.d.trigger);
+                if (running && !h.opRan && static_cast<int32_t>(nowMs - h.sinceMs) < static_cast<int32_t>(kDirectiveHoldMs))
+                    return;
+                SplitDirective d = h.d;
+                m_heldDirectives.pop_front();
+                if (m_splits.OnDirective(d))
+                    apply.directives.push_back(d);
+            }
         }
 
         StoryConfig m_cfg;

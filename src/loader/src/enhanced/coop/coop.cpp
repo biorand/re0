@@ -27,6 +27,7 @@
 //
 // Game addresses (Jan 28 2025 build), see the Co-op and Executable wiki pages.
 
+#include "../coop/clock.h"
 #include "../coop/coop.h"
 #include "../coop/debug_state.h"
 #include "../coop/game_format.h"
@@ -382,13 +383,12 @@ namespace
 
     LARGE_INTEGER s_qpcFreq;
 
+    // The co-op clock (clock.h): from the first reading in this process, not the PC's uptime.
     uint32_t NowMs()
     {
         if (s_qpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&s_qpcFreq);
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return static_cast<uint32_t>(now.QuadPart * 1000 / s_qpcFreq.QuadPart);
+        return enhanced::coop::CoopClockMs();
     }
 
     game::StateBuffer s_remote;
@@ -3064,6 +3064,20 @@ namespace
 
 namespace enhanced::coop
 {
+    uint32_t CoopClockMs()
+    {
+        static const LARGE_INTEGER s_freq = [] {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            return f;
+        }();
+        LARGE_INTEGER c{};
+        QueryPerformanceCounter(&c);
+        uint64_t t = static_cast<uint64_t>(c.QuadPart), f = static_cast<uint64_t>(s_freq.QuadPart);
+        uint64_t ms = t / f * 1000 + t % f * 1000 / f;
+        static const uint64_t s_first = ms; // the first reading in this process (thread-safe init)
+        return ClockMs(ms, s_first);
+    }
     bool s_gameHooksIn;
     bool s_sessionPatchesIn;
 

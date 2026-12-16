@@ -12,6 +12,7 @@
 //
 // Game addresses (Jan 28 2025 build), see the Co-op wiki page "M5: enemies".
 
+#include "../coop/clock.h"
 #include "../coop/coop.h"
 #include "../coop/enemy_fall.h"
 #include "../coop/enemy_sync.h"
@@ -172,15 +173,8 @@ namespace
     uint8_t LocalChar() { return Opt().character == enhanced::coop::PlayerCharacter::Billy ? enemy::kBilly : enemy::kRebecca; }
     uint8_t PeerChar() { return LocalChar() == enemy::kBilly ? enemy::kRebecca : enemy::kBilly; }
 
-    LARGE_INTEGER s_qpcFreq;
-    uint32_t NowMs()
-    {
-        if (s_qpcFreq.QuadPart == 0)
-            QueryPerformanceFrequency(&s_qpcFreq);
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return static_cast<uint32_t>(now.QuadPart * 1000 / s_qpcFreq.QuadPart);
-    }
+    // The co-op clock (clock.h): from the first reading in this process, not the PC's uptime.
+    uint32_t NowMs() { return enhanced::coop::CoopClockMs(); }
 
     // A player as this file's raw unit pointers (enemy units are still raw here).
     uint8_t* PlayerUnit(bool controlled)
