@@ -3581,3 +3581,120 @@ function FxCount([string]$I) {
     LogAfter $I 'coop: fx: from ' 100000 | % { if ($_ -match 'from (0x[0-9A-F]+) (us|puppet|partner|enemy|other|none)') { "$($Matches[1]) $($Matches[2])" } } |
         Group-Object | Sort-Object Name | % { "{0} x{1}" -f $_.Name, $_.Count }
 }
+
+# ==== Menus under the co-op menu rule (M16; test session fixes, 16 Dec 2026) ===========================================
+# A menu (inventory, map, pause menu) runs while the other player is in the room, pauses otherwise; the menu
+# player's character reads the no-input pad (sGamePad +0xC34) meanwhile. State only: phases, sGamePause, pause modes.
+function PlayerPos([string]$I) { $l = (Insp $I players | Select-String '^controlled').Line; if ($l -match 'pos \((-?\d+),(-?\d+),(-?\d+)\)') { [pscustomobject]@{ X = [int]$Matches[1]; Y = [int]$Matches[2]; Z = [int]$Matches[3]; Line = $l } } }
+function IsUp([string]$I) { $p = Proc $I; [bool]($p -and -not $p.HasExited) }
+# The coop view's first line: status text, and the menu rule's state (running, paused, closing, - for none).
+function CoopStatus([string]$I) { $l = (Insp $I coop | Select-Object -First 1); if ($l -match 'status "([^"]*)"') { $Matches[1] } else { '?' } }
+function MenuOf([string]$I) { $l = (Insp $I coop | Select-Object -First 1); if ($l -match '\| menu (\S+)') { $Matches[1] } else { '?' } }
+function EnemyInbox([string]$I) { $l = (Insp $I coop | Select-Object -First 1); if ($l -match 'enemy inbox (\d+)') { [int]$Matches[1] } else { -1 } }
+function BagLine([string]$I) { (Insp $I bag | Select-String '^(Rebecca|Billy)' | % { $_.Line -replace '\s+byte.*', '' }) -join ' / ' }
+function HpOf([string]$I) { $r = Insp $I players; $c = ($r | Select-String '^controlled').Line -replace '.*hp (-?\d+).*', '$1'; $p = ($r | Select-String '^partner').Line -replace '.*hp (-?\d+).*', '$1'; "controlled $c partner $p" }
+# sGameUnit's pause-mode mask (0x180: inventory/map paused, 0x40: pause menu paused) and sGamePause's state (1 open).
+function PauseModes([string]$I) { (& $Insp -p $I 'u32 [0xE2D434]+0x33D8D0') -replace '.*\((0x[0-9A-F]+)\).*', '$1' }
+function PauseMenuState([string]$I) { (& $Insp -p $I 'i32 [0xDCBEA8]+0x24') -replace ' .*', '' }
+# The inventory's condition display: ECG sequence ids of the controlled character (+0x410) and the partner (+0x414).
+function CondSeq([string]$I) {
+    $r = & $Insp -p $I 'u32 [[[[[0xDCEBD0]+0x60]+0x410]+0xEC]+0x94] ; u32 [[[[[0xDCEBD0]+0x60]+0x414]+0xEC]+0x94]'
+    $v = @($r | % { if ($_ -match '\(0x([0-9A-F]+)\)') { '0x' + $Matches[1].TrimStart('0') } else { "$_" } })
+    "main $($v[0]) sub $($v[1])"
+}
+# Inventory GUI: sub-menu mode, GUI state (2 bag, 6 commands, 11 examine, 3 closing), bag cursor, command cursor.
+function InvState([string]$I) { $r = & $Insp -p $I 'i32 [0xDCEBD0]+0x2C ; i32 [[0xDCEBD0]+0x60]+0x294 ; i32 [[0xDCEBD0]+0x60]+0x2B4 ; i32 [[0xDCEBD0]+0x60]+0x348'; $v = @($r | % { ($_ -split '\s+')[0] }); [pscustomobject]@{ Mode = [int]$v[0]; State = [int]$v[1]; Cur = [int]$v[2]; Cmd = [int]$v[3]; Ph = (PhaseNo $I) } }
+function Open-Inv([string]$I) { Inv $I; Wait-Phase $I 5 3 }
+function Open-Map([string]$I) { K Q 4 $I; Wait-Phase $I 11 3 }
+function Close-Menu([string]$I, [double]$Sec = 6) { $d = (Get-Date).AddSeconds($Sec); while ((Get-Date) -lt $d) { $ph = PhaseNo $I; if ($ph -eq 1 -and (MenuOf $I) -eq '-') { return $true }; if ($ph -in 5, 11, 2) { CoopSkip $I 1 }; Start-Sleep -Milliseconds 350 }; $false }
+# The pause menu: keyboard Alt opens it; the loader's Esc injection closes it.
+function Open-Pause([string]$I) { K 0x38 4 $I; $d = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $d) { if ((PauseMenuState $I) -eq '1') { return $true }; Start-Sleep -Milliseconds 100 }; $false }
+function Close-Pause([string]$I) { $d = (Get-Date).AddSeconds(6); while ((Get-Date) -lt $d) { if ((PauseMenuState $I) -eq '0') { return $true }; CoopSkip $I 1; Start-Sleep -Milliseconds 600 }; $false }
+# A focus loss without touching the window: sMain +0x28310 is the "window inactive" byte the game polls (it opens the
+# pause menu, over an inventory or map too). 0 gives the focus back.
+function Set-WindowInactive([string]$I, [int]$V) { & $Insp -p $I --write write '[0xE2D904]+0x28310' ('{0:X2}' -f $V) | Out-Null }
+# In an open inventory on $I: cursor to bag slot $Slot (2 columns), Enter, command $Cmd (0 use/equip, 1 examine, 2 combine), Enter.
+function Inv-Command([string]$I, [int]$Slot, [int]$Cmd) {
+    $s = InvState $I; if ($s.State -ne 2) { CoopSkip $I 1; Start-Sleep -Milliseconds 400 }
+    for ($k = 0; $k -lt 8 -and (InvState $I).Cur -ne $Slot; $k++) { $c = (InvState $I).Cur; $key = if ([int][Math]::Floor($c / 2) -lt [int][Math]::Floor($Slot / 2)) { 'Down' } elseif ([int][Math]::Floor($c / 2) -gt [int][Math]::Floor($Slot / 2)) { 'Up' } elseif ($c -lt $Slot) { 'Right' } else { 'Left' }; K $key 4 $I }
+    K Enter 4 $I; Start-Sleep -Milliseconds 300
+    for ($k = 0; $k -lt 6 -and (InvState $I).Cmd -ne $Cmd; $k++) { if ((InvState $I).Cmd -lt $Cmd) { K Down 4 $I } else { K Up 4 $I } }
+    K Enter 4 $I; Start-Sleep -Milliseconds 600
+    InvState $I
+}
+# The item-screen crash (0x60905F): $I stands at ($X, $Z) facing $Yaw in front of a floor item, opens the item screen with
+# Action, holds W (the character must not move), then confirms with Action. tr03's green herb: 1946 300 0.
+function Take-Case([string]$I, [double]$X, [double]$Z, [double]$Yaw, [string]$Tag) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Mark $I
+    Tp $I $X 0 $Z $Yaw | Out-Null; Start-Sleep -Milliseconds 300
+    K F 6 $I; $opened = Wait-Phase $I 5 4
+    Start-Sleep -Milliseconds 300; $p0 = PlayerPos $I
+    Hold W 800 $I; $p1 = PlayerPos $I
+    $d = (Get-Date).AddSeconds(12); $presses = 0
+    while ((Get-Date) -lt $d -and (PhaseNo $I) -eq 5) { K F 4 $I; $presses++; Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Milliseconds 1200
+    [pscustomobject]@{ Case = $Tag; I = $I; Opened = $opened; MovedInMenu = [Math]::Abs($p1.X - $p0.X) + [Math]::Abs($p1.Z - $p0.Z); Presses = $presses; PhaseAfter = (PhaseNo $I)
+        Up = "$(IsUp A)/$(IsUp B)"; Pickup = ((LogSince $I) | Select-String 'local pickup' | Select -Last 1).Line; Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# Act blocks for MenuCase (param($M, $O): the menu player and the other one).
+# $O drops a test item (CoopTest 5), steps 40 units back facing it and takes it.
+$global:MenuActTake = { param($M, $O) Act4 $O CoopTest 5 | Out-Null; Start-Sleep -Milliseconds 700; $p = (PlayersXZ $O).controlled; Tp $O $p.X $p.Y ($p.Z - 40) 0 | Out-Null; Start-Sleep -Milliseconds 400; K F 6 $O; $op = Wait-Phase $O 5 4; $n = 0; $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $O) -eq 5) { K F 4 $O; $n++; Start-Sleep -Milliseconds 300 }; Start-Sleep -Milliseconds 1500; $pk = (LogSince $O | Select-String 'local pickup' | Select -Last 1).Line -replace '^\[[^\]]*\]\s*', ''; "item screen $op, $n presses; $pk" }
+# $O kills the room's live enemies (HP 1 on the owner A, then shots).
+$global:MenuActKill = { param($M, $O) $live = @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }); foreach ($e in $live) { & $Insp -p A --write write "0x$($e.Unit)+0x1030" '01000000' | Out-Null }; $n = 0; while ($n -lt 12 -and @(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count -gt 0) { Shoot $O -1 3 3; $n++; Start-Sleep -Milliseconds 350 }; Start-Sleep -Milliseconds 800; "live before $($live.Count), shots $n, live after A $(@(Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count) B $(@(Enemies B | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 }).Count)" }
+# One case: $M opens the inventory or map, $Act runs, then the menu's state, the menu player's movement, both
+# characters' condition, crashes, bags and sync are read, and the menu is closed.
+function MenuCase([ValidateSet('inv', 'map')][string]$Menu, [string]$M, [string]$What, [scriptblock]$Act, [int]$WaitMs = 1500, [switch]$NoClose) {
+    $O = if ($M -eq 'A') { 'B' } else { 'A' }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    $opened = if ($Menu -eq 'map') { Open-Map $M } else { Open-Inv $M }
+    Start-Sleep -Milliseconds 400
+    $p0 = PlayerPos $M; $st0 = MenuOf $M
+    $note = ''; if ($Act) { $note = "$(& $Act $M $O)" }
+    Start-Sleep -Milliseconds $WaitMs
+    $p1 = PlayerPos $M; $st1 = MenuOf $M; $ph1 = PhaseNo $M; $cond = if ($Menu -ne 'map' -and $ph1 -eq 5) { CondSeq $M } else { '' }; $hp = HpOf $M
+    $closed = if ($NoClose) { $true } else { Close-Menu $M }
+    Start-Sleep -Milliseconds 800
+    $bad = @('A', 'B' | % { LogSince $_ | Select-String 'CRASH|ASSERT|fatal' | Select -First 1 | % { "$_" } }) | ? { $_ }
+    [pscustomobject]@{ Menu = $Menu; M = $M; What = $What; Opened = $opened; MenuState = "$st0>$st1"; Moved = [Math]::Abs($p1.X - $p0.X) + [Math]::Abs($p1.Z - $p0.Z)
+        Cond = $cond; Hp = $hp; Closed = $closed; Up = "$(IsUp A)/$(IsUp B)"; Bad = ($bad -join ' | '); BagsEq = ((BagLine A) -eq (BagLine B)); StA = (CoopStatus A); StB = (CoopStatus B); Note = $note; Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# The same for the pause menu; also holds W for 0.8 s (MovedByW must be 0).
+function PauseCase([string]$M, [string]$What, [scriptblock]$Act, [int]$WaitMs = 1200) {
+    $O = if ($M -eq 'A') { 'B' } else { 'A' }; $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    $opened = Open-Pause $M; Start-Sleep -Milliseconds 500
+    $m0 = "$(PauseMenuState $M)/$(PauseModes $M)/$(MenuOf $M)"; $p0 = PlayerPos $M
+    Hold W 800 $M; $pw = PlayerPos $M
+    $note = ''; if ($Act) { $note = "$(& $Act $M $O)" }
+    Start-Sleep -Milliseconds $WaitMs
+    $m1 = "$(PauseMenuState $M)/$(PauseModes $M)/$(MenuOf $M)"; $ib = EnemyInbox $M; $hp = HpOf $M
+    $closed = Close-Pause $M; Start-Sleep -Milliseconds 700
+    $m2 = "$(PauseMenuState $M)/$(PauseModes $M)/$(MenuOf $M)"
+    $bad = @('A', 'B' | % { LogSince $_ | Select-String 'CRASH|ASSERT|fatal' | Select -First 1 | % { "$_" } }) | ? { $_ }
+    [pscustomobject]@{ Menu = 'pause'; M = $M; What = $What; Opened = $opened; StateModesMenu = "$m0 > $m1 > $m2"; MovedByW = [Math]::Abs($pw.X - $p0.X) + [Math]::Abs($pw.Z - $p0.Z); Inbox = $ib; Hp = $hp; Closed = $closed
+        Up = "$(IsUp A)/$(IsUp B)"; Bad = ($bad -join ' | '); BagsEq = ((BagLine A) -eq (BagLine B)); StA = (CoopStatus A); StB = (CoopStatus B); Note = $note; Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# $I opens the inventory next to tr1e's first live zombie and waits for the grab interrupt; then how long the close took.
+function Wait-GrabInMenu([string]$I, [double]$Sec = 25) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    $z = Enemies A | ? { $_.Hp -gt 0 -and $_.Routine -ne 3 } | Sort-Object X | Select -First 1
+    Tp $I ($z.X - 60) 0 $z.Z 90 | Out-Null; Start-Sleep -Milliseconds 300
+    $o = Open-Inv $I; $hit = $null
+    $d = (Get-Date).AddSeconds($Sec); while ((Get-Date) -lt $d) { $hit = LogSince $I | Select-String 'menu: inventory: (an enemy grabbed|our player died)' | Select -First 1; if ($hit) { break }; Start-Sleep -Milliseconds 300 }
+    $t = $sw.Elapsed.TotalSeconds
+    $d = (Get-Date).AddSeconds(8); while ((Get-Date) -lt $d -and (PhaseNo $I) -ne 1) { Start-Sleep -Milliseconds 200 }
+    $closedAt = $sw.Elapsed.TotalSeconds
+    [pscustomobject]@{ I = $I; Opened = $o; Interrupt = "$hit" -replace '^\[\s*[\d.]+\s+\d+\]\s+coop: menu: inventory: ', ''; AtSec = [Math]::Round($t, 1); ClosedAtSec = [Math]::Round($closedAt, 1); Phase = (PhaseNo $I) }
+}
+# The other player's game over while $M is in a menu ('inv', 'map' or 'pause'): $Dier ('A' or 'B') takes a death hit
+# (CoopTest 8 group 3 index 7) from the nearest enemy of its room, which must be active (routine 1 or 2: a dormant zombie's
+# hit does nothing, and so does a test hit on the host's own player; let the guest die). Ends the game (both go to the
+# title). Returns how long each PC took to reach the dead phase (14). Seen: 0.1-1.4 s after the dier's.
+function GameOverInMenu([string]$M, [ValidateSet('inv', 'map', 'pause')][string]$Menu, [string]$Dier) {
+    Hp-Floor 0 0 0 0 -NoStruggle; Invincible $Dier 0; MarkBoth
+    $o = switch ($Menu) { 'inv' { Open-Inv $M } 'map' { Open-Map $M } 'pause' { Open-Pause $M } }
+    Start-Sleep -Milliseconds 300; $how = "$(MenuOf $M) modes $(PauseModes $M)"
+    SetHp $Dier 1; TestHit $Dier 1 3 7; $sw = [Diagnostics.Stopwatch]::StartNew(); $at = @{}
+    while ($sw.Elapsed.TotalSeconds -lt 20 -and $at.Count -lt 2) { foreach ($i in 'A', 'B') { if (-not $at.ContainsKey($i) -and (PhaseNo $i) -eq 14) { $at[$i] = [Math]::Round($sw.Elapsed.TotalSeconds, 1) } }; Start-Sleep -Milliseconds 100 }
+    [pscustomobject]@{ M = $M; Menu = $Menu; Opened = $o; Before = $how; DeadPhaseA = $at['A']; DeadPhaseB = $at['B']
+        Log = (LogSince $M | Select-String 'game over started|menu: .*other player died' | % { $_.Line -replace '^\[[^\]]*\]\s*', '' }) -join ' | ' }
+}
