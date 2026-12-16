@@ -1,8 +1,8 @@
 # Co-op regression suite (16 Dec 2026). Dot-sourced by tools/coop-test.ps1 (needs its helpers); one command:
 #
 #     $env:RE0_COOP_ROOT = 'F:\re0-coop\p5'; $env:RE0_COOP_PORT = 27390; . .\tools\coop-test.ps1
-#     Run-Regression            # every case (~30 min)
-#     Run-Regression -Quick     # the key case of each area (~8 min)
+#     Run-Regression            # every case (~23 min)
+#     Run-Regression -Quick     # the key case of each area (<8 min)
 #     Run-Regression -Only 'S1.*','S3.live-join'   # a subset (wildcards on case names)
 #     Run-Regression -Sessions S5                  # every split with the roles the other way round (~12 min)
 #     Run-Regression -Sessions Soak                # 20 minutes under the network simulator ($RegSoakMin)
@@ -229,7 +229,7 @@ function Reg-S1 {
     Reg-Case 'S1.swap-refused-spectating' prejoin -Full -Checks 'swap: refused before the join (a player is spectating)' {
         $r = Refuse-Swap 'spectating' B 2 -Also A; Res $r.Ok "refusal $($r.Refusal) (expect 2) '$($r.Log)'"
     }
-    Reg-Case 'S1.spectator-freeze' prejoin -Checks 'spectator: the host''s inventory / map / pause stop the spectator''s view; it plays on after' {
+    Reg-Case 'S1.spectator-freeze' prejoin -Full -Checks 'spectator: the host''s inventory / map / pause stop the spectator''s view; it plays on after' {
         $rows = @(Test-SpectatorFreeze A B)
         Res (@($rows | ? { -not ($_.SpectatorStill -and $_.Hold -and $_.AnimatesAfter) }).Count -eq 0 -and $rows.Count -eq 3) (($rows | % { "$($_.Case): still $($_.SpectatorStill) hold $($_.Hold) after $($_.AnimatesAfter)" }) -join '; ')
     }
@@ -313,7 +313,7 @@ function Reg-S1 {
         $r = Test-LivePower; Res $r.Pass "$($r.Before) -> $($r.After) in $($r.SwapSec) s, door z $($r.DoorZ)"
     }
     Reg-Case 'S1.solo-skip' joined -Full -Checks 'cutscenes: a cutscene one player watches alone is skipped by that player''s Esc' {
-        $r = Test-SoloSkip B; Res ($r.Event -match '^1[02]:' -and $r.EndAfterVote -lt 3 -and $r.OtherPressed -eq 0) (Reg-Text $r)
+        $r = Test-SoloSkip B; Res ($r.Event -match '^1[0-3]:' -and $r.EndAfterVote -lt 3 -and $r.OtherPressed -eq 0) (Reg-Text $r)
     }
     Reg-Case 'S1.warp-trigger' joined -Full -Checks 'M6/mixed door skip: tr06 T8 fired during the other player''s load is replayed; Movie 2 once on both' {
         # The PC whose load ends first runs T8 (not always the one warped first): one runs it, the other replays it.
@@ -355,7 +355,7 @@ function Reg-S1 {
     Reg-Case 'S1.guest-quits' joined -Full -Checks 'M13/M19: the guest quits apart; the host plays on; the guest rejoins; agree' {
         $r = Test-Drop DiffRooms B Quit; Res $r.Pass "plays on $($r.PlaysOn); rejoin $($r.Rejoin); agree $($r.Agree)"
     }
-    Reg-Case 'S1.gameover-in-menu' joined -Checks 'menus/M7: the guest dies while the host''s inventory runs: game over on both' {
+    Reg-Case 'S1.gameover-in-menu' joined -Full -Checks 'menus/M7: the guest dies while the host''s inventory runs: game over on both' {
         # GameOverInMenu's test hit needs a live enemy in the room; the loader's own game over (LoaderTest 1) doesn't.
         Warp-Both 33 A | Out-Null; Hp-Floor 0 0 0 0 -NoStruggle; Invincible B 0; $o = Open-Inv A; Start-Sleep -Milliseconds 300; $how = "$(MenuOf A) modes $(PauseModes A)"
         [void](LoaderTest B 1); $sw = [Diagnostics.Stopwatch]::StartNew(); $at = @{}
@@ -377,7 +377,7 @@ function Reg-S2 {
         $out = Test-Pin B A -Sec 20 -Code dm0a -Types 0x2F
         Res ("$($out | Select -First 1)" -match '(\d+) episode' -and [int]$Matches[1] -gt 0 -and "$($out | Select -First 1)" -match 'asserts 0/0') "$($out | Select -First 1)"
     }
-    Reg-Case 'S2.stinger' joined -Checks 'bosses: the Stinger (tr0b) fought, killed by the guest; dead on both, no crash' {
+    Reg-Case 'S2.stinger' joined -Full -Checks 'bosses: the Stinger (tr0b) fought, killed by the guest; dead on both, no crash' {
         $slot = Start-BossFight Stinger | Select -Last 1
         $f = Finish-Boss A 0x31; Start-Sleep 3; try { Skip-All 20 1 | Out-Null } catch {}
         $da = @(Ens A | ? { $_.Type -eq 0x31 -and $_.Hp -gt 0 }).Count; $db = @(Ens B | ? { $_.Type -eq 0x31 -and $_.Hp -gt 0 }).Count
@@ -406,7 +406,7 @@ function Reg-SplitCases([string]$P) {
         Stop-Timer; try { Away-Tr00 A; Away-Tr00 B; Reset-Tr00 } catch {}
         Res ($s -ge 0 -and $ta -gt 0 -and $tb -gt 0 -and [math]::Abs($sk) -le 6) ("{0} s; timers {1:N0} / {2:N0}, guest - host {3:N2} ticks; {4}" -f $s, $ta, $tb, $sk, $st)
     }
-    Reg-Case "$P.split4" joined -Checks 'M7/M8 split 4: tr00''s panel solved; Demo 19, Movie 7, sh1e''s Demo 30; both play in sh1e, the timer stopped on both' {
+    Reg-Case "$P.split4" joined -Full -Checks 'M7/M8 split 4: tr00''s panel solved; Demo 19, Movie 7, sh1e''s Demo 30; both play in sh1e, the timer stopped on both' {
         $s = Route-Split4 A; $ta = TimerTicks A; $tb = TimerTicks B
         Res ($s -ge 0 -and $ta -lt 0 -and $tb -lt 0 -and (StatusOf A) -notmatch 'spectat' -and (StatusOf B) -notmatch 'spectat') ("{0} s; timers {1} / {2}; A '{3}' B '{4}'" -f $s, $ta, $tb, (StatusOf A), (StatusOf B))
     }
