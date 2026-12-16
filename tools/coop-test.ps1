@@ -112,7 +112,15 @@ public static class Audio {
 '@
 }
 
-function Proc([string]$I) { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq "$CoopRoot\$I\re0hd.exe" } catch { $false } } | Select-Object -First 1 }
+# This pair's game $I. The process found is kept while it runs (Get-Process over every pair's games on the machine took
+# ~0.3 s a call); callers that read its window Refresh() it.
+$global:ProcCache = @{}
+function Proc([string]$I) {
+    $k = "$CoopRoot\$I\re0hd.exe"; $p = $global:ProcCache[$k]
+    if ($p) { try { if (-not $p.HasExited) { return $p } } catch {} }
+    $p = Get-Process re0hd -ErrorAction SilentlyContinue | ?{ try { $_.Path -eq $k } catch { $false } } | Select-Object -First 1
+    $global:ProcCache[$k] = $p; $p
+}
 function Hwnd([string]$I) { $p = Proc $I; if (-not $p) { throw "$I not running" }; $p.Refresh(); $p.MainWindowHandle }
 function UserGame { Get-Process re0hd -ErrorAction SilentlyContinue | ?{ "$($_.Path)" -notlike $CoopSafe } }
 
@@ -3614,11 +3622,11 @@ function To-Tr10([string]$Taker = 'A', [string]$SampleDir = '') {
 # Billy before the join (after Setup-Tr07): Demo 2 in tr08 skipped, then both PCs' partner lines. The guest's Billy must
 # stand where the host's does (not parked at y -100000).
 function Test-StoryNpc {
-    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; Warp A 8 0
-    $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf A).InEvent) { Start-Sleep -Milliseconds 150 }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $R = if ($global:RebI) { $global:RebI } else { 'A' }; Warp $R 8 0
+    $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not (EventOf $R).InEvent) { Start-Sleep -Milliseconds 150 }
     while ((Get-Date) -lt $d.AddSeconds(20)) { if (-not (Skip-Event)) { if ((PhaseNo A) -eq 1 -and (PhaseNo B) -eq 1) { break }; Start-Sleep -Milliseconds 150 } }
     Start-Sleep 1
-    [pscustomobject]@{ Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); A = PartnerLine A; B = PartnerLine B; BLog = "$(LogAfter B 'story.s NPC|parked' 1)" }
+    [pscustomobject]@{ Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); A = PartnerLine A; B = PartnerLine B; BLog = "$(LogAfter (Other $R) 'story.s NPC|parked' 1)" }
 }
 # One player alone in a cutscene: $I in tr0b (the other in tr21 after Join-Fast2), into T10's zone 8 (flag 122 cleared):
 # Demo 4 / 27 plays on $I only; $I's skip (CoopTest 6, its vote) must end it at once. Seconds from the vote to the end.
