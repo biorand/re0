@@ -273,6 +273,9 @@ namespace enhanced
     // Called after the box screen closed, with the box when it opened and now.
     void ItemBoxSetCloseListener(void (*listener)(const ItemBoxItems& atOpen, const ItemBoxItems& atClose));
     bool ItemBoxIsOpen();
+    // While keep is true, a slot the game stores (sSaveManager storeGameData) leaves the box saved with that slot as it
+    // was: co-op's capture stores into a slot it borrows in memory and puts back. Game thread.
+    void ItemBoxKeepSlotRecords(bool keep);
     // The box (while it is open: as it was when it opened). Returns a number that changes when this PC
     // replaced the box itself (a new game, a loaded slot, box_items=), not when ItemBoxReplace did.
     uint32_t ItemBoxContents(ItemBoxItems& out);

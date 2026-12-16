@@ -199,6 +199,9 @@ namespace
     CRITICAL_SECTION s_lock;
     ib::ItemBox s_box;
     ib::SaveBoxes s_saves;
+    // Co-op's capture (CaptureRecord) stores the game into a slot it borrows in memory and puts back: that slot's box
+    // record is left as it is (open items day, 16 Dec 2026: the next save wrote the join's box as slot 20's).
+    bool s_keepSlotRecords;
     TailMode s_tailMode = TailMode::Passthrough;
 
     // Read by trampolines.
@@ -586,6 +589,11 @@ namespace
     {
         if (slot < 0 || slot >= ib::kSaveSlots)
             return;
+        if (s_keepSlotRecords)
+        {
+            enhanced::Log("itembox: slot %d stored by a co-op capture (a slot borrowed in memory): its box record kept", slot);
+            return;
+        }
         Lock lock;
         s_saves.slots[static_cast<size_t>(slot)] = s_box.Contents();
         if (s_tailMode != TailMode::Boxes)
@@ -1484,6 +1492,11 @@ namespace enhanced
     void ItemBoxSetCloseListener(void (*listener)(const ItemBoxItems& atOpen, const ItemBoxItems& atClose))
     {
         s_closeListener = listener;
+    }
+
+    void ItemBoxKeepSlotRecords(bool keep)
+    {
+        s_keepSlotRecords = keep;
     }
 
     bool ItemBoxIsOpen()

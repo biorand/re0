@@ -763,7 +763,9 @@ namespace
         bool lifted = enhanced::coop::SpectatorParkForCapture(true);
         BorrowSlot(save, slot);
         s_applyingRemote = true;
+        enhanced::ItemBoxKeepSlotRecords(true); // the borrowed slot's box record isn't the capture's
         save->storeGameData(slot);
+        enhanced::ItemBoxKeepSlotRecords(false);
         s_applyingRemote = false;
         if (lifted)
         {

@@ -4690,7 +4690,11 @@ function Reload-Case([string]$V, [switch]$NoSlot) {
 
 # ==== Follow-ups (16 Dec 2026): the item box one player's at a time, the blank-mirror guard, push blocks ==========================
 # Item box lock tests (follow-ups, 16 Dec 2026). Item $Id (default 32, handgun ammo) is the one item both want.
-function Box-Lock([string]$I) { Act4 $I CoopTest 46 | Out-Null }
+# Box mode (item_box=box, a mod with the box rooms): with $global:BoxPointTrig set (tr04's box examine is T5), the box is
+# asked for by the room's own box trigger (CoopTest 19: its lid, then save_point id | 0x80 asks for the lock), else by
+# CoopTest 46. $global:BoxWaitMs: how long a case waits for the boxes to open (the lid takes ~1 s first).
+$global:BoxPointTrig = -1; $global:BoxWaitMs = 1500
+function Box-Lock([string]$I) { if ($global:BoxPointTrig -ge 0) { RunTrig $I $global:BoxPointTrig } else { Act4 $I CoopTest 46 | Out-Null } }
 # On $I: how many stacks of $Id are in Rebecca's bag, Billy's bag and the box (as $I's log last showed it).
 function ItemCount([string]$I, [int]$Id = 32) {
     $bags = BagLine $I; $nb = ([regex]::Matches($bags, "(?<![0-9])${Id}x\d+")).Count
@@ -4711,11 +4715,12 @@ function BagSlotOf([string]$I, [int]$Id = 32) {
     $s = @($Matches[1] -split ' ' | ?{ $_ }); for ($k = 0; $k -lt $s.Count; $k++) { if ($s[$k] -like "${Id}x*") { return $k } }; -1
 }
 # One case: $First asks for the box, $Second asks $GapMs later (-1: not at all). The one whose box opened takes item
-# $Id; then $Second tries again after the first closed. Returns who opened, notes, counts on both PCs.
+# $Id; then $Second tries again after the first closed. Returns who opened, notes, counts on both PCs (Ok: one opened,
+# and both PCs still have as many stacks of $Id as before, in bags and box, with the same bags).
 function Test-BoxLock([string]$First, [string]$Second, [int]$GapMs = 0, [int]$Id = 32, [switch]$NoRetry) {
-    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $before = (ItemCount A $Id).Total; MarkBoth
     Box-Lock $First; if ($GapMs -gt 0) { Start-Sleep -Milliseconds $GapMs }; if ($GapMs -ge 0) { Box-Lock $Second }
-    Start-Sleep -Milliseconds 1500
+    Start-Sleep -Milliseconds $global:BoxWaitMs
     $openF = BoxOpenNow $First; $openS = BoxOpenNow $Second
     $taker = if ($openF) { $First } elseif ($openS) { $Second } else { $null }
     $took = $false
@@ -4729,7 +4734,7 @@ function Test-BoxLock([string]$First, [string]$Second, [int]$GapMs = 0, [int]$Id
     $notes = @('A', 'B' | % { $n = (LogSince $_ | Select-String 'item box: (the other player is using it|the host didn.t answer)' | Measure-Object).Count; "${_}:$n" }) -join ' '
     $ca = ItemCount A $Id; $cb = ItemCount B $Id
     [pscustomobject]@{ Case = "$First then $Second ($GapMs ms)"; Opened = "$(if ($openF) { $First })$(if ($openS) { $Second })"; Took = $took; Notes = $notes
-        A = "bags $($ca.Bags) box $($ca.Box)"; B = "bags $($cb.Bags) box $($cb.Box)"; Ok = (-not $both -and $ca.Total -eq 1 -and $cb.Total -eq 1 -and ((BagLine A) -eq (BagLine B)))
+        A = "bags $($ca.Bags) box $($ca.Box)"; B = "bags $($cb.Bags) box $($cb.Box)"; Ok = (-not $both -and $ca.Total -eq $before -and $cb.Total -eq $before -and ((BagLine A) -eq (BagLine B)))
         Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
 # Puts item $Id from $I's own bag back into the box through the lock.
