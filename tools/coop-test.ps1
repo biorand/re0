@@ -4158,7 +4158,7 @@ function Wait-Swaps([int]$N, [double]$TimeoutSec = 10) {
     while ((Get-Date) -lt $d) { if ((SwapSt A).Swaps -ge $N -and (SwapSt B).Swaps -ge $N) { return $true }; Start-Sleep -Milliseconds 100 }
     $false
 }
-# The label's alpha over $Ms (every ~100 ms): min, max and the text, to check the breathing (0.6..1.0, 2.6 s).
+# The label's alpha over $Ms (every ~100 ms): min, max and the text, to check the breathing (0.5..1.0, 2.6 s; 0.6 before 16 Dec 2026).
 function LabelPulse([string]$I, [int]$Ms = 3000) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); $a = @(); $text = ''
     while ($sw.ElapsedMilliseconds -lt $Ms) { $s = SwapSt $I; $a += $s.LabelA; $text = $s.Label; Start-Sleep -Milliseconds 80 }
@@ -5252,3 +5252,71 @@ function FrameNo([string]$I) { if ("$(& $Insp -p $I coop)" -match 'frame (\d+)')
 function FramesMove([string]$I, [int]$Ms = 400) { $f0 = FrameNo $I; Start-Sleep -Milliseconds $Ms; (FrameNo $I) -gt $f0 }
 # ==== The regression suite (16 Dec 2026): Run-Regression [-Quick] (tools/coop-regression.ps1) ====
 . (Join-Path $PSScriptRoot 'coop-regression.ps1')
+# ==== Open items day (16 Dec 2026), the spectating label: sampled every 50 ms through a case ============================
+# Start-LabelSample $Tag: re0-inspect `sample coop 50` on A and B in the background (artifacts\coop-label\<tag>-<I>.txt);
+# LabelMark 'name' marks a moment (the samplers' clock: .NET ticks / 10000, UTC); Stop-LabelSample; LabelSegments $Tag $I:
+# one row per marked stretch: the alpha's min / max, and while the label is wanted (EnhancedDebugState v4 labelInputs bit
+# 16) past its fade-in: WantMin / WantMax, and Drops (wanted 1 -> 0: a real end, or a bug). Inputs: the labelInputs seen
+# (1 session, 2 the story's roles spectate, 4 the watch, 8 a story session, 16 wanted, 32 the flags' roles spectate).
+# Rejoin-LabelSampled: Rejoin-BLan with B's sampler restarted for its new process.
+$LabelDir = Join-Path $repo 'artifacts\coop-label'
+$global:LabelProcs = @()
+function LabelNow { [int64]([DateTime]::UtcNow.Ticks / 10000) }
+function Start-LabelSampler([string]$I, [string]$Out, [int]$Sec = 1800) {
+    $global:LabelProcs += Start-Process -FilePath $Insp -ArgumentList @('-p', $I, '-t', "$Sec", 'sample', 'coop', '50') -RedirectStandardOutput $Out -NoNewWindow -PassThru
+}
+function Start-LabelSample([string]$Tag) {
+    Stop-LabelSample; New-Item -ItemType Directory -Force $LabelDir | Out-Null
+    $global:LabelTag = $Tag; Set-Content (Join-Path $LabelDir "$Tag-marks.txt") ''
+    foreach ($i in 'A', 'B') { Start-LabelSampler $i (Join-Path $LabelDir "$Tag-$i.txt") }
+    LabelMark 'start'
+}
+function Stop-LabelSample { foreach ($p in $global:LabelProcs) { try { if (-not $p.HasExited) { $p.Kill() } } catch {} }; $global:LabelProcs = @() }
+function LabelMark([string]$Name) { Add-Content (Join-Path $LabelDir "$LabelTag-marks.txt") "$(LabelNow) $Name"; Write-Host ("[{0:HH:mm:ss.f}] {1}" -f (Get-Date), $Name) }
+function Read-LabelSamples([string]$Tag, [string]$I) {
+    $files = @(Join-Path $LabelDir "$Tag-$I.txt") + @(Get-ChildItem $LabelDir -Filter "$Tag-$I-*.txt" | % FullName)
+    $s = @($files | ? { Test-Path $_ } | % { Get-Content $_ } | % {
+        if ($_ -match '^(\d+) coop: frame (\d+) \| net (\S+).*?\| story (on|off)( spectating)?.*label "([^"]*)" alpha ([-\d.]+).*label inputs 0x([0-9A-F]+)') {
+            [pscustomobject]@{ T = [int64]$Matches[1]; Frame = [int]$Matches[2]; Net = $Matches[3]; Story = $Matches[4]; Label = $Matches[6]; A = [double]$Matches[7]; In = [Convert]::ToInt32($Matches[8], 16) }
+        } } | Sort-Object T)
+    $up = $false; $last = -1; $prev = $null
+    foreach ($x in $s) {
+        if ($x.Frame -lt $last) { $up = $false }; $last = $x.Frame
+        if (($x.In -band 16) -eq 0) { $up = $false } elseif ($x.A -ge 0.95) { $up = $true }
+        $x | Add-Member Ok ($up -and ($x.In -band 16) -ne 0) -Force
+        $x | Add-Member Drop ($null -ne $prev -and ($prev.In -band 16) -ne 0 -and ($x.In -band 16) -eq 0) -Force
+        $prev = $x
+    }
+    $s
+}
+function LabelSegments([string]$Tag, [string]$I) {
+    $s = @(Read-LabelSamples $Tag $I)
+    $ev = @(Get-Content (Join-Path $LabelDir "$Tag-marks.txt") | ? { $_ } | % { $p = $_ -split ' ', 2; [pscustomobject]@{ T = [int64]$p[0]; Name = $p[1] } })
+    for ($k = 0; $k -lt $ev.Count; $k++) {
+        $t1 = if ($k + 1 -lt $ev.Count) { $ev[$k + 1].T } else { [int64]::MaxValue }
+        $seg = @($s | ? { $_.T -ge $ev[$k].T -and $_.T -lt $t1 }); if ($seg.Count -eq 0) { continue }
+        $w = @($seg | ? { $_.Ok }); $m = $seg | Measure-Object A -Minimum -Maximum
+        [pscustomobject]@{ I = $I; Event = $ev[$k].Name; Sec = [math]::Round(($seg[-1].T - $seg[0].T) / 1000, 1); N = $seg.Count
+            Min = [math]::Round($m.Minimum, 2); Max = [math]::Round($m.Maximum, 2)
+            WantMin = $(if ($w.Count) { [math]::Round(($w | Measure-Object A -Minimum).Minimum, 2) } else { '-' })
+            WantMax = $(if ($w.Count) { [math]::Round(($w | Measure-Object A -Maximum).Maximum, 2) } else { '-' })
+            Drops = @($seg | ? { $_.Drop }).Count; Inputs = (($seg | % { '{0:X2}' -f $_.In } | Get-Unique) -join '>') }
+    }
+}
+function Rejoin-LabelSampled([int]$Room, [double]$TimeoutSec = 90) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Stop-I B; Set-Bot B $true; Start-I B "--join 127.0.0.1:$CoopPort --name B"; $global:M14Marks['B'] = 0
+    $d0 = (Get-Date).AddSeconds(30); while ((Get-Date) -lt $d0 -and -not (Proc B)) { Start-Sleep -Milliseconds 100 }
+    Start-Sleep -Milliseconds 1500
+    Start-LabelSampler B (Join-Path $LabelDir "$LabelTag-B-$(@(Get-ChildItem $LabelDir -Filter "$LabelTag-B-*.txt").Count + 1).txt")
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d) {
+        if (-not (Proc B)) { return -1 }
+        $p = PhaseNo B
+        if ((Room B) -in @($Room, (Room A)) -and $p -eq 1) { return [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+        if ($p -in 10, 12, 13) { try { CoopSkip B 1 } catch {} }
+        $t = TitleState B; if ($t -and $t.State -lt 7) { try { CoopSkip B 1 } catch {} }
+        Start-Sleep -Milliseconds 200
+    }
+    -1
+}
