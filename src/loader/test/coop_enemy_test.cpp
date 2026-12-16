@@ -1757,6 +1757,16 @@ void TestDyingPuppet()
     CHECK(CheckDyingPuppet(owner, true, -7, 1, 5, here, 1500, 1500) == DyingFix::Recopy);
     CHECK(CheckDyingPuppet(owner, false, -1, 4, 3, here, 0, 5000) == DyingFix::None);
     CHECK(CheckDyingPuppet(up, true, -1, 4, 3, here, 0, 5000) == DyingFix::None);
+    // Dec 2026: a Recopy into the death routine the owner's has just entered starts it at sub 0 here (a zombie's
+    // blood pool); one the owner's has been in for a while, or the same routine, is copied as it is.
+    EnemyState justDead = owner;
+    justDead.sub = 0;
+    CHECK(RecopyFromRoutineStart(2, justDead, 0xFFFFFFFFu));
+    CHECK(RecopyFromRoutineStart(2, owner, 100));
+    CHECK(!RecopyFromRoutineStart(2, owner, kDeathRoutineFreshMs));
+    CHECK(!RecopyFromRoutineStart(1, owner, 0xFFFFFFFFu));
+    CHECK(!RecopyFromRoutineStart(4, justDead, 0));
+    CHECK(!RecopyFromRoutineStart(2, up, 0));
 
     EnemySyncConfig cfg;
     cfg.self = Player::Guest;

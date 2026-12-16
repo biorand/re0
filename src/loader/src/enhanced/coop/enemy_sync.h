@@ -241,6 +241,19 @@ namespace enhanced::coop::enemy
         return dx * dx + dy * dy + dz * dz > kCorpseSnapDistance * kCorpseSnapDistance ? DyingFix::SnapPosition : DyingFix::None;
     }
 
+    // A Recopy into a death routine the owner's unit has only just entered starts the puppet's own copy of it at its
+    // first step (sub 0), as the owner's did, instead of driving the corpse from the owner's later sub-states. That
+    // step draws the death's effects: a zombie's blood pool (uEnemy10::enemyDead sub 0). Dec 2026 (sh14, sh01): the
+    // puppet zombies' own routines ran ~0.2 s behind (routine 2 sub 2 when the owner's went to 4 sub 0); the
+    // routine-mismatch time counts from the death copy, so the Recopy came at once, and the corpse, at rest, was then
+    // driven: no blood pool on the non-owner's PC for any zombie killed. `ownerRoutineAgeMs`: how long ago the
+    // owner's newest state entered its current routine (as seen here; very large when not seen).
+    inline constexpr uint32_t kDeathRoutineFreshMs = 600;
+    inline bool RecopyFromRoutineStart(uint32_t localRoutine, const EnemyState& owner, uint32_t ownerRoutineAgeMs)
+    {
+        return owner.Dead() && localRoutine != owner.routine && (owner.sub == 0 || ownerRoutineAgeMs < kDeathRoutineFreshMs);
+    }
+
     struct PuppetTarget
     {
         EnemyNetId id;
