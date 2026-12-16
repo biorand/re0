@@ -4064,3 +4064,67 @@ function Test-SwapRoom {
     Start-Sleep 2
     $rows
 }
+
+# A refused hold on $I: the button held 6 s (CoopTest 30), $During run $AtMs into it (the state that must refuse comes
+# up before the 3 s mark), the refusal ($Expect: swap::Refusal) read from the log and EnhancedDebugState.
+function Refuse-Swap([string]$Case, [string]$I, [int]$Expect, [scriptblock]$During = $null, [int]$AtMs = 2500, [string]$Also = '') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    HoldV $I 6000; if ($Also) { Start-Sleep -Milliseconds 200; HoldV $Also 6000 }
+    if ($During) { Start-Sleep -Milliseconds ([Math]::Max(0, $AtMs - $sw.ElapsedMilliseconds)); & $During | Out-Null }
+    $got = Wait-Log $I 'coop: swap: refused' 8; $t = $sw.Elapsed.TotalSeconds; $s = SwapSt $I
+    LetGoV $I; if ($Also) { LetGoV $Also }
+    $line = (LinesFrom $I $global:M14Marks[$I] | Select-String 'coop: swap: refused[^(]*' | select -First 1).Matches.Value -replace '^coop: swap: ', ''
+    $swaps = (SwapSt A).Swaps
+    [pscustomobject]@{ Case = $Case; I = $I; Ok = [bool]$got -and $s.Refusal -eq $Expect; Refusal = $s.Refusal; Expect = $Expect; Sec = [math]::Round($t, 1); Swaps = $swaps; Log = $line }
+}
+# Every refusal from a joined session (Join-Fast2), in one run. One row per case. Cases: menu, door, hurt (tr1f's enemies
+# hit a player), event (tr00's Demo 29), story (the brake's split: one player waits), and with -GameOver a game over
+# before the brake (both at the title after it; the brake's roles stay until the story ends the split, so it comes last
+# otherwise). A spectating player (split 1, before Billy joins) is Refuse-Swap before Join-Fast2.
+function Test-SwapRefusals([switch]$GameOver) {
+    $rows = @(); $all = [Diagnostics.Stopwatch]::StartNew(); $t = @{}
+    $lap = { param($n) $t[$n] = [math]::Round($all.Elapsed.TotalSeconds, 1) }
+    Invincible A; Invincible B
+    # Menu: the inventory open on A (A's own check), then on B.
+    Open-Inv A | Out-Null; $rows += Refuse-Swap 'menu (A in the inventory)' A 6; Close-Menu A | Out-Null
+    Open-Inv B | Out-Null; $rows += Refuse-Swap 'menu (B in the inventory)' B 6; Close-Menu B | Out-Null; & $lap menu
+    # Door: A warps 2.6 s into its hold (the load runs through the 3 s mark); A ends in tr1f with B following.
+    $rows += Refuse-Swap 'door (A warps)' A 5 { Warp A 7 } 2600
+    foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0 }; Wait-RoomIn $i 7, 31 20 | Out-Null }
+    Settle-All 15 | Out-Null; & $lap door
+    # Hurt (tr1f, its enemies): a test hit (group 3 index 0: a knock back; 3/7 kills) 2.5 s into the hold, on the holder,
+    # then on the other player (hit 1.3 s in: its damage state shows here ~1.4 s after the call).
+    Hp-Floor; Invincible A 0; Invincible B 0
+    $rows += Refuse-Swap 'hurt (A hit)' A 7 { TestHit A 1 3 0 }
+    Start-Sleep 2; $rows += Refuse-Swap 'hurt (B hit, A holds)' A 7 { TestHit B 1 3 0 } 1300
+    Invincible A; Invincible B; Hp-Floor 0 0 0 0; Start-Sleep 2; & $lap hurt
+    if ($GameOver) {
+        # Game over: B dies 2.5 s into A's hold (A sees the other player dying); both go to the title.
+        $rows += Refuse-Swap 'game over (B dies, A holds)' A 7 { Invincible B 0; Hp-Floor 0 0 0 0 -NoStruggle; SetHp B 1; TestHit B 1 3 7 }; & $lap gameover
+    }
+    else {
+        # Event: both into tr00 with T3's flags cleared: Demo 29 (the story's barrier), held during it.
+        Away-Tr00 A; Away-Tr00 B; Reset-Tr00; Warp A 0 0; Start-Sleep -Milliseconds 400; Warp B 0 0
+        $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and -not ((EventOf A).InEvent)) { Start-Sleep -Milliseconds 150 }
+        $rows += Refuse-Swap 'event (Demo 29)' A 4; & $lap event
+        # Story: the brake's split (the choice answered, Demo 13 skipped, the timer running): one player waits at the brake.
+        $d = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $d) {
+            if ((TimerTicks A) -gt 0 -and (TimerTicks B) -gt 0 -and (Wait-Settled 0.2)) { break }
+            if ((PhaseNo A) -in 2, 5) { Answer-Choice A }
+            if ((EventOf A).InEvent -or (EventOf B).InEvent) { try { Skip-Event | Out-Null } catch {} }; Start-Sleep -Milliseconds 300
+        }
+        Stop-Timer
+        $rows += Refuse-Swap "story (brake split, A holds)" A 8
+        $rows += Refuse-Swap 'story (brake split, B holds)' B 8; & $lap story
+    }
+    "Test-SwapRefusals: {0:N1} s (laps: {1})" -f $all.Elapsed.TotalSeconds, (($t.GetEnumerator() | sort Value | % { "$($_.Key) $($_.Value)" }) -join ', ') | Out-Host
+    $rows
+}# After a swap: the guest resyncs (a reconnect); the host's HelloReply gives it the character it plays now.
+function Test-SwapResync {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $before = Ctl2; MarkBoth; Resync B
+    $ok = Wait-Log B 'join: resumed with the host|session started as guest' 30; Start-Sleep 2; $after = Ctl2
+    [pscustomobject]@{ Ok = [bool]$ok -and $before[1].Plays -eq $after[1].Plays -and $before[0].Plays -eq $after[0].Plays; Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        Before = "A $($before[0].Plays) B $($before[1].Plays)"; After = "A $($after[0].Plays) B $($after[1].Plays)"
+        Log = @(LinesFrom B $global:M14Marks.B | Select-String 'host gives us|assigned|playerChange|plays (Billy|Rebecca)' | select -First 4 | % { $_.Line -replace '^.*?coop: ', '' }) }
+}
