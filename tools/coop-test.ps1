@@ -3308,6 +3308,7 @@ function Test-Watch([string]$W = 'B', [string]$O = 'A', $Zones = @(@(7739, 250, 
     $r['OwnMoved'] = [math]::Abs($a.X - $b.X) + [math]::Abs($a.Z - $b.Z); $r['PhaseAfterC'] = PhaseNo $W
     K V 4 $W; $r['TargetAfter'] = CamTarget $W; $r['Sec'] = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
+}
 # ==== Doors and room objects (16 Dec 2026): tr15's sliding door, the power's live variant ==================================
 # tr08's powered sliding door (tr15 with flag 92, tr22 with flag 64): object 112/37, the arrange slot 1006 (z 189 shut,
 # 89 open). T9 (somebody in zone 7) starts it, T17 (somebody in zone 8) opens it a step a frame, T10 (nobody in zone 7)
