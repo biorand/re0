@@ -306,7 +306,7 @@ function St([string]$I = 'A') { $s = Snap $I; $p = $s.Charas | ?{ $_.IsPlayer } 
 # --- re0-inspect (tools/re0-inspect, ReadProcessMemory) --------------------------------------------
 function Insp([string]$I, [Parameter(ValueFromRemainingArguments)][string[]]$Cmd) { & $Insp -p $I @Cmd }
 function Wh([string]$I = 'A') { & $Insp -p $I where }
-function TitleState([string]$I) { $l = & $Insp -p $I title; if ($l -match 'state 0x([0-9A-F]+) cursor (-?\d+)') { [pscustomobject]@{ State = [Convert]::ToInt32($Matches[1], 16); Cursor = [int]$Matches[2] } } else { $null } }
+# (TitleState: the one below, with the menu; an older copy without it was left here by a merge)
 function AreaOf([string]$I) { (& $Insp -p $I area) -replace '^area ', '' }
 function Wait-Area([string]$I, [string]$Area, [double]$TimeoutSec = 60) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { if ((AreaOf $I) -eq $Area) { return $true }; Start-Sleep -Milliseconds 150 }; $false }
 function TitleState([string]$I) { $l = & $Insp -p $I title; if ($l -match 'state 0x([0-9A-F]+) menu (-?\d+) cursor (-?\d+)') { [pscustomobject]@{ State = [Convert]::ToInt32($Matches[1], 16); Menu = [int]$Matches[2]; Cursor = [int]$Matches[3] } } else { $null } }
@@ -4656,7 +4656,8 @@ function Watch-Bats([double]$Sec = 30, [int]$Ms = 1000) {
     if ($lines) { $lines } else { "no bat awake on either PC in $Sec s" }
 }
 
-# ==== The pause menu's Esc and Options, the reload after a death, in co-op (16 Dec 2026, Pause-Menu wiki page) ========
+# ==== The pause menu's Esc and Options, the reload after a death, in co-op (16 Dec 2026, Pause-Menu wiki page) =
+
 # LoaderTest (bot debug action 21): 0 the report ("slot 16 step 0 pause 1 gui 3 row 1/3 opt 2 mgr 3 phase 1": tracked
 # slot, reload step, sGamePause and uGUIPause states, our row/rows, the Options step (0 closed, 1 fading out, 2 open,
 # 3 fading in), the Options manager's state, the room phase), 1 the game over for the controlled player (queued until a
@@ -5159,3 +5160,5 @@ function Test-LeaveDoor([int]$Room, [int]$Trigger, [string]$Leaver = 'A', [int]$
         Log = ((Log $Leaver 300 "story: (TraceCheck|InRoomCheck|SubAreaCheck)") | Select-Object -Last 2 | % { $_ -replace '^\[[^\]]*\]\s*', '' }) -join ' | '
         Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
+# ==== The regression suite (16 Dec 2026): Run-Regression [-Quick] (tools/coop-regression.ps1) ====
+. (Join-Path $PSScriptRoot 'coop-regression.ps1')
