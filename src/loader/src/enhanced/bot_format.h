@@ -117,7 +117,12 @@ namespace enhanced::bot
         SetTeamMode = 13,       // i0 = follow (0=stay,1=follow)
         SetSpeedMultiplier = 14, // f0 = speed (0.25..8.0, requires bot_speed=1 in enhanced-debug.ini)
         // 15 is CoopTest on the co-op branches.
-        OpenItemBox = 16         // no arguments: opens the item box screen (a mod with an item box)
+        OpenItemBox = 16,        // no arguments: opens the item box screen (a mod with an item box)
+        // 17 and 18 are NewGame and SkipMovie (#171).
+        AudioTest = 19,          // i0 = 0 report, 1 make the sound output again on Windows' default device, 2 on
+                                 // XAudio2 device i1. Answered at once: the ack's message is the state (audio.cpp)
+        SaveGame = 20            // no arguments: the debug menu's Save game (the save screen, no Ink Ribbon). Refused
+                                 // at once with the reason when saving makes no sense (title, door, event, game over)
     };
 
 #pragma pack(push, 1)
@@ -487,7 +492,10 @@ namespace enhanced::bot
         case DebugActionKind::SetTeamMode:
             return action.i0 == 0 || action.i0 == 1;
         case DebugActionKind::OpenItemBox:
+        case DebugActionKind::SaveGame:
             return true;
+        case DebugActionKind::AudioTest:
+            return (action.i0 >= 0 && action.i0 <= 1) || (action.i0 == 2 && action.i1 >= 0 && action.i1 < 64);
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;

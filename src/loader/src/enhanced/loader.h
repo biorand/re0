@@ -144,6 +144,12 @@ namespace enhanced
     // Needs decrypted game code; after InstallOptionsMenu (which reads the settings).
     void InstallTitleHooks();
     bool TitleHooksInstalled();
+    // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
+    // 2.7, before the game opens its sound output.
+    void InstallAudioFollow();
+    // Bot AudioTest (debug action 19): op 0 reports, 1 makes the output again on Windows' default device (as a device
+    // change would), 2 on XAudio2 device `index`. message: "on dev 0/1 rebinds 1 fail 0 src 3/9 cyc y". Any thread.
+    void AudioTest(int op, int index, char* message, size_t size);
     // Draws the "Enhanced" label into the option textures as the game loads them (optionstex.cpp).
     void InstallOptionsLabel();
     // The page title's copy of the label was drawn into op_wd06 the last time it loaded.
@@ -179,6 +185,12 @@ namespace enhanced
     // Runs on the game thread each frame while a room is playable. Returns true if it asked for a
     // phase change (warp, save).
     bool DebugMenuOnPlayable();
+    // The debug menu's Save game (debugmenu.cpp): why the save screen can't open now ("game over", "during an event",
+    // "not in a game"...), or nullptr. Reads only: any thread (guarded).
+    const char* DebugSaveRefusal();
+    // Opens the save screen without an Ink Ribbon, after checking DebugSaveRefusal again. From the cRoomPhaseMain hook
+    // with the room playable (bot SaveGame, debug action 20).
+    bool DebugOpenSaveScreen();
     // Called by the DirectInput8Create proxy with the new IDirectInput8 object.
     void OnDirectInputCreated(void* directInput);
     // Shared debugmenu/bot helpers (debugmenu.cpp).

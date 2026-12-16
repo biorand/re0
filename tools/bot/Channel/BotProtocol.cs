@@ -126,6 +126,8 @@ public enum BotDebugActionKind : uint
     SetSpeedMultiplier = 14,
     // 15 is CoopTest on the co-op branches.
     OpenItemBox = 16,
+    AudioTest = 19,
+    SaveGame = 20,
 }
 
 [Flags]

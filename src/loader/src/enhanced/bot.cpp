@@ -975,6 +975,9 @@ namespace
                 return ok;
             }
 
+            case DebugActionKind::SaveGame:
+                return inRoomPlayable && enhanced::DebugOpenSaveScreen();
+
             default:
                 return false;
             }
@@ -1190,7 +1193,7 @@ namespace
 
             auto kind = static_cast<DebugActionKind>(item.action.kind);
             if (ok && (kind == DebugActionKind::WarpRoom || kind == DebugActionKind::SaveSlot ||
-                       kind == DebugActionKind::LoadSlot))
+                       kind == DebugActionKind::LoadSlot || kind == DebugActionKind::SaveGame))
             {
                 return; // Phase transition requested; stop draining until next playable frame.
             }
@@ -1487,6 +1490,28 @@ namespace
                 uint32_t frame = s_frameNumber;
                 LeaveCriticalSection(&s_lock);
                 return SendAck(pipe, hdr.seq, Status::InvalidRequest, frame, 0, "invalid debug action");
+            }
+
+            if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::AudioTest)
+            {
+                char state[64];
+                enhanced::AudioTest(act.i0, act.i1, state, sizeof(state));
+                enhanced::Log("bot: AudioTest %d: %s", act.i0, state);
+                EnterCriticalSection(&s_lock);
+                uint32_t frame = s_frameNumber;
+                LeaveCriticalSection(&s_lock);
+                return SendAck(pipe, hdr.seq, Status::Ok, frame, 0, state);
+            }
+            if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::SaveGame)
+            {
+                if (const char* why = enhanced::DebugSaveRefusal())
+                {
+                    enhanced::Log("bot: SaveGame refused: %s", why);
+                    EnterCriticalSection(&s_lock);
+                    uint32_t frame = s_frameNumber;
+                    LeaveCriticalSection(&s_lock);
+                    return SendAck(pipe, hdr.seq, Status::Rejected, frame, 0, why);
+                }
             }
 
             EnterCriticalSection(&s_lock);

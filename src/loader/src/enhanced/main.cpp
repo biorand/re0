@@ -222,6 +222,7 @@ namespace enhanced
         RunStep("options menu", [] { InstallOptionsMenu(); });
         RunStep("door skip", [] { InstallDoorSkip(); });
         RunStep("title", [] { InstallTitleHooks(); });
+        RunStep("audio", [] { InstallAudioFollow(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
         RunStep("item box", [] { InstallItemBox(); });
         InterlockedExchange(&s_deferredDone, 1);
