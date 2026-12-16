@@ -2116,6 +2116,9 @@ namespace
                 CHECK(kBuiltInTriggerClasses[i].room != kBuiltInTriggerClasses[j].room || kBuiltInTriggerClasses[i].index != kBuiltInTriggerClasses[j].index);
         }
         CHECK(partnerOnly == 23); // 13 triggers (+ bgchange variant rooms)
+        // With no session config (the story not on yet): the table, else by type and subject.
+        CHECK(BuiltInTriggerClass(0, 4, 11, 0x71) == TriggerClass::PartnerOnly); // tr00 T4, the split 3 re-form
+        CHECK(BuiltInTriggerClass(6, 8, 6, 0) == ClassifyTrigger(6, 0));
         CHECK(local == 118);      // 73 triggers (+ variants)
         TriggerAuthority ta;
         CHECK(ta.Classify(0, 4, 11, 0x71) == TriggerClass::PartnerOnly);

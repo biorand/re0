@@ -384,6 +384,15 @@ namespace enhanced::coop::story
         {34, 17, TriggerClass::Local}, // tr08 T17 (type 14): obj_move 112/37 (state flags 103, per PC)
     };
 
+    // A trigger's class with no session config: the built-in table, else by its type and subject.
+    inline TriggerClass BuiltInTriggerClass(uint16_t room, uint8_t index, uint8_t type, uint32_t subject)
+    {
+        for (const TriggerOverride& o : kBuiltInTriggerClasses)
+            if (o.room == room && o.index == index)
+                return o.cls;
+        return ClassifyTrigger(type, subject);
+    }
+
     struct TriggerConfig
     {
         Player self = Player::Host;
@@ -433,11 +442,9 @@ namespace enhanced::coop::story
             for (const TriggerOverride& o : m_cfg.overrides)
                 if (o.room == room && o.index == index)
                     return o.cls;
-            for (const TriggerOverride& o : kBuiltInTriggerClasses)
-                if (o.room == room && o.index == index)
-                    return o.cls;
-            return ClassifyTrigger(type, subject);
+            return BuiltInTriggerClass(room, index, type, subject);
         }
+
 
         // 0x57F800 hook, for a trigger that isn't running yet.
         TriggerDecision OnLocalTrigger(uint16_t room, uint8_t index, uint8_t type, uint32_t subject, uint32_t nowMs, Outbox& out)

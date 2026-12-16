@@ -787,6 +787,20 @@ namespace
                              was.controlledRoom, was.partnerRoom, was.partnerSlot);
         }
         {
+            sync::RecordPlayers rp;
+            if (sync::ReadRecordPlayers(record.data(), record.size(), rp))
+            {
+                float at[2][3] = {};
+                int32_t slots[2] = {rp.controlledSlot, rp.partnerSlot};
+                for (int k = 0; k < 2; k++)
+                    if (slots[k] >= 0 && slots[k] < sync::kRecordNodes)
+                        std::memcpy(at[k], record.data() + sync::kRecordArrange + static_cast<size_t>(slots[k]) * sync::kNodeSize + sync::kRecordNodePos,
+                                    sizeof(at[k]));
+                enhanced::Log("coop: sync: capture: players in the record: controlled node %d at (%.0f, %.0f), partner node %d at (%.0f, %.0f)",
+                             rp.controlledSlot, at[0][0], at[0][2], rp.partnerSlot, at[1][0], at[1][2]);
+            }
+        }
+        {
             char diffs[160] = "";
             size_t n = 0, k = 0;
             int count = 0;

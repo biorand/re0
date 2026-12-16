@@ -610,11 +610,44 @@ namespace
     // door was skipped (M15).
     void ForgetCopy(uint32_t thread);
 
+    // A PartnerOnly trigger while connected in a session whose story isn't on yet: suppressed as the story
+    // suppresses it. An invite host given back its own character as the guest joins (the split 3 re-form) swaps
+    // two frames before StartStory; tr00 T4, a per-frame script that poses the waiting partner by the brake panel
+    // (ChPosSet), then ran on the given-up Billy before the join's record was captured, and the joiner came back
+    // next to Rebecca, not where his player had left him. A resync's restart has the same gap.
+    bool PartnerOnlyBeforeStory(::game::script::sEventScript* trig, int room, int index, int type)
+    {
+        if (!Opt().story || !enhanced::coop::GetConfig().session || net::GetState() != net::State::Connected)
+            return false;
+        if (room < 0 || room >= sync::kRoomCount || index < 0 || index >= 0xFF || type < 0 || type >= story::kTriggerTypeCount)
+            return false;
+        auto rec = trig->getTrigInfo(room, index);
+        uint32_t subject = rec != nullptr ? rec->mSubject : 0;
+        if (story::BuiltInTriggerClass(static_cast<uint16_t>(room), static_cast<uint8_t>(index), static_cast<uint8_t>(type), subject) !=
+                story::TriggerClass::PartnerOnly ||
+            trig->running(room, index) != nullptr)
+            return false;
+        static uint32_t s_lastLog = 0;
+        uint32_t now = NowMs();
+        if (s_lastLog == 0 || now - s_lastLog >= 10000)
+        {
+            s_lastLog = now;
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: trigger %s T%d (type %d, PartnerOnly) suppressed here: connected, the story not on yet (it only moves "
+                "the partner, here the other player)",
+                code, index, type);
+        }
+        return true;
+    }
+
     uint32_t __fastcall Hook_EventScriptExec(::game::script::sEventScript* trig, void* /*edx*/, int room, int index, int type)
     {
         auto orig = [trig](int room, int index, int type) { return trig->exec(room, index, type); };
         if (!Active() || room < 0 || room >= sync::kRoomCount || index < 0 || index >= 0xFF || type < 0 || type >= story::kTriggerTypeCount)
         {
+            if (PartnerOnlyBeforeStory(trig, room, index, type))
+                return 0;
             uint32_t r = orig(room, index, type);
             ResetOrdinal(r);
             ForgetCopy(r);
