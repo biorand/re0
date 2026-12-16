@@ -1905,6 +1905,7 @@ namespace
     }
 
     bool CarryOp(uint8_t* t);
+    void RideOwnPlayer(int scriptRoom, bool attach, const char* code, int index);
     constexpr unsigned kOpPlayerAddChild = 0xAE;
 
     int SubjectOp(size_t i, uint8_t* t)
@@ -1950,8 +1951,11 @@ namespace
         // The op reads its subject from the script (0x57CCC0): put the other one there for the call.
         if (!enhanced::Guarded([&] { WriteBE32(arg, swapped); }))
             return orig(t);
+        uint8_t attachType = arg[4];
         int r = orig(t);
         WriteBE32(arg, subject);
+        if (kSubjectOps[i].opcode == static_cast<int>(kOpPlayerAddChild) && swapped == kSubjectControlledBE)
+            RideOwnPlayer(ThreadAt(t)->mRoom, attachType != 0xFF, code, tr->index);
         return r;
     }
 
@@ -2150,8 +2154,17 @@ namespace
         return true;
     }
 
-    // PlayerAddChild 0x30000 in this PC's own Action run: note the carry (attach) or end it (detach, type 255) and skip
-    // the op. False: not such an op (the original runs).
+    // The run played an event: the other PC, in this room, played it too and runs the rest of the run itself (a tail),
+    // object ops and the attach of its own player included (sh0e T10: Demo 31, then the lift down with Rebecca on it).
+    bool RunPlayedEvent(uint8_t* t)
+    {
+        auto o = OrdinalOf(t);
+        return o != nullptr && o->count > 0;
+    }
+
+    // PlayerAddChild 0x30000 in this PC's own Action run attaches the other player's puppet, whose position comes from
+    // its own PC: skipped. Before the run's first event this PC notes the carry (attach) or ends it (detach, type 255);
+    // after it the other PC's tail attaches its player itself. False: not such an op (the original runs).
     bool CarryOp(uint8_t* t)
     {
         const uint8_t* script = ThreadAt(t)->mpScript;
@@ -2164,13 +2177,20 @@ namespace
         int threadRoom = ThreadAt(t)->mRoom;
         char code[16];
         RoomCode(room, code);
+        if (RunPlayedEvent(t))
+        {
+            Log("coop: story: %s T%d %s the other player's character %s object %u/%u: skipped here, the rest of the run on its PC does it", code,
+                index, type == 0xFF ? "lets" : "attaches", type == 0xFF ? "off its" : "to", type, id);
+            AdvanceOp(t);
+            return true;
+        }
         bool done = enhanced::Guarded([&]
         {
             story::ObjectState s;
             if (type == 0xFF)
             {
                 if (!s_carry.active)
-                    return; // not ours: the original runs
+                    return; // the attach was never noted (no such object): nothing to end
                 Carry c = s_carry;
                 s_carry.active = false;
                 NoteObject(c.threadRoom, c.type, c.id, 0, false, s); // the same state without the carry: the other PC lets go
@@ -2184,8 +2204,10 @@ namespace
             Log("coop: story: %s T%d attaches the other player's character to object %u/%u: skipped here, its PC attaches its player", code,
                 index, type, id);
         });
-        if (!done || (type != 0xFF && !s_carry.active))
+        if (!done)
             return false;
+        if (type != 0xFF && !s_carry.active)
+            Log("coop: story: %s T%d attaches the other player's character to %u/%u, not a room object here: skipped", code, index, type, id);
         AdvanceOp(t);
         return true;
     }
@@ -2216,6 +2238,27 @@ namespace
         if (attach && local != nullptr && local->mpParent != nullptr)
             RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerPause)});
     }
+    // The rest of the other player's run attached this PC's player to a room object (sh0e T10: Rebecca on the lift
+    // Billy cranks; in single-player the partner is frozen before Demo 31, in the part only the presser's PC runs):
+    // paused while attached, as RunPlayerAddChild does. Unpaused when the rest lets it go.
+    bool s_tailRide = false;
+    void RideOwnPlayer(int scriptRoom, bool attach, const char* code, int index)
+    {
+        auto local = LocalUnit();
+        if (attach && local != nullptr && local->mpParent != nullptr && !s_tailRide)
+        {
+            s_tailRide = true;
+            RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerPause)});
+            Log("coop: story: %s T%d attached this player to a room object: paused while it rides", code, index);
+        }
+        else if (!attach && s_tailRide)
+        {
+            s_tailRide = false;
+            RunScriptOp(scriptRoom, {0x00, static_cast<uint8_t>(kOpPlayerContinue)});
+            Log("coop: story: %s T%d let this player off its room object: unpaused", code, index);
+        }
+    }
+
     void ReleaseCarried(const char* why)
     {
         if (!s_carried.active)
@@ -2240,8 +2283,8 @@ namespace
         int32_t pc = ThreadAt(t)->mPc;
         uint16_t room;
         uint8_t index;
-        if (script == nullptr || pc < 0 || !OwnActionRun(t, room, index))
-            return orig(t);
+        if (script == nullptr || pc < 0 || !OwnActionRun(t, room, index) || RunPlayedEvent(t))
+            return orig(t); // after an event the other PC's tail moves its own copy
         const ObjectOpDef& d = kObjectOps[i];
         const uint8_t* a = script + pc + 2;
         uint32_t type = 0, id = 0, nth = 0;
@@ -4095,6 +4138,18 @@ namespace enhanced::coop
                 for (const auto& o : sentObjects)
                     NoteObjectRun(s_objectsSent, o, now);
                 EndObjectRuns(now);
+        // A ride the rest of the other player's run started and never ended (its thread stopped, a room change).
+        if (s_tailRide)
+        {
+            auto local = LocalUnit();
+            if (local == nullptr || local->mpParent == nullptr)
+            {
+                s_tailRide = false;
+                if (local != nullptr && local->mpScene != nullptr)
+                    RunScriptOp(local->mpScene->mBaseRoom, {0x00, static_cast<uint8_t>(kOpPlayerContinue)});
+                Log("coop: story: this player is off its room object without the script's detach: unpaused");
+            }
+        }
         if (s_carried.active)
         {
             auto local = LocalUnit();
