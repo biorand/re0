@@ -50,12 +50,6 @@ namespace game::gui
         uint32_t mUnitFlags; ///< +0x0C, cUnit's flags (0x800 drawn)
         uint8_t _10[0x27C - 0x10];
         int mState; ///< +0x27C, 0..0x3A: see the class.
-
-        /// Set when a game goes back to the title so that it opens at its main menu (state 0x1F): the game over
-        /// (sGameOver::youAreDeadUpdate, 0x5AE775), the pause menu's Quit Game (0x6017BA), the Options' Quit Game
-        /// (0x5CBEA7). cRoomPhaseExit goes to the title only while it is 1. Our name.
-        /// @address 0xDCC131
-        static inline uint8_t& sBackToMenu = interop::ref<uint8_t>(0xDCC131);
     };
     static_assert(offsetof(uGUITitle, mUnitFlags) == 0x0C);
     static_assert(offsetof(uGUITitle, mState) == 0x27C);
