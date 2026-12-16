@@ -43,6 +43,23 @@ namespace
         t.OnGameStart(3, 7);
         CHECK(t.Slot() == kNoSlot);
 
+        // Co-op's hand-back reload (review S6): the game loaded again from a capture in the borrowed spare slot 18
+        // keeps the slot it was loaded from; the keep is for that start only.
+        t.OnGameStart(kModeLoad, 4);
+        t.KeepOnLoadOf(17);
+        t.OnGameStart(kModeLoad, 17);
+        CHECK(t.Slot() == 4);
+        t.OnGameStart(kModeLoad, 17);
+        CHECK(t.Slot() == 17);
+        // A start of another slot (or a new game) after the keep isn't the reload: its own slot.
+        t.OnGameStart(kModeLoad, 4);
+        t.KeepOnLoadOf(17);
+        t.OnGameStart(kModeLoad, 9);
+        CHECK(t.Slot() == 9);
+        t.KeepOnLoadOf(17);
+        t.OnGameStart(kModeNewGame, 17);
+        CHECK(t.Slot() == kNoSlot);
+
         // Saved once: it has one.
         t.OnSaved(0);
         CHECK(t.Slot() == 0);

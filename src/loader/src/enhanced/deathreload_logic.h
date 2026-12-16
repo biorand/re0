@@ -29,8 +29,17 @@ namespace enhanced::deathreload
         // a clear save, the Leech Hunter) has none until it is saved.
         void OnGameStart(int mode, int managerSlot)
         {
+            int keepFor = mKeepFor;
+            mKeepFor = kNoSlot;
+            if (mode == kModeLoad && ValidSlot(keepFor) && managerSlot == keepFor)
+                return; // the same game loaded again from a borrowed slot (KeepOnLoadOf): its slot stays
             mSlot = mode == kModeLoad && ValidSlot(managerSlot) ? managerSlot : kNoSlot;
         }
+
+        // The next start, if it is a load of `borrowedSlot`, is this game loaded again from a capture that was put in a
+        // borrowed slot (co-op's hand-back reload, review S6): the slot the game was saved to or loaded from stays.
+        // Any other start uses its own slot as before; either way the next start ends this.
+        void KeepOnLoadOf(int borrowedSlot) { mKeepFor = ValidSlot(borrowedSlot) ? borrowedSlot : kNoSlot; }
 
         // A save succeeded (only slots below 20 get here).
         void OnSaved(int slot)
@@ -43,6 +52,7 @@ namespace enhanced::deathreload
 
     private:
         int mSlot = kNoSlot;
+        int mKeepFor = kNoSlot;
     };
 
     // What cRoomPhaseExit does this frame.
