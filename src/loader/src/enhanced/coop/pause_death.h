@@ -11,8 +11,9 @@
 // * A game over is shared: both PCs show "You are dead" and go to the title. The host reloads its last save (the slot
 //   it loaded or saved last) through the title's Load Game path, and co-op's Load Game in step (M19) makes the guest
 //   load the same record and both start at the caption together. The guest never reloads by itself: its game follows
-//   the host's. While the host reloads, the guest's title is kept hidden (DeathReload message); if the host has no
-//   slot or the load fails, both titles open their menus as before.
+//   the host's. From its game over the guest's title is kept hidden until the host's word (DeathReload, sent at the
+//   host's exit from the game over: it reloads, or it doesn't); if the host has no slot or its load fails, both titles
+//   open their menus as before.
 
 #include <cstdint>
 
@@ -62,11 +63,12 @@ namespace enhanced::coop::death
     }
 
     // DeathReload (0x199), host -> guest, laid out as NewGameAck: serial, reloading (1 the host reloads its last save,
-    // 0 its load failed: the title opens its menu).
+    // 0 it doesn't (no slot) or its load failed: the title opens its menu).
 
-    // Guest: the title stays hidden while the host reloads after a shared game over: from the host's DeathReload(1)
-    // until this game leaves the title for the followed load, the host says its load failed, the connection drops or
-    // kHoldMs pass (the title then opens its menu, as without the reload).
+    // Guest: the title stays hidden after a shared game over: from this game's game over (or the host's DeathReload(1))
+    // until this game leaves the title for the followed load, the host says it doesn't reload, the connection drops or
+    // kHoldMs pass (the title then opens its menu, as without the reload). The guest's game over can reach its title
+    // seconds before the host's exit decides (seen: 7 s, the guest's game over started from its inventory).
     class TitleHold
     {
     public:
@@ -76,10 +78,19 @@ namespace enhanced::coop::death
         {
             None,
             Loaded,       // this game left the title (the followed load started)
-            HostFailed,   // the host's load failed: its title opens its menu
+            HostNoReload, // the host doesn't reload (no slot), or its load failed: its title opens its menu
             Disconnected,
             TimedOut,
         };
+
+        // This game's shared game over started (the host's word comes at its exit from it).
+        void OnGameOver(uint64_t now)
+        {
+            m_on = true;
+            m_sawTitle = false;
+            m_sinceMs = now;
+            m_end = End::None;
+        }
 
         void OnHost(bool reloading, uint64_t now)
         {
@@ -93,7 +104,7 @@ namespace enhanced::coop::death
             else if (m_on)
             {
                 m_on = false;
-                m_end = End::HostFailed;
+                m_end = End::HostNoReload;
             }
         }
 
@@ -111,6 +122,7 @@ namespace enhanced::coop::death
                 m_sawTitle = true;
             else if (m_sawTitle)
                 end = End::Loaded;
+            // Still in the game over (not on the title yet): nothing to hide.
             if (end != End::None)
             {
                 m_on = false;
@@ -147,7 +159,7 @@ namespace enhanced::coop::death
         {
         case TitleHold::End::None: return "none";
         case TitleHold::End::Loaded: return "the followed load started";
-        case TitleHold::End::HostFailed: return "the host's load failed";
+        case TitleHold::End::HostNoReload: return "the host doesn't reload, or its load failed";
         case TitleHold::End::Disconnected: return "disconnected";
         case TitleHold::End::TimedOut: return "no load in 30 s";
         }

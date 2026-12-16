@@ -1650,7 +1650,7 @@ void TestPauseDeath()
         h.OnHost(true, 0);
         CHECK(h.Update(true, true, 10));
         h.OnHost(false, 20);
-        CHECK(!h.On() && !h.Update(true, true, 30) && h.TakeEnd() == TitleHold::End::HostFailed);
+        CHECK(!h.On() && !h.Update(true, true, 30) && h.TakeEnd() == TitleHold::End::HostNoReload);
         h.OnHost(false, 40); // a failure with no hold: nothing
         CHECK(h.TakeEnd() == TitleHold::End::None);
     }
@@ -1662,6 +1662,21 @@ void TestPauseDeath()
         h.OnHost(true, 1000);
         CHECK(h.Update(true, true, 1000 + TitleHold::kHoldMs));
         CHECK(!h.Update(true, true, 1001 + TitleHold::kHoldMs) && h.TakeEnd() == TitleHold::End::TimedOut);
+    }
+    // From the guest's own game over: held on the title before the host's word; the host's "no reload" shows it,
+    // its "reload" keeps it until the followed load leaves the title.
+    {
+        TitleHold h;
+        h.OnGameOver(0);
+        CHECK(h.Update(true, false, 5000)); // "You are dead"
+        CHECK(h.Update(true, true, 9000));  // the title, before the host's exit
+        h.OnHost(false, 16000);
+        CHECK(!h.Update(true, true, 16010) && h.TakeEnd() == TitleHold::End::HostNoReload);
+        h.OnGameOver(20000);
+        CHECK(h.Update(true, true, 29000));
+        h.OnHost(true, 36000);
+        CHECK(h.Update(true, true, 20000 + TitleHold::kHoldMs + 1000)); // the host's word restarted the time
+        CHECK(!h.Update(true, false, 37000) && h.TakeEnd() == TitleHold::End::Loaded);
     }
 }
 

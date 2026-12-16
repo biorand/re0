@@ -236,6 +236,8 @@ namespace
                                                                  : why != nullptr ? why
                                                                                   : "no save slot in this game");
             s_step = dr::Step::Failed; // the game's own exit from now on
+            if (s_observer != nullptr)
+                s_observer(false, s.slot);
             return;
         }
         enhanced::Log("death: game over -> reloading slot %d (through the hidden title)", s.slot + 1);

@@ -292,6 +292,9 @@ namespace
     bool s_gameFromRecord;
     uint32_t s_deathReloadSerial;
     death::TitleHold s_deathHold;
+    bool s_deathArmed;           // guest: this game over's title hold is armed
+    uint64_t s_titleSinceMs;     // when the title became this game's area
+    bool s_titleAfterGameOver;   // ... after a game over (the host may be reloading its last save)
     // Statistics.
     uint32_t s_roomDiffLogs;
     uint32_t s_flagOpsApplied, s_bagWrites, s_nodeOps, s_roomsApplied, s_snapshotsSent;
@@ -2641,7 +2644,7 @@ namespace enhanced::coop
         m.following = reloading ? 1 : 0;
         auto bytes = sync::Encode(m);
         bool ok = net::SendReliable(static_cast<uint16_t>(sync::SyncMessage::DeathReload), bytes.data(), bytes.size());
-        Log("coop: death: %s slot %d: told the guest (%s)", reloading ? "reloading" : "the reload failed for", slot + 1, ok ? "ok" : "send failed");
+        Log("coop: death: %s (slot %d): told the guest (%s)", reloading ? "reloading" : "no reload", slot + 1, ok ? "ok" : "send failed");
     }
 
     // Esc opens the pause menu in plain play (pausemenu.cpp), but not an Esc the co-op code pressed itself (pause_death.h).
@@ -2797,7 +2800,7 @@ namespace enhanced::coop
                 break;
             s_deathHold.OnHost(m.following != 0, NowMs64());
             Log("coop: death: %s", m.following != 0 ? "the host reloads its last save after the game over: this title stays hidden until its Load Game comes"
-                                                     : "the host's reload failed: its title opens its menu");
+                                                     : "the host doesn't reload a save (no slot), or its load failed: the title opens its menu");
             break;
         }
         case sync::SyncMessage::OpeningSkip:
@@ -3328,6 +3331,11 @@ namespace enhanced::coop
                     s_gameFromRecord = s_nextGameFromRecord;
                     s_nextGameFromRecord = false;
                 }
+                if (area == Area::Title)
+                {
+                    s_titleSinceMs = NowMs64();
+                    s_titleAfterGameOver = s_gameOverSent || s_remoteGameOver;
+                }
                 // Host: a New Game starts (aInGameStart, mode 0): offer it to the guest. A load (mode 1)
                 // joins by the save record, as before.
                 auto gameState = ::game::game_info::sGameInfo::m_instance;
@@ -3369,7 +3377,7 @@ namespace enhanced::coop
             {
                 bool hold = s_deathHold.Update(connected, area == Area::Title, NowMs64());
                 if (auto end = s_deathHold.TakeEnd(); end != death::TitleHold::End::None)
-                    Log("coop: death: the title is shown again here (%s)", death::EndName(end));
+                    Log("coop: death: the title hold ends (%s)", death::EndName(end));
                 enhanced::DeathReloadHoldTitle(hold);
             }
             if (area != Area::Title)
@@ -3409,12 +3417,20 @@ namespace enhanced::coop
             {
                 auto rc = ::game::room::sRoomControl::m_instance;
                 int phase = area == Area::Game && rc != nullptr ? rc->mPhases.mPhase : -1;
+                // The guest's title stays hidden from its shared game over until the host's word (pause_death.h).
+                if (phase == kPhaseDead && !IsHost() && connected && s_join == Join::Synced && !s_deathArmed)
+                {
+                    s_deathArmed = true;
+                    s_deathHold.OnGameOver(NowMs64());
+                    Log("coop: death: game over in the session: this title stays hidden until the host says whether it reloads its last save");
+                }
                 if (phase != kPhaseDead)
                 {
                     if (area != Area::Game)
                     {
                         s_gameOverSent = false;
                         s_remoteGameOver = false;
+                        s_deathArmed = false;
                     }
                 }
                 else if (!s_gameOverSent && (!connected || (!IsHost() && s_join != Join::Synced)))
@@ -3458,8 +3474,13 @@ namespace enhanced::coop
                 // 3 s on the title with this connection (a host in a game sends its join record at once).
                 if (s_connectedAtMs == 0)
                     s_connectedAtMs = NowMs64();
+                // After a game over the host may reload its last save (pause_death.h): not while it said so, and not
+                // before 3 s on the title (its word may come after this title: the guest's death is seen here first).
+                // Asked while the host loads, the request waited in its inbox and hard-resynced the game both had
+                // just loaded together.
+                bool afterDeath = s_deathHold.On() || (s_titleAfterGameOver && NowMs64() - s_titleSinceMs < 3000);
                 if (area == Area::Title && !s_recordAsked && enhanced::coop::RemotePlayerRoom() >= 0 && !JoinHoldPending() &&
-                    !JoinFrozen() && NowMs64() - s_connectedAtMs > 3000)
+                    !JoinFrozen() && NowMs64() - s_connectedAtMs > 3000 && !afterDeath)
                 {
                     s_recordAsked = true;
                     sync::ResyncRequest q;

@@ -16,8 +16,9 @@ namespace enhanced
     using DeathReloadBlocker = const char* (*)();
     void SetDeathReloadBlocker(DeathReloadBlocker blocker);
 
-    // Told what a game over's exit chose (co-op: the host tells the guest, whose title then stays hidden): `reloading`
-    // with the slot (0..19) when the reload starts, false when that load failed (the title opens its menu then).
+    // Told what a game over's exit chose (co-op: the host tells the guest, whose title stays hidden until then):
+    // `reloading` with the slot (0..19) when the reload starts; false when the game goes to its title instead (no slot,
+    // blocked; slot -1 when none) or when that load failed (the title opens its menu then).
     using DeathReloadObserver = void (*)(bool reloading, int slot);
     void SetDeathReloadObserver(DeathReloadObserver observer);
 
