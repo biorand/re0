@@ -5095,3 +5095,14 @@ function Test-Fetch([string]$Runner = 'A', [string]$Code = 'pl0c', [int]$Trigger
         FetchLog = ((Log $other 400 'item screen opens here|item \d+ for the other player') | Select-Object -Last 2) -join ' | '
         Setup = [math]::Round($setup, 1); Total = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
+# pl0d T9 (camera cut 2, PlayerAuto): flag 269 cleared while the partner isn't in the area, room local flag 0 set while
+# the partner's motion (+0x4A4, player_check_animno 0x30000) is 51/52; pl0d T6 (the fence, zone 4) refuses with it.
+# P0d-State: $I's camera cut, flag 269 and room local flag 0 ([0xDCBEBC]+0x58 bit 0), its controlled unit's position.
+function P0d-State([string]$I) {
+    $f = (& $Insp -p $I 'flags 269') -replace '.*= ', ''; $l = [uint32]((& $Insp -p $I 'u32 [0xDCBEBC]+0x58') -replace ' .*', '')
+    $p = PlayerPos $I; "$I cut $(Cut $I) f269 $f local0 $($l -band 1) pos ($($p.X),$($p.Y),$($p.Z))"
+}
+# $I teleported to each spot (world x, y, z), then both PCs' P0d-State.
+function P0d-Probe([string]$I, [object[]]$Spots, [int]$SettleMs = 700) {
+    foreach ($s in $Spots) { Tp $I $s[0] $s[1] $s[2]; Start-Sleep -Milliseconds $SettleMs; "[$($s -join ',')] $(P0d-State A) | $(P0d-State B)" }
+}

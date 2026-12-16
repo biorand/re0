@@ -149,6 +149,8 @@ namespace enhanced::coop
     bool SpectatorParkForCapture(bool atPlace);
     // The room of the remote player's last state, or -1 (no connection / no recent state).
     int RemotePlayerRoom();
+    // The base room (SceneInfo +0x08, what InRoomCheck compares) of the remote player's last state, or -1.
+    int RemotePlayerListRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).
     bool RemotePlayerSpectating();
     // The remote player's think state and action in its last state (PlayerState); false (0, 0) without one.

@@ -92,6 +92,11 @@ namespace game::script
         /// @address 0x573030
         static constexpr uintptr_t kPlayerCheckAnimNo = 0x573030;
         static constexpr int kOpPlayerCheckAnimNo = 0xF5;
+        /// InRoomCheck (op 0xB9, U4 subject 0x20000 / 0x30000, U4 room): thread +0x30 = 1 if the character's scene's base room
+        /// (SceneInfo +0x08) is that room.
+        /// @address 0x56E880
+        static constexpr uintptr_t kInRoomCheck = 0x56E880;
+        static constexpr int kOpInRoomCheck = 0xB9;
 
         /// The bytes of an op's arguments, by its signature (our name).
         /// @address 0x57CC10

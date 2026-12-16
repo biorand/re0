@@ -2085,6 +2085,66 @@ namespace
     {
         return SubjectOp(I, t);
     }
+
+    // Open items day (16 Dec 2026): InRoomCheck 0x30000, room ("the partner is in that room": dm02 T5, dm09 T5, sh12 T4, the
+    // doors into tr08 tr07 T2 / tr09 T1 / tr0f T1) read the partner's unit, here the other player's puppet, which stays in this
+    // PC's room (parked below the floor) while that player is elsewhere: never in the room the door leads to, always in this
+    // one. dm09's door into dm0a reset flag 394 with the other player in dm0a. When the character asked about is the other
+    // player's, the answer is that player's room (its last state); in the other player's replay or tail the script's partner
+    // is this player's character, as the op reads it.
+    OpFn s_origInRoomCheck;
+    int __cdecl Hook_InRoomCheck(uint8_t* t)
+    {
+        int r = s_origInRoomCheck(t);
+        if (t == nullptr || r != 1 || !Active())
+            return r;
+        const uint8_t* script = ThreadAt(t)->mpScript;
+        int32_t pc = ThreadAt(t)->mPc - 10; // the op advanced: 2 + U4 + U4
+        int local = UnitChar(LocalUnit());
+        if (script == nullptr || pc < 0 || local < 0 || ReadBE32(script + pc) >> 16 != static_cast<uint32_t>(::game::script::cEventCmd::kOpInRoomCheck))
+            return r;
+        uint32_t subject = ReadBE32(script + pc + 2);
+        int32_t room = static_cast<int32_t>(ReadBE32(script + pc + 6));
+        if (subject != kSubjectControlledBE && subject != kSubjectPartnerBE)
+            return r;
+        TailRunner* tr = TailRunnerOf(t);
+        auto other = [](int c) { return c == story::kBilly ? story::kRebecca : story::kBilly; };
+        int scriptChar = tr != nullptr ? tr->runner : local;
+        if (IsSwapped(t))
+            scriptChar = other(scriptChar);
+        int asked = subject == kSubjectControlledBE ? scriptChar : other(scriptChar);
+        bool was = ThreadAt(t)->mResult != 0.0f;
+        bool now = was;
+        if (asked == local)
+        {
+            auto unit = LocalUnit();
+            auto scene = unit != nullptr ? unit->mpScene : nullptr;
+            if (scene == nullptr)
+                return r;
+            now = scene->mBaseRoom == room;
+        }
+        else
+        {
+            int remote = enhanced::coop::RemotePlayerListRoom();
+            if (remote < 0)
+                return r;
+            now = remote == room;
+        }
+        ThreadAt(t)->mResult = now ? 1.0f : 0.0f;
+        if (now != was)
+        {
+            uint16_t troom;
+            uint8_t index;
+            ThreadTrigger(t, troom, index);
+            char code[16], in[16];
+            RoomCode(troom, code);
+            RoomCode(static_cast<uint16_t>(room), in);
+            Log("coop: story: InRoomCheck 0x%X, %s in %s T%d: %s is %sin %s (%s); the unit here said %s", subject, in, code,
+                index == story::kNoTrigger ? -1 : index, CharName(static_cast<uint8_t>(asked)), now ? "" : "not ", in,
+                asked == local ? "this player's own room" : "the other player's last state", was ? "yes" : "no");
+        }
+        return r;
+    }
     template <size_t... I>
     OpFn MakeSubjectHook(size_t i, std::index_sequence<I...>)
     {
@@ -4420,6 +4480,8 @@ namespace enhanced::coop
                 Log("coop: story: unexpected code at 0x%08X; EventProc 24 keeps the partner", static_cast<unsigned>(kValveGetSubCall));
         }
         pc += hookOp(kOpParamFlagMB, 0x577220, reinterpret_cast<void*>(&Hook_ParamFlagMB), s_origParamFlagMB);
+        pc += hookOp(::game::script::cEventCmd::kOpInRoomCheck, ::game::script::cEventCmd::kInRoomCheck, reinterpret_cast<void*>(&Hook_InRoomCheck),
+                     s_origInRoomCheck);
         int it = 0;
         for (size_t i = 0; i < kItemOpCount; i++)
         {
@@ -4487,7 +4549,7 @@ namespace enhanced::coop
                 Log("coop: story: condition 18 is 0x%08X, not 0x%08X; not hooked", static_cast<unsigned>(reinterpret_cast<uintptr_t>(*entry)),
                     static_cast<unsigned>(kTrigTimeOut));
         }
-        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB %d/2, choice ops %d/%zu, "
+        Log("coop: story: trigger start call sites hooked %d/3, event ops %d/2, split ops %d/%zu, item ops %d/%zu, PlayerCheck + ParamFlagMB + InRoomCheck %d/3, choice ops %d/%zu, "
             "character ops %d/%zu, timer condition %d, zone conditions %d/2, EventProc, EventProcWait, EventPhaseOut %d/3, save_point %d, valve turner %d, "
             "door + result + Sub + Sub_ReadyGet ops %d/%zu",
             n, e, s, kSplitOpCount, it, kItemOpCount, pc, ch, kChoiceOpCount, so, kSubjectOpCount, tc, zc, ep, sv, vp, m15, kDoorOpCount + kResultOpCount + 2);

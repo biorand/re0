@@ -3562,6 +3562,11 @@ namespace enhanced::coop
         return NetAlive() ? s_remote.Latest().room : -1;
     }
 
+    int RemotePlayerListRoom()
+    {
+        return NetAlive() ? s_remote.Latest().listRoom : -1;
+    }
+
     bool RemotePlayerSpectating()
     {
         return NetAlive() && (s_remote.Latest().flags & game::kStateSpectating) != 0;
