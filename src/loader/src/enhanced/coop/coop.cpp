@@ -2112,7 +2112,9 @@ namespace
                 return false;
             if (enhanced::coop::StorySpectatorDeleted())
             {
-                DeleteOwnCharacter(partner);
+                // Once (P7): sPlayer's partner slot keeps the deleted unit for a few frames (WatchDeletedPartner).
+                if (partner != s_deletedWatch)
+                    DeleteOwnCharacter(partner);
                 return false;
             }
             // Before the join the unit is the story's NPC (tr08 after Demo 2): shown and moved by the
@@ -2131,6 +2133,16 @@ namespace
             }
             if (s_spectateParked != partner)
             {
+                // The other player's puppet was parked (the players in different rooms) and the swap made it the watched
+                // character (P1): shown, and the park is this player's character's now. Park returned at once while
+                // s_parkedByUs was set, and kept the puppet's spot: the watched character stayed hidden (reason 8) and
+                // this player's own wasn't parked.
+                if (s_parkedByUs)
+                {
+                    ctrl->setModelVisible(kHideParked, true);
+                    s_parkedByUs = false;
+                    enhanced::Log("coop: spectate: the parked puppet is the watched character now: shown");
+                }
                 Park(partner, "this player spectates");
                 s_spectateParked = partner;
                 // Where single-player keeps this character for the split (the Centurion's cage): parked below
@@ -2793,6 +2805,12 @@ namespace
         bool localWant = s_swapHold.Requesting();
         sw::Refusal r = localWant && host && remoteWant ? sw::Evaluate(SwapConditions()) : sw::Refusal::None;
         ApplySwapStep(s_swapCoord.Frame(localWant, remoteWant, r, now));
+        // Held every frame of the handshake, as spectate holds it (P5): a hold let go elsewhere (spectate's) doesn't end it.
+        if (s_swapHolding)
+            enhanced::Guarded([] {
+                if (auto gu = ::game::unit::sGameUnit::mpInstance)
+                    gu->holdLine(::game::unit::sGameUnit::kCharaLine, true);
+            });
         UpdateSwapOverlay(now, true, remoteWant);
     }
 
