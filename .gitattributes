@@ -8,5 +8,5 @@
 *.zip binary
 *.deflate binary
 
-# Item box files built from RE1HD (tools/itembox-data/build.cs), embedded byte for byte.
-src/BioRand.RE0/data/itembox/** binary
+# Item box files built from RE1HD (tools/itembox-data), embedded in the loader byte for byte.
+src/loader/res/itembox/** binary
