@@ -1553,12 +1553,21 @@ namespace
     constexpr uint16_t kEventProcEnemiesDead = 30;
     constexpr uint16_t kEventProcLeechLow = 23; // pl18 T2: the Queen Leech below 2 HP (0x583ED0)
 
+    bool IsPuzzleProc(uint8_t* t, uint16_t proc);
+    void SendPuzzleObjects(uint8_t* t, uint16_t proc);
+
     int __cdecl Hook_EventProcWait(uint8_t* t)
     {
         if (t == nullptr)
             return EventProcOp(t, s_origEventProcWait, "EventProcWait");
         uint32_t a = 0, b = 0;
         ::game::script::cEventCmd::argLoad(ThreadAt(t), &a, &b);
+        if (Active() && IsPuzzleProc(t, static_cast<uint16_t>(a & 0xFFFF)))
+        {
+            int r = EventProcOp(t, s_origEventProcWait, "EventProcWait");
+            SendPuzzleObjects(t, static_cast<uint16_t>(a & 0xFFFF));
+            return r;
+        }
         if ((a & 0xFFFF) == kEventProcEnemiesDead)
         {
             int dead = enhanced::coop::EnemyEventProcDead(static_cast<uint16_t>(ThreadAt(t)->mRoom));
@@ -2626,6 +2635,17 @@ namespace
         Log("coop: story: this player gets off object %u/%u (%s)", s_carried.type, s_carried.id, why);
     }
 
+    bool IsPuzzleObject(int scriptRoom, uint32_t type, uint32_t id);
+    // A room object that a room load puts back (kPuzzleObjects) moved by this PC's own run of any trigger (not a replay
+    // or a tail): sh1d T17 (RoomAuto, run by the room owner) lowers the cage once Billy lets go of the winch. T17 starts
+    // again every frame while flag 185 is set, and its start goes to the other PC at most once per trigger window, so
+    // the other PC didn't replay the run that dropped it: its cage stayed up with flag 185 clear.
+    bool OwnPuzzleRun(uint8_t* t, uint16_t& room, uint8_t& index, uint32_t type, uint32_t id)
+    {
+        return ThreadTrigger(t, room, index) && room != sync::kNoRoom && !IsReplayThread(t) && !IsTailThread(t) &&
+               IsPuzzleObject(ThreadAt(t)->mRoom, type, id);
+    }
+
     int ObjectOp(size_t i, uint8_t* t)
     {
         OpFn orig = s_origObject[i];
@@ -2635,8 +2655,8 @@ namespace
         int32_t pc = ThreadAt(t)->mPc;
         uint16_t room;
         uint8_t index;
-        if (script == nullptr || pc < 0 || !OwnActionRun(t, room, index) || RunPlayedEvent(t))
-            return orig(t); // after an event the other PC's tail moves its own copy
+        if (script == nullptr || pc < 0)
+            return orig(t);
         const ObjectOpDef& d = kObjectOps[i];
         const uint8_t* a = script + pc + 2;
         uint32_t type = 0, id = 0, nth = 0;
@@ -2655,6 +2675,11 @@ namespace
             if (byNth)
                 nth = ReadBE32(a + 4);
         }
+        bool action = OwnActionRun(t, room, index);
+        if (!action && !OwnPuzzleRun(t, room, index, type, id))
+            return orig(t);
+        if (action && RunPlayedEvent(t))
+            return orig(t); // after an event the other PC's tail moves its own copy
         int threadRoom = ThreadAt(t)->mRoom;
         int r = orig(t);
         if (type != kArrangeObject || id > 0xFF || nth > 0xFF)
@@ -2668,8 +2693,9 @@ namespace
             {
                 char code[16];
                 RoomCode(room, code);
-                Log("coop: story: %s T%d (this player's action) %s object %u/%u%s: its state goes to the other player (at (%.0f, %.0f, %.0f)%s)", code,
-                    index, d.name, type, id, byNth ? " (nth)" : "", s.pos[0], s.pos[1], s.pos[2], (s.flags & story::kObjectHidden) != 0 ? ", hidden" : "");
+                Log("coop: story: %s T%d (this player's %s) %s object %u/%u%s: its state goes to the other player (at (%.0f, %.0f, %.0f)%s)", code,
+                    index, action ? "action" : "run", d.name, type, id, byNth ? " (nth)" : "", s.pos[0], s.pos[1], s.pos[2],
+                    (s.flags & story::kObjectHidden) != 0 ? ", hidden" : "");
             }
         });
         return r;
@@ -2741,6 +2767,8 @@ namespace
     // The crates pushed in this player's room since it came in (its own pushes and the other player's applied here),
     // sent again kRoomCratesDelayMs after the other player comes into the room (its load put them back at the start).
     std::vector<story::ObjectState> s_roomCrates;
+    int32_t s_puzzleRunPc = -1;            // the last press logged (its thread and op)
+    uint8_t* s_puzzleRunThread = nullptr;
     uint16_t s_roomCratesRoom = sync::kNoRoom;
     bool s_peerHere = false;
     uint32_t s_roomCratesDueMs = 0;
@@ -2758,6 +2786,105 @@ namespace
         s_roomCrates.push_back(s);
     }
 
+    // --- Room objects a room load puts back: dm0a's fences, sh1d's cage (16 Dec 2026 session, items 22 and 16) --------
+    // dm0a (the B.O.W. arena) has seven fences, room objects 112/117 nth 0..6. The panel (T6, an Action: mes 1, then
+    // EventProcWait 4 / 5 / 6 = sakuRed / sakuBlue / sakuGreen, 0x584B60 / 0x584300 / 0x584740) flips a set of them:
+    // sakuGet (0x584620) rebuilds the low 7 bits of the mask at sEventScript +0x46 from the fences' heights (bit set:
+    // up, local Y -170; clear: down, -390), XORs 0x2F / 0x75 / 0x5A in, and sakuMove (0x5849E0) moves each fence 2 a
+    // frame (x the frame time) to its bit's height while sakuShow (0x584CF0) cuts the camera. On entry T14 sets them up
+    // while flag 394 is clear: sakuInit (EventProc 3, 0x5847D0: mask 0xC7, fences 3-5 down) or, after the puzzle
+    // (flag 206), sakuEnd (EventProc 11, 0x584390: all down). So the fences' heights are the whole puzzle state; the
+    // next press reads them back.
+    // In co-op T6 runs on the presser's PC only (an Action), so the other PC's fences never moved: each player saw
+    // (and collided with) other fences. Now the presser's PC sends the seven fences' states (ObjectState, as an
+    // Action run's object ops; the other PC puts its units there) after every frame of its press, and a player who
+    // was already in the room sends them again a second after the other comes in: that player's T14 leaves the fences
+    // where its room load put them while flag 394 says the room is in use. Only the resident sends then, so two
+    // players coming in together don't swap their fences (both come from the same room load and T14 then).
+    // sh1d's cage (112/101) is up only because Demo 38 left it there (Billy's winch, flag 185): a room load puts it
+    // down (Y 1008) whatever the flag says. Rebecca coming back into sh1d while Billy held the winch had it down (and
+    // couldn't reach the Facility Key) while Billy's PC, which never reloaded the room, had it up (Y 1208). The winch's
+    // handle (112/102, obj_rotate in T8) likewise. The resident sends both too.
+    constexpr uint16_t kNoProc = 0xFFFF;
+    struct PuzzleObjects
+    {
+        uint16_t room; // base room
+        uint8_t type, id, count;
+        uint16_t procs[3]; // the EventProcWait ids that move them (kNoProc: none)
+    };
+    constexpr PuzzleObjects kPuzzleObjects[] = {
+        {story::rooms::dm0a, kArrangeObject, 117, 7, {4, 5, 6}},
+        {story::rooms::sh1d, kArrangeObject, 101, 1, {kNoProc, kNoProc, kNoProc}},
+        {story::rooms::sh1d, kArrangeObject, 102, 1, {kNoProc, kNoProc, kNoProc}},
+    };
+    constexpr uint32_t kPuzzleResidentMs = 1500; // in the room this long when the other came in: this PC resends
+    uint32_t s_roomSinceMs = 0;                  // when this player came into s_roomCratesRoom
+    bool s_puzzleResendDue = false;
+
+    bool IsPuzzleObject(int scriptRoom, uint32_t type, uint32_t id)
+    {
+        uint16_t key = ObjectRoomKey(scriptRoom);
+        for (const auto& p : kPuzzleObjects)
+            if (p.room == key && p.type == type && p.id == id)
+                return true;
+        return false;
+    }
+
+    bool IsPuzzleProc(uint8_t* t, uint16_t proc)
+    {
+        uint16_t key = ObjectRoomKey(ThreadAt(t)->mRoom);
+        for (const auto& p : kPuzzleObjects)
+            if (p.room == key && proc != kNoProc && std::find(std::begin(p.procs), std::end(p.procs), proc) != std::end(p.procs))
+                return true;
+        return false;
+    }
+
+    // The puzzle objects of room `scriptRoom` (this PC's room scripts' room) go to the other PC if they changed (force:
+    // all of them, again); with `proc`, only those that proc moves. Returns how many were read.
+    int NotePuzzleObjects(int scriptRoom, bool force, uint16_t proc = kNoProc)
+    {
+        uint16_t key = ObjectRoomKey(scriptRoom);
+        int n = 0;
+        for (const auto& p : kPuzzleObjects)
+        {
+            if (p.room != key || (proc != kNoProc && std::find(std::begin(p.procs), std::end(p.procs), proc) == std::end(p.procs)))
+                continue;
+            for (uint8_t nth = 0; nth < p.count; nth++)
+            {
+                story::ObjectState s;
+                s.room = key;
+                s.type = p.type;
+                s.id = p.id;
+                s.nth = nth;
+                if (!ReadObjectState(ObjectUnit(scriptRoom, p.type, p.id, nth, true), s))
+                    continue;
+                s_objects.OnLocalChange(s, force);
+                n++;
+            }
+        }
+        return n;
+    }
+
+    // After each frame of this PC's press (T6's EventProcWait 4/5/6, an own Action run): the fences it moved.
+    void SendPuzzleObjects(uint8_t* t, uint16_t proc)
+    {
+        uint16_t room;
+        uint8_t index;
+        if (!OwnActionRun(t, room, index))
+            return;
+        bool first = ThreadAt(t)->mPc != s_puzzleRunPc || t != s_puzzleRunThread;
+        int n = enhanced::GuardedOr(0, [&] { return NotePuzzleObjects(ThreadAt(t)->mRoom, false, proc); });
+        if (first)
+        {
+            s_puzzleRunPc = ThreadAt(t)->mPc;
+            s_puzzleRunThread = t;
+            char code[16];
+            RoomCode(room, code);
+            Log("coop: story: EventProcWait %u in %s T%d moves the room's puzzle objects: %d state(s) go to the other player while they move", proc, code,
+                index, n);
+        }
+    }
+
     void ResendRoomCrates(uint32_t now)
     {
         if (s_localRoom != s_roomCratesRoom)
@@ -2765,12 +2892,14 @@ namespace
             s_roomCrates.clear();
             s_roomCratesRoom = s_localRoom;
             s_roomCratesDue = false;
+            s_roomSinceMs = now;
         }
         bool here = s_localRoom != sync::kNoRoom && s_peerRoom == s_localRoom;
         if (here && !s_peerHere)
         {
             s_roomCratesDue = true;
             s_roomCratesDueMs = now + kRoomCratesDelayMs;
+            s_puzzleResendDue = now - s_roomSinceMs >= kPuzzleResidentMs;
         }
         s_peerHere = here;
         if (!here)
@@ -2782,6 +2911,19 @@ namespace
             s_objects.OnLocalChange(c, true);
         if (!s_roomCrates.empty())
             Log("coop: story: the other player came into this room: %u pushed crate(s) sent again", static_cast<unsigned>(s_roomCrates.size()));
+        if (s_puzzleResendDue)
+        {
+            s_puzzleResendDue = false;
+            auto local = LocalUnit();
+            int scriptRoom = local != nullptr && local->mpScene != nullptr ? local->mpScene->mBaseRoom : -1;
+            int n = enhanced::GuardedOr(0, [&] { return NotePuzzleObjects(scriptRoom, true); });
+            if (n > 0)
+            {
+                char code[16];
+                RoomCode(scriptRoom, code);
+                Log("coop: story: the other player came into %s, where this player was: its %d puzzle object(s) sent again", code, n);
+            }
+        }
     }
 
     // The arrange id of a room object unit (type kArrangeObject) in room `room`, or -1.
