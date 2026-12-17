@@ -30,6 +30,11 @@ namespace game::sound
         /// @address 0x644740
         void FXReq3D(const float* pos, uint32_t se, uint32_t volume, uint32_t flags);
 
+        /// Plays sound effect se (not placed). The single-player character change (0x60712C) plays 0xA4B and 0xA4C with
+        /// (0xFF, 0xFF, 0x7F); the meaning of the three is not known.
+        /// @address 0x644940
+        void FXReq(uint32_t se, uint8_t a, uint8_t b, uint8_t c);
+
         /// The sound system.
         /// @address 0xDD20A0
         static inline sBH0Sound*& mpInstance = interop::ref<sBH0Sound*>(0xDD20A0);
