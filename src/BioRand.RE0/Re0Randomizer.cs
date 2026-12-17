@@ -30,8 +30,7 @@ public sealed class Re0Randomizer
 
     /// <summary>
     /// What the loader needs to know about the mod, at its root (biorand/re0#147): its name and description, and the
-    /// seed's loader settings (start room, partner); see the Loader wiki page. The item box is the loader's own
-    /// feature (its Enhanced options), not the seed's.
+    /// seed's loader settings (start room, partner); see the Loader wiki page.
     /// </summary>
     public const string ModIniFileName = "mod.ini";
 
@@ -157,8 +156,7 @@ public sealed class Re0Randomizer
     /// <summary>
     /// The header of <see cref="LogFileName"/> (biorand/re0#147), as in classic BioRand: the version (the git SHA of
     /// the build), when the seed was generated, the seed and profile, and every option that differs from its default.
-    /// Keys that no option has (a profile saved by an older version, e.g. the item box's <c>itembox/*</c>) are not
-    /// options: nothing reads them, and they are not listed.
+    /// Keys that no option has are not options: nothing reads them, and they are not listed.
     /// </summary>
     internal string CreateLogHeader(RandomizerInput input, RandomizerConfiguration configuration, DateTimeOffset generatedAt)
     {

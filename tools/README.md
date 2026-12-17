@@ -85,10 +85,6 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
-The item box is not part of BioRand: it is the loader's own feature (Options > Enhanced), and the loader embeds its
-files (see [Item box data](#item-box-data-158)), so neither the agent nor `biorand-re0 generate` needs Resident Evil HD
-Remaster.
-
 ## map
 
 `tools/map/generate-map.cs` generates the room graph `src/BioRand.RE0/data/map.json` from the room/door draft, the

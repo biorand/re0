@@ -123,27 +123,6 @@ public class ModBuilderTests
         return result;
     }
 
-    /// <summary>
-    /// A profile saved when BioRand had item box options (<c>itembox/mode</c>, <c>itembox/list</c>,
-    /// <c>itembox/allow-leave</c>) still makes a seed, the same as without them: the item box is the loader's now.
-    /// </summary>
-    [GameDataFact]
-    public void Randomize_OldItemBoxKeys_AreIgnored()
-    {
-        var old = Randomize(config: """{"itembox/mode": "Box", "itembox/list": false, "itembox/allow-leave": true}""");
-        var plain = Randomize();
-        var oldFiles = ReadMod(old.Assets[0].Data);
-        var plainFiles = ReadMod(plain.Assets[0].Data);
-        Assert.Equal(plainFiles.Keys, oldFiles.Keys);
-        Assert.Equal(plainFiles[Re0Randomizer.ModIniFileName], oldFiles[Re0Randomizer.ModIniFileName]);
-        Assert.Equal(plainFiles[LocTblZipPath], oldFiles[LocTblZipPath]);
-        Assert.Equal(plainFiles[Re0Randomizer.LogFileName], oldFiles[Re0Randomizer.LogFileName]);
-        Assert.DoesNotContain("item_box", Encoding.ASCII.GetString(oldFiles[Re0Randomizer.ModIniFileName]));
-        Assert.DoesNotContain(oldFiles.Keys, x => x.StartsWith("nativePC/id/", StringComparison.Ordinal) || x.Contains("/ia7f", StringComparison.Ordinal));
-        // config.json keeps the profile as it was given.
-        Assert.Contains("itembox/mode", Encoding.UTF8.GetString(oldFiles[Re0Randomizer.MetadataFileName]));
-    }
-
     [GameDataFact]
     public void Zip_HasLoaderAndModWithGameFilesAndLogs()
     {

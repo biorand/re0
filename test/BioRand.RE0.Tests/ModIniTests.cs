@@ -21,7 +21,6 @@ public sealed class ModIniTests
 
         var all = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(5, "abc1234",
             new DoorStart("sh03", 0, PartnerJoin: ("pl21", 1))));
-        // No item_box: the item box is the loader's own feature.
         Assert.EndsWith("\nstart=sh03:0\npartner=0\npartner_join=pl21:1\n", all);
     }
 
@@ -33,8 +32,8 @@ public sealed class ModIniTests
         {
             Seed = 89409,
             ProfileName = "Box test",
-            // A profile saved when the generator had item box options: those keys are no options now, so not listed.
-            Configuration = RandomizerConfiguration.FromJson("""{"itembox/mode": "Box", "itembox/list": false, "enemies/rooms": 0}"""),
+            // A key that no option has is not listed.
+            Configuration = RandomizerConfiguration.FromJson("""{"no/such-option": true, "enemies/rooms": 0}"""),
         };
         var configuration = randomizer.DefaultConfiguration + input.Configuration;
         var header = randomizer.CreateLogHeader(input, configuration, new DateTimeOffset(2026, 12, 12, 13, 45, 1, TimeSpan.FromHours(2)));
@@ -47,7 +46,7 @@ public sealed class ModIniTests
         Assert.Equal("Configuration (changed from the defaults):", lines[5]);
         Assert.Equal("  enemies/rooms: 0", lines[6]);
         Assert.StartsWith("=====", lines[7]);
-        Assert.DoesNotContain("itembox", header);
+        Assert.DoesNotContain("no/such-option", header);
 
         var defaults = randomizer.CreateLogHeader(new RandomizerInput { Seed = 1 }, randomizer.DefaultConfiguration, DateTimeOffset.UnixEpoch);
         Assert.Contains("\nConfiguration: defaults\n", defaults);
