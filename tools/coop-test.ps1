@@ -3766,8 +3766,8 @@ function InvState([string]$I) { $r = & $Insp -p $I 'i32 [0xDCEBD0]+0x2C ; i32 [[
 function Open-Inv([string]$I) { Inv $I; Wait-Phase $I 5 3 }
 function Open-Map([string]$I) { K Q 4 $I; Wait-Phase $I 11 3 }
 function Close-Menu([string]$I, [double]$Sec = 6) { $d = (Get-Date).AddSeconds($Sec); while ((Get-Date) -lt $d) { $ph = PhaseNo $I; if ($ph -eq 1 -and (MenuOf $I) -eq '-') { return $true }; if ($ph -in 5, 11, 2) { CoopSkip $I 1 }; Start-Sleep -Milliseconds 350 }; $false }
-# The pause menu: keyboard Alt opens it; the loader's Esc injection closes it.
-function Open-Pause([string]$I) { K 0x38 4 $I; $d = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $d) { if ((PauseMenuState $I) -eq '1') { return $true }; Start-Sleep -Milliseconds 100 }; $false }
+# The pause menu: Esc opens it in plain play (Alt no longer reaches the game); the loader's Esc injection closes it.
+function Open-Pause([string]$I) { K Esc 4 $I; $d = (Get-Date).AddSeconds(3); while ((Get-Date) -lt $d) { if ((PauseMenuState $I) -eq '1') { return $true }; Start-Sleep -Milliseconds 100 }; $false }
 function Close-Pause([string]$I) { $d = (Get-Date).AddSeconds(6); while ((Get-Date) -lt $d) { if ((PauseMenuState $I) -eq '0') { return $true }; CoopSkip $I 1; Start-Sleep -Milliseconds 600 }; $false }
 # A focus loss without touching the window: sMain +0x28310 is the "window inactive" byte the game polls (it opens the
 # pause menu, over an inventory or map too). 0 gives the focus back.
@@ -5530,4 +5530,43 @@ function OutfitList([string]$I) {
         $o[$c[0]] = $ids -join ','
     }
     [pscustomobject]$o
+}
+
+# ==== Alt only for Alt+Enter; Esc does what Alt did (enhanced/display.cpp FilterGameKeyboard) ==================
+# The game's keyboard: sKeyboard (0xE2E148) +0x120 on, +0x160 trigger. Word 0: VK_ESCAPE 0x08000000, VK_MENU 0x40000,
+# VK_RETURN 0x2000; word 5 (+0x134): VK_LMENU/VK_RMENU 0x30. With the filter Alt never shows.
+function KbWords([string]$I) { $v = @(& $Insp -p $I 'u32 [0xE2E148]+0x120 ; u32 [0xE2E148]+0x134' | % { if ($_ -match '\(0x([0-9A-F]+)\)') { [Convert]::ToUInt32($Matches[1], 16) } else { [uint32]0 } }); [pscustomobject]@{ On0 = $v[0]; On5 = $v[1] } }
+# The keyboard while $Keys are held (bot DirectInput keys, 40 frames, read 0.3 s in): 'Alt' 0/0 'Esc' 1/0.
+function KbHeld([string]$I, [string[]]$Keys) {
+    Bot $I; Send-Re0Input -Keys $Keys -TtlFrames 40 | Out-Null; Start-Sleep -Milliseconds 300; $k = KbWords $I; Start-Sleep -Milliseconds 500
+    'alt {0}/{1} esc {2} enter {3}' -f [int](($k.On0 -band 0x40000) -ne 0), [int](($k.On5 -band 0x30) -ne 0), [int](($k.On0 -band 0x08000000) -ne 0), [int](($k.On0 -band 0x2000) -ne 0)
+}
+# Alt then Esc in one menu of $I (room main phase 1 to start): 'inv' (phase 5), 'map' (11) or 'pause' (sGamePause 1).
+# Returns what each press left: the phase or pause state after Alt (must be unchanged) and after Esc (closed, and the
+# pause menu not opened by the same press).
+function AltEsc-Case([string]$I, [ValidateSet('inv', 'map', 'pause')][string]$Menu) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $st = { $g = if ((PhaseNo $I) -eq 5) { " gui $((InvState $I).State)" } else { '' }; "ph $(PhaseNo $I) pause $(PauseMenuState $I)$g" }
+    $open = switch ($Menu) { 'inv' { Open-Inv $I } 'map' { Open-Map $I } 'pause' { [void](Open-PauseEsc $I); (PauseMenuState $I) -eq '1' } }
+    Start-Sleep -Milliseconds 400; $s0 = & $st
+    K Alt 8 $I; Start-Sleep -Milliseconds 400; $s1 = & $st
+    # Esc until it is closed (at most twice: a menu still opening may take the first one as something else).
+    $esc = @(); for ($k = 0; $k -lt 2 -and -not ((PhaseNo $I) -eq 1 -and (PauseMenuState $I) -eq '0'); $k++) {
+        K Esc 6 $I; $d = (Get-Date).AddSeconds(2.5); while ((Get-Date) -lt $d -and -not ((PhaseNo $I) -eq 1 -and (PauseMenuState $I) -eq '0')) { Start-Sleep -Milliseconds 100 }
+        $esc += & $st }
+    Start-Sleep -Milliseconds 700; $s2 = & $st
+    [pscustomobject]@{ Menu = $Menu; Opened = $open; Open = $s0; AfterAlt = $s1; Esc = ($esc -join ' / '); Then = $s2; Sec = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# In plain play: Alt opens no pause menu (the game's own key was Alt).
+function AltPlay-Case([string]$I) { $p0 = PauseMenuState $I; K Alt 8 $I; Start-Sleep -Milliseconds 500; "pause $p0 -> $(PauseMenuState $I) (phase $(PhaseNo $I))" }
+# A running event or movie on $I: Alt held 1 s skips nothing (its key unchanged), Esc skips it (key changes; two tries,
+# a demo ignores Esc in its fade-in).
+function AltEsc-Skip([string]$I) {
+    $k0 = (EventOf $I).Key; Hold Alt 1000 $I; Start-Sleep -Milliseconds 600; $k1 = (EventOf $I).Key
+    $k2 = $k1; $tries = 0
+    while ($tries -lt 2 -and $k2 -eq $k1) {
+        $tries++; K Esc 6 $I; $d = (Get-Date).AddSeconds(2.5); while ((Get-Date) -lt $d -and (EventOf $I).Key -eq $k1) { Start-Sleep -Milliseconds 100 }
+        $k2 = (EventOf $I).Key
+    }
+    [pscustomobject]@{ Before = $k0; AfterAlt = $k1; AfterEsc = $k2; EscTries = $tries }
 }
