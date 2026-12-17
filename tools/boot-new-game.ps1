@@ -98,7 +98,8 @@ while ($true) {
     if ($logoL -lt 120 -and $nok -gt 150 -and -not $pressedNotice) {
         Step 'notice'; Send-Re0Key Enter; $pressedNotice = $true
     }
-    elseif ($logoL -lt 220 -and $lok -gt 150 -and -not $pressedLoad) {
+    # The logo behind the dialog reads up to ~225 (since the game is DPI aware, #191); the main menu's is over 235.
+    elseif ($logoL -lt 232 -and $lok -gt 150 -and -not $pressedLoad) {
         Step 'load-ok'; Send-Re0Key Enter; $pressedLoad = $true
     }
 }
