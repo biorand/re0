@@ -495,6 +495,13 @@ namespace
             s_startPlayableSince = 0;
             return false;
         }
+        // pl0f can be playable for a moment before its entry event (the rejoin) starts; going on then cut the event
+        // short and Billy never joined. Wait until he has.
+        if (joined && !HasPartner())
+        {
+            s_startPlayableSince = 0;
+            return false;
+        }
         ULONGLONG now = GetTickCount64();
         if (s_startPlayableSince == 0)
             s_startPlayableSince = now;
