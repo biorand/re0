@@ -52,15 +52,19 @@ namespace mt
         /// @address 0x880640
         void setPositionY(float y);
 
-        /// Sets the rotation in degrees in the GUI plane.
+        /// Sets the rotation in the GUI plane: degrees in, kept in radians at +0xC8. Not in the symbol list; between
+        /// setPositionY and setScaleX, the same shape as both (store if changed, flag 0x10000). Our name.
         /// @address 0x8809E0
         void setRotateZ(float degrees);
 
         uint8_t _6C[0xA0 - 0x6C];
         float mPositionX; ///< +0xA0
         float mPositionY; ///< +0xA4
+        uint8_t _A8[0xC8 - 0xA8];
+        float mRotateZ;   ///< +0xC8, radians (setRotateZ)
     };
     static_assert(offsetof(cGUIInstNull, mPositionY) == 0xA4);
+    static_assert(offsetof(cGUIInstNull, mRotateZ) == 0xC8);
 
     /// An instance that plays an animation (a menu row, a cursor).
     class cGUIInstAnimation : public cGUIInstNull

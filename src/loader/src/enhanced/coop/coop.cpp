@@ -961,8 +961,13 @@ namespace
         using ::game::scene::sSceneInfo;
         auto menu = ::game::gui::sSubMenu::m_instance;
         auto map = menu != nullptr ? menu->mpMap : nullptr;
+        // The marker is checked against the game's once per opening (or floor): reset while the map isn't open.
+        static int s_markerFloor = -1;
         if (map == nullptr || map->mState != 5 || map->mpCommon == nullptr || !NetAlive())
+        {
+            s_markerFloor = -1;
             return;
+        }
         game::PlayerState peer;
         if (!s_remote.Sample(NowMs(), static_cast<uint32_t>(Opt().interpDelayMs), peer))
             return;
@@ -1004,9 +1009,18 @@ namespace
         y = y * 1.5f - 357.0f;
         if (!std::isfinite(x) || !std::isfinite(y))
             return;
+        float degrees = 180.0f - peer.yaw * 180.0f / game::kPi + (rotated ? 90.0f : 0.0f);
+        // Once per opening (or floor): where the game put the marker from the partner unit, before ours replaces it.
+        if (s_markerFloor != map->mFloor)
+        {
+            s_markerFloor = map->mFloor;
+            enhanced::Log("coop: map: %s's marker on floor %d: the game's (%.1f, %.1f) rot %.1f, ours (%.1f, %.1f) rot %.1f",
+                peer.character == 1 ? "Rebecca" : "Billy", floor, marker->mPositionX, marker->mPositionY,
+                marker->mRotateZ * 180.0f / game::kPi, x, y, degrees);
+        }
         marker->setPositionX(x);
         marker->setPositionY(y);
-        marker->setRotateZ(180.0f - peer.yaw * 180.0f / game::kPi + (rotated ? 90.0f : 0.0f));
+        marker->setRotateZ(degrees);
         marker->setVisible(true);
     }
 
@@ -3258,6 +3272,9 @@ namespace
                 previous = nullptr;
                 return;
             }
+            static int lastBlock = -1;
+            if (previous != gui)
+                lastBlock = -1;
             if (previous != gui || std::memcmp(drawn, items->mBags, sizeof(drawn)) != 0)
             {
                 int own = players != nullptr && CharacterOf(players->mpControlled) == 2 ? 1 : 0;
@@ -3268,6 +3285,14 @@ namespace
                 };
                 bool staleDivision = previous == gui && gui->mState == 8 &&
                     (slotChanged(own, gui->mMainCursor) || slotChanged(1 - own, gui->mPartnerCursor));
+                if (previous == gui)
+                {
+                    bool changed[2] = {std::memcmp(&drawn[0], &items->mBags[0], sizeof(cBaggage)) != 0,
+                                       std::memcmp(&drawn[1], &items->mBags[1], sizeof(cBaggage)) != 0};
+                    enhanced::Log("coop: menu: inventory redrawn (state %d): %s%s%s changed%s", gui->mState, changed[0] ? "Rebecca's bag" : "",
+                        changed[0] && changed[1] ? " and " : "", changed[1] ? "Billy's bag" : "",
+                        staleDivision ? "; the stack division's slot changed: back to the Exchange choice" : "");
+                }
                 previous = gui;
                 std::memcpy(drawn, items->mBags, sizeof(drawn));
                 if (staleDivision)
@@ -3277,7 +3302,15 @@ namespace
                 else
                     gui->setupItemBag();
             }
+            // The game sets the permits once, when the screen opens: Exchange then stayed as it was at that moment (the
+            // other player a step away, or busy for a frame), however close the two came while it was open.
             gui->setupPermit();
+            if (gui->mExchangeBlock != lastBlock)
+            {
+                enhanced::Log("coop: menu: inventory: Exchange %s (permit check 8: %d)", gui->mExchangeBlock == 0 ? "offered" : "not offered",
+                    gui->mExchangeBlock);
+                lastBlock = gui->mExchangeBlock;
+            }
         });
         if (f.menu != menu::Kind::None && now - L.lastLogMs >= 2000)
         {
