@@ -1,6 +1,6 @@
 // The pause menu (Pause-Menu wiki page):
-//  * Esc opens it during play, as the pad's Start does. The game's own keyboard key, Alt, opens nothing (Hook_PauseMove
-//    hides its press from the game's check): Alt+Tab and Alt+Enter press it too. Esc only in
+//  * Esc opens it during play, as the pad's Start does. The game's own keyboard key was Alt, which no longer reaches the
+//    game at all (display.cpp takes it out of the keyboard: Alt is only for Alt+Enter). Esc only in
 //    plain play: the room in its main phase, no menu (pausemenu_logic.h). Everywhere else Esc keeps its meaning; in
 //    the menu it is Cancel already (uGameGUI::getPadTrigger), which closes it.
 //  * An "Options" row between Back and Quit Game opens the status screen's own Options (sSubMenu::mpOption, the
@@ -65,7 +65,6 @@ namespace
     constexpr uintptr_t kGuiLoadEnd = 0x5CC8F0;       // uGUIPause::onLoadEnd
 
     constexpr uint32_t kVkEscape = 0x1B;
-    constexpr uint32_t kVkMenu = 0x12;                // Alt: the game's own pause key (masked), also closes the menu
     constexpr uint32_t kPadStart = 0x8;               // sPad's Start bit (the menu's cancel adds it, 0x5CCC7F)
     constexpr uint32_t kRepeatUp = 0x10010;
     constexpr uint32_t kRepeatDown = 0x40040;
@@ -394,11 +393,10 @@ namespace
     void Input(uGUIPause* gui)
     {
         auto pad = game::pad::sGamePad::mpInstance;
-        auto keyboard = mt::sKeyboard::mpInstance;
         if (pad == nullptr)
             return;
         uint32_t trigger = gui->getPadTrigger();
-        if ((trigger & (pad->mCancelMask | kPadStart)) != 0 || (keyboard != nullptr && keyboard->pressed(kVkMenu)))
+        if ((trigger & (pad->mCancelMask | kPadStart)) != 0)
         {
             gui->SC_FXReq(kSoundCancel);
             gui->mState = uGUIPause::kStateClose;
@@ -528,18 +526,7 @@ namespace
     void __fastcall Hook_PauseMove(game::pause::sGamePause* pause)
     {
         enhanced::Guarded([&] { CheckEsc(pause); });
-        // Alt is the game's own keyboard key for the menu (updateGamePause, 0x601807), and Alt+Tab and Alt+Enter
-        // press it too: it opens nothing now, only Esc (and the pad's Start) do. Its press is hidden from the game's
-        // check only; the menu's Cancel and a movie's skip still see it.
-        auto keyboard = mt::sKeyboard::mpInstance;
-        uint32_t* altWord = keyboard != nullptr && pause->mState == 0 ? &keyboard->mTrg[kVkMenu >> 5] : nullptr;
-        uint32_t altBit = 1u << (kVkMenu & 31);
-        bool altPressed = altWord != nullptr && (*altWord & altBit) != 0;
-        if (altPressed)
-            *altWord &= ~altBit;
         pause->move();
-        if (altPressed)
-            *altWord |= altBit;
         enhanced::Guarded([&] {
             // The menu closed under the Options (their Quit Game: sGamePause::forceDisableGamePause, then the title).
             // The menu's move may not run any more, so ours ends here too.
