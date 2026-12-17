@@ -22,15 +22,24 @@ namespace mt
         uint32_t mOn[kWords];  ///< +0x120, the keys held now.
         uint32_t mOld[kWords]; ///< +0x140, the keys held the frame before.
         /// +0x160, the keys pressed this frame. The game reads Esc (0x1B) as Cancel (uGameGUI::getPadTrigger), Enter
-        /// as Confirm, Alt (0x12) as the pause key (sGamePause, 0x601807), and Shift, Alt or Esc as a movie's skip.
+        /// as Confirm, Alt (0x12) as the pause key (sGamePause, 0x601807; the loader hides it from that check, pausemenu.cpp),
+        /// and Shift, Alt or Esc as a movie's skip.
         uint32_t mTrg[kWords];
         uint32_t mRelease[kWords]; ///< +0x180, the keys released this frame.
+        uint32_t mChange[kWords];  ///< +0x1A0, the keys pressed or released this frame.
+        uint32_t mRepeat[kWords];  ///< +0x1C0, the keys held long enough to repeat this frame (timers from +0x1E0).
 
         /// Whether the key with virtual-key code vk is held.
         bool on(uint32_t vk) const { return vk < 256 && ((mOn[vk >> 5] >> (vk & 31)) & 1) != 0; }
 
         /// Whether the key with virtual-key code vk went down this frame.
         bool pressed(uint32_t vk) const { return vk < 256 && ((mTrg[vk >> 5] >> (vk & 31)) & 1) != 0; }
+
+        /// One frame: mOld = mOn, mOn from DirectInput (updateState, only while sApp::mActive), then mTrg, mRelease,
+        /// mChange and mRepeat from them. sGameKeyboard::move (0x5F5CF0, vtable 0xCE45E8 + 0x18) calls it first (0x5F5CF9)
+        /// and then clears the mouse buttons (VK 1, 2, 4) while the cursor is off the picture.
+        /// @address 0x807A40
+        void move();
 
         /// The keyboard (a game::keyboard::sGameKeyboard).
         /// @address 0xE2E148
@@ -39,4 +48,6 @@ namespace mt
     static_assert(offsetof(sKeyboard, mOn) == 0x120);
     static_assert(offsetof(sKeyboard, mTrg) == 0x160);
     static_assert(offsetof(sKeyboard, mRelease) == 0x180);
+    static_assert(offsetof(sKeyboard, mChange) == 0x1A0);
+    static_assert(offsetof(sKeyboard, mRepeat) == 0x1C0);
 }
