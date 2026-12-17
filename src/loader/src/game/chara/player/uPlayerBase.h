@@ -19,8 +19,8 @@ namespace game::chara
         /// @address 0x533930
         cPlayerThink* getThink();
 
-        /// Which player it is: 0 Rebecca (uPlayerRebecca, 0x7EC3F0), 1 Billy (0x67BD40); pure in uPlayerBase. Our
-        /// name.
+        /// Which player this is: 0 Rebecca (uPlayerRebecca, 0x7EC3F0), 1 Billy (0x67BD40). The base's version is pure
+        /// (the subclasses give the number). Our name: the symbol list has none for this slot.
         /// @address vtable +0x100
         int getPlayerType() { return interop::vcall<0x100, &uPlayerBase::getPlayerType>(this); }
     };

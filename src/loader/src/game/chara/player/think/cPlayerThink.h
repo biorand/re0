@@ -25,8 +25,8 @@ namespace game::chara
         int getStatus();
 
         uint8_t _00[0x08];
-        int32_t mState; ///< +0x08
-        int32_t mSub;   ///< +0x0C
+        int32_t mState; ///< +0x08, the think's state (getStatus).
+        int32_t mSub;   ///< +0x0C, its sub-action (getAction).
     };
     static_assert(offsetof(cPlayerThink, mState) == 0x08);
     static_assert(offsetof(cPlayerThink, mSub) == 0x0C);

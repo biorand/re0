@@ -1,6 +1,6 @@
 #pragma once
 
-// prog\game\script\sEventScript.cpp: the path is a guess. The room scripts' manager.
+// prog\game\script\sEventScript.cpp: the path is a guess; the exe has no path for it.
 
 #include "interop/interop.h"
 
@@ -8,15 +8,16 @@
 
 namespace game::script
 {
-    /// The room scripts: whether the room takes an item the inventory uses.
+    /// The room scripts' manager. The inventory asks it whether a room takes an item, and uses one.
     class sEventScript
     {
     public:
-        /// Whether room's scripts take item id as an event item (mode 3: the item is placed). Then nonzero (al).
+        /// Whether the scripts of room take item id as an event item (mode 3: the item is placed). Nonzero (al) when
+        /// they do.
         /// @address 0x57E9B0
         uint8_t checkItem2(uint32_t room, int id);
 
-        /// Whether room's scripts have a use for item id (Use on a key item). Then nonzero (al).
+        /// Whether the scripts of room have a use for item id (Use on a key item). Nonzero (al) when they do.
         /// @address 0x57E9F0
         uint8_t checkItem3(uint32_t room, int id);
 

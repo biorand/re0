@@ -1,6 +1,6 @@
 #pragma once
 
-// prog\game\game_info\sGameInfo.cpp: the exe has no path for it; the path is a guess (its namespace is game::game_info).
+// prog\game\game_info\sGameInfo.cpp: the exe has no path for it; the path is a guess (namespace game::game_info).
 
 #include "interop/interop.h"
 

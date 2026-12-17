@@ -13,7 +13,7 @@ namespace game::flag
     class sFlagManager
     {
     public:
-        /// Flag id's value (0 or 1).
+        /// The value of flag id: 0 or 1.
         /// @address 0x59B8D0
         uint32_t get(uint32_t id);
 

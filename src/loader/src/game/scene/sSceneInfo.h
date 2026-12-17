@@ -18,10 +18,11 @@ namespace game::scene
         /// @address 0x61A2B0
         SceneInfo* getCurrentScene();
 
-        /// The area number of a base room (SceneInfo::mBaseRoom): 0x27 and the item event places 8, 0x11, 0x6B, 0x70,
-        /// 0x98, 0x9E are the ones the inventory's item selection knows.
+        /// The area number of baseRoom (SceneInfo::mBaseRoom). The inventory's item use branches on it: area 0x27 asks
+        /// the room's scripts (sEventScript::checkItem2), and areas 8, 0x11, 0x6B, 0x70, 0x98 and 0x9E check the
+        /// item's lay-down event.
         /// @address 0x61FF70
-        static int xlateAreaNoRev(uint32_t room);
+        static int xlateAreaNoRev(uint32_t baseRoom);
 
         /// The scenes.
         /// @address 0xDCBF40

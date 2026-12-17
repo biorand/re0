@@ -6,14 +6,14 @@
 
 namespace mt
 {
-    /// x, y, z and a fourth float the functions that fill one set to 0: 16 bytes, aligned to 16 (the exe moves them
-    /// with movaps).
+    /// A 3D vector. The fourth float, w, is padding: the functions that fill a vector set it to 0. 16 bytes, aligned
+    /// to 16 (the exe moves them with movaps).
     struct alignas(16) MtVector3
     {
-        float x;
-        float y;
-        float z;
-        float w;
+        float x; ///< The x component.
+        float y; ///< The y component.
+        float z; ///< The z component.
+        float w; ///< The fourth float (0 when a function fills the vector).
     };
     static_assert(sizeof(MtVector3) == 0x10);
 }

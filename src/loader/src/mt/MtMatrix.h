@@ -21,7 +21,7 @@ namespace mt
         /// @address 0x67FEF0
         void mulRotTransXYZ(const MtVector3& rot, const MtVector3& trans);
 
-        float m[4][4];
+        float m[4][4]; ///< The matrix, m[row][column]: 64 bytes, no other fields.
 
         /// The identity.
         /// @address 0xDC1EA0

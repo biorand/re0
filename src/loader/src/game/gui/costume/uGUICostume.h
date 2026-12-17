@@ -1,6 +1,6 @@
 #pragma once
 
-// uGUICostume: the path is a guess (prog\game\gui\costume\uGUICostume.cpp, next to the other GUI units).
+// prog\game\gui\costume\uGUICostume.cpp: the path is a guess, after the other GUI units in gui\.
 
 #include "interop/interop.h"
 
@@ -9,12 +9,14 @@
 
 namespace game::gui
 {
-    /// The costume change screen the suitcase opens (0x470 bytes; on move line 22).
+    /// The costume change screen the suitcase opens. The inventory adds it to move line 22 (sGameUnit::addBottom).
     /// @address vtable 0xCD9A70
     class uGUICostume
     {
     public:
+        /// The size of the object (0x470 bytes), for operatorNew.
         static constexpr uint32_t kSize = 0x470;
+        /// The alignment of the object, for operatorNew.
         static constexpr uint32_t kAlign = 0x10;
 
         /// The constructor: makes this (the memory operatorNew gave) a uGUICostume and returns it.

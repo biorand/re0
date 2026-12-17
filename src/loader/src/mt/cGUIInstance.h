@@ -80,8 +80,8 @@ namespace mt
         uint8_t _6C[0xA0 - 0x6C];
         float mPositionX; ///< +0xA0
         float mPositionY; ///< +0xA4
-        float mPositionZ; ///< +0xA8
-        float mPositionW; ///< +0xAC
+        float mPositionZ; ///< +0xA8, the third float of its position (setPosition sets it)
+        float mPositionW; ///< +0xAC, the fourth float of its position (setPosition sets it)
     };
     static_assert(offsetof(cGUIInstNull, mPositionY) == 0xA4);
 
@@ -89,11 +89,12 @@ namespace mt
     class cGUIInstAnimation : public cGUIInstNull
     {
     public:
-        /// Plays sequence id (1000000 the inventory's item window closing).
+        /// Plays the sequence with this id. The inventory sets 1000000 to close its item window.
         /// @address 0x880C70
         void setSequenceId(uint32_t id);
 
-        /// Whether its sequence has played to its end. Our name (vtable +0x24 of cGUIInstAnimation, 0x87D870).
+        /// Whether its sequence has played to its end. The game's name is not known: this is ours, for the slot at
+        /// vtable +0x24 of cGUIInstAnimation (0x87D870).
         /// @return not 0 (al) when it has.
         /// @address vtable +0x24
         uint8_t isEnd() { return interop::vcall<0x24, &cGUIInstAnimation::isEnd>(this); }

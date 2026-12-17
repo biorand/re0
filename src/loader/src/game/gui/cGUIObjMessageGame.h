@@ -16,8 +16,8 @@ namespace game::gui
         /// @address 0x5F2670
         void clearMessageGame();
 
-        /// Shows message id of group type (7 message_status_msg). The original's setMessage(int, unsigned int, bool),
-        /// named apart here because interop::call needs a single function to point at.
+        /// Shows message id of group type (7 message_status_msg). Our name for the original's setMessage(int, unsigned
+        /// int, bool): an overload can't be taken by address without a cast, and interop::call needs the address.
         /// @address 0x5F2CF0
         void setMessageId(int type, uint32_t id, bool flag);
 

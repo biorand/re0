@@ -18,7 +18,7 @@ namespace game::chara
         /// @address 0x4EC780
         uPlayerBase* getMain();
 
-        /// The players.
+        /// The two players: game::utility::cGameSystem<sPlayer>::m_instance.
         /// @address 0xDCBF3C
         static inline sPlayer*& m_instance = interop::ref<sPlayer*>(0xDCBF3C);
     };

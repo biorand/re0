@@ -28,12 +28,13 @@ namespace mt
         /// @address 0x8836C0
         cGUIInstance* duplicateInstance(cGUIInstance* inst);
 
-        /// Whether the flow that plays has reached its end (always true when no animation flow plays).
+        /// Whether the flow that plays has reached its end (always true when no animation flow plays). flag is the
+        /// original's argument; the inventory's state machine passes false.
         /// @return not 0 (al) when it has.
         /// @address 0x883BC0
         uint8_t isEndFlowAnimation(bool flag);
 
-        /// The flow that plays (+0x120), or null.
+        /// The flow that plays (the GUI's field at +0x120), or null.
         /// @address vtable +0xA8
         Flow* getPlayingFlow() { return interop::vcall<0xA8, &uGUI::getPlayingFlow>(this); }
     };

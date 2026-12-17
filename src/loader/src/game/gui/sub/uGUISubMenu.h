@@ -36,7 +36,9 @@ namespace game::gui
         /// character's, mSubBag the partner's. A two-slot item shows on its pair's big icon instead of the slots'.
         struct BagWindow
         {
+            /// The slots in a bag window: 3 rows of 2.
             static constexpr int kSlots = 6;
+            /// The rows of a bag window (a row is a pair of slots).
             static constexpr int kPairs = kSlots / 2;
 
             mt::cGUIInstAnimation* mpPairIcons[kPairs]; ///< +0x00, a pair of slots' big icon (a two-slot item), by row
@@ -47,8 +49,8 @@ namespace game::gui
             mt::cGUIInstAnimation* mpCursor;
             /// +0x50, the second cursor (mMainBag: the combine target's; mSubBag: the partner's bag cursor)
             mt::cGUIInstAnimation* mpCursor2;
-            mt::cGUIObject* mpCountObjects[kSlots];     ///< +0x54
-            mt::cGUIObject* mpEquippedObjects[2];       ///< +0x6C
+            mt::cGUIObject* mpCountObjects[kSlots];     ///< +0x54, the amounts' text objects
+            mt::cGUIObject* mpEquippedObjects[2];       ///< +0x6C, the equipped boxes' objects
             mt::cGUIObject* mpPairHits[kPairs];         ///< +0x74, the pair icons' mouse areas
             mt::cGUIObject* mpIconHits[kSlots];         ///< +0x80, the slots' mouse areas
         };
@@ -68,16 +70,24 @@ namespace game::gui
         static constexpr int kStateCombine = 11;     ///< picks the item to combine with (mCombineCursor)
 
         // mItemPropCommands: the item window's rows.
+        /// The item window's Use row.
         static constexpr int kPropUse = 0;
+        /// The item window's Equip row.
         static constexpr int kPropEquip = 1;
+        /// The item window's Combine row.
         static constexpr int kPropCombine = 2;
+        /// The item window's Check row (the item check, sub-flow 1).
         static constexpr int kPropCheck = 3;
+        /// The item window's Drop row.
         static constexpr int kPropDrop = 4;
+        /// The item window's Exchange row.
         static constexpr int kPropExchange = 5;
+        /// The item window's Close row.
         static constexpr int kPropClose = 6;
 
         /// mCommandCursor's Exit.
         static constexpr int kCommandExit = 4;
+        /// The number of commands above the bag (mpCommands).
         static constexpr int kCommands = 5;
 
         /// Sets the GUI's switch (mpVarSwitch) to flow.
@@ -93,8 +103,7 @@ namespace game::gui
         /// @address 0x5DC270
         void endItemProperty();
 
-        /// Combines the item window's item (mCursor or the personal item) with item id, amount amount (the combine
-        /// target).
+        /// Combines the item window's item (mCursor or the personal item) with the combine target: item id, in amount.
         /// @return 1 (al) when it combined.
         /// @address 0x5DC3B0
         uint8_t executeCombine(int id, int amount);
@@ -151,8 +160,9 @@ namespace game::gui
         /// @address 0x5E7C30
         void setupPlayerStatus();
 
-        /// Opens the item window for mode (its rows: 0 a weapon, 1 an item, 2 an omake item, 3 an empty slot, 4 and 5
-        /// with the partner absent, 6 and 7 the personal item, 7 the suitcase).
+        /// Opens the item window for mode, which sets its layout: 0 and 1 are an item and a weapon or ammo (item id
+        /// 0x18 or less) with the partner there (mPartnerMode 0), 4 and 5 the same with the partner absent; 2 an omake
+        /// item, 3 an empty slot (partner there only), 6 the personal item, 7 the suitcase's personal item.
         /// @address 0x5E8160
         void startItemProperty(int mode, bool flag);
 
@@ -166,8 +176,8 @@ namespace game::gui
         /// loads; seen in game: null for ~80 ms of the join's item-get screen).
         bool statusReady() const
         {
-            return mpMainStatus != nullptr && mpSubStatus != nullptr && mpMainCondition != nullptr && mpSubCondition != nullptr &&
-                   mpSubWindow != nullptr;
+            return mpMainStatus != nullptr && mpSubStatus != nullptr && mpMainCondition != nullptr &&
+                   mpSubCondition != nullptr && mpSubWindow != nullptr;
         }
 
         uint8_t _00[0x284];
@@ -196,11 +206,11 @@ namespace game::gui
         int32_t mPartnerCursor; ///< +0x2BC, the partner's bag cursor
         uint8_t _2C0[0x2C4 - 0x2C0];
         uint8_t mCursorOnSecondHalf;  ///< +0x2C4, mCursor came up onto a two-slot item's second slot
-        uint8_t mCombineOnSecondHalf; ///< +0x2C5
-        uint8_t mPartnerOnSecondHalf; ///< +0x2C6
+        uint8_t mCombineOnSecondHalf; ///< +0x2C5, the combine target is on a two-slot item's second slot
+        uint8_t mPartnerOnSecondHalf; ///< +0x2C6, the partner's cursor is on a two-slot item's second slot
         uint8_t _2C7[0x2C8 - 0x2C7];
         uint8_t mCursorOnPersonal;  ///< +0x2C8, the bag cursor is on the personal item
-        uint8_t mCombineOnPersonal; ///< +0x2C9
+        uint8_t mCombineOnPersonal; ///< +0x2C9, the combine target is the personal item
         uint8_t mPartnerShown;      ///< +0x2CA, the partner's window is out (flows 6 / 7)
         uint8_t _2CB[0x2CC - 0x2CB];
         uint8_t mChangeOnExit;      ///< +0x2CC, the exit changes the character first (story flag 0x179)
@@ -211,8 +221,8 @@ namespace game::gui
         uint8_t _328[0x32C - 0x328];
         int32_t mItemPropMode;      ///< +0x32C, the item window's layout (8, 9 the tall one)
         int32_t mItemPropCommands[5]; ///< +0x330, the item window's rows (kProp*)
-        int32_t mItemPropCount;     ///< +0x344
-        int32_t mItemPropCursor;    ///< +0x348
+        int32_t mItemPropCount;     ///< +0x344, the number of rows shown
+        int32_t mItemPropCursor;    ///< +0x348, the item window's row under the cursor (an index of mItemPropCommands)
         float mItemPropBaseY;       ///< +0x34C, the item window cursor's y on row 0
         uint8_t _350[0x388 - 0x350];
         uint8_t mPickupDone;        ///< +0x388, the picked-up item was used or equipped
@@ -222,19 +232,23 @@ namespace game::gui
         /// the screen's take deletes it (sItemPut::DeleteItem) and clears this (0x5D7950, 0x5E67A5).
         chara::uItem* mpPickupItem;
         int32_t mPickupItemId;      ///< +0x390, its item
-        int32_t mPickupItemAmount;  ///< +0x394
+        int32_t mPickupItemAmount;  ///< +0x394, its amount
         int32_t mDropArea;          ///< +0x398, sItemPut::GetFreeArea's for the drop, or -1
         uint8_t _39C[0x3F4 - 0x39C];
         mt::cGUIInstAnimation* mpCommands[kCommands]; ///< +0x3F4, the commands (4 Exit)
         // The condition display's parts (cGUIInstAnimation*, setupPlayerStatus).
-        mt::cGUIInstAnimation* mpMainStatus;    ///< +0x408, the controlled character's (sPlayer::getMain) poison / costume state
-        mt::cGUIInstAnimation* mpSubStatus;     ///< +0x40C, the partner's (sPlayer::getSub)
-        mt::cGUIInstAnimation* mpMainCondition; ///< +0x410, the controlled character's ECG (its sequence: the condition)
-        mt::cGUIInstAnimation* mpSubCondition;  ///< +0x414, the partner's
+        /// +0x408, the controlled character's (sPlayer::getMain) poison / costume state
+        mt::cGUIInstAnimation* mpMainStatus;
+        /// +0x40C, the partner's (sPlayer::getSub) poison / costume state
+        mt::cGUIInstAnimation* mpSubStatus;
+        /// +0x410, the controlled character's ECG (its sequence: the condition)
+        mt::cGUIInstAnimation* mpMainCondition;
+        mt::cGUIInstAnimation* mpSubCondition;  ///< +0x414, the partner's ECG
         uint8_t _418[0x420 - 0x418];
-        mt::cGUIInstAnimation* mpDivideArrows[4]; ///< +0x420, the divide's buttons (left, right, and two more)
+        mt::cGUIInstAnimation* mpDivideArrows[4]; ///< +0x420, the divide buttons (mouse areas: mpDivideArrowHits)
         uint8_t _430[0x434 - 0x430];
-        mt::cGUIInstAnimation* mpSubWindow;     ///< +0x434, the partner's window (shown with a partner, hidden on the item screen)
+        /// +0x434, the partner's window (shown with a partner, hidden on the item screen)
+        mt::cGUIInstAnimation* mpSubWindow;
         uint8_t _438[0x43C - 0x438];
         mt::cGUIInstAnimation* mpPartnerTabs[2]; ///< +0x43C, the tabs that show or hide the partner's window
         uint8_t _444[0x45C - 0x444];
@@ -253,15 +267,15 @@ namespace game::gui
         cGUIObjMessageGame* mpDivideTexts[7]; ///< +0x5E4, the divide's help texts
         uint8_t _600[0x618 - 0x600];
         mt::cGUIObject* mpCommandHits[kCommands]; ///< +0x618, the commands' mouse areas
-        mt::cGUIObject* mpPersonalHit;        ///< +0x62C
+        mt::cGUIObject* mpPersonalHit;        ///< +0x62C, the personal item's mouse area
         mt::cGUIObject* mpItemWindowHit;      ///< +0x630, mpItemWindow's: a click closes it
         uint8_t _634[0x638 - 0x634];
-        mt::cGUIObject* mpPartnerTabHits[2];  ///< +0x638
+        mt::cGUIObject* mpPartnerTabHits[2];  ///< +0x638, the mouse areas of mpPartnerTabs
         uint8_t _640[0x654 - 0x640];
         mt::cGUIObject* mpItemRowHitsA[5];    ///< +0x654, on mpItemRowsA, by row
         mt::cGUIObject* mpItemRowHitsB[5];    ///< +0x668, on mpItemRowsB, by row
         uint8_t _67C[0x6C4 - 0x67C];
-        mt::cGUIObject* mpDivideArrowHits[4]; ///< +0x6C4
+        mt::cGUIObject* mpDivideArrowHits[4]; ///< +0x6C4, the divide's buttons' mouse areas (mpDivideArrows)
         uint8_t _6D4[0x6FC - 0x6D4];
         mt::cGUIVarInt* mpVarSwitch;          ///< +0x6FC, the GUI's switch (changeFlow): 1, 4, 6, 7 ask for a flow
 
@@ -280,11 +294,17 @@ namespace game::gui
     private:
         // moveSubMenuMain's parts (uGUISubMenu.cpp). Where a state ends: the visibility update (the original's
         // 0x5E510E), or straight to the description line (0x5E5571).
+
+        /// Where a state hands over to: updateVisibility, or straight to updateDescription.
         enum class Next
         {
+            /// Goes to updateVisibility (0x5E510E), which sets the cursors and the commands' highlight.
             Visibility,
+            /// Goes straight to updateDescription (0x5E5571), skipping the visibility update.
             Description,
         };
+
+        /// The input of one frame, read once by moveSubMenuMain and passed to the states that use it.
         struct Input
         {
             uint32_t repeat;     ///< getPadRepeat, with the wheel
@@ -293,52 +313,94 @@ namespace game::gui
             mt::MtVector3* mouse; ///< getMousePos's, after a click (a local of moveSubMenuMain: 16-byte aligned)
         };
 
+        /// State 0 (kStateOpen): the opening. Plays the open and close sounds and asks for flow 4 (the partner menu).
         Next moveOpen();
+        /// State 1 (kStateOpening): waits for the screen's fade (sFade's mFadeDone).
         Next moveOpening();
+        /// State 2 (kStateBag): the cursor in the controlled character's bag, or on the personal item.
         Next moveBag(Input& in);
+        /// State 3 (kStateCommands): the commands above the bag (mCommandCursor).
         Next moveCommands(Input& in);
+        /// State 4 (kStatePlayerChange): changes the controlled character.
         Next movePlayerChange();
+        /// State 5 (kStateItemOpen): waits for the item window's two row lists (mpItemRowsA and B) to finish.
         Next moveItemOpen();
+        /// State 6 (kStateItem): the item window (mItemPropCursor on mItemPropCommands).
         Next moveItem(Input& in);
+        /// State 7 (kStatePartnerBag): the cursor in the partner's bag (mPartnerCursor); confirm exchanges.
         Next movePartnerBag(Input& in);
+        /// State 8 (kStateDivide): divides an amount between the cursor's slot and the partner's (mDivideAmount).
         Next moveDivide(Input& in);
+        /// State 9 (kStateDropAsk): the "Drop it?" question.
         Next moveDropAsk();
+        /// State 10 (kStateDrop): once the item's model is loaded, drops it at mDropArea.
         Next moveDrop();
+        /// State 11 (kStateCombine): picks the item to combine with (mCombineCursor, or the personal item).
         Next moveCombine(Input& in);
 
+        /// Confirm on the bag's slot (0x5E259E): in an event's item selection the item goes to the event, otherwise the
+        /// item window opens.
         Next bagConfirm();
+        /// Opens the item window for the cursor's item (0x5E2842).
         Next bagStartItem();
+        /// Runs the command at mCommandCursor (0x5E2DE5).
         Next runCommand();
+        /// Shows or hides the partner's window (0x5E2D7E): not in an event's item selection, and not alone.
         Next switchPartnerWindow();
+        /// Leaves the screen (0x5E35BE). Rebecca, with story flag 0x179, changes to Billy first.
         Next exitMenu();
+        /// Asks for a character change (0x5E360E).
         Next askPlayerChange();
+        /// Runs the item window's row at mItemPropCursor (0x5E3168).
         Next runItemCommand(Input& in);
+        /// The item window's Use row (0x5E3185): the item's effect, or the refusal, through the room's scripts.
         Next itemUse(Input& in);
+        /// The item window's Equip row (0x5E36A1).
         Next itemEquip();
+        /// The item window's Drop row (0x5E3899).
         Next itemDrop();
+        /// The item window's Exchange row (0x5E3A48): the partner's bag (kStatePartnerBag), or why not.
         Next itemExchange();
+        /// Exchanges the cursor's item (mCursor) with the partner's (mPartnerCursor), or starts a divide (0x5E3FC0).
         Next exchange();
+        /// Stores the divided amounts in both slots (0x5E45D3). Next::Description when there is no partner's bag.
         Next divideConfirm();
+        /// Moves a step of the amount (0x5E46FE): left from the cursor's slot into the partner's, right the other way.
         Next divideAdjust(Input& in);
+        /// Combines the item window's item with the combine target (0x5E4FCB).
         Next combine();
+        /// Sets the cursors and the commands' highlight for the state (0x5E510E).
         void updateVisibility();
+        /// Sets the description line: the item under the cursor, the command, or the item window's row (0x5E5571).
         void updateDescription();
 
         // The slot helpers: every slot index of a bag window goes through these (the original has 6 slots in 3 rows
         // of 2).
+        /// The icon of slot slot in window: where the cursor goes for a single slot.
         static mt::cGUIInstAnimation* slotIcon(BagWindow& window, int slot);
+        /// The big icon of the row that slot slot is in (a two-slot item's).
         static mt::cGUIInstAnimation* pairIcon(BagWindow& window, int slot);
+        /// The slot under the mouse in window, or -1 for none (the original's hit loops at 0x5E23CB and the like).
         int hitBagSlot(BagWindow& window, const mt::MtVector3& mouse);
+        /// How many slots the item in bag's slot takes: 2 for a two-slot item, else 1.
         static int slotBlock(chara::cBaggage* bag, int slot);
     };
     static_assert(sizeof(uGUISubMenu::BagWindow) == 0x98);
+    static_assert(offsetof(uGUISubMenu::BagWindow, mpPairIcons) == 0x00);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpIcons) == 0x0C);
+    static_assert(offsetof(uGUISubMenu::BagWindow, mpCounts) == 0x24);
+    static_assert(offsetof(uGUISubMenu::BagWindow, mpEquipped) == 0x3C);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpCursor) == 0x4C);
+    static_assert(offsetof(uGUISubMenu::BagWindow, mpCursor2) == 0x50);
+    static_assert(offsetof(uGUISubMenu::BagWindow, mpCountObjects) == 0x54);
+    static_assert(offsetof(uGUISubMenu::BagWindow, mpEquippedObjects) == 0x6C);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpPairHits) == 0x74);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpIconHits) == 0x80);
     static_assert(offsetof(uGUISubMenu, mpCostume) == 0x284);
     static_assert(offsetof(uGUISubMenu, mCommand0Enabled) == 0x289);
     static_assert(offsetof(uGUISubMenu, mPartnerMode) == 0x28B);
+    static_assert(offsetof(uGUISubMenu, mCanEquip) == 0x28C);
+    static_assert(offsetof(uGUISubMenu, mCanDrop) == 0x28D);
     static_assert(offsetof(uGUISubMenu, mCanUseItem68) == 0x28E);
     static_assert(offsetof(uGUISubMenu, mSubFlow) == 0x290);
     static_assert(offsetof(uGUISubMenu, mState) == 0x294);
@@ -352,8 +414,10 @@ namespace game::gui
     static_assert(offsetof(uGUISubMenu, mCombineCursor) == 0x2B8);
     static_assert(offsetof(uGUISubMenu, mPartnerCursor) == 0x2BC);
     static_assert(offsetof(uGUISubMenu, mCursorOnSecondHalf) == 0x2C4);
+    static_assert(offsetof(uGUISubMenu, mCombineOnSecondHalf) == 0x2C5);
     static_assert(offsetof(uGUISubMenu, mPartnerOnSecondHalf) == 0x2C6);
     static_assert(offsetof(uGUISubMenu, mCursorOnPersonal) == 0x2C8);
+    static_assert(offsetof(uGUISubMenu, mCombineOnPersonal) == 0x2C9);
     static_assert(offsetof(uGUISubMenu, mPartnerShown) == 0x2CA);
     static_assert(offsetof(uGUISubMenu, mChangeOnExit) == 0x2CC);
     static_assert(offsetof(uGUISubMenu, mChangeRequest) == 0x2CE);
@@ -361,13 +425,18 @@ namespace game::gui
     static_assert(offsetof(uGUISubMenu, mItemPropMode) == 0x32C);
     static_assert(offsetof(uGUISubMenu, mItemPropCommands) == 0x330);
     static_assert(offsetof(uGUISubMenu, mItemPropCount) == 0x344);
+    static_assert(offsetof(uGUISubMenu, mItemPropCursor) == 0x348);
     static_assert(offsetof(uGUISubMenu, mItemPropBaseY) == 0x34C);
     static_assert(offsetof(uGUISubMenu, mPickupDone) == 0x388);
     static_assert(offsetof(uGUISubMenu, mEventItemDone) == 0x389);
     static_assert(offsetof(uGUISubMenu, mpPickupItem) == 0x38C);
+    static_assert(offsetof(uGUISubMenu, mPickupItemId) == 0x390);
+    static_assert(offsetof(uGUISubMenu, mPickupItemAmount) == 0x394);
     static_assert(offsetof(uGUISubMenu, mDropArea) == 0x398);
     static_assert(offsetof(uGUISubMenu, mpCommands) == 0x3F4);
     static_assert(offsetof(uGUISubMenu, mpMainStatus) == 0x408);
+    static_assert(offsetof(uGUISubMenu, mpSubStatus) == 0x40C);
+    static_assert(offsetof(uGUISubMenu, mpMainCondition) == 0x410);
     static_assert(offsetof(uGUISubMenu, mpSubCondition) == 0x414);
     static_assert(offsetof(uGUISubMenu, mpDivideArrows) == 0x420);
     static_assert(offsetof(uGUISubMenu, mpSubWindow) == 0x434);

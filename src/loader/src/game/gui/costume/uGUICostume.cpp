@@ -1,4 +1,4 @@
-// uGUICostume: the path is a guess (see the header).
+// prog\game\gui\costume\uGUICostume.cpp: the path is a guess (see the header).
 
 #include "game/gui/costume/uGUICostume.h"
 

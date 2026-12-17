@@ -12,11 +12,11 @@ namespace game::achievement
     class sAchievementUnlocker
     {
     public:
-        /// Item id was used (the inventory's recovery items).
+        /// Counts the use of item id. The inventory calls it when a recovery item is used.
         /// @address 0x4041E0
         void onUseItem(int id);
 
-        /// The achievements' counters.
+        /// The achievement counters (the singleton).
         /// @address 0xDCBF38
         static inline sAchievementUnlocker*& m_instance = interop::ref<sAchievementUnlocker*>(0xDCBF38);
     };

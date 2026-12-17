@@ -12,6 +12,6 @@ namespace game::chara
     bool sItem::IsLayDownEvent(uint32_t area, int id) { return interop::call<0x4DCAC0, &sItem::IsLayDownEvent>(this, area, id); }
     float sItem::Item2LeaveHeight(int id) { return interop::call<0x4DCB20, &sItem::Item2LeaveHeight>(this, id); }
     int sItem::ItemtoDivSrc(int id) { return interop::call<0x4DD470, &sItem::ItemtoDivSrc>(this, id); }
-    uint8_t sItem::isSuitCase(bool main) { return interop::call<0x4DDD20, &sItem::isSuitCase>(this, main); }
+    uint8_t sItem::isSuitCase(bool isMain) { return interop::call<0x4DDD20, &sItem::isSuitCase>(this, isMain); }
     void sItem::trade(int mainSlot, int subSlot) { interop::call<0x4DDFC0, &sItem::trade>(this, mainSlot, subSlot); }
 }

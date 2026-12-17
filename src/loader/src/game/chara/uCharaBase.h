@@ -19,8 +19,9 @@ namespace game::chara
     class uCharaBase : public mt::uCoord
     {
     public:
-        /// Extra hit area type's number (+0x16E0 + type * 4; type 0 or 1): 1 and 2 are the two places of the
+        /// The number of the unit's extra hit area of type (+0x16E0 + type * 4): 1 and 2 are the two places of the
         /// ventilation shaft room (0xA4) where item 0x66 or 0x7F may not be handed over.
+        /// @param type the extra hit area's type, 0 or 1.
         /// @address 0x522D80
         int getExtraAtariNo(int type) const;
 

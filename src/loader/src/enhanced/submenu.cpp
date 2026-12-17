@@ -1,12 +1,18 @@
-// The inventory screen's state machine in C++: uGUISubMenu::moveSubMenuMain (0x5E1D10, game/gui/sub/uGUISubMenu.cpp)
-// instead of the original, so that the screen can be changed in C++ later (bags with more than 6 slots).
+// The inventory screen's state machine in C++, so that the screen can be changed in C++ later (bags with more than
+// 6 slots).
 //
-// Debug only for now: enhanced-debug.ini submenu_port=1 turns it on. The entry of the original gets a jmp to
-// Hook_MoveSubMenuMain, which calls the port; the original's body is then never run. The item box (itembox.cpp,
-// itemboxscreen.cpp) and the inventory size (inventory.cpp) patch the original's body, so the port stays off when
-// either is on; the port marks their sites (`// itembox.cpp patches 0x...`) for when they move into it. Before it
-// writes, it checks that the whole original (0x5E1D10-0x5E5778) is the Jan 28 2025 build's (an FNV-1a hash), so
-// another mod's patch inside it keeps the original running.
+// The hook: uGUISubMenu::moveSubMenuMain (0x5E1D10, the inventory's state machine) gets a 5-byte jmp
+// (rel32) over its first five bytes (push ebp; mov ebp,esp; and esp,-16) to Hook_MoveSubMenuMain, which calls the
+// port. The original's body is then never run. Before it writes, InstallSubmenuPort checks that the whole original
+// (0x5E1D10-0x5E5854: its code, then its jump tables from 0x5E5778) is the Jan 28 2025 build's (FNV-1a hash) and
+// that its first bytes are those above, so another mod's patch inside it (a table entry too) keeps the original
+// running.
+//
+// When it runs: only with enhanced-debug.ini submenu_port=1 (a debug switch for now). The item box (itembox.cpp,
+// itemboxscreen.cpp) and the inventory size (inventory.cpp) patch bytes inside the same original, so the port stays
+// off when either is on; the port marks their sites (`// itembox.cpp patches 0x...`) for when they move into it.
+//
+// Where the port lives: game/gui/sub/uGUISubMenu.cpp, uGUISubMenu::moveSubMenuMain.
 
 #include "submenu.h"
 
@@ -22,14 +28,16 @@
 namespace
 {
     constexpr uintptr_t kMoveSubMenuMain = 0x5E1D10;
-    constexpr uintptr_t kMoveSubMenuMainEnd = 0x5E5778; // its jump tables start here
+    constexpr uintptr_t kMoveSubMenuMainEnd = 0x5E5854; // its code, then its jump tables (0x5E5778..)
     // FNV-1a (32-bit) of the original's bytes, kMoveSubMenuMain..kMoveSubMenuMainEnd.
-    constexpr uint32_t kMoveSubMenuMainHash = 0xECF1E0B9;
+    constexpr uint32_t kMoveSubMenuMainHash = 0x60D212F2;
     // Its first bytes: push ebp; mov ebp,esp; and esp,-16 (the jmp goes over them).
     constexpr uint8_t kEntry[5] = {0x55, 0x8B, 0xEC, 0x83, 0xE4};
 
+    // Whether the jmp is written (SubmenuPortInstalled).
     bool s_installed = false;
 
+    // FNV-1a (32-bit), the hash of the original's bytes that the check compares.
     uint32_t Fnv1a(const uint8_t* data, size_t size)
     {
         uint32_t hash = 0x811C9DC5u;

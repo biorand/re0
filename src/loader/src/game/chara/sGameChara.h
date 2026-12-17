@@ -18,7 +18,7 @@ namespace game::chara
         /// @address 0x520240
         bool isLoadEnd();
 
-        /// The character units.
+        /// The character units: game::utility::cGameSystem<sGameChara>::m_instance.
         /// @address 0xDCC0D0
         static inline sGameChara*& m_instance = interop::ref<sGameChara*>(0xDCC0D0);
     };
