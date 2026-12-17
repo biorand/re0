@@ -85,7 +85,8 @@ the command line. See [Workflow](https://github.com/biorand/re0/wiki/Workflow#be
 ./tools/run-beta-agent.ps1 -GameDir '<Resident Evil 0 install folder>'   # or set $env:RE0_GAME_DIR
 ```
 
-The agent offers every item box mode. The files built from Resident Evil HD Remaster (the Box model, the
+The agent offers the seed's item box options (boxes in the rooms, the RE1 list view; the typewriter box is the
+loader's Enhanced option). The files built from Resident Evil HD Remaster (the Box model, the
 box list) are embedded in the randomizer (`src/BioRand.RE0/data/itembox/`, biorand/re0#158), so neither the
 agent nor `biorand-re0 generate` needs RE1HD. See [Item box data](#item-box-data-158) to rebuild them.
 

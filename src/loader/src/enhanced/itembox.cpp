@@ -1,9 +1,14 @@
 // Item box (biorand/re0#129, #132): a box shared by both characters, opened from any typewriter or
 // from item boxes placed in the typewriter rooms.
 //
-// Mod options, from the mods' mod.ini files (both from the last mod whose mod.ini has item_box):
-//   item_box=none|typewriter|box   (default none)
-//   allow_leave=0|1                (default 0: the inventory's Leave option is off while there is a box)
+// Settings: the player's, in Options > Enhanced (optionsmenu.cpp, config.ini [ENHANCED]), read once
+// when the game starts, as the hooks depend on them:
+//   ItemBox=OFF|TYPEWRITER   Item box: the typewriters offer the box (default off)
+//   ItemBoxLeave=OFF|ON      Leave with item box: Leave still drops items while there is a box (default off)
+// A mod's mod.ini item_box (the last mod whose mod.ini has it) is honoured for what only a mod gives:
+// item_box=box (its rooms have item boxes) and item_box=typewriter (a mod made before the option, with
+// typewriter messages that ask for the box) win over the option; item_box=none and allow_leave are
+// not used (ChooseMode in itembox_logic.h).
 //
 // The approach and the patch points follow descawed's re0box (github.com/descawed/re0box), which
 // supports the same build; the code is our own. Every address below was checked against the Jan 28
@@ -15,7 +20,9 @@
 //  * Typewriter. Without an ink ribbon the game shows message 13 and returns to normal play; we let
 //    it ask for a choice instead (the patched message ends with <SEL Yes_No>). With a ribbon it shows
 //    message 12, patched to <SEL Yes_No_Use>. "Yes" without a ribbon, or "Use" with one, asks for room
-//    phase 5 (the inventory) instead of phase 6 (save).
+//    phase 5 (the inventory) instead of phase 6 (save). The two messages are patched in the loaded
+//    commonmsg when the typewriter's prompt starts (PatchTypewriterMessages); a mod's archive that has
+//    them patched already is left as it is.
 //  * Box (item_box=box). The mod places an item box model in each typewriter room, with an examine
 //    zone whose trigger runs the typewriter opcode with bit 0x80 set in its save point. Examined, the
 //    box goes straight to the inventory phase; typewriters are vanilla. The box's obstacle subtype
@@ -37,6 +44,7 @@
 //    the slot load restores it. With item_box=none, whatever follows the vanilla data is written
 //    back unchanged.
 
+#include "game/gui/sGameGUI.h"
 #include "game/gui/sub/uGUISubMenu.h"
 #include "guard.h"
 #include "hook.h"
@@ -53,6 +61,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -454,6 +463,84 @@ namespace
         return 1;
     }
 
+    // --- Typewriter messages ---------------------------------------------------------------------------
+    // Our texts of messages 12 and 13, for every commonmsg table patched this session: a table we patched
+    // may point at them until the game lets it go (a language change loads another), so none is freed.
+    std::vector<std::unique_ptr<std::string>> s_messageTexts;
+    bool s_messagesSeen;          // PatchTypewriterMessages has run (and logged)
+    const void* s_messagesLogged; // the table it logged about last (one line per table)
+    // Message 13 asks to open the box: the no-ribbon path waits for that choice (else it is vanilla).
+    volatile uint8_t s_noRibbonAsks;
+
+    bool IsOurText(const char* text)
+    {
+        for (const auto& t : s_messageTexts)
+            if (t->c_str() == text)
+                return true;
+        return false;
+    }
+
+    // The typewriter's prompt is about to start (typewriter mode): its messages in commonmsg (group 0 of
+    // sGameGUI's loaded messages) get the box's choices, by changing the table's pointers to our texts.
+    void PatchTypewriterMessages()
+    {
+        s_noRibbonAsks = 0;
+        auto gui = game::gui::sGameGUI::mpInstance;
+        mt::rGUIMessage* common = gui != nullptr && gui->mGroupRefs[0] != 0 ? gui->mpGroups[0] : nullptr;
+        const bool loaded = common != nullptr && common->mpTexts != nullptr &&
+                            common->mCount > static_cast<uint32_t>(ib::kUseLabelMessage);
+        const char** texts = loaded ? common->mpTexts : nullptr;
+        const bool logIt = !s_messagesSeen || s_messagesLogged != texts;
+        s_messagesSeen = true;
+        s_messagesLogged = texts;
+        if (texts == nullptr)
+        {
+            if (logIt)
+                enhanced::Log("itembox: error: commonmsg is not loaded; the typewriter doesn't offer the box");
+            return;
+        }
+        const char* language = gui->getLanguageShortName();
+        const ib::TypewriterText* text = ib::FindTypewriterText(language != nullptr ? language : "");
+        const char* use = texts[ib::kUseLabelMessage];
+        if (text == nullptr || use == nullptr || std::strcmp(use, text->useLabel) != 0)
+        {
+            s_noRibbonAsks = texts[ib::kNoRibbonMessage] != nullptr && ib::NoRibbonAsks(texts[ib::kNoRibbonMessage]);
+            if (logIt)
+                enhanced::Log("itembox: error: commonmsg of language '%s' is not one the box knows; the typewriter "
+                              "doesn't offer the box%s", language != nullptr ? language : "?",
+                              s_noRibbonAsks ? " with an ink ribbon (a mod's messages ask without one)" : "");
+            return;
+        }
+        const char* save = texts[ib::kSaveMessage];
+        const char* noRibbon = texts[ib::kNoRibbonMessage];
+        std::string patched;
+        int changed = 0;
+        if (save != nullptr && !IsOurText(save) && !ib::SaveQuestionHasUse(save) && ib::PatchSaveQuestion(save, *text, patched))
+        {
+            s_messageTexts.push_back(std::make_unique<std::string>(patched));
+            texts[ib::kSaveMessage] = s_messageTexts.back()->c_str();
+            changed++;
+        }
+        if (noRibbon != nullptr && !IsOurText(noRibbon) && !ib::NoRibbonAsks(noRibbon) &&
+            ib::PatchNoRibbon(noRibbon, *text, patched))
+        {
+            s_messageTexts.push_back(std::make_unique<std::string>(patched));
+            texts[ib::kNoRibbonMessage] = s_messageTexts.back()->c_str();
+            changed++;
+        }
+        const bool saveOk = texts[ib::kSaveMessage] != nullptr && ib::SaveQuestionHasUse(texts[ib::kSaveMessage]);
+        s_noRibbonAsks = texts[ib::kNoRibbonMessage] != nullptr && ib::NoRibbonAsks(texts[ib::kNoRibbonMessage]);
+        if (logIt || changed != 0)
+            enhanced::Log("itembox: typewriter messages (%s): %d patched; with an ink ribbon %s, without one %s",
+                          text->language, changed, saveOk ? "Use opens the box" : "error: no Use (not the expected message)",
+                          s_noRibbonAsks ? "it asks to open the box" : "error: it doesn't ask (not the expected message)");
+    }
+
+    void __cdecl Hook_TypewriterPrompt()
+    {
+        enhanced::Guarded([] { PatchTypewriterMessages(); });
+    }
+
     // Box: the typewriter opcode, about to prompt, with its save point operand. Returns nonzero when the
     // operand is a box's (bit 0x80): open the box rather than prompt.
     int __cdecl Hook_BoxExamine(int savePoint)
@@ -821,7 +908,8 @@ namespace
         patches.push_back(Branch(kOrganizeEnd2, t, false));
 
         // Typewriter with / without an ink ribbon: remember which, and wait for a choice either way
-        // (state 2.0f; without a ribbon the game would set 0). Only with item_box=typewriter.
+        // (state 2.0f; without a ribbon the game would set 0, unless message 13 doesn't ask: then the
+        // vanilla 0). The flags are kept, as the original's mov keeps them. Only with item_box=typewriter.
         for (const Site* site : {&kHasRibbon, &kNoRibbon})
         {
             if (s_mode != Mode::Typewriter)
@@ -829,10 +917,35 @@ namespace
             bool ribbon = site == &kHasRibbon;
             t = Trampoline([&](Emitter& e) {
                 e.MovByteAbs(reinterpret_cast<uintptr_t>(&s_hadRibbon), ribbon ? 1 : 0);
+                if (!ribbon)
+                {
+                    e.Pushfd();
+                    e.CmpByteAbs(reinterpret_cast<uintptr_t>(&s_noRibbonAsks), 0);
+                    size_t asks = e.JccForward(Jnz);
+                    e.Popfd();
+                    e.MovMemImm(Edi, 0x10, 0);
+                    e.Jmp(site->address + site->length);
+                    e.Bind(asks);
+                    e.Popfd();
+                }
                 e.MovMemImm(Edi, 0x10, 0x40000000);
                 e.Jmp(site->address + site->length);
             });
             add(*site, t, false);
+        }
+
+        // Typewriter prompt (the site box mode uses for its examine): the messages get the box's choices
+        // first (PatchTypewriterMessages), then the original `mov dword [edi+0x10],1.0`.
+        if (s_mode == Mode::Typewriter)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Pushfd();
+                CallPreserving(e, Fn(&Hook_TypewriterPrompt));
+                e.Popfd();
+                e.Bytes(kBoxExamine.expect, kBoxExamine.length);
+                e.Jmp(kBoxExamine.address + kBoxExamine.length);
+            });
+            add(kBoxExamine, t, false);
         }
 
         // Typewriter choice: replaces `cmp dword [esp+0x60],1` (then jne cancel). ZF set = go on.
@@ -1149,28 +1262,45 @@ namespace
         }
     }
 
-    // item_box=, allow_leave= from the mods' mod.ini files: both from the last mod whose mod.ini has item_box.
+    // The mode and Leave: Options > Enhanced, or a mod's item_box (ChooseMode).
     void LoadSettings()
     {
-        std::string mode;
+        const Mode option = enhanced::ItemBoxTypewriterSetting() ? Mode::Typewriter : Mode::None;
+        const bool optionLeave = enhanced::ItemBoxLeaveSetting();
+        std::string modValue;
         const wchar_t* modName = nullptr;
-        if (!enhanced::FindModSettingInGroup("item_box", "item_box", mode, &modName))
-            return;
-        // Both keys from the mod that gives item_box, so two mods can't mix.
-        enhanced::LogW(L"itembox: item_box, allow_leave from the mod.ini of %s", modName);
-        std::string text = "item_box=" + mode + "\n";
-        std::string leave;
-        if (enhanced::FindModSettingInGroup("item_box", "allow_leave", leave))
-            text += "allow_leave=" + leave + "\n";
-
-        ib::Settings settings = ib::ParseSettings(text);
-        for (const std::string& error : settings.errors)
-            enhanced::Log("itembox: %s", error.c_str());
-        s_mode = settings.mode;
-        s_allowLeave = settings.allowLeave;
+        Mode modMode = Mode::None;
+        const Mode* mod = nullptr;
+        if (enhanced::FindModSettingInGroup("item_box", "item_box", modValue, &modName))
+        {
+            ib::Settings settings = ib::ParseSettings("item_box=" + modValue + "\n");
+            for (const std::string& error : settings.errors)
+                enhanced::Log("itembox: %s", error.c_str());
+            modMode = settings.mode;
+            mod = &modMode;
+            std::string leave;
+            if (enhanced::FindModSettingInGroup("item_box", "allow_leave", leave))
+                enhanced::LogW(L"itembox: allow_leave in the mod.ini of %s is not used: Options > Enhanced > Leave with "
+                               L"item box decides", modName);
+        }
+        const ib::Choice choice = ib::ChooseMode(option, optionLeave, mod);
+        if (!choice.note.empty())
+            enhanced::LogW(L"itembox: %hs (the mod.ini of %s)", choice.note.c_str(), modName);
+        s_mode = choice.mode;
+        s_allowLeave = choice.allowLeave;
+        // Tests (the harness, tools/itembox-layout): enhanced-debug.ini item_box= wins over both.
+        std::string debugMode;
+        if (enhanced::DebugItemBox(debugMode))
+        {
+            ib::Settings settings = ib::ParseSettings("item_box=" + debugMode + "\n");
+            for (const std::string& error : settings.errors)
+                enhanced::Log("itembox: enhanced-debug.ini: %s", error.c_str());
+            s_mode = settings.mode;
+            enhanced::Log("itembox: item_box=%s from enhanced-debug.ini", ModeName(s_mode));
+        }
         s_listScreen = enhanced::HasModFile(L"nativePC\\id\\e_rom\\common\\gui\\sub\\other_box.gui");
         if (s_listScreen)
-            enhanced::Log("itembox: the mod has the RE1HD box list (other_box.gui)");
+            enhanced::Log("itembox: the mods have the RE1HD box list (other_box.gui)");
     }
 
     // Box mode without the item box hooks (re0box loaded, game code differs, or an install failure): the
@@ -1231,14 +1361,16 @@ namespace enhanced
     {
         InitializeCriticalSection(&s_lock);
         LoadSettings();
-        Log("itembox: item_box=%s allow_leave=%d", ModeName(s_mode), s_allowLeave ? 1 : 0);
+        Log("itembox: item_box=%s allow_leave=%d (Options > Enhanced: Item box %s, Leave with item box %s)",
+            ModeName(s_mode), s_allowLeave ? 1 : 0, ItemBoxTypewriterSetting() ? "Typewriters" : "Off",
+            ItemBoxLeaveSetting() ? "On" : "Off");
         s_tailMode = s_mode != Mode::None ? TailMode::Boxes : TailMode::Passthrough;
 
         if (Re0BoxRunning())
         {
             if (s_mode == Mode::Typewriter)
-                Log("itembox: note: this mod's typewriter messages offer Enhanced's box; with re0box loaded, "
-                    "re0box handles the typewriter");
+                Log("itembox: note: with re0box loaded, re0box handles the typewriter (Enhanced's messages and "
+                    "box are off)");
             else if (s_mode == Mode::Box)
                 Log("itembox: note: with re0box loaded, the boxes in the typewriter rooms are typewriters (%s)",
                     InstallBoxSavePointFallback() ? "save point fixed" : "error: their save point could not be fixed");
@@ -1258,7 +1390,7 @@ namespace enhanced
                 sites.push_back(&kInventoryUnits);
             if (s_mode == Mode::Typewriter)
             {
-                for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice})
+                for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice, &kBoxExamine})
                     sites.push_back(s);
             }
             else
@@ -1286,8 +1418,8 @@ namespace enhanced
             sitesOk &= CheckSite(*s);
         auto noBox = [] {
             if (s_mode == Mode::Typewriter)
-                Log("itembox: error: the item box is not available: the typewriter still offers it (this mod's "
-                    "messages), but choosing it does nothing");
+                Log("itembox: error: the item box is not available: the typewriters are vanilla (if a mod's "
+                    "messages offer the box, choosing it does nothing)");
             else if (s_mode == Mode::Box)
                 Log("itembox: error: the item box is not available: examining a box in a typewriter room runs that "
                     "room's typewriter instead (%s)",
@@ -1362,6 +1494,11 @@ namespace enhanced
     bool ItemBoxEnabled()
     {
         return s_installed && s_mode != Mode::None;
+    }
+
+    bool ItemBoxAvailable()
+    {
+        return s_installed;
     }
 
     bool ItemBoxDebugOpen(const char** reason)

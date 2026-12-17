@@ -130,6 +130,8 @@ namespace
     const char* const kIniOffOn[] = {"OFF", "ON"};
     const char* const kInventorySizes[] = {"6 (normal)", "8"};
     const char* const kIniInventorySizes[] = {"6", "8"};
+    const char* const kItemBoxModes[] = {"Off", "Typewriters"};
+    const char* const kIniItemBoxModes[] = {"OFF", "TYPEWRITER"};
     enum
     {
         kDoorSkip,
@@ -137,6 +139,8 @@ namespace
         kDisableDemos,
         kFullscreen,
         kInventorySize,
+        kItemBox,
+        kItemBoxLeave,
     };
     Setting s_settings[] = {
         {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0,
@@ -150,6 +154,12 @@ namespace
          kFullscreenModes, kIniFullscreenModes, 2, 0, enhanced::DisplayInstalled},
         {"InventorySize", "Inventory size", "<CNTR>Bag slots per character in new games (prototype). A save keeps its own.",
          kInventorySizes, kIniInventorySizes, 2, 0, enhanced::InventorySitesOk},
+        // The item box (itembox.cpp) installs its hooks for the mode it starts with, so both apply at the next start.
+        {"ItemBox", "Item box", "<CNTR>A box both characters share, opened at any typewriter. Applies when the game starts.",
+         kItemBoxModes, kIniItemBoxModes, 2, 0, enhanced::ItemBoxAvailable},
+        {"ItemBoxLeave", "Leave with item box",
+         "<CNTR>Leave still drops items on the floor while there is an item box. Applies when the game starts.", kOffOn,
+         kIniOffOn, 2, 0, enhanced::ItemBoxAvailable},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     static_assert(kSettingCount <= kVideoRows);
@@ -617,6 +627,16 @@ namespace enhanced
         s_settings[kFullscreen].value = exclusive ? 1 : 0;
         Log("options: %s=%s (test)", s_settings[kFullscreen].key, s_settings[kFullscreen].iniValues[s_settings[kFullscreen].value]);
         SaveSettings();
+    }
+
+    bool ItemBoxTypewriterSetting()
+    {
+        return s_settings[kItemBox].value != 0;
+    }
+
+    bool ItemBoxLeaveSetting()
+    {
+        return s_settings[kItemBoxLeave].value != 0;
     }
 
     void InstallOptionsMenu()

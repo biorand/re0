@@ -83,7 +83,7 @@ public sealed class Re0Randomizer
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
         mod.MemoryPatches.AddRange(EnemyHealthPatches.Create(generation.Health));
         mod.DoorChanges.AddRange(generation.Doors);
-        AddItemBox(mod, itemBox, options.GameInputPath);
+        AddItemBox(mod, itemBox);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -130,27 +130,19 @@ public sealed class Re0Randomizer
     }
 
     /// <summary>
-    /// The item box (biorand/re0#129); its loader settings are in <see cref="ModIniFileName"/>. With
-    /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
-    /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
-    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, unless <see cref="ItemBoxOptions.List"/> is off
-    /// (biorand/re0#161), RE1HD's box list over the inventory's box window (<see cref="ItemBoxList"/>,
-    /// biorand/re0#133). The RE1HD files are embedded
-    /// (<see cref="ItemBoxData"/>, biorand/re0#158). Nothing with the item box set to None.
+    /// The item box files. With <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in
+    /// every typewriter room (<see cref="ItemBoxRooms"/>), and <c>item_box=box</c> in <see cref="ModIniFileName"/>.
+    /// Unless <see cref="ItemBoxOptions.List"/> is off (biorand/re0#161), RE1HD's box list (<see cref="ItemBoxList"/>,
+    /// biorand/re0#133), in every seed: the loader's own typewriter box (its Enhanced option, which the player can turn
+    /// on at any time) uses it too. The RE1HD files are embedded (<see cref="ItemBoxData"/>, biorand/re0#158). The
+    /// typewriter's messages are the loader's (it adds the box's choices to the loaded messages).
     /// </summary>
-    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
+    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox)
     {
-        if (!itemBox.Enabled)
-            return;
         if (itemBox.Mode == ItemBoxMode.Box)
         {
             mod.AddFile(ItemBoxData.BoxArcPath, ItemBoxData.GetBoxArc());
             mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
-        }
-        else
-        {
-            foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
-                mod.AddFile(ModBuilder.GetModPath(path), data);
         }
         if (itemBox.List)
         {
@@ -164,7 +156,7 @@ public sealed class Re0Randomizer
     /// <c>description</c> name the mod in the loader's log. With door randomization, <c>start=&lt;room&gt;:&lt;entry&gt;</c>:
     /// on a new game the loader brings Billy into the party and warps to this room; Solo (biorand/re0#164) adds
     /// <c>partner=0</c> (straight to the room, Rebecca alone) and <c>partner_join=&lt;room&gt;:&lt;entry&gt;</c> (Billy joins
-    /// there, the end piece's entrance). With an item box, <c>item_box</c> and <c>allow_leave</c>.
+    /// there, the end piece's entrance). With item boxes in the rooms, <c>item_box=box</c>.
     /// </summary>
     internal static byte[] CreateModIni(int seed, string version, DoorStart? start, ItemBoxOptions itemBox)
     {

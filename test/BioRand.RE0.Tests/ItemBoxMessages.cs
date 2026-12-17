@@ -1,18 +1,19 @@
-using IntelOrca.Biohazard.Mt.Arc;
+using IntelOrca.Biohazard.BioRand.RE0.Mod;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
-/// The typewriter messages for the typewriter item box (biorand/re0#129), in every language the game
-/// ships. The loader makes the typewriter ask for a choice with or without an ink ribbon; these
-/// messages give the player the choices:
+/// The typewriter messages of the typewriter item box (biorand/re0#129), in every language the game ships. The
+/// loader adds them to the loaded <c>commonmsg</c> itself (<c>kTypewriterTexts</c> and <c>PatchSaveQuestion</c> /
+/// <c>PatchNoRibbon</c> in <c>src/loader/src/enhanced/itembox_logic.h</c>), since the typewriter box became its
+/// Enhanced option; the generator used to patch them into the seed's <c>msg_&lt;lang&gt;.arc</c>. This copy checks the
+/// loader's: the same texts (<see cref="ItemBoxTests"/>), and every character in the game's font for its language
+/// (a game-data test). The changes:
 /// <list type="bullet">
 /// <item>message 12 (ink ribbon): "Record data?" with <c>&lt;SEL Yes_No_Use&gt;</c>; "Use" opens the box.</item>
 /// <item>message 13 (no ink ribbon): the vanilla text, then a page asking to open the box with
 /// <c>&lt;SEL Yes_No&gt;</c>.</item>
 /// </list>
-/// The texts only use characters that the language's own messages already use, so the game's font
-/// has them (checked by a test against the game files).
 /// </summary>
 public static class ItemBoxMessages
 {
@@ -53,45 +54,6 @@ public static class ItemBoxMessages
     public static string GetArcPath(string language) => $@"{ArcDirectory}\msg_{language}.arc";
 
     public static string GetCommonMessagePath(string language) => $@"message\message_commonmsg_{language}";
-
-    /// <summary>
-    /// The patched <c>msg_&lt;lang&gt;.arc</c> of every language, by path relative to <c>nativePC</c>.
-    /// Every language's archive must be in the game folder: a language left vanilla would show the
-    /// no-ribbon message without a choice, while the loader waits for one.
-    /// </summary>
-    public static IReadOnlyDictionary<string, byte[]> BuildArcs(string gamePath)
-    {
-        var missing = Texts
-            .Select(x => GetArcPath(x.Language))
-            .Where(x => !File.Exists(ModBuilder.GetNativePath(gamePath, x)))
-            .ToArray();
-        if (missing.Length != 0)
-        {
-            throw new RandomizerUserException(
-                "The item box needs the game's message archives, and these are missing from the game directory: " +
-                string.Join(", ", missing.Select(x => "nativePC/" + x.Replace('\\', '/'))) +
-                ". Set the item box to None or restore them (verify the game files).");
-        }
-        var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var text in Texts)
-        {
-            var path = ModBuilder.GetNativePath(gamePath, GetArcPath(text.Language));
-            result[GetArcPath(text.Language)] = PatchArc(new ArcFile(File.ReadAllBytes(path)), text);
-        }
-        return result;
-    }
-
-    public static byte[] PatchArc(ArcFile arc, Text text)
-    {
-        var index = arc.IndexOf(GetCommonMessagePath(text.Language), GmdTypeHash);
-        if (index == -1)
-            throw new InvalidDataException($"{GetArcPath(text.Language)} has no {GetCommonMessagePath(text.Language)}.");
-        var gmd = new GmdFile(arc.GetFileData(index).Span);
-        Patch(gmd, text);
-        var builder = arc.ToBuilder();
-        builder.Replace(index, gmd.ToArray());
-        return builder.ToArcFile().Data.ToArray();
-    }
 
     /// <summary>
     /// Changes messages 12 and 13 of a vanilla <c>commonmsg</c>.

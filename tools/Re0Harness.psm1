@@ -275,9 +275,11 @@ function Set-Re0Debug {
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
     -Give <item id>[:<count>] puts items in Rebecca's bag in the first room (two-slot items too).
-    -BoxItems <item id>[:<count>],... fills the item box in the first room (seeds with a box). -Bot enables the
-    named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier). -SubmenuPort runs
-    the inventory screen's state machine in C++ (submenu_port=1; not with the item box or the inventory size on).
+    -BoxItems <item id>[:<count>],... fills the item box in the first room (with an item box on). -ItemBox None,
+    Typewriter or Box sets the item box mode (item_box=), over Options > Enhanced > Item box and the mods' item_box.
+    -Bot enables the named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
+    -OriginalSubmenu keeps the inventory screen's original state machine instead of its C++ port (submenu_port=0; the
+    bags then stay at 6 slots, and the item box patches the original).
     Needs the loader (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
     #>
     [CmdletBinding()]
@@ -289,7 +291,8 @@ function Set-Re0Debug {
         [int]$WarpDelayMs = 0,
         [switch]$Bot,
         [string]$BotSpeed,
-        [switch]$SubmenuPort,
+        [ValidateSet('None', 'Typewriter', 'Box')][string]$ItemBox,
+        [switch]$OriginalSubmenu,
         [string]$GameDir
     )
     $lines = @('# Resident Evil 0: Enhanced debug options (for tests; delete this file to turn them off)')
@@ -300,7 +303,8 @@ function Set-Re0Debug {
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
-    if ($SubmenuPort) { $lines += 'submenu_port=1' }
+    if ($ItemBox) { $lines += "item_box=$($ItemBox.ToLowerInvariant())" }
+    if ($OriginalSubmenu) { $lines += 'submenu_port=0' }
     $path = Get-Re0DebugIniPath $GameDir
     Set-Content -LiteralPath $path -Value $lines -Encoding ascii
     Write-Verbose "wrote $path"

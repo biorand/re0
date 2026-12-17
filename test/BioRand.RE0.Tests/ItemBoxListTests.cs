@@ -156,12 +156,13 @@ public sealed class ItemBoxListTests
     }
 
     [GameDataFact]
-    public void AddItemBox_AddsTheEmbeddedListInBothModes()
+    public void AddItemBox_AddsTheEmbeddedList_WithOrWithoutBoxes()
     {
-        foreach (var mode in new[] { ItemBoxMode.Typewriter, ItemBoxMode.Box })
+        // Every seed has the list (the loader's typewriter box uses it too), unless the list is off.
+        foreach (var mode in new[] { ItemBoxMode.None, ItemBoxMode.Box })
         {
             var mod = new ModBuilder(GameData.RequiredDirectory);
-            Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = mode }, GameData.RequiredDirectory);
+            Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = mode });
             using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
             foreach (var (path, data) in ItemBoxData.GetListFiles())
             {
@@ -175,10 +176,10 @@ public sealed class ItemBoxListTests
     }
 
     [GameDataFact]
-    public void AddItemBox_None_AddsNothing()
+    public void AddItemBox_NoneWithoutList_AddsNothing()
     {
         var mod = new ModBuilder(GameData.RequiredDirectory);
-        Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = ItemBoxMode.None }, GameData.RequiredDirectory);
+        Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = ItemBoxMode.None, List = false });
         using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
         Assert.DoesNotContain(archive.Entries, x => x.FullName.StartsWith("nativePC/id/", StringComparison.Ordinal));
         Assert.DoesNotContain(archive.Entries, x => x.FullName == ItemBoxData.BoxArcPath);

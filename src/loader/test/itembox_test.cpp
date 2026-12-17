@@ -510,6 +510,10 @@ namespace
         Emitter e(buf, sizeof(buf), 0x57AD69);
         e.MovMemImm(Edi, 0x10, 0x40000000);
         CHECK(Same(buf, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x00, 0x40}));
+        Emitter ef(buf, sizeof(buf), 0x57AC6E);
+        ef.Pushfd();
+        ef.Popfd();
+        CHECK(Same(buf, {0x9C, 0x9D}));
         Emitter e2(buf, sizeof(buf), 0x5E3ECA);
         e2.MovMemReg(Edi, 0x2BC, Eax);
         CHECK(Same(buf, {0x89, 0x87, 0xBC, 0x02, 0x00, 0x00}));
@@ -842,6 +846,68 @@ namespace
         CHECK(list::RgbaToAbgr(0x87BC7AFF) == 0xFF7ABC87u);
         CHECK(list::RgbaToAbgr(0) == 0u);
     }
+
+    void TestChooseMode()
+    {
+        // No item_box in any mod.ini: the Enhanced options.
+        Choice c = ChooseMode(Mode::Typewriter, true, nullptr);
+        CHECK(c.mode == Mode::Typewriter && c.allowLeave && c.note.empty());
+        c = ChooseMode(Mode::None, false, nullptr);
+        CHECK(c.mode == Mode::None && !c.allowLeave && c.note.empty());
+        // A mod's boxes in the rooms, or its typewriter messages, win over the option; Leave stays the option's.
+        const Mode box = Mode::Box, typewriter = Mode::Typewriter, none = Mode::None;
+        c = ChooseMode(Mode::None, false, &box);
+        CHECK(c.mode == Mode::Box && !c.allowLeave && !c.note.empty());
+        c = ChooseMode(Mode::Typewriter, true, &box);
+        CHECK(c.mode == Mode::Box && c.allowLeave);
+        c = ChooseMode(Mode::None, false, &typewriter);
+        CHECK(c.mode == Mode::Typewriter && !c.note.empty());
+        // item_box=none decides nothing.
+        c = ChooseMode(Mode::Typewriter, false, &none);
+        CHECK(c.mode == Mode::Typewriter && !c.note.empty());
+        c = ChooseMode(Mode::None, false, &none);
+        CHECK(c.mode == Mode::None);
+    }
+
+    void TestTypewriterMessages()
+    {
+        // The game's eight text languages, each with its Use label; nothing else.
+        for (const char* lang : {"eng", "fre", "ger", "ita", "spa", "jpn", "chS", "chT"})
+            CHECK(FindTypewriterText(lang) != nullptr);
+        CHECK(FindTypewriterText("rus") == nullptr);
+        CHECK(FindTypewriterText("") == nullptr);
+        CHECK(std::string(FindTypewriterText("ger")->hintAfter) == ": Kiste \xC3\xB6" "ffnen)");
+        CHECK(std::string(FindTypewriterText("spa")->openQuestion) == "\xC2\xBF" "Abrir el ba\xC3\xBAl?");
+
+        const TypewriterText& eng = *FindTypewriterText("eng");
+        const std::string save = "\r\n<CNTR>There is a typewriter.<PAGE>\r\nRecord data?\r\n<SEL Yes_No>";
+        std::string out;
+        CHECK(PatchSaveQuestion(save, eng, out));
+        CHECK(out == "\r\n<CNTR>There is a typewriter.<PAGE>\r\nRecord data? (<RGB 3CFF3C>Use</RGB>: open the item "
+                     "box)\r\n<SEL Yes_No_Use>");
+        CHECK(SaveQuestionHasUse(out));
+        CHECK(!SaveQuestionHasUse(save));
+        // Already patched (a mod's archive), or not the save question: left alone.
+        const std::string patched = out;
+        CHECK(!PatchSaveQuestion(patched, eng, out) && out.empty());
+        CHECK(!PatchSaveQuestion("Record data?\r\n<SEL Yes_No>", eng, out)); // no <PAGE>
+        CHECK(!PatchSaveQuestion("", eng, out));
+
+        const TypewriterText& jpn = *FindTypewriterText("jpn");
+        CHECK(PatchSaveQuestion("a<PAGE>\r\nb\r\n<SEL Yes_No>", jpn, out));
+        CHECK(out == std::string("a<PAGE>\r\nb\xEF\xBC\x88<RGB 3CFF3C>\xE4\xBD\xBF\xE3\x81\x86</RGB>") + jpn.hintAfter +
+                         "\r\n<SEL Yes_No_Use>");
+
+        const std::string noRibbon = "\r\n<CNTR>There is a typewriter.<PAGE>\r\nIf you have an <RGB 3CFF3C>ink "
+                                     "ribbon</RGB>,\r\nyou can save your data.";
+        CHECK(PatchNoRibbon(noRibbon, eng, out));
+        CHECK(out == noRibbon + "<PAGE>\r\nOpen the item box?\r\n<SEL Yes_No>");
+        CHECK(NoRibbonAsks(out));
+        CHECK(!NoRibbonAsks(noRibbon));
+        const std::string asks = out;
+        CHECK(!PatchNoRibbon(asks, eng, out)); // already asks
+        CHECK(!PatchNoRibbon("If you have an ink ribbon, you can save your data.", eng, out)); // not green
+    }
 }
 
 int main()
@@ -868,6 +934,8 @@ int main()
     TestListHighlightAndKeys();
     TestListOf();
     TestListCounts();
+    TestChooseMode();
+    TestTypewriterMessages();
 
     if (g_failures != 0)
     {

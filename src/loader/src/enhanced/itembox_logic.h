@@ -516,6 +516,150 @@ namespace enhanced::itembox
         return settings;
     }
 
+    // Where the mode comes from. The player chooses Off or Typewriter in Options > Enhanced > Item box
+    // (config.ini [ENHANCED] ItemBox), and Leave in Options > Enhanced > Leave with item box (ItemBoxLeave).
+    // A mod's mod.ini item_box is still read, for what only a mod can provide: `box` (the mod places item
+    // boxes in the typewriter rooms, which need box mode) and `typewriter` (a mod made before the option,
+    // whose typewriter messages ask for the box and wait for a choice) both win over the option. `none`
+    // means nothing: the option decides. A mod's allow_leave is not used: Leave is the player's.
+    struct Choice
+    {
+        Mode mode = Mode::None;
+        bool allowLeave = false;
+        std::string note; // why the mod's item_box won or was ignored, for the log (empty without one)
+    };
+
+    // option: the Enhanced setting (None or Typewriter); mod: the mod.ini item_box, or null for none.
+    inline Choice ChooseMode(Mode option, bool optionLeave, const Mode* mod)
+    {
+        Choice choice;
+        choice.mode = option;
+        choice.allowLeave = optionLeave;
+        if (mod == nullptr)
+            return choice;
+        if (*mod == Mode::Box)
+        {
+            choice.mode = Mode::Box;
+            choice.note = "item_box=box: the mod places item boxes in the typewriter rooms (box mode, whatever "
+                          "Options > Enhanced > Item box says)";
+        }
+        else if (*mod == Mode::Typewriter)
+        {
+            choice.mode = Mode::Typewriter;
+            choice.note = "item_box=typewriter: the mod's typewriter messages offer the box (typewriter mode, "
+                          "whatever Options > Enhanced > Item box says)";
+        }
+        else
+            choice.note = "item_box=none: ignored, Options > Enhanced > Item box decides";
+        return choice;
+    }
+
+    // --- Typewriter messages (commonmsg) ------------------------------------------------------------
+    // In typewriter mode the typewriter offers the box. The game's typewriter shows message 12 of
+    // commonmsg with an ink ribbon ("There is a typewriter.<PAGE>\r\nRecord data?\r\n<SEL Yes_No>") and
+    // 13 without one ("There is a typewriter.<PAGE>If you have an ink ribbon, you can save your data.").
+    // The loader rewrites both in the loaded message table (itembox.cpp), as BioRand's generator used to
+    // in the mod's msg_<lang>.arc: 12 gets a third choice, Use (message 99, the game's own word), with a
+    // hint after the question; 13 gets a page that asks to open the box. A page with a <SEL ...> shows its
+    // text on one line, so the hint follows the question after a space (jpn, chS and chT: a full-width
+    // parenthesis, no space). Every added character is already in that language's messages, so its font
+    // has it (checked by BioRand's game-data test when the generator patched the archives).
+
+    inline constexpr int kSaveMessage = 12;     // "Record data?", with an ink ribbon
+    inline constexpr int kNoRibbonMessage = 13; // "If you have an ink ribbon, ...", without one
+    inline constexpr int kUseLabelMessage = 99; // "Use": the third choice of <SEL Yes_No_Use>
+
+    // A language's added text (UTF-8): the hint is hintBefore + the Use label in green + hintAfter.
+    struct TypewriterText
+    {
+        const char* language; // sGameGUI's short name
+        const char* useLabel; // message 99, which must match
+        const char* hintBefore;
+        const char* hintAfter;
+        const char* openQuestion; // message 13's added page
+    };
+
+    inline constexpr TypewriterText kTypewriterTexts[] = {
+        {"eng", "Use", " (", ": open the item box)", "Open the item box?"},
+        {"fre", "Utiliser", " (", " : ouvrir la malle)", "Ouvrir la malle ?"},
+        // Verwenden (…: Kiste öffnen) | Die Kiste öffnen?
+        {"ger", "Verwenden", " (", ": Kiste \xC3\xB6" "ffnen)", "Die Kiste \xC3\xB6" "ffnen?"},
+        {"ita", "Usa", " (", ": apri il baule)", "Aprire il baule?"},
+        // Usar (…: abrir el baúl) | ¿Abrir el baúl?
+        {"spa", "Usar", " (", ": abrir el ba\xC3\xBAl)", "\xC2\xBF" "Abrir el ba\xC3\xBAl?"},
+        // 使う （…：アイテムボックスを開く） | アイテムボックスを開きますか？
+        {"jpn", "\xE4\xBD\xBF\xE3\x81\x86", "\xEF\xBC\x88",
+         "\xEF\xBC\x9A\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x86\xE3\x83\xA0\xE3\x83\x9C\xE3\x83\x83\xE3\x82\xAF\xE3\x82\xB9"
+         "\xE3\x82\x92\xE9\x96\x8B\xE3\x81\x8F\xEF\xBC\x89",
+         "\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x86\xE3\x83\xA0\xE3\x83\x9C\xE3\x83\x83\xE3\x82\xAF\xE3\x82\xB9\xE3\x82\x92"
+         "\xE9\x96\x8B\xE3\x81\x8D\xE3\x81\xBE\xE3\x81\x99\xE3\x81\x8B\xEF\xBC\x9F"},
+        // 使用 （…：打开道具箱） | 打开道具箱？
+        {"chS", "\xE4\xBD\xBF\xE7\x94\xA8", "\xEF\xBC\x88",
+         "\xEF\xBC\x9A\xE6\x89\x93\xE5\xBC\x80\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x89",
+         "\xE6\x89\x93\xE5\xBC\x80\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x9F"},
+        // 使用 （…：打開道具箱） | 打開道具箱？
+        {"chT", "\xE4\xBD\xBF\xE7\x94\xA8", "\xEF\xBC\x88",
+         "\xEF\xBC\x9A\xE6\x89\x93\xE9\x96\x8B\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x89",
+         "\xE6\x89\x93\xE9\x96\x8B\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x9F"},
+    };
+
+    // The added text of a language (sGameGUI's short name), or null for one the game doesn't have.
+    inline const TypewriterText* FindTypewriterText(std::string_view language)
+    {
+        for (const TypewriterText& t : kTypewriterTexts)
+            if (language == t.language)
+                return &t;
+        return nullptr;
+    }
+
+    inline bool EndsWith(std::string_view s, std::string_view end)
+    {
+        return s.size() >= end.size() && s.substr(s.size() - end.size()) == end;
+    }
+
+    // Message 12 asks for Use already (a mod's patched archive, or ours).
+    inline bool SaveQuestionHasUse(std::string_view save)
+    {
+        return EndsWith(save, "<SEL Yes_No_Use>");
+    }
+
+    // Message 13 asks to open the box already.
+    inline bool NoRibbonAsks(std::string_view noRibbon)
+    {
+        return noRibbon.find("<SEL") != std::string_view::npos;
+    }
+
+    // Message 12 with Use. False when save isn't the typewriter's save question (out is then empty).
+    inline bool PatchSaveQuestion(std::string_view save, const TypewriterText& text, std::string& out)
+    {
+        constexpr std::string_view kYesNo = "\r\n<SEL Yes_No>";
+        out.clear();
+        if (save.find("<PAGE>") == std::string_view::npos || !EndsWith(save, kYesNo))
+            return false;
+        out.append(save.substr(0, save.size() - kYesNo.size()));
+        out += text.hintBefore;
+        out += "<RGB 3CFF3C>";
+        out += text.useLabel;
+        out += "</RGB>";
+        out += text.hintAfter;
+        out += "\r\n<SEL Yes_No_Use>";
+        return true;
+    }
+
+    // Message 13 with the box question. False when noRibbon isn't the typewriter's ink ribbon message (it
+    // names the ink ribbon in green and has no choice).
+    inline bool PatchNoRibbon(std::string_view noRibbon, const TypewriterText& text, std::string& out)
+    {
+        out.clear();
+        if (NoRibbonAsks(noRibbon) || noRibbon.find("<RGB 3CFF3C>") == std::string_view::npos)
+            return false;
+        out.append(noRibbon);
+        out += "<PAGE>\r\n";
+        out += text.openQuestion;
+        out += "\r\n<SEL Yes_No>";
+        return true;
+    }
+
     // --- Save data decisions ------------------------------------------------------------------------
 
     enum class TailMode

@@ -30,12 +30,14 @@ public static class Re0ConfigurationDefinition
 
     private static void AddItemBoxOptions(RandomizerConfigurationDefinition.Page page)
     {
+        // The item box at the typewriters and Leave are the loader's Enhanced options (Options > Enhanced in the game):
+        // the seed only places boxes, which needs its room files, and ships the box list.
         var group = page.CreateGroup("Item Box");
         group.Items.Add(new GroupItem()
         {
             Id = ItemBoxOptions.ModeKey,
-            Label = "Item box",
-            Description = "None keeps the vanilla game. Typewriter opens a shared item box from any typewriter. Box places the item box from Resident Evil HD Remaster in every typewriter room.",
+            Label = "Item boxes in rooms",
+            Description = "Box places the item box from Resident Evil HD Remaster in every typewriter room. None leaves the rooms as they are. The box at the typewriters is in the game, under Options > Enhanced > Item box.",
             Type = "dropdown",
             Options = ItemBoxOptions.ModeOptions,
             Default = nameof(ItemBoxMode.None)
@@ -44,17 +46,9 @@ public static class Re0ConfigurationDefinition
         {
             Id = ItemBoxOptions.ListKey,
             Label = "RE1 list view",
-            Description = "Show the box as the scrolling list from Resident Evil HD Remaster. Off opens the box in the game's own partner bag window, six slots at a time. Only with an item box.",
+            Description = "Show any item box as the scrolling list from Resident Evil HD Remaster. Off opens the box in the game's own partner bag window, six slots at a time.",
             Type = "switch",
             Default = true
-        });
-        group.Items.Add(new GroupItem()
-        {
-            Id = ItemBoxOptions.AllowLeaveKey,
-            Label = "Allow leaving items",
-            Description = "Keep the inventory's Leave option, which drops an item on the floor, while there is an item box. Off by default, as in re0box.",
-            Type = "switch",
-            Default = false
         });
     }
 

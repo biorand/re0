@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.RegularExpressions;
 using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arc;
@@ -7,7 +8,7 @@ using IntelOrca.Biohazard.Mt.Arc;
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
-/// The item box (biorand/re0#129): settings, the seed files and the typewriter messages.
+/// The item box (biorand/re0#129): the seed's settings and files, and the typewriter messages the loader adds.
 /// </summary>
 public class ItemBoxTests
 {
@@ -22,28 +23,20 @@ public class ItemBoxTests
         var options = ItemBoxOptions.FromConfiguration(TestMaps.DefaultConfig(RealMap));
         Assert.Equal(ItemBoxMode.None, options.Mode);
         Assert.False(options.Enabled);
-        Assert.False(options.AllowLeave);
+        Assert.True(options.List);
     }
 
     [Theory]
-    [InlineData("Typewriter", ItemBoxMode.Typewriter)]
-    [InlineData("typewriter", ItemBoxMode.Typewriter)]
     [InlineData("None", ItemBoxMode.None)]
     [InlineData("Box", ItemBoxMode.Box)]
+    [InlineData("box", ItemBoxMode.Box)]
     [InlineData("1", ItemBoxMode.None)]
+    // The typewriter box is the loader's Enhanced option now: a profile that still has it places no boxes.
+    [InlineData("Typewriter", ItemBoxMode.None)]
     public void Options_ParsesMode(string value, ItemBoxMode expected)
     {
         var options = ItemBoxOptions.FromConfiguration(Config($$"""{"{{ItemBoxOptions.ModeKey}}": "{{value}}"}"""));
         Assert.Equal(expected, options.Mode);
-    }
-
-    [Fact]
-    public void Options_AllowLeave()
-    {
-        var options = ItemBoxOptions.FromConfiguration(Config(
-            $$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter", "{{ItemBoxOptions.AllowLeaveKey}}": true}"""));
-        Assert.True(options.Enabled);
-        Assert.True(options.AllowLeave);
     }
 
     [Fact]
@@ -52,31 +45,25 @@ public class ItemBoxTests
         var definition = Re0ConfigurationDefinition.Create(RealMap);
         var page = Assert.Single(definition.Pages, p => p.Label == "General");
         var group = Assert.Single(page.Groups, g => g.Label == "Item Box");
-        Assert.Equal([ItemBoxOptions.ModeKey, ItemBoxOptions.ListKey, ItemBoxOptions.AllowLeaveKey], group.Items.Select(x => x.Id ?? "").ToArray());
+        // The typewriter box and Leave are the loader's Enhanced options, not the seed's.
+        Assert.Equal([ItemBoxOptions.ModeKey, ItemBoxOptions.ListKey], group.Items.Select(x => x.Id ?? "").ToArray());
 
         var mode = group.Items[0];
         Assert.Equal("dropdown", mode.Type);
         Assert.Equal(nameof(ItemBoxMode.None), mode.Default);
-        Assert.Equal(Enum.GetNames<ItemBoxMode>(), mode.Options);
+        Assert.Equal(["None", "Box"], mode.Options!);
 
         var list = group.Items[1];
         Assert.Equal("switch", list.Type);
         Assert.Equal(true, list.Default);
         Assert.Null(group.Warning);
-
-        var leave = group.Items[2];
-        Assert.Equal("switch", leave.Type);
-        Assert.Equal(false, leave.Default);
     }
 
     [Fact]
     public void SeedIni_HasLoaderNames()
     {
-        var ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = false }.ToModIni();
-        Assert.Contains("item_box=typewriter\n", ini);
-        Assert.Contains("allow_leave=0\n", ini);
-        ini = new ItemBoxOptions { Mode = ItemBoxMode.Typewriter, AllowLeave = true }.ToModIni();
-        Assert.Contains("allow_leave=1\n", ini);
+        // Only item_box: the loader takes Leave from its own option.
+        Assert.Equal("item_box=box\n", new ItemBoxOptions { Mode = ItemBoxMode.Box }.ToModIni());
         Assert.Equal("none", ItemBoxOptions.GetLoaderName(ItemBoxMode.None));
         // Every mode has a loader name, so adding one (#132) can't be forgotten here.
         Assert.All(Enum.GetValues<ItemBoxMode>(), x => Assert.False(string.IsNullOrEmpty(ItemBoxOptions.GetLoaderName(x))));
@@ -172,44 +159,90 @@ public class ItemBoxTests
     }
 
     [Fact]
-    public void BuildArcs_AnyLanguageMissing_IsAUserError()
+    public void Texts_MatchTheLoaders()
     {
-        var dir = Directory.CreateTempSubdirectory("biorand-itembox-");
-        try
+        // The loader adds these texts itself (itembox_logic.h, kTypewriterTexts); this copy is the one the game-data
+        // test checks against the fonts.
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "biorand-re0.slnx")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var source = File.ReadAllText(Path.Combine(dir.FullName, "src", "loader", "src", "enhanced", "itembox_logic.h"));
+        var start = source.IndexOf("kTypewriterTexts[] = {", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("\n    };", start, StringComparison.Ordinal);
+        var block = string.Join('\n', source[start..end].Split('\n').Skip(1).Select(x => x.Trim()).Where(x => !x.StartsWith("//", StringComparison.Ordinal)));
+        var loader = new List<string[]>();
+        foreach (Match entry in Regex.Matches(block, @"\{((?:[^{}""]|""(?:[^""\\]|\\.)*"")*)\}"))
         {
-            // Every archive but English (empty files: the check comes before any is read).
-            foreach (var text in ItemBoxMessages.Texts.Where(x => x.Language != "eng"))
+            // Each field: adjacent string literals ("a" "b"), each one decoded as C does, separated by commas.
+            var fields = new List<string>();
+            var current = new List<byte>();
+            var any = false;
+            foreach (Match token in Regex.Matches(entry.Groups[1].Value, @"""((?:[^""\\]|\\.)*)""|,"))
             {
-                var path = ModBuilder.GetNativePath(dir.FullName, ItemBoxMessages.GetArcPath(text.Language));
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllBytes(path, []);
+                if (token.Value == ",")
+                {
+                    fields.Add(Encoding.UTF8.GetString(current.ToArray()));
+                    current.Clear();
+                    any = false;
+                    continue;
+                }
+                current.AddRange(DecodeCString(token.Groups[1].Value));
+                any = true;
             }
-            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxMessages.BuildArcs(dir.FullName));
-            Assert.Contains("msg_eng.arc", ex.Message);
-            Assert.DoesNotContain("msg_fre.arc", ex.Message);
+            if (any)
+                fields.Add(Encoding.UTF8.GetString(current.ToArray()));
+            loader.Add([.. fields]);
         }
-        finally
+        Assert.Equal(ItemBoxMessages.Texts.Count, loader.Count);
+        foreach (var text in ItemBoxMessages.Texts)
         {
-            dir.Delete(true);
+            var row = Assert.Single(loader, x => x[0] == text.Language);
+            Assert.Equal(5, row.Length);
+            Assert.Equal(text.UseLabel, row[1]);
+            Assert.Equal(text.UseHint, row[2] + "{0}" + row[3]);
+            Assert.Equal(text.OpenQuestion, row[4]);
         }
+    }
+
+    /// <summary>The bytes of a C string literal's body: UTF-8 text and \xHH escapes (as greedy as C's).</summary>
+    private static byte[] DecodeCString(string literal)
+    {
+        var bytes = new List<byte>();
+        for (var i = 0; i < literal.Length; i++)
+        {
+            if (literal[i] != '\\')
+            {
+                bytes.AddRange(Encoding.UTF8.GetBytes(literal[i].ToString()));
+                continue;
+            }
+            var c = literal[++i];
+            if (c == 'x')
+            {
+                var hex = new string(literal.Skip(i + 1).TakeWhile(Uri.IsHexDigit).ToArray());
+                bytes.Add(Convert.ToByte(hex, 16));
+                i += hex.Length;
+            }
+            else
+                bytes.Add((byte)(c switch { 'r' => '\r', 'n' => '\n', _ => c }));
+        }
+        return [.. bytes];
     }
 
     [GameDataFact]
     public void GameData_EveryLanguagePatches_WithCharactersTheFontHas()
     {
+        // What the loader does to the loaded commonmsg (itembox_logic.h), on the game's own messages: messages 12 and
+        // 13 are the ones it expects in every language, and only they change.
         var gamePath = GameData.RequiredDirectory;
-        var arcs = ItemBoxMessages.BuildArcs(gamePath);
-        Assert.Equal(ItemBoxMessages.Texts.Count, arcs.Count);
         foreach (var text in ItemBoxMessages.Texts)
         {
             var vanilla = new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(gamePath, ItemBoxMessages.GetArcPath(text.Language))));
-            var patched = new ArcFile(arcs[ItemBoxMessages.GetArcPath(text.Language)]);
-            Assert.Equal(vanilla.Count, patched.Count);
-
             var commonPath = ItemBoxMessages.GetCommonMessagePath(text.Language);
             var before = new GmdFile(vanilla.GetFileData(vanilla.IndexOf(commonPath, ItemBoxMessages.GmdTypeHash)).Span);
-            var after = new GmdFile(patched.GetFileData(patched.IndexOf(commonPath, ItemBoxMessages.GmdTypeHash)).Span);
-            Assert.Equal(before.Messages.Length, after.Messages.Length);
+            var after = new GmdFile(vanilla.GetFileData(vanilla.IndexOf(commonPath, ItemBoxMessages.GmdTypeHash)).Span);
+            ItemBoxMessages.Patch(after, text);
             for (var i = 0; i < before.Messages.Length; i++)
             {
                 if (i is ItemBoxMessages.SaveMessage or ItemBoxMessages.NoRibbonMessage)
@@ -219,13 +252,6 @@ public class ItemBoxTests
             Assert.EndsWith("\r\n<SEL Yes_No_Use>", after.Messages[ItemBoxMessages.SaveMessage]);
             Assert.StartsWith(before.Messages[ItemBoxMessages.NoRibbonMessage], after.Messages[ItemBoxMessages.NoRibbonMessage]);
             Assert.EndsWith("\r\n<SEL Yes_No>", after.Messages[ItemBoxMessages.NoRibbonMessage]);
-
-            // Every other entry is unchanged.
-            for (var i = 0; i < vanilla.Count; i++)
-            {
-                if (vanilla[i].Path == patched[i].Path && vanilla[i].Path != commonPath)
-                    Assert.True(vanilla.GetCompressedData(i).Span.SequenceEqual(patched.GetCompressedData(i).Span), vanilla[i].Path);
-            }
 
             // The font only has the characters the language uses: everything we add must already appear
             // in the language's own messages.
@@ -261,24 +287,25 @@ public class ItemBoxTests
             new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory }).Assets[0].Data);
 
     [GameDataFact]
-    public void Mod_Typewriter_HasModIniSettingsAndMessageArcs()
+    public void Mod_Box_HasModIniSettingAndNoMessageArcs()
     {
-        var files = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter"}""");
-        Assert.EndsWith("\nitem_box=typewriter\nallow_leave=0\n", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
-        foreach (var text in ItemBoxMessages.Texts)
-            Assert.Contains($"nativePC/arc/message/msg_{text.Language}.arc", files.Keys);
+        var files = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box"}""");
+        Assert.EndsWith("\nitem_box=box\n", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
+        Assert.Contains(ItemBoxData.BoxArcPath, files.Keys);
+        // The loader adds the typewriter's choices itself.
+        Assert.DoesNotContain(files.Keys, x => x.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
     }
 
     [GameDataFact]
     public void Mod_ListSwitch_AddsOrLeavesOutTheRe1List()
     {
+        // The list is in every seed by default: the loader's typewriter box (its Enhanced option) uses it too.
         var listPaths = ItemBoxData.GetListFiles().Select(x => x.ModPath).ToArray();
         Assert.NotEmpty(listPaths);
-        var on = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter"}""");
+        var on = RandomizeMod("{}");
         Assert.All(listPaths, x => Assert.Contains(x, on.Keys));
-        var off = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Typewriter", "{{ItemBoxOptions.ListKey}}": false}""");
+        var off = RandomizeMod($$"""{"{{ItemBoxOptions.ListKey}}": false}""");
         Assert.All(listPaths, x => Assert.DoesNotContain(x, off.Keys));
-        Assert.Contains("item_box=typewriter", Encoding.ASCII.GetString(off[Re0Randomizer.ModIniFileName]));
 
         // Box mode too: the box model is still there, the list is not.
         var box = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box", "{{ItemBoxOptions.ListKey}}": false}""");
@@ -287,10 +314,12 @@ public class ItemBoxTests
     }
 
     [GameDataFact]
-    public void Mod_None_HasNoItemBoxFiles()
+    public void Mod_None_HasNoItemBoxSettingsOrBoxes()
     {
         var files = RandomizeMod("{}");
         Assert.DoesNotContain("item_box", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
+        Assert.DoesNotContain("allow_leave", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
+        Assert.DoesNotContain(ItemBoxData.BoxArcPath, files.Keys);
         Assert.DoesNotContain(files.Keys, x => x.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
     }
 }

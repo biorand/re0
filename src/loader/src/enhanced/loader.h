@@ -127,6 +127,9 @@ namespace enhanced
     // submenu_port=0 in enhanced-debug.ini (room.cpp): the inventory's state machine stays the original, not the C++ port
     // (submenu.cpp), to compare the two. The item box then patches the original, and the bags stay at 6 slots.
     bool DebugSubmenuPortOff();
+    // item_box= from enhanced-debug.ini, if it has one (room.cpp): none, typewriter or box, for tests (itembox.cpp); it
+    // wins over Options > Enhanced > Item box and the mods' item_box.
+    bool DebugItemBox(std::string& mode);
     // config_ini= from enhanced-debug.ini, if it has one (room.cpp): a test instance's own config.ini.
     bool DebugConfigIni(std::string& path);
 
@@ -256,11 +259,18 @@ namespace enhanced
     bool BotApplyXInputGetState(DWORD user, void* xinputState, DWORD& result);
     bool BotApplyXInputGetCapabilities(DWORD user, DWORD flags, void* xinputCaps, DWORD& result);
 
-    // Item box (itembox.cpp): reads its settings from the mods' mod.ini and installs the typewriter item box and
-    // the save data hooks. Needs decrypted game code; runs after the *.asi plugins are loaded.
+    // Item box (itembox.cpp): takes its mode from Options > Enhanced (Item box, Leave with item box) or a mod's
+    // mod.ini item_box, and installs the item box and the save data hooks. Needs decrypted game code; runs after
+    // InstallOptionsMenu (the settings), the *.asi plugins and InstallSubmenuPort.
     void InstallItemBox();
-    // True when the item box hooks are installed (item_box=typewriter).
+    // True when the item box hooks are installed (a mode other than none).
     bool ItemBoxEnabled();
+    // Whether the item box can be offered: its save data hooks are in (the game code matches and re0box isn't
+    // loaded). The Enhanced page shows its settings only then.
+    bool ItemBoxAvailable();
+    // Options > Enhanced > Item box is Typewriters / Leave with item box is On (read once, when the item box installs).
+    bool ItemBoxTypewriterSetting();
+    bool ItemBoxLeaveSetting();
     // Debug only (enhanced-debug.ini box_items=): replaces the box contents. Game thread only.
     void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items);
     // Debug only (debug menu, bot): opens the item box screen from anywhere, as a typewriter does. Game

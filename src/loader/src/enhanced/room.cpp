@@ -129,6 +129,7 @@ namespace
         bool doorSkipSet = false;
         std::string configIni; // config_ini= (configsave.cpp): the game's config.ini goes to this file instead
         bool submenuPortOff = false; // submenu_port=0 (submenu.cpp): the inventory's state machine stays the original
+        std::string itemBox; // item_box= (itembox.cpp): the item box mode for tests, over the Enhanced option and mods
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
         enhanced::bot::BotIniConfig bot;
@@ -284,6 +285,10 @@ namespace
         else if (_stricmp(key, "config_ini") == 0)
         {
             s_debug.configIni = value;
+        }
+        else if (_stricmp(key, "item_box") == 0)
+        {
+            s_debug.itemBox = value;
         }
         else if (_stricmp(key, "submenu_port") == 0)
         {
@@ -903,6 +908,14 @@ namespace enhanced
         if (s_debug.configIni.empty())
             return false;
         path = s_debug.configIni;
+        return true;
+    }
+
+    bool DebugItemBox(std::string& mode)
+    {
+        if (!s_debug.enabled || s_debug.itemBox.empty())
+            return false;
+        mode = s_debug.itemBox;
         return true;
     }
 

@@ -73,6 +73,8 @@ namespace enhanced::x86
 
         void Pushad() { Byte(0x60); }
         void Popad() { Byte(0x61); }
+        void Pushfd() { Byte(0x9C); }
+        void Popfd() { Byte(0x9D); }
         void Push(Reg r) { Byte(static_cast<uint8_t>(0x50 + r)); }
         void Pop(Reg r) { Byte(static_cast<uint8_t>(0x58 + r)); }
         void PushImm(uint32_t v)
