@@ -1,5 +1,6 @@
-// In-game debug menu (F5), always installed: room jump, save anywhere, invincibility and an
-// inventory editor. Nothing in the game changes until the menu is opened and used.
+// In-game debug menu (F5, or Select/Back on an XInput pad), always installed: room jump, save anywhere,
+// invincibility and an inventory editor. Nothing in the game changes until the menu is opened and used, except that
+// the game doesn't see the pad's Select while the menu is installed (it is the menu's button).
 //
 // Game hooks and functions (Jan 28 2025 build, see the Debug Menu and Loader wiki pages):
 //  * sGameTool (vtable 0xCB4CB4) is created by sGameMain and called every frame, but all its
@@ -152,6 +153,7 @@ namespace
     std::vector<Pending> s_pending;
     bool s_invincible;
     bool s_clearInvincible;
+    bool s_healPending; // the menu turned invincibility on: full health at the next playable frame
     bool s_inputHooksEnabled;
     bool s_botXInputHooksInstalled;
     bool s_invincibilityHooksInstalled;
@@ -184,6 +186,60 @@ namespace
         kKeyPageDown,
         kKeyCount,
     };
+
+    // The pad: what Hook_XInputGetState saw on each controller at the game's own polls, before the menu holds the pad
+    // back from the game. The stick counts as the D-pad. s_padLatch keeps a press shorter than a frame.
+    constexpr uint16_t kPadMenuButton = XINPUT_GAMEPAD_BACK;
+    constexpr uint16_t kPadKeys[kKeyCount] = {
+        kPadMenuButton,
+        XINPUT_GAMEPAD_DPAD_UP,
+        XINPUT_GAMEPAD_DPAD_DOWN,
+        XINPUT_GAMEPAD_DPAD_LEFT,
+        XINPUT_GAMEPAD_DPAD_RIGHT,
+        XINPUT_GAMEPAD_A,
+        XINPUT_GAMEPAD_B,
+        0, // Backspace: B is the pad's back
+        XINPUT_GAMEPAD_LEFT_SHOULDER,
+        XINPUT_GAMEPAD_RIGHT_SHOULDER,
+    };
+    volatile LONG s_padHeld[XUSER_MAX_COUNT];
+    volatile LONG s_padLatch;
+
+    uint16_t StickAsDPad(const XINPUT_GAMEPAD& pad, uint16_t before)
+    {
+        // On at 20000 of 32767, off again under 14000, so a stick held near the threshold doesn't flicker.
+        auto on = [before](int value, uint16_t button) { return value > ((before & button) != 0 ? 14000 : 20000); };
+        uint16_t out = 0;
+        if (on(pad.sThumbLY, XINPUT_GAMEPAD_DPAD_UP))
+            out |= XINPUT_GAMEPAD_DPAD_UP;
+        if (on(-pad.sThumbLY, XINPUT_GAMEPAD_DPAD_DOWN))
+            out |= XINPUT_GAMEPAD_DPAD_DOWN;
+        if (on(-pad.sThumbLX, XINPUT_GAMEPAD_DPAD_LEFT))
+            out |= XINPUT_GAMEPAD_DPAD_LEFT;
+        if (on(pad.sThumbLX, XINPUT_GAMEPAD_DPAD_RIGHT))
+            out |= XINPUT_GAMEPAD_DPAD_RIGHT;
+        return out;
+    }
+
+    void NotePad(DWORD user, const XINPUT_GAMEPAD* pad)
+    {
+        if (user >= XUSER_MAX_COUNT)
+            return;
+        auto before = static_cast<uint16_t>(s_padHeld[user]);
+        uint16_t now = pad != nullptr ? static_cast<uint16_t>(pad->wButtons | StickAsDPad(*pad, before)) : 0;
+        InterlockedExchange(&s_padHeld[user], now);
+        if ((now & ~before) != 0)
+            InterlockedOr(&s_padLatch, now & ~before);
+    }
+
+    // The buttons held on any controller, or pressed since the last call.
+    uint16_t TakePadButtons()
+    {
+        LONG buttons = InterlockedExchange(&s_padLatch, 0);
+        for (volatile LONG& held : s_padHeld)
+            buttons |= held;
+        return static_cast<uint16_t>(buttons);
+    }
 
     template <typename T>
     T Read(uintptr_t address)
@@ -392,6 +448,43 @@ namespace
             }
         }
         s_clearInvincible = false;
+    }
+
+    // Full health with the game's own recovery item code, as a Green+Red+Blue mix: the life to the character's maximum
+    // and the poison off, then the condition (Fine) and its motions, as the inventory does after a heal. A dead unit
+    // stays dead.
+    void FullHealPlayers()
+    {
+        constexpr uintptr_t kUseRecoveryItem = 0x4DBBE0; // cBaggage: u8 __thiscall(bag, uPlayerBase*, int id), ret 8
+        constexpr uintptr_t kCheckCondition = 0x50A810;  // uPlayerBase: u32 __thiscall(unit): 0 Fine, 1 Caution, 2 Danger
+        constexpr uintptr_t kUpdateCondition = 0x50A710; // uPlayerBase: void __thiscall(unit): mCondition and its motions
+        constexpr size_t kItemBags = 0x20;               // sItem: cBaggage[2]
+        constexpr size_t kUnitLife = 0x1030;             // uCharaBase: s32
+        constexpr size_t kUnitCondition = 0x68BC;        // uPlayerBase: u32
+        constexpr int32_t kFullHealAndCure = 0x33;       // the Green+Red+Blue mix
+        auto players = Read<uint8_t*>(kPlayerManager);
+        auto items = Read<uint8_t*>(kItemManager);
+        if (players == nullptr || items == nullptr)
+            return;
+        for (size_t offset : {kPlayerControlled, kPlayerPartner})
+        {
+            auto unit = *reinterpret_cast<uint8_t**>(players + offset);
+            if (unit == nullptr)
+                continue;
+            auto& life = *reinterpret_cast<int32_t*>(unit + kUnitLife);
+            auto& condition = *reinterpret_cast<uint32_t*>(unit + kUnitCondition);
+            if (life <= 0)
+                continue;
+            int before = life;
+            uint32_t conditionBefore = condition;
+            reinterpret_cast<uint8_t(__thiscall*)(void*, void*, int32_t)>(kUseRecoveryItem)(items + kItemBags, unit,
+                                                                                            kFullHealAndCure);
+            if (reinterpret_cast<uint32_t(__thiscall*)(void*)>(kCheckCondition)(unit) != conditionBefore)
+                reinterpret_cast<void(__thiscall*)(void*)>(kUpdateCondition)(unit);
+            enhanced::Log("debug menu: full health for the %s player (life %d -> %d, condition %u -> %u)",
+                          offset == kPlayerControlled ? "controlled" : "partner", before, static_cast<int>(life),
+                          conditionBefore, condition);
+        }
     }
 
     bool IsInvinciblePlayer(const uint8_t* unit)
@@ -743,6 +836,7 @@ namespace
                 EnterCriticalSection(&s_lock);
                 s_invincible = !s_invincible;
                 s_clearInvincible = !s_invincible;
+                s_healPending = s_invincible;
                 LeaveCriticalSection(&s_lock);
                 SetStatus("Invincibility %s", s_invincible ? "on" : "off");
             }
@@ -802,12 +896,15 @@ namespace
     {
         ULONGLONG now = GetTickCount64();
         bool focus = GameHasFocus();
+        uint16_t pad = TakePadButtons();
+        if (!focus && !(enhanced::BotEnabled() && enhanced::BotWantsInput()))
+            pad = 0; // XInput reports the pad to a background window too
         bool fired[kKeyCount] = {};
         bool anyDown = false;
         for (int i = 0; i < kKeyCount; i++)
         {
             Key& k = s_keys[i];
-            bool down = focus && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
+            bool down = (focus && (GetAsyncKeyState(k.vk) & 0x8000) != 0) || (pad & kPadKeys[i]) != 0;
             if (down && !k.down)
             {
                 fired[i] = true;
@@ -858,7 +955,7 @@ namespace
         if (wasOpen && !s_open)
         {
             enhanced::Log("debug menu: close");
-            // Keep the keys that closed the menu (Esc, Enter, F5) away from the game.
+            // Keep the keys and buttons that closed the menu (Esc, Enter, F5, A, B) away from the game.
             s_blockUntilReleased = true;
         }
         wasOpen = s_open;
@@ -1031,8 +1128,8 @@ namespace
             b.Add(Style::Status, "Waiting for the room to be playable...");
         else if (status[0] != '\0')
             b.Add(Style::Status, "%.60s", status);
-        b.Add(Style::Dim, "Up/Down select  Left/Right change  PgUp/PgDn x10");
-        b.Add(Style::Dim, "Enter OK  Esc back  F5 close");
+        b.Add(Style::Dim, "Up/Down select  Left/Right change  PgUp/PgDn or LB/RB x10");
+        b.Add(Style::Dim, "Enter or A OK  Esc or B back  F5 or Select close");
         enhanced::debugdraw::SetLines(b.lines, b.count);
     }
 
@@ -1225,15 +1322,19 @@ namespace
     DWORD WINAPI Hook_XInputGetState(DWORD user, XINPUT_STATE* state)
     {
         DWORD result = s_realXInputGetState != nullptr ? s_realXInputGetState(user, state) : ERROR_DEVICE_NOT_CONNECTED;
+        if (state != nullptr && enhanced::BotEnabled())
+            enhanced::BotApplyXInputGetState(user, state, result);
+        if (s_installed)
+            NotePad(user, result == ERROR_SUCCESS && state != nullptr ? &state->Gamepad : nullptr);
+        if (state == nullptr || result != ERROR_SUCCESS)
+            return result;
         if (s_blockInput)
         {
-            if (result == ERROR_SUCCESS && state != nullptr)
-                std::memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+            std::memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+            return result;
         }
-        else if (state != nullptr && enhanced::BotEnabled())
-        {
-            enhanced::BotApplyXInputGetState(user, state, result);
-        }
+        if (s_installed)
+            state->Gamepad.wButtons = static_cast<WORD>(state->Gamepad.wButtons & ~kPadMenuButton);
         return result;
     }
 
@@ -1392,7 +1493,11 @@ namespace enhanced
             return false;
         EnterCriticalSection(&s_lock);
         ApplyInvincibility();
+        bool heal = s_healPending && s_invincible;
+        s_healPending = false;
         LeaveCriticalSection(&s_lock);
+        if (heal)
+            FullHealPlayers();
 
         // In the order they were chosen; a warp or save ends the frame (it starts a phase change).
         for (;;)
