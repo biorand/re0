@@ -115,10 +115,10 @@ namespace
     constexpr Site kLoadCall = {"slot load: items", 0x612861, 5, {0xE8, 0x7A, 0xB4, 0xEC, 0xFF}};
     constexpr Site kSaveCall = {"slot save: items", 0x6138D6, 5, {0xE8, 0xF5, 0xA4, 0xEC, 0xFF}};
 
-    // The bag code (0x4DA800-0x4DE000): its tsl::array bounds checks (cmp x,6 before a call to the
-    // assert, "...\tsl/array.h" at 0xCB57D0) are raised to kMaxIndex.
+    // The bag code (0x4DA800-0x4DE0C0, to the end of sItem::trade at 0x4DDFC0): its tsl::array bounds
+    // checks (cmp x,6 before a call to the assert, "...\tsl/array.h" at 0xCB57D0) are raised to kMaxIndex.
     constexpr uintptr_t kBagCodeStart = 0x4DA800;
-    constexpr uintptr_t kBagCodeEnd = 0x4DE000;
+    constexpr uintptr_t kBagCodeEnd = 0x4DE0C0;
     constexpr uintptr_t kAssert = 0x401F50;
 
     // --- State ---------------------------------------------------------------------------------------
@@ -1137,6 +1137,10 @@ namespace
             Copy& c = grid(main).icon[position & 1];
             if (c.entry != nullptr)
                 SetEntryTexture(c.entry, ItemTexture(id));
+            // The copy stays active and an empty cell hides its texture (ShowIcon), so the divide's icon in an
+            // empty slot 8 or 9 shows only with the texture visible.
+            if (c.obj != nullptr)
+                reinterpret_cast<void(__thiscall*)(void*, bool)>(kObjSetVisible)(c.obj, true);
         }
 
     private:
