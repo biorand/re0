@@ -497,10 +497,6 @@ namespace
             ApplyFreeze(o);
         }
         ApplyFreeze(Freeze().Update(now));
-        // The joining boxes stay up while the join runs (another box, an area change, may close them).
-        bool hostJoining = IsHostRole() && Freeze().Frozen();
-        bool guestJoining = !IsHostRole() && (Freeze().HoldPending() || Freeze().Frozen() ||
-                                              (s_guestWaiting && RuntimeSessionState() == 2 && now - s_liveAtMs < 6000));
         if (!IsHostRole() && s_guestWaiting && connected && !Freeze().HoldPending() && !Freeze().Frozen())
         {
             int area = SyncArea();
@@ -517,6 +513,12 @@ namespace
                     ShowBox(Box::Waiting, s_peerName);
             }
         }
+        // The joining boxes stay up while the join runs (another box, an area change, may close them). After the wait
+        // above: computed before it, the frame that closed the box for the host's new game opened it again, until
+        // closed, and the guest's pause menu never opened (the game refuses it under a dialog; 17 Dec 2026).
+        bool hostJoining = IsHostRole() && Freeze().Frozen();
+        bool guestJoining = !IsHostRole() && (Freeze().HoldPending() || Freeze().Frozen() ||
+                                              (s_guestWaiting && RuntimeSessionState() == 2 && now - s_liveAtMs < 6000));
         if ((hostJoining || guestJoining) && !OurBoxOpen() && !AnyBoxOpen())
             ShowBox(hostJoining ? Box::HostJoining : Box::Joining, s_peerName, true);
     }
