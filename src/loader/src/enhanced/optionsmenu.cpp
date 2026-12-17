@@ -124,12 +124,15 @@ namespace
     };
 
     const char* const kOffOn[] = {"Off", "On"};
+    const char* const kFullscreenModes[] = {"Borderless", "Exclusive"};
+    const char* const kIniFullscreenModes[] = {"BORDERLESS", "EXCLUSIVE"};
     const char* const kIniOffOn[] = {"OFF", "ON"};
     enum
     {
         kDoorSkip,
         kSkipIntro,
         kDisableDemos,
+        kFullscreen,
     };
     Setting s_settings[] = {
         {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0,
@@ -138,6 +141,9 @@ namespace
          kIniOffOn, 2, 0, enhanced::TitleHooksInstalled},
         {"DisableDemos", "Disable demos", "<CNTR>Do not play the demo movies when the title screen is left idle.",
          kOffOn, kIniOffOn, 2, 0, enhanced::TitleHooksInstalled},
+        // What the game's own Display > Full screen does (display.cpp); it takes effect at once.
+        {"Fullscreen", "Full screen mode", "<CNTR>A borderless window over the monitor, or the game's exclusive mode.",
+         kFullscreenModes, kIniFullscreenModes, 2, 0, enhanced::DisplayInstalled},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     static_assert(kSettingCount <= kVideoRows);
@@ -587,6 +593,18 @@ namespace enhanced
     bool DisableDemosSetting()
     {
         return s_settings[kDisableDemos].value != 0;
+    }
+
+    bool FullscreenExclusiveSetting()
+    {
+        return s_settings[kFullscreen].value != 0;
+    }
+
+    void SetFullscreenExclusiveSetting(bool exclusive)
+    {
+        s_settings[kFullscreen].value = exclusive ? 1 : 0;
+        Log("options: %s=%s (test)", s_settings[kFullscreen].key, s_settings[kFullscreen].iniValues[s_settings[kFullscreen].value]);
+        SaveSettings();
     }
 
     void InstallOptionsMenu()
