@@ -15,13 +15,13 @@ public sealed class OptionsPageTests
         TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson(json);
 
     [Fact]
-    public void General_HasItemBoxThenDoors_AndNoDoorsPage()
+    public void General_HasOnlyDoors_AndNoDoorsPage()
     {
         var definition = Re0ConfigurationDefinition.Create(RealMap);
         Assert.DoesNotContain(definition.Pages, x => x.Label == "Doors");
         var general = Assert.Single(definition.Pages, x => x.Label == "General");
-        Assert.Equal(["Item Box", "Doors"], general.Groups.Select(x => x.Label).ToArray());
-        var doors = general.Groups[1];
+        Assert.Equal(["Doors"], general.Groups.Select(x => x.Label).ToArray());
+        var doors = general.Groups[0];
         Assert.Null(doors.Warning);
         Assert.Equal([DoorRandomizerOptions.RandomizeKey, DoorRandomizerOptions.RoomsKey, DoorRandomizerOptions.ModeKey], doors.Items.Select(x => x.Id ?? "").ToArray());
         var mode = doors.Items[2];

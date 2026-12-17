@@ -12,6 +12,7 @@
 #include "game/system/sGameOver.h"
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
 #include "loader.h"
 #include "log.h"
 
@@ -118,14 +119,14 @@ namespace
     constexpr uintptr_t kSetAngleFn = 0x71AC90;   // uCoord::setAngle(float yawRad), ret 4
 
     constexpr uintptr_t kItemManager = 0xDCBF44;  // sItem*
-    constexpr size_t kBagOffsets[2] = {0x20, 0x60};
     constexpr size_t kBagOwnerChar = 0x00;
     constexpr size_t kBagSlotsOffset = 0x04;
     constexpr size_t kBagPersonalId = 0x34;
     constexpr size_t kBagPersonalCount = 0x38;
     constexpr size_t kBagEquippedSlot = 0x3C;
     constexpr uintptr_t kGetItemFn = 0x4DB4C0;     // int cBaggage::GetItem(ITEM_ID::Type, unsigned count), ret 8
-    constexpr uintptr_t kEquipWeaponFn = 0x4DB2F0; // void cBaggage::EquipWeapon(int slot), ret 4
+    // int cBaggage::EquipWeapon(int slot), ret 4: the weapon id to wear (0 for slot -1), or -1 if not a weapon
+    constexpr uintptr_t kEquipWeaponFn = 0x4DB2F0;
     constexpr uintptr_t kTwoSlotItems = 0xCE20C8;   // u32[8]
     constexpr int kTwoSlotItemCount = 8;
     constexpr int32_t kFillerItem = 180;
@@ -215,7 +216,7 @@ namespace
     using SetPlayerTraceFn = void(__thiscall*)(void* sPlayer, uint8_t follow);
     using SetAngleFn = void(__thiscall*)(void* unit, float yawRad);
     using GetItemFn = int(__thiscall*)(void* bag, int id, int count);
-    using EquipWeaponFn = void(__thiscall*)(void* bag, int slot);
+    using EquipWeaponFn = int(__thiscall*)(void* bag, int slot);
     using FlagManagerSetFn = void(__thiscall*)(void* sFlagManager, uint32_t flagId, uint32_t value);
     using SaveReqFn = uint8_t(__thiscall*)(void* sSaveManager, int slot, int mode);
     using SetGameStartModeFn = void(__thiscall*)(void* sGameInfo, int mode);
@@ -417,19 +418,28 @@ namespace
         }
     }
 
-    void FillBag(const uint8_t* sItem, int charIndex, BagState& out)
+    void FillBag(const uint8_t* sItem, int charIndex, BagState& out, BagExtra& extra)
     {
+        extra.slotCount = enhanced::InventorySlots();
         out.ownerCharId = charIndex;
         out.equippedSlot = -1;
         if (sItem == nullptr)
             return;
-        const uint8_t* bag = sItem + kBagOffsets[charIndex];
+        const uint8_t* bag = enhanced::CharacterBag(charIndex);
+        if (bag == nullptr)
+            return;
         out.valid = 1;
         out.ownerCharId = ReadField<int32_t>(bag, kBagOwnerChar);
         for (size_t i = 0; i < kBagSlotCount; i++)
         {
             out.slots[i].itemId = ReadField<int32_t>(bag, kBagSlotsOffset + i * 8 + 0);
             out.slots[i].count = ReadField<int32_t>(bag, kBagSlotsOffset + i * 8 + 4);
+        }
+        for (size_t i = 0; i < kBagExtraSlotCount; i++)
+        {
+            const size_t index = kBagExtraSlotIndex + i;
+            extra.slots[i].itemId = ReadField<int32_t>(bag, kBagSlotsOffset + index * 8 + 0);
+            extra.slots[i].count = ReadField<int32_t>(bag, kBagSlotsOffset + index * 8 + 4);
         }
         out.personalId = ReadField<int32_t>(bag, kBagPersonalId);
         out.personalCount = ReadField<int32_t>(bag, kBagPersonalCount);
@@ -549,8 +559,8 @@ namespace
 
             // Bags
             auto sItem = SafeReadPtr<const uint8_t*>(kItemManager);
-            FillBag(sItem, 0, snap->bags[0]);
-            FillBag(sItem, 1, snap->bags[1]);
+            FillBag(sItem, 0, snap->bags[0], snap->bagExtras[0]);
+            FillBag(sItem, 1, snap->bags[1], snap->bagExtras[1]);
 
             // Flags (sFlagManager+0x20 -> 0x11C bytes = 71 dwords)
             auto flagManager = SafeReadPtr<const uint8_t*>(kFlagManager);
@@ -749,19 +759,25 @@ namespace
         if (idx < 0 || idx > 1)
             return nullptr;
         auto sItem = SafeReadPtr<uint8_t*>(kItemManager);
-        return sItem != nullptr ? sItem + kBagOffsets[idx] : nullptr;
+        return sItem != nullptr ? enhanced::CharacterBag(idx) : nullptr;
+    }
+
+    // Whether slot (an index) is in the bag now: 0..5, and 8 and 9 in an 8-slot game.
+    bool InBag(int32_t slot)
+    {
+        return IsBagSlotIndex(slot) && (slot < static_cast<int32_t>(kBagSlotCount) || enhanced::InventorySlots() > 6);
     }
 
     bool SetBagSlotDirect(uint8_t* bag, int32_t slot, int32_t itemId, int32_t count)
     {
-        if (bag == nullptr || slot < 0 || slot >= static_cast<int32_t>(kBagSlotCount))
+        if (bag == nullptr || !InBag(slot))
             return false;
         auto slots = reinterpret_cast<int32_t*>(bag + kBagSlotsOffset);
         if (slot > 0 && slots[slot * 2] == kFillerItem)
             slot -= 1;
 
         int32_t old = slots[slot * 2];
-        bool oldTwoSlot = IsTwoSlotItem(old) && slot + 1 < static_cast<int32_t>(kBagSlotCount) &&
+        bool oldTwoSlot = IsTwoSlotItem(old) && InBag(slot + 1) &&
                           slots[(slot + 1) * 2] == kFillerItem;
 
         if (itemId == 0)
@@ -780,7 +796,7 @@ namespace
 
         if (IsTwoSlotItem(itemId))
         {
-            bool nextFree = slot + 1 < static_cast<int32_t>(kBagSlotCount) &&
+            bool nextFree = InBag(slot + 1) &&
                             (oldTwoSlot || slots[(slot + 1) * 2] == 0 || slots[(slot + 1) * 2] == kFillerItem);
             if ((slot % 2) != 0 || !nextFree)
                 return false;
@@ -847,7 +863,7 @@ namespace
                 if (!inRoomPlayable)
                     return false;
                 uint8_t* bag = ResolveBagPtr(a.i0);
-                if (bag == nullptr)
+                if (bag == nullptr || (a.i1 != -1 && !InBag(a.i1)))
                     return false;
                 reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, a.i1);
                 return true;
@@ -867,8 +883,10 @@ namespace
                     if (bag == nullptr)
                         return false;
                     reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, -1);
-                    for (int s = 0; s < static_cast<int>(kBagSlotCount); s++)
+                    for (int s = 0; s < kBagExtraSlotIndex + static_cast<int>(kBagExtraSlotCount); s++)
                     {
+                        if (!InBag(s))
+                            continue;
                         WriteField<int32_t>(bag, kBagSlotsOffset + s * 8 + 0, 0);
                         WriteField<int32_t>(bag, kBagSlotsOffset + s * 8 + 4, 0);
                     }

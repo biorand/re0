@@ -437,38 +437,17 @@ namespace enhanced::itembox
         return EqualsIgnoreCase(s, kSaveFileName);
     }
 
-    // --- Settings (mod.ini) -------------------------------------------------------------------------
+    // --- Mode ------------------------------------------------------------------------------------------
 
     enum class Mode
     {
         None,
         Typewriter, // the box at the typewriters
-        Box,        // item boxes in the typewriter rooms
+        Box,        // an item box in each save room (itemboxroom.cpp)
     };
 
-    struct Settings
-    {
-        Mode mode = Mode::None;
-        bool allowLeave = false;
-        std::vector<std::string> errors; // one line each, for the log
-    };
-
-    // 0/1, false/true, no/yes, off/on (any case).
-    inline bool ParseBool(std::string_view value, bool& out)
-    {
-        for (const char* s : {"1", "true", "yes", "on"})
-            if (EqualsIgnoreCase(value, s))
-                return out = true, true;
-        for (const char* s : {"0", "false", "no", "off"})
-            if (EqualsIgnoreCase(value, s))
-                return out = false, true;
-        return false;
-    }
-
-    // Parses the item box settings (mod.ini lines): `key=value` lines; other keys are ignored; blank lines and lines starting with #, ; or [ are skipped.
-    // A bad item_box value means none (the box off), a bad allow_leave value means 0 (Leave off),
-    // whatever came before it.
-    inline Settings ParseSettings(std::string_view text)
+    // A mode by name (none, typewriter or box, any case), for enhanced-debug.ini item_box=. False for anything else.
+    inline bool ParseMode(std::string_view value, Mode& out)
     {
         auto trim = [](std::string_view s) {
             while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
@@ -477,43 +456,121 @@ namespace enhanced::itembox
                 s.remove_suffix(1);
             return s;
         };
-        Settings settings;
-        while (!text.empty())
-        {
-            size_t end = text.find_first_of("\r\n");
-            std::string_view line = trim(text.substr(0, end));
-            text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
-            if (line.empty() || line.front() == '#' || line.front() == ';' || line.front() == '[')
-                continue;
-            size_t eq = line.find('=');
-            if (eq == std::string_view::npos)
-                continue;
-            std::string_view key = trim(line.substr(0, eq));
-            std::string_view value = trim(line.substr(eq + 1));
-            if (EqualsIgnoreCase(key, "item_box"))
-            {
-                if (EqualsIgnoreCase(value, "typewriter"))
-                    settings.mode = Mode::Typewriter;
-                else if (EqualsIgnoreCase(value, "box"))
-                    settings.mode = Mode::Box;
-                else
-                {
-                    settings.mode = Mode::None;
-                    if (!EqualsIgnoreCase(value, "none"))
-                        settings.errors.push_back("unknown item_box '" + std::string(value) +
-                                                  "' (expected none, typewriter or box); none");
-                }
-            }
-            else if (EqualsIgnoreCase(key, "allow_leave"))
-            {
-                if (!ParseBool(value, settings.allowLeave))
-                {
-                    settings.allowLeave = false;
-                    settings.errors.push_back("unknown allow_leave '" + std::string(value) + "' (expected 0 or 1); 0");
-                }
-            }
-        }
-        return settings;
+        value = trim(value);
+        if (EqualsIgnoreCase(value, "none"))
+            out = Mode::None;
+        else if (EqualsIgnoreCase(value, "typewriter"))
+            out = Mode::Typewriter;
+        else if (EqualsIgnoreCase(value, "box"))
+            out = Mode::Box;
+        else
+            return false;
+        return true;
+    }
+
+    // --- Typewriter messages (commonmsg) ------------------------------------------------------------
+    // In typewriter mode the typewriter offers the box. The game's typewriter shows message 12 of
+    // commonmsg with an ink ribbon ("There is a typewriter.<PAGE>\r\nRecord data?\r\n<SEL Yes_No>") and
+    // 13 without one ("There is a typewriter.<PAGE>If you have an ink ribbon, you can save your data.").
+    // The loader rewrites both in the loaded message table (itembox.cpp): 12 gets a third choice, Use (message 99, the game's own word), with a
+    // hint after the question; 13 gets a page that asks to open the box. A page with a <SEL ...> shows its
+    // text on one line, so the hint follows the question after a space (jpn, chS and chT: a full-width
+    // parenthesis, no space). Every added character is already in that language's messages, so its font
+    // has it (checked by a game-data test in test/BioRand.RE0.Tests).
+
+    inline constexpr int kSaveMessage = 12;     // "Record data?", with an ink ribbon
+    inline constexpr int kNoRibbonMessage = 13; // "If you have an ink ribbon, ...", without one
+    inline constexpr int kUseLabelMessage = 99; // "Use": the third choice of <SEL Yes_No_Use>
+
+    // A language's added text (UTF-8): the hint is hintBefore + the Use label in green + hintAfter.
+    struct TypewriterText
+    {
+        const char* language; // sGameGUI's short name
+        const char* useLabel; // message 99, which must match
+        const char* hintBefore;
+        const char* hintAfter;
+        const char* openQuestion; // message 13's added page
+    };
+
+    inline constexpr TypewriterText kTypewriterTexts[] = {
+        {"eng", "Use", " (", ": open the item box)", "Open the item box?"},
+        {"fre", "Utiliser", " (", " : ouvrir la malle)", "Ouvrir la malle ?"},
+        // Verwenden (…: Kiste öffnen) | Die Kiste öffnen?
+        {"ger", "Verwenden", " (", ": Kiste \xC3\xB6" "ffnen)", "Die Kiste \xC3\xB6" "ffnen?"},
+        {"ita", "Usa", " (", ": apri il baule)", "Aprire il baule?"},
+        // Usar (…: abrir el baúl) | ¿Abrir el baúl?
+        {"spa", "Usar", " (", ": abrir el ba\xC3\xBAl)", "\xC2\xBF" "Abrir el ba\xC3\xBAl?"},
+        // 使う （…：アイテムボックスを開く） | アイテムボックスを開きますか？
+        {"jpn", "\xE4\xBD\xBF\xE3\x81\x86", "\xEF\xBC\x88",
+         "\xEF\xBC\x9A\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x86\xE3\x83\xA0\xE3\x83\x9C\xE3\x83\x83\xE3\x82\xAF\xE3\x82\xB9"
+         "\xE3\x82\x92\xE9\x96\x8B\xE3\x81\x8F\xEF\xBC\x89",
+         "\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x86\xE3\x83\xA0\xE3\x83\x9C\xE3\x83\x83\xE3\x82\xAF\xE3\x82\xB9\xE3\x82\x92"
+         "\xE9\x96\x8B\xE3\x81\x8D\xE3\x81\xBE\xE3\x81\x99\xE3\x81\x8B\xEF\xBC\x9F"},
+        // 使用 （…：打开道具箱） | 打开道具箱？
+        {"chS", "\xE4\xBD\xBF\xE7\x94\xA8", "\xEF\xBC\x88",
+         "\xEF\xBC\x9A\xE6\x89\x93\xE5\xBC\x80\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x89",
+         "\xE6\x89\x93\xE5\xBC\x80\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x9F"},
+        // 使用 （…：打開道具箱） | 打開道具箱？
+        {"chT", "\xE4\xBD\xBF\xE7\x94\xA8", "\xEF\xBC\x88",
+         "\xEF\xBC\x9A\xE6\x89\x93\xE9\x96\x8B\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x89",
+         "\xE6\x89\x93\xE9\x96\x8B\xE9\x81\x93\xE5\x85\xB7\xE7\xAE\xB1\xEF\xBC\x9F"},
+    };
+
+    // The added text of a language (sGameGUI's short name), or null for one the game doesn't have.
+    inline const TypewriterText* FindTypewriterText(std::string_view language)
+    {
+        for (const TypewriterText& t : kTypewriterTexts)
+            if (language == t.language)
+                return &t;
+        return nullptr;
+    }
+
+    inline bool EndsWith(std::string_view s, std::string_view end)
+    {
+        return s.size() >= end.size() && s.substr(s.size() - end.size()) == end;
+    }
+
+    // Message 12 asks for Use already (patched before).
+    inline bool SaveQuestionHasUse(std::string_view save)
+    {
+        return EndsWith(save, "<SEL Yes_No_Use>");
+    }
+
+    // Message 13 asks to open the box already.
+    inline bool NoRibbonAsks(std::string_view noRibbon)
+    {
+        return noRibbon.find("<SEL") != std::string_view::npos;
+    }
+
+    // Message 12 with Use. False when save isn't the typewriter's save question (out is then empty).
+    inline bool PatchSaveQuestion(std::string_view save, const TypewriterText& text, std::string& out)
+    {
+        constexpr std::string_view kYesNo = "\r\n<SEL Yes_No>";
+        out.clear();
+        if (save.find("<PAGE>") == std::string_view::npos || !EndsWith(save, kYesNo))
+            return false;
+        out.append(save.substr(0, save.size() - kYesNo.size()));
+        out += text.hintBefore;
+        out += "<RGB 3CFF3C>";
+        out += text.useLabel;
+        out += "</RGB>";
+        out += text.hintAfter;
+        out += "\r\n<SEL Yes_No_Use>";
+        return true;
+    }
+
+    // Message 13 with the box question. False when noRibbon isn't the typewriter's ink ribbon message (it
+    // names the ink ribbon in green and has no choice).
+    inline bool PatchNoRibbon(std::string_view noRibbon, const TypewriterText& text, std::string& out)
+    {
+        out.clear();
+        if (NoRibbonAsks(noRibbon) || noRibbon.find("<RGB 3CFF3C>") == std::string_view::npos)
+            return false;
+        out.append(noRibbon);
+        out += "<PAGE>\r\n";
+        out += text.openQuestion;
+        out += "\r\n<SEL Yes_No>";
+        return true;
     }
 
     // --- Save data decisions ------------------------------------------------------------------------
@@ -572,17 +629,4 @@ namespace enhanced::itembox
         return data != nullptr && size == static_cast<int64_t>(kVanillaSaveSize) && IsSaveFile(name);
     }
 
-    // The Box mode fallback without the item box hooks (itembox.cpp, InstallBoxSavePointFallback): the
-    // typewriter's Yes path at 0x57AE02 starts `push ebx; mov bl, [esp+0xF]` (the save point the script
-    // gave), and a jmp there runs this thunk. It replays the two instructions, clears the box flag 0x80
-    // in bl (`and bl, 0x7F`) and jumps back to `back` (0x57AE07), so the game saves the room's own
-    // typewriter id.
-    inline constexpr uint8_t kYesSavePointCode[5] = {0x53, 0x8A, 0x5C, 0x24, 0x0F};
-    inline void EmitBoxSavePointMask(enhanced::x86::Emitter& e, uintptr_t back)
-    {
-        e.Bytes(kYesSavePointCode, sizeof(kYesSavePointCode));
-        const uint8_t mask[] = {0x80, 0xE3, 0x7F}; // and bl, 0x7F
-        e.Bytes(mask, sizeof(mask));
-        e.Jmp(back);
-    }
 }

@@ -1,0 +1,8 @@
+// Files built into dinput8.dll as RCDATA (the item box's model and its list screen). CMake writes
+// embedded.rc from this template with @RES_DIR@ filled in (this folder). The ids and game paths are listed
+// in src/enhanced/embedded.h: keep the two in step. The files are built by tools/itembox-data.
+
+201 RCDATA "@RES_DIR@/itembox/nativePC/arc/game/ia/ia7f/ia7f.arc"
+202 RCDATA "@RES_DIR@/itembox/nativePC/id/e_rom/common/gui/sub/other_box.gui"
+203 RCDATA "@RES_DIR@/itembox/nativePC/id/e_rom/common/tex/common/dummy/dummy_00_ID.tex"
+204 RCDATA "@RES_DIR@/itembox/nativePC/id/e_rom/common/tex/jpn/sub/map/map_00_ID_HQ.tex"

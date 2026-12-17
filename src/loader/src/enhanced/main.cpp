@@ -8,10 +8,13 @@
 // game's first call to GetSystemTimeAsFileTime, which the CRT makes right at the
 // original entry point (__security_init_cookie), after .text has been decrypted.
 
+#include "assertlog.h"
 #include "deathreload.h"
 #include "hook.h"
+#include "inventory.h"
 #include "loader.h"
 #include "log.h"
+#include "submenu.h"
 #include "version.h"
 
 #include <algorithm>
@@ -229,7 +232,12 @@ namespace enhanced
         RunStep("pause menu", [] { InstallPauseMenu(); });
         RunStep("death reload", [] { InstallDeathReload(); });
         RunStep("audio", [] { InstallAudioFollow(); });
+        RunStep("assert log", [] { InstallAssertLog(); });
+        RunStep("inventory", [] { InstallInventory(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
+        // After the inventory (its SlotCells) and the *.asi plugins (one that patched the original keeps it running),
+        // before the item box: the item box hooks into the port when it runs, and patches the original when it doesn't.
+        RunStep("inventory port", [] { InstallSubmenuPort(); });
         RunStep("item box", [] { InstallItemBox(); });
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);

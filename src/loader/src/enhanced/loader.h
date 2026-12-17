@@ -109,7 +109,7 @@ namespace enhanced
 
     // A loader setting from the mods' mod.ini files (biorand/re0#147), by key (lower case): key from the mod.ini
     // of the mod that gives leader (the last one in load order that has leader), so settings that only make sense
-    // together (start, partner, partner_join; item_box, allow_leave) come from one mod. modName (optional)
+    // together (start, partner, partner_join) come from one mod. modName (optional)
     // receives that mod's file or folder name.
     bool FindModSettingInGroup(const char* leader, const char* key, std::string& value, const wchar_t** modName = nullptr);
     // A game file (relative to nativePC\), whole: from a mod if one has it, else from <game>\nativePC\.
@@ -124,6 +124,12 @@ namespace enhanced
     bool DebugEnabled();
     // door_skip= from enhanced-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
+    // submenu_port=0 in enhanced-debug.ini (room.cpp): the inventory's state machine stays the original, not the C++ port
+    // (submenu.cpp), to compare the two. The item box then patches the original, and the bags stay at 6 slots.
+    bool DebugSubmenuPortOff();
+    // item_box= from enhanced-debug.ini, if it has one (room.cpp): none, typewriter or box, for tests (itembox.cpp); it
+    // wins over Options > Enhanced > Item box and the mods' item_box.
+    bool DebugItemBox(std::string& mode);
     // config_ini= from enhanced-debug.ini, if it has one (room.cpp): a test instance's own config.ini.
     bool DebugConfigIni(std::string& path);
 
@@ -253,15 +259,33 @@ namespace enhanced
     bool BotApplyXInputGetState(DWORD user, void* xinputState, DWORD& result);
     bool BotApplyXInputGetCapabilities(DWORD user, DWORD flags, void* xinputCaps, DWORD& result);
 
-    // Item box (itembox.cpp): reads its settings from the mods' mod.ini and installs the typewriter item box and
-    // the save data hooks. Needs decrypted game code; runs after the *.asi plugins are loaded.
+    // Item box (itembox.cpp): takes its mode from Options > Enhanced (Item box, Leave with item box) or a mod's
+    // mod.ini item_box, and installs the item box and the save data hooks. Needs decrypted game code; runs after
+    // InstallOptionsMenu (the settings), the *.asi plugins and InstallSubmenuPort.
     void InstallItemBox();
-    // True when the item box hooks are installed (item_box=typewriter).
+    // True when the item box hooks are installed (a mode other than none).
     bool ItemBoxEnabled();
+    // Whether the item box can be offered: its save data hooks are in (the game code matches and re0box isn't
+    // loaded). The Enhanced page shows its settings only then.
+    bool ItemBoxAvailable();
+    // Options > Enhanced (read once, when the item box installs): Item box (0 none, 1 typewriters, 2 boxes in the save
+    // rooms), Item box UI (the RE1-style list), Place items on floor (Leave drops the item).
+    int ItemBoxModeSetting();
+    bool ItemBoxUISetting();
+    bool PlaceItemsSetting();
     // Debug only (enhanced-debug.ini box_items=): replaces the box contents. Game thread only.
     void ItemBoxDebugFill(const std::vector<std::pair<int, int>>& items);
     // Debug only (debug menu, bot): opens the item box screen from anywhere, as a typewriter does. Game
     // thread, room playable. On false, *reason says why (the item box is off, already open, ...).
+    // Opens the item box screen now, as the typewriter's choice does (itembox.cpp); why is for the log. False, with the
+    // reason, if it can't.
+    bool ItemBoxOpen(const char* why, const char** reason);
+    // Whether the item box screen is open.
+    bool ItemBoxIsOpen();
+    // Item box = Boxes (itemboxroom.cpp): places a box in each save room. Called by the item box install.
+    bool InstallItemBoxRooms();
+    // Each frame of room play (room.cpp): the box's examine, lid and opening.
+    void ItemBoxRoomTick();
     bool ItemBoxDebugOpen(const char** reason);
 
     // Debug only: logs the placement records and live units of the room being played (spawn.cpp).

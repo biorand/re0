@@ -30,7 +30,7 @@ public sealed class Re0Randomizer
 
     /// <summary>
     /// What the loader needs to know about the mod, at its root (biorand/re0#147): its name and description, and the
-    /// seed's loader settings (start room, partner, item box); see the Loader wiki page.
+    /// seed's loader settings (start room, partner); see the Loader wiki page.
     /// </summary>
     public const string ModIniFileName = "mod.ini";
 
@@ -73,17 +73,15 @@ public sealed class Re0Randomizer
 
         var generation = Generate(input, configuration);
         var generatedAt = options.GeneratedAt ?? DateTimeOffset.UtcNow;
-        var itemBox = ItemBoxOptions.FromConfiguration(configuration);
         var mod = new ModBuilder(options.GameInputPath)
             .AddFile(MetadataFileName, CreateMetadata(input, configuration, options))
             .AddFile(LogFileName, Encoding.UTF8.GetBytes(CreateLogHeader(input, configuration, generatedAt) + generation.SpoilerLog))
-            .AddFile(ModIniFileName, CreateModIni(input.Seed, BuildVersion, generation.DoorResult?.Start, itemBox));
+            .AddFile(ModIniFileName, CreateModIni(input.Seed, BuildVersion, generation.DoorResult?.Start));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
         mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
         mod.MemoryPatches.AddRange(EnemyHealthPatches.Create(generation.Health));
         mod.DoorChanges.AddRange(generation.Doors);
-        AddItemBox(mod, itemBox, options.GameInputPath);
         var modZip = mod.BuildZip();
         var spoilerLog = SpoilerLogHtml.Create(Map, input.Seed, generation, BuildVersion);
 
@@ -130,43 +128,13 @@ public sealed class Re0Randomizer
     }
 
     /// <summary>
-    /// The item box (biorand/re0#129); its loader settings are in <see cref="ModIniFileName"/>. With
-    /// <see cref="ItemBoxMode.Typewriter"/>, the typewriter messages of every language; with
-    /// <see cref="ItemBoxMode.Box"/> (biorand/re0#132), the box model from RE1HD and a box in every
-    /// typewriter room (<see cref="ItemBoxRooms"/>). In either mode, unless <see cref="ItemBoxOptions.List"/> is off
-    /// (biorand/re0#161), RE1HD's box list over the inventory's box window (<see cref="ItemBoxList"/>,
-    /// biorand/re0#133). The RE1HD files are embedded
-    /// (<see cref="ItemBoxData"/>, biorand/re0#158). Nothing with the item box set to None.
-    /// </summary>
-    internal static void AddItemBox(ModBuilder mod, ItemBoxOptions itemBox, string gamePath)
-    {
-        if (!itemBox.Enabled)
-            return;
-        if (itemBox.Mode == ItemBoxMode.Box)
-        {
-            mod.AddFile(ItemBoxData.BoxArcPath, ItemBoxData.GetBoxArc());
-            mod.ItemBoxes.AddRange(ItemBoxRooms.Placements);
-        }
-        else
-        {
-            foreach (var (path, data) in ItemBoxMessages.BuildArcs(gamePath))
-                mod.AddFile(ModBuilder.GetModPath(path), data);
-        }
-        if (itemBox.List)
-        {
-            foreach (var (path, data) in ItemBoxData.GetListFiles())
-                mod.AddFile(path, data);
-        }
-    }
-
-    /// <summary>
     /// <see cref="ModIniFileName"/> (biorand/re0#147): <c>key=value</c> lines the loader reads. <c>name</c> and
     /// <c>description</c> name the mod in the loader's log. With door randomization, <c>start=&lt;room&gt;:&lt;entry&gt;</c>:
     /// on a new game the loader brings Billy into the party and warps to this room; Solo (biorand/re0#164) adds
     /// <c>partner=0</c> (straight to the room, Rebecca alone) and <c>partner_join=&lt;room&gt;:&lt;entry&gt;</c> (Billy joins
-    /// there, the end piece's entrance). With an item box, <c>item_box</c> and <c>allow_leave</c>.
+    /// there, the end piece's entrance).
     /// </summary>
-    internal static byte[] CreateModIni(int seed, string version, DoorStart? start, ItemBoxOptions itemBox)
+    internal static byte[] CreateModIni(int seed, string version, DoorStart? start)
     {
         var text = new StringBuilder();
         text.Append("# BioRand: what the loader needs to know about this mod (see the Loader wiki page)\n");
@@ -182,14 +150,13 @@ public sealed class Re0Randomizer
                     text.Append($"partner_join={room}:{entry}\n");
             }
         }
-        if (itemBox.Enabled)
-            text.Append(itemBox.ToModIni());
         return Encoding.ASCII.GetBytes(text.ToString());
     }
 
     /// <summary>
     /// The header of <see cref="LogFileName"/> (biorand/re0#147), as in classic BioRand: the version (the git SHA of
     /// the build), when the seed was generated, the seed and profile, and every option that differs from its default.
+    /// Keys that no option has are not options: nothing reads them, and they are not listed.
     /// </summary>
     internal string CreateLogHeader(RandomizerInput input, RandomizerConfiguration configuration, DateTimeOffset generatedAt)
     {
@@ -204,7 +171,7 @@ public sealed class Re0Randomizer
         var defaults = JsonNode.Parse(DefaultConfiguration.ToJson(false))!.AsObject();
         var values = JsonNode.Parse(configuration.ToJson(false))!.AsObject();
         var changed = values
-            .Where(x => !defaults.TryGetPropertyValue(x.Key, out var d) || !JsonNode.DeepEquals(d, x.Value))
+            .Where(x => defaults.TryGetPropertyValue(x.Key, out var d) && !JsonNode.DeepEquals(d, x.Value))
             .OrderBy(x => x.Key, StringComparer.Ordinal)
             .ToArray();
         sb.Append(changed.Length == 0 ? "Configuration: defaults\n" : "Configuration (changed from the defaults):\n");

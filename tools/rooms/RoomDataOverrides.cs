@@ -76,7 +76,7 @@ public sealed class RoomDataOverrides
             ApplyZones(roomCode, doc, ov, errors);
             ApplyDoors(roomCode, doc, ov, errors);
             ApplyPickups(roomCode, doc, ov, errors);
-            ApplySaveAndItemBox(roomCode, doc, ov, errors);
+            ApplySave(roomCode, doc, ov, errors);
         }
 
         return errors;
@@ -256,7 +256,7 @@ public sealed class RoomDataOverrides
         }
     }
 
-    private static void ApplySaveAndItemBox(string roomCode, RoomDataDocument doc, RoomOverride ov, List<string> errors)
+    private static void ApplySave(string roomCode, RoomDataDocument doc, RoomOverride ov, List<string> errors)
     {
         if (ov.Save != null)
         {
@@ -279,16 +279,6 @@ public sealed class RoomDataOverrides
                 }
             }
         }
-
-        if (ov.ItemBox != null)
-        {
-            doc.ItemBox = new RoomItemBoxData
-            {
-                Pos = ov.ItemBox.Pos?.Select(RoomDataJson.RoundCoord).ToArray(),
-                Label = ov.ItemBox.Label,
-                Note = ov.ItemBox.Note,
-            };
-        }
     }
 }
 
@@ -302,7 +292,6 @@ public sealed class RoomOverride
     public Dictionary<string, RoomDoorOverride>? Doors { get; set; }
     public Dictionary<string, RoomPickupOverride>? Pickups { get; set; }
     public RoomSaveOverride? Save { get; set; }
-    public RoomItemBoxData? ItemBox { get; set; }
 }
 
 public sealed class RoomEntryOverride

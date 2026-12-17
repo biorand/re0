@@ -332,7 +332,6 @@ public sealed class RoomDataGenerator
             ScriptPickups = scriptPickups,
             Enemies = enemies,
             Save = save,
-            ItemBox = null,
             Notes = notes,
         };
     }
@@ -932,7 +931,6 @@ public sealed class RoomDataGenerator
                 Pickups = r.Pickups.Count,
                 Enemies = r.Enemies.Count,
                 HasSave = r.Save != null,
-                HasItemBox = r.ItemBox != null,
                 NotesCount = r.Notes.Count,
             });
         }

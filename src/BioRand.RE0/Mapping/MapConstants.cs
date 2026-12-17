@@ -5,9 +5,6 @@ public static class MapTags
     /// <summary>Room has a typewriter.</summary>
     public const string Save = "save";
 
-    /// <summary>Room has an item box (unused by RE0, kept for schema parity).</summary>
-    public const string Box = "box";
-
     /// <summary>Room is safe (no enemies).</summary>
     public const string Safe = "safe";
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// prog\game\game_info\sGameInfo.cpp: the exe has no path for it; the path is a guess (its namespace is game::game_info).
+// prog\game\game_info\sGameInfo.cpp: the exe has no path for it; the path is a guess (namespace game::game_info).
 
 #include "interop/interop.h"
 
@@ -13,6 +13,11 @@ namespace game::game_info
     class sGameInfo
     {
     public:
+        /// Whether the game is in Wesker mode (+0x60).
+        /// @return the byte (al).
+        /// @address 0x59D440
+        uint8_t isWeskerMode();
+
         /// Sets a game up the way the title's Load Game (0x5ECAFA) and New Game (0x5ED170) do before they start
         /// aInGameStart.
         /// @address 0x59D530

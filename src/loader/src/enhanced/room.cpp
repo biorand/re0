@@ -18,6 +18,8 @@
 #include "bot_format.h"
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
+#include "inventory_logic.h"
 #include "loader.h"
 #include "log.h"
 #include "scene_format.h"
@@ -85,10 +87,7 @@ namespace
     constexpr int kRoomPhaseMainPlaying = 2;
     // sItem: Rebecca's bag at +0x20: { i32; { i32 id; i32 count; } items[6]; personal item; equipped index }
     // (see the Item IDs wiki page).
-    constexpr size_t kRebeccaBag = 0x20;
-    constexpr size_t kRebeccaBagSlots = kRebeccaBag + 4;
     constexpr uintptr_t kGetItem = 0x4DB4C0;    // cBaggage: int __thiscall(bag*, id, count), ret 8: slot or -1
-    constexpr int kBagSlots = 6;
 
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
@@ -129,6 +128,8 @@ namespace
         std::string doorSkip; // door_skip= (doorskip.cpp), overrides the press and the [ENHANCED] DoorSkip setting
         bool doorSkipSet = false;
         std::string configIni; // config_ini= (configsave.cpp): the game's config.ini goes to this file instead
+        bool submenuPortOff = false; // submenu_port=0 (submenu.cpp): the inventory's state machine stays the original
+        std::string itemBox; // item_box= (itembox.cpp): the item box mode for tests, over the Enhanced option and mods
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
         enhanced::bot::BotIniConfig bot;
@@ -285,6 +286,15 @@ namespace
         {
             s_debug.configIni = value;
         }
+        else if (_stricmp(key, "item_box") == 0)
+        {
+            s_debug.itemBox = value;
+        }
+        else if (_stricmp(key, "submenu_port") == 0)
+        {
+            s_debug.submenuPortOff = std::atoi(value) == 0;
+            enhanced::Log("debug: submenu_port=%d", s_debug.submenuPortOff ? 0 : 1);
+        }
         else if (_stricmp(key, "warp_list") == 0)
         {
             char* next = nullptr;
@@ -340,7 +350,7 @@ namespace
         }
         else if (_stricmp(key, "box_items") == 0)
         {
-            // <item id>[:<count>],...: the item box contents (item_box=typewriter only).
+            // <item id>[:<count>],...: the item box contents (with the item box on).
             char* next = nullptr;
             for (char* tok = strtok_s(value, ",", &next); tok != nullptr; tok = strtok_s(nullptr, ",", &next))
             {
@@ -490,6 +500,13 @@ namespace
             s_startPlayableSince = 0;
             return false;
         }
+        // pl0f can be playable for a moment before its entry event (the rejoin) starts; going on then cut the event
+        // short and Billy never joined. Wait until he has.
+        if (joined && !HasPartner())
+        {
+            s_startPlayableSince = 0;
+            return false;
+        }
         ULONGLONG now = GetTickCount64();
         if (s_startPlayableSince == 0)
             s_startPlayableSince = now;
@@ -596,26 +613,29 @@ namespace
             enhanced::Log("debug: give skipped (no sItem)");
             return;
         }
-        auto slots = reinterpret_cast<int32_t*>(items + kRebeccaBagSlots);
+        uint8_t* bag = enhanced::CharacterBag(0);
+        auto slots = reinterpret_cast<int32_t*>(bag + 4);
+        const int bagSlots = enhanced::InventorySlots();
         for (const auto& g : s_debug.give)
         {
             if (IsTwoSlotItem(g.first))
             {
-                int slot = reinterpret_cast<BagAddFn>(kGetItem)(items + kRebeccaBag, g.first, g.second);
+                int slot = reinterpret_cast<BagAddFn>(kGetItem)(bag, g.first, g.second);
                 if (slot < 0)
                     enhanced::Log("debug: give item %d skipped (no two free slots in a row)", g.first);
                 else
                     enhanced::Log("debug: gave item %d x%d (Rebecca's bag slots %d-%d)", g.first, g.second, slot, slot + 1);
                 continue;
             }
-            int i = 0;
-            while (i < kBagSlots && slots[i * 2] != 0)
-                i++;
-            if (i == kBagSlots)
+            int p = 0;
+            while (p < bagSlots && slots[enhanced::inventory::SlotIndex(p) * 2] != 0)
+                p++;
+            if (p == bagSlots)
             {
                 enhanced::Log("debug: give item %d skipped (bag full)", g.first);
                 continue;
             }
+            int i = enhanced::inventory::SlotIndex(p);
             slots[i * 2] = g.first;
             slots[i * 2 + 1] = g.second;
             enhanced::Log("debug: gave item %d x%d (Rebecca's bag slot %d)", g.first, g.second, i);
@@ -666,6 +686,8 @@ namespace
                 enhanced::BotOnRoomPhaseMain(phase, false);
             return;
         }
+
+        enhanced::ItemBoxRoomTick();
 
         // The F5 debug menu is always installed; its queued actions run here whether or not
         // enhanced-debug.ini exists.
@@ -889,6 +911,19 @@ namespace enhanced
             return false;
         path = s_debug.configIni;
         return true;
+    }
+
+    bool DebugItemBox(std::string& mode)
+    {
+        if (!s_debug.enabled || s_debug.itemBox.empty())
+            return false;
+        mode = s_debug.itemBox;
+        return true;
+    }
+
+    bool DebugSubmenuPortOff()
+    {
+        return s_debug.enabled && s_debug.submenuPortOff;
     }
 
     bool DebugEnabled()

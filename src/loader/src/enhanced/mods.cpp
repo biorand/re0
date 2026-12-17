@@ -4,7 +4,7 @@
 // file; every such conflict is logged.
 //
 // mod.ini (biorand/re0#147) names and describes its mod, and holds the mod's loader settings
-// (start, partner, partner_join, item_box, allow_leave). A mod without one still loads, named after
+// (start, partner, partner_join). A mod without one still loads, named after
 // its file or folder. Settings that belong together come from one mod: the last one whose mod.ini has
 // the group's leading key (FindModSettingInGroup).
 //
@@ -20,7 +20,12 @@
 //
 // The file list is taken once, at startup: overlay.cpp asks it for every nativePC file the game
 // opens or looks for.
+//
+// Built-in files (embedded.h): the files the loader's own features need (the item box's model and list
+// screen) are resources of dinput8.dll. They are served as a zip mod of stored entries read from memory,
+// listed first, so a mod in mods\ that has the same file wins.
 
+#include "embedded.h"
 #include "loader.h"
 #include "log.h"
 #include "mod_format.h"
@@ -160,13 +165,20 @@ namespace
 
     // --- Mods -----------------------------------------------------------------------------------
 
-    // A zip mod's file, read with positional reads: one handle, used by several threads at once.
+    // A zip mod's file, read with positional reads: one handle, used by several threads at once. The built-in
+    // mod has no file: its entries are resources in memory (parts), and entry i's data is at offset i << 32.
     class ZipFile final : public enhanced::mods::ZipSource
     {
     public:
         HANDLE handle = INVALID_HANDLE_VALUE;
         uint64_t size = 0;
         FILETIME time{};
+        struct Part
+        {
+            const uint8_t* data;
+            uint32_t size;
+        };
+        std::vector<Part> parts;
 
         ~ZipFile()
         {
@@ -178,6 +190,15 @@ namespace
 
         bool ReadAt(uint64_t offset, void* buffer, size_t count) const override
         {
+            if (!parts.empty())
+            {
+                const size_t part = static_cast<size_t>(offset >> 32);
+                const uint64_t at = offset & 0xFFFFFFFFu;
+                if (part >= parts.size() || at > parts[part].size || count > parts[part].size - at)
+                    return false;
+                std::memcpy(buffer, parts[part].data + at, count);
+                return true;
+            }
             auto p = static_cast<uint8_t*>(buffer);
             while (count > 0)
             {
@@ -243,7 +264,7 @@ namespace
     // Deletes a folder and everything in it. Junctions and symlinks are removed, not followed.
     void DeleteTree(const std::wstring& dir)
     {
-        WIN32_FIND_DATAW fd;
+        WIN32_FIND_DATAW fd{};
         HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
         if (find != INVALID_HANDLE_VALUE)
         {
@@ -360,10 +381,70 @@ namespace
         return true;
     }
 
+    // CRC-32 (IEEE), for the built-in files: the game's zlib can't run yet when the mods are listed (DllMain).
+    uint32_t Crc32(const uint8_t* data, size_t size)
+    {
+        static uint32_t table[256];
+        if (table[1] == 0)
+        {
+            for (uint32_t i = 0; i < 256; i++)
+            {
+                uint32_t c = i;
+                for (int k = 0; k < 8; k++)
+                    c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                table[i] = c;
+            }
+        }
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 0; i < size; i++)
+            crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    // The built-in mod (embedded.h): the RCDATA resources of dinput8.dll as stored zip entries. A missing
+    // resource is logged and left out.
+    bool OpenBuiltinMod(Mod& mod)
+    {
+        HMODULE self = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(&OpenBuiltinMod), &self))
+            return false;
+        auto zip = std::make_unique<ZipFile>();
+        GetSystemTimeAsFileTime(&zip->time);
+        for (const auto& file : enhanced::embedded::kFiles)
+        {
+            HRSRC res = FindResourceW(self, MAKEINTRESOURCEW(file.id), MAKEINTRESOURCEW(10)); // RT_RCDATA
+            HGLOBAL loaded = res != nullptr ? LoadResource(self, res) : nullptr;
+            const void* data = loaded != nullptr ? LockResource(loaded) : nullptr;
+            const DWORD size = res != nullptr ? SizeofResource(self, res) : 0;
+            std::string normalized;
+            std::wstring rel;
+            if (data == nullptr || !enhanced::mods::NormalizeEntryPath(file.path, normalized) ||
+                !EntryNameToWide(normalized, true, rel))
+            {
+                enhanced::Log("mods: error: built-in file %s (resource %d) is missing", file.path, file.id);
+                continue;
+            }
+            ZipEntry entry;
+            entry.name = file.path;
+            entry.flags = 0x0800;
+            entry.method = 0;
+            entry.uncompressedSize = entry.compressedSize = size;
+            entry.crc = Crc32(static_cast<const uint8_t*>(data), size);
+            entry.dataOffset = static_cast<uint64_t>(zip->parts.size()) << 32;
+            zip->parts.push_back({static_cast<const uint8_t*>(data), size});
+            mod.files.push_back(std::move(rel));
+            mod.entries.push_back(std::move(entry));
+        }
+        zip->size = static_cast<uint64_t>(zip->parts.size()) << 32;
+        mod.zip = std::move(zip);
+        return !mod.files.empty();
+    }
+
     // Lists the files under root (relative paths). Junctions and symlinks are not followed.
     void ListFiles(const std::wstring& root, const std::wstring& rel, std::vector<std::wstring>& out)
     {
-        WIN32_FIND_DATAW fd;
+        WIN32_FIND_DATAW fd{};
         HANDLE find = FindFirstFileW((root + rel + L"*").c_str(), &fd);
         if (find == INVALID_HANDLE_VALUE)
             return;
@@ -521,17 +602,24 @@ namespace enhanced
     void InitMods()
     {
         s_modsDir = std::wstring(GameDir()) + L"\\mods\\";
-        if (!IsDirectory(s_modsDir))
         {
-            LogW(L"mods: no mods folder (%s)", s_modsDir.c_str());
-            return;
+            Mod builtin{embedded::kModName, {}, nullptr, {}, {}};
+            if (OpenBuiltinMod(builtin))
+            {
+                LogW(L"mods: %zu. %s (%zu files)", s_mods.size() + 1, builtin.name.c_str(), builtin.files.size());
+                s_mods.push_back(std::move(builtin));
+            }
         }
-        DeleteOldCache();
+        const bool haveFolder = IsDirectory(s_modsDir);
+        if (!haveFolder)
+            LogW(L"mods: no mods folder (%s)", s_modsDir.c_str());
+        else
+            DeleteOldCache();
 
         std::vector<std::wstring> names;
         std::vector<std::wstring> zipNames;
-        WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW((s_modsDir + L"*").c_str(), &fd);
+        WIN32_FIND_DATAW fd{};
+        HANDLE find = haveFolder ? FindFirstFileW((s_modsDir + L"*").c_str(), &fd) : INVALID_HANDLE_VALUE;
         if (find != INVALID_HANDLE_VALUE)
         {
             do
@@ -738,7 +826,7 @@ namespace enhanced
             const std::string* name = mods::FindIni(ini, "name");
             const std::string* description = mods::FindIni(ini, "description");
             std::wstring fallback = mod.name;
-            if (mod.zip != nullptr && fallback.size() > 4)
+            if (mod.zip != nullptr && fallback.size() > 4 && _wcsicmp(fallback.c_str() + fallback.size() - 4, L".zip") == 0)
                 fallback.resize(fallback.size() - 4); // without .zip
             if (name != nullptr && !name->empty())
                 LogW(L"mods: %s: name \"%s\"", mod.name.c_str(), Widen(*name).c_str());

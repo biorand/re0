@@ -8,9 +8,10 @@ DirectInput exports to the system `dinput8.dll`.
   files. Zips are read in place. A mod mirrors the game folder (`nativePC\...`) and may have a `mod.ini`
   (its name, description and settings such as `start=`, `partner=`, `item_box=`) and a `patches.dat` (memory
   patches for the exe).
-* **Enhancements.** An Enhanced page in the game's Options menu (door skip, skip intro video, disable demos;
-  kept in the `[ENHANCED]` section of the game's `config.ini`), an item box for mods that ask for one
-  (`item_box=` in `mod.ini`), and an in-game debug menu (F5, or Select on a pad).
+* **Enhancements.** An Enhanced page in the game's Options menu (door skip, skip intro video, disable demos, full
+  screen mode, inventory size, the item box and Leave with it; kept in the `[ENHANCED]` section of the game's
+  `config.ini`), item boxes in the rooms for mods that place them (`item_box=box` in `mod.ini`), and an in-game debug
+  menu (F5, or Select on a pad).
 * **Log.** `<game>\enhanced.log`, one file that every run is appended to (never cleared); each run starts with a
   dated `======== <date time>  new run (pid N) ========` line, and every other line with
   `[<local time> <seconds since the run's start> <thread id>]`, as in `[22:48:46.123     6.109 79624] text`.

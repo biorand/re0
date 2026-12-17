@@ -1,9 +1,15 @@
 // Item box (biorand/re0#129, #132): a box shared by both characters, opened from any typewriter or
 // from item boxes placed in the typewriter rooms.
 //
-// Mod options, from the mods' mod.ini files (both from the last mod whose mod.ini has item_box):
-//   item_box=none|typewriter|box   (default none)
-//   allow_leave=0|1                (default 0: the inventory's Leave option is off while there is a box)
+// Settings: the player's, in Options > Enhanced (optionsmenu.cpp, config.ini [ENHANCED]), read once
+// when the game starts, as the hooks depend on them:
+//   ItemBox=NONE|TYPEWRITER|BOX  Item box: none, the typewriters offer the box, or a box stands in each save
+//                                room (itemboxroom.cpp) (default none)
+//   ItemBoxUI=ON|OFF             Item box UI: the RE1-style list of the whole box (default on)
+//   PlaceItems=ON|OFF            Place items on floor: Leave drops the item; off, Leave is refused, with or
+//                                without a box (default on)
+// Everything the feature needs is in dinput8.dll (embedded.h): the box's model and the list's GUI file and
+// textures.
 //
 // The approach and the patch points follow descawed's re0box (github.com/descawed/re0box), which
 // supports the same build; the code is our own. Every address below was checked against the Jan 28
@@ -15,29 +21,37 @@
 //  * Typewriter. Without an ink ribbon the game shows message 13 and returns to normal play; we let
 //    it ask for a choice instead (the patched message ends with <SEL Yes_No>). With a ribbon it shows
 //    message 12, patched to <SEL Yes_No_Use>. "Yes" without a ribbon, or "Use" with one, asks for room
-//    phase 5 (the inventory) instead of phase 6 (save).
-//  * Box (item_box=box). The mod places an item box model in each typewriter room, with an examine
-//    zone whose trigger runs the typewriter opcode with bit 0x80 set in its save point. Examined, the
-//    box goes straight to the inventory phase; typewriters are vanilla. The box's obstacle subtype
-//    (0x9F) is added to the game's table of obstacle collision boxes, so the game keeps characters
-//    out of it like any other obstacle.
+//    phase 5 (the inventory) instead of phase 6 (save). The two messages are patched in the loaded
+//    commonmsg when the typewriter's prompt starts (PatchTypewriterMessages), once.
+//  * Box. itemboxroom.cpp places an item box (obstacle 0x9F, RE1HD's model) in each save room and opens it
+//    when it is examined; typewriters are vanilla. The box's obstacle subtype is added to the game's table
+//    of obstacle collision boxes, so the game keeps characters out of it like any other obstacle.
 //  * Box screen. While the box is open, the partner's bag the inventory shows is the box's six-slot
 //    view (ItemBox, itembox_logic.h). The cursor handlers of the partner's bag scroll the view when
 //    the cursor moves past its first or last row.
-//  * Box list (#133), when the mod has RE1HD's other_box GUI: itemboxscreen.cpp shows the whole box
+//  * Box list (#133), with Item box UI on: itemboxscreen.cpp shows the whole box
 //    over the box window, a page of 8 at a time. In the box window, up and down then go one item and
 //    left and right a page (Hook_ListKeys).
+//  * The inventory screen's state machine (uGUISubMenu::moveSubMenuMain, 0x5E1D10-0x5E5854) holds most
+//    of the box screen's patch sites. When its C++ port runs (submenu.cpp, installed just before this),
+//    none of them is written: the port calls uGUISubMenu::spItemBox (PortItemBox below) at the same
+//    places, which runs the same handlers. That is what lets the box work with 8-slot bags. When the
+//    original runs, they are patched into it (kStateMachineSites).
 //  * Save data. data0.bin is read and written through ISteamRemoteStorage. After the vanilla data we
 //    keep re0box's IBOX block, one box per save slot. The slot save copies the live box into its slot,
-//    the slot load restores it. With item_box=none, whatever follows the vanilla data is written
+//    the slot load restores it. With the item box off, whatever follows the vanilla data is written
 //    back unchanged.
 
+#include "game/gui/sGameGUI.h"
+#include "game/gui/sub/uGUISubMenu.h"
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
 #include "itembox_logic.h"
 #include "itemboxscreen.h"
 #include "loader.h"
 #include "log.h"
+#include "submenu.h"
 #include "x86emit.h"
 
 #include <cstdint>
@@ -45,6 +59,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -116,19 +131,9 @@ namespace
     constexpr Site kNoRibbon = {"typewriter: no ink ribbon", 0x57ADA4, 7, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x00, 0x00}};
     constexpr Site kTypewriterChoice = {"typewriter: choice", 0x57ADF7, 5, {0x83, 0x7C, 0x24, 0x60, 0x01}};
     constexpr Site kTypewriterPhase = {"typewriter: save phase", 0x57AE36, 5, {0xE8, 0xC5, 0x5F, 0x09, 0x00}};
-    // Box: the typewriter opcode is about to show its prompt (mov dword [edi+0x10],1.0f).
-    constexpr Site kBoxExamine = {"box: typewriter prompt", 0x57AC6E, 7, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x80, 0x3F}};
-    // The typewriter's Yes path reads the save point: push ebx; mov bl,[esp+0xF]. Only patched by the Box
-    // mode fallback (InstallBoxSavePointFallback); re0box doesn't touch it.
-    constexpr Site kYesSavePoint = {"box: Yes save point", 0x57AE02, 5, {0x53, 0x8A, 0x5C, 0x24, 0x0F}};
-    static_assert(kYesSavePoint.length == sizeof(ib::kYesSavePointCode) &&
-                      [] {
-                          for (size_t i = 0; i < sizeof(ib::kYesSavePointCode); i++)
-                              if (kYesSavePoint.expect[i] != ib::kYesSavePointCode[i])
-                                  return false;
-                          return true;
-                      }(),
-                  "the fallback thunk replays the bytes it replaces");
+    // The typewriter opcode is about to show its prompt (mov dword [edi+0x10],1.0f): Typewriter mode patches the
+    // messages there.
+    constexpr Site kTypewriterPrompt = {"typewriter: prompt", 0x57AC6E, 7, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x80, 0x3F}};
     // Box: the obstacle collision table of the obstacle setup at 0x4E6CB0, used when the record's
     // flags (+0x67A0) have no bit of 0xF set: cmp dword [0xD88EB8],-1 and mov edi,0xD88EB8. Both are
     // pointed at a copy of the table with an entry for the box.
@@ -172,9 +177,6 @@ namespace
     // Return and branch targets.
     constexpr uintptr_t kCursorNoMove = 0x5E510E;     // the cursor handlers' "nothing to do" exit
     constexpr uintptr_t kShaftCheckSkip = 0x5E41AD;   // after the shaft key check
-    constexpr uintptr_t kTypewriterYes = 0x57AE02;    // the typewriter's "Yes": save point, then phase 6
-
-    constexpr uint8_t kBoxSavePointFlag = 0x80;
 
     // --- State ---------------------------------------------------------------------------------------
 
@@ -192,6 +194,7 @@ namespace
     bool s_listMouse = false;  // kListMouse is as expected: clicks are turned off under the list
     void* s_menu;              // the inventory menu while the box is open (for the list's cursor)
     bool s_installed = false;
+    bool s_port = false;       // the inventory screen runs its C++ port: the box screen goes through PortItemBox
 
     CRITICAL_SECTION s_lock;
     ib::ItemBox s_box;
@@ -445,15 +448,81 @@ namespace
         return 1;
     }
 
-    // Box: the typewriter opcode, about to prompt, with its save point operand. Returns nonzero when the
-    // operand is a box's (bit 0x80): open the box rather than prompt.
-    int __cdecl Hook_BoxExamine(int savePoint)
+    // --- Typewriter messages ---------------------------------------------------------------------------
+    // Our texts of messages 12 and 13, for every commonmsg table patched this session: a table we patched
+    // may point at them until the game lets it go (a language change loads another), so none is freed.
+    std::vector<std::unique_ptr<std::string>> s_messageTexts;
+    bool s_messagesSeen;          // PatchTypewriterMessages has run (and logged)
+    const void* s_messagesLogged; // the table it logged about last (one line per table)
+    // Message 13 asks to open the box: the no-ribbon path waits for that choice (else it is vanilla).
+    volatile uint8_t s_noRibbonAsks;
+
+    bool IsOurText(const char* text)
     {
-        if ((savePoint & kBoxSavePointFlag) == 0)
-            return 0;
-        s_openRequested = true;
-        enhanced::Log("itembox: box examined (save point %d)", savePoint & ~kBoxSavePointFlag);
-        return 1;
+        for (const auto& t : s_messageTexts)
+            if (t->c_str() == text)
+                return true;
+        return false;
+    }
+
+    // The typewriter's prompt is about to start (typewriter mode): its messages in commonmsg (group 0 of
+    // sGameGUI's loaded messages) get the box's choices, by changing the table's pointers to our texts.
+    void PatchTypewriterMessages()
+    {
+        s_noRibbonAsks = 0;
+        auto gui = game::gui::sGameGUI::mpInstance;
+        mt::rGUIMessage* common = gui != nullptr && gui->mGroupRefs[0] != 0 ? gui->mpGroups[0] : nullptr;
+        const bool loaded = common != nullptr && common->mpTexts != nullptr &&
+                            common->mCount > static_cast<uint32_t>(ib::kUseLabelMessage);
+        const char** texts = loaded ? common->mpTexts : nullptr;
+        const bool logIt = !s_messagesSeen || s_messagesLogged != texts;
+        s_messagesSeen = true;
+        s_messagesLogged = texts;
+        if (texts == nullptr)
+        {
+            if (logIt)
+                enhanced::Log("itembox: error: commonmsg is not loaded; the typewriter doesn't offer the box");
+            return;
+        }
+        const char* language = gui->getLanguageShortName();
+        const ib::TypewriterText* text = ib::FindTypewriterText(language != nullptr ? language : "");
+        const char* use = texts[ib::kUseLabelMessage];
+        if (text == nullptr || use == nullptr || std::strcmp(use, text->useLabel) != 0)
+        {
+            s_noRibbonAsks = false;
+            if (logIt)
+                enhanced::Log("itembox: error: commonmsg of language '%s' is not one the box knows; the typewriter "
+                              "doesn't offer the box", language != nullptr ? language : "?");
+            return;
+        }
+        const char* save = texts[ib::kSaveMessage];
+        const char* noRibbon = texts[ib::kNoRibbonMessage];
+        std::string patched;
+        int changed = 0;
+        if (save != nullptr && !IsOurText(save) && !ib::SaveQuestionHasUse(save) && ib::PatchSaveQuestion(save, *text, patched))
+        {
+            s_messageTexts.push_back(std::make_unique<std::string>(patched));
+            texts[ib::kSaveMessage] = s_messageTexts.back()->c_str();
+            changed++;
+        }
+        if (noRibbon != nullptr && !IsOurText(noRibbon) && !ib::NoRibbonAsks(noRibbon) &&
+            ib::PatchNoRibbon(noRibbon, *text, patched))
+        {
+            s_messageTexts.push_back(std::make_unique<std::string>(patched));
+            texts[ib::kNoRibbonMessage] = s_messageTexts.back()->c_str();
+            changed++;
+        }
+        const bool saveOk = texts[ib::kSaveMessage] != nullptr && ib::SaveQuestionHasUse(texts[ib::kSaveMessage]);
+        s_noRibbonAsks = texts[ib::kNoRibbonMessage] != nullptr && ib::NoRibbonAsks(texts[ib::kNoRibbonMessage]);
+        if (logIt || changed != 0)
+            enhanced::Log("itembox: typewriter messages (%s): %d patched; with an ink ribbon %s, without one %s",
+                          text->language, changed, saveOk ? "Use opens the box" : "error: no Use (not the expected message)",
+                          s_noRibbonAsks ? "it asks to open the box" : "error: it doesn't ask (not the expected message)");
+    }
+
+    void __cdecl Hook_TypewriterPrompt()
+    {
+        enhanced::Guarded([] { PatchTypewriterMessages(); });
     }
 
     // The inventory's open animation: show the partner's side (the box) rather than the partner panel.
@@ -509,9 +578,8 @@ namespace
         LogBox("closed");
     }
 
-    // The exchange checks the free slots of both bags. Before a two-slot item goes into the box, make a
-    // free row in the view for it.
-    int __cdecl Hook_ExchangeFreeSlots(void* bag, void* menu, int playerItemSize)
+    // Before a two-slot item goes into the box, make a free row in the view for it.
+    void MakeRoom(void* bag, void* menu, int playerItemSize)
     {
         if (s_open && bag == &s_box.View() && playerItemSize == 2)
         {
@@ -526,8 +594,43 @@ namespace
                 DrawBags(menu);
             }
         }
+    }
+
+    // The exchange checks the free slots of both bags (in place of its call of the partner's).
+    int __cdecl Hook_ExchangeFreeSlots(void* bag, void* menu, int playerItemSize)
+    {
+        MakeRoom(bag, menu, playerItemSize);
         return reinterpret_cast<int(__thiscall*)(void*)>(kGetFreeNum)(bag);
     }
+
+    // The same handlers for the inventory screen's C++ port (submenu.cpp), which calls them where the
+    // original has the patches (uGUISubMenu::ItemBox). The port asks only while the box is open, and
+    // canDrop always.
+    class PortItemBox final : public game::gui::uGUISubMenu::ItemBox
+    {
+    public:
+        using Menu = game::gui::uGUISubMenu;
+
+        bool open() override { return s_open != 0; }
+        bool canDrop() override { return s_allowLeave; }
+        void opening(Menu* menu) override { Hook_MenuOpenAnimation(menu); }
+        void started(Menu* menu) override { Hook_MenuStart(menu); }
+        void playerChanged(Menu* menu) override { Hook_ChangeCharacter(menu); }
+        uint32_t partnerKeys(Menu* menu, uint32_t keys) override
+        {
+            return s_listScreen ? Hook_ListKeys(menu, keys) : keys;
+        }
+        void scrollUp(Menu* menu) override { Hook_ScrollUp(menu); }
+        int scrollDown(Menu* menu, int slot) override { return Hook_ScrollDown(menu, slot); }
+        int scrollLeft(Menu* menu) override { return Hook_ScrollLeft(menu); }
+        int scrollRight(Menu* menu, int slot) override { return Hook_ScrollRight(menu, slot); }
+        int scrollRightTwo(Menu* menu, int slot) override { return Hook_ScrollRightTwo(menu, slot); }
+        bool clicks(Menu*) override
+        {
+            return !(s_open && s_listScreen && enhanced::itemboxscreen::Available());
+        }
+        void makeRoom(Menu* menu, game::chara::cBaggage* bag, int block) override { MakeRoom(bag, menu, block); }
+    } s_portItemBox;
 
     void __cdecl Hook_NewGame()
     {
@@ -574,6 +677,9 @@ namespace
             enhanced::Log("itembox: read %s (%u bytes): not the save file, left alone", name != nullptr ? name : "?", size);
             return size;
         }
+        // The larger inventory's block, if any, is the last thing in the file (inventory.cpp).
+        if (buf != nullptr && size > ib::kVanillaSaveSize)
+            size -= static_cast<uint32_t>(enhanced::InventoryReadSaveBlock(buf + ib::kVanillaSaveSize, size - ib::kVanillaSaveSize));
         Lock lock;
         ib::ReadOutcome read = ib::ReadSave(s_mode, buf, size, s_saves);
         s_tailMode = read.tailMode;
@@ -611,6 +717,7 @@ namespace
             Lock lock;
             tail = ib::TailToWrite(s_tailMode, s_saves);
         }
+        enhanced::InventoryAppendSaveBlock(tail);
         if (tail.empty())
             return fileWrite(storage, name, data, size);
 
@@ -773,6 +880,163 @@ namespace
         add(kOrganizeEnd1, t, false);
         patches.push_back(Branch(kOrganizeEnd2, t, false));
 
+        // Typewriter with / without an ink ribbon: remember which, and wait for a choice either way
+        // (state 2.0f; without a ribbon the game would set 0, unless message 13 doesn't ask: then the
+        // vanilla 0). The flags are kept, as the original's mov keeps them. Only in Typewriter mode.
+        for (const Site* site : {&kHasRibbon, &kNoRibbon})
+        {
+            if (s_mode != Mode::Typewriter)
+                break;
+            bool ribbon = site == &kHasRibbon;
+            t = Trampoline([&](Emitter& e) {
+                e.MovByteAbs(reinterpret_cast<uintptr_t>(&s_hadRibbon), ribbon ? 1 : 0);
+                if (!ribbon)
+                {
+                    e.Pushfd();
+                    e.CmpByteAbs(reinterpret_cast<uintptr_t>(&s_noRibbonAsks), 0);
+                    size_t asks = e.JccForward(Jnz);
+                    e.Popfd();
+                    e.MovMemImm(Edi, 0x10, 0);
+                    e.Jmp(site->address + site->length);
+                    e.Bind(asks);
+                    e.Popfd();
+                }
+                e.MovMemImm(Edi, 0x10, 0x40000000);
+                e.Jmp(site->address + site->length);
+            });
+            add(*site, t, false);
+        }
+
+        // Typewriter prompt: the messages get the box's choices
+        // first (PatchTypewriterMessages), then the original `mov dword [edi+0x10],1.0`.
+        if (s_mode == Mode::Typewriter)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Pushfd();
+                CallPreserving(e, Fn(&Hook_TypewriterPrompt));
+                e.Popfd();
+                e.Bytes(kTypewriterPrompt.expect, kTypewriterPrompt.length);
+                e.Jmp(kTypewriterPrompt.address + kTypewriterPrompt.length);
+            });
+            add(kTypewriterPrompt, t, false);
+        }
+
+        // Typewriter choice: replaces `cmp dword [esp+0x60],1` (then jne cancel). ZF set = go on.
+        if (s_mode == Mode::Typewriter)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Push(Eax);
+                e.Push(Ecx);
+                e.Push(Edx);
+                e.PushEspDisp(0x60 + 4 + 12);
+                e.Call(Fn(&Hook_TypewriterChoice));
+                e.AddEsp(4);
+                e.CmpEaxImm8(1);
+                e.Pop(Edx);
+                e.Pop(Ecx);
+                e.Pop(Eax);
+                e.Ret();
+            });
+            add(kTypewriterChoice, t, true);
+        }
+
+        if (s_mode == Mode::Box)
+        {
+            // The box's collision: a copy of the game's table with an entry for subtype 0x9F.
+            // Entry: s32 subtype, then max.x, min.x, max.y, min.y, max.z, min.z in the obstacle's own space
+            // (up is -y, as in the game's entries), and at +0x1C a u8 shape (4, as most of them). The bounds
+            // are the model's (RE1HD's box at full size): 140 long, 85 high, z -50..41.
+            alignas(16) static uint8_t table[(kMaxObstacleEntries + 2) * kObstacleEntrySize];
+            int n = 0;
+            auto game = reinterpret_cast<const uint8_t*>(kObstacleTable);
+            while (n < kMaxObstacleEntries && *reinterpret_cast<const int32_t*>(game + n * kObstacleEntrySize) != -1)
+            {
+                std::memcpy(table + n * kObstacleEntrySize, game + n * kObstacleEntrySize, kObstacleEntrySize);
+                n++;
+            }
+            uint8_t* box = table + n * kObstacleEntrySize;
+            const int32_t sub = kBoxObstacleSubType;
+            const float bounds[6] = {70.0f, -70.0f, 0.0f, -85.0f, 41.0f, -50.0f};
+            std::memcpy(box, &sub, 4);
+            std::memcpy(box + 4, bounds, sizeof(bounds));
+            box[0x1C] = 4;
+            const int32_t end = -1;
+            std::memcpy(table + (n + 1) * kObstacleEntrySize, &end, 4);
+
+            const auto address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(table));
+            Patch cmp{&kObstacleTableCmp, {0x83, 0x3D}};
+            std::memcpy(cmp.bytes + 2, &address, 4);
+            cmp.bytes[6] = 0xFF;
+            patches.push_back(cmp);
+            Patch mov{&kObstacleTableMov, {0xBF}};
+            std::memcpy(mov.bytes + 1, &address, 4);
+            patches.push_back(mov);
+        }
+
+        // Typewriter save phase: request the inventory phase instead when the box was chosen.
+        t = Trampoline([](Emitter& e) {
+            e.Pushad();
+            e.Call(Fn(&Hook_TypewriterOpenBox));
+            e.Test(Eax);
+            e.Popad();
+            size_t go = e.JccForward(Jz);
+            e.MovEspDispImm(4, kInventoryPhase);
+            e.Bind(go);
+            e.Jmp(kPushPhase);
+        });
+        add(kTypewriterPhase, t, true);
+
+        t = Trampoline([](Emitter& e) {
+            CallPreserving(e, Fn(&Hook_MenuClose));
+            e.Bytes(kMenuClose.expect, kMenuClose.length);
+            e.Jmp(kMenuClose.address + kMenuClose.length);
+        });
+        add(kMenuClose, t, false);
+
+        // New game: empty the box.
+        t = Trampoline([](Emitter& e) {
+            e.Push(Ecx);
+            e.Call(Fn(&Hook_NewGame));
+            e.Pop(Ecx);
+            e.Jmp(kLoadFix);
+        });
+        add(kNewGame, t, true);
+
+        // Slot save (edi = slot) and slot load (esi = slot), before `imul reg,reg,0x1C850`.
+        t = Trampoline([](Emitter& e) {
+            CallPreserving(e, Fn(&Hook_SaveSlot), Edi);
+            e.Bytes(kSaveSlot.expect, kSaveSlot.length);
+            e.Jmp(kSaveSlot.address + kSaveSlot.length);
+        });
+        add(kSaveSlot, t, false);
+        t = Trampoline([](Emitter& e) {
+            CallPreserving(e, Fn(&Hook_LoadSlot), Esi);
+            e.Bytes(kLoadSlot.expect, kLoadSlot.length);
+            e.Jmp(kLoadSlot.address + kLoadSlot.length);
+        });
+        add(kLoadSlot, t, false);
+
+        if (s_listScreen)
+        {
+            t = Trampoline([](Emitter& e) {
+                e.Bytes(kInventoryUnits.expect, kInventoryUnits.length - 1);
+                CallPreserving(e, Fn(&enhanced::itemboxscreen::CreateUnit));
+                e.Ret();
+            });
+            add(kInventoryUnits, t, false);
+        }
+    }
+
+    // The box screen's patches inside the inventory's state machine (uGUISubMenu::moveSubMenuMain), written
+    // only when the original runs. With its C++ port, PortItemBox does the same at the same places.
+    void BuildStateMachinePatches(std::vector<Patch>& patches, bool& ok)
+    {
+        auto add = [&](const Site& site, uintptr_t t, bool call) {
+            ok &= t != 0;
+            patches.push_back(Branch(site, t, call));
+        };
+        uintptr_t t;
+
         // Cursor up from the first row (jl taken): Hook_ScrollUp(edi), then the original target.
         t = Trampoline([](Emitter& e) {
             CallPreserving(e, Fn(&Hook_ScrollUp), Edi);
@@ -846,107 +1110,6 @@ namespace
         });
         add(kScrollRightTwo, t, false);
 
-        // Typewriter with / without an ink ribbon: remember which, and wait for a choice either way
-        // (state 2.0f; without a ribbon the game would set 0). Only with item_box=typewriter.
-        for (const Site* site : {&kHasRibbon, &kNoRibbon})
-        {
-            if (s_mode != Mode::Typewriter)
-                break;
-            bool ribbon = site == &kHasRibbon;
-            t = Trampoline([&](Emitter& e) {
-                e.MovByteAbs(reinterpret_cast<uintptr_t>(&s_hadRibbon), ribbon ? 1 : 0);
-                e.MovMemImm(Edi, 0x10, 0x40000000);
-                e.Jmp(site->address + site->length);
-            });
-            add(*site, t, false);
-        }
-
-        // Typewriter choice: replaces `cmp dword [esp+0x60],1` (then jne cancel). ZF set = go on.
-        if (s_mode == Mode::Typewriter)
-        {
-            t = Trampoline([](Emitter& e) {
-                e.Push(Eax);
-                e.Push(Ecx);
-                e.Push(Edx);
-                e.PushEspDisp(0x60 + 4 + 12);
-                e.Call(Fn(&Hook_TypewriterChoice));
-                e.AddEsp(4);
-                e.CmpEaxImm8(1);
-                e.Pop(Edx);
-                e.Pop(Ecx);
-                e.Pop(Eax);
-                e.Ret();
-            });
-            add(kTypewriterChoice, t, true);
-        }
-
-        // Box examined: Hook_BoxExamine(save point operand, [esp+0xB]). If it is a box's, clear the flag and
-        // take the typewriter's "Yes" path (save point, then the phase request below opens the box).
-        if (s_mode == Mode::Box)
-        {
-            t = Trampoline([](Emitter& e) {
-                e.Pushad();
-                const uint8_t movzx[] = {0x0F, 0xB6, 0x44, 0x24, 0x20 + 0x0B}; // movzx eax, byte [esp+0x2B]
-                e.Bytes(movzx, sizeof(movzx));
-                e.Push(Eax);
-                e.Call(Fn(&Hook_BoxExamine));
-                e.AddEsp(4);
-                e.Test(Eax);
-                e.Popad();
-                size_t prompt = e.JccForward(Jz);
-                const uint8_t clear[] = {0x80, 0x64, 0x24, 0x0B, 0x7F}; // and byte [esp+0xB], 0x7F
-                e.Bytes(clear, sizeof(clear));
-                e.Jmp(kTypewriterYes);
-                e.Bind(prompt);
-                e.MovMemImm(Edi, 0x10, 0x3F800000);
-                e.Jmp(kBoxExamine.address + kBoxExamine.length);
-            });
-            add(kBoxExamine, t, false);
-
-            // The box's collision: a copy of the game's table with an entry for subtype 0x9F.
-            // Entry: s32 subtype, then max.x, min.x, max.y, min.y, max.z, min.z in the obstacle's own space
-            // (up is -y, as in the game's entries), and at +0x1C a u8 shape (4, as most of them). The bounds
-            // are the half-size model's: 70 long, 43 high, z -25..20.5 (the size a mod's box placement assumes).
-            alignas(16) static uint8_t table[(kMaxObstacleEntries + 2) * kObstacleEntrySize];
-            int n = 0;
-            auto game = reinterpret_cast<const uint8_t*>(kObstacleTable);
-            while (n < kMaxObstacleEntries && *reinterpret_cast<const int32_t*>(game + n * kObstacleEntrySize) != -1)
-            {
-                std::memcpy(table + n * kObstacleEntrySize, game + n * kObstacleEntrySize, kObstacleEntrySize);
-                n++;
-            }
-            uint8_t* box = table + n * kObstacleEntrySize;
-            const int32_t sub = kBoxObstacleSubType;
-            const float bounds[6] = {35.0f, -35.0f, 0.0f, -43.0f, 21.0f, -25.0f};
-            std::memcpy(box, &sub, 4);
-            std::memcpy(box + 4, bounds, sizeof(bounds));
-            box[0x1C] = 4;
-            const int32_t end = -1;
-            std::memcpy(table + (n + 1) * kObstacleEntrySize, &end, 4);
-
-            const auto address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(table));
-            Patch cmp{&kObstacleTableCmp, {0x83, 0x3D}};
-            std::memcpy(cmp.bytes + 2, &address, 4);
-            cmp.bytes[6] = 0xFF;
-            patches.push_back(cmp);
-            Patch mov{&kObstacleTableMov, {0xBF}};
-            std::memcpy(mov.bytes + 1, &address, 4);
-            patches.push_back(mov);
-        }
-
-        // Typewriter save phase: request the inventory phase instead when the box was chosen.
-        t = Trampoline([](Emitter& e) {
-            e.Pushad();
-            e.Call(Fn(&Hook_TypewriterOpenBox));
-            e.Test(Eax);
-            e.Popad();
-            size_t go = e.JccForward(Jz);
-            e.MovEspDispImm(4, kInventoryPhase);
-            e.Bind(go);
-            e.Jmp(kPushPhase);
-        });
-        add(kTypewriterPhase, t, true);
-
         // Inventory open animation (ecx = edi = menu, arg 4 = partner panel): arg 1 shows the partner's
         // bag, i.e. the box.
         t = Trampoline([](Emitter& e) {
@@ -977,13 +1140,6 @@ namespace
         });
         add(kMenuChangeCharacter, t, false);
 
-        t = Trampoline([](Emitter& e) {
-            CallPreserving(e, Fn(&Hook_MenuClose));
-            e.Bytes(kMenuClose.expect, kMenuClose.length);
-            e.Jmp(kMenuClose.address + kMenuClose.length);
-        });
-        add(kMenuClose, t, false);
-
         // Exchange: `call count_free_slots` with ecx = the partner's bag; the player's item size is at
         // [esp+0x20] at the call (+4 for our return address).
         t = Trampoline([](Emitter& e) {
@@ -1011,38 +1167,8 @@ namespace
         });
         add(kShaftCheck, t, true);
 
-        // New game: empty the box.
-        t = Trampoline([](Emitter& e) {
-            e.Push(Ecx);
-            e.Call(Fn(&Hook_NewGame));
-            e.Pop(Ecx);
-            e.Jmp(kLoadFix);
-        });
-        add(kNewGame, t, true);
-
-        // Slot save (edi = slot) and slot load (esi = slot), before `imul reg,reg,0x1C850`.
-        t = Trampoline([](Emitter& e) {
-            CallPreserving(e, Fn(&Hook_SaveSlot), Edi);
-            e.Bytes(kSaveSlot.expect, kSaveSlot.length);
-            e.Jmp(kSaveSlot.address + kSaveSlot.length);
-        });
-        add(kSaveSlot, t, false);
-        t = Trampoline([](Emitter& e) {
-            CallPreserving(e, Fn(&Hook_LoadSlot), Esi);
-            e.Bytes(kLoadSlot.expect, kLoadSlot.length);
-            e.Jmp(kLoadSlot.address + kLoadSlot.length);
-        });
-        add(kLoadSlot, t, false);
-
         if (s_listScreen)
         {
-            t = Trampoline([](Emitter& e) {
-                e.Bytes(kInventoryUnits.expect, kInventoryUnits.length - 1);
-                CallPreserving(e, Fn(&enhanced::itemboxscreen::CreateUnit));
-                e.Ret();
-            });
-            add(kInventoryUnits, t, false);
-
             // ebx = Hook_ListKeys(edi, ebx), then the original test.
             t = Trampoline([](Emitter& e) {
                 e.Push(Eax);
@@ -1076,72 +1202,42 @@ namespace
                 add(kListMouse, t, true);
             }
         }
-
-        if (!s_allowLeave)
-        {
-            Patch sound{&kLeaveSound, {}};
-            std::memcpy(sound.bytes, &kFailSound, 4);
-            patches.push_back(sound);
-            Patch state{&kLeaveState, {0xEB, 0x08}};
-            std::memcpy(state.bytes + 2, kLeaveState.expect + 2, kLeaveState.length - 2);
-            patches.push_back(state);
-        }
     }
 
-    // item_box=, allow_leave= from the mods' mod.ini files: both from the last mod whose mod.ini has item_box.
+    // Place items on floor off, with the original state machine: Leave plays the refusal sound and does nothing.
+    void BuildLeavePatches(std::vector<Patch>& patches)
+    {
+        Patch sound{&kLeaveSound, {}};
+        std::memcpy(sound.bytes, &kFailSound, 4);
+        patches.push_back(sound);
+        Patch state{&kLeaveState, {0xEB, 0x08}};
+        std::memcpy(state.bytes + 2, kLeaveState.expect + 2, kLeaveState.length - 2);
+        patches.push_back(state);
+    }
+
+    // The mode, the list and Leave: Options > Enhanced (enhanced-debug.ini item_box= wins for tests).
     void LoadSettings()
     {
-        std::string mode;
-        const wchar_t* modName = nullptr;
-        if (!enhanced::FindModSettingInGroup("item_box", "item_box", mode, &modName))
-            return;
-        // Both keys from the mod that gives item_box, so two mods can't mix.
-        enhanced::LogW(L"itembox: item_box, allow_leave from the mod.ini of %s", modName);
-        std::string text = "item_box=" + mode + "\n";
-        std::string leave;
-        if (enhanced::FindModSettingInGroup("item_box", "allow_leave", leave))
-            text += "allow_leave=" + leave + "\n";
-
-        ib::Settings settings = ib::ParseSettings(text);
-        for (const std::string& error : settings.errors)
-            enhanced::Log("itembox: %s", error.c_str());
-        s_mode = settings.mode;
-        s_allowLeave = settings.allowLeave;
-        s_listScreen = enhanced::HasModFile(L"nativePC\\id\\e_rom\\common\\gui\\sub\\other_box.gui");
-        if (s_listScreen)
-            enhanced::Log("itembox: the mod has the RE1HD box list (other_box.gui)");
-    }
-
-    // Box mode without the item box hooks (re0box loaded, game code differs, or an install failure): the
-    // boxes' room scripts still run `save_point (id | 0x80)`, and the game would store 0x81-0x8D as the
-    // save's location. Mask the flag where the Yes path reads the save point (0x57AE02). The prompt site
-    // doesn't do: save_point re-reads its operand into [esp+0xB] every frame and skips the prompt site on
-    // the later frames, so Yes would still read the flagged byte. Examining a box is then the room's
-    // typewriter with its own save point. Returns whether the patch is in.
-    bool InstallBoxSavePointFallback()
-    {
-        static bool installed = false;
-        if (installed)
-            return true;
-        if (s_mode != Mode::Box ||
-            std::memcmp(reinterpret_cast<const void*>(kYesSavePoint.address), kYesSavePoint.expect, kYesSavePoint.length) != 0)
-            return false;
-        auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        if (code == nullptr)
-            return false;
-        Emitter e(code, 64, reinterpret_cast<uintptr_t>(code));
-        ib::EmitBoxSavePointMask(e, kYesSavePoint.address + kYesSavePoint.length);
-        if (e.Overflowed())
+        static const Mode kModes[] = {Mode::None, Mode::Typewriter, Mode::Box};
+        const int option = enhanced::ItemBoxModeSetting();
+        s_mode = option >= 0 && option < 3 ? kModes[option] : Mode::None;
+        s_allowLeave = enhanced::PlaceItemsSetting();
+        // Tests (the harness, tools/itembox-layout): enhanced-debug.ini item_box= wins.
+        std::string debugMode;
+        if (enhanced::DebugItemBox(debugMode))
         {
-            VirtualFree(code, 0, MEM_RELEASE);
-            return false;
+            if (ib::ParseMode(debugMode, s_mode))
+                enhanced::Log("itembox: item_box=%s from enhanced-debug.ini", ModeName(s_mode));
+            else
+                enhanced::Log("itembox: enhanced-debug.ini: unknown item_box '%s' (none, typewriter or box); ignored",
+                              debugMode.c_str());
         }
-        FlushInstructionCache(GetCurrentProcess(), code, e.Size());
-        Patch p = Branch(kYesSavePoint, reinterpret_cast<uintptr_t>(code), false);
-        installed = enhanced::WriteMemory(reinterpret_cast<void*>(kYesSavePoint.address), p.bytes, kYesSavePoint.length);
-        if (!installed)
-            VirtualFree(code, 0, MEM_RELEASE);
-        return installed;
+        // The list's GUI file is built in (embedded.h); a mod's copy wins.
+        const wchar_t* listFrom = nullptr;
+        s_listScreen = enhanced::ItemBoxUISetting() &&
+                       enhanced::HasModFile(L"nativePC\\id\\e_rom\\common\\gui\\sub\\other_box.gui", &listFrom);
+        if (s_listScreen)
+            enhanced::LogW(L"itembox: the box list (other_box.gui from %s)", listFrom);
     }
 
     // re0box hooks the same code. If it runs, leave everything to it.
@@ -1170,61 +1266,60 @@ namespace enhanced
     {
         InitializeCriticalSection(&s_lock);
         LoadSettings();
-        Log("itembox: item_box=%s allow_leave=%d", ModeName(s_mode), s_allowLeave ? 1 : 0);
+        Log("itembox: item_box=%s list=%d place_items=%d (Options > Enhanced: Item box, Item box UI, Place items on floor)",
+            ModeName(s_mode), s_listScreen ? 1 : 0, s_allowLeave ? 1 : 0);
         s_tailMode = s_mode != Mode::None ? TailMode::Boxes : TailMode::Passthrough;
 
         if (Re0BoxRunning())
         {
-            if (s_mode == Mode::Typewriter)
-                Log("itembox: note: this mod's typewriter messages offer Enhanced's box; with re0box loaded, "
-                    "re0box handles the typewriter");
-            else if (s_mode == Mode::Box)
-                Log("itembox: note: with re0box loaded, the boxes in the typewriter rooms are typewriters (%s)",
-                    InstallBoxSavePointFallback() ? "save point fixed" : "error: their save point could not be fixed");
+            if (s_mode != Mode::None)
+                Log("itembox: note: with re0box loaded, re0box handles the item box (Enhanced's is off)");
             return;
         }
 
+        // The inventory screen's C++ port (submenu.cpp, installed just before) runs instead of the original state
+        // machine: the box screen then goes through PortItemBox, and its sites in the original aren't written.
+        s_port = SubmenuPortInstalled();
         std::vector<const Site*> sites = {&kSaveRead, &kSaveWrite};
         if (s_mode != Mode::None)
         {
             for (const Site* s : {&kGetSubBag, &kOrganizePartner, &kOrganizePartnerBag, &kOrganizeEnd1, &kOrganizeEnd2,
-                                  &kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo,
-                                  &kTypewriterPhase, &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter,
-                                  &kMenuClose, &kExchangeFreeSlots, &kShaftCheck, &kNewGame, &kSaveSlot, &kLoadSlot})
+                                  &kTypewriterPhase, &kMenuClose, &kNewGame, &kSaveSlot, &kLoadSlot})
                 sites.push_back(s);
             if (s_listScreen)
-            {
                 sites.push_back(&kInventoryUnits);
-                sites.push_back(&kListKeys);
-            }
             if (s_mode == Mode::Typewriter)
             {
-                for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice})
+                for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice, &kTypewriterPrompt})
                     sites.push_back(s);
             }
             else
             {
-                for (const Site* s : {&kBoxExamine, &kObstacleTableCmp, &kObstacleTableMov})
+                for (const Site* s : {&kObstacleTableCmp, &kObstacleTableMov})
                     sites.push_back(s);
             }
-            if (!s_allowLeave)
+            if (!s_port)
             {
-                sites.push_back(&kLeaveSound);
-                sites.push_back(&kLeaveState);
+                for (const Site* s : {&kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo,
+                                      &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter, &kExchangeFreeSlots,
+                                      &kShaftCheck})
+                    sites.push_back(s);
+                if (s_listScreen)
+                    sites.push_back(&kListKeys);
             }
+        }
+        // Place items on floor off: Leave is refused, with or without a box (the port asks PortItemBox::canDrop).
+        if (!s_allowLeave && !s_port)
+        {
+            sites.push_back(&kLeaveSound);
+            sites.push_back(&kLeaveState);
         }
         bool sitesOk = true;
         for (const Site* s : sites)
             sitesOk &= CheckSite(*s);
         auto noBox = [] {
-            if (s_mode == Mode::Typewriter)
-                Log("itembox: error: the item box is not available: the typewriter still offers it (this mod's "
-                    "messages), but choosing it does nothing");
-            else if (s_mode == Mode::Box)
-                Log("itembox: error: the item box is not available: examining a box in a typewriter room runs that "
-                    "room's typewriter instead (%s)",
-                    InstallBoxSavePointFallback() ? "save point fixed"
-                                                  : "error: its save point could not be fixed; don't save from a box");
+            if (s_mode != Mode::None)
+                Log("itembox: error: the item box is not available (typewriters are vanilla, no boxes in the rooms)");
         };
         if (!sitesOk)
         {
@@ -1234,8 +1329,8 @@ namespace enhanced
             return;
         }
         // Not required, and checked only once the box will be installed: without it, a click in the box
-        // window still acts on the window under the list.
-        if (s_mode != Mode::None && s_listScreen)
+        // window still acts on the window under the list. (The port turns them off itself.)
+        if (s_mode != Mode::None && s_listScreen && !s_port)
         {
             s_listMouse = CheckSite(kListMouse, true);
             if (!s_listMouse)
@@ -1252,7 +1347,13 @@ namespace enhanced
         bool ok = true;
         BuildSavePatches(patches, ok);
         if (s_mode != Mode::None)
+        {
             BuildBoxPatches(patches, ok);
+            if (!s_port)
+                BuildStateMachinePatches(patches, ok);
+        }
+        if (!s_allowLeave && !s_port)
+            BuildLeavePatches(patches);
         if (!ok)
         {
             Log("itembox: error: trampoline space exhausted; nothing installed");
@@ -1278,8 +1379,16 @@ namespace enhanced
             return;
         }
         s_installed = true;
-        Log("itembox: installed %zu patches (%s)", patches.size(),
-            s_mode != Mode::None ? "item box and save data" : "save data pass-through only");
+        if (s_mode == Mode::Box && !InstallItemBoxRooms())
+            Log("itembox: error: Item box is Boxes, but the boxes could not be placed in the rooms");
+        // Only now: an item box that failed to install leaves the port without one. In every mode, as the port asks it
+        // whether Leave may drop (Place items on floor); its other methods only run while the box is open.
+        if (s_port)
+            game::gui::uGUISubMenu::spItemBox = &s_portItemBox;
+        Log("itembox: installed %zu patches (%s%s)", patches.size(),
+            s_mode != Mode::None ? "item box and save data" : "save data pass-through only",
+            s_mode == Mode::None ? "" : s_port ? "; the box screen through the inventory screen's C++ port"
+                                               : "; the box screen patched into the original inventory screen");
     }
 
     bool ItemBoxEnabled()
@@ -1287,7 +1396,22 @@ namespace enhanced
         return s_installed && s_mode != Mode::None;
     }
 
+    bool ItemBoxAvailable()
+    {
+        return s_installed;
+    }
+
     bool ItemBoxDebugOpen(const char** reason)
+    {
+        return ItemBoxOpen("debug", reason);
+    }
+
+    bool ItemBoxIsOpen()
+    {
+        return s_open != 0;
+    }
+
+    bool ItemBoxOpen(const char* why, const char** reason)
     {
         *reason = "";
         if (!ItemBoxEnabled())
@@ -1313,7 +1437,9 @@ namespace enhanced
             Lock lock;
             s_box.Open();
             s_open = 1;
-            LogBox("opened (debug)");
+            char what[64];
+            std::snprintf(what, sizeof(what), "opened (%s)", why);
+            LogBox(what);
         }
         reinterpret_cast<void(__thiscall*)(void*, int)>(kPushPhase)(roomControl, kInventoryPhase);
         return true;

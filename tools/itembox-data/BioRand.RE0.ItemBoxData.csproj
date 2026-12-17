@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Builds the item box's files from Resident Evil HD Remaster (RE1HD) and RE0 into src/loader/res/itembox/, which the
+    loader (Resident Evil 0: Enhanced) embeds. Not part of BioRand: see Program.cs and tools/README.md.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>IntelOrca.Biohazard.BioRand.RE0.ItemBox</RootNamespace>
+    <AssemblyName>BioRand.RE0.ItemBoxData</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\lib\biohazard-utils\src\IntelOrca.Biohazard\IntelOrca.Biohazard.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BioRand.RE0.Tests" />
+  </ItemGroup>
+</Project>

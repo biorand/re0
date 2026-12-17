@@ -35,7 +35,7 @@ void TestStructSizesAndOffsets()
     CHECK(sizeof(UiState) == 64);
     CHECK(sizeof(CharaUnit) == 36);
     CHECK(sizeof(PickupItem) == 36);
-    CHECK(sizeof(Snapshot) == 3564);
+    CHECK(sizeof(Snapshot) == 3624);
 
     CHECK(offsetof(MessageHeader, magic) == 0);
     CHECK(offsetof(MessageHeader, version) == 4);

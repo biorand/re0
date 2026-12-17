@@ -371,37 +371,15 @@ namespace
         return std::memcmp(a, b.begin(), b.size()) == 0;
     }
 
-    void TestSettings()
+    void TestParseMode()
     {
-        Settings s = ParseSettings("# A mod\r\nitem_box=typewriter\r\nallow_leave=0\r\n");
-        CHECK(s.mode == Mode::Typewriter && !s.allowLeave && s.errors.empty());
-
-        CHECK(ParseSettings("item_box=box").mode == Mode::Box);
-        CHECK(ParseSettings("item_box=BOX\nitem_box=boxes").mode == Mode::None);
-
-        s = ParseSettings("  item_box = TypeWriter \n[section]\n; comment\nallow_leave = 1\nunknown=3\nno equals\n");
-        CHECK(s.mode == Mode::Typewriter && s.allowLeave && s.errors.empty());
-
-        // Without settings lines: the defaults.
-        s = ParseSettings("");
-        CHECK(s.mode == Mode::None && !s.allowLeave && s.errors.empty());
-
-        // A bad item_box value turns the box off, even after a good one.
-        s = ParseSettings("item_box=typewriter\nitem_box=typewritter\n");
-        CHECK(s.mode == Mode::None && s.errors.size() == 1);
-        s = ParseSettings("item_box=typewriter\nitem_box=none\n");
-        CHECK(s.mode == Mode::None && s.errors.empty());
-
-        // allow_leave: 0/1 and the usual words; anything else is 0.
-        for (const char* v : {"1", "true", "YES", "on"})
-            CHECK(ParseSettings(std::string("allow_leave=") + v).allowLeave);
-        for (const char* v : {"0", "false", "No", "off"})
-        {
-            s = ParseSettings(std::string("allow_leave=1\nallow_leave=") + v);
-            CHECK(!s.allowLeave && s.errors.empty());
-        }
-        s = ParseSettings("allow_leave=1\nallow_leave=maybe\n");
-        CHECK(!s.allowLeave && s.errors.size() == 1);
+        Mode m = Mode::None;
+        CHECK(ParseMode("typewriter", m) && m == Mode::Typewriter);
+        CHECK(ParseMode(" BOX ", m) && m == Mode::Box);
+        CHECK(ParseMode("None", m) && m == Mode::None);
+        m = Mode::Box;
+        CHECK(!ParseMode("boxes", m) && m == Mode::Box);
+        CHECK(!ParseMode("", m));
     }
 
     void TestIsSaveFile()
@@ -510,6 +488,10 @@ namespace
         Emitter e(buf, sizeof(buf), 0x57AD69);
         e.MovMemImm(Edi, 0x10, 0x40000000);
         CHECK(Same(buf, {0xC7, 0x47, 0x10, 0x00, 0x00, 0x00, 0x40}));
+        Emitter ef(buf, sizeof(buf), 0x57AC6E);
+        ef.Pushfd();
+        ef.Popfd();
+        CHECK(Same(buf, {0x9C, 0x9D}));
         Emitter e2(buf, sizeof(buf), 0x5E3ECA);
         e2.MovMemReg(Edi, 0x2BC, Eax);
         CHECK(Same(buf, {0x89, 0x87, 0xBC, 0x02, 0x00, 0x00}));
@@ -666,61 +648,6 @@ namespace
         CHECK(Turn(holes, 4, 0, -1, 0, 0));
     }
 
-    // The Box mode fallback thunk (EmitBoxSavePointMask): its bytes, and on 32-bit Windows a run of it
-    // with the game's stack (the save point at [esp+0xB] on entry) that returns bl after the jmp back.
-    void TestBoxSavePointMask()
-    {
-        using namespace enhanced::x86;
-        uint8_t buf[32] = {};
-        const uint32_t at = 0x10000000;
-        Emitter e(buf, sizeof(buf), at);
-        EmitBoxSavePointMask(e, 0x57AE07);
-        CHECK(!e.Overflowed());
-        const uint32_t rel = 0x57AE07u - (at + 13);
-        CHECK(Same(buf, {0x53, 0x8A, 0x5C, 0x24, 0x0F, 0x80, 0xE3, 0x7F, 0xE9, static_cast<uint8_t>(rel),
-                         static_cast<uint8_t>(rel >> 8), static_cast<uint8_t>(rel >> 16), static_cast<uint8_t>(rel >> 24)}));
-        CHECK(e.Size() == 13);
-
-#ifdef ITEMBOX_TEST_RUNS_X86
-        auto code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        CHECK(code != nullptr);
-        if (code == nullptr)
-            return;
-        const auto base = reinterpret_cast<uintptr_t>(code);
-        // int __cdecl run(int savePoint): lay out the stack as the game has it, enter the thunk.
-        Emitter run(code, 0x20, base);
-        const uint8_t enter[] = {
-            0x8B, 0x44, 0x24, 0x04, // mov eax, [esp+4]
-            0x53,                   // push ebx
-            0x83, 0xEC, 0x10,       // sub esp, 0x10
-            0x88, 0x44, 0x24, 0x0B, // mov [esp+0xB], al
-        };
-        run.Bytes(enter, sizeof(enter));
-        run.Jmp(base + 0x20);
-        // The thunk, then "the game" at the jmp back: return bl, undo the thunk's push and the frame.
-        Emitter thunk(code + 0x20, 0x20, base + 0x20);
-        EmitBoxSavePointMask(thunk, base + 0x40);
-        const uint8_t back[] = {
-            0x0F, 0xB6, 0xC3, // movzx eax, bl
-            0x5B,             // pop ebx (the thunk's push)
-            0x83, 0xC4, 0x10, // add esp, 0x10
-            0x5B,             // pop ebx
-            0xC3,             // ret
-        };
-        std::memcpy(code + 0x40, back, sizeof(back));
-        CHECK(!run.Overflowed() && !thunk.Overflowed());
-        FlushInstructionCache(GetCurrentProcess(), code, 0x100);
-
-        using Run = int(__cdecl*)(int);
-        auto fn = reinterpret_cast<Run>(code);
-        CHECK(fn(0x85) == 0x05);  // a box's save point: the room's typewriter id
-        CHECK(fn(0x05) == 0x05);  // a typewriter's: unchanged
-        CHECK(fn(0xFF) == 0x7F);
-        CHECK(fn(0x100) == 0x00); // the byte only
-        VirtualFree(code, 0, MEM_RELEASE);
-#endif
-    }
-
     void TestListHighlightAndKeys()
     {
         // Herbs at 0-3, a hole at 4-5 (MakeRoomForTwoSlot), a shotgun at 6-7, then nothing.
@@ -842,6 +769,46 @@ namespace
         CHECK(list::RgbaToAbgr(0x87BC7AFF) == 0xFF7ABC87u);
         CHECK(list::RgbaToAbgr(0) == 0u);
     }
+
+    void TestTypewriterMessages()
+    {
+        // The game's eight text languages, each with its Use label; nothing else.
+        for (const char* lang : {"eng", "fre", "ger", "ita", "spa", "jpn", "chS", "chT"})
+            CHECK(FindTypewriterText(lang) != nullptr);
+        CHECK(FindTypewriterText("rus") == nullptr);
+        CHECK(FindTypewriterText("") == nullptr);
+        CHECK(std::string(FindTypewriterText("ger")->hintAfter) == ": Kiste \xC3\xB6" "ffnen)");
+        CHECK(std::string(FindTypewriterText("spa")->openQuestion) == "\xC2\xBF" "Abrir el ba\xC3\xBAl?");
+
+        const TypewriterText& eng = *FindTypewriterText("eng");
+        const std::string save = "\r\n<CNTR>There is a typewriter.<PAGE>\r\nRecord data?\r\n<SEL Yes_No>";
+        std::string out;
+        CHECK(PatchSaveQuestion(save, eng, out));
+        CHECK(out == "\r\n<CNTR>There is a typewriter.<PAGE>\r\nRecord data? (<RGB 3CFF3C>Use</RGB>: open the item "
+                     "box)\r\n<SEL Yes_No_Use>");
+        CHECK(SaveQuestionHasUse(out));
+        CHECK(!SaveQuestionHasUse(save));
+        // Already patched (a mod's archive), or not the save question: left alone.
+        const std::string patched = out;
+        CHECK(!PatchSaveQuestion(patched, eng, out) && out.empty());
+        CHECK(!PatchSaveQuestion("Record data?\r\n<SEL Yes_No>", eng, out)); // no <PAGE>
+        CHECK(!PatchSaveQuestion("", eng, out));
+
+        const TypewriterText& jpn = *FindTypewriterText("jpn");
+        CHECK(PatchSaveQuestion("a<PAGE>\r\nb\r\n<SEL Yes_No>", jpn, out));
+        CHECK(out == std::string("a<PAGE>\r\nb\xEF\xBC\x88<RGB 3CFF3C>\xE4\xBD\xBF\xE3\x81\x86</RGB>") + jpn.hintAfter +
+                         "\r\n<SEL Yes_No_Use>");
+
+        const std::string noRibbon = "\r\n<CNTR>There is a typewriter.<PAGE>\r\nIf you have an <RGB 3CFF3C>ink "
+                                     "ribbon</RGB>,\r\nyou can save your data.";
+        CHECK(PatchNoRibbon(noRibbon, eng, out));
+        CHECK(out == noRibbon + "<PAGE>\r\nOpen the item box?\r\n<SEL Yes_No>");
+        CHECK(NoRibbonAsks(out));
+        CHECK(!NoRibbonAsks(noRibbon));
+        const std::string asks = out;
+        CHECK(!PatchNoRibbon(asks, eng, out)); // already asks
+        CHECK(!PatchNoRibbon("If you have an ink ribbon, you can save your data.", eng, out)); // not green
+    }
 }
 
 int main()
@@ -857,8 +824,7 @@ int main()
     TestSaveFormat();
     TestLoadedBoxIsOrganized();
     TestEmitter();
-    TestBoxSavePointMask();
-    TestSettings();
+    TestParseMode();
     TestIsSaveFile();
     TestSaveDecisions();
     TestDropInvalidItems();
@@ -868,6 +834,7 @@ int main()
     TestListHighlightAndKeys();
     TestListOf();
     TestListCounts();
+    TestTypewriterMessages();
 
     if (g_failures != 0)
     {

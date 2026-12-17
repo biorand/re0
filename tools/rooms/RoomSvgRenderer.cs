@@ -80,7 +80,7 @@ public static class RoomSvgRenderer
             .ThenBy(l => l.Level)
             .ToArray();
 
-        var sidebarReqHeight = EstimateSidebarHeight(orderedLevels.Length, room.ItemBox?.Pos != null);
+        var sidebarReqHeight = EstimateSidebarHeight(orderedLevels.Length);
         var svgHeight = HeaderHeight + MathF.Max(mapContentHeight, sidebarReqHeight);
 
         var plotBounds = new RectF(plotX0, plotY0, plotBoxW, plotBoxH);
@@ -123,7 +123,6 @@ public static class RoomSvgRenderer
         RenderPickups(sb, room, placer, ToScreenX, ToScreenY);
         RenderEnemies(sb, room, placer, ToScreenX, ToScreenY);
         RenderSave(sb, room, placer, ToScreenX, ToScreenY);
-        RenderItemBox(sb, room, placer, ToScreenX, ToScreenY);
         RenderEntries(sb, room, placer, ToScreenX, ToScreenY);
         sb.Append("</g>\n");
 
@@ -277,8 +276,6 @@ public static class RoomSvgRenderer
 
         if (room.Save?.Pos is { Length: >= 3 })
             ExpandPoint(room.Save.Pos[0], room.Save.Pos[2]);
-        if (room.ItemBox?.Pos is { Length: >= 3 })
-            ExpandPoint(room.ItemBox.Pos[0], room.ItemBox.Pos[2]);
 
         var dummyCameras = 0;
         foreach (var cam in room.Cameras)
@@ -338,8 +335,6 @@ public static class RoomSvgRenderer
             placer.AddObstacle(toX(c.Pos[0]) - 6f, toY(c.Pos[2]) - 6f, 12f, 12f);
         if (room.Save?.Pos is { Length: >= 3 })
             placer.AddObstacle(toX(room.Save.Pos[0]) - 9f, toY(room.Save.Pos[2]) - 9f, 18f, 18f);
-        if (room.ItemBox?.Pos is { Length: >= 3 })
-            placer.AddObstacle(toX(room.ItemBox.Pos[0]) - 8f, toY(room.ItemBox.Pos[2]) - 8f, 16f, 16f);
     }
 
     private static void RenderGridLines(
@@ -1017,32 +1012,6 @@ public static class RoomSvgRenderer
         sb.Append("  </g>\n");
     }
 
-    private static void RenderItemBox(
-        StringBuilder sb,
-        RoomDataDocument room,
-        LabelPlacer placer,
-        Func<float, float> toX,
-        Func<float, float> toY)
-    {
-        sb.Append("  <g id=\"layer-itembox\">\n");
-        var box = room.ItemBox;
-        if (box?.Pos is { Length: >= 3 })
-        {
-            var bx = toX(box.Pos[0]);
-            var by = toY(box.Pos[2]);
-            var label = string.IsNullOrWhiteSpace(box.Label) ? "BOX" : $"BOX ({Truncate(box.Label, 12)})";
-            var title = $"Item Box: pos=[{Fmt(box.Pos[0])}, {Fmt(box.Pos[1])}, {Fmt(box.Pos[2])}]";
-
-            sb.Append("    <g data-itembox=\"true\">\n");
-            sb.Append("      <title>").Append(EscapeXml(title)).Append("</title>\n");
-            sb.Append("      <rect x=\"").Append(Fmt(bx - 6f)).Append("\" y=\"").Append(Fmt(by - 5f))
-                .Append("\" width=\"12\" height=\"10\" rx=\"2\" fill=\"#0D9488\" stroke=\"#134E4A\" stroke-width=\"1.5\"/>\n");
-            PlaceAndRenderLabel(sb, placer, bx, by, label, "#0F766E", "10", "700");
-            sb.Append("    </g>\n");
-        }
-        sb.Append("  </g>\n");
-    }
-
     private static void RenderEntries(
         StringBuilder sb,
         RoomDataDocument room,
@@ -1294,8 +1263,7 @@ public static class RoomSvgRenderer
         curY += floorCardH + 10f;
 
         // 4. Symbol Legend card
-        var showItemBoxRow = room.ItemBox?.Pos != null;
-        var legendCardH = showItemBoxRow ? 228f : 210f;
+        const float legendCardH = 210f;
         AppendCardBackground(sb, cardX, curY, cardW, legendCardH, "SYMBOL LEGEND");
         var ly = curY + 36f;
 
@@ -1369,14 +1337,6 @@ public static class RoomSvgRenderer
         sb.Append("  <text x=\"").Append(Fmt(cardX + 44f)).Append("\" y=\"").Append(Fmt(ly)).Append("\" font-size=\"10\" fill=\"#1E293B\">Save typewriter (SAVE)</text>\n");
         ly += 19f;
 
-        if (showItemBoxRow)
-        {
-            sb.Append("  <rect x=\"").Append(Fmt(cardX + 14f)).Append("\" y=\"").Append(Fmt(ly - 8f))
-                .Append("\" width=\"10\" height=\"9\" rx=\"1.5\" fill=\"#0D9488\" stroke=\"#134E4A\" stroke-width=\"1.2\"/>\n");
-            sb.Append("  <text x=\"").Append(Fmt(cardX + 44f)).Append("\" y=\"").Append(Fmt(ly)).Append("\" font-size=\"10\" fill=\"#1E293B\">Item box (BOX)</text>\n");
-            ly += 19f;
-        }
-
         // Row 9: Primary & Aux Walls
         sb.Append("  <line x1=\"").Append(Fmt(cardX + 14f)).Append("\" y1=\"").Append(Fmt(ly - 3f))
             .Append("\" x2=\"").Append(Fmt(cardX + 26f)).Append("\" y2=\"").Append(Fmt(ly - 3f))
@@ -1399,11 +1359,11 @@ public static class RoomSvgRenderer
             .Append(title).Append("</text>\n");
     }
 
-    private static float EstimateSidebarHeight(int floorLevelCount, bool hasItemBox)
+    private static float EstimateSidebarHeight(int floorLevelCount)
     {
         var floorRows = Math.Max(1, floorLevelCount);
         var floorCardH = 34f + floorRows * 19f + 6f;
-        var legendH = hasItemBox ? 228f : 210f;
+        const float legendH = 210f;
         return 12f + 166f + 10f + 56f + 10f + floorCardH + 10f + legendH + 16f;
     }
 

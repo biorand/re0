@@ -37,6 +37,12 @@ namespace game::unit
         /// @address 0x652CE0
         void setPauseType(int mode, int on);
 
+        /// MT Framework's sUnit::addBottom: adds unit at the end of move line `line` (the inventory's costume screen
+        /// goes on line 22).
+        /// @return not 0 (al) when it was added (0 for a null unit).
+        /// @address 0x726EC0
+        uint8_t addBottom(int line, void* unit, uint32_t arg3, uint32_t arg4);
+
         /// Whether the pause modes stop line `line` (its bit in mNoMoveLines).
         bool lineStopped(int line) const { return (mNoMoveLines >> line & 1) != 0; }
 
@@ -54,7 +60,8 @@ namespace game::unit
         Line mLines[32]; ///< +0x28
         uint8_t _328[0x33D8D0 - 0x328];
         uint32_t mPauseModes; ///< +0x33D8D0, the pause modes on (bit n = mode n).
-        /// +0x33D8D4, the lines the pause modes stop (bit n = line n): the first masks (table 0xDB5EF0) of the modes on.
+        /// +0x33D8D4, the lines the pause modes stop (bit n = line n): the first masks (table 0xDB5EF0) of the modes
+        /// that are on.
         uint32_t mNoMoveLines;
 
         /// A pause mode's masks: the move lines it stops (bit n = line n) and the draw mask.
@@ -67,7 +74,8 @@ namespace game::unit
         /// The pause modes' masks, by mode (setPauseType ORs those of the modes on into mNoMoveLines). 6 (the pause
         /// menu) 0x9FEFFF7E, 7 (the inventory) 0xBE00, 8 (the inventory and the map) 0x13800000.
         /// @address 0xDB5EF0
-        static inline const PauseMask (&sPauseMasks)[kPauseModes] = interop::ref<const PauseMask[kPauseModes]>(0xDB5EF0);
+        static inline const PauseMask (&sPauseMasks)[kPauseModes] =
+            interop::ref<const PauseMask[kPauseModes]>(0xDB5EF0);
 
         /// The units.
         /// @address 0xE2D434

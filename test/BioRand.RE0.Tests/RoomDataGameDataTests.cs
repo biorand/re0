@@ -195,7 +195,7 @@ public sealed class RoomDataGameDataTests
     }
 
     [GameDataFact]
-    public void PickupsSavesEnemiesAndItemBoxes_AlignWithMapAndGameData()
+    public void PickupsSavesAndEnemies_AlignWithMapAndGameData()
     {
         var bundle = GenerateWithoutOverrides();
         var canonical = bundle.Rooms.Where(r => r.Base == null).ToArray();
@@ -212,8 +212,6 @@ public sealed class RoomDataGameDataTests
             Assert.Equal(mloc.FloorIds.Count, room.Cameras.Count);
             for (var i = 0; i < room.Cameras.Count; i++)
                 Assert.Equal(mloc.FloorIds[i], room.Cameras[i].FloorId);
-
-            Assert.Null(room.ItemBox);
         }
 
         foreach (var room in canonical)

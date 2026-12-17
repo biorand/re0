@@ -24,7 +24,8 @@ public class BotChannelTests
         Assert.Equal(64, Marshal.SizeOf<BotUiState>());
         Assert.Equal(36, Marshal.SizeOf<BotCharaUnit>());
         Assert.Equal(36, Marshal.SizeOf<BotPickupItem>());
-        Assert.Equal(3564, Marshal.SizeOf<BotSnapshot>());
+        Assert.Equal(20, Marshal.SizeOf<BotBagExtra>());
+        Assert.Equal(3624, Marshal.SizeOf<BotSnapshot>());
 
         Assert.Equal(Unsafe.SizeOf<BotSnapshot>(), Marshal.SizeOf<BotSnapshot>());
 
@@ -56,6 +57,8 @@ public class BotChannelTests
         Assert.Equal(400, (int)Marshal.OffsetOf<BotSnapshot>(nameof(BotSnapshot.FlagWords)));
         Assert.Equal(684, (int)Marshal.OffsetOf<BotSnapshot>(nameof(BotSnapshot.CharasRaw)));
         Assert.Equal(2412, (int)Marshal.OffsetOf<BotSnapshot>(nameof(BotSnapshot.PickupsRaw)));
+        Assert.Equal(3584, (int)Marshal.OffsetOf<BotSnapshot>(nameof(BotSnapshot.RebeccaBagExtra)));
+        Assert.Equal(3604, (int)Marshal.OffsetOf<BotSnapshot>(nameof(BotSnapshot.BillyBagExtra)));
     }
 
     [Fact]

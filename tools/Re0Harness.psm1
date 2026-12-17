@@ -275,8 +275,11 @@ function Set-Re0Debug {
     .DESCRIPTION
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
     -Give <item id>[:<count>] puts items in Rebecca's bag in the first room (two-slot items too).
-    -BoxItems <item id>[:<count>],... fills the item box in the first room (seeds with a box). -Bot enables the
-    named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
+    -BoxItems <item id>[:<count>],... fills the item box in the first room (with an item box on). -ItemBox None,
+    Typewriter or Box sets the item box mode (item_box=), over Options > Enhanced > Item box.
+    -Bot enables the named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
+    -OriginalSubmenu keeps the inventory screen's original state machine instead of its C++ port (submenu_port=0; the
+    bags then stay at 6 slots, and the item box patches the original).
     Needs the loader (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
     #>
     [CmdletBinding()]
@@ -288,6 +291,8 @@ function Set-Re0Debug {
         [int]$WarpDelayMs = 0,
         [switch]$Bot,
         [string]$BotSpeed,
+        [ValidateSet('None', 'Typewriter', 'Box')][string]$ItemBox,
+        [switch]$OriginalSubmenu,
         [string]$GameDir
     )
     $lines = @('# Resident Evil 0: Enhanced debug options (for tests; delete this file to turn them off)')
@@ -298,6 +303,8 @@ function Set-Re0Debug {
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
+    if ($ItemBox) { $lines += "item_box=$($ItemBox.ToLowerInvariant())" }
+    if ($OriginalSubmenu) { $lines += 'submenu_port=0' }
     $path = Get-Re0DebugIniPath $GameDir
     Set-Content -LiteralPath $path -Value $lines -Encoding ascii
     Write-Verbose "wrote $path"
@@ -611,7 +618,7 @@ namespace Re0Harness
         public const string PipeName = "re0-enhanced-bot";
         public const uint Magic = 0x544F4252u;
         public const ushort Version = 1;
-        public const int SnapshotSize = 3564;
+        public const int SnapshotSize = 3624;
         public const int AckSize = 80;
 
         private static readonly object _sync = new object();
@@ -834,17 +841,30 @@ function ConvertFrom-Re0Snapshot {
             StatusMask = [BitConverter]::ToUInt32($Bytes, $off + 48)
         }
     }
+    # A bag: its six slots, then (appended to the snapshot: 3584 + 20 per bag) its size and slots
+    # 8 and 9. Slots lists them in the inventory's order (indices 0..5, then 8 and 9 in an 8-slot game).
     $readBag = {
-        param([int]$off)
-        $slots = for ($i = 0; $i -lt 6; $i++) {
+        param([int]$off, [int]$extraOff)
+        $slotCount = [BitConverter]::ToInt32($Bytes, $extraOff)
+        $slots = @(for ($i = 0; $i -lt 6; $i++) {
             $so = $off + 4 + ($i * 8)
             [pscustomobject]@{
                 ItemId = [BitConverter]::ToInt32($Bytes, $so)
                 Count = [BitConverter]::ToInt32($Bytes, $so + 4)
             }
+        })
+        if ($slotCount -gt 6) {
+            $slots += for ($i = 0; $i -lt 2; $i++) {
+                $so = $extraOff + 4 + ($i * 8)
+                [pscustomobject]@{
+                    ItemId = [BitConverter]::ToInt32($Bytes, $so)
+                    Count = [BitConverter]::ToInt32($Bytes, $so + 4)
+                }
+            }
         }
         [pscustomobject]@{
             OwnerCharId = [BitConverter]::ToInt32($Bytes, $off)
+            SlotCount = $slotCount
             Slots = $slots
             PersonalId = [BitConverter]::ToInt32($Bytes, $off + 52)
             PersonalCount = [BitConverter]::ToInt32($Bytes, $off + 56)
@@ -947,8 +967,8 @@ function ConvertFrom-Re0Snapshot {
         SceneCode = (& $readAscii 80 8)
         Rebecca = (& $readUnit 88)
         Billy = (& $readUnit 144)
-        RebeccaBag = (& $readBag 200)
-        BillyBag = (& $readBag 268)
+        RebeccaBag = (& $readBag 200 3584)
+        BillyBag = (& $readBag 268 3604)
         Ui = $ui
         FlagWords = $flagWords
         Charas = @($charas)

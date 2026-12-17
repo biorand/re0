@@ -55,6 +55,7 @@ loader_test(pausemenu_test)
 loader_test(deathreload_test)
 loader_test(configsave_test)
 loader_test(display_logic_test)
+loader_test(inventory_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 # The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
 loader_test(layout_test)
@@ -92,6 +93,13 @@ if(NOT EXISTS ${version_rc})
                             -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
 endif()
 
+# Files built into the DLL (res/embedded.rc.in, src/enhanced/embedded.h).
+set(embedded_rc ${version_dir}/embedded.rc)
+set(RES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/res)
+configure_file(res/embedded.rc.in ${embedded_rc} @ONLY)
+file(GLOB_RECURSE embedded_files CONFIGURE_DEPENDS ${RES_DIR}/itembox/*)
+set_source_files_properties(${embedded_rc} PROPERTIES OBJECT_DEPENDS "${embedded_files}")
+
 add_library(dinput8 SHARED
     src/enhanced/main.cpp
     src/enhanced/proxy.cpp
@@ -119,36 +127,59 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
+    src/enhanced/itemboxroom.cpp
+    src/enhanced/inventory.cpp
+    src/enhanced/assertlog.cpp
+    src/enhanced/submenu.cpp
+    src/game/achievement/sAchievementUnlocker.cpp
     src/game/area/aInGameStart.cpp
+    src/game/chara/player/sPlayer.cpp
+    src/game/chara/player/think/cPlayerThink.cpp
+    src/game/chara/player/uPlayerBase.cpp
+    src/game/chara/sGameChara.cpp
+    src/game/chara/uCharaBase.cpp
     src/game/door/sDoorLoad.cpp
     src/game/extra/sExtraData.cpp
+    src/game/flag/sFlagManager.cpp
     src/game/game_info/sGameInfo.cpp
     src/game/gui/cGUIObjMessageGame.cpp
+    src/game/gui/costume/uGUICostume.cpp
     src/game/gui/fade/uGUIFade.cpp
     src/game/gui/option/uOptionManager.cpp
     src/game/gui/pause/uGUIPause.cpp
     src/game/gui/sGameGUI.cpp
+    src/game/gui/sub/sSubMenu.cpp
     src/game/gui/sub/uGUISubMenu.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/gui/uGameGUI.cpp
+    src/game/item/cBaggage.cpp
+    src/game/item/sItem.cpp
+    src/game/item/sItemPut.cpp
     src/game/room/phase/cRoomPhaseExit.cpp
     src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
     src/game/save/sSaveManager.cpp
+    src/game/scene/sSceneInfo.cpp
+    src/game/script/sEventScript.cpp
     src/game/sound/sBH0Sound.cpp
     src/game/sound/sSoundManager.cpp
     src/game/system/sGameOver.cpp
     src/game/system/sGamePause.cpp
     src/game/unit/sGameUnit.cpp
     src/game/utility/GameTimer.cpp
-    src/mt/cGUIInstance.cpp
+    src/mt/MtMatrix.cpp
     src/mt/MtProperty.cpp
+    src/mt/cGUIInstance.cpp
+    src/mt/cResource.cpp
     src/mt/sApp.cpp
     src/mt/sKeyboard.cpp
+    src/mt/rGUI.cpp
     src/mt/sMain.cpp
     src/mt/sRender.cpp
+    src/mt/uCoord.cpp
     src/mt/uGUI.cpp
     ${version_rc}
+    ${embedded_rc}
     dinput8.def
 )
 add_dependencies(dinput8 loader_version)

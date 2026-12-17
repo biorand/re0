@@ -196,7 +196,6 @@ public sealed class RoomDataTests
             var roundTripped = RoomDataJson.DeserializeRoom(File.ReadAllText(Path.Combine(tempDir, "tr05.json")));
             Assert.Equal("Custom Cabin", roundTripped.Name);
             Assert.Equal([2, 3], roundTripped.Entries[0].SnappedCell!);
-            Assert.Null(roundTripped.ItemBox);
         }
         finally
         {
@@ -272,8 +271,6 @@ public sealed class RoomDataTests
             Assert.Equal(entry.Pickups, doc.Pickups.Count);
             Assert.Equal(entry.Enemies, doc.Enemies.Count);
             Assert.Equal(entry.HasSave, doc.Save != null);
-            Assert.False(entry.HasItemBox);
-            Assert.Null(doc.ItemBox);
 
             // Walk grid bitmap lengths and popcounts match metadata.
             Assert.NotEmpty(doc.Floor.Levels);
