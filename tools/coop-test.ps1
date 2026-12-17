@@ -2500,13 +2500,15 @@ function Route-Winch([switch]$Here, [double]$TimeoutSec = 60) {
     "Route-Winch: {0:N1} s (185: $RebI {1}, $BilI {2})" -f $sw.Elapsed.TotalSeconds, (FlagVal $RebI 185), (FlagVal $BilI 185)
 }
 # Rebecca ($RebI) walks to sh1d's cage from outside it with bot input, no teleport into it: she starts at (2244, 1000,
-# $FromZ) on the lower floor north of the cage and steps (120 ms at a time) with whichever key moves her toward the key
-# (Key-Toward, measured again every 4 steps: the controls may be camera-relative) until she is within $Near of it. The
-# Facility Key (item 68, pickup 5) lies at the cage's centre (about 2240, 2404); the cage's floor (zone 9, the surface
-# T17 checks) spans about X 2168..2293, Z 2348..2467, so she is under the cage then. -ToX/-ToZ: another point (the
-# pickup's stand point north of the key, Pickup-Near). Returns where she stopped, the last key and her winch state.
-function Walk-ToKey([double]$FromZ = 2650, [double]$Near = 45, [int]$MaxSteps = 40, [double]$ToX = 2240, [double]$ToZ = 2404) {
-    Tp $RebI 2244 1000 $FromZ 180; Start-Sleep -Milliseconds 500
+# $FromZ) on the lower floor north of the cage and steps (120 ms at a time) with whichever key moves her toward the
+# cage's centre (Key-Toward, measured again every 4 steps: the controls are camera-relative) until within $Near. The
+# cage is centred on (2240, 2404) and the Facility Key (item 68, a type 113 unit: `units`) lies at (2248, 1000, 2394);
+# the cage's floor (zone 9, the surface T17 checks) spans about X 2168..2293, Z 2348..2467, so she is under the cage
+# then. The pickup needs the key about 50 in front of her (Take-FacilityKey's stand point faces it from the south).
+# -ToX/-ToZ/-Yaw: another point to walk to, another start facing. Returns where she stopped, the last key and her
+# winch state.
+function Walk-ToKey([double]$FromZ = 2650, [double]$Near = 45, [int]$MaxSteps = 40, [double]$ToX = 2240, [double]$ToZ = 2404, [double]$Yaw = 180) {
+    Tp $RebI 2244 1000 $FromZ $Yaw; Start-Sleep -Milliseconds 500
     $p = (PlayersXZ $RebI).controlled; $k = 'W'
     $dist = { param($q) [math]::Sqrt(($q.X - $ToX) * ($q.X - $ToX) + ($q.Z - $ToZ) * ($q.Z - $ToZ)) }
     for ($n = 0; $n -lt $MaxSteps -and (& $dist $p) -gt $Near; $n++) {
@@ -2514,22 +2516,43 @@ function Walk-ToKey([double]$FromZ = 2650, [double]$Near = 45, [int]$MaxSteps = 
         Hold $k $(if ((& $dist $p) -gt 120) { 120 } else { 60 }) $RebI; $p = (PlayersXZ $RebI).controlled
     }
     $kd = [math]::Sqrt(($p.X - 2240) * ($p.X - 2240) + ($p.Z - 2404) * ($p.Z - 2404))
-    [pscustomobject]@{ Reached = ((& $dist $p) -le $Near); Steps = $n; Key = $k; End = "$($p.X),$($p.Y),$($p.Z) ($([int]$kd) from the key)"; State = (Winch-State $RebI) }
+    [pscustomobject]@{ Reached = ((& $dist $p) -le $Near); Steps = $n; Key = $k; End = "$($p.X),$($p.Y),$($p.Z) ($([int]$kd) from the cage's centre)"; State = (Winch-State $RebI) }
 }
-# Rebecca ($RebI) picks the key up the way a player does, after Walk-ToKey -ToZ 2465 (north of the key, last step
-# toward it, so she faces it): F, and when nothing starts within 1.2 s, a short step on with the walk's last key ($Key:
-# no Key-Toward probes, which turn her) and F again. Returns the try that started the pickup (a message, the item
-# screen or an event on her PC) and where she stood.
-function Pickup-Near([string]$Key = 'W', [int]$Tries = 5) {
-    $sw = [Diagnostics.Stopwatch]::StartNew(); $where = @()
-    for ($n = 1; $n -le $Tries; $n++) {
-        $p = (PlayersXZ $RebI).controlled; $where += "$($p.X),$($p.Z)"
-        K F 4 $RebI; $d = (Get-Date).AddSeconds(1.2)
-        while ((Get-Date) -lt $d -and (PhaseNo $RebI) -eq 1 -and -not (EventOf $RebI).InEvent) { Start-Sleep -Milliseconds 100 }
-        if ((PhaseNo $RebI) -ne 1 -or (EventOf $RebI).InEvent) { return "Pickup-Near: started on F $n at ($($where[-1])) after {0:N1} s" -f $sw.Elapsed.TotalSeconds }
-        Hold $Key 40 $RebI
+# The left stick on $I's virtual pad for $Frames frames ($LX/$LY -32767..32767), then a short wait.
+function Stick([string]$I, [int]$LX, [int]$LY, [int]$Frames) { Bot $I; Send-Re0Input -UsePad -ThumbLX $LX -ThumbLY $LY -TtlFrames $Frames | Out-Null; Start-Sleep -Milliseconds ([int]($Frames * 1000 / 60) + 150) }
+# Steers $I's controlled character to world (X, Z) with the analog stick (the controls are camera-relative, so the
+# stick's world mapping is measured first: a push up and a push right, measured again when a push doesn't get closer),
+# until it is within $Near. Returns the character's last position, the number of pushes and the mapping ($M).
+# A push is at least one step (about 45 units), and a camera cut on the way changes the mapping: in sh1d it reached a
+# point 50 north of the key from outside the cage, but couldn't line Rebecca up to face the key (17 Dec 2026).
+function Steer-To([string]$I, [double]$X, [double]$Z, [double]$Near = 12, [int]$MaxPushes = 16) {
+    $pos = { $q = (PlayersXZ $I).controlled; [pscustomobject]@{ X = [double]$q.X; Z = [double]$q.Z } }
+    $cal = {
+        $p0 = & $pos; Stick $I 0 32767 6; $p1 = & $pos; Stick $I 32767 0 6; $p2 = & $pos
+        @{ ux = $p1.X - $p0.X; uz = $p1.Z - $p0.Z; rx = $p2.X - $p1.X; rz = $p2.Z - $p1.Z }
     }
-    "Pickup-Near: nothing started after $Tries tries ({0:N1} s) at $($where -join ' > ')" -f $sw.Elapsed.TotalSeconds
+    $m = & $cal; $p = & $pos; $n = 0
+    for (; $n -lt $MaxPushes; $n++) {
+        $dx = $X - $p.X; $dz = $Z - $p.Z; $d = [math]::Sqrt($dx * $dx + $dz * $dz)
+        if ($d -le $Near) { break }
+        # world = a * up + b * right: solve for the stick (b, a).
+        $det = $m.ux * $m.rz - $m.uz * $m.rx
+        if ([math]::Abs($det) -lt 1) { $m = & $cal; $p = & $pos; continue }
+        $a = ($dx * $m.rz - $dz * $m.rx) / $det; $bb = ($m.ux * $dz - $m.uz * $dx) / $det
+        $len = [math]::Sqrt($a * $a + $bb * $bb); $ly = [int](32767 * $a / $len); $lx = [int](32767 * $bb / $len)
+        # A 6-frame push moved about |up|; scale the push to the distance (2..20 frames).
+        $step = [math]::Max(1, [math]::Sqrt($m.ux * $m.ux + $m.uz * $m.uz) / 6)
+        Stick $I $lx $ly ([int][math]::Min(20, [math]::Max(2, $d / $step)))
+        $q = & $pos
+        if ([math]::Sqrt(($X - $q.X) * ($X - $q.X) + ($Z - $q.Z) * ($Z - $q.Z)) -ge $d) { $m = & $cal; $q = & $pos }
+        $p = $q
+    }
+    [pscustomobject]@{ X = $p.X; Z = $p.Z; Pushes = $n; M = $m; Reached = ([math]::Sqrt(($X - $p.X) * ($X - $p.X) + ($Z - $p.Z) * ($Z - $p.Z)) -le $Near) }
+}
+# The stick (LX, LY) that moves toward world direction (dx, dz) under Steer-To's mapping $M.
+function Stick-Toward([hashtable]$M, [double]$dx, [double]$dz) {
+    $det = $M.ux * $M.rz - $M.uz * $M.rx; $a = ($dx * $M.rz - $dz * $M.rx) / $det; $bb = ($M.ux * $dz - $M.uz * $dx) / $det
+    $len = [math]::Sqrt($a * $a + $bb * $bb); @([int](32767 * $bb / $len), [int](32767 * $a / $len))
 }
 # Billy ($BilI) lets go of the winch. His pose is think state 15 (thinkPadNFix 0x505F90), which ends (resetPlayerState,
 # and hideWeapon in sh1d) on the pad's cancel test (pad vtable +0x1C) or on its aim test (+0x5C) with a weapon: inputs
@@ -2611,7 +2634,7 @@ function Take-FacilityKey([switch]$Here, [double]$TimeoutSec = 60) {
     $d = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $d -and -not (Wait-Log $RebI 'Rebecca is out of play: spectating|roles \(CharChange2\): Rebecca spectate' 0.05)) {
         $ph = PhaseNo $RebI
-        if ($ph -eq 5) { K Enter 4 $RebI }
+        if ($ph -in 2, 5) { K Enter 4 $RebI }
         elseif ($ph -eq 1 -and -not ((EventOf $RebI).InEvent -or (EventOf $BilI).InEvent)) { if (-not $Here) { Tp $RebI 2248 1000 2344 0 }; Start-Sleep -Milliseconds 400; K F 4 $RebI }
         else { try { Skip-Event | Out-Null } catch {} }
         Start-Sleep -Milliseconds 300

@@ -449,6 +449,7 @@ internal static class Program
             case "enemies": foreach (var l in Enemies(g)) yield return l; yield break;
             case "weapons": foreach (var l in Weapons(g)) yield return l; yield break;
             case "objects": foreach (var l in Objects(g)) yield return l; yield break;
+            case "units": foreach (var l in Objects(g, true)) yield return l; yield break;
             case "refs": foreach (var l in Refs(g)) yield return l; yield break;
             case "fight": foreach (var l in Views["fight"](g)) yield return l; yield break;
             case "threads": foreach (var l in Threads(g)) yield return l; yield break;
@@ -559,6 +560,7 @@ internal static class Program
         ["enemies"] = Enemies,
         ["weapons"] = Weapons,
         ["objects"] = Objects,
+        ["units"] = g => Objects(g, true),
         ["refs"] = Refs,
         ["threads"] = Threads,
         ["flags"] = g => Flags(g, null),
@@ -844,7 +846,10 @@ internal static class Program
     // The room objects (arrange type 112: doors, lifts, busts) with a unit: arrange id (node +0x10), slot, position,
     // yaw (from the quaternion at +0x50), the hide reasons (+0xFC8; 0x2 a script's ObjInvisibleType) and whether it is
     // drawn (+0x0C bit 0x4000). Open items day (16 Dec 2026): what the other player's action moved.
-    static IEnumerable<string> Objects(Game g)
+    // Room objects (type 112); all: every unit in sGameChara with its type (items, effects, ...).
+    static IEnumerable<string> Objects(Game g) => Objects(g, false);
+
+    static IEnumerable<string> Objects(Game g, bool all)
     {
         uint gc = g.P(0xDCC0D0), arr = g.P(0xDCC010);
         if (gc == 0 || arr == 0) { yield return "objects: no sGameChara"; yield break; }
@@ -856,9 +861,10 @@ internal static class Program
             int slot = g.I32Or(u + 0xFF0, -1);
             if (slot < 0 || slot >= 0x4E8) continue;
             uint node = arr + 0x28 + (uint)slot * 0x5C;
-            if (g.U32Or(node + 0x0C, 0) != 112) continue;
+            uint type = g.U32Or(node + 0x0C, 0);
+            if (!all && type != 112) continue;
             double yaw = 2 * Math.Atan2(g.F32(u + 0x54), g.F32(u + 0x5C)) * 180 / Math.PI;
-            yield return string.Format(CultureInfo.InvariantCulture, "obj {0} slot {1} pos ({2:0.0},{3:0.0},{4:0.0}) yaw {5:0.0} hide 0x{6:X} drawn {7}",
+            yield return string.Format(CultureInfo.InvariantCulture, (all ? $"type {type} " : "") + "obj {0} slot {1} pos ({2:0.0},{3:0.0},{4:0.0}) yaw {5:0.0} hide 0x{6:X} drawn {7}",
                 g.U32(node + 0x10), slot, g.F32(u + 0x40), g.F32(u + 0x44), g.F32(u + 0x48), yaw, g.U32(u + 0xFC8), (g.U32(u + 0x0C) & 0x4000) != 0 ? 1 : 0);
             n++;
         }
