@@ -351,6 +351,83 @@ namespace
         backBuffer->Release();
     }
 
+    enhanced::debugdraw::OverlayProvider s_overlay;
+    constexpr int kMaxShapes = 16;
+
+    // The provider's shapes: untextured triangles in back-buffer pixels.
+    void DrawShapes(IDirect3DDevice9* device)
+    {
+        enhanced::debugdraw::OverlayShape shapes[kMaxShapes];
+        int count = s_overlay(shapes, kMaxShapes);
+        if (count <= 0)
+            return;
+        if (count > kMaxShapes)
+            count = kMaxShapes;
+        IDirect3DSurface9* backBuffer = nullptr;
+        if (FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer)))
+            return;
+        D3DSURFACE_DESC desc;
+        backBuffer->GetDesc(&desc);
+        IDirect3DStateBlock9* state = nullptr;
+        if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &state)))
+        {
+            backBuffer->Release();
+            return;
+        }
+        IDirect3DSurface9* oldTarget = nullptr;
+        IDirect3DSurface9* oldDepth = nullptr;
+        device->GetRenderTarget(0, &oldTarget);
+        device->GetDepthStencilSurface(&oldDepth);
+        device->SetRenderTarget(0, backBuffer);
+        device->SetDepthStencilSurface(nullptr);
+        D3DVIEWPORT9 vp{0, 0, desc.Width, desc.Height, 0.0f, 1.0f};
+        device->SetViewport(&vp);
+
+        Vertex v[kMaxShapes * 6];
+        int n = 0;
+        float w = static_cast<float>(desc.Width), h = static_cast<float>(desc.Height);
+        auto put = [&](float x, float y, DWORD c) { v[n++] = {x * w - 0.5f, y * h - 0.5f, 0.0f, 1.0f, c, 0.0f, 0.0f}; };
+        for (int i = 0; i < count; i++)
+        {
+            const auto& s = shapes[i];
+            DWORD c = s.color;
+            float xm = (s.x0 + s.x1) / 2;
+            switch (s.shape)
+            {
+            case enhanced::debugdraw::Shape::TriangleUp:
+                put(xm, s.y0, c), put(s.x1, s.y1, c), put(s.x0, s.y1, c);
+                break;
+            case enhanced::debugdraw::Shape::TriangleDown:
+                put(s.x0, s.y0, c), put(s.x1, s.y0, c), put(xm, s.y1, c);
+                break;
+            default:
+                put(s.x0, s.y0, c), put(s.x1, s.y0, c), put(s.x0, s.y1, c);
+                put(s.x1, s.y0, c), put(s.x1, s.y1, c), put(s.x0, s.y1, c);
+                break;
+            }
+        }
+        if (SUCCEEDED(device->BeginScene()))
+        {
+            SetStates(device);
+            device->SetTexture(0, nullptr);
+            device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+            device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+            device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+            device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+            device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, n / 3, v, sizeof(Vertex));
+            device->EndScene();
+        }
+        device->SetRenderTarget(0, oldTarget);
+        device->SetDepthStencilSurface(oldDepth);
+        if (oldTarget != nullptr)
+            oldTarget->Release();
+        if (oldDepth != nullptr)
+            oldDepth->Release();
+        state->Apply();
+        state->Release();
+        backBuffer->Release();
+    }
+
     // The drawing runs under enhanced::Guarded, because a fault must not take the game down. Keep C++
     // objects with destructors out of DrawPanel: a fault jumps past them without running their destructors.
     void DrawGuarded(IDirect3DDevice9* device)
@@ -368,6 +445,8 @@ namespace
     HRESULT STDMETHODCALLTYPE Hook_Present(IDirect3DDevice9* device, const RECT* src, const RECT* dst, HWND window,
                                            const RGNDATA* dirty)
     {
+        if (s_overlay != nullptr)
+            enhanced::Guarded([&] { DrawShapes(device); });
         if (s_lineCount > 0)
             DrawGuarded(device);
         return s_realPresent(device, src, dst, window, dirty);
@@ -399,6 +478,8 @@ namespace enhanced::debugdraw
         s_lineCount = count;
         LeaveCriticalSection(&s_lock);
     }
+
+    void SetOverlayProvider(OverlayProvider provider) { s_overlay = provider; }
 
     bool TryInstall()
     {

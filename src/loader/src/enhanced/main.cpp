@@ -10,6 +10,7 @@
 
 #include "deathreload.h"
 #include "hook.h"
+#include "inventory.h"
 #include "loader.h"
 #include "log.h"
 #include "version.h"
@@ -229,6 +230,7 @@ namespace enhanced
         RunStep("pause menu", [] { InstallPauseMenu(); });
         RunStep("death reload", [] { InstallDeathReload(); });
         RunStep("audio", [] { InstallAudioFollow(); });
+        RunStep("inventory", [] { InstallInventory(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
         RunStep("item box", [] { InstallItemBox(); });
         InterlockedExchange(&s_deferredDone, 1);

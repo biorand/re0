@@ -55,6 +55,7 @@ loader_test(pausemenu_test)
 loader_test(deathreload_test)
 loader_test(configsave_test)
 loader_test(display_logic_test)
+loader_test(inventory_test)
 target_compile_definitions(mod_format_test PRIVATE MOD_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 # The decomp layout of src/game and src/mt (biorand/re0#184): reads the sources.
 loader_test(layout_test)
@@ -119,6 +120,7 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
+    src/enhanced/inventory.cpp
     src/game/area/aInGameStart.cpp
     src/game/door/sDoorLoad.cpp
     src/game/extra/sExtraData.cpp

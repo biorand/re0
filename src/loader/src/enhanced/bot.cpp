@@ -12,6 +12,7 @@
 #include "game/system/sGameOver.h"
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
 #include "loader.h"
 #include "log.h"
 
@@ -118,7 +119,6 @@ namespace
     constexpr uintptr_t kSetAngleFn = 0x71AC90;   // uCoord::setAngle(float yawRad), ret 4
 
     constexpr uintptr_t kItemManager = 0xDCBF44;  // sItem*
-    constexpr size_t kBagOffsets[2] = {0x20, 0x60};
     constexpr size_t kBagOwnerChar = 0x00;
     constexpr size_t kBagSlotsOffset = 0x04;
     constexpr size_t kBagPersonalId = 0x34;
@@ -423,7 +423,9 @@ namespace
         out.equippedSlot = -1;
         if (sItem == nullptr)
             return;
-        const uint8_t* bag = sItem + kBagOffsets[charIndex];
+        const uint8_t* bag = enhanced::CharacterBag(charIndex);
+        if (bag == nullptr)
+            return;
         out.valid = 1;
         out.ownerCharId = ReadField<int32_t>(bag, kBagOwnerChar);
         for (size_t i = 0; i < kBagSlotCount; i++)
@@ -749,7 +751,7 @@ namespace
         if (idx < 0 || idx > 1)
             return nullptr;
         auto sItem = SafeReadPtr<uint8_t*>(kItemManager);
-        return sItem != nullptr ? sItem + kBagOffsets[idx] : nullptr;
+        return sItem != nullptr ? enhanced::CharacterBag(idx) : nullptr;
     }
 
     bool SetBagSlotDirect(uint8_t* bag, int32_t slot, int32_t itemId, int32_t count)

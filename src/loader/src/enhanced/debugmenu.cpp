@@ -20,6 +20,7 @@
 #include "game/save/sSaveManager.h"
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
 #include "loader.h"
 #include "log.h"
 #include "mt/sArea.h"
@@ -62,7 +63,6 @@ namespace
     constexpr uintptr_t kSetLife = 0x529310; // uCharaBase
     constexpr uint8_t kSetLifeCode[] = {0x8B, 0x44, 0x24, 0x04, 0x89, 0x81, 0x30, 0x10, 0x00, 0x00, 0xC2, 0x04, 0x00};
     constexpr uintptr_t kItemManager = 0xDCBF44;    // sItem*
-    constexpr size_t kBagOffsets[] = {0x20, 0x60};  // Rebecca, Billy
     constexpr size_t kBagItems = 0x04;              // { i32 id; i32 count; } items[6]
     constexpr int kBagSlots = 6;
     constexpr uintptr_t kGetItem = 0x4DB4C0;        // cBaggage: int __thiscall(bag*, id, count), ret 8: slot or -1
@@ -298,13 +298,13 @@ namespace
         auto items = Read<uint8_t*>(kItemManager);
         if (items == nullptr || character < 0 || character > 1)
             return nullptr;
-        return reinterpret_cast<int32_t*>(items + kBagOffsets[character] + kBagItems);
+        return reinterpret_cast<int32_t*>(enhanced::CharacterBag(character) + kBagItems);
     }
 
     void* Bag(int character)
     {
         auto items = Read<uint8_t*>(kItemManager);
-        return items != nullptr ? items + kBagOffsets[character] : nullptr;
+        return items != nullptr ? enhanced::CharacterBag(character) : nullptr;
     }
 
     // Rooms of a stage that RequestRoomWarp accepts: gameplay rooms (id < 175) with a scene archive.
@@ -1157,6 +1157,7 @@ namespace
         s_realMove(self);
         enhanced::debugdraw::TryInstall();
         DropStaleSave();
+        enhanced::InventoryTick();
         HandleInput();
         if (s_open)
         {

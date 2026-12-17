@@ -21,6 +21,7 @@
 //    another, so it starts again when a different page shows up.
 
 #include "guard.h"
+#include "inventory.h"
 #include "hook.h"
 #include "enhanced_label.h"
 #include "loader.h"
@@ -127,12 +128,15 @@ namespace
     const char* const kFullscreenModes[] = {"Borderless", "Exclusive"};
     const char* const kIniFullscreenModes[] = {"BORDERLESS", "EXCLUSIVE"};
     const char* const kIniOffOn[] = {"OFF", "ON"};
+    const char* const kInventorySizes[] = {"6 (normal)", "8", "10"};
+    const char* const kIniInventorySizes[] = {"6", "8", "10"};
     enum
     {
         kDoorSkip,
         kSkipIntro,
         kDisableDemos,
         kFullscreen,
+        kInventorySize,
     };
     Setting s_settings[] = {
         {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0,
@@ -144,6 +148,8 @@ namespace
         // What the game's own Display > Full screen does (display.cpp); it takes effect at once.
         {"Fullscreen", "Full screen mode", "<CNTR>A borderless window over the monitor, or the game's exclusive mode.",
          kFullscreenModes, kIniFullscreenModes, 2, 0, enhanced::DisplayInstalled},
+        {"InventorySize", "Inventory size", "<CNTR>Bag slots per character (prototype). Applies when the game starts.",
+         kInventorySizes, kIniInventorySizes, 3, 0, enhanced::InventorySitesOk},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     static_assert(kSettingCount <= kVideoRows);
@@ -588,6 +594,12 @@ namespace enhanced
     bool SkipIntroSetting()
     {
         return s_settings[kSkipIntro].value != 0;
+    }
+
+    int InventorySizeSetting()
+    {
+        static const int kSizes[] = {6, 8, 10};
+        return kSizes[s_settings[kInventorySize].value];
     }
 
     bool DisableDemosSetting()

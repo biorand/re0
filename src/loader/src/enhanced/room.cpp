@@ -18,6 +18,8 @@
 #include "bot_format.h"
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
+#include "inventory_logic.h"
 #include "loader.h"
 #include "log.h"
 #include "scene_format.h"
@@ -85,10 +87,7 @@ namespace
     constexpr int kRoomPhaseMainPlaying = 2;
     // sItem: Rebecca's bag at +0x20: { i32; { i32 id; i32 count; } items[6]; personal item; equipped index }
     // (see the Item IDs wiki page).
-    constexpr size_t kRebeccaBag = 0x20;
-    constexpr size_t kRebeccaBagSlots = kRebeccaBag + 4;
     constexpr uintptr_t kGetItem = 0x4DB4C0;    // cBaggage: int __thiscall(bag*, id, count), ret 8: slot or -1
-    constexpr int kBagSlots = 6;
 
     using RoomPhaseUpdateFn = uintptr_t(__thiscall*)(void* self, int arg);
     using LoadRoomFn = uintptr_t(__thiscall*)(void* self, int room);
@@ -596,26 +595,29 @@ namespace
             enhanced::Log("debug: give skipped (no sItem)");
             return;
         }
-        auto slots = reinterpret_cast<int32_t*>(items + kRebeccaBagSlots);
+        uint8_t* bag = enhanced::CharacterBag(0);
+        auto slots = reinterpret_cast<int32_t*>(bag + 4);
+        const int bagSlots = enhanced::InventorySlots();
         for (const auto& g : s_debug.give)
         {
             if (IsTwoSlotItem(g.first))
             {
-                int slot = reinterpret_cast<BagAddFn>(kGetItem)(items + kRebeccaBag, g.first, g.second);
+                int slot = reinterpret_cast<BagAddFn>(kGetItem)(bag, g.first, g.second);
                 if (slot < 0)
                     enhanced::Log("debug: give item %d skipped (no two free slots in a row)", g.first);
                 else
                     enhanced::Log("debug: gave item %d x%d (Rebecca's bag slots %d-%d)", g.first, g.second, slot, slot + 1);
                 continue;
             }
-            int i = 0;
-            while (i < kBagSlots && slots[i * 2] != 0)
-                i++;
-            if (i == kBagSlots)
+            int p = 0;
+            while (p < bagSlots && slots[enhanced::inventory::SlotIndex(p) * 2] != 0)
+                p++;
+            if (p == bagSlots)
             {
                 enhanced::Log("debug: give item %d skipped (bag full)", g.first);
                 continue;
             }
+            int i = enhanced::inventory::SlotIndex(p);
             slots[i * 2] = g.first;
             slots[i * 2 + 1] = g.second;
             enhanced::Log("debug: gave item %d x%d (Rebecca's bag slot %d)", g.first, g.second, i);

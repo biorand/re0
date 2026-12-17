@@ -34,6 +34,7 @@
 
 #include "guard.h"
 #include "hook.h"
+#include "inventory.h"
 #include "itembox_logic.h"
 #include "itemboxscreen.h"
 #include "loader.h"
@@ -574,6 +575,9 @@ namespace
             enhanced::Log("itembox: read %s (%u bytes): not the save file, left alone", name != nullptr ? name : "?", size);
             return size;
         }
+        // The larger inventory's block, if any, is the last thing in the file (inventory.cpp).
+        if (buf != nullptr && size > ib::kVanillaSaveSize)
+            size -= static_cast<uint32_t>(enhanced::InventoryReadSaveBlock(buf + ib::kVanillaSaveSize, size - ib::kVanillaSaveSize));
         Lock lock;
         ib::ReadOutcome read = ib::ReadSave(s_mode, buf, size, s_saves);
         s_tailMode = read.tailMode;
@@ -611,6 +615,7 @@ namespace
             Lock lock;
             tail = ib::TailToWrite(s_tailMode, s_saves);
         }
+        enhanced::InventoryAppendSaveBlock(tail);
         if (tail.empty())
             return fileWrite(storage, name, data, size);
 
