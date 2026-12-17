@@ -418,8 +418,9 @@ namespace
         }
     }
 
-    void FillBag(const uint8_t* sItem, int charIndex, BagState& out)
+    void FillBag(const uint8_t* sItem, int charIndex, BagState& out, BagExtra& extra)
     {
+        extra.slotCount = enhanced::InventorySlots();
         out.ownerCharId = charIndex;
         out.equippedSlot = -1;
         if (sItem == nullptr)
@@ -433,6 +434,12 @@ namespace
         {
             out.slots[i].itemId = ReadField<int32_t>(bag, kBagSlotsOffset + i * 8 + 0);
             out.slots[i].count = ReadField<int32_t>(bag, kBagSlotsOffset + i * 8 + 4);
+        }
+        for (size_t i = 0; i < kBagExtraSlotCount; i++)
+        {
+            const size_t index = kBagExtraSlotIndex + i;
+            extra.slots[i].itemId = ReadField<int32_t>(bag, kBagSlotsOffset + index * 8 + 0);
+            extra.slots[i].count = ReadField<int32_t>(bag, kBagSlotsOffset + index * 8 + 4);
         }
         out.personalId = ReadField<int32_t>(bag, kBagPersonalId);
         out.personalCount = ReadField<int32_t>(bag, kBagPersonalCount);
@@ -552,8 +559,8 @@ namespace
 
             // Bags
             auto sItem = SafeReadPtr<const uint8_t*>(kItemManager);
-            FillBag(sItem, 0, snap->bags[0]);
-            FillBag(sItem, 1, snap->bags[1]);
+            FillBag(sItem, 0, snap->bags[0], snap->bagExtras[0]);
+            FillBag(sItem, 1, snap->bags[1], snap->bagExtras[1]);
 
             // Flags (sFlagManager+0x20 -> 0x11C bytes = 71 dwords)
             auto flagManager = SafeReadPtr<const uint8_t*>(kFlagManager);
@@ -755,16 +762,22 @@ namespace
         return sItem != nullptr ? enhanced::CharacterBag(idx) : nullptr;
     }
 
+    // Whether slot (an index) is in the bag now: 0..5, and 8 and 9 in an 8-slot game.
+    bool InBag(int32_t slot)
+    {
+        return IsBagSlotIndex(slot) && (slot < static_cast<int32_t>(kBagSlotCount) || enhanced::InventorySlots() > 6);
+    }
+
     bool SetBagSlotDirect(uint8_t* bag, int32_t slot, int32_t itemId, int32_t count)
     {
-        if (bag == nullptr || slot < 0 || slot >= static_cast<int32_t>(kBagSlotCount))
+        if (bag == nullptr || !InBag(slot))
             return false;
         auto slots = reinterpret_cast<int32_t*>(bag + kBagSlotsOffset);
         if (slot > 0 && slots[slot * 2] == kFillerItem)
             slot -= 1;
 
         int32_t old = slots[slot * 2];
-        bool oldTwoSlot = IsTwoSlotItem(old) && slot + 1 < static_cast<int32_t>(kBagSlotCount) &&
+        bool oldTwoSlot = IsTwoSlotItem(old) && InBag(slot + 1) &&
                           slots[(slot + 1) * 2] == kFillerItem;
 
         if (itemId == 0)
@@ -783,7 +796,7 @@ namespace
 
         if (IsTwoSlotItem(itemId))
         {
-            bool nextFree = slot + 1 < static_cast<int32_t>(kBagSlotCount) &&
+            bool nextFree = InBag(slot + 1) &&
                             (oldTwoSlot || slots[(slot + 1) * 2] == 0 || slots[(slot + 1) * 2] == kFillerItem);
             if ((slot % 2) != 0 || !nextFree)
                 return false;
@@ -850,7 +863,7 @@ namespace
                 if (!inRoomPlayable)
                     return false;
                 uint8_t* bag = ResolveBagPtr(a.i0);
-                if (bag == nullptr)
+                if (bag == nullptr || (a.i1 != -1 && !InBag(a.i1)))
                     return false;
                 reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, a.i1);
                 return true;
@@ -870,8 +883,10 @@ namespace
                     if (bag == nullptr)
                         return false;
                     reinterpret_cast<EquipWeaponFn>(kEquipWeaponFn)(bag, -1);
-                    for (int s = 0; s < static_cast<int>(kBagSlotCount); s++)
+                    for (int s = 0; s < kBagExtraSlotIndex + static_cast<int>(kBagExtraSlotCount); s++)
                     {
+                        if (!InBag(s))
+                            continue;
                         WriteField<int32_t>(bag, kBagSlotsOffset + s * 8 + 0, 0);
                         WriteField<int32_t>(bag, kBagSlotsOffset + s * 8 + 4, 0);
                     }

@@ -10,11 +10,23 @@ namespace enhanced::bot
 {
     inline constexpr char kPipeName[] = R"(\\.\pipe\re0-enhanced-bot)";
     inline constexpr uint32_t kMagic = 0x544F4252u; // "RBOT" in little-endian wire order
-    inline constexpr uint16_t kProtocolVersion = 1;
+    // 2: the snapshot ends with bagExtras (8-slot bags: slots 8 and 9).
+    inline constexpr uint16_t kProtocolVersion = 2;
 
     inline constexpr size_t kFlagWordCount = 71;       // 0x11C bytes in sFlagManager+0x20
     inline constexpr size_t kMaxFlagCount = kFlagWordCount * 32; // 2,272 flag bits
     inline constexpr size_t kBagSlotCount = 6;
+    // An 8-slot bag's slots past the six (slot indices 8 and 9; inventory.cpp).
+    inline constexpr size_t kBagExtraSlotCount = 2;
+    inline constexpr int32_t kBagExtraSlotIndex = 8;
+
+    // A slot index a bag action may name: 0..5, and 8 and 9 (an 8-slot bag; the loader refuses them in a
+    // 6-slot game).
+    inline bool IsBagSlotIndex(int32_t slot)
+    {
+        return (slot >= 0 && slot < static_cast<int32_t>(kBagSlotCount)) ||
+               (slot >= kBagExtraSlotIndex && slot < kBagExtraSlotIndex + static_cast<int32_t>(kBagExtraSlotCount));
+    }
     inline constexpr size_t kMaxCharaUnits = 48;
     inline constexpr size_t kMaxPickups = 32;          // sItemPut capacity is 28
 
@@ -105,8 +117,8 @@ namespace enhanced::bot
         WarpRoom = 1,           // i0 = roomId, i1 = entryIndex
         Teleport = 2,           // i0 = charIndex (-1=active,0=Rebecca,1=Billy), f0..f2 = x,y,z, f3 = yaw, flags&1 = setYaw
         GiveItem = 3,           // i0 = itemId, i1 = count, i2 = charIndex (-1=active,0=Rebecca,1=Billy)
-        SetBagSlot = 4,         // i0 = charIndex (0|1), i1 = slot (0..5), i2 = itemId (0 removes), i3 = count
-        EquipSlot = 5,          // i0 = charIndex (0|1), i1 = slot (-1..5)
+        SetBagSlot = 4,         // i0 = charIndex (0|1), i1 = slot (0..5, 8..9), i2 = itemId (0 removes), i3 = count
+        EquipSlot = 5,          // i0 = charIndex (0|1), i1 = slot (-1..5, 8..9)
         ClearBag = 6,           // i0 = charIndex (-1=active,0=Rebecca,1=Billy,2=both)
         SetFlag = 7,            // i0 = flagId (0..2271), i1 = value (0|1)
         SaveSlot = 8,           // i0 = slot (0..19)
@@ -201,8 +213,16 @@ namespace enhanced::bot
         ItemSlot slots[kBagSlotCount];
         int32_t personalId;
         int32_t personalCount;
-        int32_t equippedSlot;
+        int32_t equippedSlot; // the slot index (8 or 9 in an 8-slot bag), or -1
         uint32_t valid;
+    };
+
+    // A bag's slots past the six (protocol 2), after everything else in the snapshot so that the
+    // offsets of protocol 1 stay.
+    struct BagExtra
+    {
+        int32_t slotCount;                       // 6 or 8: the game's bag size
+        ItemSlot slots[kBagExtraSlotCount];      // slot indices 8 and 9 (empty with 6 slots)
     };
 
     struct PlayerUnit
@@ -317,6 +337,7 @@ namespace enhanced::bot
         uint32_t flagWords[kFlagWordCount];
         CharaUnit charas[kMaxCharaUnits];
         PickupItem pickups[kMaxPickups];
+        BagExtra bagExtras[2]; // protocol 2: Rebecca's, Billy's
     };
 #pragma pack(pop)
 
@@ -331,7 +352,8 @@ namespace enhanced::bot
     static_assert(sizeof(UiState) == 64, "UiState size mismatch");
     static_assert(sizeof(CharaUnit) == 36, "CharaUnit size mismatch");
     static_assert(sizeof(PickupItem) == 36, "PickupItem size mismatch");
-    static_assert(sizeof(Snapshot) == 3564, "Snapshot size mismatch");
+    static_assert(sizeof(BagExtra) == 20, "BagExtra size mismatch");
+    static_assert(sizeof(Snapshot) == 3604, "Snapshot size mismatch");
 
     static_assert(offsetof(Snapshot, baseRoomId) == 76, "Snapshot.baseRoomId offset mismatch");
     static_assert(offsetof(Snapshot, sceneCode) == 80, "Snapshot.sceneCode offset mismatch");
@@ -477,12 +499,10 @@ namespace enhanced::bot
             return action.i0 > 0 && action.i0 < 256 && action.i1 > 0 && action.i1 <= 999 &&
                    action.i2 >= -1 && action.i2 <= 1;
         case DebugActionKind::SetBagSlot:
-            return action.i0 >= 0 && action.i0 <= 1 && action.i1 >= 0 &&
-                   action.i1 < static_cast<int32_t>(kBagSlotCount) &&
+            return action.i0 >= 0 && action.i0 <= 1 && IsBagSlotIndex(action.i1) &&
                    action.i2 >= 0 && action.i2 < 256 && action.i3 >= 0 && action.i3 <= 999;
         case DebugActionKind::EquipSlot:
-            return action.i0 >= 0 && action.i0 <= 1 && action.i1 >= -1 &&
-                   action.i1 < static_cast<int32_t>(kBagSlotCount);
+            return action.i0 >= 0 && action.i0 <= 1 && (action.i1 == -1 || IsBagSlotIndex(action.i1));
         case DebugActionKind::ClearBag:
             return action.i0 >= -1 && action.i0 <= 2;
         case DebugActionKind::SetFlag:

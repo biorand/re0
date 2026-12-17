@@ -613,8 +613,8 @@ namespace Re0Harness
     {
         public const string PipeName = "re0-enhanced-bot";
         public const uint Magic = 0x544F4252u;
-        public const ushort Version = 1;
-        public const int SnapshotSize = 3564;
+        public const ushort Version = 2;
+        public const int SnapshotSize = 3604;
         public const int AckSize = 80;
 
         private static readonly object _sync = new object();
@@ -837,17 +837,30 @@ function ConvertFrom-Re0Snapshot {
             StatusMask = [BitConverter]::ToUInt32($Bytes, $off + 48)
         }
     }
+    # A bag: its six slots, then (protocol 2, at the end of the snapshot: 3564 + 20 per bag) its size and slots
+    # 8 and 9. Slots lists them in the inventory's order (indices 0..5, then 8 and 9 in an 8-slot game).
     $readBag = {
-        param([int]$off)
-        $slots = for ($i = 0; $i -lt 6; $i++) {
+        param([int]$off, [int]$extraOff)
+        $slotCount = [BitConverter]::ToInt32($Bytes, $extraOff)
+        $slots = @(for ($i = 0; $i -lt 6; $i++) {
             $so = $off + 4 + ($i * 8)
             [pscustomobject]@{
                 ItemId = [BitConverter]::ToInt32($Bytes, $so)
                 Count = [BitConverter]::ToInt32($Bytes, $so + 4)
             }
+        })
+        if ($slotCount -gt 6) {
+            $slots += for ($i = 0; $i -lt 2; $i++) {
+                $so = $extraOff + 4 + ($i * 8)
+                [pscustomobject]@{
+                    ItemId = [BitConverter]::ToInt32($Bytes, $so)
+                    Count = [BitConverter]::ToInt32($Bytes, $so + 4)
+                }
+            }
         }
         [pscustomobject]@{
             OwnerCharId = [BitConverter]::ToInt32($Bytes, $off)
+            SlotCount = $slotCount
             Slots = $slots
             PersonalId = [BitConverter]::ToInt32($Bytes, $off + 52)
             PersonalCount = [BitConverter]::ToInt32($Bytes, $off + 56)
@@ -950,8 +963,8 @@ function ConvertFrom-Re0Snapshot {
         SceneCode = (& $readAscii 80 8)
         Rebecca = (& $readUnit 88)
         Billy = (& $readUnit 144)
-        RebeccaBag = (& $readBag 200)
-        BillyBag = (& $readBag 268)
+        RebeccaBag = (& $readBag 200 3564)
+        BillyBag = (& $readBag 268 3584)
         Ui = $ui
         FlagWords = $flagWords
         Charas = @($charas)

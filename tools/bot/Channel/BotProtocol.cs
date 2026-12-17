@@ -9,11 +9,14 @@ public static class BotProtocolConstants
     public const string PipeName = "re0-enhanced-bot";
     public const string FullPipePath = @"\\.\pipe\re0-enhanced-bot";
     public const uint Magic = 0x544F4252u; // "RBOT"
-    public const ushort ProtocolVersion = 1;
+    // 2: the snapshot ends with the bags' extra slots (8-slot bags: slots 8 and 9).
+    public const ushort ProtocolVersion = 2;
 
     public const int FlagWordCount = 71;
     public const int MaxFlagCount = FlagWordCount * 32; // 2,272
     public const int BagSlotCount = 6;
+    public const int BagExtraSlotCount = 2;
+    public const int BagExtraSlotIndex = 8;
     public const int MaxCharaUnits = 48;
     public const int MaxPickups = 32;
 
@@ -295,6 +298,27 @@ public unsafe struct BotBagState
     }
 }
 
+/// <summary>
+/// A bag's slots past the six (protocol 2): the game's bag size (6 or 8) and slot indices 8 and 9.
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct BotBagExtra
+{
+    public int SlotCount;
+    public fixed byte SlotsRaw[BotProtocolConstants.BagExtraSlotCount * 8];
+
+    /// <summary>Slot index 8 + <paramref name="index"/>.</summary>
+    public readonly BotItemSlot GetSlot(int index)
+    {
+        if ((uint)index >= BotProtocolConstants.BagExtraSlotCount)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (byte* p = SlotsRaw)
+        {
+            return Unsafe.ReadUnaligned<BotItemSlot>(p + index * sizeof(BotItemSlot));
+        }
+    }
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct BotPlayerUnit
 {
@@ -414,6 +438,8 @@ public unsafe struct BotSnapshot
     public fixed uint FlagWords[BotProtocolConstants.FlagWordCount];
     public fixed byte CharasRaw[BotProtocolConstants.MaxCharaUnits * 36];
     public fixed byte PickupsRaw[BotProtocolConstants.MaxPickups * 36];
+    public BotBagExtra RebeccaBagExtra;
+    public BotBagExtra BillyBagExtra;
 
     public readonly string GetSceneCode()
     {
@@ -463,6 +489,13 @@ public unsafe struct BotSnapshot
     {
         0 => RebeccaBag,
         1 => BillyBag,
+        _ => throw new ArgumentOutOfRangeException(nameof(charIndex))
+    };
+
+    public readonly BotBagExtra GetBagExtra(int charIndex) => charIndex switch
+    {
+        0 => RebeccaBagExtra,
+        1 => BillyBagExtra,
         _ => throw new ArgumentOutOfRangeException(nameof(charIndex))
     };
 
