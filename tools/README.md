@@ -189,7 +189,7 @@ table so a scripted walk is safe. It is for automated tests only and is not part
 
 The item box's files built from Resident Evil HD Remaster are committed in `src/loader/res/itembox/`, at their game
 paths (`nativePC/...`), and the loader embeds them. They are the box archive (`nativePC/arc/game/ia/ia7f/ia7f.arc`:
-model, materials, textures and lid motions) and the box list (`other_box.gui` and its two textures).
+model at full size, materials, textures and lid motions) and the box list (`other_box.gui` and its two textures).
 `tools/itembox-data` (`ItemBoxModel`, `ItemBoxList`, `ItemBoxSheet`) builds them; rebuild them after changing it:
 
 ```powershell

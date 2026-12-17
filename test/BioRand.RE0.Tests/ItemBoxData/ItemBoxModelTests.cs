@@ -180,6 +180,16 @@ public sealed class ItemBoxModelTests
         Assert.Throws<InvalidDataException>(() => ItemBoxModel.GetMaterialNameHashes(material));
     }
 
+    [Fact]
+    public void DefaultScale_IsFullSize()
+    {
+        // The box is RE1HD's size (140 x 85 x 91): the loader's collision entry and placements (itembox_places.h) are
+        // for it.
+        Assert.Equal(1f, ItemBoxModel.DefaultScale);
+        Assert.Equal(140f, ItemBoxModel.FullLength);
+        Assert.Equal(50f, ItemBoxModel.FullDepthExtent);
+    }
+
     private static readonly string[] BoxTextures = ["_00_NM", "_00_BM", "_00_MM"];
 
     /// <summary>A stand-in for RE1HD's room archive: the box's model, materials, textures and motions.</summary>
@@ -332,6 +342,9 @@ public sealed class ItemBoxModelTests
 
         var model = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.ModelType)).ToArray();
         var material = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.MaterialType)).ToArray();
+
+        // Full size: RE1HD's model as it is.
+        Assert.Equal(room.GetFileData(room.IndexOf(ItemBoxModel.Re1hdModel, ItemBoxModel.ModelType)).ToArray(), model);
 
         // Every material the model names has a material, by JAMCRC of the name.
         var names = GetModelMaterialNames(model);

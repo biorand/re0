@@ -39,10 +39,11 @@ public static class ItemBoxModel
     public const float CloseMotionLastFrame = 61;
 
     /// <summary>
-    /// Size of the box in RE0. RE1HD's box (140 x 85 x 91 units) is built for RE1's larger rooms and
-    /// covers a typewriter table in RE0's train; at half size it fits beside one.
+    /// Size of the box in RE0: full size, as in RE1HD (140 x 85 x 91 units: x -70..70, y 0..85, z -50..41), so the
+    /// model is RE1HD's unchanged. It was half size before the loader placed the boxes (biorand/re0#132); the
+    /// loader's collision entry and placements (<c>itembox_places.h</c>) are for this size.
     /// </summary>
-    public const float DefaultScale = 0.5f;
+    public const float DefaultScale = 1;
 
     /// <summary>The box's length (model X, -70..70) at full size.</summary>
     public const float FullLength = 140;

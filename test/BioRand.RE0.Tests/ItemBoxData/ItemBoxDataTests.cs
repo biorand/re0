@@ -39,6 +39,31 @@ public sealed class ItemBoxDataTests
         Assert.True(arc.IndexOf(ItemBoxModel.MotionPath, ItemBoxModel.MotionType) >= 0);
     }
 
+    /// <summary>
+    /// The committed box is full size, RE1HD's: its bounding box is the footprint the loader's collision entry and the
+    /// placements (<c>itembox_places.h</c>, <see cref="ItemBoxReachabilityTests"/>) use, x -70..70, y 0..85,
+    /// z -50..41. The half-size box (the generator's) was x -35..35, y 0..42.5, z -25.3..20.3.
+    /// </summary>
+    [Fact]
+    public void Committed_BoxModel_IsFullSize()
+    {
+        var arc = new ArcFile(ReadCommitted(ItemBoxData.BoxArcPath));
+        var model = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.ModelType)).ToArray();
+        // The header's bounding box and sphere.
+        AssertNear((-70, 0, -50.6f), ReadVector(model, 0x50));
+        AssertNear((70, 84.9f, 40.7f), ReadVector(model, 0x60));
+        AssertNear((0, 42.5f, -5), ReadVector(model, 0x40));
+        Assert.Equal(93.3f, BinaryPrimitives.ReadSingleLittleEndian(model.AsSpan(0x4C)), 0.1f);
+        Assert.Equal(ItemBoxModel.FullLength, ReadVector(model, 0x60).X - ReadVector(model, 0x50).X, 0.01f);
+        Assert.Equal(ItemBoxModel.FullDepthExtent, -ReadVector(model, 0x50).Z, 1f);
+
+        // Mesh 0, the base, spans the footprint (the 144-byte records after the meshes: sphere, min, max, ...).
+        var meshCount = BinaryPrimitives.ReadUInt16LittleEndian(model.AsSpan(8));
+        var records = BinaryPrimitives.ReadInt32LittleEndian(model.AsSpan(0x30)) + meshCount * 48;
+        AssertNear((-70, 1.1f, -50.6f), ReadVector(model, records + 32));
+        AssertNear((70, 1.1f, 40.7f), ReadVector(model, records + 48));
+    }
+
     [Fact]
     public void Committed_Gui_IsTheConvertedFile()
     {
@@ -74,9 +99,9 @@ public sealed class ItemBoxDataTests
 
     private static void AssertNear((float X, float Y, float Z) expected, System.Numerics.Vector3 actual)
     {
-        Assert.Equal(expected.X, actual.X, 1f);
-        Assert.Equal(expected.Y, actual.Y, 1f);
-        Assert.Equal(expected.Z, actual.Z, 1f);
+        Assert.Equal(expected.X, actual.X, 0.1f);
+        Assert.Equal(expected.Y, actual.Y, 0.1f);
+        Assert.Equal(expected.Z, actual.Z, 0.1f);
     }
 
     private static string FindRepositoryRoot()
