@@ -162,6 +162,23 @@ namespace enhanced
     // The game's sound always follows Windows' default output device (audio.cpp): hooks CoCreateInstance for XAudio2
     // 2.7, before the game opens its sound output.
     void InstallAudioFollow();
+    // Full screen borderless or exclusive (the Fullscreen setting), Alt+Enter, and Alt opening nothing (display.cpp).
+    // Before WinMain makes the window and the device; after InstallOptionsMenu (which reads the setting) and
+    // InstallConfigSave.
+    void InstallDisplay();
+    bool DisplayInstalled();
+    // Options > Enhanced > Fullscreen is Exclusive (else Borderless, the default).
+    bool FullscreenExclusiveSetting();
+    // Sets it and saves [ENHANCED], as the Enhanced page does (the bot's DisplayTest). Any thread.
+    void SetFullscreenExclusiveSetting(bool exclusive);
+    // Bot DisplayTest (debug action 22): 0 reports the window ("fs1 borderless st96000000 0,0 2560x1440 cl2560x1440
+    // t1"), 1 posts Alt+Enter to the window, 2 Alt alone, 3 SC_KEYMENU (arg: its key), 4 sets the Fullscreen setting
+    // (arg 1 exclusive), 5 reports the monitor, back buffer, picture and menu mode, 6 maps the screen point arg = x | y << 16
+    // as the game's ScreenToClient does (the mouse). Any thread.
+    bool DisplayTest(int op, int arg, char* out, size_t size);
+    // config.ini written by the game thread's next frame if an sApp item changed (configsave.cpp), as when the Options
+    // close; why goes in the log (a string literal).
+    void RequestConfigWrite(const char* why);
     // Bot AudioTest (debug action 19): op 0 reports, 1 makes the output again on Windows' default device (as a device
     // change would), 2 on XAudio2 device `index`. message: "on dev 0/1 rebinds 1 fail 0 src 3/9 cyc y". Any thread.
     void AudioTest(int op, int index, char* message, size_t size);

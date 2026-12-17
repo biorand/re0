@@ -1517,6 +1517,16 @@ namespace
                 LeaveCriticalSection(&s_lock);
                 return SendAck(pipe, hdr.seq, Status::Ok, frame, 0, state);
             }
+            if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::DisplayTest)
+            {
+                char state[64];
+                bool ok = enhanced::DisplayTest(act.i0, act.i1, state, sizeof(state));
+                enhanced::Log("bot: DisplayTest %d: %s", act.i0, state);
+                EnterCriticalSection(&s_lock);
+                uint32_t frame = s_frameNumber;
+                LeaveCriticalSection(&s_lock);
+                return SendAck(pipe, hdr.seq, ok ? Status::Ok : Status::Rejected, frame, 0, state);
+            }
             if (static_cast<DebugActionKind>(act.kind) == DebugActionKind::LoaderTest && act.i0 != 1)
             {
                 char state[64];

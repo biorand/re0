@@ -1,5 +1,6 @@
 // The pause menu (Pause-Menu wiki page):
-//  * Esc opens it during play, as the pad's Start and the keyboard's Alt do (the game reads only those two). Only in
+//  * Esc opens it during play, as the pad's Start does. The game's own keyboard key was Alt, which no longer reaches the
+//    game at all (display.cpp takes it out of the keyboard: Alt is only for Alt+Enter). Esc only in
 //    plain play: the room in its main phase, no menu (pausemenu_logic.h). Everywhere else Esc keeps its meaning; in
 //    the menu it is Cancel already (uGameGUI::getPadTrigger), which closes it.
 //  * An "Options" row between Back and Quit Game opens the status screen's own Options (sSubMenu::mpOption, the
@@ -64,7 +65,6 @@ namespace
     constexpr uintptr_t kGuiLoadEnd = 0x5CC8F0;       // uGUIPause::onLoadEnd
 
     constexpr uint32_t kVkEscape = 0x1B;
-    constexpr uint32_t kVkMenu = 0x12;                // Alt: the game's own pause key, also closes the menu
     constexpr uint32_t kPadStart = 0x8;               // sPad's Start bit (the menu's cancel adds it, 0x5CCC7F)
     constexpr uint32_t kRepeatUp = 0x10010;
     constexpr uint32_t kRepeatDown = 0x40040;
@@ -387,11 +387,10 @@ namespace
     void Input(uGUIPause* gui)
     {
         auto pad = game::pad::sGamePad::mpInstance;
-        auto keyboard = mt::sKeyboard::mpInstance;
         if (pad == nullptr)
             return;
         uint32_t trigger = gui->getPadTrigger();
-        if ((trigger & (pad->mCancelMask | kPadStart)) != 0 || (keyboard != nullptr && keyboard->pressed(kVkMenu)))
+        if ((trigger & (pad->mCancelMask | kPadStart)) != 0)
         {
             gui->SC_FXReq(kSoundCancel);
             gui->mState = uGUIPause::kStateClose;
