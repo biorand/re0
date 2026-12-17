@@ -121,6 +121,7 @@ add_library(dinput8 SHARED
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
     src/enhanced/inventory.cpp
+    src/enhanced/assertlog.cpp
     src/enhanced/submenu.cpp
     src/game/achievement/sAchievementUnlocker.cpp
     src/game/area/aInGameStart.cpp

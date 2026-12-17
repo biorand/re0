@@ -8,6 +8,7 @@
 // game's first call to GetSystemTimeAsFileTime, which the CRT makes right at the
 // original entry point (__security_init_cookie), after .text has been decrypted.
 
+#include "assertlog.h"
 #include "deathreload.h"
 #include "hook.h"
 #include "inventory.h"
@@ -231,6 +232,7 @@ namespace enhanced
         RunStep("pause menu", [] { InstallPauseMenu(); });
         RunStep("death reload", [] { InstallDeathReload(); });
         RunStep("audio", [] { InstallAudioFollow(); });
+        RunStep("assert log", [] { InstallAssertLog(); });
         RunStep("inventory", [] { InstallInventory(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
         RunStep("item box", [] { InstallItemBox(); });
