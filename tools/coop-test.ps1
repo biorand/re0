@@ -5994,3 +5994,176 @@ function AltEsc-Skip([string]$I) {
     }
     [pscustomobject]@{ Before = $k0; AfterAlt = $k1; AfterEsc = $k2; EscTries = $tries }
 }
+
+# ==== Together doors: both players action the door (17 Dec 2026, story::DoorHandshake) =========================
+# Ted: "like RE5: one player actions the door, it then goes into a waiting-for-the-other-player state. They can cancel
+# out of it, or wait for the other player to also action the door." Each Door-* case starts settled, logs its steps
+# with the time and returns a row (Case, Pass, Sec, Detail); $global:DoorRows keeps them.
+$global:DoorRows = @()
+function Door-Row([string]$Case, [bool]$Pass, [double]$Sec, [string]$Detail) {
+    $r = [pscustomobject]@{ Case = $Case; Pass = $Pass; Sec = [math]::Round($Sec, 1); Detail = $Detail }
+    $global:DoorRows += $r; Write-Host ("[{0}] {1} {2:N1} s: {3}" -f $(if ($Pass) { 'PASS' } else { 'FAIL' }), $Case, $Sec, $Detail); $r
+}
+function Door-Step([string]$What) { Write-Host ("  {0:HH:mm:ss.f} {1}" -f (Get-Date), $What) }
+# The top-centre label on $I as drawn ("Waiting for <name>", "<name> is waiting for you", "Spectating <name>", "").
+function DoorLabel([string]$I) { $s = SwapSt $I; if ($s) { $s.Label } else { '?' } }
+# $I's character moved since $From (x/z, from PlayersXZ) after W held for $Frames.
+function Door-Moves([string]$I, [int]$Frames = 20) {
+    $a = (PlayersXZ $I).controlled; Bot $I; Send-Re0Input -Keys W -TtlFrames $Frames | Out-Null; Start-Sleep -Milliseconds ([int]($Frames * 17 + 300))
+    $b = (PlayersXZ $I).controlled; [int][math]::Sqrt([math]::Pow($b.X - $a.X, 2) + [math]::Pow($b.Z - $a.Z, 2))
+}
+# Both in tr02 (tr1b): the key card door unlocked (flag 0, or locked with -Locked), Movie 6 seen (390), before the brake
+# (121, 113, 108 clear), no timer; $P by the door, the other at the car's far end.
+# A pause menu left open (a failed case): closed first.
+function Door-ClosePause { foreach ($i in 'A', 'B') { if ((PauseMenuState $i) -eq '1') { Door-Step "$i's pause menu is open: Esc"; K Esc 4 $i } } }
+function Door-Tr02Setup([string]$P, [switch]$Locked) {
+    Door-ClosePause; Settle-All 30 | Out-Null; Invincible A 1; Invincible B 1; Stop-Timer
+    foreach ($kv in @{ 0 = $(if ($Locked) { 0 } else { 1 }); 390 = 1; 121 = 0; 113 = 0; 108 = 0 }.GetEnumerator()) { Flag A $kv.Key $kv.Value }
+    Start-Sleep -Milliseconds 300
+    if ((Room A) -notin 2, 27 -or (Room B) -notin 2, 27) { Door-Step 'warp both to tr02'; Warp-Both 2 A 0 | Out-Null; Settle-All 20 | Out-Null }
+    $o = Other $P; Tp $P 1900 0 150 90; Tp $o 3080 0 185 -90; Start-Sleep -Milliseconds 500
+}
+# After a together door case: both settled; out of tr00 with the brake state back if a case went on into it (tr01 T1
+# is an action now: nothing starts on the arrival in tr01).
+function Door-AfterTr01 {
+    Settle-All 20 | Out-Null
+    if ((Room A) -eq 0 -or (Room B) -eq 0) { Away-Tr00 A; Away-Tr00 B; Reset-Tr00 }
+}
+# The key card door (tr02 T1, a Check door): $P actions it first and waits (label, held still); the other one sees
+# "<name> is waiting for you", comes close (nothing happens), actions it too: both into tr01:1 (then tr01 T1, tr00).
+function Door-Tr02([string]$P = 'A') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = Other $P
+    Door-Tr02Setup $P; MarkBoth
+    Door-Step "$P actions the key card door"; RunTrig $P 1
+    $ready = Wait-Log $P 'together door tr02 T1: this player actioned it and is ready there' 5
+    $seen = Wait-Log $o 'together door tr02 T1: the other player actioned it and is ready there' 5
+    Start-Sleep -Milliseconds 700
+    $lp = DoorLabel $P; $lo = DoorLabel $o; $moved = Door-Moves $P
+    Door-Step "$o comes close: nothing may happen"; Tp $o 2010 0 160 90; Start-Sleep -Milliseconds 2000
+    $still = (Room $P) -in 2, 27 -and (Room $o) -in 2, 27 -and -not (Wait-Log A 'tr02 T1: both players actioned it' 0.1)
+    Door-Step "$o actions it too"; RunTrig $o 1
+    $go = Wait-Log A 'together door tr02 T1: both players actioned it: this PC''s run goes through' 5
+    $thr = Wait-Log B 'together door tr02 T1: both players actioned it: the other player''s run takes this player through' 5
+    $in = (Wait-RoomIn A 1, 0 20) -and (Wait-RoomIn B 1, 0 20)
+    $pulled = Wait-Log B 'pulled into tr01:1 \(door' 3
+    $r = Door-Row "key card door, $P first" ([bool]$ready -and [bool]$seen -and $lp -match '^Waiting for ' -and $lo -match ' is waiting for you$' -and $moved -lt 5 -and $still -and [bool]$go -and [bool]$thr -and $in -and [bool]$pulled) $sw.Elapsed.TotalSeconds `
+        "ready $([bool]$ready), seen $([bool]$seen), labels '$lp' / '$lo', moved $moved, nothing when close $still, go $([bool]$go), guest through $([bool]$thr), guest pulled $([bool]$pulled), rooms $(Room A)/$(Room B)"
+    Door-Step 'settle'; Door-AfterTr01; $r
+}
+
+# A cancel: $P actions the door, then cancels ($How: Esc, or the switch-character button): free to move, no label on
+# either PC, no pause menu, no message; then the other one actions it (now it waits) and $P again: both through.
+function Door-Cancel([string]$P = 'B', [ValidateSet('Esc', 'Button')][string]$How = 'Esc') {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = Other $P
+    Door-Tr02Setup $P; Tp $o 2010 0 160 90; Start-Sleep -Milliseconds 300; MarkBoth
+    Door-Step "$P actions the door"; RunTrig $P 1
+    $ready = Wait-Log $P 'together door tr02 T1: this player actioned it and is ready there' 5; Start-Sleep -Milliseconds 500
+    Door-Step "$P cancels ($How)"
+    if ($How -eq 'Esc') { K Esc 4 $P } else { HoldV $P 200 }
+    $cx = Wait-Log $P 'together door tr02 T1: cancelled' 4
+    $ended = Wait-Log $P 'tr02 T1: cancelled: script ends here' 3
+    $oseen = Wait-Log $o 'together door tr02 T1: the other player''s cancelled' 3
+    Start-Sleep -Milliseconds 1300
+    $lp = DoorLabel $P; $lo = DoorLabel $o; $pause = PauseMenuState $P; $ph = PhaseNo $P; $moved = Door-Moves $P 15
+    Door-Step "$o actions it (it waits now), then $P"; Tp $P 1950 0 160 90; Start-Sleep -Milliseconds 300; RunTrig $o 1
+    $owait = Wait-Log $o 'together door tr02 T1: this player actioned it and is ready there' 5; Start-Sleep -Milliseconds 500; $lp2 = DoorLabel $P
+    RunTrig $P 1
+    $in = (Wait-RoomIn A 1, 0 20) -and (Wait-RoomIn B 1, 0 20)
+    $r = Door-Row "cancel ($How, $P)" ([bool]$ready -and [bool]$cx -and [bool]$ended -and [bool]$oseen -and $lp -notmatch 'Waiting' -and $lo -notmatch 'waiting' -and $pause -ne '1' -and $ph -eq 1 -and $moved -ge 5 -and [bool]$owait -and $lp2 -match ' is waiting for you$' -and $in) $sw.Elapsed.TotalSeconds `
+        "ready $([bool]$ready), cancelled $([bool]$cx), script ended $([bool]$ended), $o saw it $([bool]$oseen), labels after '$lp' / '$lo', pause menu $pause, phase $ph, moved $moved, then $o waits $([bool]$owait) ('$lp2' on $P), both through $in ($(Room A)/$(Room B))"
+    Door-Step 'settle'; Door-AfterTr01; $r
+}
+
+# Both action the door in the same frame (as near as the bot gets): one go, both through.
+function Door-Same {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Door-Tr02Setup A; Tp B 2010 0 160 90; Start-Sleep -Milliseconds 300; MarkBoth
+    Door-Step 'both action the door'; RunTrig A 1; RunTrig B 1
+    $in = (Wait-RoomIn A 1, 0 20) -and (Wait-RoomIn B 1, 0 20)
+    $gos = (LinesAfterMarkD A 'tr02 T1: both players actioned it: this PC''s run goes through').Count
+    $r = Door-Row 'both at once' ($in -and $gos -eq 1) $sw.Elapsed.TotalSeconds "both through $in ($(Room A)/$(Room B)), host go lines $gos"
+    Door-Step 'settle'; Door-AfterTr01; $r
+}
+function LinesAfterMarkD([string]$I, [string]$Re) { $l = Get-Content "$CoopRoot\$I\enhanced.log" -ReadCount 0; $from = [int]$global:M14Marks[$I]; @(for ($k = $from; $k -lt $l.Count; $k++) { if ($l[$k] -match $Re) { $l[$k] } }) }
+
+# The race: B waits; A actions the door and B cancels at once. Either both go through, or A waits with B free (never
+# one through alone or both stuck). A's wait is cancelled after.
+function Door-Race {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Door-Tr02Setup B; Tp A 2010 0 160 90; Start-Sleep -Milliseconds 300; MarkBoth
+    RunTrig B 1; Wait-Log B 'together door tr02 T1: this player actioned it and is ready there' 5 | Out-Null; Start-Sleep -Milliseconds 400
+    Door-Step 'A actions, B cancels at once'; RunTrig A 1; HoldV B 200
+    Start-Sleep -Milliseconds 2500
+    $ra = Room A; $rb = Room B; $la = DoorLabel A; $lb = DoorLabel B
+    $through = $ra -in 1, 0 -and $rb -in 1, 0
+    $awaits = $ra -in 2, 27 -and $rb -in 2, 27 -and $la -match '^Waiting for ' -and $lb -match ' is waiting for you$'
+    $r = Door-Row 'race: B cancels as A actions' ($through -or $awaits) $sw.Elapsed.TotalSeconds "rooms $ra/$rb, labels '$la' / '$lb': $(if ($through) { 'both went through' } elseif ($awaits) { 'A waits, B free' } else { 'neither' })"
+    if ($awaits) { HoldV A 200; Start-Sleep -Milliseconds 800 }
+    if ($through) { Door-AfterTr01 }
+    $r
+}
+
+# Locked: the key card door before the card (flag 0 clear): no ready state, the game's own message.
+function Door-Locked {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Door-Tr02Setup A -Locked; MarkBoth
+    RunTrig A 1; Start-Sleep -Milliseconds 1500
+    $ready = Wait-Log A 'together door tr02 T1: this player actioned it' 0.1; $ph = PhaseNo A; $la = DoorLabel A
+    Answer-Choice A; Start-Sleep -Milliseconds 400
+    $r = Door-Row 'locked door: the game''s message' (-not $ready -and $ph -eq 2 -and $la -notmatch 'Waiting') $sw.Elapsed.TotalSeconds "ready $([bool]$ready), phase $ph (2: message), label '$la'"
+    Flag A 0 1; $r
+}
+
+# tr01 T1 (a Start door): both in tr01, A actions it (waits; the trigger doesn't start), B actions it: the host's
+# trigger runs, both into tr00, Demo 29 on both.
+function Door-Tr01 {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Door-ClosePause; Settle-All 30 | Out-Null; Invincible A 1; Invincible B 1; Stop-Timer; Flag A 121 0; Start-Sleep -Milliseconds 300
+    if ((Room A) -ne 1 -or (Room B) -ne 1) { Door-Step 'warp both to tr01'; Warp-Both 1 A 0 | Out-Null; Settle-All 20 | Out-Null }
+    Tp A 1580 0 190 90; Tp B 520 0 190 90; Start-Sleep -Milliseconds 500; MarkBoth
+    Door-Step 'A actions tr01 T1'; RunTrig A 1
+    $ready = Wait-Log A 'together door tr01 T1: this player actioned it and is ready there' 5; Start-Sleep -Milliseconds 800
+    $la = DoorLabel A; $lb = DoorLabel B; $noRun = -not (Wait-Log A 'tr01 T1.*runs here' 0.1) -and (Room A) -eq 1
+    Door-Step 'B actions it too'; Tp B 1480 0 200 90; Start-Sleep -Milliseconds 300; RunTrig B 1
+    $go = Wait-Log A 'together door tr01 T1: both players actioned it' 5
+    $d = (Get-Date).AddSeconds(20); while ((Get-Date) -lt $d -and -not ((Room A) -eq 0 -and (Room B) -eq 0)) { Start-Sleep -Milliseconds 100 }
+    $in = (Room A) -eq 0 -and (Room B) -eq 0 # the room only: Demo 29 plays now (not phase 1)
+    $da = Wait-Log A 'Demo 29 in tr00.*(runs|plays here directly)' 20; $db = Wait-Log B 'Demo 29 in tr00.*(runs|plays here directly)' 20
+    $r = Door-Row 'tr01 T1 (Start door)' ([bool]$ready -and $la -match '^Waiting for ' -and $lb -match ' is waiting for you$' -and $noRun -and [bool]$go -and $in -and [bool]$da -and [bool]$db) $sw.Elapsed.TotalSeconds `
+        "ready $([bool]$ready), labels '$la' / '$lb', trigger held $noRun, go $([bool]$go), rooms $(Room A)/$(Room B), Demo 29 A $([bool]$da) B $([bool]$db)"
+    Door-Step 'settle'; Door-AfterTr01; $r
+}
+
+# sh1f T4 (the Main Hall, a Check door after the ladder's choice): A actions it and answers; B, in sh1e, sees "<name> is
+# waiting for you" there; B comes and actions it: both into sh00:3, Movie 13 on both (skipped).
+function Door-Hall {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Invincible A 1; Invincible B 1
+    Door-ClosePause; Settle-All 30 | Out-Null; Flag A 158 0; Start-Sleep -Milliseconds 300
+    Warp A 67 0; Warp B 66 0; Wait-Room A 67 25 | Out-Null; Wait-Room B 66 25 | Out-Null; Settle-All 20 | Out-Null; MarkBoth
+    Door-Step 'A actions sh1f T4 and answers the choice'; RunTrig A 4; Start-Sleep -Milliseconds 800; Answer-Choice A
+    $ready = Wait-Log A 'together door sh1f T4: this player actioned it and is ready there' 6; Start-Sleep -Milliseconds 800
+    $la = DoorLabel A; $lb = DoorLabel B
+    Door-Step 'B comes into sh1f and actions it'; $pa = (PlayersXZ A).controlled; Warp B 67 0; Wait-Room B 67 20 | Out-Null; Settle-All 10 @('B') | Out-Null
+    RunTrig B 4; Start-Sleep -Milliseconds 800; Answer-Choice B
+    $go = Wait-Log A 'together door sh1f T4: both players actioned it' 8
+    $d = (Get-Date).AddSeconds(15); while ((Get-Date) -lt $d -and -not ((Room A) -in 36, 46, 77 -and (Room B) -in 36, 46, 77)) { Start-Sleep -Milliseconds 100 }
+    $in = (Room A) -in 36, 46, 77 -and (Room B) -in 36, 46, 77
+    $ma = Wait-Log A 'Movie 13 in sh00.*(runs|plays here directly)' 15; $mb = Wait-Log B 'Movie 13 in sh00.*(runs|plays here directly)' 15
+    Skip-All 30 1 | Out-Null
+    Door-Row 'sh1f T4 into the Main Hall' ([bool]$ready -and $la -match '^Waiting for ' -and $lb -match ' is waiting for you$' -and [bool]$go -and $in -and [bool]$ma -and [bool]$mb) $sw.Elapsed.TotalSeconds `
+        "ready $([bool]$ready), labels '$la' / '$lb' (B in another room), go $([bool]$go), rooms $(Room A)/$(Room B), Movie 13 A $([bool]$ma) B $([bool]$mb)"
+}
+
+# dm02 T5, Rebecca's fall (story::TogetherEvents Watch) with A1's vent wait (Billy's PC follows Rebecca into dm02 from
+# flag 204 and is back in dm0b at the panel's flag 192): Movie 17, Demo 57 and Movie 18 play on Billy's PC too, and Billy
+# ends in dm0b. Test-VentWait's route, then the logs.
+function Door-Fall {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); Door-ClosePause; Settle-All 20 | Out-Null
+    $rows = Test-VentWait
+    $b = $BilI
+    $m17 = Wait-Log $b 'Movie 17 in dm02.*(runs|plays here directly)' 1; $d57 = Wait-Log $b 'Demo 57 in dm02.*(runs|plays here directly)' 1
+    $m18 = Wait-Log $b 'Movie 18 in dm02.*(runs|plays here directly)' 1
+    $vent = @($rows | ? { -not $_.Ok }).Count -eq 0
+    Door-Row 'dm02 T5 fall with the vent wait' ([bool]$m17 -and [bool]$d57 -and [bool]$m18 -and (Room $b) -eq 97) $sw.Elapsed.TotalSeconds `
+        "on Billy's PC: Movie 17 $([bool]$m17), Demo 57 $([bool]$d57), Movie 18 $([bool]$m18); Billy in $(Room $b); Test-VentWait rows ok $vent ($((@($rows | % { "$($_.Case): $($_.Ok)" })) -join '; '))"
+}
