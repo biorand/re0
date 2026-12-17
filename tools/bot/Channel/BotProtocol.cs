@@ -128,6 +128,8 @@ public enum BotDebugActionKind : uint
     OpenItemBox = 16,
     AudioTest = 19,
     SaveGame = 20,
+    LoaderTest = 21, // the pause menu and the reload after a death: i0 = 0 report, 1 game over, 2 load slot i1 from the title, 3 forget the slot
+    DisplayTest = 22, // full screen and Alt: i0 = 0 report the window, 1 post Alt+Enter, 2 post Alt, 3 post SC_KEYMENU i1, 4 Fullscreen setting i1 (1 exclusive), 5 report monitor/picture/menu mode, 6 map screen point i1 = x | y << 16 as the mouse
 }
 
 [Flags]
