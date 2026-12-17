@@ -238,6 +238,7 @@ namespace enhanced
         RunStep("co-op game hooks", [] { coop::InstallGameHooks(); });
         RunStep("config save", [] { InstallConfigSave(); });
         RunStep("options menu", [] { InstallOptionsMenu(); });
+        RunStep("display", [] { InstallDisplay(); }); // before WinMain makes the window and the device
         RunStep("door skip", [] { InstallDoorSkip(); });
         RunStep("title", [] { InstallTitleHooks(); });
         RunStep("pause menu", [] { InstallPauseMenu(); });
