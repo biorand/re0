@@ -159,10 +159,14 @@ namespace enhanced::bot
                                  // XAudio2 device i1. Answered at once: the ack's message is the state (audio.cpp)
         SaveGame = 20,           // no arguments: the debug menu's Save game (the save screen, no Ink Ribbon). Refused
                                  // at once with the reason when saving makes no sense (title, door, event, game over)
-        LoaderTest = 21          // the pause menu and the reload after a death (deathreload.cpp): i0 = 0 report (the
+        LoaderTest = 21,         // the pause menu and the reload after a death (deathreload.cpp): i0 = 0 report (the
                                  // ack's message), 1 start the game over for the controlled player (queued: playable
                                  // room), 2 load slot i1 (0..19) from the title through the reload's path, 3 forget
                                  // the tracked slot (as a new game)
+        DisplayTest = 22         // full screen and Alt (display.cpp), answered at once: i0 = 0 report the window, 1 post
+                                 // Alt+Enter to it, 2 post Alt alone, 3 post SC_KEYMENU (i1 its key), 4 the Fullscreen
+                                 // setting (i1 0 borderless, 1 exclusive), 5 report the monitor, picture and menu mode,
+                                 // 6 the game's ScreenToClient on the screen point i1 = x | y << 16 (the mouse's mapping)
     };
 
 #pragma pack(push, 1)
@@ -570,6 +574,9 @@ namespace enhanced::bot
                    (action.i0 == 2 && action.i1 >= 0 && action.i1 <= kMaxSaveSlot);
         case DebugActionKind::AudioTest:
             return (action.i0 >= 0 && action.i0 <= 1) || (action.i0 == 2 && action.i1 >= 0 && action.i1 < 64);
+        case DebugActionKind::DisplayTest:
+            return (action.i0 >= 0 && action.i0 <= 6 && action.i0 != 3 && action.i0 != 4) ||
+                   (action.i0 == 3 && action.i1 >= 0 && action.i1 < 256) || (action.i0 == 4 && (action.i1 == 0 || action.i1 == 1));
         case DebugActionKind::SetSpeedMultiplier:
             return speedMultiplierEnabled &&
                    action.f0 >= kMinSpeedMultiplier && action.f0 <= kMaxSpeedMultiplier;

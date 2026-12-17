@@ -878,7 +878,7 @@ $script:BotDikMap = @{
     'A' = 0x1E; 'S' = 0x1F; 'D' = 0x20; 'F' = 0x21
     'Shift' = 0x2A; 'LShift' = 0x2A
     'Z' = 0x2C; 'X' = 0x2D; 'C' = 0x2E; 'V' = 0x2F; 'M' = 0x32
-    'RShift' = 0x36; 'Space' = 0x39
+    'RShift' = 0x36; 'Space' = 0x39; 'Alt' = 0x38; 'LAlt' = 0x38
     'Up' = 0xC8; 'Left' = 0xCB; 'Right' = 0xCD; 'Down' = 0xD0
 }
 
@@ -1173,7 +1173,7 @@ function Send-Re0DebugAction {
         [Parameter(Mandatory)][ValidateSet(
             'WarpRoom', 'Teleport', 'GiveItem', 'SetBagSlot', 'EquipSlot', 'ClearBag',
             'SetFlag', 'SaveSlot', 'LoadSlot', 'SwitchCharacter', 'SetHp', 'SetInvincible',
-            'SetTeamMode', 'SetSpeedMultiplier', 'CoopTest', 'OpenItemBox', 'AudioTest', 'SaveGame', 'LoaderTest'
+            'SetTeamMode', 'SetSpeedMultiplier', 'CoopTest', 'OpenItemBox', 'AudioTest', 'SaveGame', 'LoaderTest', 'DisplayTest'
         )][string]$Action,
         [uint32]$Flags = 0,
         [int]$I0 = 0,
@@ -1189,7 +1189,7 @@ function Send-Re0DebugAction {
     $kinds = @{
         'WarpRoom' = 1; 'Teleport' = 2; 'GiveItem' = 3; 'SetBagSlot' = 4; 'EquipSlot' = 5; 'ClearBag' = 6
         'SetFlag' = 7; 'SaveSlot' = 8; 'LoadSlot' = 9; 'SwitchCharacter' = 10; 'SetHp' = 11
-        'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14; 'CoopTest' = 15; 'OpenItemBox' = 16; 'AudioTest' = 19; 'SaveGame' = 20; 'LoaderTest' = 21
+        'SetInvincible' = 12; 'SetTeamMode' = 13; 'SetSpeedMultiplier' = 14; 'CoopTest' = 15; 'OpenItemBox' = 16; 'AudioTest' = 19; 'SaveGame' = 20; 'LoaderTest' = 21; 'DisplayTest' = 22
     }
     $act = [byte[]]::new(48)
     [Buffer]::BlockCopy([BitConverter]::GetBytes([uint32]$kinds[$Action]), 0, $act, 0, 4)
