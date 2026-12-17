@@ -21,9 +21,12 @@ namespace
 
     void TestRunsNow()
     {
-        CHECK(RunsNow(0, 1234));     // before the first frame: at once (start-up)
-        CHECK(RunsNow(1234, 1234));  // the game thread
-        CHECK(!RunsNow(1234, 5678)); // the Options' job thread
+        CHECK(RunsNow(0, 1234, false));     // before the first frame: at once (start-up)
+        CHECK(RunsNow(0, 1234, true));
+        CHECK(RunsNow(1234, 1234, false));  // the game thread between frames
+        CHECK(!RunsNow(1234, 1234, true));  // the game thread inside the frame (the loader's apply of the saved options)
+        CHECK(!RunsNow(1234, 5678, false)); // the Options' job thread
+        CHECK(!RunsNow(1234, 5678, true));
     }
 
     void TestQueue()

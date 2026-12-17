@@ -1687,7 +1687,7 @@ namespace
     bool ActionPressed()
     {
         auto pad = ::game::pad::sGamePad::mpInstance;
-        if (pad == nullptr)
+        if (pad == nullptr || enhanced::coop::MenuPadBlocked())
             return false;
         auto in = pad->getPlayerPad(0);
         if (in == nullptr)

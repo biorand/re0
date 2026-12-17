@@ -27,6 +27,7 @@
 #include "game/area/aGame.h"
 #include "game/area/aInGameStart.h"
 #include "game/area/aTitle.h"
+#include "game/config/sGameConfig.h"
 #include "game/arrange/sArrange.h"
 #include "game/chara/player/sPlayer.h"
 #include "game/chara/player/think/cPlayerThink.h"
@@ -2047,6 +2048,43 @@ namespace enhanced::coop
         Done,
     };
     TypewriterRead s_twState = TypewriterRead::Idle;
+
+    // This PC's own options (OwnOptionsTick, below): not applied yet, being read, or done.
+    enum class OwnOptions
+    {
+        Idle,
+        Reading,
+        Done,
+    };
+    OwnOptions s_ownOptions = OwnOptions::Idle;
+    uint64_t s_ownOptionsStartMs;
+
+    // The options save in a game whose options were never the file's (sync_glue's read first): each option is the
+    // file's, except those this Options visit changed (the game's now differ from the copy the list took when it
+    // opened, uOptionManager::mStartConfig). The game takes the result, and the save writes it.
+    void MergeOwnOptions(::game::save::cSaveManager* save)
+    {
+        auto config = ::game::config::sGameConfig::m_instance;
+        auto sub = ::game::gui::sSubMenu::m_instance;
+        auto manager = sub != nullptr ? sub->mpOption : nullptr;
+        if (config == nullptr || manager == nullptr)
+            return;
+        ::game::config::sGameConfig::SaveData file, now, merged;
+        std::memcpy(&file, save->mFileHeader + 8, sizeof(file)); // the system data starts with the options
+        config->outputSaveData(now);
+        int changed = 0;
+        for (size_t i = 0; i < sizeof(merged.mWords) / sizeof(merged.mWords[0]); i++)
+        {
+            bool mine = now.mWords[i] != manager->mStartConfig.mWords[i];
+            merged.mWords[i] = mine ? now.mWords[i] : file.mWords[i];
+            changed += mine ? 1 : 0;
+        }
+        config->inputSaveData(merged);
+        s_ownOptions = OwnOptions::Done;
+        Log("coop: sync: the options save: this game's options were never the file's: the file's kept, %d changed here "
+            "(control type %d)",
+            changed, static_cast<int>(config->mControlType));
+    }
     const void* s_twThread; // the save point's script thread
     uint64_t s_twStartMs;
     uint64_t s_typewriterReadMs; // the typewriter read the file (0: no)
@@ -2174,6 +2212,14 @@ namespace enhanced::coop
             Log("coop: sync: the options save: reading the save file first failed (result %d): not saved", mgr->mResult);
             return;
         }
+        // The system data as the file has it, as the typewriter's read leaves it. Without it (16 Dec 2026, evening) the
+        // save wrote the file's header from an empty mSystem, its owner 0 included: no game could read the file again
+        // (result 5, the owner check 0x612600), and every start came up with the default options.
+        std::memcpy(mgr->mSystem, mgr->mFileHeader, sizeof(mgr->mSystem));
+        // This game's options were never the file's (it joined from its title's "Press any key", and OwnOptionsTick
+        // hasn't run yet): the save keeps the file's options and takes only what this Options visit changed.
+        if (!enhanced::SavedOptionsApplied() && s_ownOptions != OwnOptions::Done)
+            MergeOwnOptions(mgr);
         // The read is done (the next call would end op 5): the options save from its first step, in the same op slot, so
         // the Options screen sees one op that ends with the save's result.
         mgr->mOp = 3;
@@ -3897,10 +3943,87 @@ namespace enhanced::coop
         }
     }
 
+    // Session feedback (16 Dec 2026 evening, items 11 and 19: "the guest's controller type is reset at every start"). The
+    // options (control type, vibration, volumes, brightness...) are in the save file's system data, which the title's
+    // read applies (cSaveManager::applySystemData) when the player passes "Press any key". A guest that joins from that
+    // screen (an invite, or the host's new game followed) never reads its file: it played with the game's defaults, and
+    // its Options save then wrote those defaults over the file's options (only the setting changed was its own). So a
+    // guest in game whose options were never applied in this process reads its own file as the typewriter does (op 5
+    // type 0x16: the mirror, nothing applied to the game) and applies the system data, as the title would have.
+
+    void ApplyOwnOptions(::game::save::cSaveManager* save, const char* how)
+    {
+        // The system data as the file has it, as the typewriter's read leaves it (mFileHeader to mSystem), then applied.
+        std::memcpy(save->mSystem, save->mFileHeader, sizeof(save->mSystem));
+        save->applySystemData();
+        auto config = ::game::config::sGameConfig::m_instance;
+        Log("coop: sync: this PC's own options applied from its save file (%s; it joined before its title read the file): "
+            "control type %d",
+            how, config != nullptr ? static_cast<int>(config->mControlType) : -1);
+    }
+
+    void OwnOptionsTick()
+    {
+        if (s_ownOptions == OwnOptions::Done || !GuestNoSave())
+            return;
+        auto save = SaveObject();
+        if (save == nullptr)
+            return;
+        bool busy = SaveManagerBusy();
+        if (s_ownOptions == OwnOptions::Reading)
+        {
+            if (busy)
+            {
+                if (NowMs64() - s_ownOptionsStartMs > 15000)
+                {
+                    Log("coop: sync: this PC's own options: the save file's read didn't end in 15 s: the game's defaults stay");
+                    s_ownOptions = OwnOptions::Done;
+                }
+                return;
+            }
+            s_ownOptions = OwnOptions::Done;
+            if (save->mResult != 0)
+            {
+                Log("coop: sync: this PC's own options: reading its save file failed (result %d): the game's defaults stay", save->mResult);
+                return;
+            }
+            ApplyOwnOptions(save, "read now");
+            return;
+        }
+        if (enhanced::SavedOptionsApplied())
+        {
+            s_ownOptions = OwnOptions::Done; // the title's read applied them
+            return;
+        }
+        // In the game the guest joined, with the save manager free: no join load (its borrowed slot) or other read left.
+        if (s_join != Join::Synced || s_slotBorrowed || s_guestLoadPending || busy || s_optionsAfterRead.active ||
+            s_twState == TypewriterRead::Reading || s_twState == TypewriterRead::Creating)
+            return;
+        int exists = SaveFileExists();
+        if (exists != 1)
+        {
+            s_ownOptions = OwnOptions::Done;
+            if (exists == 0)
+                Log("coop: sync: this PC has no save file: its options are the game's defaults");
+            return;
+        }
+        if (SaveFileReadHere())
+        {
+            s_ownOptions = OwnOptions::Done;
+            ApplyOwnOptions(save, "the file was read here already");
+            return;
+        }
+        if (!save->load(0x16))
+            return; // another op started: the next frame
+        s_ownOptions = OwnOptions::Reading;
+        s_ownOptionsStartMs = NowMs64();
+    }
+
     // Playable frames: the sync step.
     void SyncOnPlayable()
     {
         s_playableFrame = true;
+        Guarded([] { OwnOptionsTick(); });
         SyncStartRemoteGameOver("");
         if (!Opt().sync || net::GetState() != net::State::Connected || s_connection != net::ConnectionCount())
             return;

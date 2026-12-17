@@ -23,6 +23,15 @@ namespace game::save
         /// @address 0x6127D0
         void applyGameData(int slot);
 
+        /// Applies the system data read from the file (mFileHeader + 8, copied to mSystem + 8) to the game: the options
+        /// (sGameConfig::inputSaveData: control type, vibration, volumes, brightness...), a text-language fix-up and
+        /// sExtraData's unlocks. The title's read (op 5 type 0x15) and the 0x18 load call it; a 0x16 read doesn't.
+        /// @address 0x612910
+        void applySystemData();
+        /// Its calls: execCreate (a new file), execLoad (types 0x15, 0x18), setDefaultData.
+        static constexpr uintptr_t kApplySystemDataCalls[] = {0x612B4F, 0x612F76, 0x61302D, 0x6135DC};
+        static constexpr uintptr_t kApplySystemData = 0x612910;
+
         /// Requests op 1, a new, empty save file (slot 0x15), when no op runs: what the title's "Create save data?" Yes
         /// does (0x613BE0 from 0x5EAB06). False while another op runs. (Our name: the exe has none.)
         /// @address 0x612A50

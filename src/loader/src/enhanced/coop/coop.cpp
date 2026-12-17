@@ -1974,6 +1974,8 @@ namespace
     enhanced::coop::spectate::FreezeWhy s_freezeWhy;
     uint32_t s_freezeSinceMs;
     uint32_t s_padBlockLogMs;
+    bool s_menuPadBlock;       // a menu is open in a session: player 1's keys stay out of the players' logic (SetMenuPadBlock)
+    uint32_t s_menuPadBlocks;  // how many menus blocked them
 
     bool WatchingOther() { return s_watch.On(); }
     bool SpectatorStopped() { return s_freezeHeld; }
@@ -1993,7 +1995,7 @@ namespace
         bool block = false;
         enhanced::Guarded([&] { block = LocalNotInControl(); });
         if (!block)
-            return pad->getPlayerPad(ch);
+            return ch == 0 && s_menuPadBlock ? pad->noInputPad() : pad->getPlayerPad(ch);
         // Logged when a button would have reached the game (the real controls say pressed), at most once a second.
         uint32_t now = NowMs();
         if (now - s_padBlockLogMs >= 1000)
@@ -2501,7 +2503,7 @@ namespace
             using namespace ::game::pad;
             auto gp = sGamePad::mpInstance;
             auto pad = gp != nullptr ? gp->mPlayers[0].mpPad : nullptr;
-            if (pad == nullptr || pad == gp->noInputPad())
+            if (pad == nullptr || pad == gp->noInputPad() || s_menuPadBlock)
                 return;
             auto keys = pad->mpKeyControl;
             auto kb = ::mt::sKeyboard::mpInstance;
@@ -3093,40 +3095,17 @@ namespace
         pause->disableGamePause();
     }
 
-    // The menu player's controls (menu::Step::blockPad): channel 0 of sGamePad (the controlled character's, which
-    // cPlayerThink::getPlayerPad asks) is the no-input pad (sGamePad::noInputPad) while a menu is open, and the real
-    // one again after. The game never writes the slot after start-up; if it did while blocked (the slot no longer the
-    // no-input pad), that is kept and the saved one dropped.
-    ::game::pad::cPlayerPad* s_menuSavedPad;
-    uint32_t s_menuPadBlocks;
-
+    // The menu player's controls (menu::Step::blockPad, s_menuPadBlock): while a menu is open, player 1's controls as the
+    // players' own logic asks for them (Hook_PlayerLogicPad: the think, the Action triggers, the room's menu keys) are
+    // the no-input pad. The game's slot (sGamePad +0xC24) is left alone: until 16 Dec 2026 (session feedback, item 5)
+    // the no-input pad, an object inside sGamePad, was put in the slot, and the game deleted it as its own when the
+    // Controls page rebuilt the controls and when the game closed (heap corruption: the guest's game closed ~2 s after
+    // leaving the Controls page, or when its window was closed with a menu open).
     void SetMenuPadBlock(bool on)
     {
-        enhanced::Guarded([&]
-        {
-            auto gp = ::game::pad::sGamePad::mpInstance;
-            if (gp == nullptr)
-            {
-                s_menuSavedPad = nullptr;
-                return;
-            }
-            auto& slot = gp->mPlayers[0].mpPad;
-            auto dummy = gp->noInputPad();
-            if (on && s_menuSavedPad == nullptr && slot != nullptr && slot != dummy)
-            {
-                s_menuSavedPad = slot;
-                slot = dummy;
-                s_menuPadBlocks++;
-            }
-            else if (!on && s_menuSavedPad != nullptr)
-            {
-                if (slot == dummy)
-                    slot = s_menuSavedPad;
-                else
-                    enhanced::Log("coop: menu: the controls' slot changed while the menu had them (0x%p): kept", static_cast<void*>(slot));
-                s_menuSavedPad = nullptr;
-            }
-        });
+        if (on && !s_menuPadBlock)
+            s_menuPadBlocks++;
+        s_menuPadBlock = on;
     }
 
     // Every late frame: in an inventory or map opened over the room's main phase, pause modes 7 and 8
@@ -3389,16 +3368,7 @@ namespace enhanced::coop
         return ClockMs(ms, s_first);
     }
 
-    // The game rebuilds the players' controls (padsettings.cpp): the slot goes back to the game for it (the rebuild
-    // deletes what the slot holds, and the no-input pad lives inside sGamePad), and the new controls are blocked again.
-    bool SuspendMenuPadBlock()
-    {
-        if (s_menuSavedPad == nullptr)
-            return false;
-        SetMenuPadBlock(false);
-        return s_menuSavedPad == nullptr;
-    }
-    void ResumeMenuPadBlock() { SetMenuPadBlock(true); }
+    bool MenuPadBlocked() { return s_menuPadBlock; }
 
     bool s_gameHooksIn;
     bool s_sessionPatchesIn;
@@ -3505,13 +3475,13 @@ namespace enhanced::coop
         }
         if (Opt().partner == PartnerMode::Network)
         {
-            // A player who controls no character (spectating, or watching the other one): its keys stay out of the
-            // players' logic (Hook_PlayerLogicPad).
+            // A player who controls no character (spectating, or watching the other one), and a player in a menu: its
+            // keys stay out of the players' logic (Hook_PlayerLogicPad).
             using ::game::pad::sGamePad;
             int n = 0;
             for (auto site : sGamePad::kPlayerLogicCalls)
                 n += RedirectBranch(site, kCallRel32, sGamePad::kGetPlayerPad, CodeAddress(&Hook_PlayerLogicPad)) ? 1 : 0;
-            Log("coop: the players' pad calls hooked (no keys for a player without a character): %d/%zu", n,
+            Log("coop: the players' pad calls hooked (no keys for a player without a character or in a menu): %d/%zu", n,
                 sizeof(sGamePad::kPlayerLogicCalls) / sizeof(sGamePad::kPlayerLogicCalls[0]));
         }
         if (Opt().partner == PartnerMode::Network && Opt().story)

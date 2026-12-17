@@ -6,6 +6,8 @@ namespace game::save
 {
     void cSaveManager::applyGameData(int slot) { interop::call<0x6127D0, &cSaveManager::applyGameData>(this, slot); }
 
+    void cSaveManager::applySystemData() { interop::call<0x612910, &cSaveManager::applySystemData>(this); }
+
     bool cSaveManager::create() { return interop::call<0x612A50, &cSaveManager::create>(this); }
 
     void cSaveManager::execCreate() { interop::call<0x612AD0, &cSaveManager::execCreate>(this); }

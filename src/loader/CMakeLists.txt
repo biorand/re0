@@ -166,6 +166,7 @@ add_library(dinput8 SHARED
     src/game/chara/sGameChara.cpp
     src/game/chara/uCharaBase.cpp
     src/game/collision/sEventCollision.cpp
+    src/game/config/sGameConfig.cpp
     src/game/costume/sPlayerCostume.cpp
     src/game/door/sDoorLoad.cpp
     src/game/event/cEventCmd.cpp

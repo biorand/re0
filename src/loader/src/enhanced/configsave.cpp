@@ -126,6 +126,7 @@ namespace
     // Game thread, every frame (title and in game), after the units' moves.
     void __fastcall Hook_MainMove(sMain* main)
     {
+        PadSettingsBeforeFrame();
         main->move();
         // Before the snapshot: a Controls page that just closed has its keyboard type in sGamePad either way.
         PadSettingsFrame();

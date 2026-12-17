@@ -24,8 +24,13 @@ namespace enhanced::padsettings
         bool operator==(const Pending& o) const { return SameSetting(o) && value == o.value; }
     };
 
-    // A rebuild runs at once on the game thread, and before the game thread is known (start-up, before its first frame).
-    inline bool RunsNow(uint32_t gameThread, uint32_t thread) { return gameThread == 0 || gameThread == thread; }
+    // A rebuild runs at once before the game thread is known (start-up, before its first frame) and on the game thread
+    // between frames; inside the frame's moves (other lines may run on the job threads) and on any other thread it
+    // waits for the end of the frame.
+    inline bool RunsNow(uint32_t gameThread, uint32_t thread, bool inFrame)
+    {
+        return gameThread == 0 || (gameThread == thread && !inFrame);
+    }
 
     // The rebuilds asked for off the game thread, in order. A setting asked for again replaces its older request and
     // goes to the end (the Controls page sets the type on every Left/Right, and once more when it closes): the last

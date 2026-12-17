@@ -49,11 +49,9 @@ namespace enhanced::coop
     // Game thread, late in every frame, in every game phase (sGameTool::move, debugmenu.cpp):
     // receives network messages and updates the status line.
     void OnLateFrame();
-    // Game thread, around a rebuild of the players' controls (padsettings.cpp: the Options' control and keyboard
-    // types). Suspend gives the controls slot that a menu's pad block holds back to the game (true when it held it);
-    // Resume blocks the new controls again.
-    bool SuspendMenuPadBlock();
-    void ResumeMenuPadBlock();
+    // A menu is open in a session: player 1's keys stay out of the players' own logic (the think, the Action triggers,
+    // the room's menu keys) and the loader's readers of them.
+    bool MenuPadBlocked();
     // Game thread, around sSceneInfo::transition (0x61E2C0) from changeRoom: a door or a warp.
     void OnRoomTransition(int room, int entry, unsigned flags);
     void OnRoomTransitionDone();
@@ -419,6 +417,7 @@ namespace enhanced::coop
     // (the other player is told we leave), the lobbies are left, our Steam callbacks unregistered, and no co-op
     // code calls Steam afterwards. Logs a "shutdown:" line. Any thread; the game calls it on its own.
     void OnGameExit(const char* why);
+
     // invite_glue.cpp. DllMain: the command line (+connect_lobby <id>, a cold start from an invite).
     void InvitesSetCommandLine(const std::vector<std::string>& args);
     // Deferred init: the lobby, the hook of the game's callback-333 handler.

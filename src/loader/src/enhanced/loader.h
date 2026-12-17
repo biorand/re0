@@ -141,7 +141,13 @@ namespace enhanced
     // thread between frames (padsettings.cpp). InstallConfigSave installs it once its frame hook is in, and that hook
     // calls PadSettingsFrame after each frame's moves.
     void InstallPadSettings();
+    void PadSettingsBeforeFrame();
     void PadSettingsFrame();
+    // Whether this process applied its save file's options (cSaveManager::applySystemData: the title's read, a new
+    // file), watched from start-up (padsettings.cpp). A co-op guest that joined from its title's "Press any key" never
+    // did; sync_glue.cpp reads and applies them then.
+    void InstallSavedOptionsWatch();
+    bool SavedOptionsApplied();
     // The game's config.ini (%LOCALAPPDATA%\CAPCOM\RESIDENT EVIL 0 HD REMASTER\config.ini, as it builds it at 0xDC1FA4),
     // or the debug config_ini= file.
     bool GameConfigPath(wchar_t (&path)[MAX_PATH * 2]);

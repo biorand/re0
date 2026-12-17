@@ -2,6 +2,7 @@
 
 // prog\game\gui\option\uOptionManager.cpp: the path is a guess (its GUIs are ui\11_option\option_*).
 
+#include "game/config/sGameConfig.h"
 #include "interop/interop.h"
 
 #include <cstddef>
@@ -47,10 +48,13 @@ namespace game::gui
         uint8_t mQuit;
         uint8_t _4D[0x54 - 0x4D];
         int32_t mState; ///< +0x54, 0 closed, 1..0x14 the list and the pages (table 0x5CC08C), 0x15 closing.
+        /// +0x58, the options when the list opened (start, 0x5CC3B2): isChangedSaveData compares them on closing.
+        game::config::sGameConfig::SaveData mStartConfig;
     };
     static_assert(offsetof(uOptionManager, mUnitFlags) == 0x0C);
     static_assert(offsetof(uOptionManager, mEnded) == 0x49);
     static_assert(offsetof(uOptionManager, mInGame) == 0x4B);
     static_assert(offsetof(uOptionManager, mQuit) == 0x4C);
     static_assert(offsetof(uOptionManager, mState) == 0x54);
+    static_assert(offsetof(uOptionManager, mStartConfig) == 0x58);
 }
