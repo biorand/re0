@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using IntelOrca.Biohazard.BioRand.RE0.Mapping;
 using IntelOrca.Biohazard.Mt.Arrange;
+using IntelOrca.Biohazard.Mt.Collision;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 

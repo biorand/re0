@@ -14,6 +14,7 @@
 using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Arrange;
+using IntelOrca.Biohazard.Mt.Collision;
 
 string? gamePath = null;
 string? outputPath = null;
