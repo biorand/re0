@@ -4253,7 +4253,15 @@ function Test-SwapRoom {
 # up before the 2 s mark), the refusal ($Expect: swap::Refusal) read from the log and EnhancedDebugState. Only the refusals
 # that last show (17 Dec 2026): a spectator before the join (2), a split that keeps the characters (8). A menu, a door, a
 # hit or an event wait instead: Wait-Swap.
+# A request stays after the release since 17 Dec 2026 (it waits): a press again cancels it. Only where one is on (a short
+# press without one toggles the watch).
+function Clear-SwapRequests {
+    $any = $false
+    foreach ($i in 'A', 'B') { if ((SwapSt $i).Hold -in 'requesting', 'waiting') { HoldV $i 250; $any = $true } }
+    if ($any) { Start-Sleep -Milliseconds 500 }
+}
 function Refuse-Swap([string]$Case, [string]$I, [int]$Expect, [scriptblock]$During = $null, [int]$AtMs = 1500, [string]$Also = '') {
+    Clear-SwapRequests
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
     HoldV $I 6000; if ($Also) { Start-Sleep -Milliseconds 200; HoldV $Also 6000 }
     if ($During) { Start-Sleep -Milliseconds ([Math]::Max(0, $AtMs - $sw.ElapsedMilliseconds)); & $During | Out-Null }
@@ -4319,6 +4327,7 @@ function Test-SwapResync {
 # happen while it lasts and no refusal box shows; $Clear ends it, and the swap must follow (unless -NoSwapExpected: an event
 # that a skip ends with both still asking; then the requests are cancelled). -HoldDuring: $Setup runs after both asked.
 function Wait-Swap([string]$Case, [scriptblock]$Setup, [scriptblock]$Clear, [switch]$HoldDuring, [switch]$NoSwapExpected, [double]$ClearAfterSec = 2.5) {
+    Clear-SwapRequests
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
     if (-not $HoldDuring) { & $Setup | Out-Null }
     HoldV A 2300; Start-Sleep -Milliseconds 200; HoldV B 2300; Start-Sleep -Milliseconds 2300
@@ -4332,7 +4341,7 @@ function Wait-Swap([string]$Case, [scriptblock]$Setup, [scriptblock]$Clear, [swi
     $ok2 = if ($NoSwapExpected) { $true } else { Wait-Swaps ($n + 1) 12 }
     $swappedAt = $sw.Elapsed.TotalSeconds
     $boxes = @(foreach ($i in 'A', 'B') { LinesFrom $i $global:M14Marks[$i] | Select-String 'coop: swap: refused' | % { "${i}: " + ($_.Line -replace '^.*?coop: swap: ', '') } })
-    if ($NoSwapExpected) { HoldV A 250; HoldV B 250; Start-Sleep -Milliseconds 500 } # cancel both requests
+    Clear-SwapRequests # a request that still waits (no swap expected, or none came)
     $ok = ($HoldDuring -or $during -eq 0) -and $boxes.Count -eq 0 -and [bool]$ok2
     [pscustomobject]@{ Case = $Case; Ok = $ok; SwapsWhileBusy = $during; Boxes = ($boxes -join '; '); Waits = ($waits | Select-Object -First 3) -join '; '
         SwapAfterClearSec = if ($NoSwapExpected) { '-' } else { [math]::Round($swappedAt - $clearedAt, 1) }; Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
@@ -4358,9 +4367,12 @@ function Wait-Away([string]$I, [string]$Mode, [double]$TimeoutSec = 15) { $d = (
 # The swap's camera, in one room and apart: before, each PC's camera follows its own character (shown = the cut at its
 # place); after the swap each PC shows the cut the other PC showed for that character at that place (and its scene's cut);
 # then the character is moved to the other zone and the camera follows. $Room / zones: tr22 (33), three cuts apart.
-function Test-SwapCamera([int]$Room = 33, $Zones = @(@(7739, 0, 130), @(6683, 0, 11))) {
+function Test-SwapCamera([int]$Room = 33, $Zones = @(@(7739, 130), @(6683, 11))) {
     $rows = @(); $sw = [Diagnostics.Stopwatch]::StartNew()
     Warp-Both $Room A | Out-Null; Wait-Settled 5 | Out-Null
+    # (x, z): at the floor height each character stands on after the warp (a teleport off the floor leaves it floating:
+    # the camera's zone test is a segment up from the position, it then missed the zones; 17 Dec 2026).
+    $y = (PlayersXZ A).controlled.Y; $Zones = @(@($Zones[0][0], $y, $Zones[0][1]), @($Zones[1][0], $y, $Zones[1][1]))
     Tp A $Zones[0][0] $Zones[0][1] $Zones[0][2]; Tp B $Zones[1][0] $Zones[1][1] $Zones[1][2]; Start-Sleep -Milliseconds 1200
     $before = @{ A = CamSt A; B = CamSt B }
     $r = Do-Swap A B; Start-Sleep -Milliseconds 700
@@ -4481,6 +4493,7 @@ function Test-VentWait {
 # The roles the story routes take for granted ($RebI plays Rebecca, $BilI Billy): a swap back when a test swapped them
 # (both in one room, no story split on). Returns whether they are right.
 function Ensure-Roles {
+    Clear-SwapRequests
     if ((SwapSt $RebI).Plays -eq 'Rebecca') { return $true }
     if ((Room A) -ne (Room B)) { Warp-Both (Room A) A | Out-Null; Wait-Settled 5 | Out-Null }
     $r = Do-Swap A B
