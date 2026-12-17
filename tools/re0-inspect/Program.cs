@@ -454,6 +454,7 @@ internal static class Program
             case "threads": foreach (var l in Threads(g)) yield return l; yield break;
             case "flags": foreach (var l in Flags(g, c.Count > 1 ? c[1] : null)) yield return l; yield break;
             case "bag": foreach (var l in Bags(g)) yield return l; yield break;
+            case "outfits": foreach (var l in Outfits(g)) yield return l; yield break;
             case "title": yield return Title(g); yield break;
             case "save": yield return SaveScreen(g); yield break;
             case "phase": yield return Phase(g); yield break;
@@ -757,6 +758,36 @@ internal static class Program
         yield return "weapon resources: " + (res.Count == 0 ? "none" : string.Join("; ", res));
     }
 
+    // The players' outfits: each character's selected one (sPlayerCostume *0xDCC00C: the current entry of Rebecca at +0x54,
+    // Billy's at +0x60, the id its first byte) and, for each player unit, the chara resource that owns its model (sGameChara's
+    // resource map, the resource's model at +0x630 is the unit's +0xF0) with the outfit that resource was made for (its sub
+    // type +0x1AE0, bits 16..23: what cCharaResourcePlayerBase::getCostumeID 0x50DD10 reads).
+    static IEnumerable<string> Outfits(Game g)
+    {
+        uint pc = g.P(0xDCC00C), sp = g.P(0xDCBF3C), gc = g.P(0xDCC0D0);
+        yield return pc == 0 ? "outfits: no sPlayerCostume" : $"selected: Rebecca {g.U8(pc + 0x54)} Billy {g.U8(pc + 0x60)}";
+        if (sp == 0 || gc == 0) yield break;
+        var byModel = new Dictionary<uint, (int type, uint id, uint res)>();
+        void Walk(uint n, uint head, int depth)
+        {
+            if (n == 0 || n == head || depth > 64 || g.U8(n + 0xD) != 0) return;
+            Walk(g.P(n), head, depth + 1);
+            uint r = g.P(n + 0x18), m = r != 0 ? g.P(r + 0x630) : 0;
+            if (m != 0) byModel[m] = (g.I32(n + 0x10), g.U32(n + 0x14), r);
+            Walk(g.P(n + 8), head, depth + 1);
+        }
+        uint headNode = g.P(gc + 0x5C0);
+        if (headNode != 0) Walk(g.P(headNode + 4), headNode, 0);
+        foreach (var (label, off) in new[] { ("controlled", 0x2Cu), ("partner", 0x3Cu) })
+        {
+            uint u = g.P(sp + off);
+            if (u == 0) { yield return $"{label}: none"; continue; }
+            uint model = g.P(u + 0xF0);
+            yield return byModel.TryGetValue(model, out var e)
+                ? $"{label,-10} model 0x{model:X8} resource (0x{e.type:X}, {e.id}) 0x{e.res:X8} outfit {(g.U32(e.res + 0x1AE0) >> 16) & 0xFF}"
+                : $"{label,-10} model 0x{model:X8} resource not found";
+        }
+    }
     // The enemy children made without an arrange slot, by vtable: the small bat, Marcus's leech, body and pieces, the
     // Centurion's captive Rebecca (uEnemy3bRebecca, a player-type unit).
     static uint ChildType(uint vtable) => vtable switch { 0xCC0458 => 0x35, 0xCC1E60 => 0x41, 0xCC2B38 => 0x44, 0xCC2F70 => 0x45, 0xCC1618 => 0x3B, _ => 0 };

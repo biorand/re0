@@ -5470,3 +5470,64 @@ function Test-HostEnters([string]$Code = 'sh16', [int[]]$Types = @(0x40), [int]$
     $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
 }
+
+# ==== Inventory, map and outfit (16 Dec 2026 feedback 7, 8, 9, 13; branch t3/coop-a2-inventory) =====================
+# Exchange's permit is sPlayer check 8 (0x4EC1E0 case 8, wiki Co-op "Inventory, map and outfit"): story flag 48 on and 55 off,
+# the partner think's +0xE0 bit 2, the two units within 300 (3D), both thinks idle (status 0, action outside 7..13). Block is
+# the open inventory's copy (uGUISubMenu +0x28B, setupPermit; 0 offers Exchange; -1: no inventory GUI).
+function ExchangeWhy([string]$I) {
+    $u = '[[0xDCBF3C]+0x2C]'; $p = '[[0xDCBF3C]+0x3C]'
+    $r = @(& $Insp -p $I ("flags 48 ; flags 55 ; f32 $u+0x40 ; f32 $u+0x44 ; f32 $u+0x48 ; f32 $p+0x40 ; f32 $p+0x44 ; f32 $p+0x48 ; " +
+        "i32 [$u+0x67B8]+0x8 ; i32 [$u+0x67B8]+0xC ; i32 [$p+0x67B8]+0x8 ; i32 [$p+0x67B8]+0xC ; u32 [$p+0x67B8]+0xE0 ; " +
+        "i32 [0xDCEBD0]+0x2C ; u8 [[0xDCEBD0]+0x60]+0x28B"))
+    $v = @($r | % { if ($_ -match '= (-?\d+)\s*$') { $Matches[1] } else { ($_ -split '\s+')[0] } })
+    if ($v.Count -lt 15) { return [pscustomobject]@{ I = $I; Raw = ($r -join ' | ') } }
+    $f = @($v[2..7] | % { [double]$_ }); $d = [math]::Sqrt([math]::Pow($f[0] - $f[3], 2) + [math]::Pow($f[1] - $f[4], 2) + [math]::Pow($f[2] - $f[5], 2))
+    $e0 = [uint32]($v[12] -replace '\D.*', ''); $ms = [int]$v[8]; $ma = [int]$v[9]; $ps = [int]$v[10]; $pa = [int]$v[11]
+    $why = @(); if ($v[0] -ne '1') { $why += 'flag48' }; if ($v[1] -ne '0') { $why += 'flag55' }; if (($e0 -band 4) -eq 0) { $why += 'partnerE0' }
+    if ($d -gt 300) { $why += 'far' }; if ($ms -ne 0 -or ($ma -ge 7 -and $ma -lt 14)) { $why += "main $ms/$ma" }; if ($ps -ne 0 -or ($pa -ge 7 -and $pa -lt 14)) { $why += "partner $ps/$pa" }
+    $block = if ([int]$v[13] -eq 6) { [int]$v[14] } else { -1 }
+    [pscustomobject]@{ I = $I; Dist = [int]$d; Main = "$ms/$ma"; Partner = "$ps/$pa"; E0 = ('0x{0:X}' -f $e0); Block = $block; Why = $(if ($why) { $why -join ',' } else { 'offered' }) }
+}
+# Each character's selected outfit on $I (sPlayerCostume *0xDCC00C: Rebecca's current costume at +0x54, Billy's at +0x60, the
+# id its first byte) and the two units' models (uCharaBase +0xF0).
+function Outfits([string]$I) {
+    $r = @(& $Insp -p $I 'u8 [0xDCC00C]+0x54 ; u8 [0xDCC00C]+0x60 ; u32 [[0xDCBF3C]+0x2C]+0xF0 ; u32 [[0xDCBF3C]+0x3C]+0xF0')
+    $v = @($r | % { if ($_ -match '\(0x([0-9A-F]+)\)') { $Matches[1] } else { ($_ -split '\s+')[0] } })
+    [pscustomobject]@{ I = $I; Rebecca = [int]$v[0]; Billy = [int]$v[1]; CtrlModel = $v[2]; PartnerModel = $v[3] }
+}
+# The open map's partner marker on $I (sSubMenu +0x64 uMapManager: +0x30 state 5 open, +0x48 floor, +0x94 uGUIMapCommon with the
+# markers at +0x128C Rebecca / +0x1290 Billy; cGUIInstNull +0xA0/+0xA4 the position). $Who: the partner's name.
+function MapMarker([string]$I, [string]$Who) {
+    $o = if ($Who -eq 'Rebecca') { '0x128C' } else { '0x1290' }; $m = '[[0xDCEBD0]+0x64]'
+    $r = @(& $Insp -p $I "i32 $m+0x30 ; i32 $m+0x48 ; f32 [[$m+0x94]+$o]+0xA0 ; f32 [[$m+0x94]+$o]+0xA4")
+    $v = @($r | % { ($_ -split '\s+')[0] })
+    [pscustomobject]@{ I = $I; State = $v[0]; Floor = $v[1]; X = $v[2]; Y = $v[3] }
+}
+# Native trade on $I (bot CoopTest 54): its controlled character's grid slot $Own and the partner's slot $Partner, as the
+# inventory's Exchange (sItem::trade 0x4DDFC0).
+function Trade([string]$I, [int]$Own, [int]$Partner) { Act4 $I CoopTest 54 $Own $Partner | Out-Null }
+# Selects outfit $Id for $I's controlled character (bot CoopTest 55; it loads at the next playable frame).
+function Set-Outfit([string]$I, [int]$Id) { Act4 $I CoopTest 55 $Id | Out-Null }
+# Waits until both PCs show the same two bags (BagLine) for 0.6 s; the line, or $null on timeout.
+function Wait-BagsAgree([double]$TimeoutSec = 8) {
+    $d = (Get-Date).AddSeconds($TimeoutSec); $since = $null
+    while ((Get-Date) -lt $d) {
+        $a = BagLine A; $b = BagLine B
+        if ($a -and $a -eq $b) { if (-not $since) { $since = Get-Date } elseif (((Get-Date) - $since).TotalMilliseconds -ge 600) { return $a } } else { $since = $null }
+        Start-Sleep -Milliseconds 150
+    }
+    $null
+}
+# The outfits registered for each character on $I (sPlayerCostume: Rebecca's list at +0x24..+0x28, Billy's at +0x30..+0x34, 12-byte
+# entries, the id their first byte; setCostume refuses an id not in the list). DLC outfits register only when Steam says they are owned.
+function OutfitList([string]$I) {
+    $o = [ordered]@{ I = $I }
+    foreach ($c in @(@('Rebecca', 0x24), @('Billy', 0x30))) {
+        $r = @(& $Insp -p $I ('u32 [0xDCC00C]+0x{0:X} ; u32 [0xDCC00C]+0x{1:X}' -f $c[1], ($c[1] + 4)))
+        $v = @($r | % { if ($_ -match '\(0x([0-9A-F]+)\)') { [Convert]::ToUInt32($Matches[1], 16) } else { 0 } })
+        $ids = @(); for ($p = $v[0]; $p -lt $v[1] -and $ids.Count -lt 32; $p += 12) { $ids += [int]((& $Insp -p $I ('u8 0x{0:X}' -f $p)) -split '\s+')[0] }
+        $o[$c[0]] = $ids -join ','
+    }
+    [pscustomobject]$o
+}
