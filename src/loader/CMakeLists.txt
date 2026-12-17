@@ -109,6 +109,7 @@ add_library(dinput8 SHARED
     src/enhanced/pausemenu.cpp
     src/enhanced/deathreload.cpp
     src/enhanced/audio.cpp
+    src/enhanced/dpi.cpp
     src/enhanced/display.cpp
     src/enhanced/patches.cpp
     src/enhanced/debugmenu.cpp

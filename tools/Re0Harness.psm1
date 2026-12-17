@@ -509,9 +509,13 @@ function Get-Re0Log {
     <#
     .SYNOPSIS
     Returns the loader log (enhanced.log in the game folder), optionally only the last N lines.
+
+    .DESCRIPTION
+    The loader appends every run to the same file and starts each with a "======== <date time>  new run (pid N) ========"
+    line; only the lines after the last such header (the current run) are returned, unless -AllRuns.
     #>
     [CmdletBinding()]
-    param([int]$Tail = 0, [string]$GameDir)
+    param([int]$Tail = 0, [string]$GameDir, [switch]$AllRuns)
     $path = Get-Re0LogPath $GameDir
     if (-not (Test-Path -LiteralPath $path)) { return @() }
     # The loader keeps the file open for writing; read with FileShare.ReadWrite.
@@ -521,6 +525,15 @@ function Get-Re0Log {
         $lines = $sr.ReadToEnd() -split "`r?`n" | Where-Object { $_ -ne '' }
     }
     finally { $fs.Dispose() }
+    $lines = @($lines)
+    if (-not $AllRuns) {
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -match '^======== .* new run \(pid \d+\) ========$') {
+                $lines = @($lines | Select-Object -Skip ($i + 1))
+                break
+            }
+        }
+    }
     if ($Tail -gt 0) { $lines | Select-Object -Last $Tail } else { $lines }
 }
 
