@@ -1,5 +1,6 @@
 // The inventory screen's state machine in C++, so that the screen can show bags of 8 slots (inventory.cpp gives it
-// the fourth row through uGUISubMenu::SlotCells).
+// the fourth row through uGUISubMenu::SlotCells) and the item box works with them (itembox.cpp, through
+// uGUISubMenu::ItemBox).
 //
 // The hook: uGUISubMenu::moveSubMenuMain (0x5E1D10, the inventory's state machine) gets a 5-byte jmp
 // (rel32) over its first five bytes (push ebp; mov ebp,esp; and esp,-16) to Hook_MoveSubMenuMain, which calls the
@@ -8,10 +9,12 @@
 // that its first bytes are those above, so another mod's patch inside it (a table entry too) keeps the original
 // running.
 //
-// When it runs: with the inventory size installed (inventory.cpp), or with enhanced-debug.ini submenu_port=1. The
-// item box (itembox.cpp, itemboxscreen.cpp) patches bytes inside the same original, so the port stays off when it is
-// on (and the bags stay at 6 slots); the port marks its sites (`// itembox.cpp patches 0x...`) for when they move into
-// it.
+// When it runs: whenever the original is the Jan 28 2025 build's, unless enhanced-debug.ini has submenu_port=0. It is
+// installed after the inventory (whose SlotCells it takes) and before the item box. The item box patches bytes inside
+// the original when the original runs; with the port it writes none of them there and sets uGUISubMenu::spItemBox
+// instead, which the port calls at the same places (`// itembox.cpp 0x...`). So the hash is taken over the untouched
+// original, and the item box works with bags of 6 and of 8. Without the port (the code differs, or submenu_port=0)
+// the item box patches the original, as before, and the bags stay at 6 (inventory.cpp).
 //
 // Where the port lives: game/gui/sub/uGUISubMenu.cpp, uGUISubMenu::moveSubMenuMain.
 
@@ -62,12 +65,9 @@ namespace enhanced
 {
     void InstallSubmenuPort()
     {
-        // The inventory size (8-slot bags) needs the port; enhanced-debug.ini submenu_port=1 asks for it at 6 too.
-        if (!InventoryInstalled() && !DebugSubmenuPort())
-            return;
-        if (ItemBoxEnabled())
+        if (DebugSubmenuPortOff())
         {
-            Log("submenu: the original inventory screen runs: the item box patches it (bags stay at 6 slots)");
+            Log("submenu: the original inventory screen runs (enhanced-debug.ini submenu_port=0; bags stay at 6 slots)");
             return;
         }
         const auto code = reinterpret_cast<const uint8_t*>(kMoveSubMenuMain);

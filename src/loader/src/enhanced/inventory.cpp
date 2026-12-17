@@ -559,8 +559,9 @@ namespace
     // --- Slots per game ------------------------------------------------------------------------------
     // How many slots the bags have is the game's: a new game takes the Inventory size setting, a loaded
     // save the size it was saved with (6 for a save without our block), and the debug menu can change it.
-    // 8 needs the inventory screen's C++ port (submenu.cpp), which knows the fourth row; without it (an
-    // item box mod keeps the original screen) the bags stay at 6.
+    // 8 needs the inventory screen's C++ port (submenu.cpp), which knows the fourth row; without it (the
+    // original screen differs from the Jan 28 2025 build's, or enhanced-debug.ini submenu_port=0) the bags
+    // stay at 6. The item box works with either (itembox.cpp).
 
     // The inventory screen.
     constexpr uintptr_t kSubMenu = 0xDCEBD0;        // sSubMenu*

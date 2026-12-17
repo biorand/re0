@@ -235,9 +235,10 @@ namespace enhanced
         RunStep("assert log", [] { InstallAssertLog(); });
         RunStep("inventory", [] { InstallInventory(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
-        RunStep("item box", [] { InstallItemBox(); });
-        // After the item box and the inventory size: it stays off when either is on.
+        // After the inventory (its SlotCells) and the *.asi plugins (one that patched the original keeps it running),
+        // before the item box: the item box hooks into the port when it runs, and patches the original when it doesn't.
         RunStep("inventory port", [] { InstallSubmenuPort(); });
+        RunStep("item box", [] { InstallItemBox(); });
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }

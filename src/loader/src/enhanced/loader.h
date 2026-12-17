@@ -124,8 +124,9 @@ namespace enhanced
     bool DebugEnabled();
     // door_skip= from enhanced-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
-    // submenu_port=1 in enhanced-debug.ini (room.cpp): the inventory's state machine runs the C++ port (submenu.cpp).
-    bool DebugSubmenuPort();
+    // submenu_port=0 in enhanced-debug.ini (room.cpp): the inventory's state machine stays the original, not the C++ port
+    // (submenu.cpp), to compare the two. The item box then patches the original, and the bags stay at 6 slots.
+    bool DebugSubmenuPortOff();
     // config_ini= from enhanced-debug.ini, if it has one (room.cpp): a test instance's own config.ini.
     bool DebugConfigIni(std::string& path);
 

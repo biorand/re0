@@ -50,9 +50,9 @@ namespace game::gui
     // state gives the original's address where the state starts. `// SLOT:` marks every place that knows the bag has
     // 6 slots in 3 rows of 2, and every index of a window's instance arrays by a cursor.
     //
-    // Other features patch the original inside this function (enhanced/itembox.cpp, inventory.cpp, itemboxscreen.cpp).
-    // The port runs only when they are off (enhanced/submenu.cpp). Where the same code is here, the site is marked as
-    // `// itembox.cpp patches 0x...: what it does`, as an extension point for those features.
+    // The item box (enhanced/itembox.cpp) patches the original inside this function when the port doesn't run. Where the
+    // port runs, it doesn't write them: each patch is a method of spItemBox (uGUISubMenu::ItemBox), called here at the
+    // same place and marked `// itembox.cpp 0x...: what it does`. itemboxscreen.cpp reads mState and mPartnerCursor.
     //
     // The original reads its singletons through tsl::optional (0x402F00 sItem, 0x4F9DE0 sSubMenu, ... then
     // optional::value 0x404FE0, which asserts that they exist); here they are read straight. Its asserts in this
@@ -305,6 +305,12 @@ namespace game::gui
         return items()->GetBlock(bag->slot(slot).mId);
     }
 
+    /// The item box while it is open, else nullptr: its methods only act then (see ItemBox).
+    uGUISubMenu::ItemBox* uGUISubMenu::openItemBox()
+    {
+        return spItemBox != nullptr && spItemBox->open() ? spItemBox : nullptr;
+    }
+
     /// The inventory screen's state machine (0x5E1D10), run once a frame.
     ///
     /// Waits for the flow animation to end. A flow the var switch asks for (1, 4, 6 or 7) is answered by changeFlow,
@@ -380,7 +386,8 @@ namespace game::gui
             in.trigger |= kPadWheelDown;
         }
 
-        // itemboxscreen.cpp reads mState (this switch, 0x5E1E8E): kStatePartnerBag is the cursor in the box window.
+        // itemboxscreen.cpp reads mState (this switch, 0x5E1E8E; only reads): kStatePartnerBag is the cursor in the box
+        // window.
         Next next = Next::Visibility;
         switch (mState)
         {
@@ -433,15 +440,21 @@ namespace game::gui
             changeFlow(mPartnerShown == 1 ? 2 : 5);
     }
 
-    /// State 0 (0x5E1EA4): the opening. Plays the opening sounds and sets the flow to 4 (1 with the item box open, see
-    /// the patch below). Next: Opening.
+    /// State 0 (0x5E1EA4): the opening. Plays the opening sounds and sets the flow to 4 (1 with the item box open: the
+    /// partner's window, which is the box). Next: Opening.
     /// @address 0x5E1EA4
     uGUISubMenu::Next uGUISubMenu::moveOpen()
     {
         SC_FXReq(kSoundFlow);
         SC_FXReq(kSoundClose);
-        // itembox.cpp patches 0x5E1EBF: with the item box open, flow 1 (the partner's window: the box) instead of 4.
-        changeFlow(4);
+        int flow = 4;
+        // itembox.cpp 0x5E1EBF: with the item box open, the partner's window is out, and flow 1 instead of 4.
+        if (ItemBox* box = openItemBox())
+        {
+            box->opening(this);
+            flow = 1;
+        }
+        changeFlow(flow);
         mState++;
         return Next::Visibility;
     }
@@ -452,7 +465,9 @@ namespace game::gui
     {
         if (sFade::m_instance->mpGUIFade->mFadeDone == 1)
         {
-            // itembox.cpp patches 0x5E1EF6: Hook_MenuStart (the box's window and cursor) before the next state.
+            // itembox.cpp 0x5E1EF6: the box can be used alone (mPartnerMode), and its list shows.
+            if (ItemBox* box = openItemBox())
+                box->started(this);
             mState++;
         }
         return Next::Visibility;
@@ -1022,7 +1037,9 @@ namespace game::gui
     uGUISubMenu::Next uGUISubMenu::movePlayerChange()
     {
         playerChange(false);
-        // itembox.cpp patches 0x5E2F3A: Hook_ChangeCharacter (keeps the box's window for the new character).
+        // itembox.cpp 0x5E2F3A: the box stays usable for the character it was opened by (mPartnerMode).
+        if (ItemBox* box = openItemBox())
+            box->playerChanged(this);
         changeFlow(mPartnerShown == 1 ? 1 : 4);
         if (mChangeOnExit == 1)
             return exitMenu();
@@ -1364,8 +1381,13 @@ namespace game::gui
                 sGameGUI* messages = gui();
                 messages->Mes_Start2(kMessageStatus, 0x11, kMessageItem, messages->getItemMessageId(id), -1);
                 gui()->Mes_SetSelection(0);
-                // itembox.cpp patches 0x5E39A4 and 0x5E39AD (allow_leave=0): the refusal sound instead, and no
-                // kStateDropAsk.
+                // itembox.cpp 0x5E39A4 and 0x5E39AD (Leave not allowed with an item box): the refusal sound instead,
+                // and the state stays (the question was started all the same, as there).
+                if (spItemBox != nullptr && !spItemBox->canDrop())
+                {
+                    SC_FXReq(kSoundRefuse);
+                    return Next::Visibility;
+                }
                 SC_FXReq(kSoundDecide);
                 mState = kStateDropAsk;
                 return Next::Visibility;
@@ -1423,9 +1445,9 @@ namespace game::gui
 
     /// State 7 (0x5E3B74): the cursor in the partner's bag (mPartnerCursor). Confirm exchanges the cursor's item with
     /// the partner's (exchange), and cancel goes back to the item window (Item). Up, down, left and right move the
-    /// cursor; a two-slot item takes a row's two slots, and the edges wrap here (the box patches scroll the box
-    /// instead). A click on a slot selects it, or exchanges when it is already selected. Next: Visibility, Divide (from
-    /// exchange), or Item (on cancel).
+    /// cursor; a two-slot item takes a row's two slots, and the edges wrap here (with the item box open, its view
+    /// scrolls instead: spItemBox). A click on a slot selects it, or exchanges when it is already selected. Next:
+    /// Visibility, Divide (from exchange), or Item (on cancel).
     /// @address 0x5E3B74
     uGUISubMenu::Next uGUISubMenu::movePartnerBag(Input& in)
     {
@@ -1441,13 +1463,21 @@ namespace game::gui
         if (confirmPressed(in.trigger))
             return exchange();
 
-        // itembox.cpp patches 0x5E3BC5: Hook_ListKeys remaps the direction keys for the box list.
+        // The item box's view: its slots are the window's six (positions are slots), and its edges scroll it.
+        ItemBox* box = openItemBox();
+        // itembox.cpp 0x5E3BC5: the box list remaps the direction keys (one item up and down, a page left and right).
+        if (box != nullptr)
+            in.repeat = box->partnerKeys(this, in.repeat);
         chara::cBaggage* subBag = nullptr;
         if ((in.repeat & kPadUp) != 0)
         {
-            // itembox.cpp patches 0x5E3BDA: up from the top row scrolls the box (Hook_ScrollUp).
             if (positionOf(mPartnerCursor) < 2) // SLOT: the top row
+            {
+                // itembox.cpp 0x5E3BDA: up from the top row scrolls the box.
+                if (box != nullptr)
+                    box->scrollUp(this);
                 return Next::Visibility;
+            }
             mPartnerCursor = slotAt(positionOf(mPartnerCursor) - 2); // SLOT: a row up
             subBag = items()->GetSubBag();
             if (subBag == nullptr)
@@ -1467,8 +1497,11 @@ namespace game::gui
         }
         if ((in.repeat & kPadDown) != 0)
         {
-            const int down = positionOf(mPartnerCursor) + 2; // SLOT: a row down
-            // itembox.cpp patches 0x5E3CA5: down from the bottom row scrolls the box (Hook_ScrollDown).
+            int down = positionOf(mPartnerCursor) + 2; // SLOT: a row down
+            // itembox.cpp 0x5E3CA5: down from the bottom row scrolls the box (and onto a two-slot item's second slot
+            // goes to its first).
+            if (box != nullptr)
+                down = box->scrollDown(this, down);
             if (down >= slotCount(items()->GetSubBag())) // SLOT: past the last row, the cursor stays
                 return Next::Visibility;
             mPartnerCursor = slotAt(down);
@@ -1496,9 +1529,9 @@ namespace game::gui
             // SLOT: the previous slot, wrapping at 0.
             subBag = items()->GetSubBag();
             int position = positionOf(mPartnerCursor) - 1;
-            // itembox.cpp patches 0x5E3D61: left from slot 0 scrolls the box (Hook_ScrollLeft) instead of the wrap.
+            // itembox.cpp 0x5E3D61: left from slot 0 scrolls the box instead of the wrap.
             if (position < 0)
-                position = slotCount(subBag) - 1;
+                position = box != nullptr ? box->scrollLeft(this) : slotCount(subBag) - 1;
             mPartnerCursor = slotAt(position);
             if (subBag == nullptr)
             {
@@ -1523,8 +1556,11 @@ namespace game::gui
                 mPartnerCursor = next >= slotCount(subBag) ? 0 : slotAt(next);
                 if (next >= slotCount(subBag))
                 {
-                    // itembox.cpp patches 0x5E3ECA: past the end scrolls the box (Hook_ScrollRightTwo).
-                    mPartnerCursor = 0;
+                    // itembox.cpp 0x5E3ECA: past the end scrolls the box instead of the wrap. There the cursor holds
+                    // the step (6 or 7) while the box redraws.
+                    if (box != nullptr)
+                        mPartnerCursor = next;
+                    mPartnerCursor = box != nullptr ? box->scrollRightTwo(this, next) : 0;
                     mPartnerOnSecondHalf = 0;
                     SC_FXReq(kSoundCursor);
                     return Next::Visibility;
@@ -1536,14 +1572,19 @@ namespace game::gui
             // uGUISubMenu.cpp line 0x1689: assert(pSubBag != nullptr) when it is null, then this step.
             // SLOT: the next slot, wrapping at the end.
             const int next = positionOf(mPartnerCursor) + 1;
-            // itembox.cpp patches 0x5E3E6D: past the end scrolls the box (Hook_ScrollRight) instead of the wrap.
-            mPartnerCursor = next >= slotCount(subBag) ? 0 : slotAt(next);
+            // itembox.cpp 0x5E3E6D: past the end scrolls the box instead of the wrap.
+            if (next >= slotCount(subBag))
+                mPartnerCursor = box != nullptr ? box->scrollRight(this, next) : 0;
+            else
+                mPartnerCursor = slotAt(next);
             mPartnerOnSecondHalf = 0;
             SC_FXReq(kSoundCursor);
             return Next::Visibility;
         }
 
-        // itembox.cpp patches 0x5E3EE5: no clicks in the box window while the box list covers it.
+        // itembox.cpp 0x5E3EE5: no clicks in the box window while the box list covers it.
+        if (box != nullptr && !box->clicks(this))
+            return Next::Visibility;
         if (!isMouseClick())
             return Next::Visibility;
         getMousePos(in.mouse);
@@ -1598,9 +1639,11 @@ namespace game::gui
             mainPlayer->getThink()->getAction() == 0xF &&
             heldAtShaft(mainPlayer, items()->GetMainBag()->slot(mCursor).mId))
             return refuse(0x15);
-        // itembox.cpp patches 0x5E40E3: skips the partner's check while the box is open (no partner).
-        if (subPlayer->getScene()->mBaseRoom == 0xA4 && subPlayer->getThink()->getStatus() == 0 &&
-            subPlayer->getThink()->getAction() == 0xF &&
+        // itembox.cpp 0x5E40E3: the partner's check is skipped while the item box is open (the partner's bag is the
+        // box's, and the box can be used alone), and without a partner (the original would crash on it).
+        ItemBox* box = openItemBox();
+        if (subPlayer != nullptr && box == nullptr && subPlayer->getScene()->mBaseRoom == 0xA4 &&
+            subPlayer->getThink()->getStatus() == 0 && subPlayer->getThink()->getAction() == 0xF &&
             heldAtShaft(subPlayer, items()->GetSubBag()->slot(mPartnerCursor).mId))
             return refuse(0x15);
 
@@ -1608,7 +1651,10 @@ namespace game::gui
         const int mainBlock = items()->GetBlock(mainId);
         const int subBlock = items()->GetBlock(subId);
         int mainFree = mainBag->GetFreeNum();
-        // itembox.cpp patches 0x5E4204: the box's free slots (Hook_ExchangeFreeSlots).
+        // itembox.cpp 0x5E4204: a two-slot item going into the box gets a free row in the view first. The item under
+        // the partner's cursor stays the same (the view may scroll with the cursor), so subId still holds.
+        if (box != nullptr)
+            box->makeRoom(this, subBag, mainBlock);
         int subFree = subBag->GetFreeNum();
         if (mainId == 0)
             mainFree--;
@@ -2104,8 +2150,8 @@ namespace game::gui
 
     /// Sets which cursors and commands show for mState, and where they are: the bag's cursor (on the personal item's
     /// icon or a slot's icon), the command highlight, the item window's cursor, the partner's bag cursor and the
-    /// combine target. Called after each state that returns Visibility. The original's 0x5E510E, which the cursor
-    /// handlers of itembox.cpp and inventory.cpp jump to from their patches as "nothing to do".
+    /// combine target. Called after each state that returns Visibility. The original's 0x5E510E, which itembox.cpp's
+    /// cursor patches of the original jump to as "nothing to do".
     void uGUISubMenu::updateVisibility()
     {
         for (mt::cGUIInstAnimation* command : mpCommands)

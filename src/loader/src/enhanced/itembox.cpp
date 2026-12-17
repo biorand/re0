@@ -27,11 +27,17 @@
 //  * Box list (#133), when the mod has RE1HD's other_box GUI: itemboxscreen.cpp shows the whole box
 //    over the box window, a page of 8 at a time. In the box window, up and down then go one item and
 //    left and right a page (Hook_ListKeys).
+//  * The inventory screen's state machine (uGUISubMenu::moveSubMenuMain, 0x5E1D10-0x5E5854) holds most
+//    of the box screen's patch sites. When its C++ port runs (submenu.cpp, installed just before this),
+//    none of them is written: the port calls uGUISubMenu::spItemBox (PortItemBox below) at the same
+//    places, which runs the same handlers. That is what lets the box work with 8-slot bags. When the
+//    original runs, they are patched into it (kStateMachineSites).
 //  * Save data. data0.bin is read and written through ISteamRemoteStorage. After the vanilla data we
 //    keep re0box's IBOX block, one box per save slot. The slot save copies the live box into its slot,
 //    the slot load restores it. With item_box=none, whatever follows the vanilla data is written
 //    back unchanged.
 
+#include "game/gui/sub/uGUISubMenu.h"
 #include "guard.h"
 #include "hook.h"
 #include "inventory.h"
@@ -39,6 +45,7 @@
 #include "itemboxscreen.h"
 #include "loader.h"
 #include "log.h"
+#include "submenu.h"
 #include "x86emit.h"
 
 #include <cstdint>
@@ -193,6 +200,7 @@ namespace
     bool s_listMouse = false;  // kListMouse is as expected: clicks are turned off under the list
     void* s_menu;              // the inventory menu while the box is open (for the list's cursor)
     bool s_installed = false;
+    bool s_port = false;       // the inventory screen runs its C++ port: the box screen goes through PortItemBox
 
     CRITICAL_SECTION s_lock;
     ib::ItemBox s_box;
@@ -510,9 +518,8 @@ namespace
         LogBox("closed");
     }
 
-    // The exchange checks the free slots of both bags. Before a two-slot item goes into the box, make a
-    // free row in the view for it.
-    int __cdecl Hook_ExchangeFreeSlots(void* bag, void* menu, int playerItemSize)
+    // Before a two-slot item goes into the box, make a free row in the view for it.
+    void MakeRoom(void* bag, void* menu, int playerItemSize)
     {
         if (s_open && bag == &s_box.View() && playerItemSize == 2)
         {
@@ -527,8 +534,43 @@ namespace
                 DrawBags(menu);
             }
         }
+    }
+
+    // The exchange checks the free slots of both bags (in place of its call of the partner's).
+    int __cdecl Hook_ExchangeFreeSlots(void* bag, void* menu, int playerItemSize)
+    {
+        MakeRoom(bag, menu, playerItemSize);
         return reinterpret_cast<int(__thiscall*)(void*)>(kGetFreeNum)(bag);
     }
+
+    // The same handlers for the inventory screen's C++ port (submenu.cpp), which calls them where the
+    // original has the patches (uGUISubMenu::ItemBox). The port asks only while the box is open, and
+    // canDrop always.
+    class PortItemBox final : public game::gui::uGUISubMenu::ItemBox
+    {
+    public:
+        using Menu = game::gui::uGUISubMenu;
+
+        bool open() override { return s_open != 0; }
+        bool canDrop() override { return s_allowLeave; }
+        void opening(Menu* menu) override { Hook_MenuOpenAnimation(menu); }
+        void started(Menu* menu) override { Hook_MenuStart(menu); }
+        void playerChanged(Menu* menu) override { Hook_ChangeCharacter(menu); }
+        uint32_t partnerKeys(Menu* menu, uint32_t keys) override
+        {
+            return s_listScreen ? Hook_ListKeys(menu, keys) : keys;
+        }
+        void scrollUp(Menu* menu) override { Hook_ScrollUp(menu); }
+        int scrollDown(Menu* menu, int slot) override { return Hook_ScrollDown(menu, slot); }
+        int scrollLeft(Menu* menu) override { return Hook_ScrollLeft(menu); }
+        int scrollRight(Menu* menu, int slot) override { return Hook_ScrollRight(menu, slot); }
+        int scrollRightTwo(Menu* menu, int slot) override { return Hook_ScrollRightTwo(menu, slot); }
+        bool clicks(Menu*) override
+        {
+            return !(s_open && s_listScreen && enhanced::itemboxscreen::Available());
+        }
+        void makeRoom(Menu* menu, game::chara::cBaggage* bag, int block) override { MakeRoom(bag, menu, block); }
+    } s_portItemBox;
 
     void __cdecl Hook_NewGame()
     {
@@ -778,79 +820,6 @@ namespace
         add(kOrganizeEnd1, t, false);
         patches.push_back(Branch(kOrganizeEnd2, t, false));
 
-        // Cursor up from the first row (jl taken): Hook_ScrollUp(edi), then the original target.
-        t = Trampoline([](Emitter& e) {
-            CallPreserving(e, Fn(&Hook_ScrollUp), Edi);
-            e.Jmp(kCursorNoMove);
-        });
-        ok &= t != 0;
-        {
-            Patch p{&kScrollUp, {}};
-            JccAt(p.bytes, kScrollUp.length, kScrollUp.address, Jl, t);
-            patches.push_back(p);
-        }
-
-        // Cursor down: eax = new index. eax = Hook_ScrollDown(edi, eax); if eax >= 6, no move.
-        t = Trampoline([](Emitter& e) {
-            e.Push(Ecx);
-            e.Push(Edx);
-            e.Push(Eax);
-            e.Push(Edi);
-            e.Call(Fn(&Hook_ScrollDown));
-            e.AddEsp(8);
-            e.Pop(Edx);
-            e.Pop(Ecx);
-            e.CmpEaxImm8(ib::kViewSlots);
-            e.Jcc(Jge, kCursorNoMove);
-            e.Jmp(kScrollDown.address + kScrollDown.length);
-        });
-        add(kScrollDown, t, false);
-
-        // Cursor left: eax = index - 1, flags from the dec. If negative, eax = Hook_ScrollLeft(edi).
-        t = Trampoline([](Emitter& e) {
-            size_t done = e.JccForward(Jns);
-            e.Push(Edx);
-            e.Push(Edi);
-            e.Call(Fn(&Hook_ScrollLeft));
-            e.AddEsp(4);
-            e.Pop(Edx);
-            e.Bind(done);
-            e.MovRegImm(Ecx, 5);
-            e.Jmp(kScrollLeft.address + kScrollLeft.length);
-        });
-        add(kScrollLeft, t, false);
-
-        // Cursor right: eax = index + 1, ecx = 0. eax = Hook_ScrollRight(edi, eax).
-        t = Trampoline([](Emitter& e) {
-            e.Push(Ecx);
-            e.Push(Edx);
-            e.Push(Eax);
-            e.Push(Edi);
-            e.Call(Fn(&Hook_ScrollRight));
-            e.AddEsp(8);
-            e.Pop(Edx);
-            e.Pop(Ecx);
-            e.Jmp(kScrollRight.address + kScrollRight.length);
-        });
-        add(kScrollRight, t, false);
-
-        // Cursor right past the end from a two-slot item: [edi+0x2BC] = Hook_ScrollRightTwo(edi, [edi+0x2BC]).
-        t = Trampoline([](Emitter& e) {
-            e.Push(Eax);
-            e.Push(Ecx);
-            e.Push(Edx);
-            e.PushMem(Edi, static_cast<int32_t>(kMenuPartnerCursor));
-            e.Push(Edi);
-            e.Call(Fn(&Hook_ScrollRightTwo));
-            e.AddEsp(8);
-            e.MovMemReg(Edi, static_cast<int32_t>(kMenuPartnerCursor), Eax);
-            e.Pop(Edx);
-            e.Pop(Ecx);
-            e.Pop(Eax);
-            e.Jmp(kScrollRightTwo.address + kScrollRightTwo.length);
-        });
-        add(kScrollRightTwo, t, false);
-
         // Typewriter with / without an ink ribbon: remember which, and wait for a choice either way
         // (state 2.0f; without a ribbon the game would set 0). Only with item_box=typewriter.
         for (const Site* site : {&kHasRibbon, &kNoRibbon})
@@ -952,69 +921,12 @@ namespace
         });
         add(kTypewriterPhase, t, true);
 
-        // Inventory open animation (ecx = edi = menu, arg 4 = partner panel): arg 1 shows the partner's
-        // bag, i.e. the box.
-        t = Trampoline([](Emitter& e) {
-            e.Pushad();
-            e.Push(Edi);
-            e.Call(Fn(&Hook_MenuOpenAnimation));
-            e.AddEsp(4);
-            e.Test(Eax);
-            e.Popad();
-            size_t go = e.JccForward(Jz);
-            e.MovEspDispImm(4, 1);
-            e.Bind(go);
-            e.Jmp(kChangeFlow);
-        });
-        add(kMenuOpenAnimation, t, true);
-
-        t = Trampoline([](Emitter& e) {
-            CallPreserving(e, Fn(&Hook_MenuStart), Edi);
-            e.Bytes(kMenuStart.expect, kMenuStart.length);
-            e.Jmp(kMenuStart.address + kMenuStart.length);
-        });
-        add(kMenuStart, t, false);
-
-        t = Trampoline([](Emitter& e) {
-            CallPreserving(e, Fn(&Hook_ChangeCharacter), Edi);
-            e.Bytes(kMenuChangeCharacter.expect, kMenuChangeCharacter.length);
-            e.Jmp(kMenuChangeCharacter.address + kMenuChangeCharacter.length);
-        });
-        add(kMenuChangeCharacter, t, false);
-
         t = Trampoline([](Emitter& e) {
             CallPreserving(e, Fn(&Hook_MenuClose));
             e.Bytes(kMenuClose.expect, kMenuClose.length);
             e.Jmp(kMenuClose.address + kMenuClose.length);
         });
         add(kMenuClose, t, false);
-
-        // Exchange: `call count_free_slots` with ecx = the partner's bag; the player's item size is at
-        // [esp+0x20] at the call (+4 for our return address).
-        t = Trampoline([](Emitter& e) {
-            e.PushEspDisp(0x20 + 4);
-            e.Push(Edi);
-            e.Push(Ecx);
-            e.Call(Fn(&Hook_ExchangeFreeSlots));
-            e.AddEsp(12);
-            e.Ret();
-        });
-        add(kExchangeFreeSlots, t, true);
-
-        // The check that keeps both shaft keys from one character reads the partner (ecx), which is
-        // null when the box is used alone. Skip it while the box is open.
-        t = Trampoline([](Emitter& e) {
-            e.Test(Ecx);
-            size_t skip1 = e.JccForward(Jz);
-            e.CmpByteAbs(reinterpret_cast<uintptr_t>(&s_open), 0);
-            size_t skip2 = e.JccForward(Jnz);
-            e.Jmp(kGetScene);
-            e.Bind(skip1);
-            e.Bind(skip2);
-            e.AddEsp(4);
-            e.Jmp(kShaftCheckSkip);
-        });
-        add(kShaftCheck, t, true);
 
         // New game: empty the box.
         t = Trampoline([](Emitter& e) {
@@ -1047,7 +959,151 @@ namespace
                 e.Ret();
             });
             add(kInventoryUnits, t, false);
+        }
+    }
 
+    // The box screen's patches inside the inventory's state machine (uGUISubMenu::moveSubMenuMain), written
+    // only when the original runs. With its C++ port, PortItemBox does the same at the same places.
+    void BuildStateMachinePatches(std::vector<Patch>& patches, bool& ok)
+    {
+        auto add = [&](const Site& site, uintptr_t t, bool call) {
+            ok &= t != 0;
+            patches.push_back(Branch(site, t, call));
+        };
+        uintptr_t t;
+
+        // Cursor up from the first row (jl taken): Hook_ScrollUp(edi), then the original target.
+        t = Trampoline([](Emitter& e) {
+            CallPreserving(e, Fn(&Hook_ScrollUp), Edi);
+            e.Jmp(kCursorNoMove);
+        });
+        ok &= t != 0;
+        {
+            Patch p{&kScrollUp, {}};
+            JccAt(p.bytes, kScrollUp.length, kScrollUp.address, Jl, t);
+            patches.push_back(p);
+        }
+
+        // Cursor down: eax = new index. eax = Hook_ScrollDown(edi, eax); if eax >= 6, no move.
+        t = Trampoline([](Emitter& e) {
+            e.Push(Ecx);
+            e.Push(Edx);
+            e.Push(Eax);
+            e.Push(Edi);
+            e.Call(Fn(&Hook_ScrollDown));
+            e.AddEsp(8);
+            e.Pop(Edx);
+            e.Pop(Ecx);
+            e.CmpEaxImm8(ib::kViewSlots);
+            e.Jcc(Jge, kCursorNoMove);
+            e.Jmp(kScrollDown.address + kScrollDown.length);
+        });
+        add(kScrollDown, t, false);
+
+        // Cursor left: eax = index - 1, flags from the dec. If negative, eax = Hook_ScrollLeft(edi).
+        t = Trampoline([](Emitter& e) {
+            size_t done = e.JccForward(Jns);
+            e.Push(Edx);
+            e.Push(Edi);
+            e.Call(Fn(&Hook_ScrollLeft));
+            e.AddEsp(4);
+            e.Pop(Edx);
+            e.Bind(done);
+            e.MovRegImm(Ecx, 5);
+            e.Jmp(kScrollLeft.address + kScrollLeft.length);
+        });
+        add(kScrollLeft, t, false);
+
+        // Cursor right: eax = index + 1, ecx = 0. eax = Hook_ScrollRight(edi, eax).
+        t = Trampoline([](Emitter& e) {
+            e.Push(Ecx);
+            e.Push(Edx);
+            e.Push(Eax);
+            e.Push(Edi);
+            e.Call(Fn(&Hook_ScrollRight));
+            e.AddEsp(8);
+            e.Pop(Edx);
+            e.Pop(Ecx);
+            e.Jmp(kScrollRight.address + kScrollRight.length);
+        });
+        add(kScrollRight, t, false);
+
+        // Cursor right past the end from a two-slot item: [edi+0x2BC] = Hook_ScrollRightTwo(edi, [edi+0x2BC]).
+        t = Trampoline([](Emitter& e) {
+            e.Push(Eax);
+            e.Push(Ecx);
+            e.Push(Edx);
+            e.PushMem(Edi, static_cast<int32_t>(kMenuPartnerCursor));
+            e.Push(Edi);
+            e.Call(Fn(&Hook_ScrollRightTwo));
+            e.AddEsp(8);
+            e.MovMemReg(Edi, static_cast<int32_t>(kMenuPartnerCursor), Eax);
+            e.Pop(Edx);
+            e.Pop(Ecx);
+            e.Pop(Eax);
+            e.Jmp(kScrollRightTwo.address + kScrollRightTwo.length);
+        });
+        add(kScrollRightTwo, t, false);
+
+        // Inventory open animation (ecx = edi = menu, arg 4 = partner panel): arg 1 shows the partner's
+        // bag, i.e. the box.
+        t = Trampoline([](Emitter& e) {
+            e.Pushad();
+            e.Push(Edi);
+            e.Call(Fn(&Hook_MenuOpenAnimation));
+            e.AddEsp(4);
+            e.Test(Eax);
+            e.Popad();
+            size_t go = e.JccForward(Jz);
+            e.MovEspDispImm(4, 1);
+            e.Bind(go);
+            e.Jmp(kChangeFlow);
+        });
+        add(kMenuOpenAnimation, t, true);
+
+        t = Trampoline([](Emitter& e) {
+            CallPreserving(e, Fn(&Hook_MenuStart), Edi);
+            e.Bytes(kMenuStart.expect, kMenuStart.length);
+            e.Jmp(kMenuStart.address + kMenuStart.length);
+        });
+        add(kMenuStart, t, false);
+
+        t = Trampoline([](Emitter& e) {
+            CallPreserving(e, Fn(&Hook_ChangeCharacter), Edi);
+            e.Bytes(kMenuChangeCharacter.expect, kMenuChangeCharacter.length);
+            e.Jmp(kMenuChangeCharacter.address + kMenuChangeCharacter.length);
+        });
+        add(kMenuChangeCharacter, t, false);
+
+        // Exchange: `call count_free_slots` with ecx = the partner's bag; the player's item size is at
+        // [esp+0x20] at the call (+4 for our return address).
+        t = Trampoline([](Emitter& e) {
+            e.PushEspDisp(0x20 + 4);
+            e.Push(Edi);
+            e.Push(Ecx);
+            e.Call(Fn(&Hook_ExchangeFreeSlots));
+            e.AddEsp(12);
+            e.Ret();
+        });
+        add(kExchangeFreeSlots, t, true);
+
+        // The check that keeps both shaft keys from one character reads the partner (ecx), which is
+        // null when the box is used alone. Skip it while the box is open.
+        t = Trampoline([](Emitter& e) {
+            e.Test(Ecx);
+            size_t skip1 = e.JccForward(Jz);
+            e.CmpByteAbs(reinterpret_cast<uintptr_t>(&s_open), 0);
+            size_t skip2 = e.JccForward(Jnz);
+            e.Jmp(kGetScene);
+            e.Bind(skip1);
+            e.Bind(skip2);
+            e.AddEsp(4);
+            e.Jmp(kShaftCheckSkip);
+        });
+        add(kShaftCheck, t, true);
+
+        if (s_listScreen)
+        {
             // ebx = Hook_ListKeys(edi, ebx), then the original test.
             t = Trampoline([](Emitter& e) {
                 e.Push(Eax);
@@ -1189,19 +1245,17 @@ namespace enhanced
             return;
         }
 
+        // The inventory screen's C++ port (submenu.cpp, installed just before) runs instead of the original state
+        // machine: the box screen then goes through PortItemBox, and its sites in the original aren't written.
+        s_port = SubmenuPortInstalled();
         std::vector<const Site*> sites = {&kSaveRead, &kSaveWrite};
         if (s_mode != Mode::None)
         {
             for (const Site* s : {&kGetSubBag, &kOrganizePartner, &kOrganizePartnerBag, &kOrganizeEnd1, &kOrganizeEnd2,
-                                  &kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo,
-                                  &kTypewriterPhase, &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter,
-                                  &kMenuClose, &kExchangeFreeSlots, &kShaftCheck, &kNewGame, &kSaveSlot, &kLoadSlot})
+                                  &kTypewriterPhase, &kMenuClose, &kNewGame, &kSaveSlot, &kLoadSlot})
                 sites.push_back(s);
             if (s_listScreen)
-            {
                 sites.push_back(&kInventoryUnits);
-                sites.push_back(&kListKeys);
-            }
             if (s_mode == Mode::Typewriter)
             {
                 for (const Site* s : {&kHasRibbon, &kNoRibbon, &kTypewriterChoice})
@@ -1212,10 +1266,19 @@ namespace enhanced
                 for (const Site* s : {&kBoxExamine, &kObstacleTableCmp, &kObstacleTableMov})
                     sites.push_back(s);
             }
-            if (!s_allowLeave)
+            if (!s_port)
             {
-                sites.push_back(&kLeaveSound);
-                sites.push_back(&kLeaveState);
+                for (const Site* s : {&kScrollUp, &kScrollDown, &kScrollLeft, &kScrollRight, &kScrollRightTwo,
+                                      &kMenuOpenAnimation, &kMenuStart, &kMenuChangeCharacter, &kExchangeFreeSlots,
+                                      &kShaftCheck})
+                    sites.push_back(s);
+                if (s_listScreen)
+                    sites.push_back(&kListKeys);
+                if (!s_allowLeave)
+                {
+                    sites.push_back(&kLeaveSound);
+                    sites.push_back(&kLeaveState);
+                }
             }
         }
         bool sitesOk = true;
@@ -1239,8 +1302,8 @@ namespace enhanced
             return;
         }
         // Not required, and checked only once the box will be installed: without it, a click in the box
-        // window still acts on the window under the list.
-        if (s_mode != Mode::None && s_listScreen)
+        // window still acts on the window under the list. (The port turns them off itself.)
+        if (s_mode != Mode::None && s_listScreen && !s_port)
         {
             s_listMouse = CheckSite(kListMouse, true);
             if (!s_listMouse)
@@ -1257,7 +1320,11 @@ namespace enhanced
         bool ok = true;
         BuildSavePatches(patches, ok);
         if (s_mode != Mode::None)
+        {
             BuildBoxPatches(patches, ok);
+            if (!s_port)
+                BuildStateMachinePatches(patches, ok);
+        }
         if (!ok)
         {
             Log("itembox: error: trampoline space exhausted; nothing installed");
@@ -1283,8 +1350,13 @@ namespace enhanced
             return;
         }
         s_installed = true;
-        Log("itembox: installed %zu patches (%s)", patches.size(),
-            s_mode != Mode::None ? "item box and save data" : "save data pass-through only");
+        // Only now: an item box that failed to install leaves the port without one.
+        if (s_mode != Mode::None && s_port)
+            game::gui::uGUISubMenu::spItemBox = &s_portItemBox;
+        Log("itembox: installed %zu patches (%s%s)", patches.size(),
+            s_mode != Mode::None ? "item box and save data" : "save data pass-through only",
+            s_mode == Mode::None ? "" : s_port ? "; the box screen through the inventory screen's C++ port"
+                                               : "; the box screen patched into the original inventory screen");
     }
 
     bool ItemBoxEnabled()

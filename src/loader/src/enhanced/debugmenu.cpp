@@ -1112,7 +1112,7 @@ namespace
             if (enhanced::InventoryInstalled() && enhanced::SubmenuPortInstalled())
                 b.Row(1, "Bag slots  < %d >  (both characters)", BagSlotCount());
             else
-                b.Row(1, "Bag slots  6  (8 needs the inventory port; off with an item box)");
+                b.Row(1, "Bag slots  6  (8 needs the inventory port; see enhanced.log)");
             const int32_t* slots = BagSlots(s_character);
             for (int i = 0; i < BagSlotCount(); i++)
             {

@@ -128,7 +128,7 @@ namespace
         std::string doorSkip; // door_skip= (doorskip.cpp), overrides the press and the [ENHANCED] DoorSkip setting
         bool doorSkipSet = false;
         std::string configIni; // config_ini= (configsave.cpp): the game's config.ini goes to this file instead
-        bool submenuPort = false; // submenu_port=1 (submenu.cpp): the inventory's state machine runs the C++ port
+        bool submenuPortOff = false; // submenu_port=0 (submenu.cpp): the inventory's state machine stays the original
         bool spawnLog = true;
         int spawnLogDelayMs = 1000;
         enhanced::bot::BotIniConfig bot;
@@ -287,8 +287,8 @@ namespace
         }
         else if (_stricmp(key, "submenu_port") == 0)
         {
-            s_debug.submenuPort = std::atoi(value) != 0;
-            enhanced::Log("debug: submenu_port=%d", s_debug.submenuPort ? 1 : 0);
+            s_debug.submenuPortOff = std::atoi(value) == 0;
+            enhanced::Log("debug: submenu_port=%d", s_debug.submenuPortOff ? 0 : 1);
         }
         else if (_stricmp(key, "warp_list") == 0)
         {
@@ -906,9 +906,9 @@ namespace enhanced
         return true;
     }
 
-    bool DebugSubmenuPort()
+    bool DebugSubmenuPortOff()
     {
-        return s_debug.enabled && s_debug.submenuPort;
+        return s_debug.enabled && s_debug.submenuPortOff;
     }
 
     bool DebugEnabled()

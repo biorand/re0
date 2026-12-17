@@ -85,6 +85,54 @@ namespace game::gui
         /// The extension in use, or nullptr: the game's 6 slots.
         static inline SlotCells* spSlotCells = nullptr;
 
+        /// An item box: our extension, for enhanced/itembox.cpp's box shared by both characters. While it is open, the
+        /// partner's bag (sItem::GetSubBag) is a six-slot view of the box in the partner's window, which the partner's
+        /// cursor scrolls at the view's first and last rows instead of wrapping. Each method stands for a patch that
+        /// itembox.cpp writes into the original moveSubMenuMain when the port doesn't run (the original's address is
+        /// given), and does what that patch does. The port calls them only while open() is true, except canDrop, as
+        /// their patches only change something while the box is open; their closed-box behaviour is the original's
+        /// for 6 slots, which a bag of 8 can't use.
+        class ItemBox
+        {
+        public:
+            /// Whether the box is open: the partner's bag is its view.
+            virtual bool open() = 0;
+            /// Whether the item window's Drop row may drop items (allow_leave); else it refuses with sound 0x805 and
+            /// the state stays (0x5E39A4, 0x5E39AD). Asked whenever there is an item box, open or not.
+            virtual bool canDrop() = 0;
+            /// The opening shows the partner's window, which is the box: sets mPartnerShown, and the port asks for
+            /// flow 1 instead of 4 (0x5E1EBF).
+            virtual void opening(uGUISubMenu* menu) = 0;
+            /// The fade has ended, before the state goes to Bag: the box can be used alone (mPartnerMode), and the box
+            /// list shows (0x5E1EF6).
+            virtual void started(uGUISubMenu* menu) = 0;
+            /// The controlled character has changed (playerChange): mPartnerMode for the new one (0x5E2F3A).
+            virtual void playerChanged(uGUISubMenu* menu) = 0;
+            /// The partner's bag's direction keys (getPadRepeat's bits): the box list remaps them, and turns a page for
+            /// left and right. Returns the keys the cursor then follows (0x5E3BC5).
+            virtual uint32_t partnerKeys(uGUISubMenu* menu, uint32_t keys) = 0;
+            /// Up from the partner's top row: scrolls the view up a row (0x5E3BDA). The cursor then stays.
+            virtual void scrollUp(uGUISubMenu* menu) = 0;
+            /// Down to slot (the cursor's + 2): scrolls the view down a row past its last one. Returns the slot the
+            /// cursor goes to, 6 or more for none (0x5E3CA5).
+            virtual int scrollDown(uGUISubMenu* menu, int slot) = 0;
+            /// Left from slot 0: scrolls the view up a row. Returns the slot the cursor goes to (0x5E3D61).
+            virtual int scrollLeft(uGUISubMenu* menu) = 0;
+            /// Right from a one-slot item to slot (6, past the view): scrolls the view down a row. Returns the slot the
+            /// cursor goes to (0x5E3E6D).
+            virtual int scrollRight(uGUISubMenu* menu, int slot) = 0;
+            /// Right from a two-slot item to slot (6 or 7, past the view): the same (0x5E3ECA).
+            virtual int scrollRightTwo(uGUISubMenu* menu, int slot) = 0;
+            /// Whether a click in the partner's window counts: not while the box list covers it (0x5E3EE5).
+            virtual bool clicks(uGUISubMenu* menu) = 0;
+            /// An exchange is about to count bag's free slots for an item of block slots from the controlled
+            /// character's bag: for a two-slot item, the box makes room in its view, and may move mPartnerCursor
+            /// (0x5E4204).
+            virtual void makeRoom(uGUISubMenu* menu, chara::cBaggage* bag, int block) = 0;
+        };
+        /// The item box in use, or nullptr: no item box.
+        static inline ItemBox* spItemBox = nullptr;
+
         // mState: moveSubMenuMain's states.
         static constexpr int kStateOpen = 0;         ///< plays the opening
         static constexpr int kStateOpening = 1;      ///< waits for the fade
@@ -204,8 +252,9 @@ namespace game::gui
         void startItemProperty(int mode, bool flag);
 
         /// The inventory screen's main state machine (mState, the k*State constants), run by move while mSubFlow is
-        /// 0. Implemented here (the port of the original; enhanced/submenu.cpp jumps to it when the debug option
-        /// submenu_port is on); behaves as the original with 6 bag slots.
+        /// 0. Implemented here (the port of the original; enhanced/submenu.cpp jumps to it whenever the original is the
+        /// Jan 28 2025 build's); behaves as the original with 6 bag slots, and with itembox.cpp's patches through
+        /// spItemBox.
         /// @address 0x5E1D10
         void moveSubMenuMain();
 
@@ -442,6 +491,8 @@ namespace game::gui
         int hitBagSlot(BagWindow& window, chara::cBaggage* bag, const mt::MtVector3& mouse);
         /// How many slots the item in bag's slot takes: 2 for a two-slot item, else 1.
         static int slotBlock(chara::cBaggage* bag, int slot);
+        /// spItemBox while the box is open (the partner's bag is its view), else nullptr.
+        static ItemBox* openItemBox();
     };
     static_assert(sizeof(uGUISubMenu::BagWindow) == 0x98);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpPairIcons) == 0x00);
