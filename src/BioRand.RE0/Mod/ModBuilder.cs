@@ -69,6 +69,11 @@ public sealed class ModBuilder
     public List<ArrangeEdit> ArrangeEdits { get; } = [];
 
     /// <summary>
+    /// Records to append to room blocks of the placement tables, applied after <see cref="ArrangeEdits"/>.
+    /// </summary>
+    public List<ArrangeAddition> ArrangeAdditions { get; } = [];
+
+    /// <summary>
     /// Doors whose target changed (door randomizer).
     /// </summary>
     public List<DoorChange> DoorChanges { get; } = [];
@@ -143,19 +148,31 @@ public sealed class ModBuilder
     }
 
     /// <summary>
-    /// Applies <see cref="ArrangeEdits"/> to the vanilla <c>loctbl.arc</c>. Tables without edits
-    /// keep their original compressed data.
+    /// Applies <see cref="ArrangeEdits"/>, then <see cref="ArrangeAdditions"/>, to the vanilla
+    /// <c>loctbl.arc</c>. Tables without edits or additions keep their original compressed data.
     /// </summary>
     public byte[] BuildLocTbl()
     {
         var arc = VanillaLocTbl;
         var arcBuilder = arc.ToBuilder();
         var tables = new Dictionary<string, ArrangeFile>(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in ArrangeEdits.GroupBy(x => x.Table, StringComparer.OrdinalIgnoreCase))
-            tables[group.Key] = ArrangeEdit.ApplyAll(ReadVanillaTable(group.Key), group);
+        var names = ArrangeEdits.Select(x => x.Table)
+            .Concat(ArrangeAdditions.Select(x => x.Table))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            var table = ReadVanillaTable(name);
+            var edits = ArrangeEdits.Where(x => string.Equals(x.Table, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (edits.Length != 0)
+                table = ArrangeEdit.ApplyAll(table, edits);
+            var additions = ArrangeAdditions.Where(x => string.Equals(x.Table, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (additions.Length != 0)
+                table = ArrangeAddition.ApplyAll(table, additions);
+            tables[name] = table;
+        }
         if (ItemBoxes.Count != 0)
         {
-            // Records are only added for the boxes, after any edit of locfix00 (edits address vanilla indices).
+            // Records are only added for the boxes, after any edit or addition of locfix00 (edits address vanilla indices).
             var locfix = (tables.TryGetValue(LocTbl.Obstacles, out var edited) ? edited : ReadVanillaTable(LocTbl.Obstacles)).ToBuilder();
             ItemBoxRooms.AddObstacles(locfix, ItemBoxes);
             tables[LocTbl.Obstacles] = locfix.ToArrangeFile();
@@ -205,7 +222,7 @@ public sealed class ModBuilder
     public IReadOnlyDictionary<string, byte[]> BuildFiles()
     {
         var files = new SortedDictionary<string, byte[]>(_files, StringComparer.Ordinal);
-        if (ArrangeEdits.Count != 0 || ItemBoxes.Count != 0)
+        if (ArrangeEdits.Count != 0 || ArrangeAdditions.Count != 0 || ItemBoxes.Count != 0)
             files[GetModPath(LocTbl.ArcPath)] = BuildLocTbl();
         foreach (var (name, data) in BuildSceneArcs())
             files[GetModPath(DoorScriptPatcher.GetSceneArcPath(name))] = data;

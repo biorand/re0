@@ -216,7 +216,7 @@ public static class Re0ConfigurationDefinition
     {
         var page = result.CreatePage("Enemies");
         var group = page.CreateGroup("General");
-        group.Warning = "Enemies keep their vanilla positions and numbers. Bosses and scripted enemies are never changed.";
+        group.Warning = "Enemies keep their vanilla positions and numbers unless Enemy Count is on. Bosses and scripted enemies are never changed.";
         group.Items.Add(new GroupItem()
         {
             Id = EnemyRandomizerOptions.RoomsKey,
@@ -237,6 +237,8 @@ public static class Re0ConfigurationDefinition
             Options = EnemyRandomizerOptions.DifficultyOptions,
             Default = nameof(EnemyDifficulty.Vanilla)
         });
+
+        AddEnemyCountOptions(page);
 
         group = page.CreateGroup("Enemy Distribution");
         group.Warning = "Relative number of randomized rooms given each kind of enemy. A room given zombies swaps between zombie models. Rooms only get enemies that fit them.";
@@ -259,6 +261,54 @@ public static class Re0ConfigurationDefinition
                 Default = family.DefaultWeight
             });
         }
+    }
+
+    private static void AddEnemyCountOptions(RandomizerConfigurationDefinition.Page page)
+    {
+        var group = page.CreateGroup("Enemy Count");
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyCountOptions.EnabledKey,
+            Label = "Randomize enemy count",
+            Description = "Change how many enemies each room has. Normal only. Added enemies are of the room's kind of enemy (or a random kind in a room that had none). " +
+                "Bosses, scripted enemies, save rooms and rooms with a script that counts enemies are left alone, so some rooms keep more than Max. " +
+                "Start a new game for each seed: a save from another seed can put added enemies in the wrong place.",
+            Type = "switch",
+            Default = false
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyCountOptions.MinKey,
+            Label = "Min. enemies per room",
+            Description = "Fewest enemies a room is given. Rooms that keep fixed enemies can have more.",
+            Type = "range",
+            Min = 0,
+            Max = EnemyCountOptions.MaxPerRoom,
+            Step = 1,
+            Default = EnemyCountOptions.DefaultMin
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyCountOptions.MaxKey,
+            Label = "Max. enemies per room",
+            Description = "Most enemies a room is given. Rooms with little open floor get fewer.",
+            Type = "range",
+            Min = 0,
+            Max = EnemyCountOptions.MaxPerRoom,
+            Step = 1,
+            Default = EnemyCountOptions.DefaultMax
+        });
+        group.Items.Add(new GroupItem()
+        {
+            Id = EnemyCountOptions.EmptyRoomsPercentKey,
+            Label = "Rooms without enemies (%)",
+            Description = "Percentage of the rooms without enemies in the original game that are given some.",
+            Type = "range",
+            Min = 0,
+            Max = 100,
+            Step = 1,
+            Default = EnemyCountOptions.DefaultEmptyRoomsPercent
+        });
     }
 
     private static void AddHealthOptions(RandomizerConfigurationDefinition result)

@@ -13,7 +13,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// <c>arrange\loctbl0100</c>; the loader's debug spawn log uses the same addresses), and every
 /// door change (room code, door index, vanilla and new target room and entry or sealed, and vanilla
 /// <c>.bes2</c> opcode offsets). With door randomization, rooms left out of the seed are not listed,
-/// and <c>start</c> is the room and entry the loader warps a new game to.
+/// and <c>start</c> is the room and entry the loader warps a new game to. With Enemy Count on,
+/// <c>enemyCount</c> lists the records it removes and adds.
 /// </summary>
 public static class SpoilerJson
 {
@@ -111,6 +112,9 @@ public static class SpoilerJson
                 json["partnerJoin"] = new JsonObject { ["room"] = joinRoom, ["entry"] = joinEntry };
             json["rooms"] = new JsonArray([.. doorResult.Rooms.Select(x => JsonValue.Create(x))]);
         }
+        // Only with Enemy Count on, so the file is unchanged otherwise.
+        if (!generation.EnemyCount.IsEmpty)
+            json["enemyCount"] = CreateEnemyCount(generation.EnemyCount, removedEnemyRooms);
         // Only with custom enemy or boss HP on, so the file is unchanged otherwise.
         if (generation.Health is { IsEmpty: false } health)
         {
@@ -144,6 +148,46 @@ public static class SpoilerJson
             };
         }
         return json.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// <summary>
+    /// The records Enemy Count removes from and adds to the Normal table, addressed like the enemy edits.
+    /// </summary>
+    private static JsonObject CreateEnemyCount(EnemyCountResult count, IReadOnlyCollection<string> removedEnemyRooms)
+    {
+        var removed = new JsonArray();
+        foreach (var removal in count.Removed)
+        {
+            if (removedEnemyRooms.Contains(removal.Room, StringComparer.OrdinalIgnoreCase))
+                continue;
+            removed.Add(new JsonObject
+            {
+                ["room"] = removal.Room,
+                ["index"] = removal.EntryIndex,
+                ["oldType"] = removal.Type,
+                ["oldState"] = removal.State,
+                ["oldParam"] = removal.Param,
+                ["name"] = EnemyTypes.GetName(removal.Type),
+            });
+        }
+        var added = new JsonArray();
+        foreach (var addition in count.Added)
+        {
+            if (removedEnemyRooms.Contains(addition.Room, StringComparer.OrdinalIgnoreCase))
+                continue;
+            added.Add(new JsonObject
+            {
+                ["room"] = addition.Room,
+                ["index"] = addition.EntryIndex,
+                ["type"] = addition.Type,
+                ["state"] = addition.State,
+                ["param"] = addition.Param,
+                ["pos"] = new JsonArray(addition.Position.X, addition.Position.Y, addition.Position.Z),
+                ["rotY"] = addition.RotationY,
+                ["name"] = EnemyTypes.GetName(addition.Type),
+            });
+        }
+        return new JsonObject { ["removed"] = removed, ["added"] = added };
     }
 
     public static byte[] CreateBytes(Map map, int seed, Re0Generation generation, string version, IReadOnlyCollection<string>? removedEnemyRooms = null) =>

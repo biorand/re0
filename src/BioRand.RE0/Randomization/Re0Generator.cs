@@ -13,7 +13,9 @@ public sealed class Re0Generation(
     ImmutableArray<EnemyEdit> enemies,
     string spoilerLog,
     DoorRandomizerResult? doors = null,
-    EnemyHealthResult? health = null)
+    EnemyHealthResult? health = null,
+    EnemyCountResult? enemyCount = null,
+    ImmutableArray<EnemyEdit>? typeEdits = null)
 {
     /// <summary>
     /// The map the keys were placed on: the input map, or a copy with the new door targets when
@@ -35,9 +37,15 @@ public sealed class Re0Generation(
 
     /// <summary>
     /// In-place changes to the enemy records of <c>arrange\loctbl0100</c> (Normal; Easy and Hard
-    /// have the same records at the same indices).
+    /// have the same records at the same indices). Records that Enemy Count removes are left out.
     /// </summary>
     public ImmutableArray<EnemyEdit> Enemies => enemies;
+
+    /// <summary>
+    /// <see cref="Enemies"/> plus the type edits of the records Enemy Count removes. Removals only
+    /// apply to the Normal table, so any other table still needs those edits.
+    /// </summary>
+    public ImmutableArray<EnemyEdit> TypeEdits => typeEdits ?? enemies;
 
     /// <summary>
     /// Non-key placements.
@@ -55,6 +63,11 @@ public sealed class Re0Generation(
     /// </summary>
     public EnemyHealthResult? Health => health;
 
+    /// <summary>
+    /// Enemy records Enemy Count removes from and adds to the Normal table; empty when it is off.
+    /// </summary>
+    public EnemyCountResult EnemyCount => enemyCount ?? EnemyCountResult.Empty;
+
     public string SpoilerLog => spoilerLog;
 }
 
@@ -69,7 +82,14 @@ public static class Re0Generator
     /// </summary>
     public const int MaxDoorLayouts = 20;
 
-    public static Re0Generation Generate(Map map, RandomizerConfiguration config, int seed, EnemyTable? enemyTable = null)
+    /// <param name="excludedRooms">Rooms (codes) Enemy Count leaves alone, e.g. rooms whose enemies a test removes.</param>
+    public static Re0Generation Generate(
+        Map map,
+        RandomizerConfiguration config,
+        int seed,
+        EnemyTable? enemyTable = null,
+        EnemySpawnTable? spawnTable = null,
+        IReadOnlyCollection<string>? excludedRooms = null)
     {
         DoorRandomizerResult? doors = null;
         KeyRandomizerResult keys;
@@ -92,10 +112,23 @@ public static class Re0Generator
             keys = KeyRandomizer.Vanilla(map);
         }
         var items = new ItemRandomizer().Randomize(map, config, CreateRng(seed, "item"), keys.Placements);
-        var enemies = new EnemyRandomizer().Randomize(enemyTable ?? EnemyTable.LoadEmbedded(), map, config, CreateRng(seed, "enemy"));
+        enemyTable ??= EnemyTable.LoadEmbedded();
+        var typeEdits = new EnemyRandomizer().Randomize(enemyTable, map, config, CreateRng(seed, "enemy"));
+        // The enemy-count stage is drawn only when the switch is on, so other seeds are unchanged.
+        var enemyCount = EnemyCountOptions.FromConfiguration(config).Enabled
+            ? new EnemyCountRandomizer().Randomize(enemyTable, spawnTable ?? EnemySpawnTable.LoadEmbedded(), typeEdits, map, config, CreateRng(seed, "enemy-count"))
+            : EnemyCountResult.Empty;
+        if (excludedRooms is { Count: > 0 })
+        {
+            var excluded = excludedRooms.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            enemyCount = new EnemyCountResult(
+                [.. enemyCount.Removed.Where(x => !excluded.Contains(x.Room))],
+                [.. enemyCount.Added.Where(x => !excluded.Contains(x.Room))]);
+        }
+        var enemies = enemyCount.WithoutRemoved(typeEdits);
         var health = new EnemyHealthRandomizer().Randomize(config, CreateRng(seed, "health-enemy"), CreateRng(seed, "health-boss"));
-        var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, doors, health);
-        return new Re0Generation(map, keys, items, enemies, log, doors, health);
+        var log = CreateSpoilerLog(map, vanillaMap, seed, keys, items, enemies, enemyCount, doors, health);
+        return new Re0Generation(map, keys, items, enemies, log, doors, health, enemyCount, typeEdits);
     }
 
     /// <summary>
@@ -146,6 +179,7 @@ public static class Re0Generator
         KeyRandomizerResult keys,
         ImmutableArray<ItemPlacement> items,
         ImmutableArray<EnemyEdit> enemies,
+        EnemyCountResult enemyCount,
         DoorRandomizerResult? doors,
         EnemyHealthResult? health)
     {
@@ -203,6 +237,25 @@ public static class Re0Generator
             logger.Pop();
         }
 
+        // Only with Enemy Count on, so the log is unchanged otherwise.
+        if (!enemyCount.IsEmpty)
+        {
+            logger.LogHeader("Enemy Count");
+            var rooms = enemyCount.Removed.Select(x => x.Room)
+                .Concat(enemyCount.Added.Select(x => x.Room))
+                .Distinct()
+                .OrderBy(RoomIds.GetIndex);
+            foreach (var room in rooms)
+            {
+                logger.Push(GetRoomLabel(map, room));
+                foreach (var removal in enemyCount.Removed.Where(x => x.Room == room))
+                    logger.LogLine($"{removal.EntryIndex}: {EnemyTypes.GetName(removal.Type)} removed");
+                foreach (var addition in enemyCount.Added.Where(x => x.Room == room))
+                    logger.LogLine(DescribeAddition(addition));
+                logger.Pop();
+            }
+        }
+
         // Only with custom enemy or boss HP on, so the log is unchanged otherwise.
         if (health is { IsEmpty: false })
         {
@@ -249,6 +302,15 @@ public static class Re0Generator
     internal static string DescribeDoor(Map map, DoorChange change) => change.NewTarget is string target
         ? $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> {GetRoomLabel(map, target)}, entry {change.NewTargetEntry}"
         : $"door {change.DoorId} (was {GetRoomLabel(map, change.OldTarget)}) -> sealed";
+
+    internal static string DescribeAddition(EnemyAddition addition)
+    {
+        var p = addition.Position;
+        var result = string.Create(CultureInfo.InvariantCulture, $"{addition.EntryIndex}: {EnemyTypes.GetName(addition.Type)} added at ({p.X:0}, {p.Y:0}, {p.Z:0})");
+        if (addition.Param != 0)
+            result += $" (HP tier {addition.Param})";
+        return result;
+    }
 
     private static string DescribeEnemy(EnemyEdit edit)
     {

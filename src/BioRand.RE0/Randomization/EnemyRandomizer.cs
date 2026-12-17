@@ -71,8 +71,9 @@ public sealed class EnemyRandomizerOptions
 /// family (zombie models).
 /// </summary>
 /// <remarks>
-/// Unlike classic, records can not be added or removed (that would shift save slots), so the number
-/// of enemies per room stays vanilla. Rules, from <see cref="ArrangeEnemyInfo"/> and the Enemy IDs
+/// This randomizer only changes the types of existing records, so the number of enemies per room
+/// stays vanilla. Enemy Count (<see cref="EnemyCountRandomizer"/>, off by default) adds and removes
+/// records on the Normal table afterwards. Rules, from <see cref="ArrangeEnemyInfo"/> and the Enemy IDs
 /// and Enemy Spawn Format wiki pages:
 /// <list type="bullet">
 /// <item>Boss rooms stay vanilla. Bosses, Edward, Mimicry Marcus, Leeches, Crows, Giant Spiders,
@@ -208,7 +209,7 @@ public sealed class EnemyRandomizer
         return currentParam < targetInfo.HpTierCount ? currentParam : (ushort)0;
     }
 
-    private static ushort NextTier(ImmutableArray<ushort> tiers, EnemyDifficulty difficulty, Rng rng)
+    internal static ushort NextTier(ImmutableArray<ushort> tiers, EnemyDifficulty difficulty, Rng rng)
     {
         var half = tiers.Length / 2;
         var (start, end) = difficulty switch

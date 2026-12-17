@@ -7,7 +7,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Randomization;
 /// An in-place change to one enemy record of a <c>.loc2</c> table: the record at
 /// <see cref="EntryIndex"/> of <see cref="Room"/> gets a new type, and the fields that depend on the
 /// type (<c>state</c> at +0x05, <c>param</c> at +0x06). Every other byte, including the flags and the
-/// position, stays. Records are never added or removed, because that would shift the save slots.
+/// position, stays. An edit never adds or removes a record; Enemy Count
+/// (<see cref="EnemyCountRandomizer"/>, off by default) does that separately, on the Normal table only.
 /// </summary>
 /// <remarks>
 /// The entry indices come from <c>arrange\loctbl0100</c> (Normal). Easy (<c>loctbl0000</c>) and Hard

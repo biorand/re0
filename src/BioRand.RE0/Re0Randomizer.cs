@@ -56,8 +56,8 @@ public sealed class Re0Randomizer
     /// </summary>
     public Re0Generation Generate(RandomizerInput input) => Generate(input, GetConfiguration(input));
 
-    private Re0Generation Generate(RandomizerInput input, RandomizerConfiguration configuration) =>
-        Re0Generator.Generate(Map, configuration, input.Seed);
+    private Re0Generation Generate(RandomizerInput input, RandomizerConfiguration configuration, IReadOnlyCollection<string>? excludedRooms = null) =>
+        Re0Generator.Generate(Map, configuration, input.Seed, excludedRooms: excludedRooms);
 
     private RandomizerConfiguration GetConfiguration(RandomizerInput input) =>
         DefaultConfiguration + (input.Configuration ?? new RandomizerConfiguration());
@@ -71,7 +71,7 @@ public sealed class Re0Randomizer
             throw new RandomizerUserException("The game directory is not set.");
         CheckDoorGameData(options.GameInputPath, configuration);
 
-        var generation = Generate(input, configuration);
+        var generation = Generate(input, configuration, options.TestOnlyRemoveEnemiesInRooms);
         var generatedAt = options.GeneratedAt ?? DateTimeOffset.UtcNow;
         var itemBox = ItemBoxOptions.FromConfiguration(configuration);
         var mod = new ModBuilder(options.GameInputPath)
@@ -79,7 +79,12 @@ public sealed class Re0Randomizer
             .AddFile(LogFileName, Encoding.UTF8.GetBytes(CreateLogHeader(input, configuration, generatedAt) + generation.SpoilerLog))
             .AddFile(ModIniFileName, CreateModIni(input.Seed, BuildVersion, generation.DoorResult?.Start, itemBox));
         mod.ArrangeEdits.AddRange(ItemArrangeEdits.Create(Map, generation.Placements));
-        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(generation.Enemies, except: options.TestOnlyRemoveEnemiesInRooms));
+        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Create(
+            generation.TypeEdits,
+            except: options.TestOnlyRemoveEnemiesInRooms,
+            removedOnNormal: generation.EnemyCount.Removed));
+        mod.ArrangeEdits.AddRange(EnemyArrangeEdits.Remove(generation.EnemyCount.Removed));
+        mod.ArrangeAdditions.AddRange(EnemyArrangeEdits.Add(generation.EnemyCount.Added));
         mod.ArrangeEdits.AddRange(TestOnlyEdits.RemoveEnemies(mod, options.TestOnlyRemoveEnemiesInRooms));
         mod.MemoryPatches.AddRange(EnemyHealthPatches.Create(generation.Health));
         mod.DoorChanges.AddRange(generation.Doors);

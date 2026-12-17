@@ -23,6 +23,9 @@ Checks per record, addressed as <room>/<index in the room's block of arrange\loc
    item and amount. An empty location must be record type 0 and have no unit.
  * enemy edit: the record holds the new type, state and param. A record without a spawn flag must
    have a live unit; with a flag, the unit can be missing because warps skip the story.
+ * Enemy Count removal: the record has type 0 and no unit.
+ * Enemy Count addition: the record holds the added type, state and param, has no spawn flag and a
+   live unit.
 
 .EXAMPLE
 $env:RE0_GAME_DIR = '<game folder>'
@@ -138,8 +141,19 @@ foreach ($e in $spoilerData.enemies) {
         Param = [int]$e.newParam; OldType = [int]$e.oldType; Name = $e.name
     }
 }
-# Rooms with something randomized: a non-fixed item location or an enemy edit.
-$roomList = @($expected.Values | Where-Object { $_.Kind -eq 'enemy' -or -not $_.Fixed } | ForEach-Object Room |
+foreach ($e in @($spoilerData.enemyCount.removed | Where-Object { $_ })) {
+    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'removed'; OldType = [int]$e.oldType; Name = $e.name
+    }
+}
+foreach ($e in @($spoilerData.enemyCount.added | Where-Object { $_ })) {
+    $expected["$($e.room)/$($e.index)"] = [pscustomobject]@{
+        Key = "$($e.room)/$($e.index)"; Room = $e.room; Kind = 'added'; Type = [int]$e.type; State = [int]$e.state
+        Param = [int]$e.param; Name = $e.name
+    }
+}
+# Rooms with something randomized: a non-fixed item location, an enemy edit or an Enemy Count change.
+$roomList = @($expected.Values | Where-Object { $_.Kind -ne 'item' -or -not $_.Fixed } | ForEach-Object Room |
         Sort-Object -Unique)
 if ($Rooms) { $roomList = @($roomList | Where-Object { $Rooms -contains $_ }) }
 if (-not $roomList) { throw 'No rooms to check.' }
@@ -329,6 +343,20 @@ $results = foreach ($exp in $expected.Values) {
         $status = if ($visited.ContainsKey($exp.Room)) { 'mismatch' } else { 'missing' }
         $notes += if ($status -eq 'missing') { 'room not reached' } else { 'record not in the spawn log' }
     }
+    elseif ($exp.Kind -eq 'removed') {
+        if ($r.Type -ne 0) { $status = 'mismatch'; $notes += "expected removed (type 0), found type 0x$($r.Type.ToString('X2'))" }
+        elseif ($r.Unit) { $status = 'mismatch'; $notes += 'removed enemy has a unit' }
+        else { $notes += 'removed, no unit' }
+    }
+    elseif ($exp.Kind -eq 'added') {
+        if ($r.Type -ne $exp.Type -or $r.State -ne $exp.State -or $r.Amount -ne $exp.Param) {
+            $status = 'mismatch'
+            $notes += "expected type 0x$($exp.Type.ToString('X2')) state 0x$($exp.State.ToString('X2')) param $($exp.Param), found type 0x$($r.Type.ToString('X2')) state 0x$($r.State.ToString('X2')) param $($r.Amount)"
+        }
+        elseif ($r.Flag -ne 0) { $status = 'mismatch'; $notes += "added enemy has spawn flag $($r.Flag)" }
+        elseif ($r.Unit) { $notes += 'added enemy spawned' + $(if ($r.UnitState) { " (state 0x$($r.UnitState))" }) }
+        else { $status = 'mismatch'; $notes += 'no unit for the added enemy' }
+    }
     elseif ($exp.Kind -eq 'item' -and $exp.Empty) {
         if ($r.Type -ne 0) { $status = 'mismatch'; $notes += "expected empty (type 0), found type 0x$($r.Type.ToString('X2')) item $($r.Sub)" }
         elseif ($r.Unit) { $status = 'mismatch'; $notes += 'empty location has a unit' }
@@ -359,7 +387,7 @@ $results = foreach ($exp in $expected.Values) {
     }
     [pscustomobject]@{
         Key = $exp.Key; Room = $exp.Room; Kind = $exp.Kind
-        Expected = if ($exp.Kind -eq 'enemy') { "$($exp.Name) (0x$($exp.Type.ToString('X2')))" } elseif ($exp.Empty) { '(empty)' } else { "$($exp.Name) x$($exp.Count)" }
+        Expected = if ($exp.Kind -in 'enemy', 'added') { "$($exp.Name) (0x$($exp.Type.ToString('X2')))" } elseif ($exp.Kind -eq 'removed') { "(removed $($exp.Name))" } elseif ($exp.Empty) { '(empty)' } else { "$($exp.Name) x$($exp.Count)" }
         Status = $status; Notes = $notes -join '; '
     }
 }
@@ -375,6 +403,10 @@ $summary = [ordered]@{
     missing = @($results | Where-Object Status -eq 'missing').Count
     emptyChecked = @($results | Where-Object { $_.Expected -eq '(empty)' -and $_.Status -eq 'ok' }).Count
     enemiesSpawned = @($results | Where-Object { $_.Kind -eq 'enemy' -and $_.Notes -like 'enemy spawned*' }).Count
+    addedSpawned = @($results | Where-Object { $_.Kind -eq 'added' -and $_.Notes -like 'added enemy spawned*' }).Count
+    addedExpected = @($results | Where-Object Kind -eq 'added').Count
+    removedChecked = @($results | Where-Object { $_.Kind -eq 'removed' -and $_.Status -eq 'ok' }).Count
+    removedExpected = @($results | Where-Object Kind -eq 'removed').Count
     events = @($events | Where-Object { -not $_.Resolved }).Count
 }
 [ordered]@{ summary = $summary; events = $events; variants = @($variants); results = @($results) } |
@@ -385,7 +417,8 @@ $md.Add("# Seed $($summary.seed) in-game check")
 $md.Add('')
 $md.Add("Version $($summary.version). $($summary.roomsReached)/$($summary.rooms) rooms reached in $($summary.launches) launch(es). " +
     "$($summary.checked) records: $($summary.ok) ok, $($summary.gated) gated by a story flag, $($summary.mismatch) mismatched, $($summary.missing) missing. " +
-    "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned).")
+    "Empty locations checked: $($summary.emptyChecked). Swapped enemies spawned: $($summary.enemiesSpawned). " +
+    "Added enemies spawned: $($summary.addedSpawned)/$($summary.addedExpected). Removed enemies gone: $($summary.removedChecked)/$($summary.removedExpected).")
 if ($events) {
     $md.Add(''); $md.Add('## Crashes, hangs and stuck rooms'); $md.Add('')
     foreach ($e in $events) {

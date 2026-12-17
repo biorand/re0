@@ -144,6 +144,26 @@ public static class SpoilerLogHtml
             }
             sb.AppendLine("</tbody></table>");
         }
+        // Enemy Count (only when it is on)
+        if (!generation.EnemyCount.IsEmpty)
+        {
+            var count = generation.EnemyCount;
+            sb.AppendLine("<h2>Enemy Count</h2>");
+            sb.AppendLine($"<p>{count.Added.Length} enemies added, {count.Removed.Length} removed.</p>");
+            sb.AppendLine("<table><thead><tr><th>Room</th><th class=\"n\">Record</th><th>Change</th><th>Enemy</th><th>Position</th></tr></thead><tbody>");
+            var rows = count.Removed.Select(x => (x.RoomId, x.Room, x.EntryIndex, Change: "removed", x.Type, Position: ""))
+                .Concat(count.Added.Select(x => (x.RoomId, x.Room, x.EntryIndex, Change: "added", x.Type,
+                    Position: string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{x.Position.X:0}, {x.Position.Y:0}, {x.Position.Z:0}"))))
+                .OrderBy(x => x.RoomId)
+                .ThenBy(x => x.EntryIndex);
+            foreach (var row in rows)
+            {
+                var room = map.GetRoom(row.Room) ?? map.Rooms.Values.FirstOrDefault(x => x.GameId == row.Room);
+                var label = room?.Name is string roomName ? $"{row.Room} ({roomName})" : row.Room;
+                sb.AppendLine($"<tr><td>{E(label)}</td><td class=\"n\">{row.EntryIndex}</td><td>{row.Change}</td><td>{E(EnemyTypes.GetName(row.Type))}</td><td>{row.Position}</td></tr>");
+            }
+            sb.AppendLine("</tbody></table>");
+        }
         // Health (only when custom enemy or boss HP is on)
         if (generation.Health is { IsEmpty: false } health)
         {
