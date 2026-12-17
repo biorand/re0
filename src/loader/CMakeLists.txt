@@ -141,7 +141,9 @@ add_library(dinput8 SHARED
     src/mt/cGUIInstance.cpp
     src/mt/MtProperty.cpp
     src/mt/sApp.cpp
+    src/mt/sKeyboard.cpp
     src/mt/sMain.cpp
+    src/mt/sRender.cpp
     src/mt/uGUI.cpp
     ${version_rc}
     dinput8.def
