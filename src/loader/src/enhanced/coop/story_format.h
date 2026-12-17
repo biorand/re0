@@ -49,7 +49,8 @@ namespace enhanced::coop::story
         ObjectState = 0x20C,    // either way: a room object after an object op of the sender's own Action run (object_mirror.h)
         ItemFetch = 0x20D,      // either way: the sender's run gives an item to the receiver's character (its item screen)
         Restart = 0x20E,        // either way: a new StorySync on the sender: its seqs start again (StoryRestart)
-        // 0x20F..0x23F reserved.
+        DoorReady = 0x20F,      // either way: a together door's ready / cancel / go handshake (DoorHandshake)
+        // 0x210..0x23F reserved.
     };
     inline constexpr uint16_t kFirstStoryMessage = 0x200;
     inline constexpr uint16_t kLastStoryMessage = 0x23F;
@@ -470,7 +471,7 @@ namespace enhanced::coop::story
         HostTimer = 7,   // TimeAttack / TimeAttackEnd: the op runs; the host's timer is the real one (TimerSync)
         EndBoth = 8,     // GameOver: ends the game on both PCs (GameOverPolicy)
         NotFollowing = 9, // TraceCheck: 0. The other player never follows this PC's player through a door (team mode)
-        BothNear = 10,    // a together door's gate: both players in the room and close (TogetherDoors)
+        BothReady = 10,   // a together door's gate: both players actioned the door (TogetherDoors, DoorHandshake)
         GatherHere = 11,  // SubAreaCheck that waits for the partner: BothPresent, and the other player is pulled in
     };
     // 10 and 11 never go out (their rows change no roles, and only role changes send a directive): a directive
@@ -647,6 +648,51 @@ namespace enhanced::coop::story
     {
         r.U32();
         return r.Ok();
+    }
+
+    // ---- DoorReady (0x20F) -----------------------------------------------------------------------------
+    // Ted, 17 Dec 2026 ("like RE5"): a door both players must go through together (TogetherDoors) goes once both
+    // have actioned it. The first player to action it is ready there and waits (it can cancel); the other one
+    // actions the same door; then both go through. The host decides: with both ready it sends Go, the guest
+    // answers GoAck while still ready (it can't cancel after that) or Cancel (it cancelled meanwhile: the host waits
+    // on), and the host's run goes through the door, pulling the guest through it (PullRequest with the entry).
+    //   0x00 u16 room       the door trigger's room (base room)
+    //   0x02 u8  trigger
+    //   0x03 u8  signal     1 Ready, 2 Cancel, 3 Go (host -> guest), 4 GoAck (guest -> host)
+    //   0x04 u16 serial     Go / GoAck: the host's go serial; 0 otherwise
+    //   0x06 u16 reserved (0)
+    enum class DoorSignal : uint8_t
+    {
+        Ready = 1,
+        Cancel = 2,
+        Go = 3,
+        GoAck = 4,
+    };
+    struct DoorReady
+    {
+        uint16_t room = kNoRoom;
+        uint8_t trigger = kNoTrigger;
+        DoorSignal signal = DoorSignal::Ready;
+        uint16_t serial = 0;
+    };
+    inline size_t EncodedSize(const DoorReady&) { return 8; }
+    inline void Write(Writer& w, const DoorReady& m)
+    {
+        w.U16(m.room);
+        w.U8(m.trigger);
+        w.U8(static_cast<uint8_t>(m.signal));
+        w.U16(m.serial);
+        w.U16(0);
+    }
+    inline bool Read(Reader& r, DoorReady& m)
+    {
+        m.room = r.U16();
+        m.trigger = r.U8();
+        uint8_t s = r.U8();
+        m.signal = static_cast<DoorSignal>(s);
+        m.serial = r.U16();
+        r.U16();
+        return r.Ok() && ValidRoom(m.room) && m.trigger != kNoTrigger && s >= 1 && s <= 4;
     }
 
     // ---- TimerState (0x209) / TimerOp (0x20A) ------------------------------------------------------

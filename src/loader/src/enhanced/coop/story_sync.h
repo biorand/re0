@@ -1732,25 +1732,30 @@ namespace enhanced::coop::story
                                   pl21 = 174;
     }
 
-    // ---- Doors both players go through together (16 Dec 2026 session, items 10 and 14) -------------------
+    // ---- Doors both players go through together (16 Dec 2026 session, items 10 and 14; 17 Dec: RE5's doors) --
     //
     // Story doors whose script brings the AI partner along in single-player (SubMove, TraceOn or TraceCheck
     // before the `door` op) into a room whose story needs both characters there: a first-entry cutscene with
     // both (sh1e T6 Demo 30, sh00 T14 Movie 13, pl17 T11 Movie 33, pl18 T2 Movie 34), or a check that waits
     // for the partner (tr00 T3's SubAreaCheck after tr01 T1's fade to black: alone there, the screen stayed
-    // black and the controls paused for good, the 16 Dec softlock). In co-op the door takes the other player
-    // too: when this PC's own run reaches the door op, the other player is pulled through the same door into
-    // the same room (PullRequest, reason Split, with the door's entry), and that room's events wait for it
-    // (EventBarrier::NotePulled). The gate keeps either player from going in alone (Ted, 16 Dec: "whenever one
-    // player NEEDS to wait for the other to join them, it just spectates the other player"): the gate is open
-    // with both players in the room and close (CoopAction::BothNear), or with the other one already through the
-    // door. Shut, the player who pressed waits by the door watching the other player ("Waiting for <name> to
-    // reunite", the glue's reunite wait) until the other one comes close, then both go through. The switch-
-    // character button gives up the wait (a Check door then says its single-player message).
+    // black and the controls paused for good, the 16 Dec softlock). In co-op the door takes both players: the
+    // run that reaches the door op pulls the other player through the same door into the same room
+    // (PullRequest, reason Split, with the door's entry), and that room's events wait for it
+    // (EventBarrier::NotePulled).
+    // Ted, 17 Dec 2026: "like RE5: one player actions the door, it then goes into a waiting-for-the-other-player
+    // state. They can cancel out of it, or wait for the other player to also action the door. When both players
+    // action the door, it then takes you to the next room." The gate opens once both players actioned the door
+    // (DoorHandshake: the first one is ready there, held still, "Waiting for <name>", and can cancel; the other
+    // sees "<name> is waiting for you"), or with the other one already in the door's room. No "too dangerous to
+    // go alone", no going through alone, no pull because the other one came close.
     //   Check: the script's own partner check (SubAreaCheck / TraceCheck, whose 0 shows "It's too dangerous to
-    //          go alone.") holds at the op while the wait lasts, and goes on with 1 once the gate opens.
+    //          go alone.") holds at the op while this player is ready, after the script's own lock checks and
+    //          choices (tr02 T1's key card, sh1f T4's ladder); it goes on with 1 once both are ready. A cancel
+    //          ends the script copy there (no message).
     //   Start: the script pauses or fades before any check (tr01 T1, pl21 T2): the trigger doesn't start while
-    //          the gate is shut; the wait starts it once the gate opens.
+    //          this player is ready; it starts once both are.
+    // Only the host's run goes through (the host decides the go); the guest's held copy ends and the host's door
+    // pulls it through.
     // Found with tools/coop/trigger-audit dump (every trigger with `door` and a partner op); the doors left
     // out keep their single-player meaning with a player as the partner: dm0b T5 and ch03 T2 (only Rebecca
     // goes on), dm0a T4 and sh12 T4 (NotFollowing), pl0b T3 / pl13 T4 (lifts: the operator stays) and
@@ -1758,10 +1763,9 @@ namespace enhanced::coop::story
     enum class TogetherGate : uint8_t
     {
         None,  // the door takes both; no gate (tr00 T2: the runner can't walk to sh1e, the crash puts it there)
-        Check, // the script's partner check holds while the gate is shut (BothNear)
-        Start, // the trigger starts only with the gate open
+        Check, // the script's partner check holds while this player is ready (BothReady)
+        Start, // the trigger starts only once both players are ready
     };
-
     struct TogetherDoor
     {
         uint16_t room;
@@ -1773,9 +1777,6 @@ namespace enhanced::coop::story
         TogetherGate gate;
         const char* what;
     };
-
-    // "Close enough" for a gate: about the length of a train car's corridor section.
-    inline constexpr float kTogetherDistance = 1000.0f;
 
     inline std::span<const TogetherDoor> TogetherDoors()
     {
@@ -1808,6 +1809,148 @@ namespace enhanced::coop::story
                 return &d;
         return nullptr;
     }
+    // What DoorHandshake tells the glue to do now.
+    enum class DoorStep : uint8_t
+    {
+        None,
+        Go,      // host: both actioned the door; this PC's run goes through it now (pulling the guest with it)
+        Through, // guest: the host takes this player through the door; its own copy of the script ends, the pull comes
+    };
+
+    // Ted, 17 Dec 2026 (TogetherDoors): a together door goes once both players actioned it. Each PC tells the other
+    // when its player is ready at a door (actioned it, held there) and when it cancels. The host decides: both ready
+    // at the same door, it sends Go and waits; the guest answers GoAck if it is still ready (from then on it can't
+    // cancel; its copy of the script ends and the host's door pulls it through) or Cancel (it cancelled meanwhile:
+    // the host stays ready, now the one waiting). Both actioning it in the same frame is the same as one after the
+    // other. A disconnect ends both sides.
+    class DoorHandshake
+    {
+    public:
+        struct Side
+        {
+            bool on = false;
+            uint16_t room = kNoRoom;
+            uint8_t trigger = kNoTrigger;
+            uint32_t sinceMs = 0;
+            bool At(uint16_t r, uint8_t t) const { return on && room == r && trigger == t; }
+        };
+
+        explicit DoorHandshake(Player self = Player::Host) : m_self(self) {}
+
+        void SetConnected(bool c)
+        {
+            m_connected = c;
+            if (!c)
+            {
+                m_local = {};
+                m_remote = {};
+                m_going = {};
+            }
+        }
+        bool Connected() const { return m_connected; }
+
+        // This player is ready at a door (actioned it); the other player's ready door.
+        const Side& Local() const { return m_local; }
+        const Side& Remote() const { return m_remote; }
+        // A go is under way at this door (the host waits for the guest's GoAck; the guest waits for the pull):
+        // the ready player can't cancel.
+        bool Going() const { return m_going.on; }
+        const Side& GoingAt() const { return m_going; }
+
+        // This player actioned the together door (room, trigger) and its gate is shut: it is ready there (again: no
+        // new message). Host: with the other player ready at the same door, the go starts (Go sent).
+        void OnLocalAction(uint16_t room, uint8_t trigger, uint32_t nowMs, Outbox& out)
+        {
+            if (!m_connected || m_going.on)
+                return;
+            if (!m_local.At(room, trigger))
+            {
+                m_local = {true, room, trigger, nowMs};
+                Post(out, StoryMessage::DoorReady, DoorReady{room, trigger, DoorSignal::Ready, 0});
+            }
+            Decide(nowMs, out);
+        }
+
+        // This player isn't ready any more (cancelled, left the room, an event, its script stopped). False while a
+        // go is under way (it goes through).
+        bool Cancel(Outbox& out)
+        {
+            if (!m_local.on || m_going.on)
+                return false;
+            if (m_connected)
+                Post(out, StoryMessage::DoorReady, DoorReady{m_local.room, m_local.trigger, DoorSignal::Cancel, 0});
+            m_local = {};
+            return true;
+        }
+
+        DoorStep OnRemote(const DoorReady& m, uint32_t nowMs, Outbox& out)
+        {
+            if (!m_connected)
+                return DoorStep::None;
+            switch (m.signal)
+            {
+            case DoorSignal::Ready:
+                m_remote = {true, m.room, m.trigger, nowMs};
+                Decide(nowMs, out);
+                return DoorStep::None;
+            case DoorSignal::Cancel:
+                if (m_remote.At(m.room, m.trigger))
+                    m_remote = {};
+                // The guest wasn't ready any more when the host's Go came: the host stays ready and waits.
+                if (m_self == Player::Host && m_going.At(m.room, m.trigger))
+                    m_going = {};
+                return DoorStep::None;
+            case DoorSignal::Go:
+                if (m_self != Player::Guest)
+                    return DoorStep::None;
+                if (m_local.At(m.room, m.trigger))
+                {
+                    Post(out, StoryMessage::DoorReady, DoorReady{m.room, m.trigger, DoorSignal::GoAck, m.serial});
+                    m_going = {true, m.room, m.trigger, nowMs};
+                    m_local = {};
+                    m_remote = {};
+                    return DoorStep::Through;
+                }
+                // Not ready at that door (any more): the host waits on.
+                Post(out, StoryMessage::DoorReady, DoorReady{m.room, m.trigger, DoorSignal::Cancel, 0});
+                return DoorStep::None;
+            case DoorSignal::GoAck:
+                if (m_self != Player::Host || !m_going.At(m.room, m.trigger) || m.serial != m_goSerial)
+                    return DoorStep::None;
+                m_going = {};
+                m_local = {};
+                m_remote = {};
+                return DoorStep::Go;
+            }
+            return DoorStep::None;
+        }
+
+        // The guest's go is over (the pull came, it left the room) or timed out; the host's Go got no answer in time.
+        void EndGoing() { m_going = {}; }
+        void Update(uint32_t nowMs)
+        {
+            if (m_going.on && nowMs - m_going.sinceMs > kGoTimeoutMs)
+                m_going = {};
+        }
+
+        static constexpr uint32_t kGoTimeoutMs = 5000;
+
+    private:
+        void Decide(uint32_t nowMs, Outbox& out)
+        {
+            if (m_self != Player::Host || m_going.on || !m_local.on || !m_remote.At(m_local.room, m_local.trigger))
+                return;
+            m_going = {true, m_local.room, m_local.trigger, nowMs};
+            Post(out, StoryMessage::DoorReady, DoorReady{m_local.room, m_local.trigger, DoorSignal::Go, ++m_goSerial});
+        }
+
+        Player m_self;
+        bool m_connected = false;
+        Side m_local;
+        Side m_remote;
+        Side m_going;
+        uint16_t m_goSerial = 0;
+    };
 
     // ---- Events both players see (16 Dec 2026 session, items 12 and 21) ----------------------------------
     //
@@ -1914,8 +2057,8 @@ namespace enhanced::coop::story
             {PlantReunion, O::TraceOn, r::pl0f, 4, A::SpectateEnd, 0, R::Play, R::Play, 0xFFFF, None,
              "Billy is back: the Billy PC (already in pl0f, following Rebecca) puts him back in play next to her"},
             // #11 pl18 T2 (gated by pl20 T4): TimeAttack 5:00, CharChange2 to Billy. AI Rebecca turns 4 valves.
-            {QueenLeech2, O::SubAreaCheck, r::pl20, 4, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
-             "Both players to the lift, close (a together door: TogetherDoors)"},
+            {QueenLeech2, O::SubAreaCheck, r::pl20, 4, A::BothReady, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Both players actioned the lift (a together door: TogetherDoors)"},
             {QueenLeech2, O::TraceOn, r::pl20, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "No AI partner to call"},
             {QueenLeech2, O::TimeAttack, r::pl18, 2, A::HostTimer, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "5:00 timer: the host's (TimerSync)"},
             {QueenLeech2, O::CharChange2, r::pl18, 2, A::KeepOwn, 0, R::Play, R::Play, 0xFFFF, None,
@@ -1936,14 +2079,14 @@ namespace enhanced::coop::story
             {PuzzleTraceOff, O::TraceOff, r::pl0b, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Lift (T3), Rebecca-only gondola (T4)"},
             {PuzzleTraceOff, O::TraceOff, r::pl13, 4, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Platform lift"},
             // Section 5: gates that need both characters: SubAreaCheck / TraceCheck against real players.
-            // tr02 T1 (the key card door) and tr00 T3: the together doors (TogetherDoors). Only both players close go
-            // through tr02 T1 (16 Dec: each PC answered "both in the room" at its own moment; the guest went on
-            // alone and the host was left with the message). tr00 T3 waits behind tr01 T1's fade to black for
-            // the partner: before the brake (Flag 121) the other player is pulled in, the softlock's fallback.
-            {CoopGate, O::SubAreaCheck, r::tr02, 1, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split: both close"},
-            {CoopGate, O::TraceCheck, r::tr02, 1, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split: both close"},
-            {CoopGate, O::SubAreaCheck, r::sh1f, 4, A::BothNear, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
-             "Into the Main Hall: both close (a together door), not the SubMove that called the partner from anywhere"},
+            // tr02 T1 (the key card door): a together door (TogetherDoors): it goes once both players actioned it
+            // (16 Dec: each PC answered "both in the room" at its own moment; the guest went on alone and the host
+            // was left with the message). tr00 T3 waits behind tr01 T1's fade to black for the partner: before the
+            // brake (Flag 121) the other player is pulled in, the softlock's fallback.
+            {CoopGate, O::SubAreaCheck, r::tr02, 1, A::BothReady, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split: both actioned the key card door (a together door)"},
+            {CoopGate, O::TraceCheck, r::tr02, 1, A::BothReady, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "Before the brake split: both actioned the key card door (a together door)"},
+            {CoopGate, O::SubAreaCheck, r::sh1f, 4, A::BothReady, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
+             "Into the Main Hall: both actioned the door (a together door), not the SubMove that called the partner from anywhere"},
             {CoopGate, O::SubAreaCheck, r::tr00, 3, A::GatherHere, 0, R::Unchanged, R::Unchanged, 0xFFFF, None,
              "The brake split waits for both: the other player is pulled into tr00 (not once the brake started)", 121},
             {CoopGate, O::TraceOn, r::tr01, kNoTrigger, A::Skip, 0, R::Unchanged, R::Unchanged, 0xFFFF, None, "tr01 T1 calls the partner"},
@@ -2038,19 +2181,17 @@ namespace enhanced::coop::story
         void SetConnected(bool c) { m_connected = c; }
         void SetRoom(Player p, uint16_t room) { m_rooms[static_cast<int>(p)] = room; }
         uint16_t RoomOf(Player p) const { return m_rooms[static_cast<int>(p)]; }
-        // The distance between the two players' characters when both are in this PC's room (the puppet's place
-        // here), negative when not known. Set by the glue before a gate's op (BothNear, TogetherGate::Start).
-        void SetPeerDistance(float d) { m_peerDistance = d; }
-        float PeerDistance() const { return m_peerDistance; }
-        // A together door's gate (TogetherDoors): both players in `room` and close. With both in the room and no
-        // distance known (no puppet unit here), the room decides: a gate that never opens would be a softlock.
-        bool BothNear(uint16_t room) const { return BothIn(room) && m_peerDistance <= kTogetherDistance; }
-        // A together door's gate is open: both close, or the other player already in the door's room (it went
-        // through first some other way: a load, a resync, a pull); not a together door: BothNear.
+        // A together door's go (DoorHandshake: both players actioned it): its gate is open on this PC's run of it
+        // until the door op (ClearDoorGo) or a new go.
+        void SetDoorGo(uint16_t room, uint8_t trigger) { m_go = {room, trigger}; }
+        void ClearDoorGo() { m_go = {}; }
+        bool DoorGo(uint16_t room, uint8_t trigger) const { return m_go.room == room && m_go.trigger == trigger && room != kNoRoom; }
+        // A together door's gate is open: both players actioned it (the go), or the other player is already in the
+        // door's room (it went through first some other way: a load, a resync, a pull).
         bool TogetherGateOpen(uint16_t room, uint8_t trigger) const
         {
             const TogetherDoor* d = FindTogetherDoor(room, trigger);
-            return BothNear(room) || (d != nullptr && RoomOf(Other(m_self)) == d->toRoom);
+            return DoorGo(room, trigger) || (d != nullptr && RoomOf(Other(m_self)) == d->toRoom);
         }
 
         // This PC's own run of a together door's trigger reached its door op (TogetherDoors): the other player goes
@@ -2196,7 +2337,7 @@ namespace enhanced::coop::story
                 o.runOriginal = false;
                 o.result = BothIn(room) ? 1 : 0;
                 break;
-            case CoopAction::BothNear:
+            case CoopAction::BothReady:
                 o.runOriginal = false;
                 o.result = TogetherGateOpen(room, trigger) ? 1 : 0;
                 break;
@@ -2301,6 +2442,7 @@ namespace enhanced::coop::story
         void OnDisconnect()
         {
             m_gather = {};
+            m_go = {};
             m_haveRecv = false;
             m_recvSeq = 0;
             m_sendSeq = 0;
@@ -2348,7 +2490,11 @@ namespace enhanced::coop::story
         uint8_t m_local;
         bool m_connected = false;
         uint16_t m_rooms[2] = {kNoRoom, kNoRoom};
-        float m_peerDistance = -1.0f;
+        struct DoorGo
+        {
+            uint16_t room = kNoRoom;
+            uint8_t trigger = kNoTrigger;
+        } m_go; // a together door both players actioned (SetDoorGo)
         struct Gather
         {
             uint16_t room = kNoRoom;
@@ -2926,6 +3072,12 @@ namespace enhanced::coop::story
         uint16_t spectatorWarp = kNoRoom;           // spectating: follow the other player into this room
         std::vector<ObjectState> objects;           // room objects the other player's action moved (object_mirror.h)
         std::vector<ItemFetch> fetches;             // the other player's run gives this player's character an item
+        struct DoorHeard
+        {
+            DoorReady m;
+            DoorStep step = DoorStep::None;
+        };
+        std::vector<DoorHeard> doors;               // the other player's together door signals and what they started here
         bool peerRestart = false;                   // the peer's StorySync was made anew: its seqs start again (log)
 
         void Clear() { *this = StoryApply{}; }
@@ -3061,7 +3213,7 @@ namespace enhanced::coop::story
         explicit StorySync(StoryConfig config)
             : m_cfg(config), m_triggers(MakeTriggerConfig(config)), m_barrier(MakeBarrierConfig(config)),
               m_splits(config.self, config.localCharacter), m_gameOver(config.self, config.localCharacter), m_choices(config.self),
-              m_timer(config.self)
+              m_timer(config.self), m_doors(config.self)
         {
         }
         StorySync(const StorySync&) = delete;
@@ -3081,6 +3233,7 @@ namespace enhanced::coop::story
         GameOverPolicy& GameOver() { return m_gameOver; }
         ChoiceAuthority& Choices() { return m_choices; }
         TimerSync& Timer() { return m_timer; }
+        DoorHandshake& Doors() { return m_doors; }
         Player Self() const { return m_cfg.self; }
 
         // On connect (host: sends the split state) and on disconnect (frees every hold).
@@ -3093,6 +3246,7 @@ namespace enhanced::coop::story
             m_gameOver.SetConnected(connected);
             m_choices.SetConnected(connected);
             m_timer.SetConnected(connected); // the host's next HostStep sends its timer
+            m_doors.SetConnected(connected);  // a disconnect ends a ready state at a together door
             if (!connected && was)
             {
                 m_splits.OnDisconnect();
@@ -3220,6 +3374,17 @@ namespace enhanced::coop::story
                 }
                 if (m_triggers.Connected())
                     apply.objects.push_back(m);
+                return;
+            }
+            case StoryMessage::DoorReady:
+            {
+                DoorReady m;
+                if (!Decode(data, size, m))
+                {
+                    m_stats.rejected++;
+                    return;
+                }
+                apply.doors.push_back({m, m_doors.OnRemote(m, nowMs, out)});
                 return;
             }
             case StoryMessage::ItemFetch:
@@ -3369,6 +3534,7 @@ namespace enhanced::coop::story
         GameOverPolicy m_gameOver;
         ChoiceAuthority m_choices;
         TimerSync m_timer;
+        DoorHandshake m_doors;
         StoryStats m_stats;
     };
 }

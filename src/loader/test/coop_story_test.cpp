@@ -283,6 +283,7 @@ namespace
         std::vector<EventStart> directs;
         std::vector<PullRequest> pulls;
         std::vector<SplitDirective> directives;
+        std::vector<StoryApply::DoorHeard> doors;
         uint32_t lastStartRelease = 0;
         uint32_t lastEndRelease = 0;
     };
@@ -350,6 +351,8 @@ namespace
             }
             for (const SplitDirective& d : p.apply.directives)
                 p.directives.push_back(d);
+            for (const auto& d : p.apply.doors)
+                p.doors.push_back(d);
             p.apply.Clear();
         }
 
@@ -1729,7 +1732,7 @@ namespace
         r = FindSplitRule(30, 1, SplitOp::TraceCheck);
         CHECK(r && r->action == CoopAction::NotFollowing);
         r = FindSplitRule(rooms::tr02, 1, SplitOp::TraceCheck);
-        CHECK(r && r->action == CoopAction::BothNear);
+        CHECK(r && r->action == CoopAction::BothReady);
         r = FindSplitRule(30, 1, SplitOp::GameOver);
         CHECK(r && r->action == CoopAction::EndBoth);
         r = FindSplitRule(30, 1, SplitOp::TimeAttack);
@@ -1751,12 +1754,12 @@ namespace
         CHECK(d && d->toRoom == rooms::sh00 && d->toEntry == 3 && d->model == 89 && d->gate == TogetherGate::Check);
         CHECK(FindTogetherDoorTo(rooms::sh00, 3) == d && FindTogetherDoorTo(rooms::sh00, 0) == nullptr);
         CHECK(FindTogetherDoor(rooms::dm0b, 5) == nullptr && FindTogetherDoor(rooms::tr02, 2) == nullptr);
-        // Every Check door's partner check answers BothNear.
+        // Every Check door's partner check answers BothReady.
         for (const TogetherDoor& t : TogetherDoors())
             if (t.gate == TogetherGate::Check)
             {
                 const SplitRule* r = FindSplitRule(t.room, t.trigger, SplitOp::SubAreaCheck);
-                CHECK(r && r->action == CoopAction::BothNear);
+                CHECK(r && r->action == CoopAction::BothReady);
             }
 
         Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
@@ -1766,26 +1769,22 @@ namespace
         link.Connect();
         link.Run(100);
         auto& hp = host.story.Splits();
-        // The gate: both in the room and close. 16 Dec: each PC said "both in the room" at its own moment, and the
-        // guest went on alone.
+        // The gate: open once both players actioned the door (DoorHandshake's go), not because both are in the room
+        // or close (17 Dec 2026). 16 Dec: each PC said "both in the room" at its own moment, and the guest went on alone.
         link.SetRoom(host, rooms::tr02);
-        link.SetRoom(guest, 3); // tr03
-        hp.SetPeerDistance(-1);
-        SplitOutcome o = hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
-        CHECK(o.action == CoopAction::BothNear && o.result == 0 && !o.runOriginal);
         link.SetRoom(guest, rooms::tr02);
-        hp.SetPeerDistance(kTogetherDistance + 500);
-        CHECK(hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out).result == 0);
+        SplitOutcome o = hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out);
+        CHECK(o.action == CoopAction::BothReady && o.result == 0 && !o.runOriginal);
         CHECK(!hp.TogetherGateOpen(rooms::tr02, 1));
-        hp.SetPeerDistance(kTogetherDistance - 100);
+        hp.SetDoorGo(rooms::tr02, 1);
         CHECK(hp.OnLocalOp(rooms::tr02, 1, SplitOp::SubAreaCheck, noFlags, pos, 0, host.out).result == 1);
         CHECK(hp.OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out).result == 1);
-        // No distance known with both in the room (no puppet unit): the room decides, never a gate that stays shut.
-        hp.SetPeerDistance(-1);
-        CHECK(hp.TogetherGateOpen(rooms::tr02, 1));
+        CHECK(!hp.TogetherGateOpen(rooms::sh1f, 4)); // the go is that door's only
+        hp.ClearDoorGo();
+        CHECK(!hp.TogetherGateOpen(rooms::tr02, 1));
         // The other one already through the door: open from anywhere.
         link.SetRoom(guest, rooms::tr01);
-        CHECK(hp.TogetherGateOpen(rooms::tr02, 1) && !hp.BothNear(rooms::tr02));
+        CHECK(hp.TogetherGateOpen(rooms::tr02, 1));
         // The door op: the other player is pulled through the same door (entry set), not when it is there already.
         host.out.clear();
         CHECK(!hp.OnTogetherDoor(rooms::tr02, 1, host.out) && host.out.empty());
@@ -1814,6 +1813,137 @@ namespace
         CHECK(o.result == 1 && !o.pulled);
     }
 
+    // Ted, 17 Dec 2026 ("like RE5"): a together door goes once both players actioned it. The first one is ready there
+    // and can cancel; the host decides the go; the guest acks only while still ready.
+    void TestDoorHandshake()
+    {
+        DoorReady m{rooms::tr02, 1, DoorSignal::Go, 7}, md;
+        CHECK(Decode(Encode(m), md) && md.room == rooms::tr02 && md.trigger == 1 && md.signal == DoorSignal::Go && md.serial == 7);
+        CHECK(Encode(m).size() == 8);
+        CHECK(!Decode(Encode(DoorReady{rooms::tr02, kNoTrigger, DoorSignal::Ready, 0}), md));
+        CHECK(!Decode(Encode(DoorReady{kNoRoom, 1, DoorSignal::Ready, 0}), md));
+        CHECK(!Decode(Encode(DoorReady{rooms::tr02, 1, static_cast<DoorSignal>(5), 0}), md));
+        CHECK(!Decode(Encode(DoorReady{rooms::tr02, 1, static_cast<DoorSignal>(0), 0}), md));
+
+        const uint16_t room = rooms::tr02;
+        const uint8_t trig = 1;
+        auto steps = [](const Peer& p, DoorStep s) {
+            return std::count_if(p.doors.begin(), p.doors.end(), [s](const StoryApply::DoorHeard& h) { return h.step == s; });
+        };
+        // The first player actions, the other one sees it; the second actions: the host goes, the guest is taken through.
+        for (int hostFirst = 0; hostFirst < 2; hostFirst++)
+        {
+            Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+            Link link{host, guest};
+            link.Connect();
+            link.Run(100);
+            auto& hd = host.story.Doors();
+            auto& gd = guest.story.Doors();
+            Peer& first = hostFirst ? host : guest;
+            Peer& second = hostFirst ? guest : host;
+            first.story.Doors().OnLocalAction(room, trig, link.now, first.out);
+            first.story.Doors().OnLocalAction(room, trig, link.now + 16, first.out); // again each frame: nothing new
+            link.Flush();
+            link.Run(200);
+            CHECK(first.story.Doors().Local().At(room, trig) && second.story.Doors().Remote().At(room, trig));
+            CHECK(!hd.Going() && !gd.Going() && steps(host, DoorStep::Go) == 0 && steps(guest, DoorStep::Through) == 0);
+            CHECK(first.doors.empty() && second.doors.size() == 1); // one Ready
+            second.story.Doors().OnLocalAction(room, trig, link.now, second.out);
+            link.Flush();
+            link.Run(300);
+            CHECK(steps(host, DoorStep::Go) == 1 && steps(guest, DoorStep::Through) == 1);
+            CHECK(!hd.Local().on && !hd.Going() && gd.Going() && !gd.Local().on);
+            CHECK(!gd.Cancel(guest.out) && guest.out.empty()); // taken through: no cancel now
+            gd.EndGoing();
+            CHECK(!gd.Going());
+        }
+        // Both in the same frame: one go.
+        {
+            Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+            Link link{host, guest};
+            link.Connect();
+            link.Run(100);
+            host.story.Doors().OnLocalAction(room, trig, link.now, host.out);
+            guest.story.Doors().OnLocalAction(room, trig, link.now, guest.out);
+            link.Flush();
+            link.Run(400);
+            CHECK(steps(host, DoorStep::Go) == 1 && steps(guest, DoorStep::Through) == 1);
+        }
+        // A cancel: the other side forgets it; nothing goes.
+        {
+            Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+            Link link{host, guest};
+            link.Connect();
+            link.Run(100);
+            guest.story.Doors().OnLocalAction(room, trig, link.now, guest.out);
+            link.Flush();
+            link.Run(200);
+            CHECK(host.story.Doors().Remote().At(room, trig));
+            CHECK(guest.story.Doors().Cancel(guest.out) && !guest.story.Doors().Local().on);
+            CHECK(!guest.story.Doors().Cancel(guest.out)); // once
+            link.Flush();
+            link.Run(200);
+            CHECK(!host.story.Doors().Remote().on);
+            host.story.Doors().OnLocalAction(room, trig, link.now, host.out);
+            link.Flush();
+            link.Run(300);
+            CHECK(steps(host, DoorStep::Go) == 0 && host.story.Doors().Local().on && guest.story.Doors().Remote().At(room, trig));
+        }
+        // The guest cancels just as the host actions (the host's Go crosses the guest's Cancel): no go, and the host is
+        // the one waiting now.
+        {
+            Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+            Link link{host, guest};
+            link.Connect();
+            link.Run(100);
+            guest.story.Doors().OnLocalAction(room, trig, link.now, guest.out);
+            link.Flush();
+            link.Run(200);
+            host.story.Doors().OnLocalAction(room, trig, link.now, host.out); // Go out
+            CHECK(host.story.Doors().Going());
+            CHECK(guest.story.Doors().Cancel(guest.out)); // before the Go arrives
+            link.Flush();
+            link.Run(400);
+            CHECK(steps(host, DoorStep::Go) == 0 && steps(guest, DoorStep::Through) == 0);
+            CHECK(!host.story.Doors().Going() && host.story.Doors().Local().At(room, trig) && !host.story.Doors().Remote().on);
+            CHECK(guest.story.Doors().Remote().At(room, trig) && !guest.story.Doors().Local().on);
+            // The guest actions again: now they go.
+            guest.story.Doors().OnLocalAction(room, trig, link.now, guest.out);
+            link.Flush();
+            link.Run(400);
+            CHECK(steps(host, DoorStep::Go) == 1 && steps(guest, DoorStep::Through) == 1);
+        }
+        // The host can't cancel while its Go is out; different doors never go; a disconnect ends everything.
+        {
+            Peer host(Player::Host, kRebecca), guest(Player::Guest, kBilly);
+            Link link{host, guest};
+            link.Connect();
+            link.Run(100);
+            guest.story.Doors().OnLocalAction(rooms::sh1f, 4, link.now, guest.out);
+            host.story.Doors().OnLocalAction(room, trig, link.now, host.out);
+            link.Flush();
+            link.Run(300);
+            CHECK(steps(host, DoorStep::Go) == 0 && !host.story.Doors().Going());
+            CHECK(host.story.Doors().Remote().At(rooms::sh1f, 4) && guest.story.Doors().Remote().At(room, trig));
+            CHECK(host.story.Doors().Cancel(host.out));
+            guest.story.Doors().Cancel(guest.out);
+            link.Flush();
+            link.Run(200);
+            guest.story.Doors().OnLocalAction(room, trig, link.now, guest.out);
+            link.Flush();
+            link.Run(200);
+            host.story.Doors().OnLocalAction(room, trig, link.now, host.out);
+            CHECK(host.story.Doors().Going() && !host.story.Doors().Cancel(host.out));
+            // No answer (the link is down): the go times out; a disconnect clears both sides.
+            host.story.Doors().Update(link.now + DoorHandshake::kGoTimeoutMs + 1);
+            CHECK(!host.story.Doors().Going() && host.story.Doors().Local().on);
+            link.Disconnect();
+            CHECK(!host.story.Doors().Local().on && !host.story.Doors().Remote().on && !guest.story.Doors().Local().on);
+            host.out.clear();
+            host.story.Doors().OnLocalAction(room, trig, link.now, host.out);
+            CHECK(!host.story.Doors().Local().on && host.out.empty()); // not connected: no ready state
+        }
+    }
     // 16 Dec 2026 session (items 12, 21): events both players see wherever they are.
     void TestTogetherEvents()
     {
@@ -1890,10 +2020,11 @@ namespace
         link.SetRoom(host, rooms::tr02);
         link.SetRoom(guest, rooms::tr02);
         o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
-        CHECK(!o.runOriginal && o.result == 1 && o.action == CoopAction::BothNear);
-        link.SetRoom(guest, rooms::tr02 + 1);
+        CHECK(!o.runOriginal && o.result == 0 && o.action == CoopAction::BothReady); // both there, neither actioned it
+        host.story.Splits().SetDoorGo(rooms::tr02, 1);
         o = host.story.Splits().OnLocalOp(rooms::tr02, 1, SplitOp::TraceCheck, noFlags, pos, 0, host.out);
-        CHECK(o.result == 0);
+        CHECK(o.result == 1);
+        host.story.Splits().ClearDoorGo();
         link.SetRoom(host, rooms::ch03);
         link.SetRoom(guest, rooms::ch03);
         // CharChange2 forcing Rebecca: the Rebecca PC goes on, the Billy PC ends its script copy.

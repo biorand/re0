@@ -264,15 +264,16 @@ namespace enhanced::coop
     // This PC's character is out of play: its player watches the other one (the controlled unit is
     // the other player's character, driven from its PlayerState; input is ignored).
     bool StorySpectating();
-    // story_glue.cpp: the reunite wait (a together door's gate is shut: this player waits by the door for the other one,
-    // watching them; "Waiting for <name> to reunite"), and giving it up (the switch-character button). Game thread.
-    bool StoryReuniteWaiting();
-    void StoryReuniteCancel(const char* why);
     // Only the story's split roles (StorySpectating also counts this player away: spectate.h Away).
     bool StorySplitSpectating();
     // This player is away (spectate.h Away, coop.cpp): it spectates (StorySpectating) and, while `following`, its PC
     // goes through the other player's doors with it, as a split's spectator does.
     void StorySetAway(bool away, bool following);
+    // A together door (story_glue.cpp, Ted 17 Dec 2026): this player is held there (ready, or taken through by the other
+    // player's run); the label: 0 none, 1 "Waiting for <name>", 2 "<name> is waiting for you"; a cancel press while ready.
+    bool StoryDoorHeld();
+    int StoryDoorLabel();
+    void StoryDoorCancel(const char* why);
     // For the "Spectating" label (swap::LabelWanted): whether a story session exists, its roles' answer, and the
     // answer of the split roles the story flags give while connected with no story session (a resync, the join load).
     void StoryLabelInputs(bool& storyOn, bool& storySpectating, bool& flagsSpectating);

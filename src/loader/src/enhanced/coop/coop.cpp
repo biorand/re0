@@ -2087,9 +2087,9 @@ namespace
     bool LocalNotInControl()
     {
         // s_swapHolding: a swap's handshake holds both PCs still for a round trip.
-        // The reunite wait: this player waits by a together door for the other one (story_glue.cpp), its character still.
+        // A together door: this player is ready there (or taken through by the other one's run), held still (story_glue.cpp).
         return enhanced::coop::GetConfig().session && (WatchingOther() || enhanced::coop::StorySpectating() || s_swapHolding || VeilCovering() ||
-                                                       enhanced::coop::StoryReuniteWaiting());
+                                                       enhanced::coop::StoryDoorHeld());
     }
 
     ::game::pad::cPlayerPad* __fastcall Hook_PlayerLogicPad(::game::pad::sGamePad* pad, void* /*edx*/, int ch)
@@ -2229,17 +2229,12 @@ namespace
         });
         if (!ok)
             return;
-        // The reunite wait (story_glue.cpp, a together door's shut gate): this player watches the other one while it lasts,
-        // in this room only (the wait is the door's, in this room); the button gives the wait up.
-        bool reunite = enhanced::coop::StoryReuniteWaiting();
-        if (reunite && f.pressed)
+        // Ready at a together door (story_glue.cpp): the button is its cancel, not a watch (no spectating at doors).
+        if (f.pressed && enhanced::coop::StoryDoorLabel() == 1)
         {
-            enhanced::coop::StoryReuniteCancel("the switch-character button");
+            enhanced::coop::StoryDoorCancel("the switch-character button");
             f.pressed = false;
-            reunite = false;
         }
-        f.called = f.called || reunite;
-        f.stayHere = reunite && !s_spectateCalled;
         auto before = s_away.Mode();
         bool watchBefore = s_away.Watching();
         auto step = s_away.Update(f);
@@ -2731,7 +2726,7 @@ namespace
         uint64_t ticket; // the sync inbox's messages before it (SyncInboxTicket): applied first
     };
     std::vector<SwapInMessage> s_swapInbox;
-    sw::Fade s_labelFade, s_swapLocalFade, s_swapRemoteFade;
+    sw::Fade s_labelFade, s_swapLocalFade, s_swapRemoteFade, s_doorHintFade;
     bool s_labelFromFlags; // the label follows the flags' split roles (no story session: logged once per gap)
     char s_labelText[48], s_swapLocalText[48], s_swapRemoteText[48];
     uint32_t s_labelSinceMs;
@@ -3219,14 +3214,15 @@ namespace
         using enhanced::debugdraw::Anchor;
         sw::LabelInputs in;
         in.session = session;
-        // A spectate kept only by a want that just ended (a reunite wait, SpectateStop) stops in UpdateAway, after this:
-        // no "Spectating" in between.
-        in.watching = WatchingOther() && (s_away.Watching() || s_spectateCalled || enhanced::coop::StoryReuniteWaiting());
+        // A spectate kept only by a want that just ended (SpectateStop) stops in UpdateAway, after this: no "Spectating"
+        // in between.
+        in.watching = WatchingOther() && (s_away.Watching() || s_spectateCalled);
         enhanced::coop::StoryLabelInputs(in.storyOn, in.storySpectating, in.flagsSpectating);
-        // The reunite wait (a together door): its own text, the same breathing label.
-        bool reunite = session && enhanced::coop::StoryReuniteWaiting();
-        bool spectating = sw::LabelWanted(in) || reunite;
-        bool fromFlags = spectating && !in.storyOn && !in.watching && !reunite;
+        // A together door (story_glue.cpp): "Waiting for <name>" while this player is ready there (with the cancel hint
+        // at the top right), "<name> is waiting for you" while the other one is; the same breathing label.
+        int door = session ? enhanced::coop::StoryDoorLabel() : 0;
+        bool spectating = sw::LabelWanted(in) || door != 0;
+        bool fromFlags = spectating && !in.storyOn && !in.watching && door == 0;
         EnhancedDebugState.labelInputs = (in.session ? 1 : 0) | (in.storySpectating ? 2 : 0) | (in.watching ? 4 : 0) |
                                          (in.storyOn ? 8 : 0) | (spectating ? 16 : 0) | (in.flagsSpectating ? 32 : 0);
         if (fromFlags != s_labelFromFlags)
@@ -3238,18 +3234,22 @@ namespace
         if (spectating)
         {
             char text[48];
-            // The reunite wait's text; a caller's label (SpectateStart: "Waiting for %s") while its spectate is the one on.
-            bool called = !reunite && s_spectateCalled && in.watching && !s_away.Watching() && s_spectateLabel[0] != '\0';
-            if (reunite)
-                std::snprintf(text, sizeof(text), "Waiting for %s to reunite", OtherName(now));
+            // A together door's text; a caller's label (SpectateStart: "Waiting for %s") while its spectate is the one on.
+            bool called = door == 0 && s_spectateCalled && in.watching && !s_away.Watching() && s_spectateLabel[0] != '\0';
+            if (door == 1)
+                std::snprintf(text, sizeof(text), "Waiting for %s", OtherName(now));
+            else if (door == 2)
+                std::snprintf(text, sizeof(text), "%s is waiting for you", OtherName(now));
             else
                 std::snprintf(text, sizeof(text), called ? s_spectateLabel : "Spectating %s", OtherName(now));
             if (std::strcmp(text, s_labelText) != 0 || !s_labelFade.Visible())
             {
                 if (!s_labelFade.Visible())
                     s_labelSinceMs = now;
-                if (reunite)
-                    enhanced::Log("coop: overlay: the label shows \"Waiting for <the other player's name> to reunite\" at the top centre");
+                if (door == 1)
+                    enhanced::Log("coop: overlay: the label shows \"Waiting for <the other player's name>\" at the top centre, \"Esc / B: cancel\" at the top right");
+                else if (door == 2)
+                    enhanced::Log("coop: overlay: the label shows \"<the other player's name> is waiting for you\" at the top centre");
                 else if (called)
                     enhanced::Log("coop: overlay: the label shows \"%s\" at the top centre (SpectateStart)", s_spectateLabel);
                 else
@@ -3266,6 +3266,9 @@ namespace
             s_labelText[0] = '\0';
         }
         enhanced::debugdraw::SetOverlay(0, s_labelText, Anchor::TopCentre, labelAlpha, 0xFFFFFF);
+        // The together door's cancel hint while this player is ready there.
+        float hintAlpha = s_doorHintFade.Update(door == 1, now);
+        enhanced::debugdraw::SetOverlay(3, hintAlpha > 0.0f ? "Esc / B: cancel" : "", Anchor::TopRight, hintAlpha, 0xFFFFFF);
 
         bool localWant = session && s_swapHold.Requesting();
         if (localWant)
