@@ -462,6 +462,7 @@ internal static class Program
             case "area": yield return $"area {AreaName(g)}"; yield break;
             case "ui": yield return Ui(g); yield break;
             case "coop": yield return Coop(g); yield break;
+            case "camera": yield return Camera(g); yield break;
             case "all" or "where":
                 yield return $"{AreaName(g)} | {Phase(g)} | {Event(g)} | {Ui(g)}";
                 if (AreaName(g) == "title") yield return Title(g);
@@ -620,6 +621,24 @@ internal static class Program
         uint gu = g.P(0xE2D434);
         uint mask = gu != 0 ? g.U32Or(gu + 0x33D8D0, 0) : 0;
         return $"room {RoomName(room)} phase {ph} {pn}{(pend >= 0 ? $" (pending {pend})" : "")} state 0x{state:X} stack [{string.Join(',', stack)}] pause 0x{mask:X}";
+    }
+
+    // The camera: the current scene's cut (SceneInfo +0x10), the cut shown (sScrManager +0x1E8), a cut asked for
+    // (sRoomControl +0x30, -1 none: the main phase changes to it next frame) and whose place picks the cut (sGameInfo +0x58:
+    // 0 the controlled character, 1 the partner, 2 a script's camera).
+    static string Camera(Game g)
+    {
+        uint scene = g.P(g.P(0xDCBF40) + 0x20);
+        uint scr = g.P(0xDCF344), rc = g.P(0xDCBEB4), gi = g.P(0xDCBE9C);
+        int room = scene != 0 ? g.I32Or(scene + 0x0C, -1) : -1;
+        // sRoomControl +0x60: the character change's filter (uCharaChangeFilter: +0x54 state, +0x40 alpha, +0x4C timer).
+        uint filter = rc != 0 ? g.P(rc + 0x60) : 0;
+        string f = filter != 0
+            ? string.Format(CultureInfo.InvariantCulture, " filter {0} alpha {1:0.00} timer {2:0.0}", g.I32Or(filter + 0x54, -9), g.F32Or(filter + 0x40, -9), g.F32Or(filter + 0x4C, -9))
+            : " filter -";
+        return string.Format(CultureInfo.InvariantCulture, "camera room {0} cut {1} shown {2} asked {3} target {4}{5}", RoomName(room),
+            scene != 0 ? g.I32Or(scene + 0x10, -9) : -9, scr != 0 ? g.I32Or(scr + 0x1E8, -9) : -9, rc != 0 ? g.I32Or(rc + 0x30, -9) : -9,
+            gi != 0 ? g.I32Or(gi + 0x58, -9) : -9, f);
     }
 
     static string RoomName(int room)
@@ -956,9 +975,14 @@ internal static class Program
         // Version 4 (16 Dec 2026): what decided the label (1 session, 2 story roles spectate, 4 watch, 8 story on, 16 wanted, 32 flags spectate).
         if (g.U32(s + 0x08) >= 4)
             swap += string.Format(CultureInfo.InvariantCulture, " | label inputs 0x{0:X2}", g.I32(s + 0x1B0));
+        // Version 5 (17 Dec 2026): spectating across rooms (spectate.h Away).
+        if (g.U32(s + 0x08) >= 5)
+            swap += string.Format(CultureInfo.InvariantCulture, " | away {0} room {1} called {2}", Name(AwayModes, g.I32(s + 0x1B4)),
+                g.I32(s + 0x1B8), g.I32(s + 0x1BC));
         return CoopV1(g, s, net, join, Name) + invite + swap;
     }
-    static readonly string[] SwapHolds = ["idle", "down", "requesting", "spent"];
+    static readonly string[] SwapHolds = ["idle", "down", "requesting", "waiting", "spent"];
+    static readonly string[] AwayModes = ["off", "camera", "follow", "return"];
     static readonly string[] SwapStages = ["idle", "host-asked", "guest-ready"];
     static readonly string[] Characters = ["-", "Rebecca", "Billy"];
     static readonly string[] InviteStages = ["idle", "entering", "asking", "connecting", "connected"];

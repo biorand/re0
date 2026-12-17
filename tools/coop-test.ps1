@@ -1661,8 +1661,13 @@ function Moved([string]$I, [int]$Ms = 800) { $p0 = (PlayersXZ $I).controlled; Ho
 # waits (dm0b; sh06 = 42 takes dm02 T5's InRoomCheck 0x30000, sh06 branch: SetEnemyFlag 117, 0).
 function Route-Fall([int]$BillyRoom = 97) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Flag $RebI 204 1; Invincible A; Invincible B
-    Warp $RebI 88 0; Warp $BilI $BillyRoom 0; Wait-Room $RebI 88 30 | Out-Null; Wait-Room $BilI $BillyRoom 30 | Out-Null; Wait-Settled 5 | Out-Null
+    # dm0b T5's boost (flag 204) with both in dm0b, then Rebecca into dm02: Billy waits from the flag on (he spectates her and
+    # his PC follows her into dm02 until the panel's flag 192; 17 Dec 2026). Setting it before the warps made him wait from
+    # wherever he was.
+    Invincible A; Invincible B
+    Warp $RebI 97 0; Warp $BilI $BillyRoom 0; Wait-Room $RebI 97 30 | Out-Null; Wait-Room $BilI $BillyRoom 30 | Out-Null; Wait-Settled 5 | Out-Null
+    Flag $RebI 204 1; Start-Sleep -Milliseconds 500
+    Warp $RebI 88 0; Wait-Room $RebI 88 30 | Out-Null; Wait-Settled 8 | Out-Null
     MarkBoth
     Solve-Dm02 $RebI | Out-Host
     $d = (Get-Date).AddSeconds(60)
@@ -4201,9 +4206,10 @@ function LabelPulse([string]$I, [int]$Ms = 3000) {
     while ($sw.ElapsedMilliseconds -lt $Ms) { $s = SwapSt $I; $a += $s.LabelA; $text = $s.Label; Start-Sleep -Milliseconds 80 }
     [pscustomobject]@{ I = $I; Label = $text; Min = [math]::Round(($a | Measure-Object -Minimum).Minimum, 2); Max = [math]::Round(($a | Measure-Object -Maximum).Maximum, 2); Samples = $a.Count }
 }
-# One swap: $First holds, then $Second after $GapMs (both for $HoldMs); waits for the swap (or not). Returns the time from the
-# first press to both swapped, both PCs' state after, and the swap log lines.
-function Do-Swap([string]$First = 'A', [string]$Second = 'B', [int]$GapMs = 600, [int]$HoldMs = 4500, [switch]$ExpectRefusal) {
+# One swap: $First holds, then $Second after $GapMs (both for $HoldMs: 2 s asks since 17 Dec 2026, 3 s before; a request
+# stays after the release); waits for the swap (or not). Returns the time from the first press to both swapped, both PCs'
+# state after, and the swap log lines.
+function Do-Swap([string]$First = 'A', [string]$Second = 'B', [int]$GapMs = 300, [int]$HoldMs = 2400, [switch]$ExpectRefusal) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
     HoldV $First $HoldMs; Start-Sleep -Milliseconds $GapMs; HoldV $Second $HoldMs
     $ok = if ($ExpectRefusal) { [bool](Wait-Log A 'coop: swap: refused' ($HoldMs / 1000 + 3)) } else { Wait-Swaps ($n + 1) ($HoldMs / 1000 + 6) }
@@ -4218,30 +4224,36 @@ function Do-Swap([string]$First = 'A', [string]$Second = 'B', [int]$GapMs = 600,
 function Test-SwapRoom {
     $rows = @()
     $row = { param($case, $ok, $sec, $note) $c = Ctl2; [pscustomobject]@{ Case = $case; Ok = $ok; Sec = $sec; A = "$($c[0].Plays)@$($c[0].Room)"; B = "$($c[1].Plays)@$($c[1].Room)"; Swaps = $c[0].Swaps; Note = $note } }
-    $r = Do-Swap A B 600 4500; $rows += & $row 'A holds first' $r.Ok $r.Sec ''
-    $r = Do-Swap B A 600 4500; $rows += & $row 'B holds first (swap back)' $r.Ok $r.Sec ''
+    $r = Do-Swap A B; $rows += & $row 'A holds first' $r.Ok $r.Sec ''
+    $r = Do-Swap B A; $rows += & $row 'B holds first (swap back)' $r.Ok $r.Sec ''
+    # A request stays after the release: $c[0] holds 2.3 s and lets go; $c[1] holds 3 s later: the swap.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
+    HoldV A 2300; Start-Sleep -Milliseconds 5300; $seen = SwapSt B; HoldV B 2300
+    $ok = Wait-Swaps ($n + 1) 6; $rows += & $row 'A asks, lets go; B asks 3 s later' $ok ([math]::Round($sw.Elapsed.TotalSeconds, 1)) "B saw '$($seen.Remote)' $($seen.RemoteA)"
     foreach ($c in @(@('A', 'B'), @('B', 'A'))) {
-        # $c[0] asks (shown on both), lets go at 3.8 s; $c[1] holds from 3.6 s: no swap.
+        # $c[0] asks (shown on both), presses again (a short press cancels it); $c[1] asks after: no swap.
         $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
-        HoldV $c[0] 3800; Start-Sleep -Milliseconds 3200
-        $seen = SwapSt $c[1]; Start-Sleep -Milliseconds 400; HoldV $c[1] 4200; Start-Sleep -Milliseconds 4600
-        $after = SwapSt $c[1]; $ok = (SwapSt A).Swaps -eq $n -and (LinesFrom $c[0] $global:M14Marks[$c[0]] | Select-String 'let go: the request is cancelled')
+        HoldV $c[0] 2300; Start-Sleep -Milliseconds 2600
+        $seen = SwapSt $c[1]; HoldV $c[0] 250; Start-Sleep -Milliseconds 600; HoldV $c[1] 2300; Start-Sleep -Milliseconds 3200
+        $after = SwapSt $c[1]; $ok = (SwapSt A).Swaps -eq $n -and (LinesFrom $c[0] $global:M14Marks[$c[0]] | Select-String 'pressed the button again: the request is cancelled')
         $rows += & $row "cancel by $($c[0])" ([bool]$ok) ([math]::Round($sw.Elapsed.TotalSeconds, 1)) "other saw '$($seen.Remote)' $($seen.RemoteA); then '$($after.Remote)' $($after.RemoteA)"
-        LetGoV A; LetGoV B; Start-Sleep -Milliseconds 800
+        HoldV $c[1] 250; Start-Sleep -Milliseconds 800 # its own request cancelled too
     }
     # A cancel, then a new hold by the same player: swaps.
-    $sw = [Diagnostics.Stopwatch]::StartNew(); HoldV A 3400; Start-Sleep -Milliseconds 3800
-    $r = Do-Swap A B 500 4500; $rows += & $row 'cancel by A, then hold again' $r.Ok ([math]::Round($sw.Elapsed.TotalSeconds, 1)) ''
+    $sw = [Diagnostics.Stopwatch]::StartNew(); HoldV A 2300; Start-Sleep -Milliseconds 2600; HoldV A 250; Start-Sleep -Milliseconds 600
+    $r = Do-Swap A B; $rows += & $row 'cancel by A, then hold again' $r.Ok ([math]::Round($sw.Elapsed.TotalSeconds, 1)) ''
     # The real V key (DirectInput, the keymap's key 16) on both.
-    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps; KeyV A 4500; Start-Sleep -Milliseconds 500; KeyV B 4500
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps; KeyV A 2600; Start-Sleep -Milliseconds 300; KeyV B 2600
     $ok = Wait-Swaps ($n + 1) 10; $rows += & $row 'real V key on both' $ok ([math]::Round($sw.Elapsed.TotalSeconds, 1)) ''
     Start-Sleep 2
     $rows
 }
 
 # A refused hold on $I: the button held 6 s (CoopTest 30), $During run $AtMs into it (the state that must refuse comes
-# up before the 3 s mark), the refusal ($Expect: swap::Refusal) read from the log and EnhancedDebugState.
-function Refuse-Swap([string]$Case, [string]$I, [int]$Expect, [scriptblock]$During = $null, [int]$AtMs = 2500, [string]$Also = '') {
+# up before the 2 s mark), the refusal ($Expect: swap::Refusal) read from the log and EnhancedDebugState. Only the refusals
+# that last show (17 Dec 2026): a spectator before the join (2), a split that keeps the characters (8). A menu, a door, a
+# hit or an event wait instead: Wait-Swap.
+function Refuse-Swap([string]$Case, [string]$I, [int]$Expect, [scriptblock]$During = $null, [int]$AtMs = 1500, [string]$Also = '') {
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
     HoldV $I 6000; if ($Also) { Start-Sleep -Milliseconds 200; HoldV $Also 6000 }
     if ($During) { Start-Sleep -Milliseconds ([Math]::Max(0, $AtMs - $sw.ElapsedMilliseconds)); & $During | Out-Null }
@@ -4259,18 +4271,18 @@ function Test-SwapRefusals([switch]$GameOver) {
     $rows = @(); $all = [Diagnostics.Stopwatch]::StartNew(); $t = @{}
     $lap = { param($n) $t[$n] = [math]::Round($all.Elapsed.TotalSeconds, 1) }
     Invincible A; Invincible B
-    # Menu: the inventory open on A (A's own check), then on B.
-    Open-Inv A | Out-Null; $rows += Refuse-Swap 'menu (A in the inventory)' A 6; Close-Menu A | Out-Null
-    Open-Inv B | Out-Null; $rows += Refuse-Swap 'menu (B in the inventory)' B 6; Close-Menu B | Out-Null; & $lap menu
-    # Door: A warps 2.6 s into its hold (the load runs through the 3 s mark); A ends in tr1f with B following.
-    $rows += Refuse-Swap 'door (A warps)' A 5 { Warp A 7 } 2600
+    # Menu (17 Dec 2026: waits, no box): the inventory open on A (the host's own check), then on B (its frozen state on A).
+    $rows += Wait-Swap 'menu (A in the inventory)' { Open-Inv A | Out-Null } { Close-Menu A | Out-Null }
+    $rows += Wait-Swap 'menu (B in the inventory)' { Open-Inv B | Out-Null } { Close-Menu B | Out-Null }; & $lap menu
+    # Door: A warps while both ask (the load waits it out, then the swap: apart, each into the other's room).
+    $rows += Wait-Swap 'door (A warps)' { Warp A 7 } { Wait-RoomIn A 7, 31 20 | Out-Null } -HoldDuring
     foreach ($i in 'A', 'B') { if ((Room $i) -notin 7, 31) { Warp $i 7 0 }; Wait-RoomIn $i 7, 31 20 | Out-Null }
     Settle-All 15 | Out-Null; & $lap door
-    # Hurt (tr1f, its enemies): a test hit (group 3 index 0: a knock back; 3/7 kills) 2.5 s into the hold, on the holder,
-    # then on the other player (hit 1.3 s in: its damage state shows here ~1.4 s after the call).
+    # Hurt (tr1f, its enemies): a test hit (group 3 index 0: a knock back; 3/7 kills) on the asking player, then on the
+    # other: the swap waits out the hit.
     Hp-Floor; Invincible A 0; Invincible B 0
-    $rows += Refuse-Swap 'hurt (A hit)' A 7 { TestHit A 1 3 0 }
-    Start-Sleep 2; $rows += Refuse-Swap 'hurt (B hit, A holds)' A 7 { TestHit B 1 3 0 } 1300
+    $rows += Wait-Swap 'hurt (A hit)' { TestHit A 1 3 0 } {} -HoldDuring
+    Start-Sleep 2; $rows += Wait-Swap 'hurt (B hit)' { TestHit B 1 3 0 } {} -HoldDuring
     Invincible A; Invincible B; Hp-Floor 0 0 0 0; Start-Sleep 2; & $lap hurt
     if ($GameOver) {
         # Game over: B dies 2.5 s into A's hold (A sees the other player dying); both go to the title.
@@ -4280,7 +4292,7 @@ function Test-SwapRefusals([switch]$GameOver) {
         # Event: both into tr00 with T3's flags cleared: Demo 29 (the story's barrier), held during it.
         Away-Tr00 A; Away-Tr00 B; Reset-Tr00; Warp A 0 0; Start-Sleep -Milliseconds 400; Warp B 0 0
         $d = (Get-Date).AddSeconds(25); while ((Get-Date) -lt $d -and -not ((EventOf A).InEvent)) { Start-Sleep -Milliseconds 150 }
-        $rows += Refuse-Swap 'event (Demo 29)' A 4; & $lap event
+        $rows += Wait-Swap 'event (Demo 29)' {} { try { Skip-Event | Out-Null } catch {} } -NoSwapExpected; & $lap event
         # Story: the brake's split (the choice answered, Demo 13 skipped, the timer running): one player waits at the brake.
         $d = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $d) {
@@ -4301,6 +4313,236 @@ function Test-SwapResync {
     [pscustomobject]@{ Ok = [bool]$ok -and $before[1].Plays -eq $after[1].Plays -and $before[0].Plays -eq $after[0].Plays; Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
         Before = "A $($before[0].Plays) B $($before[1].Plays)"; After = "A $($after[0].Plays) B $($after[1].Plays)"
         Log = @(LinesFrom B $global:M14Marks.B | Select-String 'host gives us|assigned|playerChange|plays (Billy|Rebecca)' | select -First 4 | % { $_.Line -replace '^.*?coop: ', '' }) }
+}
+# ==== Session feedback 16 Dec 2026, A1 (17 Dec 2026): the waiting swap, the swap's camera, spectating across rooms ==========
+# A swap that waits (no box): $Setup makes a passing refusal (a menu, a warp, a hit), both players ask, the swap must not
+# happen while it lasts and no refusal box shows; $Clear ends it, and the swap must follow (unless -NoSwapExpected: an event
+# that a skip ends with both still asking; then the requests are cancelled). -HoldDuring: $Setup runs after both asked.
+function Wait-Swap([string]$Case, [scriptblock]$Setup, [scriptblock]$Clear, [switch]$HoldDuring, [switch]$NoSwapExpected, [double]$ClearAfterSec = 2.5) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $n = (SwapSt A).Swaps
+    if (-not $HoldDuring) { & $Setup | Out-Null }
+    HoldV A 2300; Start-Sleep -Milliseconds 200; HoldV B 2300; Start-Sleep -Milliseconds 2300
+    if ($HoldDuring) { & $Setup | Out-Null }
+    $askedAt = $sw.Elapsed.TotalSeconds
+    Start-Sleep -Milliseconds ([int]($ClearAfterSec * 1000))
+    $during = (SwapSt A).Swaps - $n
+    $waits = @(foreach ($i in 'A', 'B') { LinesFrom $i $global:M14Marks[$i] | Select-String 'swap: (waits|this player held.*waits)' | % { "${i}: " + ($_.Line -replace '^.*?coop: swap: ', '') } })
+    & $Clear | Out-Null
+    $clearedAt = $sw.Elapsed.TotalSeconds
+    $ok2 = if ($NoSwapExpected) { $true } else { Wait-Swaps ($n + 1) 12 }
+    $swappedAt = $sw.Elapsed.TotalSeconds
+    $boxes = @(foreach ($i in 'A', 'B') { LinesFrom $i $global:M14Marks[$i] | Select-String 'coop: swap: refused' | % { "${i}: " + ($_.Line -replace '^.*?coop: swap: ', '') } })
+    if ($NoSwapExpected) { HoldV A 250; HoldV B 250; Start-Sleep -Milliseconds 500 } # cancel both requests
+    $ok = ($HoldDuring -or $during -eq 0) -and $boxes.Count -eq 0 -and [bool]$ok2
+    [pscustomobject]@{ Case = $Case; Ok = $ok; SwapsWhileBusy = $during; Boxes = ($boxes -join '; '); Waits = ($waits | Select-Object -First 3) -join '; '
+        SwapAfterClearSec = if ($NoSwapExpected) { '-' } else { [math]::Round($swappedAt - $clearedAt, 1) }; Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+}
+# The camera (re0-inspect camera): the scene's cut, the cut shown (sScrManager +0x1E8), a cut asked for (sRoomControl +0x30)
+# and the camera target (sGameInfo +0x58).
+# The character change's filter too (veil.h): state (0 off, 1-2 start, 3 frozen frame, 4 fade-in, 5 end; '-' none), alpha.
+function CamSt([string]$I) {
+    $l = "$(& $Insp -p $I camera)"
+    if ($l -match 'room (\S+) cut (-?\d+) shown (-?\d+) asked (-?\d+) target (-?\d+)') {
+        $c = [pscustomobject]@{ I = $I; Room = $Matches[1]; Cut = [int]$Matches[2]; Shown = [int]$Matches[3]; Asked = [int]$Matches[4]; Target = [int]$Matches[5]; Filter = '-'; Alpha = 0.0 }
+        if ($l -match 'filter (-?\d+) alpha ([-\d.]+)') { $c.Filter = $Matches[1]; $c.Alpha = [double]$Matches[2] }
+        $c
+    }
+}
+function CamText($c) { if ($c) { "$($c.Room) cut $($c.Cut) shown $($c.Shown) target $($c.Target)" } else { '-' } }
+# Spectating across rooms (spectate.h Away; EnhancedDebugState v5): off / camera / follow / return, our character's room.
+function AwaySt([string]$I) { $c = "$(& $Insp -p $I coop)"; if ($c -match 'away (\S+) room (-?\d+) called (\d+)') { [pscustomobject]@{ I = $I; Mode = $Matches[1]; Room = [int]$Matches[2]; Called = [int]$Matches[3]; Label = (SwapSt $I).Label } } }
+# The switch-character button's short press (the watch's toggle), and SpectateStart / SpectateStop (bot CoopTest 61).
+function WatchPress([string]$I) { HoldV $I 250; Start-Sleep -Milliseconds 450 }
+function Spectate([string]$I, [switch]$Stop, [switch]$Waiting) { Act4 $I CoopTest 61 $(if ($Stop) { 0 } else { 1 }) $(if ($Waiting) { 1 } else { 0 }) | Out-Null }
+function Wait-Away([string]$I, [string]$Mode, [double]$TimeoutSec = 15) { $d = (Get-Date).AddSeconds($TimeoutSec); while ((Get-Date) -lt $d) { if ((AwaySt $I).Mode -eq $Mode) { return $true }; Start-Sleep -Milliseconds 100 }; $false }
+# The swap's camera, in one room and apart: before, each PC's camera follows its own character (shown = the cut at its
+# place); after the swap each PC shows the cut the other PC showed for that character at that place (and its scene's cut);
+# then the character is moved to the other zone and the camera follows. $Room / zones: tr22 (33), three cuts apart.
+function Test-SwapCamera([int]$Room = 33, $Zones = @(@(7739, 0, 130), @(6683, 0, 11))) {
+    $rows = @(); $sw = [Diagnostics.Stopwatch]::StartNew()
+    Warp-Both $Room A | Out-Null; Wait-Settled 5 | Out-Null
+    Tp A $Zones[0][0] $Zones[0][1] $Zones[0][2]; Tp B $Zones[1][0] $Zones[1][1] $Zones[1][2]; Start-Sleep -Milliseconds 1200
+    $before = @{ A = CamSt A; B = CamSt B }
+    $r = Do-Swap A B; Start-Sleep -Milliseconds 700
+    $after = @{ A = CamSt A; B = CamSt B }
+    $ok = $r.Ok -and $after.A.Shown -eq $before.B.Shown -and $after.B.Shown -eq $before.A.Shown -and $after.A.Cut -eq $after.A.Shown -and $after.B.Cut -eq $after.B.Shown -and
+        $before.A.Shown -ne $before.B.Shown -and $after.A.Target -eq 0 -and $after.B.Target -eq 0
+    $asked = @(foreach ($i in 'A', 'B') { LinesFrom $i $global:M14Marks[$i] | Select-String 'camera: cut \d+ asked for' | select -First 1 | % { "${i}: " + ($_.Line -replace '^.*?coop: camera: ', '') } })
+    $rows += [pscustomobject]@{ Case = 'one room'; Ok = $ok; Before = "A $(CamText $before.A) | B $(CamText $before.B)"; After = "A $(CamText $after.A) | B $(CamText $after.B)"; Log = $asked -join '; '; Sec = $r.Sec }
+    # Follows: each new character to the other zone (where the other PC's camera showed its cut before).
+    Tp A $Zones[0][0] $Zones[0][1] $Zones[0][2]; Tp B $Zones[1][0] $Zones[1][1] $Zones[1][2]; Start-Sleep -Milliseconds 1200
+    $moved = @{ A = CamSt A; B = CamSt B }
+    $rows += [pscustomobject]@{ Case = 'follows after the swap'; Ok = ($moved.A.Shown -eq $before.A.Shown -and $moved.B.Shown -eq $before.B.Shown); Before = ''; After = "A $(CamText $moved.A) | B $(CamText $moved.B)"; Log = ''; Sec = '' }
+    # Apart: A in $Room, B in tr07 (31): each warps into the other's room, placed where the other had the character.
+    Warp B 7 0; Wait-RoomIn B 7, 31 20 | Out-Null; Wait-Settled 5 | Out-Null; Start-Sleep -Milliseconds 800
+    $before = @{ A = CamSt A; B = CamSt B }
+    $r = Do-Swap B A; Wait-Settled 8 | Out-Null; Start-Sleep -Milliseconds 1500
+    $after = @{ A = CamSt A; B = CamSt B }
+    $ok = $r.Ok -and $after.A.Room -eq $before.B.Room -and $after.B.Room -eq $before.A.Room -and $after.A.Shown -eq $before.B.Shown -and $after.B.Shown -eq $before.A.Shown -and
+        $after.A.Cut -eq $after.A.Shown -and $after.B.Cut -eq $after.B.Shown
+    $asked = @(foreach ($i in 'A', 'B') { LinesFrom $i $global:M14Marks[$i] | Select-String 'camera: cut \d+ asked for|no camera zone holds' | select -First 1 | % { "${i}: " + ($_.Line -replace '^.*?coop: camera: ', '') } })
+    $rows += [pscustomobject]@{ Case = 'apart'; Ok = $ok; Before = "A $(CamText $before.A) | B $(CamText $before.B)"; After = "A $(CamText $after.A) | B $(CamText $after.B)"; Log = $asked -join '; '; Sec = $r.Sec }
+    "Test-SwapCamera: {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
+    $rows
+}
+# The place of $I's own character (players view: controlled or partner by name).
+function OwnUnit([string]$I, [string]$Name) { $p = PlayersXZ $I; if ($p.controlled.Name -eq $Name) { $p.controlled } elseif ($p.partner.Name -eq $Name) { $p.partner } }
+# Spectating across rooms: $S spectates $W (the button's watch, or SpectateStart with -Called), $W goes through $Rooms (warps)
+# and one real door (tr07 -> tr06 at the end, -Door); after each, $S's PC must show $W's room with $W's character as its
+# controlled unit and the camera on it (target 0, shown cut = scene cut), and $S's own character must stay hidden on $W's PC.
+# Then: $W comes into $S's character's room (the follow ends there, the camera watch goes on: target 1, own character where
+# it was), leaves again (follow), and $S stops it from another room (back into its room, its character at its place).
+function Test-SpectateRooms([string]$S = 'B', [string]$W = 'A', [int[]]$Rooms = @(33, 34, 8), [switch]$Called, [switch]$Door) {
+    $rows = @(); $all = [Diagnostics.Stopwatch]::StartNew()
+    $sName = (PlayersXZ $S).controlled.Name; $wName = (PlayersXZ $W).controlled.Name
+    $sRoom = Room $S; $own0 = OwnUnit $S $sName
+    $row = { param($case, $ok, $sec, $note) [pscustomobject]@{ Case = $case; Ok = [bool]$ok; Sec = $sec; S = "$(Room $S) $((AwaySt $S).Mode) cam $(CamText (CamSt $S))"; Note = $note } }
+    # Apart first: $W into the first room, then the watch / SpectateStart.
+    $t = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
+    Warp $W $Rooms[0] 0; Wait-Room $W $Rooms[0] 20 | Out-Null
+    if ($Called) { Spectate $S -Waiting } else { WatchPress $S }
+    $ok = (Wait-Away $S 'follow' 5) -and (Wait-Room $S $Rooms[0] 20)
+    Start-Sleep -Milliseconds 600
+    $p = PlayersXZ $S; $c = CamSt $S
+    $ok = $ok -and $p.controlled.Name -eq $wName -and $c.Target -eq 0 -and $c.Cut -eq $c.Shown
+    $rows += & $row "start apart (W in $($Rooms[0]))" $ok ([math]::Round($t.Elapsed.TotalSeconds, 1)) "controlled $($p.controlled.Name); label '$((AwaySt $S).Label)'; on W: $(PartnerLine $W)"
+    foreach ($room in $Rooms[1..($Rooms.Count - 1)] + $(if ($Door) { @(7) } else { @() })) {
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        Warp $W $room 0; Wait-RoomIn $W @($room, $(if ($room -eq 7) { 31 } else { $room })) 20 | Out-Null
+        $ok = Wait-RoomIn $S @((Room $W)) 20; Start-Sleep -Milliseconds 500
+        $p = PlayersXZ $S; $c = CamSt $S; $wp = (PlayersXZ $W).controlled
+        $near = [math]::Abs($p.controlled.X - $wp.X) + [math]::Abs($p.controlled.Z - $wp.Z) -lt 300
+        $rows += & $row "W warps into $room" ($ok -and $p.controlled.Name -eq $wName -and $c.Target -eq 0 -and $c.Cut -eq $c.Shown -and $near) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "S follows in $([math]::Round($t.Elapsed.TotalSeconds,1)) s; W at $([int]$wp.X),$([int]$wp.Z), S shows it at $([int]$p.controlled.X),$([int]$p.controlled.Z)"
+    }
+    if ($Door) {
+        # A real door: tr07 -> tr06 (the zone at (4700, 0, 175) facing -x, Action).
+        $t = [Diagnostics.Stopwatch]::StartNew(); Mark $S
+        Tp $W 4700 0 175 -90; Start-Sleep -Milliseconds 300; Bot $W; Send-Re0Input -Keys F -TtlFrames 6 | Out-Null
+        $ok = Wait-RoomIn $W 6, 30 20; $ok = $ok -and (Wait-RoomIn $S 6, 30 20)
+        try { Skip-Event | Out-Null } catch {}
+        $viaDoor = [bool](LinesFrom $S $global:M14Marks[$S] | Select-String 'the other player''s door to .* through it here too')
+        $rows += & $row 'W through a door (tr07 -> tr06)' ($ok -and $viaDoor) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "through the door here too: $viaDoor"
+    }
+    # $W into $S's character's room: the follow ends there; the camera watch goes on; $S's character where it was.
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Warp $W $sRoom 0; Wait-RoomIn $W @($sRoom) 20 | Out-Null
+    $ok = (Wait-Away $S 'camera' 20); Start-Sleep -Milliseconds 800
+    $own = OwnUnit $S $sName; $c = CamSt $S; $p = PlayersXZ $S
+    $at = [math]::Abs($own.X - $own0.X) + [math]::Abs($own.Z - $own0.Z)
+    $rows += & $row "W comes into S's room ($sRoom)" ($ok -and $p.controlled.Name -eq $sName -and $c.Target -eq 1 -and $at -lt 10) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "own at $([int]$own.X),$([int]$own.Z) (was $([int]$own0.X),$([int]$own0.Z)); on W: $(PartnerLine $W)"
+    # ... leaves again: follow; $S stops from there: back home, at its place.
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Warp $W $Rooms[0] 0; Wait-Room $W $Rooms[0] 20 | Out-Null
+    $ok = (Wait-Away $S 'follow' 10) -and (Wait-Room $S $Rooms[0] 20)
+    $rows += & $row "W leaves again ($($Rooms[0]))" $ok ([math]::Round($t.Elapsed.TotalSeconds, 1)) ''
+    $t = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep -Milliseconds 500
+    if ($Called) { Spectate $S -Stop } else { WatchPress $S }
+    $ok = (Wait-Away $S 'off' 20) -and (Wait-RoomIn $S @($sRoom) 20); Start-Sleep -Milliseconds 700
+    $own = OwnUnit $S $sName; $p = PlayersXZ $S; $c = CamSt $S
+    $at = [math]::Abs($own.X - $own0.X) + [math]::Abs($own.Z - $own0.Z)
+    $rows += & $row 'stop: back to its character' ($ok -and $p.controlled.Name -eq $sName -and $at -lt 10 -and $c.Target -eq 0 -and $c.Cut -eq $c.Shown) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "own at $([int]$own.X),$([int]$own.Z); label '$((AwaySt $S).Label)'"
+    "Test-SpectateRooms ($(if ($Called) { 'SpectateStart' } else { 'the button' })): {0:N1} s" -f $all.Elapsed.TotalSeconds | Out-Host
+    $rows
+}
+# Item 21: dm0b T5's boost (flag 204) makes Billy wait: his PC spectates Rebecca ("Waiting for <name>") and follows her
+# into dm02; the panel (Solve-Dm02), its events skipped, sets flag 192 (split 7): Billy is back at his place in dm0b in
+# control, and Rebecca's PC spectates him. Both start in dm0b (flags 204/192/197 clear).
+function Test-VentWait {
+    $rows = @(); $sw = [Diagnostics.Stopwatch]::StartNew(); Ensure-Roles | Out-Null; $R = $RebI; $B = $BilI
+    foreach ($f in 10, 192, 197, 196, 284, 54, 204) { Flag A $f 0 }; Flag A 48 1; Invincible A; Invincible B
+    Warp $R 97 0; Warp $B 97 0; Wait-Room $R 97 30 | Out-Null; Wait-Room $B 97 30 | Out-Null; Wait-Settled 5 | Out-Null
+    Start-Sleep -Milliseconds 300; $own0 = OwnUnit $B 'Billy'; MarkBoth
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Flag $R 204 1
+    $ok = Wait-Away $B 'camera' 8
+    $rows += [pscustomobject]@{ Case = 'flag 204: Billy watches Rebecca in dm0b'; Ok = $ok; Sec = [math]::Round($t.Elapsed.TotalSeconds, 1); Note = "label '$((AwaySt $B).Label)' cam $(CamText (CamSt $B)) state $(GsF $B)" }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Warp $R 88 0; Wait-Room $R 88 20 | Out-Null
+    $ok = (Wait-Away $B 'follow' 8) -and (Wait-Room $B 88 20); Start-Sleep -Milliseconds 600
+    $p = PlayersXZ $B; $c = CamSt $B
+    $rows += [pscustomobject]@{ Case = 'Rebecca into dm02: Billy''s PC follows'; Ok = ($ok -and $p.controlled.Name -eq 'Rebecca' -and $c.Cut -eq $c.Shown -and ((GsFlags $B) -band 0x40) -eq 0); Sec = [math]::Round($t.Elapsed.TotalSeconds, 1); Note = "B room $(Room $B), controlled $($p.controlled.Name), cam $(CamText $c), state $(GsF $B); on R: $(PartnerLine $R)" }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    Solve-Dm02 $R | Out-Host
+    $d = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $d) {
+        $sk = $false; try { $sk = Skip-Event } catch {}
+        if ($sk) { continue }
+        if ((PhaseNo $B) -eq 11) { CoopSkip $B 1; Start-Sleep -Milliseconds 800; continue }
+        if ((Wait-Log $R 'is out of play: spectating' 0.05) -and (AwaySt $B).Mode -eq 'off' -and (Wait-Settled 0.5)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    Start-Sleep -Milliseconds 800
+    $own = OwnUnit $B 'Billy'; $p = PlayersXZ $B
+    $at = [math]::Abs($own.X - $own0.X) + [math]::Abs($own.Z - $own0.Z)
+    $rows += [pscustomobject]@{ Case = 'the panel (flag 192): Billy back in dm0b'; Ok = ((Room $B) -eq 97 -and $p.controlled.Name -eq 'Billy' -and $at -lt 10 -and (Room $R) -eq 97 -and (Wait-Log $R 'is out of play: spectating' 0.01 -Any)); Sec = [math]::Round($t.Elapsed.TotalSeconds, 1); Note = "B $(Room $B) Billy at $([int]$own.X),$([int]$own.Z) (was $([int]$own0.X),$([int]$own0.Z)); R $(Room $R) $((PlayersXZ $R).controlled.Name); timer $(Timers)" }
+    "Test-VentWait: {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
+    $rows
+}
+# The roles the story routes take for granted ($RebI plays Rebecca, $BilI Billy): a swap back when a test swapped them
+# (both in one room, no story split on). Returns whether they are right.
+function Ensure-Roles {
+    if ((SwapSt $RebI).Plays -eq 'Rebecca') { return $true }
+    if ((Room A) -ne (Room B)) { Warp-Both (Room A) A | Out-Null; Wait-Settled 5 | Out-Null }
+    $r = Do-Swap A B
+    "Ensure-Roles: swapped back ($($r.Sec) s): $RebI plays $((SwapSt $RebI).Plays)" | Out-Host
+    (SwapSt $RebI).Plays -eq 'Rebecca'
+}
+# The veil (veil.h, 17 Dec 2026): the single-player character change's filter and sound around a watch's start and end
+# and a swap. The filter on both PCs is sampled (camera view: state 3 the frozen frame, 4 the fade-in) until it is off;
+# the log must give: out (the sound effects, the filter) -> the frozen frame (the change runs) -> fade-in -> done.
+function Sample-Filter([string[]]$Is, [double]$Sec) {
+    $seen = @{}; foreach ($i in $Is) { $seen[$i] = [Collections.Generic.List[string]]::new() }
+    $d = (Get-Date).AddSeconds($Sec)
+    while ((Get-Date) -lt $d) {
+        foreach ($i in $Is) { $v = "$((CamSt $i).Filter)"; if ($seen[$i].Count -eq 0 -or $seen[$i][$seen[$i].Count - 1] -ne $v) { $seen[$i].Add($v) } }
+    }
+    $seen
+}
+function VeilLog([string]$I) { @(LinesFrom $I $global:M14Marks[$I] | Select-String 'coop: (veil|watch: watching|swap \d+ done|watch: back)' | % { $_.Line -replace '^.*?coop: ', '' }) }
+# The veil's lines in order on $I; $Change: a line that must come after the frozen frame (and before the fade-in).
+function VeilOrder([string[]]$Lines, [string]$Change = '') {
+    $at = { param($p) for ($k = 0; $k -lt $Lines.Count; $k++) { if ($Lines[$k] -match $p) { return $k } }; -1 }
+    $o = & $at 'veil: out'; $f = & $at 'veil: the frozen frame shows'; $i = & $at 'veil: fade-in'; $d = & $at 'veil: done'
+    $ok = $o -ge 0 -and $f -gt $o -and $i -gt $f -and $d -gt $i
+    if ($ok -and $Change) { $c = & $at $Change; $ok = $c -gt $f -and $c -lt $i }
+    $ok
+}
+function Test-Veil([string]$W = 'A') {
+    $rows = @(); $sw = [Diagnostics.Stopwatch]::StartNew(); $O = Other $W
+    if ((Room A) -ne (Room B)) { Warp-Both (Room A) A | Out-Null; Wait-Settled 5 | Out-Null }
+    $row = { param($case, $ok, $t, $seen, $lines, $other) [pscustomobject]@{ Case = $case; Ok = [bool]$ok; Sec = $t; Filter = ($seen -join ' '); Other = $other; Log = ($lines -join '; ') } }
+    # 1. The watch's start in one room: the veil on $W only; the camera on the other's character after it.
+    $t = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; WatchPress $W; $s = Sample-Filter @($W, $O) 2.5
+    $l = VeilLog $W; $c = CamSt $W
+    $rows += & $row "the watch ($W)" ((VeilOrder $l) -and $s[$W] -contains '3' -and $c.Target -eq 1 -and $c.Filter -eq '0' -and -not ($s[$O] -contains '3')) ([math]::Round($t.Elapsed.TotalSeconds, 1)) $s[$W] $l "on $O $($s[$O] -join ' ')"
+    # 2. Its end.
+    $t = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; WatchPress $W; $s = Sample-Filter @($W) 2.5
+    $l = VeilLog $W; $c = CamSt $W
+    $rows += & $row "the watch's end ($W)" ((VeilOrder $l) -and $s[$W] -contains '3' -and $c.Target -eq 0 -and $c.Filter -eq '0') ([math]::Round($t.Elapsed.TotalSeconds, 1)) $s[$W] $l ''
+    # 3. A swap: on both PCs, the swap after the frozen frame.
+    $t = [Diagnostics.Stopwatch]::StartNew(); MarkBoth; $r = Do-Swap A B; $s = Sample-Filter @('A', 'B') 2
+    $la = VeilLog A; $lb = VeilLog B
+    $ok = $r.Ok -and (VeilOrder $la 'swap \d+ done') -and (VeilOrder $lb 'swap \d+ done') -and (CamSt A).Filter -eq '0' -and (CamSt B).Filter -eq '0'
+    $rows += & $row 'a swap (both)' $ok ([math]::Round($t.Elapsed.TotalSeconds, 1)) $s['A'] $la "B: $($s['B'] -join ' ') | $($lb -join '; ')"
+    "Test-Veil: {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
+    $rows
+}
+# Item 18: split 5 (Route-Split5: Rebecca caged, her player spectates Billy's Centurion fight): both ask, the roles change
+# hands (the Rebecca player plays Billy from where he was, the other spectates, Rebecca stays in the cage), and back.
+function Test-SwapHandOver {
+    $rows = @(); $sw = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($k in 1, 2) {
+        $before = Ctl2; $spec = if ((SwapSt A).Label -match '^Spectating') { 'A' } else { 'B' }
+        $r = Do-Swap A B; Start-Sleep -Milliseconds 1500
+        $after = Ctl2; $specAfter = if ((SwapSt A).Label -match '^Spectating') { 'A' } else { 'B' }
+        $rebOnPlayer = OwnUnit (Other $specAfter) 'Rebecca'
+        $billy = @{ A = (OwnUnit A 'Billy'); B = (OwnUnit B 'Billy') }
+        $gap = [math]::Abs($billy.A.X - $billy.B.X) + [math]::Abs($billy.A.Z - $billy.B.Z)
+        $ok = $r.Ok -and $specAfter -ne $spec -and ((SwapSt (Other $specAfter)).Plays -eq 'Billy') -and $gap -lt 200
+        $rows += [pscustomobject]@{ Case = "hand-over $k"; Ok = $ok; Sec = $r.Sec; Spectator = "$spec -> $specAfter"; Note = "plays: A $((SwapSt A).Plays) B $((SwapSt B).Plays); Billy A $([int]$billy.A.X),$([int]$billy.A.Z) B $([int]$billy.B.X),$([int]$billy.B.Z); Rebecca on the player's PC at $([int]$rebOnPlayer.X),$([int]$rebOnPlayer.Y),$([int]$rebOnPlayer.Z)"; Log = (@($r.LogA | ? { $_ -match 'done|refused|waits' }) -join '; ') }
+    }
+    "Test-SwapHandOver: {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
+    $rows
 }
 # ==== Open items day (16 Dec 2026): room objects the other player's action moves, variant flags, story paths ======
 # The room objects (re0-inspect `objects`: arrange type 112 with a unit): id, slot, position, yaw, hide reasons, drawn.
@@ -5131,7 +5373,7 @@ function Lurker-Room([string]$Code, [int]$RoomId, [int]$Beh, [string]$Victim = '
 function Test-SpectateResyncAi([switch]$Fresh, [switch]$NoSwap, [int]$Room = 7) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     if ($Fresh -or -not ((Proc A) -and (Proc B))) { Fresh-Pair | Select-Object -Last 1 | Out-Host }
-    if (-not $NoSwap -and (Ctl2)[1].Plays -ne 'Rebecca') { $r = Do-Swap A B 600 4500; "swap $($r.Ok) $($r.Sec) s" | Out-Host }
+    if (-not $NoSwap -and (Ctl2)[1].Plays -ne 'Rebecca') { $r = Do-Swap A B; "swap $($r.Ok) $($r.Sec) s" | Out-Host }
     Flag A 64 1; Warp-Both $Room A 0 | Out-Host
     MarkBoth; Flag A 178 1; Flag A 177 0; Start-Sleep 1; Resync B
     $ok = Wait-Log B 'join: resumed with the host' 30

@@ -137,7 +137,7 @@ function Reg-SetupSave {
     Reg-Stop; Reg-Inis lan; Start-FromSave | Out-Host
     $global:RegMode = 'save'; Invincible A 1; Invincible B 1; Hp-Floor
     # Swapped roles: the save's host plays Rebecca; one hold-to-swap gives the host Billy.
-    if ($global:RegSwap) { $s = Do-Swap A B 600 4500; $global:RebI = 'B'; $global:BilI = 'A'; Write-Host "[suite] swapped: $($s.Ok) $($s.Sec) s" }
+    if ($global:RegSwap) { $s = Do-Swap A B; $global:RebI = 'B'; $global:BilI = 'A'; Write-Host "[suite] swapped: $($s.Ok) $($s.Sec) s" }
 }
 # Before a case: the state it needs, set up again if a case before broke it. $Fx: the session wants effect_log.
 function Reg-Ensure([string]$Needs) {
@@ -259,15 +259,16 @@ function Reg-S1 {
         $r = Test-Watch B A; Res ($r.Target -eq 1 -and $r.TargetAfter -eq 0 -and $r.OwnMoved -lt 10 -and $r.PhaseAfterC -eq 1) (Reg-Text $r)
     }
     Reg-Case 'S1.swap' joined -Checks 'swap: hold V on both: characters swap; swap back' {
-        $a = Do-Swap A B 600 4500; $c = Ctl2; $b = Do-Swap B A 600 4500; $c2 = Ctl2
+        $a = Do-Swap A B; $c = Ctl2; $b = Do-Swap B A; $c2 = Ctl2
         Res ($a.Ok -and $b.Ok -and $c[0].Plays -eq 'Billy' -and $c2[0].Plays -eq 'Rebecca') "swap $($a.Ok) $($a.Sec) s (A $($c[0].Plays)), back $($b.Ok) $($b.Sec) s (A $($c2[0].Plays))"
     }
     Reg-Case 'S1.swap-resync' joined -Full -Checks 'swap (protocol 17): after a swap the guest''s resync keeps its new character' {
-        $a = Do-Swap A B 600 4500; $r = Test-SwapResync; $b = Do-Swap B A 600 4500
+        $a = Do-Swap A B; $r = Test-SwapResync; $b = Do-Swap B A
         Res ($a.Ok -and $r.Ok -and $b.Ok) "swap $($a.Ok); resync $($r.Ok) ($($r.Before) -> $($r.After), $($r.Sec) s); back $($b.Ok)"
     }
-    Reg-Case 'S1.swap-refused-menu' joined -Full -Checks 'swap: refused while a menu is open' {
-        Open-Inv A | Out-Null; $r = Refuse-Swap 'menu' A 6; Close-Menu A | Out-Null; Res $r.Ok "refusal $($r.Refusal) '$($r.Log)'"
+    Reg-Case 'S1.swap-waits-menu' joined -Full -Checks 'swap: the other player in the inventory: no box, the swap waits and happens once it closes (17 Dec 2026)' {
+        $r = Wait-Swap 'menu (B in the inventory)' { Open-Inv B | Out-Null } { Close-Menu B | Out-Null }
+        Res $r.Ok "swaps while open $($r.SwapsWhileBusy), boxes '$($r.Boxes)', swap $($r.SwapAfterClearSec) s after the close; $($r.Waits)"
     }
     Reg-Case 'S1.menu-inventory' joined -Checks 'M16/menus: the guest''s inventory runs while the host walks; the menu player doesn''t move' {
         # A short walk restarts B's idle timer (a turn doesn't): after ~25-60 s without walking, Billy's idle motion (0x020C) walks ~35 units, and the map doesn't pause it in co-op.
