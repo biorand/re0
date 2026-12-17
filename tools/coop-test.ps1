@@ -4827,10 +4827,15 @@ function Leave-Controls([string]$I) {
 # Quit Game on $I through the pause menu or its Options (Yes in the dialog); 10 s later where both are.
 function Quit-Case([string]$I, [ValidateSet('pause', 'options')][string]$Via) {
     $sw = [Diagnostics.Stopwatch]::StartNew(); MarkBoth
-    if ($Via -eq 'options') { [void](Open-PauseOptions $I); Start-Sleep -Milliseconds 500; [void](OptListCur $I 6); K Enter 8 $I }
-    else { [void](Open-PauseEsc $I); for ($k = 0; $k -lt 3 -and (LoaderTest $I) -notmatch 'row 2/3'; $k++) { K Down 6 $I }; K Enter 8 $I }
-    $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and (Dlg $I).Open -ne 1) { Start-Sleep -Milliseconds 100 }
-    K Left 8 $I; K Enter 8 $I
+    # Each key waits for its effect (at ~5 fps, ted-inspiron, keys sent back to back were lost).
+    if ($Via -eq 'options') {
+        [void](Open-PauseOptions $I); $d = (Get-Date).AddSeconds(5); while ((Get-Date) -lt $d -and ((OptMgrState $I) -ne 3 -or (OptListCur $I 6) -ne '6')) { Start-Sleep -Milliseconds 150 }
+    } else {
+        [void](Open-PauseEsc $I)
+        for ($k = 0; $k -lt 4 -and (LoaderTest $I) -notmatch 'row 2/3'; $k++) { K Down 6 $I; $d = (Get-Date).AddSeconds(2); while ((Get-Date) -lt $d -and (LoaderTest $I) -notmatch 'row 2/3') { Start-Sleep -Milliseconds 150 } }
+    }
+    for ($k = 0; $k -lt 3 -and (Dlg $I).Open -ne 1; $k++) { K Enter 8 $I; $d = (Get-Date).AddSeconds(4); while ((Get-Date) -lt $d -and (Dlg $I).Open -ne 1) { Start-Sleep -Milliseconds 150 } }
+    K Left 8 $I; Start-Sleep -Milliseconds 1500; K Enter 8 $I
     $d = (Get-Date).AddSeconds(15); while ((Get-Date) -lt $d -and (AreaOf $I) -eq 'game') { Start-Sleep -Milliseconds 100 }
     $t = $sw.Elapsed.TotalSeconds; Start-Sleep 10
     "$I quit via ${Via}: left the game at {0:N1} s; now $I $(AreaOf $I), other $(AreaOf (Other $I)) room $(Room (Other $I)) | $(PauseScr $I)" -f $t

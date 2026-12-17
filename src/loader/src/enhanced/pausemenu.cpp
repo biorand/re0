@@ -523,9 +523,17 @@ namespace
         }
     }
 
+    // The player's own Quit Game (the menu's Yes sets uGUIPause::mResult 1, and updateGamePause goes to the title once the
+    // menu is done; the Options' Quit Game: configsave.cpp), for co-op: a guest that quits leaves the session.
+    volatile LONG s_playerQuitMs; // NowMs of the last Quit Game (0: none since it was taken)
+
     void __fastcall Hook_PauseMove(game::pause::sGamePause* pause)
     {
-        enhanced::Guarded([&] { CheckEsc(pause); });
+        enhanced::Guarded([&] {
+            CheckEsc(pause);
+            if (pause->mState == 1 && pause->mpGUI != nullptr && pause->mpGUI->mResult == 1)
+                enhanced::NotePlayerQuit();
+        });
         pause->move();
         enhanced::Guarded([&] {
             // The menu closed under the Options (their Quit Game: sGamePause::forceDisableGamePause, then the title).
@@ -539,6 +547,22 @@ namespace
 
 namespace enhanced
 {
+    void NotePlayerQuit()
+    {
+        LONG now = static_cast<LONG>(GetTickCount());
+        if (now == 0)
+            now = 1;
+        if (InterlockedCompareExchange(&s_playerQuitMs, now, 0) == 0)
+            Log("pause: Quit Game chosen (to the title)");
+    }
+
+    bool TakePlayerQuit()
+    {
+        LONG at = InterlockedExchange(&s_playerQuitMs, 0);
+        // The title comes a few seconds after the choice (the fade, the title's load); an old one is no quit of this game.
+        return at != 0 && static_cast<DWORD>(GetTickCount() - static_cast<DWORD>(at)) < 60000;
+    }
+
     void InstallPauseMenu()
     {
         if (!SlotHolds(kPauseMoveSlot, kPauseMove) || !SlotHolds(kGuiMoveSlot, kGuiMove) ||

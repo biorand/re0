@@ -182,6 +182,11 @@ namespace enhanced
     // The pause menu (pausemenu.cpp): Esc opens it during play, and an Options row opens the in-game Options. Needs
     // decrypted game code. The reload after a death is in deathreload.h.
     void InstallPauseMenu();
+    // The player chose Quit Game (the pause menu's, or the Options' in game): noted by pausemenu.cpp and configsave.cpp;
+    // taken once on the title that follows (co-op: a guest that quits leaves the session). Notes older than a minute
+    // don't count.
+    void NotePlayerQuit();
+    bool TakePlayerQuit();
     bool PauseMenuInstalled();
     // Something that may hold an Esc back from opening the pause menu, asked when Esc would open it (co-op: an Esc the
     // co-op code pressed itself to close a menu or skip a movie, the other player's game over coming): returns why, or

@@ -417,7 +417,10 @@ namespace enhanced::coop
     // (the other player is told we leave), the lobbies are left, our Steam callbacks unregistered, and no co-op
     // code calls Steam afterwards. Logs a "shutdown:" line. Any thread; the game calls it on its own.
     void OnGameExit(const char* why);
-
+    // The guest of a live invite session quit its game (the pause menu's or the Options' Quit Game) and is on its title
+    // (session feedback, 16 Dec 2026 evening, item 17): it leaves the session, as the host's game goes on alone. False
+    // when there is no such session (the host; a session set up by the command line keeps it: its title rejoins).
+    bool LeaveSessionAfterQuit();
     // invite_glue.cpp. DllMain: the command line (+connect_lobby <id>, a cold start from an invite).
     void InvitesSetCommandLine(const std::vector<std::string>& args);
     // Deferred init: the lobby, the hook of the game's callback-333 handler.

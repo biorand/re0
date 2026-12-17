@@ -3726,7 +3726,18 @@ namespace enhanced::coop
                 {
                     s_titleSinceMs = NowMs64();
                     s_titleAfterGameOver = s_gameOverSent || s_remoteGameOver;
+                    // Session feedback (16 Dec 2026 evening, item 17): the guest's own Quit Game put it back in the host's
+                    // game (its title asked for the host's game, below). A guest that quits leaves the session now.
+                    if (enhanced::TakePlayerQuit() && !IsHost())
+                    {
+                        if (enhanced::coop::LeaveSessionAfterQuit())
+                            connected = false; // the title asks the host for nothing more (below)
+                        else
+                            enhanced::Log("coop: sync: the guest quit to its title: a session set up by the command line stays (its title asks for the host's game)");
+                    }
                 }
+                else if (area == Area::InGameStart)
+                    enhanced::TakePlayerQuit(); // a game starts: an older Quit Game is no quit of it
                 // Host: a New Game starts (aInGameStart, mode 0): offer it to the guest. A load (mode 1)
                 // joins by the save record, as before.
                 auto gameState = ::game::game_info::sGameInfo::m_instance;

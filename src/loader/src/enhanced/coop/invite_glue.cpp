@@ -812,6 +812,7 @@ namespace
 
     constexpr uint64_t kJoinLoadWaitMs = 45000; // the host's join hold gives up after 90 s
     bool s_joinBackedOut;
+    bool s_quitLeft; // the guest's own Quit Game ended its session (LeaveSessionAfterQuit): no "<host> left" box
 
     void SessionEndTick(uint64_t now)
     {
@@ -821,6 +822,7 @@ namespace
         {
             net::State st = net::GetState();
             drop = st == net::State::Connected ? invite::DropKind::None
+                   : s_quitLeft                ? invite::DropKind::WeLeft
                    : net::PeerLeft()           ? invite::DropKind::Left
                    : st == net::State::TimedOut ? invite::DropKind::TimedOut
                                                  : invite::DropKind::Other;
@@ -850,6 +852,7 @@ namespace
         {
             bool backedOut = s_joinBackedOut;
             s_joinBackedOut = false;
+            s_quitLeft = false;
             EndLiveSession(now, invite::SessionEnd::WhyText(s_end.Why()));
             if (backedOut)
                 ShowBox(Box::Failed, s_peerName);
@@ -1161,6 +1164,16 @@ namespace enhanced::coop
             else
                 ApplyFreeze(Freeze().OnResume(m));
         });
+        return true;
+    }
+
+    bool LeaveSessionAfterQuit()
+    {
+        if (!s_on || RuntimeSessionState() != 2 || IsHostRole() || !Connected())
+            return false;
+        s_quitLeft = true;
+        Log("coop: invite: guest: Quit Game: this player leaves the session (the host plays on alone); the title is single-player");
+        net::Stop(); // tells the host we leave; SessionEndTick ends the session here (our own lobby opens again)
         return true;
     }
 

@@ -705,6 +705,14 @@ namespace
         // The session stops being live meanwhile (the game closed it): back to idle.
         o = g.Update(600, false, DropKind::Left, true);
         CHECK(!o.end && g.GetStage() == SessionEnd::Stage::Idle);
+        // This player left (the guest's Quit Game, 16 Dec 2026 evening): no grace and no "<name> left" box.
+        SessionEnd w;
+        o = w.Update(0, true, DropKind::WeLeft, false);
+        CHECK(o.stopNetwork && !o.showLeft && w.GetStage() == SessionEnd::Stage::Settling && w.Why() == DropKind::WeLeft);
+        w.Update(16, true, DropKind::WeLeft, true);
+        w.Update(32, true, DropKind::WeLeft, true);
+        o = w.Update(48, true, DropKind::WeLeft, true);
+        CHECK(o.end);
 
         // The host: the ended session's guest still listed as joining doesn't arm again until it has left.
         HostLobby h;

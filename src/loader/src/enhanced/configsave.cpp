@@ -120,6 +120,8 @@ namespace
         {
             s_why = "Options closed";
             InterlockedExchange(&s_closed, 1);
+            if (manager->mState == kManagerQuitToTitle)
+                NotePlayerQuit(); // the in-game Options' Quit Game (the title comes next)
         }
     }
 

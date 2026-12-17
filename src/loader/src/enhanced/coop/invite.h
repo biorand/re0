@@ -861,6 +861,7 @@ namespace enhanced::coop::invite
         Left,     // the other player left on purpose (its game closed or its session ended): endpoint.h kDisconnectLeaving
         TimedOut, // nothing from it for the timeout (10 s): its game crashed or the network is gone
         Other,    // a reset (an inbox overflow, a protocol error): both games reconnect on their own
+        WeLeft,   // this player left on purpose (the guest's Quit Game, LeaveSessionAfterQuit): the network is stopped
     };
 
     struct SessionEndOut
@@ -951,6 +952,7 @@ namespace enhanced::coop::invite
             case DropKind::Left: return "the other player left";
             case DropKind::TimedOut: return "the other player timed out";
             case DropKind::Other: return "the connection didn't come back";
+            case DropKind::WeLeft: return "this player left (Quit Game)";
             case DropKind::None: break;
             }
             return "-";
@@ -968,9 +970,10 @@ namespace enhanced::coop::invite
             m_sinceMs = now;
             m_settled = 0;
             o.stopNetwork = true;
-            o.showLeft = true;
+            o.showLeft = m_why != DropKind::WeLeft;
             o.log = m_why == DropKind::Left       ? "the other player left: the network stops; the session ends once the characters are handed back"
                     : m_why == DropKind::TimedOut ? "the other player timed out: the network stops; the session ends once the characters are handed back"
+                    : m_why == DropKind::WeLeft   ? "this player left the session: the session ends once the characters are handed back"
                                                   : "the connection didn't come back in 5 s: the network stops; the session ends once the characters are handed back";
         }
     };
