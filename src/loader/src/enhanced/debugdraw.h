@@ -38,7 +38,9 @@ namespace enhanced::debugdraw
         unsigned int color; // 0xAARRGGBB
         Shape shape;
     };
-    using OverlayProvider = int (*)(OverlayShape* shapes, int max);
+    // Fills shapes (at most max; coordinates 0..1 of the back buffer, which is width x height pixels) and returns
+    // how many.
+    using OverlayProvider = int (*)(OverlayShape* shapes, int max, int width, int height);
     void SetOverlayProvider(OverlayProvider provider);
 
     // Hooks the game's Direct3D 9 device (Present, Reset) once it exists. Call each frame from the

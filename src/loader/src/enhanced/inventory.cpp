@@ -946,6 +946,16 @@ namespace
         reinterpret_cast<void(__thiscall*)(void*, const uint32_t*)>(vtable[kNumColorSlot])(numObj, &made);
     }
 
+    // Shows or hides a fourth-row icon. The game hides an empty slot's icon instance, and the mouse
+    // still finds it (its mouse area keeps the place the instance was last drawn at). A copy that was
+    // never drawn has no such place, so a copy stays on and only its picture hides.
+    void ShowIcon(uint8_t* menu, Copy& c, bool show)
+    {
+        SetActive(menu, c.inst, true);
+        if (c.obj != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, bool)>(kObjSetVisible)(c.obj, show);
+    }
+
     // The fourth row (slots 8 and 9), as the game draws one of its rows (0x5E6D40).
     void FillFourthRow(Grid& g, uint8_t* menu, uint8_t* bag)
     {
@@ -956,8 +966,8 @@ namespace
         if (twoSlot)
         {
             SetEntryTexture(g.big.entry, ItemTexture(id0));
-            SetActive(menu, g.icon[0].inst, false);
-            SetActive(menu, g.icon[1].inst, false);
+            ShowIcon(menu, g.icon[0], false);
+            ShowIcon(menu, g.icon[1], false);
             SetActive(menu, g.num[0].inst, true);
             SetActive(menu, g.num[1].inst, false);
             SetCount(menu, g.num[0].obj, bag, index[0], id0);
@@ -967,7 +977,7 @@ namespace
         {
             const int id = Items(bag)[index[c]].id;
             const bool show = id != 0 && id != inv::kFiller;
-            SetActive(menu, g.icon[c].inst, show);
+            ShowIcon(menu, g.icon[c], show);
             SetActive(menu, g.num[c].inst, show);
             if (show)
             {
@@ -1041,8 +1051,22 @@ namespace
     // The "E" on each window's equipped slot (Direct3D overlay, debugdraw.cpp) while the inventory shows
     // the windows. Its place is the icon's origin, in GUI space (1280x720) scaled to the back buffer.
     constexpr float kMarkerDx = 4, kMarkerDy = 2; // from the icon's top left corner
-    int __cdecl OverlayShapes(enhanced::debugdraw::OverlayShape* out, int max)
+    int __cdecl OverlayShapes(enhanced::debugdraw::OverlayShape* out, int max, int width, int height)
     {
+        // The inventory's 1280x720 GUI space is scaled to fit the back buffer and kept at its top: at 16:10 it
+        // fills the width from the top, and the space left is below it (seen in game). A wider buffer centres it.
+        if (width <= 0 || height <= 0)
+            return 0;
+        float guiW = static_cast<float>(width), guiH = static_cast<float>(height), guiX = 0, guiY = 0;
+        if (guiW * 9 > guiH * 16)
+        {
+            guiW = guiH * 16 / 9;
+            guiX = (width - guiW) / 2;
+        }
+        else
+            guiH = guiW * 9 / 16;
+        const float sx = guiW / 1280.0f / width, sy = guiH / 720.0f / height; // GUI units to 0..1
+        const float ox = guiX / width, oy = guiY / height;
         auto sub = *reinterpret_cast<uint8_t**>(kSubMenu);
         // The inventory proper: the item get screen (kind 1) covers the windows with the item.
         if (sub == nullptr || *reinterpret_cast<int32_t*>(sub + kSubMenuMode) != 6 ||
@@ -1066,8 +1090,8 @@ namespace
             if (!m.on || !g.ready || !g.shown || n + 5 > max || !Absolute(g.window, px, py))
                 continue;
             Absolute(g.parent, px, py);
-            const float x0 = (px + m.x + kMarkerDx) / 1280.0f, y0 = (py + m.y + kMarkerDy) / 720.0f;
-            const float wd = 9.0f / 1280.0f, h = 14.0f / 720.0f, t = 2.5f / 1280.0f, th = 2.5f / 720.0f;
+            const float x0 = ox + (px + m.x + kMarkerDx) * sx, y0 = oy + (py + m.y + kMarkerDy) * sy;
+            const float wd = 9.0f * sx, h = 14.0f * sy, t = 2.5f * sx, th = 2.5f * sy;
             using enhanced::debugdraw::Shape;
             const uint32_t ink = 0xFFE8D8B0u;
             out[n++] = {x0 - 2.5f * t, y0 - 2.5f * th, x0 + wd + 2.5f * t, y0 + h + 2.5f * th, 0xC0000000u, Shape::Rect};

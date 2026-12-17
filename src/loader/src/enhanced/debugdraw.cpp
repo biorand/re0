@@ -357,17 +357,20 @@ namespace
     // The provider's shapes: untextured triangles in back-buffer pixels.
     void DrawShapes(IDirect3DDevice9* device)
     {
-        enhanced::debugdraw::OverlayShape shapes[kMaxShapes];
-        int count = s_overlay(shapes, kMaxShapes);
-        if (count <= 0)
-            return;
-        if (count > kMaxShapes)
-            count = kMaxShapes;
         IDirect3DSurface9* backBuffer = nullptr;
         if (FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer)))
             return;
         D3DSURFACE_DESC desc;
         backBuffer->GetDesc(&desc);
+        enhanced::debugdraw::OverlayShape shapes[kMaxShapes];
+        int count = s_overlay(shapes, kMaxShapes, static_cast<int>(desc.Width), static_cast<int>(desc.Height));
+        if (count <= 0)
+        {
+            backBuffer->Release();
+            return;
+        }
+        if (count > kMaxShapes)
+            count = kMaxShapes;
         IDirect3DStateBlock9* state = nullptr;
         if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &state)))
         {
