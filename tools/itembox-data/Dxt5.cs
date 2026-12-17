@@ -1,4 +1,4 @@
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 
 /// <summary>
 /// DXT5 (BC3) blocks to and from RGBA bytes, for the item box sheet (<see cref="ItemBoxSheet"/>). Images

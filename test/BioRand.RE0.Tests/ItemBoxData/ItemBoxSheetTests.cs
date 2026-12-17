@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 

@@ -1,6 +1,6 @@
 using IntelOrca.Biohazard.Mt.Arc;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 
 /// <summary>Reading the files the item box takes from the games' archives.</summary>
 internal static class ArcData

@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using IntelOrca.Biohazard.BioRand.RE0.Mod;
-using IntelOrca.Biohazard.BioRand.RE0.Randomization;
+using IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 using IntelOrca.Biohazard.Mt.Arc;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
@@ -89,7 +88,7 @@ public sealed class ItemBoxListTests
         var dir = Directory.CreateTempSubdirectory("biorand-re0-re1hd-");
         try
         {
-            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
+            var ex = Assert.Throws<ItemBoxDataException>(() => ItemBoxList.BuildFiles(dir.FullName));
             Assert.Contains("missing", ex.Message);
         }
         finally
@@ -108,14 +107,14 @@ public sealed class ItemBoxListTests
             {
                 foreach (var arc in ItemBoxList.Re1hdArcs)
                 {
-                    var path = ModBuilder.GetNativePath(dir.FullName, Path.Combine("arc", arc));
+                    var path = ItemBoxData.GetNativePath(dir.FullName, Path.Combine("arc", arc));
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                     if (arc == missing)
                         File.Delete(path);
                     else
                         File.WriteAllBytes(path, new ArcFile.Builder().ToArcFile().Data.ToArray());
                 }
-                var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
+                var ex = Assert.Throws<ItemBoxDataException>(() => ItemBoxList.BuildFiles(dir.FullName));
                 Assert.Contains(missing.Replace('\\', '/') + ", which is missing", ex.Message);
             }
         }
@@ -142,11 +141,11 @@ public sealed class ItemBoxListTests
             };
             foreach (var arc in ItemBoxList.Re1hdArcs)
             {
-                var path = ModBuilder.GetNativePath(dir.FullName, Path.Combine("arc", arc));
+                var path = ItemBoxData.GetNativePath(dir.FullName, Path.Combine("arc", arc));
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 File.WriteAllBytes(path, data);
             }
-            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxList.BuildFiles(dir.FullName));
+            var ex = Assert.Throws<ItemBoxDataException>(() => ItemBoxList.BuildFiles(dir.FullName));
             Assert.Contains("not as expected", ex.Message);
         }
         finally
@@ -155,41 +154,11 @@ public sealed class ItemBoxListTests
         }
     }
 
-    [GameDataFact]
-    public void AddItemBox_AddsTheEmbeddedList_WithOrWithoutBoxes()
-    {
-        // Every seed has the list (the loader's typewriter box uses it too), unless the list is off.
-        foreach (var mode in new[] { ItemBoxMode.None, ItemBoxMode.Box })
-        {
-            var mod = new ModBuilder(GameData.RequiredDirectory);
-            Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = mode });
-            using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
-            foreach (var (path, data) in ItemBoxData.GetListFiles())
-            {
-                var entry = Assert.Single(archive.Entries, x => x.FullName == path);
-                using var stream = entry.Open();
-                using var ms = new MemoryStream();
-                stream.CopyTo(ms);
-                Assert.Equal(data, ms.ToArray());
-            }
-        }
-    }
-
-    [GameDataFact]
-    public void AddItemBox_NoneWithoutList_AddsNothing()
-    {
-        var mod = new ModBuilder(GameData.RequiredDirectory);
-        Re0Randomizer.AddItemBox(mod, new ItemBoxOptions { Mode = ItemBoxMode.None, List = false });
-        using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(mod.BuildModZip()));
-        Assert.DoesNotContain(archive.Entries, x => x.FullName.StartsWith("nativePC/id/", StringComparison.Ordinal));
-        Assert.DoesNotContain(archive.Entries, x => x.FullName == ItemBoxData.BoxArcPath);
-    }
-
     [Re1hdFact]
     public void BuildFiles_FromRe1hd_TheGuiAndItsTextures()
     {
         var arcs = ItemBoxList.Re1hdArcs
-            .Select(x => new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", x)))))
+            .Select(x => new ArcFile(File.ReadAllBytes(ItemBoxData.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", x)))))
             .ToArray();
         var files = ItemBoxList.BuildFiles(arcs[0], arcs[1], arcs[2]);
 

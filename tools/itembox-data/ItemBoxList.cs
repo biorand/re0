@@ -1,9 +1,9 @@
 using System.Buffers.Binary;
 using System.Text;
 using IntelOrca.Biohazard.Mt.Arc;
-using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
+using static IntelOrca.Biohazard.BioRand.RE0.ItemBox.ArcData;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 
 /// <summary>
 /// The box list of Resident Evil HD Remaster (RE1HD), shown over the inventory's box window while the item
@@ -13,8 +13,8 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
 /// Item Box Screen wiki page.
 /// </summary>
 /// <remarks>
-/// The files go into the mod as loose files (the loader finds them in the mod's <c>nativePC</c> folder);
-/// the loader turns the list on when the mod has <see cref="GuiPath"/>. The GUI file needs two changes:
+/// The loader embeds the files (<see cref="ItemBoxData.ResDirectory"/>) and serves them at their game paths. The
+/// GUI file needs two changes:
 /// RE0 checks the version (RE1HD's is 0x21F13, RE0's 0x22013), and RE1HD's file has no font table
 /// (bhd.exe gives its messages their fonts), so RE0's font is added as font 0, the font the file's
 /// messages use. The loader lays the file's objects out as RE1HD's item box screen (biorand/re0#160),
@@ -92,25 +92,25 @@ public static class ItemBoxList
         if (re0GamePath != null)
         {
             var name = ItemBoxSheet.Re0Arc.Replace('\\', '/');
-            var path = ModBuilder.GetNativePath(re0GamePath, Path.Combine("arc", ItemBoxSheet.Re0Arc));
+            var path = ItemBoxData.GetNativePath(re0GamePath, Path.Combine("arc", ItemBoxSheet.Re0Arc));
             if (!File.Exists(path))
-                throw new RandomizerUserException($"The item box list needs Resident Evil 0's nativePC/arc/{name}, which is missing.");
+                throw new ItemBoxDataException($"The item box list needs Resident Evil 0's nativePC/arc/{name}, which is missing.");
             try
             {
                 re0Arc = new ArcFile(File.ReadAllBytes(path));
             }
             catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
             {
-                throw new RandomizerUserException($"Resident Evil 0's nativePC/arc/{name} is not as expected ({ex.Message}).");
+                throw new ItemBoxDataException($"Resident Evil 0's nativePC/arc/{name} is not as expected ({ex.Message}).");
             }
         }
         var arcs = new ArcFile[Re1hdArcs.Length];
         for (var i = 0; i < arcs.Length; i++)
         {
             var name = Re1hdArcs[i].Replace('\\', '/');
-            var path = ModBuilder.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdArcs[i]));
+            var path = ItemBoxData.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdArcs[i]));
             if (!File.Exists(path))
-                throw new RandomizerUserException($"The item box list needs Resident Evil HD Remaster's nativePC/arc/{name}, which is missing.");
+                throw new ItemBoxDataException($"The item box list needs Resident Evil HD Remaster's nativePC/arc/{name}, which is missing.");
             try
             {
                 arcs[i] = new ArcFile(File.ReadAllBytes(path));
@@ -131,7 +131,7 @@ public static class ItemBoxList
         }
     }
 
-    private static RandomizerUserException NotAsExpected(string name, Exception ex) =>
+    private static ItemBoxDataException NotAsExpected(string name, Exception ex) =>
         new($"Resident Evil HD Remaster's nativePC/arc/{name} is not as expected ({ex.Message}). Check its install folder.");
 
     /// <summary>

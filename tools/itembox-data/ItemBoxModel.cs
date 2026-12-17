@@ -2,9 +2,9 @@ using System.Buffers.Binary;
 using System.Text;
 using IntelOrca.Biohazard.Mt;
 using IntelOrca.Biohazard.Mt.Arc;
-using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
+using static IntelOrca.Biohazard.BioRand.RE0.ItemBox.ArcData;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 
 /// <summary>
 /// The item box model of Resident Evil HD Remaster (RE1HD, <c>ido012</c>) as an RE0 obstacle model
@@ -145,12 +145,12 @@ public static class ItemBoxModel
 
     public static byte[] BuildArc(string re0GamePath, string re1hdGamePath, float scale = DefaultScale)
     {
-        var re1 = ModBuilder.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdRoomArc));
-        var re0 = ModBuilder.GetNativePath(re0GamePath, Path.Combine("arc", Re0TemplateArc));
+        var re1 = ItemBoxData.GetNativePath(re1hdGamePath, Path.Combine("arc", Re1hdRoomArc));
+        var re0 = ItemBoxData.GetNativePath(re0GamePath, Path.Combine("arc", Re0TemplateArc));
         if (!File.Exists(re1))
-            throw new RandomizerUserException($"The item box model needs Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')}, which is missing.");
+            throw new ItemBoxDataException($"The item box model needs Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')}, which is missing.");
         if (!File.Exists(re0))
-            throw new RandomizerUserException($"The item box model needs the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}, which is missing.");
+            throw new ItemBoxDataException($"The item box model needs the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}, which is missing.");
         try
         {
             return BuildArc(new ArcFile(File.ReadAllBytes(re0)), new ArcFile(File.ReadAllBytes(re1)), scale);
@@ -159,7 +159,7 @@ public static class ItemBoxModel
         {
             // An incomplete or different archive (another version of either game), or one that can't be read.
             // The builders check their offsets and throw InvalidDataException; anything else from them is a bug.
-            throw new RandomizerUserException(
+            throw new ItemBoxDataException(
                 $"The item box model could not be built from Resident Evil HD Remaster's nativePC/arc/{Re1hdRoomArc.Replace('\\', '/')} " +
                 $"and the game's nativePC/arc/{Re0TemplateArc.Replace('\\', '/')}: {ex.Message}");
         }

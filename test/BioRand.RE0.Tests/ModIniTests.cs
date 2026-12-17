@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using IntelOrca.Biohazard.BioRand.RE0.Doors;
-using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
@@ -13,7 +12,7 @@ public sealed class ModIniTests
     [Fact]
     public void ModIni_HasNameDescriptionAndOnlyTheSettingsInUse()
     {
-        var plain = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(27003, "abc1234", null, new ItemBoxOptions()));
+        var plain = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(27003, "abc1234", null));
         Assert.Equal(
             "# BioRand: what the loader needs to know about this mod (see the Loader wiki page)\n" +
             "name=BioRand RE0 seed 27003\n" +
@@ -21,9 +20,9 @@ public sealed class ModIniTests
             plain);
 
         var all = Encoding.ASCII.GetString(Re0Randomizer.CreateModIni(5, "abc1234",
-            new DoorStart("sh03", 0, PartnerJoin: ("pl21", 1)),
-            new ItemBoxOptions { Mode = ItemBoxMode.Box }));
-        Assert.EndsWith("\nstart=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\n", all);
+            new DoorStart("sh03", 0, PartnerJoin: ("pl21", 1))));
+        // No item_box: the item box is the loader's own feature.
+        Assert.EndsWith("\nstart=sh03:0\npartner=0\npartner_join=pl21:1\n", all);
     }
 
     [Fact]
@@ -34,7 +33,8 @@ public sealed class ModIniTests
         {
             Seed = 89409,
             ProfileName = "Box test",
-            Configuration = RandomizerConfiguration.FromJson("""{"itembox/mode": "Box", "enemies/rooms": 0}"""),
+            // A profile saved when the generator had item box options: those keys are no options now, so not listed.
+            Configuration = RandomizerConfiguration.FromJson("""{"itembox/mode": "Box", "itembox/list": false, "enemies/rooms": 0}"""),
         };
         var configuration = randomizer.DefaultConfiguration + input.Configuration;
         var header = randomizer.CreateLogHeader(input, configuration, new DateTimeOffset(2026, 12, 12, 13, 45, 1, TimeSpan.FromHours(2)));
@@ -46,8 +46,8 @@ public sealed class ModIniTests
         Assert.Equal("Profile: Box test", lines[4]);
         Assert.Equal("Configuration (changed from the defaults):", lines[5]);
         Assert.Equal("  enemies/rooms: 0", lines[6]);
-        Assert.Equal("  itembox/mode: \"Box\"", lines[7]);
-        Assert.StartsWith("=====", lines[8]);
+        Assert.StartsWith("=====", lines[7]);
+        Assert.DoesNotContain("itembox", header);
 
         var defaults = randomizer.CreateLogHeader(new RandomizerInput { Seed = 1 }, randomizer.DefaultConfiguration, DateTimeOffset.UnixEpoch);
         Assert.Contains("\nConfiguration: defaults\n", defaults);

@@ -15,13 +15,15 @@ public sealed class OptionsPageTests
         TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson(json);
 
     [Fact]
-    public void General_HasItemBoxThenDoors_AndNoDoorsPage()
+    public void General_HasOnlyDoors_AndNoDoorsPage()
     {
         var definition = Re0ConfigurationDefinition.Create(RealMap);
         Assert.DoesNotContain(definition.Pages, x => x.Label == "Doors");
         var general = Assert.Single(definition.Pages, x => x.Label == "General");
-        Assert.Equal(["Item Box", "Doors"], general.Groups.Select(x => x.Label).ToArray());
-        var doors = general.Groups[1];
+        // The item box is the loader's (Options > Enhanced in the game), not the seed's.
+        Assert.Equal(["Doors"], general.Groups.Select(x => x.Label).ToArray());
+        Assert.DoesNotContain(definition.Pages.SelectMany(x => x.Groups).SelectMany(x => x.Items), x => (x.Id ?? "").StartsWith("itembox/", StringComparison.Ordinal));
+        var doors = general.Groups[0];
         Assert.Null(doors.Warning);
         Assert.Equal([DoorRandomizerOptions.RandomizeKey, DoorRandomizerOptions.RoomsKey, DoorRandomizerOptions.ModeKey], doors.Items.Select(x => x.Id ?? "").ToArray());
         var mode = doors.Items[2];
@@ -30,6 +32,17 @@ public sealed class OptionsPageTests
         Assert.DoesNotContain(doors.Items, x => x.Label!.Contains("xperimental", StringComparison.Ordinal));
         var rooms = doors.Items[1];
         Assert.Equal((0.0, 100.0, 1.0), (rooms.Min, rooms.Max, rooms.Step));
+    }
+
+    [Fact]
+    public void OldItemBoxKeys_LoadAndChangeNothing()
+    {
+        // Profiles saved when BioRand had item box options still have their keys: nothing reads them.
+        var randomizer = new Re0Randomizer();
+        var old = RandomizerConfiguration.FromJson("""{"itembox/mode": "Box", "itembox/list": false, "itembox/allow-leave": true}""");
+        var withKeys = randomizer.Generate(new RandomizerInput { Seed = 27003, Configuration = old });
+        var without = randomizer.Generate(new RandomizerInput { Seed = 27003 });
+        Assert.Equal(without.SpoilerLog, withKeys.SpoilerLog);
     }
 
     [Fact]

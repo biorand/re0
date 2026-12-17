@@ -2,73 +2,16 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.RegularExpressions;
 using IntelOrca.Biohazard.BioRand.RE0.Mod;
-using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 using IntelOrca.Biohazard.Mt.Arc;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
-/// The item box (biorand/re0#129): the seed's settings and files, and the typewriter messages the loader adds.
+/// The typewriter messages the loader adds for its item box (biorand/re0#129): the loader's texts, checked against the
+/// game's messages and fonts. The item box is the loader's feature; BioRand has no part in it.
 /// </summary>
-public class ItemBoxTests
+public class ItemBoxMessagesTests
 {
-    private static readonly Mapping.Map RealMap = Mapping.Map.LoadEmbedded();
-
-    private static RandomizerConfiguration Config(string json) =>
-        TestMaps.DefaultConfig(RealMap) + RandomizerConfiguration.FromJson(json);
-
-    [Fact]
-    public void Options_DefaultIsNone()
-    {
-        var options = ItemBoxOptions.FromConfiguration(TestMaps.DefaultConfig(RealMap));
-        Assert.Equal(ItemBoxMode.None, options.Mode);
-        Assert.False(options.Enabled);
-        Assert.True(options.List);
-    }
-
-    [Theory]
-    [InlineData("None", ItemBoxMode.None)]
-    [InlineData("Box", ItemBoxMode.Box)]
-    [InlineData("box", ItemBoxMode.Box)]
-    [InlineData("1", ItemBoxMode.None)]
-    // The typewriter box is the loader's Enhanced option now: a profile that still has it places no boxes.
-    [InlineData("Typewriter", ItemBoxMode.None)]
-    public void Options_ParsesMode(string value, ItemBoxMode expected)
-    {
-        var options = ItemBoxOptions.FromConfiguration(Config($$"""{"{{ItemBoxOptions.ModeKey}}": "{{value}}"}"""));
-        Assert.Equal(expected, options.Mode);
-    }
-
-    [Fact]
-    public void ConfigurationDefinition_HasItemBoxGroup()
-    {
-        var definition = Re0ConfigurationDefinition.Create(RealMap);
-        var page = Assert.Single(definition.Pages, p => p.Label == "General");
-        var group = Assert.Single(page.Groups, g => g.Label == "Item Box");
-        // The typewriter box and Leave are the loader's Enhanced options, not the seed's.
-        Assert.Equal([ItemBoxOptions.ModeKey, ItemBoxOptions.ListKey], group.Items.Select(x => x.Id ?? "").ToArray());
-
-        var mode = group.Items[0];
-        Assert.Equal("dropdown", mode.Type);
-        Assert.Equal(nameof(ItemBoxMode.None), mode.Default);
-        Assert.Equal(["None", "Box"], mode.Options!);
-
-        var list = group.Items[1];
-        Assert.Equal("switch", list.Type);
-        Assert.Equal(true, list.Default);
-        Assert.Null(group.Warning);
-    }
-
-    [Fact]
-    public void SeedIni_HasLoaderNames()
-    {
-        // Only item_box: the loader takes Leave from its own option.
-        Assert.Equal("item_box=box\n", new ItemBoxOptions { Mode = ItemBoxMode.Box }.ToModIni());
-        Assert.Equal("none", ItemBoxOptions.GetLoaderName(ItemBoxMode.None));
-        // Every mode has a loader name, so adding one (#132) can't be forgotten here.
-        Assert.All(Enum.GetValues<ItemBoxMode>(), x => Assert.False(string.IsNullOrEmpty(ItemBoxOptions.GetLoaderName(x))));
-    }
-
     /// <summary>
     /// A minimal version 2 GMD: header, name, no labels, then the messages.
     /// </summary>
@@ -279,47 +222,5 @@ public class ItemBoxTests
             var data = arc.GetFileData(i).ToArray();
             Assert.Equal(data, new GmdFile(data).ToArray());
         }
-    }
-
-    private static Dictionary<string, byte[]> RandomizeMod(string config) =>
-        SeedZip.ReadMod(new Re0Randomizer().Randomize(
-            new RandomizerInput { Seed = 129, Configuration = RandomizerConfiguration.FromJson(config) },
-            new Re0RandomizerOptions { GameInputPath = GameData.RequiredDirectory }).Assets[0].Data);
-
-    [GameDataFact]
-    public void Mod_Box_HasModIniSettingAndNoMessageArcs()
-    {
-        var files = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box"}""");
-        Assert.EndsWith("\nitem_box=box\n", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
-        Assert.Contains(ItemBoxData.BoxArcPath, files.Keys);
-        // The loader adds the typewriter's choices itself.
-        Assert.DoesNotContain(files.Keys, x => x.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
-    }
-
-    [GameDataFact]
-    public void Mod_ListSwitch_AddsOrLeavesOutTheRe1List()
-    {
-        // The list is in every seed by default: the loader's typewriter box (its Enhanced option) uses it too.
-        var listPaths = ItemBoxData.GetListFiles().Select(x => x.ModPath).ToArray();
-        Assert.NotEmpty(listPaths);
-        var on = RandomizeMod("{}");
-        Assert.All(listPaths, x => Assert.Contains(x, on.Keys));
-        var off = RandomizeMod($$"""{"{{ItemBoxOptions.ListKey}}": false}""");
-        Assert.All(listPaths, x => Assert.DoesNotContain(x, off.Keys));
-
-        // Box mode too: the box model is still there, the list is not.
-        var box = RandomizeMod($$"""{"{{ItemBoxOptions.ModeKey}}": "Box", "{{ItemBoxOptions.ListKey}}": false}""");
-        Assert.All(listPaths, x => Assert.DoesNotContain(x, box.Keys));
-        Assert.Contains(ItemBoxData.BoxArcPath, box.Keys);
-    }
-
-    [GameDataFact]
-    public void Mod_None_HasNoItemBoxSettingsOrBoxes()
-    {
-        var files = RandomizeMod("{}");
-        Assert.DoesNotContain("item_box", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
-        Assert.DoesNotContain("allow_leave", Encoding.ASCII.GetString(files[Re0Randomizer.ModIniFileName]));
-        Assert.DoesNotContain(ItemBoxData.BoxArcPath, files.Keys);
-        Assert.DoesNotContain(files.Keys, x => x.StartsWith("nativePC/arc/message/", StringComparison.Ordinal));
     }
 }

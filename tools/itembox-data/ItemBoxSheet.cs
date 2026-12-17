@@ -1,8 +1,8 @@
 using System.Buffers.Binary;
 using IntelOrca.Biohazard.Mt.Arc;
-using static IntelOrca.Biohazard.BioRand.RE0.Mod.ArcData;
+using static IntelOrca.Biohazard.BioRand.RE0.ItemBox.ArcData;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 
 /// <summary>
 /// The texture the item box screen draws itself with (biorand/re0#160, #172): RE1HD's whole sub screen atlas,

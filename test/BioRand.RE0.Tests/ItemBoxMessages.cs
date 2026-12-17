@@ -1,5 +1,3 @@
-using IntelOrca.Biohazard.BioRand.RE0.Mod;
-
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
@@ -7,7 +5,7 @@ namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 /// loader adds them to the loaded <c>commonmsg</c> itself (<c>kTypewriterTexts</c> and <c>PatchSaveQuestion</c> /
 /// <c>PatchNoRibbon</c> in <c>src/loader/src/enhanced/itembox_logic.h</c>), since the typewriter box became its
 /// Enhanced option; the generator used to patch them into the seed's <c>msg_&lt;lang&gt;.arc</c>. This copy checks the
-/// loader's: the same texts (<see cref="ItemBoxTests"/>), and every character in the game's font for its language
+/// loader's: the same texts (<see cref="ItemBoxMessagesTests"/>), and every character in the game's font for its language
 /// (a game-data test). The changes:
 /// <list type="bullet">
 /// <item>message 12 (ink ribbon): "Record data?" with <c>&lt;SEL Yes_No_Use&gt;</c>; "Use" opens the box.</item>

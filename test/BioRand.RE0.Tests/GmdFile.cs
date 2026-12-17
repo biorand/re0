@@ -1,12 +1,12 @@
 using System.Buffers.Binary;
 using System.Text;
 
-namespace IntelOrca.Biohazard.BioRand.RE0.Mod;
+namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
 /// <summary>
-/// A message file (<c>rGUIMessage</c>, <c>.gmd</c>, version 2) inside <c>msg_&lt;lang&gt;.arc</c>.
-/// Only the message texts are read and changed; the header, the labels and their hash table are
-/// kept as they are. See the Item Box wiki page.
+/// A message file (<c>rGUIMessage</c>, <c>.gmd</c>, version 2) inside <c>msg_&lt;lang&gt;.arc</c>, for
+/// <see cref="ItemBoxMessages"/>: only the message texts are read and changed; the header, the labels and their hash
+/// table are kept as they are. See the Item Box wiki page.
 /// </summary>
 /// <remarks>
 /// <code>

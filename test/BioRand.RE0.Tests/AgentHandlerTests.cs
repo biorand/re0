@@ -1,5 +1,4 @@
 using IntelOrca.Biohazard.BioRand.RE0.Cli.Commands;
-using IntelOrca.Biohazard.BioRand.RE0.Randomization;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
 
@@ -11,16 +10,16 @@ public sealed class AgentHandlerTests
         // No game folder: a refused request must fail before the randomizer reads anything.
         new Re0RandomizerOptions { GameInputPath = Path.Combine(Path.GetTempPath(), "biorand-re0-no-game") });
 
-    private static RandomizerInput Input(string mode) => new()
+    private static RandomizerInput Input() => new()
     {
         Seed = 132,
-        Configuration = RandomizerConfiguration.FromJson($$"""{"{{ItemBoxOptions.ModeKey}}": "{{mode}}"}"""),
+        Configuration = RandomizerConfiguration.FromJson("""{"doors/randomize": true}"""),
     };
 
     [Fact]
     public async Task Generate_ForNonTesters_IsRefused()
     {
-        var ex = await Assert.ThrowsAsync<RandomizerUserException>(() => MakeHandler().GenerateAsync(new RandomizerAgent.QueueResponseItem(), Input("Box")));
+        var ex = await Assert.ThrowsAsync<RandomizerUserException>(() => MakeHandler().GenerateAsync(new RandomizerAgent.QueueResponseItem(), Input()));
         Assert.Contains("testers", ex.Message);
     }
 }

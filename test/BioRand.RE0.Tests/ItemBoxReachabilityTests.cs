@@ -1,5 +1,4 @@
 using System.Numerics;
-using IntelOrca.Biohazard.BioRand.RE0.Mod;
 using IntelOrca.Biohazard.BioRand.RE0.Rooms;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
@@ -21,13 +20,46 @@ public class ItemBoxReachabilityTests
     private const float Probe = 35;
     private const float Step = 5;
 
-    public static TheoryData<string> Rooms() => [.. ItemBoxRooms.Placements.Select(x => x.Room)];
+    /// <summary>A box's spot: room-local position of the model's origin, turned = the long side along z.</summary>
+    private sealed record ItemBoxPlacement(string Room, Vector3 Position, bool Turned)
+    {
+        public const float HalfLength = 35, HalfDepth = 25;
+
+        public (Vector2 Min, Vector2 Max) Footprint
+        {
+            get
+            {
+                var half = Turned ? new Vector2(HalfDepth, HalfLength) : new Vector2(HalfLength, HalfDepth);
+                var centre = new Vector2(Position.X, Position.Z);
+                return (centre - half, centre + half);
+            }
+        }
+    }
+
+    /// <summary>The half-size boxes' spots, as the generator placed them.</summary>
+    private static readonly ItemBoxPlacement[] Placements =
+    [
+        new("bt04", new Vector3(265, 0, 220), true),
+        new("ch05", new Vector3(640, 0, 130), false),
+        new("ch0d", new Vector3(220, 0, 305), false),
+        new("ch0f", new Vector3(190, 0, 100), false),
+        new("dm03", new Vector3(140, 0, 210), true),
+        new("dm05", new Vector3(220, 0, 50), false),
+        new("pl01", new Vector3(440, 475, 165), true),
+        new("pl07", new Vector3(480, 0, 360), false),
+        new("pl20", new Vector3(50, 0, 450), true),
+        new("sh00", new Vector3(690, 0, 1200), true),
+        new("sh0b", new Vector3(230, 0, 1200), false),
+        new("tr04", new Vector3(165, 0, 180), true),
+    ];
+
+    public static TheoryData<string> Rooms() => [.. Placements.Select(x => x.Room)];
 
     [Theory]
     [MemberData(nameof(Rooms))]
     public void CommittedRoomData_TheBoxKeepsEveryZoneItemAndEntryUsable(string room)
     {
-        var placement = ItemBoxRooms.Placements.Single(x => x.Room == room);
+        var placement = Placements.Single(x => x.Room == room);
         var doc = RoomDataJson.DeserializeRoom(File.ReadAllText(Path.Combine(FindRepositoryRoot(), "data", "rooms", $"{room}.json")));
         var level = doc.Floor.Levels.MinBy(x => MathF.Abs(x.Y - placement.Position.Y))!;
         var (min, max) = placement.Footprint;

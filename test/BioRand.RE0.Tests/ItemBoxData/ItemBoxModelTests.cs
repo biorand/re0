@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using IntelOrca.Biohazard.BioRand.RE0.Mod;
+using IntelOrca.Biohazard.BioRand.RE0.ItemBox;
 using IntelOrca.Biohazard.Mt.Arc;
 
 namespace IntelOrca.Biohazard.BioRand.RE0.Tests;
@@ -180,16 +180,6 @@ public sealed class ItemBoxModelTests
         Assert.Throws<InvalidDataException>(() => ItemBoxModel.GetMaterialNameHashes(material));
     }
 
-    [Fact]
-    public void Footprint_FollowsTheModelsSizeAndScale()
-    {
-        Assert.Equal(35f, ItemBoxPlacement.HalfLength);
-        Assert.Equal(25f, ItemBoxPlacement.HalfDepth);
-        Assert.Equal(ItemBoxModel.FullLength / 2 * ItemBoxModel.DefaultScale, ItemBoxPlacement.HalfLength);
-        // The longer side along model Z (-50..41), not half the depth.
-        Assert.Equal(ItemBoxModel.FullDepthExtent * ItemBoxModel.DefaultScale, ItemBoxPlacement.HalfDepth);
-    }
-
     private static readonly string[] BoxTextures = ["_00_NM", "_00_BM", "_00_MM"];
 
     /// <summary>A stand-in for RE1HD's room archive: the box's model, materials, textures and motions.</summary>
@@ -261,7 +251,7 @@ public sealed class ItemBoxModelTests
     /// <summary>A game folder with one archive at nativePC/arc/<paramref name="arc"/>.</summary>
     private static string MakeGameFolder(string root, string arc, byte[] data)
     {
-        var path = ModBuilder.GetNativePath(root, Path.Combine("arc", arc));
+        var path = ItemBoxData.GetNativePath(root, Path.Combine("arc", arc));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, data);
         return root;
@@ -283,7 +273,7 @@ public sealed class ItemBoxModelTests
                 BinaryPrimitives.WriteUInt16LittleEndian(room.AsSpan(4), 8);
             var re1 = MakeGameFolder(Path.Combine(dir.FullName, "re1hd"), ItemBoxModel.Re1hdRoomArc,
                 kind == 0 ? Encoding.ASCII.GetBytes("not an archive") : room);
-            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxModel.BuildArc(re0, re1));
+            var ex = Assert.Throws<ItemBoxDataException>(() => ItemBoxModel.BuildArc(re0, re1));
             Assert.Contains("nativePC/arc/room/st01/r100.arc", ex.Message);
             if (kind == 2)
                 Assert.Contains(@"The archive has no model\ido\ido012\ido012", ex.Message); // what was wrong
@@ -304,9 +294,9 @@ public sealed class ItemBoxModelTests
                 MakeTemplateArc(ItemBoxModel.Re0TemplateModel + "_00_BM").Data.ToArray());
             var re1 = MakeGameFolder(Path.Combine(dir.FullName, "re1hd"), ItemBoxModel.Re1hdRoomArc, MakeRoomArc().Data.ToArray());
             // Held open without sharing (another program has it): reading it fails with an IOException.
-            using (File.Open(ModBuilder.GetNativePath(re1, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc)), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (File.Open(ItemBoxData.GetNativePath(re1, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc)), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxModel.BuildArc(re0, re1));
+                var ex = Assert.Throws<ItemBoxDataException>(() => ItemBoxModel.BuildArc(re0, re1));
                 Assert.Contains("nativePC/arc/room/st01/r100.arc", ex.Message);
             }
         }
@@ -324,7 +314,7 @@ public sealed class ItemBoxModelTests
         {
             var re0 = MakeGameFolder(Path.Combine(dir.FullName, "re0"), ItemBoxModel.Re0TemplateArc,
                 MakeTemplateArc(ItemBoxModel.Re0TemplateModel + "_00_BM").Data.ToArray());
-            var ex = Assert.Throws<RandomizerUserException>(() => ItemBoxModel.BuildArc(re0, Path.Combine(dir.FullName, "re1hd")));
+            var ex = Assert.Throws<ItemBoxDataException>(() => ItemBoxModel.BuildArc(re0, Path.Combine(dir.FullName, "re1hd")));
             Assert.Contains("missing", ex.Message);
         }
         finally
@@ -338,6 +328,7 @@ public sealed class ItemBoxModelTests
     {
         var data = ItemBoxModel.BuildArc(GameData.RequiredDirectory, Re1hdGameData.RequiredDirectory);
         var arc = new ArcFile(data);
+        var room = new ArcFile(File.ReadAllBytes(ItemBoxData.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))));
 
         var model = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.ModelType)).ToArray();
         var material = arc.GetFileData(arc.IndexOf(ItemBoxModel.ModelPath, ItemBoxModel.MaterialType)).ToArray();
@@ -356,7 +347,6 @@ public sealed class ItemBoxModelTests
 
         // The lid's motions: RE1HD's list with its two motions swapped (open first), the rest as it is.
         var motion = arc.GetFileData(arc.IndexOf(ItemBoxModel.MotionPath, ItemBoxModel.MotionType)).ToArray();
-        var room = new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))));
         var original = room.GetFileData(room.IndexOf(ItemBoxModel.Re1hdMotion, ItemBoxModel.MotionType)).ToArray();
         Assert.Equal(ItemBoxModel.BuildMotion(original), motion);
         uint FrameCount(byte[] lmt, int index) =>
@@ -404,7 +394,7 @@ public sealed class ItemBoxModelTests
     [Re1hdFact]
     public void ScaleModel_HalvesTheBoxAndKeepsItsVertices()
     {
-        var room = new ArcFile(File.ReadAllBytes(ModBuilder.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))));
+        var room = new ArcFile(File.ReadAllBytes(ItemBoxData.GetNativePath(Re1hdGameData.RequiredDirectory, Path.Combine("arc", ItemBoxModel.Re1hdRoomArc))));
         var model = room.GetFileData(room.IndexOf(ItemBoxModel.Re1hdModel, ItemBoxModel.ModelType)).ToArray();
 
         var half = ItemBoxModel.ScaleModel(model, 0.5f);
