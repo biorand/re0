@@ -2,7 +2,2039 @@
 
 #include "game/gui/sub/uGUISubMenu.h"
 
+#include "game/achievement/sAchievementUnlocker.h"
+#include "game/chara/player/sPlayer.h"
+#include "game/chara/player/uPlayerBase.h"
+#include "game/chara/sGameChara.h"
+#include "game/flag/sFlagManager.h"
+#include "game/game_info/sGameInfo.h"
+#include "game/gui/cGUIObjMessageGame.h"
+#include "game/gui/costume/uGUICostume.h"
+#include "game/gui/fade/sFade.h"
+#include "game/gui/sGameGUI.h"
+#include "game/gui/sub/sSubMenu.h"
+#include "game/item/ItemData.h"
+#include "game/item/cBaggage.h"
+#include "game/item/sItem.h"
+#include "game/item/sItemPut.h"
+#include "game/pad/sGamePad.h"
+#include "game/scene/sSceneInfo.h"
+#include "game/script/sEventScript.h"
+#include "game/unit/sGameUnit.h"
+#include "mt/MtMatrix.h"
+#include "mt/sKeyboard.h"
+
 namespace game::gui
 {
+    void uGUISubMenu::changeFlow(int flow) { interop::call<0x5DC170, &uGUISubMenu::changeFlow>(this, flow); }
+    bool uGUISubMenu::checkPlayerChange(bool flag) { return interop::call<0x5DC1B0, &uGUISubMenu::checkPlayerChange>(this, flag); }
+    void uGUISubMenu::endItemProperty() { interop::call<0x5DC270, &uGUISubMenu::endItemProperty>(this); }
+    uint8_t uGUISubMenu::executeCombine(int id, int amount) { return interop::call<0x5DC3B0, &uGUISubMenu::executeCombine>(this, id, amount); }
+    uint32_t uGUISubMenu::getDirectExitButton() { return interop::call<0x5DC850, &uGUISubMenu::getDirectExitButton>(this); }
+    chara::uPlayerBase* uGUISubMenu::getMainPlayer() { return interop::call<0x5DC970, &uGUISubMenu::getMainPlayer>(this); }
+    chara::uPlayerBase* uGUISubMenu::getSubPlayer() { return interop::call<0x5DC9C0, &uGUISubMenu::getSubPlayer>(this); }
+    bool uGUISubMenu::isDivideItem(int id, int other) { return interop::call<0x5DCA30, &uGUISubMenu::isDivideItem>(id, other); }
+    bool uGUISubMenu::isOmakeItem(int id) { return interop::call<0x5DCA60, &uGUISubMenu::isOmakeItem>(this, id); }
+    void uGUISubMenu::playerChange(bool flag) { interop::call<0x5E6000, &uGUISubMenu::playerChange>(this, flag); }
+    void uGUISubMenu::preLoadItemModel(int chara, int id) { interop::call<0x5E6230, &uGUISubMenu::preLoadItemModel>(this, chara, id); }
+    void uGUISubMenu::setDescriptionMessage(int type, uint32_t id) { interop::call<0x5E6630, &uGUISubMenu::setDescriptionMessage>(this, type, id); }
+    void uGUISubMenu::setPadWaitMessage(int type, uint32_t id) { interop::call<0x5E66A0, &uGUISubMenu::setPadWaitMessage>(this, type, id); }
+    void uGUISubMenu::setupItemBag() { interop::call<0x5E7240, &uGUISubMenu::setupItemBag>(this); }
+    void uGUISubMenu::setupItemBagOnDivide() { interop::call<0x5E7370, &uGUISubMenu::setupItemBagOnDivide>(this); }
     void uGUISubMenu::setupPlayerStatus() { interop::call<0x5E7C30, &uGUISubMenu::setupPlayerStatus>(this); }
+    void uGUISubMenu::startItemProperty(int mode, bool flag) { interop::call<0x5E8160, &uGUISubMenu::startItemProperty>(this, mode, flag); }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // moveSubMenuMain (0x5E1D10): the port of the original, state by state. The comments give the original's addresses
+    // where a part starts. `// SLOT:` marks every place that knows the bag has 6 slots in 3 rows of 2, and every
+    // index of a window's instance arrays by a cursor.
+    //
+    // Other features patch the original inside this function (enhanced/itembox.cpp, inventory.cpp, itemboxscreen.cpp);
+    // the port runs only when they are off (enhanced/submenu.cpp). Their sites are marked where the same code is here,
+    // as `// itembox.cpp patches 0x...: what it does`, to become extension points.
+    //
+    // The original reads its singletons through tsl::optional (0x402F00 sItem, 0x4F9DE0 sSubMenu, ... then
+    // optional::value 0x404FE0, which asserts that they exist); here they are read straight. Its asserts of
+    // uGUISubMenu.cpp itself (0x401F50: the game stops) are comments; the code after them is what the original runs
+    // after the call.
+    // ---------------------------------------------------------------------------------------------------------------
+
+    namespace
+    {
+        // SLOT: the bag's slots, 2 per row (the cursor moves by 2 for a row, a two-slot item takes a row's 2 slots).
+        constexpr int kSlots = chara::cBaggage::kSlots;
+        // SLOT: what the original uses for "the personal item" when it compares the combine's two slots.
+        constexpr int kPersonalSlot = 6;
+
+        // Menu sounds (uGameGUI::SC_FXReq).
+        constexpr uint32_t kSoundDecide = 0x800;
+        constexpr uint32_t kSoundCancel = 0x801;
+        constexpr uint32_t kSoundCursor = 0x802;
+        constexpr uint32_t kSoundRefuse = 0x805;
+        constexpr uint32_t kSoundFlow = 0x80A; // the opening, and the var switch asking for flow 6 or 7
+        constexpr uint32_t kSoundPartnerWindow = 0x80B;
+        constexpr uint32_t kSoundClose = 0x80C;
+        constexpr uint32_t kSoundItemWindow = 0x80E;
+
+        // Message groups (setPadWaitMessage, setDescriptionMessage, Mes_Start2).
+        constexpr int kMessageItem = 2;   // the item names
+        constexpr int kMessageStatus = 7; // message_status_msg
+
+        // Pad bits (uGameGUI::getPadRepeat / getPadTrigger).
+        constexpr uint32_t kPadUp = 0x10010;
+        constexpr uint32_t kPadDown = 0x40040;
+        constexpr uint32_t kPadLeft = 0x80080;
+        constexpr uint32_t kPadRight = 0x20020;
+        constexpr uint32_t kPadPartnerWindow = 0x100;
+        constexpr uint32_t kPadDivideAllLeft = 0x400;  // the divide: all of it, as left does a step
+        constexpr uint32_t kPadDivideAllRight = 0x800; // all of it, as right does a step
+        constexpr uint32_t kPadPlayerChange = 0x1000;
+
+        // Keys (sKeyboard, virtual-key codes) the inventory reads itself.
+        constexpr uint32_t kKeyConfirm = 0x20;      // Space
+        constexpr uint32_t kKeyCancel = 0x10;       // Shift
+        constexpr uint32_t kKeyPartnerWindow = 'Q'; // and the divide's all-left
+        constexpr uint32_t kKeyPlayerChange = 'V';
+        constexpr uint32_t kKeyDirectExit = 'C';
+        constexpr uint32_t kKeyDivideAllRight = 'E';
+
+        // The item window's closing sequence (mpItemWindow).
+        constexpr uint32_t kSequenceItemWindowClose = 1000000;
+
+        chara::sItem* items()
+        {
+            return chara::sItem::m_instance;
+        }
+
+        sSubMenu* subMenu()
+        {
+            return sSubMenu::m_instance;
+        }
+
+        sGameGUI* gui()
+        {
+            return sGameGUI::mpInstance;
+        }
+
+        pad::sGamePad* gamePad()
+        {
+            return pad::sGamePad::mpInstance;
+        }
+
+        // The confirm and cancel of every state: the pad's buttons (sPad's masks) in this frame's buttons; sSubMenu's
+        // mCancel cancels too.
+        bool confirmPressed(uint32_t trigger)
+        {
+            return (gamePad()->mConfirmMask & trigger) != 0;
+        }
+
+        bool cancelPressed(uint32_t trigger)
+        {
+            return subMenu()->mCancel == 1 || (gamePad()->mCancelMask & trigger) != 0;
+        }
+
+        // The current scene's room as the room scripts take it (sEventScript::checkItem*).
+        uint32_t eventRoom()
+        {
+            return scene::sSceneInfo::m_instance->getCurrentScene()->mEventRoom;
+        }
+    }
+
+    // SLOT: a slot's icon in a bag window (its position is where the cursor goes).
+    mt::cGUIInstAnimation* uGUISubMenu::slotIcon(BagWindow& window, int slot)
+    {
+        return window.mpIcons[slot];
+    }
+
+    // SLOT: the big icon of the row slot is in (a two-slot item's).
+    mt::cGUIInstAnimation* uGUISubMenu::pairIcon(BagWindow& window, int slot)
+    {
+        return window.mpPairIcons[slot / 2];
+    }
+
+    // SLOT: the mouse hit test over a bag window's cells (the original's loops at 0x5E23CB and the like): first the
+    // rows' big icons (a two-slot item: the slot is the row's first), then the slots whose icon shows or whose row's
+    // big icon doesn't. -1 for none.
+    int uGUISubMenu::hitBagSlot(BagWindow& window, const mt::MtVector3& mouse)
+    {
+        for (int pair = 0; pair < BagWindow::kPairs; pair++)
+        {
+            mt::cGUIInstAnimation* icon = window.mpPairIcons[pair];
+            if ((icon->mFlags & 1) != 0 && isHitMouse(icon, window.mpPairHits[pair], mouse, true))
+                return pair * 2;
+        }
+        for (int slot = 0; slot < BagWindow::kSlots; slot++)
+        {
+            mt::cGUIInstAnimation* icon = slotIcon(window, slot);
+            if (((icon->mFlags & 1) != 0 || (pairIcon(window, slot)->mFlags & 1) == 0) &&
+                isHitMouse(icon, window.mpIconHits[slot], mouse, false))
+                return slot;
+        }
+        return -1;
+    }
+
+    // How many slots the item in a bag slot takes (sItem::GetBlock: 2 for a two-slot item).
+    int uGUISubMenu::slotBlock(chara::cBaggage* bag, int slot)
+    {
+        return items()->GetBlock(bag->mSlots[slot].mId);
+    }
+
+    void uGUISubMenu::moveSubMenuMain()
+    {
+        if (isEndFlowAnimation(false) == 0)
+            return;
+        // The var switch asks for a flow: run it, and nothing else this frame.
+        const int32_t flow = mpVarSwitch->mValue;
+        switch (flow)
+        {
+        case 1:
+            changeFlow(0);
+            break;
+        case 4:
+            changeFlow(3);
+            break;
+        case 6:
+            changeFlow(3);
+            SC_FXReq(kSoundFlow);
+            break;
+        case 7:
+            changeFlow(0);
+            SC_FXReq(kSoundFlow);
+            break;
+        default:
+            break;
+        }
+        if (flow != mpVarSwitch->mValue)
+            return;
+        mt::uGUI::Flow* playing = getPlayingFlow();
+        if (playing == nullptr || playing->mType != 2)
+            return;
+        if (sFade::m_instance->mpGUIFade->mFadeDone == 1)
+        {
+            mpMainCondition->mFlags |= 2;
+            mpSubCondition->mFlags |= 2;
+        }
+
+        mt::MtVector3 mouse{};
+        Input in{};
+        in.close = false;
+        in.mouse = &mouse;
+        getPadOn();
+        in.repeat = getPadRepeat();
+        in.trigger = getPadTrigger();
+        const mt::sKeyboard* keyboard = mt::sKeyboard::mpInstance;
+        if (keyboard->pressed(kKeyConfirm))
+            in.trigger |= gamePad()->mConfirmMask;
+        else if (keyboard->pressed(kKeyCancel))
+            in.trigger |= gamePad()->mCancelMask;
+        else if (keyboard->pressed(kKeyPartnerWindow))
+            in.trigger |= kPadPartnerWindow;
+        else if (keyboard->pressed(kKeyPlayerChange))
+            in.trigger |= kPadPlayerChange;
+        else if (keyboard->pressed(kKeyDirectExit))
+            in.trigger |= getDirectExitButton();
+        if (isMouseWheelUp())
+        {
+            in.repeat |= 0x10;
+            in.trigger |= 0x10;
+        }
+        else if (isMouseWheelDown())
+        {
+            in.repeat |= 0x40;
+            in.trigger |= 0x40;
+        }
+
+        // itemboxscreen.cpp reads mState (this switch, 0x5E1E8E): kStatePartnerBag is the cursor in the box window.
+        Next next = Next::Visibility;
+        switch (mState)
+        {
+        case kStateOpen:
+            next = moveOpen();
+            break;
+        case kStateOpening:
+            next = moveOpening();
+            break;
+        case kStateBag:
+            next = moveBag(in);
+            break;
+        case kStateCommands:
+            next = moveCommands(in);
+            break;
+        case kStatePlayerChange:
+            next = movePlayerChange();
+            break;
+        case kStateItemOpen:
+            next = moveItemOpen();
+            break;
+        case kStateItem:
+            next = moveItem(in);
+            break;
+        case kStatePartnerBag:
+            next = movePartnerBag(in);
+            break;
+        case kStateDivide:
+            next = moveDivide(in);
+            break;
+        case kStateDropAsk:
+            next = moveDropAsk();
+            break;
+        case kStateDrop:
+            next = moveDrop();
+            break;
+        case kStateCombine:
+            next = moveCombine(in);
+            break;
+        default:
+            break;
+        }
+
+        if (next == Next::Visibility)
+            updateVisibility();
+        updateDescription();
+        // 0x5E573D
+        if (mResult != 0 || mSubFlow == 4)
+            changeFlow(mPartnerShown == 1 ? 2 : 5);
+    }
+
+    // State 0 (0x5E1EA4): the opening.
+    uGUISubMenu::Next uGUISubMenu::moveOpen()
+    {
+        SC_FXReq(kSoundFlow);
+        SC_FXReq(kSoundClose);
+        // itembox.cpp patches 0x5E1EBF: with the item box open, flow 1 (the partner's window: the box) instead of 4.
+        changeFlow(4);
+        mState++;
+        return Next::Visibility;
+    }
+
+    // State 1 (0x5E1ECF): waits for the screen's fade.
+    uGUISubMenu::Next uGUISubMenu::moveOpening()
+    {
+        if (sFade::m_instance->mpGUIFade->mFadeDone == 1)
+        {
+            // itembox.cpp patches 0x5E1EF6: Hook_MenuStart (the box's window and cursor) before the next state.
+            mState++;
+        }
+        return Next::Visibility;
+    }
+
+    // State 2 (0x5E1F01): the cursor in the controlled character's bag (mCursor) or on the personal item.
+    uGUISubMenu::Next uGUISubMenu::moveBag(Input& in)
+    {
+        if (gui()->Mes_isPadWait())
+            return Next::Visibility;
+        if (cancelPressed(in.trigger))
+        {
+            mState = kStateCommands;
+            mCommandCursor = kCommandExit;
+            SC_FXReq(kSoundCancel);
+            return Next::Visibility;
+        }
+        if (confirmPressed(in.trigger))
+            return bagConfirm();
+        if (mChangeRequest == 1)
+        {
+            mChangeRequest = 0;
+            return askPlayerChange();
+        }
+        if ((in.trigger & kPadPlayerChange) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+                return Next::Visibility;
+            return askPlayerChange();
+        }
+        if ((in.trigger & getDirectExitButton()) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+                return Next::Visibility;
+            SC_FXReq(kSoundCancel);
+            return exitMenu();
+        }
+        if ((in.trigger & kPadPartnerWindow) != 0)
+            return switchPartnerWindow();
+
+        chara::cBaggage* bag = nullptr;
+        if ((in.repeat & kPadUp) != 0)
+        {
+            if (mCursorOnPersonal != 1)
+            {
+                // inventory.cpp patches 0x5E1FF8: the up move (cursor - 2; from the top row into the commands).
+                const int cursor = mCursor - 2; // SLOT: a row up
+                if (cursor >= 0)
+                {
+                    mCursor = cursor;
+                    // SLOT: onto a row's second slot: a two-slot item there takes the row's first.
+                    if (cursor % 2 != 0)
+                    {
+                        bag = items()->GetMainBag();
+                        if (slotBlock(bag, cursor - 1) == 2)
+                        {
+                            mCursor--;
+                            mCursorOnSecondHalf = 1;
+                        }
+                    }
+                    SC_FXReq(kSoundCursor);
+                    return Next::Visibility;
+                }
+            }
+            // 0x5E207D: into the commands (Exit only in an event's item selection).
+            if (subMenu()->mMenuType == 3)
+                mCommandCursor = kCommandExit;
+            SC_FXReq(kSoundCursor);
+            mState = kStateCommands;
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadDown) != 0)
+        {
+            if (mCursorOnPersonal == 1)
+                return Next::Visibility;
+            const int cursor = mCursor + 2; // SLOT: a row down
+            // inventory.cpp patches 0x5E20E2: the down move's bound (6).
+            if (cursor >= kSlots) // SLOT
+                return Next::Visibility;
+            mCursor = cursor;
+            if (mCursorOnSecondHalf == 1)
+            {
+                // SLOT: back to the row's second slot when the item below isn't a two-slot one.
+                bag = items()->GetMainBag();
+                if (slotBlock(bag, cursor) == 1)
+                {
+                    mCursor++;
+                    mCursorOnSecondHalf = 0;
+                }
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadLeft) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+            {
+                // SLOT: an event's item selection runs through the slots in a line, wrapping at 0.
+                mCursor--;
+                if (mCursor < 0)
+                    mCursor = kSlots - 1;
+                if (mCursor != 0)
+                {
+                    bag = items()->GetMainBag();
+                    if (slotBlock(bag, mCursor - 1) == 2)
+                        mCursor--;
+                }
+                mCursorOnSecondHalf = 0;
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            if (mCursorOnPersonal == 0)
+            {
+                // SLOT: from a row's first slot to the personal item, else to the first slot.
+                if (mCursor % 2 == 0)
+                    mCursorOnPersonal = 1;
+                else
+                    mCursor = mCursor - 1;
+                SC_FXReq(kSoundCursor);
+            }
+            mCursorOnSecondHalf = 0;
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadRight) != 0)
+        {
+            if (mCursorOnPersonal == 1)
+            {
+                mCursorOnPersonal = 0;
+                mCursorOnSecondHalf = 0;
+                mCursor = 0; // SLOT: from the personal item to slot 0
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            bag = items()->GetMainBag();
+            if (slotBlock(bag, mCursor) == 2)
+            {
+                // SLOT: over a two-slot item, wrapping at the end.
+                mCursor += 2;
+                if (mCursor >= kSlots)
+                    mCursor = 0;
+                mCursorOnSecondHalf = 0;
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            // SLOT: the next slot, wrapping at the end.
+            mCursor++;
+            if (mCursor >= kSlots)
+            {
+                mCursorOnSecondHalf = 0;
+                mCursor = 0;
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+
+        // 0x5E2313: a click.
+        if (!isMouseClick())
+            return Next::Visibility;
+        getMousePos(in.mouse);
+        if (subMenu()->mMenuType == 3)
+        {
+            if (isHitMouse(mpCommands[kCommandExit], mpCommandHits[kCommandExit], *in.mouse, false))
+            {
+                SC_FXReq(kSoundCursor);
+                mCommandCursor = kCommandExit;
+                mState = kStateCommands;
+                return Next::Visibility;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < kCommands; i++)
+            {
+                if (isHitMouse(mpCommands[i], mpCommandHits[i], *in.mouse, false) && (i != 0 || mCommand0Enabled != 0))
+                {
+                    SC_FXReq(kSoundCursor);
+                    mCommandCursor = i;
+                    mState = kStateCommands;
+                    return Next::Visibility;
+                }
+            }
+        }
+        const int slot = hitBagSlot(mMainBag, *in.mouse); // SLOT
+        if (slot >= 0)
+        {
+            if (mCursorOnPersonal == 0 && mCursor == slot)
+                return bagConfirm();
+            SC_FXReq(kSoundCursor);
+            mCursor = slot;
+            mCursorOnPersonal = 0;
+            mCursorOnSecondHalf = 0;
+            return Next::Visibility;
+        }
+        if (subMenu()->mMenuType != 3 && isHitMouse(mpPersonal, mpPersonalHit, *in.mouse, true))
+        {
+            if (mCursorOnPersonal == 1)
+                return bagConfirm();
+            mCursor -= mCursor % 2; // SLOT: the row's first slot stays the cursor's
+            mCursorOnPersonal = 1;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if (isHitMouse(mpPartnerTabs[0], mpPartnerTabHits[0], *in.mouse, true) ||
+            isHitMouse(mpPartnerTabs[1], mpPartnerTabHits[1], *in.mouse, true))
+            return switchPartnerWindow();
+        return Next::Visibility;
+    }
+
+    // 0x5E259E: confirm on the bag's slot. In an event's item selection (mMenuType 3) the item goes to the event;
+    // otherwise the item window opens.
+    uGUISubMenu::Next uGUISubMenu::bagConfirm()
+    {
+        if (subMenu()->mMenuType != 3)
+            return bagStartItem();
+
+        chara::cBaggage* bag = items()->GetMainBag();
+        const int id = bag->mSlots[mCursor].mId;
+        if (id == 0)
+            return Next::Visibility;
+        const int area = scene::sSceneInfo::xlateAreaNoRev(
+            static_cast<uint32_t>(chara::sPlayer::m_instance->getMain()->getScene()->mBaseRoom));
+        auto give = [&] {
+            mEventItemDone = 1;
+            const int amount = items()->GetMainBag()->mSlots[mCursor].mAmount;
+            sSubMenu* sub = subMenu();
+            sub->mSelectedItem = id;
+            sub->mSelectedAmount = amount;
+            items()->GetMainBag()->DelItem(mCursor);
+            SC_FXReq(kSoundDecide);
+        };
+        if (area == 8 || area == 0x11 || area == 0x6B || area == 0x70 || area == 0x98 || area == 0x9E)
+        {
+            if (items()->IsLayDownEvent(static_cast<uint32_t>(area), id))
+                give();
+            else
+            {
+                setPadWaitMessage(kMessageStatus, 0x16);
+                SC_FXReq(kSoundRefuse);
+            }
+        }
+        else if (area == 0x27)
+        {
+            const uint32_t room = eventRoom();
+            if (script::sEventScript::m_instance->checkItem2(room, id) == 0)
+            {
+                setPadWaitMessage(kMessageStatus, 0xF);
+                SC_FXReq(kSoundRefuse);
+            }
+            else
+                give();
+        }
+        else
+        {
+            // uGUISubMenu.cpp line 0x11D5: assert(false), an area without event items (the game stops here).
+        }
+        if (mEventItemDone == 1)
+        {
+            setupItemBag();
+            changeFlow(5);
+            mResult = 3;
+            mSubFlow = 6;
+        }
+        return Next::Visibility;
+    }
+
+    // 0x5E2842: opens the item window for the cursor's item.
+    uGUISubMenu::Next uGUISubMenu::bagStartItem()
+    {
+        int mode;
+        if (mCursorOnPersonal == 1)
+        {
+            if (game_info::sGameInfo::m_instance->isWeskerMode() != 0)
+                mode = 6;
+            else
+                mode = items()->isSuitCase(true) == 1 ? 7 : 6;
+        }
+        else
+        {
+            const int id = items()->GetMainBag()->mSlots[mCursor].mId;
+            if (id == 0)
+            {
+                if (mPartnerMode != 0)
+                {
+                    SC_FXReq(kSoundRefuse);
+                    return Next::Visibility;
+                }
+                mode = 3;
+            }
+            else if (static_cast<uint32_t>(id) <= 0x18)
+                mode = (mPartnerMode != 0 ? 1 : 0) * 4 + 1;
+            else if (isOmakeItem(id))
+                mode = 2;
+            else
+                mode = mPartnerMode == 0 ? 0 : 4;
+        }
+        startItemProperty(mode, false);
+        SC_FXReq(kSoundItemWindow);
+        mState = kStateItemOpen;
+        return Next::Visibility;
+    }
+
+    // State 3 (0x5E296A): the commands above the bag (mCommandCursor).
+    uGUISubMenu::Next uGUISubMenu::moveCommands(Input& in)
+    {
+        if (gui()->Mes_isPadWait())
+            return Next::Visibility;
+        if (cancelPressed(in.trigger))
+        {
+            // 0x5E2EDE: cancel on Exit closes the screen, elsewhere goes to Exit.
+            if (mCommandCursor == kCommandExit)
+            {
+                SC_FXReq(kSoundPartnerWindow);
+                SC_FXReq(kSoundClose);
+                in.close = true;
+                SC_FXReq(kSoundCancel);
+            }
+            else
+            {
+                mCommandCursor = kCommandExit;
+                SC_FXReq(kSoundCancel);
+            }
+            if (in.close)
+                return exitMenu();
+            return Next::Visibility;
+        }
+        if (confirmPressed(in.trigger))
+            return runCommand();
+        if (mChangeRequest == 1)
+        {
+            mChangeRequest = 0;
+            return askPlayerChange();
+        }
+        if ((in.trigger & kPadPlayerChange) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+                return Next::Visibility;
+            return askPlayerChange();
+        }
+        if ((in.trigger & getDirectExitButton()) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+                return Next::Visibility;
+            SC_FXReq(kSoundCancel);
+            return exitMenu();
+        }
+        if ((in.trigger & kPadPartnerWindow) != 0)
+            return switchPartnerWindow();
+        if ((in.trigger & kPadDown) != 0)
+        {
+            mCursor = 0; // SLOT: down from the commands onto slot 0
+            mCursorOnPersonal = 0;
+            mCursorOnSecondHalf = 0;
+            mState = kStateBag;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadLeft) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+                return Next::Visibility;
+            if (mCommand0Enabled == 0)
+            {
+                mCommandCursor--;
+                if (mCommandCursor < 1)
+                {
+                    mCommandCursor = kCommandExit;
+                    SC_FXReq(kSoundCursor);
+                    return Next::Visibility;
+                }
+            }
+            else
+            {
+                mCommandCursor--;
+                if (mCommandCursor < 0)
+                    mCommandCursor = kCommandExit;
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadRight) != 0)
+        {
+            if (subMenu()->mMenuType == 3)
+                return Next::Visibility;
+            mCommandCursor++;
+            if (mCommandCursor >= kCommands)
+                mCommandCursor = mCommand0Enabled == 0 ? 1 : 0;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+
+        // 0x5E2B52: a click.
+        if (!isMouseClick())
+            return Next::Visibility;
+        getMousePos(in.mouse);
+        bool run = false;  // the original's [esp+0x17]: Exit clicked in an event's item selection
+        bool tabs = false; // [esp+0x16]: a partner tab clicked
+        if (subMenu()->mMenuType == 3)
+        {
+            if (isHitMouse(mpCommands[kCommandExit], mpCommandHits[kCommandExit], *in.mouse, true))
+                run = true;
+        }
+        else
+        {
+            for (int i = 0; i < kCommands; i++)
+            {
+                if (isHitMouse(mpCommands[i], mpCommandHits[i], *in.mouse, false) && (i != 0 || mCommand0Enabled != 0))
+                {
+                    if (mCommandCursor == i)
+                        return runCommand();
+                    mCommandCursor = i;
+                    SC_FXReq(kSoundCursor);
+                    return Next::Visibility;
+                }
+            }
+        }
+        const int slot = hitBagSlot(mMainBag, *in.mouse); // SLOT
+        if (slot >= 0)
+        {
+            SC_FXReq(kSoundCursor);
+            mCursor = slot;
+            mCursorOnSecondHalf = 0;
+            mCursorOnPersonal = 0;
+            mState = kStateBag;
+        }
+        else if (subMenu()->mMenuType != 3 && isHitMouse(mpPersonal, mpPersonalHit, *in.mouse, true))
+        {
+            SC_FXReq(kSoundCursor);
+            mCursor = 0; // SLOT
+            mCursorOnPersonal = 1;
+            mState = kStateBag;
+        }
+        else if (isHitMouse(mpPartnerTabs[0], mpPartnerTabHits[0], *in.mouse, true) ||
+                 isHitMouse(mpPartnerTabs[1], mpPartnerTabHits[1], *in.mouse, true))
+            tabs = true;
+        if (run)
+            return runCommand();
+        if (tabs)
+            return switchPartnerWindow();
+        return Next::Visibility;
+    }
+
+    // 0x5E2DE5: runs the command at mCommandCursor.
+    uGUISubMenu::Next uGUISubMenu::runCommand()
+    {
+        switch (mCommandCursor)
+        {
+        case 0:
+            SC_FXReq(kSoundDecide);
+            mSubFlow = 3;
+            mFileStep = 0;
+            break;
+        case 1:
+            SC_FXReq(kSoundDecide);
+            SC_FXReq(kSoundPartnerWindow);
+            SC_FXReq(kSoundClose);
+            mResult = 1;
+            mSubFlow = 6;
+            break;
+        case 2:
+            SC_FXReq(kSoundDecide);
+            SC_FXReq(kSoundPartnerWindow);
+            SC_FXReq(kSoundClose);
+            mSubFlow = 4;
+            break;
+        case 3:
+            SC_FXReq(kSoundDecide);
+            SC_FXReq(kSoundPartnerWindow);
+            SC_FXReq(kSoundClose);
+            mResult = 2;
+            mSubFlow = 6;
+            break;
+        case kCommandExit:
+            SC_FXReq(kSoundPartnerWindow);
+            SC_FXReq(kSoundClose);
+            return exitMenu();
+        default:
+            break;
+        }
+        return Next::Visibility;
+    }
+
+    // 0x5E2D7E: shows or hides the partner's window (not in an event's item selection, not alone).
+    uGUISubMenu::Next uGUISubMenu::switchPartnerWindow()
+    {
+        if (subMenu()->mMenuType == 3)
+            return Next::Visibility;
+        if (getSubPlayer() == nullptr)
+            return Next::Visibility;
+        SC_FXReq(kSoundPartnerWindow);
+        if (mPartnerShown == 1)
+        {
+            mPartnerShown = 0;
+            changeFlow(6);
+        }
+        else
+        {
+            mPartnerShown = 1;
+            changeFlow(7);
+        }
+        return Next::Description;
+    }
+
+    // 0x5E35BE: leaves the screen; Rebecca, with story flag 0x179, changes to Billy first.
+    uGUISubMenu::Next uGUISubMenu::exitMenu()
+    {
+        if (mChangeOnExit == 0 && getMainPlayer()->getPlayerType() == 0 && flag::sFlagManager::m_instance->get(0x179) != 0)
+        {
+            mChangeOnExit = 1;
+            return askPlayerChange();
+        }
+        mState = kStateOpen;
+        mResult = 3;
+        mSubFlow = 6;
+        return Next::Visibility;
+    }
+
+    // 0x5E360E: asks for a character change.
+    uGUISubMenu::Next uGUISubMenu::askPlayerChange()
+    {
+        if (checkPlayerChange(false))
+        {
+            mCursor = 0; // SLOT
+            mCursorOnPersonal = 0;
+            setInstActiveEx(mMainBag.mpCursor, false);
+            mState = kStatePlayerChange;
+        }
+        return Next::Description;
+    }
+
+    // State 4 (0x5E2F31): changes the controlled character.
+    uGUISubMenu::Next uGUISubMenu::movePlayerChange()
+    {
+        playerChange(false);
+        // itembox.cpp patches 0x5E2F3A: Hook_ChangeCharacter (keeps the box's window for the new character).
+        changeFlow(mPartnerShown == 1 ? 1 : 4);
+        if (mChangeOnExit == 1)
+            return exitMenu();
+        mState = kStateBag;
+        return Next::Visibility;
+    }
+
+    // State 5 (0x5E2F6C): waits for the item window's two row lists.
+    uGUISubMenu::Next uGUISubMenu::moveItemOpen()
+    {
+        if (mpItemRowsA->isEnd() == 1 && mpItemRowsB->isEnd() == 1)
+            mState = kStateItem;
+        return Next::Visibility;
+    }
+
+    // State 6 (0x5E2FA5): the item window (mItemPropCursor on mItemPropCommands).
+    uGUISubMenu::Next uGUISubMenu::moveItem(Input& in)
+    {
+        if (isEndSequence(mpItemWindow, kSequenceItemWindowClose) == 0)
+            return Next::Visibility;
+        if (gui()->Mes_isPadWait())
+            return Next::Visibility;
+        if (cancelPressed(in.trigger))
+        {
+            // 0x5E3B25
+            if (subMenu()->isItemGetMenu())
+            {
+                endItemProperty();
+                mSubFlow = 2;
+                changeFlow(5);
+                mPickupStep = 3;
+                return Next::Visibility;
+            }
+            endItemProperty();
+            mState = kStateBag;
+            return Next::Visibility;
+        }
+        if (confirmPressed(in.trigger))
+            return runItemCommand(in);
+        if ((in.repeat & kPadUp) != 0)
+        {
+            if (mItemPropCount < 2)
+                return Next::Visibility;
+            mItemPropCursor--;
+            if (mItemPropCursor < 0)
+                mItemPropCursor = mItemPropCount - 1;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadDown) != 0)
+        {
+            if (mItemPropCount < 2)
+                return Next::Visibility;
+            mItemPropCursor++;
+            if (mItemPropCursor >= mItemPropCount)
+                mItemPropCursor = 0;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+
+        // 0x5E307A: a click on a row (twice: runs it), or on the window (closes it).
+        if (!isMouseClick())
+            return Next::Visibility;
+        getMousePos(in.mouse);
+        int row = -1;
+        for (int i = 0, n = mItemPropCount; i < n && row < 0; i++)
+        {
+            if (isHitMouse(mpItemRowsA, mpItemRowHitsA[i], *in.mouse, true))
+                row = i;
+        }
+        for (int i = 0, n = mItemPropCount; i < n && row < 0; i++)
+        {
+            if (isHitMouse(mpItemRowsB, mpItemRowHitsB[i], *in.mouse, true))
+                row = i;
+        }
+        if (row >= 0)
+        {
+            // 0x5E3150
+            if (mItemPropCursor == row)
+                return runItemCommand(in);
+            mItemPropCursor = row;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if (!isHitMouse(mpItemWindow, mpItemWindowHit, *in.mouse, true))
+            return Next::Visibility;
+        mpItemWindow->setSequenceId(kSequenceItemWindowClose);
+        SC_FXReq(kSoundDecide);
+        return Next::Visibility;
+    }
+
+    // 0x5E3168: runs the item window's row at mItemPropCursor.
+    uGUISubMenu::Next uGUISubMenu::runItemCommand(Input& in)
+    {
+        switch (mItemPropCommands[mItemPropCursor])
+        {
+        case kPropUse:
+            return itemUse(in);
+        case kPropEquip:
+            return itemEquip();
+        case kPropCombine:
+            // 0x5E3808: the combine target starts at the cursor (in an item pickup: at slot 0).
+            if (subMenu()->mMenuType == 0)
+            {
+                mCombineCursor = mCursor;
+                mCombineOnSecondHalf = mCursorOnSecondHalf;
+            }
+            else
+            {
+                mCombineCursor = 0; // SLOT
+                mCombineOnSecondHalf = 0;
+            }
+            SC_FXReq(kSoundDecide);
+            mState = kStateCombine;
+            return Next::Visibility;
+        case kPropCheck:
+            mCheckStep = 0;
+            mSubFlow = 1;
+            SC_FXReq(kSoundClose);
+            SC_FXReq(kSoundDecide);
+            return Next::Visibility;
+        case kPropDrop:
+            return itemDrop();
+        case kPropExchange:
+            return itemExchange();
+        case kPropClose:
+            mpItemWindow->setSequenceId(kSequenceItemWindowClose);
+            SC_FXReq(kSoundDecide);
+            return Next::Visibility;
+        default:
+            return Next::Visibility;
+        }
+    }
+
+    // 0x5E3185: Use.
+    uGUISubMenu::Next uGUISubMenu::itemUse(Input& in)
+    {
+        if (mCursorOnPersonal == 1 && items()->isSuitCase(true) == 1)
+        {
+            // The suitcase: the costume change (sub-flow 5) on move line 22.
+            void* memory = uGUICostume::operatorNew(uGUICostume::kSize, uGUICostume::kAlign);
+            uGUICostume* costume = memory != nullptr ? static_cast<uGUICostume*>(memory)->construct() : nullptr;
+            mpCostume = costume;
+            unit::sGameUnit::mpInstance->addBottom(0x16, costume, 0, 0);
+            SC_FXReq(kSoundDecide);
+            mCostumeStep = 0;
+            mSubFlow = 5;
+            return Next::Visibility;
+        }
+
+        chara::cBaggage* bag = items()->GetMainBag();
+        int id;
+        if (subMenu()->isItemGetMenu())
+            id = mPickupItemId;
+        else if (mCursorOnPersonal == 1)
+            id = bag->mPersonal.mId;
+        else
+            id = bag->mSlots[mCursor].mId;
+        bool pickupDone = false; // the original's [esp+0x16]
+
+        auto refuse = [&](uint32_t message) {
+            setPadWaitMessage(kMessageStatus, message);
+            SC_FXReq(kSoundRefuse);
+            return Next::Visibility;
+        };
+        // 0x5E3588: after a use.
+        auto used = [&] {
+            if (pickupDone)
+            {
+                endItemProperty();
+                changeFlow(5);
+                mSubFlow = 2;
+                mPickupStep = 7;
+            }
+            if (in.close)
+                return exitMenu();
+            return Next::Visibility;
+        };
+
+        // The recovery items (0x2A..0x35 but 0x2D, and 0x88).
+        if ((static_cast<uint32_t>(id - 0x2A) <= 0xB && id != 0x2D) || id == 0x88)
+        {
+            if (bag->UseRecoveryItem(getMainPlayer(), id) != 1)
+                return refuse(0xF);
+            if (subMenu()->isItemGetMenu())
+            {
+                mPickupDone = 1;
+                pickupDone = true;
+            }
+            else
+            {
+                if (id == 0x88)
+                    bag->ChangeItem(kPersonalSlot, 0x7B, 1);
+                else
+                    bag->DelItem(mCursor);
+                endItemProperty();
+                mState = kStateBag;
+            }
+            setupPlayerStatus();
+            setupItemBag();
+            SC_FXReq(kSoundDecide);
+            achievement::sAchievementUnlocker::m_instance->onUseItem(id);
+            return used();
+        }
+        // 0x5E334C: what can't be used (weapons, ammo and the like).
+        if (id == 0x2D || (id >= 0x19 && id <= 0x1E) || (id >= 0x36 && id <= 0x37) || (id >= 0x1F && id <= 0x29))
+        {
+            if (static_cast<uint32_t>(id - 0x1F) <= 0xA)
+                return refuse(0x10);
+            return refuse(0xF);
+        }
+        if (static_cast<uint32_t>(id - 0x38) > 0x55)
+            return Next::Visibility;
+        // The key items (0x38..0x8D): the room's scripts decide.
+        if (subMenu()->isItemGetMenu())
+            return refuse(0xF);
+        if (script::sEventScript::m_instance->checkItem3(eventRoom(), id) == 0)
+            return refuse(0xF);
+        bool consume = true;
+        if (id == 0x68)
+        {
+            if (mCanUseItem68 == 0)
+                return refuse(0xF);
+        }
+        else if (id == 0x66 || id == 0x7F)
+        {
+            // 0x5E34B6: only at the matching extra hit area.
+            const int atari = getMainPlayer()->getExtraAtariNo(1);
+            if (!((atari == 1 && id == 0x7F) || (atari == 2 && id == 0x66)))
+                return refuse(0x45);
+            consume = false;
+        }
+        if (!consume)
+        {
+            // 0x5E34EF. uGUISubMenu.cpp line 0x14D8: assert(checkItem(...)).
+            script::sEventScript::m_instance->checkItem(eventRoom(), id);
+        }
+        else
+        {
+            // 0x5E342A. uGUISubMenu.cpp line 0x14F0: assert(checkItem(...)).
+            script::sEventScript::m_instance->checkItem(eventRoom(), id);
+            if (id != 0x68 && id != 0x6A && id != 0x7B && id != 0x72)
+                bag->DelItem(mCursor);
+        }
+        // 0x5E3555
+        if (subMenu()->isItemGetMenu())
+            pickupDone = true;
+        else
+            in.close = true;
+        SC_FXReq(kSoundDecide);
+        return used();
+    }
+
+    // 0x5E36A1: Equip.
+    uGUISubMenu::Next uGUISubMenu::itemEquip()
+    {
+        if (mCanEquip == 0)
+        {
+            setPadWaitMessage(kMessageStatus, 0x2B);
+            SC_FXReq(kSoundRefuse);
+            return Next::Visibility;
+        }
+        if (subMenu()->isItemGetMenu())
+        {
+            // The picked-up weapon goes into the bag first.
+            chara::cBaggage* bag = items()->GetMainBag();
+            int slot = bag->GetItem(mPickupItemId, mPickupItemAmount);
+            if (slot == 10)
+            {
+                // SLOT: it went onto the ammo of the weapon in the bag (item 0xE): equip that one.
+                int i = 0;
+                while (i < kSlots && bag->mSlots[i].mId != 0xE)
+                    i++;
+                // uGUISubMenu.cpp line 0x1538: assert(false) when there is none (i == 6).
+                slot = i;
+            }
+            else if (slot == -1)
+            {
+                setPadWaitMessage(kMessageStatus, 0xC);
+                SC_FXReq(kSoundRefuse);
+                return Next::Visibility;
+            }
+            bag->EquipWeapon(slot);
+            mPickupDone = 1;
+            setupItemBag();
+            SC_FXReq(kSoundDecide);
+            endItemProperty();
+            changeFlow(5);
+            mSubFlow = 2;
+            mPickupStep = 7;
+            return Next::Visibility;
+        }
+        chara::cBaggage* bag = items()->GetMainBag();
+        bag->EquipWeapon(mCursor == bag->mEquipped ? -1 : mCursor);
+        endItemProperty();
+        mState = kStateBag;
+        SC_FXReq(kSoundDecide);
+        setupItemBag();
+        return Next::Visibility;
+    }
+
+    // 0x5E3899: Drop.
+    uGUISubMenu::Next uGUISubMenu::itemDrop()
+    {
+        const int id = items()->GetMainBag()->mSlots[mCursor].mId;
+        if (isOmakeItem(id))
+        {
+            setPadWaitMessage(kMessageStatus, 0x40);
+            SC_FXReq(kSoundRefuse);
+            return Next::Visibility;
+        }
+        const bool layDown = items()->IsLayDown(id);
+        const int limit = chara::sItemPut::m_instance->CheckNumLimit(getMainPlayer()->getScene());
+        if (mCanDrop == 1 && limit == 0)
+        {
+            mDropArea = chara::sItemPut::m_instance->GetFreeArea(id);
+            if (mDropArea != -1 && layDown)
+            {
+                sGameGUI* g = gui();
+                g->Mes_Start2(kMessageStatus, 0x11, kMessageItem, g->getItemMessageId(id), -1);
+                gui()->Mes_SetSelection(0);
+                // itembox.cpp patches 0x5E39A4 and 0x5E39AD (allow_leave=0): the refusal sound instead, and no
+                // kStateDropAsk.
+                SC_FXReq(kSoundDecide);
+                mState = kStateDropAsk;
+                return Next::Visibility;
+            }
+        }
+        uint32_t message;
+        if (mCanDrop == 0)
+            message = 0x2E;
+        else if (!layDown)
+            message = 0x14;
+        else if (limit == 1)
+            message = 0x43;
+        else if (limit == 2)
+            message = 0x44;
+        else
+            message = 0x14;
+        setPadWaitMessage(kMessageStatus, message);
+        SC_FXReq(kSoundRefuse);
+        return Next::Visibility;
+    }
+
+    // 0x5E3A48: Exchange: the partner's bag (kStatePartnerBag), or why not.
+    uGUISubMenu::Next uGUISubMenu::itemExchange()
+    {
+        const uint8_t partner = mPartnerMode;
+        if (partner == 0)
+        {
+            if (mPartnerShown == 0)
+            {
+                mPartnerShown = 1;
+                changeFlow(7);
+            }
+            SC_FXReq(kSoundDecide);
+            mPartnerCursor = 0; // SLOT
+            mPartnerOnSecondHalf = 0;
+            mState = kStatePartnerBag;
+            return Next::Visibility;
+        }
+        if (partner == 1 || partner == 3)
+        {
+            const int player = getMainPlayer()->getPlayerType();
+            gui()->Mes_Start2(kMessageStatus, partner == 1 ? 0x12 : 0x13, kMessageStatus, player == 0 ? 0x30 : 0x2F, -1);
+            gui()->Mes_DisableClearOnEnd();
+        }
+        else if (partner == 2)
+            setPadWaitMessage(kMessageStatus, 0x2E);
+        SC_FXReq(kSoundRefuse);
+        return Next::Visibility;
+    }
+
+    // State 7 (0x5E3B74): the cursor in the partner's bag (mPartnerCursor); confirm exchanges.
+    uGUISubMenu::Next uGUISubMenu::movePartnerBag(Input& in)
+    {
+        if (gui()->Mes_isPadWait())
+            return Next::Visibility;
+        if (cancelPressed(in.trigger))
+        {
+            // 0x5E50F7
+            mState = kStateItem;
+            SC_FXReq(kSoundCancel);
+            return Next::Visibility;
+        }
+        if (confirmPressed(in.trigger))
+            return exchange();
+
+        // itembox.cpp patches 0x5E3BC5: Hook_ListKeys remaps the direction keys for the box list.
+        chara::cBaggage* subBag = nullptr;
+        if ((in.repeat & kPadUp) != 0)
+        {
+            // itembox.cpp patches 0x5E3BDA: up from the top row scrolls the box (Hook_ScrollUp).
+            if (mPartnerCursor < 2) // SLOT: the top row
+                return Next::Visibility;
+            mPartnerCursor -= 2; // SLOT
+            subBag = items()->GetSubBag();
+            if (subBag == nullptr)
+            {
+                // uGUISubMenu.cpp line 0x1650: assert(pSubBag != nullptr).
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            // SLOT: onto a row's second slot: a two-slot item there takes the row's first.
+            if (mPartnerCursor % 2 == 1 && slotBlock(subBag, mPartnerCursor - 1) == 2)
+            {
+                mPartnerCursor--;
+                mPartnerOnSecondHalf = 1;
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadDown) != 0)
+        {
+            const int cursor = mPartnerCursor + 2; // SLOT
+            // itembox.cpp patches 0x5E3CA5: down from the bottom row scrolls the box (Hook_ScrollDown).
+            if (cursor >= kSlots) // SLOT
+                return Next::Visibility;
+            mPartnerCursor = cursor;
+            if (mPartnerOnSecondHalf == 1)
+            {
+                subBag = items()->GetSubBag();
+                if (subBag == nullptr)
+                {
+                    // uGUISubMenu.cpp line 0x1665: assert(pSubBag != nullptr).
+                    SC_FXReq(kSoundCursor);
+                    return Next::Visibility;
+                }
+                // SLOT: back to the row's second slot when the item below isn't a two-slot one.
+                if (slotBlock(subBag, mPartnerCursor) == 1)
+                {
+                    mPartnerCursor++;
+                    mPartnerOnSecondHalf = 0;
+                }
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadLeft) != 0)
+        {
+            // SLOT: the previous slot, wrapping at 0.
+            mPartnerCursor--;
+            // itembox.cpp patches 0x5E3D61: left from slot 0 scrolls the box (Hook_ScrollLeft) instead of the wrap.
+            if (mPartnerCursor < 0)
+                mPartnerCursor = kSlots - 1;
+            subBag = items()->GetSubBag();
+            if (subBag == nullptr)
+            {
+                // uGUISubMenu.cpp line 0x167A: assert(pSubBag != nullptr).
+                mPartnerOnSecondHalf = 0;
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            if (mPartnerCursor % 2 == 1 && slotBlock(subBag, mPartnerCursor - 1) == 2) // SLOT
+                mPartnerCursor--;
+            mPartnerOnSecondHalf = 0;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadRight) != 0)
+        {
+            subBag = items()->GetSubBag();
+            if (subBag != nullptr && slotBlock(subBag, mPartnerCursor) == 2)
+            {
+                // SLOT: over a two-slot item, wrapping at the end.
+                mPartnerCursor += 2;
+                if (mPartnerCursor >= kSlots)
+                {
+                    // itembox.cpp patches 0x5E3ECA: past the end scrolls the box (Hook_ScrollRightTwo).
+                    mPartnerCursor = 0;
+                    mPartnerOnSecondHalf = 0;
+                    SC_FXReq(kSoundCursor);
+                    return Next::Visibility;
+                }
+                mPartnerOnSecondHalf = 0;
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            // uGUISubMenu.cpp line 0x1689: assert(pSubBag != nullptr) when it is null, then this step.
+            // SLOT: the next slot, wrapping at the end.
+            mPartnerCursor++;
+            // itembox.cpp patches 0x5E3E6D: past the end scrolls the box (Hook_ScrollRight) instead of the wrap.
+            if (mPartnerCursor >= kSlots)
+                mPartnerCursor = 0;
+            mPartnerOnSecondHalf = 0;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+
+        // itembox.cpp patches 0x5E3EE5: no clicks in the box window while the box list covers it.
+        if (!isMouseClick())
+            return Next::Visibility;
+        getMousePos(in.mouse);
+        const int slot = hitBagSlot(mSubBag, *in.mouse); // SLOT
+        if (slot < 0)
+            return Next::Visibility;
+        if (mPartnerCursor == slot)
+            return exchange();
+        SC_FXReq(kSoundCursor);
+        mPartnerCursor = slot;
+        mPartnerOnSecondHalf = 0;
+        return Next::Visibility;
+    }
+
+    // 0x5E3FC0: exchanges the cursor's item (mCursor) with the partner's (mPartnerCursor), or starts a divide.
+    uGUISubMenu::Next uGUISubMenu::exchange()
+    {
+        chara::cBaggage* mainBag = items()->GetMainBag();
+        chara::cBaggage* subBag = items()->GetSubBag();
+        if (subBag == nullptr)
+        {
+            // uGUISubMenu.cpp line 0x16DF: assert(pSubBag != nullptr).
+            return Next::Visibility;
+        }
+        chara::uPlayerBase* mainPlayer = getMainPlayer();
+        chara::uPlayerBase* subPlayer = getSubPlayer();
+        const int mainId = mainBag->mSlots[mCursor].mId;
+        const int subId = subBag->mSlots[mPartnerCursor].mId;
+
+        auto refuse = [&](uint32_t message) {
+            setPadWaitMessage(kMessageStatus, message);
+            SC_FXReq(kSoundRefuse);
+            return Next::Visibility;
+        };
+        // The ventilation shaft (room 0xA4): items 0x66 and 0x7F stay with whoever stands at their extra hit area.
+        auto heldAtShaft = [](chara::uPlayerBase* player, int id) {
+            if (id == 0x66)
+                return player->getExtraAtariNo(1) == 2;
+            if (id == 0x7F)
+                return player->getExtraAtariNo(1) == 1;
+            return false;
+        };
+        if (mainPlayer->getScene()->mBaseRoom == 0xA4 && mainPlayer->getThink()->getStatus() == 0 &&
+            mainPlayer->getThink()->getAction() == 0xF &&
+            heldAtShaft(mainPlayer, items()->GetMainBag()->mSlots[mCursor].mId))
+            return refuse(0x15);
+        // itembox.cpp patches 0x5E40E3: skips the partner's check while the box is open (no partner).
+        if (subPlayer->getScene()->mBaseRoom == 0xA4 && subPlayer->getThink()->getStatus() == 0 &&
+            subPlayer->getThink()->getAction() == 0xF &&
+            heldAtShaft(subPlayer, items()->GetSubBag()->mSlots[mPartnerCursor].mId))
+            return refuse(0x15);
+
+        // 0x5E41AD: a two-slot item needs a free slot in the other bag (its own slot counts when it is empty).
+        const int mainBlock = items()->GetBlock(mainId);
+        const int subBlock = items()->GetBlock(subId);
+        int mainFree = mainBag->GetFreeNum();
+        // itembox.cpp patches 0x5E4204: the box's free slots (Hook_ExchangeFreeSlots).
+        int subFree = subBag->GetFreeNum();
+        if (mainId == 0)
+            mainFree--;
+        if (subId == 0)
+            subFree--;
+        const bool fits =
+            mainBlock == subBlock || !((mainBlock == 2 && subFree == 0) || (subBlock == 2 && mainFree == 0));
+        if (mainId == 0 && subId == 0)
+        {
+            SC_FXReq(kSoundRefuse);
+            return Next::Visibility;
+        }
+        if (isOmakeItem(mainId) || isOmakeItem(subId))
+        {
+            setPadWaitMessage(kMessageStatus, 0x3F);
+            return Next::Visibility;
+        }
+        if (!fits)
+            return refuse(0xC);
+
+        bool divide = true;
+        if ((mainId == 0xE && mainBag->getItemNumForUI(static_cast<uint32_t>(mCursor)) == 0xFFFF) ||
+            (subId == 0xE && subBag->getItemNumForUI(static_cast<uint32_t>(mPartnerCursor)) == 0xFFFF))
+            divide = false;
+        const int mainAmount = mainBag->mSlots[mCursor].mAmount;
+        const int subAmount = subBag->mSlots[mPartnerCursor].mAmount;
+        if (divide &&
+            ((mainAmount != 0xFFFF && subAmount != 0xFFFF && isDivideItem(mainId, subId)) || isDivideItem(subId, mainId)))
+        {
+            // The same stackable item (or one side empty): divide it (kStateDivide).
+            mDivideAmount = 0;
+            mState = kStateDivide;
+            gui()->Mes_Done();
+            mpDivideTexts[0]->setMessageId(kMessageStatus, 0x21, false);
+            mpDivideTexts[1]->setMessageId(kMessageStatus, 0x22, false);
+            mpDivideTexts[2]->setMessageId(kMessageStatus, 0x25, false);
+            mpDivideTexts[3]->setMessageId(kMessageStatus, 0x23, false);
+            mpDivideTexts[4]->setMessageId(kMessageStatus, 0x24, false);
+            mpDivideTexts[5]->setMessageId(kMessageStatus, 0x26, false);
+            mpDivideTexts[6]->setMessageId(kMessageStatus, 0x27, false);
+            setupItemBagOnDivide();
+            SC_FXReq(kSoundDecide);
+            return Next::Visibility;
+        }
+        items()->trade(mCursor, mPartnerCursor);
+        // SLOT: a two-slot item's second half (0xB4) under a cursor: the cursor goes to its first.
+        if (mainBag->mSlots[mCursor].mId == 0xB4)
+            mCursor--;
+        if (subBag->mSlots[mPartnerCursor].mId == 0xB4)
+            mPartnerCursor--;
+        mCursorOnSecondHalf = 0;
+        setupItemBag();
+        endItemProperty();
+        mState = kStateBag;
+        SC_FXReq(kSoundDecide);
+        return Next::Visibility;
+    }
+
+    // State 8 (0x5E4469): divides an amount between the cursor's slot and the partner's (mDivideAmount).
+    uGUISubMenu::Next uGUISubMenu::moveDivide(Input& in)
+    {
+        if (isMouseRepeatL())
+        {
+            getMousePos(in.mouse);
+            for (int i = 0; i < 4; i++)
+            {
+                if (isHitMouse(mpDivideArrows[i], mpDivideArrowHits[i], *in.mouse, true))
+                {
+                    switch (i)
+                    {
+                    case 0:
+                        in.repeat |= kPadLeft;
+                        break;
+                    case 1:
+                        in.repeat |= kPadRight;
+                        break;
+                    case 2:
+                        in.trigger |= kPadDivideAllLeft;
+                        break;
+                    case 3:
+                        in.trigger |= kPadDivideAllRight;
+                        break;
+                    default:
+                        break;
+                    }
+                    break;
+                }
+            }
+            // The item window's Exchange row confirms.
+            for (int i = 0, n = mItemPropCount; i < n; i++)
+            {
+                if (mItemPropCommands[i] == kPropExchange)
+                {
+                    if (isHitMouse(mpItemRowsA, mpItemRowHitsA[i], *in.mouse, true))
+                        in.trigger |= gamePad()->mConfirmMask;
+                    break;
+                }
+            }
+        }
+        const mt::sKeyboard* keyboard = mt::sKeyboard::mpInstance;
+        if (keyboard->pressed(kKeyPartnerWindow))
+            in.trigger |= kPadDivideAllLeft;
+        else if (keyboard->pressed(kKeyDivideAllRight))
+            in.trigger |= kPadDivideAllRight;
+        if (isMouseWheelUp())
+            in.repeat |= kPadLeft;
+        else if (isMouseWheelDown())
+            in.repeat |= kPadRight;
+
+        if (cancelPressed(in.trigger))
+        {
+            setupItemBag();
+            SC_FXReq(kSoundCancel);
+            mState = kStatePartnerBag;
+        }
+        else if (confirmPressed(in.trigger))
+        {
+            if (divideConfirm() == Next::Description)
+                return Next::Visibility; // no partner's bag: the texts stay
+        }
+        else if ((in.repeat & (kPadLeft | kPadRight)) != 0 || (in.trigger & (kPadDivideAllLeft | kPadDivideAllRight)) != 0)
+        {
+            if (divideAdjust(in) == Next::Description)
+                return Next::Visibility; // no partner's bag: the texts stay
+        }
+        // 0x5E48F4
+        if (mState != kStateDivide)
+        {
+            for (cGUIObjMessageGame* text : mpDivideTexts)
+                text->clearMessageGame();
+        }
+        return Next::Visibility;
+    }
+
+    // 0x5E45D3: stores the divided amounts in both slots. Next::Description when there is no partner's bag (the
+    // original leaves without clearing the texts).
+    uGUISubMenu::Next uGUISubMenu::divideConfirm()
+    {
+        chara::cBaggage* mainBag = items()->GetMainBag();
+        chara::cBaggage* subBag = items()->GetSubBag();
+        if (subBag == nullptr)
+            return Next::Description;
+        const int id = mainBag->mSlots[mCursor].mId != 0 ? mainBag->mSlots[mCursor].mId : subBag->mSlots[mPartnerCursor].mId;
+        chara::cBaggage::Slot mainSlot;
+        mainSlot.mId = id;
+        mainSlot.mAmount = mainBag->mSlots[mCursor].mAmount + mDivideAmount;
+        chara::cBaggage::Slot subSlot;
+        subSlot.mId = id;
+        subSlot.mAmount = subBag->mSlots[mPartnerCursor].mAmount - mDivideAmount;
+        mainBag->mSlots[mCursor] = mainSlot;
+        subBag->mSlots[mPartnerCursor] = subSlot;
+        items()->BagFill();
+        setupItemBag();
+        endItemProperty();
+        SC_FXReq(kSoundDecide);
+        mState = kStateBag;
+        return Next::Visibility;
+    }
+
+    // 0x5E46FE: moves a step of the amount (left: from the cursor's slot into the partner's; right: the other way; the
+    // all-left and all-right buttons move all of it). Next::Description when there is no partner's bag.
+    uGUISubMenu::Next uGUISubMenu::divideAdjust(Input& in)
+    {
+        chara::cBaggage* mainBag = items()->GetMainBag();
+        chara::cBaggage* subBag = items()->GetSubBag();
+        if (subBag == nullptr)
+            return Next::Description;
+        // giver: the slot the step comes from; taker: the one it goes to.
+        int giverId;
+        int takerId;
+        int giverLeft;  // what the giver has with mDivideAmount moved
+        int takerHas;   // what the taker has with mDivideAmount moved
+        int mainAmount; // the cursor's slot's amount in the bag
+        bool fromMain;  // the original's [esp+0x17]
+        if ((in.repeat & kPadLeft) == 0 && (in.trigger & kPadDivideAllLeft) == 0)
+        {
+            const chara::cBaggage::Slot& sub = subBag->mSlots[mPartnerCursor];
+            giverId = sub.mId;
+            const int subAmount = sub.mAmount;
+            const chara::cBaggage::Slot& main = mainBag->mSlots[mCursor];
+            takerId = main.mId;
+            mainAmount = main.mAmount;
+            giverLeft = subAmount - mDivideAmount;
+            takerHas = mainAmount + mDivideAmount;
+            fromMain = false;
+        }
+        else
+        {
+            const chara::cBaggage::Slot& main = mainBag->mSlots[mCursor];
+            giverId = main.mId;
+            mainAmount = main.mAmount;
+            const chara::cBaggage::Slot& sub = subBag->mSlots[mPartnerCursor];
+            takerId = sub.mId;
+            const int subAmount = sub.mAmount;
+            fromMain = true;
+            giverLeft = mainAmount + mDivideAmount;
+            takerHas = subAmount - mDivideAmount;
+        }
+        if (giverId == 0)
+            giverId = takerId;
+        else if (takerId == 0)
+            takerId = giverId;
+        int step;
+        if ((in.trigger & (kPadDivideAllLeft | kPadDivideAllRight)) != 0)
+            step = giverLeft;
+        else
+        {
+            const int row = items()->ItemtoDivSrc(giverId);
+            // uGUISubMenu.cpp line 0x1851: assert(index >= 0 && index < ARRAY_SIZE(saDivideTable)).
+            step = saDivideTable[row];
+        }
+        if (giverLeft > 0)
+        {
+            // What a slot holds at most: 300 of item 0x28, 255 of the others.
+            const int max = takerId == 0x28 ? 300 : 0xFF;
+            if (takerHas < max)
+            {
+                const int total = takerHas + giverLeft;
+                int taker = takerHas + step;
+                if (taker > max)
+                    taker = max;
+                int giver = total - taker;
+                if (giver < 0)
+                {
+                    taker += giver;
+                    giver = 0;
+                }
+                mDivideAmount = fromMain ? giver - mainAmount : taker - mainAmount;
+            }
+        }
+        setupItemBagOnDivide();
+        SC_FXReq(kSoundCursor);
+        return Next::Visibility;
+    }
+
+    // State 9 (0x5E4953): "Drop it?".
+    uGUISubMenu::Next uGUISubMenu::moveDropAsk()
+    {
+        int selection = 0;
+        if (gui()->Mes_Main(&selection) != 0)
+            return Next::Visibility;
+        selection--;
+        if (mDropArea == -1 || selection != 0)
+        {
+            SC_FXReq(kSoundCancel);
+            mState = kStateItem;
+            return Next::Visibility;
+        }
+        preLoadItemModel(0x71, items()->GetMainBag()->mSlots[mCursor].mId);
+        SC_FXReq(kSoundDecide);
+        mState = kStateDrop;
+        return Next::Visibility;
+    }
+
+    // State 10 (0x5E49F0): once the item's model is loaded, drops it at mDropArea.
+    uGUISubMenu::Next uGUISubMenu::moveDrop()
+    {
+        if (!chara::sGameChara::m_instance->isLoadEnd())
+            return Next::Visibility;
+        chara::uPlayerBase* player = chara::sPlayer::m_instance->getMain();
+        chara::cBaggage* bag = items()->GetMainBag();
+        const int id = bag->mSlots[mCursor].mId;
+        mt::MtMatrix matrix = mt::MtMatrix::Identity;
+        mt::MtVector3 angle;
+        matrix.mulRotTransXYZ(*player->getAngle(&angle), player->mPos);
+        chara::sItemPut::m_instance->GetAreaMatrix(&matrix, &matrix, mDropArea);
+        const float height = items()->Item2LeaveHeight(id);
+        matrix.m[3][1] = height + matrix.m[3][1];
+        chara::ItemData item;
+        item.mId = id;
+        item.mAmount = bag->mSlots[mCursor].mAmount;
+        mt::MtVector3 position;
+        position.x = matrix.m[3][0];
+        position.y = matrix.m[3][1];
+        position.z = matrix.m[3][2];
+        position.w = matrix.m[3][3];
+        mt::MtVector3 rotation;
+        chara::sItemPut::m_instance->CreateItem(&item, &position, matrix.eulerAngleZXY(&rotation));
+        bag->DelItem(mCursor);
+        mCursorOnSecondHalf = 0;
+        setupItemBag();
+        endItemProperty();
+        mState = kStateBag;
+        return Next::Visibility;
+    }
+
+    // State 11 (0x5E4BBA): picks the item to combine with (mCombineCursor, or the personal item).
+    uGUISubMenu::Next uGUISubMenu::moveCombine(Input& in)
+    {
+        if (gui()->Mes_isPadWait())
+            return Next::Visibility;
+        if (cancelPressed(in.trigger))
+        {
+            // 0x5E50F7
+            mState = kStateItem;
+            SC_FXReq(kSoundCancel);
+            return Next::Visibility;
+        }
+        if (confirmPressed(in.trigger))
+            return combine();
+
+        chara::cBaggage* bag = nullptr;
+        if ((in.repeat & kPadUp) != 0)
+        {
+            if (mCombineOnPersonal != 0)
+                return Next::Visibility;
+            if (mCombineCursor < 2) // SLOT: the top row
+                return Next::Visibility;
+            const int cursor = mCombineCursor - 2; // SLOT
+            mCombineCursor = cursor;
+            if (cursor % 2 != 0) // SLOT
+            {
+                bag = items()->GetMainBag();
+                if (slotBlock(bag, cursor - 1) == 2)
+                {
+                    mCombineCursor--;
+                    mCombineOnSecondHalf = 1;
+                }
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadDown) != 0)
+        {
+            if (mCombineOnPersonal != 0)
+                return Next::Visibility;
+            const int cursor = mCombineCursor + 2; // SLOT
+            if (cursor >= kSlots)                  // SLOT
+                return Next::Visibility;
+            mCombineCursor = cursor;
+            if (mCombineOnSecondHalf == 1)
+            {
+                bag = items()->GetMainBag();
+                if (slotBlock(bag, cursor) == 1) // SLOT
+                {
+                    mCombineCursor++;
+                    mCombineOnSecondHalf = 0;
+                }
+            }
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadLeft) != 0)
+        {
+            if (mCombineOnPersonal == 0)
+            {
+                // SLOT: from a row's first slot to the personal item, else to the first slot.
+                if (mCombineCursor % 2 == 0)
+                    mCombineOnPersonal = 1;
+                else
+                    mCombineCursor = mCombineCursor - 1;
+                SC_FXReq(kSoundCursor);
+            }
+            mCombineOnSecondHalf = 0;
+            return Next::Visibility;
+        }
+        if ((in.repeat & kPadRight) != 0)
+        {
+            if (mCombineOnPersonal == 1)
+            {
+                mCombineOnPersonal = 0;
+                mCombineOnSecondHalf = 0;
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            bag = items()->GetMainBag();
+            if (slotBlock(bag, mCombineCursor) == 2)
+            {
+                // SLOT: over a two-slot item, wrapping at the end.
+                mCombineCursor += 2;
+                if (mCombineCursor >= kSlots)
+                {
+                    mCombineCursor = 0;
+                    mCombineOnSecondHalf = 0;
+                    SC_FXReq(kSoundCursor);
+                    return Next::Visibility;
+                }
+                mCombineOnSecondHalf = 0;
+                SC_FXReq(kSoundCursor);
+                return Next::Visibility;
+            }
+            // SLOT: the next slot, wrapping at the end.
+            mCombineCursor++;
+            if (mCombineCursor >= kSlots)
+                mCombineCursor = 0;
+            mCombineOnSecondHalf = 0;
+            SC_FXReq(kSoundCursor);
+            return Next::Visibility;
+        }
+
+        // 0x5E4E6E: a click.
+        if (!isMouseClick())
+            return Next::Visibility;
+        getMousePos(in.mouse);
+        const int slot = hitBagSlot(mMainBag, *in.mouse); // SLOT
+        if (slot >= 0)
+        {
+            if (mCombineOnPersonal == 0 && mCombineCursor == slot)
+                return combine();
+            SC_FXReq(kSoundCursor);
+            mCombineCursor = slot;
+            mCombineOnPersonal = 0;
+            mCombineOnSecondHalf = 0;
+            return Next::Visibility;
+        }
+        if (!isHitMouse(mpPersonal, mpPersonalHit, *in.mouse, true))
+            return Next::Visibility;
+        if (mCombineOnPersonal == 1)
+            return combine();
+        mCombineCursor -= mCombineCursor % 2; // SLOT: the row's first slot stays the cursor's
+        mCombineOnPersonal = 1;
+        SC_FXReq(kSoundCursor);
+        return Next::Visibility;
+    }
+
+    // 0x5E4FCB: combines the item window's item with the combine target.
+    uGUISubMenu::Next uGUISubMenu::combine()
+    {
+        const int from = mCursorOnPersonal == 1 ? kPersonalSlot : mCursor;      // SLOT
+        const int with = mCombineOnPersonal == 1 ? kPersonalSlot : mCombineCursor; // SLOT
+        if (!subMenu()->isItemGetMenu() && from == with)
+        {
+            SC_FXReq(kSoundRefuse);
+            return Next::Visibility;
+        }
+        int id;
+        int amount;
+        if (mCombineOnPersonal == 1)
+        {
+            id = items()->GetMainBag()->mPersonal.mId;
+            if (id == 0)
+            {
+                SC_FXReq(kSoundRefuse);
+                return Next::Visibility;
+            }
+            amount = 1;
+        }
+        else
+        {
+            id = items()->GetMainBag()->mSlots[mCombineCursor].mId;
+            if (id == 0)
+            {
+                SC_FXReq(kSoundRefuse);
+                return Next::Visibility;
+            }
+            amount = items()->GetMainBag()->mSlots[mCombineCursor].mAmount;
+        }
+        if (executeCombine(id, amount) != 1)
+            return Next::Visibility;
+        endItemProperty();
+        if (subMenu()->mMenuType != 0)
+        {
+            // 0x5E3787: an item pickup goes on in sub-flow 2.
+            changeFlow(5);
+            mSubFlow = 2;
+            mPickupStep = 7;
+            return Next::Visibility;
+        }
+        mState = kStateBag;
+        return Next::Visibility;
+    }
+
+    // 0x5E510E: the cursors and the commands' highlight for the state. itembox.cpp and inventory.cpp jump here
+    // (0x5E510E) from their patches as the cursor handlers' "nothing to do".
+    void uGUISubMenu::updateVisibility()
+    {
+        for (mt::cGUIInstAnimation* command : mpCommands)
+            command->setVisible(false);
+        setInstActiveEx(mMainBag.mpCursor, false);
+        setInstActiveEx(mMainBag.mpCursor2, false);
+        setInstActiveEx(mSubBag.mpCursor2, false);
+
+        // A bag cursor on the personal item: where the personal item's icon is.
+        auto personalPosition = [this] {
+            mt::MtVector4 position;
+            position.x = mpPersonalIcon->mPositionX + mpPersonal->mPositionX;
+            position.y = mpPersonalIcon->mPositionY + mpPersonal->mPositionY;
+            position.z = 0.0f;
+            position.w = 0.0f;
+            return position;
+        };
+        switch (mState)
+        {
+        case kStateBag:
+            setInstActiveEx(mMainBag.mpCursor, true);
+            if (mCursorOnPersonal == 1)
+            {
+                setCurrentFrameForce(mMainBag.mpCursor, 0.0f);
+                const mt::MtVector4 position = personalPosition();
+                mMainBag.mpCursor->setPosition(position);
+            }
+            else
+            {
+                // SLOT: the cursor's frame 1 is the two-slot size.
+                chara::cBaggage* bag = items()->GetMainBag();
+                setCurrentFrameForce(mMainBag.mpCursor, static_cast<float>(slotBlock(bag, mCursor) == 2));
+                mMainBag.mpCursor->setPosition(slotIcon(mMainBag, mCursor)->position()); // SLOT
+            }
+            break;
+        case kStateCommands:
+            mpCommands[mCommandCursor]->setVisible(true);
+            break;
+        case kStateItemOpen:
+            if (!subMenu()->isItemGetMenu())
+                setInstActiveEx(mMainBag.mpCursor, true);
+            break;
+        case kStateItem:
+        {
+            if (!subMenu()->isItemGetMenu())
+                setInstActiveEx(mMainBag.mpCursor, true);
+            // The item window's cursor on its row: 39 px apart in the tall layouts (8, 9), 5 px lower; else 31 px
+            // (0xCC1AC8, 0xCBDF0C, 0xCE27FC; the Switch build's msfItemPropBigCursorMoveY, msfItemPropSmallOffsetY,
+            // msfItemPropSmallCursorMoveY).
+            float y;
+            if (mItemPropMode == 8 || mItemPropMode == 9)
+                y = static_cast<float>(mItemPropCursor) * 39.0f + mItemPropBaseY + 5.0f;
+            else
+                y = static_cast<float>(mItemPropCursor) * 31.0f + mItemPropBaseY;
+            mpItemCursor->setPositionY(y);
+            break;
+        }
+        case kStatePartnerBag:
+        case kStateDivide:
+        {
+            setInstActiveEx(mMainBag.mpCursor, true);
+            setInstActiveEx(mSubBag.mpCursor2, true);
+            chara::cBaggage* subBag = items()->GetSubBag();
+            if (subBag == nullptr)
+            {
+                // uGUISubMenu.cpp line 0x1A79: assert(pSubBag != nullptr).
+                break;
+            }
+            setCurrentFrameForce(mSubBag.mpCursor2, static_cast<float>(slotBlock(subBag, mPartnerCursor) == 2));
+            mSubBag.mpCursor2->setPosition(slotIcon(mSubBag, mPartnerCursor)->position()); // SLOT
+            break;
+        }
+        case kStateDropAsk:
+        case kStateDrop:
+            setInstActiveEx(mMainBag.mpCursor, true);
+            break;
+        case kStateCombine:
+            if (!subMenu()->isItemGetMenu())
+                setInstActiveEx(mMainBag.mpCursor, true);
+            setInstActiveEx(mMainBag.mpCursor2, true);
+            if (mCombineOnPersonal == 1)
+            {
+                setCurrentFrameForce(mMainBag.mpCursor2, 0.0f);
+                const mt::MtVector4 position = personalPosition();
+                mMainBag.mpCursor2->setPosition(position);
+            }
+            else
+            {
+                chara::cBaggage* bag = items()->GetMainBag();
+                setCurrentFrameForce(mMainBag.mpCursor2, static_cast<float>(slotBlock(bag, mCombineCursor) == 2));
+                mMainBag.mpCursor2->setPosition(slotIcon(mMainBag, mCombineCursor)->position()); // SLOT
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    // 0x5E5571: the description line: the item under the cursor, the command, the item window's row.
+    void uGUISubMenu::updateDescription()
+    {
+        if (gui()->Mes_isPadWait())
+            return;
+        if (mSubFlow != 0)
+        {
+            gui()->Mes_Done();
+            return;
+        }
+        auto describeItem = [this](int id) {
+            if (id == 0)
+                gui()->Mes_Done();
+            else
+                setDescriptionMessage(kMessageItem, gui()->getItemMessageId(id));
+        };
+        switch (mState)
+        {
+        case kStateBag:
+        case kStateCombine:
+        {
+            int slot;
+            uint8_t personal;
+            if (mState == kStateBag)
+            {
+                slot = mCursor;
+                personal = mCursorOnPersonal;
+            }
+            else
+            {
+                slot = mCombineCursor;
+                personal = mCombineOnPersonal;
+            }
+            if (personal == 1)
+            {
+                if (items()->isSuitCase(true) == 1)
+                {
+                    setDescriptionMessage(kMessageItem, 0xB4);
+                    break;
+                }
+                describeItem(items()->GetMainBag()->mPersonal.mId);
+            }
+            else if (personal == 0)
+                describeItem(items()->GetMainBag()->mSlots[slot].mId);
+            else
+                describeItem(items()->GetMainBag()->mPersonal.mId);
+            break;
+        }
+        case kStateCommands:
+            setDescriptionMessage(kMessageStatus, saCommandMessage[mCommandCursor]);
+            break;
+        case kStateItem:
+        {
+            const int command = mItemPropCommands[mItemPropCursor];
+            if (command == kPropUse && mCursorOnPersonal == 1 && items()->isSuitCase(true) == 1)
+            {
+                setDescriptionMessage(kMessageStatus, 0x49);
+                break;
+            }
+            setDescriptionMessage(kMessageStatus, saItemPropMessage[command]);
+            break;
+        }
+        case kStatePartnerBag:
+        {
+            chara::cBaggage* subBag = items()->GetSubBag();
+            if (subBag == nullptr)
+            {
+                // uGUISubMenu.cpp line 0x1B19: assert(pSubBag != nullptr).
+                break;
+            }
+            describeItem(subBag->mSlots[mPartnerCursor].mId);
+            break;
+        }
+        case kStateDivide:
+        case kStateDropAsk:
+            break;
+        default:
+            gui()->Mes_Done();
+            break;
+        }
+    }
 }

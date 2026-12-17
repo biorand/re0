@@ -37,6 +37,12 @@ namespace game::unit
         /// @address 0x652CE0
         void setPauseType(int mode, int on);
 
+        /// MT Framework's sUnit::addBottom: adds unit at the end of move line `line` (the inventory's costume screen
+        /// goes on line 22).
+        /// @return not 0 (al) when it was added (0 for a null unit).
+        /// @address 0x726EC0
+        uint8_t addBottom(int line, void* unit, uint32_t arg3, uint32_t arg4);
+
         /// Whether the pause modes stop line `line` (its bit in mNoMoveLines).
         bool lineStopped(int line) const { return (mNoMoveLines >> line & 1) != 0; }
 

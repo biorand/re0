@@ -124,6 +124,8 @@ namespace enhanced
     bool DebugEnabled();
     // door_skip= from enhanced-debug.ini, if it has one (room.cpp).
     bool DebugDoorSkip(std::string& value);
+    // submenu_port=1 in enhanced-debug.ini (room.cpp): the inventory's state machine runs the C++ port (submenu.cpp).
+    bool DebugSubmenuPort();
     // config_ini= from enhanced-debug.ini, if it has one (room.cpp): a test instance's own config.ini.
     bool DebugConfigIni(std::string& path);
 

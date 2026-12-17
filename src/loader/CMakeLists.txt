@@ -121,34 +121,51 @@ add_library(dinput8 SHARED
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
     src/enhanced/inventory.cpp
+    src/enhanced/submenu.cpp
+    src/game/achievement/sAchievementUnlocker.cpp
     src/game/area/aInGameStart.cpp
+    src/game/chara/player/sPlayer.cpp
+    src/game/chara/player/think/cPlayerThink.cpp
+    src/game/chara/player/uPlayerBase.cpp
+    src/game/chara/sGameChara.cpp
+    src/game/chara/uCharaBase.cpp
     src/game/door/sDoorLoad.cpp
     src/game/extra/sExtraData.cpp
+    src/game/flag/sFlagManager.cpp
     src/game/game_info/sGameInfo.cpp
     src/game/gui/cGUIObjMessageGame.cpp
+    src/game/gui/costume/uGUICostume.cpp
     src/game/gui/fade/uGUIFade.cpp
     src/game/gui/option/uOptionManager.cpp
     src/game/gui/pause/uGUIPause.cpp
     src/game/gui/sGameGUI.cpp
+    src/game/gui/sub/sSubMenu.cpp
     src/game/gui/sub/uGUISubMenu.cpp
     src/game/gui/title/uGUITitle.cpp
     src/game/gui/uGameGUI.cpp
+    src/game/item/cBaggage.cpp
+    src/game/item/sItem.cpp
+    src/game/item/sItemPut.cpp
     src/game/room/phase/cRoomPhaseExit.cpp
     src/game/room/sRoomControl.cpp
     src/game/save/cSaveManager.cpp
     src/game/save/sSaveManager.cpp
+    src/game/scene/sSceneInfo.cpp
+    src/game/script/sEventScript.cpp
     src/game/sound/sBH0Sound.cpp
     src/game/sound/sSoundManager.cpp
     src/game/system/sGameOver.cpp
     src/game/system/sGamePause.cpp
     src/game/unit/sGameUnit.cpp
     src/game/utility/GameTimer.cpp
-    src/mt/cGUIInstance.cpp
+    src/mt/MtMatrix.cpp
     src/mt/MtProperty.cpp
+    src/mt/cGUIInstance.cpp
     src/mt/sApp.cpp
     src/mt/sKeyboard.cpp
     src/mt/sMain.cpp
     src/mt/sRender.cpp
+    src/mt/uCoord.cpp
     src/mt/uGUI.cpp
     ${version_rc}
     dinput8.def

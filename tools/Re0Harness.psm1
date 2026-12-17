@@ -276,7 +276,8 @@ function Set-Re0Debug {
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
     -Give <item id>[:<count>] puts items in Rebecca's bag in the first room (two-slot items too).
     -BoxItems <item id>[:<count>],... fills the item box in the first room (seeds with a box). -Bot enables the
-    named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
+    named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier). -SubmenuPort runs
+    the inventory screen's state machine in C++ (submenu_port=1; not with the item box or the inventory size on).
     Needs the loader (dinput8.dll) in the game folder. Clear-Re0Debug removes the file again.
     #>
     [CmdletBinding()]
@@ -288,6 +289,7 @@ function Set-Re0Debug {
         [int]$WarpDelayMs = 0,
         [switch]$Bot,
         [string]$BotSpeed,
+        [switch]$SubmenuPort,
         [string]$GameDir
     )
     $lines = @('# Resident Evil 0: Enhanced debug options (for tests; delete this file to turn them off)')
@@ -298,6 +300,7 @@ function Set-Re0Debug {
     if ($WarpDelayMs -gt 0) { $lines += "warp_delay_ms=$WarpDelayMs" }
     if ($Bot) { $lines += 'bot=1' }
     if ($BotSpeed) { $lines += "bot_speed=$BotSpeed" }
+    if ($SubmenuPort) { $lines += 'submenu_port=1' }
     $path = Get-Re0DebugIniPath $GameDir
     Set-Content -LiteralPath $path -Value $lines -Encoding ascii
     Write-Verbose "wrote $path"

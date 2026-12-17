@@ -2,15 +2,24 @@
 
 // MT Framework's GUI instances (rGUI's instance tree: a GUI unit draws its instances and their objects).
 
+#include "interop/interop.h"
+#include "mt/MtVector4.h"
+
 #include <cstddef>
 #include <cstdint>
 
 namespace mt
 {
-    /// An object of an instance (a text, a texture, a mouse area). Opaque here.
+    /// An object of an instance (a text, a texture, a mouse area).
     class cGUIObject
     {
+    public:
+        uint8_t _00[0x80];
+        float mPositionX; ///< +0x80, its place in its instance (the inventory adds it to an instance's position)
+        float mPositionY; ///< +0x84
     };
+    static_assert(offsetof(cGUIObject, mPositionX) == 0x80);
+    static_assert(offsetof(cGUIObject, mPositionY) == 0x84);
 
     /// A node of a GUI's instance tree.
     class cGUIInstance
@@ -44,6 +53,10 @@ namespace mt
     class cGUIInstNull : public cGUIInstance
     {
     public:
+        /// Moves it to pos (x, y; z and w as given) in the GUI's 1280x720 space (relative to its parent).
+        /// @address 0x880590
+        void setPosition(const MtVector4& pos);
+
         /// Moves it to x in the GUI's 1280x720 space (relative to its parent).
         /// @address 0x880610
         void setPositionX(float x);
@@ -60,14 +73,29 @@ namespace mt
         /// @address 0x880A50
         void setScaleY(float y);
 
+        /// Its position (mPositionX, mPositionY and the two floats after them), as setPosition takes it: what
+        /// the inventory passes to put its cursor on a slot.
+        const MtVector4& position() const { return *reinterpret_cast<const MtVector4*>(&mPositionX); }
+
         uint8_t _6C[0xA0 - 0x6C];
         float mPositionX; ///< +0xA0
         float mPositionY; ///< +0xA4
+        float mPositionZ; ///< +0xA8
+        float mPositionW; ///< +0xAC
     };
     static_assert(offsetof(cGUIInstNull, mPositionY) == 0xA4);
 
     /// An instance that plays an animation (a menu row, a cursor).
     class cGUIInstAnimation : public cGUIInstNull
     {
+    public:
+        /// Plays sequence id (1000000 the inventory's item window closing).
+        /// @address 0x880C70
+        void setSequenceId(uint32_t id);
+
+        /// Whether its sequence has played to its end. Our name (vtable +0x24 of cGUIInstAnimation, 0x87D870).
+        /// @return not 0 (al) when it has.
+        /// @address vtable +0x24
+        uint8_t isEnd() { return interop::vcall<0x24, &cGUIInstAnimation::isEnd>(this); }
     };
 }

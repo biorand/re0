@@ -13,6 +13,7 @@
 #include "inventory.h"
 #include "loader.h"
 #include "log.h"
+#include "submenu.h"
 #include "version.h"
 
 #include <algorithm>
@@ -233,6 +234,8 @@ namespace enhanced
         RunStep("inventory", [] { InstallInventory(); });
         RunStep("*.asi plugins", [] { LoadAsiFiles(); });
         RunStep("item box", [] { InstallItemBox(); });
+        // After the item box and the inventory size: it stays off when either is on.
+        RunStep("inventory port", [] { InstallSubmenuPort(); });
         InterlockedExchange(&s_deferredDone, 1);
         LeaveCriticalSection(&s_deferredLock);
     }

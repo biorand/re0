@@ -4,6 +4,8 @@
 
 namespace game::game_info
 {
+    uint8_t sGameInfo::isWeskerMode() { return interop::call<0x59D440, &sGameInfo::isWeskerMode>(this); }
+
     void sGameInfo::setWeskerMode(bool flag) { interop::call<0x59D530, &sGameInfo::setWeskerMode>(this, flag); }
 
     uint32_t* sGameInfo::getGameState2() { return interop::call<0xA885B0, &sGameInfo::getGameState2>(this); }

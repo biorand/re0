@@ -31,6 +31,36 @@ namespace game::gui
     public:
         static constexpr int kGroupCount = 19;
 
+        // The menus' message box (the line at the bottom of the inventory, its Yes/No questions).
+
+        /// Keeps the message when it ends (a Mes_Start2 that waits for a key).
+        /// @address 0x5D4E50
+        void Mes_DisableClearOnEnd();
+
+        /// Clears the message.
+        /// @address 0x5D4E70
+        void Mes_Done();
+
+        /// Runs a question: 0 once it is answered, with the choice (1-based) in selection.
+        /// @address 0x5D4EC0
+        int Mes_Main(int* selection);
+
+        /// Puts the question's cursor on choice index.
+        /// @address 0x5D4F00
+        void Mes_SetSelection(uint32_t index);
+
+        /// Shows message id of group type with message id2 of group type2 in it (an item's name), param -1 for none.
+        /// @address 0x5D4F20
+        void Mes_Start2(int type, uint32_t id, int type2, uint32_t id2, int param);
+
+        /// Whether a message waits for a key: the menus do nothing else meanwhile.
+        /// @address 0x5D50F0
+        bool Mes_isPadWait();
+
+        /// The message (group 2) of item id: its name.
+        /// @address 0x5D63D0
+        uint32_t getItemMessageId(int id);
+
         /// The text language's short name ("eng", "jpn", "fre", "ger", "ita", "spa", "chS", "chT"), from +0x28.
         /// @address 0x5D6400
         const char* getLanguageShortName();
