@@ -3,6 +3,8 @@
 #include "enhanced/display_logic.h"
 
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
 
 using namespace enhanced::display;
 
@@ -127,6 +129,63 @@ namespace
         CHECK(!f.latched);
     }
 
+    void Set(uint32_t (&set)[8], uint32_t vk)
+    {
+        set[vk >> 5] |= 1u << (vk & 31);
+    }
+
+    void AltNeverReachesTheGame()
+    {
+        // Alt alone, as sKeyboard::move leaves it (DirectInput's left Alt: VK_LMENU, folded into VK_MENU).
+        KeyArrays k{};
+        for (uint32_t vk : {kVkMenu, kVkLMenu})
+        {
+            Set(k.on, vk);
+            Set(k.trg, vk);
+            Set(k.chg, vk);
+            Set(k.rep, vk);
+        }
+        EnterFilter f;
+        CHECK(!FilterGameKeyboard(k, f));
+        KeyArrays none{};
+        CHECK(std::memcmp(&k, &none, sizeof(k)) == 0);
+        // Right Alt, released this frame: gone too.
+        k = KeyArrays{};
+        Set(k.old, kVkRMenu);
+        Set(k.old, kVkMenu);
+        Set(k.rel, kVkRMenu);
+        Set(k.rel, kVkMenu);
+        FilterGameKeyboard(k, f);
+        CHECK(std::memcmp(&k, &none, sizeof(k)) == 0);
+        // Alt+Enter: both gone, and Enter stays gone while held after Alt is let go.
+        k = KeyArrays{};
+        Set(k.on, kVkMenu);
+        Set(k.on, kVkLMenu);
+        Set(k.on, kVkReturn);
+        Set(k.trg, kVkReturn);
+        CHECK(FilterGameKeyboard(k, f));
+        CHECK(std::memcmp(&k, &none, sizeof(k)) == 0);
+        k = KeyArrays{};
+        Set(k.on, kVkReturn);
+        CHECK(FilterGameKeyboard(k, f));
+        CHECK(!Has(k.on, kVkReturn));
+        k = KeyArrays{};
+        CHECK(!FilterGameKeyboard(k, f));
+        // Esc, Shift, Enter and the others stay, with or without Alt.
+        k = KeyArrays{};
+        for (uint32_t vk : {kVkEscape, 0x10u, kVkReturn, 0x46u, 0xA0u})
+        {
+            Set(k.on, vk);
+            Set(k.trg, vk);
+        }
+        CHECK(!FilterGameKeyboard(k, f));
+        for (uint32_t vk : {kVkEscape, 0x10u, kVkReturn, 0x46u, 0xA0u})
+            CHECK(Has(k.on, vk) && Has(k.trg, vk));
+        Set(k.on, kVkMenu);
+        Set(k.trg, kVkEscape);
+        FilterGameKeyboard(k, f);
+        CHECK(Has(k.trg, kVkEscape) && !Has(k.on, kVkMenu));
+    }
     void BorderlessParameters()
     {
         CHECK(MakeBorderless(FullscreenMode::Borderless, false));
@@ -142,6 +201,7 @@ int main()
     MouseGoesToTheBackBuffer();
     AltMessages();
     EnterKeptFromTheGame();
+    AltNeverReachesTheGame();
     BorderlessParameters();
     if (g_failures != 0)
     {
