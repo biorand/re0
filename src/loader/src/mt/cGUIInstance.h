@@ -44,9 +44,21 @@ namespace mt
     class cGUIInstNull : public cGUIInstance
     {
     public:
+        /// Moves it to x in the GUI's 1280x720 space (relative to its parent).
+        /// @address 0x880610
+        void setPositionX(float x);
+
         /// Moves it to y (in the GUI's 1280x720 space).
         /// @address 0x880640
         void setPositionY(float y);
+
+        /// Scales it horizontally (its children too).
+        /// @address 0x880A20
+        void setScaleX(float x);
+
+        /// Scales it vertically (its children too).
+        /// @address 0x880A50
+        void setScaleY(float y);
 
         uint8_t _6C[0xA0 - 0x6C];
         float mPositionX; ///< +0xA0

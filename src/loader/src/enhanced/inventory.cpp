@@ -17,8 +17,10 @@
 // the slot indices of inventory_logic.h; for a vanilla-sized bag (the item box's view, the vanilla
 // bags) the game's own code runs, through a trampoline.
 //
-// Screen. The inventory screen keeps its six-slot bag window, which scrolls by a row (see "The
-// inventory screen's views" below), with a scroll bar drawn beside it (debugdraw.cpp's overlay).
+// Screen. The inventory screen still works on a six-slot bag window, which scrolls by a row (see "The
+// inventory screen's views" below), but the window shows every row at once (see "The bag window's
+// grid"): the Equipped box makes way for them, and an "E" (debugdraw.cpp's overlay) marks the equipped
+// slot.
 
 #include "inventory.h"
 
@@ -28,11 +30,15 @@
 #include "inventory_logic.h"
 #include "loader.h"
 #include "log.h"
+#include "mt/cGUIInstance.h"
+#include "mt/uGUI.h"
 #include "x86emit.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <vector>
 
 namespace
@@ -112,11 +118,6 @@ namespace
     constexpr Site kResetItems = {"new game items", 0x4DDA30, 7, {0x83, 0xEC, 0x08, 0x53, 0x55, 0x56, 0x57}};
     // Add item: `cmp esi,6; jae fail` after the check for room. The extra slots are past 6.
     constexpr Site kAddRange = {"add item: slot range", 0x4DB5D9, 3, {0x83, 0xFE, 0x06}};
-    // The bag window's Equipped box (in 0x5E6D40, which draws a bag window): `mov edi,ecx; call 0x4DB3F0`,
-    // edi = the bag. A view whose weapon is outside it has no equipped slot; the box shows the bag's.
-    constexpr Site kEquippedBox = {"bag window: equipped box", 0x5E7041, 7, {0x8B, 0xF9, 0xE8, 0xA8, 0x43, 0xEF, 0xFF}};
-    constexpr uintptr_t kEquippedId = 0x4DB3F0;     // int __thiscall(bag): the equipped item, 1 if none
-    constexpr uintptr_t kEquippedBoxNext = 0x5E7048;
     // The bag window's cursor (the controlled character's bag, edi = menu): up, `mov ecx,[edi+0x2B4];
     // add ecx,-2; js tabs`, and down, `jge no-move` after `cursor + 2 < 6`.
     constexpr Site kCursorUp = {"bag cursor: up", 0x5E1FF8, 11,
@@ -724,45 +725,551 @@ namespace
         return true;
     }
 
-    // The bag the Equipped box reads: the view, or its bag when the weapon is outside the view.
-    void* __cdecl EquippedBag(uint8_t* bag)
+    // --- The bag window's grid ------------------------------------------------------------------------
+    // The controlled character's bag window shows every slot at once: four rows of two for 8 slots, five
+    // smaller rows for 10, in the space of the window's three rows and its Equipped box (hidden; an "E"
+    // marks the equipped slot instead). The screen still works on the six-slot view above: its six cells
+    // (and its cursors, which it puts on a cell's position every frame) are moved to the rows the view is
+    // at, and copies of the first row's cells (mt::uGUI::duplicateInstance) show the rows outside it. A
+    // copied icon draws through a texture entry of ours (the GUI's 31 are all taken). All of it runs after
+    // the game draws the window (0x5E6D40, called from setupItemBag 0x5E7240 only).
+
+    constexpr Site kDrawMainWindow = {"bag window: draw", 0x5E727E, 5, {0xE8, 0xBD, 0xFA, 0xFF, 0xFF}};
+    constexpr uintptr_t kDrawWindow = 0x5E6D40;       // void __cdecl(menu, bag, window, bool controlled)
+    constexpr size_t kWinBig = 0x00;                  // cGUIInstAnimation*[3], two-slot icons (i_item_b_R01-03)
+    constexpr size_t kWinSmall = 0x0C;                // [6] icons (i_item_s_R01-06)
+    constexpr size_t kWinNum = 0x24;                  // [6] counts (iNum_item_R01-06)
+    constexpr size_t kWinEquipped[] = {0x3C, 0x40, 0x44, 0x48}; // the Equipped box: icons and counts
+    constexpr size_t kWinCursors[] = {0x4C, 0x50};    // iF_item_cursor_R01 / R02 (the cursor, the combine target)
+    constexpr size_t kMenuRGui = 0xF0;                // rGUI*
+    constexpr uintptr_t kTexIdBig = 0xCE21BC;         // u32[3]: the window's texture ids
+    constexpr uintptr_t kTexIdSmall = 0xCE21CC;       // u32[6]
+    constexpr uintptr_t kSetInstActive = 0x5F0030;    // uGameGUI::setInstActiveEx: void __thiscall(menu, inst, bool)
+    constexpr uintptr_t kGetObject = 0x5EF240;        // uGameGUI: obj* __thiscall(menu, inst, index)
+    constexpr uintptr_t kItemNumForUI = 0x4DC290;     // cBaggage::getItemNumForUI: u32 __thiscall(bag, slot)
+    constexpr uintptr_t kPrintColor = 0x4DC9C0;       // sItem: u32 __thiscall(sItem, id)
+    constexpr uintptr_t kMakeColor = 0x5EF0F0;        // void __cdecl(u32* out, u32)
+    constexpr uintptr_t kSetItemNum = 0x5DC090;       // uGUISubMenu::_setupItemBag_setItemNum: (menu, obj, id, n)
+    constexpr int kNumColorSlot = 22;                 // the count's colour: vtable slot, void (const u32*)
+    constexpr uintptr_t kItemTexture = 0x5D79B0;      // sSubMenu::getItemTexture: rTexture* __thiscall(sub, id)
+    constexpr uintptr_t kAddRef = 0x71BE40;           // cResource: __thiscall(resource)
+    constexpr uintptr_t kRelease = 0x71C1E0;
+    constexpr uintptr_t kTextureEntry = 0x885C10;     // rGUI::getTextureFromId: entry* __thiscall(rGUI, id)
+    constexpr size_t kEntrySize = 0x40;               // a texture entry: +0 id, +4 flags, +0x28 rTexture*
+    constexpr size_t kEntryId = 0x00, kEntryFlags = 0x04, kEntryTexture = 0x28;
+    constexpr uint32_t kEntryResized = 0x4;           // set by replaceTexture when the size differs
+    constexpr size_t kObjTextureId = 0xE0;            // cGUIObjTexture: its texture id and entry
+    constexpr size_t kObjTextureEntry = 0xE4;
+    constexpr uint32_t kOurTextureIds = 0x7E570000;   // ids of our entries (the file's are small numbers)
+    constexpr int kVanillaRows = 3;
+    // The window's background (i_item_window_R, the GUI's instance 32): object 1 draws a 309x384 part of
+    // text00_<lang> (rect 312,152-621,536): a top border and the first row's tiles (93 high), two more
+    // rows of tiles (80 each), then the Equipped box with its label and the bottom border. It is cut
+    // into pieces: the top and first row (the object itself), a row of tiles per further row and the
+    // bottom (copies of the instance, their other objects hidden), each scaled like the cells.
+    constexpr uint32_t kWindowInstance = 32;
+    constexpr uintptr_t kGetInstance = 0x5EF150;     // uGameGUI::getInstAnimationFromIndex: (menu, index)
+    constexpr uintptr_t kObjSetVisible = 0x895190;   // cGUIObject::setVisible: void __thiscall(obj, bool)
+    constexpr uintptr_t kSetTextureRect = 0x894C60;  // cGUIObjTexture::setTextureRect: (obj, const float[4])
+    constexpr int kTextureSizeSlot = 25;             // cGUIObjTexture "Size": vtable slot, void (const float[2])
+    constexpr size_t kObjRect = 0xEC;                // float[4]: x0, y0, x1, y1
+    constexpr size_t kObjSize = 0xC0;                // float[2]
+    constexpr uint32_t kChildrenChanged = 0x40000;  // cGUIInstance flags: set by addChild on the parent
+    constexpr uint32_t kInstVisible = 0x1;          // cGUIInstance flags: shown
+    constexpr float kFirstRowTiles = 93.0f;          // the top border and the first row's tiles
+    constexpr float kRowTiles = 80.0f;
+    constexpr float kCellWidth = 105.0f;             // an icon's width (columns 110 apart)
+    constexpr int kMaxExtraRows = inv::kMaxSlots / 2 - kVanillaRows;
+
+    using Inst = mt::cGUIInstNull;
+
+    template <typename T>
+    T& At(void* p, size_t offset)
     {
-        if (!s_viewsActive)
-            return bag;
-        for (int i = 0; i < 2; i++)
-        {
-            if (bag != s_views[i].bag || Equipped(bag) != -1)
-                continue;
-            uint8_t* real = ItemManager() + kNewBags[i];
-            return Equipped(real) >= 0 ? real : bag;
-        }
-        return bag;
+        return *reinterpret_cast<T*>(static_cast<uint8_t*>(p) + offset);
     }
 
-    // A scroll bar beside the bag window (Direct3D overlay, debugdraw.cpp) while the inventory shows it:
-    // the track spans the window's three rows, the thumb the rows in view.
+    struct Copy
+    {
+        Inst* inst = nullptr;
+        void* obj = nullptr;     // the icon's texture object, or the count's number object
+        uint8_t* entry = nullptr; // icons: our texture entry
+    };
+
+    struct ExtraRow
+    {
+        Copy big;
+        Copy icon[2];
+        Copy num[2];
+        Inst* tiles = nullptr; // the background piece for a row past the first
+        void* tilesObj = nullptr;
+    };
+
+    struct Grid
+    {
+        uint8_t* menu = nullptr;
+        void* rgui = nullptr;
+        Inst* parent = nullptr;
+        Inst* small0 = nullptr; // the window's first icon when the copies were made
+        float smallPos[2][2];   // the first row's places (the game's)
+        float numPos[2][2];
+        float bigPos[2];
+        float pitch = 0;        // between the game's rows
+        Inst* window = nullptr; // the background
+        void* windowObj = nullptr;
+        float windowPos[2];
+        float windowRect[4];
+        float windowSize[2];
+        Inst* rowTiles[2] = {};  // background pieces for rows 2 and 3 (the game's own rows)
+        void* rowTilesObj[2] = {};
+        Inst* bottom = nullptr;
+        void* bottomObj = nullptr;
+        ExtraRow extra[kMaxExtraRows];
+        int extraRows = 0;
+        bool ready = false;
+    } s_grid;
+
+    void SetActive(uint8_t* menu, void* inst, bool on)
+    {
+        if (inst != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*, void*, bool)>(kSetInstActive)(menu, inst, on);
+    }
+
+    void* GetObject(uint8_t* menu, void* inst, int index)
+    {
+        return reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetObject)(menu, inst, index);
+    }
+
+    bool IsChildOf(mt::cGUIInstance* parent, mt::cGUIInstance* inst)
+    {
+        for (auto c = parent->mpChild; c != nullptr; c = c->mpNext)
+            if (c == inst)
+                return true;
+        return false;
+    }
+
+    // Our entry's texture: the item's icon, as the game's replaceTexture sets one.
+    void SetEntryTexture(uint8_t* entry, void* tex)
+    {
+        void*& slot = At<void*>(entry, kEntryTexture);
+        if (slot == tex)
+            return;
+        if (tex != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*)>(kAddRef)(tex);
+        void* old = slot;
+        slot = tex;
+        At<uint32_t>(entry, kEntryFlags) |= kEntryResized;
+        if (old != nullptr)
+            reinterpret_cast<void(__thiscall*)(void*)>(kRelease)(old);
+    }
+
+    void* ItemTexture(int id)
+    {
+        auto sub = *reinterpret_cast<void**>(kSubMenu);
+        return sub != nullptr ? reinterpret_cast<void*(__thiscall*)(void*, int)>(kItemTexture)(sub, id) : nullptr;
+    }
+
+    Copy MakeCopy(uint8_t* menu, Inst* source, uint32_t texId, uint32_t ourId)
+    {
+        Copy c;
+        auto gui = reinterpret_cast<mt::uGUI*>(menu);
+        auto inst = static_cast<Inst*>(gui->duplicateInstance(source));
+        if (inst == nullptr)
+            return c;
+        source->mpParent->addChild(inst);
+        inst->setExecute(true);
+        c.inst = inst;
+        c.obj = GetObject(menu, inst, 1);
+        if (texId != 0 && c.obj != nullptr)
+        {
+            auto from = reinterpret_cast<uint8_t*(__thiscall*)(void*, uint32_t)>(kTextureEntry)(At<void*>(menu, kMenuRGui), texId);
+            if (from != nullptr)
+            {
+                c.entry = static_cast<uint8_t*>(std::calloc(1, kEntrySize));
+                if (c.entry != nullptr)
+                {
+                    std::memcpy(c.entry, from, kEntrySize);
+                    At<uint32_t>(c.entry, kEntryId) = ourId;
+                    At<void*>(c.entry, kEntryTexture) = nullptr;
+                    SetEntryTexture(c.entry, At<void*>(from, kEntryTexture));
+                    At<uint32_t>(c.obj, kObjTextureId) = ourId;
+                    At<uint8_t*>(c.obj, kObjTextureEntry) = c.entry;
+                }
+            }
+        }
+        return c;
+    }
+
+    // Forgets the copies of an earlier GUI (the unit and its instances are gone with it; our texture
+    // entries keep a reference to their icons, which is let go).
+    void DropGrid()
+    {
+        for (auto& r : s_grid.extra)
+        {
+            for (Copy* c : {&r.big, &r.icon[0], &r.icon[1], &r.num[0], &r.num[1]})
+            {
+                if (c->entry != nullptr)
+                {
+                    SetEntryTexture(c->entry, nullptr);
+                    // The entry stays allocated: an instance of a GUI that is still alive could point at it.
+                }
+                *c = Copy{};
+            }
+        }
+        s_grid.ready = false;
+        s_grid.extraRows = 0;
+        s_grid.rowTiles[0] = s_grid.rowTiles[1] = s_grid.bottom = nullptr;
+    }
+
+    // A copy of the window's background, as a piece: only its texture object shows.
+    Inst* MakePiece(uint8_t* menu, void*& obj)
+    {
+        auto gui = reinterpret_cast<mt::uGUI*>(menu);
+        auto inst = static_cast<Inst*>(gui->duplicateInstance(s_grid.window));
+        obj = nullptr;
+        if (inst == nullptr)
+            return nullptr;
+        // Right after the background in its parent's children, so that it draws before the cells
+        // (Null_item_R, a later child); addChild (0x8758D0) would append it after them. The same links.
+        auto parent = s_grid.window->mpParent;
+        inst->mpParent = parent;
+        inst->mpNext = s_grid.window->mpNext;
+        s_grid.window->mpNext = inst;
+        parent->mFlags |= kChildrenChanged;
+        inst->setExecute(true);
+        obj = GetObject(menu, inst, 1);
+        for (int i = 2; i < 4; i++)
+        {
+            void* other = GetObject(menu, inst, i);
+            if (other != nullptr)
+                reinterpret_cast<void(__thiscall*)(void*, bool)>(kObjSetVisible)(other, false);
+        }
+        return obj != nullptr ? inst : nullptr;
+    }
+
+    // Shows texture rows [y0, y1) of the background's part at height (y1 - y0) * s, at y in the window.
+    void SetPiece(Inst* inst, void* obj, float y0, float y1, float y, float s)
+    {
+        if (inst == nullptr || obj == nullptr)
+            return;
+        const float* r = s_grid.windowRect;
+        const float rect[4] = {r[0], r[1] + y0, r[2], r[1] + y1};
+        const float size[2] = {s_grid.windowSize[0], (y1 - y0) * s};
+        reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetTextureRect)(obj, rect);
+        auto vtable = *reinterpret_cast<void***>(obj);
+        reinterpret_cast<void(__thiscall*)(void*, const float*)>(vtable[kTextureSizeSlot])(obj, size);
+        inst->setPositionX(s_grid.windowPos[0]);
+        inst->setPositionY(s_grid.windowPos[1] + y);
+    }
+
+    bool SetupGrid(uint8_t* menu, uint8_t* window)
+    {
+        auto small = &At<Inst*>(window, kWinSmall);
+        auto big = &At<Inst*>(window, kWinBig);
+        auto num = &At<Inst*>(window, kWinNum);
+        void* rgui = At<void*>(menu, kMenuRGui);
+        if (small[0] == nullptr || small[2] == nullptr || big[0] == nullptr || num[0] == nullptr || rgui == nullptr ||
+            small[0]->mpParent == nullptr)
+            return false;
+        // The same GUI as last time, with our copies still in it.
+        if (s_grid.ready && s_grid.menu == menu && s_grid.rgui == rgui && s_grid.small0 == small[0] &&
+            (s_grid.extraRows == 0 || IsChildOf(s_grid.parent, s_grid.extra[0].icon[0].inst)))
+            return true;
+        DropGrid();
+        s_grid.menu = menu;
+        s_grid.rgui = rgui;
+        s_grid.small0 = small[0];
+        s_grid.parent = static_cast<Inst*>(small[0]->mpParent);
+        for (int c = 0; c < 2; c++)
+        {
+            s_grid.smallPos[c][0] = small[c]->mPositionX;
+            s_grid.smallPos[c][1] = small[c]->mPositionY;
+            s_grid.numPos[c][0] = num[c]->mPositionX;
+            s_grid.numPos[c][1] = num[c]->mPositionY;
+        }
+        s_grid.bigPos[0] = big[0]->mPositionX;
+        s_grid.bigPos[1] = big[0]->mPositionY;
+        s_grid.pitch = small[2]->mPositionY - small[0]->mPositionY;
+        s_grid.window = static_cast<Inst*>(
+            reinterpret_cast<mt::cGUIInstAnimation*(__thiscall*)(void*, uint32_t)>(kGetInstance)(menu, kWindowInstance));
+        s_grid.windowObj = s_grid.window != nullptr ? GetObject(menu, s_grid.window, 1) : nullptr;
+        if (s_grid.windowObj == nullptr)
+            return false;
+        s_grid.windowPos[0] = s_grid.window->mPositionX;
+        s_grid.windowPos[1] = s_grid.window->mPositionY;
+        std::memcpy(s_grid.windowRect, &At<float>(s_grid.windowObj, kObjRect), sizeof(s_grid.windowRect));
+        std::memcpy(s_grid.windowSize, &At<float>(s_grid.windowObj, kObjSize), sizeof(s_grid.windowSize));
+        enhanced::Log("inventory: grid: background at (%.0f, %.0f), %.0fx%.0f, texture rect %.0f,%.0f-%.0f,%.0f",
+                      s_grid.windowPos[0], s_grid.windowPos[1], s_grid.windowSize[0], s_grid.windowSize[1],
+                      s_grid.windowRect[0], s_grid.windowRect[1], s_grid.windowRect[2], s_grid.windowRect[3]);
+        for (int i = 0; i < 2; i++)
+        {
+            s_grid.rowTiles[i] = MakePiece(menu, s_grid.rowTilesObj[i]);
+            if (s_grid.rowTiles[i] == nullptr)
+                return false;
+        }
+        s_grid.bottom = MakePiece(menu, s_grid.bottomObj);
+        if (s_grid.bottom == nullptr)
+            return false;
+        enhanced::Log("inventory: grid: icons at (%.1f, %.1f) (%.1f, %.1f), counts at (%.1f, %.1f), two-slot at "
+                      "(%.1f, %.1f), row pitch %.1f; count parent %s",
+                      s_grid.smallPos[0][0], s_grid.smallPos[0][1], s_grid.smallPos[1][0], s_grid.smallPos[1][1],
+                      s_grid.numPos[0][0], s_grid.numPos[0][1], s_grid.bigPos[0], s_grid.bigPos[1], s_grid.pitch,
+                      num[0]->mpParent == small[0]->mpParent ? "the window" : "another");
+        int extra = s_slots / 2 - kVanillaRows;
+        uint32_t id = kOurTextureIds;
+        for (int k = 0; k < extra; k++)
+        {
+            ExtraRow& r = s_grid.extra[k];
+            r.big = MakeCopy(menu, big[0], reinterpret_cast<const uint32_t*>(kTexIdBig)[0], id++);
+            for (int c = 0; c < 2; c++)
+            {
+                r.icon[c] = MakeCopy(menu, small[c], reinterpret_cast<const uint32_t*>(kTexIdSmall)[c], id++);
+                r.num[c] = MakeCopy(menu, num[c], 0, 0);
+            }
+            if (r.big.entry == nullptr || r.icon[0].entry == nullptr || r.icon[1].entry == nullptr ||
+                r.num[0].obj == nullptr || r.num[1].obj == nullptr)
+            {
+                enhanced::Log("inventory: grid: could not copy the window's cells; no grid");
+                return false;
+            }
+            r.tiles = MakePiece(menu, r.tilesObj);
+            if (r.tiles == nullptr)
+            {
+                enhanced::Log("inventory: grid: could not copy the window's background; no grid");
+                return false;
+            }
+            s_grid.extraRows = k + 1;
+        }
+        s_grid.ready = true;
+        enhanced::Log("inventory: grid: %d rows, %d copied", s_slots / 2, extra);
+        return true;
+    }
+
+    // 8 slots: four rows of the game's size fill the three rows and the Equipped box; 10: five at 0.8.
+    float GridScale() { return s_slots > 8 ? 0.8f : 1.0f; }
+
+    // The place of a cell of grid row `row`, from the game's first row: rows `pitch` apart, the block of
+    // both columns scaled about its middle horizontally and about the window's top. (The cells' parent,
+    // Null_item_R, and the background's, Null_item_window_R, are both at 0,0.)
+    void GridPoint(float x, float y, int row, float& outX, float& outY)
+    {
+        float s = GridScale();
+        float gx = s_grid.smallPos[0][0];
+        float width = s_grid.smallPos[1][0] - gx + kCellWidth;
+        float gy = s_grid.windowPos[1];
+        outX = gx + (x - gx) * s + (1 - s) * width / 2;
+        outY = gy + (y + row * s_grid.pitch - gy) * s;
+    }
+
+    void Place(Inst* inst, const float* rowZero, int row)
+    {
+        if (inst == nullptr)
+            return;
+        float x, y;
+        GridPoint(rowZero[0], rowZero[1], row, x, y);
+        inst->setPositionX(x);
+        inst->setPositionY(y);
+        inst->setScaleX(GridScale());
+        inst->setScaleY(GridScale());
+    }
+
+    // The background: the top and first row, a row of tiles per further row, and the bottom.
+    void PlaceBackground(int rows)
+    {
+        float s = GridScale();
+        float rowTiles0 = kFirstRowTiles, rowTiles1 = kFirstRowTiles + kRowTiles; // the second row's tiles
+        SetPiece(s_grid.window, s_grid.windowObj, 0, rowTiles0, 0, s);
+        float y = kFirstRowTiles * s;
+        int k = 0;
+        for (int row = 1; row < rows; row++, y += kRowTiles * s)
+        {
+            Inst* piece = row <= 2 ? s_grid.rowTiles[row - 1] : s_grid.extra[k].tiles;
+            void* obj = row <= 2 ? s_grid.rowTilesObj[row - 1] : s_grid.extra[k].tilesObj;
+            if (row > 2)
+                k++;
+            SetPiece(piece, obj, rowTiles0, rowTiles1, y, s);
+        }
+        SetPiece(s_grid.bottom, s_grid.bottomObj, y, s_grid.windowSize[1], y, 1.0f); // what is left, unscaled
+    }
+
+    void SetCount(uint8_t* menu, void* numObj, uint8_t* bag, int slotIndex, int id)
+    {
+        uint32_t n = reinterpret_cast<uint32_t(__thiscall*)(void*, int)>(kItemNumForUI)(bag, slotIndex);
+        reinterpret_cast<void(__thiscall*)(void*, void*, int, uint32_t)>(kSetItemNum)(menu, numObj, id, n);
+        uint32_t color = ItemCall<uint32_t>(kPrintColor, id);
+        uint32_t made = 0;
+        reinterpret_cast<void(__cdecl*)(uint32_t*, uint32_t)>(kMakeColor)(&made, color);
+        auto vtable = *reinterpret_cast<void***>(numObj);
+        reinterpret_cast<void(__thiscall*)(void*, const uint32_t*)>(vtable[kNumColorSlot])(numObj, &made);
+    }
+
+    // A row outside the view, as the game draws one of its rows (0x5E6D40).
+    void FillExtraRow(uint8_t* menu, ExtraRow& r, uint8_t* bag, int row)
+    {
+        int index[2] = {inv::SlotIndex(row * 2), inv::SlotIndex(row * 2 + 1)};
+        int id0 = Items(bag)[index[0]].id;
+        bool twoSlot = id0 != 0 && SlotSize(id0) == 2;
+        SetActive(menu, r.big.inst, twoSlot);
+        if (twoSlot)
+        {
+            SetEntryTexture(r.big.entry, ItemTexture(id0));
+            SetActive(menu, r.icon[0].inst, false);
+            SetActive(menu, r.icon[1].inst, false);
+            SetActive(menu, r.num[0].inst, true);
+            SetActive(menu, r.num[1].inst, false);
+            SetCount(menu, r.num[0].obj, bag, index[0], id0);
+            return;
+        }
+        for (int c = 0; c < 2; c++)
+        {
+            int id = Items(bag)[index[c]].id;
+            bool show = id != 0 && id != inv::kFiller;
+            SetActive(menu, r.icon[c].inst, show);
+            SetActive(menu, r.num[c].inst, show);
+            if (show)
+            {
+                SetEntryTexture(r.icon[c].entry, ItemTexture(id));
+                SetCount(menu, r.num[c].obj, bag, index[c], id);
+            }
+        }
+    }
+
+    struct Marker
+    {
+        bool on = false;
+        float x = 0, y = 0; // the equipped cell's place in the cells' parent
+        float scale = 1;
+    } s_marker;
+
+    // The absolute place of an instance (its parents' places added; none of them is scaled), and whether
+    // it shows (it and all its parents visible).
+    bool Absolute(mt::cGUIInstance* inst, float& x, float& y)
+    {
+        x = y = 0;
+        bool shown = true;
+        for (int depth = 0; inst != nullptr && depth < 12; depth++, inst = inst->mpParent)
+        {
+            x += static_cast<Inst*>(inst)->mPositionX;
+            y += static_cast<Inst*>(inst)->mPositionY;
+            shown &= (inst->mFlags & kInstVisible) != 0;
+        }
+        return shown;
+    }
+
+    void LayOutGrid(uint8_t* menu, uint8_t* shown, uint8_t* window)
+    {
+        // The bag the window shows: a view (the inventory) or a whole bag (item get).
+        uint8_t* bag = nullptr;
+        uint8_t* view = nullptr;
+        int top = 0;
+        for (int i = 0; i < 2 && bag == nullptr; i++)
+        {
+            if (s_viewsActive && shown == s_views[i].bag)
+            {
+                bag = ItemManager() + kNewBags[i];
+                view = shown;
+                top = s_views[i].top;
+            }
+            else if (shown == ItemManager() + kNewBags[i])
+                bag = shown;
+        }
+        if (bag == nullptr || !SetupGrid(menu, window))
+            return;
+        int viewRow = top / 2;
+        PlaceBackground(s_slots / 2);
+        auto small = &At<Inst*>(window, kWinSmall);
+        auto big = &At<Inst*>(window, kWinBig);
+        auto num = &At<Inst*>(window, kWinNum);
+        for (int i = 0; i < inv::kVanillaSlots; i++)
+        {
+            Place(small[i], s_grid.smallPos[i & 1], viewRow + i / 2);
+            Place(num[i], s_grid.numPos[i & 1], viewRow + i / 2);
+        }
+        for (int r = 0; r < kVanillaRows; r++)
+            Place(big[r], s_grid.bigPos, viewRow + r);
+        for (size_t c : kWinCursors)
+        {
+            auto cursor = At<Inst*>(window, c);
+            if (cursor != nullptr)
+            {
+                cursor->setScaleX(GridScale());
+                cursor->setScaleY(GridScale());
+            }
+        }
+        for (size_t e : kWinEquipped)
+            SetActive(menu, At<void*>(window, e), false);
+        int k = 0;
+        for (int row = 0; row < s_slots / 2 && k < s_grid.extraRows; row++)
+        {
+            if (row >= viewRow && row < viewRow + kVanillaRows)
+                continue;
+            ExtraRow& r = s_grid.extra[k++];
+            Place(r.big.inst, s_grid.bigPos, row);
+            for (int c = 0; c < 2; c++)
+            {
+                Place(r.icon[c].inst, s_grid.smallPos[c], row);
+                Place(r.num[c].inst, s_grid.numPos[c], row);
+            }
+            FillExtraRow(menu, r, bag, row);
+        }
+        // The equipped slot's cell, for the marker. The screen equips in the view; the bag has it once the
+        // view is written back (see SyncView).
+        s_marker.on = false;
+        int pos = -1;
+        int eq = Equipped(bag);
+        int bagPos = eq >= 0 && eq < inv::kMaxIndex && Items(bag)[eq].id != 0 ? inv::SlotPosition(eq) : -1;
+        if (view == nullptr)
+            pos = bagPos;
+        else if (Equipped(view) >= 0 && Equipped(view) < inv::kVanillaSlots)
+            pos = Items(view)[Equipped(view)].id != 0 ? top + Equipped(view) : -1;
+        else if (bagPos >= 0 && (bagPos < top || bagPos >= top + inv::kVanillaSlots))
+            pos = bagPos;
+        if (pos >= 0)
+        {
+            GridPoint(s_grid.smallPos[pos & 1][0], s_grid.smallPos[pos & 1][1], pos / 2, s_marker.x, s_marker.y);
+            s_marker.scale = GridScale();
+            s_marker.on = true;
+        }
+    }
+
+    void __cdecl Hook_DrawMainWindow(uint8_t* menu, uint8_t* bag, uint8_t* window, bool controlled)
+    {
+        reinterpret_cast<void(__cdecl*)(void*, void*, void*, bool)>(kDrawWindow)(menu, bag, window, controlled);
+        enhanced::Guarded([&] {
+            Lock lock;
+            LayOutGrid(menu, bag, window);
+        });
+    }
+
+    // The "E" on the equipped slot's cell (Direct3D overlay, debugdraw.cpp) while the inventory shows the
+    // bag window. Its place is the icon's origin, in GUI space (1280x720) scaled to the back buffer.
+    constexpr float kMarkerDx = 4, kMarkerDy = 2; // from the icon's top left corner
     int __cdecl OverlayShapes(enhanced::debugdraw::OverlayShape* out, int max)
     {
-        if (!s_viewsActive || max < 4)
+        if (!s_marker.on || max < 5)
             return 0;
         auto sub = *reinterpret_cast<uint8_t**>(kSubMenu);
-        if (sub == nullptr)
+        // The inventory proper: the item get screen (kind 1) covers the window with the item.
+        if (sub == nullptr || *reinterpret_cast<int32_t*>(sub + kSubMenuMode) != 6 ||
+            *reinterpret_cast<int32_t*>(sub + kSubMenuKind) != 0)
             return 0;
-        int mode = *reinterpret_cast<int32_t*>(sub + kSubMenuMode);
-        if (mode != 6)
+        // Where the window is now (it slides in and out) and whether it shows.
+        float px, py;
+        if (s_grid.window == nullptr || !s_grid.ready || !Absolute(s_grid.window, px, py))
             return 0;
-        int rows = s_slots / 2;
-        int top = s_views[s_shownBag].top / 2;
-        const float x0 = 0.8200f, x1 = 0.8256f, y0 = 0.290f, y1 = 0.622f;
-        float h = y1 - y0;
-        int n = 0;
+        Absolute(s_grid.parent, px, py);
+        float s = s_marker.scale;
+        float x0 = (px + s_marker.x + kMarkerDx * s) / 1280.0f, y0 = (py + s_marker.y + kMarkerDy * s) / 720.0f;
+        float w = 9.0f * s / 1280.0f, h = 14.0f * s / 720.0f, t = 2.5f * s / 1280.0f, th = 2.5f * s / 720.0f;
         using enhanced::debugdraw::Shape;
-        out[n++] = {x0 - 0.0010f, y0 - 0.0015f, x1 + 0.0010f, y1 + 0.0015f, 0xB0000000u, Shape::Rect};
-        out[n++] = {x0, y0 + h * top / rows, x1, y0 + h * (top + 3) / rows, 0xF0E8D8B0u, Shape::Rect};
-        if (top > 0)
-            out[n++] = {x0 - 0.002f, y0 - 0.016f, x1 + 0.002f, y0 - 0.004f, 0xF0E8D8B0u, Shape::TriangleUp};
-        if (top + 3 < rows)
-            out[n++] = {x0 - 0.002f, y1 + 0.004f, x1 + 0.002f, y1 + 0.016f, 0xF0E8D8B0u, Shape::TriangleDown};
+        const uint32_t ink = 0xFFE8D8B0u;
+        int n = 0;
+        out[n++] = {x0 - 2.5f * t, y0 - 2.5f * th, x0 + w + 2.5f * t, y0 + h + 2.5f * th, 0xC0000000u, Shape::Rect};
+        out[n++] = {x0, y0, x0 + t, y0 + h, ink, Shape::Rect};
+        out[n++] = {x0, y0, x0 + w, y0 + th, ink, Shape::Rect};
+        out[n++] = {x0, y0 + (h - th) / 2, x0 + w * 0.8f, y0 + (h + th) / 2, ink, Shape::Rect};
+        out[n++] = {x0, y0 + h - th, x0 + w, y0 + h, ink, Shape::Rect};
         return n;
     }
 
@@ -795,7 +1302,7 @@ namespace
                                      &kPartnerBagBilly, &kPartnerBagRebecca, &kOrganize, &kHasAmmo, &kFindEmpty,
                                      &kCountFree, &kReload, &kCanStack, &kFindItem, &kStackAdd, &kRemapRead,
                                      &kCountItem, &kCountItem2, &kResetItems, &kAddRange, &kLoadCall, &kSaveCall,
-                                     &kCursorUp, &kCursorDown, &kEquippedBox};
+                                     &kCursorUp, &kCursorDown, &kDrawMainWindow};
 
     struct Patch
     {
@@ -977,18 +1484,6 @@ namespace enhanced
         });
         made &= t != 0;
         patches.push_back(Jump(kCursorUp, t));
-        // Equipped box: eax = EquippedBag(ecx); edi = ecx = eax; call 0x4DB3F0.
-        t = s_arena.Make([](Emitter& e) {
-            e.Push(Ecx);
-            e.Call(Fn(&EquippedBag));
-            e.AddEsp(4);
-            static const uint8_t kMov[] = {0x8B, 0xF8, 0x8B, 0xC8}; // mov edi,eax; mov ecx,eax
-            e.Bytes(kMov, sizeof(kMov));
-            e.Call(kEquippedId);
-            e.Jmp(kEquippedBoxNext);
-        });
-        made &= t != 0;
-        patches.push_back(Jump(kEquippedBox, t));
         // Down from the bottom row (the jge to no-move): scroll down if the view can.
         t = s_arena.Make([](Emitter& e) {
             e.Pushad();
@@ -999,6 +1494,7 @@ namespace enhanced
             e.Jmp(kCursorNoMove);
         });
         made &= t != 0;
+        patches.push_back(Call(kDrawMainWindow, Fn(&Hook_DrawMainWindow)));
         {
             Patch p{kCursorDown.address, std::vector<uint8_t>(kCursorDown.length)};
             enhanced::x86::JccAt(p.bytes.data(), kCursorDown.length, kCursorDown.address, Jge, t);
