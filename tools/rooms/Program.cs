@@ -19,6 +19,8 @@ internal static class Program
     {
         if (args.Length > 0 && string.Equals(args[0], "render", StringComparison.OrdinalIgnoreCase))
             return RunRender(args[1..]);
+        if (args.Length > 0 && string.Equals(args[0], "export-arklay", StringComparison.OrdinalIgnoreCase))
+            return RunExportArklay(args[1..]);
 
         string? gamePath = null;
         string? outputDir = null;
@@ -184,6 +186,62 @@ internal static class Program
         return 0;
     }
 
+    private static int RunExportArklay(string[] args)
+    {
+        string? inputDir = null;
+        string? outputDir = null;
+        var checkOnly = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            switch (arg)
+            {
+                case "--help" or "-h":
+                    PrintExportArklayUsage();
+                    return 0;
+                case "--check":
+                    checkOnly = true;
+                    break;
+                case "--in":
+                    inputDir = RequireValue(args, ref i, arg);
+                    break;
+                case "--out":
+                    outputDir = RequireValue(args, ref i, arg);
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown argument: {arg}");
+            }
+        }
+
+        var repoRoot = FindRepositoryRoot();
+        inputDir ??= repoRoot != null
+            ? Path.Combine(repoRoot, "data", "rooms")
+            : throw new ArgumentException("--in is required when run outside the repository.");
+        outputDir ??= repoRoot != null
+            ? Path.Combine(repoRoot, "out", "arklay")
+            : throw new ArgumentException("--out is required when run outside the repository.");
+
+        var bundle = ArklayExporter.Generate(Mapping.Map.LoadEmbedded(), inputDir);
+
+        if (checkOnly)
+        {
+            var mismatches = ArklayExporter.CheckOutput(bundle, outputDir);
+            if (mismatches.Count > 0)
+            {
+                foreach (var m in mismatches)
+                    Console.Error.WriteLine(m);
+                return 1;
+            }
+            Console.WriteLine($"Verified map.xml, {bundle.RoomFileCount} random.xml files and {ArklayExporter.SidecarFile} in {outputDir} (byte-identical).");
+            return 0;
+        }
+
+        ArklayExporter.WriteOutput(bundle, outputDir);
+        Console.WriteLine($"Wrote map.xml, {bundle.RoomFileCount} random.xml files and {ArklayExporter.SidecarFile} to {outputDir}.");
+        return 0;
+    }
+
     private static string RequireValue(string[] args, ref int index, string flag)
     {
         if (index + 1 >= args.Length)
@@ -204,12 +262,19 @@ internal static class Program
         Console.Error.WriteLine(
             "Usage:\n" +
             "  dotnet run --project tools/rooms -- --game <RE0 install folder> [--out <dir>] [--overrides <file>] [--rooms tr05,sh0e] [--check]\n" +
-            "  dotnet run --project tools/rooms -- render [--in <rooms dir>] [--out <viewer dir>] [--rooms tr05,sh00] [--check]");
+            "  dotnet run --project tools/rooms -- render [--in <rooms dir>] [--out <viewer dir>] [--rooms tr05,sh00] [--check]\n" +
+            "  dotnet run --project tools/rooms -- export-arklay [--in <rooms dir>] [--out <export dir>] [--check]");
     }
 
     private static void PrintRenderUsage()
     {
         Console.Error.WriteLine(
             "Usage: dotnet run --project tools/rooms -- render [--in <rooms dir>] [--out <viewer dir>] [--rooms tr05,sh00] [--check]");
+    }
+
+    private static void PrintExportArklayUsage()
+    {
+        Console.Error.WriteLine(
+            "Usage: dotnet run --project tools/rooms -- export-arklay [--in <rooms dir>] [--out <export dir>] [--check]");
     }
 }
