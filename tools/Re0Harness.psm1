@@ -276,7 +276,7 @@ function Set-Re0Debug {
     -Warp <room>:<entry> warps once a new game reaches its first room. -WarpList is cycled with F9.
     -Give <item id>[:<count>] puts items in Rebecca's bag in the first room (two-slot items too).
     -BoxItems <item id>[:<count>],... fills the item box in the first room (with an item box on). -ItemBox None,
-    Typewriter or Box sets the item box mode (item_box=), over Options > Enhanced > Item box and the mods' item_box.
+    Typewriter or Box sets the item box mode (item_box=), over Options > Enhanced > Item box.
     -Bot enables the named-pipe bot channel (bot=1; off by default). -BotSpeed sets bot_speed (1 or float multiplier).
     -OriginalSubmenu keeps the inventory screen's original state machine instead of its C++ port (submenu_port=0; the
     bags then stay at 6 slots, and the item box patches the original).

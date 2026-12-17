@@ -350,7 +350,7 @@ namespace
         }
         else if (_stricmp(key, "box_items") == 0)
         {
-            // <item id>[:<count>],...: the item box contents (item_box=typewriter only).
+            // <item id>[:<count>],...: the item box contents (with the item box on).
             char* next = nullptr;
             for (char* tok = strtok_s(value, ",", &next); tok != nullptr; tok = strtok_s(nullptr, ",", &next))
             {
@@ -686,6 +686,8 @@ namespace
                 enhanced::BotOnRoomPhaseMain(phase, false);
             return;
         }
+
+        enhanced::ItemBoxRoomTick();
 
         // The F5 debug menu is always installed; its queued actions run here whether or not
         // enhanced-debug.ini exists.

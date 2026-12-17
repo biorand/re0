@@ -93,6 +93,13 @@ if(NOT EXISTS ${version_rc})
                             -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
 endif()
 
+# Files built into the DLL (res/embedded.rc.in, src/enhanced/embedded.h).
+set(embedded_rc ${version_dir}/embedded.rc)
+set(RES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/res)
+configure_file(res/embedded.rc.in ${embedded_rc} @ONLY)
+file(GLOB_RECURSE embedded_files CONFIGURE_DEPENDS ${RES_DIR}/itembox/*)
+set_source_files_properties(${embedded_rc} PROPERTIES OBJECT_DEPENDS "${embedded_files}")
+
 add_library(dinput8 SHARED
     src/enhanced/main.cpp
     src/enhanced/proxy.cpp
@@ -120,6 +127,7 @@ add_library(dinput8 SHARED
     src/enhanced/bot.cpp
     src/enhanced/itembox.cpp
     src/enhanced/itemboxscreen.cpp
+    src/enhanced/itemboxroom.cpp
     src/enhanced/inventory.cpp
     src/enhanced/assertlog.cpp
     src/enhanced/submenu.cpp
@@ -171,6 +179,7 @@ add_library(dinput8 SHARED
     src/mt/uCoord.cpp
     src/mt/uGUI.cpp
     ${version_rc}
+    ${embedded_rc}
     dinput8.def
 )
 add_dependencies(dinput8 loader_version)

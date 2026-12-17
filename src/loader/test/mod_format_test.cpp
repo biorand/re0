@@ -786,28 +786,25 @@ void TestModIni()
     // Settings merge in load order; name and description stay per mod.
     ModSettings settings;
     CHECK(settings.Empty());
-    settings.Add(0, ParseIni("name=base\nstart=sh03:0\nitem_box=typewriter\n"));
-    settings.Add(1, ParseIni("name=later\ndescription=d\nitem_box=box\n"));
+    settings.Add(0, ParseIni("name=base\nstart=sh03:0\npartner=0\n"));
+    settings.Add(1, ParseIni("name=later\ndescription=d\npartner=1\n"));
     CHECK(settings.Find("name") == nullptr);
     CHECK(settings.Find("description") == nullptr);
-    const auto* box = settings.Find("item_box");
-    CHECK(box != nullptr && box->value == "box" && box->mod == 1);
+    const auto* later = settings.Find("partner");
+    CHECK(later != nullptr && later->value == "1" && later->mod == 1);
     const auto* s = settings.Find("start");
     CHECK(s != nullptr && s->value == "sh03:0" && s->mod == 0);
-    CHECK(settings.Find("partner") == nullptr);
+    CHECK(settings.Find("partner_join") == nullptr);
 
     // Groups come from one mod: a Solo mod (mod 0) then a Coop mod (mod 1) gives the Coop start alone.
     ModSettings grouped;
-    grouped.Add(0, ParseIni("start=sh03:0\npartner=0\npartner_join=pl21:1\nitem_box=box\nallow_leave=1\n"));
-    grouped.Add(1, ParseIni("start=sh13:0\nitem_box=typewriter\n"));
+    grouped.Add(0, ParseIni("start=sh03:0\npartner=0\npartner_join=pl21:1\n"));
+    grouped.Add(1, ParseIni("start=sh13:0\n"));
     const std::string* start2 = grouped.FindInGroup("start", "start");
     CHECK(start2 != nullptr && *start2 == "sh13:0");
     CHECK(grouped.FindInGroup("start", "partner") == nullptr);
     CHECK(grouped.FindInGroup("start", "partner_join") == nullptr);
     CHECK(grouped.Find("partner") != nullptr); // merged view still has it, the group view does not
-    const std::string* box2 = grouped.FindInGroup("item_box", "item_box");
-    CHECK(box2 != nullptr && *box2 == "typewriter");
-    CHECK(grouped.FindInGroup("item_box", "allow_leave") == nullptr);
     CHECK(grouped.FindInGroup("missing", "start") == nullptr);
 
     // mod.ini saved as UTF-16 is recognised for the log.

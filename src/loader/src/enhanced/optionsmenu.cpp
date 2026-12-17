@@ -130,8 +130,8 @@ namespace
     const char* const kIniOffOn[] = {"OFF", "ON"};
     const char* const kInventorySizes[] = {"6 (normal)", "8"};
     const char* const kIniInventorySizes[] = {"6", "8"};
-    const char* const kItemBoxModes[] = {"Off", "Typewriters"};
-    const char* const kIniItemBoxModes[] = {"OFF", "TYPEWRITER"};
+    const char* const kItemBoxModes[] = {"None", "Typewriters", "Boxes"};
+    const char* const kIniItemBoxModes[] = {"NONE", "TYPEWRITER", "BOX"};
     enum
     {
         kDoorSkip,
@@ -140,7 +140,8 @@ namespace
         kFullscreen,
         kInventorySize,
         kItemBox,
-        kItemBoxLeave,
+        kItemBoxUI,
+        kPlaceItems,
     };
     Setting s_settings[] = {
         {"DoorSkip", "Door skip", "<CNTR>Skip the door animation between rooms.", kOffOn, kIniOffOn, 2, 0,
@@ -154,12 +155,20 @@ namespace
          kFullscreenModes, kIniFullscreenModes, 2, 0, enhanced::DisplayInstalled},
         {"InventorySize", "Inventory size", "<CNTR>Bag slots per character in new games (prototype). A save keeps its own.",
          kInventorySizes, kIniInventorySizes, 2, 0, enhanced::InventorySitesOk},
-        // The item box (itembox.cpp) installs its hooks for the mode it starts with, so both apply at the next start.
-        {"ItemBox", "Item box", "<CNTR>A box both characters share, opened at any typewriter. Applies when the game starts.",
-         kItemBoxModes, kIniItemBoxModes, 2, 0, enhanced::ItemBoxAvailable},
-        {"ItemBoxLeave", "Leave with item box",
-         "<CNTR>Leave still drops items on the floor while there is an item box. Applies when the game starts.", kOffOn,
-         kIniOffOn, 2, 0, enhanced::ItemBoxAvailable},
+        // The item box (itembox.cpp) installs its hooks for the settings it starts with, so these apply at the next
+        // start.
+        {"ItemBox", "Item box",
+         "<CNTR>A box both characters share: opened at any typewriter, or a box in each save room. Applies when the "
+         "game starts.",
+         kItemBoxModes, kIniItemBoxModes, 3, 0, enhanced::ItemBoxAvailable},
+        {"ItemBoxUI", "Item box UI",
+         "<CNTR>Show the whole box as a list, a page of 8 items. Off: 6 at a time in the partner's window. Applies "
+         "when the game starts.",
+         kOffOn, kIniOffOn, 2, 1, enhanced::ItemBoxAvailable},
+        {"PlaceItems", "Place items on floor",
+         "<CNTR>Leave in the inventory drops the item on the floor. Off: Leave is refused. Applies when the game "
+         "starts.",
+         kOffOn, kIniOffOn, 2, 1, enhanced::ItemBoxAvailable},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     static_assert(kSettingCount <= kVideoRows);
@@ -629,14 +638,19 @@ namespace enhanced
         SaveSettings();
     }
 
-    bool ItemBoxTypewriterSetting()
+    int ItemBoxModeSetting()
     {
-        return s_settings[kItemBox].value != 0;
+        return s_settings[kItemBox].value;
     }
 
-    bool ItemBoxLeaveSetting()
+    bool ItemBoxUISetting()
     {
-        return s_settings[kItemBoxLeave].value != 0;
+        return s_settings[kItemBoxUI].value != 0;
+    }
+
+    bool PlaceItemsSetting()
+    {
+        return s_settings[kPlaceItems].value != 0;
     }
 
     void InstallOptionsMenu()

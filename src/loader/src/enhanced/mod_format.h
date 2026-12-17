@@ -522,8 +522,7 @@ namespace enhanced::mods
     // The loader settings of every mod's mod.ini, merged in load order: a later mod wins on the same key.
     // `name` and `description` describe one mod and are not merged.
     //
-    // Some settings only make sense together (the start: start, partner, partner_join; the item box:
-    // item_box, allow_leave). FindInGroup takes all of a group from the one mod that gives its leading
+    // Some settings only make sense together (the start: start, partner, partner_join). FindInGroup takes all of a group from the one mod that gives its leading
     // key, so two mods in mods\ can't mix (a later Coop mod's start with an earlier Solo mod's
     // partner=0).
     class ModSettings

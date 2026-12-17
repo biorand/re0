@@ -437,38 +437,17 @@ namespace enhanced::itembox
         return EqualsIgnoreCase(s, kSaveFileName);
     }
 
-    // --- Settings (mod.ini) -------------------------------------------------------------------------
+    // --- Mode ------------------------------------------------------------------------------------------
 
     enum class Mode
     {
         None,
         Typewriter, // the box at the typewriters
-        Box,        // item boxes in the typewriter rooms
+        Box,        // an item box in each save room (itemboxroom.cpp)
     };
 
-    struct Settings
-    {
-        Mode mode = Mode::None;
-        bool allowLeave = false;
-        std::vector<std::string> errors; // one line each, for the log
-    };
-
-    // 0/1, false/true, no/yes, off/on (any case).
-    inline bool ParseBool(std::string_view value, bool& out)
-    {
-        for (const char* s : {"1", "true", "yes", "on"})
-            if (EqualsIgnoreCase(value, s))
-                return out = true, true;
-        for (const char* s : {"0", "false", "no", "off"})
-            if (EqualsIgnoreCase(value, s))
-                return out = false, true;
-        return false;
-    }
-
-    // Parses the item box settings (mod.ini lines): `key=value` lines; other keys are ignored; blank lines and lines starting with #, ; or [ are skipped.
-    // A bad item_box value means none (the box off), a bad allow_leave value means 0 (Leave off),
-    // whatever came before it.
-    inline Settings ParseSettings(std::string_view text)
+    // A mode by name (none, typewriter or box, any case), for enhanced-debug.ini item_box=. False for anything else.
+    inline bool ParseMode(std::string_view value, Mode& out)
     {
         auto trim = [](std::string_view s) {
             while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
@@ -477,93 +456,27 @@ namespace enhanced::itembox
                 s.remove_suffix(1);
             return s;
         };
-        Settings settings;
-        while (!text.empty())
-        {
-            size_t end = text.find_first_of("\r\n");
-            std::string_view line = trim(text.substr(0, end));
-            text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
-            if (line.empty() || line.front() == '#' || line.front() == ';' || line.front() == '[')
-                continue;
-            size_t eq = line.find('=');
-            if (eq == std::string_view::npos)
-                continue;
-            std::string_view key = trim(line.substr(0, eq));
-            std::string_view value = trim(line.substr(eq + 1));
-            if (EqualsIgnoreCase(key, "item_box"))
-            {
-                if (EqualsIgnoreCase(value, "typewriter"))
-                    settings.mode = Mode::Typewriter;
-                else if (EqualsIgnoreCase(value, "box"))
-                    settings.mode = Mode::Box;
-                else
-                {
-                    settings.mode = Mode::None;
-                    if (!EqualsIgnoreCase(value, "none"))
-                        settings.errors.push_back("unknown item_box '" + std::string(value) +
-                                                  "' (expected none, typewriter or box); none");
-                }
-            }
-            else if (EqualsIgnoreCase(key, "allow_leave"))
-            {
-                if (!ParseBool(value, settings.allowLeave))
-                {
-                    settings.allowLeave = false;
-                    settings.errors.push_back("unknown allow_leave '" + std::string(value) + "' (expected 0 or 1); 0");
-                }
-            }
-        }
-        return settings;
-    }
-
-    // Where the mode comes from. The player chooses Off or Typewriter in Options > Enhanced > Item box
-    // (config.ini [ENHANCED] ItemBox), and Leave in Options > Enhanced > Leave with item box (ItemBoxLeave).
-    // A mod's mod.ini item_box is still read, for what only a mod can provide: `box` (the mod places item
-    // boxes in the typewriter rooms, which need box mode) and `typewriter` (a mod made before the option,
-    // whose typewriter messages ask for the box and wait for a choice) both win over the option. `none`
-    // means nothing: the option decides. A mod's allow_leave is not used: Leave is the player's.
-    struct Choice
-    {
-        Mode mode = Mode::None;
-        bool allowLeave = false;
-        std::string note; // why the mod's item_box won or was ignored, for the log (empty without one)
-    };
-
-    // option: the Enhanced setting (None or Typewriter); mod: the mod.ini item_box, or null for none.
-    inline Choice ChooseMode(Mode option, bool optionLeave, const Mode* mod)
-    {
-        Choice choice;
-        choice.mode = option;
-        choice.allowLeave = optionLeave;
-        if (mod == nullptr)
-            return choice;
-        if (*mod == Mode::Box)
-        {
-            choice.mode = Mode::Box;
-            choice.note = "item_box=box: the mod places item boxes in the typewriter rooms (box mode, whatever "
-                          "Options > Enhanced > Item box says)";
-        }
-        else if (*mod == Mode::Typewriter)
-        {
-            choice.mode = Mode::Typewriter;
-            choice.note = "item_box=typewriter: the mod's typewriter messages offer the box (typewriter mode, "
-                          "whatever Options > Enhanced > Item box says)";
-        }
+        value = trim(value);
+        if (EqualsIgnoreCase(value, "none"))
+            out = Mode::None;
+        else if (EqualsIgnoreCase(value, "typewriter"))
+            out = Mode::Typewriter;
+        else if (EqualsIgnoreCase(value, "box"))
+            out = Mode::Box;
         else
-            choice.note = "item_box=none: ignored, Options > Enhanced > Item box decides";
-        return choice;
+            return false;
+        return true;
     }
 
     // --- Typewriter messages (commonmsg) ------------------------------------------------------------
     // In typewriter mode the typewriter offers the box. The game's typewriter shows message 12 of
     // commonmsg with an ink ribbon ("There is a typewriter.<PAGE>\r\nRecord data?\r\n<SEL Yes_No>") and
     // 13 without one ("There is a typewriter.<PAGE>If you have an ink ribbon, you can save your data.").
-    // The loader rewrites both in the loaded message table (itembox.cpp), as BioRand's generator used to
-    // in the mod's msg_<lang>.arc: 12 gets a third choice, Use (message 99, the game's own word), with a
+    // The loader rewrites both in the loaded message table (itembox.cpp): 12 gets a third choice, Use (message 99, the game's own word), with a
     // hint after the question; 13 gets a page that asks to open the box. A page with a <SEL ...> shows its
     // text on one line, so the hint follows the question after a space (jpn, chS and chT: a full-width
     // parenthesis, no space). Every added character is already in that language's messages, so its font
-    // has it (checked by BioRand's game-data test when the generator patched the archives).
+    // has it (checked by a game-data test in test/BioRand.RE0.Tests).
 
     inline constexpr int kSaveMessage = 12;     // "Record data?", with an ink ribbon
     inline constexpr int kNoRibbonMessage = 13; // "If you have an ink ribbon, ...", without one
@@ -617,7 +530,7 @@ namespace enhanced::itembox
         return s.size() >= end.size() && s.substr(s.size() - end.size()) == end;
     }
 
-    // Message 12 asks for Use already (a mod's patched archive, or ours).
+    // Message 12 asks for Use already (patched before).
     inline bool SaveQuestionHasUse(std::string_view save)
     {
         return EndsWith(save, "<SEL Yes_No_Use>");
@@ -716,17 +629,4 @@ namespace enhanced::itembox
         return data != nullptr && size == static_cast<int64_t>(kVanillaSaveSize) && IsSaveFile(name);
     }
 
-    // The Box mode fallback without the item box hooks (itembox.cpp, InstallBoxSavePointFallback): the
-    // typewriter's Yes path at 0x57AE02 starts `push ebx; mov bl, [esp+0xF]` (the save point the script
-    // gave), and a jmp there runs this thunk. It replays the two instructions, clears the box flag 0x80
-    // in bl (`and bl, 0x7F`) and jumps back to `back` (0x57AE07), so the game saves the room's own
-    // typewriter id.
-    inline constexpr uint8_t kYesSavePointCode[5] = {0x53, 0x8A, 0x5C, 0x24, 0x0F};
-    inline void EmitBoxSavePointMask(enhanced::x86::Emitter& e, uintptr_t back)
-    {
-        e.Bytes(kYesSavePointCode, sizeof(kYesSavePointCode));
-        const uint8_t mask[] = {0x80, 0xE3, 0x7F}; // and bl, 0x7F
-        e.Bytes(mask, sizeof(mask));
-        e.Jmp(back);
-    }
 }
