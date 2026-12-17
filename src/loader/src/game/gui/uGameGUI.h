@@ -28,6 +28,11 @@ namespace game::gui
         /// @address 0x5EF150
         mt::cGUIInstAnimation* getInstAnimationFromIndex(uint32_t index);
 
+        /// An amount's colour for the bag windows' number objects, from sItem::GetPrintColor's 0xRRGGBBAA. The original
+        /// returns an MtColor through a hidden pointer: here it is out, which it returns.
+        /// @address 0x5EF0F0
+        static uint32_t* getColor(uint32_t* out, uint32_t rgba);
+
         /// The mouse's position (sMouse +0x20, +0x24) as floats, z and w 0. The original returns the MtVector3 by
         /// value: out is its hidden return pointer (__cdecl), and the function returns it.
         /// @address 0x5EF170

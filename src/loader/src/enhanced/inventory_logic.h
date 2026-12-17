@@ -127,16 +127,16 @@ namespace enhanced::inventory
 
     // --- Save data ----------------------------------------------------------------------------------
     // After everything else in data0.bin (the vanilla data, re0box's IBOX block, ...), one block:
-    //   "IBAG" u32 version (2) u32 slots (20)
-    //   slots x { u8 used; 2 bags x { i32 equipped; 2 x { i32 id; i32 count } } }
+    //   "IBAG" u32 version (3) u32 slots (20)
+    //   slots x { u8 used; u8 bag size (6 or 8); 2 bags x { i32 equipped; 2 x { i32 id; i32 count } } }
     //   u32 block size (all of it, this field and the magic below included) "IBAG"
-    // Version 1 (the 10-slot prototype) had 4 extra slots per bag; such a block is taken off the file
-    // but not read.
+    // The bag size is the game's (Options > Enhanced > Inventory size is for new games). Other versions
+    // (1: the 10-slot prototype's 4 extra slots; 2: no size) are taken off the file but not read.
     // The vanilla save holds slots 0-5, the personal item and the equipped index (-1 there when the
     // weapon is in an extra slot), so a save still loads without the mod; the extra slots are then lost.
     inline constexpr int kSaveSlots = 20;
     inline constexpr int kExtraSlots = kMaxSlots - kVanillaSlots;
-    inline constexpr uint32_t kSaveVersion = 2;
+    inline constexpr uint32_t kSaveVersion = 3;
 
     struct SavedBag
     {
@@ -146,6 +146,7 @@ namespace enhanced::inventory
     struct SavedSlot
     {
         bool used = false;
+        uint8_t slots = kVanillaSlots; // the bags' size in that game
         SavedBag bags[2];
     };
     struct SaveData
@@ -153,7 +154,7 @@ namespace enhanced::inventory
         SavedSlot slots[kSaveSlots];
     };
 
-    inline constexpr size_t kSaveSlotBytes = 1 + 2 * (4 + kExtraSlots * 8);
+    inline constexpr size_t kSaveSlotBytes = 2 + 2 * (4 + kExtraSlots * 8);
     inline constexpr size_t kSaveBlockBytes = 12 + kSaveSlots * kSaveSlotBytes + 8;
 
     inline void PutU32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
@@ -174,6 +175,7 @@ namespace enhanced::inventory
         for (const auto& slot : data.slots)
         {
             *p++ = slot.used ? 1 : 0;
+            *p++ = slot.slots;
             for (const auto& bag : slot.bags)
             {
                 PutU32(p, static_cast<uint32_t>(bag.equipped));
@@ -209,6 +211,8 @@ namespace enhanced::inventory
         for (auto& slot : read.slots)
         {
             slot.used = *p++ != 0;
+            slot.slots = ValidSize(*p) ? *p : static_cast<uint8_t>(kVanillaSlots);
+            p++;
             for (auto& bag : slot.bags)
             {
                 bag.equipped = static_cast<int32_t>(GetU32(p));

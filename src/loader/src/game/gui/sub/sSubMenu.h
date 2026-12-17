@@ -9,12 +9,21 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace mt
+{
+    class rTexture;
+}
+
 namespace game::gui
 {
     /// The inventory screen and what it opens (its update 0x5D8040).
     class sSubMenu
     {
     public:
+        /// The icon of item id (a texture the screen keeps loaded; take a reference to keep it).
+        /// @address 0x5D79B0
+        mt::rTexture* getItemTexture(int id);
+
         /// Whether the screen was opened to pick up an item (mMenuType 1 or 2): the item (uGUISubMenu::mPickupItemId)
         /// isn't in the bag yet. Our name.
         /// @address 0x5DCA80

@@ -140,6 +140,7 @@ namespace
     {
         SaveData data;
         data.slots[3].used = true;
+        data.slots[3].slots = 8;
         data.slots[3].bags[0].equipped = 9;
         data.slots[3].bags[0].extra[1] = {kHandgun, 15};
         data.slots[3].bags[1].extra[0] = {kGreenHerb, 1};
@@ -153,6 +154,8 @@ namespace
         SaveData read;
         CHECK(ReadSaveBlock(file.data(), file.size(), read) == kSaveBlockBytes);
         CHECK(read.slots[3].used);
+        CHECK(read.slots[3].slots == 8);
+        CHECK(read.slots[19].slots == 6);
         CHECK(read.slots[3].bags[0].equipped == 9);
         CHECK(read.slots[3].bags[0].extra[1].id == kHandgun);
         CHECK(read.slots[3].bags[0].extra[1].count == 15);
@@ -172,7 +175,7 @@ namespace
         CHECK(ReadSaveBlock(file.data(), 10, untouched) == 0);
         CHECK(untouched.slots[1].used);
 
-        // A version 1 block (the 10-slot prototype's, 1480 bytes) is taken off but not read.
+        // A version 1 block (the 10-slot prototype's, 1480 bytes) is taken off but not read, as is version 2.
         std::vector<uint8_t> old(100, 0xAB);
         old.resize(100 + 1480, 0);
         std::memcpy(old.data() + 100, "IBAG", 4);

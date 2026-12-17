@@ -18,6 +18,8 @@ namespace game::chara
     public:
         /// The slots, not counting the personal item.
         static constexpr int kSlots = 6;
+        /// Where mSlots starts (slot(index) counts from there).
+        static constexpr size_t kSlotsOffset = 0x04;
 
         /// A slot. Its tsl::array accessors (0x4DD610 the slot, 0x4DD640 its id, 0x4DD670 its amount, 0x4DDE20 a
         /// store) assert that the index is under kSlots.
@@ -55,6 +57,14 @@ namespace game::chara
         /// @address 0x4DBBE0
         uint8_t UseRecoveryItem(uPlayerBase* player, int32_t id);
 
+        /// Slot `index`'s slot. The game's are 0..5 (mSlots; 6 is the personal item). A bag that has more
+        /// (enhanced/inventory.cpp's 8-slot bags: slots 8 and 9 at +0x44 and +0x4C, after the equipped slot and an
+        /// unused word) keeps them after the struct, so an index past mSlots is read from there.
+        Slot& slot(int index)
+        {
+            return reinterpret_cast<Slot*>(reinterpret_cast<uint8_t*>(this) + kSlotsOffset)[index];
+        }
+
         /// The amount the inventory shows for slot's item: 0xFFFF for an infinite weapon.
         /// @address 0x4DC290
         uint32_t getItemNumForUI(uint32_t slot);
@@ -65,7 +75,7 @@ namespace game::chara
         int32_t mEquipped;      ///< +0x3C, the equipped slot 0..5, or -1.
     };
     static_assert(sizeof(cBaggage) == 0x40);
-    static_assert(offsetof(cBaggage, mSlots) == 0x04);
+    static_assert(offsetof(cBaggage, mSlots) == cBaggage::kSlotsOffset);
     static_assert(offsetof(cBaggage, mPersonal) == 0x34);
     static_assert(offsetof(cBaggage, mEquipped) == 0x3C);
 }

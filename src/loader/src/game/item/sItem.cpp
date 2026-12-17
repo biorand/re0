@@ -7,6 +7,7 @@ namespace game::chara
     void sItem::BagFill() { interop::call<0x4DC710, &sItem::BagFill>(this); }
     int sItem::GetBlock(int id) { return interop::call<0x4DC820, &sItem::GetBlock>(this, id); }
     cBaggage* sItem::GetMainBag() { return interop::call<0x4DC8E0, &sItem::GetMainBag>(this); }
+    uint32_t sItem::GetPrintColor(int id) { return interop::call<0x4DC9C0, &sItem::GetPrintColor>(this, id); }
     cBaggage* sItem::GetSubBag() { return interop::call<0x4DCA00, &sItem::GetSubBag>(this); }
     bool sItem::IsLayDown(int id) { return interop::call<0x4DCA70, &sItem::IsLayDown>(this, id); }
     bool sItem::IsLayDownEvent(uint32_t area, int id) { return interop::call<0x4DCAC0, &sItem::IsLayDownEvent>(this, area, id); }

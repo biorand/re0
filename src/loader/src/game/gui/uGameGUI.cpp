@@ -7,6 +7,7 @@
 namespace game::gui
 {
     int uGameGUI::SC_FXReq(uint32_t id) { return interop::call<0x5EECC0, &uGameGUI::SC_FXReq>(id); }
+    uint32_t* uGameGUI::getColor(uint32_t* out, uint32_t rgba) { return interop::call<0x5EF0F0, &uGameGUI::getColor>(out, rgba); }
     mt::cGUIInstAnimation* uGameGUI::getInstAnimationFromIndex(uint32_t index) { return interop::call<0x5EF150, &uGameGUI::getInstAnimationFromIndex>(this, index); }
     mt::MtVector3* uGameGUI::getMousePos(mt::MtVector3* out) { return interop::call<0x5EF170, &uGameGUI::getMousePos>(out); }
     mt::cGUIObject* uGameGUI::getObjMessageGameFromIndex(mt::cGUIInstAnimation* inst, uint32_t index) { return interop::call<0x5EF240, &uGameGUI::getObjMessageGameFromIndex>(this, inst, index); }

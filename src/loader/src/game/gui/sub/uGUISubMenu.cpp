@@ -22,10 +22,12 @@
 #include "game/script/sEventScript.h"
 #include "game/unit/sGameUnit.h"
 #include "mt/MtMatrix.h"
+#include "mt/cResource.h"
 #include "mt/sKeyboard.h"
 
 namespace game::gui
 {
+    void uGUISubMenu::_setupItemBag_setItemNum(mt::cGUIObject* number, int id, int amount) { interop::call<0x5DC090, &uGUISubMenu::_setupItemBag_setItemNum>(this, number, id, amount); }
     void uGUISubMenu::changeFlow(int flow) { interop::call<0x5DC170, &uGUISubMenu::changeFlow>(this, flow); }
     bool uGUISubMenu::checkPlayerChange(bool flag) { return interop::call<0x5DC1B0, &uGUISubMenu::checkPlayerChange>(this, flag); }
     void uGUISubMenu::endItemProperty() { interop::call<0x5DC270, &uGUISubMenu::endItemProperty>(this); }
@@ -40,7 +42,6 @@ namespace game::gui
     void uGUISubMenu::setDescriptionMessage(int type, uint32_t id) { interop::call<0x5E6630, &uGUISubMenu::setDescriptionMessage>(this, type, id); }
     void uGUISubMenu::setPadWaitMessage(int type, uint32_t id) { interop::call<0x5E66A0, &uGUISubMenu::setPadWaitMessage>(this, type, id); }
     void uGUISubMenu::setupItemBag() { interop::call<0x5E7240, &uGUISubMenu::setupItemBag>(this); }
-    void uGUISubMenu::setupItemBagOnDivide() { interop::call<0x5E7370, &uGUISubMenu::setupItemBagOnDivide>(this); }
     void uGUISubMenu::setupPlayerStatus() { interop::call<0x5E7C30, &uGUISubMenu::setupPlayerStatus>(this); }
     void uGUISubMenu::startItemProperty(int mode, bool flag) { interop::call<0x5E8160, &uGUISubMenu::startItemProperty>(this, mode, flag); }
 
@@ -146,34 +147,153 @@ namespace game::gui
         }
     }
 
+    /// How many slots bag has: the game's 6, or spSlotCells's count (its 8-slot bags).
+    int uGUISubMenu::slotCount(chara::cBaggage* bag)
+    {
+        return spSlotCells != nullptr && bag != nullptr ? spSlotCells->count(bag) : kSlots;
+    }
+
+    /// The slot index at position: the same number for the game's 6, spSlotCells's index past them.
+    int uGUISubMenu::slotAt(int position)
+    {
+        return spSlotCells != nullptr && position >= kSlots ? spSlotCells->index(position) : position;
+    }
+
+    /// The position of slot index slot (the inverse of slotAt).
+    int uGUISubMenu::positionOf(int slot)
+    {
+        if (spSlotCells == nullptr || slot < kSlots)
+            return slot;
+        for (int position = kSlots; position < 2 * kSlots; position++)
+            if (spSlotCells->index(position) == slot)
+                return position;
+        return slot;
+    }
+
     /// The icon of a bag window's slot. The cursor is placed on it.
     mt::cGUIInstAnimation* uGUISubMenu::slotIcon(BagWindow& window, int slot)
     {
-        return window.mpIcons[slot]; // SLOT: a slot's icon in a bag window (its position is where the cursor goes)
+        const int position = positionOf(slot);
+        mt::cGUIInstAnimation* icon =
+            position < BagWindow::kSlots ? nullptr : spSlotCells->icon(&window == &mMainBag, position);
+        // Without the extension's cell (not made yet), the third row's stands in.
+        return icon != nullptr ? icon : window.mpIcons[position < BagWindow::kSlots ? position : 4 + (position & 1)];
     }
 
     /// The big icon of the row (pair of slots) that slot is in. A two-slot item shows on it.
     mt::cGUIInstAnimation* uGUISubMenu::pairIcon(BagWindow& window, int slot)
     {
-        return window.mpPairIcons[slot / 2]; // SLOT: the row's big icon
+        const int row = positionOf(slot) / 2;
+        mt::cGUIInstAnimation* icon =
+            row < BagWindow::kPairs ? nullptr : spSlotCells->pairIcon(&window == &mMainBag, row);
+        return icon != nullptr ? icon : window.mpPairIcons[row < BagWindow::kPairs ? row : BagWindow::kPairs - 1];
+    }
+
+    /// The amount (its instance) of a bag window's slot.
+    mt::cGUIInstAnimation* uGUISubMenu::slotAmount(BagWindow& window, int slot)
+    {
+        const int position = positionOf(slot);
+        mt::cGUIInstAnimation* amount =
+            position < BagWindow::kSlots ? nullptr : spSlotCells->amount(&window == &mMainBag, position);
+        return amount != nullptr ? amount
+                                 : window.mpCounts[position < BagWindow::kSlots ? position : 4 + (position & 1)];
+    }
+
+    /// The number object of a bag window's slot's amount.
+    mt::cGUIObject* uGUISubMenu::slotAmountNumber(BagWindow& window, int slot)
+    {
+        const int position = positionOf(slot);
+        mt::cGUIObject* number =
+            position < BagWindow::kSlots ? nullptr : spSlotCells->amountNumber(&window == &mMainBag, position);
+        return number != nullptr ? number
+                                 : window.mpCountObjects[position < BagWindow::kSlots ? position : 4 + (position & 1)];
+    }
+
+    /// Shows item id's icon on a bag window's slot: the window's texture id for the slot (the tables 0xCE21CC for
+    /// mMainBag, 0xCE21F8 for mSubBag; the Switch build's msaMainSmallItemTexId, msaSubSmallItemTexId) gets the
+    /// item's texture, as setupItemBagOnDivide (0x5E74B6) does.
+    void uGUISubMenu::setSlotIconItem(BagWindow& window, int slot, int id)
+    {
+        const bool main = &window == &mMainBag;
+        const int position = positionOf(slot);
+        if (position >= BagWindow::kSlots)
+        {
+            spSlotCells->setIconItem(main, position, id);
+            return;
+        }
+        mt::rTexture* texture = subMenu()->getItemTexture(id);
+        texture->addRef();
+        const uint32_t* ids = main ? saMainSmallItemTexId : saSubSmallItemTexId;
+        mt::rTexture* old = mpGUI->replaceTexture(ids[position], texture);
+        if (old != nullptr)
+            old->release();
+    }
+
+    /// Redraws both bag windows during a divide (setupItemBagOnDivide, 0x5E7370, ported for slots past the window's
+    /// six): the windows from the bags (setupItemBag), then the two slots with mDivideAmount moved from the partner's
+    /// slot (mPartnerCursor) into the cursor's (mCursor). An empty one of the two shows the other's item. Both amounts
+    /// get the item's colour.
+    /// @address 0x5E7370
+    void uGUISubMenu::setupItemBagOnDivide()
+    {
+        chara::cBaggage* mainBag = items()->GetMainBag();
+        chara::cBaggage* subBag = items()->GetSubBag();
+        if (subBag == nullptr)
+            return;
+        setupItemBag();
+        const chara::cBaggage::Slot& mainSlot = mainBag->slot(mCursor);
+        const chara::cBaggage::Slot& subSlot = subBag->slot(mPartnerCursor);
+        int id;
+        if (mainSlot.mId == 0)
+        {
+            // 0x5E74B6: the cursor's slot is empty: it shows the partner's item.
+            id = subSlot.mId;
+            setSlotIconItem(mMainBag, mCursor, id);
+            setInstActiveEx(slotIcon(mMainBag, mCursor), true);
+            setInstActiveEx(slotAmount(mMainBag, mCursor), true);
+        }
+        else if (subSlot.mId == 0)
+        {
+            // 0x5E7519: the partner's slot is empty: it shows the cursor's item.
+            id = mainSlot.mId;
+            setSlotIconItem(mSubBag, mPartnerCursor, id);
+            setInstActiveEx(slotIcon(mSubBag, mPartnerCursor), true);
+            setInstActiveEx(slotAmount(mSubBag, mPartnerCursor), true);
+        }
+        else
+            id = mainSlot.mId;
+        uint32_t color = 0;
+        getColor(&color, items()->GetPrintColor(id));
+        mt::cGUIObject* mainNumber = slotAmountNumber(mMainBag, mCursor);
+        mt::cGUIObject* subNumber = slotAmountNumber(mSubBag, mPartnerCursor);
+        _setupItemBag_setItemNum(mainNumber, id, mainSlot.mAmount + mDivideAmount);
+        _setupItemBag_setItemNum(subNumber, id, subSlot.mAmount - mDivideAmount);
+        mainNumber->setColor(&color);
+        subNumber->setColor(&color);
     }
 
     /// The slot of a bag window under the mouse, or -1 for none. The original's loops at 0x5E23CB and the like: first
     /// the rows' big icons (a hit on one is the row's first slot), then the slots whose own icon shows, or whose row's
-    /// big icon doesn't.
-    int uGUISubMenu::hitBagSlot(BagWindow& window, const mt::MtVector3& mouse)
+    /// big icon doesn't. bag's slots past the window's six are tested in the extension's cells.
+    int uGUISubMenu::hitBagSlot(BagWindow& window, chara::cBaggage* bag, const mt::MtVector3& mouse)
     {
-        for (int pair = 0; pair < BagWindow::kPairs; pair++)
+        const bool main = &window == &mMainBag;
+        const int count = slotCount(bag);
+        for (int row = 0; row < count / 2; row++)
         {
-            mt::cGUIInstAnimation* icon = window.mpPairIcons[pair];
-            if ((icon->mFlags & 1) != 0 && isHitMouse(icon, window.mpPairHits[pair], mouse, true))
-                return pair * 2; // SLOT: the row's first slot
+            mt::cGUIInstAnimation* icon = pairIcon(window, slotAt(row * 2));
+            mt::cGUIObject* hit = row < BagWindow::kPairs ? window.mpPairHits[row] : spSlotCells->pairHit(main, row);
+            if (hit != nullptr && (icon->mFlags & 1) != 0 && isHitMouse(icon, hit, mouse, true))
+                return slotAt(row * 2); // SLOT: the row's first slot
         }
-        for (int slot = 0; slot < BagWindow::kSlots; slot++)
+        for (int position = 0; position < count; position++)
         {
+            const int slot = slotAt(position);
             mt::cGUIInstAnimation* icon = slotIcon(window, slot);
-            if (((icon->mFlags & 1) != 0 || (pairIcon(window, slot)->mFlags & 1) == 0) &&
-                isHitMouse(icon, window.mpIconHits[slot], mouse, false))
+            mt::cGUIObject* hit =
+                position < BagWindow::kSlots ? window.mpIconHits[position] : spSlotCells->iconHit(main, position);
+            if (hit != nullptr && ((icon->mFlags & 1) != 0 || (pairIcon(window, slot)->mFlags & 1) == 0) &&
+                isHitMouse(icon, hit, mouse, false))
                 return slot;
         }
         return -1;
@@ -182,7 +302,7 @@ namespace game::gui
     /// How many slots the item in a bag slot takes: 2 for a two-slot item, else 1 (sItem::GetBlock).
     int uGUISubMenu::slotBlock(chara::cBaggage* bag, int slot)
     {
-        return items()->GetBlock(bag->mSlots[slot].mId);
+        return items()->GetBlock(bag->slot(slot).mId);
     }
 
     /// The inventory screen's state machine (0x5E1D10), run once a frame.
@@ -386,9 +506,10 @@ namespace game::gui
             if (mCursorOnPersonal != 1)
             {
                 // inventory.cpp patches 0x5E1FF8: the up move (cursor - 2; from the top row into the commands).
-                const int cursor = mCursor - 2; // SLOT: a row up
-                if (cursor >= 0)
+                const int up = positionOf(mCursor) - 2; // SLOT: a row up
+                if (up >= 0)
                 {
+                    const int cursor = slotAt(up);
                     mCursor = cursor;
                     // SLOT: onto a row's second slot: a two-slot item there takes the row's first.
                     if (cursor % 2 != 0)
@@ -415,15 +536,16 @@ namespace game::gui
         {
             if (mCursorOnPersonal == 1)
                 return Next::Visibility;
-            const int cursor = mCursor + 2; // SLOT: a row down
+            bag = items()->GetMainBag();
+            const int down = positionOf(mCursor) + 2; // SLOT: a row down
             // inventory.cpp patches 0x5E20E2: the down move's bound (6).
-            if (cursor >= kSlots) // SLOT: past the last row, the cursor stays
+            if (down >= slotCount(bag)) // SLOT: past the last row, the cursor stays
                 return Next::Visibility;
+            const int cursor = slotAt(down);
             mCursor = cursor;
             if (mCursorOnSecondHalf == 1)
             {
                 // SLOT: back to the row's second slot when the item below isn't a two-slot one.
-                bag = items()->GetMainBag();
                 if (slotBlock(bag, cursor) == 1)
                 {
                     mCursor++;
@@ -438,15 +560,13 @@ namespace game::gui
             if (subMenu()->mMenuType == 3)
             {
                 // SLOT: an event's item selection runs through the slots in a line, wrapping at 0.
-                mCursor--;
-                if (mCursor < 0)
-                    mCursor = kSlots - 1;
-                if (mCursor != 0)
-                {
-                    bag = items()->GetMainBag();
-                    if (slotBlock(bag, mCursor - 1) == 2)
-                        mCursor--;
-                }
+                bag = items()->GetMainBag();
+                int position = positionOf(mCursor) - 1;
+                if (position < 0)
+                    position = slotCount(bag) - 1;
+                mCursor = slotAt(position);
+                if (position != 0 && slotBlock(bag, slotAt(position - 1)) == 2)
+                    mCursor = slotAt(position - 1);
                 mCursorOnSecondHalf = 0;
                 SC_FXReq(kSoundCursor);
                 return Next::Visibility;
@@ -477,20 +597,21 @@ namespace game::gui
             if (slotBlock(bag, mCursor) == 2)
             {
                 // SLOT: over a two-slot item, wrapping at the end.
-                mCursor += 2;
-                if (mCursor >= kSlots)
-                    mCursor = 0;
+                const int next = positionOf(mCursor) + 2;
+                mCursor = next >= slotCount(bag) ? 0 : slotAt(next);
                 mCursorOnSecondHalf = 0;
                 SC_FXReq(kSoundCursor);
                 return Next::Visibility;
             }
             // SLOT: the next slot, wrapping at the end.
-            mCursor++;
-            if (mCursor >= kSlots)
+            const int next = positionOf(mCursor) + 1;
+            if (next >= slotCount(bag))
             {
                 mCursorOnSecondHalf = 0;
                 mCursor = 0;
             }
+            else
+                mCursor = slotAt(next);
             SC_FXReq(kSoundCursor);
             return Next::Visibility;
         }
@@ -522,7 +643,7 @@ namespace game::gui
                 }
             }
         }
-        const int slot = hitBagSlot(mMainBag, *in.mouse); // SLOT: the slot under the mouse, or -1
+        const int slot = hitBagSlot(mMainBag, items()->GetMainBag(), *in.mouse); // SLOT: the slot under the mouse
         if (slot >= 0)
         {
             if (mCursorOnPersonal == 0 && mCursor == slot)
@@ -559,7 +680,7 @@ namespace game::gui
             return bagStartItem();
 
         chara::cBaggage* bag = items()->GetMainBag();
-        const int id = bag->mSlots[mCursor].mId;
+        const int id = bag->slot(mCursor).mId;
         if (id == 0)
             return Next::Visibility;
         const int area = scene::sSceneInfo::xlateAreaNoRev(
@@ -567,7 +688,7 @@ namespace game::gui
         // Gives the cursor's item to the event: it is removed from the bag and kept in sSubMenu.
         auto give = [&] {
             mEventItemDone = 1;
-            const int amount = items()->GetMainBag()->mSlots[mCursor].mAmount;
+            const int amount = items()->GetMainBag()->slot(mCursor).mAmount;
             sSubMenu* sub = subMenu();
             sub->mSelectedItem = id;
             sub->mSelectedAmount = amount;
@@ -627,7 +748,7 @@ namespace game::gui
         }
         else
         {
-            const int id = items()->GetMainBag()->mSlots[mCursor].mId;
+            const int id = items()->GetMainBag()->slot(mCursor).mId;
             if (id == 0)
             {
                 if (mPartnerMode != 0)
@@ -769,7 +890,7 @@ namespace game::gui
                 }
             }
         }
-        const int slot = hitBagSlot(mMainBag, *in.mouse); // SLOT: the slot under the mouse, or -1
+        const int slot = hitBagSlot(mMainBag, items()->GetMainBag(), *in.mouse); // SLOT: the slot under the mouse
         if (slot >= 0)
         {
             SC_FXReq(kSoundCursor);
@@ -1075,7 +1196,7 @@ namespace game::gui
         else if (mCursorOnPersonal == 1)
             id = bag->mPersonal.mId;
         else
-            id = bag->mSlots[mCursor].mId;
+            id = bag->slot(mCursor).mId;
         bool pickupDone = false; // the original's [esp+0x16]
 
         // Refuses with message `message` (a sound, and the window stays).
@@ -1188,11 +1309,11 @@ namespace game::gui
             if (slot == 10)
             {
                 // SLOT: it went onto the ammo of the weapon in the bag (item 0xE): equip that one.
-                int i = 0;
-                while (i < kSlots && bag->mSlots[i].mId != 0xE)
-                    i++;
-                // uGUISubMenu.cpp line 0x1538: assert(false) when there is none (i == 6).
-                slot = i;
+                int position = 0;
+                while (position < slotCount(bag) && bag->slot(slotAt(position)).mId != 0xE)
+                    position++;
+                // uGUISubMenu.cpp line 0x1538: assert(false) when there is none (position == the slot count).
+                slot = slotAt(position);
             }
             else if (slot == -1)
             {
@@ -1226,7 +1347,7 @@ namespace game::gui
     /// @address 0x5E3899
     uGUISubMenu::Next uGUISubMenu::itemDrop()
     {
-        const int id = items()->GetMainBag()->mSlots[mCursor].mId;
+        const int id = items()->GetMainBag()->slot(mCursor).mId;
         if (isOmakeItem(id))
         {
             setPadWaitMessage(kMessageStatus, 0x40);
@@ -1325,9 +1446,9 @@ namespace game::gui
         if ((in.repeat & kPadUp) != 0)
         {
             // itembox.cpp patches 0x5E3BDA: up from the top row scrolls the box (Hook_ScrollUp).
-            if (mPartnerCursor < 2) // SLOT: the top row
+            if (positionOf(mPartnerCursor) < 2) // SLOT: the top row
                 return Next::Visibility;
-            mPartnerCursor -= 2; // SLOT: a row up
+            mPartnerCursor = slotAt(positionOf(mPartnerCursor) - 2); // SLOT: a row up
             subBag = items()->GetSubBag();
             if (subBag == nullptr)
             {
@@ -1346,11 +1467,11 @@ namespace game::gui
         }
         if ((in.repeat & kPadDown) != 0)
         {
-            const int cursor = mPartnerCursor + 2; // SLOT: a row down
+            const int down = positionOf(mPartnerCursor) + 2; // SLOT: a row down
             // itembox.cpp patches 0x5E3CA5: down from the bottom row scrolls the box (Hook_ScrollDown).
-            if (cursor >= kSlots) // SLOT: past the last row, the cursor stays
+            if (down >= slotCount(items()->GetSubBag())) // SLOT: past the last row, the cursor stays
                 return Next::Visibility;
-            mPartnerCursor = cursor;
+            mPartnerCursor = slotAt(down);
             if (mPartnerOnSecondHalf == 1)
             {
                 subBag = items()->GetSubBag();
@@ -1373,11 +1494,12 @@ namespace game::gui
         if ((in.repeat & kPadLeft) != 0)
         {
             // SLOT: the previous slot, wrapping at 0.
-            mPartnerCursor--;
-            // itembox.cpp patches 0x5E3D61: left from slot 0 scrolls the box (Hook_ScrollLeft) instead of the wrap.
-            if (mPartnerCursor < 0)
-                mPartnerCursor = kSlots - 1;
             subBag = items()->GetSubBag();
+            int position = positionOf(mPartnerCursor) - 1;
+            // itembox.cpp patches 0x5E3D61: left from slot 0 scrolls the box (Hook_ScrollLeft) instead of the wrap.
+            if (position < 0)
+                position = slotCount(subBag) - 1;
+            mPartnerCursor = slotAt(position);
             if (subBag == nullptr)
             {
                 // uGUISubMenu.cpp line 0x167A: assert(pSubBag != nullptr).
@@ -1397,8 +1519,9 @@ namespace game::gui
             if (subBag != nullptr && slotBlock(subBag, mPartnerCursor) == 2)
             {
                 // SLOT: over a two-slot item, wrapping at the end.
-                mPartnerCursor += 2;
-                if (mPartnerCursor >= kSlots)
+                const int next = positionOf(mPartnerCursor) + 2;
+                mPartnerCursor = next >= slotCount(subBag) ? 0 : slotAt(next);
+                if (next >= slotCount(subBag))
                 {
                     // itembox.cpp patches 0x5E3ECA: past the end scrolls the box (Hook_ScrollRightTwo).
                     mPartnerCursor = 0;
@@ -1412,10 +1535,9 @@ namespace game::gui
             }
             // uGUISubMenu.cpp line 0x1689: assert(pSubBag != nullptr) when it is null, then this step.
             // SLOT: the next slot, wrapping at the end.
-            mPartnerCursor++;
+            const int next = positionOf(mPartnerCursor) + 1;
             // itembox.cpp patches 0x5E3E6D: past the end scrolls the box (Hook_ScrollRight) instead of the wrap.
-            if (mPartnerCursor >= kSlots)
-                mPartnerCursor = 0;
+            mPartnerCursor = next >= slotCount(subBag) ? 0 : slotAt(next);
             mPartnerOnSecondHalf = 0;
             SC_FXReq(kSoundCursor);
             return Next::Visibility;
@@ -1425,7 +1547,7 @@ namespace game::gui
         if (!isMouseClick())
             return Next::Visibility;
         getMousePos(in.mouse);
-        const int slot = hitBagSlot(mSubBag, *in.mouse); // SLOT: the slot under the mouse, or -1
+        const int slot = hitBagSlot(mSubBag, items()->GetSubBag(), *in.mouse); // SLOT: the slot under the mouse
         if (slot < 0)
             return Next::Visibility;
         if (mPartnerCursor == slot)
@@ -1455,8 +1577,8 @@ namespace game::gui
         }
         chara::uPlayerBase* mainPlayer = getMainPlayer();
         chara::uPlayerBase* subPlayer = getSubPlayer();
-        const int mainId = mainBag->mSlots[mCursor].mId;
-        const int subId = subBag->mSlots[mPartnerCursor].mId;
+        const int mainId = mainBag->slot(mCursor).mId;
+        const int subId = subBag->slot(mPartnerCursor).mId;
 
         // Refuses with message `message` (a sound, and the window stays).
         auto refuse = [&](uint32_t message) {
@@ -1474,12 +1596,12 @@ namespace game::gui
         };
         if (mainPlayer->getScene()->mBaseRoom == 0xA4 && mainPlayer->getThink()->getStatus() == 0 &&
             mainPlayer->getThink()->getAction() == 0xF &&
-            heldAtShaft(mainPlayer, items()->GetMainBag()->mSlots[mCursor].mId))
+            heldAtShaft(mainPlayer, items()->GetMainBag()->slot(mCursor).mId))
             return refuse(0x15);
         // itembox.cpp patches 0x5E40E3: skips the partner's check while the box is open (no partner).
         if (subPlayer->getScene()->mBaseRoom == 0xA4 && subPlayer->getThink()->getStatus() == 0 &&
             subPlayer->getThink()->getAction() == 0xF &&
-            heldAtShaft(subPlayer, items()->GetSubBag()->mSlots[mPartnerCursor].mId))
+            heldAtShaft(subPlayer, items()->GetSubBag()->slot(mPartnerCursor).mId))
             return refuse(0x15);
 
         // 0x5E41AD: a two-slot item needs a free slot in the other bag (its own slot counts when it is empty).
@@ -1513,8 +1635,8 @@ namespace game::gui
         if ((mainId == 0xE && mainBag->getItemNumForUI(static_cast<uint32_t>(mCursor)) == 0xFFFF) ||
             (subId == 0xE && subBag->getItemNumForUI(static_cast<uint32_t>(mPartnerCursor)) == 0xFFFF))
             divide = false;
-        const int mainAmount = mainBag->mSlots[mCursor].mAmount;
-        const int subAmount = subBag->mSlots[mPartnerCursor].mAmount;
+        const int mainAmount = mainBag->slot(mCursor).mAmount;
+        const int subAmount = subBag->slot(mPartnerCursor).mAmount;
         if (divide && ((mainAmount != 0xFFFF && subAmount != 0xFFFF && isDivideItem(mainId, subId)) ||
                        isDivideItem(subId, mainId)))
         {
@@ -1535,9 +1657,9 @@ namespace game::gui
         }
         items()->trade(mCursor, mPartnerCursor);
         // SLOT: a two-slot item's second half (0xB4) under a cursor: the cursor goes to its first.
-        if (mainBag->mSlots[mCursor].mId == 0xB4)
+        if (mainBag->slot(mCursor).mId == 0xB4)
             mCursor--;
-        if (subBag->mSlots[mPartnerCursor].mId == 0xB4)
+        if (subBag->slot(mPartnerCursor).mId == 0xB4)
             mPartnerCursor--;
         mCursorOnSecondHalf = 0;
         setupItemBag();
@@ -1639,16 +1761,16 @@ namespace game::gui
         chara::cBaggage* subBag = items()->GetSubBag();
         if (subBag == nullptr)
             return Next::Description;
-        const int id = mainBag->mSlots[mCursor].mId != 0 ? mainBag->mSlots[mCursor].mId
-                                                         : subBag->mSlots[mPartnerCursor].mId;
+        const int id = mainBag->slot(mCursor).mId != 0 ? mainBag->slot(mCursor).mId
+                                                         : subBag->slot(mPartnerCursor).mId;
         chara::cBaggage::Slot mainSlot;
         mainSlot.mId = id;
-        mainSlot.mAmount = mainBag->mSlots[mCursor].mAmount + mDivideAmount;
+        mainSlot.mAmount = mainBag->slot(mCursor).mAmount + mDivideAmount;
         chara::cBaggage::Slot subSlot;
         subSlot.mId = id;
-        subSlot.mAmount = subBag->mSlots[mPartnerCursor].mAmount - mDivideAmount;
-        mainBag->mSlots[mCursor] = mainSlot;
-        subBag->mSlots[mPartnerCursor] = subSlot;
+        subSlot.mAmount = subBag->slot(mPartnerCursor).mAmount - mDivideAmount;
+        mainBag->slot(mCursor) = mainSlot;
+        subBag->slot(mPartnerCursor) = subSlot;
         items()->BagFill();
         setupItemBag();
         endItemProperty();
@@ -1677,10 +1799,10 @@ namespace game::gui
         bool fromMain;  // the original's [esp+0x17]
         if ((in.repeat & kPadLeft) == 0 && (in.trigger & kPadDivideAllLeft) == 0)
         {
-            const chara::cBaggage::Slot& subSlot = subBag->mSlots[mPartnerCursor];
+            const chara::cBaggage::Slot& subSlot = subBag->slot(mPartnerCursor);
             giverId = subSlot.mId;
             const int subAmount = subSlot.mAmount;
-            const chara::cBaggage::Slot& mainSlot = mainBag->mSlots[mCursor];
+            const chara::cBaggage::Slot& mainSlot = mainBag->slot(mCursor);
             takerId = mainSlot.mId;
             mainAmount = mainSlot.mAmount;
             giverLeft = subAmount - mDivideAmount;
@@ -1689,10 +1811,10 @@ namespace game::gui
         }
         else
         {
-            const chara::cBaggage::Slot& mainSlot = mainBag->mSlots[mCursor];
+            const chara::cBaggage::Slot& mainSlot = mainBag->slot(mCursor);
             giverId = mainSlot.mId;
             mainAmount = mainSlot.mAmount;
-            const chara::cBaggage::Slot& subSlot = subBag->mSlots[mPartnerCursor];
+            const chara::cBaggage::Slot& subSlot = subBag->slot(mPartnerCursor);
             takerId = subSlot.mId;
             const int subAmount = subSlot.mAmount;
             fromMain = true;
@@ -1754,7 +1876,7 @@ namespace game::gui
             mState = kStateItem;
             return Next::Visibility;
         }
-        preLoadItemModel(0x71, items()->GetMainBag()->mSlots[mCursor].mId);
+        preLoadItemModel(0x71, items()->GetMainBag()->slot(mCursor).mId);
         SC_FXReq(kSoundDecide);
         mState = kStateDrop;
         return Next::Visibility;
@@ -1770,7 +1892,7 @@ namespace game::gui
             return Next::Visibility;
         chara::uPlayerBase* player = chara::sPlayer::m_instance->getMain();
         chara::cBaggage* bag = items()->GetMainBag();
-        const int id = bag->mSlots[mCursor].mId;
+        const int id = bag->slot(mCursor).mId;
         mt::MtMatrix matrix = mt::MtMatrix::Identity;
         mt::MtVector3 angle;
         matrix.mulRotTransXYZ(*player->getAngle(&angle), player->mPos);
@@ -1779,7 +1901,7 @@ namespace game::gui
         matrix.m[3][1] = height + matrix.m[3][1];
         chara::ItemData item;
         item.mId = id;
-        item.mAmount = bag->mSlots[mCursor].mAmount;
+        item.mAmount = bag->slot(mCursor).mAmount;
         mt::MtVector3 position;
         position.x = matrix.m[3][0];
         position.y = matrix.m[3][1];
@@ -1819,9 +1941,9 @@ namespace game::gui
         {
             if (mCombineOnPersonal != 0)
                 return Next::Visibility;
-            if (mCombineCursor < 2) // SLOT: the top row
+            if (positionOf(mCombineCursor) < 2) // SLOT: the top row
                 return Next::Visibility;
-            const int cursor = mCombineCursor - 2; // SLOT: a row up
+            const int cursor = slotAt(positionOf(mCombineCursor) - 2); // SLOT: a row up
             mCombineCursor = cursor;
             if (cursor % 2 != 0) // SLOT: a row's second slot
             {
@@ -1839,9 +1961,10 @@ namespace game::gui
         {
             if (mCombineOnPersonal != 0)
                 return Next::Visibility;
-            const int cursor = mCombineCursor + 2; // SLOT: a row down
-            if (cursor >= kSlots)                  // SLOT: past the last row, the cursor stays
+            const int down = positionOf(mCombineCursor) + 2; // SLOT: a row down
+            if (down >= slotCount(items()->GetMainBag()))   // SLOT: past the last row, the cursor stays
                 return Next::Visibility;
+            const int cursor = slotAt(down);
             mCombineCursor = cursor;
             if (mCombineOnSecondHalf == 1)
             {
@@ -1882,8 +2005,9 @@ namespace game::gui
             if (slotBlock(bag, mCombineCursor) == 2)
             {
                 // SLOT: over a two-slot item, wrapping at the end.
-                mCombineCursor += 2;
-                if (mCombineCursor >= kSlots)
+                const int next = positionOf(mCombineCursor) + 2;
+                mCombineCursor = next >= slotCount(bag) ? 0 : slotAt(next);
+                if (next >= slotCount(bag))
                 {
                     mCombineCursor = 0;
                     mCombineOnSecondHalf = 0;
@@ -1895,9 +2019,8 @@ namespace game::gui
                 return Next::Visibility;
             }
             // SLOT: the next slot, wrapping at the end.
-            mCombineCursor++;
-            if (mCombineCursor >= kSlots)
-                mCombineCursor = 0;
+            const int next = positionOf(mCombineCursor) + 1;
+            mCombineCursor = next >= slotCount(bag) ? 0 : slotAt(next);
             mCombineOnSecondHalf = 0;
             SC_FXReq(kSoundCursor);
             return Next::Visibility;
@@ -1907,7 +2030,7 @@ namespace game::gui
         if (!isMouseClick())
             return Next::Visibility;
         getMousePos(in.mouse);
-        const int slot = hitBagSlot(mMainBag, *in.mouse); // SLOT: the slot under the mouse, or -1
+        const int slot = hitBagSlot(mMainBag, items()->GetMainBag(), *in.mouse); // SLOT: the slot under the mouse
         if (slot >= 0)
         {
             if (mCombineOnPersonal == 0 && mCombineCursor == slot)
@@ -1956,13 +2079,13 @@ namespace game::gui
         }
         else
         {
-            id = items()->GetMainBag()->mSlots[mCombineCursor].mId;
+            id = items()->GetMainBag()->slot(mCombineCursor).mId;
             if (id == 0)
             {
                 SC_FXReq(kSoundRefuse);
                 return Next::Visibility;
             }
-            amount = items()->GetMainBag()->mSlots[mCombineCursor].mAmount;
+            amount = items()->GetMainBag()->slot(mCombineCursor).mAmount;
         }
         if (executeCombine(id, amount) != 1)
             return Next::Visibility;
@@ -2128,7 +2251,7 @@ namespace game::gui
                 describeItem(items()->GetMainBag()->mPersonal.mId);
             }
             else if (personal == 0)
-                describeItem(items()->GetMainBag()->mSlots[slot].mId);
+                describeItem(items()->GetMainBag()->slot(slot).mId);
             else
                 describeItem(items()->GetMainBag()->mPersonal.mId);
             break;
@@ -2155,7 +2278,7 @@ namespace game::gui
                 // uGUISubMenu.cpp line 0x1B19: assert(pSubBag != nullptr).
                 break;
             }
-            describeItem(subBag->mSlots[mPartnerCursor].mId);
+            describeItem(subBag->slot(mPartnerCursor).mId);
             break;
         }
         case kStateDivide:

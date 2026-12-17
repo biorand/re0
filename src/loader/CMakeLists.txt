@@ -162,8 +162,10 @@ add_library(dinput8 SHARED
     src/mt/MtMatrix.cpp
     src/mt/MtProperty.cpp
     src/mt/cGUIInstance.cpp
+    src/mt/cResource.cpp
     src/mt/sApp.cpp
     src/mt/sKeyboard.cpp
+    src/mt/rGUI.cpp
     src/mt/sMain.cpp
     src/mt/sRender.cpp
     src/mt/uCoord.cpp

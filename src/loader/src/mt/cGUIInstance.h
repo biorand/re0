@@ -14,6 +14,11 @@ namespace mt
     class cGUIObject
     {
     public:
+        /// Sets the object's colour (a number object's: the bag windows' amounts, with uGameGUI::getColor's colour).
+        /// Our name.
+        /// @address vtable +0x58
+        void setColor(const uint32_t* color) { interop::vcall<0x58, &cGUIObject::setColor>(this, color); }
+
         uint8_t _00[0x80];
         float mPositionX; ///< +0x80, its place in its instance (the inventory adds it to an instance's position)
         float mPositionY; ///< +0x84

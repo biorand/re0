@@ -21,9 +21,11 @@
 #include "guard.h"
 #include "hook.h"
 #include "inventory.h"
+#include "inventory_logic.h"
 #include "loader.h"
 #include "log.h"
 #include "mt/sArea.h"
+#include "submenu.h"
 
 #include <objbase.h>
 #include <xinput.h>
@@ -64,7 +66,16 @@ namespace
     constexpr uint8_t kSetLifeCode[] = {0x8B, 0x44, 0x24, 0x04, 0x89, 0x81, 0x30, 0x10, 0x00, 0x00, 0xC2, 0x04, 0x00};
     constexpr uintptr_t kItemManager = 0xDCBF44;    // sItem*
     constexpr size_t kBagItems = 0x04;              // { i32 id; i32 count; } items[6]
-    constexpr int kBagSlots = 6;
+    // The bags' slots: 6, or 8 (inventory.cpp; slot indices 8 and 9 after 0..5). Edits use slot indices; the page
+    // lists the slots by position and numbers them from 1.
+    int BagSlotCount() { return enhanced::InventorySlots(); }
+    int SlotIndexAt(int position) { return enhanced::inventory::SlotIndex(position); }
+    int SlotNumber(int index) { return enhanced::inventory::SlotPosition(index) + 1; }
+    bool InBag(int index)
+    {
+        int position = enhanced::inventory::SlotPosition(index);
+        return position >= 0 && position < BagSlotCount();
+    }
     constexpr uintptr_t kGetItem = 0x4DB4C0;        // cBaggage: int __thiscall(bag*, id, count), ret 8: slot or -1
     constexpr uintptr_t kTwoSlotItems = 0xCE20C8;   // u32[8]
     constexpr int kTwoSlotItemCount = 8;
@@ -547,31 +558,32 @@ namespace
             if (slot < 0)
                 SetStatus("%s's bag has no room for %s", who, ItemName(p.item));
             else
-                SetStatus("Added %s x%d to %s's bag (slot %d)", ItemName(p.item), p.count, who, slot + 1);
+                SetStatus("Added %s x%d to %s's bag (slot %d)", ItemName(p.item), p.count, who,
+                          slot < 10 ? SlotNumber(slot) : slot + 1);
             return;
         }
 
         int slot = MainSlot(slots, p.slot);
         int old = slots[slot * 2];
-        bool oldTwoSlot = IsTwoSlot(old) && slot + 1 < kBagSlots && slots[(slot + 1) * 2] == kFillerItem;
+        bool oldTwoSlot = IsTwoSlot(old) && InBag(slot + 1) && slots[(slot + 1) * 2] == kFillerItem;
         if (p.action == Action::ItemRemove)
         {
             slots[slot * 2] = 0;
             slots[slot * 2 + 1] = 0;
             if (oldTwoSlot)
                 slots[(slot + 1) * 2] = slots[(slot + 1) * 2 + 1] = 0;
-            SetStatus("Removed %s from %s's slot %d", ItemName(old), who, slot + 1);
+            SetStatus("Removed %s from %s's slot %d", ItemName(old), who, SlotNumber(slot));
             return;
         }
 
         // ItemSet.
         if (IsTwoSlot(p.item))
         {
-            bool nextFree = slot + 1 < kBagSlots &&
+            bool nextFree = InBag(slot + 1) &&
                             (oldTwoSlot || slots[(slot + 1) * 2] == 0 || slots[(slot + 1) * 2] == kFillerItem);
             if (slot % 2 != 0 || !nextFree)
             {
-                SetStatus("%s needs two slots: an odd slot (1, 3, 5) with the next one empty", ItemName(p.item));
+                SetStatus("%s needs two slots: an odd slot (1, 3, 5, 7) with the next one empty", ItemName(p.item));
                 return;
             }
             // The game's own add function leaves 1 as the filler's count.
@@ -584,7 +596,7 @@ namespace
         }
         slots[slot * 2] = p.item;
         slots[slot * 2 + 1] = p.count;
-        SetStatus("Set %s's slot %d to %s x%d", who, slot + 1, ItemName(p.item), p.count);
+        SetStatus("Set %s's slot %d to %s x%d", who, SlotNumber(slot), ItemName(p.item), p.count);
     }
 
     // Room phases (sRoomControl's cRoomPhaseManager; the Bot Channel wiki page lists them).
@@ -694,7 +706,7 @@ namespace
         case Page::Room:
             return 4;
         case Page::Inventory:
-            return 1 + kBagSlots + 1;
+            return 2 + BagSlotCount() + 1;
         case Page::Item:
             return s_editSlot < 0 ? 3 : 4;
         }
@@ -779,6 +791,11 @@ namespace
         case Page::Inventory:
             if (row == 0)
                 s_character = Wrap(s_character + 1, 2);
+            else if (row == 1)
+            {
+                enhanced::InventorySetSlots(BagSlotCount() == 6 ? 8 : 6);
+                SetStatus("Bags: %d slots", BagSlotCount());
+            }
             break;
         case Page::Item:
             if (row == 0)
@@ -869,9 +886,9 @@ namespace
             }
             break;
         case Page::Inventory:
-            if (row >= 1 && row <= kBagSlots)
-                OpenItemPage(row - 1);
-            else if (row == kBagSlots + 1)
+            if (row >= 2 && row < 2 + BagSlotCount())
+                OpenItemPage(SlotIndexAt(row - 2));
+            else if (row == 2 + BagSlotCount())
                 OpenItemPage(-1);
             break;
         case Page::Item:
@@ -1092,15 +1109,19 @@ namespace
         {
             b.Add(Style::Title, "Inventory");
             b.Row(0, "Character  < %s >", kCharacters[s_character]);
+            if (enhanced::InventoryInstalled() && enhanced::SubmenuPortInstalled())
+                b.Row(1, "Bag slots  < %d >  (both characters)", BagSlotCount());
+            else
+                b.Row(1, "Bag slots  6  (8 needs the inventory port; off with an item box)");
             const int32_t* slots = BagSlots(s_character);
-            for (int i = 0; i < kBagSlots; i++)
+            for (int i = 0; i < BagSlotCount(); i++)
             {
                 char text[64] = "?";
                 if (slots != nullptr)
-                    FormatSlot(text, slots, i);
-                b.Row(1 + i, "%d  %s", i + 1, text);
+                    FormatSlot(text, slots, SlotIndexAt(i));
+                b.Row(2 + i, "%d  %s", i + 1, text);
             }
-            b.Row(kBagSlots + 1, "Add item...");
+            b.Row(2 + BagSlotCount(), "Add item...");
             break;
         }
         case Page::Item:
@@ -1108,7 +1129,7 @@ namespace
             if (s_editSlot < 0)
                 b.Add(Style::Title, "Add item to %s's bag", kCharacters[s_character]);
             else
-                b.Add(Style::Title, "%s's slot %d", kCharacters[s_character], s_editSlot + 1);
+                b.Add(Style::Title, "%s's slot %d", kCharacters[s_character], SlotNumber(s_editSlot));
             b.Row(0, "Item    < %3d %s >%s", s_editItem, ItemName(s_editItem), IsTwoSlot(s_editItem) ? " (2 slots)" : "");
             b.Row(1, "Amount  < %d >", s_editCount);
             b.Row(2, s_editSlot < 0 ? "Add" : "Apply");
@@ -1157,7 +1178,6 @@ namespace
         s_realMove(self);
         enhanced::debugdraw::TryInstall();
         DropStaleSave();
-        enhanced::InventoryTick();
         HandleInput();
         if (s_open)
         {

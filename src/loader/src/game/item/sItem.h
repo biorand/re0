@@ -49,6 +49,10 @@ namespace game::chara
         /// @address 0x4DCB20
         float Item2LeaveHeight(int id);
 
+        /// The colour of an item's amount in the bag windows (0xRRGGBBAA; 0 when the bag shows no amount).
+        /// @address 0x4DC9C0
+        uint32_t GetPrintColor(int id);
+
         /// Item id's row in the divide table (uGUISubMenu::saDivideTable).
         /// @address 0x4DD470
         int ItemtoDivSrc(int id);

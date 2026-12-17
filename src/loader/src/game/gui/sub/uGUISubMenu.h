@@ -7,6 +7,7 @@
 #include "mt/MtVector3.h"
 #include "mt/cGUIInstance.h"
 #include "mt/cGUIVarInt.h"
+#include "mt/rGUI.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,35 @@ namespace game::gui
             mt::cGUIObject* mpIconHits[kSlots];         ///< +0x80, the slots' mouse areas
         };
 
+        /// More bag slots than the game's 6: our extension, for enhanced/inventory.cpp's 8-slot bags. The screen walks
+        /// a bag's slots by position, 0..count-1 in rows of 2, and its cursors hold a slot's index (cBaggage::slot);
+        /// the game's slots 0..5 are at the positions of the same number. The rows past a window's three show in
+        /// cells the extension makes: the screen puts its cursors on them, tests the mouse on them, and fills them in
+        /// a divide. Positions 6 and up only.
+        class SlotCells
+        {
+        public:
+            /// How many slots bag has (6 for a bag the game made, such as the item box's view).
+            virtual int count(chara::cBaggage* bag) = 0;
+            /// The slot index at position.
+            virtual int index(int position) = 0;
+            /// The icon of position in the controlled character's window (main) or the partner's.
+            virtual mt::cGUIInstAnimation* icon(bool main, int position) = 0;
+            /// The big icon (a two-slot item) of row.
+            virtual mt::cGUIInstAnimation* pairIcon(bool main, int row) = 0;
+            /// The mouse area of position's icon.
+            virtual mt::cGUIObject* iconHit(bool main, int position) = 0;
+            /// The mouse area of row's big icon.
+            virtual mt::cGUIObject* pairHit(bool main, int row) = 0;
+            /// The amount of position, and its number object.
+            virtual mt::cGUIInstAnimation* amount(bool main, int position) = 0;
+            virtual mt::cGUIObject* amountNumber(bool main, int position) = 0;
+            /// Shows item id's icon on position's icon.
+            virtual void setIconItem(bool main, int position, int id) = 0;
+        };
+        /// The extension in use, or nullptr: the game's 6 slots.
+        static inline SlotCells* spSlotCells = nullptr;
+
         // mState: moveSubMenuMain's states.
         static constexpr int kStateOpen = 0;         ///< plays the opening
         static constexpr int kStateOpening = 1;      ///< waits for the fade
@@ -89,6 +119,11 @@ namespace game::gui
         static constexpr int kCommandExit = 4;
         /// The number of commands above the bag (mpCommands).
         static constexpr int kCommands = 5;
+
+        /// Shows amount of item id in a bag window's number object (an infinite 0xFFFF as the infinity sign; the
+        /// numbers of items 0xB, 0xC and 0x28 as a gauge).
+        /// @address 0x5DC090
+        void _setupItemBag_setItemNum(mt::cGUIObject* number, int id, int amount);
 
         /// Sets the GUI's switch (mpVarSwitch) to flow.
         /// @address 0x5DC170
@@ -149,7 +184,9 @@ namespace game::gui
         /// @address 0x5E7240
         void setupItemBag();
 
-        /// Redraws both bag windows during a divide (the two slots' amounts with mDivideAmount moved).
+        /// Redraws both bag windows during a divide: the two slots' amounts with mDivideAmount moved, and the item in
+        /// the empty one of them. Ported to C++ (uGUISubMenu.cpp), for slots past the window's six; only the port
+        /// calls it.
         /// @address 0x5E7370
         void setupItemBagOnDivide();
 
@@ -180,7 +217,9 @@ namespace game::gui
                    mpSubCondition != nullptr && mpSubWindow != nullptr;
         }
 
-        uint8_t _00[0x284];
+        uint8_t _00[0xF0];
+        mt::rGUI* mpGUI; ///< +0xF0, the GUI file (its texture table holds the slots' icons)
+        uint8_t _F4[0x284 - 0xF4];
         uGUICostume* mpCostume;  ///< +0x284, the costume change the suitcase opens (sub-flow 5)
         uint8_t _288[0x289 - 0x288];
         uint8_t mCommand0Enabled; ///< +0x289, 0: command 0 can't be picked
@@ -279,6 +318,13 @@ namespace game::gui
         uint8_t _6D4[0x6FC - 0x6D4];
         mt::cGUIVarInt* mpVarSwitch;          ///< +0x6FC, the GUI's switch (changeFlow): 1, 4, 6, 7 ask for a flow
 
+        /// The texture ids of mMainBag's and mSubBag's slot icons (the Switch build's msaMainSmallItemTexId and
+        /// msaSubSmallItemTexId).
+        /// @address 0xCE21CC
+        static inline const uint32_t (&saMainSmallItemTexId)[6] = interop::ref<const uint32_t[6]>(0xCE21CC);
+        /// @address 0xCE21F8
+        static inline const uint32_t (&saSubSmallItemTexId)[6] = interop::ref<const uint32_t[6]>(0xCE21F8);
+
         /// The divide's step by sItem::ItemtoDivSrc row (12): how much one press moves.
         /// @address 0xCE266C
         static inline const int32_t (&saDivideTable)[12] = interop::ref<const int32_t[12]>(0xCE266C);
@@ -375,13 +421,25 @@ namespace game::gui
         void updateDescription();
 
         // The slot helpers: every slot index of a bag window goes through these (the original has 6 slots in 3 rows
-        // of 2).
+        // of 2; spSlotCells gives more).
+        /// How many slots bag has: 6, or spSlotCells's count.
+        static int slotCount(chara::cBaggage* bag);
+        /// The slot index at position (position == index for the game's 6).
+        static int slotAt(int position);
+        /// The position of slot index slot.
+        static int positionOf(int slot);
         /// The icon of slot slot in window: where the cursor goes for a single slot.
-        static mt::cGUIInstAnimation* slotIcon(BagWindow& window, int slot);
+        mt::cGUIInstAnimation* slotIcon(BagWindow& window, int slot);
         /// The big icon of the row that slot slot is in (a two-slot item's).
-        static mt::cGUIInstAnimation* pairIcon(BagWindow& window, int slot);
-        /// The slot under the mouse in window, or -1 for none (the original's hit loops at 0x5E23CB and the like).
-        int hitBagSlot(BagWindow& window, const mt::MtVector3& mouse);
+        mt::cGUIInstAnimation* pairIcon(BagWindow& window, int slot);
+        /// The amount instance and number object of slot slot in window.
+        mt::cGUIInstAnimation* slotAmount(BagWindow& window, int slot);
+        mt::cGUIObject* slotAmountNumber(BagWindow& window, int slot);
+        /// Shows item id's icon on slot slot's icon in window (a divide shows the item in its empty slot).
+        void setSlotIconItem(BagWindow& window, int slot, int id);
+        /// The slot under the mouse in window (bag's), or -1 for none (the original's hit loops at 0x5E23CB and the
+        /// like).
+        int hitBagSlot(BagWindow& window, chara::cBaggage* bag, const mt::MtVector3& mouse);
         /// How many slots the item in bag's slot takes: 2 for a two-slot item, else 1.
         static int slotBlock(chara::cBaggage* bag, int slot);
     };
@@ -396,6 +454,7 @@ namespace game::gui
     static_assert(offsetof(uGUISubMenu::BagWindow, mpEquippedObjects) == 0x6C);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpPairHits) == 0x74);
     static_assert(offsetof(uGUISubMenu::BagWindow, mpIconHits) == 0x80);
+    static_assert(offsetof(uGUISubMenu, mpGUI) == 0xF0);
     static_assert(offsetof(uGUISubMenu, mpCostume) == 0x284);
     static_assert(offsetof(uGUISubMenu, mCommand0Enabled) == 0x289);
     static_assert(offsetof(uGUISubMenu, mPartnerMode) == 0x28B);
