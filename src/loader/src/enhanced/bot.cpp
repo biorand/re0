@@ -1050,6 +1050,13 @@ namespace
                 case 30:
                     enhanced::coop::SwapDebugHold(static_cast<uint32_t>(a.i1)); // hold to swap: the button held i1 ms (0 lets go)
                     break;
+                case 61:
+                    // SpectateStart (i1 1; i2 1: the label "Waiting for %s to reunite") or SpectateStop (i1 0)
+                    if (a.i1 != 0)
+                        enhanced::coop::SpectateStart(a.i2 == 1 ? "Waiting for %s to reunite" : nullptr);
+                    else
+                        enhanced::coop::SpectateStop();
+                    break;
                 case 41:
                     enhanced::coop::EffectDebugWear(a.i1, a.i2);
                     break;

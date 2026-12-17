@@ -630,6 +630,8 @@ namespace enhanced::bot
                 return action.i1 >= 0 && action.i1 < 255;
             case 30: // hold to swap: the switch-character button held for i1 ms (0 lets go)
                 return action.i1 >= 0 && action.i1 <= 60000;
+            case 61: // spectate the other player wherever it is (coop.h SpectateStart, i2 1: a "Waiting for" label), i1 0 stops
+                return (action.i1 == 0 || action.i1 == 1) && (action.i2 == 0 || action.i2 == 1);
             case 41: // our player equips item i1 as the inventory does (i2 of it added first when it isn't in the bag)
                 return action.i1 > 0 && action.i1 < 256 && action.i2 >= 0 && action.i2 <= 999;
             case 42: // the F5 debug menu open (1) or closed (0), without the keyboard focus

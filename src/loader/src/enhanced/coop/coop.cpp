@@ -41,6 +41,7 @@
 #include "../coop/sync_format.h"
 #include "../coop/transport.h"
 #include "../coop/unpark.h"
+#include "../coop/veil.h"
 #include "../coop/weapon_load.h"
 #include "../debugdraw.h"
 #include "../guard.h"
@@ -61,6 +62,7 @@
 #include "game/pad/sGamePad.h"
 #include "game/room/sRoomControl.h"
 #include "game/scene/sSceneInfo.h"
+#include "game/sound/sBH0Sound.h"
 #include "game/script/sEventScript.h"
 #include "game/system/sGamePause.h"
 #include "game/unit/sGameUnit.h"
@@ -75,6 +77,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <utility>
 #include <vector>
 
 // Exported by name (dinput8.def) for tools/re0-inspect: see debug_state.h. Both compilers: the
@@ -798,6 +802,8 @@ namespace
         return roomControl->loadCutAfter();
     }
 
+    bool AwaySpectating(); // this player is away (spectate.h Away, below): following the other player, or on its way back
+
     void FillState(const ::game::chara::uPlayerBase* unit, game::PlayerState& st)
     {
         st.character = static_cast<uint8_t>(CharacterOf(unit));
@@ -862,6 +868,8 @@ namespace
             st.flags |= game::kStatePoisoned;
         if (spectating)
             st.flags |= game::kStateSpectating;
+        if (spectating && AwaySpectating())
+            st.flags |= game::kStateAway; // our own character is parked where we left it: the other PC hides it, no AI
         if (auto pad = ::game::pad::sGamePad::mpInstance; pad != nullptr && pad->mPadInput != 0)
             st.flags |= game::kStatePadInput;
         // The pause modes stop this PC's characters (a menu, a message, a door, the pause menu): a spectator of ours
@@ -1691,12 +1699,15 @@ namespace
         }
         if (!driven)
         {
-            // The other player spectates while its character is out of the world (the basement fall):
-            // the unit stays parked, and Hook_SubThinkUpdatePad runs no AI on it, until the split ends.
-            if (NetAlive() && enhanced::coop::StoryPeerOutOfWorld())
+            // The other player spectates while its character is out of the world (the basement fall), or
+            // it is away (spectate.h Away: its character waits where it left it, in another room): the unit
+            // stays parked, and Hook_SubThinkUpdatePad runs no AI on it, until the split ends or it is back.
+            bool away = NetAlive() && enhanced::coop::RemotePlayerAway();
+            if (NetAlive() && (enhanced::coop::StoryPeerOutOfWorld() || away))
             {
                 if (!s_parkedByUs)
-                    Park(partner, "the other player's character is out of play (it fell into dm05)");
+                    Park(partner, away ? "the other player is away (it spectates; its character waits where it left it)"
+                                       : "the other player's character is out of play (it fell into dm05)");
                 // Below the floor as DrivePuppet keeps a parked puppet, out of the enemies' reach.
                 partner->mPos[0] = s_parkPos[0];
                 partner->mPos[1] = s_parkPos[1];
@@ -1851,7 +1862,7 @@ namespace
             {
                 // A parked unit out of the world (ReconcilePuppet) gets no AI: it would walk off from
                 // below the floor towards this player.
-                if (!(s_parkedByUs && NetAlive() && enhanced::coop::StoryPeerOutOfWorld()))
+                if (!(s_parkedByUs && NetAlive() && (enhanced::coop::StoryPeerOutOfWorld() || enhanced::coop::RemotePlayerAway())))
                     think->updatePad(unit);
                 return;
             }
@@ -1997,9 +2008,9 @@ namespace
     //   inventory, the map, the files in them), no Action trigger and no think reads its keys. The pause menu
     //   (sGamePause) and the loader's F5 menu read the keys themselves and stay.
     // * A spectator stops its character line while the other player's characters stop (FreezeWanted).
-    // * The switch-character button watches the other player in the same room (Watch).
+    // * The switch-character button's watch and SpectateStart show the other player wherever it is (Away, UpdateAway).
 
-    enhanced::coop::spectate::Watch s_watch;
+    enhanced::coop::spectate::Away s_away;
     bool s_freezeHeld;                                  // this PC holds its chara line for a spectator's freeze
     enhanced::coop::spectate::FreezeWhy s_freezeWhy;
     uint32_t s_freezeSinceMs;
@@ -2007,16 +2018,78 @@ namespace
     bool s_menuPadBlock;       // a menu is open in a session: player 1's keys stay out of the players' logic (SetMenuPadBlock)
     uint32_t s_menuPadBlocks;  // how many menus blocked them
 
-    bool WatchingOther() { return s_watch.On(); }
+    bool WatchingOther() { return s_away.Mode() != enhanced::coop::spectate::AwayMode::Off; }
+    bool AwaySpectating() { return s_away.Spectating(); }
     bool SpectatorStopped() { return s_freezeHeld; }
+
+    // ---- The veil (veil.h): the single-player character change's effect and sound around a change of view -------
+    // A swap, a watch's start and end, a follow across rooms and the way back: the sound effects and the filter start;
+    // the change runs once the filter shows its frozen frame (2 frames later), the fade-in once the blur has run its
+    // time and the room is settled. Each PC plays it for its own change (both in a swap).
+
+    enhanced::coop::veil::Veil s_veil;
+    std::vector<std::function<void()>> s_veilChanges; // waiting for the frozen frame
+    const char* s_veilWhy = "";
+
+    void VeilRunChanges()
+    {
+        auto changes = std::move(s_veilChanges);
+        s_veilChanges.clear();
+        for (auto& change : changes)
+            enhanced::Guarded([&] { change(); });
+    }
+
+    // Runs change under the veil: at once when the frozen frame already shows (or the fade-in is on: too late to hide
+    // it), else at the frozen frame (UpdateVeil).
+    void Veiled(const char* why, std::function<void()> change)
+    {
+        namespace vl = enhanced::coop::veil;
+        auto stage = s_veil.Current();
+        if (!s_veil.Begin(NowMs()))
+        {
+            enhanced::Log("coop: veil: %s runs at once (%s)", why, stage == vl::Stage::Black ? "under the frozen frame" : "the fade-in is on");
+            change();
+            return;
+        }
+        if (stage == vl::Stage::Idle)
+        {
+            s_veilWhy = why;
+            enhanced::Log("coop: veil: starts for %s", why);
+        }
+        else
+            enhanced::Log("coop: veil: %s waits for the frozen frame too", why);
+        s_veilChanges.push_back(std::move(change));
+    }
+
+    // The veil before a change that may come (a swap's handshake); VeilCancel when none comes.
+    void VeilCover(const char* why)
+    {
+        if (s_veil.Current() != enhanced::coop::veil::Stage::Idle)
+            return;
+        s_veil.Cover(NowMs());
+        s_veilWhy = why;
+        enhanced::Log("coop: veil: starts for %s", why);
+    }
+
+    void VeilCancel(const char* why)
+    {
+        if (s_veil.Current() == enhanced::coop::veil::Stage::Idle)
+            return;
+        s_veil.Cancel();
+        enhanced::Log("coop: veil: no change comes (%s): it fades in", why);
+    }
+
+    // This player sees the frozen frame (or it is coming): its keys don't reach the game (the single-player change
+    // pauses the units instead).
+    bool VeilCovering() { return s_veil.Covering(); }
 
     // This player controls no character of its own now.
     bool LocalNotInControl()
     {
         // s_swapHolding: a swap's handshake holds both PCs still for a round trip.
         // The reunite wait: this player waits by a together door for the other one (story_glue.cpp), its character still.
-        return enhanced::coop::GetConfig().session &&
-               (s_watch.On() || enhanced::coop::StorySpectating() || s_swapHolding || enhanced::coop::StoryReuniteWaiting());
+        return enhanced::coop::GetConfig().session && (WatchingOther() || enhanced::coop::StorySpectating() || s_swapHolding || VeilCovering() ||
+                                                       enhanced::coop::StoryReuniteWaiting());
     }
 
     ::game::pad::cPlayerPad* __fastcall Hook_PlayerLogicPad(::game::pad::sGamePad* pad, void* /*edx*/, int ch)
@@ -2094,16 +2167,28 @@ namespace
         }
     }
 
-    bool s_watchForReunite;  // the watch on now was started for the reunite wait (it ends with it)
-    uint32_t s_reuniteTryMs; // the last time the reunite wait asked the watch to start
+    // The spectate across rooms (spectate.h Away): the button's watch and SpectateStart.
+    struct AwayPlace
+    {
+        bool has = false;
+        int room = -1; // our character's room (SceneInfo +0x0C) when the follow started
+        float pos[3] = {};
+        float yaw = 0;
+    };
+    AwayPlace s_awayPlace;   // where our character was left while this PC follows the other player
+    AwayPlace s_awayRestore; // ... handed to UpdateSpectatorOwnUnit at the follow's end (our character goes back there)
+    bool s_spectateCalled;   // SpectateStart, until SpectateStop
+    char s_spectateLabel[48];
+    uint32_t s_awayWarpMs;   // Return: the last warp asked for (again every 3 s while it doesn't arrive)
 
-    void UpdateWatch()
+    void UpdateAway()
     {
         namespace sp = enhanced::coop::spectate;
-        sp::WatchFrame f;
+        sp::AwayFrame f;
         int otherChar = 0;
-        if (!s_watch.On() && !enhanced::coop::GetConfig().session)
+        if (s_away.Mode() == sp::AwayMode::Off && !s_away.Watching() && !enhanced::coop::GetConfig().session)
             return;
+        uint32_t now = NowMs();
         bool ok = enhanced::Guarded([&] {
             auto gi = ::game::game_info::sGameInfo::m_instance;
             auto rc = ::game::room::sRoomControl::m_instance;
@@ -2111,83 +2196,208 @@ namespace
             if (gi != nullptr)
                 f.cameraTarget = gi->mCameraTarget;
             f.session = enhanced::coop::GetConfig().session && NetPartner();
+            f.called = s_spectateCalled;
+            // The button as UpdateSwap read it from the real controls (they work while the hook blocks this player's keys):
+            // a press let go before 2 s toggles the watch; a hold that reaches 2 s is a swap request and ends a watch.
+            f.pressed = s_swapShortPress || (s_swapStopWatch && s_away.Watching());
             if (!f.session || gi == nullptr || rc == nullptr || players == nullptr)
                 return;
-            f.spectating = enhanced::coop::StorySpectating();
+            f.storySpectating = enhanced::coop::StorySplitSpectating();
+            // The last change still being done: the veil, our character's way back, the story's away flag.
+            f.settling = s_veil.Covering() || s_awayRestore.has || (enhanced::coop::StorySpectating() && !f.storySpectating && s_away.Mode() == sp::AwayMode::Off);
             f.mainPhase = rc->mPhases.mPhase == enhanced::coop::menu::kPhaseMain;
             f.otherConnected = NetAlive();
             f.otherSpectating = enhanced::coop::RemotePlayerSpectating();
             auto local = players->mpControlled;
             auto partner = players->mpPartner;
+            int remoteRoom = f.otherConnected ? s_remote.Latest().room : -1;
             f.otherHere = local != nullptr && partner != nullptr && s_driven && !s_parkedByUs && SceneOf(partner) == SceneOf(local) &&
-                          f.otherConnected && s_remote.Latest().room == RoomOf(local);
-            if (local != nullptr)
+                          f.otherConnected && remoteRoom == RoomOf(local);
+            if (s_awayPlace.has)
+            {
+                int ownBase = enhanced::BaseRoom(s_awayPlace.room);
+                f.inOwnRoom = local != nullptr && SceneOf(local) != nullptr && enhanced::BaseRoom(RoomOf(local)) == ownBase;
+                f.otherInOwnRoom = remoteRoom >= 0 && enhanced::BaseRoom(remoteRoom) == ownBase;
+            }
+            if (local != nullptr && s_away.Mode() != sp::AwayMode::Follow && s_away.Mode() != sp::AwayMode::Return)
             {
                 auto think = local->mpThink;
                 f.ownHurt = local->mLife <= 0 || (think != nullptr && (think->mState == 2 || think->mState == 3));
             }
             if (f.otherConnected)
                 otherChar = s_remote.Latest().character;
-            // The button as UpdateSwap read it from the real controls (they work while the hook blocks this player's keys):
-            // a press let go before 2 s toggles the watch; a hold that reaches 2 s is a swap request and ends a watch.
-            f.pressed = s_swapShortPress || (s_swapStopWatch && s_watch.On());
         });
         if (!ok)
             return;
-        // The reunite wait (story_glue.cpp, a together door's shut gate): this player watches the other one while it lasts
-        // (the watch is asked as the button would, once a second while it can't start), and the watch ends with it. The
-        // button itself gives the wait up.
-        bool reuniteAsk = false;
-        if (enhanced::coop::StoryReuniteWaiting())
+        // The reunite wait (story_glue.cpp, a together door's shut gate): this player watches the other one while it lasts,
+        // in this room only (the wait is the door's, in this room); the button gives the wait up.
+        bool reunite = enhanced::coop::StoryReuniteWaiting();
+        if (reunite && f.pressed)
         {
-            uint32_t now = NowMs();
-            if (f.pressed)
+            enhanced::coop::StoryReuniteCancel("the switch-character button");
+            f.pressed = false;
+            reunite = false;
+        }
+        f.called = f.called || reunite;
+        f.stayHere = reunite && !s_spectateCalled;
+        auto before = s_away.Mode();
+        bool watchBefore = s_away.Watching();
+        auto step = s_away.Update(f);
+        if (!watchBefore && s_away.Watching())
+            enhanced::Log("coop: watch: the switch-character button watches %s", CharName(otherChar));
+        // The view changes under the veil (veil.h): the camera target, the follow's start, the way back, the end.
+        if (step.cameraOff)
+            Veiled("the watch's end", [] {
+                if (auto gi = ::game::game_info::sGameInfo::m_instance; gi != nullptr && gi->mCameraTarget == enhanced::coop::spectate::kCameraPartner)
+                    gi->mCameraTarget = enhanced::coop::spectate::kCameraControlled;
+            });
+        if (step.cameraOn)
+        {
+            Veiled("the watch", [] {
+                if (auto gi = ::game::game_info::sGameInfo::m_instance)
+                    gi->mCameraTarget = enhanced::coop::spectate::kCameraPartner;
+            });
+            enhanced::Log("coop: watch: watching %s in this room (%s; the camera follows their character, ours gets no input)", CharName(otherChar),
+                         f.called ? "SpectateStart" : "the button");
+        }
+        if (step.followStart)
+        {
+            // Our character's place, kept while this PC shows the other player's rooms.
+            enhanced::Guarded([&] {
+                auto players = Players();
+                auto own = players != nullptr ? players->mpControlled : nullptr;
+                s_awayPlace = {};
+                if (own == nullptr || SceneOf(own) == nullptr)
+                    return;
+                s_awayPlace.has = true;
+                s_awayPlace.room = RoomOf(own);
+                for (int i = 0; i < 3; i++)
+                    s_awayPlace.pos[i] = own->mPos[i];
+                s_awayPlace.yaw = YawOf(own);
+            });
+            char code[16];
+            enhanced::FormatRoomCode(s_awayPlace.room, code);
+            enhanced::Log("coop: watch: following %s across rooms (%s); our character stays in %s at (%.1f, %.1f, %.1f)", CharName(otherChar),
+                         before == sp::AwayMode::Camera ? "they left the room" : "they are in another room", code, s_awayPlace.pos[0],
+                         s_awayPlace.pos[1], s_awayPlace.pos[2]);
+            Veiled("the follow across rooms", [] { enhanced::coop::StorySetAway(true, true); });
+        }
+        if (step.returnStart)
+        {
+            char code[16];
+            enhanced::FormatRoomCode(s_awayPlace.room, code);
+            enhanced::Log("coop: watch: back to our character (%s): into %s first", sp::StopWhyText(step.why), code);
+            Veiled("the way back", [] { enhanced::coop::StorySetAway(true, false); });
+            s_awayWarpMs = 0;
+        }
+        if (step.followEnd)
+        {
+            char code[16];
+            enhanced::FormatRoomCode(s_awayPlace.room, code);
+            enhanced::Log("coop: watch: in %s: our character back at (%.1f, %.1f, %.1f)%s", code, s_awayPlace.pos[0], s_awayPlace.pos[1],
+                         s_awayPlace.pos[2], before == sp::AwayMode::Return ? "" : " (the other player came here)");
+            AwayPlace place = s_awayPlace;
+            s_awayPlace = {};
+            Veiled("the follow's end", [place] {
+                s_awayRestore = place;
+                enhanced::coop::StorySetAway(false, false);
+            });
+        }
+        if (step.cameraOff && !step.followStart)
+            enhanced::Log("coop: watch: back to our character (%s)", sp::StopWhyText(step.why));
+        if (step.refused != sp::Refusal::None)
+        {
+            enhanced::Log("coop: watch: the switch-character button does nothing now: %s", sp::RefusalText(step.refused));
+            if (step.refused == sp::Refusal::NotPlaying)
             {
-                enhanced::coop::StoryReuniteCancel("the switch-character button");
-                f.pressed = s_watch.On() && s_watchForReunite;
-            }
-            else if (!s_watch.On() && now - s_reuniteTryMs >= 1000)
-            {
-                s_reuniteTryMs = now;
-                f.pressed = reuniteAsk = true;
+                char text[96];
+                std::snprintf(text, sizeof(text), "%s isn't in play.", CharName(otherChar));
+                enhanced::coop::InviteShowNote(text, 2.0f);
             }
         }
-        else if (s_watchForReunite && s_watch.On())
-            f.pressed = true;
-        bool wasOn = s_watch.On();
-        auto step = s_watch.Update(f);
-        if (step.start)
-            s_watchForReunite = reuniteAsk;
+        if (watchBefore && !s_away.Watching() && step.why != sp::StopWhy::None)
+            enhanced::Log("coop: watch: the button's watch ends (%s)", sp::StopWhyText(step.why));
+        // Return: into our character's room (again every 3 s while the warp doesn't arrive).
+        if (s_away.Mode() == sp::AwayMode::Return && s_awayPlace.has && !f.inOwnRoom && f.mainPhase && now - s_awayWarpMs >= 3000 &&
+            enhanced::CanRequestWarp() && s_veil.Current() != enhanced::coop::veil::Stage::Out)
+        {
+            s_awayWarpMs = now;
+            int room = enhanced::BaseRoom(s_awayPlace.room);
+            bool okWarp = enhanced::RequestRoomWarp(room, 0);
+            char code[16];
+            enhanced::FormatRoomCode(room, code);
+            enhanced::Log("coop: watch: into %s, where our character is (%s)", code, okWarp ? "warp requested" : "warp refused");
+        }
+        auto& d = EnhancedDebugState;
+        d.awayMode = static_cast<int32_t>(s_away.Mode());
+        d.awayRoom = s_awayPlace.has ? s_awayPlace.room : -1;
+    }
+
+    // Every frame after the swap and the watch: the veil's filter, sound and changes (veil.h).
+    void UpdateVeil()
+    {
+        namespace vl = enhanced::coop::veil;
+        if (s_veil.Current() == vl::Stage::Idle)
+            return;
+        vl::Frame f;
+        f.nowMs = NowMs();
+        ::game::filter::uCharaChangeFilter* filter = nullptr;
+        enhanced::Guarded([&] {
+            auto rc = ::game::room::sRoomControl::m_instance;
+            auto players = Players();
+            // The filter's start reads both characters' scenes (0x6110A0): none without them.
+            if (rc == nullptr || players == nullptr || players->mpControlled == nullptr || players->mpPartner == nullptr)
+                return;
+            filter = rc->mpCharaChangeFilter;
+            f.filter = filter != nullptr;
+            if (filter != nullptr)
+            {
+                f.filterState = filter->mState;
+                f.blurDone = filter->blurDone();
+            }
+            int doorRoom = -1, e = 0, m = 0, d = 0;
+            f.settled = s_playableThisFrame && rc->mPhases.mPhase == enhanced::coop::menu::kPhaseMain && !enhanced::DoorInProgress(doorRoom, e, m, d) &&
+                        enhanced::CanRequestWarp();
+        });
+        if (!enhanced::coop::GetConfig().session)
+        {
+            // The session ended: the changes run, a frozen frame fades in.
+            bool frozen = filter != nullptr && filter->mState >= 1 && filter->mState <= vl::kFilterFrozen;
+            if (frozen)
+                enhanced::Guarded([&] { ::game::room::sRoomControl::m_instance->startCharaChangeFilterFadeIn(vl::kFadeInHold); });
+            enhanced::Log("coop: veil: ends with the session (%s)%s", s_veilWhy, frozen ? ": the frozen frame fades in" : "");
+            s_veil.Reset();
+            VeilRunChanges();
+            return;
+        }
+        auto step = s_veil.Update(f);
+        uint32_t ms = f.nowMs - s_veil.StartMs();
         if (step.start)
         {
             enhanced::Guarded([&] {
-                if (auto gi = ::game::game_info::sGameInfo::m_instance)
-                    gi->mCameraTarget = sp::kCameraPartner;
+                if (auto sound = ::game::sound::sBH0Sound::mpInstance)
+                {
+                    sound->FXReq(vl::kSeOut, 0xFF, 0xFF, 0x7F);
+                    sound->FXReq(vl::kSeOut2, 0xFF, 0xFF, 0x7F);
+                }
+                ::game::room::sRoomControl::m_instance->startCharaChangeFilterBlur();
             });
-            enhanced::Log("coop: watch: watching %s (the camera follows their character, ours gets no input)", CharName(otherChar));
+            enhanced::Log("coop: veil: out (%s): sound effects 0x%X and 0x%X, the character change's filter starts", s_veilWhy, vl::kSeOut, vl::kSeOut2);
         }
-        else if (step.stop)
+        if (step.apply)
         {
-            bool forReunite = s_watchForReunite && step.why == sp::StopWhy::Pressed;
-            if (step.restoreCamera)
-                enhanced::Guarded([&] {
-                    if (auto gi = ::game::game_info::sGameInfo::m_instance)
-                        gi->mCameraTarget = sp::kCameraControlled;
-                });
-            enhanced::Log("coop: watch: back to our character (%s)%s", forReunite ? "the reunite wait ended" : sp::StopWhyText(step.why),
-                         step.restoreCamera ? "" : "; the camera target was changed by the game, left as it is");
-            s_watchForReunite = false;
+            enhanced::Log("coop: veil: %s after %u ms: the change runs (%s)", step.unveiled ? "no frozen frame" : "the frozen frame shows", ms, s_veilWhy);
+            VeilRunChanges();
         }
-        else if (step.refused != sp::Refusal::None && !wasOn && !reuniteAsk)
+        if (step.fadeIn)
         {
-            enhanced::Log("coop: watch: the switch-character button does nothing now: %s", sp::RefusalText(step.refused));
-            char text[96] = "";
-            if (step.refused == sp::Refusal::Apart)
-                std::snprintf(text, sizeof(text), "%s is in another room.", CharName(otherChar));
-            else if (step.refused == sp::Refusal::NotPlaying)
-                std::snprintf(text, sizeof(text), "%s isn't in play.", CharName(otherChar));
-            if (text[0] != '\0')
-                enhanced::coop::InviteShowNote(text, 2.0f);
+            enhanced::Guarded([&] { ::game::room::sRoomControl::m_instance->startCharaChangeFilterFadeIn(vl::kFadeInHold); });
+            enhanced::Log("coop: veil: fade-in after %u ms (%s)", ms, s_veilWhy);
+        }
+        if (step.done)
+        {
+            enhanced::Log("coop: veil: done after %u ms (%s)%s", ms, s_veilWhy, step.lost ? ": the filter left its frozen frame on its own (a load)" : "");
+            VeilRunChanges();
         }
     }
 
@@ -2414,6 +2624,17 @@ namespace
             s_spectateParkKnown = false;
             return true;
         }
+        if (ownUnit != nullptr && other != nullptr && SceneOf(other) != nullptr && s_awayRestore.has &&
+            enhanced::BaseRoom(SceneOf(other)->mRoom) == enhanced::BaseRoom(s_awayRestore.room))
+        {
+            // Back from away (spectate.h Away): our character where this player left it.
+            s_awayRestore.has = false;
+            Unpark(ownUnit, SceneOf(other), s_awayRestore.pos, s_awayRestore.yaw, "this player is back: where it left its character");
+            s_spectateParked = nullptr;
+            s_spectateParkKnown = false;
+            return true;
+        }
+        s_awayRestore.has = false;
         if (ownUnit != nullptr && other != nullptr && SceneOf(other) != nullptr)
         {
             // The spot must lie in a camera zone of the scene: a demo's end looks the camera up at
@@ -2498,7 +2719,7 @@ namespace
 
     // --- Hold to swap characters (swap.h) --------------------------------------------------------------------------
     //
-    // UpdateSwap, every late frame before UpdateWatch: the button (real controls, or the bot's CoopTest 30), the
+    // UpdateSwap, every late frame before UpdateAway: the button (real controls, or the bot's CoopTest 30), the
     // request's flag in our PlayerState, the host's decision and the handshake (SwapGo / SwapReady / SwapCommit), the
     // swap itself (SwapCommit), and the labels (UpdateSwapOverlay).
 
@@ -2599,8 +2820,10 @@ namespace
             c.connected = co::GetConfig().session && NetPartner() && net::GetState() == net::State::Connected && NetAlive();
             if (!c.connected)
                 return;
-            c.spectating = co::StorySpectating();
-            c.otherSpectating = co::RemotePlayerSpectating();
+            // Away (spectate.h): not a split's spectator; the swap waits until it is back (the hold ends a watch).
+            c.spectating = co::StorySplitSpectating();
+            bool otherAway = co::RemotePlayerAway();
+            c.otherSpectating = co::RemotePlayerSpectating() && !otherAway;
             int story = co::StorySwapBlocked();
             c.event = story == 1;
             c.storyForced = story >= 2;
@@ -2611,7 +2834,8 @@ namespace
             if (gi != nullptr && gi->mCameraTarget == 2)
                 c.event = true; // a script's camera
             int doorRoom = -1, e = 0, m = 0, d = 0;
-            c.door = enhanced::DoorInProgress(doorRoom, e, m, d) || !enhanced::CanRequestWarp() || s_swapPlace.has;
+            c.door = enhanced::DoorInProgress(doorRoom, e, m, d) || !enhanced::CanRequestWarp() || s_swapPlace.has || s_away.Spectating() ||
+                     otherAway;
             auto gu = ::game::unit::sGameUnit::mpInstance;
             c.menu = s_menuPause.Menu() != co::menu::Kind::None || (gu != nullptr && gu->lineStopped(::game::unit::sGameUnit::kCharaLine));
             auto players = Players();
@@ -2744,8 +2968,8 @@ namespace
             }
             // A split's roles change hands (swap.h, Conditions::handOver): one of the players spectates. Its controlled
             // unit is the character in play, its own the one out of play; the characters swap, the units stay.
-            bool selfOut = co::StorySpectating();
-            bool handOver = selfOut || co::RemotePlayerSpectating();
+            bool selfOut = co::StorySplitSpectating();
+            bool handOver = selfOut || (co::RemotePlayerSpectating() && !co::RemotePlayerAway());
             int own = Opt().character == PlayerCharacter::Billy ? 2 : 1;
             int oldChar = handOver ? own : CharacterOf(ctrl);
             int newChar = handOver ? 3 - own : CharacterOf(partner);
@@ -2761,12 +2985,14 @@ namespace
             enhanced::FormatRoomCode(peer.room, peerCode);
             if (!handOver && peer.character != newChar)
                 enhanced::Log("coop: swap: the other PC hands over %s, our partner unit is %s", CharName(peer.character), CharName(newChar));
-            // 1. A watch ends (its camera target was the partner's).
-            if (s_watch.On())
+            // 1. A watch in one room ends (its camera target was the partner's). (A swap waits while this PC follows
+            //    the other player across rooms: SwapConditions.)
+            if (s_away.Mode() == enhanced::coop::spectate::AwayMode::Camera || s_away.Watching())
             {
                 if (auto gi = ::game::game_info::sGameInfo::m_instance; gi != nullptr && gi->mCameraTarget == enhanced::coop::spectate::kCameraPartner)
                     gi->mCameraTarget = 0;
-                s_watch.Reset();
+                if (s_away.Mode() == enhanced::coop::spectate::AwayMode::Camera)
+                    s_away.Reset();
                 enhanced::Log("coop: watch: back to our character (the swap)");
             }
             // 2. The session's character and every part that follows it.
@@ -2908,14 +3134,25 @@ namespace
             SwapSend(sw::SwapMessage::Ready, s.serial, s.refusal);
         if (s.sendCommit)
             SwapSend(sw::SwapMessage::Commit, s.serial, s.refusal); // our handover before our swap
+        // The veil covers the handshake (veil.h): the swap runs under its frozen frame; no swap, it fades in.
         if (s.hold)
+        {
             SwapHoldCharacters(true);
-        if (s.release)
-            SwapHoldCharacters(false);
+            VeilCover("the swap's handshake");
+        }
         if (s.commit)
         {
-            SwapCommit(s.peer);
+            sw::Handover peer = s.peer;
+            Veiled("the swap", [peer] {
+                SwapHoldCharacters(false);
+                SwapCommit(peer);
+            });
             s_swapHold.Spend();
+        }
+        else if (s.release)
+        {
+            SwapHoldCharacters(false);
+            VeilCancel("the swap didn't happen");
         }
         // Released: the other player let go; nothing to show, our request goes on.
         if (s.refused && s.refusal != sw::Refusal::Released)
@@ -2982,8 +3219,9 @@ namespace
         using enhanced::debugdraw::Anchor;
         sw::LabelInputs in;
         in.session = session;
-        // A watch kept only for a reunite wait that just ended stops this frame (UpdateWatch): no "Spectating" in between.
-        in.watching = s_watch.On() && !(s_watchForReunite && !enhanced::coop::StoryReuniteWaiting());
+        // A spectate kept only by a want that just ended (a reunite wait, SpectateStop) stops in UpdateAway, after this:
+        // no "Spectating" in between.
+        in.watching = WatchingOther() && (s_away.Watching() || s_spectateCalled || enhanced::coop::StoryReuniteWaiting());
         enhanced::coop::StoryLabelInputs(in.storyOn, in.storySpectating, in.flagsSpectating);
         // The reunite wait (a together door): its own text, the same breathing label.
         bool reunite = session && enhanced::coop::StoryReuniteWaiting();
@@ -3000,16 +3238,20 @@ namespace
         if (spectating)
         {
             char text[48];
+            // The reunite wait's text; a caller's label (SpectateStart: "Waiting for %s") while its spectate is the one on.
+            bool called = !reunite && s_spectateCalled && in.watching && !s_away.Watching() && s_spectateLabel[0] != '\0';
             if (reunite)
                 std::snprintf(text, sizeof(text), "Waiting for %s to reunite", OtherName(now));
             else
-                std::snprintf(text, sizeof(text), "Spectating %s", OtherName(now));
+                std::snprintf(text, sizeof(text), called ? s_spectateLabel : "Spectating %s", OtherName(now));
             if (std::strcmp(text, s_labelText) != 0 || !s_labelFade.Visible())
             {
                 if (!s_labelFade.Visible())
                     s_labelSinceMs = now;
                 if (reunite)
                     enhanced::Log("coop: overlay: the label shows \"Waiting for <the other player's name> to reunite\" at the top centre");
+                else if (called)
+                    enhanced::Log("coop: overlay: the label shows \"%s\" at the top centre (SpectateStart)", s_spectateLabel);
                 else
                     enhanced::Log("coop: overlay: the label shows \"Spectating <the other player's name>\" at the top centre (%s)",
                                  in.watching ? "watching" : fromFlags ? "spectating, from the flags" : "spectating");
@@ -3068,6 +3310,7 @@ namespace
         d.swapRemoteAlpha = remoteAlpha;
         d.lastRefusal = static_cast<int32_t>(s_swapLastRefusal);
         d.character = Opt().character == PlayerCharacter::Billy ? 2 : Opt().character == PlayerCharacter::Rebecca ? 1 : 0;
+        d.spectateCalled = s_spectateCalled ? 1 : 0;
     }
 
     void UpdateSwap()
@@ -3772,7 +4015,8 @@ namespace enhanced::coop
                 s_localLoad.Cancel();
         }
         UpdateSwap(); // before the watch: the button's short press toggles it
-        UpdateWatch();
+        UpdateAway();
+        UpdateVeil(); // after both: a veil they start shows its sound and filter in this frame
         if (s_soloFrom != 0 && SyncArea() != 3)
             s_soloFrom = 0; // another game comes
         if (GetConfig().session)
@@ -3809,6 +4053,27 @@ namespace enhanced::coop
             s_swapInbox.push_back({type, payload, SyncInboxTicket()});
         return true;
     }
+
+    void SpectateStart(const char* label)
+    {
+        const char* use = enhanced::coop::spectate::LabelFormatOk(label) ? label : "Spectating %s";
+        bool changed = !s_spectateCalled || std::strcmp(use, s_spectateLabel) != 0;
+        std::snprintf(s_spectateLabel, sizeof(s_spectateLabel), "%s", use);
+        if (changed)
+            Log("coop: spectate: started from code (label \"%s\")", s_spectateLabel);
+        s_spectateCalled = true;
+    }
+
+    void SpectateStop()
+    {
+        if (s_spectateCalled)
+            Log("coop: spectate: stopped from code");
+        s_spectateCalled = false;
+    }
+
+    bool SpectateStarted() { return s_spectateCalled; }
+
+    bool SpectateActive() { return s_away.Mode() != spectate::AwayMode::Off; }
 
     void SwapDebugHold(uint32_t ms)
     {
@@ -4009,6 +4274,11 @@ namespace enhanced::coop
     bool RemotePlayerSpectating()
     {
         return NetAlive() && (s_remote.Latest().flags & game::kStateSpectating) != 0;
+    }
+
+    bool RemotePlayerAway()
+    {
+        return NetAlive() && (s_remote.Latest().flags & game::kStateAway) != 0;
     }
 
     bool RemotePlayerThink(uint8_t& state, uint8_t& sub)

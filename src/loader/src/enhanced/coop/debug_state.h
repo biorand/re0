@@ -9,7 +9,7 @@
 
 namespace enhanced::coop
 {
-    constexpr uint32_t kDebugStateVersion = 4;
+    constexpr uint32_t kDebugStateVersion = 5;
 
     struct DebugStateData
     {
@@ -40,7 +40,7 @@ namespace enhanced::coop
         // Version 3 (16 Dec 2026, hold to swap and the spectating label; swap.h): what the overlay draws, as drawn.
         char label[48];           // 0x100 the top-centre label ("Spectating <name>"; "" none)
         float labelAlpha;         // 0x130 its alpha now (the pulse times the fade)
-        int32_t swapHold;         // 0x134 the button: swap::Hold::Stage (0 idle, 1 down, 2 requesting, 3 spent)
+        int32_t swapHold;         // 0x134 the button: swap::Hold::Stage (0 idle, 1 down, 2 requesting, 3 waiting, 4 spent)
         int32_t swapStage;        // 0x138 the handshake: swap::Stage (0 idle, 1 host asked, 2 guest ready)
         uint32_t swaps;           // 0x13C swaps done since the start
         char swapLocal[48];       // 0x140 the indicator's line for this player's request ("" none)
@@ -52,9 +52,12 @@ namespace enhanced::coop
         // Version 4 (16 Dec 2026, the label kept up while spectating): what decided the label this frame.
         int32_t labelInputs;      // 0x1B0 bits (swap::LabelInputs): 1 a session, 2 the story roles: spectate, 4 the watch,
                                   //       8 a story session, 16 the label wanted, 32 the flags' roles: spectate
-        int32_t reserved4;        // 0x1B4 (the struct is 8-aligned: ownLobby)
+        // Version 5 (17 Dec 2026, spectating across rooms; spectate.h Away).
+        int32_t awayMode;         // 0x1B4 spectate::AwayMode (0 off, 1 camera, 2 follow, 3 return)
+        int32_t awayRoom;         // 0x1B8 the room our character was left in while away (SceneInfo +0x0C), -1 none
+        int32_t spectateCalled;   // 0x1BC SpectateStart is on
     };
-    static_assert(sizeof(DebugStateData) == 0x1B8);
+    static_assert(sizeof(DebugStateData) == 0x1C0);
 
     DebugStateData& DebugState();
 }

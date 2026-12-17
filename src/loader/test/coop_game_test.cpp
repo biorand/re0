@@ -16,6 +16,7 @@
 #include "enhanced/coop/spectate.h"
 #include "enhanced/coop/swap.h"
 #include "enhanced/coop/unpark.h"
+#include "enhanced/coop/veil.h"
 #include "enhanced/coop/weapon_load.h"
 
 #include <cmath>
@@ -1091,96 +1092,357 @@ void TestSpectateFreeze()
     CHECK(std::string(FreezeWhyText(FreezeWhy::Stale)).find("loading") != std::string::npos);
 }
 
-void TestSpectateWatch()
+// spectate.h Away: the button's watch and SpectateStart, in one room (Camera), apart (Follow, any number of rooms),
+// back (Return), the other player coming to our character's room, refusals and stops.
+// The veil (veil.h): the change waits for the frozen frame, the fade-in for the blur's time and a settled room.
+void TestVeil()
+{
+    namespace vl = enhanced::coop::veil;
+    auto frame = [](uint32_t ms, uint32_t state, bool blurDone = false, bool settled = true, bool filter = true) {
+        vl::Frame f;
+        f.nowMs = ms;
+        f.filter = filter;
+        f.filterState = state;
+        f.blurDone = blurDone;
+        f.settled = settled;
+        return f;
+    };
+    {
+        // A change: start, the frozen frame two frames later (apply), the blur's time (fade-in), off (done).
+        vl::Veil v;
+        CHECK(v.Current() == vl::Stage::Idle && !v.Covering());
+        CHECK(v.Begin(1000));
+        CHECK(v.Covering() && v.Pending());
+        auto s = v.Update(frame(1000, 0));
+        CHECK(s.start && !s.apply);
+        s = v.Update(frame(1033, 2));
+        CHECK(!s.start && !s.apply && v.Current() == vl::Stage::Out);
+        s = v.Update(frame(1066, 3));
+        CHECK(s.apply && !s.unveiled && v.Current() == vl::Stage::Black && !v.Pending());
+        s = v.Update(frame(1100, 3, false));
+        CHECK(!s.fadeIn);
+        s = v.Update(frame(1600, 3, true, false)); // a load: not settled
+        CHECK(!s.fadeIn);
+        s = v.Update(frame(1700, 3, true, true));
+        CHECK(s.fadeIn && v.Current() == vl::Stage::In && !v.Covering());
+        s = v.Update(frame(1800, 4));
+        CHECK(!s.done);
+        s = v.Update(frame(2100, 0));
+        CHECK(s.done && v.Current() == vl::Stage::Idle);
+    }
+    {
+        // A second change while waiting for the frozen frame waits too; one while it shows runs at once.
+        vl::Veil v;
+        CHECK(v.Begin(0));
+        v.Update(frame(0, 0));
+        CHECK(v.Begin(10));
+        auto s = v.Update(frame(66, 3));
+        CHECK(s.apply);
+        CHECK(!v.Begin(100));
+        CHECK(v.Current() == vl::Stage::Black);
+        s = v.Update(frame(700, 3, true));
+        CHECK(s.fadeIn);
+        CHECK(!v.Begin(800)); // the fade-in is on: at once (seen)
+    }
+    {
+        // No filter: the change runs at once (unveiled), no sound or filter start.
+        vl::Veil v;
+        CHECK(v.Begin(0));
+        auto s = v.Update(frame(0, 0, false, true, false));
+        CHECK(!s.start && s.apply && s.unveiled && s.done && v.Current() == vl::Stage::Idle);
+    }
+    {
+        // The frozen frame never comes: the change runs after kOutMs anyway.
+        vl::Veil v;
+        v.Begin(0);
+        CHECK(v.Update(frame(0, 0)).start);
+        CHECK(!v.Update(frame(vl::kOutMs - 1, 1)).apply);
+        auto s = v.Update(frame(vl::kOutMs, 1));
+        CHECK(s.apply && s.unveiled && s.done);
+    }
+    {
+        // A handshake's cover: the frozen frame stays until the change (Begin) comes, even past the blur's time.
+        vl::Veil v;
+        v.Cover(0);
+        CHECK(v.Covering() && !v.Pending());
+        CHECK(v.Update(frame(0, 0)).start);
+        auto s = v.Update(frame(66, 3));
+        CHECK(!s.apply && v.Current() == vl::Stage::Black);
+        s = v.Update(frame(2000, 3, true));
+        CHECK(!s.fadeIn); // no change yet
+        CHECK(!v.Begin(2100)); // the commit: runs at once, hidden
+        s = v.Update(frame(2133, 3, true));
+        CHECK(s.fadeIn);
+    }
+    {
+        // A cover whose change comes before the frozen frame: it waits for it.
+        vl::Veil v;
+        v.Cover(0);
+        v.Update(frame(0, 0));
+        CHECK(v.Begin(33));
+        auto s = v.Update(frame(66, 3));
+        CHECK(s.apply);
+    }
+    {
+        // A cover cancelled (no swap): fades in once the frozen frame shows and the room is settled, blur or not.
+        vl::Veil v;
+        v.Cover(0);
+        v.Update(frame(0, 0));
+        v.Cancel();
+        auto s = v.Update(frame(66, 3));
+        CHECK(!s.apply && !s.fadeIn);
+        s = v.Update(frame(100, 3, false));
+        CHECK(s.fadeIn);
+    }
+    {
+        // A load resets the filter under the frozen frame: lost, no fade-in.
+        vl::Veil v;
+        v.Begin(0);
+        v.Update(frame(0, 0));
+        v.Update(frame(66, 3));
+        auto s = v.Update(frame(500, 0, false, false));
+        CHECK(s.lost && s.done && !s.fadeIn && v.Current() == vl::Stage::Idle);
+    }
+    {
+        // A room that never settles: the fade-in after kBlackMaxMs.
+        vl::Veil v;
+        v.Begin(0);
+        v.Update(frame(0, 0));
+        v.Update(frame(66, 3));
+        CHECK(!v.Update(frame(66 + vl::kBlackMaxMs - 1, 3, true, false)).fadeIn);
+        CHECK(v.Update(frame(66 + vl::kBlackMaxMs, 3, true, false)).fadeIn);
+        // A filter that never reports off: done after kInMaxMs.
+        CHECK(!v.Update(frame(66 + vl::kBlackMaxMs + vl::kInMaxMs - 1, 4)).done);
+        CHECK(v.Update(frame(66 + vl::kBlackMaxMs + vl::kInMaxMs, 4)).done);
+    }
+    CHECK(std::strcmp(vl::StageText(vl::Stage::Black), "black") == 0);
+}
+
+void TestSpectateAway()
 {
     using namespace enhanced::coop::spectate;
-    WatchFrame f;
-    f.session = true;
-    f.mainPhase = true;
-    f.otherConnected = true;
-    f.otherHere = true;
-    f.cameraTarget = kCameraControlled;
-    Watch w;
-    // Nothing without the button.
-    WatchStep s = w.Update(f);
-    CHECK(!s.start && !s.stop && s.refused == Refusal::None && !w.On());
-    // Pressed in one room: watch; the button again: back, the camera put back.
+    AwayFrame base;
+    base.session = true;
+    base.mainPhase = true;
+    base.otherConnected = true;
+    base.otherHere = true;
+    base.cameraTarget = kCameraControlled;
+    Away a;
+    // Nothing without the button or a caller.
+    AwayStep s = a.Update(base);
+    CHECK(!s.cameraOn && !s.followStart && s.refused == Refusal::None && a.Mode() == AwayMode::Off && !a.Watching());
+    // The button in one room: Camera; the button again: back, the camera put back.
+    AwayFrame f = base;
     f.pressed = true;
-    s = w.Update(f);
-    CHECK(s.start && w.On());
-    f.pressed = false;
+    s = a.Update(f);
+    CHECK(s.cameraOn && a.Mode() == AwayMode::Camera && a.Watching() && !a.Spectating());
+    f = base;
     f.cameraTarget = kCameraPartner;
-    s = w.Update(f);
-    CHECK(!s.start && !s.stop && w.On());
+    s = a.Update(f);
+    CHECK(!s.cameraOn && !s.cameraOff && a.Mode() == AwayMode::Camera);
     f.pressed = true;
-    s = w.Update(f);
-    CHECK(s.stop && s.restoreCamera && s.why == StopWhy::Pressed && !w.On());
-    // Refused: apart, the other spectates, no one, a script's camera, our character hurt; a spectator, or out of the
-    // main phase: nothing at all.
-    f.cameraTarget = kCameraControlled;
-    WatchFrame r = f;
-    r.otherHere = false;
-    CHECK(w.Update(r).refused == Refusal::Apart && !w.On());
-    r = f;
-    r.otherSpectating = true;
-    CHECK(w.Update(r).refused == Refusal::NotPlaying);
-    r = f;
-    r.otherConnected = false;
-    CHECK(w.Update(r).refused == Refusal::NoOne);
-    r = f;
-    r.cameraTarget = 2;
-    CHECK(w.Update(r).refused == Refusal::Busy);
-    r = f;
-    r.ownHurt = true;
-    CHECK(w.Update(r).refused == Refusal::Busy);
-    r = f;
-    r.spectating = true;
-    s = w.Update(r);
-    CHECK(!s.start && s.refused == Refusal::None);
-    r = f;
-    r.mainPhase = false;
-    s = w.Update(r);
-    CHECK(!s.start && s.refused == Refusal::None);
-    CHECK(!w.On());
-    // Ends by itself; the camera goes back only while it is still the partner's.
-    auto startWatch = [&] {
-        WatchFrame g = f;
+    s = a.Update(f);
+    CHECK(s.cameraOff && s.why == StopWhy::Pressed && a.Mode() == AwayMode::Off && !a.Watching());
+    // Refused at the press: no one, the other spectates, a script's camera, our character hurt. Out of the main phase, or a
+    // split's spectator: nothing at all.
+    struct RefCase
+    {
+        void (*change)(AwayFrame&);
+        Refusal want;
+    };
+    const RefCase refs[] = {
+        {[](AwayFrame& g) { g.otherConnected = false; }, Refusal::NoOne},
+        {[](AwayFrame& g) { g.otherSpectating = true; }, Refusal::NotPlaying},
+        {[](AwayFrame& g) { g.cameraTarget = 2; }, Refusal::Busy},
+        {[](AwayFrame& g) { g.ownHurt = true; }, Refusal::Busy},
+        {[](AwayFrame& g) { g.mainPhase = false; }, Refusal::None},
+        {[](AwayFrame& g) { g.storySpectating = true; }, Refusal::None},
+    };
+    for (const auto& r : refs)
+    {
+        AwayFrame g = base;
         g.pressed = true;
-        g.cameraTarget = kCameraControlled;
-        CHECK(w.Update(g).start);
-    };
-    WatchFrame on = f;
-    on.pressed = false;
-    on.cameraTarget = kCameraPartner;
-    struct Case
-    {
-        void (*change)(WatchFrame&);
-        StopWhy why;
-        bool restore;
-    };
-    const Case cases[] = {
-        {[](WatchFrame& g) { g.otherHere = false; }, StopWhy::Left, true},
-        {[](WatchFrame& g) { g.otherSpectating = true; }, StopWhy::Left, true},
-        {[](WatchFrame& g) { g.otherConnected = false; }, StopWhy::Left, true},
-        {[](WatchFrame& g) { g.ownHurt = true; }, StopWhy::Hurt, true},
-        {[](WatchFrame& g) { g.mainPhase = false; }, StopWhy::Phase, true},
-        {[](WatchFrame& g) { g.cameraTarget = 2; }, StopWhy::Camera, false},
-        {[](WatchFrame& g) { g.cameraTarget = kCameraControlled; }, StopWhy::Camera, false},
-        {[](WatchFrame& g) { g.session = false; }, StopWhy::Session, true},
-        {[](WatchFrame& g) { g.spectating = true; }, StopWhy::Session, true},
-    };
-    for (const auto& c : cases)
-    {
-        startWatch();
-        WatchFrame g = on;
-        c.change(g);
-        s = w.Update(g);
-        CHECK(s.stop && s.why == c.why && s.restoreCamera == c.restore && !w.On());
+        r.change(g);
+        s = a.Update(g);
+        CHECK(s.refused == r.want && !s.cameraOn && !s.followStart && a.Mode() == AwayMode::Off && !a.Watching());
     }
-    // A session that ended without a step: Reset.
-    startWatch();
-    w.Reset();
-    CHECK(!w.On());
+    // Apart at the press: Follow at once (no "another room" refusal any more), through any number of rooms; the button
+    // again: Return (this PC shows another room), then back once it is in our character's room.
+    f = base;
+    f.otherHere = false;
+    f.pressed = true;
+    s = a.Update(f);
+    CHECK(s.followStart && !s.cameraOn && a.Mode() == AwayMode::Follow && a.Spectating() && a.Following());
+    AwayFrame follow = base;
+    follow.otherHere = false;
+    for (int door = 0; door < 5; door++)
+    {
+        AwayFrame g = follow;
+        g.mainPhase = door % 2 == 0; // the follow's doors and loads (not the main phase) don't end it
+        s = a.Update(g);
+        CHECK(!s.followEnd && !s.returnStart && a.Mode() == AwayMode::Follow);
+    }
+    f = follow;
+    f.pressed = true;
+    s = a.Update(f);
+    CHECK(s.returnStart && s.why == StopWhy::Pressed && a.Mode() == AwayMode::Return && a.Spectating() && !a.Following());
+    f = follow;
+    f.mainPhase = false; // the warp's load
+    f.inOwnRoom = true;
+    CHECK(!a.Update(f).followEnd && a.Mode() == AwayMode::Return);
+    f.mainPhase = true;
+    s = a.Update(f);
+    CHECK(s.followEnd && a.Mode() == AwayMode::Off && !a.Spectating());
+    // Stopped while this PC already shows our character's room: back at once, no warp.
+    f = base;
+    f.otherHere = false;
+    f.pressed = true;
+    CHECK(a.Update(f).followStart);
+    f = follow;
+    f.inOwnRoom = true;
+    f.pressed = true;
+    s = a.Update(f);
+    CHECK(s.followEnd && !s.returnStart && a.Mode() == AwayMode::Off);
+    // In one room, the other player leaves: Camera goes to Follow (the camera put back first).
+    f = base;
+    f.pressed = true;
+    CHECK(a.Update(f).cameraOn);
+    f = base;
+    f.cameraTarget = kCameraPartner;
+    f.otherHere = false;
+    s = a.Update(f);
+    CHECK(s.cameraOff && s.followStart && a.Mode() == AwayMode::Follow && a.Watching());
+    // ... and comes back into the room our character is in, this PC with it: the follow ends there, the watch goes on in
+    // that room (Camera from the next frame).
+    f = follow;
+    f.inOwnRoom = true;
+    f.otherInOwnRoom = true;
+    s = a.Update(f);
+    CHECK(s.followEnd && a.Mode() == AwayMode::Off && a.Watching());
+    // The follow's end is still being done (the veil, our character's way back): nothing starts meanwhile, even with
+    // the other player's character still the one this PC shows ("not here").
+    AwayFrame settle = base;
+    settle.settling = true;
+    settle.otherHere = false;
+    s = a.Update(settle);
+    CHECK(!s.followStart && !s.cameraOn && a.Mode() == AwayMode::Off && a.Watching());
+    s = a.Update(base);
+    CHECK(s.cameraOn && a.Mode() == AwayMode::Camera);
+    // Camera ends by itself (cameraOff each time: the glue puts the camera back only while it is still the partner's);
+    // the button's watch ends with these (a caller's would start again).
+    AwayFrame on = base;
+    on.cameraTarget = kCameraPartner;
+    struct StopCase
+    {
+        void (*change)(AwayFrame&);
+        StopWhy why;
+        bool cameraOff;
+    };
+    const StopCase stops[] = {
+        {[](AwayFrame& g) { g.otherSpectating = true; }, StopWhy::Left, true},
+        {[](AwayFrame& g) { g.otherConnected = false; }, StopWhy::Left, true},
+        {[](AwayFrame& g) { g.ownHurt = true; }, StopWhy::Hurt, true},
+        {[](AwayFrame& g) { g.mainPhase = false; }, StopWhy::Phase, true},
+        {[](AwayFrame& g) { g.cameraTarget = 2; }, StopWhy::Camera, true},
+        {[](AwayFrame& g) { g.session = false; }, StopWhy::Session, true},
+        {[](AwayFrame& g) { g.storySpectating = true; }, StopWhy::Session, true},
+    };
+    for (const auto& c : stops)
+    {
+        a.Reset();
+        AwayFrame g = base;
+        g.pressed = true;
+        CHECK(a.Update(g).cameraOn);
+        g = on;
+        c.change(g);
+        s = a.Update(g);
+        CHECK(s.cameraOff == c.cameraOff && s.why == c.why && a.Mode() == AwayMode::Off && !a.Watching());
+        CHECK(std::string(StopWhyText(c.why)) != "-");
+    }
+    // The camera change comes a few frames after the step (the veil): our own target meanwhile isn't a script's.
+    a.Reset();
+    f = base;
+    f.pressed = true;
+    CHECK(a.Update(f).cameraOn);
+    s = a.Update(base);
+    CHECK(!s.cameraOff && s.why == StopWhy::None && a.Mode() == AwayMode::Camera && a.Watching());
+    CHECK(CameraTaken(2) && !CameraTaken(kCameraControlled) && !CameraTaken(kCameraPartner));
+    // A caller's spectate watched only here (stayHere, a reunite wait at a Check door): no follow; the camera watch while
+    // the other player is in this room, back to our character when it leaves, again when it comes back.
+    a.Reset();
+    f = base;
+    f.called = true;
+    f.stayHere = true;
+    f.otherHere = false;
+    s = a.Update(f);
+    CHECK(!s.followStart && !s.cameraOn && a.Mode() == AwayMode::Off);
+    f.otherHere = true;
+    CHECK(a.Update(f).cameraOn && a.Mode() == AwayMode::Camera);
+    f.cameraTarget = kCameraPartner;
+    f.otherHere = false;
+    s = a.Update(f);
+    CHECK(s.cameraOff && !s.followStart && s.why == StopWhy::Left && a.Mode() == AwayMode::Off);
+    f.cameraTarget = kCameraControlled;
+    f.otherHere = true;
+    CHECK(a.Update(f).cameraOn);
+    // Follow ends when the other player stops playing or drops: Return.
+    a.Reset();
+    f = base;
+    f.otherHere = false;
+    f.pressed = true;
+    CHECK(a.Update(f).followStart);
+    f = follow;
+    f.otherSpectating = true;
+    s = a.Update(f);
+    CHECK(s.returnStart && a.Mode() == AwayMode::Return && !a.Watching());
+    // A caller (SpectateStart): starts when it can (waits through a hurt or a script camera), the button does nothing
+    // during it, it follows, and its stop returns. Its Camera survives our hit: it starts again.
+    a.Reset();
+    AwayFrame c = base;
+    c.called = true;
+    c.otherHere = false;
+    c.ownHurt = true;
+    CHECK(!a.Update(c).followStart && a.Mode() == AwayMode::Off);
+    c.ownHurt = false;
+    s = a.Update(c);
+    CHECK(s.followStart && a.Mode() == AwayMode::Follow && !a.Watching());
+    c = follow;
+    c.called = true;
+    c.pressed = true;
+    s = a.Update(c);
+    CHECK(!s.returnStart && s.refused == Refusal::None && a.Mode() == AwayMode::Follow && !a.Watching());
+    c.pressed = false;
+    c.inOwnRoom = true;
+    c.otherInOwnRoom = true; // the other player came: back in our room, the camera watch next
+    CHECK(a.Update(c).followEnd);
+    c = base;
+    c.called = true;
+    CHECK(a.Update(c).cameraOn && a.Mode() == AwayMode::Camera);
+    c.cameraTarget = kCameraPartner;
+    c.ownHurt = true;
+    s = a.Update(c);
+    CHECK(s.cameraOff && s.why == StopWhy::Hurt && a.Mode() == AwayMode::Off);
+    c.ownHurt = false;
+    c.cameraTarget = kCameraControlled;
+    CHECK(a.Update(c).cameraOn); // again
+    c.cameraTarget = kCameraPartner;
+    c.called = false;
+    s = a.Update(c);
+    CHECK(s.cameraOff && s.why == StopWhy::Called && a.Mode() == AwayMode::Off);
+    // A caller's stop while following: Return.
+    c = base;
+    c.called = true;
+    c.otherHere = false;
+    CHECK(a.Update(c).followStart);
+    c = follow;
+    s = a.Update(c);
+    CHECK(s.returnStart && s.why == StopWhy::Called && a.Mode() == AwayMode::Return);
+    // The label a caller gives.
+    CHECK(LabelFormatOk("Waiting for %s to reunite") && LabelFormatOk("Waiting") && LabelFormatOk("Spectating %s"));
+    CHECK(!LabelFormatOk(nullptr) && !LabelFormatOk("") && !LabelFormatOk("%s and %s") && !LabelFormatOk("%d") && !LabelFormatOk("100%"));
+    CHECK(!LabelFormatOk("a\nb") && !LabelFormatOk("0123456789012345678901234567890123456789x"));
+    a.Reset();
+    CHECK(a.Mode() == AwayMode::Off && !a.Watching());
 }
 
 // Hold to swap (swap.h): the button's short press and hold (2 s), the request that stays after the release, the
@@ -1644,7 +1906,8 @@ int main()
     TestAiRoutineNeedsTarget();
     TestPuppetStruggle();
     TestSpectateFreeze();
-    TestSpectateWatch();
+    TestSpectateAway();
+    TestVeil();
     TestSwapHold();
     TestSwapEvaluate();
     TestSwapHandshake();

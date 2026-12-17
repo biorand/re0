@@ -160,6 +160,24 @@ namespace enhanced::coop
     int RemotePlayerListRoom();
     // The remote player's last state says it spectates (PlayerState kStateSpectating).
     bool RemotePlayerSpectating();
+    // ... away (kStateAway, spectate.h Away): its own character is parked where it left it, not the AI's to run.
+    bool RemotePlayerAway();
+
+    // Spectating the other player wherever it is (spectate.h Away; 17 Dec 2026), for code: a wait for the other player
+    // to come (a door both must go through together), the story's waits (dm0b T5 to dm02 T5: Billy waits while Rebecca
+    // is in dm02). While started, this player spectates the other one: in one room the camera follows it; apart this PC
+    // follows it through any number of doors, our own character kept where it was (parked, no AI, the other PC hides
+    // it). When the other player comes into our character's room the follow ends there and the camera watch goes on.
+    // SpectateStop: back to our character (a warp back into its room first, if this PC shows another one). Start again
+    // only changes the label. `label`: printf-style, at most one %s for the other player's name, printable ASCII, at
+    // most 40 characters, e.g. "Waiting for %s to reunite"; null or anything else: "Spectating %s". The label breathes
+    // like the spectating label. Starting waits for a playable moment (our character not hurt, no script camera).
+    void SpectateStart(const char* label);
+    void SpectateStop();
+    // Started by SpectateStart and not stopped yet.
+    bool SpectateStarted();
+    // This PC spectates the other player now for the button's watch or a SpectateStart (in one room or following it).
+    bool SpectateActive();
     // The remote player's think state and action in its last state (PlayerState); false (0, 0) without one.
     bool RemotePlayerThink(uint8_t& state, uint8_t& sub);
     // Owner: an enemy here asks whether the other player's puppet struggles this frame (puppet_struggle.h):
@@ -247,6 +265,11 @@ namespace enhanced::coop
     // watching them; "Waiting for <name> to reunite"), and giving it up (the switch-character button). Game thread.
     bool StoryReuniteWaiting();
     void StoryReuniteCancel(const char* why);
+    // Only the story's split roles (StorySpectating also counts this player away: spectate.h Away).
+    bool StorySplitSpectating();
+    // This player is away (spectate.h Away, coop.cpp): it spectates (StorySpectating) and, while `following`, its PC
+    // goes through the other player's doors with it, as a split's spectator does.
+    void StorySetAway(bool away, bool following);
     // For the "Spectating" label (swap::LabelWanted): whether a story session exists, its roles' answer, and the
     // answer of the split roles the story flags give while connected with no story session (a resync, the join load).
     void StoryLabelInputs(bool& storyOn, bool& storySpectating, bool& flagsSpectating);

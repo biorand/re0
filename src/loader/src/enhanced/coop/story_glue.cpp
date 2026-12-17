@@ -153,6 +153,9 @@ namespace
     uint16_t s_peerRoom = sync::kNoRoom;
     bool s_pauseSetByUs;
     bool s_wasSpectating;
+    bool s_away, s_awayFollow; // this player away (coop.cpp, spectate.h Away): spectating; following the other player's doors
+    bool s_peerPassiveSet;     // what the triggers were last told of the other player (PeerSpectating)
+    bool s_billyWaits;         // the story's wait at the basement vent (UpdateStoryWaits): SpectateStart was called
     uint32_t s_lastWarpMs;
     story::ReplayQueue s_replayQueue;            // accepted replays waiting for their room to be playable
     std::vector<story::EventStart> s_directWaiting; // released direct playbacks waiting for a playable frame
@@ -3199,6 +3202,8 @@ namespace
     };
     constexpr unsigned kOpJmpCode = 0x04, kOpCheckBgChange = 0x7D, kOpDoor = 0x38, kOpDoorCamera = 0x39, kOpDoorNoFade = 0xCD;
     constexpr uint32_t kEventPhaseBit = 0x4000; // EventPhaseIn sets it (and 0x2)
+    constexpr uint32_t kSceneDispOff = 0x40;    // sGameInfo +0x50: evCmd_scene_disp_off (0x56FBD0) sets it; a room load clears it
+    constexpr uint16_t kFlagVentBoost = 204;    // dm0b T5: Billy boosted Rebecca into the air vent (Billy-and-Rebecca-Splits #7)
     bool s_bgChangePending;
     uint32_t s_bgChangeSinceMs;
     int s_bgChangeRoom = -1; // the room it is for: a player who left it drops it
@@ -4191,7 +4196,10 @@ namespace
     bool PeerSpectating()
     {
         auto& sp = s_story->Splits();
-        return sp.RoleOf(LocalChar() == story::kBilly ? story::kRebecca : story::kBilly) == story::Role::Spectate;
+        // Also while the other player is away (spectate.h Away): its PC is passive, so the rooms it seems to be in (it
+        // follows this player) have their RoomAuto triggers run here.
+        return sp.RoleOf(LocalChar() == story::kBilly ? story::kRebecca : story::kBilly) == story::Role::Spectate ||
+               enhanced::coop::RemotePlayerAway();
     }
 
     void OnRolesChanged(const char* why)
@@ -4203,8 +4211,9 @@ namespace
         else if (!s_wasSpectating && spectating)
             Log("coop: story: %s is out of play: spectating", CharName(LocalChar()));
         s_wasSpectating = spectating;
-        s_story->Triggers().SetPassive(spectating);
-        s_story->Triggers().SetPeerPassive(PeerSpectating());
+        s_story->Triggers().SetPassive(spectating || s_away);
+        s_peerPassiveSet = PeerSpectating();
+        s_story->Triggers().SetPeerPassive(s_peerPassiveSet);
     }
 
     // --- Session ------------------------------------------------------------------------------------------
@@ -4276,8 +4285,9 @@ namespace
         s_story = std::make_unique<story::StorySync>(c);
         s_story->Splits().FromFlags(GetFlag);
         s_wasSpectating = s_story->Splits().LocalSpectating();
-        s_story->Triggers().SetPassive(s_wasSpectating);
-        s_story->Triggers().SetPeerPassive(PeerSpectating());
+        s_story->Triggers().SetPassive(s_wasSpectating || s_away);
+        s_peerPassiveSet = PeerSpectating();
+        s_story->Triggers().SetPeerPassive(s_peerPassiveSet);
         s_story->SetRoom(Self(), s_localRoom, NowMs());
         s_story->SetRoom(sync::Other(Self()), s_peerRoom, NowMs());
         s_story->SetConnected(true, s_out, s_apply);
@@ -4370,6 +4380,44 @@ namespace
         ReuniteWait w = s_reunite;
         EndReunite("the gate is open: the door goes, both through together");
         Hook_EventScriptExec(trig, nullptr, w.room, w.trigger, w.type);
+    }
+
+    // The story's waits: this player can't do anything until the other one has done its part elsewhere, so it spectates
+    // the other player (coop.h SpectateStart). dm0b T5 boosts Rebecca into the air vent (flag 204) and its CharChange2
+    // hands single-player's control to her until dm02 T5's panel (the trapdoor, flag 192, split 7) gives it back to
+    // Billy in dm0b. On the Billy PC the script ends at that CharChange2 (KeepOwn) with the scene off (scene_disp_off
+    // before the op; its scene_disp_on comes after the door on her side): it stayed black until the rescue (session
+    // feedback 16 Dec 2026, item 21). Billy now spectates Rebecca until flag 192, then is back at his place in dm0b.
+    void UpdateStoryWaits()
+    {
+        bool wait = false;
+        enhanced::Guarded([&] { wait = LocalChar() == story::kBilly && GetFlag(kFlagVentBoost) && !GetFlag(story::flags::kTrapdoor); });
+        if (wait != s_billyWaits)
+        {
+            s_billyWaits = wait;
+            if (wait)
+            {
+                Log("coop: story: Billy waits while Rebecca goes through the air vent (dm0b T5, flag 204; until dm02 T5's trapdoor, flag "
+                    "192): spectating her");
+                enhanced::coop::SpectateStart("Waiting for %s");
+            }
+            else
+            {
+                Log("coop: story: Billy's wait at the air vent is over: back to Billy");
+                enhanced::coop::SpectateStop();
+            }
+        }
+        // The scene dm0b T5 turned off before its CharChange2, in a playable frame of the wait with no event on: on again
+        // (the follow's room load turns it on anyway; this is the moment before, watching her in dm0b).
+        if (s_billyWaits && s_playableThisFrame && !s_story->Barrier().Active())
+            enhanced::Guarded([&] {
+                auto gi = ::game::game_info::sGameInfo::m_instance;
+                if (gi != nullptr && (gi->mFlags & kSceneDispOff) != 0)
+                {
+                    gi->mFlags &= ~kSceneDispOff;
+                    Log("coop: story: Billy's wait: the scene dm0b T5 turned off is shown again");
+                }
+            });
     }
 
     void ApplyStory(uint32_t now)
@@ -4570,7 +4618,8 @@ namespace
         // room to change and stay (below) started this transition 1.7-2.2 s after the other PC's, the whole
         // door with door skip on (Ted/Emily 15 Dec 2026; 16 Dec 2026 fix).
         enhanced::coop::RemoteDoorInfo door;
-        bool remoteDoor = s_story->Splits().LocalSpectating() && enhanced::coop::RemoteDoor(door);
+        bool follows = s_story->Splits().LocalSpectating() || s_awayFollow; // a split's spectator, or a player away
+        bool remoteDoor = follows && enhanced::coop::RemoteDoor(door);
         if (!remoteDoor)
             s_doorFollowed = false;
         else if (!s_doorFollowed && s_playableThisFrame && !s_story->Barrier().Active() && enhanced::CanRequestWarp())
@@ -4590,9 +4639,12 @@ namespace
         }
         // Spectating: follow the other player once its room has been stable for a moment (a door it
         // just went through may still be loading there) and no event is on (events pull).
-        if (a.spectatorWarp != s_followRoom)
+        uint16_t followRoom = a.spectatorWarp;
+        if (followRoom == sync::kNoRoom && s_awayFollow && s_peerRoom != sync::kNoRoom && s_peerRoom != s_localRoom)
+            followRoom = s_peerRoom; // away (spectate.h Away): as a split's spectator follows
+        if (followRoom != s_followRoom)
         {
-            s_followRoom = a.spectatorWarp;
+            s_followRoom = followRoom;
             s_followSinceMs = now;
         }
         if (s_followRoom != sync::kNoRoom && now - s_followSinceMs >= 1000 && now - s_lastWarpMs >= 3000 && s_playableThisFrame &&
@@ -4604,6 +4656,15 @@ namespace
             Log("coop: story: spectating: following the other player into %s (%s)", code, ok ? "warp requested" : "warp refused");
             s_lastWarpMs = now;
         }
+        // The other player's away state comes with its PlayerState: the triggers' side for it follows.
+        if (bool peerPassive = PeerSpectating(); peerPassive != s_peerPassiveSet)
+        {
+            s_peerPassiveSet = peerPassive;
+            s_story->Triggers().SetPeerPassive(peerPassive);
+            Log("coop: story: the other player %s: %s", peerPassive ? "spectates (away)" : "plays again",
+                peerPassive ? "the RoomAuto triggers of the rooms it shares with this player run here" : "the room owner runs them");
+        }
+        UpdateStoryWaits();
         a.Clear();
     }
 
@@ -5316,6 +5377,26 @@ namespace enhanced::coop
     }
 
     bool StorySpectating()
+    {
+        if (!Opt().story || !Opt().sync || !GetConfig().session)
+            return false;
+        return s_away || StorySplitSpectating();
+    }
+
+    void StorySetAway(bool away, bool following)
+    {
+        following = away && following;
+        if (away == s_away && following == s_awayFollow)
+            return;
+        s_away = away;
+        s_awayFollow = following;
+        if (s_story != nullptr)
+            s_story->Triggers().SetPassive(s_story->Splits().LocalSpectating() || s_away);
+        Log("coop: story: this player %s", !away ? "is back (not away)" : following ? "is away: it spectates and follows the other player"
+                                                                              : "is away, on its way back to its character's room");
+    }
+
+    bool StorySplitSpectating()
     {
         if (!Opt().story || !Opt().sync || !GetConfig().session)
             return false;
