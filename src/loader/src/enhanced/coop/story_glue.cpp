@@ -191,6 +191,8 @@ namespace
     uint16_t s_padWasDown[4];
     constexpr uint16_t kPadDoorCancel = 0x2000; // XINPUT_GAMEPAD_B: a together door's cancel while ready
     uint16_t s_padCancelWasDown[4];
+    bool s_padCancelHeld[4];                    // the B that cancelled a door's wait, until let go
+    std::atomic<bool> s_doorEscHeld{false};     // the Esc that cancelled a door's wait, until let go (kept from the game)
     int s_skipPressesLeft = 0;                  // the game ignores Esc at times (a demo's fade-in): press again
     uint32_t s_nextSkipPressMs = 0;
 
@@ -5554,11 +5556,13 @@ namespace enhanced::coop
                 s_escVote = true;
             keys[kDikEscape] = 0;
         }
-        else if (s_doorFilter)
+        else if (s_doorFilter || s_doorEscHeld)
         {
-            // Ready at a together door: Esc is its cancel (not the pause menu).
-            if (down && !s_escWasDown)
+            // Ready at a together door: Esc is its cancel (not the pause menu). The press that cancelled stays the
+            // door's until it is let go: the game doesn't see the rest of it as a new press (the pause menu).
+            if (down && !s_escWasDown && s_doorFilter)
                 StoryDoorCancel("Esc");
+            s_doorEscHeld = down;
             keys[kDikEscape] = 0;
         }
         s_escWasDown = down;
@@ -5578,12 +5582,13 @@ namespace enhanced::coop
             *buttons = static_cast<uint16_t>(*buttons & ~kPadSkipButtons);
         }
         s_padWasDown[user] = down;
-        // Ready at a together door: the pad's B (Cancel) is its cancel.
+        // Ready at a together door: the pad's B (Cancel) is its cancel, held back from the game until it is let go.
         uint16_t b = *buttons & kPadDoorCancel;
-        if (s_doorFilter)
+        if (s_doorFilter || s_padCancelHeld[user])
         {
-            if ((b & ~s_padCancelWasDown[user]) != 0)
+            if ((b & ~s_padCancelWasDown[user]) != 0 && s_doorFilter)
                 StoryDoorCancel("the pad's B");
+            s_padCancelHeld[user] = b != 0;
             *buttons = static_cast<uint16_t>(*buttons & ~kPadDoorCancel);
         }
         s_padCancelWasDown[user] = b;
@@ -5597,7 +5602,7 @@ namespace enhanced::coop
             return;
         auto bytes = static_cast<uint8_t*>(data);
         unsigned long n = *count;
-        if (s_escFilter || s_doorFilter)
+        if (s_escFilter || s_doorFilter || s_doorEscHeld)
         {
             bool vote = s_escFilter;
             unsigned long kept = 0;
@@ -5607,12 +5612,14 @@ namespace enhanced::coop
                 uint32_t ofs = ReadAt<uint32_t>(ev, 0);
                 if (ofs == kDikEscape)
                 {
-                    if ((ReadAt<uint32_t>(ev, 4) & 0x80) != 0)
+                    bool press = (ReadAt<uint32_t>(ev, 4) & 0x80) != 0;
+                    if (press && vote)
+                        s_escVote = true;
+                    else if (!vote)
                     {
-                        if (vote)
-                            s_escVote = true;
-                        else
+                        if (press && s_doorFilter)
                             StoryDoorCancel("Esc");
+                        s_doorEscHeld = press; // its release is the door's too
                     }
                     continue;
                 }
