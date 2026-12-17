@@ -4486,8 +4486,9 @@ function Test-VentWait {
     }
     Start-Sleep -Milliseconds 800
     $own = OwnUnit $B 'Billy'; $p = PlayersXZ $B
+    # Within 80: Rebecca comes back into dm0b by Billy, and the players push apart.
     $at = [math]::Abs($own.X - $own0.X) + [math]::Abs($own.Z - $own0.Z)
-    $rows += [pscustomobject]@{ Case = 'the panel (flag 192): Billy back in dm0b'; Ok = ((Room $B) -eq 97 -and $p.controlled.Name -eq 'Billy' -and $at -lt 10 -and (Room $R) -eq 97 -and (Wait-Log $R 'is out of play: spectating' 0.01 -Any)); Sec = [math]::Round($t.Elapsed.TotalSeconds, 1); Note = "B $(Room $B) Billy at $([int]$own.X),$([int]$own.Z) (was $([int]$own0.X),$([int]$own0.Z)); R $(Room $R) $((PlayersXZ $R).controlled.Name); timer $(Timers)" }
+    $rows += [pscustomobject]@{ Case = 'the panel (flag 192): Billy back in dm0b'; Ok = ((Room $B) -eq 97 -and $p.controlled.Name -eq 'Billy' -and $at -lt 80 -and (Room $R) -eq 97 -and (Wait-Log $R 'is out of play: spectating' 0.01 -Any)); Sec = [math]::Round($t.Elapsed.TotalSeconds, 1); Note = "B $(Room $B) Billy at $([int]$own.X),$([int]$own.Z) (was $([int]$own0.X),$([int]$own0.Z)); R $(Room $R) $((PlayersXZ $R).controlled.Name); timer $(Timers)" }
     "Test-VentWait: {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
     $rows
 }
