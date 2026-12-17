@@ -1,9 +1,11 @@
 #pragma once
 
 // The rules of display.cpp that need no game: where the picture goes in a borderless full screen window, where the
-// mouse is in the picture, which window messages Alt makes the loader eat, and Alt+Enter's Enter kept from the game.
+// mouse is in the picture, which window messages Alt makes the loader eat, and the game's keyboard without Alt (and
+// without Alt+Enter's Enter).
 // No Windows headers: tested natively (test/display_logic_test.cpp).
 
+#include <cstddef>
 #include <cstdint>
 
 namespace enhanced::display
@@ -117,6 +119,50 @@ namespace enhanced::display
         }
     };
 
+    // The game's keyboard as sKeyboard keeps it (+0x120): bit sets by virtual-key code, 8 words each.
+    struct KeyArrays
+    {
+        uint32_t on[8], old[8], trg[8], rel[8], chg[8], rep[8];
+    };
+    static_assert(sizeof(KeyArrays) == 0xC0, "sKeyboard +0x120 .. +0x1E0");
+
+    constexpr uint32_t kVkEscape = 0x1B, kVkLMenu = 0xA4, kVkRMenu = 0xA5;
+
+    inline bool Has(const uint32_t (&set)[8], uint32_t vk)
+    {
+        return vk < 256 && ((set[vk >> 5] >> (vk & 31)) & 1) != 0;
+    }
+
+    inline void TakeOut(KeyArrays& k, uint32_t vk)
+    {
+        uint32_t mask = ~(1u << (vk & 31));
+        size_t w = vk >> 5;
+        k.on[w] &= mask;
+        k.old[w] &= mask;
+        k.trg[w] &= mask;
+        k.rel[w] &= mask;
+        k.chg[w] &= mask;
+        k.rep[w] &= mask;
+    }
+
+    // One frame of the game's keyboard, right after the game read it (sKeyboard::move), before anything uses it:
+    //  * Alt+Enter's Enter goes (EnterFilter);
+    //  * Alt itself goes, VK_MENU and the left and right VK_LMENU / VK_RMENU: Alt is only for the Alt+Enter chord, which
+    //    the window procedure handles. Every check of the game that took Alt (the pause menu's key and its Cancel, the
+    //    movie and cutscene skips, the "any key" checks, the frame loop's own Alt+Enter, a key binding on Alt) sees no
+    //    Alt; those that took Alt take Esc too (the pause menu's: Esc through the loader in play and as Cancel).
+    // Returns whether Enter was taken out.
+    inline bool FilterGameKeyboard(KeyArrays& k, EnterFilter& enter)
+    {
+        bool alt = Has(k.on, kVkMenu) || Has(k.on, kVkLMenu) || Has(k.on, kVkRMenu);
+        bool dropEnter = enter.step(alt, Has(k.on, kVkReturn), Has(k.trg, kVkReturn));
+        if (dropEnter)
+            TakeOut(k, kVkReturn);
+        TakeOut(k, kVkMenu);
+        TakeOut(k, kVkLMenu);
+        TakeOut(k, kVkRMenu);
+        return dropEnter;
+    }
     // The Fullscreen setting.
     enum class FullscreenMode
     {

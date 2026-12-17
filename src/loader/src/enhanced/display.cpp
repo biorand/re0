@@ -36,7 +36,11 @@
 //    where Enter goes down with Alt held until Enter is let go, Enter is taken out of the game's keyboard (it is
 //    Confirm, and may be a key binding).
 //  * Alt opens nothing: the procedure eats SC_KEYMENU (Alt alone, F10, Alt+Space: the window's menu mode and its system
-//    menu). The game's own Alt key, the pause menu's open key, is masked in pausemenu.cpp. Alt+F4 still closes.
+//    menu). And Alt does nothing in the game: the same redirected sKeyboard::move takes VK_MENU, VK_LMENU and VK_RMENU
+//    out of the game's keyboard every frame (display_logic.h FilterGameKeyboard). The game read Alt as the pause menu's
+//    key and Cancel, as a movie or cutscene skip, as "any key", and in its own Alt+Enter (the frame loop, 0x755DB2);
+//    each of those but the pause menu's also takes Esc, and Esc opens (in play, pausemenu.cpp) and cancels the pause
+//    menu. Alt+F4 (a window message) still closes; Alt+Tab is Windows'.
 
 #include "display_logic.h"
 #include "guard.h"
@@ -50,6 +54,7 @@
 #include <windows.h>
 #include <d3d9.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
@@ -341,15 +346,11 @@ namespace
 
     // --- The game thread, every frame ----------------------------------------------------------------------------
 
-    void ClearKey(sKeyboard* keyboard, uint32_t vk)
+    // The game's keyboard arrays (+0x120 .. +0x1E0) as display_logic.h's KeyArrays.
+    dl::KeyArrays& Keys(sKeyboard* keyboard)
     {
-        uint32_t mask = ~(1u << (vk & 31));
-        size_t word = vk >> 5;
-        keyboard->mOn[word] &= mask;
-        keyboard->mTrg[word] &= mask;
-        keyboard->mRelease[word] &= mask;
-        keyboard->mChange[word] &= mask;
-        keyboard->mRepeat[word] &= mask;
+        static_assert(offsetof(sKeyboard, mRepeat) - offsetof(sKeyboard, mOn) == offsetof(dl::KeyArrays, rep));
+        return *reinterpret_cast<dl::KeyArrays*>(keyboard->mOn);
     }
 
     void Toggle()
@@ -372,8 +373,8 @@ namespace
 
     void Frame(sKeyboard* keyboard)
     {
-        if (s_enterFilter.step(keyboard->on(dl::kVkMenu), keyboard->on(dl::kVkReturn), keyboard->pressed(dl::kVkReturn)))
-            ClearKey(keyboard, dl::kVkReturn);
+        // Alt out of the game's keyboard, and Alt+Enter's Enter (display_logic.h).
+        dl::FilterGameKeyboard(Keys(keyboard), s_enterFilter);
 
         if (InterlockedExchange(&s_toggle, 0) != 0)
             Toggle();
