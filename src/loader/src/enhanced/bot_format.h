@@ -10,8 +10,8 @@ namespace enhanced::bot
 {
     inline constexpr char kPipeName[] = R"(\\.\pipe\re0-enhanced-bot)";
     inline constexpr uint32_t kMagic = 0x544F4252u; // "RBOT" in little-endian wire order
-    // 2: the snapshot ends with bagExtras (8-slot bags: slots 8 and 9).
-    inline constexpr uint16_t kProtocolVersion = 2;
+    // The snapshot only grows at its end; the version stays 1 (the Bot Channel wiki page).
+    inline constexpr uint16_t kProtocolVersion = 1;
 
     inline constexpr size_t kFlagWordCount = 71;       // 0x11C bytes in sFlagManager+0x20
     inline constexpr size_t kMaxFlagCount = kFlagWordCount * 32; // 2,272 flag bits
@@ -217,8 +217,8 @@ namespace enhanced::bot
         uint32_t valid;
     };
 
-    // A bag's slots past the six (protocol 2), after everything else in the snapshot so that the
-    // offsets of protocol 1 stay.
+    // A bag's slots past the six, appended to the snapshot (after the title's place) so that every
+    // earlier offset stays.
     struct BagExtra
     {
         int32_t slotCount;                       // 6 or 8: the game's bag size
@@ -337,7 +337,9 @@ namespace enhanced::bot
         uint32_t flagWords[kFlagWordCount];
         CharaUnit charas[kMaxCharaUnits];
         PickupItem pickups[kMaxPickups];
-        BagExtra bagExtras[2]; // protocol 2: Rebecca's, Billy's
+        // +3564: the title screen's state (TitleInfo, 20 bytes, #171) where a loader has it; zero here.
+        uint8_t titleReserved[20];
+        BagExtra bagExtras[2]; // +3584: Rebecca's, Billy's
     };
 #pragma pack(pop)
 
@@ -353,7 +355,8 @@ namespace enhanced::bot
     static_assert(sizeof(CharaUnit) == 36, "CharaUnit size mismatch");
     static_assert(sizeof(PickupItem) == 36, "PickupItem size mismatch");
     static_assert(sizeof(BagExtra) == 20, "BagExtra size mismatch");
-    static_assert(sizeof(Snapshot) == 3604, "Snapshot size mismatch");
+    static_assert(offsetof(Snapshot, bagExtras) == 3584, "bagExtras offset mismatch");
+    static_assert(sizeof(Snapshot) == 3624, "Snapshot size mismatch");
 
     static_assert(offsetof(Snapshot, baseRoomId) == 76, "Snapshot.baseRoomId offset mismatch");
     static_assert(offsetof(Snapshot, sceneCode) == 80, "Snapshot.sceneCode offset mismatch");

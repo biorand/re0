@@ -613,8 +613,8 @@ namespace Re0Harness
     {
         public const string PipeName = "re0-enhanced-bot";
         public const uint Magic = 0x544F4252u;
-        public const ushort Version = 2;
-        public const int SnapshotSize = 3604;
+        public const ushort Version = 1;
+        public const int SnapshotSize = 3624;
         public const int AckSize = 80;
 
         private static readonly object _sync = new object();
@@ -837,7 +837,7 @@ function ConvertFrom-Re0Snapshot {
             StatusMask = [BitConverter]::ToUInt32($Bytes, $off + 48)
         }
     }
-    # A bag: its six slots, then (protocol 2, at the end of the snapshot: 3564 + 20 per bag) its size and slots
+    # A bag: its six slots, then (appended to the snapshot: 3584 + 20 per bag) its size and slots
     # 8 and 9. Slots lists them in the inventory's order (indices 0..5, then 8 and 9 in an 8-slot game).
     $readBag = {
         param([int]$off, [int]$extraOff)
@@ -963,8 +963,8 @@ function ConvertFrom-Re0Snapshot {
         SceneCode = (& $readAscii 80 8)
         Rebecca = (& $readUnit 88)
         Billy = (& $readUnit 144)
-        RebeccaBag = (& $readBag 200 3564)
-        BillyBag = (& $readBag 268 3584)
+        RebeccaBag = (& $readBag 200 3584)
+        BillyBag = (& $readBag 268 3604)
         Ui = $ui
         FlagWords = $flagWords
         Charas = @($charas)

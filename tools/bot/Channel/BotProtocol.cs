@@ -9,8 +9,8 @@ public static class BotProtocolConstants
     public const string PipeName = "re0-enhanced-bot";
     public const string FullPipePath = @"\\.\pipe\re0-enhanced-bot";
     public const uint Magic = 0x544F4252u; // "RBOT"
-    // 2: the snapshot ends with the bags' extra slots (8-slot bags: slots 8 and 9).
-    public const ushort ProtocolVersion = 2;
+    // The snapshot only grows at its end; the version stays 1 (the Bot Channel wiki page).
+    public const ushort ProtocolVersion = 1;
 
     public const int FlagWordCount = 71;
     public const int MaxFlagCount = FlagWordCount * 32; // 2,272
@@ -299,7 +299,7 @@ public unsafe struct BotBagState
 }
 
 /// <summary>
-/// A bag's slots past the six (protocol 2): the game's bag size (6 or 8) and slot indices 8 and 9.
+/// A bag's slots past the six (appended at 3584): the game's bag size (6 or 8) and slot indices 8 and 9.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public unsafe struct BotBagExtra
@@ -438,6 +438,8 @@ public unsafe struct BotSnapshot
     public fixed uint FlagWords[BotProtocolConstants.FlagWordCount];
     public fixed byte CharasRaw[BotProtocolConstants.MaxCharaUnits * 36];
     public fixed byte PickupsRaw[BotProtocolConstants.MaxPickups * 36];
+    /// <summary>+3564: the title screen's state (TitleInfo, #171) where a loader has it; zero here.</summary>
+    public fixed byte TitleReserved[20];
     public BotBagExtra RebeccaBagExtra;
     public BotBagExtra BillyBagExtra;
 
