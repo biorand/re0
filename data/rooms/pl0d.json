@@ -1184,6 +1184,5 @@
   "scriptPickups": [],
   "enemies": [],
   "save": null,
-  "itemBox": null,
   "notes": ["out-of-range zone trigger T12 (cond=2) -> b[6]", "out-of-range zone trigger T13 (cond=2) -> b[7]"]
 }

@@ -127,7 +127,6 @@ public sealed class RoomSvgViewerTests
             "layer-pickups",
             "layer-enemies",
             "layer-save",
-            "layer-itembox",
             "layer-entries",
             "layer-hud",
         ];
@@ -145,7 +144,6 @@ public sealed class RoomSvgViewerTests
         Assert.Contains("url(#arrow-camera)", svg, StringComparison.Ordinal);
         Assert.Contains("D0→tr02:4 [K] [R]", svg, StringComparison.Ordinal);
         Assert.Contains("SAVE #1", svg, StringComparison.Ordinal);
-        Assert.Contains("BOX (Storage)", svg, StringComparison.Ordinal);
         Assert.Contains("+Z (0°)", svg, StringComparison.Ordinal);
         Assert.Contains("+X (+90°)", svg, StringComparison.Ordinal);
         Assert.Contains("excl. 1 dummy cam, 1 placeholder pickup, 1 unset entry", svg, StringComparison.Ordinal);
@@ -427,11 +425,6 @@ public sealed class RoomSvgViewerTests
                 FloorLevel = 0,
                 SnappedPos = [37.5f, 0f, 37.5f],
                 SnapDistance = 17.68f,
-            },
-            ItemBox = new RoomItemBoxData
-            {
-                Pos = [125f, 0f, 130f],
-                Label = "Storage",
             },
         };
     }

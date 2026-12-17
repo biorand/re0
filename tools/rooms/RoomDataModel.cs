@@ -30,7 +30,6 @@ public sealed class RoomIndexEntry
     public int Pickups { get; set; }
     public int Enemies { get; set; }
     public bool HasSave { get; set; }
-    public bool HasItemBox { get; set; }
     public int NotesCount { get; set; }
 }
 
@@ -60,7 +59,6 @@ public sealed class RoomDataDocument
     public List<RoomScriptPickupData> ScriptPickups { get; set; } = [];
     public List<RoomEnemyData> Enemies { get; set; } = [];
     public RoomSaveData? Save { get; set; }
-    public RoomItemBoxData? ItemBox { get; set; }
     public List<string> Notes { get; set; } = [];
 }
 
@@ -330,11 +328,4 @@ public sealed class RoomSaveData
     public string? Label { get; set; }
     public string? Note { get; set; }
     public float[]? Approach { get; set; }
-}
-
-public sealed class RoomItemBoxData
-{
-    public float[]? Pos { get; set; }
-    public string? Label { get; set; }
-    public string? Note { get; set; }
 }

@@ -711,6 +711,5 @@
     }
   ],
   "save": null,
-  "itemBox": null,
   "notes": ["variant has 2 entries vs base tr0b (4)", "out-of-range zone trigger T10 (cond=14) -> b[8]"]
 }

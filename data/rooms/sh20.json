@@ -992,7 +992,6 @@
   "scriptPickups": [],
   "enemies": [],
   "save": null,
-  "itemBox": null,
   "notes": [
     "variant has 6 entries vs base sh07 (4)",
     "out-of-range zone trigger T12 (cond=2) -> b[7]",

@@ -876,6 +876,5 @@
     }
   ],
   "save": null,
-  "itemBox": null,
   "notes": ["out-of-range zone trigger T08 (cond=2) -> b[5]", "out-of-range zone trigger T09 (cond=2) -> b[6]"]
 }
