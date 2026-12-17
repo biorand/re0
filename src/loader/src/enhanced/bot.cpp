@@ -125,7 +125,8 @@ namespace
     constexpr size_t kBagPersonalCount = 0x38;
     constexpr size_t kBagEquippedSlot = 0x3C;
     constexpr uintptr_t kGetItemFn = 0x4DB4C0;     // int cBaggage::GetItem(ITEM_ID::Type, unsigned count), ret 8
-    constexpr uintptr_t kEquipWeaponFn = 0x4DB2F0; // void cBaggage::EquipWeapon(int slot), ret 4
+    // int cBaggage::EquipWeapon(int slot), ret 4: the weapon id to wear (0 for slot -1), or -1 if not a weapon
+    constexpr uintptr_t kEquipWeaponFn = 0x4DB2F0;
     constexpr uintptr_t kTwoSlotItems = 0xCE20C8;   // u32[8]
     constexpr int kTwoSlotItemCount = 8;
     constexpr int32_t kFillerItem = 180;
@@ -215,7 +216,7 @@ namespace
     using SetPlayerTraceFn = void(__thiscall*)(void* sPlayer, uint8_t follow);
     using SetAngleFn = void(__thiscall*)(void* unit, float yawRad);
     using GetItemFn = int(__thiscall*)(void* bag, int id, int count);
-    using EquipWeaponFn = void(__thiscall*)(void* bag, int slot);
+    using EquipWeaponFn = int(__thiscall*)(void* bag, int slot);
     using FlagManagerSetFn = void(__thiscall*)(void* sFlagManager, uint32_t flagId, uint32_t value);
     using SaveReqFn = uint8_t(__thiscall*)(void* sSaveManager, int slot, int mode);
     using SetGameStartModeFn = void(__thiscall*)(void* sGameInfo, int mode);
