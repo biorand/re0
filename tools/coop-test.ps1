@@ -4435,13 +4435,14 @@ function Test-SpectateRooms([string]$S = 'B', [string]$W = 'A', [int[]]$Rooms = 
         $viaDoor = [bool](LinesFrom $S $global:M14Marks[$S] | Select-String 'the other player''s door to .* through it here too')
         $rows += & $row 'W through a door (tr07 -> tr06)' ($ok -and $viaDoor) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "through the door here too: $viaDoor"
     }
-    # $W into $S's character's room: the follow ends there; the camera watch goes on; $S's character where it was.
+    # $W into $S's character's room: the follow ends there; the camera watch goes on; $S's character where it was (within
+    # 80: $W's warp arrives at the room's entry, by $S's character, and the players push apart).
     $t = [Diagnostics.Stopwatch]::StartNew()
     Warp $W $sRoom 0; Wait-RoomIn $W @($sRoom) 20 | Out-Null
     $ok = (Wait-Away $S 'camera' 20); Start-Sleep -Milliseconds 800
     $own = OwnUnit $S $sName; $c = CamSt $S; $p = PlayersXZ $S
     $at = [math]::Abs($own.X - $own0.X) + [math]::Abs($own.Z - $own0.Z)
-    $rows += & $row "W comes into S's room ($sRoom)" ($ok -and $p.controlled.Name -eq $sName -and $c.Target -eq 1 -and $at -lt 10) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "own at $([int]$own.X),$([int]$own.Z) (was $([int]$own0.X),$([int]$own0.Z)); on W: $(PartnerLine $W)"
+    $rows += & $row "W comes into S's room ($sRoom)" ($ok -and $p.controlled.Name -eq $sName -and $c.Target -eq 1 -and $at -lt 80) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "own at $([int]$own.X),$([int]$own.Z) (was $([int]$own0.X),$([int]$own0.Z)); on W: $(PartnerLine $W)"
     # ... leaves again: follow; $S stops from there: back home, at its place.
     $t = [Diagnostics.Stopwatch]::StartNew()
     Warp $W $Rooms[0] 0; Wait-Room $W $Rooms[0] 20 | Out-Null
@@ -4452,7 +4453,7 @@ function Test-SpectateRooms([string]$S = 'B', [string]$W = 'A', [int[]]$Rooms = 
     $ok = (Wait-Away $S 'off' 20) -and (Wait-RoomIn $S @($sRoom) 20); Start-Sleep -Milliseconds 700
     $own = OwnUnit $S $sName; $p = PlayersXZ $S; $c = CamSt $S
     $at = [math]::Abs($own.X - $own0.X) + [math]::Abs($own.Z - $own0.Z)
-    $rows += & $row 'stop: back to its character' ($ok -and $p.controlled.Name -eq $sName -and $at -lt 10 -and $c.Target -eq 0 -and $c.Cut -eq $c.Shown) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "own at $([int]$own.X),$([int]$own.Z); label '$((AwaySt $S).Label)'"
+    $rows += & $row 'stop: back to its character' ($ok -and $p.controlled.Name -eq $sName -and $at -lt 80 -and $c.Target -eq 0 -and $c.Cut -eq $c.Shown) ([math]::Round($t.Elapsed.TotalSeconds, 1)) "own at $([int]$own.X),$([int]$own.Z); label '$((AwaySt $S).Label)'"
     "Test-SpectateRooms ($(if ($Called) { 'SpectateStart' } else { 'the button' })): {0:N1} s" -f $all.Elapsed.TotalSeconds | Out-Host
     $rows
 }
