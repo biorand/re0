@@ -12,6 +12,8 @@
 //  * The game thread does the rest: the call of sMain::move at the start of sGameMain::move (0x67CD09, every frame,
 //    on the title and in game) is redirected; after the frame's moves, the first frame snapshots the items (what the
 //    game wrote just before its frame loop), and a frame after a close compares and writes.
+//  * Alt+Enter (display.cpp) asks for the same compare and write once its full screen change is applied
+//    (RequestConfigWrite), so config.ini's FullScreen follows it.
 //  * The exit write runs on the main thread while the game thread may still run, and then deletes the items: the call
 //    at 0x755A6C is redirected to take our lock and mark the exit first, so our write never overlaps it and never runs
 //    after it.
@@ -58,7 +60,8 @@ namespace
     std::vector<ItemValue> s_baseline;  // under s_lock: what config.ini holds as far as we know
     SRWLOCK s_watchLock = SRWLOCK_INIT; // the managers' moves may run on several job threads
     OptionsWatch s_watch;               // under s_watchLock: the open manager
-    volatile LONG s_closed;             // an Options menu closed; the game thread takes it
+    volatile LONG s_closed;             // an Options menu closed (or RequestConfigWrite); the game thread takes it
+    const char* volatile s_why = "Options closed"; // for the log
 
     // The items as saveItem writes them (the getter it uses for each type).
     std::vector<ItemValue> Snapshot(const sApp* app)
@@ -114,7 +117,10 @@ namespace
         OptionsEvent event = StepOptionsWatch(s_watch, manager, manager->mState);
         ReleaseSRWLockExclusive(&s_watchLock);
         if (event == OptionsEvent::Closed)
+        {
+            s_why = "Options closed";
             InterlockedExchange(&s_closed, 1);
+        }
     }
 
     // Game thread, every frame (title and in game), after the units' moves.
@@ -145,7 +151,7 @@ namespace
             size_t changed = s_haveBaseline ? CountChanged(s_baseline, now) : now.size();
             if (changed == 0)
             {
-                Log("config: Options closed, config.ini settings unchanged");
+                Log("config: %s, config.ini settings unchanged", s_why);
                 break;
             }
             LARGE_INTEGER start;
@@ -153,7 +159,7 @@ namespace
             app->saveItem();
             s_baseline = std::move(now);
             s_haveBaseline = true;
-            Log("config: Options closed, %zu config.ini setting(s) changed: written (%.1f ms)", changed,
+            Log("config: %s, %zu config.ini setting(s) changed: written (%.1f ms)", s_why, changed,
                 Milliseconds(start));
             break;
         }
@@ -236,6 +242,12 @@ namespace
 
 namespace enhanced
 {
+    void RequestConfigWrite(const char* why)
+    {
+        s_why = why;
+        InterlockedExchange(&s_closed, 1);
+    }
+
     bool GameConfigPath(wchar_t (&path)[MAX_PATH * 2])
     {
         if (!s_redirectW.empty())
