@@ -1140,19 +1140,33 @@ namespace
         return bag != nullptr ? CountIn(bag->mSlots, item) : 0;
     }
 
-    // Only an item prompt for this exact unit can complete a late confirm. The ordinary inventory
-    // shares phase 5 and can receive the same item by Exchange, which must never be taken back out.
+    // The other player's pickup takes `unit` off this floor while this player's take screen may still offer it: its
+    // confirm puts the item into this bag too, and its pickup event never comes (the unit is gone). PickupGuard.
+    // In phase 5 only a take screen of this very unit counts: the inventory is phase 5 too, and its Exchange can bring
+    // the same item into this bag (16 Dec 2026 session: Billy's freshly picked-up Microfilm A, item 99, came to
+    // Rebecca by Exchange and was taken back out as a late take: lost). Phase 2 (a message or a choice, no Exchange
+    // there) keeps the old rule: next to it (within 150 units). The bag's count before the screen opened is the last
+    // normal-play frame's (the confirm sends the bag ~1.5 s before the pickup event).
     void ArmPickupGuard(const ::game::chara::uItem* unit, int32_t item, int32_t amount)
     {
         auto rc = ::game::room::sRoomControl::m_instance;
         auto menu = ::game::gui::sSubMenu::m_instance;
         auto gui = menu != nullptr ? menu->mpGUI : nullptr;
+        auto players = ::game::chara::sPlayer::m_instance;
+        auto local = players != nullptr ? players->mpControlled : nullptr;
         int phase = rc != nullptr ? rc->mPhases.mPhase : -1;
-        if (gui == nullptr || gui->mpPickupItem != unit || (phase != kPhaseSubScreen && phase != kPhaseMessage))
+        bool prompt = phase == kPhaseSubScreen && gui != nullptr && gui->mpPickupItem == unit;
+        bool nearby = false;
+        if (phase == kPhaseMessage && local != nullptr)
+        {
+            float dx = local->mPos[0] - unit->mPos[0], dz = local->mPos[2] - unit->mPos[2];
+            nearby = dx * dx + dz * dz <= 150.0f * 150.0f;
+        }
+        if (!prompt && !nearby)
             return;
         s_pickupGuard.Arm(item, amount, CountIn(s_playBag, item), NowMs64());
-        enhanced::Log("coop: sync: the other player took item %d x%d while our pickup prompt targeted it: "
-                     "a late take of it here goes back out", item, amount);
+        enhanced::Log("coop: sync: the other player took item %d x%d while %s: a late take of it here goes back out", item, amount,
+                     prompt ? "our take screen offered it" : "our message was open next to it");
     }
 
     // A node op names the room the player stands in, which can be a variant (tr1e = 30); the game keeps the node in

@@ -917,6 +917,89 @@ void TestBagMoves()
     CHECK(SlotId(b, 2) == 50 && b.Word(kBagEquippedWord) == 0);
 }
 
+// The receiving owner decides where a given item goes (PlaceMoves): never onto another item, the aimed slot if it is
+// free, else the first free grid slot; a two-slot item needs an even slot and the next one free; the personal slot
+// only takes the personal slot; a taken item is found where it is now; with no room, nothing changes.
+void TestPlaceMovesSlots()
+{
+    BagMove give{58, 1, true, 4, true};
+    BagData bag;
+    for (int s = 0; s < 4; s++)
+        SetSlot(bag, s, 70 + s, 1);
+    SetSlot(bag, 4, 99, 1); // the aimed slot was filled meanwhile (a pickup)
+    BagData b = bag;
+    CHECK(PlaceMoves(b, {give}));
+    CHECK(SlotId(b, 4) == 99 && SlotId(b, 5) == 58); // kept; the one free slot
+    SetSlot(bag, 5, 98, 1);
+    b = bag;
+    CHECK(!PlaceMoves(b, {give}) && b == bag); // full: refused, nothing overwritten
+
+    // A two-slot item aimed at 2-3: 2 is taken, 3 is free; 4-5 is the first free pair (not 3-4).
+    BagData two;
+    SetSlot(two, 0, 70, 1);
+    SetSlot(two, 2, 71, 1);
+    BagMove big{30, 7, true, 2, true};
+    big.twoSlot = true;
+    b = two;
+    CHECK(PlaceMoves(b, {big}));
+    CHECK(SlotId(b, 4) == 30 && SlotId(b, 5) == kBagFiller && SlotId(b, 3) == 0 && SlotId(b, 1) == 0);
+
+    // The personal slot takes only the personal slot.
+    BagData personal;
+    SetSlot(personal, kBagPersonalSlot, 105, 1);
+    BagMove key{0x6A, 1, true, static_cast<uint8_t>(kBagPersonalSlot), true};
+    b = personal;
+    CHECK(!PlaceMoves(b, {key}) && b == personal);
+
+    // An exchange whose taken item moved to another slot (the owner sorted its bag): taken from there, and the given
+    // item goes into the aimed slot, still free.
+    BagData moved;
+    SetSlot(moved, 1, 99, 1);
+    moved.SetWord(kBagEquippedWord, 1);
+    BagMove take{99, 1, false, 4, true};
+    b = moved;
+    CHECK(PlaceMoves(b, {give, take}));
+    CHECK(SlotId(b, 1) == 0 && SlotId(b, 4) == 58 && b.Word(kBagEquippedWord) == 0xFFFFFFFFu);
+    // The taken item is gone (used): refused, nothing changes.
+    BagData used;
+    b = used;
+    CHECK(!PlaceMoves(b, {give, take}) && b == used);
+
+    // A stack: onto the aimed stack while it stays within what the original action made, else a new stack.
+    BagData ammo;
+    SetSlot(ammo, 2, 7, 10);
+    BagMove onto{7, 30, true, 2, false};
+    onto.stackTo = 40;
+    b = ammo;
+    CHECK(PlaceMoves(b, {onto}) && SlotCount(b, 2) == 40);
+    SetSlot(ammo, 2, 7, 25);
+    b = ammo;
+    CHECK(PlaceMoves(b, {onto}) && SlotCount(b, 2) == 25 && SlotId(b, 0) == 7 && SlotCount(b, 0) == 30);
+}
+
+// The 16 Dec 2026 session: Billy (owner: the guest) picked up Microfilm A (99) into slot 4; the host's mirror had it
+// when Rebecca exchanged her item 100 for it. That is a real exchange on both sides: the owner accepts it, Rebecca
+// keeps 99, Billy gets 100 in that slot, and both PCs agree (the item was lost afterwards by the pickup guard, glue).
+void TestBagSessionExchange()
+{
+    BagSync owner(net::Character::Billy);
+    BagSync host(net::Character::Rebecca);
+    BagData bags[2];
+    SetSlot(bags[0], 2, 100, 1);
+    SetSlot(bags[1], 4, 99, 1);
+    owner.Reset(bags);
+    host.Reset(bags);
+    BagData traded[2] = {bags[0], bags[1]};
+    SetSlot(traded[0], 2, 99, 1);
+    SetSlot(traded[1], 4, 100, 1);
+    Outbox out;
+    CHECK(host.OnLocalFrame(traded, out));
+    CHECK(Round(owner, host, out, [](BagData&) {}) == BagAnswer::Accepted);
+    CHECK(SlotId(owner.Shadow(1), 4) == 100 && CountItem(owner.Shadow(1), 99) == 0);
+    CHECK(host.Shadow(1) == owner.Shadow(1) && SlotId(host.Shadow(0), 2) == 99);
+    CHECK(host.TakeUndos().empty() && host.TakeRejected().empty());
+}
+
 // The inventory selected an empty slot and subsequently received its new contents. The game
 // still writes its original selection. The receiving owner must preserve the intervening pickup
 // even though the word diff describes an overwrite whose old value matches the owner exactly.
@@ -3033,6 +3116,8 @@ int main()
     TestFlagConflict();
     TestBagProposals();
     TestBagMoves();
+    TestPlaceMovesSlots();
+    TestBagSessionExchange();
     TestBagStaleSelection(false);
     TestBagStaleSelection(true);
     TestBagResyncHolds();
