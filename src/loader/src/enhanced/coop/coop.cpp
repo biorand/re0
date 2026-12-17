@@ -918,8 +918,16 @@ namespace
         }
         if (current->mId != costume && !costumes->setCostume(charaId, costume))
         {
+            // Not registered here: a DLC outfit registers only when this PC's Steam account owns it.
+            static uint8_t s_missing[2] = {game::kUnknownCostume, game::kUnknownCostume};
             if (unit == players->mpControlled)
                 enhanced::Log("coop: test: outfit %u is unavailable for character %u", costume, charaId);
+            else if (s_missing[character - 1] != costume)
+            {
+                s_missing[character - 1] = costume;
+                enhanced::Log("coop: the other player's %s wears outfit %u, which isn't registered here (not owned here?): %s keeps outfit %u",
+                    character == 1 ? "Rebecca" : "Billy", costume, character == 1 ? "she" : "he", current->mId);
+            }
             return true;
         }
         CostumeLoad next{unit, scene, unit->getWeaponNo(), costume};
