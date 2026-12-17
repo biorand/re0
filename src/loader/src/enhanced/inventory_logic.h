@@ -1,15 +1,15 @@
 #pragma once
 
-// Larger inventory (8 or 10 slots, Options > Enhanced > Inventory size): the parts with no game
-// dependency, so test/inventory_test.cpp can check them.
+// Larger inventory (8 slots, Options > Enhanced > Inventory size): the parts with no game dependency,
+// so test/inventory_test.cpp can check them.
 //
 // Slot indices. The game addresses a bag slot by index, items at bag + 4 + index * 8, and several
 // indices mean something else in its bag code: 6 is the personal item (which really is at
 // bag + 0x34, items[6]), 7 a file or map (not stored), and add-item and its check return 10 ("stacked
 // onto items already in the bag") and 11 ("use it at once"). The extra slots get indices that clash
-// with none of them and keep two-slot pairs on an even index: 8, 9, 12, 13. In memory they follow
-// the vanilla bag: +0x44, +0x4C, +0x64, +0x6C, so code that works on one slot (set, clear, equip,
-// use ammo, examine, combine) needs no change; only loops over the slots do.
+// with none of them and keep a two-slot pair on an even index: 8 and 9. In memory they follow the
+// vanilla bag: +0x44, +0x4C, so code that works on one slot (set, clear, equip, use ammo, examine,
+// combine) needs no change; only loops over the slots do.
 
 #include <cstddef>
 #include <cstdint>
@@ -24,17 +24,17 @@ namespace enhanced::inventory
     };
 
     inline constexpr int kVanillaSlots = 6;
-    inline constexpr int kMaxSlots = 10;
-    inline constexpr int kSlotIndices[kMaxSlots] = {0, 1, 2, 3, 4, 5, 8, 9, 12, 13};
-    inline constexpr int kMaxIndex = 14; // one past the highest slot index
-    inline constexpr int kExtraIndices[kMaxSlots - kVanillaSlots] = {8, 9, 12, 13};
+    inline constexpr int kMaxSlots = 8;
+    inline constexpr int kSlotIndices[kMaxSlots] = {0, 1, 2, 3, 4, 5, 8, 9};
+    inline constexpr int kMaxIndex = 10; // one past the highest slot index
+    inline constexpr int kExtraIndices[kMaxSlots - kVanillaSlots] = {8, 9};
 
     inline constexpr size_t kItemsOffset = 0x04;
     inline constexpr size_t kEquippedOffset = 0x3C;
     inline constexpr size_t kVanillaBagSize = 0x40;
-    // The vanilla bag, then items[7].count (unused) and items[8..13].
+    // The vanilla bag, then items[7].count (unused) and items[8..9].
     inline constexpr size_t kBagSize = kItemsOffset + kMaxIndex * 8;
-    static_assert(kBagSize == 0x74);
+    static_assert(kBagSize == 0x54);
 
     inline constexpr int32_t kFiller = 180; // the second slot of a two-slot item
 
@@ -50,7 +50,7 @@ namespace enhanced::inventory
         return -1;
     }
 
-    inline bool ValidSize(int slots) { return slots == 6 || slots == 8 || slots == 10; }
+    inline bool ValidSize(int slots) { return slots == 6 || slots == 8; }
 
     // What organize needs from the game.
     struct ItemRules
@@ -127,14 +127,16 @@ namespace enhanced::inventory
 
     // --- Save data ----------------------------------------------------------------------------------
     // After everything else in data0.bin (the vanilla data, re0box's IBOX block, ...), one block:
-    //   "IBAG" u32 version (1) u32 slots (20)
-    //   slots x { u8 used; 2 bags x { i32 equipped; 4 x { i32 id; i32 count } } }
+    //   "IBAG" u32 version (2) u32 slots (20)
+    //   slots x { u8 used; 2 bags x { i32 equipped; 2 x { i32 id; i32 count } } }
     //   u32 block size (all of it, this field and the magic below included) "IBAG"
+    // Version 1 (the 10-slot prototype) had 4 extra slots per bag; such a block is taken off the file
+    // but not read.
     // The vanilla save holds slots 0-5, the personal item and the equipped index (-1 there when the
     // weapon is in an extra slot), so a save still loads without the mod; the extra slots are then lost.
     inline constexpr int kSaveSlots = 20;
     inline constexpr int kExtraSlots = kMaxSlots - kVanillaSlots;
-    inline constexpr uint32_t kSaveVersion = 1;
+    inline constexpr uint32_t kSaveVersion = 2;
 
     struct SavedBag
     {
@@ -188,16 +190,20 @@ namespace enhanced::inventory
         std::memcpy(p + 4, "IBAG", 4);
     }
 
-    // If file[0, size) ends with our block, reads it into data and returns its size; otherwise 0.
+    // If file[0, size) ends with an IBAG block, returns its size (to take it off the file), and reads it
+    // into data if it is this version's; otherwise returns 0.
     inline size_t ReadSaveBlock(const uint8_t* file, size_t size, SaveData& data)
     {
-        if (size < kSaveBlockBytes || std::memcmp(file + size - 4, "IBAG", 4) != 0)
+        if (size < 20 || std::memcmp(file + size - 4, "IBAG", 4) != 0)
             return 0;
-        if (GetU32(file + size - 8) != kSaveBlockBytes)
+        size_t blockSize = GetU32(file + size - 8);
+        if (blockSize < 20 || blockSize > size)
             return 0;
-        const uint8_t* p = file + size - kSaveBlockBytes;
-        if (std::memcmp(p, "IBAG", 4) != 0 || GetU32(p + 4) != kSaveVersion || GetU32(p + 8) != kSaveSlots)
+        const uint8_t* p = file + size - blockSize;
+        if (std::memcmp(p, "IBAG", 4) != 0)
             return 0;
+        if (blockSize != kSaveBlockBytes || GetU32(p + 4) != kSaveVersion || GetU32(p + 8) != kSaveSlots)
+            return blockSize;
         p += 12;
         SaveData read;
         for (auto& slot : read.slots)

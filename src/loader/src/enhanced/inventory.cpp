@@ -1,11 +1,11 @@
-// Larger inventory (prototype): 8 or 10 slots per character instead of 6, from Options > Enhanced >
+// Larger inventory (prototype): 8 slots per character instead of 6, from Options > Enhanced >
 // Inventory size (applied when the game starts). See inventory_logic.h for the slot indices and the
 // save block, and the Inventory Size wiki page.
 //
 // Memory. Each character's bag is a 0x40-byte struct inside sItem (*0xDCBF44): Rebecca's at +0x20,
 // Billy's at +0x60, packed, so they can't grow where they are. sItem is made bigger instead (its
-// allocation at 0x59D842, 0xA4 bytes) and two 0x74-byte bags follow the vanilla fields: Rebecca's at
-// +0xA4, Billy's at +0x118. Every getter of a character's bag (0x4DC8B0 by character, 0x4DC8E0 the
+// allocation at 0x59D842, 0xA4 bytes) and two 0x54-byte bags follow the vanilla fields: Rebecca's at
+// +0xA4, Billy's at +0xF8. Every getter of a character's bag (0x4DC8B0 by character, 0x4DC8E0 the
 // player's, 0x4DCA00 the partner's) returns the new bags. The vanilla bags stay where they are and
 // are only used where the game copies whole bags in and out of sItem: the new game setup (0x4DDA30),
 // the slot load (0x4DDCE0) and the slot save (0x4DDDD0). After the first two, they are copied into the
@@ -726,9 +726,8 @@ namespace
     }
 
     // --- The bag window's grid ------------------------------------------------------------------------
-    // The controlled character's bag window shows every slot at once: four rows of two for 8 slots, five
-    // smaller rows for 10, in the space of the window's three rows and its Equipped box (hidden; an "E"
-    // marks the equipped slot instead). The screen still works on the six-slot view above: its six cells
+    // The controlled character's bag window shows every slot at once: four rows of two, in the space of
+    // the window's three rows and its Equipped box (hidden; an "E" marks the equipped slot instead). The screen still works on the six-slot view above: its six cells
     // (and its cursors, which it puts on a cell's position every frame) are moved to the rows the view is
     // at, and copies of the first row's cells (mt::uGUI::duplicateInstance) show the rows outside it. A
     // copied icon draws through a texture entry of ours (the GUI's 31 are all taken). All of it runs after
@@ -740,7 +739,6 @@ namespace
     constexpr size_t kWinSmall = 0x0C;                // [6] icons (i_item_s_R01-06)
     constexpr size_t kWinNum = 0x24;                  // [6] counts (iNum_item_R01-06)
     constexpr size_t kWinEquipped[] = {0x3C, 0x40, 0x44, 0x48}; // the Equipped box: icons and counts
-    constexpr size_t kWinCursors[] = {0x4C, 0x50};    // iF_item_cursor_R01 / R02 (the cursor, the combine target)
     constexpr size_t kMenuRGui = 0xF0;                // rGUI*
     constexpr uintptr_t kTexIdBig = 0xCE21BC;         // u32[3]: the window's texture ids
     constexpr uintptr_t kTexIdSmall = 0xCE21CC;       // u32[6]
@@ -766,7 +764,7 @@ namespace
     // text00_<lang> (rect 312,152-621,536): a top border and the first row's tiles (93 high), two more
     // rows of tiles (80 each), then the Equipped box with its label and the bottom border. It is cut
     // into pieces: the top and first row (the object itself), a row of tiles per further row and the
-    // bottom (copies of the instance, their other objects hidden), each scaled like the cells.
+    // bottom (copies of the instance, their other objects hidden).
     constexpr uint32_t kWindowInstance = 32;
     constexpr uintptr_t kGetInstance = 0x5EF150;     // uGameGUI::getInstAnimationFromIndex: (menu, index)
     constexpr uintptr_t kObjSetVisible = 0x895190;   // cGUIObject::setVisible: void __thiscall(obj, bool)
@@ -778,7 +776,6 @@ namespace
     constexpr uint32_t kInstVisible = 0x1;          // cGUIInstance flags: shown
     constexpr float kFirstRowTiles = 93.0f;          // the top border and the first row's tiles
     constexpr float kRowTiles = 80.0f;
-    constexpr float kCellWidth = 105.0f;             // an icon's width (columns 110 apart)
     constexpr int kMaxExtraRows = inv::kMaxSlots / 2 - kVanillaRows;
 
     using Inst = mt::cGUIInstNull;
@@ -947,14 +944,14 @@ namespace
         return obj != nullptr ? inst : nullptr;
     }
 
-    // Shows texture rows [y0, y1) of the background's part at height (y1 - y0) * s, at y in the window.
-    void SetPiece(Inst* inst, void* obj, float y0, float y1, float y, float s)
+    // Shows texture rows [y0, y1) of the background's part at y in the window.
+    void SetPiece(Inst* inst, void* obj, float y0, float y1, float y)
     {
         if (inst == nullptr || obj == nullptr)
             return;
         const float* r = s_grid.windowRect;
         const float rect[4] = {r[0], r[1] + y0, r[2], r[1] + y1};
-        const float size[2] = {s_grid.windowSize[0], (y1 - y0) * s};
+        const float size[2] = {s_grid.windowSize[0], y1 - y0};
         reinterpret_cast<void(__thiscall*)(void*, const float*)>(kSetTextureRect)(obj, rect);
         auto vtable = *reinterpret_cast<void***>(obj);
         reinterpret_cast<void(__thiscall*)(void*, const float*)>(vtable[kTextureSizeSlot])(obj, size);
@@ -1046,51 +1043,32 @@ namespace
         return true;
     }
 
-    // 8 slots: four rows of the game's size fill the three rows and the Equipped box; 10: five at 0.8.
-    float GridScale() { return s_slots > 8 ? 0.8f : 1.0f; }
-
-    // The place of a cell of grid row `row`, from the game's first row: rows `pitch` apart, the block of
-    // both columns scaled about its middle horizontally and about the window's top. (The cells' parent,
-    // Null_item_R, and the background's, Null_item_window_R, are both at 0,0.)
-    void GridPoint(float x, float y, int row, float& outX, float& outY)
-    {
-        float s = GridScale();
-        float gx = s_grid.smallPos[0][0];
-        float width = s_grid.smallPos[1][0] - gx + kCellWidth;
-        float gy = s_grid.windowPos[1];
-        outX = gx + (x - gx) * s + (1 - s) * width / 2;
-        outY = gy + (y + row * s_grid.pitch - gy) * s;
-    }
-
+    // A cell of grid row `row` is the game's first-row cell, `pitch` lower per row. The fourth row takes
+    // the Equipped box's place.
     void Place(Inst* inst, const float* rowZero, int row)
     {
         if (inst == nullptr)
             return;
-        float x, y;
-        GridPoint(rowZero[0], rowZero[1], row, x, y);
-        inst->setPositionX(x);
-        inst->setPositionY(y);
-        inst->setScaleX(GridScale());
-        inst->setScaleY(GridScale());
+        inst->setPositionX(rowZero[0]);
+        inst->setPositionY(rowZero[1] + row * s_grid.pitch);
     }
 
     // The background: the top and first row, a row of tiles per further row, and the bottom.
     void PlaceBackground(int rows)
     {
-        float s = GridScale();
         float rowTiles0 = kFirstRowTiles, rowTiles1 = kFirstRowTiles + kRowTiles; // the second row's tiles
-        SetPiece(s_grid.window, s_grid.windowObj, 0, rowTiles0, 0, s);
-        float y = kFirstRowTiles * s;
+        SetPiece(s_grid.window, s_grid.windowObj, 0, rowTiles0, 0);
+        float y = kFirstRowTiles;
         int k = 0;
-        for (int row = 1; row < rows; row++, y += kRowTiles * s)
+        for (int row = 1; row < rows; row++, y += kRowTiles)
         {
             Inst* piece = row <= 2 ? s_grid.rowTiles[row - 1] : s_grid.extra[k].tiles;
             void* obj = row <= 2 ? s_grid.rowTilesObj[row - 1] : s_grid.extra[k].tilesObj;
             if (row > 2)
                 k++;
-            SetPiece(piece, obj, rowTiles0, rowTiles1, y, s);
+            SetPiece(piece, obj, rowTiles0, rowTiles1, y);
         }
-        SetPiece(s_grid.bottom, s_grid.bottomObj, y, s_grid.windowSize[1], y, 1.0f); // what is left, unscaled
+        SetPiece(s_grid.bottom, s_grid.bottomObj, y, s_grid.windowSize[1], y); // what is left
     }
 
     void SetCount(uint8_t* menu, void* numObj, uint8_t* bag, int slotIndex, int id)
@@ -1139,7 +1117,6 @@ namespace
     {
         bool on = false;
         float x = 0, y = 0; // the equipped cell's place in the cells' parent
-        float scale = 1;
     } s_marker;
 
     // The absolute place of an instance (its parents' places added; none of them is scaled), and whether
@@ -1188,15 +1165,6 @@ namespace
         }
         for (int r = 0; r < kVanillaRows; r++)
             Place(big[r], s_grid.bigPos, viewRow + r);
-        for (size_t c : kWinCursors)
-        {
-            auto cursor = At<Inst*>(window, c);
-            if (cursor != nullptr)
-            {
-                cursor->setScaleX(GridScale());
-                cursor->setScaleY(GridScale());
-            }
-        }
         for (size_t e : kWinEquipped)
             SetActive(menu, At<void*>(window, e), false);
         int k = 0;
@@ -1227,8 +1195,8 @@ namespace
             pos = bagPos;
         if (pos >= 0)
         {
-            GridPoint(s_grid.smallPos[pos & 1][0], s_grid.smallPos[pos & 1][1], pos / 2, s_marker.x, s_marker.y);
-            s_marker.scale = GridScale();
+            s_marker.x = s_grid.smallPos[pos & 1][0];
+            s_marker.y = s_grid.smallPos[pos & 1][1] + (pos / 2) * s_grid.pitch;
             s_marker.on = true;
         }
     }
@@ -1259,9 +1227,8 @@ namespace
         if (s_grid.window == nullptr || !s_grid.ready || !Absolute(s_grid.window, px, py))
             return 0;
         Absolute(s_grid.parent, px, py);
-        float s = s_marker.scale;
-        float x0 = (px + s_marker.x + kMarkerDx * s) / 1280.0f, y0 = (py + s_marker.y + kMarkerDy * s) / 720.0f;
-        float w = 9.0f * s / 1280.0f, h = 14.0f * s / 720.0f, t = 2.5f * s / 1280.0f, th = 2.5f * s / 720.0f;
+        float x0 = (px + s_marker.x + kMarkerDx) / 1280.0f, y0 = (py + s_marker.y + kMarkerDy) / 720.0f;
+        float w = 9.0f / 1280.0f, h = 14.0f / 720.0f, t = 2.5f / 1280.0f, th = 2.5f / 720.0f;
         using enhanced::debugdraw::Shape;
         const uint32_t ink = 0xFFE8D8B0u;
         int n = 0;

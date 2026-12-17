@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 using namespace enhanced::inventory;
@@ -78,18 +79,18 @@ namespace
         Bag bag;
         bag.items[0] = {kHandgun, 15};
         bag.items[3] = {kGreenHerb, 1};
-        bag.items[9] = {kFirstAid, 1};
-        bag.items[12] = {kShotgun, 7};
-        bag.items[13] = {kFiller, 1};
-        bag.equipped = 12;
+        bag.items[5] = {kFirstAid, 1};
+        bag.items[8] = {kShotgun, 7};
+        bag.items[9] = {kFiller, 1};
+        bag.equipped = 8;
         int remap[kMaxIndex];
-        Organize(bag.items, bag.equipped, kRebecca, 10, remap, kRules);
+        Organize(bag.items, bag.equipped, kRebecca, 8, remap, kRules);
         // Two-slot items first, then the rest in order.
-        CHECK((Ids(bag, 10) == std::vector<int32_t>{kShotgun, kFiller, kHandgun, kGreenHerb, kFirstAid, 0, 0, 0, 0, 0}));
-        CHECK(remap[12] == 0);
+        CHECK((Ids(bag, 8) == std::vector<int32_t>{kShotgun, kFiller, kHandgun, kGreenHerb, kFirstAid, 0, 0, 0}));
+        CHECK(remap[8] == 0);
         CHECK(remap[0] == 2);
         CHECK(remap[3] == 3);
-        CHECK(remap[9] == 4);
+        CHECK(remap[5] == 4);
         CHECK(bag.equipped == 0); // followed the shotgun
     }
 
@@ -99,28 +100,28 @@ namespace
         bag.items[0] = {kHandgunAmmo, 0}; // an empty stack (id >= 25, count 0) goes
         bag.items[1] = {kFiller, 1};      // a stray filler goes
         bag.items[8] = {kHandgun, 0};     // an empty weapon stays (it stacks to 15)
-        bag.items[13] = {kGreenHerb, 1};
+        bag.items[9] = {kGreenHerb, 1};
         int remap[kMaxIndex];
         int32_t eq = 8;
-        Organize(bag.items, eq, kRebecca, 10, remap, kRules);
-        CHECK((Ids(bag, 10) == std::vector<int32_t>{kHandgun, kGreenHerb, 0, 0, 0, 0, 0, 0, 0, 0}));
+        Organize(bag.items, eq, kRebecca, 8, remap, kRules);
+        CHECK((Ids(bag, 8) == std::vector<int32_t>{kHandgun, kGreenHerb, 0, 0, 0, 0, 0, 0}));
         CHECK(eq == 0);
         CHECK(remap[0] == -1);
         CHECK(remap[1] == -1);
     }
 
-    void TestOrganizeEightSlots()
+    void TestOrganizeVanillaSlots()
     {
-        // With 8 slots, 12 and 13 are not part of the bag and stay as they are.
+        // With 6 slots, 8 and 9 are not part of the bag and stay as they are.
         Bag bag;
-        bag.items[9] = {kFirstAid, 1};
-        bag.items[12] = {kGreenHerb, 1};
+        bag.items[5] = {kFirstAid, 1};
+        bag.items[8] = {kGreenHerb, 1};
         int remap[kMaxIndex];
         int32_t eq = -1;
-        Organize(bag.items, eq, kRebecca, 8, remap, kRules);
+        Organize(bag.items, eq, kRebecca, 6, remap, kRules);
         CHECK(bag.items[0].id == kFirstAid);
-        CHECK(bag.items[9].id == 0);
-        CHECK(bag.items[12].id == kGreenHerb);
+        CHECK(bag.items[5].id == 0);
+        CHECK(bag.items[8].id == kGreenHerb);
     }
 
     void TestOrganizeKeepsEquippedWhenTheItemCantBeEquipped()
@@ -130,7 +131,7 @@ namespace
         bag.items[2] = {kGreenHerb, 1};
         int remap[kMaxIndex];
         int32_t eq = 2;
-        Organize(bag.items, eq, kRebecca, 10, remap, kRules);
+        Organize(bag.items, eq, kRebecca, 8, remap, kRules);
         CHECK(remap[2] == 0);
         CHECK(eq == 2);
     }
@@ -139,8 +140,8 @@ namespace
     {
         SaveData data;
         data.slots[3].used = true;
-        data.slots[3].bags[0].equipped = 12;
-        data.slots[3].bags[0].extra[2] = {kHandgun, 15};
+        data.slots[3].bags[0].equipped = 9;
+        data.slots[3].bags[0].extra[1] = {kHandgun, 15};
         data.slots[3].bags[1].extra[0] = {kGreenHerb, 1};
         data.slots[19].used = true;
 
@@ -152,9 +153,9 @@ namespace
         SaveData read;
         CHECK(ReadSaveBlock(file.data(), file.size(), read) == kSaveBlockBytes);
         CHECK(read.slots[3].used);
-        CHECK(read.slots[3].bags[0].equipped == 12);
-        CHECK(read.slots[3].bags[0].extra[2].id == kHandgun);
-        CHECK(read.slots[3].bags[0].extra[2].count == 15);
+        CHECK(read.slots[3].bags[0].equipped == 9);
+        CHECK(read.slots[3].bags[0].extra[1].id == kHandgun);
+        CHECK(read.slots[3].bags[0].extra[1].count == 15);
         CHECK(read.slots[3].bags[1].extra[0].id == kGreenHerb);
         CHECK(read.slots[19].used);
         CHECK(!read.slots[0].used);
@@ -170,6 +171,17 @@ namespace
         CHECK(ReadSaveBlock(bad.data(), bad.size(), untouched) == 0);
         CHECK(ReadSaveBlock(file.data(), 10, untouched) == 0);
         CHECK(untouched.slots[1].used);
+
+        // A version 1 block (the 10-slot prototype's, 1480 bytes) is taken off but not read.
+        std::vector<uint8_t> old(100, 0xAB);
+        old.resize(100 + 1480, 0);
+        std::memcpy(old.data() + 100, "IBAG", 4);
+        PutU32(old.data() + 104, 1);
+        PutU32(old.data() + 108, 20);
+        PutU32(old.data() + old.size() - 8, 1480);
+        std::memcpy(old.data() + old.size() - 4, "IBAG", 4);
+        CHECK(ReadSaveBlock(old.data(), old.size(), untouched) == 1480);
+        CHECK(untouched.slots[1].used);
     }
 }
 
@@ -178,7 +190,7 @@ int main()
     TestSlotIndices();
     TestOrganizePacksAcrossTheExtraSlots();
     TestOrganizeDropsEmptyStacks();
-    TestOrganizeEightSlots();
+    TestOrganizeVanillaSlots();
     TestOrganizeKeepsEquippedWhenTheItemCantBeEquipped();
     TestSaveBlock();
 

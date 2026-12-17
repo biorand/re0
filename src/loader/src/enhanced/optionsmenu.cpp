@@ -128,8 +128,8 @@ namespace
     const char* const kFullscreenModes[] = {"Borderless", "Exclusive"};
     const char* const kIniFullscreenModes[] = {"BORDERLESS", "EXCLUSIVE"};
     const char* const kIniOffOn[] = {"OFF", "ON"};
-    const char* const kInventorySizes[] = {"6 (normal)", "8", "10"};
-    const char* const kIniInventorySizes[] = {"6", "8", "10"};
+    const char* const kInventorySizes[] = {"6 (normal)", "8"};
+    const char* const kIniInventorySizes[] = {"6", "8"};
     enum
     {
         kDoorSkip,
@@ -149,7 +149,7 @@ namespace
         {"Fullscreen", "Full screen mode", "<CNTR>A borderless window over the monitor, or the game's exclusive mode.",
          kFullscreenModes, kIniFullscreenModes, 2, 0, enhanced::DisplayInstalled},
         {"InventorySize", "Inventory size", "<CNTR>Bag slots per character (prototype). Applies when the game starts.",
-         kInventorySizes, kIniInventorySizes, 3, 0, enhanced::InventorySitesOk},
+         kInventorySizes, kIniInventorySizes, 2, 0, enhanced::InventorySitesOk},
     };
     constexpr int kSettingCount = static_cast<int>(sizeof(s_settings) / sizeof(s_settings[0]));
     static_assert(kSettingCount <= kVideoRows);
@@ -598,7 +598,7 @@ namespace enhanced
 
     int InventorySizeSetting()
     {
-        static const int kSizes[] = {6, 8, 10};
+        static const int kSizes[] = {6, 8};
         return kSizes[s_settings[kInventorySize].value];
     }
 

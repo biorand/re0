@@ -1,6 +1,6 @@
 #pragma once
 
-// Larger inventory (inventory.cpp): 8 or 10 slots per character.
+// Larger inventory (inventory.cpp): 8 slots per character.
 
 #include <cstddef>
 #include <cstdint>
@@ -8,15 +8,15 @@
 
 namespace enhanced
 {
-    // Reads Options > Enhanced > Inventory size (InventorySizeSetting) and, for 8 or 10, makes the bags
+    // Reads Options > Enhanced > Inventory size (InventorySizeSetting) and, for 8, makes the bags
     // bigger and installs the bag code. Must run before the game creates sItem (deferred init does).
     void InstallInventory();
     bool InventoryInstalled();
     // The game code matches the Jan 28 2025 build: the setting can be offered.
     bool InventorySitesOk();
-    // Slots per bag now: 6, 8 or 10.
+    // Slots per bag now: 6 or 8.
     int InventorySlots();
-    // Options > Enhanced > Inventory size: 6, 8 or 10 (optionsmenu.cpp).
+    // Options > Enhanced > Inventory size: 6 or 8 (optionsmenu.cpp).
     int InventorySizeSetting();
 
     // Every frame (the debug menu's tool hook): writes the inventory screen's bag views back once it closed.
