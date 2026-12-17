@@ -558,6 +558,7 @@ internal static class Program
         ["players"] = Players,
         ["enemies"] = Enemies,
         ["weapons"] = Weapons,
+        ["objects"] = Objects,
         ["refs"] = Refs,
         ["threads"] = Threads,
         ["flags"] = g => Flags(g, null),

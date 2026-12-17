@@ -2479,33 +2479,145 @@ function Start-FromSave {
     Continue-Host 16 | Out-Host
     "Start-FromSave: {0:N1} s" -f $sw.Elapsed.TotalSeconds
 }
+# Billy ($BilI) works the sh1d winch (T8, Demo 38 skipped): flags 185/178/177 = 0, both into sh1d (unless -Here: both
+# are there already), Billy at the winch (zone 4, facing +x), F through the messages and the up-cut. Returns once
+# Rebecca's PC has flag 185 (the cage is up) and Billy's PC plays again, without waiting for anything after that, so
+# a check of what T17 (the cage's RoomAuto) does next starts right at the end of the winch's run.
+function Route-Winch([switch]$Here, [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $Here) {
+        foreach ($f in 185, 178, 177) { Flag $RebI $f 0 }
+        Invincible A; Invincible B
+        Warp $RebI 65 0; Warp $BilI 65 0; Wait-Room $RebI 65 30 | Out-Null; Wait-Room $BilI 65 30 | Out-Null; Skip-All 20 1.5 | Out-Null
+    }
+    MarkBoth; Tp $BilI 3350 1200 3180 90; Start-Sleep -Milliseconds 400
+    $d = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $d -and -not ((FlagVal $RebI 185) -eq 1 -and (PhaseNo $BilI) -eq 1 -and -not (EventOf $BilI).InEvent)) {
+        if ((PhaseNo $BilI) -in 7, 1, 2 -and -not ((EventOf $BilI).InEvent)) { if ((PhaseNo $BilI) -eq 1 -and -not ((Thr $BilI) -match 'room 65 T8')) { Tp $BilI 3350 1200 3180 90; Start-Sleep -Milliseconds 300 }; K F 4 $BilI }
+        else { try { Skip-Event | Out-Null } catch {} }
+        Start-Sleep -Milliseconds 200
+    }
+    "Route-Winch: {0:N1} s (185: $RebI {1}, $BilI {2})" -f $sw.Elapsed.TotalSeconds, (FlagVal $RebI 185), (FlagVal $BilI 185)
+}
+# Rebecca ($RebI) walks to sh1d's cage from outside it with bot input, no teleport into it: she starts at (2244, 1000,
+# $FromZ) on the lower floor north of the cage and steps (120 ms at a time) with whichever key moves her toward the key
+# (Key-Toward, measured again every 4 steps: the controls may be camera-relative) until she is within $Near of it. The
+# Facility Key (item 68, pickup 5) lies at the cage's centre (about 2240, 2404); the cage's floor (zone 9, the surface
+# T17 checks) spans about X 2168..2293, Z 2348..2467, so she is under the cage then. -ToX/-ToZ: another point (the
+# pickup's stand point north of the key, Pickup-Near). Returns where she stopped, the last key and her winch state.
+function Walk-ToKey([double]$FromZ = 2650, [double]$Near = 45, [int]$MaxSteps = 40, [double]$ToX = 2240, [double]$ToZ = 2404) {
+    Tp $RebI 2244 1000 $FromZ 180; Start-Sleep -Milliseconds 500
+    $p = (PlayersXZ $RebI).controlled; $k = 'W'
+    $dist = { param($q) [math]::Sqrt(($q.X - $ToX) * ($q.X - $ToX) + ($q.Z - $ToZ) * ($q.Z - $ToZ)) }
+    for ($n = 0; $n -lt $MaxSteps -and (& $dist $p) -gt $Near; $n++) {
+        if ($n % 4 -eq 0) { $k = Key-Toward $RebI $ToX $ToZ }
+        Hold $k $(if ((& $dist $p) -gt 120) { 120 } else { 60 }) $RebI; $p = (PlayersXZ $RebI).controlled
+    }
+    $kd = [math]::Sqrt(($p.X - 2240) * ($p.X - 2240) + ($p.Z - 2404) * ($p.Z - 2404))
+    [pscustomobject]@{ Reached = ((& $dist $p) -le $Near); Steps = $n; Key = $k; End = "$($p.X),$($p.Y),$($p.Z) ($([int]$kd) from the key)"; State = (Winch-State $RebI) }
+}
+# Rebecca ($RebI) picks the key up the way a player does, after Walk-ToKey -ToZ 2465 (north of the key, last step
+# toward it, so she faces it): F, and when nothing starts within 1.2 s, a short step on with the walk's last key ($Key:
+# no Key-Toward probes, which turn her) and F again. Returns the try that started the pickup (a message, the item
+# screen or an event on her PC) and where she stood.
+function Pickup-Near([string]$Key = 'W', [int]$Tries = 5) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $where = @()
+    for ($n = 1; $n -le $Tries; $n++) {
+        $p = (PlayersXZ $RebI).controlled; $where += "$($p.X),$($p.Z)"
+        K F 4 $RebI; $d = (Get-Date).AddSeconds(1.2)
+        while ((Get-Date) -lt $d -and (PhaseNo $RebI) -eq 1 -and -not (EventOf $RebI).InEvent) { Start-Sleep -Milliseconds 100 }
+        if ((PhaseNo $RebI) -ne 1 -or (EventOf $RebI).InEvent) { return "Pickup-Near: started on F $n at ($($where[-1])) after {0:N1} s" -f $sw.Elapsed.TotalSeconds }
+        Hold $Key 40 $RebI
+    }
+    "Pickup-Near: nothing started after $Tries tries ({0:N1} s) at $($where -join ' > ')" -f $sw.Elapsed.TotalSeconds
+}
+# Billy ($BilI) lets go of the winch. His pose is think state 15 (thinkPadNFix 0x505F90), which ends (resetPlayerState,
+# and hideWeapon in sh1d) on the pad's cancel test (pad vtable +0x1C) or on its aim test (+0x5C) with a weapon: inputs
+# are tried in turn until his unit no longer plays motion 0x73. Returns the input and his motion after it.
+function Let-Go {
+    $m = ''
+    foreach ($k in 'Shift', 'X', 'PadB', 'S') {
+        if ($k -eq 'PadB') { Bot $BilI; Send-Re0Input -PadButtons 0x2000 -TtlFrames 36 | Out-Null; Start-Sleep -Milliseconds 650 }
+        else { Hold $k 600 $BilI }
+        Start-Sleep -Milliseconds 200
+        $m = @(& $Insp -p $BilI players) | ? { $_ -match '^controlled' } | % { if ($_ -match 'motion 0x([0-9A-F]+)') { $Matches[1] } }
+        if ("$m" -notmatch '73$') { return "let go with $k (motion 0x$m)" }
+    }
+    "still at the winch (motion 0x$m)"
+}
+# ==== dm0a's fences (16 Dec 2026 session, item 22) ====
+# The seven fences of dm0a (room objects 112/117, nth 0..6) on $I: each one's height (Y: up or down) and the panel's
+# mask (sEventScript +0x46; its low 7 bits are rebuilt from the heights at each press).
+function Fences([string]$I) {
+    $ys = @(& $Insp -p $I objects) | ? { $_ -match '^obj 117 ' } | % { if ($_ -match 'pos \([-\d.]+,([-\d.]+),') { [int][double]$Matches[1] } }
+    $mask = "$(& $Insp -p $I 'u16 [0xDCBEBC]+0x46')" -replace '.*=\s*', '' -replace '\s.*', ''
+    "fences y $($ys -join ',') mask $mask"
+}
+# $I presses dm0a's panel (T6, an Action: CoopTest 19) and picks $Choice in its message (the cursor: 0 red, 1 blue,
+# 2 green: EventProcWait 4, 5, 6; 3 leaves the fences as they are); returns
+# once the press's script has ended (the fences have stopped there).
+function Press-Fences([string]$I, [int]$Choice, [double]$TimeoutSec = 20) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $d = (Get-Date).AddSeconds($TimeoutSec); $picked = -1; $trail = @()
+    RunTrig $I 6
+    while ((Get-Date) -lt $d) {
+        $m = MsgUi $I; $p = PhaseNo $I
+        if ($picked -lt 0 -and $m -and $m.Phase -eq 4) {
+            # The choice (msg phase 4): D/A or S/W moves the cursor, F takes it.
+            foreach ($keys in @('D', 'A'), @('S', 'W')) {
+                for ($r = 0; $r -lt 6 -and (MsgUi $I).Choice -ne $Choice; $r++) { $c0 = (MsgUi $I).Choice; K $(if ($c0 -lt $Choice) { $keys[0] } else { $keys[1] }) 3 $I; Start-Sleep -Milliseconds 150; if ((MsgUi $I).Choice -eq $c0) { break } }
+                if ((MsgUi $I).Choice -eq $Choice) { break }
+            }
+            $picked = (MsgUi $I).Choice; K F 3 $I; $trail += "pick $picked"; Start-Sleep -Milliseconds 300; continue
+        }
+        if ($picked -lt 0 -and ($p -in 2, 5 -or "$(& $Insp -p $I ui)" -match 'msg vis 1 phase (?!4)')) { K F 3 $I; $trail += "text (phase $p)"; Start-Sleep -Milliseconds 250; continue }
+        if ((EventOf $I).InEvent) { try { Skip-Event | Out-Null } catch {}; Start-Sleep -Milliseconds 150; continue }
+        if ($picked -ge 0 -and $p -eq 1 -and -not ((Thr $I) -match 'room 96 T6 ')) { break }
+        Start-Sleep -Milliseconds 120
+    }
+    "Press-Fences $I choice $picked`: {0:N1} s ({1})" -f $sw.Elapsed.TotalSeconds, (($trail | select -Unique) -join ', ')
+}
+# The winch's state on $I: flag 185 (the cage is up), the cage's height (sh1d object 101, Y) and both player units'
+# motion (getPlayerAnimNo2 is its low byte: 0x73 holds the winch; sEventScript::pool, EventProc 10, drops the
+# cage (sh1d T17) when neither unit plays it).
+function Winch-State([string]$I) {
+    $cage = @(& $Insp -p $I objects) -match '^obj 101 ' | select -First 1
+    $y = if ("$cage" -match 'pos \([-\d.]+,([-\d.]+),') { $Matches[1] } else { '?' }
+    $m = @(& $Insp -p $I players) | % { if ($_ -match '^(controlled|partner)\s+(\w+).* motion 0x([0-9A-F]+) .* think (\S+)') { "$($Matches[2]) $($Matches[3]) t$($Matches[4])" } }
+    "185={0} cage y {1} | {2}" -f (FlagVal $I 185), $y, ($m -join ', ')
+}
+# Samples Winch-State on both PCs every $Ms for $Sec; prints a line whenever one changes (time since the start).
+function Watch-Winch([double]$Sec = 15, [int]$Ms = 150) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $last = @{}
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+        foreach ($i in 'A', 'B') { $s = Winch-State $i; $k = $s -replace ' t\S+', '' -replace 'cage y ([-\d]+)\.\d', 'cage y $1'; if ($last[$i] -ne $k) { $last[$i] = $k; "[{0,5:N1}] {1} {2}" -f $sw.Elapsed.TotalSeconds, $i, $s } }
+        Start-Sleep -Milliseconds $Ms
+    }
+}
 # Split 5 (sh1d T8 / T15) from a joined session: flags 185/178/177 = 0, both into sh1d, Billy ($BilI) at the winch
 # (zone 4, facing +x) works it (F through the messages and the up-cut), then Rebecca ($RebI) takes the Facility Key
 # (pickup 5, Enter on the item screen): Demo 51, Rebecca spectates and Billy plays in sh2a with the Centurion.
 function Route-Split5 {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    foreach ($f in 185, 178, 177) { Flag $RebI $f 0 }
-    Invincible A; Invincible B; MarkBoth
-    Warp $RebI 65 0; Warp $BilI 65 0; Wait-Room $RebI 65 30 | Out-Null; Wait-Room $BilI 65 30 | Out-Null; Skip-All 20 1.5 | Out-Null
-    Tp $BilI 3350 1200 3180 90; Start-Sleep -Milliseconds 400
-    $d = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $d -and -not ((& $Insp -p $RebI 'flags 185') -match '= 1' -and (PhaseNo $BilI) -eq 1 -and (PhaseNo $RebI) -eq 1)) {
-        if ((PhaseNo $BilI) -in 7, 1, 2 -and -not ((EventOf $BilI).InEvent)) { if ((PhaseNo $BilI) -eq 1 -and -not ((Thr $BilI) -match 'room 65 T8')) { Tp $BilI 3350 1200 3180 90; Start-Sleep -Milliseconds 300 }; K F 4 $BilI }
-        else { try { Skip-Event | Out-Null } catch {} }
-        Start-Sleep -Milliseconds 300
-    }
+    Route-Winch | Out-Host
     Skip-All 20 1.5 | Out-Null
-    "winch {0:N1} s" -f $sw.Elapsed.TotalSeconds | Out-Host
-    $d = (Get-Date).AddSeconds(60)
+    Take-FacilityKey | Out-Host
+    "Route-Split5: {0:N1} s (A '{1}', B '{2}')" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (StatusOf B)
+}
+# After Route-Winch: Rebecca ($RebI) goes under the cage and takes the Facility Key (sh1d T15: pickup 5, Enter on the
+# item screen; its EventProc 10 needs Billy at the winch): Demo 51, Rebecca spectates and Billy plays in sh2a.
+# -Here: she is at the key already (Walk-ToKey) and isn't teleported there.
+function Take-FacilityKey([switch]$Here, [double]$TimeoutSec = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $d = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $d -and -not (Wait-Log $RebI 'Rebecca is out of play: spectating|roles \(CharChange2\): Rebecca spectate' 0.05)) {
         $ph = PhaseNo $RebI
         if ($ph -eq 5) { K Enter 4 $RebI }
-        elseif ($ph -eq 1 -and -not ((EventOf $RebI).InEvent -or (EventOf $BilI).InEvent)) { Tp $RebI 2248 1000 2344 0; Start-Sleep -Milliseconds 400; K F 4 $RebI }
+        elseif ($ph -eq 1 -and -not ((EventOf $RebI).InEvent -or (EventOf $BilI).InEvent)) { if (-not $Here) { Tp $RebI 2248 1000 2344 0 }; Start-Sleep -Milliseconds 400; K F 4 $RebI }
         else { try { Skip-Event | Out-Null } catch {} }
         Start-Sleep -Milliseconds 300
     }
     Skip-All 20 1.5 | Out-Null
-    "Route-Split5: {0:N1} s (A '{1}', B '{2}')" -f $sw.Elapsed.TotalSeconds, (StatusOf A), (StatusOf B)
+    "Take-FacilityKey: {0:N1} s (178: A {1}, B {2})" -f $sw.Elapsed.TotalSeconds, (FlagVal A 178), (FlagVal B 178)
 }
 # Split 6 from Route-Split5: the Centurion (type 0x3A) at HP 1 on the playing player's PC ($BilI, which runs
 # sh2a's AI), one shot (CoopTest 16), the death demo skipped, until both PCs log the TraceOn role change
