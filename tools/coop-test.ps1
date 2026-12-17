@@ -5440,3 +5440,33 @@ function Test-CrawlerCorpses([int]$Room = 57, [int]$OutRoom = 65, [int]$Weapon =
     $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     [pscustomobject]$r
 }
+
+# The host comes into a room the guest runs alone ($Code, armed with Arm-Room -Types $Types; the guest first, $SoloSec
+# of its AI): with samplers on both, the guest's units, now puppets, must not jump. Jump = the largest step between two
+# samples (16 ms) of a slot after the host's warp; the open item of sh16's leeches (one jumped ~280 units on the guest)
+# came from the host's first batch, sent before its takeover was written (its fresh spawns).
+function Test-HostEnters([string]$Code = 'sh16', [int[]]$Types = @(0x40), [int]$OutRoom = 57, [double]$SoloSec = 3, [double]$SampleSec = 5) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $r = [ordered]@{ Code = $Code }
+    $id = (Get-Content "$repo\data\rooms\$Code.json" -Raw | ConvertFrom-Json).roomId
+    Hp-Floor; Invincible A 1; Invincible B 1; Arm-Room $Code -Types $Types | Out-Null
+    if ((Room A) -eq $id -or (Room B) -eq $id) { Warp A $OutRoom; Warp B $OutRoom; Wait-Settled 8 | Out-Null; Start-Sleep 1 }
+    MarkBoth; Warp B $id; Wait-Log B 'room=' 25 | Out-Null; Wait-Settled 8 @('B') | Out-Null; Start-Sleep $SoloSec
+    $r.Guest = (& $Insp -p B coop) -replace '.*(AI:\S+ \d+).*', '$1'
+    $dir = Join-Path $env:TEMP "re0-hostenters-$CoopTag"; New-Item -ItemType Directory -Force $dir | Out-Null
+    $pb = Start-Process -FilePath $Insp -ArgumentList '-p', 'B', '-t', $SampleSec, 'sample', 'enemies', '16' -RedirectStandardOutput "$dir\B.txt" -NoNewWindow -PassThru
+    Start-Sleep -Milliseconds 300; MarkBoth; Warp A $id; $pb.WaitForExit()
+    $rows = foreach ($l in Get-Content "$dir\B.txt") {
+        if ($l -match '^(\d+) #\d+\s+type 0x([0-9A-F]+) .* hp\s+(-?\d+) pos \(([-\d]+),([-\d]+),([-\d]+)\) .* slot (-?\d+)') {
+            $t = [Convert]::ToInt32($Matches[2], 16); if ($t -lt 0x10 -or $t -gt 0x6F) { continue }
+            [pscustomobject]@{ T = [long]$Matches[1]; Hp = [int]$Matches[3]; X = [double]$Matches[4]; Z = [double]$Matches[6]; Slot = [int]$Matches[7] } } }
+    $jumps = foreach ($g in ($rows | Group-Object Slot)) {
+        $max = 0; $prev = $null
+        foreach ($q in $g.Group) { if ($prev) { $d = [math]::Sqrt(($q.X - $prev.X) * ($q.X - $prev.X) + ($q.Z - $prev.Z) * ($q.Z - $prev.Z)); if ($d -gt $max) { $max = $d } }; $prev = $q }
+        [pscustomobject]@{ Slot = [int]$g.Name; Max = [math]::Round($max) } }
+    $r.Units = @($jumps).Count
+    $r.MaxStep = (($jumps | Sort-Object Max -Descending | Select-Object -First 4 | % { "s$($_.Slot) $($_.Max)" }) -join ', ')
+    $r.TookOver = (LogAfter A 'took over' 1) -replace '.*took over ', ''
+    $r.Crashes = Crashes
+    $r.Sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    [pscustomobject]$r
+}
