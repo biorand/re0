@@ -73,27 +73,32 @@ namespace
     constexpr int kStateClosed = 5;
 
     // Input and GUI helpers.
-    constexpr uintptr_t kGetPadTrigger = 0x5EF420;            // u32 __cdecl(): buttons pressed this frame
-    constexpr uintptr_t kGetPadRepeat = 0x5EF340;           // u32 __cdecl(): with key repeat
+    constexpr uintptr_t kGetPadTrigger = 0x5EF420;      // uGameGUI: u32 __cdecl(): buttons pressed this frame
+    constexpr uintptr_t kGetPadRepeat = 0x5EF340;       // uGameGUI: u32 __cdecl(): with key repeat
     constexpr uintptr_t kFilterInput = 0x5CC570;        // void __thiscall(manager, u32* pressed, u32* repeated)
     constexpr uintptr_t kPad = 0xE2D7C8;                // sPad*
     constexpr size_t kPadConfirm = 0xB6C;               // u32 button mask
     constexpr size_t kPadCancel = 0xB70;
     constexpr uint32_t kUp = 0x10010, kDown = 0x40040, kLeft = 0x80080, kRight = 0x20020;
     constexpr uintptr_t kSubMenu = 0xDCEBD0;            // sSubMenu*: +0x25 == 1 also cancels
-    constexpr uintptr_t kFXReq = 0x5EECC0;          // void __cdecl(int id): 0x800 confirm, 0x801 cancel, 0x802 cursor
+    // uGameGUI::SC_FXReq: void __cdecl(int id): 0x800 confirm, 0x801 cancel, 0x802 cursor
+    constexpr uintptr_t kFXReq = 0x5EECC0;
     constexpr uintptr_t kFade = 0xDCBEA4;               // sFade*: +0x20 uGUIFade*
-    constexpr uintptr_t kStartBlackOut = 0x5AA410;            // void __thiscall(uGUIFade*, float seconds)
-    constexpr uintptr_t kSetSequenceId = 0x880C70;        // void __thiscall(cGUIInst*, int): 5 highlighted, 1 normal
-    constexpr uintptr_t kIsEndSequenceSame = 0x5EF650;       // bool __thiscall(unit, cGUIInst*, int sequence), ret 8
+    constexpr uintptr_t kStartBlackOut = 0x5AA410;      // void __thiscall(uGUIFade*, float seconds)
+    // cGUIInstAnimation: void __thiscall(cGUIInst*, int): 5 highlighted, 1 normal
+    constexpr uintptr_t kSetSequenceId = 0x880C70;
+    // uGameGUI: bool __thiscall(unit, cGUIInst*, int sequence), ret 8
+    constexpr uintptr_t kIsEndSequenceSame = 0x5EF650;
     constexpr uintptr_t kClicked = 0x5EF9F0;            // bool __cdecl(): the left mouse button was clicked
     constexpr uintptr_t kMousePos = 0x5EF170;           // float* __cdecl(float out[4])
     constexpr uintptr_t kMouseOver = 0x5EF730;          // bool __thiscall(unit, cGUIInst*, cGUIObj* area, const float*, int), ret 0x10
-    constexpr uintptr_t kGetObjMessageGameFromIndex = 0x5EF240;           // cGUIObj* __thiscall(unit, cGUIInst*, int), ret 8
+    // uGameGUI: cGUIObj* __thiscall(unit, cGUIInst*, int), ret 8
+    constexpr uintptr_t kGetObjMessageGameFromIndex = 0x5EF240;
     constexpr uintptr_t kTextureClass = 0xD26138;       // cGUIObjTexture's vtable
-    constexpr uintptr_t kSetInstActiveEx = 0x5F0030; // void __thiscall(unit, cGUIInst*, bool)
+    constexpr uintptr_t kSetInstActiveEx = 0x5F0030;    // uGameGUI: void __thiscall(unit, cGUIInst*, bool)
     constexpr uintptr_t kSetValueText = 0x5F2E40;       // void __thiscall(obj, const char*): keeps the pointer
-    constexpr uintptr_t kObjMessageGameSetMessage = 0x5F2CF0;    // void __thiscall(obj, int file, int id, bool force)
+    // cGUIObjMessageGame::setMessage: void __thiscall(obj, int file, int id, bool force)
+    constexpr uintptr_t kObjMessageGameSetMessage = 0x5F2CF0;
     constexpr size_t kValueFile = 0x164;                // value objects: message file and id (0x5F2CF0)
     constexpr size_t kValueId = 0x168;
     constexpr size_t kHelpCachedId = 0x188;             // help objects: the message id 0x5F2070 set last
@@ -200,7 +205,8 @@ namespace
             void* inst = At<void*>(page, kTitleInstance);
             if (inst == nullptr)
                 return nullptr;
-            void* obj = reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetObjMessageGameFromIndex)(page, inst, 1);
+            void* obj = reinterpret_cast<void*(__thiscall*)(void*, void*, int)>(kGetObjMessageGameFromIndex)(
+                page, inst, 1);
             if (obj == nullptr || *reinterpret_cast<uintptr_t*>(obj) != kTextureClass)
                 return nullptr;
             const float* rect = &At<float>(obj, kTextureRect);
@@ -325,7 +331,8 @@ namespace
             SetRowVisible(page, r, true);
             auto& s = s_savedLabels[r];
             if (s.obj != nullptr && s.file != 0x7FFFFFFF)
-                reinterpret_cast<void(__thiscall*)(void*, int, int, bool)>(kObjMessageGameSetMessage)(s.obj, s.file, s.id, true);
+                reinterpret_cast<void(__thiscall*)(void*, int, int, bool)>(kObjMessageGameSetMessage)(
+                    s.obj, s.file, s.id, true);
             s = {};
         }
     }
@@ -347,7 +354,8 @@ namespace
         PlaySound(0x802);
         auto& s = *s_rows[At<int>(page, kCursor)];
         s.value = (s.value + (right ? 1 : s.count - 1)) % s.count;
-        reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequenceId)(At<void*>(page, right ? kArrowRight : kArrowLeft), 5);
+        reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequenceId)(
+            At<void*>(page, right ? kArrowRight : kArrowLeft), 5);
         enhanced::Log("options: %s=%s", s.key, s.iniValues[s.value]);
     }
 
@@ -366,7 +374,8 @@ namespace
         for (size_t arrow : {kArrowLeft, kArrowRight})
         {
             void* inst = At<void*>(page, arrow);
-            if (inst != nullptr && reinterpret_cast<bool(__thiscall*)(void*, void*, int)>(kIsEndSequenceSame)(page, inst, 5))
+            if (inst != nullptr && reinterpret_cast<bool(__thiscall*)(void*, void*, int)>(kIsEndSequenceSame)(
+                page, inst, 5))
                 reinterpret_cast<void(__thiscall*)(void*, int)>(kSetSequenceId)(inst, 1);
         }
         uint32_t pressed = reinterpret_cast<uint32_t(__cdecl*)()>(kGetPadTrigger)();
@@ -559,10 +568,10 @@ namespace
         for (size_t i = 0; i < count; i++)
             if (!WriteHook(hooks[i], true))
             {
-                enhanced::Log("options: could not write 0x%08X; Enhanced entry not installed",
-                             static_cast<unsigned>(hooks[i].site));
                 while (i-- > 0)
                     WriteHook(hooks[i], false);
+                enhanced::Log("options: could not write 0x%08X; Enhanced entry not installed",
+                             static_cast<unsigned>(hooks[i].site));
                 return false;
             }
         return true;
